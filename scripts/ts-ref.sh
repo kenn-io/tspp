@@ -50,9 +50,15 @@ cmd_go_build() {
   local name=${1:?usage: ts-ref.sh go-build <oracle name>}
   local src=$root/tools/oracle/$name/main.go
   local cmd_dir=$ref/tsc/cmd/tspp-oracle-$name
+  local bin=$root/build/oracle/tspp-oracle-$name
+  # Skip the build when the binary is newer than its source and the pin, so concurrent gate runs share it.
+  if [[ -x $bin && $bin -nt $src && $bin -nt $pin_file ]]; then
+    return
+  fi
   mkdir -p "$cmd_dir" "$root/build/oracle"
   cp "$src" "$cmd_dir/main.go"
-  (cd "$ref/tsc" && GOTOOLCHAIN=auto GOWORK=off go build -o "$root/build/oracle/tspp-oracle-$name" "./cmd/tspp-oracle-$name")
+  (cd "$ref/tsc" && GOTOOLCHAIN=auto GOWORK=off go build -o "$bin.tmp" "./cmd/tspp-oracle-$name")
+  mv "$bin.tmp" "$bin"
 }
 
 case ${1:-} in
