@@ -12,7 +12,8 @@ other work. Medians were not taken, so treat differences under about 10% as nois
   per-thread arenas, 32-bit handles, mimalloc, transparent huge pages, PGO and BOLT. C++20 has all of these and
   compiles through the same LLVM, so C++ by itself buys nothing over tsrs.
 - The real ceiling is in TypeScript's semantics. The checker's output depends on the order in which it computes things.
-  Type ids come from a creation counter and decide union order, and lazy fields keep whatever the first asker computed.
+  Lazy fields and caches keep whatever the first asker computed, and creation-order type ids still break ties in two
+  places.
   tsgo, tsrs and tsc-rs therefore run N private checkers that rebuild the same types. On t3code's server, tsrs uses
   5.7 s of CPU on one thread and 31.7 s on 64.
 - Bun is the only one that shares work between threads. Its CPU and memory barely move from 1 to 64 threads. It pays
@@ -134,8 +135,10 @@ What C++ costs:
 
 TypeScript's checker is a big memoized, lazily evaluated graph, and its output depends on evaluation order:
 
-- `c.TypeCount++; t.id = TypeId(c.TypeCount)` (tsgo `checker.go`). Union members sort by type id, and that order shows
-  up in error messages.
+- `c.TypeCount++; t.id = TypeId(c.TypeCount)` (tsgo `checker.go`). TypeScript 7 sorts union members with a stable
+  comparator (`CompareTypes` in `checker/utilities.go`: flags, names, declaration positions, literal values), so ids
+  only break the final tie there. tsrs's `notes/design-shared-type-layer.md` finds ids still reach output in that
+  tie-break and in the increasing-id rule of `isDeeplyNestedType`.
 - Lazy fields such as resolved members, base constraints and variances hold whatever the first caller computed.
   Recursion limits and circularity errors depend on where the checker entered a cycle.
 
