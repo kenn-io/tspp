@@ -1,0 +1,162 @@
+#include "scanner/scanner.hpp"
+
+#include <gtest/gtest.h>
+
+#include <string>
+#include <vector>
+
+#include "diagnostics/messages.gen.hpp"
+#include "scanner/utilities.hpp"
+#include "stringutil/util.hpp"
+
+namespace tspp::scanner {
+namespace {
+
+using ast::Kind;
+
+struct ScannedToken {
+  Kind kind;
+  std::string value;
+  friend bool operator==(const ScannedToken&, const ScannedToken&) = default;
+};
+
+struct ReportedError {
+  int32_t code;
+  int32_t start;
+  int32_t length;
+  friend bool operator==(const ReportedError&, const ReportedError&) = default;
+};
+
+struct Scanned {
+  std::vector<ScannedToken> tokens;
+  std::vector<ReportedError> errors;
+};
+
+Scanned scanAll(std::string_view text) {
+  Scanned out;
+  Scanner s;
+  s.setText(text);
+  s.setOnError([&out](const diagnostics::Message& m, int32_t start, int32_t length, std::span<const std::string>) {
+    out.errors.push_back({m.code, start, length});
+  });
+  for (;;) {
+    Kind kind = s.scan();
+    out.tokens.push_back({kind, std::string(s.tokenValue())});
+    if (kind == Kind::EndOfFile) {
+      break;
+    }
+  }
+  return out;
+}
+
+std::string encodeJS(Rune r) {
+  std::string s;
+  stringutil::encodeJSStringRune(s, r);
+  return s;
+}
+
+TEST(Scanner, ScansAndNormalizesAHexLiteral) {
+  Scanned scanned = scanAll("let x = 0x1F;");
+  std::vector<Kind> kinds;
+  for (const auto& t : scanned.tokens) {
+    kinds.push_back(t.kind);
+  }
+  EXPECT_EQ(kinds, (std::vector<Kind>{Kind::LetKeyword, Kind::Identifier, Kind::EqualsToken, Kind::NumericLiteral,
+                                      Kind::SemicolonToken, Kind::EndOfFile}));
+  EXPECT_EQ(scanned.tokens[1].value, "x");
+  EXPECT_EQ(scanned.tokens[3].value, "31");
+  EXPECT_TRUE(scanned.errors.empty());
+}
+
+TEST(Scanner, ScanStringPreservesLoneSurrogates) {
+  Scanner s;
+  s.setText(R"("🦀\ud7ff\ud800\ud801\uD83E\uDD80")");
+  EXPECT_EQ(s.scan(), Kind::StringLiteral);
+  EXPECT_EQ(s.tokenValue(), "🦀" + encodeJS(0xD7FF) + encodeJS(0xD800) + encodeJS(0xD801) + "🦀");
+}
+
+TEST(Scanner, ReportsUnterminatedString) {
+  Scanned scanned = scanAll("'abc\nx");
+  ASSERT_FALSE(scanned.errors.empty());
+  EXPECT_EQ(scanned.errors[0], (ReportedError{diagnostics::Unterminated_string_literal.code, 4, 0}));
+  EXPECT_EQ(scanned.tokens[0], (ScannedToken{Kind::StringLiteral, "abc"}));
+}
+
+TEST(Scanner, NumericSeparatorsAndBigInts) {
+  Scanned scanned = scanAll("1_000 0b1010n 0o17n 1e3 .5");
+  EXPECT_EQ(scanned.tokens[0], (ScannedToken{Kind::NumericLiteral, "1000"}));
+  EXPECT_EQ(scanned.tokens[1], (ScannedToken{Kind::BigIntLiteral, "10n"}));
+  EXPECT_EQ(scanned.tokens[2], (ScannedToken{Kind::BigIntLiteral, "15n"}));
+  EXPECT_EQ(scanned.tokens[3], (ScannedToken{Kind::NumericLiteral, "1000"}));
+  EXPECT_EQ(scanned.tokens[4], (ScannedToken{Kind::NumericLiteral, "0.5"}));
+}
+
+TEST(Scanner, InvalidUtf8IsBinaryFileMarker) {
+  Scanned scanned = scanAll("a \xff b");
+  EXPECT_EQ(scanned.tokens[1].kind, Kind::NonTextFileMarkerTrivia);
+  EXPECT_EQ(scanned.errors[0], (ReportedError{diagnostics::File_appears_to_be_binary.code, 0, 0}));
+}
+
+TEST(Scanner, RecordsCommentDirectives) {
+  Scanner s;
+  s.setText("// @ts-expect-error\nx; /* @ts-ignore */ y;");
+  while (s.scan() != Kind::EndOfFile) {
+  }
+  ASSERT_EQ(s.commentDirectives().size(), 2u);
+  EXPECT_EQ(s.commentDirectives()[0].kind, ast::CommentDirectiveKind::ExpectError);
+  EXPECT_EQ(s.commentDirectives()[1].kind, ast::CommentDirectiveKind::Ignore);
+}
+
+TEST(Scanner, RewindDropsDirectivesScannedAfterMark) {
+  Scanner s;
+  s.setText("a // @ts-ignore\nb");
+  s.scan();
+  ScannerState saved = s.mark();
+  s.scan();
+  EXPECT_EQ(s.commentDirectives().size(), 1u);
+  s.rewind(saved);
+  EXPECT_EQ(s.commentDirectives().size(), 0u);
+}
+
+TEST(Scanner, ReScanSlashTokenValidatesRegularExpressions) {
+  Scanned scanned;
+  Scanner s;
+  s.setText("/(?<alpha>x)\\k<alpah>/gg");
+  s.setOnError([&scanned](const diagnostics::Message& m, int32_t start, int32_t length, std::span<const std::string>) {
+    scanned.errors.push_back({m.code, start, length});
+  });
+  EXPECT_EQ(s.scan(), Kind::SlashToken);
+  EXPECT_EQ(s.reScanSlashToken(true), Kind::RegularExpressionLiteral);
+  EXPECT_EQ(s.tokenValue(), "/(?<alpha>x)\\k<alpah>/gg");
+  std::vector<int32_t> codes;
+  for (const auto& e : scanned.errors) {
+    codes.push_back(e.code);
+  }
+  EXPECT_EQ(codes,
+            (std::vector<int32_t>{diagnostics::Duplicate_regular_expression_flag.code,
+                                  diagnostics::There_is_no_capturing_group_named_0_in_this_regular_expression.code,
+                                  diagnostics::Did_you_mean_0.code}));
+}
+
+TEST(Scanner, TemplateNormalizesCarriageReturns) {
+  Scanned scanned = scanAll("`a\r\nb${");
+  EXPECT_EQ(scanned.tokens[0], (ScannedToken{Kind::TemplateHead, "a\nb"}));
+}
+
+TEST(Utilities, NormalizeJSDocTypeSourceText) {
+  EXPECT_EQ(normalizeJSDocTypeSourceText(" \t* \tFoo"), "Foo");
+  EXPECT_EQ(normalizeJSDocTypeSourceText("Foo\r\n * Bar\r\t* Baz\xE2\x80\xA8 * Qux\xE2\x80\xA9* Quux"),
+            "Foo\nBar\nBaz\nQux\nQuux");
+  EXPECT_EQ(normalizeJSDocTypeSourceText("Foo\r\n *\r\n"), "Foo\n\n");
+  EXPECT_EQ(normalizeJSDocTypeSourceText("Foo\n  Bar"), "Foo\nBar");
+  EXPECT_EQ(normalizeJSDocTypeSourceText("**Foo"), "*Foo");
+}
+
+TEST(Utilities, SkipTriviaSkipsCommentsAndConflictMarkers) {
+  EXPECT_EQ(skipTrivia("  /* c */ // d\n x", 0), 16);
+  EXPECT_EQ(skipTrivia("<<<<<<< HEAD\nx", 0), 13);
+  EXPECT_EQ(skipTrivia("abc", -1), -1);
+}
+
+}  // namespace
+}  // namespace tspp::scanner

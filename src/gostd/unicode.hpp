@@ -11,6 +11,13 @@ namespace unicode {
 // Go unicode.IsSpace: Latin-1 spacing characters plus the Unicode White_Space property.
 bool isSpace(Rune r);
 
+// Go unicode.ToLower and unicode.ToUpper (simple case mapping, from Go's CaseRanges table).
+Rune toLower(Rune r);
+Rune toUpper(Rune r);
+
+// Go unicode.SimpleFold: the next rune in r's case-folding orbit (wrapping), or r if it has none.
+Rune simpleFold(Rune r);
+
 }  // namespace unicode
 
 namespace utf16 {

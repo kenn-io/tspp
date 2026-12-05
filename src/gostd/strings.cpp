@@ -1,5 +1,8 @@
 #include "gostd/strings.hpp"
 
+#include <utility>
+
+#include "gostd/unicode.hpp"
 #include "gostd/utf8.hpp"
 
 namespace tspp::gostd::strings {
@@ -29,6 +32,40 @@ std::string toValidUTF8(std::string_view s, std::string_view replacement) {
     s.remove_prefix(static_cast<size_t>(size));
   }
   return out;
+}
+
+bool equalFold(std::string_view s, std::string_view t) {
+  while (!s.empty() && !t.empty()) {
+    auto [sr, sSize] = utf8::decodeRuneInString(s);
+    auto [tr, tSize] = utf8::decodeRuneInString(t);
+    s.remove_prefix(static_cast<size_t>(sSize));
+    t.remove_prefix(static_cast<size_t>(tSize));
+    if (tr == sr) {
+      continue;
+    }
+    // Make sr < tr to simplify what follows.
+    if (tr < sr) {
+      std::swap(tr, sr);
+    }
+    // Fast check for ASCII.
+    if (tr < utf8::runeSelf) {
+      if ('A' <= sr && sr <= 'Z' && tr == sr + 'a' - 'A') {
+        continue;
+      }
+      return false;
+    }
+    // General case: SimpleFold(x) returns the next equivalent rune > x or wraps around to smaller values.
+    Rune r = unicode::simpleFold(sr);
+    while (r != sr && r < tr) {
+      r = unicode::simpleFold(r);
+    }
+    if (r == tr) {
+      continue;
+    }
+    return false;
+  }
+  // One string is empty. Are both?
+  return s.size() == t.size();
 }
 
 }  // namespace tspp::gostd::strings

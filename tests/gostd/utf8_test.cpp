@@ -41,3 +41,46 @@ TEST(AppendRune, EncodesValidRunesAndReplacesInvalidOnes) {
 
 }  // namespace
 }  // namespace tspp::gostd::utf8
+
+#include "gostd/unicode.hpp"
+
+namespace tspp::gostd::unicode {
+namespace {
+
+TEST(CaseMapping, MatchesGoSimpleCaseMapping) {
+  EXPECT_EQ(toLower('A'), 'a');
+  EXPECT_EQ(toLower(0x00C9), 0x00E9);  // É -> é
+  EXPECT_EQ(toLower(0x0130), 0x0069);  // İ -> i
+  EXPECT_EQ(toLower(0x0100), 0x0101);  // Upper-Lower sequence, even offset
+  EXPECT_EQ(toLower(0x0101), 0x0101);
+  EXPECT_EQ(toUpper(0x0101), 0x0100);
+  EXPECT_EQ(toLower(0x1F980), 0x1F980);  // no mapping
+  EXPECT_EQ(toUpper(0x00DF), 0x00DF);    // Go leaves ß unmapped
+}
+
+}  // namespace
+}  // namespace tspp::gostd::unicode
+
+#include "gostd/strings.hpp"
+
+namespace tspp::gostd {
+namespace {
+
+TEST(SimpleFold, WalksTheFoldOrbit) {
+  EXPECT_EQ(unicode::simpleFold('A'), 'a');
+  EXPECT_EQ(unicode::simpleFold('a'), 'A');
+  EXPECT_EQ(unicode::simpleFold('K'), 'k');
+  EXPECT_EQ(unicode::simpleFold('k'), 0x212A);  // Kelvin sign
+  EXPECT_EQ(unicode::simpleFold(0x212A), 'K');
+  EXPECT_EQ(unicode::simpleFold('1'), '1');
+}
+
+TEST(EqualFold, UsesUnicodeFolding) {
+  EXPECT_TRUE(strings::equalFold("Go", "GO"));
+  EXPECT_TRUE(strings::equalFold("k", "\xE2\x84\xAA"));  // Kelvin sign
+  EXPECT_FALSE(strings::equalFold("ab", "abc"));
+  EXPECT_FALSE(strings::equalFold("a", "b"));
+}
+
+}  // namespace
+}  // namespace tspp::gostd

@@ -10,4 +10,7 @@ namespace tspp::gostd::strings {
 // Go strings.ToValidUTF8: each run of invalid UTF-8 bytes becomes one copy of replacement.
 std::string toValidUTF8(std::string_view s, std::string_view replacement);
 
+// Go strings.EqualFold: equal under simple Unicode case folding.
+bool equalFold(std::string_view s, std::string_view t);
+
 }  // namespace tspp::gostd::strings

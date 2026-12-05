@@ -9,6 +9,7 @@ for generator in tools/gen/*.ts; do
   [[ $(basename "$generator") == common.ts ]] && continue
   node "$generator" "$out"
 done
+(cd ts-ref/tsc && GOWORK=off GOTOOLCHAIN=auto go run ../../tools/gen/gounicode/main.go "$out")
 status=0
 while IFS= read -r -d '' generated; do
   relative=${generated#"$out"/}
