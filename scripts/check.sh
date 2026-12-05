@@ -18,7 +18,7 @@ for preset in dev gcc; do
   ctest --test-dir "build/$preset" --output-on-failure -j "$(nproc)"
 done
 
-mapfile -t sources < <(git ls-files 'src/*.cpp' 'src/*.hpp' 'tests/*.cpp' 'tests/*.hpp' 'tools/*.cpp' 'bench/*.cpp')
+mapfile -t sources < <(git ls-files 'src/*.cpp' 'src/*.hpp' 'tests/*.cpp' 'tests/*.hpp' 'tools/*.cpp' 'bench/*.cpp' | grep -v '\.gen\.')
 if ((${#sources[@]})); then
   uvx --from 'clang-format==21.*' clang-format --dry-run --Werror "${sources[@]}"
 fi

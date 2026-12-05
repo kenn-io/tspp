@@ -7,3 +7,5 @@ tspp_add_test(core_test SOURCES core/core_test.cpp core/text_test.cpp core/flags
 tspp_add_test(gostd_test SOURCES gostd/utf8_test.cpp DEPS tspp_gostd)
 tspp_add_test(stringutil_test SOURCES stringutil/util_test.cpp DEPS tspp_stringutil)
 tspp_add_test(jsnum_test SOURCES jsnum/string_test.cpp jsnum/pseudobigint_test.cpp DEPS tspp_jsnum)
+tspp_add_test(ast_test SOURCES ast/kind_test.cpp DEPS tspp_ast)
+tspp_add_test(diagnostics_test SOURCES diagnostics/format_test.cpp DEPS tspp_diagnostics)
