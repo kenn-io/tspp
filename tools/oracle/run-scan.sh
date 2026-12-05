@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Compares tspp's scanner with tsgo's on every compiler and conformance test file, in both trivia modes, with
-# rescans of '/', '}' and '>' tokens. Prints the first difference in each differing batch of 64 files and exits 1
+# Compares tspp's scanner with tsgo's on every compiler and conformance test file: Scan in both trivia modes with
+# rescans of '/', '}' and '>' tokens, and the JSX and JSDoc scanning entry points over the whole text. Prints the first difference in each differing batch of 64 files and exits 1
 # if any batch differs.
 #
 # Usage: tools/oracle/run-scan.sh [--build <dir>] [file-list]
@@ -32,7 +32,7 @@ compare_batch() {
   local batch=$1 mode line
   local -a files modeArgs
   mapfile -t files <"$batch"
-  for mode in "--rescan" "--trivia --rescan"; do
+  for mode in "--rescan" "--trivia --rescan" "--entry=jsx" "--entry=jsdoc" "--entry=jsdoc-text"; do
     read -ra modeArgs <<<"$mode"
     # Stream both dumps into cmp: token dumps of large minified files run to gigabytes.
     if cmp -s <("$oracle" "${modeArgs[@]}" "${files[@]}") <("$dump" tokens "${modeArgs[@]}" "${files[@]}"); then
@@ -54,7 +54,7 @@ total=$(wc -l <"$work/files")
 mismatched=$(grep -c '^MISMATCH' "$work/report" || true)
 head -40 "$work/report"
 if [[ $mismatched -eq 0 ]]; then
-  echo "scan: all $total files identical in both trivia modes"
+  echo "scan: all $total files identical in all scanning modes"
 else
   echo "scan: $mismatched (batch, mode) pairs differ among $total files"
   exit 1

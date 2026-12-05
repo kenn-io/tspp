@@ -1,9 +1,24 @@
 // tspp-dump: prints tspp's intermediate results in the formats the Go oracles in tools/oracle print, so the two
 // can be compared byte for byte.
 //
-//   tspp-dump tokens [--trivia] [--rescan] <file>...   (see tools/oracle/scan/main.go for the format)
+//   tspp-dump tokens [--trivia] [--rescan] [--entry=scan|jsx|jsdoc|jsdoc-text] <file>...
+//                                   (see tools/oracle/scan/main.go for the format)
+//   tspp-dump scan-tree <dir> [--threads N]           scan every TypeScript/JavaScript file under dir in parallel
+//                                                      and print files, bytes, tokens and seconds
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <tbb/combinable.h>
+#include <tbb/global_control.h>
+#include <tbb/parallel_for_each.h>
+#include <tbb/task_arena.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <span>
@@ -47,12 +62,15 @@ bool readFile(const std::string& path, std::string& out) {
 int dumpTokens(std::span<char*> args) {
   bool trivia = false;
   bool rescan = false;
+  std::string_view entry = "scan";
   std::vector<std::string> files;
   for (std::string_view arg : args) {
     if (arg == "--trivia") {
       trivia = true;
     } else if (arg == "--rescan") {
       rescan = true;
+    } else if (arg.starts_with("--entry=")) {
+      entry = arg.substr(8);
     } else {
       files.emplace_back(arg);
     }
@@ -102,7 +120,16 @@ int dumpTokens(std::span<char*> args) {
           .append("\n");
     };
     for (;;) {
-      Kind kind = s.scan();
+      Kind kind;
+      if (entry == "jsx") {
+        kind = s.scanJsxToken();
+      } else if (entry == "jsdoc") {
+        kind = s.scanJSDocToken();
+      } else if (entry == "jsdoc-text") {
+        kind = s.scanJSDocCommentTextToken(false);
+      } else {
+        kind = s.scan();
+      }
       print("");
       if (rescan) {
         if (kind == Kind::SlashToken || kind == Kind::SlashEqualsToken) {
@@ -140,6 +167,100 @@ int dumpTokens(std::span<char*> args) {
   return 0;
 }
 
+bool isSourceFile(const std::filesystem::path& path) {
+  static constexpr std::string_view extensions[] = {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"};
+  std::string ext = path.extension().string();
+  for (std::string_view e : extensions) {
+    if (ext == e) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// A read-only memory mapping of a whole file; empty if the file cannot be mapped.
+class MappedFile {
+ public:
+  explicit MappedFile(const std::string& path) {
+    int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) {
+      return;
+    }
+    struct stat st{};
+    if (::fstat(fd, &st) == 0 && st.st_size > 0) {
+      void* p = ::mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+      if (p != MAP_FAILED) {
+        data_ = static_cast<const char*>(p);
+        size_ = static_cast<size_t>(st.st_size);
+      }
+    }
+    ::close(fd);
+  }
+  MappedFile(const MappedFile&) = delete;
+  MappedFile& operator=(const MappedFile&) = delete;
+  ~MappedFile() {
+    if (data_ != nullptr) {
+      ::munmap(const_cast<char*>(data_), size_);
+    }
+  }
+  std::string_view text() const { return {data_, size_}; }
+
+ private:
+  const char* data_ = nullptr;
+  size_t size_ = 0;
+};
+
+int scanTree(std::span<char*> args) {
+  std::string dir;
+  int threads = static_cast<int>(tbb::this_task_arena::max_concurrency());
+  for (size_t i = 0; i < args.size(); ++i) {
+    std::string_view arg = args[i];
+    if (arg == "--threads" && i + 1 < args.size()) {
+      threads = std::stoi(args[++i]);
+    } else {
+      dir = arg;
+    }
+  }
+  std::vector<std::string> files;
+  for (const auto& entry :
+       std::filesystem::recursive_directory_iterator(dir, std::filesystem::directory_options::skip_permission_denied)) {
+    if (entry.is_regular_file() && isSourceFile(entry.path())) {
+      files.push_back(entry.path().string());
+    }
+  }
+  struct Totals {
+    uint64_t bytes = 0;
+    uint64_t tokens = 0;
+  };
+  tbb::combinable<Totals> totals;
+  tbb::global_control limit(tbb::global_control::max_allowed_parallelism, static_cast<size_t>(threads));
+  tbb::task_arena arena(threads);
+  auto start = std::chrono::steady_clock::now();
+  arena.execute([&] {
+    tbb::parallel_for_each(files.begin(), files.end(), [&totals](const std::string& file) {
+      MappedFile mapped(file);
+      tspp::scanner::Scanner s;
+      s.setText(mapped.text());
+      if (file.ends_with("x")) {
+        s.setLanguageVariant(tspp::core::LanguageVariant::JSX);
+      }
+      uint64_t tokens = 0;
+      while (s.scan() != Kind::EndOfFile) {
+        tokens++;
+      }
+      Totals& t = totals.local();
+      t.bytes += mapped.text().size();
+      t.tokens += tokens;
+    });
+  });
+  double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  Totals sum = totals.combine([](Totals a, Totals b) { return Totals{a.bytes + b.bytes, a.tokens + b.tokens}; });
+  std::printf("files %zu bytes %llu tokens %llu threads %d seconds %.3f MB/s %.1f\n", files.size(),
+              static_cast<unsigned long long>(sum.bytes), static_cast<unsigned long long>(sum.tokens), threads, seconds,
+              static_cast<double>(sum.bytes) / 1e6 / seconds);
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -147,6 +268,9 @@ int main(int argc, char** argv) {
   if (args.size() >= 2 && std::string_view(args[1]) == "tokens") {
     return dumpTokens(args.subspan(2));
   }
-  std::fprintf(stderr, "usage: tspp-dump tokens [--trivia] [--rescan] <file>...\n");
+  if (args.size() >= 3 && std::string_view(args[1]) == "scan-tree") {
+    return scanTree(args.subspan(2));
+  }
+  std::fprintf(stderr, "usage: tspp-dump tokens [--trivia] [--rescan] <file>... | scan-tree <dir> [--threads N]\n");
   return 2;
 }

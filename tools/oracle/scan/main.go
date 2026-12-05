@@ -1,12 +1,14 @@
 // Command tspp-oracle-scan prints tsgo's scanner output for each file, in the format tspp-dump tokens prints.
 // scripts/ts-ref.sh go-build scan builds it inside ts-ref/ (it imports tsgo's internal packages).
 //
-// Usage: tspp-oracle-scan [--trivia] [--rescan] <file>...
+// Usage: tspp-oracle-scan [--trivia] [--rescan] [--entry=scan|jsx|jsdoc|jsdoc-text] <file>...
 //
 // For each file: "# <path>", then per token "<Kind> <fullStart> <start> <end> <flags-hex> <value>", and per scan
 // error "! <code> <start> <length> <message>". With --rescan, after each '/', '/=', '}' and '>' token the scanner
 // also rescans it as a regular expression (with errors), template continuation, or compound '>' token, prints the
-// result prefixed with "R ", and rewinds.
+// result prefixed with "R ", and rewinds. --entry picks the scanning function called in the loop: Scan (default),
+// ScanJsxToken, ScanJSDocToken or ScanJSDocCommentTextToken(false), so the oracle also covers the JSX and JSDoc
+// scanners over arbitrary text.
 package main
 
 import (
@@ -37,6 +39,7 @@ func escape(s string) string {
 func main() {
 	trivia := false
 	rescan := false
+	entry := "scan"
 	var files []string
 	for _, arg := range os.Args[1:] {
 		switch arg {
@@ -44,6 +47,8 @@ func main() {
 			trivia = true
 		case "--rescan":
 			rescan = true
+		case "--entry=scan", "--entry=jsx", "--entry=jsdoc", "--entry=jsdoc-text":
+			entry = strings.TrimPrefix(arg, "--entry=")
 		default:
 			files = append(files, arg)
 		}
@@ -71,7 +76,17 @@ func main() {
 				s.TokenEnd(), int32(s.TokenFlags()), escape(s.TokenValue()))
 		}
 		for {
-			kind := s.Scan()
+			var kind ast.Kind
+			switch entry {
+			case "jsx":
+				kind = s.ScanJsxToken()
+			case "jsdoc":
+				kind = s.ScanJSDocToken()
+			case "jsdoc-text":
+				kind = s.ScanJSDocCommentTextToken(false)
+			default:
+				kind = s.Scan()
+			}
 			print("")
 			if rescan {
 				switch kind {
