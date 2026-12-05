@@ -29,27 +29,21 @@ fi
 split -l 64 "$work/files" "$work/batch."
 
 compare_batch() {
-  local batch=$1 mode
+  local batch=$1 mode line
   local -a files modeArgs
   mapfile -t files <"$batch"
   for mode in "--rescan" "--trivia --rescan"; do
     read -ra modeArgs <<<"$mode"
-    "$oracle" "${modeArgs[@]}" "${files[@]}" >"$batch.go"
-    "$dump" tokens "${modeArgs[@]}" "${files[@]}" >"$batch.cpp"
-    if ! cmp -s "$batch.go" "$batch.cpp"; then
-      # Name each differing file once, with its first differing line from each side.
-      awk -v cpp="$batch.cpp" -v mode="$mode" '
-        BEGIN { while ((getline line < cpp) > 0) c[++n] = line }
-        { g[NR] = $0 }
-        END {
-          for (i = 1; i <= (NR > n ? NR : n); i++) {
-            if (g[i] ~ /^# /) file = substr(g[i], 3)
-            if (g[i] != c[i]) { print "MISMATCH " mode " " file "\n  go:  " g[i] "\n  cpp: " c[i]; exit }
-          }
-        }' "$batch.go"
+    # Stream both dumps into cmp: token dumps of large minified files run to gigabytes.
+    if cmp -s <("$oracle" "${modeArgs[@]}" "${files[@]}") <("$dump" tokens "${modeArgs[@]}" "${files[@]}"); then
+      continue
     fi
-    # Token dumps of large inputs are many gigabytes in total; keep only one batch's at a time.
-    rm -f "$batch.go" "$batch.cpp"
+    # Rerun to report the file and first differing line.
+    line=$(cmp <("$oracle" "${modeArgs[@]}" "${files[@]}") <("$dump" tokens "${modeArgs[@]}" "${files[@]}") |
+      awk '{print $NF}')
+    echo "MISMATCH $mode $("$oracle" "${modeArgs[@]}" "${files[@]}" | head -n "$line" | grep '^# ' | tail -1)"
+    echo "  go:  $("$oracle" "${modeArgs[@]}" "${files[@]}" | sed -n "${line}p")"
+    echo "  cpp: $("$dump" tokens "${modeArgs[@]}" "${files[@]}" | sed -n "${line}p")"
   done
 }
 export -f compare_batch
