@@ -1,0 +1,9 @@
+{
+  "name": "tspp-bench",
+  "private": true,
+  "devDependencies": {
+    "typescript": "7.1.0-beta",
+    "tsrs": "7.1.0-beta.tsrs9",
+    "tsc-rs": "0.8.0"
+  }
+}
