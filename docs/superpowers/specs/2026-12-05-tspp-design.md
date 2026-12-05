@@ -82,7 +82,8 @@ Source tree (one directory and namespace per Go package where a Go package exist
 
 | Directory | Namespace | Role | Go source |
 | --- | --- | --- | --- |
-| `src/core` | `tspp::core` | arenas, ids, text ranges, small utilities, platform module | core, collections, tspath, stringutil, jsnum |
+| `src/core` | `tspp::core` | arenas, ids, text ranges, small utilities, platform module | core, collections |
+| `src/stringutil`, `src/jsnum`, `src/tspath` | same | text helpers, JavaScript number semantics, paths | stringutil, jsnum, tspath |
 | `src/diagnostics` | `tspp::diagnostics` | generated message table, diagnostic records, writer | diagnostics, diagnosticwriter |
 | `src/ast` | `tspp::ast` | node kinds, node layout, factories, visitors (mostly generated) | ast |
 | `src/scanner`, `src/parser`, `src/binder` | same | ported, run per file | scanner, parser, binder |
