@@ -4,6 +4,7 @@
 // per-node member dumpers are generated from tsgo's schema into astdump.gen.cpp, as the oracle's are.
 
 #include <cstdint>
+#include <cstdio>
 #include <span>
 #include <string>
 #include <string_view>
@@ -14,7 +15,14 @@ namespace tspp::dump {
 
 class AstDumper {
  public:
-  AstDumper(std::string& out, ast::SourceFile* file) : out_(out), file_(file) {}
+  // Writes to out through a bounded buffer, as the oracle writes through bufio: a deeply nested unit's dump can be
+  // far larger than the memory its tree takes.
+  AstDumper(std::FILE* out, ast::SourceFile* file) : out_(out), file_(file) {}
+  ~AstDumper() { flush(); }
+  AstDumper(const AstDumper&) = delete;
+  AstDumper& operator=(const AstDumper&) = delete;
+
+  void flush();
 
   void str(std::string_view name, std::string_view v);
   void boolean(std::string_view name, bool v);
@@ -34,7 +42,10 @@ class AstDumper {
   void diagnostics(std::string_view prefix, std::span<const ast::DiagnosticPtr> diags);
   void references(std::string_view prefix, std::span<const ast::FileReference> refs);
 
-  std::string& out_;
+  static constexpr size_t bufferLimit = size_t{1} << 20;
+
+  std::FILE* out_;
+  std::string buffer_;
   ast::SourceFile* file_;
   int depth_ = 0;
 };

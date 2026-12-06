@@ -483,12 +483,14 @@ function emitUpdate(lines: string[], node: NodeType) {
 // Go's generateVisitEachChild.
 function visitEachChildBody(node: NodeType): string[] {
   if (node.handWrittenVisitor) return [`return visitEachChild${node.name}(self, v);`];
+  // C++ leaves the evaluation order of call arguments unspecified, so each child is visited into a local first, in
+  // schema order, as Go visits them left to right.
   const body: string[] = [];
   const args = updateMembers(node).map((m: MemberInfo) => {
     const access = `self->${fieldName(m)}`;
     if (!m.isChild()) return access;
+    const local = `${paramName(m)}_`;
     if (m.type.kind === "list" && m.type.listKind === "raw") {
-      const local = paramName(m);
       body.push(`auto ${local} = v.sameMapNodes(${access});`);
       return local;
     }
@@ -501,7 +503,8 @@ function visitEachChildBody(node: NodeType): string[] {
     const hooked = new Set(["visitNode", "visitNodes", "visitModifiers", "visitEmbeddedStatement"]);
     const visit = hooked.has(goVisit) ? `${goVisit}Hooked` : goVisit;
     const result = `v.${visit}(${access})`;
-    return m.optional ? result : `requiredChild(${access}, ${result})`;
+    body.push(`auto ${local} = ${m.optional ? result : `requiredChild(${access}, ${result})`};`);
+    return local;
   });
   body.push(`return v.factory->update${node.name}(${["self", ...args].join(", ")});`);
   return body;

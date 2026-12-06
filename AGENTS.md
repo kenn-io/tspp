@@ -48,6 +48,10 @@ Performance claims need a benchmark run on the release preset, recorded in `docs
 - Merges are squash merges only. The PR title becomes the commit subject and the PR description becomes the commit
   body, so write the description as the commit message: what changed, why, the evidence, and the limits.
 - `main` requires linear history and rejects force pushes.
+- roborev reviews every PR head and posts a "roborev: Combined Review (<sha>)" comment (read it with
+  `gh pr view <n> --json comments`). Do not merge until that comment exists for the current head. Weigh every finding:
+  fix it, or decline it with a one-line reason in the PR description. A finding that asks tspp to differ from tsgo is
+  declined when tsgo behaves the same way; the oracles define correct behavior.
 
 ## Shared machine
 
