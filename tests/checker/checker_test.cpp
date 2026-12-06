@@ -197,10 +197,10 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
             (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
 
   // A file containing an unported statement records it so the conformance runner never treats it as passing.
-  auto unported = compileFiles({{"/.src/v.ts", "class C {}\n"}}, {}, nullptr, nullptr,
+  auto unported = compileFiles({{"/.src/v.ts", "for (const x of [1]) {}\n"}}, {}, nullptr, nullptr,
                                tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
-  EXPECT_EQ(unported->unported, (std::vector<std::string>{"checkClassDeclaration"}));
+  EXPECT_EQ(unported->unported, (std::vector<std::string>{"checkForOfStatement"}));
 }
 
 TEST(Checker, ResolvesNamesWithSpellingSuggestionsLibHintsAndBlockScopeTDZ) {
@@ -855,6 +855,51 @@ TEST(Checker, ChecksTypeQueriesAssertionsConstAssertionsAndSatisfies) {
           "/.src/queries.ts:2322:Type 'string' is not assignable to type 'number'.",
           "/.src/queries.ts:2353:Object literal may only specify known properties, and 'extra' does not exist in type "
           "'{ a: number; }'.",
+      }));
+}
+
+// Verified against pinned tsgo (--strict --target es2015).
+TEST(Checker, ChecksClassesInheritanceAccessibilityAndInitialization) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2015"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "abstract class Shape {\n"
+                               "  abstract area(): number;\n"
+                               "  protected name = \"shape\";\n"
+                               "  private secret = 1;\n"
+                               "  static count = 0;\n"
+                               "}\n"
+                               "class Square extends Shape {\n"
+                               "  side: number;\n"
+                               "  area() { return this.side * this.side; }\n"
+                               "  describe() { return this.name; }\n"
+                               "}\n"
+                               "class Circle extends Shape {}\n"
+                               "const s = new Square();\n"
+                               "s.secret;\n"
+                               "s.name;\n"
+                               "s.count;\n"
+                               "interface HasId { id: number; }\n"
+                               "class Thing implements HasId { id = \"x\"; }\n"
+                               "class Counter {\n"
+                               "  static a = Counter.b;\n"
+                               "  static b = 1;\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:2564:Property 'side' has no initializer and is not definitely assigned in the constructor.",
+          "/.src/a.ts:2515:Non-abstract class 'Circle' does not implement inherited abstract member area from class "
+          "'Shape'.",
+          "/.src/a.ts:2341:Property 'secret' is private and only accessible within class 'Shape'.",
+          "/.src/a.ts:2445:Property 'name' is protected and only accessible within class 'Shape' and its subclasses.",
+          "/.src/a.ts:2576:Property 'count' does not exist on type 'Square'. Did you mean to access the static member "
+          "'Square.count' instead?",
+          "/.src/a.ts:2416:Property 'id' in type 'Thing' is not assignable to the same property in base type 'HasId'.\n"
+          "  Type 'string' is not assignable to type 'number'.",
+          "/.src/a.ts:2729:Property 'b' is used before its initialization.",
       }));
 }
 

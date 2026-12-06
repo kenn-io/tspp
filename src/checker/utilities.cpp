@@ -1250,6 +1250,18 @@ bool isInRightSideOfImportOrExportAssignment(ast::Node* node) {
          (node->parent->kind == ast::Kind::ExportAssignment && node->parent->expression() == node);
 }
 
+ast::Node* getContainingObjectLiteral(ast::Node* f) {
+  if ((f->kind == ast::Kind::MethodDeclaration || f->kind == ast::Kind::GetAccessor ||
+       f->kind == ast::Kind::SetAccessor) &&
+      f->parent->kind == ast::Kind::ObjectLiteralExpression) {
+    return f->parent;
+  }
+  if (f->kind == ast::Kind::FunctionExpression && f->parent->kind == ast::Kind::PropertyAssignment) {
+    return f->parent->parent;
+  }
+  return nullptr;
+}
+
 ast::Node* getDeclarationContainer(ast::Node* node) {
   ast::Node* found = ast::findAncestor(ast::getRootDeclaration(node), [](ast::Node* n) {
     switch (n->kind) {

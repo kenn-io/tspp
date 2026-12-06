@@ -348,7 +348,8 @@ struct TypePrinter {
         }
       }
       if (!results.empty()) {
-        std::ranges::sort(results, [this](const auto& a, const auto& b) { return c->compareSymbols(a.first, b.first) < 0; });
+        std::ranges::sort(results,
+                          [this](const auto& a, const auto& b) { return c->compareSymbols(a.first, b.first) < 0; });
         return std::string(results[0].second);
       }
     }
@@ -425,7 +426,8 @@ struct TypePrinter {
       ast::SourceFile* file = ast::getSourceFileOfNode(paramDecl);
       ast::Node* typeNode = paramDecl->type();
       if (file != nullptr && typeNode->pos() >= 0 &&
-          file->text.substr(static_cast<size_t>(typeNode->pos()), static_cast<size_t>(typeNode->end() - typeNode->pos()))
+          file->text
+                  .substr(static_cast<size_t>(typeNode->pos()), static_cast<size_t>(typeNode->end() - typeNode->pos()))
                   .find('\'') != std::string_view::npos) {
         c->recordNotPorted("typeToString:reuseExistingTypeNode");
       }
@@ -787,7 +789,8 @@ struct TypePrinter {
         c->recordNotPorted("typeToString.tuple");
         return {"?", PrintedKind::Atomic};
       }
-      if (!c->getTypeArguments(ty).empty()) {
+      // A reference's `this` type argument is never printed; its other type arguments are not ported.
+      if (!ty->target()->asInterfaceType()->typeParameters().empty()) {
         c->recordNotPorted("typeToString.genericReference");
       }
       if (ty->symbol != nullptr) {

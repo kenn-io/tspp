@@ -278,7 +278,6 @@ std::string getPropertyNameForPropertyNameNodeLocal(ast::Node* name) {
   }
 }
 
-
 }  // namespace
 
 std::vector<ast::DiagnosticPtr> Checker::getDiagnostics(ast::SourceFile* sourceFile) {
@@ -2827,7 +2826,8 @@ Type* Checker::getBaseConstructorTypeOfClass(Type* t) {
     resolveStructuredTypeMembers(baseConstructorType);
   }
   if (!popTypeResolution()) {
-    error(t->symbol->valueDeclaration(), diagnostics::X_0_is_referenced_directly_or_indirectly_in_its_own_base_expression,
+    error(t->symbol->valueDeclaration(),
+          diagnostics::X_0_is_referenced_directly_or_indirectly_in_its_own_base_expression,
           {symbolToString(t->symbol)});
     if (data->resolvedBaseConstructorType == nullptr) {
       data->resolvedBaseConstructorType = errorType_;
@@ -3960,6 +3960,44 @@ IndexInfo* Checker::getApplicableIndexInfoForName(Type* t, std::string_view name
   return findApplicableIndexInfo(indexInfos, getStringLiteralType(name));
 }
 
+Type* Checker::getThisTypeOfObjectLiteralFromContextualType(ast::Node* containingLiteral, Type* contextualType) {
+  ast::Node* literal = containingLiteral;
+  Type* t = contextualType;
+  while (t != nullptr) {
+    Type* thisType = getThisTypeFromContextualType(t);
+    if (thisType != nullptr) {
+      return thisType;
+    }
+    if (literal->parent->kind != ast::Kind::PropertyAssignment) {
+      break;
+    }
+    literal = literal->parent->parent;
+    t = getApparentTypeOfContextualType(literal, ContextFlags::None);
+  }
+  return nullptr;
+}
+
+Type* Checker::getThisTypeFromContextualType(Type* t) {
+  return mapType(t, [this](Type* t) -> Type* {
+    if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+      for (Type* member : t->asIntersectionType()->types) {
+        if (Type* typeArg = getThisTypeArgument(member); typeArg != nullptr) {
+          return typeArg;
+        }
+      }
+      return nullptr;
+    }
+    return getThisTypeArgument(t);
+  });
+}
+
+Type* Checker::getThisTypeArgument(Type* t) {
+  if (core::hasFlag(t->objectFlags, ObjectFlags::Reference) && t->asTypeReference()->target == globalThisType_) {
+    return getTypeArguments(t)[0];
+  }
+  return nullptr;
+}
+
 std::vector<IndexInfo*> Checker::getApplicableIndexInfos(Type* t, Type* keyType) {
   std::vector<IndexInfo*> result;
   for (IndexInfo* info : getIndexInfosOfType(t)) {
@@ -4359,7 +4397,8 @@ void Checker::resolveBaseTypesOfClass(Type* t) {
     ast::DiagnosticPtr diagnostic = elaborateNeverIntersection(nullptr, errorNode, baseType);
     diagnostic = newDiagnosticChainForNode(
         diagnostic, errorNode,
-        diagnostics::Base_constructor_return_type_0_is_not_an_object_type_or_intersection_of_object_types_with_statically_known_members,
+        diagnostics::
+            Base_constructor_return_type_0_is_not_an_object_type_or_intersection_of_object_types_with_statically_known_members,
         {typeToString(reducedBaseType)});
     addDiagnostic(diagnostic);
     return;
@@ -4380,9 +4419,8 @@ ast::Node* getBaseTypeNodeOfClass(Type* t) {
   return nullptr;
 }
 
-std::vector<Signature*> Checker::getInstantiatedConstructorsForTypeArguments(Type* t,
-                                                                            std::span<ast::Node* const> typeArgumentNodes,
-                                                                            ast::Node* location) {
+std::vector<Signature*> Checker::getInstantiatedConstructorsForTypeArguments(
+    Type* t, std::span<ast::Node* const> typeArgumentNodes, ast::Node* location) {
   std::vector<Signature*> signatures = getConstructorsForTypeArguments(t, typeArgumentNodes, location);
   for (Signature* sig : signatures) {
     if (!sig->typeParameters().empty()) {
@@ -4394,8 +4432,7 @@ std::vector<Signature*> Checker::getInstantiatedConstructorsForTypeArguments(Typ
   return signatures;
 }
 
-std::vector<Signature*> Checker::getConstructorsForTypeArguments(Type* t,
-                                                                 std::span<ast::Node* const> typeArgumentNodes,
+std::vector<Signature*> Checker::getConstructorsForTypeArguments(Type* t, std::span<ast::Node* const> typeArgumentNodes,
                                                                  ast::Node* /*location*/) {
   size_t typeArgCount = typeArgumentNodes.size();
   std::vector<Signature*> result;
@@ -4601,11 +4638,8 @@ std::span<Signature* const> Checker::getSignaturesOfSymbol(ast::Symbol* symbol) 
         continue;
       }
     }
-    if (ast::isInJSFile(decl) && decl->functionLikeData() != nullptr &&
-        decl->functionLikeData()->fullSignature != nullptr) {
-      recordNotPorted("getSignatureOfFullSignatureType");
-    }
-    result.push_back(getSignatureFromDeclaration(decl));
+    Signature* signature = getSignatureOfFullSignatureType(decl);
+    result.push_back(signature != nullptr ? signature : getSignatureFromDeclaration(decl));
   }
   return arena_.copyArray<Signature*>(result);
 }
@@ -4785,6 +4819,16 @@ Type* Checker::getReturnTypeFromAnnotation(ast::Node* declaration) {
   if (ast::isInJSFile(declaration) && declaration->functionLikeData() != nullptr &&
       declaration->functionLikeData()->fullSignature != nullptr) {
     recordNotPorted("getReturnTypeOfFullSignature");
+  }
+  return nullptr;
+}
+
+Signature* Checker::getSignatureOfFullSignatureType(ast::Node* node) {
+  if (ast::isInJSFile(node) &&
+      (ast::isFunctionDeclaration(node) || ast::isMethodDeclaration(node) ||
+       ast::isFunctionExpressionOrArrowFunction(node)) &&
+      node->functionLikeData()->fullSignature != nullptr) {
+    recordNotPorted("getSignatureOfFullSignatureType");
   }
   return nullptr;
 }
@@ -5190,8 +5234,10 @@ Type* Checker::getApparentType(Type* t) {
 Type* Checker::getApparentTypeWorker(Type* t) {
   Type* originalType = t;
   if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
-    recordNotPorted("getApparentType:instantiable");
-    return errorType_;
+    t = getBaseConstraintOfType(t);
+    if (t == nullptr) {
+      t = unknownType_;
+    }
   }
   if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
     recordNotPorted("getApparentTypeOfMappedType");

@@ -1210,7 +1210,20 @@ bool Checker::isUsedInFunctionOrInstanceProperty(ast::Node* usage, ast::Node* de
                  }
                  if (ast::isPropertyDeclaration(declaration) &&
                      ast::getContainingClass(usage) == ast::getContainingClass(declaration)) {
-                   recordNotPorted("isPropertyInitializedInStaticBlocks");
+                   ast::Node* propName = declaration->name();
+                   if (ast::isIdentifier(propName) || ast::isPrivateIdentifier(propName)) {
+                     Type* t = getTypeOfSymbol(getSymbolOfDeclaration(declaration));
+                     std::vector<ast::Node*> staticBlocks;
+                     for (ast::Node* member : declaration->parent->members()) {
+                       if (ast::isClassStaticBlockDeclaration(member)) {
+                         staticBlocks.push_back(member);
+                       }
+                     }
+                     if (isPropertyInitializedInStaticBlocks(propName, t, staticBlocks, declaration->parent->pos(),
+                                                             current->pos())) {
+                       return ast::FindAncestorResult::True;
+                     }
+                   }
                  }
                } else {
                  bool isDeclarationInstanceProperty =
@@ -2699,13 +2712,13 @@ void Checker::checkClassDeclaration(ast::Node* node) {
       break;
     }
   }
-  if (legacyDecorators_ && firstDecorator != nullptr &&
-      std::ranges::any_of(node->members(), [](ast::Node* p) {
+  if (legacyDecorators_ && firstDecorator != nullptr && std::ranges::any_of(node->members(), [](ast::Node* p) {
         return ast::hasStaticModifier(p) && ast::isPrivateIdentifierClassElementDeclaration(p);
       })) {
     grammarErrorOnNode(
         firstDecorator,
-        diagnostics::Class_decorators_can_t_be_used_with_static_private_identifier_Consider_removing_the_experimental_decorator);
+        diagnostics::
+            Class_decorators_can_t_be_used_with_static_private_identifier_Consider_removing_the_experimental_decorator);
   }
   if (node->name() == nullptr && !ast::hasSyntacticModifier(node, ast::ModifierFlags::Default)) {
     grammarErrorOnFirstToken(node, diagnostics::A_class_declaration_without_the_default_modifier_must_have_a_name);
@@ -2771,7 +2784,8 @@ void Checker::checkClassLikeDeclaration(ast::Node* node) {
       }
       Type* baseWithThis = getTypeWithThisArgument(baseType, classTypeData->thisType, false);
       if (!checkTypeAssignableTo(typeWithThis, baseWithThis, nullptr, nullptr)) {
-        issueMemberSpecificError(node, typeWithThis, baseWithThis, diagnostics::Class_0_incorrectly_extends_base_class_1);
+        issueMemberSpecificError(node, typeWithThis, baseWithThis,
+                                 diagnostics::Class_0_incorrectly_extends_base_class_1);
       } else {
         // Report static side error only when instance type is assignable
         checkTypeAssignableTo(staticType, getTypeWithoutSignatures(staticBaseType),
@@ -2789,7 +2803,8 @@ void Checker::checkClassLikeDeclaration(ast::Node* node) {
               !ast::hasSyntacticModifier(node, ast::ModifierFlags::Abstract)) {
             error(
                 node->name() != nullptr ? node->name() : node,
-                diagnostics::A_mixin_class_that_extends_from_a_type_variable_containing_an_abstract_construct_signature_must_also_be_declared_abstract);
+                diagnostics::
+                    A_mixin_class_that_extends_from_a_type_variable_containing_an_abstract_construct_signature_must_also_be_declared_abstract);
           }
         }
       }
@@ -2798,8 +2813,8 @@ void Checker::checkClassLikeDeclaration(ast::Node* node) {
           !core::hasFlag(baseConstructorType->flags, TypeFlags::TypeVariable)) {
         // When the static base type is a "class-like" constructor function (but not actually a class), we verify
         // that all instantiated base constructor signatures return the same type.
-        std::vector<Signature*> constructors = getInstantiatedConstructorsForTypeArguments(
-            staticBaseType, baseTypeNode->typeArguments(), baseTypeNode);
+        std::vector<Signature*> constructors =
+            getInstantiatedConstructorsForTypeArguments(staticBaseType, baseTypeNode->typeArguments(), baseTypeNode);
         if (!std::ranges::all_of(constructors, [&](Signature* sig) {
               return isTypeIdenticalTo(getReturnTypeOfSignature(sig), baseType);
             })) {
@@ -2814,7 +2829,8 @@ void Checker::checkClassLikeDeclaration(ast::Node* node) {
     if (ast::isExpressionWithTypeArguments(typeRefNode)) {
       ast::Node* expr = typeRefNode->expression();
       if (!ast::isEntityNameExpression(expr) || ast::isOptionalChain(expr)) {
-        error(expr, diagnostics::A_class_can_only_implement_an_identifier_Slashqualified_name_with_optional_type_arguments);
+        error(expr,
+              diagnostics::A_class_can_only_implement_an_identifier_Slashqualified_name_with_optional_type_arguments);
       }
     }
     checkTypeReferenceNode(typeRefNode);
@@ -2823,15 +2839,18 @@ void Checker::checkClassLikeDeclaration(ast::Node* node) {
       if (isValidBaseType(t)) {
         const diagnostics::Message& genericDiag =
             t->symbol != nullptr && core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Class)
-                ? diagnostics::Class_0_incorrectly_implements_class_1_Did_you_mean_to_extend_1_and_inherit_its_members_as_a_subclass
+                ? diagnostics::
+                      Class_0_incorrectly_implements_class_1_Did_you_mean_to_extend_1_and_inherit_its_members_as_a_subclass
                 : diagnostics::Class_0_incorrectly_implements_interface_1;
         Type* baseWithThis = getTypeWithThisArgument(t, classType->asInterfaceType()->thisType, false);
         if (!checkTypeAssignableTo(typeWithThis, baseWithThis, nullptr, nullptr)) {
           issueMemberSpecificError(node, typeWithThis, baseWithThis, genericDiag);
         }
       } else {
-        error(typeRefNode,
-              diagnostics::A_class_can_only_implement_an_object_type_or_intersection_of_object_types_with_statically_known_members);
+        error(
+            typeRefNode,
+            diagnostics::
+                A_class_can_only_implement_an_object_type_or_intersection_of_object_types_with_statically_known_members);
       }
     }
   }
@@ -2982,8 +3001,7 @@ void Checker::checkKindsOfPropertyMemberOverrides(Type* t, Type* baseType) {
         // If there is no declaration for the derived class (as in the case of class expressions),
         // then the class cannot be declared abstract.
         ast::Node* derivedClassDecl = ast::getClassLikeDeclarationOfSymbol(t->symbol);
-        if (derivedClassDecl == nullptr ||
-            !ast::hasSyntacticModifier(derivedClassDecl, ast::ModifierFlags::Abstract)) {
+        if (derivedClassDecl == nullptr || !ast::hasSyntacticModifier(derivedClassDecl, ast::ModifierFlags::Abstract)) {
           // Searches other base types for a declaration that would satisfy the inherited abstract member.
           // (The class may have more than one base type via declaration merging with an interface with the
           // same name.)
@@ -3004,8 +3022,7 @@ void Checker::checkKindsOfPropertyMemberOverrides(Type* t, Type* baseType) {
           }
           std::string baseTypeName = typeToString(baseType);
           std::string typeName = typeToString(t);
-          auto it = std::ranges::find(notImplementedInfo, derivedClassDecl,
-                                      &std::pair<ast::Node*, MemberInfo>::first);
+          auto it = std::ranges::find(notImplementedInfo, derivedClassDecl, &std::pair<ast::Node*, MemberInfo>::first);
           if (it == notImplementedInfo.end()) {
             notImplementedInfo.emplace_back(derivedClassDecl, MemberInfo{});
             it = std::prev(notImplementedInfo.end());
@@ -3047,7 +3064,8 @@ void Checker::checkKindsOfPropertyMemberOverrides(Type* t, Type* baseType) {
         if (overriddenInstanceProperty || overriddenInstanceAccessor) {
           const diagnostics::Message& message =
               overriddenInstanceProperty
-                  ? diagnostics::X_0_is_defined_as_an_accessor_in_class_1_but_is_overridden_here_in_2_as_an_instance_property
+                  ? diagnostics::
+                        X_0_is_defined_as_an_accessor_in_class_1_but_is_overridden_here_in_2_as_an_instance_property
                   : diagnostics::X_0_is_defined_as_a_property_in_class_1_but_is_overridden_here_in_2_as_an_accessor;
           error(derivedErrorNode, message, {symbolToString(base), typeToString(baseType), typeToString(t)});
         } else if (core::getUseDefineForClassFields(compilerOptions_)) {
@@ -3061,9 +3079,8 @@ void Checker::checkKindsOfPropertyMemberOverrides(Type* t, Type* baseType) {
           if (uninitialized != nullptr && !core::hasFlag(derived->flags(), ast::SymbolFlags::Transient) &&
               !core::hasFlag(baseDeclarationFlags, ast::ModifierFlags::Abstract) &&
               !core::hasFlag(derivedDeclarationFlags, ast::ModifierFlags::Abstract) &&
-              std::ranges::none_of(derived->declarations(), [](ast::Node* d) {
-                return core::hasFlag(d->flags, ast::NodeFlags::Ambient);
-              })) {
+              std::ranges::none_of(derived->declarations(),
+                                   [](ast::Node* d) { return core::hasFlag(d->flags, ast::NodeFlags::Ambient); })) {
             ast::Node* constructor = ast::findConstructorDeclaration(ast::getClassLikeDeclarationOfSymbol(t->symbol));
             ast::Node* propName = uninitialized->name();
             if (isExclamationToken(uninitialized->postfixToken()) || constructor == nullptr ||
@@ -3071,7 +3088,8 @@ void Checker::checkKindsOfPropertyMemberOverrides(Type* t, Type* baseType) {
                 !isPropertyInitializedInConstructor(propName, t, constructor)) {
               error(
                   derivedErrorNode,
-                  diagnostics::Property_0_will_overwrite_the_base_property_in_1_If_this_is_intentional_add_an_initializer_Otherwise_add_a_declare_modifier_or_remove_the_redundant_declaration,
+                  diagnostics::
+                      Property_0_will_overwrite_the_base_property_in_1_If_this_is_intentional_add_an_initializer_Otherwise_add_a_declare_modifier_or_remove_the_redundant_declaration,
                   {symbolToString(base), typeToString(baseType)});
             }
           }
@@ -3085,13 +3103,16 @@ void Checker::checkKindsOfPropertyMemberOverrides(Type* t, Type* baseType) {
           continue;
         }
         errorMessage =
-            &diagnostics::Class_0_defines_instance_member_function_1_but_extended_class_2_defines_it_as_instance_member_accessor;
+            &diagnostics::
+                Class_0_defines_instance_member_function_1_but_extended_class_2_defines_it_as_instance_member_accessor;
       } else if (core::hasFlag(base->flags(), ast::SymbolFlags::Accessor)) {
         errorMessage =
-            &diagnostics::Class_0_defines_instance_member_accessor_1_but_extended_class_2_defines_it_as_instance_member_function;
+            &diagnostics::
+                Class_0_defines_instance_member_accessor_1_but_extended_class_2_defines_it_as_instance_member_function;
       } else {
         errorMessage =
-            &diagnostics::Class_0_defines_instance_member_property_1_but_extended_class_2_defines_it_as_instance_member_function;
+            &diagnostics::
+                Class_0_defines_instance_member_property_1_but_extended_class_2_defines_it_as_instance_member_function;
       }
       error(derivedErrorNode, *errorMessage, {typeToString(baseType), symbolToString(base), typeToString(t)});
     }
@@ -3100,30 +3121,35 @@ void Checker::checkKindsOfPropertyMemberOverrides(Type* t, Type* baseType) {
     if (memberInfo.missedProperties.size() == 1) {
       const std::string& missedProperty = memberInfo.missedProperties[0];
       if (ast::isClassExpression(errorNode)) {
-        error(errorNode, diagnostics::Non_abstract_class_expression_does_not_implement_inherited_abstract_member_0_from_class_1,
+        error(errorNode,
+              diagnostics::Non_abstract_class_expression_does_not_implement_inherited_abstract_member_0_from_class_1,
               {missedProperty, memberInfo.baseTypeName});
       } else {
         error(errorNode, diagnostics::Non_abstract_class_0_does_not_implement_inherited_abstract_member_1_from_class_2,
               {memberInfo.typeName, missedProperty, memberInfo.baseTypeName});
       }
     } else if (memberInfo.missedProperties.size() > 5) {
-      std::string missedProperties = quotedAndCommaSeparated(
-          std::span<const std::string>(memberInfo.missedProperties).subspan(0, 4));
+      std::string missedProperties =
+          quotedAndCommaSeparated(std::span<const std::string>(memberInfo.missedProperties).subspan(0, 4));
       std::string remainingMissedProperties = std::to_string(memberInfo.missedProperties.size() - 4);
       if (ast::isClassExpression(errorNode)) {
-        error(errorNode,
-              diagnostics::Non_abstract_class_expression_is_missing_implementations_for_the_following_members_of_0_Colon_1_and_2_more,
-              {memberInfo.baseTypeName, missedProperties, remainingMissedProperties});
+        error(
+            errorNode,
+            diagnostics::
+                Non_abstract_class_expression_is_missing_implementations_for_the_following_members_of_0_Colon_1_and_2_more,
+            {memberInfo.baseTypeName, missedProperties, remainingMissedProperties});
       } else {
         error(errorNode,
-              diagnostics::Non_abstract_class_0_is_missing_implementations_for_the_following_members_of_1_Colon_2_and_3_more,
+              diagnostics::
+                  Non_abstract_class_0_is_missing_implementations_for_the_following_members_of_1_Colon_2_and_3_more,
               {memberInfo.typeName, memberInfo.baseTypeName, missedProperties, remainingMissedProperties});
       }
     } else {
       std::string missedProperties = quotedAndCommaSeparated(memberInfo.missedProperties);
       if (ast::isClassExpression(errorNode)) {
         error(errorNode,
-              diagnostics::Non_abstract_class_expression_is_missing_implementations_for_the_following_members_of_0_Colon_1,
+              diagnostics::
+                  Non_abstract_class_expression_is_missing_implementations_for_the_following_members_of_0_Colon_1,
               {memberInfo.baseTypeName, missedProperties});
       } else {
         error(errorNode,
@@ -3213,14 +3239,20 @@ MemberOverrideStatus Checker::checkMemberForOverrideModifierWorker(ast::Node* no
         if (suggestion != nullptr) {
           error(
               errorNode,
-              isJs ? diagnostics::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1
-                   : diagnostics::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1,
+              isJs
+                  ? diagnostics::
+                        This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1
+                  : diagnostics::
+                        This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1,
               {typeToString(baseWithThis), symbolToString(suggestion)});
         } else {
           error(
               errorNode,
-              isJs ? diagnostics::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_it_is_not_declared_in_the_base_class_0
-                   : diagnostics::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0,
+              isJs
+                  ? diagnostics::
+                        This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_it_is_not_declared_in_the_base_class_0
+                  : diagnostics::
+                        This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0,
               {typeToString(baseWithThis)});
         }
       }
@@ -3238,10 +3270,16 @@ MemberOverrideStatus Checker::checkMemberForOverrideModifierWorker(ast::Node* no
         if (errorNode != nullptr) {
           const diagnostics::Message& message =
               memberIsParameterProperty
-                  ? (isJs ? diagnostics::This_parameter_property_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0
-                          : diagnostics::This_parameter_property_must_have_an_override_modifier_because_it_overrides_a_member_in_base_class_0)
-                  : (isJs ? diagnostics::This_member_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0
-                          : diagnostics::This_member_must_have_an_override_modifier_because_it_overrides_a_member_in_the_base_class_0);
+                  ? (isJs
+                         ? diagnostics::
+                               This_parameter_property_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0
+                         : diagnostics::
+                               This_parameter_property_must_have_an_override_modifier_because_it_overrides_a_member_in_base_class_0)
+                  : (isJs
+                         ? diagnostics::
+                               This_member_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0
+                         : diagnostics::
+                               This_member_must_have_an_override_modifier_because_it_overrides_a_member_in_the_base_class_0);
           error(errorNode, message, {typeToString(baseWithThis)});
         }
         return MemberOverrideStatus::NeedsOverride;
@@ -3250,7 +3288,8 @@ MemberOverrideStatus Checker::checkMemberForOverrideModifierWorker(ast::Node* no
         if (errorNode != nullptr) {
           error(
               errorNode,
-              diagnostics::This_member_must_have_an_override_modifier_because_it_overrides_an_abstract_method_that_is_declared_in_the_base_class_0,
+              diagnostics::
+                  This_member_must_have_an_override_modifier_because_it_overrides_an_abstract_method_that_is_declared_in_the_base_class_0,
               {typeToString(baseWithThis)});
         }
         return MemberOverrideStatus::NeedsOverride;
@@ -3260,8 +3299,11 @@ MemberOverrideStatus Checker::checkMemberForOverrideModifierWorker(ast::Node* no
     if (errorNode != nullptr) {
       error(
           errorNode,
-          isJs ? diagnostics::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_its_containing_class_0_does_not_extend_another_class
-               : diagnostics::This_member_cannot_have_an_override_modifier_because_its_containing_class_0_does_not_extend_another_class,
+          isJs
+              ? diagnostics::
+                    This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_its_containing_class_0_does_not_extend_another_class
+              : diagnostics::
+                    This_member_cannot_have_an_override_modifier_because_its_containing_class_0_does_not_extend_another_class,
           {typeToString(t)});
     }
     return MemberOverrideStatus::HasInvalidOverride;
@@ -3459,20 +3501,40 @@ bool Checker::isPropertyWithoutInitializer(ast::Node* node) {
          !isExclamationToken(node->postfixToken()) && node->initializer() == nullptr;
 }
 
+bool Checker::isPropertyInitializedInStaticBlocks(ast::Node* propName, Type* propType,
+                                                  std::span<ast::Node* const> staticBlocks, int32_t startPos,
+                                                  int32_t endPos) {
+  for (ast::Node* staticBlock : staticBlocks) {
+    // static block must be within the provided range as they are evaluated in document order (unlike constructors)
+    if (staticBlock->pos() >= startPos && staticBlock->pos() <= endPos) {
+      ast::Node* reference = factory_->newPropertyAccessExpression(
+          factory_->newKeywordExpression(ast::Kind::ThisKeyword), nullptr, propName, ast::NodeFlags::None);
+      reference->expression()->parent = reference;
+      reference->parent = staticBlock;
+      reference->flowNodeData()->flowNode = staticBlock->asClassStaticBlockDeclaration()->returnFlowNode;
+      Type* flowType =
+          getFlowTypeOfReferenceEx(reference, propType, getOptionalType(propType, false), nullptr, nullptr);
+      if (!containsUndefinedType(flowType)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool Checker::isPropertyInitializedInConstructor(ast::Node* propName, Type* propType, ast::Node* constructor) {
   ast::Node* reference = nullptr;
   if (ast::isComputedPropertyName(propName)) {
     reference = factory_->newElementAccessExpression(factory_->newKeywordExpression(ast::Kind::ThisKeyword), nullptr,
-                                                    propName->expression(), ast::NodeFlags::None);
+                                                     propName->expression(), ast::NodeFlags::None);
   } else {
     reference = factory_->newPropertyAccessExpression(factory_->newKeywordExpression(ast::Kind::ThisKeyword), nullptr,
-                                                     propName, ast::NodeFlags::None);
+                                                      propName, ast::NodeFlags::None);
   }
   reference->expression()->parent = reference;
   reference->parent = constructor;
   reference->flowNodeData()->flowNode = constructor->asConstructorDeclaration()->returnFlowNode;
-  Type* flowType =
-      getFlowTypeOfReferenceEx(reference, propType, getOptionalType(propType, false), nullptr, nullptr);
+  Type* flowType = getFlowTypeOfReferenceEx(reference, propType, getOptionalType(propType, false), nullptr, nullptr);
   return !containsUndefinedType(flowType);
 }
 
@@ -3510,7 +3572,9 @@ std::string quotedAndCommaSeparated(std::span<const std::string> items) {
   return result;
 }
 
-bool Checker::isNonBindableDynamicName(ast::Node* node) { return ast::isDynamicName(node) && !isLateBindableName(node); }
+bool Checker::isNonBindableDynamicName(ast::Node* node) {
+  return ast::isDynamicName(node) && !isLateBindableName(node);
+}
 
 std::optional<Checker::ConstructorAccessibilityError> Checker::getConstructorAccessibilityError(
     ast::Node* /*node*/, std::span<Signature* const> signatures, ast::ModifierFlags modifiersMask) {

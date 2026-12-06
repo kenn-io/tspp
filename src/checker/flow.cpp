@@ -794,4 +794,58 @@ bool Checker::isFalseExpression(ast::Node* expr) {
   return false;
 }
 
+// Return true if the given flow node is preceded by a 'super(...)' call in every possible code path
+// leading to the node.
+bool Checker::isPostSuperFlowNode(ast::FlowNode* flow, bool noCacheCheck) {
+  FlowState* f = getFlowState();
+  bool result = isPostSuperFlowNodeWorker(f, flow, noCacheCheck);
+  putFlowState(f);
+  return result;
+}
+
+bool Checker::isPostSuperFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool noCacheCheck) {
+  for (;;) {
+    ast::FlowFlags flags = flow->flags;
+    if (core::hasFlag(flags, ast::FlowFlags::Shared)) {
+      if (!noCacheCheck) {
+        auto it = flowNodePostSuper_.find(flow);
+        if (it != flowNodePostSuper_.end()) {
+          return it->second;
+        }
+        bool postSuper = isPostSuperFlowNodeWorker(f, flow, true /*noCacheCheck*/);
+        flowNodePostSuper_[flow] = postSuper;
+        return postSuper;
+      }
+      noCacheCheck = false;
+    }
+    if (core::hasFlag(flags, ast::FlowFlags::Assignment | ast::FlowFlags::Condition | ast::FlowFlags::ArrayMutation |
+                                 ast::FlowFlags::SwitchClause)) {
+      flow = flow->antecedent;
+    } else if (core::hasFlag(flags, ast::FlowFlags::Call)) {
+      if (flow->node->expression()->kind == ast::Kind::SuperKeyword) {
+        return true;
+      }
+      flow = flow->antecedent;
+    } else if (core::hasFlag(flags, ast::FlowFlags::BranchLabel)) {
+      for (ast::FlowList* list = getBranchLabelAntecedents(flow, f->reduceLabels); list != nullptr; list = list->next) {
+        if (!isPostSuperFlowNodeWorker(f, list->flow, false /*noCacheCheck*/)) {
+          return false;
+        }
+      }
+      return true;
+    } else if (core::hasFlag(flags, ast::FlowFlags::LoopLabel)) {
+      // A loop is post-super if the control flow path that leads to the top is post-super.
+      flow = flow->antecedents->flow;
+    } else if (core::hasFlag(flags, ast::FlowFlags::ReduceLabel)) {
+      f->reduceLabels.push_back(ast::asFlowReduceLabelData(flow->node));
+      bool result = isPostSuperFlowNodeWorker(f, flow->antecedent, false /*noCacheCheck*/);
+      f->reduceLabels.pop_back();
+      return result;
+    } else {
+      // Unreachable nodes are considered post-super to silence errors
+      return core::hasFlag(flags, ast::FlowFlags::Unreachable);
+    }
+  }
+}
+
 }  // namespace tspp::checker

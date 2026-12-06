@@ -922,6 +922,67 @@ bool Checker::isKnownProperty(Type* targetType, std::string_view name, bool isCo
   return false;
 }
 
+RecursionId Checker::getRecursionIdentity(Type* t) {
+  return getRecursionIdentityFromTarget(getRecursionIdentityTarget(t));
+}
+
+// Get the recursion identity target type from a type. Recursively (a) obtain the target object type of an
+// indexed access (i.e. the T in T[K]), and (b) unwrap nested homomorphic mapped types and return the deepest
+// target type that has a symbol. The unwrapping better preserves unique type identities for mapped types applied
+// to explicitly written object literals. For example in `Mapped<{ x: Mapped<{ x: Mapped<{ x: string }>}>}>`,
+// each of the mapped type applications will have a unique recursion identity (that of their target object type
+// literal) and thus avoid appearing deeply nested.
+Type* Checker::getRecursionIdentityTarget(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
+    return getRecursionIdentityTarget(t->asIndexedAccessType()->objectType);
+  }
+  if ((t->objectFlags & ObjectFlags::InstantiatedMapped) == ObjectFlags::InstantiatedMapped) {
+    recordNotPorted("getRecursionIdentityTarget:mapped");
+  }
+  return t;
+}
+
+// The recursion identity of a type is an object identity that is shared among multiple instantiations of the type.
+// We track recursion identities in order to identify deeply nested and possibly infinite type instantiations with
+// the same origin. For example, when type parameters are in scope in an object type such as { x: T }, all
+// instantiations of that type have the same recursion identity. The default recursion identity is the object
+// identity of the type, meaning that every type is unique. Generally, types with constituents that could circularly
+// reference the type have a recursion identity that differs from the object identity.
+RecursionId Checker::getRecursionIdentityFromTarget(Type* t) {
+  // Object and array literals are known not to contain recursive references and don't need a recursion identity.
+  if (core::hasFlag(t->flags, TypeFlags::Object) && !isObjectOrArrayLiteralType(t)) {
+    if (core::hasFlag(t->objectFlags, ObjectFlags::Reference) && t->asTypeReference()->node != nullptr) {
+      // Deferred type references are tracked through their associated AST node. This gives us finer
+      // granularity than using their associated target because each manifest type reference has a
+      // unique AST node.
+      return t->asTypeReference()->node;
+    }
+    if (t->symbol != nullptr &&
+        !(core::hasFlag(t->objectFlags, ObjectFlags::Anonymous) &&
+          core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Class)) &&
+        !core::hasFlag(t->objectFlags, ObjectFlags::FromTypeNode)) {
+      // We track object types that have a symbol by that symbol (representing the origin of the type), but
+      // exclude the static sides of classes (since they share their symbols with the instance sides) and type
+      // references that originate in resolution of AST type nodes (since such type nodes cannot be the source
+      // of generative recursion without first being instantiated).
+      return t->symbol;
+    }
+    if (isTupleType(t) && !core::hasFlag(t->objectFlags, ObjectFlags::FromTypeNode)) {
+      return t->target();
+    }
+  }
+  if (core::hasFlag(t->flags, TypeFlags::TypeParameter) && t->symbol != nullptr) {
+    // We use the symbol of the type parameter such that all "fresh" instantiations of that type parameter
+    // have the same recursion identity.
+    return t->symbol;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
+    // The root object represents the origin of the conditional type
+    recordNotPorted("getRecursionIdentityFromTarget:conditional");
+  }
+  return t;
+}
+
 bool Checker::shouldReportUnmatchedPropertyError(Type* source, Type* target) {
   auto typeCallSignatures = getSignaturesOfStructuredType(source, SignatureKind::Call);
   auto typeConstructSignatures = getSignaturesOfStructuredType(source, SignatureKind::Construct);
@@ -2320,8 +2381,8 @@ bool Relater::tryElaborateArrayLikeErrors(Type* source, Type* target, bool repor
     c_->recordNotPorted("tryElaborateArrayLikeErrors:tuple");
     return true;
   }
-  bool sourceIsReadonlyArray = core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
-                               source->target() == c_->globalReadonlyArrayType_;
+  bool sourceIsReadonlyArray =
+      core::hasFlag(source->objectFlags, ObjectFlags::Reference) && source->target() == c_->globalReadonlyArrayType_;
   bool targetIsMutableArray = c_->isArrayType(target) && !(core::hasFlag(target->objectFlags, ObjectFlags::Reference) &&
                                                            target->target() == c_->globalReadonlyArrayType_);
   if (sourceIsReadonlyArray && targetIsMutableArray) {

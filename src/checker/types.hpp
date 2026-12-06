@@ -586,6 +586,15 @@ enum class TypeSystemPropertyName : uint8_t {
   AliasTarget,
 };
 
+// Go RecursionId: an object identity (a node, symbol, or type) shared among instantiations of a type.
+using RecursionId = const void*;
+
+// baseConstraintFrame records a type's recursion identity and type ID on the getResolvedBaseConstraint stack.
+struct BaseConstraintFrame {
+  RecursionId identity;
+  TypeId id;
+};
+
 using TypeSystemEntity = std::variant<std::monostate, ast::Symbol*, Type*, Signature*, ast::Node*>;
 
 struct TypeResolution {

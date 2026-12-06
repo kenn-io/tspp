@@ -345,6 +345,7 @@ bool mayReturnNever(const ast::Node* fn);
 IndexInfo* findIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
 bool nodeHasDecorators(ast::Node* node);
 bool isInRightSideOfImportOrExportAssignment(ast::Node* node);
+ast::Node* getContainingObjectLiteral(ast::Node* f);
 ast::Node* getDeclarationContainer(ast::Node* node);
 ast::Node* getAliasDeclarationFromName(ast::Node* node);
 ast::Node* getContainingQualifiedNameNode(ast::Node* node);
@@ -360,6 +361,10 @@ const diagnostics::Message& getVerbatimModuleSyntaxErrorMessage(ast::Node* node)
 inline bool isTupleType(Type* t) {
   return t != nullptr && core::hasFlag(t->objectFlags, ObjectFlags::Reference) &&
          core::hasFlag(t->target()->objectFlags, ObjectFlags::Tuple);
+}
+
+inline bool isObjectOrArrayLiteralType(Type* t) {
+  return core::hasFlag(t->objectFlags, ObjectFlags::ObjectLiteral | ObjectFlags::ArrayLiteral);
 }
 
 inline bool signatureHasRestParameter(const Signature* s) {
@@ -519,6 +524,8 @@ class Checker {
   ast::Symbol* getSuggestedSymbolForNonexistentClassMember(std::string_view name, Type* baseType);
   void checkPropertyInitialization(ast::Node* node);
   bool isPropertyWithoutInitializer(ast::Node* node);
+  bool isPropertyInitializedInStaticBlocks(ast::Node* propName, Type* propType,
+                                           std::span<ast::Node* const> staticBlocks, int32_t startPos, int32_t endPos);
   bool isPropertyInitializedInConstructor(ast::Node* propName, Type* propType, ast::Node* constructor);
   void checkTypeParameters(std::span<ast::Node* const> typeParameterDeclarations);
   void registerForUnusedIdentifiersCheck(ast::Node* node);
@@ -554,6 +561,9 @@ class Checker {
   bool checkPropertyAccessibilityAtLocation(ast::Node* location, bool isSuper, bool writing, Type* containingType,
                                             ast::Symbol* prop, ast::Node* errorNode);
   Type* getConstraintOfTypeParameter(Type* typeParameter);
+  bool hasNonCircularBaseConstraint(Type* t);
+  Type* getConstraintFromTypeParameter(Type* t);
+  Type* getInferredTypeParameterConstraint(Type* t, bool omitTypeReferences);
   Type* getContextualThisParameterType(ast::Node* fn);
   bool symbolHasNonMethodDeclaration(ast::Symbol* symbol);
   bool isNodeUsedDuringClassInitialization(ast::Node* node);
@@ -847,6 +857,13 @@ class Checker {
   Type* checkTruthinessExpression(ast::Node* node, CheckMode checkMode);
   Type* checkExpressionWithTypeArguments(ast::Node* node);
   Type* checkSatisfiesExpression(ast::Node* node);
+  Type* checkThisExpression(ast::Node* node);
+  Type* tryGetThisTypeAt(ast::Node* node);
+  Type* tryGetThisTypeAtEx(ast::Node* node, bool includeGlobalThis, ast::Node* container);
+  bool isInParameterInitializerBeforeContainingFunction(ast::Node* node);
+  void checkThisInStaticClassFieldInitializerInDecoratedClass(ast::Node* thisExpression, ast::Node* container);
+  void checkThisBeforeSuper(ast::Node* node, ast::Node* container, const diagnostics::Message& diagnosticMessage);
+  bool classDeclarationExtendsNull(ast::Node* classDecl);
   Type* checkAssertion(ast::Node* node, CheckMode checkMode);
   void checkAssertionDeferred(ast::Node* node);
   bool isValidConstAssertionArgument(ast::Node* node);
@@ -1092,6 +1109,9 @@ class Checker {
   Type* getIndexTypeOfTypeEx(Type* t, Type* keyType, Type* defaultType);
   IndexInfo* getApplicableIndexInfo(Type* t, Type* keyType);
   IndexInfo* getApplicableIndexInfoForName(Type* t, std::string_view name);
+  Type* getThisTypeOfObjectLiteralFromContextualType(ast::Node* containingLiteral, Type* contextualType);
+  Type* getThisTypeFromContextualType(Type* t);
+  Type* getThisTypeArgument(Type* t);
   std::vector<IndexInfo*> getApplicableIndexInfos(Type* t, Type* keyType);
   IndexInfo* findApplicableIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
   bool isApplicableIndexType(Type* source, Type* target);
@@ -1119,6 +1139,7 @@ class Checker {
   Type* getReturnTypeOfSignature(Signature* sig);
   Type* getNonCircularReturnTypeOfSignature(Signature* sig);
   Type* getReturnTypeFromAnnotation(ast::Node* declaration);
+  Signature* getSignatureOfFullSignatureType(ast::Node* node);
   Type* getReturnTypeFromBody(ast::Node* fn, CheckMode checkMode);
   std::pair<std::vector<Type*>, bool> checkAndAggregateReturnExpressionTypes(ast::Node* fn, CheckMode checkMode);
   bool functionHasImplicitReturn(ast::Node* fn);
@@ -1234,10 +1255,16 @@ class Checker {
   bool isPatternLiteralType(Type* t);
   bool isTypeAssignableToKind(Type* source, TypeFlags kind);
   bool isTypeAssignableToKindEx(Type* source, TypeFlags kind, bool strict);
+  Type* getBaseConstraintOrType(Type* t);
+  Type* getBaseConstraintOfType(Type* t);
+  Type* getResolvedBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& stack);
+  Type* computeBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& stack);
+  Type* getNextBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& stack);
   bool maybeTypeOfKind(Type* t, TypeFlags flags);
   bool maybeTypeOfKindConsideringBaseConstraint(Type* t, TypeFlags flags);
   Type* removeDefinitelyFalsyTypes(Type* t);
   Type* extractDefinitelyFalsyTypes(Type* t);
+  ast::Node* getConstraintDeclaration(Type* t);
   Type* getTemplateLiteralType(std::span<std::string_view const> texts, std::span<Type* const> types);
   std::string getTemplateStringForType(Type* t);
   Type* mapType(Type* t, const std::function<Type*(Type*)>& mapper);
@@ -1246,6 +1273,7 @@ class Checker {
   Type* extractTypesOfKind(Type* t, TypeFlags kind);
   Type* convertAutoToAny(Type* t);
   Type* getNormalizedType(Type* t, bool writing);
+  Type* getSimplifiedType(Type* t, bool writing);
   Type* getNormalizedUnionOrIntersectionType(Type* t, bool writing);
   Type* getSingleBaseForNonAugmentingSubtype(Type* t);
   bool isUnknownLikeUnionType(Type* t);
@@ -1254,6 +1282,7 @@ class Checker {
   TypeFacts getTypeFacts(Type* t, TypeFacts mask);
   bool hasTypeFacts(Type* t, TypeFacts mask);
   TypeFacts getTypeFactsWorker(Type* t, TypeFacts callerOnlyNeeds);
+  TypeFacts getIntersectionTypeFacts(Type* t, TypeFacts callerOnlyNeeds);
   Type* getTypeWithFacts(Type* t, TypeFacts include);
   bool containsType(std::span<Type* const> types, Type* t);
   void insertType(std::vector<Type*>& types, Type* t);
@@ -1302,6 +1331,8 @@ class Checker {
   bool isReachableFlowNode(ast::FlowNode* flow);
   bool isReachableFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool noCacheCheck);
   bool isFalseExpression(ast::Node* expr);
+  bool isPostSuperFlowNode(ast::FlowNode* flow, bool noCacheCheck);
+  bool isPostSuperFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool noCacheCheck);
 
   // grammarchecks.cpp
   bool grammarErrorOnFirstToken(ast::Node* node, const diagnostics::Message& message,
@@ -1409,6 +1440,9 @@ class Checker {
   bool isWeakType(Type* t);
   bool hasCommonProperties(Type* source, Type* target, bool isComparingJsxAttributes);
   bool isKnownProperty(Type* targetType, std::string_view name, bool isComparingJsxAttributes);
+  RecursionId getRecursionIdentity(Type* t);
+  Type* getRecursionIdentityTarget(Type* t);
+  RecursionId getRecursionIdentityFromTarget(Type* t);
   Type* getTypeOfPropertyInTypes(std::span<Type* const> types, std::string_view name);
   Type* getTypeOfPropertyInType(Type* t, std::string_view name);
   Type* filterPrimitivesIfContainsNonPrimitive(Type* unionType);
@@ -1608,6 +1642,7 @@ class Checker {
   ankerl::unordered_dense::map<std::string, ast::Symbol*> unresolvedSymbols_;
   ankerl::unordered_dense::map<ast::Node*, Type*> flowTypeCache_;
   ankerl::unordered_dense::map<ast::FlowNode*, bool> flowNodeReachable_;
+  ankerl::unordered_dense::map<ast::FlowNode*, bool> flowNodePostSuper_;
   ast::FlowNode* lastFlowNode_ = nullptr;
   bool lastFlowNodeReachable_ = false;
   ankerl::unordered_dense::set<ast::Symbol*> mergedExportsChecked_;
