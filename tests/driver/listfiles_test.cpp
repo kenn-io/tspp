@@ -122,6 +122,18 @@ TEST_F(ListFilesTest, ReportsSyntaxErrors) {
   EXPECT_EQ(output, (root_ / "proj/a.ts").string() + "\n");
 }
 
+// --quiet reports no diagnostics, here a syntax error; the file list and exit status are as without it.
+TEST_F(ListFilesTest, QuietReportsNoDiagnostics) {
+  write("proj/tsconfig.json", R"({ "compilerOptions": { "noLib": true }, "files": ["a.ts"] })");
+  write("proj/a.ts", "let x = ;\n");
+  std::string output;
+  std::vector<std::string> diagnostics;
+  EXPECT_EQ(run({"--quiet", "-p", "tsconfig.json", "--listFilesOnly"}, output, diagnostics),
+            ExitStatus::DiagnosticsPresentOutputsSkipped);
+  EXPECT_TRUE(diagnostics.empty());
+  EXPECT_EQ(output, (root_ / "proj/a.ts").string() + "\n");
+}
+
 // maxNodeModuleJsDepth is a Go int, so a depth beyond 32 bits still admits JavaScript from node_modules.
 TEST_F(ListFilesTest, KeepsMaxNodeModuleJsDepthWide) {
   write("proj/tsconfig.json",

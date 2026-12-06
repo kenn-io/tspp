@@ -35,7 +35,8 @@ void showConfig(System& sys, const tsoptions::ParsedCommandLine& config, const t
 // Go performCompilation and tsc.EmitAndReportStatistics/EmitFilesAndReportErrors, for the --listFiles and
 // --listFilesOnly runs tspp handles: they build the program and stop before checking and emit.
 ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr& config,
-                              ExtendedConfigCache& extendedConfigCache) {
+                              ExtendedConfigCache& extendedConfigCache,
+                              const std::function<void(const ast::DiagnosticPtr&)>& reportDiagnostic) {
   const core::CompilerOptions& options = *config->compilerOptions();
   if (!core::isTrue(options.listFilesOnly)) {
     sys.write("tspp: only --showConfig and --listFilesOnly are implemented so far\n");
@@ -65,7 +66,7 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
   // With --listFilesOnly, emit is skipped and reports no diagnostics.
   allDiagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(allDiagnostics));
   for (const ast::DiagnosticPtr& diagnostic : allDiagnostics) {
-    sys.reportDiagnostic(diagnostic);
+    reportDiagnostic(diagnostic);
   }
 
   // Go listFiles.
@@ -198,7 +199,7 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
   }
   // Go takes performIncrementalCompilation for incremental configs; with --listFilesOnly that reads the build info
   // and lists the same program, so both paths run performCompilation here.
-  return performCompilation(sys, configForCompilation, extendedConfigCache);
+  return performCompilation(sys, configForCompilation, extendedConfigCache, reportDiagnostic);
 }
 
 }  // namespace tspp::driver
