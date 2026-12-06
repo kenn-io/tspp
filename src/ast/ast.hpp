@@ -11,8 +11,10 @@
 #include "ast/node.hpp"
 #include "ast/nodes.gen.hpp"
 #include "ast/parseoptions.hpp"
+#include "ast/precedence.hpp"
 #include "ast/sourcefile.hpp"
 #include "ast/utilities.hpp"
+#include "ast/visitor.hpp"
 
 namespace tspp::ast {
 

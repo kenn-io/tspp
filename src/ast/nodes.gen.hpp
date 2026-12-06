@@ -390,6 +390,7 @@ struct FlowNodeBase {
 };
 
 struct StatementBase : NodeBase, FlowNodeBase {
+  using FlowNodeBase::flowNode;
 };
 
 struct IterationStatementBase : StatementBase {
@@ -477,6 +478,8 @@ struct LiteralLikeNodeBase {
 };
 
 struct LiteralExpressionBase : PrimaryExpressionBase, LiteralLikeNodeBase {
+  using LiteralLikeNodeBase::text;
+  using LiteralLikeNodeBase::tokenFlags;
 };
 
 struct TemplateLiteralLikeNodeBase : LiteralLikeNodeBase {
@@ -499,9 +502,32 @@ struct ObjectLiteralElementBase {
 };
 
 struct AccessorDeclarationBase : NodeBase, DeclarationBase, NamedMemberBase, FunctionLikeWithBodyBase, FlowNodeBase, TypeElementBase, ClassElementBase, ObjectLiteralElementBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using NamedMemberBase::name_;
+  using NamedMemberBase::postfixToken;
+  using NamedMemberBase::modifiers_;
+  using FunctionLikeWithBodyBase::typeParameters;
+  using FunctionLikeWithBodyBase::parameters;
+  using FunctionLikeWithBodyBase::type;
+  using FunctionLikeWithBodyBase::fullSignature;
+  using FunctionLikeWithBodyBase::locals;
+  using FunctionLikeWithBodyBase::nextContainer;
+  using FunctionLikeWithBodyBase::asteriskToken;
+  using FunctionLikeWithBodyBase::body;
+  using FunctionLikeWithBodyBase::endFlowNode;
+  using FlowNodeBase::flowNode;
+  using CompositeBase::facts_;
 };
 
 struct FunctionOrConstructorTypeNodeBase : TypeNodeBase, DeclarationBase, ModifiersBase, FunctionLikeBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
+  using FunctionLikeBase::typeParameters;
+  using FunctionLikeBase::parameters;
+  using FunctionLikeBase::type;
+  using FunctionLikeBase::fullSignature;
+  using FunctionLikeBase::locals;
+  using FunctionLikeBase::nextContainer;
 };
 
 struct UnionOrIntersectionTypeNodeBase : TypeNodeBase {
@@ -528,6 +554,7 @@ struct Token : NodeBase {
 };
 
 struct Identifier : PrimaryExpressionBase, FlowNodeBase {
+  using FlowNodeBase::flowNode;
   std::string_view text{};
 };
 
@@ -536,15 +563,19 @@ struct PrivateIdentifier : PrimaryExpressionBase {
 };
 
 struct QualifiedName : NodeBase, FlowNodeBase, CompositeBase {
+  using FlowNodeBase::flowNode;
+  using CompositeBase::facts_;
   Node* left{};
   Node* right{};
 };
 
 struct ComputedPropertyName : NodeBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* expression{};
 };
 
 struct Decorator : NodeBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* expression{};
 };
 
@@ -552,26 +583,35 @@ struct EmptyStatement : StatementBase {
 };
 
 struct IfStatement : StatementBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* expression{};
   Node* thenStatement{};
   Node* elseStatement{};  // Optional
 };
 
 struct DoStatement : IterationStatementBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* expression{};
 };
 
 struct WhileStatement : IterationStatementBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* expression{};
 };
 
 struct ForStatement : IterationStatementBase, LocalsContainerBase, CompositeBase {
+  using LocalsContainerBase::locals;
+  using LocalsContainerBase::nextContainer;
+  using CompositeBase::facts_;
   Node* initializer{};  // Optional
   Node* condition{};  // Optional
   Node* incrementor{};  // Optional
 };
 
 struct ForInOrOfStatement : StatementBase, LocalsContainerBase, CompositeBase {
+  using LocalsContainerBase::locals;
+  using LocalsContainerBase::nextContainer;
+  using CompositeBase::facts_;
   Node* awaitModifier{};  // Optional
   Node* initializer{};
   Node* expression{};
@@ -587,41 +627,58 @@ struct ContinueStatement : StatementBase {
 };
 
 struct ReturnStatement : StatementBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* expression{};  // Optional
 };
 
 struct WithStatement : StatementBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* expression{};
   Node* statement{};
 };
 
 struct SwitchStatement : StatementBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* expression{};
   Node* caseBlock{};
 };
 
 struct CaseBlock : NodeBase, LocalsContainerBase, CompositeBase {
+  using LocalsContainerBase::locals;
+  using LocalsContainerBase::nextContainer;
+  using CompositeBase::facts_;
   NodeList* clauses{};
 };
 
 struct CaseClause : NodeBase, CaseOrDefaultClauseBase, CompositeBase {
+  using CaseOrDefaultClauseBase::statements;
+  using CaseOrDefaultClauseBase::fallthroughFlowNode;
+  using CompositeBase::facts_;
   Node* expression{};
 };
 
 struct DefaultClause : NodeBase, CaseOrDefaultClauseBase, CompositeBase {
+  using CaseOrDefaultClauseBase::statements;
+  using CaseOrDefaultClauseBase::fallthroughFlowNode;
+  using CompositeBase::facts_;
 };
 
 struct ThrowStatement : StatementBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* expression{};
 };
 
 struct TryStatement : StatementBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* tryBlock{};
   Node* catchClause{};  // Optional
   Node* finallyBlock{};  // Optional
 };
 
 struct CatchClause : NodeBase, LocalsContainerBase, CompositeBase {
+  using LocalsContainerBase::locals;
+  using LocalsContainerBase::nextContainer;
+  using CompositeBase::facts_;
   Node* variableDeclaration{};  // Optional
   Node* block{};
 };
@@ -639,15 +696,23 @@ struct ExpressionStatement : StatementBase {
 };
 
 struct Block : StatementBase, LocalsContainerBase, CompositeBase {
+  using LocalsContainerBase::locals;
+  using LocalsContainerBase::nextContainer;
+  using CompositeBase::facts_;
   NodeList* statements{};
   bool multiLine{};
 };
 
 struct VariableStatement : StatementBase, ModifiersBase, CompositeBase {
+  using ModifiersBase::modifiers_;
+  using CompositeBase::facts_;
   Node* declarationList{};
 };
 
 struct VariableDeclaration : NodeBase, DeclarationBase, ExportableBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ExportableBase::localSymbol;
+  using CompositeBase::facts_;
   Node* name_{};
   Node* exclamationToken{};  // Optional
   Node* type{};  // Optional
@@ -656,14 +721,19 @@ struct VariableDeclaration : NodeBase, DeclarationBase, ExportableBase, Composit
 };
 
 struct VariableDeclarationList : NodeBase, CompositeBase {
+  using CompositeBase::facts_;
   NodeList* declarations{};
 };
 
 struct BindingPattern : NodeBase, CompositeBase {
+  using CompositeBase::facts_;
   NodeList* elements{};
 };
 
 struct ParameterDeclaration : NodeBase, DeclarationBase, ModifiersBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
+  using CompositeBase::facts_;
   Node* dotDotDotToken{};  // Optional
   Node* name_{};
   Node* questionToken{};  // Optional
@@ -673,6 +743,10 @@ struct ParameterDeclaration : NodeBase, DeclarationBase, ModifiersBase, Composit
 };
 
 struct BindingElement : NodeBase, DeclarationBase, ExportableBase, FlowNodeBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ExportableBase::localSymbol;
+  using FlowNodeBase::flowNode;
+  using CompositeBase::facts_;
   Node* dotDotDotToken{};  // Optional
   Node* propertyName{};  // Optional
   Node* name_{};  // Optional
@@ -681,28 +755,67 @@ struct BindingElement : NodeBase, DeclarationBase, ExportableBase, FlowNodeBase,
 };
 
 struct MissingDeclaration : StatementBase, DeclarationBase, ModifiersBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
 };
 
 struct FunctionDeclaration : StatementBase, DeclarationBase, ExportableBase, ModifiersBase, FunctionLikeWithBodyBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ExportableBase::localSymbol;
+  using ModifiersBase::modifiers_;
+  using FunctionLikeWithBodyBase::typeParameters;
+  using FunctionLikeWithBodyBase::parameters;
+  using FunctionLikeWithBodyBase::type;
+  using FunctionLikeWithBodyBase::fullSignature;
+  using FunctionLikeWithBodyBase::locals;
+  using FunctionLikeWithBodyBase::nextContainer;
+  using FunctionLikeWithBodyBase::asteriskToken;
+  using FunctionLikeWithBodyBase::body;
+  using FunctionLikeWithBodyBase::endFlowNode;
+  using CompositeBase::facts_;
   Node* name_{};  // Optional
   FlowNode* returnFlowNode{};
   Node* name() const { return name_; }
 };
 
 struct ClassDeclaration : StatementBase, DeclarationBase, ClassLikeBase {
+  using DeclarationBase::symbol;
+  using ClassLikeBase::name_;
+  using ClassLikeBase::typeParameters;
+  using ClassLikeBase::heritageClauses;
+  using ClassLikeBase::members;
+  using ClassLikeBase::localSymbol;
+  using ClassLikeBase::modifiers_;
+  using ClassLikeBase::locals;
+  using ClassLikeBase::nextContainer;
+  using ClassLikeBase::facts_;
   Node* name() const { return name_; }
 };
 
 struct ClassExpression : PrimaryExpressionBase, DeclarationBase, ClassLikeBase {
+  using DeclarationBase::symbol;
+  using ClassLikeBase::name_;
+  using ClassLikeBase::typeParameters;
+  using ClassLikeBase::heritageClauses;
+  using ClassLikeBase::members;
+  using ClassLikeBase::localSymbol;
+  using ClassLikeBase::modifiers_;
+  using ClassLikeBase::locals;
+  using ClassLikeBase::nextContainer;
+  using ClassLikeBase::facts_;
   Node* name() const { return name_; }
 };
 
 struct HeritageClause : NodeBase, CompositeBase {
-  Node* token{};
+  using CompositeBase::facts_;
+  Kind token{};
   NodeList* types{};
 };
 
 struct InterfaceDeclaration : StatementBase, DeclarationBase, ExportableBase, ModifiersBase, TypeSyntaxBase {
+  using DeclarationBase::symbol;
+  using ExportableBase::localSymbol;
+  using ModifiersBase::modifiers_;
   Node* name_{};
   NodeList* typeParameters{};  // Optional
   NodeList* heritageClauses{};  // Optional
@@ -711,6 +824,11 @@ struct InterfaceDeclaration : StatementBase, DeclarationBase, ExportableBase, Mo
 };
 
 struct TypeAliasDeclaration : StatementBase, DeclarationBase, ExportableBase, ModifiersBase, LocalsContainerBase, TypeSyntaxBase {
+  using DeclarationBase::symbol;
+  using ExportableBase::localSymbol;
+  using ModifiersBase::modifiers_;
+  using LocalsContainerBase::locals;
+  using LocalsContainerBase::nextContainer;
   Node* name_{};
   NodeList* typeParameters{};  // Optional
   Node* type{};
@@ -718,17 +836,27 @@ struct TypeAliasDeclaration : StatementBase, DeclarationBase, ExportableBase, Mo
 };
 
 struct EnumMember : NodeBase, DeclarationBase, NamedMemberBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using NamedMemberBase::name_;
+  using NamedMemberBase::postfixToken;
+  using NamedMemberBase::modifiers_;
+  using CompositeBase::facts_;
   Node* initializer{};  // Optional
   Node* name() const { return name_; }
 };
 
 struct EnumDeclaration : StatementBase, DeclarationBase, ExportableBase, ModifiersBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ExportableBase::localSymbol;
+  using ModifiersBase::modifiers_;
+  using CompositeBase::facts_;
   Node* name_{};
   NodeList* members{};
   Node* name() const { return name_; }
 };
 
 struct ModuleBlock : StatementBase, CompositeBase {
+  using CompositeBase::facts_;
   NodeList* statements{};
 };
 
@@ -736,9 +864,13 @@ struct NotEmittedStatement : StatementBase {
 };
 
 struct NotEmittedTypeElement : NodeBase, TypeElementBase, DeclarationBase {
+  using DeclarationBase::symbol;
 };
 
 struct ImportDeclaration : StatementBase, ModifiersBase, CompositeBase, DeclarationBase {
+  using ModifiersBase::modifiers_;
+  using CompositeBase::facts_;
+  using DeclarationBase::symbol;
   Node* importClause{};  // Optional
   Node* moduleSpecifier{};
   Node* attributes{};  // Optional
@@ -749,35 +881,48 @@ struct ExternalModuleReference : NodeBase {
 };
 
 struct NamespaceImport : NodeBase, DeclarationBase, ExportableBase {
+  using DeclarationBase::symbol;
+  using ExportableBase::localSymbol;
   Node* name_{};
   Node* name() const { return name_; }
 };
 
 struct NamedImports : NodeBase, CompositeBase {
+  using CompositeBase::facts_;
   NodeList* elements{};
 };
 
 struct ExportAssignment : StatementBase, DeclarationBase, ModifiersBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
+  using CompositeBase::facts_;
   bool isExportEquals{};
   Node* type{};  // Optional
   Node* expression{};
 };
 
 struct NamespaceExportDeclaration : StatementBase, DeclarationBase, ModifiersBase, TypeSyntaxBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
   Node* name_{};
   Node* name() const { return name_; }
 };
 
 struct NamespaceExport : NodeBase, DeclarationBase {
+  using DeclarationBase::symbol;
   Node* name_{};
   Node* name() const { return name_; }
 };
 
 struct NamedExports : NodeBase, CompositeBase {
+  using CompositeBase::facts_;
   NodeList* elements{};
 };
 
 struct ExportSpecifier : NodeBase, DeclarationBase, ExportableBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ExportableBase::localSymbol;
+  using CompositeBase::facts_;
   bool isTypeOnly{};
   Node* propertyName{};  // Optional
   Node* name_{};
@@ -785,12 +930,38 @@ struct ExportSpecifier : NodeBase, DeclarationBase, ExportableBase, CompositeBas
 };
 
 struct CallSignatureDeclaration : NodeBase, DeclarationBase, FunctionLikeBase, TypeElementBase, TypeSyntaxBase {
+  using DeclarationBase::symbol;
+  using FunctionLikeBase::typeParameters;
+  using FunctionLikeBase::parameters;
+  using FunctionLikeBase::type;
+  using FunctionLikeBase::fullSignature;
+  using FunctionLikeBase::locals;
+  using FunctionLikeBase::nextContainer;
 };
 
 struct ConstructSignatureDeclaration : NodeBase, DeclarationBase, FunctionLikeBase, TypeElementBase, TypeSyntaxBase {
+  using DeclarationBase::symbol;
+  using FunctionLikeBase::typeParameters;
+  using FunctionLikeBase::parameters;
+  using FunctionLikeBase::type;
+  using FunctionLikeBase::fullSignature;
+  using FunctionLikeBase::locals;
+  using FunctionLikeBase::nextContainer;
 };
 
 struct ConstructorDeclaration : NodeBase, DeclarationBase, ModifiersBase, FunctionLikeWithBodyBase, ClassElementBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
+  using FunctionLikeWithBodyBase::typeParameters;
+  using FunctionLikeWithBodyBase::parameters;
+  using FunctionLikeWithBodyBase::type;
+  using FunctionLikeWithBodyBase::fullSignature;
+  using FunctionLikeWithBodyBase::locals;
+  using FunctionLikeWithBodyBase::nextContainer;
+  using FunctionLikeWithBodyBase::asteriskToken;
+  using FunctionLikeWithBodyBase::body;
+  using FunctionLikeWithBodyBase::endFlowNode;
+  using CompositeBase::facts_;
   FlowNode* returnFlowNode{};
 };
 
@@ -803,32 +974,80 @@ struct SetAccessorDeclaration : AccessorDeclarationBase {
 };
 
 struct IndexSignatureDeclaration : NodeBase, DeclarationBase, ModifiersBase, FunctionLikeBase, TypeElementBase, ClassElementBase, TypeSyntaxBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
+  using FunctionLikeBase::typeParameters;
+  using FunctionLikeBase::parameters;
+  using FunctionLikeBase::type;
+  using FunctionLikeBase::fullSignature;
+  using FunctionLikeBase::locals;
+  using FunctionLikeBase::nextContainer;
 };
 
 struct MethodSignatureDeclaration : NodeBase, DeclarationBase, NamedMemberBase, FunctionLikeBase, TypeElementBase, TypeSyntaxBase {
+  using DeclarationBase::symbol;
+  using NamedMemberBase::name_;
+  using NamedMemberBase::postfixToken;
+  using NamedMemberBase::modifiers_;
+  using FunctionLikeBase::typeParameters;
+  using FunctionLikeBase::parameters;
+  using FunctionLikeBase::type;
+  using FunctionLikeBase::fullSignature;
+  using FunctionLikeBase::locals;
+  using FunctionLikeBase::nextContainer;
   Node* name() const { return name_; }
 };
 
 struct MethodDeclaration : NodeBase, DeclarationBase, NamedMemberBase, FunctionLikeWithBodyBase, FlowNodeBase, ClassElementBase, ObjectLiteralElementBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using NamedMemberBase::name_;
+  using NamedMemberBase::postfixToken;
+  using NamedMemberBase::modifiers_;
+  using FunctionLikeWithBodyBase::typeParameters;
+  using FunctionLikeWithBodyBase::parameters;
+  using FunctionLikeWithBodyBase::type;
+  using FunctionLikeWithBodyBase::fullSignature;
+  using FunctionLikeWithBodyBase::locals;
+  using FunctionLikeWithBodyBase::nextContainer;
+  using FunctionLikeWithBodyBase::asteriskToken;
+  using FunctionLikeWithBodyBase::body;
+  using FunctionLikeWithBodyBase::endFlowNode;
+  using FlowNodeBase::flowNode;
+  using CompositeBase::facts_;
   Node* name() const { return name_; }
 };
 
 struct PropertySignatureDeclaration : NodeBase, DeclarationBase, NamedMemberBase, TypeElementBase, TypeSyntaxBase {
+  using DeclarationBase::symbol;
+  using NamedMemberBase::name_;
+  using NamedMemberBase::postfixToken;
+  using NamedMemberBase::modifiers_;
   Node* type{};  // Optional
   Node* initializer{};  // Optional
   Node* name() const { return name_; }
 };
 
 struct PropertyDeclaration : NodeBase, DeclarationBase, NamedMemberBase, ClassElementBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using NamedMemberBase::name_;
+  using NamedMemberBase::postfixToken;
+  using NamedMemberBase::modifiers_;
+  using CompositeBase::facts_;
   Node* type{};  // Optional
   Node* initializer{};  // Optional
   Node* name() const { return name_; }
 };
 
 struct SemicolonClassElement : NodeBase, DeclarationBase, ClassElementBase {
+  using DeclarationBase::symbol;
 };
 
 struct ClassStaticBlockDeclaration : NodeBase, DeclarationBase, ModifiersBase, LocalsContainerBase, ClassElementBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
+  using LocalsContainerBase::locals;
+  using LocalsContainerBase::nextContainer;
+  using CompositeBase::facts_;
   Node* body{};
   FlowNode* returnFlowNode{};
 };
@@ -837,6 +1056,7 @@ struct OmittedExpression : ExpressionBase {
 };
 
 struct KeywordExpression : ExpressionBase, FlowNodeBase {
+  using FlowNodeBase::flowNode;
 };
 
 struct StringLiteral : LiteralExpressionBase {
@@ -852,9 +1072,17 @@ struct RegularExpressionLiteral : LiteralExpressionBase {
 };
 
 struct NoSubstitutionTemplateLiteral : ExpressionBase, TemplateLiteralLikeNodeBase, DeclarationBase {
+  using TemplateLiteralLikeNodeBase::rawText;
+  using TemplateLiteralLikeNodeBase::templateFlags;
+  using TemplateLiteralLikeNodeBase::text;
+  using TemplateLiteralLikeNodeBase::tokenFlags;
+  using DeclarationBase::symbol;
 };
 
 struct BinaryExpression : ExpressionBase, DeclarationBase, ModifiersBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
+  using CompositeBase::facts_;
   Node* left{};
   Node* type{};  // Optional
   Node* operatorToken{};
@@ -862,13 +1090,13 @@ struct BinaryExpression : ExpressionBase, DeclarationBase, ModifiersBase, Compos
 };
 
 struct PrefixUnaryExpression : UpdateExpressionBase {
-  Node* operator_{};
+  Kind operator_{};
   Node* operand{};
 };
 
 struct PostfixUnaryExpression : UpdateExpressionBase {
   Node* operand{};
-  Node* operator_{};
+  Kind operator_{};
 };
 
 struct YieldExpression : ExpressionBase {
@@ -877,10 +1105,36 @@ struct YieldExpression : ExpressionBase {
 };
 
 struct ArrowFunction : ExpressionBase, DeclarationBase, ModifiersBase, FunctionLikeWithBodyBase, FlowNodeBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
+  using FunctionLikeWithBodyBase::typeParameters;
+  using FunctionLikeWithBodyBase::parameters;
+  using FunctionLikeWithBodyBase::type;
+  using FunctionLikeWithBodyBase::fullSignature;
+  using FunctionLikeWithBodyBase::locals;
+  using FunctionLikeWithBodyBase::nextContainer;
+  using FunctionLikeWithBodyBase::asteriskToken;
+  using FunctionLikeWithBodyBase::body;
+  using FunctionLikeWithBodyBase::endFlowNode;
+  using FlowNodeBase::flowNode;
+  using CompositeBase::facts_;
   Node* equalsGreaterThanToken{};
 };
 
 struct FunctionExpression : PrimaryExpressionBase, DeclarationBase, ModifiersBase, FunctionLikeWithBodyBase, FlowNodeBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
+  using FunctionLikeWithBodyBase::typeParameters;
+  using FunctionLikeWithBodyBase::parameters;
+  using FunctionLikeWithBodyBase::type;
+  using FunctionLikeWithBodyBase::fullSignature;
+  using FunctionLikeWithBodyBase::locals;
+  using FunctionLikeWithBodyBase::nextContainer;
+  using FunctionLikeWithBodyBase::asteriskToken;
+  using FunctionLikeWithBodyBase::body;
+  using FunctionLikeWithBodyBase::endFlowNode;
+  using FlowNodeBase::flowNode;
+  using CompositeBase::facts_;
   Node* name_{};  // Optional
   FlowNode* returnFlowNode{};
   Node* name() const { return name_; }
@@ -897,6 +1151,7 @@ struct SatisfiesExpression : ExpressionBase {
 };
 
 struct ConditionalExpression : ExpressionBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* condition{};
   Node* questionToken{};
   Node* whenTrue{};
@@ -905,6 +1160,8 @@ struct ConditionalExpression : ExpressionBase, CompositeBase {
 };
 
 struct PropertyAccessExpression : MemberExpressionBase, FlowNodeBase, CompositeBase {
+  using FlowNodeBase::flowNode;
+  using CompositeBase::facts_;
   Node* expression{};
   Node* questionDotToken{};  // Optional
   Node* name_{};
@@ -912,12 +1169,16 @@ struct PropertyAccessExpression : MemberExpressionBase, FlowNodeBase, CompositeB
 };
 
 struct ElementAccessExpression : MemberExpressionBase, FlowNodeBase, CompositeBase {
+  using FlowNodeBase::flowNode;
+  using CompositeBase::facts_;
   Node* expression{};
   Node* questionDotToken{};  // Optional
   Node* argumentExpression{};
 };
 
 struct CallExpression : LeftHandSideExpressionBase, DeclarationBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using CompositeBase::facts_;
   Node* expression{};
   Node* questionDotToken{};  // Optional
   NodeList* typeArguments{};  // Optional
@@ -925,13 +1186,16 @@ struct CallExpression : LeftHandSideExpressionBase, DeclarationBase, CompositeBa
 };
 
 struct NewExpression : PrimaryExpressionBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* expression{};
   NodeList* typeArguments{};  // Optional
   NodeList* arguments{};  // Optional
 };
 
 struct MetaProperty : PrimaryExpressionBase, FlowNodeBase, CompositeBase {
-  Node* keywordToken{};
+  using FlowNodeBase::flowNode;
+  using CompositeBase::facts_;
+  Kind keywordToken{};
   Node* name_{};
   Node* name() const { return name_; }
 };
@@ -945,6 +1209,7 @@ struct SpreadElement : ExpressionBase {
 };
 
 struct TemplateExpression : PrimaryExpressionBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* head{};
   NodeList* templateSpans{};
 };
@@ -955,6 +1220,7 @@ struct TemplateSpan : NodeBase {
 };
 
 struct TaggedTemplateExpression : MemberExpressionBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* tag{};
   Node* questionDotToken{};  // Optional
   NodeList* typeArguments{};  // Optional
@@ -966,26 +1232,40 @@ struct ParenthesizedExpression : PrimaryExpressionBase {
 };
 
 struct ArrayLiteralExpression : PrimaryExpressionBase, CompositeBase {
+  using CompositeBase::facts_;
   NodeList* elements{};
   bool multiLine{};
 };
 
 struct ObjectLiteralExpression : PrimaryExpressionBase, DeclarationBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using CompositeBase::facts_;
   NodeList* properties{};
   bool multiLine{};
 };
 
 struct SpreadAssignment : NodeBase, DeclarationBase, ObjectLiteralElementBase {
+  using DeclarationBase::symbol;
   Node* expression{};
 };
 
 struct PropertyAssignment : NodeBase, DeclarationBase, NamedMemberBase, ObjectLiteralElementBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using NamedMemberBase::name_;
+  using NamedMemberBase::postfixToken;
+  using NamedMemberBase::modifiers_;
+  using CompositeBase::facts_;
   Node* type{};  // Optional
   Node* initializer{};
   Node* name() const { return name_; }
 };
 
 struct ShorthandPropertyAssignment : NodeBase, DeclarationBase, NamedMemberBase, ObjectLiteralElementBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using NamedMemberBase::name_;
+  using NamedMemberBase::postfixToken;
+  using NamedMemberBase::modifiers_;
+  using CompositeBase::facts_;
   Node* type{};  // Optional
   Node* equalsToken{};  // Optional
   Node* objectAssignmentInitializer{};  // Optional
@@ -1023,6 +1303,8 @@ struct IntersectionTypeNode : UnionOrIntersectionTypeNodeBase {
 };
 
 struct ConditionalTypeNode : TypeNodeBase, LocalsContainerBase {
+  using LocalsContainerBase::locals;
+  using LocalsContainerBase::nextContainer;
   Node* checkType{};
   Node* extendsType{};
   Node* trueType{};
@@ -1030,7 +1312,7 @@ struct ConditionalTypeNode : TypeNodeBase, LocalsContainerBase {
 };
 
 struct TypeOperatorNode : TypeNodeBase {
-  Node* operator_{};
+  Kind operator_{};
   Node* type{};
 };
 
@@ -1052,6 +1334,7 @@ struct TypeReferenceNode : NodeWithTypeArgumentsBase {
 };
 
 struct ExpressionWithTypeArguments : MemberExpressionBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* expression{};
   NodeList* typeArguments{};  // Optional
 };
@@ -1070,13 +1353,15 @@ struct TypePredicateNode : TypeNodeBase {
 };
 
 struct ImportAttribute : NodeBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* name_{};
   Node* value{};
   Node* name() const { return name_; }
 };
 
 struct ImportAttributes : NodeBase, CompositeBase {
-  Node* token{};
+  using CompositeBase::facts_;
+  Kind token{};
   NodeList* attributes{};
   bool multiLine{};
 };
@@ -1086,6 +1371,9 @@ struct TypeQueryNode : NodeWithTypeArgumentsBase {
 };
 
 struct MappedTypeNode : TypeNodeBase, DeclarationBase, LocalsContainerBase {
+  using DeclarationBase::symbol;
+  using LocalsContainerBase::locals;
+  using LocalsContainerBase::nextContainer;
   Node* readonlyToken{};  // Optional
   Node* typeParameter{};
   Node* nameType{};  // Optional
@@ -1095,6 +1383,7 @@ struct MappedTypeNode : TypeNodeBase, DeclarationBase, LocalsContainerBase {
 };
 
 struct TypeLiteralNode : TypeNodeBase, DeclarationBase {
+  using DeclarationBase::symbol;
   NodeList* members{};
 };
 
@@ -1103,6 +1392,7 @@ struct TupleTypeNode : TypeNodeBase {
 };
 
 struct NamedTupleMember : TypeNodeBase, DeclarationBase {
+  using DeclarationBase::symbol;
   Node* dotDotDotToken{};  // Optional
   Node* name_{};
   Node* questionToken{};  // Optional
@@ -1129,12 +1419,24 @@ struct ConstructorTypeNode : FunctionOrConstructorTypeNodeBase {
 };
 
 struct TemplateHead : NodeBase, TemplateLiteralLikeNodeBase {
+  using TemplateLiteralLikeNodeBase::rawText;
+  using TemplateLiteralLikeNodeBase::templateFlags;
+  using TemplateLiteralLikeNodeBase::text;
+  using TemplateLiteralLikeNodeBase::tokenFlags;
 };
 
 struct TemplateMiddle : NodeBase, TemplateLiteralLikeNodeBase {
+  using TemplateLiteralLikeNodeBase::rawText;
+  using TemplateLiteralLikeNodeBase::templateFlags;
+  using TemplateLiteralLikeNodeBase::text;
+  using TemplateLiteralLikeNodeBase::tokenFlags;
 };
 
 struct TemplateTail : NodeBase, TemplateLiteralLikeNodeBase {
+  using TemplateLiteralLikeNodeBase::rawText;
+  using TemplateLiteralLikeNodeBase::templateFlags;
+  using TemplateLiteralLikeNodeBase::text;
+  using TemplateLiteralLikeNodeBase::tokenFlags;
 };
 
 struct TemplateLiteralTypeNode : TypeNodeBase {
@@ -1158,34 +1460,41 @@ struct PartiallyEmittedExpression : LeftHandSideExpressionBase {
 };
 
 struct JsxElement : PrimaryExpressionBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* openingElement{};
   NodeList* children{};
   Node* closingElement{};
 };
 
 struct JsxAttributes : PrimaryExpressionBase, DeclarationBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using CompositeBase::facts_;
   NodeList* properties{};
 };
 
 struct JsxNamespacedName : ExpressionBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* namespace_{};
   Node* name_{};
   Node* name() const { return name_; }
 };
 
 struct JsxOpeningElement : ExpressionBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* tagName{};
   NodeList* typeArguments{};  // Optional
   Node* attributes{};
 };
 
 struct JsxSelfClosingElement : PrimaryExpressionBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* tagName{};
   NodeList* typeArguments{};  // Optional
   Node* attributes{};
 };
 
 struct JsxFragment : PrimaryExpressionBase, CompositeBase {
+  using CompositeBase::facts_;
   Node* openingFragment{};
   NodeList* children{};
   Node* closingFragment{};
@@ -1198,12 +1507,15 @@ struct JsxClosingFragment : ExpressionBase {
 };
 
 struct JsxAttribute : NodeBase, DeclarationBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using CompositeBase::facts_;
   Node* name_{};
   Node* initializer{};  // Optional
   Node* name() const { return name_; }
 };
 
 struct JsxSpreadAttribute : NodeBase, ObjectLiteralElementBase, DeclarationBase {
+  using DeclarationBase::symbol;
   Node* expression{};
 };
 
@@ -1217,6 +1529,8 @@ struct JsxExpression : ExpressionBase {
 };
 
 struct JsxText : ExpressionBase, LiteralLikeNodeBase {
+  using LiteralLikeNodeBase::text;
+  using LiteralLikeNodeBase::tokenFlags;
   bool containsOnlyTriviaWhiteSpaces{};
 };
 
@@ -1333,6 +1647,7 @@ struct JSDocTypedefTag : JSDocTagBase {
 };
 
 struct JSDocSignature : JSDocTypeBase, DeclarationBase {
+  using DeclarationBase::symbol;
   NodeList* typeParameters{};  // Optional
   NodeList* parameters{};
   Node* type{};  // Optional
@@ -1346,13 +1661,26 @@ struct JSDocNameReference : TypeNodeBase {
 struct SourceFile;  // hand-written
 
 struct ModuleDeclaration : StatementBase, DeclarationBase, ExportableBase, ModifiersBase, LocalsContainerBase, BodyBase, CompositeBase {
-  Node* keyword{};
+  using DeclarationBase::symbol;
+  using ExportableBase::localSymbol;
+  using ModifiersBase::modifiers_;
+  using LocalsContainerBase::locals;
+  using LocalsContainerBase::nextContainer;
+  using BodyBase::asteriskToken;
+  using BodyBase::body;
+  using BodyBase::endFlowNode;
+  using CompositeBase::facts_;
+  Kind keyword{};
   Node* name_{};
   Node* attributes{};  // Optional
   Node* name() const { return name_; }
 };
 
 struct ImportEqualsDeclaration : StatementBase, DeclarationBase, ExportableBase, ModifiersBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ExportableBase::localSymbol;
+  using ModifiersBase::modifiers_;
+  using CompositeBase::facts_;
   bool isTypeOnly{};
   Node* name_{};
   Node* moduleReference{};
@@ -1360,6 +1688,9 @@ struct ImportEqualsDeclaration : StatementBase, DeclarationBase, ExportableBase,
 };
 
 struct ExportDeclaration : StatementBase, DeclarationBase, ModifiersBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
+  using CompositeBase::facts_;
   bool isTypeOnly{};
   Node* exportClause{};  // Optional
   Node* moduleSpecifier{};  // Optional
@@ -1374,13 +1705,19 @@ struct ImportTypeNode : NodeWithTypeArgumentsBase {
 };
 
 struct ImportClause : NodeBase, DeclarationBase, ExportableBase, CompositeBase {
-  Node* phaseModifier{};  // Optional
+  using DeclarationBase::symbol;
+  using ExportableBase::localSymbol;
+  using CompositeBase::facts_;
+  Kind phaseModifier{};  // Optional
   Node* name_{};  // Optional
   Node* namedBindings{};  // Optional
   Node* name() const { return name_; }
 };
 
 struct ImportSpecifier : NodeBase, DeclarationBase, ExportableBase, CompositeBase {
+  using DeclarationBase::symbol;
+  using ExportableBase::localSymbol;
+  using CompositeBase::facts_;
   bool isTypeOnly{};
   Node* propertyName{};  // Optional
   Node* name_{};
@@ -1406,6 +1743,8 @@ struct JSDocLinkCode : JSDocCommentBase {
 };
 
 struct TypeParameterDeclaration : NodeBase, DeclarationBase, ModifiersBase, TypeSyntaxBase {
+  using DeclarationBase::symbol;
+  using ModifiersBase::modifiers_;
   Node* name_{};
   Node* constraint{};  // Optional
   Node* expression{};  // Optional
@@ -1419,7 +1758,8 @@ struct SyntheticReferenceExpression : ExpressionBase {
 };
 
 struct JSDocTypeLiteral : JSDocTypeBase, DeclarationBase {
-  std::span<Node* const> jSDocPropertyTags{};  // Optional
+  using DeclarationBase::symbol;
+  std::span<Node* const> jsDocPropertyTags{};  // Optional
   bool isArrayType{};
 };
 

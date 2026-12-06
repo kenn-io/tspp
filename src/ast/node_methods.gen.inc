@@ -402,3 +402,4 @@ ModifierList* modifiers() const;
 void setModifiers(ModifierList* modifiers);
 bool forEachChild(Visitor v);
 Node* clone(NodeFactory& f);
+Node* visitEachChild(NodeVisitor& v);

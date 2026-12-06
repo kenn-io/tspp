@@ -33,8 +33,12 @@ const cppKeywords = new Set([
   "while", "xor",
 ]);
 
+// Lowercases a leading initialism as well: JSDocPropertyTags becomes jsDocPropertyTags, IsArrayType isArrayType.
 function lowerFirst(s: string): string {
-  return s.charAt(0).toLowerCase() + s.slice(1);
+  const run = /^[A-Z]+/.exec(s)?.[0] ?? "";
+  if (run.length <= 1 || run.length === s.length) return s.charAt(0).toLowerCase() + s.slice(1);
+  const keep = /[a-z]/.test(s.charAt(run.length)) ? run.length - 1 : run.length;
+  return s.slice(0, keep).toLowerCase() + s.slice(keep);
 }
 
 function escapeKeyword(name: string): string {
@@ -84,6 +88,8 @@ function cppType(m: MemberInfo): string {
 }
 
 function cppTypeOf(type: Type): string {
+  // Kind aliases (ImportPhaseModifierSyntaxKind) and unions of kinds are Go's Kind.
+  if (type.kind !== "list" && type.baseKind() === "kind") return "Kind";
   switch (type.kind) {
     case "primitive": {
       const t = primitiveCpp[type.name];
@@ -101,6 +107,10 @@ function cppTypeOf(type: Type): string {
       return "NodeList*";
     case "kind":
       return "Kind";
+    case "union":
+      // Go's UnionType.formatGoReference: a union of kinds alone is a Kind.
+      if (type.types.every((t: Type) => t.baseKind() === "kind")) return "Kind";
+      return "Node*";
     default:
       // node, alias, union and type-parameter types are all *Node in Go.
       return "Node*";
@@ -226,9 +236,34 @@ function emitField(lines: string[], m: MemberInfo) {
   lines.push(`  ${cppType(m)} ${fieldName(m)}{};${comment}`);
 }
 
+// Field names a base struct contributes, through its own bases too.
+function fieldsVia(key: string): string[] {
+  const base = api.getBase(key);
+  if (!base) return [];
+  const own = base.fields.filter((f: MemberInfo) => !f.noGo).map(fieldName);
+  return [...own, ...baseEmbeds(base).flatMap(fieldsVia)];
+}
+
+// Node declares accessors such as text(), type() and statements() (node.hpp), and Go's mixin bases declare fields of
+// the same names. A struct that derives from both would find the name in two bases, so it pulls the mixin's field
+// forward, as Go's field promotion does.
+function promotedFields(bases: string[], fields: MemberInfo[]): string[] {
+  if (!bases.some(containsNodeBase)) return [];
+  const own = new Set(fields.map(fieldName));
+  const lines: string[] = [];
+  for (const key of bases) {
+    if (containsNodeBase(key)) continue;
+    for (const field of fieldsVia(key)) {
+      if (!own.has(field)) lines.push(`  using ${key}::${field};`);
+    }
+  }
+  return lines;
+}
+
 function emitStruct(lines: string[], name: string, bases: string[], fields: MemberInfo[], extra: string[] = []) {
   const baseList = bases.length > 0 ? ` : ${bases.join(", ")}` : "";
   lines.push(`struct ${name}${baseList} {`);
+  lines.push(...promotedFields(bases, fields));
   for (const f of fields) emitField(lines, f);
   lines.push(...extra);
   lines.push("};", "");
@@ -335,7 +370,7 @@ function nodeMethodsInc(): string {
   }
   for (const { method, base } of NODE_ACCESSORS) lines.push(`${base}* ${method}();`);
   lines.push("Node* name() const;", "ModifierList* modifiers() const;", "void setModifiers(ModifierList* modifiers);");
-  lines.push("bool forEachChild(Visitor v);", "Node* clone(NodeFactory& f);");
+  lines.push("bool forEachChild(Visitor v);", "Node* clone(NodeFactory& f);", "Node* visitEachChild(NodeVisitor& v);");
   return lines.join("\n") + "\n";
 }
 
@@ -425,8 +460,76 @@ function factoryDeclarations(): string {
     }
     lines.push(`Node* new${node.name}(${factoryParams(node)});`);
     for (const alias of node.kindAliases) lines.push(`Node* new${alias}(${factoryParams(node)});`);
+    if (hasUpdate(node)) lines.push(`Node* update${node.name}(${updateParams(node)});`);
   }
   return lines.join("\n") + "\n";
+}
+
+function updateMembers(node: NodeType): MemberInfo[] {
+  return schemaMembers(node).filter((m: MemberInfo) => !m.isKindParam());
+}
+
+// Go's generateUpdateFactory: leaf nodes (no child members) get no Update method.
+function hasUpdate(node: NodeType): boolean {
+  if (node.handWritten || node.name === "Token") return false;
+  const members = updateMembers(node);
+  return members.length > 0 && members.some((m: MemberInfo) => m.isChild());
+}
+
+function updateParams(node: NodeType): string {
+  return [`${node.name}* node`, ...updateMembers(node).map((m: MemberInfo) => `${cppType(m)} ${paramName(m)}`)].join(", ");
+}
+
+function emitUpdate(lines: string[], node: NodeType) {
+  const members = schemaMembers(node);
+  const comparisons = updateMembers(node).map((m: MemberInfo) => {
+    const p = paramName(m);
+    const field = `node->${fieldName(m)}`;
+    // Go compares raw slices with core.Same (identity), everything else with !=.
+    if (m.type.kind === "list" && m.type.listKind === "raw") return `!core::same(${p}, ${field})`;
+    return `${p} != ${field}`;
+  });
+  const newArgs = members.map((m: MemberInfo) => (m.isKindParam() ? "node->kind" : paramName(m))).join(", ");
+  lines.push(`Node* NodeFactory::update${node.name}(${updateParams(node)}) {`);
+  lines.push(`  if (${comparisons.join(" || ")}) {`);
+  if (node.kindAliases.length > 0) {
+    lines.push("    switch (node->kind) {", `      case Kind::${node.syntaxKindName}:`,
+      `        return updateNode(new${node.name}(${newArgs}), node);`);
+    for (const alias of node.kindAliases) {
+      lines.push(`      case Kind::${alias}:`, `        return updateNode(new${alias}(${newArgs}), node);`);
+    }
+    lines.push("      default:", `        core::fatal("unexpected kind in Update${node.name}");`, "    }");
+  } else {
+    lines.push(`    return updateNode(new${node.name}(${newArgs}), node);`);
+  }
+  lines.push("  }", "  return node;", "}", "");
+}
+
+// Go's generateVisitEachChild.
+function visitEachChildBody(node: NodeType): string[] {
+  if (node.handWrittenVisitor) return [`return visitEachChild${node.name}(self, v);`];
+  const body: string[] = [];
+  const args = updateMembers(node).map((m: MemberInfo) => {
+    const access = `self->${fieldName(m)}`;
+    if (!m.isChild()) return access;
+    if (m.type.kind === "list" && m.type.listKind === "raw") {
+      const local = paramName(m);
+      body.push(`auto ${local} = v.sameMapNodes(${access});`);
+      return local;
+    }
+    const goVisit = m.visit ? `visit${m.visit[0].toUpperCase()}${m.visit.slice(1)}`
+      : m.listKind === "ModifierList" ? "visitModifiers"
+      : m.listKind === "NodeList" ? "visitNodes"
+      : m.type.kind === "primitive" && m.type.name === "Token" ? "visitToken"
+      : "visitNode";
+    // The unexported Go helpers whose names collide with exported NodeVisitor methods (src/ast/visitor.hpp).
+    const hooked = new Set(["visitNode", "visitNodes", "visitModifiers", "visitEmbeddedStatement"]);
+    const visit = hooked.has(goVisit) ? `${goVisit}Hooked` : goVisit;
+    const result = `v.${visit}(${access})`;
+    return m.optional ? result : `requiredChild(${access}, ${result})`;
+  });
+  body.push(`return v.factory->update${node.name}(${["self", ...args].join(", ")});`);
+  return body;
 }
 
 function emitFactory(lines: string[], funcName: string, kindName: string, node: NodeType) {
@@ -503,6 +606,7 @@ function cloneArgs(node: NodeType): string {
 function sourceFile(): string {
   const lines: string[] = [
     '#include "ast/ast.hpp"',
+    '#include "core/core.hpp"',
     "",
     "namespace tspp::ast {",
     "",
@@ -510,14 +614,19 @@ function sourceFile(): string {
     "bool forEachChildSourceFile(SourceFile* node, Visitor v);",
   ];
   for (const node of api.nodes()) {
-    if (node.handWrittenVisitor) lines.push(`bool forEachChild${node.name}(${node.name}* node, Visitor v);`);
+    if (node.handWrittenVisitor) {
+      lines.push(`bool forEachChild${node.name}(${node.name}* node, Visitor v);`);
+      lines.push(`Node* visitEachChild${node.name}(${node.name}* node, NodeVisitor& v);`);
+    }
   }
-  lines.push("Node* cloneSourceFile(SourceFile* node, NodeFactory& f);", "", "// Factories", "");
+  lines.push("Node* cloneSourceFile(SourceFile* node, NodeFactory& f);");
+  lines.push("Node* visitEachChildSourceFile(SourceFile* node, NodeVisitor& v);", "", "// Factories", "");
   for (const node of api.nodes()) {
     if (node.handWritten) continue;
     if (node.name === "Token") emitTokenFactory(lines, node);
     else emitFactory(lines, `new${node.name}`, node.syntaxKindName, node);
     for (const alias of node.kindAliases) emitFactory(lines, `new${alias}`, alias, node);
+    if (hasUpdate(node)) emitUpdate(lines, node);
   }
 
   lines.push("// forEachChild", "", "bool Node::forEachChild(Visitor v) {", "  switch (kind) {");
@@ -557,6 +666,22 @@ function sourceFile(): string {
     lines.push("    }");
   }
   lines.push("    default:", "      return nullptr;", "  }", "}", "");
+
+  lines.push("// visitEachChild", "", "Node* Node::visitEachChild(NodeVisitor& v) {", "  switch (kind) {");
+  for (const node of api.nodes()) {
+    if (!hasForEachChild(node)) continue;
+    const kinds = node.allKinds();
+    if (kinds.length === 0) continue;
+    for (const k of kinds) lines.push(`    case ${kindConst(k)}:`);
+    lines.push("    {", `      auto* self = static_cast<${node.name}*>(this);`);
+    if (node.handWritten) {
+      lines.push(`      return visitEachChild${node.name}(self, v);`);
+    } else {
+      lines.push(...visitEachChildBody(node).map(l => `      ${l}`));
+    }
+    lines.push("    }");
+  }
+  lines.push("    default:", "      return this;", "  }", "}", "");
 
   const dispatch = (signature: string, has: (n: NodeType) => boolean, body: (n: NodeType) => string, fallback: string) => {
     lines.push(`${signature} {`, "  switch (kind) {");

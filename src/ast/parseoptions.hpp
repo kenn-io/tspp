@@ -1,6 +1,7 @@
 #pragma once
 
-// Port of tsc/internal/ast/parseoptions.go (the option types; module-detection logic arrives with the program).
+// Port of tsc/internal/ast/parseoptions.go (the option types and external module detection; computing the options
+// arrives with the program).
 
 #include <string>
 
@@ -16,5 +17,9 @@ struct SourceFileParseOptions {
   std::string pathKey;   // Go tspath.PathKey
   ExternalModuleIndicatorOptions externalModuleIndicatorOptions;
 };
+
+struct SourceFile;
+
+void setExternalModuleIndicator(SourceFile* file, const ExternalModuleIndicatorOptions& opts);
 
 }  // namespace tspp::ast

@@ -68,4 +68,28 @@ bool equalFold(std::string_view s, std::string_view t) {
   return s.size() == t.size();
 }
 
+std::string toLower(std::string_view s) {
+  bool isASCII = true;
+  for (char ch : s) {
+    if (static_cast<unsigned char>(ch) >= utf8::runeSelf) {
+      isASCII = false;
+      break;
+    }
+  }
+  std::string out;
+  out.reserve(s.size());
+  if (isASCII) {
+    for (char ch : s) {
+      out.push_back(ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch + ('a' - 'A')) : ch);
+    }
+    return out;
+  }
+  while (!s.empty()) {
+    auto [r, size] = utf8::decodeRuneInString(s);
+    s.remove_prefix(static_cast<size_t>(size));
+    utf8::appendRune(out, unicode::toLower(r));
+  }
+  return out;
+}
+
 }  // namespace tspp::gostd::strings

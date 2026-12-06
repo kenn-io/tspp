@@ -15,6 +15,7 @@
 #include "ast/ast_types.hpp"
 #include "ast/kind.gen.hpp"
 #include "ast/tokenflags.hpp"
+#include "core/function_ref.hpp"
 #include "core/languagevariant.hpp"
 #include "core/scripttarget.hpp"
 #include "core/text.hpp"
@@ -123,6 +124,12 @@ class Scanner {
  private:
   friend class RegExpParser;
   friend int32_t getStringLiteralSourceOffset(std::string_view contents, int32_t valueOffset, bool isTemplate);
+
+  // Go returns an iter.Seq[ast.CommentRange]; here the callback is the loop body and returns false to stop.
+  using CommentRangeCallback = core::FunctionRef<bool(const ast::CommentRange&)>;
+  void getLeadingCommentRanges(std::string_view text, int32_t pos, CommentRangeCallback yield);
+  void getTrailingCommentRanges(std::string_view text, int32_t pos, CommentRangeCallback yield);
+  void iterateCommentRanges(std::string_view text, int32_t pos, bool trailing, CommentRangeCallback yield);
   friend int32_t scanConflictMarkerTrivia(std::string_view text, int32_t pos, Scanner* reporter);
 
   void scanJSDocCommentForTags(std::string_view commentText);
@@ -195,5 +202,11 @@ std::string_view getShebang(std::string_view text);
 bool isConflictMarkerTrivia(std::string_view text, int32_t pos);
 int32_t scanConflictMarkerTrivia(std::string_view text, int32_t pos, Scanner* reporter);
 int32_t getStringLiteralSourceOffset(std::string_view contents, int32_t valueOffset, bool isTemplate);
+
+// Go returns an iter.Seq[ast.CommentRange]; here the callback is the loop body and returns false to stop.
+using CommentRangeCallback = core::FunctionRef<bool(const ast::CommentRange&)>;
+void getLeadingCommentRanges(std::string_view text, int32_t pos, CommentRangeCallback yield);
+void getTrailingCommentRanges(std::string_view text, int32_t pos, CommentRangeCallback yield);
+void iterateCommentRanges(std::string_view text, int32_t pos, bool trailing, CommentRangeCallback yield);
 
 }  // namespace tspp::scanner
