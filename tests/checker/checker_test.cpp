@@ -903,5 +903,18 @@ TEST(Checker, ChecksClassesInheritanceAccessibilityAndInitialization) {
       }));
 }
 
+TEST(Checker, InstantiatesTypeAliasesDeclaredInsideMethods) {
+  // A type alias declared in a method is not top-level, so it is instantiated with the method's this type.
+  TestConfiguration cfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class Base { make() { type R = typeof this | null; return null as R; } }\n"
+                               "class Derived extends Base { foo = 1; }\n"
+                               "new Derived().make()!.foo;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
+}
+
 }  // namespace
 }  // namespace tspp::checker

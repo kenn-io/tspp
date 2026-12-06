@@ -260,17 +260,16 @@ bool Checker::isNonGenericTopLevelType(Type* t) {
     if (declaration == nullptr) {
       return false;
     }
-    for (ast::Node* n = declaration->parent; n != nullptr; n = n->parent) {
-      switch (n->kind) {
-        case ast::Kind::SourceFile:
-          return true;
-        case ast::Kind::ModuleDeclaration:
-          return false;
-        default:
-          break;
-      }
-    }
-    return false;
+    return ast::findAncestorOrQuit(declaration->parent, [](ast::Node* n) {
+             switch (n->kind) {
+               case ast::Kind::SourceFile:
+                 return ast::FindAncestorResult::True;
+               case ast::Kind::ModuleDeclaration:
+                 return ast::FindAncestorResult::False;
+               default:
+                 return ast::FindAncestorResult::Quit;
+             }
+           }) != nullptr;
   }
   return false;
 }
