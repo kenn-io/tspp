@@ -1,0 +1,8 @@
+add_subdirectory(gostd)
+add_subdirectory(stringutil)
+add_subdirectory(core)
+add_subdirectory(jsnum)
+add_subdirectory(diagnostics)
+add_subdirectory(ast)
+add_subdirectory(scanner)
+add_subdirectory(driver)

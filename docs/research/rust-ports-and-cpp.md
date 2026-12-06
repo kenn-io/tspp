@@ -1,0 +1,286 @@
+# Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them
+
+Research notes from 2026-12-05. Measurements are from one 128-core Linux x86-64 host with a load average of 7 to 20 from
+other work. Medians were not taken, so treat differences under about 10% as noise.
+
+## Summary
+
+- ts-rust (`tsc-rs`), tsrs and `bun check` are all LLM-assisted Rust ports of Microsoft's Go compiler (TypeScript 7,
+  formerly typescript-go). None of them redesigns TypeScript's algorithms. tsrs and ts-rust are file-by-file ports.
+  Bun ports the rules and rebuilds the data model around them.
+- The speedup over Go comes from memory layout and the absence of a garbage collector. tsrs gets it with leaked
+  per-thread arenas, 32-bit handles, mimalloc, transparent huge pages, PGO and BOLT. C++20 has all of these and
+  compiles through the same LLVM, so C++ by itself buys nothing over tsrs.
+- The real ceiling is in TypeScript's semantics. The checker's output depends on the order in which it computes things.
+  Lazy fields and caches keep whatever the first asker computed, and creation-order type ids still break ties in two
+  places.
+  tsgo, tsrs and tsc-rs therefore run N private checkers that rebuild the same types. On t3code's server, tsrs uses
+  5.7 s of CPU on one thread and 31.7 s on 64.
+- Bun is the only one that shares work between threads. Its CPU and memory barely move from 1 to 64 threads. It pays
+  for that with single-threaded checking about 1.7x slower than tsrs (1.5x for the check phase alone).
+- No one has combined tsrs-level single-thread code with Bun-level sharing. A rough model puts that at about 2x faster
+  than Bun on t3code at 16 threads. That gap is the opening for a new implementation, in C++20 or anything else.
+- oneTBB is a good fit for the front end and for scheduling, and it composes well inside a language server. The hard
+  part of parallel checking is speculative execution with deterministic commits, and no task library supplies that.
+  Rayon already gives the Rust projects a TBB-style work-stealing scheduler.
+
+## The projects
+
+| | ts-rust (`tsc-rs`) | tsrs | `bun check` |
+| --- | --- | --- | --- |
+| Upstream | microsoft/TypeScript `3e9236361fa9` (7.1.0-beta) | same pin (7.1 RC on main) | TS 7.0 semantics in 1.4.5; 7.1 merged in oven-sh/bun#46383 |
+| Rust lines | ~874k | ~658k | ~402k in `src/sema` |
+| Method | Agents porting Go one file at a time. The README says GPT models spent $400k+ and stalled near 84% compatibility. Opus 5.5 restarted from scratch and reached parity for ~$24k over two weeks. | Mechanical port. "Every Rust function should be recognizable next to its Go original." Large performance notebook (`notes/`). | Ports the checker's rules, with a new data model: HIR, hash-consed types, task-local stores and commits |
+| Threads | Go's 4 checkers by default; `--fast` picks up to 16 | Go's 4 by default; `--fast` adapts and steals work | One thread per core |
+| Extras | Effect language-service diagnostics built in | Oxlint type-aware lint backend, WASI build | `-b` shares work between projects |
+
+Two C++ efforts exist. John Rysana announced a C++ port of TS6 (the JavaScript compiler) claiming 100% parity and
+25-750x speed, with no public source yet. kartikkabadi/typescript-cpp has a C++23 port of only the scanner and parser,
+byte-identical on the conformance corpus.
+
+## Measurements
+
+`bench/scaling.sh` reproduces these. The checkouts are the commits tsrs pins in `bench/projects.json`. tsgo, tsrs and
+tsc-rs share the 7.1.0-beta pin. Bun 1.4.5 matches TypeScript 7.0.2 exactly (359 errors on vscode, 5 on t3code; checked
+against `typescript@7.0.2`), so its error counts differ from the others for upstream reasons. tsc-rs runs the Effect
+plugin's diagnostics on t3code (60 errors), so it does more work there than the others.
+
+t3code `apps/server` (2,948 files, 1.35M lines, Effect-heavy):
+
+| checker | threads | wall s | user CPU s | peak RSS GiB |
+| --- | ---: | ---: | ---: | ---: |
+| tsgo 7.1-beta | 1 | 21.7 | 37.2 | 2.4 |
+| | 16 | 10.5 | 95.9 | 6.6 |
+| | 64 | 8.6 | 195.2 | 12.4 |
+| tsrs | 1 | 5.2 | 5.7 | 1.05 |
+| | 16 | 2.3 | 16.1 | 2.8 |
+| | 64 | 2.0 | 31.7 | 5.1 |
+| tsc-rs (with Effect rules) | 1 | 12.4 | 13.3 | 2.5 |
+| | 16 | 3.1 | 25.8 | 5.4 |
+| | 64 | 2.6 | 51.9 | 10.0 |
+| bun check | 1 | 8.6 | 8.0 | 0.80 |
+| | 16 | 1.32 | 13.7 | 1.01 |
+| | 64 | 1.31 | 14.3 | 1.01 |
+
+vscode `src` (10,427 files):
+
+| checker | threads | wall s | user CPU s | peak RSS GiB |
+| --- | ---: | ---: | ---: | ---: |
+| tsgo 7.1-beta | 1 | 28.3 | 52.6 | 4.6 |
+| | 16 | 5.0 | 78.7 | 6.3 |
+| tsrs | 1 | 10.8 | 12.5 | 2.0 |
+| | 16 | 1.47 | 15.4 | 2.8 |
+| | 64 | 1.15 | 25.2 | 3.6 |
+| tsc-rs | 1 | 15.7 | 18.9 | 4.4 |
+| | 16 | 2.5 | 24.8 | 6.1 |
+| bun check | 1 | 18.5 | 17.5 | 1.5 |
+| | 16 | 1.55 | 20.1 | 1.8 |
+| | 64 | 1.57 | 20.5 | 1.9 |
+
+Single-threaded phase times on t3code (`--extendedDiagnostics`, and `--timing` for Bun):
+
+| | parse | bind | check |
+| --- | ---: | ---: | ---: |
+| tsgo | 0.21 s | 0.07 s | 19.8 s |
+| tsrs | 0.09 s | (in parse) | 5.3 s |
+| bun | 0.75 s load | | 7.9 s |
+
+The front end is under 5% of a cold check, so a faster parser matters little. The checker is the whole game.
+
+## Where the speed over Go comes from
+
+tsgo and tsrs run the same algorithm and create about the same objects (9.77M vs 9.69M instantiations on t3code). tsrs
+still checks 3.7x faster on one thread. tsrs's `docs/RUST.md` lists the measured contributors:
+
+- No garbage collector. Arena objects live until exit, and a few proven-dead objects go back to free lists. tsgo at one
+  checker spends 37 s of CPU for 20 s of wall time, so its GC threads burn about 17 s.
+- `P<T>`, a 32-bit handle into one reserved range, so `Option<P<T>>` is 4 bytes. That cut peak memory by 14-15% for
+  6.5% more instructions.
+- Packed structs with size assertions, lazy members, Fx hashing, small vectors.
+- mimalloc v3 (3-14% faster than jemalloc or glibc), 2 MiB-aligned arena chunks with `MADV_HUGEPAGE` (2-6% wall),
+  fat LTO with one codegen unit, PGO (-13.5% instructions) and BOLT (-1 to -4% wall).
+
+Every item on that list is available in C++20, most of them more directly. Clang and rustc share the LLVM backend, so
+the generated code for the same data layout will be close. That turns the question into which language is cheaper to
+build this design in, and which one lets you build a better design.
+
+## What Rust costs these projects
+
+The ports give up most of what idiomatic Rust offers:
+
+- tsrs has no lifetimes. All arena data is `'static`. `P<T>` is `Send + Sync` "by decree", so the compiler doesn't
+  police sharing between threads. They wrote `OwnedCell` and `FrozenCell` (a `RefCell` without the borrow flag) to share
+  AST and symbols across checkers, plus a `checked-cells` debug build and a ThreadSanitizer gate to catch what the type
+  system no longer catches.
+- tsrs tracks 498 `unsafe` sites in a reviewed TSV, with a separate inventory of every `unsafe impl Send/Sync`.
+- `notes/fix-arena-recycle-uaf.md` records a bug that exists only in Rust. A free-list write into an object reached
+  through `&T` is undefined behavior because `&T` is `noalias readonly`. LLVM deleted the write under `panic = "abort"`
+  and every such build crashed.
+- Bun's checker needs nightly Rust (`allocator_ext`, `thread_local`, `rust_cold_cc`).
+- Checker-owned state still uses `Cell` and `RefCell`, which pay a runtime borrow flag on every access.
+
+C++ does not have these frictions. An arena-allocated graph with raw or compressed pointers is ordinary C++. It also
+gives no compile-time race checking, but these projects already turned that off for the data that matters.
+
+What C++ costs:
+
+- Packaging. The npm packages ship prebuilt binaries for six targets including Windows on arm64. That is routine for a
+  C++ project with Clang everywhere (clang-cl on Windows), but it is real work.
+- WebAssembly. wasi-sdk and Emscripten both work. The Rust ports cite Wasm as a reason to pick Rust over Go, and it
+  applies equally to C++.
+- Correctness tooling. ASan, TSan, UBSan and MSan are mature in Clang. Rust's Miri has no full C++ equivalent, though
+  tsrs runs Miri only on its arena code.
+
+## The parallelism ceiling
+
+TypeScript's checker is a big memoized, lazily evaluated graph, and its output depends on evaluation order:
+
+- `c.TypeCount++; t.id = TypeId(c.TypeCount)` (tsgo `checker.go`). TypeScript 7 sorts union members with a stable
+  comparator (`CompareTypes` in `checker/utilities.go`: flags, names, declaration positions, literal values), so ids
+  only break the final tie there. tsrs's `notes/design-shared-type-layer.md` finds ids still reach output in that
+  tie-break and in the increasing-id rule of `isDeeplyNestedType`.
+- Lazy fields such as resolved members, base constraints and variances hold whatever the first caller computed.
+  Recursion limits and circularity errors depend on where the checker entered a cycle.
+
+tsgo's answer is N independent checkers, each with its own type graph, and a file-to-checker assignment fixed by the
+program and N. That is why its output can change with `--checkers`. tsrs's notes measure what this costs:
+
+- `notes/perf-checker-scaling.md`, on a 38k-file codebase, finds 138% duplicated instructions at 16 checkers. A router
+  aggregator file costs 3 ms with one checker and 2.06 s at 16, because every checker rebuilds the same service graph.
+- `notes/mem-per-checker-duplication.md` finds that at 32 checkers, 63-78% of all checker instructions repeat work another
+  checker did on the app projects.
+- `notes/perf-shared-checker.md` finds that the read-mostly library part is only 3.6% of the duplicated work. The rest
+  is library generics instantiated with project types and project types themselves.
+- `notes/spike-shared-graph.md` and `notes/design-shared-type-layer.md` built a frozen seed graph that forks read
+  through. Output stayed identical and memory fell up to 31%, but wall time rose 2-16%. The design note concludes that
+  no design meets both exact output and no wall regression.
+
+### How Bun gets around it
+
+Bun redesigned the data model so evaluation order stops mattering. Its rules are in `src/sema/check/commit.rs`,
+`task.rs`, `table.rs`, `local.rs` and `types.rs` (oven-sh/bun at `2c6e2911`).
+
+- Types, signatures and mappers are hash-consed. Equal types have equal ids, whoever created them. Union order uses a
+  declaration-position key `(bool, FileId, u32)` instead of creation order.
+- Results live in dense tables indexed by node, symbol or type number. A cell is written once and read with one load.
+  The zero-filled pages are never touched, so they never become resident.
+- A task checks files on one thread and writes only into task-local stores. Ids it creates carry a `LOCAL` bit and
+  count from zero within the task.
+- After each file, the task commits its log into the shared tables under one mutex. Commits are numbered, and the first
+  entry for a key wins. A task reading a file sees a snapshot as of a commit number, so a file does not change under a
+  statement.
+- A commit that depends on order is detected (for example conflicting variances) and discarded. The driver rechecks the
+  file. Results computed at a recursion limit, and results about cycles entered from the wrong place, are distrusted
+  until all earlier files are final.
+- A last round checks the leftover files one at a time in program order, matching `tsc --singleThreaded`.
+
+In other words, Bun runs optimistic transactions over the checker's memo tables, with a serial commit order and
+validation. It reproduces single-threaded output, measured as the same report at 1 to 16 threads. On t3code at 16
+threads it uses 1.7x the single-thread CPU, where tsrs uses 2.8x and tsgo 2.6x.
+
+Bun pays in single-thread speed. Its check phase on t3code is 7.9 s against tsrs's 5.3 s, and vscode is 18.5 s against
+10.8 s. Part of that is the task-local and commit machinery. Part is probably plain engineering time, since tsrs has
+months of profile-driven tuning and Bun's checker is a few months old.
+
+## The opening
+
+Take tsrs's single-thread check cost and Bun's sharing overhead. On t3code that is 5.3 s × 1.7 / 16 ≈ 0.56 s of check
+at 16 threads, plus about 0.1 s of front end. Bun takes 1.3 s and tsrs 2.3 s. The model ignores imbalance and the
+sequential last round, so treat it as an upper bound on the gain, about 2x over the best shipping tool. The gain grows
+with duplication. Effect, zod and MUI-style projects gain the most. vscode, where duplication is about 11%, gains
+little.
+
+Memory should follow Bun's curve, about 1 GiB flat on t3code, against tsrs's 5 GiB at 64 threads.
+
+## Where C++20 and oneTBB fit
+
+What C++20 gives this design:
+
+- Arenas, compressed pointers and write-once tables without fighting aliasing rules. `std::pmr` resources, or a small
+  custom arena, do the job.
+- `std::atomic_ref` and `std::atomic<T>::wait` for write-once cells and commit numbers. Concepts keep generic table
+  code readable.
+- Coroutines look tempting for suspending a query that hits an unfinished entry. They are probably a trap here. The
+  checker recurses deeply (Bun records up to 1.1 MB of stack), and stackless coroutines would have to color every
+  function on the path.
+
+What oneTBB gives:
+
+- `parallel_for` and `flow::graph` for the load, parse and bind pipeline. That phase is small, as shown above.
+- A work-stealing scheduler for check tasks, with `task_group` for discard-and-recheck and `task_arena` to isolate
+  concurrent programs in a language server or `-b` build. Composability is TBB's real advantage. A language server that
+  runs a checker, a linter and emit at once should not oversubscribe the machine.
+- `enumerable_thread_specific` for per-thread arenas and stores.
+- `concurrent_hash_map` is the wrong tool for the hot tables. Bun's dense write-once arrays avoid hashing entirely.
+
+The scheduling is the easy 10%. The hard 90% is the rule set that makes speculative results safe to share: the
+first-writer-wins tables, snapshots by commit number, cycle and limit trust rules, and the deterministic last round.
+That rule set is language-neutral, and Bun's comments document it well.
+
+## Risks
+
+- Effort. tsrs's checker crate alone is 110k lines of Rust, out of 658k for the whole port. ts-rust reports ~$24k of agent tokens for a port that reached parity.
+  A redesign like Bun's costs more, because each data-model change has to be validated against Go's output on 13.7k
+  conformance configurations and real projects.
+- The compatibility infrastructure is the moat. Oracle tools, baseline runners, real-project gates and a monthly upstream
+  catch-up process are most of what tsrs and ts-rust built. Any new project needs the same before its speed numbers
+  mean anything.
+- Merging is already happening. Cloudflare says it is working with Theo Browne to merge tsc-rs into tsrs. Bun has its
+  own team. A fourth implementation needs a clear edge, and "C++" alone is not one.
+- Upstream speedups shrink the target. TypeScript 7.1 beta is up to 2.5x faster than 7.0, partly from tsrs patches.
+
+## Possible next steps
+
+1. Profile Bun's single-thread gap against tsrs on the same files with `perf`. If it is mostly engineering, the
+   cheapest path to the combined result may be contributing to Bun.
+2. If a new implementation is worth it, prototype the core risk first. Build a hash-consed type store with write-once
+   dense tables and Bun's commit protocol in C++20 with TBB. Drive it with a synthetic workload shaped like
+   t3code's duplication and measure per-thread overhead against a private-store baseline.
+3. Port a vertical slice (scanner, parser, binder) mechanically from Go with byte-identical AST gates, as
+   kartikkabadi/typescript-cpp did, to stand up the oracle infrastructure early.
+
+## Sources
+
+- [pingdotgg/ts-rust](https://github.com/pingdotgg/ts-rust), README and `docs/`
+- [oxc-project/tsrs](https://github.com/oxc-project/tsrs): `docs/PORTING.md`, `docs/RUST.md`, `bench/RESULTS.md`, and
+  `notes/` (perf-checker-scaling, mem-per-checker-duplication, perf-shared-checker, spike-shared-graph,
+  design-shared-type-layer, fix-arena-recycle-uaf)
+- [Cloudflare: TypeScript Rust port](https://blog.cloudflare.com/typescript-rust-port/)
+- [oven-sh/bun](https://github.com/oven-sh/bun) `src/sema`, and PRs
+  [#44807](https://github.com/oven-sh/bun/pull/44807), [#45217](https://github.com/oven-sh/bun/pull/45217),
+  [#45595](https://github.com/oven-sh/bun/pull/45595), [#46383](https://github.com/oven-sh/bun/pull/46383)
+- [Bun `bun check` docs](https://bun.com/docs/runtime/check.md)
+- [John Rysana's C++ port announcement](https://x.com/jrysana/status/2107568601662439709)
+- [kartikkabadi/typescript-cpp PR #1](https://github.com/kartikkabadi/typescript-cpp/pull/1)
+
+## tspp measurements
+
+### Scanner (M1a), 2026-12-05
+
+Release preset (Clang 21, `-O3`, ThinLTO, no PGO), on the same 128-core host with a load average near 40 from
+other work. Single runs; treat differences under 10% as noise.
+
+`scanner_bench` (Google Benchmark, one thread, text already in memory):
+
+| Input | Size | Throughput |
+| --- | ---: | ---: |
+| `lib.dom.d.ts` | 2.4 MB | 778 MiB/s |
+| `manyConstExports.ts` (largest corpus file) | 154 KB | 258 MiB/s |
+
+`tspp-dump scan-tree` scans every `.ts`/`.tsx`/`.js` file under a directory with `tbb::parallel_for_each`, each file
+memory-mapped. These are warm-cache runs, so the time includes `mmap`, page faults and `munmap`:
+
+| Tree | Files | Bytes | 1 thread | 16 threads | 64 threads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| vscode `src` | 9,641 | 134 MB | 0.50 s | 0.10 s | 0.11 s |
+| vscode `node_modules` | 25,660 | 312 MB | 1.19 s | 0.23 s | 0.29 s |
+
+Scanning scales to about 16 threads and then gets slightly slower. A likely cause, not yet profiled: each `munmap`
+flushes the TLB of every core running the process. tsrs measured the same cost when it returns memory at 32
+checkers (`notes/mem-leaf-regions-32.md`). The front end loads each file once, so M2 should map files once per
+program and unmap them together at exit.
+
+Correctness: on the 13,203 compiler and conformance test files and on 94,627 `.ts`/`.tsx`/`.js`/`.mts`/`.cts`
+files from vscode and t3code (sources and `node_modules`), the token streams match tsgo's byte for byte. The
+comparison covers five modes: `Scan` with and without trivia (plus rescans of `/`, `}` and `>`), `ScanJsxToken`,
+`ScanJSDocToken` and `ScanJSDocCommentTextToken`.
