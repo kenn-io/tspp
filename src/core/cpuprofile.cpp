@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #ifdef __linux__
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/time.h>
 #include <time.h>
@@ -456,14 +458,25 @@ CpuProfileStats writePprof(const std::string& path, const ProfilerState& st) {
     profile.writeString(6, s);
   }
 
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
-  if (!out) {
+  int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+  if (fd < 0) {
     std::fprintf(stderr, "tspp: cpuprofile: cannot open %s for writing\n", path.c_str());
     return stats;
   }
   const std::vector<uint8_t>& data = profile.bytes();
-  out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-  out.close();
+  size_t written = 0;
+  while (written < data.size()) {
+    ssize_t n = ::write(fd, data.data() + written, data.size() - written);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      std::fprintf(stderr, "tspp: cpuprofile: failed writing %s\n", path.c_str());
+      break;
+    }
+    written += static_cast<size_t>(n);
+  }
+  ::close(fd);
   return stats;
 }
 

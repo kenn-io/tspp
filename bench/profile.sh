@@ -13,10 +13,21 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cleanup_files=()
-trap '((${#cleanup_files[@]})) && rm -f "${cleanup_files[@]}"' EXIT
+cleanup_dirs=()
+cleanup() {
+  if ((${#cleanup_files[@]})); then
+    rm -f "${cleanup_files[@]}"
+  fi
+  for d in "${cleanup_dirs[@]}"; do
+    if [[ -d "$d" ]]; then
+      find "$d" -delete 2>/dev/null || true
+    fi
+  done
+}
+trap cleanup EXIT
 
 usage() {
-  sed -n '2,12p' "$0" >&2
+  sed -n '2,11p' "$0" >&2
   exit 2
 }
 
@@ -93,10 +104,10 @@ cmd_cpu() {
   fi
   mkdir -p "$(dirname "$out")"
 
-  local tmp_out
-  tmp_out=$(mktemp "$(dirname "$out")/.capture-XXXXXX.pb")
-  rm -f "$tmp_out"
-  cleanup_files+=("$tmp_out")
+  local tmp_dir
+  tmp_dir=$(mktemp -d "$(dirname "$out")/.capture-XXXXXX")
+  cleanup_dirs+=("$tmp_dir")
+  local tmp_out="$tmp_dir/profile.pb"
 
   local timefile
   timefile=$(mktemp)
@@ -190,13 +201,16 @@ cmd_syscall() {
     fi
   ) || status=$?
 
+  echo "=== timing under strace (exit=$status) ==="
+  cat "$timefile"
+  if [[ ! -s "$tracefile" ]]; then
+    echo "bench/profile.sh: strace did not produce a syscall summary (exit=$status)" >&2
+    exit 1
+  fi
   if [[ -n "$out" ]]; then
     mkdir -p "$(dirname "$out")"
     cp "$tracefile" "$out"
   fi
-
-  echo "=== timing under strace (exit=$status) ==="
-  cat "$timefile"
   echo ""
   echo "=== strace -f -c -S time ==="
   cat "$tracefile"
