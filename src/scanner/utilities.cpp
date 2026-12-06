@@ -77,6 +77,10 @@ std::string_view stripLeadingJSDocComment(std::string_view line) {
   return trimLeftWhiteSpaceLike(line);
 }
 
+std::string getSourceTextOfNodeFromSourceFile(ast::SourceFile* sourceFile, ast::Node* node, bool includeTrivia) {
+  return getTextOfNodeFromSourceText(sourceFile->text, node, includeTrivia);
+}
+
 std::string getTextOfNodeFromSourceText(std::string_view sourceText, ast::Node* node, bool includeTrivia) {
   if (ast::nodeIsMissing(node)) {
     return "";
@@ -106,6 +110,17 @@ std::string getTextOfNodeFromSourceText(std::string_view sourceText, ast::Node* 
     core::fatal("Unexpected reparser-transformed node kind");
   }
   return text;
+}
+
+std::string getTextOfNode(ast::Node* node) {
+  return getSourceTextOfNodeFromSourceFile(ast::getSourceFileOfNode(node), node, false /*includeTrivia*/);
+}
+
+std::string declarationNameToString(ast::Node* name) {
+  if (name == nullptr || name->pos() == name->end()) {
+    return "(Missing)";
+  }
+  return getTextOfNode(name);
 }
 
 bool isIdentifierText(std::string_view name, core::LanguageVariant languageVariant) {

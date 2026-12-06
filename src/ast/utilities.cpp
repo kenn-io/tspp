@@ -1,8 +1,13 @@
 #include "ast/utilities.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <optional>
+#include <string>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "ast/ast.hpp"
 #include "core/assert.hpp"
@@ -713,6 +718,966 @@ bool isImportMeta(Node* node) {
            node->asMetaProperty()->name()->text() == "meta";
   }
   return false;
+}
+
+}  // namespace tspp::ast
+
+namespace tspp::ast {
+
+// Binder utilities, in Go's order (utilities.go).
+
+namespace {
+
+std::atomic<uint64_t> nextNodeId{0};
+std::atomic<uint64_t> nextSymbolId{0};
+
+}  // namespace
+
+uint64_t getNodeId(Node* node) {
+  uint64_t id = node->id.load();
+  if (id == 0) {
+    // Worst case, we burn a few ids if we have to CAS.
+    id = nextNodeId.fetch_add(1) + 1;
+    uint64_t expected = 0;
+    if (!node->id.compare_exchange_strong(expected, id)) {
+      id = expected;
+    }
+  }
+  return id;
+}
+
+uint64_t getSymbolId(Symbol* symbol) {
+  uint64_t id = symbol->id.load();
+  if (id == 0) {
+    // Worst case, we burn a few ids if we have to CAS.
+    id = nextSymbolId.fetch_add(1) + 1;
+    uint64_t expected = 0;
+    if (!symbol->id.compare_exchange_strong(expected, id)) {
+      id = expected;
+    }
+  }
+  return id;
+}
+
+SymbolTable* getSymbolTable(SymbolTable*& data, core::Arena& arena) {
+  if (data == nullptr) {
+    data = newSymbolTable(arena);
+  }
+  return data;
+}
+
+SymbolTable* getMembers(Symbol* symbol, core::Arena& arena) {
+  return getSymbolTable(symbol->ensureExtra(arena)->members, arena);
+}
+
+SymbolTable* getExports(Symbol* symbol, core::Arena& arena) {
+  return getSymbolTable(symbol->ensureExtra(arena)->exports, arena);
+}
+
+SymbolTable* getLocals(Node* container, core::Arena& arena) {
+  return getSymbolTable(container->localsContainerData()->locals, arena);
+}
+
+bool isDestructuringAssignment(Node* node) {
+  if (isAssignmentExpression(node, true /*excludeCompoundAssignment*/)) {
+    Kind kind = node->asBinaryExpression()->left->kind;
+    return kind == Kind::ObjectLiteralExpression || kind == Kind::ArrayLiteralExpression;
+  }
+  return false;
+}
+
+bool isBindingPattern(const Node* node) {
+  return node->kind == Kind::ObjectBindingPattern || node->kind == Kind::ArrayBindingPattern;
+}
+
+bool isForInOrOfStatement(const Node* node) {
+  return node != nullptr && (node->kind == Kind::ForInStatement || node->kind == Kind::ForOfStatement);
+}
+
+bool isAssignmentTarget(Node* node) { return getAssignmentTarget(node) != nullptr; }
+
+Node* getAssignmentTarget(Node* node) {
+  for (;;) {
+    Node* parent = node->parent;
+    switch (parent->kind) {
+      case Kind::BinaryExpression:
+        if (isAssignmentOperator(parent->asBinaryExpression()->operatorToken->kind) &&
+            parent->asBinaryExpression()->left == node) {
+          return parent;
+        }
+        return nullptr;
+      case Kind::PrefixUnaryExpression:
+        if (parent->asPrefixUnaryExpression()->operator_ == Kind::PlusPlusToken ||
+            parent->asPrefixUnaryExpression()->operator_ == Kind::MinusMinusToken) {
+          return parent;
+        }
+        return nullptr;
+      case Kind::PostfixUnaryExpression:
+        if (parent->asPostfixUnaryExpression()->operator_ == Kind::PlusPlusToken ||
+            parent->asPostfixUnaryExpression()->operator_ == Kind::MinusMinusToken) {
+          return parent;
+        }
+        return nullptr;
+      case Kind::ForInStatement:
+      case Kind::ForOfStatement:
+        if (parent->initializer() == node) {
+          return parent;
+        }
+        return nullptr;
+      case Kind::ParenthesizedExpression:
+      case Kind::ArrayLiteralExpression:
+      case Kind::SpreadElement:
+      case Kind::NonNullExpression:
+        node = parent;
+        break;
+      case Kind::SpreadAssignment:
+        node = parent->parent;
+        break;
+      case Kind::ShorthandPropertyAssignment:
+        if (parent->asShorthandPropertyAssignment()->name() != node) {
+          return nullptr;
+        }
+        node = parent->parent;
+        break;
+      case Kind::PropertyAssignment:
+        if (parent->asPropertyAssignment()->name() == node) {
+          return nullptr;
+        }
+        node = parent->parent;
+        break;
+      default:
+        return nullptr;
+    }
+  }
+}
+
+bool isLogicalBinaryOperator(Kind token) { return token == Kind::BarBarToken || token == Kind::AmpersandAmpersandToken; }
+
+bool isLogicalOrCoalescingBinaryOperator(Kind token) {
+  return isLogicalBinaryOperator(token) || token == Kind::QuestionQuestionToken;
+}
+
+bool isLogicalOrCoalescingBinaryExpression(Node* expr) {
+  return isBinaryExpression(expr) && isLogicalOrCoalescingBinaryOperator(expr->asBinaryExpression()->operatorToken->kind);
+}
+
+bool isLogicalOrCoalescingAssignmentExpression(Node* expr) {
+  return isBinaryExpression(expr) &&
+         isLogicalOrCoalescingAssignmentOperator(expr->asBinaryExpression()->operatorToken->kind);
+}
+
+bool isLogicalExpression(Node* node) {
+  for (;;) {
+    if (node->kind == Kind::ParenthesizedExpression) {
+      node = node->expression();
+    } else if (node->kind == Kind::PrefixUnaryExpression &&
+               node->asPrefixUnaryExpression()->operator_ == Kind::ExclamationToken) {
+      node = node->asPrefixUnaryExpression()->operand;
+    } else {
+      return isLogicalOrCoalescingBinaryExpression(node);
+    }
+  }
+}
+
+bool isPropertyNameLiteral(const Node* node) {
+  switch (node->kind) {
+    case Kind::Identifier:
+    case Kind::StringLiteral:
+    case Kind::NoSubstitutionTemplateLiteral:
+    case Kind::NumericLiteral:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isIdentifierName(Node* node) {
+  Node* parent = node->parent;
+  switch (parent->kind) {
+    case Kind::PropertyDeclaration:
+    case Kind::PropertySignature:
+    case Kind::MethodDeclaration:
+    case Kind::MethodSignature:
+    case Kind::GetAccessor:
+    case Kind::SetAccessor:
+    case Kind::EnumMember:
+    case Kind::PropertyAssignment:
+    case Kind::PropertyAccessExpression:
+      return parent->name() == node;
+    case Kind::QualifiedName:
+      return parent->asQualifiedName()->right == node;
+    case Kind::BindingElement:
+      return parent->propertyName() == node;
+    case Kind::ImportSpecifier:
+      return parent->propertyName() == node;
+    case Kind::ExportSpecifier:
+    case Kind::JsxAttribute:
+    case Kind::JsxSelfClosingElement:
+    case Kind::JsxOpeningElement:
+    case Kind::JsxClosingElement:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isPushOrUnshiftIdentifier(Node* node) {
+  std::string_view text = node->text();
+  return text == "push" || text == "unshift";
+}
+
+bool isBooleanLiteral(const Node* node) { return node->kind == Kind::TrueKeyword || node->kind == Kind::FalseKeyword; }
+
+bool isSignedNumericLiteral(Node* node) {
+  if (node->kind == Kind::PrefixUnaryExpression) {
+    PrefixUnaryExpression* expr = node->asPrefixUnaryExpression();
+    return (expr->operator_ == Kind::PlusToken || expr->operator_ == Kind::MinusToken) &&
+           isNumericLiteral(expr->operand);
+  }
+  return false;
+}
+
+// Determines if node is the root expression of an OptionalChain
+bool isOptionalChainRoot(Node* node) {
+  return isOptionalChain(node) && !isNonNullExpression(node) && node->questionDotToken() != nullptr;
+}
+
+// Determines whether a node is the outermost `OptionalChain` in an ECMAScript `OptionalExpression`:
+//
+//  1. For `a?.b.c`, the outermost chain is `a?.b.c` (`c` is the end of the chain starting at `a?.`)
+//  2. For `a?.b!`, the outermost chain is `a?.b` (`b` is the end of the chain starting at `a?.`)
+//  3. For `(a?.b.c).d`, the outermost chain is `a?.b.c` (`c` is the end of the chain starting at `a?.` since parens
+//     end the chain)
+//  4. For `a?.b.c?.d`, both `a?.b.c` and `a?.b.c?.d` are outermost (`c` is the end of the chain starting at `a?.`,
+//     and `d` is the end of the chain starting at `c?.`)
+//  5. For `a?.(b?.c).d`, both `b?.c` and `a?.(b?.c)d` are outermost (`c` is the end of the chain starting at `b`,
+//     and `d` is the end of the chain starting at `a?.`)
+bool isOutermostOptionalChain(Node* node) {
+  Node* parent = node->parent;
+  return !isOptionalChain(parent) ||      // cases 1, 2, and 3
+         isOptionalChainRoot(parent) ||   // case 4
+         node != parent->expression();    // case 5
+}
+
+// Determines whether a node is the expression preceding an optional chain (i.e. `a` in `a?.b`).
+bool isExpressionOfOptionalChainRoot(Node* node) {
+  return isOptionalChainRoot(node->parent) && node->parent->expression() == node;
+}
+
+bool isNullishCoalesce(Node* node) {
+  return node->kind == Kind::BinaryExpression &&
+         node->asBinaryExpression()->operatorToken->kind == Kind::QuestionQuestionToken;
+}
+
+bool isFunctionLikeOrClassStaticBlockDeclaration(const Node* node) {
+  return node != nullptr && (isFunctionLike(node) || isClassStaticBlockDeclaration(node));
+}
+
+bool isClassLike(const Node* node) {
+  return node->kind == Kind::ClassDeclaration || node->kind == Kind::ClassExpression;
+}
+
+bool isClassElement(const Node* node) {
+  switch (node->kind) {
+    case Kind::Constructor:
+    case Kind::PropertyDeclaration:
+    case Kind::MethodDeclaration:
+    case Kind::GetAccessor:
+    case Kind::SetAccessor:
+    case Kind::IndexSignature:
+    case Kind::ClassStaticBlockDeclaration:
+    case Kind::SemicolonClassElement:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isMethodOrAccessor(const Node* node) {
+  switch (node->kind) {
+    case Kind::MethodDeclaration:
+    case Kind::GetAccessor:
+    case Kind::SetAccessor:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isPrivateIdentifierClassElementDeclaration(Node* node) {
+  return (isPropertyDeclaration(node) || isMethodOrAccessor(node)) && isPrivateIdentifier(node->name());
+}
+
+bool isObjectLiteralOrClassExpressionMethodOrAccessor(Node* node) {
+  Kind kind = node->kind;
+  return (kind == Kind::MethodDeclaration || kind == Kind::GetAccessor || kind == Kind::SetAccessor) &&
+         (node->parent->kind == Kind::ObjectLiteralExpression || node->parent->kind == Kind::ClassExpression);
+}
+
+bool isObjectLiteralMethod(Node* node) {
+  return node != nullptr && node->kind == Kind::MethodDeclaration &&
+         node->parent->kind == Kind::ObjectLiteralExpression;
+}
+
+bool isAutoAccessorPropertyDeclaration(Node* node) { return isPropertyDeclaration(node) && hasAccessorModifier(node); }
+
+bool isParameterPropertyDeclaration(Node* node, Node* parent) {
+  return isParameterDeclaration(node) && hasSyntacticModifier(node, ModifierFlags::ParameterPropertyModifier) &&
+         parent->kind == Kind::Constructor;
+}
+
+bool isDeclarationStatementKind(Kind kind) {
+  switch (kind) {
+    case Kind::FunctionDeclaration:
+    case Kind::MissingDeclaration:
+    case Kind::ClassDeclaration:
+    case Kind::InterfaceDeclaration:
+    case Kind::TypeAliasDeclaration:
+    case Kind::JSTypeAliasDeclaration:
+    case Kind::EnumDeclaration:
+    case Kind::ModuleDeclaration:
+    case Kind::ImportDeclaration:
+    case Kind::JSImportDeclaration:
+    case Kind::ImportEqualsDeclaration:
+    case Kind::ExportDeclaration:
+    case Kind::ExportAssignment:
+    case Kind::NamespaceExportDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isDeclarationStatement(const Node* node) { return isDeclarationStatementKind(node->kind); }
+
+bool isBlockOrCatchScoped(Node* declaration) {
+  return core::hasFlag(getCombinedNodeFlags(declaration), NodeFlags::BlockScoped) ||
+         isCatchClauseVariableDeclarationOrBindingElement(declaration);
+}
+
+bool isCatchClauseVariableDeclarationOrBindingElement(Node* declaration) {
+  Node* node = getRootDeclaration(declaration);
+  return node->kind == Kind::VariableDeclaration && node->parent->kind == Kind::CatchClause;
+}
+
+bool isPrologueDirective(Node* node) {
+  return node->kind == Kind::ExpressionStatement && node->expression()->kind == Kind::StringLiteral;
+}
+
+SourceFile* getSourceFileOfNode(Node* node) {
+  while (node != nullptr) {
+    if (node->kind == Kind::SourceFile) {
+      return node->asSourceFile();
+    }
+    node = node->parent;
+  }
+  return nullptr;
+}
+
+// Walks up the parents of a node to find the ancestor that matches the callback
+Node* findAncestor(Node* node, core::FunctionRef<bool(Node*)> callback) {
+  while (node != nullptr) {
+    if (callback(node)) {
+      return node;
+    }
+    node = node->parent;
+  }
+  return nullptr;
+}
+
+bool hasAccessorModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Accessor); }
+
+bool hasStaticModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Static); }
+
+bool isStatic(Node* node) {
+  // https://tc39.es/ecma262/#sec-static-semantics-isstatic
+  return (isClassElement(node) && hasStaticModifier(node)) || isClassStaticBlockDeclaration(node);
+}
+
+bool isFunctionExpressionOrArrowFunction(const Node* node) {
+  return isFunctionExpression(node) || isArrowFunction(node);
+}
+
+Node* getRootDeclaration(Node* node) {
+  while (node->kind == Kind::BindingElement) {
+    node = node->parent->parent;
+  }
+  return node;
+}
+
+ModifierFlags getCombinedModifierFlags(Node* node) {
+  node = getRootDeclaration(node);
+  ModifierFlags flags = node->modifierFlags();
+  if (node->kind == Kind::VariableDeclaration) {
+    node = node->parent;
+  }
+  if (node != nullptr && node->kind == Kind::VariableDeclarationList) {
+    flags |= node->modifierFlags();
+    node = node->parent;
+  }
+  if (node != nullptr && node->kind == Kind::VariableStatement) {
+    flags |= node->modifierFlags();
+  }
+  return flags;
+}
+
+NodeFlags getCombinedNodeFlags(Node* node) {
+  node = getRootDeclaration(node);
+  NodeFlags flags = node->flags;
+  if (node->kind == Kind::VariableDeclaration) {
+    node = node->parent;
+  }
+  if (node != nullptr && node->kind == Kind::VariableDeclarationList) {
+    flags |= node->flags;
+    node = node->parent;
+  }
+  if (node != nullptr && node->kind == Kind::VariableStatement) {
+    flags |= node->flags;
+  }
+  return flags;
+}
+
+Node* getNameOfDeclaration(Node* declaration) {
+  if (declaration == nullptr) {
+    return nullptr;
+  }
+  if (Node* nonAssignedName = getNonAssignedNameOfDeclaration(declaration); nonAssignedName != nullptr) {
+    return nonAssignedName;
+  }
+  if (isFunctionExpression(declaration) || isArrowFunction(declaration) || isClassExpression(declaration)) {
+    return getAssignedName(declaration);
+  }
+  return nullptr;
+}
+
+Node* getNonAssignedNameOfDeclaration(Node* declaration) {
+  // !!!
+  switch (declaration->kind) {
+    case Kind::BinaryExpression:
+    case Kind::CallExpression:
+      switch (getAssignmentDeclarationKind(declaration)) {
+        case JSDeclarationKind::Property:
+        case JSDeclarationKind::ThisProperty:
+        case JSDeclarationKind::ExportsProperty: {
+          Node* left = declaration->asBinaryExpression()->left;
+          if (Node* name = getElementOrPropertyAccessName(left); name != nullptr) {
+            return name;
+          }
+          return left;
+        }
+        case JSDeclarationKind::ObjectDefinePropertyValue:
+        case JSDeclarationKind::ObjectDefinePropertyExports:
+          return declaration->arguments()[1];
+        default:
+          return nullptr;
+      }
+    case Kind::ExportAssignment: {
+      Node* expr = declaration->expression();
+      if (isIdentifier(expr)) {
+        return expr;
+      }
+      return nullptr;
+    }
+    default:
+      return declaration->name();
+  }
+}
+
+Node* getAssignedName(Node* node) {
+  Node* parent = node->parent;
+  if (parent != nullptr) {
+    switch (parent->kind) {
+      case Kind::PropertyAssignment:
+        return parent->asPropertyAssignment()->name();
+      case Kind::BindingElement:
+        return parent->asBindingElement()->name();
+      case Kind::BinaryExpression:
+        if (node == parent->asBinaryExpression()->right) {
+          Node* left = parent->asBinaryExpression()->left;
+          switch (left->kind) {
+            case Kind::Identifier:
+              return left;
+            case Kind::PropertyAccessExpression:
+              return left->asPropertyAccessExpression()->name();
+            case Kind::ElementAccessExpression: {
+              Node* arg = skipParentheses(left->asElementAccessExpression()->argumentExpression);
+              if (isStringOrNumericLiteralLike(arg)) {
+                return arg;
+              }
+              break;
+            }
+            default:
+              break;
+          }
+        }
+        break;
+      case Kind::VariableDeclaration: {
+        Node* name = parent->asVariableDeclaration()->name();
+        if (isIdentifier(name)) {
+          return name;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return nullptr;
+}
+
+// A declaration has a dynamic name if all of the following are true:
+//   1. The declaration has a computed property name.
+//   2. The computed name is *not* expressed as a StringLiteral.
+//   3. The computed name is *not* expressed as a NumericLiteral.
+//   4. The computed name is *not* expressed as a PlusToken or MinusToken immediately followed by a NumericLiteral.
+bool hasDynamicName(Node* declaration) {
+  Node* name = getNameOfDeclaration(declaration);
+  return name != nullptr && isDynamicName(name);
+}
+
+bool isDynamicName(Node* name) {
+  Node* expr;
+  switch (name->kind) {
+    case Kind::ComputedPropertyName:
+      expr = name->expression();
+      break;
+    case Kind::ElementAccessExpression:
+      expr = skipParentheses(name->asElementAccessExpression()->argumentExpression);
+      break;
+    default:
+      return false;
+  }
+  return !isStringOrNumericLiteralLike(expr) && !isSignedNumericLiteral(expr);
+}
+
+bool isDottedName(Node* node) {
+  switch (node->kind) {
+    case Kind::Identifier:
+    case Kind::ThisKeyword:
+    case Kind::SuperKeyword:
+    case Kind::MetaProperty:
+      return true;
+    case Kind::PropertyAccessExpression:
+    case Kind::ParenthesizedExpression:
+      return isDottedName(node->expression());
+    default:
+      return false;
+  }
+}
+
+bool isAmbientModuleSymbolName(std::string_view s) { return tryGetAmbientModuleNameFromSymbolName(s).has_value(); }
+
+// Ambient module symbols are either of the form `"modulename"` or
+// `InternalSymbolNamePrefix + "\"modulename\"pattern@nodeId"`; see `getDeclarationName`.
+std::optional<std::string_view> tryGetAmbientModuleNameFromSymbolName(std::string_view s) {
+  if (s.starts_with("\"") && s.ends_with("\"")) {
+    TSPP_ASSERT(s.size() >= 2, "a one-character quote is not an ambient module name");
+    return s.substr(1, s.size() - 2);
+  }
+  std::string patternPrefix = std::string(internalSymbolNamePrefix) + "\"";
+  if (!s.starts_with(patternPrefix)) {
+    return std::nullopt;
+  }
+  std::string_view rest = s.substr(patternPrefix.size());
+  size_t markerIndex = rest.rfind("\"pattern@");
+  if (markerIndex == std::string_view::npos || markerIndex < 1) {
+    return std::nullopt;
+  }
+  return rest.substr(0, markerIndex);
+}
+
+bool isExternalOrCommonJSModule(const SourceFile* file) {
+  return file->externalModuleIndicator != nullptr || file->commonJSModuleIndicator != nullptr;
+}
+
+bool isModuleAugmentationExternal(Node* node) {
+  // external module augmentation is a ambient module declaration that is either:
+  // - defined in the top level scope and source file is an external module
+  // - defined inside ambient module declaration located in the top level scope and source file not an external
+  //   module
+  switch (node->parent->kind) {
+    case Kind::SourceFile:
+      return isExternalModule(node->parent->asSourceFile());
+    case Kind::ModuleBlock: {
+      Node* grandParent = node->parent->parent;
+      return isAmbientModule(grandParent) && isSourceFile(grandParent->parent) &&
+             !isExternalModule(grandParent->parent->asSourceFile());
+    }
+    default:
+      return false;
+  }
+}
+
+Node* getContainingClass(Node* node) {
+  return findAncestor(node->parent, [](Node* n) { return isClassLike(n); });
+}
+
+bool isPartOfTypeQuery(Node* node) {
+  while (node->kind == Kind::QualifiedName || node->kind == Kind::Identifier) {
+    node = node->parent;
+  }
+  return node->kind == Kind::TypeQuery;
+}
+
+bool isPartOfParameterDeclaration(Node* node) { return getRootDeclaration(node)->kind == Kind::Parameter; }
+
+bool isInTopLevelContext(Node* node) {
+  // The name of a class or function declaration is a BindingIdentifier in its surrounding scope.
+  if (isIdentifier(node)) {
+    Node* parent = node->parent;
+    if ((isClassDeclaration(parent) || isFunctionDeclaration(parent)) && parent->name() == node) {
+      node = parent;
+    }
+  }
+  Node* container = getThisContainer(node, true /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
+  return isSourceFile(container);
+}
+
+Node* getThisContainer(Node* node, bool includeArrowFunctions, bool includeClassComputedPropertyName) {
+  for (;;) {
+    node = node->parent;
+    if (node == nullptr) {
+      core::fatal("nil parent in getThisContainer");
+    }
+    switch (node->kind) {
+      case Kind::ComputedPropertyName:
+        if (includeClassComputedPropertyName && isClassLike(node->parent->parent)) {
+          return node;
+        }
+        node = node->parent->parent;
+        break;
+      case Kind::Decorator:
+        if (node->parent->kind == Kind::Parameter && isClassElement(node->parent->parent)) {
+          // If the decorator's parent is a ParameterDeclaration, we resolve the this container from the grandparent
+          // class declaration.
+          node = node->parent->parent;
+        } else if (isClassElement(node->parent)) {
+          // If the decorator's parent is a class element, we resolve the 'this' container from the parent class
+          // declaration.
+          node = node->parent;
+        }
+        break;
+      case Kind::ArrowFunction:
+        if (includeArrowFunctions) {
+          return node;
+        }
+        break;
+      case Kind::FunctionDeclaration:
+      case Kind::FunctionExpression:
+      case Kind::ModuleDeclaration:
+      case Kind::ClassStaticBlockDeclaration:
+      case Kind::PropertyDeclaration:
+      case Kind::PropertySignature:
+      case Kind::MethodDeclaration:
+      case Kind::MethodSignature:
+      case Kind::Constructor:
+      case Kind::GetAccessor:
+      case Kind::SetAccessor:
+      case Kind::CallSignature:
+      case Kind::ConstructSignature:
+      case Kind::IndexSignature:
+      case Kind::EnumDeclaration:
+      case Kind::SourceFile:
+        return node;
+      default:
+        break;
+    }
+  }
+}
+
+Node* getImmediatelyInvokedFunctionExpression(Node* fn) {
+  if (isFunctionExpressionOrArrowFunction(fn)) {
+    Node* prev = fn;
+    Node* parent = fn->parent;
+    while (isParenthesizedExpression(parent)) {
+      prev = parent;
+      parent = parent->parent;
+    }
+    if (isCallExpression(parent) && parent->expression() == prev) {
+      return parent;
+    }
+  }
+  return nullptr;
+}
+
+bool isEnumConst(Node* node) { return core::hasFlag(getCombinedModifierFlags(node), ModifierFlags::Const); }
+
+bool expressionIsAlias(Node* node) { return isEntityNameExpression(node) || isClassExpression(node); }
+
+bool isJsonSourceFile(const SourceFile* file) { return file->scriptKind == core::ScriptKind::JSON; }
+
+// GetModuleInstanceState is used during binding as well as in transformations and tests, and therefore may be
+// invoked with a node that does not yet have its `Parent` pointer set. In this case, an `ancestors` represents a
+// stack of virtual `Parent` pointers that can be used to walk up the tree. Since
+// `getModuleInstanceStateForAliasTarget` may potentially walk up out of the provided `Node`, merely setting the parent
+// pointers for a given `ModuleDeclaration` prior to invoking `GetModuleInstanceState` is not sufficient. It is,
+// however, necessary that the `Parent` pointers for all ancestors of the `Node` provided to `GetModuleInstanceState`
+// have been set.
+
+namespace {
+
+using Ancestors = std::vector<Node*>;
+using Visited = std::unordered_map<Node*, ModuleInstanceState>;
+
+ModuleInstanceState getModuleInstanceState(Node* node, Ancestors ancestors, Visited& visited);
+ModuleInstanceState getModuleInstanceStateCached(Node* node, const Ancestors& ancestors, Visited& visited);
+
+// Push a virtual parent pointer onto `ancestors` and return it.
+Ancestors pushAncestor(Ancestors ancestors, Node* parent) {
+  ancestors.push_back(parent);
+  return ancestors;
+}
+
+// If a virtual `Parent` exists on the stack, returns the previous stack entry and the virtual `Parent`. Otherwise,
+// we return no ancestors and the value of `node.Parent`.
+std::pair<Ancestors, Node*> popAncestor(Ancestors ancestors, Node* node) {
+  if (ancestors.empty()) {
+    return {{}, node->parent};
+  }
+  Node* last = ancestors.back();
+  ancestors.pop_back();
+  return {std::move(ancestors), last};
+}
+
+ModuleInstanceState getModuleInstanceStateForAliasTarget(Node* node, const Ancestors& ancestors, Visited& visited) {
+  Node* name = node->propertyNameOrName();
+  if (name->kind != Kind::Identifier) {
+    // Skip for invalid syntax like this: export { "x" }
+    return ModuleInstanceState::Instantiated;
+  }
+  auto [rest, p] = popAncestor(ancestors, node);
+  while (p != nullptr) {
+    if (isBlock(p) || isModuleBlock(p) || isSourceFile(p)) {
+      ModuleInstanceState found = ModuleInstanceState::Unknown;
+      Ancestors statementsAncestors = pushAncestor(rest, p);
+      for (Node* statement : p->statements()) {
+        if (nodeHasName(statement, name)) {
+          ModuleInstanceState state = getModuleInstanceStateCached(statement, statementsAncestors, visited);
+          if (found == ModuleInstanceState::Unknown || state > found) {
+            found = state;
+          }
+          if (found == ModuleInstanceState::Instantiated) {
+            return found;
+          }
+          if (statement->kind == Kind::ImportEqualsDeclaration) {
+            // Treat re-exports of import aliases as instantiated since they're ambiguous. This is consistent with
+            // `export import x = mod.x` being treated as instantiated:
+            //   import x = mod.x;
+            //   export { x };
+            found = ModuleInstanceState::Instantiated;
+          }
+        }
+      }
+      if (found != ModuleInstanceState::Unknown) {
+        return found;
+      }
+    }
+    std::tie(rest, p) = popAncestor(std::move(rest), p);
+  }
+  // Couldn't locate, assume could refer to a value
+  return ModuleInstanceState::Instantiated;
+}
+
+ModuleInstanceState getModuleInstanceStateWorker(Node* node, Ancestors ancestors, Visited& visited) {
+  // A module is uninstantiated if it contains only
+  switch (node->kind) {
+    case Kind::InterfaceDeclaration:
+    case Kind::TypeAliasDeclaration:
+    case Kind::JSTypeAliasDeclaration:
+      return ModuleInstanceState::NonInstantiated;
+    case Kind::EnumDeclaration:
+      if (isEnumConst(node)) {
+        return ModuleInstanceState::ConstEnumOnly;
+      }
+      break;
+    case Kind::ImportDeclaration:
+    case Kind::JSImportDeclaration:
+    case Kind::ImportEqualsDeclaration:
+      if (!hasSyntacticModifier(node, ModifierFlags::Export)) {
+        return ModuleInstanceState::NonInstantiated;
+      }
+      break;
+    case Kind::ExportDeclaration: {
+      ExportDeclaration* decl = node->asExportDeclaration();
+      if (decl->moduleSpecifier == nullptr && decl->exportClause != nullptr &&
+          decl->exportClause->kind == Kind::NamedExports) {
+        ModuleInstanceState state = ModuleInstanceState::NonInstantiated;
+        ancestors = pushAncestor(std::move(ancestors), node);
+        ancestors = pushAncestor(std::move(ancestors), decl->exportClause);
+        for (Node* specifier : decl->exportClause->elements()) {
+          ModuleInstanceState specifierState = getModuleInstanceStateForAliasTarget(specifier, ancestors, visited);
+          if (specifierState > state) {
+            state = specifierState;
+          }
+          if (state == ModuleInstanceState::Instantiated) {
+            return state;
+          }
+        }
+        return state;
+      }
+      break;
+    }
+    case Kind::ModuleBlock: {
+      ModuleInstanceState state = ModuleInstanceState::NonInstantiated;
+      ancestors = pushAncestor(std::move(ancestors), node);
+      node->forEachChild([&](Node* n) {
+        ModuleInstanceState childState = getModuleInstanceStateCached(n, ancestors, visited);
+        switch (childState) {
+          case ModuleInstanceState::NonInstantiated:
+            return false;
+          case ModuleInstanceState::ConstEnumOnly:
+            state = ModuleInstanceState::ConstEnumOnly;
+            return false;
+          case ModuleInstanceState::Instantiated:
+            state = ModuleInstanceState::Instantiated;
+            return true;
+          default:
+            core::fatal("Unhandled case in getModuleInstanceStateWorker");
+        }
+      });
+      return state;
+    }
+    case Kind::ModuleDeclaration:
+      return getModuleInstanceState(node, std::move(ancestors), visited);
+    default:
+      break;
+  }
+  return ModuleInstanceState::Instantiated;
+}
+
+ModuleInstanceState getModuleInstanceState(Node* node, Ancestors ancestors, Visited& visited) {
+  ModuleDeclaration* module = node->asModuleDeclaration();
+  if (module->body != nullptr) {
+    return getModuleInstanceStateCached(module->body, pushAncestor(std::move(ancestors), node), visited);
+  }
+  return ModuleInstanceState::Instantiated;
+}
+
+// Go keys the visited map by node id; the node pointer identifies the node as well and assigns no ids.
+ModuleInstanceState getModuleInstanceStateCached(Node* node, const Ancestors& ancestors, Visited& visited) {
+  if (auto it = visited.find(node); it != visited.end()) {
+    if (it->second != ModuleInstanceState::Unknown) {
+      return it->second;
+    }
+    return ModuleInstanceState::NonInstantiated;
+  }
+  visited[node] = ModuleInstanceState::Unknown;
+  ModuleInstanceState result = getModuleInstanceStateWorker(node, ancestors, visited);
+  visited[node] = result;
+  return result;
+}
+
+}  // namespace
+
+ModuleInstanceState getModuleInstanceState(Node* node) {
+  Visited visited;
+  return getModuleInstanceState(node, {}, visited);
+}
+
+bool nodeHasName(Node* statement, Node* id) {
+  Node* name = statement->name();
+  if (name != nullptr) {
+    return isIdentifier(name) && name->text() == id->text();
+  }
+  if (isVariableStatement(statement)) {
+    std::span<Node* const> declarations =
+        statement->asVariableStatement()->declarationList->asVariableDeclarationList()->declarations->nodes;
+    return std::any_of(declarations.begin(), declarations.end(), [id](Node* d) { return nodeHasName(d, id); });
+  }
+  return false;
+}
+
+bool moduleExportNameIsDefault(Node* node) { return node->text() == internalSymbolNameDefault; }
+
+bool isVariableDeclarationInitializedToRequire(Node* node) {
+  if (node->kind == Kind::BindingElement) {
+    node = node->parent->parent;
+  }
+  return isVariableDeclarationInitializedWithRequireHelper(node, false /*allowAccessedRequire*/);
+}
+
+bool isVariableDeclarationInitializedWithRequireHelper(Node* node, bool allowAccessedRequire) {
+  if (!isInJSFile(node)) {
+    return false;
+  }
+  if (node->kind != Kind::VariableDeclaration) {
+    return false;
+  }
+  Node* initializer = node->initializer();
+  if (initializer == nullptr) {
+    return false;
+  }
+  TSPP_ASSERT(!allowAccessedRequire, "getLeftmostAccessExpression is not ported yet");
+  return !core::hasFlag(node->parent->parent->modifierFlags(), ModifierFlags::Export) && node->type() == nullptr &&
+         isRequireCall(initializer, true /*requireStringLiteralLikeArgument*/);
+}
+
+bool isExpandoInitializer(Node* declaration, Node* initializer) {
+  if (initializer == nullptr) {
+    return false;
+  }
+  if (isFunctionExpressionOrArrowFunction(initializer)) {
+    return true;
+  }
+  if (isInJSFile(initializer)) {
+    return isClassExpression(initializer) || (isObjectLiteralExpression(initializer) &&
+                                              initializer->properties().empty() && declaration->type() == nullptr);
+  }
+  return false;
+}
+
+bool isImplicitlyExportedJSDocDeclaration(Node* node) {
+  if (!isSourceFile(node->parent) || !isExternalOrCommonJSModule(node->parent->asSourceFile())) {
+    return false;
+  }
+  if (isJSTypeAliasDeclaration(node)) {
+    return true;
+  }
+  // A reparsed ModuleDeclaration synthesized from a JSDoc @typedef/@callback dotted name should also be treated as
+  // implicitly exported in modules.
+  return isModuleDeclaration(node) && core::hasFlag(node->flags, NodeFlags::Reparsed);
+}
+
+bool isPotentiallyExecutableNode(Node* node) {
+  if (FirstStatement <= node->kind && node->kind <= LastStatement) {
+    if (isVariableStatement(node)) {
+      Node* declarationList = node->asVariableStatement()->declarationList;
+      if (core::hasFlag(getCombinedNodeFlags(declarationList), NodeFlags::BlockScoped)) {
+        return true;
+      }
+      std::span<Node* const> declarations = declarationList->asVariableDeclarationList()->declarations->nodes;
+      return std::any_of(declarations.begin(), declarations.end(),
+                         [](Node* d) { return d->initializer() != nullptr; });
+    }
+    return true;
+  }
+  return isClassDeclaration(node) || isEnumDeclaration(node) || isModuleDeclaration(node);
+}
+
+bool isAsyncFunction(Node* node) {
+  switch (node->kind) {
+    case Kind::FunctionDeclaration:
+    case Kind::FunctionExpression:
+    case Kind::ArrowFunction:
+    case Kind::MethodDeclaration: {
+      BodyBase* data = node->bodyData();
+      return data->body != nullptr && data->asteriskToken == nullptr &&
+             hasSyntacticModifier(node, ModifierFlags::Async);
+    }
+    default:
+      return false;
+  }
+}
+
+// ast.go
+bool isLocalsContainer(Node* node) { return node->localsContainerData() != nullptr; }
+
+// symbol.go
+std::string_view symbolName(Symbol* symbol) {
+  if (symbol->valueDeclaration() != nullptr && isPrivateIdentifierClassElementDeclaration(symbol->valueDeclaration())) {
+    return symbol->valueDeclaration()->name()->text();
+  }
+  return symbol->name();
 }
 
 }  // namespace tspp::ast

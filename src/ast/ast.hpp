@@ -13,6 +13,8 @@
 #include "ast/parseoptions.hpp"
 #include "ast/precedence.hpp"
 #include "ast/sourcefile.hpp"
+#include "ast/symbol.hpp"
+#include "ast/flow.hpp"
 #include "ast/utilities.hpp"
 #include "ast/visitor.hpp"
 

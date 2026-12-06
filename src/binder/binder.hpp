@@ -6,7 +6,9 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <span>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "ast/ast.hpp"
@@ -70,6 +72,35 @@ struct ActiveLabel {
 
 // Binds a parsed file: creates its symbols and flow graph and reports binder diagnostics. Binding twice is a no-op.
 void bindSourceFile(ast::SourceFile* file);
+
+// Package-level functions of binder.go, in Go's order.
+std::string getSymbolNameForPrivateIdentifier(Symbol* containingClassSymbol, std::string_view description);
+void setFlowNodeReferenced(FlowNode* flow);
+Node* getParentOfPropertyAssignment(Node* node);
+Symbol* getInitializerSymbol(Symbol* symbol);
+bool isUseStrictPrologueDirective(ast::SourceFile* sourceFile, Node* node);
+Node* findUseStrictPrologue(ast::SourceFile* sourceFile, std::span<Node* const> statements);
+bool isEvalOrArgumentsIdentifier(Node* node);
+bool isLogicalAssignmentExpression(Node* node);
+void setFlowNode(Node* node, FlowNode* flowNode);
+void setReturnFlowNode(Node* node, FlowNode* returnFlowNode);
+bool isGeneratorFunctionExpression(Node* node);
+void setValueDeclaration(Symbol* symbol, Node* node);
+ContainerFlags getContainerFlags(Node* node);
+bool isNarrowingExpression(Node* expr);
+bool containsNarrowableReference(Node* expr);
+bool isNarrowableReference(Node* node);
+bool hasNarrowableArgument(Node* expr);
+bool isNarrowingBinaryExpression(ast::BinaryExpression* expr);
+bool isNarrowableOperand(Node* expr);
+bool isNarrowingTypeOfOperands(Node* expr1, Node* expr2);
+bool isSignedNumericLiteral(Node* node);
+SymbolFlags getOptionalSymbolFlagForNode(Node* node);
+bool isFunctionSymbol(Symbol* symbol);
+bool isStatementCondition(Node* node);
+bool isTopLevelLogicalExpression(Node* node);
+bool isAssignmentDeclaration(Node* decl);
+bool isEffectiveModuleDeclaration(Node* node);
 
 class Binder {
  public:

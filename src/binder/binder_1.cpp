@@ -293,7 +293,6 @@ std::string getSymbolNameForPrivateIdentifier(Symbol* containingClassSymbol, std
 }
 
 Symbol* Binder::declareModuleMember(Node* node, SymbolFlags symbolFlags, SymbolFlags symbolExcludes) {
-  Node* container = this->container;
   bool hasExportModifier = core::hasFlag(ast::getCombinedModifierFlags(node), ast::ModifierFlags::Export) ||
                            ast::isImplicitlyExportedJSDocDeclaration(node);
   Symbol* containerSymbol = container->declarationData() == nullptr ? nullptr : container->declarationData()->symbol;
