@@ -491,6 +491,14 @@ bool Checker::isMatchingReference(ast::Node* source, ast::Node* target) {
     case ast::Kind::SatisfiesExpression:
       return isMatchingReference(source->expression(), target);
     case ast::Kind::PropertyAccessExpression:
+      if (ast::isPropertyAccessExpression(target)) {
+        return source->name()->text() == target->name()->text() &&
+               isMatchingReference(source->expression(), target->expression());
+      }
+      if (ast::isElementAccessExpression(target)) {
+        recordNotPorted("isMatchingReference.access");
+      }
+      return false;
     case ast::Kind::ElementAccessExpression:
       if (!ast::isAccessExpression(target)) {
         return false;
@@ -498,7 +506,11 @@ bool Checker::isMatchingReference(ast::Node* source, ast::Node* target) {
       recordNotPorted("isMatchingReference.access");
       return false;
     case ast::Kind::QualifiedName:
-      if (ast::isAccessExpression(target)) {
+      if (ast::isPropertyAccessExpression(target)) {
+        return source->asQualifiedName()->right->text() == target->name()->text() &&
+               isMatchingReference(source->asQualifiedName()->left, target->expression());
+      }
+      if (ast::isElementAccessExpression(target)) {
         recordNotPorted("isMatchingReference.qualifiedName");
       }
       return false;

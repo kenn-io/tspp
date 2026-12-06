@@ -1477,4 +1477,156 @@ bool Checker::checkGrammarProperty(ast::Node* node) {
   return false;
 }
 
+bool Checker::checkGrammarExportDeclaration(ast::ExportDeclaration* node) {
+  if (node->isTypeOnly && node->exportClause != nullptr && node->exportClause->kind == ast::Kind::NamedExports) {
+    return checkGrammarTypeOnlyNamedImportsOrExports(node->exportClause);
+  }
+  return false;
+}
+
+bool Checker::checkGrammarModuleElementContext(ast::Node* node, const diagnostics::Message& errorMessage) {
+  bool isInAppropriateContext = node->parent != nullptr && (node->parent->kind == ast::Kind::SourceFile ||
+                                                            node->parent->kind == ast::Kind::ModuleBlock ||
+                                                            node->parent->kind == ast::Kind::ModuleDeclaration);
+  if (!isInAppropriateContext) {
+    grammarErrorOnFirstToken(node, errorMessage);
+  }
+  return !isInAppropriateContext;
+}
+
+bool Checker::checkGrammarImportClause(ast::ImportClause* node) {
+  switch (node->phaseModifier) {
+    case ast::Kind::TypeKeyword:
+      if (!core::hasFlag(node->flags, ast::NodeFlags::JSDoc) && node->name() != nullptr &&
+          node->namedBindings != nullptr) {
+        return grammarErrorOnNode(
+            node, diagnostics::A_type_only_import_can_specify_a_default_import_or_named_bindings_but_not_both);
+      }
+      if (node->namedBindings != nullptr && node->namedBindings->kind == ast::Kind::NamedImports) {
+        return checkGrammarTypeOnlyNamedImportsOrExports(node->namedBindings);
+      }
+      break;
+    case ast::Kind::DeferKeyword:
+      if (node->name() != nullptr) {
+        return grammarErrorOnNode(node, diagnostics::Default_imports_are_not_allowed_in_a_deferred_import);
+      }
+      if (node->namedBindings == nullptr) {
+        return grammarErrorOnNode(node, diagnostics::A_deferred_import_must_specify_a_namespace_binding);
+      }
+      if (node->namedBindings->kind == ast::Kind::NamedImports) {
+        return grammarErrorOnNode(node, diagnostics::Named_imports_are_not_allowed_in_a_deferred_import);
+      }
+      if (core::supportsDeferredImports(moduleKind_)) {
+        break;
+      }
+      return grammarErrorOnNode(
+          node, diagnostics::Deferred_imports_are_only_supported_when_the_module_flag_is_set_to_esnext_or_preserve);
+    case ast::Kind::SourceKeyword:
+      if (node->namedBindings != nullptr) {
+        return grammarErrorOnNode(node,
+                                  diagnostics::Named_and_namespace_imports_are_not_allowed_in_a_source_phase_import);
+      }
+      if (node->name() == nullptr) {
+        return grammarErrorOnNode(node, diagnostics::A_source_phase_import_must_specify_a_local_binding);
+      }
+      if (core::supportsSourcePhaseImports(moduleKind_)) {
+        ast::Node* moduleSpecifier = getModuleSpecifierFromNode(node->parent);
+        if (getEmitSyntaxForModuleSpecifierExpression(moduleSpecifier) == core::ModuleKind::CommonJS) {
+          return grammarErrorOnNode(
+              node,
+              diagnostics::Source_phase_imports_are_not_allowed_on_statements_that_compile_to_CommonJS_require_calls);
+        }
+        break;
+      }
+      return grammarErrorOnNode(
+          node,
+          diagnostics::
+              Source_phase_imports_are_only_supported_when_the_module_option_is_set_to_esnext_nodenext_or_preserve);
+    default:
+      break;
+  }
+  return false;
+}
+
+bool Checker::checkGrammarImportAttributeValues(ast::ImportAttributes* node) {
+  bool hasError = false;
+  if (node->attributes != nullptr) {
+    for (ast::Node* attribute : node->attributes->nodes) {
+      ast::Node* value = attribute->asImportAttribute()->value;
+      if (ast::isStringLiteral(value)) {
+        continue;
+      }
+      hasError = true;
+      error(value, diagnostics::Import_attribute_values_must_be_string_literal_expressions);
+    }
+  }
+  return hasError;
+}
+
+bool Checker::checkGrammarTypeOnlyNamedImportsOrExports(ast::Node* namedBindings) {
+  ast::NodeList* nodeList = namedBindings->elementList();
+  if (nodeList == nullptr) {
+    return false;
+  }
+  for (ast::Node* specifier : nodeList->nodes) {
+    bool specifierIsTypeOnly = false;
+    const diagnostics::Message* message = nullptr;
+    if (specifier->kind == ast::Kind::ImportSpecifier) {
+      specifierIsTypeOnly = specifier->asImportSpecifier()->isTypeOnly;
+      message = &diagnostics::
+                    The_type_modifier_cannot_be_used_on_a_named_import_when_import_type_is_used_on_its_import_statement;
+    } else {
+      specifierIsTypeOnly = specifier->asExportSpecifier()->isTypeOnly;
+      message = &diagnostics::
+                    The_type_modifier_cannot_be_used_on_a_named_export_when_export_type_is_used_on_its_export_statement;
+    }
+    if (specifierIsTypeOnly) {
+      return grammarErrorOnFirstToken(specifier, *message);
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarImportAttributesType(ast::TypeLiteralNode* attributes) {
+  ast::NodeList* members = attributes->members;
+  if (members == nullptr) {
+    return false;
+  }
+  for (ast::Node* member : members->nodes) {
+    if (member->kind != ast::Kind::PropertySignature) {
+      return grammarErrorOnNode(member, diagnostics::An_import_attributes_type_may_only_contain_property_signatures);
+    }
+    auto* propertySignature = member->asPropertySignatureDeclaration();
+    if (ast::NodeList* modifiers = propertySignature->modifiers(); modifiers != nullptr) {
+      for (ast::Node* modifier : modifiers->nodes) {
+        if (modifier->kind == ast::Kind::ReadonlyKeyword) {
+          return grammarErrorOnNode(modifier,
+                                    diagnostics::An_import_attributes_property_cannot_have_a_readonly_modifier);
+        }
+      }
+    }
+    if (propertySignature->type == nullptr) {
+      return grammarErrorOnNode(member, diagnostics::An_import_attributes_property_must_have_a_type_annotation);
+    }
+    if (propertySignature->questionToken() != nullptr) {
+      return grammarErrorOnNode(member, diagnostics::An_import_attributes_property_cannot_be_optional);
+    }
+    ast::Node* name = propertySignature->name();
+    if (!(ast::isStringLiteralLike(name) || ast::isIdentifier(name))) {
+      return grammarErrorOnNode(
+          name, diagnostics::An_import_attributes_property_must_have_a_string_literal_or_identifier_name);
+    }
+    if (name->text() == "resolution-mode") {
+      return grammarErrorOnNode(name, diagnostics::X_0_is_not_a_valid_key_for_an_import_attributes_type,
+                                {std::string(name->text())});
+    }
+    ast::Node* typeNode = propertySignature->type;
+    if (!ast::isLiteralTypeNode(typeNode) || !ast::isStringLiteral(typeNode->asLiteralTypeNode()->literal)) {
+      return grammarErrorOnNode(typeNode,
+                                diagnostics::An_import_attributes_property_must_have_a_string_literal_type_annotation);
+    }
+  }
+  return false;
+}
+
 }  // namespace tspp::checker

@@ -11,11 +11,13 @@
 #include "checker/checker.hpp"
 #include "core/compileroptions.hpp"
 #include "diagnostics/messages.gen.hpp"
+#include "evaluator/evaluator.hpp"
 #include "jsnum/pseudobigint.hpp"
 #include "jsnum/string.hpp"
 #include "scanner/scanner.hpp"
 #include "scanner/utilities.hpp"
 #include "stringutil/util.hpp"
+#include "tspath/path.hpp"
 
 namespace tspp::checker {
 
@@ -180,23 +182,6 @@ std::string_view lookupFeatureLibForProperty(std::string_view typeName, std::str
   return {};
 }
 
-ast::Node* getDeclarationContainer(ast::Node* node) {
-  ast::Node* found = ast::findAncestor(ast::getRootDeclaration(node), [](ast::Node* n) {
-    switch (n->kind) {
-      case ast::Kind::VariableDeclaration:
-      case ast::Kind::VariableDeclarationList:
-      case ast::Kind::ImportSpecifier:
-      case ast::Kind::NamedImports:
-      case ast::Kind::NamespaceImport:
-      case ast::Kind::ImportClause:
-        return false;
-      default:
-        return true;
-    }
-  });
-  return found != nullptr ? found->parent : nullptr;
-}
-
 bool isLiteralExpressionOfObject(ast::Node* node) {
   switch (node->kind) {
     case ast::Kind::ObjectLiteralExpression:
@@ -217,23 +202,6 @@ bool isTemplateLiteralContextNode(ast::Node* node) {
   }
   return (ast::isParenthesizedExpression(parent) && isTemplateLiteralContextNode(parent)) ||
          (ast::isElementAccessExpression(parent) && parent->asElementAccessExpression()->argumentExpression == node);
-}
-
-bool isSimpleConstContext(ast::Node* node) {
-  ast::Node* parent = node->parent;
-  if (parent == nullptr) {
-    return false;
-  }
-  if (ast::isConstAssertion(parent)) {
-    return true;
-  }
-  if (ast::isParenthesizedExpression(parent) || ast::isArrayLiteralExpression(parent) || ast::isSpreadElement(parent)) {
-    return isSimpleConstContext(parent);
-  }
-  if (ast::isPropertyAssignment(parent) || ast::isShorthandPropertyAssignment(parent) || ast::isTemplateSpan(parent)) {
-    return parent->parent != nullptr && isSimpleConstContext(parent->parent);
-  }
-  return false;
 }
 
 bool hasDecoratorsOnNode(ast::Node* node) {
@@ -321,7 +289,7 @@ void Checker::checkVariableLikeDeclaration(ast::Node* node) {
     return;
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias) && ast::isVariableDeclarationInitializedToRequire(node)) {
-    recordNotPorted("checkAliasSymbol");
+    checkAliasSymbol(node);
     return;
   }
   if (ast::isBigIntLiteral(name)) {
@@ -701,10 +669,44 @@ Type* Checker::checkExpressionEx(ast::Node* node, CheckMode checkMode) {
   Type* uninstantiatedType = checkExpressionWorker(node, checkMode);
   Type* t = uninstantiatedType;
   if (isConstEnumObjectType(t)) {
-    recordNotPorted("checkConstEnumAccess");
+    checkConstEnumAccess(node, t);
   }
   currentNode_ = saveCurrentNode;
   return t;
+}
+
+void Checker::checkConstEnumAccess(ast::Node* node, Type* t) {
+  ast::Node* parent = node->parent;
+  bool ok =
+      (parent != nullptr && ast::isPropertyAccessExpression(parent) && parent->expression() == node) ||
+      (parent != nullptr && ast::isElementAccessExpression(parent) && parent->expression() == node) ||
+      (((ast::isIdentifier(node) || ast::isQualifiedName(node)) && isInRightSideOfImportOrExportAssignment(node)) ||
+       (parent != nullptr && ast::isTypeQueryNode(parent) && parent->asTypeQueryNode()->exprName == node)) ||
+      (parent != nullptr && ast::isExportSpecifier(parent));
+  if (!ok) {
+    error(
+        node,
+        diagnostics::
+            X_const_enums_can_only_be_used_in_property_or_index_access_expressions_or_the_right_hand_side_of_an_import_declaration_or_export_assignment_or_type_query);
+  }
+  bool shouldCheckAmbient = core::isTrue(compilerOptions_.isolatedModules);
+  if (!shouldCheckAmbient && core::isTrue(compilerOptions_.verbatimModuleSyntax) && ok &&
+      (ast::isIdentifier(node) || ast::isQualifiedName(node) || ast::isPropertyAccessExpression(node))) {
+    shouldCheckAmbient = resolveName(node, ast::getFirstIdentifier(node)->text(), ast::SymbolFlags::Alias, nullptr,
+                                     false, true) == nullptr;
+  }
+  if (shouldCheckAmbient) {
+    TSPP_ASSERT(core::hasFlag(t->symbol->flags(), ast::SymbolFlags::ConstEnum), "Expected const enum symbol");
+    ast::Node* constEnumDeclaration = t->symbol->valueDeclaration();
+    auto* redirect =
+        program_.getProjectReferenceFromOutputDts(ast::getSourceFileOfNode(constEnumDeclaration)->parseOptions.pathKey);
+    if (core::hasFlag(constEnumDeclaration->flags, ast::NodeFlags::Ambient) &&
+        !ast::isValidTypeOnlyAliasUseSite(node) &&
+        (redirect == nullptr || !core::shouldPreserveConstEnums(*redirect->resolved->compilerOptions()))) {
+      error(node, diagnostics::Cannot_access_ambient_const_enums_when_0_is_enabled,
+            {std::string(getIsolatedModulesLikeFlagName())});
+    }
+  }
 }
 
 Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
@@ -767,8 +769,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::PropertyAccessExpression:
       return checkPropertyAccessExpression(node, checkMode, false /*writeOnly*/);
     case ast::Kind::QualifiedName:
-      recordNotPorted("checkQualifiedName");
-      return errorType_;
+      return checkQualifiedName(node, checkMode);
     case ast::Kind::ElementAccessExpression:
       return checkIndexedAccess(node, checkMode);
     case ast::Kind::CallExpression:
@@ -790,14 +791,11 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
       return checkFunctionExpressionOrObjectLiteralMethod(node, checkMode);
     case ast::Kind::TypeAssertionExpression:
     case ast::Kind::AsExpression:
-      recordNotPorted("checkAssertion");
-      return anyType_;
+      return checkAssertion(node, checkMode);
     case ast::Kind::ExpressionWithTypeArguments:
-      recordNotPorted("checkExpressionWithTypeArguments");
-      return anyType_;
+      return checkExpressionWithTypeArguments(node);
     case ast::Kind::SatisfiesExpression:
-      recordNotPorted("checkSatisfiesExpression");
-      return anyType_;
+      return checkSatisfiesExpression(node);
     case ast::Kind::MetaProperty:
       recordNotPorted("checkMetaProperty");
       return anyType_;
@@ -835,11 +833,6 @@ Type* Checker::checkTemplateExpression(ast::Node* node) {
   types.reserve(spans.size());
   texts.push_back(expr->head->text());
 
-  bool allSimpleLiterals = true;
-  bool anyPotentiallyEvaluatable = false;
-  std::string evaluated;
-  evaluated.append(expr->head->text());
-
   for (ast::Node* span : spans) {
     ast::Node* spanExpr = span->expression();
     Type* t = checkExpression(spanExpr);
@@ -852,47 +845,38 @@ Type* Checker::checkTemplateExpression(ast::Node* node) {
     std::string_view litText = span->asTemplateSpan()->literal->text();
     texts.push_back(litText);
     types.push_back(isTypeAssignableTo(t, templateConstraintType_) ? t : stringType_);
-
-    if (spanExpr->kind == ast::Kind::StringLiteral || spanExpr->kind == ast::Kind::NoSubstitutionTemplateLiteral) {
-      if (allSimpleLiterals) {
-        evaluated.append(spanExpr->text());
-        evaluated.append(litText);
-      }
-    } else if (spanExpr->kind == ast::Kind::NumericLiteral) {
-      if (allSimpleLiterals) {
-        evaluated.append(jsnum::fromString(spanExpr->text()).toString());
-        evaluated.append(litText);
-      }
-    } else {
-      allSimpleLiterals = false;
-      switch (spanExpr->kind) {
-        case ast::Kind::Identifier:
-        case ast::Kind::BinaryExpression:
-        case ast::Kind::PrefixUnaryExpression:
-        case ast::Kind::ParenthesizedExpression:
-        case ast::Kind::TemplateExpression:
-        case ast::Kind::PropertyAccessExpression:
-        case ast::Kind::ElementAccessExpression:
-          anyPotentiallyEvaluatable = true;
-          break;
-        default:
-          break;
-      }
-    }
   }
   if (node->parent == nullptr || !ast::isTaggedTemplateExpression(node->parent)) {
-    if (allSimpleLiterals) {
-      std::string_view interned = arena_.copyString(evaluated);
+    evaluator::Result eval = evaluator_(node, node);
+    if (const auto* s = std::get_if<std::string>(&eval.value)) {
+      std::string_view interned = arena_.copyString(*s);
       return getFreshTypeOfLiteralType(getStringLiteralType(interned));
     }
-    if (anyPotentiallyEvaluatable) {
-      recordNotPorted("evaluate.templateExpression");
+  }
+  Type* ctx = getContextualType(node, ContextFlags::None);
+  bool isContextualTemplate = false;
+  if (ctx != nullptr) {
+    if (core::hasFlag(ctx->flags, TypeFlags::Union)) {
+      isContextualTemplate =
+          std::ranges::any_of(ctx->types(), [this](Type* m) { return isTemplateLiteralContextualType(m); });
+    } else {
+      isContextualTemplate = isTemplateLiteralContextualType(ctx);
     }
   }
-  if (isSimpleConstContext(node) || isTemplateLiteralContextNode(node)) {
+  if (isConstContext(node) || isTemplateLiteralContextNode(node) || isContextualTemplate) {
     return getTemplateLiteralType(texts, types);
   }
   return stringType_;
+}
+
+bool Checker::isTemplateLiteralContextualType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::StringLiteral | TypeFlags::TemplateLiteral)) {
+    return true;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive)) {
+    recordNotPorted("getBaseConstraintOfType");
+  }
+  return false;
 }
 
 Type* Checker::checkRegularExpressionLiteral(ast::Node* node) {
@@ -902,6 +886,19 @@ Type* Checker::checkRegularExpressionLiteral(ast::Node* node) {
     checkGrammarRegularExpressionLiteral(node->asRegularExpressionLiteral());
   }
   return globalRegExpType_;
+}
+
+Type* Checker::checkQualifiedName(ast::Node* node, CheckMode checkMode) {
+  ast::Node* left = node->asQualifiedName()->left;
+  Type* leftType = nullptr;
+  if (ast::isPartOfTypeQuery(node) && ast::isThisIdentifier(left)) {
+    recordNotPorted("checkThisExpression");
+    leftType = anyType_;
+  } else {
+    leftType = checkNonNullExpression(left);
+  }
+  return checkPropertyAccessExpressionOrQualifiedName(node, left, leftType, node->asQualifiedName()->right, checkMode,
+                                                      false);
 }
 
 Type* Checker::checkIndexedAccess(ast::Node* node, CheckMode checkMode) {
@@ -1219,7 +1216,26 @@ void Checker::invocationError(ast::Node* errorTarget, Type* apparentType, Signat
   if (relatedInfo != nullptr) {
     diagnostic->addRelatedInfo(std::move(relatedInfo));
   }
-  addDiagnostic(std::move(diagnostic));
+  diagnostic = addDiagnostic(std::move(diagnostic));
+  invocationErrorRecovery(apparentType, kind, diagnostic);
+}
+
+void Checker::invocationErrorRecovery(Type* apparentType, SignatureKind kind, const ast::DiagnosticPtr& diagnostic) {
+  if (apparentType->symbol == nullptr || !exportTypeLinks_.has(apparentType->symbol)) {
+    return;
+  }
+  ExportTypeLinks* links = exportTypeLinks_.get(apparentType->symbol);
+  ast::Node* importNode = links->originatingImport;
+  if (importNode != nullptr && !ast::isImportCall(importNode)) {
+    auto sigs = getSignaturesOfType(getTypeOfSymbol(links->target), kind);
+    if (sigs.empty()) {
+      return;
+    }
+    diagnostic->addRelatedInfo(newDiagnosticForNode(
+        importNode,
+        diagnostics::
+            Type_originates_at_this_import_A_namespace_style_import_cannot_be_called_or_constructed_and_will_cause_a_failure_at_runtime_Consider_using_a_default_import_or_import_require_here_instead));
+  }
 }
 
 Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> signatures,
@@ -2009,8 +2025,9 @@ Type* Checker::checkPropertyAccessExpression(ast::Node* node, CheckMode checkMod
                                                       node->asPropertyAccessExpression()->name(), checkMode, writeOnly);
 }
 
-Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast::Node* /*left*/, Type* leftType,
+Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast::Node* left, Type* leftType,
                                                             ast::Node* right, CheckMode checkMode, bool writeOnly) {
+  ast::Symbol* parentSymbol = getResolvedSymbolOrNil(left);
   AssignmentKind assignmentKind = getAssignmentTargetKind(node);
   Type* widenedType =
       (assignmentKind != AssignmentKind::None || isMethodAccessForCall(node)) ? getWidenedType(leftType) : leftType;
@@ -2022,10 +2039,14 @@ Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast
     return errorType_;
   }
   if (isAnyLike) {
+    if (ast::isIdentifier(left) && parentSymbol != nullptr) {
+      markLinkedReferences(node, ReferenceHint::Property, nullptr /*propSymbol*/, leftType);
+    }
     return isErrorType(apparentType) ? errorType_ : apparentType;
   }
   prop = getPropertyOfTypeEx(apparentType, right->text(), isConstEnumObjectType(apparentType),
                              node->kind == ast::Kind::QualifiedName);
+  markLinkedReferences(node, ReferenceHint::Property, prop, leftType);
   Type* propType = nullptr;
   if (prop == nullptr) {
     IndexInfo* indexInfo = nullptr;
@@ -2071,12 +2092,13 @@ Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast
             {std::string(right->text())});
     }
   } else {
+    resolveAliasWithDeprecationCheck(prop, right);
     symbolNodeLinks_.get(node)->resolvedSymbol = prop;
     if (core::hasFlag(getDeclarationModifierFlagsFromSymbol(prop),
                       ast::ModifierFlags::NonPublicAccessibilityModifier)) {
       recordNotPorted("checkPropertyAccessibility");
     }
-    if (assignmentKind != AssignmentKind::None && isReadonlySymbol(prop)) {
+    if (isAssignmentToReadonlyEntity(node, prop, assignmentKind)) {
       error(right, diagnostics::Cannot_assign_to_0_because_it_is_a_read_only_property, {std::string(right->text())});
       return errorType_;
     }
@@ -2320,6 +2342,9 @@ void Checker::checkCollisionsForDeclarationName(ast::Node* node, ast::Node* name
   }
   checkCollisionWithRequireExportsInGeneratedCode(node, name);
   checkCollisionWithGlobalObjectInGeneratedCode(node, name);
+  if (ast::isEnumDeclaration(node)) {
+    checkTypeNameIsReserved(name, diagnostics::Enum_name_cannot_be_0);
+  }
 }
 
 void Checker::checkCollisionWithRequireExportsInGeneratedCode(ast::Node* node, ast::Node* name) {
@@ -2514,11 +2539,7 @@ Type* Checker::getUnaryResultType(Type* operandType) {
 Type* Checker::checkConditionalExpression(ast::Node* node, CheckMode checkMode) {
   ast::ConditionalExpression* cond = node->asConditionalExpression();
   Type* t = checkTruthinessExpression(cond->condition, checkMode);
-  if (strictNullChecks_ &&
-      (core::hasFlag(t->flags, TypeFlags::Object | TypeFlags::Instantiable | TypeFlags::EnumLiteral) ||
-       ast::isLogicalOrCoalescingBinaryExpression(ast::skipParentheses(cond->condition)))) {
-    recordNotPorted("checkTestingKnownTruthyCallableOrAwaitableOrEnumMemberType");
-  }
+  checkTestingKnownTruthyCallableOrAwaitableOrEnumMemberType(cond->condition, t, cond->whenTrue);
   Type* type1 = checkExpressionEx(cond->whenTrue, checkMode);
   Type* type2 = checkExpressionEx(cond->whenFalse, checkMode);
   std::array<Type*, 2> types = {type1, type2};
@@ -2527,6 +2548,134 @@ Type* Checker::checkConditionalExpression(ast::Node* node, CheckMode checkMode) 
 
 Type* Checker::checkTruthinessExpression(ast::Node* node, CheckMode checkMode) {
   return checkTruthinessOfType(checkExpressionEx(node, checkMode), node);
+}
+
+Type* Checker::checkExpressionWithTypeArguments(ast::Node* node) {
+  checkGrammarExpressionWithTypeArguments(node);
+  checkSourceElements(node->typeArguments());
+  if (ast::isExpressionWithTypeArguments(node)) {
+    ast::Node* parent = ast::walkUpParenthesizedExpressions(node->parent);
+    if (parent != nullptr && ast::isBinaryExpression(parent) &&
+        parent->asBinaryExpression()->operatorToken->kind == ast::Kind::InstanceOfKeyword &&
+        ast::isNodeDescendantOf(node, parent->asBinaryExpression()->right)) {
+      error(node, diagnostics::The_right_hand_side_of_an_instanceof_expression_must_not_be_an_instantiation_expression);
+    }
+  }
+  Type* exprType = nullptr;
+  if (ast::isExpressionWithTypeArguments(node)) {
+    exprType = checkExpression(node->expression());
+  } else {
+    ast::Node* exprName = node->asTypeQueryNode()->exprName;
+    if (ast::isThisIdentifier(exprName)) {
+      recordNotPorted("checkThisExpression");
+      exprType = anyType_;
+    } else {
+      exprType = checkExpression(exprName);
+    }
+  }
+  if (exprType == silentNeverType_ || isErrorType(exprType) || node->typeArgumentList() == nullptr) {
+    return exprType;
+  }
+  recordNotPorted("getInstantiationExpressionType");
+  return errorType_;
+}
+
+Type* Checker::checkSatisfiesExpression(ast::Node* node) {
+  ast::Node* typeNode = node->type();
+  checkSourceElement(typeNode);
+  Type* exprType = checkExpression(node->expression());
+  Type* targetType = getTypeFromTypeNode(typeNode);
+  if (isErrorType(targetType)) {
+    return targetType;
+  }
+  checkTypeAssignableToAndOptionallyElaborate(exprType, targetType, node, node->expression(),
+                                              &diagnostics::Type_0_does_not_satisfy_the_expected_type_1, nullptr);
+  return exprType;
+}
+
+Type* Checker::checkAssertion(ast::Node* node, CheckMode checkMode) {
+  if (node->kind == ast::Kind::TypeAssertionExpression) {
+    ast::SourceFile* file = ast::getSourceFileOfNode(node);
+    if (file != nullptr && file->fileName().extensionIsOneOf(std::array{tspath::extensionMts, tspath::extensionCts})) {
+      grammarErrorOnNode(
+          node,
+          diagnostics::This_syntax_is_reserved_in_files_with_the_mts_or_cts_extension_Use_an_as_expression_instead);
+    }
+    if (shouldCheckErasableSyntax(node)) {
+      ast::SourceFile* sf = ast::getSourceFileOfNode(node);
+      core::TextRange loc{scanner::skipTrivia(sf->text, node->pos()), node->expression()->pos()};
+      addDiagnostic(std::make_shared<ast::Diagnostic>(
+          sf, loc, diagnostics::This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled,
+          std::vector<std::string>{}));
+    }
+  }
+  ast::Node* typeNode = node->type();
+  Type* exprType = checkExpressionEx(node->expression(), checkMode);
+  checkSourceElement(typeNode);
+  if (ast::isConstTypeReference(typeNode)) {
+    if (!isValidConstAssertionArgument(node->expression())) {
+      error(
+          node->expression(),
+          diagnostics::
+              A_const_assertion_can_only_be_applied_to_references_to_enum_members_or_string_number_boolean_array_or_object_literals);
+    }
+    return getRegularTypeOfLiteralType(exprType);
+  }
+  AssertionLinks* links = assertionLinks_.get(node);
+  links->exprType = exprType;
+  checkNodeDeferred(node);
+  return getTypeFromTypeNode(typeNode);
+}
+
+void Checker::checkAssertionDeferred(ast::Node* node) {
+  ast::Node* typeNode = node->type();
+  Type* exprType = getRegularTypeOfObjectLiteral(getBaseTypeOfLiteralType(assertionLinks_.get(node)->exprType));
+  Type* targetType = getTypeFromTypeNode(typeNode);
+  if (!isErrorType(targetType)) {
+    Type* widenedType = getWidenedType(exprType);
+    if (!isTypeComparableTo(targetType, widenedType)) {
+      ast::Node* errNode = core::hasFlag(typeNode->flags, ast::NodeFlags::Reparsed) ? typeNode : node;
+      checkTypeComparableTo(
+          exprType, targetType, errNode,
+          &diagnostics::
+              Conversion_of_type_0_to_type_1_may_be_a_mistake_because_neither_type_sufficiently_overlaps_with_the_other_If_this_was_intentional_convert_the_expression_to_unknown_first);
+    }
+  }
+}
+
+bool Checker::isValidConstAssertionArgument(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::StringLiteral:
+    case ast::Kind::NoSubstitutionTemplateLiteral:
+    case ast::Kind::NumericLiteral:
+    case ast::Kind::BigIntLiteral:
+    case ast::Kind::TrueKeyword:
+    case ast::Kind::FalseKeyword:
+    case ast::Kind::ArrayLiteralExpression:
+    case ast::Kind::ObjectLiteralExpression:
+    case ast::Kind::TemplateExpression:
+      return true;
+    case ast::Kind::ParenthesizedExpression:
+      return isValidConstAssertionArgument(node->expression());
+    case ast::Kind::PrefixUnaryExpression: {
+      ast::Kind op = node->asPrefixUnaryExpression()->operator_;
+      ast::Node* arg = node->asPrefixUnaryExpression()->operand;
+      return (op == ast::Kind::MinusToken &&
+              (arg->kind == ast::Kind::NumericLiteral || arg->kind == ast::Kind::BigIntLiteral)) ||
+             (op == ast::Kind::PlusToken && arg->kind == ast::Kind::NumericLiteral);
+    }
+    case ast::Kind::PropertyAccessExpression:
+    case ast::Kind::ElementAccessExpression: {
+      ast::Node* expr = ast::skipParentheses(node->expression());
+      ast::Symbol* symbol = nullptr;
+      if (ast::isEntityNameExpression(expr)) {
+        symbol = resolveEntityName(expr, ast::SymbolFlags::Value, true /*ignoreErrors*/, false, nullptr);
+      }
+      return symbol != nullptr && core::hasFlag(symbol->flags(), ast::SymbolFlags::Enum);
+    }
+    default:
+      return false;
+  }
 }
 
 Type* Checker::checkIdentifier(ast::Node* node, CheckMode /*checkMode*/) {
@@ -2547,10 +2696,11 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode /*checkMode*/) {
     }
     return getTypeOfSymbol(symbol);
   }
-  ast::Symbol* localOrExportSymbol = getExportSymbolOfValueSymbolIfExported(symbol);
-  if (core::hasFlag(localOrExportSymbol->flags(), ast::SymbolFlags::Alias)) {
-    recordNotPorted("checkIdentifier.alias");
+  if (shouldMarkIdentifierAliasReferenced(node)) {
+    markLinkedReferences(node, ReferenceHint::Identifier, nullptr /*propSymbol*/, nullptr /*parentType*/);
   }
+  ast::Symbol* localOrExportSymbol = getExportSymbolOfValueSymbolIfExported(symbol);
+  resolveAliasWithDeprecationCheck(localOrExportSymbol, node);
   ast::Node* declaration = localOrExportSymbol->valueDeclaration();
   ast::Node* immediateDeclaration = declaration;
   if (declaration != nullptr && declaration->kind == ast::Kind::BindingElement) {
@@ -2596,8 +2746,7 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode /*checkMode*/) {
       return t;
     }
   } else if (isAlias) {
-    recordNotPorted("getDeclarationOfAliasSymbol");
-    return t;
+    declaration = getDeclarationOfAliasSymbol(symbol);
   } else {
     return t;
   }
@@ -2747,11 +2896,9 @@ Type* Checker::checkBinaryLikeExpression(ast::Node* left, ast::Node* operatorTok
       parent = parent->parent;
     }
     if (op == ast::Kind::AmpersandAmpersandToken || (parent != nullptr && ast::isIfStatement(parent))) {
-      if (strictNullChecks_ &&
-          (core::hasFlag(leftType->flags, TypeFlags::Object | TypeFlags::Instantiable | TypeFlags::EnumLiteral) ||
-           ast::isLogicalOrCoalescingBinaryExpression(ast::skipParentheses(left)))) {
-        recordNotPorted("checkTestingKnownTruthyCallableOrAwaitableOrEnumMemberType");
-      }
+      ast::Node* body =
+          (parent != nullptr && ast::isIfStatement(parent)) ? parent->asIfStatement()->thenStatement : nullptr;
+      checkTestingKnownTruthyCallableOrAwaitableOrEnumMemberType(left, leftType, body);
     }
     if (ast::isLogicalBinaryOperator(op)) {
       checkTruthinessOfType(leftType, left);
@@ -2835,10 +2982,16 @@ Type* Checker::checkBinaryLikeExpression(ast::Node* left, ast::Node* operatorTok
           case ast::Kind::GreaterThanGreaterThanEqualsToken:
           case ast::Kind::GreaterThanGreaterThanGreaterThanToken:
           case ast::Kind::GreaterThanGreaterThanGreaterThanEqualsToken: {
-            ast::Node* enclosing =
-                right->parent != nullptr ? ast::walkUpParenthesizedExpressions(right->parent->parent) : nullptr;
-            if (enclosing != nullptr && ast::isEnumMember(enclosing)) {
-              recordNotPorted("evaluate.shiftInEnum");
+            evaluator::Result rhsEval = evaluator_(right, right);
+            if (const auto* numValue = std::get_if<jsnum::Number>(&rhsEval.value);
+                numValue != nullptr && numValue->abs().value >= 32.0) {
+              ast::Node* enclosing =
+                  right->parent != nullptr ? ast::walkUpParenthesizedExpressions(right->parent->parent) : nullptr;
+              bool isEnumMem = enclosing != nullptr && ast::isEnumMember(enclosing);
+              errorOrSuggestion(isEnumMem, errorNode,
+                                diagnostics::This_operation_can_be_simplified_This_shift_is_identical_to_0_1_2,
+                                {scanner::getTextOfNode(left), std::string(scanner::tokenToString(op)),
+                                 numValue->remainder(jsnum::Number(32.0)).toString()});
             }
             break;
           }

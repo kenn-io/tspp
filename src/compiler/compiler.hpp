@@ -279,6 +279,7 @@ class Program final : public outputpaths::OutputPathsHost {
   // file-located inclusion diagnostics, and the unused @ts-expect-error directives, less those a comment directive
   // suppresses.
   std::vector<ast::DiagnosticPtr> getSemanticDiagnostics(ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getSuggestionDiagnostics(ast::SourceFile* sourceFile);
   // Checker global diagnostics (for example missing global types under --noLib).
   std::vector<ast::DiagnosticPtr> getGlobalDiagnostics();
   // Binds every source file in the program once.
@@ -307,13 +308,19 @@ class Program final : public outputpaths::OutputPathsHost {
   core::ModuleKind getImpliedNodeFormatForEmit(const tspath::RootedFilePath& fileName,
                                                const tspath::PathKey& path) const;
   core::ModuleKind getModeForUsageLocation(ast::SourceFile* sourceFile, ast::Node* location) const;
+  core::ModuleKind getDefaultResolutionModeForFile(ast::SourceFile* sourceFile) const;
+  core::ModuleKind getEmitSyntaxForUsageLocation(ast::SourceFile* sourceFile, ast::Node* location) const;
   module::ResolvedModulePtr getResolvedModule(const tspath::PathKey& file, const std::string& moduleReference,
                                               core::ModuleKind mode) const;
   module::ResolvedModulePtr getResolvedModuleFromModuleSpecifier(ast::SourceFile* file,
                                                                  ast::Node* moduleSpecifier) const;
+  ast::SourceFile* getSourceFileForResolvedModule(const module::ResolvedModule& resolved) const;
   tspath::RootedFilePath getSourceOfProjectReferenceIfOutputIncluded(const tspath::RootedFilePath& fileName,
                                                                      const tspath::PathKey& path) const;
   tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromSource(const tspath::PathKey& path) const;
+  tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromOutputDts(const tspath::PathKey& path) const;
+  tsoptions::ParsedCommandLine* getRedirectForResolution(const ast::SourceFile* file) const;
+  const ankerl::unordered_dense::map<std::string, bool>& getPackagesMap();
   bool isSourceFileDefaultLibrary(const tspath::PathKey& path) const { return processed_.libFiles.contains(path); }
   bool isSourceFromProjectReference(const tspath::PathKey& path) const;
   bool isSourceFileFromExternalLibrary(const ast::SourceFile* file) const;
@@ -338,6 +345,7 @@ class Program final : public outputpaths::OutputPathsHost {
       ast::SourceFile* sourceFile, const std::function<std::vector<ast::DiagnosticPtr>(ast::SourceFile*)>& collect);
   bool canIncludeBindAndCheckDiagnostics(const ast::SourceFile* sourceFile) const;
   std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithChecker(ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getSuggestionDiagnosticsWithChecker(ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getBindAndCheckDiagnosticsWithChecker(ast::SourceFile* sourceFile);
   // The diagnostics no comment directive suppresses, and the directives by line, with the used ones turned into
   // @ts-ignore.
@@ -353,6 +361,8 @@ class Program final : public outputpaths::OutputPathsHost {
   std::unordered_set<tspath::PathKey> hasEmitBlockingDiagnostics_;
   tspath::RootedDirectoryPath commonSourceDirectory_;
   std::once_flag commonSourceDirectoryOnce_;
+  ankerl::unordered_dense::map<std::string, bool> packagesMap_;
+  std::once_flag packagesMapOnce_;
   std::once_flag bindOnce_;
   std::once_flag checkerOnce_;
   std::mutex checkerMu_;

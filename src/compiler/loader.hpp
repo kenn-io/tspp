@@ -239,6 +239,12 @@ std::string joinSupportedExtensions(const tspath::ExtensionGroups& extensions);
 
 core::ModuleKind getModeForUsageLocation(const tspath::RootedFilePath& fileName, const ast::SourceFileMetaData& meta,
                                          ast::Node* usage, const core::CompilerOptions* options);
+core::ModuleKind getDefaultResolutionModeForFile(const tspath::RootedFilePath& fileName,
+                                                 const ast::SourceFileMetaData& meta,
+                                                 const core::CompilerOptions& options);
+core::ModuleKind getEmitSyntaxForUsageLocationWorker(const tspath::RootedFilePath& fileName,
+                                                     const ast::SourceFileMetaData& meta, ast::Node* usage,
+                                                     const core::CompilerOptions& options);
 
 ProcessedFiles processAllProgramFiles(const ProgramOptions& opts, bool singleThreaded,
                                       std::shared_ptr<module::ResolutionData>& resolutionData);

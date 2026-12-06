@@ -80,6 +80,10 @@ bool getAllowImportingTsExtensions(const CompilerOptions& options) {
   return isTrue(options.allowImportingTsExtensions) || isTrue(options.rewriteRelativeImportExtensions);
 }
 
+bool allowImportingTsExtensionsFrom(const CompilerOptions& options, const tspath::RootedFilePath& fileName) {
+  return getAllowImportingTsExtensions(options) || fileName.isDeclarationFile();
+}
+
 bool getResolveJsonModule(const CompilerOptions& options) {
   if (options.resolveJsonModule != Tristate::Unknown) {
     return options.resolveJsonModule == Tristate::True;
@@ -179,6 +183,91 @@ tspath::RootedDirectoryPath getPathsBasePath(const CompilerOptions& options,
 
 bool isNonNodeESM(ModuleKind moduleKind) {
   return moduleKind >= ModuleKind::ES2015 && moduleKind <= ModuleKind::ESNext;
+}
+
+bool supportsImportAttributes(ModuleKind moduleKind) {
+  return (ModuleKind::Node18 <= moduleKind && moduleKind <= ModuleKind::NodeNext) ||
+         moduleKind == ModuleKind::Preserve || moduleKind == ModuleKind::ESNext;
+}
+
+bool supportsDeferredImports(ModuleKind moduleKind) {
+  return moduleKind == ModuleKind::ESNext || moduleKind == ModuleKind::Preserve;
+}
+
+bool supportsSourcePhaseImports(ModuleKind moduleKind) {
+  return moduleKind == ModuleKind::ESNext || moduleKind == ModuleKind::NodeNext || moduleKind == ModuleKind::Preserve;
+}
+
+bool isNodeCoreModule(std::string_view moduleName) {
+  if (moduleName.starts_with("node:")) {
+    if (moduleName == "node:quic" || moduleName == "node:sea" || moduleName == "node:sqlite" ||
+        moduleName == "node:test" || moduleName == "node:test/reporters") {
+      return true;
+    }
+    moduleName.remove_prefix(5);
+  }
+  static constexpr std::string_view kUnprefixed[] = {
+      "assert",
+      "assert/strict",
+      "async_hooks",
+      "buffer",
+      "child_process",
+      "cluster",
+      "console",
+      "constants",
+      "crypto",
+      "dgram",
+      "diagnostics_channel",
+      "dns",
+      "dns/promises",
+      "domain",
+      "events",
+      "fs",
+      "fs/promises",
+      "http",
+      "http2",
+      "https",
+      "inspector",
+      "inspector/promises",
+      "module",
+      "net",
+      "os",
+      "path",
+      "path/posix",
+      "path/win32",
+      "perf_hooks",
+      "process",
+      "punycode",
+      "querystring",
+      "readline",
+      "readline/promises",
+      "repl",
+      "stream",
+      "stream/consumers",
+      "stream/promises",
+      "stream/web",
+      "string_decoder",
+      "sys",
+      "timers",
+      "timers/promises",
+      "tls",
+      "trace_events",
+      "tty",
+      "url",
+      "util",
+      "util/types",
+      "v8",
+      "vm",
+      "wasi",
+      "worker_threads",
+      "zlib",
+  };
+  for (std::string_view entry : kUnprefixed) {
+    if (entry == moduleName) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::string toString(ModuleKind value) {

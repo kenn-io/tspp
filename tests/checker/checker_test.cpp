@@ -664,5 +664,199 @@ TEST(Checker, ResolvesRecursiveComputedMembersDuringObjectResolution) {
             }));
 }
 
+TEST(Checker, ChecksEnumsConstEnumsEvaluatorAndEnumRelations) {
+  TestConfiguration cfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/enums.ts",
+                               "enum Ops {\n"
+                               "  A = 1 << 3,\n"
+                               "  B = 2 ** 4,\n"
+                               "  C = ~0,\n"
+                               "  D = -1 >>> 30,\n"
+                               "  E = A + B,\n"
+                               "  F = 10 % 3,\n"
+                               "}\n"
+                               "const okA: 8 = Ops.A;\n"
+                               "const okB: 16 = Ops.B;\n"
+                               "const okC: -1 = Ops.C;\n"
+                               "const okD: 3 = Ops.D;\n"
+                               "const okE: 24 = Ops.E;\n"
+                               "const okF: 1 = Ops.F;\n"
+                               "const rev: string = Ops[0];\n"
+                               "const badRev: number = Ops[0];\n"
+                               "enum Str {\n"
+                               "  X = \"hi\",\n"
+                               "  Y = `${X}_there`,\n"
+                               "}\n"
+                               "const okY: \"hi_there\" = Str.Y;\n"
+                               "const badY: \"other\" = Str.Y;\n"
+                               "enum Merged { A }\n"
+                               "enum Merged { B }\n"
+                               "const enum CE {\n"
+                               "  Ok = 1,\n"
+                               "  Bad = Math.random(),\n"
+                               "}\n"
+                               "declare let k: string;\n"
+                               "const ceBad = CE[k];\n"
+                               "enum number { A }\n"
+                               "namespace N1 { export enum Tag { A = 0, B = 1 } }\n"
+                               "namespace N2 { export enum Tag { A = \"0\", B = \"1\" } }\n"
+                               "declare let t1: N1.Tag;\n"
+                               "declare let t2: N2.Tag;\n"
+                               "t1 = t2;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/enums.ts:2322:Type 'string' is not assignable to type 'number'.",
+          "/.src/enums.ts:2322:Type 'Str.Y' is not assignable to type '\"other\"'.",
+          "/.src/enums.ts:2432:In an enum with multiple declarations, only one declaration can omit an initializer for "
+          "its first enum element.",
+          "/.src/enums.ts:2474:const enum member initializers must be constant expressions.",
+          "/.src/enums.ts:2476:A const enum member can only be accessed using a string literal.",
+          "/.src/enums.ts:2431:Enum name cannot be 'number'.",
+          "/.src/enums.ts:2322:Type 'N2.Tag' is not assignable to type 'N1.Tag'.\n"
+          "  Each declaration of 'Tag.A' differs in its value, where '0' was expected but '\"0\"' was given.",
+      }));
+}
+
+TEST(Checker, ChecksModulesNamespacesAmbientModulesAndAugmentations) {
+  TestConfiguration cfg = {{"strict", "true"}, {"module", "esnext"}, {"moduleresolution", "bundler"}};
+  auto result = compileFiles({{"/.src/types.d.ts",
+                               "declare module \"*.asset\" with { type: \"custom\" } {\n"
+                               "  export const assetData: string;\n"
+                               "}\n"},
+                              {"/.src/mod.ts", "export const base = 1;\n"},
+                              {"/.src/aug.ts",
+                               "import \"./mod\";\n"
+                               "declare module \"./mod\" {\n"
+                               "  export const added: number;\n"
+                               "}\n"
+                               "declare module \"./missing\" {\n"
+                               "  export const nope: number;\n"
+                               "}\n"},
+                              {"/.src/main.ts",
+                               "import { base, added } from \"./mod\";\n"
+                               "import * as asset from \"./logo.asset\" with { type: \"custom\" };\n"
+                               "namespace Outer.Inner {\n"
+                               "  export const val = 42;\n"
+                               "}\n"
+                               "namespace Outer {\n"
+                               "  export const copy: number = Inner.val + base + added;\n"
+                               "}\n"
+                               "const okAsset: string = asset.assetData;\n"
+                               "const badAsset = asset.missingProp;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/aug.ts:2664:Invalid module name in augmentation, module './missing' cannot be found.",
+                "/.src/main.ts:2339:Property 'missingProp' does not exist on type 'typeof import(\"*.asset\", { with: "
+                "{ type: \"custom\" } })'.",
+            }));
+}
+
+TEST(Checker, ChecksImportsExportsAliasesTypeOnlyAndReadonlyNamespace) {
+  TestConfiguration cfg = {{"strict", "true"}, {"module", "commonjs"}, {"esmoduleinterop", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "export let count = 1;\n"
+                               "export function greet(): number { return 1; }\n"},
+                              {"/.src/star.ts", "export * from \"./a\";\n"},
+                              {"/.src/cjs.d.ts",
+                               "declare function cjsFn(): void;\n"
+                               "declare namespace cjsFn {}\n"
+                               "export = cjsFn;\n"},
+                              {"/.src/merge.ts",
+                               "function Both(): number { return 1; }\n"
+                               "export type Both = string;\n"
+                               "export { Both };\n"},
+                              {"/.src/main.ts",
+                               "import { count, grete } from \"./a\";\n"
+                               "import * as ns from \"./star\";\n"
+                               "import type { greet as TypeOnlyGreet } from \"./a\";\n"
+                               "import * as cjsNs from \"./cjs\";\n"
+                               "import { Both } from \"./merge\";\n"
+                               "ns.count = 2;\n"
+                               "const callTypeOnly = TypeOnlyGreet();\n"
+                               "cjsNs();\n"
+                               "const okNum: number = Both();\n"
+                               "const okStr: Both = \"ok\";\n"
+                               "const badStr: Both = 123;\n"
+                               "const okCount: number = count;\n"
+                               "import CircA = CircB;\n"
+                               "import CircB = CircA;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/main.ts:2724:'\"./a\"' has no exported member named 'grete'. Did you mean 'greet'?",
+                "/.src/main.ts:2540:Cannot assign to 'count' because it is a read-only property.",
+                "/.src/main.ts:1361:'TypeOnlyGreet' cannot be used as a value because it was imported using 'import "
+                "type'.",
+                "/.src/main.ts:2349:This expression is not callable.\n"
+                "  Type '{ default: () => void; }' has no call signatures.",
+                "/.src/main.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/main.ts:2303:Circular definition of import alias 'CircA'.",
+                "/.src/main.ts:2303:Circular definition of import alias 'CircB'.",
+            }));
+  ASSERT_EQ(result->diagnostics.size(), 7U);
+  ASSERT_EQ(result->diagnostics[0]->relatedInformation().size(), 1U);
+  EXPECT_EQ(result->diagnostics[0]->relatedInformation()[0]->code(), 2728);
+  ASSERT_EQ(result->diagnostics[3]->relatedInformation().size(), 1U);
+  EXPECT_EQ(result->diagnostics[3]->relatedInformation()[0]->code(), 7038);
+}
+
+TEST(Checker, ChecksTypeQueriesAssertionsConstAssertionsAndSatisfies) {
+  TestConfiguration cfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/queries.ts",
+                               "namespace NS {\n"
+                               "  export const answer = 42;\n"
+                               "}\n"
+                               "enum Color { Red = \"red\", Blue = \"blue\" }\n"
+                               "const base = { a: 1 } as const;\n"
+                               "base.a = 2;\n"
+                               "const badLit: 2 = base.a;\n"
+                               "declare function make(): number;\n"
+                               "const badConst = make() as const;\n"
+                               "type TAnswer = typeof NS.answer;\n"
+                               "const ansOk: TAnswer = 42;\n"
+                               "const ansBad: TAnswer = 99;\n"
+                               "type TColor = typeof Color;\n"
+                               "const colOk: TColor = Color;\n"
+                               "type TMissing = typeof nope;\n"
+                               "const okAssert = (\"x\" as string | number) as number;\n"
+                               "const badAssert = \"x\" as number;\n"
+                               "const angleBad = <number>\"x\";\n"
+                               "const sat = { a: 1, b: \"hi\" } satisfies { a: number | string; b: string };\n"
+                               "const satNum: number = sat.a;\n"
+                               "const satStr: string = sat.a;\n"
+                               "const satBad = { a: \"wrong\" } satisfies { a: number };\n"
+                               "const satExcess = { a: 1, extra: true } satisfies { a: number };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/queries.ts:2540:Cannot assign to 'a' because it is a read-only property.",
+          "/.src/queries.ts:2322:Type '1' is not assignable to type '2'.",
+          "/.src/queries.ts:1355:A 'const' assertion can only be applied to references to enum members, or string, "
+          "number, boolean, array, or object literals.",
+          "/.src/queries.ts:2322:Type '99' is not assignable to type '42'.",
+          "/.src/queries.ts:2304:Cannot find name 'nope'.",
+          "/.src/queries.ts:2352:Conversion of type 'string' to type 'number' may be a mistake because neither type "
+          "sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.",
+          "/.src/queries.ts:2352:Conversion of type 'string' to type 'number' may be a mistake because neither type "
+          "sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.",
+          "/.src/queries.ts:2322:Type 'number' is not assignable to type 'string'.",
+          "/.src/queries.ts:2322:Type 'string' is not assignable to type 'number'.",
+          "/.src/queries.ts:2353:Object literal may only specify known properties, and 'extra' does not exist in type "
+          "'{ a: number; }'.",
+      }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

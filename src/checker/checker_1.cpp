@@ -162,7 +162,13 @@ Checker::Checker(CheckerHost& program)
       declaredTypeLinks_(arena_),
       membersAndExportsLinks_(arena_),
       moduleSymbolLinks_(arena_),
+      exportTypeLinks_(arena_),
+      enumMemberLinks_(arena_),
+      assertionLinks_(arena_),
       sourceFileLinks_(arena_) {
+  evaluator_ =
+      evaluator::newEvaluator([this](ast::Node* expr, ast::Node* location) { return evaluateEntity(expr, location); },
+                              ast::OuterExpressionKinds::None);
   program_.bindSourceFiles();
 
   fileIndexMap_.reserve(files_.size());
@@ -503,7 +509,36 @@ void Checker::mergeGlobalSymbol(ast::Symbol* symbol) {
   globals_->set(arena_, symbol->name(), merged);
 }
 
-void Checker::mergePatternAmbientModules() { recordNotPorted("mergePatternAmbientModules"); }
+void Checker::mergePatternAmbientModules() {
+  ankerl::unordered_dense::map<std::string_view, std::vector<size_t>> groupsByPattern;
+  std::vector<ast::PatternAmbientModule> grouped;
+  grouped.reserve(patternAmbientModules_.size());
+  for (const ast::PatternAmbientModule& mod : patternAmbientModules_) {
+    Type* attributesType = getTypeOfModuleImportAttributes(mod.symbol);
+    int64_t groupIndex = -1;
+    if (auto it = groupsByPattern.find(mod.pattern.text); it != groupsByPattern.end()) {
+      for (size_t idx : it->second) {
+        if (isTypeIdenticalTo(attributesType, getTypeOfModuleImportAttributes(grouped[idx].symbol))) {
+          groupIndex = static_cast<int64_t>(idx);
+          break;
+        }
+      }
+    }
+    if (groupIndex == -1) {
+      groupsByPattern[mod.pattern.text].push_back(grouped.size());
+      grouped.push_back(ast::PatternAmbientModule{mod.pattern, mod.symbol});
+    } else {
+      grouped[static_cast<size_t>(groupIndex)].symbol =
+          mergeSymbol(grouped[static_cast<size_t>(groupIndex)].symbol, mod.symbol, false /*unidirectional*/);
+    }
+  }
+  for (const ast::PatternAmbientModule& mod : patternAmbientModules_) {
+    if (globals_->get(mod.symbol->name()) != nullptr) {
+      globals_->set(arena_, mod.symbol->name(), getMergedSymbol(mod.symbol));
+    }
+  }
+  patternAmbientModules_ = std::move(grouped);
+}
 
 void Checker::mergeModuleAugmentation(ast::Node* moduleName) {
   ast::Node* moduleNode = moduleName->parent;
@@ -514,7 +549,51 @@ void Checker::mergeModuleAugmentation(ast::Node* moduleName) {
   if (ast::isGlobalScopeAugmentation(moduleNode)) {
     mergeSymbolTable(globals_, moduleAugmentation->symbol->exports(), false /*unidirectional*/, nullptr);
   } else {
-    recordNotPorted("mergeModuleAugmentation");
+    const diagnostics::Message* moduleNotFoundError = nullptr;
+    if (!core::hasFlag(moduleName->parent->parent->flags, ast::NodeFlags::Ambient)) {
+      moduleNotFoundError = &diagnostics::Invalid_module_name_in_augmentation_module_0_cannot_be_found;
+    }
+    ast::Symbol* mainModule = resolveExternalModuleNameWorker(
+        moduleName, moduleName, moduleNotFoundError, false /*ignoreErrors*/, true /*isForAugmentation*/, nullptr);
+    if (mainModule == nullptr) {
+      return;
+    }
+    mainModule = resolveExternalModuleSymbol(mainModule, false /*dontResolveAlias*/);
+    if (core::hasFlag(mainModule->flags(), ast::SymbolFlags::Namespace)) {
+      bool isPatternTarget = std::ranges::any_of(patternAmbientModules_, [this, mainModule](const auto& mod) {
+        return mainModule == getMergedSymbol(mod.symbol);
+      });
+      if (isPatternTarget) {
+        ast::Symbol* merged = mergeSymbol(moduleAugmentation->symbol, mainModule, true /*unidirectional*/);
+        if (patternAmbientModuleAugmentations_ == nullptr) {
+          patternAmbientModuleAugmentations_ = ast::newSymbolTable(arena_);
+        }
+        if (patternAmbientModuleAugmentationTargets_ == nullptr) {
+          patternAmbientModuleAugmentationTargets_ = ast::newSymbolTable(arena_);
+        }
+        patternAmbientModuleAugmentations_->set(arena_, moduleName->text(), merged);
+        patternAmbientModuleAugmentationTargets_->set(arena_, moduleName->text(), mainModule);
+      } else {
+        if (ast::symbolTableGet(mainModule->exports(), ast::internalSymbolNameExportStar) != nullptr &&
+            moduleAugmentation->symbol->exports() != nullptr && moduleAugmentation->symbol->exports()->size() != 0) {
+          ast::SymbolTable* resolvedExports =
+              getResolvedMembersOrExportsOfSymbol(mainModule, MembersOrExportsResolutionKind::ResolvedExports);
+          ast::SymbolTable* augExports = moduleAugmentation->symbol->exports();
+          for (size_t i = 0; i < augExports->size(); ++i) {
+            std::string_view key = augExports->keyAt(i);
+            ast::Symbol* value = augExports->symbolAt(i);
+            if (ast::symbolTableGet(resolvedExports, key) != nullptr &&
+                ast::symbolTableGet(mainModule->exports(), key) == nullptr) {
+              mergeSymbol(ast::symbolTableGet(resolvedExports, key), value, false /*unidirectional*/);
+            }
+          }
+        }
+        mergeSymbol(mainModule, moduleAugmentation->symbol, false /*unidirectional*/);
+      }
+    } else {
+      error(moduleName, diagnostics::Cannot_augment_module_0_because_it_resolves_to_a_non_module_entity,
+            {std::string(moduleName->text())});
+    }
   }
 }
 
@@ -704,7 +783,16 @@ bool Checker::checkAndReportErrorForUsingTypeAsNamespace(ast::Node* errorLocatio
       if (ast::isQualifiedName(parent)) {
         TSPP_ASSERT(parent->asQualifiedName()->left == errorLocation,
                     "Should only be resolving left side of qualified name as a namespace");
-        recordNotPorted("getPropertyOfType");
+        std::string_view propName = parent->asQualifiedName()->right->text();
+        ast::Symbol* propType = getPropertyOfType(getDeclaredTypeOfSymbol(symbol), propName);
+        if (propType != nullptr) {
+          error(
+              parent,
+              diagnostics::
+                  Cannot_access_0_1_because_0_is_a_type_but_not_a_namespace_Did_you_mean_to_retrieve_the_type_of_the_property_1_in_0_with_0_1,
+              {std::string(name), std::string(propName)});
+          return true;
+        }
       }
       error(errorLocation, diagnostics::X_0_only_refers_to_a_type_but_is_being_used_as_a_namespace_here,
             {std::string(name)});
@@ -942,7 +1030,16 @@ void Checker::onSuccessfullyResolvedSymbol(ast::Node* errorLocation, ast::Symbol
   if (errorLocation != nullptr && core::hasFlag(meaning, ast::SymbolFlags::Value) &&
       core::hasFlag(result->flags(), ast::SymbolFlags::Alias) &&
       !core::hasFlag(result->flags(), ast::SymbolFlags::Value) && !ast::isValidTypeOnlyAliasUseSite(errorLocation)) {
-    recordNotPorted("getTypeOnlyAliasDeclarationEx");
+    if (ast::Node* typeOnlyDeclaration = getTypeOnlyAliasDeclarationEx(result, ast::SymbolFlags::Value);
+        typeOnlyDeclaration != nullptr) {
+      bool isExport = typeOnlyDeclaration->kind == ast::Kind::ExportSpecifier ||
+                      typeOnlyDeclaration->kind == ast::Kind::ExportDeclaration ||
+                      typeOnlyDeclaration->kind == ast::Kind::NamespaceExport;
+      const diagnostics::Message& message =
+          isExport ? diagnostics::X_0_cannot_be_used_as_a_value_because_it_was_exported_using_export_type
+                   : diagnostics::X_0_cannot_be_used_as_a_value_because_it_was_imported_using_import_type;
+      addTypeOnlyDeclarationRelatedInfo(error(errorLocation, message, {std::string(name)}), typeOnlyDeclaration, name);
+    }
   }
 
   if (compilerOptions_.isolatedModules == core::Tristate::True && result != nullptr && isInExternalModule &&
@@ -1172,6 +1269,49 @@ ast::Symbol* Checker::getSymbol(const ast::SymbolTable* symbols, std::string_vie
   return nullptr;
 }
 
+ast::Node* Checker::getTypeOnlyAliasDeclaration(ast::Symbol* symbol) {
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias)) {
+    resolveAlias(symbol);
+    return aliasSymbolLinks_.get(symbol)->typeOnlyDeclaration;
+  }
+  return nullptr;
+}
+
+ast::Node* Checker::getTypeOnlyAliasDeclarationEx(ast::Symbol* symbol, ast::SymbolFlags meaning) {
+  while (core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias) && !core::hasFlag(symbol->flags(), meaning)) {
+    ast::Symbol* resolved = resolveAlias(symbol);
+    if (ast::Node* typeOnlyDecl = aliasSymbolLinks_.get(symbol)->typeOnlyDeclaration; typeOnlyDecl != nullptr) {
+      return typeOnlyDecl;
+    }
+    symbol = resolved;
+  }
+  return nullptr;
+}
+
+ast::Symbol* Checker::getImmediateAliasedSymbol(ast::Symbol* symbol) {
+  TSPP_ASSERT(core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias), "Should only get Alias here.");
+  AliasSymbolLinks* links = aliasSymbolLinks_.get(symbol);
+  if (links->immediateTarget == nullptr) {
+    ast::Node* node = getDeclarationOfAliasSymbol(symbol);
+    TSPP_ASSERT(node != nullptr, "Unexpected nil in getImmediateAliasedSymbol");
+    links->immediateTarget = getTargetOfAliasDeclaration(node, true /*dontRecursivelyResolve*/);
+  }
+  return links->immediateTarget;
+}
+
+ast::DiagnosticPtr Checker::addTypeOnlyDeclarationRelatedInfo(ast::DiagnosticPtr diagnostic,
+                                                              ast::Node* typeOnlyDeclaration, std::string_view name) {
+  if (typeOnlyDeclaration == nullptr) {
+    return diagnostic;
+  }
+  bool isExport = ast::isExportSpecifier(typeOnlyDeclaration) || ast::isExportDeclaration(typeOnlyDeclaration) ||
+                  ast::isNamespaceExport(typeOnlyDeclaration);
+  diagnostic->addRelatedInfo(newDiagnosticForNode(
+      typeOnlyDeclaration, isExport ? diagnostics::X_0_was_exported_here : diagnostics::X_0_was_imported_here,
+      {std::string(name)}));
+  return diagnostic;
+}
+
 void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
   SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
   if (!links->typeChecked) {
@@ -1266,7 +1406,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       recordNotPorted("checkTypePredicate");
       break;
     case ast::Kind::TypeQuery:
-      recordNotPorted("checkTypeQuery");
+      checkTypeQuery(node);
       break;
     case ast::Kind::TypeLiteral:
       checkTypeLiteral(node);
@@ -1383,26 +1523,26 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkTypeAliasDeclaration(node);
       break;
     case ast::Kind::EnumDeclaration:
-      recordNotPorted("checkEnumDeclaration");
+      checkEnumDeclaration(node);
       break;
     case ast::Kind::EnumMember:
-      recordNotPorted("checkEnumMember");
+      checkEnumMember(node);
       break;
     case ast::Kind::ModuleDeclaration:
-      recordNotPorted("checkModuleDeclaration");
+      checkModuleDeclaration(node);
       break;
     case ast::Kind::ImportDeclaration:
     case ast::Kind::JSImportDeclaration:
-      recordNotPorted("checkImportDeclaration");
+      checkImportDeclaration(node);
       break;
     case ast::Kind::ImportEqualsDeclaration:
-      recordNotPorted("checkImportEqualsDeclaration");
+      checkImportEqualsDeclaration(node);
       break;
     case ast::Kind::ExportDeclaration:
-      recordNotPorted("checkExportDeclaration");
+      checkExportDeclaration(node);
       break;
     case ast::Kind::ExportAssignment:
-      recordNotPorted("checkExportAssignment");
+      checkExportAssignment(node);
       break;
     case ast::Kind::EmptyStatement:
     case ast::Kind::DebuggerStatement:
@@ -1504,6 +1644,10 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
         checkExpression(node->expression());
         break;
       case ast::Kind::ObjectLiteralExpression:
+        break;
+      case ast::Kind::TypeAssertionExpression:
+      case ast::Kind::AsExpression:
+        checkAssertionDeferred(node);
         break;
       default:
         recordNotPorted("checkDeferredNode");
@@ -1658,6 +1802,39 @@ void Checker::checkMethodDeclaration(ast::Node* node) {
   if (node->name() != nullptr && ast::isPrivateIdentifier(node->name()) && ast::getContainingClass(node) == nullptr) {
     error(node, diagnostics::Private_identifiers_are_not_allowed_outside_class_bodies);
   }
+}
+
+void Checker::checkTypeQuery(ast::Node* node) { getTypeFromTypeQueryNode(node); }
+
+core::ResolutionMode Checker::getResolutionModeOverride(ast::Node* node, bool reportErrors) {
+  if (node == nullptr) {
+    return core::resolutionModeNone;
+  }
+  ast::NodeList* attributes = node->asImportAttributes()->attributes;
+  if (attributes == nullptr) {
+    return core::resolutionModeNone;
+  }
+  ast::Node* attribute = nullptr;
+  for (ast::Node* attr : attributes->nodes) {
+    if (attr->name()->text() == "resolution-mode") {
+      attribute = attr;
+      break;
+    }
+  }
+  if (attribute == nullptr) {
+    return core::resolutionModeNone;
+  }
+  ast::Node* val = attribute->asImportAttribute()->value;
+  if (!ast::isStringLiteralLike(val)) {
+    return core::resolutionModeNone;
+  }
+  if (val->text() != "import" && val->text() != "require") {
+    if (reportErrors) {
+      grammarErrorOnNode(val, diagnostics::X_resolution_mode_should_be_either_require_or_import);
+    }
+    return core::resolutionModeNone;
+  }
+  return val->text() == "import" ? core::resolutionModeESM : core::ModuleKind::CommonJS;
 }
 
 void Checker::checkTypeLiteral(ast::Node* node) {
@@ -2221,8 +2398,23 @@ void Checker::checkTestingKnownTruthyCallableOrAwaitableOrEnumMemberType(ast::No
     }
     Type* t = location != expr ? checkExpression(location) : cType;
     if (core::hasFlag(t->flags, TypeFlags::EnumLiteral) && ast::isPropertyAccessExpression(location)) {
-      recordNotPorted("checkTestingKnownTruthyType:enum");
-      return;
+      ast::Symbol* exprSym = getResolvedSymbolOrNil(location->expression());
+      if (exprSym == nullptr) {
+        exprSym = unknownSymbol_;
+      }
+      if (core::hasFlag(exprSym->flags(), ast::SymbolFlags::Enum)) {
+        bool truthy = false;
+        const LiteralValue& val = t->asLiteralType()->value;
+        if (const auto* s = std::get_if<std::string_view>(&val)) {
+          truthy = !s->empty();
+        } else if (const auto* n = std::get_if<jsnum::Number>(&val)) {
+          truthy = evaluator::isTruthy(evaluator::Value{*n});
+        } else if (const auto* b = std::get_if<bool>(&val)) {
+          truthy = *b;
+        }
+        error(location, diagnostics::This_condition_will_always_return_0, {truthy ? "true" : "false"});
+        return;
+      }
     }
     bool isPropExprCast = ast::isPropertyAccessExpression(location) && isTypeAssertion(location->expression());
     if (!hasTypeFacts(t, TypeFacts::Truthy) || isPropExprCast) {
@@ -2781,6 +2973,769 @@ bool Checker::isPropertyIdenticalTo(ast::Symbol* sourceProp, ast::Symbol* target
          Ternary::False;
 }
 
+Type* Checker::getGlobalImportAttributesTypeChecked() {
+  if (globalImportAttributesType_ == nullptr) {
+    globalImportAttributesType_ = getGlobalType("ImportAttributes", 0 /*arity*/, true /*reportErrors*/);
+  }
+  return globalImportAttributesType_;
+}
+
+Type* Checker::getGlobalAbstractModuleSourceType() {
+  if (globalAbstractModuleSourceType_ == nullptr) {
+    globalAbstractModuleSourceType_ = getGlobalType("AbstractModuleSource", 0 /*arity*/, true /*reportErrors*/);
+  }
+  return globalAbstractModuleSourceType_;
+}
+
+void Checker::checkEnumDeclaration(ast::Node* node) {
+  checkGrammarModifiers(node);
+  checkCollisionsForDeclarationName(node, node->name());
+  checkExportsOnMergedDeclarations(node);
+  checkSourceElements(node->members());
+  if (shouldCheckErasableSyntax(node) && !core::hasFlag(node->flags, ast::NodeFlags::Ambient)) {
+    error(node, diagnostics::This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled);
+  }
+  computeEnumMemberValues(node);
+  ast::Symbol* enumSymbol = getSymbolOfDeclaration(node);
+  DeclaredTypeLinks* links = declaredTypeLinks_.get(enumSymbol);
+  if (!links->enumChecked) {
+    links->enumChecked = true;
+    if (enumSymbol->declarations().size() > 1) {
+      ast::Node* firstEnumDeclaration = ast::getDeclarationOfKind(enumSymbol, ast::Kind::EnumDeclaration);
+      bool enumIsConst = firstEnumDeclaration != nullptr && ast::isEnumConst(firstEnumDeclaration);
+      for (ast::Node* decl : enumSymbol->declarations()) {
+        if (ast::isEnumDeclaration(decl) && ast::isEnumConst(decl) != enumIsConst) {
+          error(ast::getNameOfDeclaration(decl), diagnostics::Enum_declarations_must_all_be_const_or_non_const);
+        }
+      }
+    }
+    bool seenEnumMissingInitialInitializer = false;
+    for (ast::Node* declaration : enumSymbol->declarations()) {
+      if (declaration->kind != ast::Kind::EnumDeclaration) {
+        continue;
+      }
+      auto members = declaration->members();
+      if (members.empty()) {
+        continue;
+      }
+      ast::Node* firstEnumMember = members[0];
+      if (firstEnumMember->initializer() == nullptr) {
+        if (seenEnumMissingInitialInitializer) {
+          error(
+              firstEnumMember->name(),
+              diagnostics::
+                  In_an_enum_with_multiple_declarations_only_one_declaration_can_omit_an_initializer_for_its_first_enum_element);
+        } else {
+          seenEnumMissingInitialInitializer = true;
+        }
+      }
+    }
+  }
+}
+
+void Checker::checkEnumMember(ast::Node* node) {
+  if (ast::isPrivateIdentifier(node->name())) {
+    error(node, diagnostics::An_enum_member_cannot_be_named_with_a_private_identifier);
+  }
+  if (ast::isComputedPropertyName(node->name())) {
+    checkExpression(node->name()->expression());
+  }
+  if (node->initializer() != nullptr) {
+    checkExpression(node->initializer());
+  }
+}
+
+void Checker::checkModuleDeclaration(ast::Node* node) {
+  if (ast::Node* body = node->body(); body != nullptr) {
+    checkSourceElement(body);
+  }
+  bool isGlobalAugmentation = ast::isGlobalScopeAugmentation(node);
+  bool inAmbientContext = core::hasFlag(node->flags, ast::NodeFlags::Ambient);
+  if (isGlobalAugmentation && !inAmbientContext) {
+    error(
+        node->name(),
+        diagnostics::
+            Augmentations_for_the_global_scope_should_have_declare_modifier_unless_they_appear_in_already_ambient_context);
+  }
+  ast::Node* attributes = node->asModuleDeclaration()->attributes;
+  if (attributes != nullptr) {
+    checkImportAttributesType(attributes);
+  }
+  bool isAmbientExternalModule = ast::isAmbientModule(node);
+  const diagnostics::Message& contextErrorMessage =
+      isAmbientExternalModule
+          ? diagnostics::An_ambient_module_declaration_is_only_allowed_at_the_top_level_in_a_file
+          : diagnostics::A_namespace_declaration_is_only_allowed_at_the_top_level_of_a_namespace_or_module;
+  if (checkGrammarModuleElementContext(node, contextErrorMessage)) {
+    return;
+  }
+  if (!checkGrammarModifiers(node)) {
+    if (!inAmbientContext && ast::isStringLiteral(node->name())) {
+      grammarErrorOnNode(node->name(), diagnostics::Only_ambient_modules_can_use_quoted_names);
+    }
+  }
+  if (ast::isIdentifier(node->name())) {
+    checkCollisionsForDeclarationName(node, node->name());
+    if (node->asModuleDeclaration()->keyword == ast::Kind::ModuleKeyword) {
+      error(
+          node->name(),
+          diagnostics::
+              A_namespace_declaration_should_not_be_declared_using_the_module_keyword_Please_use_the_namespace_keyword_instead);
+    }
+  }
+  checkExportsOnMergedDeclarations(node);
+  ast::Symbol* symbol = getSymbolOfDeclaration(node);
+  if (symbol != nullptr && core::hasFlag(symbol->flags(), ast::SymbolFlags::ValueModule) && !inAmbientContext &&
+      ast::isInstantiatedModule(node, core::shouldPreserveConstEnums(compilerOptions_))) {
+    if (shouldCheckErasableSyntax(node)) {
+      error(node, diagnostics::This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled);
+    }
+    if (core::getIsolatedModules(compilerOptions_) &&
+        ast::getSourceFileOfNode(node)->externalModuleIndicator == nullptr) {
+      error(
+          node->name(),
+          diagnostics::
+              Namespaces_are_not_allowed_in_global_script_files_when_0_is_enabled_If_this_file_is_not_intended_to_be_a_global_script_set_moduleDetection_to_force_or_add_an_empty_export_statement,
+          {std::string(getIsolatedModulesLikeFlagName())});
+    }
+    if (symbol->declarations().size() > 1) {
+      ast::Node* firstNonAmbientClassOrFunc = nullptr;
+      for (ast::Node* decl : symbol->declarations()) {
+        if ((ast::isClassDeclaration(decl) || (ast::isFunctionDeclaration(decl) && ast::nodeIsPresent(decl->body()))) &&
+            !core::hasFlag(decl->flags, ast::NodeFlags::Ambient)) {
+          firstNonAmbientClassOrFunc = decl;
+          break;
+        }
+      }
+      if (firstNonAmbientClassOrFunc != nullptr) {
+        if (ast::getSourceFileOfNode(node) != ast::getSourceFileOfNode(firstNonAmbientClassOrFunc)) {
+          error(
+              node->name(),
+              diagnostics::
+                  A_namespace_declaration_cannot_be_in_a_different_file_from_a_class_or_function_with_which_it_is_merged);
+        } else if (node->pos() < firstNonAmbientClassOrFunc->pos()) {
+          error(node->name(),
+                diagnostics::
+                    A_namespace_declaration_cannot_be_located_prior_to_a_class_or_function_with_which_it_is_merged);
+        }
+      }
+    }
+    if (core::isTrue(compilerOptions_.verbatimModuleSyntax) && ast::isSourceFile(node->parent) &&
+        core::hasFlag(node->modifierFlags(), ast::ModifierFlags::Export) &&
+        program_.getEmitModuleFormatOfFile(node->parent->asSourceFile()) == core::ModuleKind::CommonJS) {
+      for (ast::Node* m : node->modifierNodes()) {
+        if (m->kind == ast::Kind::ExportKeyword) {
+          error(
+              m,
+              diagnostics::
+                  A_top_level_export_modifier_cannot_be_used_on_value_declarations_in_a_CommonJS_module_when_verbatimModuleSyntax_is_enabled);
+          break;
+        }
+      }
+    }
+  }
+  if (isAmbientExternalModule) {
+    if (ast::isExternalModuleAugmentation(node)) {
+      if (attributes != nullptr) {
+        error(attributes, diagnostics::Import_attributes_are_not_allowed_on_a_module_augmentation);
+      }
+      bool checkBody =
+          isGlobalAugmentation || (symbol != nullptr && core::hasFlag(symbol->flags(), ast::SymbolFlags::Transient));
+      if (checkBody && node->body() != nullptr) {
+        for (ast::Node* statement : node->body()->statements()) {
+          checkModuleAugmentationElement(statement);
+        }
+      }
+    } else if (ast::isGlobalSourceFile(node->parent)) {
+      if (isGlobalAugmentation) {
+        error(
+            node->name(),
+            diagnostics::
+                Augmentations_for_the_global_scope_can_only_be_directly_nested_in_external_modules_or_ambient_module_declarations);
+      } else if (tspath::isExternalModuleNameRelative(node->name()->text())) {
+        error(node->name(), diagnostics::Ambient_module_declaration_cannot_specify_relative_module_name);
+      }
+    } else {
+      if (isGlobalAugmentation) {
+        error(
+            node->name(),
+            diagnostics::
+                Augmentations_for_the_global_scope_can_only_be_directly_nested_in_external_modules_or_ambient_module_declarations);
+      } else {
+        error(node->name(), diagnostics::Ambient_modules_cannot_be_nested_in_other_modules_or_namespaces);
+      }
+    }
+  }
+}
+
+void Checker::checkImportAttributesType(ast::Node* attributes) {
+  checkGrammarImportAttributesType(attributes->asTypeLiteralNode());
+  checkSourceElement(attributes);
+  Type* importAttributesType = getGlobalImportAttributesTypeChecked();
+  Type* moduleAttributesType = getTypeOfModuleDeclarationImportAttributes(attributes);
+  if (importAttributesType != emptyObjectType_) {
+    checkTypeAssignableTo(moduleAttributesType, importAttributesType, attributes, nullptr);
+  }
+}
+
+Type* Checker::getTypeOfModuleDeclarationImportAttributes(ast::Node* attributes) {
+  if (attributes == nullptr) {
+    return emptyObjectType_;
+  }
+  return getTypeFromTypeNode(attributes);
+}
+
+Type* Checker::getTypeOfModuleImportAttributes(ast::Symbol* symbol) {
+  if (auto it = moduleImportAttributesTypes_.find(symbol); it != moduleImportAttributesTypes_.end()) {
+    return it->second;
+  }
+  ast::Node* moduleDecl = nullptr;
+  for (ast::Node* d : symbol->declarations()) {
+    if (ast::isModuleWithStringLiteralName(d)) {
+      moduleDecl = d;
+      break;
+    }
+  }
+  Type* result = moduleDecl == nullptr
+                     ? emptyObjectType_
+                     : getTypeOfModuleDeclarationImportAttributes(moduleDecl->asModuleDeclaration()->attributes);
+  moduleImportAttributesTypes_[symbol] = result;
+  return result;
+}
+
+std::string_view Checker::getIsolatedModulesLikeFlagName() const {
+  return core::isTrue(compilerOptions_.verbatimModuleSyntax) ? "verbatimModuleSyntax" : "isolatedModules";
+}
+
+void Checker::checkModuleAugmentationElement(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::VariableStatement:
+      for (ast::Node* decl :
+           node->asVariableStatement()->declarationList->asVariableDeclarationList()->declarations->nodes) {
+        checkModuleAugmentationElement(decl);
+      }
+      break;
+    case ast::Kind::ExportAssignment:
+    case ast::Kind::ExportDeclaration:
+      grammarErrorOnFirstToken(node,
+                               diagnostics::Exports_and_export_assignments_are_not_permitted_in_module_augmentations);
+      break;
+    case ast::Kind::ImportEqualsDeclaration:
+      if (ast::isInternalModuleImportEqualsDeclaration(node)) {
+        break;
+      }
+      [[fallthrough]];
+    case ast::Kind::ImportDeclaration:
+    case ast::Kind::JSImportDeclaration:
+      grammarErrorOnFirstToken(
+          node,
+          diagnostics::
+              Imports_are_not_permitted_in_module_augmentations_Consider_moving_them_to_the_enclosing_external_module);
+      break;
+    case ast::Kind::BindingElement:
+    case ast::Kind::VariableDeclaration:
+      if (ast::Node* name = node->name(); name != nullptr && ast::isBindingPattern(name)) {
+        for (ast::Node* el : name->elements()) {
+          checkModuleAugmentationElement(el);
+        }
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+void Checker::checkImportDeclaration(ast::Node* node) {
+  const diagnostics::Message& diagnostic =
+      ast::isInJSFile(node)
+          ? diagnostics::An_import_declaration_can_only_be_used_at_the_top_level_of_a_module
+          : diagnostics::An_import_declaration_can_only_be_used_at_the_top_level_of_a_namespace_or_module;
+  if (checkGrammarModuleElementContext(node, diagnostic)) {
+    checkExternalModuleNameInGlobalScope(node);
+    return;
+  }
+  auto* imp = node->asImportDeclaration();
+  if (!checkGrammarModifiers(node) && imp->modifiers() != nullptr) {
+    grammarErrorOnFirstToken(node, diagnostics::An_import_declaration_cannot_have_modifiers);
+  }
+  if (checkExternalImportOrExportDeclaration(node)) {
+    ast::Node* attributes = ast::getImportAttributes(node);
+    ast::Symbol* resolvedModule = nullptr;
+    ast::Node* importClause = imp->importClause;
+    ast::Node* moduleSpecifier = imp->moduleSpecifier;
+    if (importClause != nullptr && !checkGrammarImportClause(importClause->asImportClause())) {
+      if (importClause->name() != nullptr) {
+        checkImportBinding(importClause);
+      }
+      bool needsImportStar = false;
+      ast::Node* namedBindings = importClause->asImportClause()->namedBindings;
+      if (namedBindings != nullptr) {
+        if (ast::isNamespaceImport(namedBindings)) {
+          checkImportBinding(namedBindings);
+          if (program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS) {
+            needsImportStar = true;
+            if (core::isTrue(compilerOptions_.importHelpers)) {
+              recordNotPorted("checkExternalEmitHelpers");
+            }
+          }
+        } else {
+          resolvedModule =
+              resolveExternalModuleName(node, moduleSpecifier, false, getTypeFromImportAttributes(attributes));
+          if (resolvedModule != nullptr) {
+            for (ast::Node* binding : namedBindings->elements()) {
+              checkImportBinding(binding);
+            }
+          }
+        }
+      }
+      if (importClause->name() != nullptr && !needsImportStar &&
+          program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS) {
+        if (core::isTrue(compilerOptions_.importHelpers)) {
+          recordNotPorted("checkExternalEmitHelpers");
+        }
+      }
+      auto hasTypeJsonAttr = [](ast::ImportDeclaration* d) {
+        if (d->attributes == nullptr || d->attributes->asImportAttributes()->attributes == nullptr) {
+          return false;
+        }
+        for (ast::Node* attr : d->attributes->asImportAttributes()->attributes->nodes) {
+          auto* ia = attr->asImportAttribute();
+          if (ia->name()->text() == "type" && ast::isStringLiteralLike(ia->value) && ia->value->text() == "json") {
+            return true;
+          }
+        }
+        return false;
+      };
+      if (!importClause->asImportClause()->isTypeOnly() && core::ModuleKind::Node18 <= moduleKind_ &&
+          moduleKind_ <= core::ModuleKind::NodeNext &&
+          isOnlyImportableAsDefault(moduleSpecifier, resolvedModule, getTypeFromImportAttributes(attributes)) &&
+          !hasTypeJsonAttr(imp)) {
+        error(
+            moduleSpecifier,
+            diagnostics::
+                Importing_a_JSON_file_into_an_ECMAScript_module_requires_a_type_Colon_json_import_attribute_when_module_is_set_to_0,
+            {core::toString(moduleKind_)});
+      }
+    } else if (core::isTrueOrUnknown(compilerOptions_.noUncheckedSideEffectImports) && importClause == nullptr) {
+      bool ignoreErrors = core::isTrue(compilerOptions_.noCheck);
+      const diagnostics::Message* errorMessage =
+          ignoreErrors ? nullptr : &diagnostics::Cannot_find_module_or_type_declarations_for_side_effect_import_of_0;
+      resolveExternalModuleNameWorker(node, moduleSpecifier, errorMessage, ignoreErrors, false /*isForAugmentation*/,
+                                      getTypeFromImportAttributes(attributes));
+    }
+  }
+  checkImportAttributes(node);
+}
+
+bool Checker::checkExternalImportOrExportDeclaration(ast::Node* node) {
+  ast::Node* moduleName = ast::getExternalModuleName(node);
+  if (moduleName == nullptr || ast::nodeIsMissing(moduleName)) {
+    return false;
+  }
+  if (!ast::isStringLiteral(moduleName)) {
+    error(moduleName, diagnostics::String_literal_expected);
+    return false;
+  }
+  bool inAmbientExternalModule =
+      node->parent != nullptr && ast::isModuleBlock(node->parent) && ast::isAmbientModule(node->parent->parent);
+  if (!ast::isSourceFile(node->parent) && !inAmbientExternalModule) {
+    error(moduleName, ast::isExportDeclaration(node)
+                          ? diagnostics::Export_declarations_are_not_permitted_in_a_namespace
+                          : diagnostics::Import_declarations_in_a_namespace_cannot_reference_a_module);
+    return false;
+  }
+  if (inAmbientExternalModule && tspath::isExternalModuleNameRelative(moduleName->text())) {
+    if (!isTopLevelInExternalModuleAugmentation(node)) {
+      error(
+          node,
+          diagnostics::
+              Import_or_export_declaration_in_an_ambient_module_declaration_cannot_reference_module_through_relative_module_name);
+      return false;
+    }
+  }
+  if (!ast::isImportEqualsDeclaration(node)) {
+    if (ast::Node* attributes = ast::getImportAttributes(node); attributes != nullptr) {
+      if (checkGrammarImportAttributeValues(attributes->asImportAttributes())) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+void Checker::checkImportBinding(ast::Node* node) {
+  checkCollisionsForDeclarationName(node, node->name());
+  checkAliasSymbol(node);
+  if (ast::isImportSpecifier(node)) {
+    checkModuleExportName(node->asImportSpecifier()->propertyName, true /*allowStringLiteral*/);
+    if (ast::moduleExportNameIsDefault(node->propertyNameOrName()) &&
+        program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS) {
+      if (core::isTrue(compilerOptions_.importHelpers)) {
+        recordNotPorted("checkExternalEmitHelpers");
+      }
+    }
+  }
+}
+
+void Checker::checkModuleExportName(ast::Node* name, bool allowStringLiteral) {
+  if (name == nullptr || name->kind != ast::Kind::StringLiteral) {
+    return;
+  }
+  if (!allowStringLiteral) {
+    grammarErrorOnNode(name, diagnostics::Identifier_expected);
+  } else if (moduleKind_ == core::ModuleKind::ES2015 || moduleKind_ == core::ModuleKind::ES2020) {
+    if (!ast::getSourceFileOfNode(name)->isDeclarationFile) {
+      grammarErrorOnNode(
+          name,
+          diagnostics::
+              String_literal_import_and_export_names_are_not_supported_when_the_module_flag_is_set_to_es2015_or_es2020);
+    }
+  }
+}
+
+void Checker::checkImportAttributes(ast::Node* declaration) {
+  ast::Node* node = ast::getImportAttributes(declaration);
+  if (node == nullptr) {
+    return;
+  }
+  Type* importAttributesType = getGlobalImportAttributesTypeChecked();
+  if (importAttributesType != emptyObjectType_) {
+    checkTypeAssignableTo(getTypeFromImportAttributes(node),
+                          getNullableType(importAttributesType, TypeFlags::Undefined), node, nullptr);
+  }
+  bool isTypeOnly = ast::isExclusivelyTypeOnlyImportOrExport(declaration) || ast::isImportTypeNode(declaration);
+  core::ResolutionMode overrideMode = getResolutionModeOverride(node, isTypeOnly);
+  if (isTypeOnly) {
+    return;
+  }
+  if (!core::supportsImportAttributes(moduleKind_)) {
+    grammarErrorOnNode(
+        node,
+        diagnostics::
+            Import_attributes_are_only_supported_when_the_module_option_is_set_to_esnext_node18_node20_nodenext_or_preserve);
+    return;
+  }
+  if (ast::Node* moduleSpecifier = ast::getExternalModuleName(declaration); moduleSpecifier != nullptr) {
+    if (getEmitSyntaxForModuleSpecifierExpression(moduleSpecifier) == core::ModuleKind::CommonJS) {
+      grammarErrorOnNode(
+          node, diagnostics::Import_attributes_are_not_allowed_on_statements_that_compile_to_CommonJS_require_calls);
+      return;
+    }
+  }
+  if (overrideMode != core::resolutionModeNone) {
+    grammarErrorOnNode(node, diagnostics::X_resolution_mode_can_only_be_set_for_type_only_imports);
+  }
+}
+
+Type* Checker::getTypeFromImportAttributes(ast::Node* node) {
+  if (node == nullptr) {
+    return nullptr;
+  }
+  if (ast::isImportAttributes(node)) {
+    return checkImportAttributesExpression(node);
+  }
+  return checkExpressionCached(node);
+}
+
+Type* Checker::checkImportAttributesExpression(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    ast::Symbol* symbol = newSymbol(ast::SymbolFlags::ObjectLiteral, ast::internalSymbolNameImportAttributes);
+    ast::SymbolTable* members = ast::newSymbolTable(arena_);
+    if (node->asImportAttributes()->attributes != nullptr) {
+      for (ast::Node* attribute : node->asImportAttributes()->attributes->nodes) {
+        auto* attr = attribute->asImportAttribute();
+        ast::Symbol* member = newSymbol(ast::SymbolFlags::Property, attr->name()->text());
+        valueSymbolLinks_.get(member)->resolvedType = getRegularTypeOfLiteralType(checkExpressionCached(attr->value));
+        members->set(arena_, member->name(), member);
+      }
+    }
+    Type* t = newAnonymousType(symbol, members, {}, {}, {});
+    t->objectFlags |= ObjectFlags::ObjectLiteral | ObjectFlags::NonInferrableType;
+    links->resolvedType = t;
+  }
+  return links->resolvedType;
+}
+
+Type* Checker::getImportAttributesTypeForModuleSpecifier(ast::Node* moduleSpecifier) {
+  ast::Node* parent = moduleSpecifier->parent;
+  if (parent == nullptr) {
+    return nullptr;
+  }
+  if (ast::isImportDeclarationOrJSImportDeclaration(parent) || ast::isExportDeclaration(parent)) {
+    return getTypeFromImportAttributes(ast::getImportAttributes(parent));
+  }
+  if (ast::isLiteralTypeNode(parent) && parent->parent != nullptr && ast::isLiteralImportTypeNode(parent->parent)) {
+    return getTypeFromImportAttributes(ast::getImportAttributes(parent->parent));
+  }
+  if (ast::isImportCall(parent) && parent->arguments().size() > 1) {
+    ast::Node* options = parent->arguments()[1];
+    return getTypeOfPropertyOfType(checkExpressionCached(options), "with");
+  }
+  return nullptr;
+}
+
+void Checker::checkImportEqualsDeclaration(ast::Node* node) {
+  const diagnostics::Message& diagnostic =
+      ast::isInJSFile(node)
+          ? diagnostics::An_import_declaration_can_only_be_used_at_the_top_level_of_a_module
+          : diagnostics::An_import_declaration_can_only_be_used_at_the_top_level_of_a_namespace_or_module;
+  if (checkGrammarModuleElementContext(node, diagnostic)) {
+    checkExternalModuleNameInGlobalScope(node);
+    return;
+  }
+  checkGrammarModifiers(node);
+  if (shouldCheckErasableSyntax(node) && !core::hasFlag(node->flags, ast::NodeFlags::Ambient)) {
+    error(node, diagnostics::This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled);
+  }
+  if (ast::isInternalModuleImportEqualsDeclaration(node) || checkExternalImportOrExportDeclaration(node)) {
+    checkImportBinding(node);
+    markLinkedReferences(node, ReferenceHint::ExportImportEquals, nullptr /*propSymbol*/, nullptr /*parentType*/);
+    auto* ieq = node->asImportEqualsDeclaration();
+    ast::Node* moduleReference = ieq->moduleReference;
+    if (!ast::isExternalModuleReference(moduleReference)) {
+      ast::Symbol* target = resolveAlias(getSymbolOfDeclaration(node));
+      if (target != unknownSymbol_) {
+        ast::SymbolFlags targetFlags = getSymbolFlags(target);
+        if (core::hasFlag(targetFlags, ast::SymbolFlags::Value)) {
+          ast::Node* moduleName = ast::getFirstIdentifier(moduleReference);
+          ast::Symbol* resolved = resolveEntityName(moduleName, ast::SymbolFlags::Value | ast::SymbolFlags::Namespace,
+                                                    false, false, nullptr);
+          if (resolved != nullptr && !core::hasFlag(resolved->flags(), ast::SymbolFlags::Namespace)) {
+            error(moduleName, diagnostics::Module_0_is_hidden_by_a_local_declaration_with_the_same_name,
+                  {scanner::declarationNameToString(moduleName)});
+          }
+        }
+        if (core::hasFlag(targetFlags, ast::SymbolFlags::Type)) {
+          checkTypeNameIsReserved(node->name(), diagnostics::Import_name_cannot_be_0);
+        }
+      }
+      if (ieq->isTypeOnly) {
+        grammarErrorOnNode(node, diagnostics::An_import_alias_cannot_use_import_type);
+      }
+    } else {
+      if (core::ModuleKind::ES2015 <= moduleKind_ && moduleKind_ <= core::ModuleKind::ESNext && !ieq->isTypeOnly &&
+          !core::hasFlag(node->flags, ast::NodeFlags::Ambient)) {
+        grammarErrorOnNode(
+            node,
+            diagnostics::
+                Import_assignment_cannot_be_used_when_targeting_ECMAScript_modules_Consider_using_import_Asterisk_as_ns_from_mod_import_a_from_mod_import_d_from_mod_or_another_module_format_instead);
+      }
+    }
+  }
+}
+
+void Checker::checkExportDeclaration(ast::Node* node) {
+  const diagnostics::Message& diagnostic =
+      ast::isInJSFile(node)
+          ? diagnostics::An_export_declaration_can_only_be_used_at_the_top_level_of_a_module
+          : diagnostics::An_export_declaration_can_only_be_used_at_the_top_level_of_a_namespace_or_module;
+  if (checkGrammarModuleElementContext(node, diagnostic)) {
+    checkExternalModuleNameInGlobalScope(node);
+    return;
+  }
+  auto* exportDecl = node->asExportDeclaration();
+  if (!checkGrammarModifiers(node) && exportDecl->modifiers() != nullptr) {
+    grammarErrorOnFirstToken(node, diagnostics::An_export_declaration_cannot_have_modifiers);
+  }
+  checkGrammarExportDeclaration(exportDecl);
+  if (exportDecl->moduleSpecifier == nullptr || checkExternalImportOrExportDeclaration(node)) {
+    if (exportDecl->exportClause != nullptr && !ast::isNamespaceExport(exportDecl->exportClause)) {
+      for (ast::Node* binding : exportDecl->exportClause->elements()) {
+        checkExportSpecifier(binding);
+      }
+      bool inAmbientExternalModule =
+          node->parent != nullptr && ast::isModuleBlock(node->parent) && ast::isAmbientModule(node->parent->parent);
+      bool inAmbientNamespaceDeclaration = !inAmbientExternalModule && node->parent != nullptr &&
+                                           ast::isModuleBlock(node->parent) && exportDecl->moduleSpecifier == nullptr &&
+                                           core::hasFlag(node->flags, ast::NodeFlags::Ambient);
+      if (!ast::isSourceFile(node->parent) && !inAmbientExternalModule && !inAmbientNamespaceDeclaration) {
+        error(node, diagnostics::Export_declarations_are_not_permitted_in_a_namespace);
+      }
+    } else {
+      ast::Symbol* moduleSymbol = resolveExternalModuleName(
+          node, exportDecl->moduleSpecifier, false, getTypeFromImportAttributes(ast::getImportAttributes(node)));
+      if (moduleSymbol != nullptr && hasExportAssignmentSymbol(moduleSymbol)) {
+        error(exportDecl->moduleSpecifier, diagnostics::Module_0_uses_export_and_cannot_be_used_with_export_Asterisk,
+              {symbolToString(moduleSymbol)});
+      } else if (exportDecl->exportClause != nullptr) {
+        checkAliasSymbol(exportDecl->exportClause);
+        checkModuleExportName(exportDecl->exportClause->name(), true /*allowStringLiteral*/);
+      }
+      if (program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS) {
+        if (core::isTrue(compilerOptions_.importHelpers)) {
+          recordNotPorted("checkExternalEmitHelpers");
+        }
+      }
+    }
+  }
+  checkImportAttributes(node);
+}
+
+void Checker::checkExternalModuleNameInGlobalScope(ast::Node* node) {
+  ast::Node* container = getEnclosingContainer(node);
+  if (container == nullptr || container->kind != ast::Kind::SourceFile ||
+      (ast::isImportDeclarationOrJSImportDeclaration(node) && node->asImportDeclaration()->importClause == nullptr)) {
+    return;
+  }
+  if (ast::Node* moduleName = ast::getExternalModuleName(node); moduleName != nullptr) {
+    ast::Node* attributes = ast::hasImportAttributes(node) ? ast::getImportAttributes(node) : nullptr;
+    resolveExternalModuleName(node, moduleName, false, getTypeFromImportAttributes(attributes));
+  }
+}
+
+void Checker::checkExportSpecifier(ast::Node* node) {
+  checkAliasSymbol(node);
+  bool hasModuleSpecifier = node->parent->parent->asExportDeclaration()->moduleSpecifier != nullptr;
+  checkModuleExportName(node->asExportSpecifier()->propertyName, hasModuleSpecifier);
+  checkModuleExportName(node->name(), true /*allowStringLiteral*/);
+  if (!hasModuleSpecifier) {
+    ast::Node* exportedName = node->propertyNameOrName();
+    if (exportedName->kind == ast::Kind::StringLiteral) {
+      return;
+    }
+    ast::Symbol* symbol = resolveName(
+        exportedName, exportedName->text(),
+        ast::SymbolFlags::Value | ast::SymbolFlags::Type | ast::SymbolFlags::Namespace | ast::SymbolFlags::Alias,
+        nullptr, true /*isUse*/, false);
+    if (symbol != nullptr && (symbol == undefinedSymbol_ || symbol == globalThisSymbol_ ||
+                              (!symbol->declarations().empty() &&
+                               ast::isGlobalSourceFile(getDeclarationContainer(symbol->declarations()[0]))))) {
+      error(exportedName, diagnostics::Cannot_export_0_Only_local_declarations_can_be_exported_from_a_module,
+            {std::string(exportedName->text())});
+    } else {
+      markLinkedReferences(node, ReferenceHint::ExportSpecifier, nullptr /*propSymbol*/, nullptr /*parentType*/);
+    }
+  } else if (program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS &&
+             ast::moduleExportNameIsDefault(node->propertyNameOrName())) {
+    if (core::isTrue(compilerOptions_.importHelpers)) {
+      recordNotPorted("checkExternalEmitHelpers");
+    }
+  }
+}
+
+void Checker::checkExportAssignment(ast::Node* node) {
+  auto* assign = node->asExportAssignment();
+  bool isExportEquals = assign->isExportEquals;
+  Type* exprType = checkExpressionCached(assign->expression);
+  const diagnostics::Message& illegalContextMessage =
+      isExportEquals ? diagnostics::An_export_assignment_must_be_at_the_top_level_of_a_file_or_module_declaration
+                     : diagnostics::A_default_export_must_be_at_the_top_level_of_a_file_or_module_declaration;
+  if (checkGrammarModuleElementContext(node, illegalContextMessage)) {
+    return;
+  }
+  if (shouldCheckErasableSyntax(node) && isExportEquals && !core::hasFlag(node->flags, ast::NodeFlags::Ambient)) {
+    error(node, diagnostics::This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled);
+  }
+  if (isContainedByNamespace(node)) {
+    if (isExportEquals) {
+      error(node, diagnostics::An_export_assignment_cannot_be_used_in_a_namespace);
+    } else {
+      error(node, diagnostics::A_default_export_can_only_be_used_in_an_ECMAScript_style_module);
+    }
+    return;
+  }
+  if (!checkGrammarModifiers(node) && assign->modifiers() != nullptr) {
+    grammarErrorOnFirstToken(node, diagnostics::An_export_assignment_cannot_have_modifiers);
+  }
+  bool isIllegalExportDefaultInCJS =
+      !isExportEquals && !core::hasFlag(node->flags, ast::NodeFlags::Ambient) &&
+      core::isTrue(compilerOptions_.verbatimModuleSyntax) &&
+      program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS;
+  if (ast::isIdentifier(assign->expression)) {
+    ast::Node* id = assign->expression;
+    ast::Symbol* sym = getExportSymbolOfValueSymbolIfExported(
+        resolveEntityName(id, ast::SymbolFlags::All, true /*ignoreErrors*/, true /*dontResolveAlias*/, node));
+    if (sym != nullptr) {
+      markLinkedReferences(node, ReferenceHint::ExportAssignment, nullptr /*propSymbol*/, nullptr /*parentType*/);
+      ast::Node* typeOnlyDeclaration = getTypeOnlyAliasDeclarationEx(sym, ast::SymbolFlags::Value);
+      if (core::hasFlag(getSymbolFlags(sym), ast::SymbolFlags::Value)) {
+        if (!isIllegalExportDefaultInCJS && !core::hasFlag(node->flags, ast::NodeFlags::Ambient) &&
+            core::isTrue(compilerOptions_.verbatimModuleSyntax) && typeOnlyDeclaration != nullptr) {
+          const diagnostics::Message& message =
+              isExportEquals
+                  ? diagnostics::
+                        An_export_declaration_must_reference_a_real_value_when_verbatimModuleSyntax_is_enabled_but_0_resolves_to_a_type_only_declaration
+                  : diagnostics::
+                        An_export_default_must_reference_a_real_value_when_verbatimModuleSyntax_is_enabled_but_0_resolves_to_a_type_only_declaration;
+          error(id, message, {std::string(id->text())});
+        }
+      } else if (!isIllegalExportDefaultInCJS && !core::hasFlag(node->flags, ast::NodeFlags::Ambient) &&
+                 core::isTrue(compilerOptions_.verbatimModuleSyntax)) {
+        const diagnostics::Message& message =
+            isExportEquals
+                ? diagnostics::
+                      An_export_declaration_must_reference_a_value_when_verbatimModuleSyntax_is_enabled_but_0_only_refers_to_a_type
+                : diagnostics::
+                      An_export_default_must_reference_a_value_when_verbatimModuleSyntax_is_enabled_but_0_only_refers_to_a_type;
+        error(id, message, {std::string(id->text())});
+      }
+      if (!isIllegalExportDefaultInCJS && !core::hasFlag(node->flags, ast::NodeFlags::Ambient) &&
+          core::getIsolatedModules(compilerOptions_) && !core::hasFlag(sym->flags(), ast::SymbolFlags::Value)) {
+        ast::SymbolFlags nonLocalMeanings =
+            getSymbolFlagsEx(sym, false /*excludeTypeOnlyMeanings*/, true /*excludeLocalMeanings*/);
+        if (core::hasFlag(sym->flags(), ast::SymbolFlags::Alias) &&
+            core::hasFlag(nonLocalMeanings, ast::SymbolFlags::Type) &&
+            !core::hasFlag(nonLocalMeanings, ast::SymbolFlags::Value) &&
+            (typeOnlyDeclaration == nullptr ||
+             ast::getSourceFileOfNode(typeOnlyDeclaration) != ast::getSourceFileOfNode(node))) {
+          const diagnostics::Message& message =
+              isExportEquals
+                  ? diagnostics::
+                        X_0_resolves_to_a_type_and_must_be_marked_type_only_in_this_file_before_re_exporting_when_1_is_enabled_Consider_using_import_type_where_0_is_imported
+                  : diagnostics::
+                        X_0_resolves_to_a_type_and_must_be_marked_type_only_in_this_file_before_re_exporting_when_1_is_enabled_Consider_using_export_type_0_as_default;
+          error(id, message, {std::string(id->text()), std::string(getIsolatedModulesLikeFlagName())});
+        } else if (typeOnlyDeclaration != nullptr &&
+                   ast::getSourceFileOfNode(typeOnlyDeclaration) != ast::getSourceFileOfNode(node)) {
+          const diagnostics::Message& message =
+              isExportEquals
+                  ? diagnostics::
+                        X_0_resolves_to_a_type_only_declaration_and_must_be_marked_type_only_in_this_file_before_re_exporting_when_1_is_enabled_Consider_using_import_type_where_0_is_imported
+                  : diagnostics::
+                        X_0_resolves_to_a_type_only_declaration_and_must_be_marked_type_only_in_this_file_before_re_exporting_when_1_is_enabled_Consider_using_export_type_0_as_default;
+          addTypeOnlyDeclarationRelatedInfo(
+              error(id, message, {std::string(id->text()), std::string(getIsolatedModulesLikeFlagName())}),
+              typeOnlyDeclaration, id->text());
+        }
+      }
+    }
+  }
+  if (isIllegalExportDefaultInCJS) {
+    error(node, getVerbatimModuleSyntaxErrorMessage(node));
+  }
+  ast::Node* container = node->parent;
+  if (container != nullptr && !ast::isSourceFile(container)) {
+    container = container->parent;
+  }
+  if (container != nullptr) {
+    checkExternalModuleExports(container);
+  }
+  if (assign->type != nullptr) {
+    Type* t = getTypeFromTypeNode(assign->type);
+    checkTypeAssignableToAndOptionallyElaborate(exprType, t, assign->expression, assign->expression, nullptr, nullptr);
+  }
+  if (core::hasFlag(node->flags, ast::NodeFlags::Ambient) && !ast::isEntityNameExpression(assign->expression)) {
+    grammarErrorOnNode(
+        assign->expression,
+        diagnostics::
+            The_expression_of_an_export_assignment_must_be_an_identifier_or_qualified_name_in_an_ambient_context);
+  }
+  if (isExportEquals) {
+    core::ModuleKind implied = program_.getImpliedNodeFormatForEmit(ast::getSourceFileOfNode(node));
+    bool inAmbient = core::hasFlag(node->flags, ast::NodeFlags::Ambient);
+    if (moduleKind_ >= core::ModuleKind::ES2015 && moduleKind_ != core::ModuleKind::Preserve &&
+        ((inAmbient && implied == core::ModuleKind::ESNext) || (!inAmbient && implied != core::ModuleKind::CommonJS))) {
+      grammarErrorOnNode(
+          node,
+          diagnostics::
+              Export_assignment_cannot_be_used_when_targeting_ECMAScript_modules_Consider_using_export_default_or_another_module_format_instead);
+    } else if (moduleKind_ == core::ModuleKind::System && !inAmbient) {
+      grammarErrorOnNode(node, diagnostics::Export_assignment_is_not_supported_when_module_flag_is_system);
+    }
+  }
+}
+
 void Checker::checkExternalModuleExports(ast::Node* node) {
   ast::Symbol* moduleSymbol = getSymbolOfDeclaration(node);
   if (moduleSymbol == nullptr) {
@@ -2788,8 +3743,16 @@ void Checker::checkExternalModuleExports(ast::Node* node) {
   }
   ModuleSymbolLinks* links = moduleSymbolLinks_.get(moduleSymbol);
   if (!links->exportsChecked) {
-    if (ast::symbolTableGet(moduleSymbol->exports(), ast::internalSymbolNameExportEquals) != nullptr) {
-      recordNotPorted("checkExternalModuleExports:exportEquals");
+    ast::Symbol* exportEqualsSymbol = ast::symbolTableGet(moduleSymbol->exports(), ast::internalSymbolNameExportEquals);
+    if (exportEqualsSymbol != nullptr &&
+        (hasExportedMembersOfKind(moduleSymbol, ast::SymbolFlags::Value) || hasShadowedNamespace(exportEqualsSymbol))) {
+      ast::Node* declaration = getDeclarationOfAliasSymbol(exportEqualsSymbol);
+      if (declaration == nullptr) {
+        declaration = exportEqualsSymbol->valueDeclaration();
+      }
+      if (declaration != nullptr && !isTopLevelInExternalModuleAugmentation(declaration)) {
+        error(declaration, diagnostics::An_export_assignment_cannot_be_used_in_a_module_with_other_exported_elements);
+      }
     }
     ast::SymbolTable* exports = getExportsOfModule(moduleSymbol);
     if (exports != nullptr) {
@@ -2811,7 +3774,9 @@ void Checker::checkExternalModuleExports(ast::Node* node) {
         if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias) && exportedDeclarationsCount <= 2) {
           continue;
         }
-        if (exportedDeclarationsCount > 1) {
+        if (exportedDeclarationsCount > 1 && !std::ranges::all_of(symbol->declarations(), [](ast::Node* d) {
+              return ast::getAssignmentDeclarationKind(d) == ast::JSDeclarationKind::ExportsProperty;
+            })) {
           for (ast::Node* declaration : symbol->declarations()) {
             if (isNotOverload(declaration)) {
               error(declaration, diagnostics::Cannot_redeclare_exported_variable_0, {std::string(id)});
@@ -2821,6 +3786,194 @@ void Checker::checkExternalModuleExports(ast::Node* node) {
       }
     }
     links->exportsChecked = true;
+  }
+}
+
+bool Checker::hasExportedMembersOfKind(ast::Symbol* moduleSymbol, ast::SymbolFlags kind) {
+  if (moduleSymbol == nullptr || moduleSymbol->exports() == nullptr) {
+    return false;
+  }
+  for (size_t i = 0; i < moduleSymbol->exports()->size(); ++i) {
+    ast::Symbol* sym = moduleSymbol->exports()->symbolAt(i);
+    if (sym->name() != ast::internalSymbolNameExportEquals && core::hasFlag(getSymbolFlags(sym), kind)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Checker::hasShadowedNamespace(ast::Symbol* symbol) {
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::NamespaceModule) &&
+      core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias)) {
+    ast::Symbol* target = resolveAlias(symbol);
+    if (target != nullptr && core::hasFlag(target->flags(), ast::SymbolFlags::Namespace) &&
+        hasExportedMembersOfKind(target, ast::SymbolFlags::Type | ast::SymbolFlags::Namespace)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void Checker::checkAliasSymbol(ast::Node* node) {
+  ast::Symbol* symbol = getSymbolOfDeclaration(node);
+  if (symbol == nullptr) {
+    return;
+  }
+  ast::Symbol* target = resolveAlias(symbol);
+  if (target == unknownSymbol_) {
+    return;
+  }
+  symbol = getMergedSymbol(symbol->exportSymbol() != nullptr ? symbol->exportSymbol() : symbol);
+  ast::SymbolFlags targetFlags = getSymbolFlags(target);
+  if (ast::isInJSFile(node) && !core::hasFlag(targetFlags, ast::SymbolFlags::Value) &&
+      !ast::isTypeOnlyImportOrExportDeclaration(node)) {
+    ast::Node* errorNode = node->propertyNameOrName();
+    if (errorNode == nullptr) {
+      errorNode = node;
+    }
+    if (ast::isExportSpecifier(node)) {
+      ast::DiagnosticPtr diag =
+          error(errorNode, diagnostics::Types_cannot_appear_in_export_declarations_in_JavaScript_files);
+      ast::SourceFile* sf = ast::getSourceFileOfNode(node);
+      if (sf->symbol != nullptr) {
+        ast::Symbol* alreadyExported = ast::symbolTableGet(sf->symbol->exports(), node->propertyNameOrName()->text());
+        if (alreadyExported == target) {
+          for (ast::Node* d : alreadyExported->declarations()) {
+            if (ast::isJSTypeAliasDeclaration(d)) {
+              diag->addRelatedInfo(newDiagnosticForNode(d, diagnostics::X_0_is_automatically_exported_here,
+                                                        {std::string(alreadyExported->name())}));
+              break;
+            }
+          }
+        }
+      }
+    } else {
+      std::string identifierText =
+          ast::isIdentifier(errorNode) ? std::string(errorNode->text()) : std::string(symbol->name());
+      std::string specifierText = "...";
+      if (ast::Node* impDecl = ast::findAncestor(
+              node,
+              [](ast::Node* n) { return ast::isImportOrImportEqualsDeclaration(n) || ast::isVariableDeclaration(n); });
+          impDecl != nullptr) {
+        ast::Node* modSpec = ast::isVariableDeclaration(impDecl) ? getExternalModuleRequireArgument(impDecl)
+                                                                 : ast::getExternalModuleName(impDecl);
+        if (modSpec != nullptr && ast::isStringLiteralLike(modSpec)) {
+          specifierText = std::string(modSpec->text());
+        }
+      }
+      std::string importText = "import(\"" + specifierText + "\")";
+      if (ast::isImportSpecifier(node)) {
+        importText += "." + identifierText;
+      }
+      error(errorNode,
+            diagnostics::X_0_is_a_type_and_cannot_be_imported_in_JavaScript_files_Use_1_in_a_JSDoc_type_annotation,
+            {identifierText, importText});
+    }
+    return;
+  }
+  ast::SymbolFlags excludedMeanings =
+      (core::hasFlag(symbol->flags(), ast::SymbolFlags::Value | ast::SymbolFlags::ExportValue)
+           ? ast::SymbolFlags::Value
+           : ast::SymbolFlags::None) |
+      (core::hasFlag(symbol->flags(), ast::SymbolFlags::Type) ? ast::SymbolFlags::Type : ast::SymbolFlags::None) |
+      (core::hasFlag(symbol->flags(), ast::SymbolFlags::Namespace) ? ast::SymbolFlags::Namespace
+                                                                   : ast::SymbolFlags::None);
+  if (core::hasFlag(targetFlags, excludedMeanings)) {
+    const diagnostics::Message& message = ast::isExportSpecifier(node)
+                                              ? diagnostics::Export_declaration_conflicts_with_exported_declaration_of_0
+                                              : diagnostics::Import_declaration_conflicts_with_local_declaration_of_0;
+    error(node, message, {symbolToString(symbol)});
+  } else if (!ast::isExportSpecifier(node)) {
+    bool appearsValuey =
+        core::isTrue(compilerOptions_.isolatedModules) &&
+        ast::findAncestor(node, [](ast::Node* n) { return ast::isTypeOnlyImportOrExportDeclaration(n); }) == nullptr;
+    if (appearsValuey && core::hasFlag(symbol->flags(), ast::SymbolFlags::Value | ast::SymbolFlags::ExportValue)) {
+      error(
+          node,
+          diagnostics::
+              Import_0_conflicts_with_local_value_so_must_be_declared_with_a_type_only_import_when_isolatedModules_is_enabled,
+          {symbolToString(symbol), std::string(getIsolatedModulesLikeFlagName())});
+    }
+  }
+  if (core::getIsolatedModules(compilerOptions_) && !ast::isTypeOnlyImportOrExportDeclaration(node) &&
+      !core::hasFlag(node->flags, ast::NodeFlags::Ambient)) {
+    ast::Node* typeOnlyAlias = getTypeOnlyAliasDeclaration(symbol);
+    bool isType = !core::hasFlag(targetFlags, ast::SymbolFlags::Value);
+    if (isType || typeOnlyAlias != nullptr) {
+      switch (node->kind) {
+        case ast::Kind::ImportClause:
+        case ast::Kind::ImportSpecifier:
+        case ast::Kind::ImportEqualsDeclaration:
+          if (core::isTrue(compilerOptions_.verbatimModuleSyntax)) {
+            const diagnostics::Message* message = nullptr;
+            if (ast::isInternalModuleImportEqualsDeclaration(node)) {
+              message =
+                  &diagnostics::
+                      An_import_alias_cannot_resolve_to_a_type_or_type_only_declaration_when_verbatimModuleSyntax_is_enabled;
+            } else if (isType) {
+              message =
+                  &diagnostics::
+                      X_0_is_a_type_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled;
+            } else {
+              message =
+                  &diagnostics::
+                      X_0_resolves_to_a_type_only_declaration_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled;
+            }
+            std::string_view name = node->propertyNameOrName()->text();
+            addTypeOnlyDeclarationRelatedInfo(error(node, *message, {std::string(name)}),
+                                              isType ? nullptr : typeOnlyAlias, name);
+          }
+          if (isType && node->kind == ast::Kind::ImportEqualsDeclaration &&
+              ast::hasModifier(node, ast::ModifierFlags::Export)) {
+            error(node, diagnostics::Cannot_use_export_import_on_a_type_or_type_only_namespace_when_0_is_enabled,
+                  {std::string(getIsolatedModulesLikeFlagName())});
+          }
+          break;
+        case ast::Kind::ExportSpecifier:
+          if (core::isTrue(compilerOptions_.verbatimModuleSyntax) ||
+              (typeOnlyAlias != nullptr && ast::getSourceFileOfNode(typeOnlyAlias) != ast::getSourceFileOfNode(node))) {
+            std::string_view name = node->propertyNameOrName()->text();
+            ast::DiagnosticPtr diag;
+            if (isType) {
+              diag = error(node, diagnostics::Re_exporting_a_type_when_0_is_enabled_requires_using_export_type,
+                           {std::string(getIsolatedModulesLikeFlagName())});
+            } else {
+              diag = error(
+                  node,
+                  diagnostics::
+                      X_0_resolves_to_a_type_only_declaration_and_must_be_re_exported_using_a_type_only_re_export_when_1_is_enabled,
+                  {std::string(name), std::string(getIsolatedModulesLikeFlagName())});
+            }
+            addTypeOnlyDeclarationRelatedInfo(std::move(diag), isType ? nullptr : typeOnlyAlias, name);
+          }
+          break;
+        default:
+          break;
+      }
+    }
+    if (core::isTrue(compilerOptions_.verbatimModuleSyntax) && !ast::isImportEqualsDeclaration(node) &&
+        !ast::isInJSFile(node) &&
+        program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS) {
+      error(node, getVerbatimModuleSyntaxErrorMessage(node));
+    } else if (moduleKind_ == core::ModuleKind::Preserve && !ast::isImportEqualsDeclaration(node) &&
+               !ast::isVariableDeclaration(node) && !ast::isBindingElement(node) &&
+               program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS) {
+      error(node,
+            diagnostics::ECMAScript_module_syntax_is_not_allowed_in_a_CommonJS_module_when_module_is_set_to_preserve);
+    }
+    if (core::isTrue(compilerOptions_.verbatimModuleSyntax) && !ast::isTypeOnlyImportOrExportDeclaration(node) &&
+        !core::hasFlag(node->flags, ast::NodeFlags::Ambient) &&
+        core::hasFlag(targetFlags, ast::SymbolFlags::ConstEnum)) {
+      ast::Node* constEnumDecl = target->valueDeclaration();
+      if (constEnumDecl != nullptr && core::hasFlag(constEnumDecl->flags, ast::NodeFlags::Ambient)) {
+        auto* redirect =
+            program_.getProjectReferenceFromOutputDts(ast::getSourceFileOfNode(constEnumDecl)->parseOptions.pathKey);
+        if (redirect == nullptr || !core::shouldPreserveConstEnums(*redirect->resolved->compilerOptions())) {
+          error(node, diagnostics::Cannot_access_ambient_const_enums_when_0_is_enabled,
+                {std::string(getIsolatedModulesLikeFlagName())});
+        }
+      }
+    }
   }
 }
 

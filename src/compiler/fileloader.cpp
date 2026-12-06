@@ -618,13 +618,6 @@ tspath::RootedFilePath getInferredLibraryNameResolveFrom(const tspath::RootedDir
 }
 
 bool importSyntaxAffectsModuleResolution(const core::CompilerOptions& options);
-core::ModuleKind getEmitSyntaxForUsageLocationWorker(const tspath::RootedFilePath& fileName,
-                                                     const ast::SourceFileMetaData& meta, ast::Node* usage,
-                                                     const core::CompilerOptions& options);
-
-core::ModuleKind getDefaultResolutionModeForFile(const tspath::RootedFilePath& fileName,
-                                                 const ast::SourceFileMetaData& meta,
-                                                 const core::CompilerOptions& options);
 
 core::ModuleKind getModeForTypeReferenceDirectiveInFile(const ast::FileReference& ref, const ast::SourceFile& file,
                                                         const ast::SourceFileMetaData& meta,
@@ -635,6 +628,8 @@ core::ModuleKind getModeForTypeReferenceDirectiveInFile(const ast::FileReference
   return getDefaultResolutionModeForFile(getModuleFormatFileName(file), meta, options);
 }
 
+}  // namespace
+
 core::ModuleKind getDefaultResolutionModeForFile(const tspath::RootedFilePath& fileName,
                                                  const ast::SourceFileMetaData& meta,
                                                  const core::CompilerOptions& options) {
@@ -643,8 +638,6 @@ core::ModuleKind getDefaultResolutionModeForFile(const tspath::RootedFilePath& f
   }
   return core::resolutionModeNone;
 }
-
-}  // namespace
 
 core::ModuleKind getModeForUsageLocation(const tspath::RootedFilePath& fileName, const ast::SourceFileMetaData& meta,
                                          ast::Node* usage, const core::CompilerOptions* options) {
@@ -694,6 +687,8 @@ bool importSyntaxAffectsModuleResolution(const core::CompilerOptions& options) {
          core::getResolvePackageJsonExports(options) || core::getResolvePackageJsonImports(options);
 }
 
+}  // namespace
+
 core::ModuleKind getEmitSyntaxForUsageLocationWorker(const tspath::RootedFilePath& fileName,
                                                      const ast::SourceFileMetaData& meta, ast::Node* usage,
                                                      const core::CompilerOptions& options) {
@@ -726,7 +721,5 @@ core::ModuleKind getEmitSyntaxForUsageLocationWorker(const tspath::RootedFilePat
   }
   return core::ModuleKind::None;
 }
-
-}  // namespace
 
 }  // namespace tspp::compiler

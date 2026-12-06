@@ -1,5 +1,6 @@
 // Port of tsc/internal/checker/printer.go (and Slice 3 formatting until full nodebuilder is ported).
 
+#include <algorithm>
 #include <cstdio>
 
 #include "ast/casts.gen.hpp"
@@ -172,15 +173,50 @@ ast::Node* getEffectiveParameterDeclaration(ast::Symbol* parameterSymbol) {
   return parameterSymbol->valueDeclaration();
 }
 
-bool isTopLevelOrSourceFileParent(ast::Symbol* symbol) {
-  if (symbol == nullptr) {
-    return true;
+bool hasNonGlobalAugmentationExternalModuleSymbol(ast::Node* decl) {
+  return ast::isSourceFile(decl) || (ast::isAmbientModule(decl) && !ast::isGlobalScopeAugmentation(decl));
+}
+
+bool isExternalModuleSymbol(ast::Symbol* sym) {
+  if (sym == nullptr) {
+    return false;
   }
-  ast::Symbol* parent = symbol->parent();
-  if (parent == nullptr) {
-    return true;
+  for (ast::Node* d : sym->declarations()) {
+    if (hasNonGlobalAugmentationExternalModuleSymbol(d)) {
+      return true;
+    }
   }
-  return parent->valueDeclaration() != nullptr && ast::isSourceFile(parent->valueDeclaration());
+  return false;
+}
+
+std::string getModuleSpecifierTextNoEnclosing(ast::Symbol* sym) {
+  ast::Node* file = ast::getDeclarationOfKind(sym, ast::Kind::SourceFile);
+  if (file == nullptr) {
+    for (ast::Node* d : sym->declarations()) {
+      if (ast::isModuleWithStringLiteralName(d)) {
+        return std::string(d->name()->text());
+      }
+    }
+    if (auto ambientName = ast::tryGetAmbientModuleNameFromSymbolName(sym->name()); ambientName.has_value()) {
+      return std::string(*ambientName);
+    }
+  }
+  if (auto ambientName = ast::tryGetAmbientModuleNameFromSymbolName(sym->name()); ambientName.has_value()) {
+    return std::string(*ambientName);
+  }
+  if (ast::SourceFile* sf = ast::getSourceFileOfModule(sym); sf != nullptr) {
+    return std::string(sf->fileName().asString());
+  }
+  return std::string(sym->name());
+}
+
+std::string quoteDoubleString(std::string_view s) {
+  std::string out;
+  out.reserve(s.size() + 2);
+  out.push_back('"');
+  escapeDoubleQuotedString(s, out);
+  out.push_back('"');
+  return out;
 }
 
 }  // namespace
@@ -201,21 +237,91 @@ struct PrintedType {
 
 struct TypePrinter {
   Checker* c = nullptr;
+  ast::Node* enclosingDeclaration = nullptr;
   TypeFormatFlags flags = TypeFormatFlags::None;
   bool noTruncation = false;
   ankerl::unordered_dense::set<TypeId> visitedTypes;
 
-  std::string formatSymbolTypeName(ast::Symbol* sym) {
+  std::string formatImportAttributesSuffix(ast::Symbol* sym) {
+    Type* attrsType = c->getTypeOfModuleImportAttributes(sym);
+    if (attrsType == nullptr || c->isEmptyObjectType(attrsType)) {
+      return {};
+    }
+    auto propsSpan = c->getPropertiesOfType(attrsType);
+    std::vector<ast::Symbol*> props(propsSpan.begin(), propsSpan.end());
+    std::ranges::sort(props, [](ast::Symbol* a, ast::Symbol* b) { return a->name() < b->name(); });
+    std::vector<std::string> entries;
+    for (ast::Symbol* prop : props) {
+      Type* propType = c->getTypeOfSymbol(prop);
+      if (!core::hasFlag(propType->flags, TypeFlags::StringLiteral)) {
+        continue;
+      }
+      std::string_view propName = prop->name();
+      std::string key = scanner::isIdentifierText(propName, core::LanguageVariant::Standard)
+                            ? std::string(propName)
+                            : quoteDoubleString(propName);
+      entries.push_back(key + ": " + quoteDoubleString(getStringLiteralValue(propType)));
+    }
+    if (entries.empty()) {
+      return {};
+    }
+    std::string out = ", { with: { ";
+    for (size_t i = 0; i < entries.size(); ++i) {
+      if (i > 0) {
+        out.append(", ");
+      }
+      out.append(entries[i]);
+    }
+    out.append(" } }");
+    return out;
+  }
+
+  std::string formatSymbolTypeName(ast::Symbol* sym, bool isTypeOf = false) {
     if (sym == nullptr) {
       return "?";
+    }
+    if (isExternalModuleSymbol(sym)) {
+      if (enclosingDeclaration != nullptr) {
+        c->recordNotPorted("typeToString.importTypeWithEnclosing");
+      }
+      std::string spec = quoteDoubleString(getModuleSpecifierTextNoEnclosing(sym));
+      return (isTypeOf ? "typeof import(" : "import(") + spec + formatImportAttributesSuffix(sym) + ")";
     }
     if (isReservedMemberName(sym->name()) && !core::hasFlag(sym->flags(), ast::SymbolFlags::Class)) {
       return {};
     }
-    if (core::hasFlag(flags, TypeFormatFlags::UseFullyQualifiedType) && !isTopLevelOrSourceFileParent(sym)) {
-      c->recordNotPorted("typeToString.useFullyQualifiedType");
+    if (core::hasFlag(flags, TypeFormatFlags::UseFullyQualifiedType)) {
+      std::vector<ast::Symbol*> chain;
+      for (ast::Symbol* cur = sym; cur != nullptr; cur = cur->parent()) {
+        if (isExternalModuleSymbol(cur)) {
+          if (enclosingDeclaration != nullptr) {
+            c->recordNotPorted("typeToString.importTypeWithEnclosing");
+          }
+          std::string prefix = (isTypeOf ? "typeof import(" : "import(") +
+                               quoteDoubleString(getModuleSpecifierTextNoEnclosing(cur)) +
+                               formatImportAttributesSuffix(cur) + ")";
+          for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            prefix.push_back('.');
+            prefix.append(c->symbolToString(*it));
+          }
+          return prefix;
+        }
+        chain.push_back(cur);
+      }
+      std::string out;
+      if (isTypeOf) {
+        out.append("typeof ");
+      }
+      for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        if (it != chain.rbegin()) {
+          out.push_back('.');
+        }
+        out.append(c->symbolToString(*it));
+      }
+      return out;
     }
-    return c->symbolToString(sym);
+    std::string base = c->symbolToString(sym);
+    return isTypeOf ? ("typeof " + base) : base;
   }
 
   std::string formatPropertyName(ast::Symbol* sym, bool isMethod) {
@@ -412,6 +518,10 @@ struct TypePrinter {
   }
 
   PrintedType formatAnonymousObject(Type* ty) {
+    if (ty->symbol != nullptr &&
+        core::hasFlag(ty->symbol->flags(), ast::SymbolFlags::Enum | ast::SymbolFlags::ValueModule)) {
+      return {formatSymbolTypeName(ty->symbol, true /*isTypeOf*/), PrintedKind::Atomic};
+    }
     if (ty->symbol != nullptr && visitedTypes.contains(ty->id)) {
       if (isNonLocalFunctionSymbol(ty->symbol)) {
         return {"typeof " + c->symbolToString(ty->symbol), PrintedKind::Atomic};
@@ -419,7 +529,7 @@ struct TypePrinter {
       if (ast::Symbol* aliasSym = getTypeAliasForTypeLiteral(ty); aliasSym != nullptr) {
         return {formatSymbolTypeName(aliasSym), PrintedKind::Atomic};
       }
-      return {noTruncation ? "/*elided*/ any" : "...", PrintedKind::Atomic};
+      return {noTruncation ? "any" : "...", PrintedKind::Atomic};
     }
 
     bool inserted = false;
@@ -542,9 +652,27 @@ struct TypePrinter {
     if (core::hasFlag(ty->flags, TypeFlags::Boolean) && ty->alias == nullptr) {
       return {"boolean", PrintedKind::Atomic};
     }
+    bool expandingEnum = false;
     if (core::hasFlag(ty->flags, TypeFlags::EnumLike)) {
-      c->recordNotPorted("typeToString.enum");
-      return {ty->symbol != nullptr ? std::string(ty->symbol->name()) : "?", PrintedKind::Atomic};
+      if (ty->symbol != nullptr && core::hasFlag(ty->symbol->flags(), ast::SymbolFlags::EnumMember)) {
+        ast::Symbol* parentSymbol = c->getParentOfSymbol(ty->symbol);
+        std::string parentName = formatSymbolTypeName(parentSymbol);
+        if (c->getDeclaredTypeOfSymbol(parentSymbol) == ty) {
+          return {std::move(parentName), PrintedKind::Atomic};
+        }
+        std::string_view memberName = ast::symbolName(ty->symbol);
+        if (scanner::isIdentifierText(memberName, core::LanguageVariant::Standard)) {
+          return {parentName + "." + std::string(memberName), PrintedKind::Atomic};
+        }
+        if (parentName.starts_with("import(")) {
+          return {"typeof " + parentName + "[" + quoteDoubleString(memberName) + "]", PrintedKind::Atomic};
+        }
+        return {"(typeof " + parentName + ")[" + quoteDoubleString(memberName) + "]", PrintedKind::Atomic};
+      }
+      if (!core::hasFlag(ty->flags, TypeFlags::Union) || !inTypeAlias) {
+        return {formatSymbolTypeName(ty->symbol), PrintedKind::Atomic};
+      }
+      expandingEnum = true;
     }
     if (core::hasFlag(ty->flags, TypeFlags::StringLiteral)) {
       std::string out;
@@ -637,7 +765,7 @@ struct TypePrinter {
       ty = ty->asUnionType()->origin;
     }
     if (core::hasFlag(ty->flags, TypeFlags::Union)) {
-      std::vector<Type*> formatted = c->formatUnionTypes(ty->types(), false /*expandingEnum*/);
+      std::vector<Type*> formatted = c->formatUnionTypes(ty->types(), expandingEnum);
       if (formatted.size() == 1) {
         return formatType(formatted[0], false /*inTypeAlias*/);
       }
@@ -700,7 +828,7 @@ std::string Checker::typeToString(Type* t, ast::Node* enclosingDeclaration) {
                         TypeFormatFlags::AllowUniqueESSymbolType | TypeFormatFlags::UseAliasDefinedOutsideCurrentScope);
 }
 
-std::string Checker::typeToStringEx(Type* t, ast::Node* /*enclosingDeclaration*/, TypeFormatFlags flags) {
+std::string Checker::typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags) {
   if (serializationLevel_ >= kMaxSerializationLevel) {
     return "?";
   }
@@ -708,7 +836,7 @@ std::string Checker::typeToStringEx(Type* t, ast::Node* /*enclosingDeclaration*/
       compilerOptions_.noErrorTruncation == core::Tristate::True || core::hasFlag(flags, TypeFormatFlags::NoTruncation);
   ++serializationLevel_;
 
-  TypePrinter printer{this, flags, noTruncation, {}};
+  TypePrinter printer{this, enclosingDeclaration, flags, noTruncation, {}};
   std::string result = printer.formatType(t, core::hasFlag(flags, TypeFormatFlags::InTypeAlias)).text;
 
   --serializationLevel_;
@@ -729,7 +857,7 @@ std::string Checker::signatureToString(Signature* s) {
   }
   bool noTruncation = compilerOptions_.noErrorTruncation == core::Tristate::True;
   ++serializationLevel_;
-  TypePrinter printer{this, TypeFormatFlags::None, noTruncation, {}};
+  TypePrinter printer{this, nullptr /*enclosingDeclaration*/, TypeFormatFlags::None, noTruncation, {}};
   bool isConstructor = core::hasFlag(s->flags, SignatureFlags::Construct);
   std::string result = printer.formatSignature(s, false /*arrowStyle*/, isConstructor);
   --serializationLevel_;
@@ -737,12 +865,76 @@ std::string Checker::signatureToString(Signature* s) {
 }
 
 std::string Checker::symbolToString(ast::Symbol* symbol) {
+  return symbolToStringWithLocation(symbol, nullptr /*enclosingDeclaration*/);
+}
+
+std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* enclosingDeclaration) {
   if (symbol == nullptr) {
     return {};
   }
-  if (isLateBoundName(symbol->name()) || ast::isAmbientModuleSymbolName(symbol->name())) {
+  if (isLateBoundName(symbol->name())) {
     recordNotPorted("symbolToString");
     return std::string(symbol->name());
+  }
+  if (isExternalModuleSymbol(symbol) || ast::isAmbientModuleSymbolName(symbol->name())) {
+    ast::Node* fileNode = ast::getDeclarationOfKind(symbol, ast::Kind::SourceFile);
+    if (fileNode == nullptr) {
+      for (ast::Node* d : symbol->declarations()) {
+        ast::Node* containerNode = ast::findAncestor(d, [](ast::Node* n) {
+          return (ast::isSourceFile(n) && ast::isExternalOrCommonJSModule(n->asSourceFile())) ||
+                 ast::isAmbientModule(n);
+        });
+        ast::Symbol* fileSym = containerNode != nullptr ? getSymbolOfDeclaration(containerNode) : nullptr;
+        if (fileSym != nullptr && fileSym->exports() != nullptr) {
+          ast::Symbol* exported = ast::symbolTableGet(fileSym->exports(), ast::internalSymbolNameExportEquals);
+          if (exported != nullptr && getSymbolIfSameReference(exported, symbol) != nullptr) {
+            fileNode = ast::getDeclarationOfKind(fileSym, ast::Kind::SourceFile);
+            break;
+          }
+        }
+      }
+    }
+    if (fileNode != nullptr && enclosingDeclaration != nullptr) {
+      if (ast::SourceFile* contextFile = ast::getSourceFileOfNode(enclosingDeclaration); contextFile != nullptr) {
+        ast::SourceFile* targetFile = fileNode->asSourceFile();
+        const tspath::PathKey& targetPath = targetFile->parseOptions.pathKey;
+        ast::Node* originalModuleSpecifier = nullptr;
+        if (ast::isImportDeclaration(enclosingDeclaration) || ast::isExportDeclaration(enclosingDeclaration)) {
+          originalModuleSpecifier = enclosingDeclaration->moduleSpecifier();
+        } else if (ast::isImportEqualsDeclaration(enclosingDeclaration) &&
+                   ast::isExternalModuleReference(enclosingDeclaration->asImportEqualsDeclaration()->moduleReference)) {
+          originalModuleSpecifier = enclosingDeclaration->asImportEqualsDeclaration()->moduleReference->expression();
+        }
+        core::ModuleKind targetMode =
+            (originalModuleSpecifier != nullptr && ast::isStringLiteralLike(originalModuleSpecifier))
+                ? program_.getModeForUsageLocation(contextFile, originalModuleSpecifier)
+                : core::ModuleKind::None;
+        if (targetMode == core::ModuleKind::None) {
+          targetMode = program_.getDefaultResolutionModeForFile(contextFile);
+        }
+        for (ast::Node* importSpec : contextFile->imports) {
+          if (!ast::isStringLiteralLike(importSpec)) {
+            continue;
+          }
+          core::ModuleKind existingMode = program_.getModeForUsageLocation(contextFile, importSpec);
+          module::ResolvedModulePtr resolved =
+              program_.getResolvedModule(contextFile, std::string(importSpec->text()), existingMode);
+          if (resolved != nullptr && resolved->isResolved()) {
+            tspath::PathKey resolvedPath =
+                !resolved->resolvedPath.empty()
+                    ? resolved->resolvedPath
+                    : program_.caseSensitivity().pathKey(tspath::RootedPath(resolved->resolvedFileName.asString()));
+            if (resolvedPath == targetPath || program_.getSourceFileForResolvedModule(*resolved) == targetFile) {
+              if (existingMode == targetMode || existingMode == core::ModuleKind::None ||
+                  targetMode == core::ModuleKind::None) {
+                return quoteDoubleString(importSpec->text());
+              }
+            }
+          }
+        }
+      }
+    }
+    return quoteDoubleString(getModuleSpecifierTextNoEnclosing(symbol));
   }
   if (symbol->name() == ast::internalSymbolNameDefault && symbol->declarations().empty()) {
     return "default";
@@ -772,6 +964,22 @@ std::string Checker::symbolToString(ast::Symbol* symbol) {
   return std::string(symbol->name());
 }
 
+std::string Checker::valueToString(const evaluator::Value& value) {
+  if (const auto* s = std::get_if<std::string>(&value)) {
+    return quoteDoubleString(*s);
+  }
+  if (const auto* n = std::get_if<jsnum::Number>(&value)) {
+    return n->toString();
+  }
+  if (const auto* b = std::get_if<bool>(&value)) {
+    return *b ? "true" : "false";
+  }
+  if (const auto* bi = std::get_if<jsnum::PseudoBigInt>(&value)) {
+    return bi->toString() + "n";
+  }
+  core::fatal("unhandled value type in valueToString");
+}
+
 std::vector<Type*> Checker::formatUnionTypes(std::span<Type* const> types, bool expandingEnum) {
   std::vector<Type*> result;
   result.reserve(types.size());
@@ -782,13 +990,8 @@ std::vector<Type*> Checker::formatUnionTypes(std::span<Type* const> types, bool 
     if (!core::hasFlag(t->flags, TypeFlags::Nullable)) {
       if (core::hasFlag(t->flags, TypeFlags::BooleanLiteral) ||
           (!expandingEnum && core::hasFlag(t->flags, TypeFlags::EnumLike))) {
-        Type* baseType = nullptr;
-        if (core::hasFlag(t->flags, TypeFlags::BooleanLiteral)) {
-          baseType = booleanType_;
-        } else {
-          recordNotPorted("getBaseTypeOfEnumLikeType");
-          baseType = t;
-        }
+        Type* baseType =
+            core::hasFlag(t->flags, TypeFlags::BooleanLiteral) ? booleanType_ : getBaseTypeOfEnumLikeType(t);
         if (core::hasFlag(baseType->flags, TypeFlags::Union)) {
           auto baseTypes = baseType->types();
           size_t count = baseTypes.size();

@@ -1,11 +1,9 @@
 #pragma once
 
 // Port of tsc/internal/jsnum/jsnum.go: a double with JavaScript semantics.
-//
-// Ported so far: construction, NaN and infinity helpers. The bitwise and arithmetic operations arrive with the
-// constant evaluator, their first consumer.
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <string>
 
@@ -24,9 +22,30 @@ struct Number {
   bool isNaN() const { return std::isnan(value); }
   bool isInf() const { return std::isinf(value); }
 
+  int32_t toInt32() const;
+  uint32_t toUint32() const;
+  uint32_t toShiftCount() const;
+
+  Number signedRightShift(Number y) const;
+  Number unsignedRightShift(Number y) const;
+  Number leftShift(Number y) const;
+  Number bitwiseNot() const;
+  Number bitwiseOr(Number y) const;
+  Number bitwiseAnd(Number y) const;
+  Number bitwiseXor(Number y) const;
+  Number floor() const { return Number(std::floor(value)); }
+  Number abs() const { return Number(std::abs(value)); }
+  Number remainder(Number d) const;
+  Number exponentiate(Number exponent) const;
+
   // JavaScript Number::toString(10). Defined in string.cpp, as in Go.
   std::string toString() const;
 
+  friend constexpr Number operator-(Number a) { return Number(-a.value); }
+  friend constexpr Number operator+(Number a, Number b) { return Number(a.value + b.value); }
+  friend constexpr Number operator-(Number a, Number b) { return Number(a.value - b.value); }
+  friend constexpr Number operator*(Number a, Number b) { return Number(a.value * b.value); }
+  friend constexpr Number operator/(Number a, Number b) { return Number(a.value / b.value); }
   friend constexpr bool operator==(Number a, Number b) { return a.value == b.value; }
 };
 
