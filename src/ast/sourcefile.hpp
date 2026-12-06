@@ -4,7 +4,9 @@
 // the parser sets. Binder, line-map and language-service fields arrive with their consumers; content-mapped files
 // are out of scope.
 
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -64,7 +66,6 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
   Node* externalModuleIndicator = nullptr;
 
   // Set by the binder
-  bool isBound = false;
   std::vector<DiagnosticPtr> bindDiagnostics;
   int32_t symbolCount = 0;
   std::vector<PatternAmbientModule> patternAmbientModules;
@@ -87,7 +88,19 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
 
   const tspath::RootedFilePath& fileName() const { return parseOptions.fileName; }
 
+  // Go BindOnce: runs bind the first time any thread asks, and makes later callers wait for it.
+  template <class F>
+  void bindOnce(F&& bind) {
+    std::call_once(bindOnce_, [&] {
+      std::forward<F>(bind)();
+      isBound_.store(true, std::memory_order_release);
+    });
+  }
+  bool isBound() const { return isBound_.load(std::memory_order_acquire); }
+
  private:
+  std::once_flag bindOnce_;
+  std::atomic<bool> isBound_{false};
   core::ECMALineStarts ecmaLineMap_;
   bool ecmaLineMapComputed_ = false;
 };

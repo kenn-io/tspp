@@ -452,8 +452,11 @@ std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(compiler::Program& program
         std::ranges::move(program.getSemanticDiagnostics(*it), std::back_inserter(result));
       }
     }
-  } else {
+  } else if (order.empty() || order == "default" || order == "isolated" || order == "typesfirst" ||
+             order == "editorfirst") {
     result = program.getSemanticDiagnostics(nullptr);
+  } else {
+    core::fatal("unknown check order " + std::string(order));
   }
   return compiler::sortAndDeduplicateDiagnostics(std::move(result));
 }

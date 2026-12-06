@@ -14,16 +14,19 @@ namespace tspp::binder {
 namespace diag = diagnostics;
 
 void bindSourceFile(ast::SourceFile* file) {
-  if (file->isBound) {
+  // This is constructed this way to make the compiler "out-line" the function,
+  // avoiding most work in the common case where the file has already been bound.
+  if (file->isBound()) {
     return;
   }
-  Binder b;
-  b.file = file;
-  b.unreachableFlow = b.newFlowNode(ast::FlowFlags::Unreachable);
-  b.bind(file);
-  b.bindDeferredExpandoAssignments();
-  file->symbolCount = b.symbolCount;
-  file->isBound = true;
+  file->bindOnce([&] {
+    Binder b;
+    b.file = file;
+    b.unreachableFlow = b.newFlowNode(ast::FlowFlags::Unreachable);
+    b.bind(file);
+    b.bindDeferredExpandoAssignments();
+    file->symbolCount = b.symbolCount;
+  });
 }
 
 std::string_view Binder::intern(std::string_view text) { return arena().copyString(text); }
