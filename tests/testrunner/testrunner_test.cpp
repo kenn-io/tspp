@@ -204,3 +204,51 @@ TEST(TsBaseline, ErrorBaselineOfACompilation) {
 
 }  // namespace
 }  // namespace tspp::testutil::tsbaseline
+
+namespace tspp::testutil::harnessutil {
+namespace {
+
+std::vector<std::string> messages(const CompilationResult& result) {
+  std::vector<std::string> out;
+  for (const ast::DiagnosticPtr& d : result.diagnostics) {
+    out.push_back(std::to_string(d->code()) + "@" + std::to_string(d->pos()));
+  }
+  return out;
+}
+
+// Bind diagnostics reach the test's diagnostics through the semantic path, which drops those a comment directive
+// suppresses and reports @ts-expect-error directives nothing used.
+TEST(HarnessUtil, SemanticDiagnosticsHonorCommentDirectives) {
+  std::string text =
+      "export {};\n"
+      "declare var x: any;\n"
+      "delete x;\n"  // TS1102 at 30
+      "// @ts-ignore\n"
+      "delete x;\n"  // suppressed
+      "// @ts-expect-error\n"
+      "\n"
+      "delete x;\n"            // suppressed through a blank line
+      "// @ts-expect-error\n"  // unused: TS2578 at 96
+      "x;\n";
+  auto result = compileFiles({{"/.src/a.ts", text}}, {}, nullptr, nullptr,
+                             tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(messages(*result), (std::vector<std::string>{"1102@38", "2578@96"}));
+}
+
+// A plain JS file reports only the bind errors on tsgo's list for plain JS: the strict mode error, not the duplicate
+// declarations that a TypeScript file reports.
+TEST(HarnessUtil, PlainJSKeepsOnlyItsErrors) {
+  std::string text = "\"use strict\";\nvar eval = 1;\nclass A {}\nclass A {}\n";
+  TestConfiguration config = {{"allowjs", "true"}, {"noemit", "true"}};
+  auto js = compileFiles({{"/.src/a.js", text}}, {}, &config, nullptr,
+                         tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(js->error, "");
+  EXPECT_EQ(messages(*js), (std::vector<std::string>{"1100@18"}));
+  auto ts = compileFiles({{"/.src/a.ts", text}}, {}, nullptr, nullptr,
+                         tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  EXPECT_EQ(messages(*ts), (std::vector<std::string>{"1100@18", "2300@34", "2300@45"}));
+}
+
+}  // namespace
+}  // namespace tspp::testutil::harnessutil
