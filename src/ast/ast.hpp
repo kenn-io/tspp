@@ -1,26 +1,26 @@
 #pragma once
 
-// Port of tsc/internal/ast/ast.go. Ported so far: the types the scanner produces. Nodes arrive with the parser.
+// The AST: port of tsc/internal/ast (ast.go, ast_generated.go and their companions). Include this header to use
+// nodes; it pulls in the generated node structs, casts, guards and the factory.
 
-#include <cstdint>
-
-#include "core/text.hpp"
+#include "ast/ast_types.hpp"
+#include "ast/casts.gen.hpp"
+#include "ast/diagnostic.hpp"
+#include "ast/factory.hpp"
+#include "ast/functionflags.gen.hpp"
+#include "ast/node.hpp"
+#include "ast/nodes.gen.hpp"
+#include "ast/parseoptions.hpp"
+#include "ast/precedence.hpp"
+#include "ast/sourcefile.hpp"
+#include "ast/utilities.hpp"
+#include "ast/visitor.hpp"
 
 namespace tspp::ast {
 
-enum class CommentDirectiveKind : int32_t {
-  Unknown,
-  ExpectError,
-  Ignore,
-};
-
-struct CommentDirective {
-  core::TextRange loc;
-  CommentDirectiveKind kind;
-  friend bool operator==(const CommentDirective&, const CommentDirective&) = default;
-};
-
-// Go ast.PositionIsSynthesized.
-constexpr bool positionIsSynthesized(int32_t pos) { return pos < 0; }
+bool visit(Visitor v, Node* node);
+bool visitNodes(Visitor v, std::span<Node* const> nodes);
+bool visitNodeList(Visitor v, NodeList* nodeList);
+bool visitModifiers(Visitor v, ModifierList* modifiers);
 
 }  // namespace tspp::ast

@@ -3,6 +3,7 @@
 // Port of tsc/internal/core/core.go (the functions ported so far).
 
 #include <cmath>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,6 +21,15 @@ ECMALineStarts computeECMALineStarts(std::string_view text);
 // Go levenshteinWithMax: the case-aware edit distance between s1 and s2 (a case-only substitution costs 0.1), or
 // -1 if it exceeds maxValue.
 double levenshteinWithMax(const std::vector<Rune>& s1, const std::vector<Rune>& s2, double maxValue);
+
+// Go core.Same: whether two slices are the same slice (equal length and, when non-empty, the same first element).
+template <class T>
+bool same(std::span<T> s1, std::span<T> s2) {
+  if (s1.size() == s2.size()) {
+    return s1.empty() || s1.data() == s2.data();
+  }
+  return false;
+}
 
 // Go []rune(s).
 std::vector<Rune> runesOf(std::string_view s);

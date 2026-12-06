@@ -284,3 +284,27 @@ Correctness: on the 13,203 compiler and conformance test files and on 94,627 `.t
 files from vscode and t3code (sources and `node_modules`), the token streams match tsgo's byte for byte. The
 comparison covers five modes: `Scan` with and without trivia (plus rescans of `/`, `}` and `>`), `ScanJsxToken`,
 `ScanJSDocToken` and `ScanJSDocCommentTextToken`.
+
+### Parser (M1b), 2026-12-05
+
+Release preset, same host, load average near 35 from other work; single runs. `tspp-dump parse-tree` parses every
+`.ts`/`.tsx`/`.js` file under a directory with `tbb::parallel_for_each`, each file memory-mapped, every worker on a
+1 GiB stack (Go's limit):
+
+| Tree | Files | Bytes | Nodes | 1 thread | 16 threads | 64 threads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| vscode `src` | 9,641 | 134 MB | 16.9M | 1.79 s | 0.148 s | 0.148 s |
+
+For context, `--extendedDiagnostics` on `src/tsconfig.json` (10,427 program files, including lib and `node_modules`
+declarations, with file reads and module resolution) reports Parse time 5.56 s for tsgo 7.1.0-beta with
+`--singleThreaded`, 0.42 s for tsgo with default concurrency, and 0.15 s for tsrs. The file sets and what each
+counts differ, so these are not a head-to-head comparison; M2's program loader will give one.
+
+The arena holds 1.14 GB after parsing the 134 MB, 8.5 bytes per source byte, or 68 bytes per node. That includes
+nodes created by speculative parses that were rewound; how much of it is garbage is not measured yet.
+
+Correctness: every unit of the compiler and conformance tests, split into files by tsgo's test runner (18,145
+units), and 131,555 `.ts`/`.tsx`/`.js`/`.json` files from vscode and t3code (sources and `node_modules`) produce the
+same AST and parse results as tsgo: every node with its kind, range, flags and every schema member, its real parent,
+eagerly parsed JSDoc, diagnostics, imports, pragmas, references and module indicators. Both the Clang build and the
+GCC build with ASan and UBSan pass.

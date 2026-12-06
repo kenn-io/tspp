@@ -3,7 +3,9 @@
 #
 #   scripts/ts-ref.sh setup            clone ts-ref/ (sparse) at the pin
 #   scripts/ts-ref.sh verify           fail unless ts-ref/ is at the pin and unmodified
-#   scripts/ts-ref.sh go-build <name>  build tools/oracle/<name>/main.go against ts-ref into build/oracle/
+#   scripts/ts-ref.sh go-build <name>  build tools/oracle/<name>/*.go against ts-ref into build/oracle/
+#   scripts/ts-ref.sh gen-deps         install the one npm package tsgo's AST schema module imports (tinyexec), at the
+#                                      version ts-ref's package-lock.json pins, into ts-ref/node_modules
 #
 # The pin lives in cmake/Pin.cmake (override the file with TSPP_PIN_FILE).
 set -euo pipefail
@@ -31,6 +33,7 @@ cmd_setup() {
   git clone --filter=blob:none --sparse https://github.com/microsoft/TypeScript "$ref"
   git -C "$ref" sparse-checkout set "${sparse_paths[@]}"
   git -C "$ref" checkout --detach "$commit"
+  cmd_gen_deps
 }
 
 cmd_verify() {
@@ -48,25 +51,48 @@ cmd_verify() {
 
 cmd_go_build() {
   local name=${1:?usage: ts-ref.sh go-build <oracle name>}
-  local src=$root/tools/oracle/$name/main.go
+  local src_dir=$root/tools/oracle/$name
   local cmd_dir=$ref/tsc/cmd/tspp-oracle-$name
   local bin=$root/build/oracle/tspp-oracle-$name
-  # Skip the build when the binary is newer than its source and the pin, so concurrent gate runs share it.
-  if [[ -x $bin && $bin -nt $src && $bin -nt $pin_file ]]; then
+  # Skip the build when the binary is newer than every source and the pin, so concurrent gate runs share it.
+  local fresh=1 src
+  for src in "$src_dir"/*.go "$pin_file"; do
+    [[ -x $bin && $bin -nt $src ]] || fresh=0
+  done
+  if [[ $fresh -eq 1 ]]; then
     return
   fi
+  rm -rf "$cmd_dir"
   mkdir -p "$cmd_dir" "$root/build/oracle"
-  cp "$src" "$cmd_dir/main.go"
-  (cd "$ref/tsc" && GOTOOLCHAIN=auto GOWORK=off go build -o "$bin.tmp" "./cmd/tspp-oracle-$name")
+  cp "$src_dir"/*.go "$cmd_dir/"
+  # The parse oracle imports tsgo test packages that locate the repo through source paths, so no -trimpath.
+  (cd "$ref/tsc" && GOFLAGS=-trimpath=false GOTOOLCHAIN=auto GOWORK=off go build -o "$bin.tmp" "./cmd/tspp-oracle-$name")
   mv "$bin.tmp" "$bin"
+}
+
+cmd_gen_deps() {
+  local version
+  version=$(node -e 'console.log(require(process.argv[1]).packages["node_modules/tinyexec"].version)' \
+    "$ref/package-lock.json")
+  if [[ -f $ref/node_modules/tinyexec/package.json ]] &&
+    [[ $(node -p 'require(process.argv[1]).version' "$ref/node_modules/tinyexec/package.json") == "$version" ]]; then
+    return
+  fi
+  local tmp
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' RETURN
+  (cd "$tmp" && npm pack --silent "tinyexec@$version" >/dev/null)
+  mkdir -p "$ref/node_modules/tinyexec"
+  tar -xzf "$tmp"/tinyexec-*.tgz -C "$ref/node_modules/tinyexec" --strip-components=1
 }
 
 case ${1:-} in
   setup) cmd_setup ;;
   verify) cmd_verify ;;
   go-build) cmd_go_build "${2:-}" ;;
+  gen-deps) cmd_gen_deps ;;
   *)
-    echo "usage: ts-ref.sh setup|verify|go-build <name>" >&2
+    echo "usage: ts-ref.sh setup|verify|go-build <name>|gen-deps" >&2
     exit 2
     ;;
 esac

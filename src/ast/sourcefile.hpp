@@ -1,0 +1,65 @@
+#pragma once
+
+// SourceFile, hand-written in tsc/internal/ast/ast.go (the schema marks it handWritten). Ported so far: the fields
+// the parser sets. Binder, line-map and language-service fields arrive with their consumers; content-mapped files
+// are out of scope.
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "ast/ast_types.hpp"
+#include "ast/diagnostic.hpp"
+#include "ast/factory.hpp"
+#include "ast/nodes.gen.hpp"
+#include "ast/parseoptions.hpp"
+#include "core/languagevariant.hpp"
+#include "core/scriptkind.gen.hpp"
+#include "core/tristate.gen.hpp"
+
+namespace tspp::ast {
+
+struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBase {
+  // Set by newSourceFile
+  SourceFileParseOptions parseOptions;
+  std::string_view text;
+  NodeList* statements = nullptr;  // NodeList[Statement]
+  Node* endOfFileToken = nullptr;  // EndOfFileToken
+
+  // Set by the parser
+  std::vector<DiagnosticPtr> diagnostics;
+  std::vector<DiagnosticPtr> jsDiagnostics;
+  std::vector<DiagnosticPtr> jsdocDiagnostics;
+  core::LanguageVariant languageVariant = core::LanguageVariant::Standard;
+  core::ScriptKind scriptKind = core::ScriptKind::Unknown;
+  bool isDeclarationFile = false;
+  core::Tristate usesUriStyleNodeCoreModules = core::Tristate::Unknown;
+  int32_t identifierCount = 0;
+  std::vector<Node*> imports;              // LiteralLikeNode
+  std::vector<Node*> moduleAugmentations;  // ModuleName
+  std::vector<std::string_view> ambientModuleNames;
+  std::vector<CommentDirective> commentDirectives;
+  std::unordered_map<Node*, std::span<Node* const>> jsdocCache;
+  bool hasLazyJSDoc = false;
+  std::vector<Node*> reparsedClones;
+  std::vector<Pragma> pragmas;
+  std::vector<FileReference> referencedFiles;
+  std::vector<FileReference> typeReferenceDirectives;
+  std::vector<FileReference> libReferenceDirectives;
+  std::optional<CheckJsDirective> checkJsDirective;
+  int32_t nodeCount = 0;
+  int32_t textCount = 0;
+  Node* commonJSModuleIndicator = nullptr;
+  // If this is the SourceFile itself, then this module was "forced" to be an external module.
+  Node* externalModuleIndicator = nullptr;
+
+  // The factory that created this file's nodes; it owns their memory.
+  std::unique_ptr<NodeFactory> factory;
+
+  std::string_view fileName() const { return parseOptions.fileName; }
+};
+
+}  // namespace tspp::ast

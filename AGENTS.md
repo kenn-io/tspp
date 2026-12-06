@@ -1,0 +1,55 @@
+# tspp agent guide
+
+tspp is a C++20 port of the TypeScript 7 type checker (Microsoft's Go compiler, "tsgo"), built for many-core
+machines. Read [the design](docs/superpowers/specs/2026-12-05-tspp-design.md) before changing architecture.
+
+## Build and gate
+
+```sh
+scripts/ts-ref.sh setup        # once: sparse checkout of microsoft/TypeScript at the pin in cmake/Pin.cmake
+cmake --preset dev             # Clang debug; gcc = GCC + ASan/UBSan; release = Clang -O3 ThinLTO
+cmake --build build/dev
+scripts/check.sh               # gate: dev and gcc builds and tests, clang-format, generator freshness
+scripts/check.sh --full        # also the corpus oracles (tools/oracle/run-*.sh)
+```
+
+There is no CI. Run `scripts/check.sh --full` on your machine before asking for a merge and say what you ran.
+
+## Porting rules
+
+- The Go source in `ts-ref/tsc/internal` at the pin is the specification. Port a Go file to one C++ file with the
+  same base name, functions in the same order. Split a huge Go file into numbered parts, still in order.
+- Names keep Go's spelling: `getTypeOfSymbol` stays `getTypeOfSymbol` (exported Go names lose the capital first
+  letter). Types are `UpperCamelCase`. One directory and namespace per Go package: `src/<pkg>`, `tspp::<pkg>`.
+- Go standard-library behavior (UTF-8, case folding, `strings`) lives in `src/gostd`. Match Go exactly, including
+  error cases; generate tables from the Go toolchain when Go's behavior depends on them (`tools/gen/gounicode`).
+- Positions are `int32_t` byte offsets, as in Go, so `-1` sentinels port unchanged. A rune is `tspp::Rune`
+  (`int32_t`).
+- No exceptions below `src/driver`. A Go `panic` becomes `TSPP_ASSERT` or `core::fatal`.
+- Do not port a function before something uses it, but keep ported functions in Go's order so later additions slot
+  in.
+- Generated files end in `.gen.hpp`/`.gen.cpp`, come from `tools/gen`, are committed, and are not formatted by hand.
+  `tools/gen/check.sh` must pass.
+
+## Verifying a port
+
+Every ported stage gets an oracle: a Go program in `tools/oracle/<stage>/main.go`, built inside `ts-ref` with
+`scripts/ts-ref.sh go-build <stage>`, prints the stage's result in a text format that `tspp-dump` also prints.
+`tools/oracle/run-<stage>.sh` compares the two on the whole compiler and conformance corpus, and must report no
+difference. Fix a mismatch with a unit test that reproduces it. Oracle dumps of large inputs are gigabytes: stream
+them into `cmp`, never into `/tmp`.
+
+Performance claims need a benchmark run on the release preset, recorded in `docs/research/rust-ports-and-cpp.md`
+("tspp measurements"). Unit tests never assert timing.
+
+## Pull requests
+
+- Work on a feature branch and open a PR against `main`. `wesm/tspp` is private.
+- Merges are squash merges only. The PR title becomes the commit subject and the PR description becomes the commit
+  body, so write the description as the commit message: what changed, why, the evidence, and the limits.
+- `main` requires linear history and rejects force pushes.
+
+## Shared machine
+
+Run corpus-wide or benchmark jobs under `systemd-run --user --scope -p CPUQuota=N%` and do not edit a script while
+a run of it is in progress. Bash reads scripts as it runs them.

@@ -1,5 +1,7 @@
 #include "scanner/utilities.hpp"
 
+#include "ast/ast.hpp"
+#include "core/assert.hpp"
 #include "core/core.hpp"
 #include "gostd/utf8.hpp"
 #include "scanner/scanner.hpp"
@@ -33,6 +35,21 @@ std::string_view trimRightLineBreaks(std::string_view s) {
 
 }  // namespace
 
+bool isJSDocTypeExpressionOrChild(ast::Node* node) {
+  if (ast::isJSDocTypeExpression(node)) {
+    return true;
+  }
+  if (!core::hasFlag(node->flags, ast::NodeFlags::JSDoc | ast::NodeFlags::Reparsed)) {
+    return false;
+  }
+  for (ast::Node* current = node; current != nullptr; current = current->parent) {
+    if (ast::isTypeNode(current)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::string normalizeJSDocTypeSourceText(std::string_view text) {
   core::ECMALineStarts lineStarts = core::computeECMALineStarts(text);
   if (lineStarts.size() == 1) {
@@ -58,6 +75,37 @@ std::string_view stripLeadingJSDocComment(std::string_view line) {
     line.remove_prefix(1);
   }
   return trimLeftWhiteSpaceLike(line);
+}
+
+std::string getTextOfNodeFromSourceText(std::string_view sourceText, ast::Node* node, bool includeTrivia) {
+  if (ast::nodeIsMissing(node)) {
+    return "";
+  }
+  int32_t pos = node->pos();
+  if (!includeTrivia) {
+    pos = skipTrivia(sourceText, pos);
+  }
+  std::string text(sourceText.substr(pos, node->end() - pos));
+  if (isJSDocTypeExpressionOrChild(node)) {
+    text = normalizeJSDocTypeSourceText(text);
+  }
+  if (core::hasFlag(node->flags, ast::NodeFlags::ReparserTransformedLiteral)) {
+    // This is similar to `getLiteralTextOfNode` in the printer, but without the context of an `emitContext` to
+    // provide overrides
+    if (ast::isStringLiteral(node)) {
+      if (core::hasFlag(node->asStringLiteral()->tokenFlags, ast::TokenFlags::SingleQuote)) {
+        return "'" + text + "'";
+      }
+      return "\"" + text + "\"";
+    }
+    if (ast::isIdentifier(node)) {
+      return std::string(node->text());
+    }
+    // Only the above node kinds are currently transformed into one another by the reparser, requiring the textual
+    // remapping. Fail on any other kinds.
+    core::fatal("Unexpected reparser-transformed node kind");
+  }
+  return text;
 }
 
 bool isIdentifierText(std::string_view name, core::LanguageVariant languageVariant) {

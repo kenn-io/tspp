@@ -3,6 +3,9 @@
 //
 //   tspp-dump tokens [--trivia] [--rescan] [--entry=scan|jsx|jsdoc|jsdoc-text] <file>...
 //                                   (see tools/oracle/scan/main.go for the format)
+//   tspp-dump ast <manifest>        parse and dump each unit of an oracle manifest (see tools/oracle/parse/main.go)
+//   tspp-dump parse-tree <dir> [--threads N]          parse every TypeScript/JavaScript file under dir in parallel
+//                                                      and print files, bytes, nodes, arena bytes and seconds
 //   tspp-dump scan-tree <dir> [--threads N]           scan every TypeScript/JavaScript file under dir in parallel
 //                                                      and print files, bytes, tokens and seconds
 
@@ -21,13 +24,17 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "ast/kind.gen.hpp"
+#include "astdump.hpp"
+#include "core/stack.hpp"
 #include "diagnostics/diagnostics.hpp"
+#include "parser/parser.hpp"
 #include "scanner/scanner.hpp"
 
 namespace {
@@ -261,6 +268,76 @@ int scanTree(std::span<char*> args) {
   return 0;
 }
 
+tspp::core::ScriptKind scriptKindOf(std::string_view file) {
+  using tspp::core::ScriptKind;
+  if (file.ends_with(".tsx")) {
+    return ScriptKind::TSX;
+  }
+  if (file.ends_with(".jsx")) {
+    return ScriptKind::JSX;
+  }
+  if (file.ends_with(".js") || file.ends_with(".mjs") || file.ends_with(".cjs")) {
+    return ScriptKind::JS;
+  }
+  return ScriptKind::TS;
+}
+
+// Parses every TypeScript/JavaScript file under a directory in parallel and prints totals.
+int parseTree(std::span<char*> args) {
+  std::string dir;
+  int threads = static_cast<int>(tbb::this_task_arena::max_concurrency());
+  for (size_t i = 0; i < args.size(); ++i) {
+    std::string_view arg = args[i];
+    if (arg == "--threads" && i + 1 < args.size()) {
+      threads = std::stoi(args[++i]);
+    } else {
+      dir = arg;
+    }
+  }
+  std::vector<std::string> files;
+  for (const auto& entry :
+       std::filesystem::recursive_directory_iterator(dir, std::filesystem::directory_options::skip_permission_denied)) {
+    if (entry.is_regular_file() && isSourceFile(entry.path())) {
+      files.push_back(entry.path().string());
+    }
+  }
+  struct Totals {
+    uint64_t bytes = 0;
+    uint64_t nodes = 0;
+    uint64_t arenaBytes = 0;
+  };
+  tbb::combinable<Totals> totals;
+  // Parsing recurses as deep as the input nests; every worker gets a stack as large as Go's limit.
+  tbb::global_control limit(tbb::global_control::max_allowed_parallelism, static_cast<size_t>(threads));
+  tbb::global_control stack(tbb::global_control::thread_stack_size, tspp::core::goMaxStackSize);
+  double seconds = 0;
+  tspp::core::callWithStack(tspp::core::goMaxStackSize, [&] {
+    tbb::task_arena arena(threads);
+    auto start = std::chrono::steady_clock::now();
+    arena.execute([&] {
+      tbb::parallel_for_each(files.begin(), files.end(), [&totals](const std::string& file) {
+        MappedFile mapped(file);
+        tspp::ast::SourceFileParseOptions opts;
+        opts.fileName = file;
+        std::unique_ptr<tspp::ast::SourceFile> sourceFile =
+            tspp::parser::parseSourceFile(opts, mapped.text(), scriptKindOf(file));
+        Totals& t = totals.local();
+        t.bytes += mapped.text().size();
+        t.nodes += static_cast<uint64_t>(sourceFile->nodeCount);
+        t.arenaBytes += sourceFile->factory->arena().bytesUsed();
+      });
+    });
+    seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  });
+  Totals sum = totals.combine(
+      [](Totals a, Totals b) { return Totals{a.bytes + b.bytes, a.nodes + b.nodes, a.arenaBytes + b.arenaBytes}; });
+  std::printf("files %zu bytes %llu nodes %llu arena %llu threads %d seconds %.3f MB/s %.1f\n", files.size(),
+              static_cast<unsigned long long>(sum.bytes), static_cast<unsigned long long>(sum.nodes),
+              static_cast<unsigned long long>(sum.arenaBytes), threads, seconds,
+              static_cast<double>(sum.bytes) / 1e6 / seconds);
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -271,6 +348,14 @@ int main(int argc, char** argv) {
   if (args.size() >= 3 && std::string_view(args[1]) == "scan-tree") {
     return scanTree(args.subspan(2));
   }
-  std::fprintf(stderr, "usage: tspp-dump tokens [--trivia] [--rescan] <file>... | scan-tree <dir> [--threads N]\n");
+  if (args.size() >= 3 && std::string_view(args[1]) == "parse-tree") {
+    return parseTree(args.subspan(2));
+  }
+  if (args.size() == 3 && std::string_view(args[1]) == "ast") {
+    return tspp::dump::dumpAst(args[2]);
+  }
+  std::fprintf(stderr,
+               "usage: tspp-dump tokens [--trivia] [--rescan] <file>... | scan-tree <dir> [--threads N] | "
+               "ast <manifest> | parse-tree <dir> [--threads N]\n");
   return 2;
 }

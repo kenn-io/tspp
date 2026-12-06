@@ -364,7 +364,7 @@ void Scanner::setText(std::string_view text) {
   text_ = text;
   end_ = len(text);
   state_ = ScannerState{};
-  commentDirectives_.clear();
+  state_.commentDirectiveStart = commentDirectives_.size();
 }
 
 core::ScriptTarget Scanner::languageVersion() const {
@@ -974,7 +974,7 @@ void Scanner::processCommentDirective(int32_t start, int32_t end, bool multiline
   } else {
     return;
   }
-  commentDirectives_.resize(state_.commentDirectiveCount);
+  commentDirectives_.resize(state_.commentDirectiveStart + state_.commentDirectiveCount);
   commentDirectives_.push_back(ast::CommentDirective{core::newTextRange(start, end), kind});
   state_.commentDirectiveCount++;
 }
@@ -2512,6 +2512,124 @@ int32_t getStringLiteralSourceOffset(std::string_view contents, int32_t valueOff
     return -1;
   }
   return s.state_.pos;
+}
+
+void getLeadingCommentRanges(std::string_view text, int32_t pos, CommentRangeCallback yield) {
+  iterateCommentRanges(text, pos, false, yield);
+}
+
+void getTrailingCommentRanges(std::string_view text, int32_t pos, CommentRangeCallback yield) {
+  iterateCommentRanges(text, pos, true, yield);
+}
+
+// Calls yield with each comment range following the provided position, until yield returns false. Single-line
+// comment ranges include the leading double-slash characters but not the ending line break. Multi-line comment
+// ranges include the leading slash-asterisk and trailing asterisk-slash characters.
+void iterateCommentRanges(std::string_view text, int32_t pos, bool trailing, CommentRangeCallback yield) {
+  int32_t pendingPos = 0;
+  int32_t pendingEnd = 0;
+  Kind pendingKind = Kind::Unknown;
+  bool pendingHasTrailingNewLine = false;
+  bool hasPendingCommentRange = false;
+  bool collecting = trailing;
+  auto newCommentRange = [](Kind kind, int32_t start, int32_t end, bool hasTrailingNewLine) {
+    ast::CommentRange range;
+    static_cast<core::TextRange&>(range) = core::newTextRange(start, end);
+    range.kind = kind;
+    range.hasTrailingNewLine = hasTrailingNewLine;
+    return range;
+  };
+  if (pos == 0) {
+    collecting = true;
+    if (isShebangTrivia(text, pos)) {
+      pos = scanShebangTrivia(text, pos);
+    }
+  }
+  bool scanning = true;
+  while (scanning && pos >= 0 && pos < len(text)) {
+    auto [ch, size] = gostd::utf8::decodeRuneInString(text.substr(pos));
+    switch (ch) {
+      case '\r':
+        if (pos + 1 < len(text) && text[pos + 1] == '\n') {
+          pos++;
+        }
+        [[fallthrough]];
+      case '\n':
+        pos++;
+        if (trailing) {
+          scanning = false;
+          break;
+        }
+        collecting = true;
+        if (hasPendingCommentRange) {
+          pendingHasTrailingNewLine = true;
+        }
+        break;
+      case '\t':
+      case '\v':
+      case '\f':
+      case ' ':
+        pos++;
+        break;
+      case '/': {
+        char nextChar = 0;
+        if (pos + 1 < len(text)) {
+          nextChar = text[pos + 1];
+        }
+        bool hasTrailingNewLine = false;
+        if (nextChar == '/' || nextChar == '*') {
+          Kind kind = nextChar == '/' ? Kind::SingleLineCommentTrivia : Kind::MultiLineCommentTrivia;
+          int32_t startPos = pos;
+          pos += 2;
+          if (nextChar == '/') {
+            while (pos < len(text)) {
+              auto [c, s] = gostd::utf8::decodeRuneInString(text.substr(pos));
+              if (stringutil::isLineBreak(c)) {
+                hasTrailingNewLine = true;
+                break;
+              }
+              pos += s;
+            }
+          } else {
+            size_t i = text.find("*/", static_cast<size_t>(pos));
+            if (i != std::string_view::npos) {
+              pos = static_cast<int32_t>(i) + 2;
+            } else {
+              pos = len(text);
+            }
+          }
+          if (collecting) {
+            if (hasPendingCommentRange) {
+              if (!yield(newCommentRange(pendingKind, pendingPos, pendingEnd, pendingHasTrailingNewLine))) {
+                return;
+              }
+            }
+            pendingPos = startPos;
+            pendingEnd = pos;
+            pendingKind = kind;
+            pendingHasTrailingNewLine = hasTrailingNewLine;
+            hasPendingCommentRange = true;
+          }
+          break;
+        }
+        scanning = false;
+        break;
+      }
+      default:
+        if (ch > 0x7F && stringutil::isWhiteSpaceLike(ch)) {
+          if (hasPendingCommentRange && stringutil::isLineBreak(ch)) {
+            pendingHasTrailingNewLine = true;
+          }
+          pos += size;
+          break;
+        }
+        scanning = false;
+        break;
+    }
+  }
+  if (hasPendingCommentRange) {
+    yield(newCommentRange(pendingKind, pendingPos, pendingEnd, pendingHasTrailingNewLine));
+  }
 }
 
 }  // namespace tspp::scanner

@@ -82,5 +82,15 @@ TEST(EqualFold, UsesUnicodeFolding) {
   EXPECT_FALSE(strings::equalFold("a", "b"));
 }
 
+TEST(ToLower, MapsRunesAndReplacesInvalidBytes) {
+  EXPECT_EQ(strings::toLower("JSX-Runtime"), "jsx-runtime");
+  // Go: strings.ToLower("ÀB\xffK") == "àb�k"
+  EXPECT_EQ(strings::toLower("\xC3\x80"
+                             "B\xFF\xE2\x84\xAA"),
+            "\xC3\xA0"
+            "b\xEF\xBF\xBD"
+            "k");
+}
+
 }  // namespace
 }  // namespace tspp::gostd
