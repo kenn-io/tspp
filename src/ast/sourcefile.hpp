@@ -71,12 +71,9 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
   std::vector<PatternAmbientModule> patternAmbientModules;
   SymbolTable* globalExports = nullptr;
 
-  // Go's ECMALineMap: line starts, computed on first use. Not yet safe to compute from several threads at once.
+  // Go's ECMALineMap: line starts, computed once on first use by whichever thread asks first.
   std::span<const core::TextPos> ecmaLineMap() {
-    if (!ecmaLineMapComputed_) {
-      ecmaLineMap_ = core::computeECMALineStarts(text);
-      ecmaLineMapComputed_ = true;
-    }
+    std::call_once(ecmaLineMapOnce_, [this] { ecmaLineMap_ = core::computeECMALineStarts(text); });
     return ecmaLineMap_;
   }
 
@@ -102,7 +99,7 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
   std::once_flag bindOnce_;
   std::atomic<bool> isBound_{false};
   core::ECMALineStarts ecmaLineMap_;
-  bool ecmaLineMapComputed_ = false;
+  std::once_flag ecmaLineMapOnce_;
 };
 
 }  // namespace tspp::ast
