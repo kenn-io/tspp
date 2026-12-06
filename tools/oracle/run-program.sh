@@ -3,7 +3,8 @@
 # file's module format, every module and type reference resolution, and the syntactic diagnostics (format in
 # tools/oracle/program/main.go). Covers every compiler and conformance test, written out with its symlinks under
 # build/ and built from its own tsconfig.json or jsconfig.json or else from a config holding its compiler option
-# directives and source files, and every tsconfig/jsconfig in the bench checkouts, node_modules included. Prints the first difference in each differing batch of 16 configs and exits 1 if any batch
+# directives and source files, the projects in tools/oracle/program/fixtures, and every tsconfig/jsconfig in the bench
+# checkouts, node_modules included. Prints the first difference in each differing batch of 16 configs and exits 1 if any batch
 # differs.
 #
 # Usage: tools/oracle/run-program.sh [--build <dir>] [--jobs <n>] [list]
@@ -39,6 +40,8 @@ else
   find ts-ref/tsc/testdata/tests/cases/compiler ts-ref/tsc/testdata/tests/cases/conformance -type f | sort \
     >"$work/tests"
   "$oracle" split "$work/tests" "$work/units" >"$work/configs"
+  # Small projects for option and project-reference checks the corpus rarely reaches.
+  find "$root/tools/oracle/program/fixtures" -name 'tsconfig.json' | sort >>"$work/configs"
   for tree in bench/.work/vscode bench/.work/t3code; do
     [[ -d $tree ]] || continue
     find "$root/$tree" -type f \( -name 'tsconfig*.json' -o -name 'jsconfig*.json' \) | sort >>"$work/configs"

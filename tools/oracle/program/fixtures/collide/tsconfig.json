@@ -1,0 +1,1 @@
+{ "compilerOptions": { "allowJs": true, "outDir": "src", "rootDir": "src", "sourceMap": true }, "files": ["src/a.ts", "src/a.js", "src/b.js"] }
