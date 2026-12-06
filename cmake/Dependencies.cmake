@@ -15,8 +15,11 @@ set(TBB_ENABLE_IPO OFF CACHE BOOL "" FORCE)
 # The thread composability manager needs hwloc, and tspp runs a single TBB arena per process.
 set(TCM_BUILD OFF CACHE BOOL "" FORCE)
 
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _tspp_build_type_uc)
+set(_tspp_sanitizer_flags
+  "${CMAKE_CXX_FLAGS} ${CMAKE_C_FLAGS} ${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_CXX_FLAGS_${_tspp_build_type_uc}} ${CMAKE_C_FLAGS_${_tspp_build_type_uc}} ${CMAKE_EXE_LINKER_FLAGS_${_tspp_build_type_uc}}")
 set(TSPP_HAS_ASAN OFF)
-if(CMAKE_CXX_FLAGS MATCHES "fsanitize=address" OR CMAKE_C_FLAGS MATCHES "fsanitize=address")
+if(_tspp_sanitizer_flags MATCHES "-fsanitize=([^ \t]*,)?address([, \t]|$)")
   set(TSPP_HAS_ASAN ON)
 endif()
 
