@@ -1084,6 +1084,19 @@ bool isPropertyNameLiteral(const Node* node) {
 
 bool isEntityName(const Node* node) { return node->kind == Kind::Identifier || node->kind == Kind::QualifiedName; }
 
+bool isPropertyName(const Node* node) {
+  switch (node->kind) {
+    case Kind::Identifier:
+    case Kind::PrivateIdentifier:
+    case Kind::StringLiteral:
+    case Kind::NumericLiteral:
+    case Kind::ComputedPropertyName:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool isIdentifierName(Node* node) {
   Node* parent = node->parent;
   switch (parent->kind) {
@@ -1528,6 +1541,10 @@ NodeList* getHeritageClauses(Node* node) {
 
 std::span<Node* const> getExtendsHeritageClauseElements(Node* node) {
   return getHeritageElements(node, Kind::ExtendsKeyword);
+}
+
+std::span<Node* const> getImplementsHeritageClauseElements(Node* node) {
+  return getHeritageElements(node, Kind::ImplementsKeyword);
 }
 
 std::span<Node* const> getHeritageElements(Node* node, Kind kind) {
@@ -2794,6 +2811,8 @@ bool hasModifier(Node* node, ModifierFlags flags) { return core::hasFlag(node->m
 
 bool hasAbstractModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Abstract); }
 
+bool isExpandoPropertyDeclaration(Node* node) { return node != nullptr && isBinaryExpression(node); }
+
 bool isSuperProperty(Node* node) {
   return (node->kind == Kind::PropertyAccessExpression || node->kind == Kind::ElementAccessExpression) &&
          node->expression()->kind == Kind::SuperKeyword;
@@ -2930,6 +2949,36 @@ bool isTypeOnlyImportOrExportDeclaration(Node* node) {
   return isTypeOnlyImportDeclaration(node) || isTypeOnlyExportDeclaration(node);
 }
 
+std::string getPropertyNameForPropertyNameNode(Node* name) {
+  switch (name->kind) {
+    case Kind::Identifier:
+    case Kind::PrivateIdentifier:
+    case Kind::StringLiteral:
+    case Kind::NoSubstitutionTemplateLiteral:
+    case Kind::NumericLiteral:
+    case Kind::BigIntLiteral:
+    case Kind::JsxNamespacedName:
+      return std::string(name->text());
+    case Kind::ComputedPropertyName: {
+      Node* nameExpression = name->expression();
+      if (isStringOrNumericLiteralLike(nameExpression)) {
+        return std::string(nameExpression->text());
+      }
+      if (isSignedNumericLiteral(nameExpression)) {
+        std::string text(nameExpression->asPrefixUnaryExpression()->operand->text());
+        if (nameExpression->asPrefixUnaryExpression()->operator_ == Kind::MinusToken) {
+          text = "-" + text;
+        }
+        return text;
+      }
+      return std::string(internalSymbolNameMissing);
+    }
+    default:
+      break;
+  }
+  core::fatal("Unhandled case in getPropertyNameForPropertyNameNode");
+}
+
 bool isPartOfTypeOnlyImportOrExportDeclaration(Node* node) {
   return findAncestor(node, [](Node* n) { return isTypeOnlyImportOrExportDeclaration(n); }) != nullptr;
 }
@@ -3039,6 +3088,23 @@ Node* getModuleSpecifierOfBareOrAccessedRequire(Node* node) {
     }
   }
   return nullptr;
+}
+
+Node* getClassExtendsHeritageElement(Node* node) {
+  std::span<Node* const> heritageElements = getHeritageElements(node, Kind::ExtendsKeyword);
+  if (!heritageElements.empty()) {
+    return heritageElements[0];
+  }
+  return nullptr;
+}
+
+bool isPrototypeAccess(Node* node) {
+  if (isBindableStaticAccessExpression(node, false /*excludeThisKeyword*/)) {
+    if (Node* name = getElementOrPropertyAccessName(node); name != nullptr) {
+      return name->text() == "prototype";
+    }
+  }
+  return false;
 }
 
 }  // namespace tspp::ast

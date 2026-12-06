@@ -300,9 +300,11 @@ struct TypePrinter {
           std::string prefix = (isTypeOf ? "typeof import(" : "import(") +
                                quoteDoubleString(getModuleSpecifierTextNoEnclosing(cur)) +
                                formatImportAttributesSuffix(cur) + ")";
+          ast::Symbol* parent = cur;
           for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
             prefix.push_back('.');
-            prefix.append(c->symbolToString(*it));
+            prefix.append(exportedNameInParent(parent, *it));
+            parent = *it;
           }
           return prefix;
         }
@@ -322,6 +324,36 @@ struct TypePrinter {
     }
     std::string base = c->symbolToString(sym);
     return isTypeOf ? ("typeof " + base) : base;
+  }
+
+  // Go's node builder names each symbol after the first in an access chain by the name its parent exports it under,
+  // e.g. `default` for `export default class X`.
+  std::string exportedNameInParent(ast::Symbol* parent, ast::Symbol* symbol) {
+    if (ast::SymbolTable* exports = c->getExportsOfSymbol(parent); exports != nullptr) {
+      // avoid exhaustive iteration in the common case
+      std::string_view name = symbol->name();
+      ast::Symbol* res = exports->get(name);
+      if (name != ast::internalSymbolNameExportEquals && !isLateBoundName(name) && res != nullptr &&
+          c->getSymbolIfSameReference(res, symbol) != nullptr) {
+        return std::string(name);
+      }
+      std::vector<std::pair<ast::Symbol*, std::string_view>> results;
+      for (size_t i = 0; i < exports->size(); ++i) {
+        ast::Symbol* ex = exports->symbolAt(i);
+        std::string_view key = exports->keyAt(i);
+        if (c->getSymbolIfSameReference(ex, symbol) != nullptr && !isLateBoundName(key) &&
+            key != ast::internalSymbolNameExportEquals &&
+            std::ranges::find(results, ex, &std::pair<ast::Symbol*, std::string_view>::first) == results.end()) {
+          results.emplace_back(ex, key);
+        }
+      }
+      if (!results.empty()) {
+        std::ranges::sort(results,
+                          [this](const auto& a, const auto& b) { return c->compareSymbols(a.first, b.first) < 0; });
+        return std::string(results[0].second);
+      }
+    }
+    return c->symbolToString(symbol);
   }
 
   std::string formatPropertyName(ast::Symbol* sym, bool isMethod) {
@@ -386,6 +418,19 @@ struct TypePrinter {
       }
     } else {
       name = std::string(param->name());
+    }
+    if (paramDecl != nullptr && paramDecl->type() != nullptr && paramDecl->parent != nullptr &&
+        (ast::isArrowFunction(paramDecl->parent) || ast::isFunctionExpression(paramDecl->parent))) {
+      // tsgo's node builder reuses a function expression's parameter type annotation as written, for example a
+      // single-quoted string literal type, which this printer does not reproduce.
+      ast::SourceFile* file = ast::getSourceFileOfNode(paramDecl);
+      ast::Node* typeNode = paramDecl->type();
+      if (file != nullptr && typeNode->pos() >= 0 &&
+          file->text
+                  .substr(static_cast<size_t>(typeNode->pos()), static_cast<size_t>(typeNode->end() - typeNode->pos()))
+                  .find('\'') != std::string_view::npos) {
+        c->recordNotPorted("typeToString:reuseExistingTypeNode");
+      }
     }
     Type* paramType = c->getTypeOfSymbol(param);
     if (paramDecl != nullptr && ast::isParameterDeclaration(paramDecl) && c->strictNullChecks_ && !isOptional &&
@@ -518,8 +563,12 @@ struct TypePrinter {
   }
 
   PrintedType formatAnonymousObject(Type* ty) {
+    // Go shouldEmitTypeOfSymbol (non-function case): the static side of a class without a base type variable, an
+    // enum, or a namespace prints as `typeof Name`. typeToString never sets WriteClassExpressionAsTypeLiteral.
     if (ty->symbol != nullptr &&
-        core::hasFlag(ty->symbol->flags(), ast::SymbolFlags::Enum | ast::SymbolFlags::ValueModule)) {
+        ((core::hasFlag(ty->symbol->flags(), ast::SymbolFlags::Class) &&
+          c->getBaseTypeVariableOfClass(ty->symbol) == nullptr) ||
+         core::hasFlag(ty->symbol->flags(), ast::SymbolFlags::Enum | ast::SymbolFlags::ValueModule))) {
       return {formatSymbolTypeName(ty->symbol, true /*isTypeOf*/), PrintedKind::Atomic};
     }
     if (ty->symbol != nullptr && visitedTypes.contains(ty->id)) {
@@ -744,7 +793,8 @@ struct TypePrinter {
         c->recordNotPorted("typeToString.tuple");
         return {"?", PrintedKind::Atomic};
       }
-      if (!c->getTypeArguments(ty).empty()) {
+      // A reference's `this` type argument is never printed; its other type arguments are not ported.
+      if (!ty->target()->asInterfaceType()->typeParameters().empty()) {
         c->recordNotPorted("typeToString.genericReference");
       }
       if (ty->symbol != nullptr) {

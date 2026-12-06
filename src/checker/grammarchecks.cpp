@@ -1151,6 +1151,47 @@ bool Checker::checkGrammarExpressionWithTypeArguments(ast::Node* node) {
   return checkGrammarTypeArguments(node, node->typeArgumentList());
 }
 
+bool Checker::checkGrammarClassLikeDeclaration(ast::Node* node) {
+  if (node->typeParameterList() != nullptr) {
+    recordNotPorted("checkGrammarTypeParameterList");
+  }
+  return checkGrammarClassDeclarationHeritageClauses(node);
+}
+
+bool Checker::checkGrammarClassDeclarationHeritageClauses(ast::Node* node) {
+  bool seenExtendsClause = false;
+  bool seenImplementsClause = false;
+  ast::NodeList* heritageClauses = node->classLikeData()->heritageClauses;
+  if (!checkGrammarModifiers(node) && heritageClauses != nullptr) {
+    for (ast::Node* heritageClauseNode : heritageClauses->nodes) {
+      ast::HeritageClause* heritageClause = heritageClauseNode->asHeritageClause();
+      if (heritageClause->token == ast::Kind::ExtendsKeyword) {
+        if (seenExtendsClause) {
+          return grammarErrorOnFirstToken(heritageClauseNode, diagnostics::X_extends_clause_already_seen);
+        }
+        if (seenImplementsClause) {
+          return grammarErrorOnFirstToken(heritageClauseNode,
+                                          diagnostics::X_extends_clause_must_precede_implements_clause);
+        }
+        std::span<ast::Node* const> typeNodes = heritageClause->types->nodes;
+        if (typeNodes.size() > 1) {
+          return grammarErrorOnFirstToken(typeNodes[1], diagnostics::Classes_can_only_extend_a_single_class);
+        }
+        seenExtendsClause = true;
+      } else {
+        TSPP_ASSERT(heritageClause->token == ast::Kind::ImplementsKeyword, "Unexpected heritage clause token");
+        if (seenImplementsClause) {
+          return grammarErrorOnFirstToken(heritageClauseNode, diagnostics::X_implements_clause_already_seen);
+        }
+        seenImplementsClause = true;
+      }
+      // Grammar checking heritageClause inside class declaration
+      checkGrammarHeritageClause(heritageClause);
+    }
+  }
+  return false;
+}
+
 bool Checker::checkGrammarInterfaceDeclaration(ast::InterfaceDeclaration* node) {
   if (node->heritageClauses != nullptr) {
     bool seenExtendsClause = false;

@@ -1443,6 +1443,155 @@ bool Checker::isTypeAssignableToKindEx(Type* source, TypeFlags kind, bool strict
          (core::hasFlag(kind, TypeFlags::NonPrimitive) && isTypeAssignableTo(source, nonPrimitiveType_));
 }
 
+Type* Checker::getBaseConstraintOrType(Type* t) {
+  Type* constraint = getBaseConstraintOfType(t);
+  if (constraint != nullptr) {
+    return constraint;
+  }
+  return t;
+}
+
+Type* Checker::getBaseConstraintOfType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive | TypeFlags::UnionOrIntersection |
+                                  TypeFlags::TemplateLiteral | TypeFlags::StringMapping | TypeFlags::Index)) {
+    std::vector<BaseConstraintFrame> stack;
+    Type* constraint = getResolvedBaseConstraint(t, stack);
+    if (constraint != noConstraintType_ && constraint != circularConstraintType_) {
+      return constraint;
+    }
+    return nullptr;
+  }
+  if (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic)) {
+    recordNotPorted("getBaseConstraintOfType:genericTuple");
+  }
+  return nullptr;
+}
+
+namespace {
+
+// repeatsInBaseConstraintWalk reports whether the candidate type shares a recursion identity with a frame on stack
+// and has an equal or higher type ID. Type IDs are assigned in creation order: expanding instantiations
+// (Foo<T> -> Foo<Foo<T>>) create types with higher IDs, while walking into component types with the same identity,
+// such as the object type of an indexed access (T["a"]["a"] -> T["a"]), moves to lower IDs and terminates.
+bool repeatsInBaseConstraintWalk(RecursionId identity, TypeId id, const std::vector<BaseConstraintFrame>& stack) {
+  for (const BaseConstraintFrame& f : stack) {
+    if (f.identity == identity && id >= f.id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+Type* Checker::getResolvedBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& stack) {
+  ConstrainedType* constrained = t->asConstrainedType();
+  if (constrained == nullptr) {
+    return t;
+  }
+  if (constrained->resolvedBaseConstraint != nullptr) {
+    return constrained->resolvedBaseConstraint;
+  }
+  if (!pushTypeResolution(t, TypeSystemPropertyName::ResolvedBaseConstraint)) {
+    return circularConstraintType_;
+  }
+  Type* constraint = nullptr;
+  // We always explore at least 10 levels of nested constraints. Thereafter, we continue to explore
+  // up to 50 levels of nested constraints provided there are no "deeply nested" types on the stack
+  // (i.e. no types for which five instantiations have been recorded on the stack). If we reach 50
+  // levels of nesting, we are presumably exploring a repeating pattern with a long cycle that hasn't
+  // yet triggered the deeply nested limiter. We have no test cases that actually get to 50 levels of
+  // nesting, so it is effectively just a safety stop.
+  RecursionId identity = getRecursionIdentity(t);
+  if (stack.size() < 10 || (stack.size() < 50 && !repeatsInBaseConstraintWalk(identity, t->id, stack))) {
+    // Go appends to a slice the callee may not grow past this frame; push and pop keeps the same view.
+    stack.push_back(BaseConstraintFrame{identity, t->id});
+    constraint = computeBaseConstraint(getSimplifiedType(t, false /*writing*/), stack);
+    stack.pop_back();
+  }
+  if (!popTypeResolution()) {
+    if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+      ast::Node* errorNode = getConstraintDeclaration(t);
+      if (errorNode != nullptr) {
+        ast::DiagnosticPtr diagnostic =
+            error(errorNode, diagnostics::Type_parameter_0_has_a_circular_constraint, {typeToString(t)});
+        if (currentNode_ != nullptr && !ast::isNodeDescendantOf(errorNode, currentNode_) &&
+            !ast::isNodeDescendantOf(currentNode_, errorNode)) {
+          diagnostic->addRelatedInfo(
+              newDiagnosticForNode(currentNode_, diagnostics::Circularity_originates_in_type_at_this_location, {}));
+        }
+      }
+    }
+    constraint = circularConstraintType_;
+  }
+  if (constraint == nullptr) {
+    constraint = noConstraintType_;
+  }
+  if (constrained->resolvedBaseConstraint == nullptr) {
+    constrained->resolvedBaseConstraint = constraint;
+  }
+  return constraint;
+}
+
+Type* Checker::computeBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& stack) {
+  if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+    Type* constraint = getConstraintFromTypeParameter(t);
+    if (t->asTypeParameter()->isThisType) {
+      return constraint;
+    }
+    return getNextBaseConstraint(constraint, stack);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
+    std::span<Type* const> types = t->types();
+    std::vector<Type*> constraints;
+    constraints.reserve(types.size());
+    bool different = false;
+    for (Type* s : types) {
+      Type* constraint = getNextBaseConstraint(s, stack);
+      if (constraint != nullptr) {
+        if (constraint != s) {
+          different = true;
+        }
+        constraints.push_back(constraint);
+      } else {
+        different = true;
+      }
+    }
+    if (!different) {
+      return t;
+    }
+    if (core::hasFlag(t->flags, TypeFlags::Union) && constraints.size() == types.size()) {
+      return getUnionType(constraints);
+    }
+    if (core::hasFlag(t->flags, TypeFlags::Intersection) && !constraints.empty()) {
+      recordNotPorted("getIntersectionType");
+      return nullptr;
+    }
+    return nullptr;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Index | TypeFlags::TemplateLiteral | TypeFlags::StringMapping |
+                                  TypeFlags::IndexedAccess | TypeFlags::Conditional | TypeFlags::Substitution)) {
+    recordNotPorted("computeBaseConstraint");
+    return nullptr;
+  }
+  if (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic)) {
+    recordNotPorted("computeBaseConstraint:genericTuple");
+    return nullptr;
+  }
+  return t;
+}
+
+Type* Checker::getNextBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& stack) {
+  if (t == nullptr) {
+    return nullptr;
+  }
+  Type* constraint = getResolvedBaseConstraint(t, stack);
+  if (constraint == noConstraintType_ || constraint == circularConstraintType_) {
+    return nullptr;
+  }
+  return constraint;
+}
+
 bool Checker::maybeTypeOfKind(Type* t, TypeFlags flags) {
   if (core::hasFlag(t->flags, flags)) {
     return true;
@@ -1453,11 +1602,12 @@ bool Checker::maybeTypeOfKind(Type* t, TypeFlags flags) {
   return false;
 }
 
-bool Checker::maybeTypeOfKindConsideringBaseConstraint(Type* t, TypeFlags flags) {
-  if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
-    recordNotPorted("getBaseConstraintOfType");
+bool Checker::maybeTypeOfKindConsideringBaseConstraint(Type* t, TypeFlags kind) {
+  if (maybeTypeOfKind(t, kind)) {
+    return true;
   }
-  return maybeTypeOfKind(t, flags);
+  Type* baseConstraint = getBaseConstraintOrType(t);
+  return baseConstraint != nullptr && maybeTypeOfKind(baseConstraint, kind);
 }
 
 Type* Checker::removeDefinitelyFalsyTypes(Type* t) {
@@ -1484,6 +1634,19 @@ Type* Checker::extractDefinitelyFalsyTypes(Type* t) {
     }
     return neverType_;
   });
+}
+
+ast::Node* Checker::getConstraintDeclaration(Type* t) {
+  if (t->symbol != nullptr) {
+    for (ast::Node* d : t->symbol->declarations()) {
+      if (ast::isTypeParameterDeclaration(d)) {
+        if (ast::Node* constraint = d->asTypeParameterDeclaration()->constraint; constraint != nullptr) {
+          return constraint;
+        }
+      }
+    }
+  }
+  return nullptr;
 }
 
 Type* Checker::getTemplateLiteralType(std::span<std::string_view const> texts, std::span<Type* const> types) {
@@ -1657,14 +1820,101 @@ Type* Checker::convertAutoToAny(Type* t) {
   return t;
 }
 
-Type* Checker::getNormalizedType(Type* t, bool /*writing*/) {
-  if (isFreshLiteralType(t)) {
-    return t->asLiteralType()->regularType;
+Type* Checker::getNormalizedType(Type* t, bool writing) {
+  for (;;) {
+    Type* n = nullptr;
+    if (isFreshLiteralType(t)) {
+      n = t->asLiteralType()->regularType;
+    } else if (core::hasFlag(t->objectFlags, ObjectFlags::Reference) &&
+               core::hasFlag(t->target()->objectFlags, ObjectFlags::Tuple)) {
+      // Go isGenericTupleType / getNormalizedTupleType come first; tuples are not ported.
+      recordNotPorted("getNormalizedTupleType");
+      return t;
+    } else if (core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
+      if (t->asTypeReference()->node != nullptr) {
+        n = createTypeReference(t->target(), getTypeArguments(t));
+      } else {
+        n = getSingleBaseForNonAugmentingSubtype(t);
+        if (n == nullptr) {
+          n = t;
+        }
+      }
+    } else if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
+      n = getNormalizedUnionOrIntersectionType(t, writing);
+    } else if (core::hasFlag(t->flags, TypeFlags::Substitution | TypeFlags::Simplifiable)) {
+      recordNotPorted("getNormalizedType:simplifiable");
+      return t;
+    } else {
+      return t;
+    }
+    if (n == t) {
+      return n;
+    }
+    t = n;
   }
-  if (core::hasFlag(t->flags, TypeFlags::Simplifiable | TypeFlags::Substitution)) {
-    recordNotPorted("getNormalizedType:simplifiable");
+}
+
+Type* Checker::getSimplifiedType(Type* t, bool /*writing*/) {
+  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess | TypeFlags::Conditional | TypeFlags::Index)) {
+    recordNotPorted("getSimplifiedType");
   }
   return t;
+}
+
+Type* Checker::getNormalizedUnionOrIntersectionType(Type* t, bool /*writing*/) {
+  if (Type* reduced = getReducedType(t); reduced != t) {
+    return reduced;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    recordNotPorted("shouldNormalizeIntersection");
+  }
+  return t;
+}
+
+Type* Checker::getSingleBaseForNonAugmentingSubtype(Type* t) {
+  if (!core::hasFlag(t->objectFlags, ObjectFlags::Reference) ||
+      !core::hasFlag(t->target()->objectFlags, ObjectFlags::ClassOrInterface)) {
+    return nullptr;
+  }
+  CachedTypeKey key{.kind = CachedTypeKind::EquivalentBaseType, .typeId = t->id};
+  if (core::hasFlag(t->objectFlags, ObjectFlags::IdenticalBaseTypeCalculated)) {
+    auto it = cachedTypes_.find(key);
+    return it == cachedTypes_.end() ? nullptr : it->second;
+  }
+  t->objectFlags |= ObjectFlags::IdenticalBaseTypeCalculated;
+  Type* target = t->target();
+  if (core::hasFlag(target->objectFlags, ObjectFlags::Class)) {
+    ast::Node* baseTypeNode = getBaseTypeNodeOfClass(target);
+    // A base type expression may circularly reference the class itself (e.g. as an argument to function call), so
+    // we only check for base types specified as simple qualified names.
+    if (baseTypeNode != nullptr && !ast::isIdentifier(baseTypeNode->expression()) &&
+        !ast::isPropertyAccessExpression(baseTypeNode->expression())) {
+      return nullptr;
+    }
+  }
+  auto bases = getBaseTypes(target);
+  if (bases.size() != 1) {
+    return nullptr;
+  }
+  if (ast::symbolTableSize(getMembersOfSymbol(t->symbol)) != 0) {
+    // If the interface has any members, they may subtype members in the base, so we should do a full structural
+    // comparison
+    return nullptr;
+  }
+  Type* instantiatedBase = nullptr;
+  std::span<Type* const> typeParameters = target->asInterfaceType()->typeParameters();
+  std::span<Type* const> typeArguments = getTypeArguments(t);
+  if (typeParameters.empty()) {
+    instantiatedBase = bases[0];
+  } else {
+    instantiatedBase = instantiateType(
+        bases[0], newTypeMapper(arena_, typeParameters, typeArguments.subspan(0, typeParameters.size())));
+  }
+  if (typeArguments.size() > typeParameters.size()) {
+    instantiatedBase = getTypeWithThisArgument(instantiatedBase, typeArguments.back(), false);
+  }
+  cachedTypes_[key] = instantiatedBase;
+  return instantiatedBase;
 }
 
 bool Checker::isUnknownLikeUnionType(Type* t) {
@@ -1716,8 +1966,10 @@ bool Checker::hasTypeFacts(Type* t, TypeFacts mask) { return getTypeFacts(t, mas
 
 TypeFacts Checker::getTypeFactsWorker(Type* t, TypeFacts callerOnlyNeeds) {
   if (core::hasFlag(t->flags, TypeFlags::Intersection | TypeFlags::Instantiable)) {
-    recordNotPorted("getTypeFacts:intersectionOrInstantiable");
-    return TypeFacts::UnknownFacts;
+    t = getBaseConstraintOfType(t);
+    if (t == nullptr) {
+      t = unknownType_;
+    }
   }
   TypeFlags flags = t->flags;
   if (core::hasFlag(flags, TypeFlags::String | TypeFlags::StringMapping)) {
@@ -1805,7 +2057,28 @@ TypeFacts Checker::getTypeFactsWorker(Type* t, TypeFacts callerOnlyNeeds) {
     }
     return facts;
   }
+  if (core::hasFlag(flags, TypeFlags::Intersection)) {
+    return getIntersectionTypeFacts(t, callerOnlyNeeds);
+  }
   return TypeFacts::UnknownFacts;
+}
+
+TypeFacts Checker::getIntersectionTypeFacts(Type* t, TypeFacts callerOnlyNeeds) {
+  // When an intersection contains a primitive type we ignore object type constituents as they are
+  // presumably type tags. For example, in string & { __kind__: "name" } we ignore the object type.
+  bool ignoreObjects = maybeTypeOfKind(t, TypeFlags::Primitive);
+  // When computing the type facts of an intersection type, certain type facts are computed as `and`
+  // and others are computed as `or`.
+  TypeFacts oredFacts = TypeFacts::None;
+  TypeFacts andedFacts = TypeFacts::All;
+  for (Type* member : t->types()) {
+    if (!(ignoreObjects && core::hasFlag(member->flags, TypeFlags::Object))) {
+      TypeFacts f = getTypeFactsWorker(member, callerOnlyNeeds);
+      oredFacts = oredFacts | f;
+      andedFacts = andedFacts & f;
+    }
+  }
+  return (oredFacts & TypeFacts::OrFactsMask) | (andedFacts & TypeFacts::AndFactsMask);
 }
 
 Type* Checker::getTypeWithFacts(Type* t, TypeFacts include) {
@@ -1994,7 +2267,15 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
           }
         }
         if (noImplicitAny_ && !core::hasFlag(flags, AccessFlags::SuppressNoImplicitAnyError)) {
-          if (getIndexTypeOfType(apparentObjectType, numberType_) != nullptr) {
+          if (hasPropName && typeHasStaticProperty(propName, apparentObjectType)) {
+            std::string typeName = typeToString(apparentObjectType);
+            error(
+                accessExpression,
+                diagnostics::Property_0_does_not_exist_on_type_1_Did_you_mean_to_access_the_static_member_2_instead,
+                {propName, typeName,
+                 typeName + "[" +
+                     scanner::getTextOfNode(accessExpression->asElementAccessExpression()->argumentExpression) + "]"});
+          } else if (getIndexTypeOfType(apparentObjectType, numberType_) != nullptr) {
             error(accessExpression->asElementAccessExpression()->argumentExpression,
                   diagnostics::Element_implicitly_has_an_any_type_because_index_expression_is_not_of_type_number);
           } else {
@@ -2004,6 +2285,13 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
               error(accessExpression->asElementAccessExpression()->argumentExpression,
                     diagnostics::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
                     {propName, typeToString(apparentObjectType), std::move(suggestion)});
+            } else if (suggestion = getSuggestionForNonexistentIndexSignature(apparentObjectType, accessExpression,
+                                                                              singleIndexType);
+                       !suggestion.empty()) {
+              error(accessExpression,
+                    diagnostics::
+                        Element_implicitly_has_an_any_type_because_type_0_has_no_index_signature_Did_you_mean_to_call_1,
+                    {typeToString(apparentObjectType), std::move(suggestion)});
             } else {
               ast::DiagnosticPtr child;
               if (core::hasFlag(singleIndexType->flags, TypeFlags::EnumLiteral)) {
@@ -2105,6 +2393,27 @@ std::string Checker::getSuggestionForNonexistentProperty(std::string_view name, 
   auto props = getPropertiesOfType(containingType);
   ast::Symbol* symbol = getSpellingSuggestionForName(name, props, ast::SymbolFlags::Value);
   return symbol != nullptr ? std::string(symbol->name()) : std::string{};
+}
+
+std::string Checker::getSuggestionForNonexistentIndexSignature(Type* objectType, ast::Node* expr, Type* keyedType) {
+  // check if object type has setter or getter
+  auto hasProp = [&](std::string_view name) {
+    ast::Symbol* prop = getPropertyOfObjectType(objectType, name);
+    if (prop != nullptr) {
+      Signature* s = getSingleCallSignature(getTypeOfSymbol(prop));
+      return s != nullptr && getMinArgumentCount(s) >= 1 && isTypeAssignableTo(keyedType, getTypeAtPosition(s, 0));
+    }
+    return false;
+  };
+  std::string_view suggestedMethod = ast::isAssignmentTarget(expr) ? "set" : "get";
+  if (!hasProp(suggestedMethod)) {
+    return "";
+  }
+  std::string suggestion = tryGetPropertyAccessOrIdentifierToString(expr->expression());
+  if (suggestion.empty()) {
+    return std::string(suggestedMethod);
+  }
+  return suggestion + "." + std::string(suggestedMethod);
 }
 
 Ternary Checker::compareProperties(ast::Symbol* sourceProp, ast::Symbol* targetProp,

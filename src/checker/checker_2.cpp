@@ -213,18 +213,6 @@ bool hasDecoratorsOnNode(ast::Node* node) {
   return false;
 }
 
-bool isInPropertyInitializerOrClassStaticBlock(ast::Node* node) {
-  return ast::findAncestorOrQuit(node, [](ast::Node* n) {
-           if (ast::isFunctionLikeDeclaration(n) && !ast::isArrowFunction(n)) {
-             return ast::FindAncestorResult::Quit;
-           }
-           if (ast::isPropertyDeclaration(n) || ast::isClassStaticBlockDeclaration(n)) {
-             return ast::FindAncestorResult::True;
-           }
-           return ast::FindAncestorResult::False;
-         }) != nullptr;
-}
-
 }  // namespace
 
 void Checker::checkVariableStatement(ast::Node* node) {
@@ -756,8 +744,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
       recordNotPorted("checkPrivateIdentifierExpression");
       return anyType_;
     case ast::Kind::ThisKeyword:
-      recordNotPorted("checkThisExpression");
-      return anyType_;
+      return checkThisExpression(node);
     case ast::Kind::SuperKeyword:
       recordNotPorted("checkSuperExpression");
       return errorType_;
@@ -892,8 +879,7 @@ Type* Checker::checkQualifiedName(ast::Node* node, CheckMode checkMode) {
   ast::Node* left = node->asQualifiedName()->left;
   Type* leftType = nullptr;
   if (ast::isPartOfTypeQuery(node) && ast::isThisIdentifier(left)) {
-    recordNotPorted("checkThisExpression");
-    leftType = anyType_;
+    leftType = checkNonNullType(checkThisExpression(left), left);
   } else {
     leftType = checkNonNullExpression(left);
   }
@@ -2093,22 +2079,488 @@ Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast
     }
   } else {
     resolveAliasWithDeprecationCheck(prop, right);
+    checkPropertyNotUsedBeforeDeclaration(prop, node, right);
+    markPropertyAsReferenced(prop, node, isSelfTypeAccess(left, parentSymbol));
     symbolNodeLinks_.get(node)->resolvedSymbol = prop;
-    if (core::hasFlag(getDeclarationModifierFlagsFromSymbol(prop),
-                      ast::ModifierFlags::NonPublicAccessibilityModifier)) {
-      recordNotPorted("checkPropertyAccessibility");
-    }
+    checkPropertyAccessibility(node, left->kind == ast::Kind::SuperKeyword, ast::isWriteAccess(node), apparentType,
+                               prop);
     if (isAssignmentToReadonlyEntity(node, prop, assignmentKind)) {
       error(right, diagnostics::Cannot_assign_to_0_because_it_is_a_read_only_property, {std::string(right->text())});
       return errorType_;
     }
-    if (writeOnly || ast::isWriteOnlyAccess(node)) {
+    if (isThisPropertyAccessInConstructor(node, prop)) {
+      propType = autoType_;
+    } else if (writeOnly || ast::isWriteOnlyAccess(node)) {
       propType = getWriteTypeOfSymbol(prop);
     } else {
       propType = getTypeOfSymbol(prop);
     }
   }
   return getFlowTypeOfAccessExpression(node, prop, propType, right, checkMode);
+}
+
+bool Checker::isInPropertyInitializerOrClassStaticBlock(ast::Node* node, bool ignoreArrowFunctions) {
+  return ast::findAncestorOrQuit(node, [ignoreArrowFunctions](ast::Node* n) {
+           switch (n->kind) {
+             case ast::Kind::PropertyDeclaration:
+             case ast::Kind::ClassStaticBlockDeclaration:
+               return ast::FindAncestorResult::True;
+             case ast::Kind::TypeQuery:
+             case ast::Kind::JsxClosingElement:
+               return ast::FindAncestorResult::Quit;
+             case ast::Kind::ArrowFunction:
+               return ignoreArrowFunctions ? ast::FindAncestorResult::False : ast::FindAncestorResult::Quit;
+             case ast::Kind::Block:
+               return ast::isFunctionLikeDeclaration(n->parent) && n->parent->kind != ast::Kind::ArrowFunction
+                          ? ast::FindAncestorResult::Quit
+                          : ast::FindAncestorResult::False;
+             default:
+               return ast::FindAncestorResult::False;
+           }
+         }) != nullptr;
+}
+
+void Checker::checkPropertyNotUsedBeforeDeclaration(ast::Symbol* prop, ast::Node* node, ast::Node* right) {
+  ast::Node* valueDeclaration = prop->valueDeclaration();
+  if (valueDeclaration == nullptr || ast::getSourceFileOfNode(node)->isDeclarationFile) {
+    return;
+  }
+  ast::DiagnosticPtr diagnostic;
+  std::string declarationName(right->text());
+  if (isInPropertyInitializerOrClassStaticBlock(node, false /*ignoreArrowFunctions*/) &&
+      !isOptionalPropertyDeclaration(valueDeclaration) &&
+      !(ast::isAccessExpression(node) && ast::isAccessExpression(node->expression())) &&
+      !isBlockScopedNameDeclaredBeforeUse(valueDeclaration, right) &&
+      !(ast::isMethodDeclaration(valueDeclaration) &&
+        core::hasFlag(getCombinedModifierFlagsCached(valueDeclaration), ast::ModifierFlags::Static)) &&
+      (core::getUseDefineForClassFields(compilerOptions_) || !isPropertyDeclaredInAncestorClass(prop))) {
+    diagnostic = error(right, diagnostics::Property_0_is_used_before_its_initialization, {declarationName});
+  } else if (ast::isClassDeclaration(valueDeclaration) && !ast::isTypeReferenceNode(node->parent) &&
+             !core::hasFlag(valueDeclaration->flags, ast::NodeFlags::Ambient) &&
+             !isBlockScopedNameDeclaredBeforeUse(valueDeclaration, right)) {
+    diagnostic = error(right, diagnostics::Class_0_used_before_its_declaration, {declarationName});
+  }
+  if (diagnostic != nullptr) {
+    diagnostic->addRelatedInfo(
+        newDiagnosticForNode(valueDeclaration, diagnostics::X_0_is_declared_here, {declarationName}));
+  }
+}
+
+bool Checker::isOptionalPropertyDeclaration(ast::Node* node) {
+  return ast::isPropertyDeclaration(node) && !ast::hasAccessorModifier(node) && node->postfixToken() != nullptr &&
+         node->postfixToken()->kind == ast::Kind::QuestionToken;
+}
+
+bool Checker::isPropertyDeclaredInAncestorClass(ast::Symbol* prop) {
+  // Go dereferences a nil parent here and panics (for example on `globalThis.x` in a static initializer).
+  TSPP_ASSERT(prop->parent() != nullptr, "isPropertyDeclaredInAncestorClass: property has no parent symbol");
+  if (core::hasFlag(prop->parent()->flags(), ast::SymbolFlags::Class)) {
+    if (auto baseTypes = getBaseTypes(getDeclaredTypeOfSymbol(prop->parent())); !baseTypes.empty()) {
+      ast::Symbol* superProperty = getPropertyOfType(baseTypes[0], prop->name());
+      return superProperty != nullptr && superProperty->valueDeclaration() != nullptr;
+    }
+  }
+  return false;
+}
+
+/**
+ * Check whether the requested property access is valid.
+ * Returns true if node is a valid property access, and false otherwise.
+ * @param node The node to be checked.
+ * @param isSuper True if the access is from `super.`.
+ * @param type The type of the object whose property is being accessed. (Not the type of the property.)
+ * @param prop The symbol for the property being accessed.
+ */
+bool Checker::checkPropertyAccessibility(ast::Node* node, bool isSuper, bool writing, Type* t, ast::Symbol* prop) {
+  return checkPropertyAccessibilityEx(node, isSuper, writing, t, prop, true /*reportError*/);
+}
+
+bool Checker::checkPropertyAccessibilityEx(ast::Node* node, bool isSuper, bool writing, Type* t, ast::Symbol* prop,
+                                           bool reportError) {
+  ast::Node* errorNode = nullptr;
+  if (reportError) {
+    switch (node->kind) {
+      case ast::Kind::PropertyAccessExpression:
+        errorNode = node->asPropertyAccessExpression()->name();
+        break;
+      case ast::Kind::QualifiedName:
+        errorNode = node->asQualifiedName()->right;
+        break;
+      case ast::Kind::ImportType:
+        errorNode = node;
+        break;
+      case ast::Kind::BindingElement:
+        recordNotPorted("getBindingElementPropertyName");
+        errorNode = node->name();
+        break;
+      default:
+        errorNode = node->name();
+        break;
+    }
+  }
+  return checkPropertyAccessibilityAtLocation(node, isSuper, writing, t, prop, errorNode);
+}
+
+/**
+ * Check whether the requested property can be accessed at the requested location.
+ * Returns true if node is a valid property access, and false otherwise.
+ * @param location The location node where we want to check if the property is accessible.
+ * @param isSuper True if the access is from `super.`.
+ * @param writing True if this is a write property access, false if it is a read property access.
+ * @param containingType The type of the object whose property is being accessed. (Not the type of the property.)
+ * @param prop The symbol for the property being accessed.
+ * @param errorNode The node where we should report an invalid property access error, or undefined if we should not
+ * report errors.
+ */
+bool Checker::checkPropertyAccessibilityAtLocation(ast::Node* location, bool isSuper, bool writing,
+                                                   Type* containingType, ast::Symbol* prop, ast::Node* errorNode) {
+  ast::ModifierFlags flags = getDeclarationModifierFlagsFromSymbolEx(prop, writing);
+  if (isSuper) {
+    // TS 1.0 spec (April 2014): 4.8.2
+    // - In a constructor, instance member function, instance member accessor, or
+    //   instance member variable initializer where this references a derived class instance,
+    //   a super property access is permitted and must specify a public instance member function of the base class.
+    // - In a static member function or static member accessor
+    //   where this references the constructor function object of a derived class,
+    //   a super property access is permitted and must specify a public static member function of the base class.
+    if (core::hasFlag(flags, ast::ModifierFlags::Abstract)) {
+      // A method cannot be accessed in a super property access if the method is abstract.
+      // This error could mask a private property access error. But, a member
+      // cannot simultaneously be private and abstract, so this will trigger an
+      // additional error elsewhere.
+      if (errorNode != nullptr) {
+        error(errorNode, diagnostics::Abstract_method_0_in_class_1_cannot_be_accessed_via_super_expression,
+              {symbolToString(prop), typeToString(getDeclaringClass(prop))});
+      }
+      return false;
+    }
+    // A class field cannot be accessed via super.* from a derived class.
+    // This is true for both [[Set]] (old) and [[Define]] (ES spec) semantics.
+    if (!core::hasFlag(flags, ast::ModifierFlags::Static) &&
+        std::ranges::any_of(prop->declarations(), isClassInstanceProperty)) {
+      if (errorNode != nullptr) {
+        error(errorNode,
+              diagnostics::Class_field_0_defined_by_the_parent_class_is_not_accessible_in_the_child_class_via_super,
+              {symbolToString(prop)});
+      }
+      return false;
+    }
+  }
+  // Referencing abstract properties within their own constructors is not allowed
+  if (core::hasFlag(flags, ast::ModifierFlags::Abstract) && symbolHasNonMethodDeclaration(prop) &&
+      (isThisProperty(location) || isThisInitializedObjectBindingExpression(location) ||
+       (ast::isObjectBindingPattern(location->parent) && isThisInitializedDeclaration(location->parent->parent)))) {
+    ast::Symbol* parentSymbol = getParentOfSymbol(prop);
+    if (parentSymbol != nullptr && core::hasFlag(parentSymbol->flags(), ast::SymbolFlags::Class) &&
+        isNodeUsedDuringClassInitialization(location)) {
+      if (errorNode != nullptr) {
+        error(errorNode, diagnostics::Abstract_property_0_in_class_1_cannot_be_accessed_in_the_constructor,
+              {symbolToString(prop), symbolToString(parentSymbol)});
+      }
+      return false;
+    }
+  }
+  // Public properties are otherwise accessible.
+  if (!core::hasFlag(flags, ast::ModifierFlags::NonPublicAccessibilityModifier)) {
+    return true;
+  }
+  // Property is known to be private or protected at this point
+  // Private property is accessible if the property is within the declaring class
+  if (core::hasFlag(flags, ast::ModifierFlags::Private)) {
+    ast::Node* declaringClassDeclaration = nullptr;
+    if (ast::Symbol* parent = getParentOfSymbol(prop); parent != nullptr) {
+      declaringClassDeclaration = ast::getClassLikeDeclarationOfSymbol(parent);
+    }
+    if (declaringClassDeclaration == nullptr || !isNodeWithinClass(location, declaringClassDeclaration)) {
+      if (errorNode != nullptr) {
+        Type* declaringClass = getDeclaringClass(prop);
+        error(errorNode, diagnostics::Property_0_is_private_and_only_accessible_within_class_1,
+              {symbolToString(prop), typeToString(declaringClass != nullptr ? declaringClass : containingType)});
+      }
+      return false;
+    }
+    return true;
+  }
+  // Property is known to be protected at this point
+  // All protected properties of a supertype are accessible in a super access
+  if (isSuper) {
+    return true;
+  }
+  // Find the first enclosing class that has the declaring classes of the protected constituents
+  // of the property as base classes
+  Type* enclosingClass = nullptr;
+  for (ast::Node* container = ast::getContainingClass(location); container != nullptr;
+       container = ast::getContainingClass(container)) {
+    Type* klass = getDeclaredTypeOfSymbol(getSymbolOfDeclaration(container));
+    if (isClassDerivedFromDeclaringClasses(klass, prop, writing)) {
+      enclosingClass = klass;
+      break;
+    }
+  }
+  // A protected property is accessible if the property is within the declaring class or classes derived from it
+  if (enclosingClass == nullptr) {
+    // allow PropertyAccessibility if context is in function with this parameter
+    // static member access is disallowed
+    Type* klass = getEnclosingClassFromThisParameter(location);
+    if (klass != nullptr && isClassDerivedFromDeclaringClasses(klass, prop, writing)) {
+      enclosingClass = klass;
+    }
+    if (core::hasFlag(flags, ast::ModifierFlags::Static) || enclosingClass == nullptr) {
+      if (errorNode != nullptr) {
+        Type* declaringClass = getDeclaringClass(prop);
+        error(errorNode, diagnostics::Property_0_is_protected_and_only_accessible_within_class_1_and_its_subclasses,
+              {symbolToString(prop), typeToString(declaringClass != nullptr ? declaringClass : containingType)});
+      }
+      return false;
+    }
+  }
+  // No further restrictions for static properties
+  if (core::hasFlag(flags, ast::ModifierFlags::Static)) {
+    return true;
+  }
+  if (core::hasFlag(containingType->flags, TypeFlags::TypeParameter)) {
+    // get the original type -- represented as the type constraint of the 'this' type
+    if (containingType->asTypeParameter()->isThisType) {
+      containingType = getConstraintOfTypeParameter(containingType);
+    } else {
+      recordNotPorted("getBaseConstraintOfType");
+      return true;
+    }
+  }
+  if (containingType == nullptr || !hasBaseType(containingType, enclosingClass)) {
+    if (errorNode != nullptr && containingType != nullptr) {
+      error(
+          errorNode,
+          diagnostics::
+              Property_0_is_protected_and_only_accessible_through_an_instance_of_class_1_This_is_an_instance_of_class_2,
+          {symbolToString(prop), typeToString(enclosingClass), typeToString(containingType)});
+    }
+    return false;
+  }
+  return true;
+}
+
+Type* Checker::getConstraintOfTypeParameter(Type* typeParameter) {
+  if (hasNonCircularBaseConstraint(typeParameter)) {
+    return getConstraintFromTypeParameter(typeParameter);
+  }
+  return nullptr;
+}
+
+bool Checker::hasNonCircularBaseConstraint(Type* t) {
+  std::vector<BaseConstraintFrame> stack;
+  return getResolvedBaseConstraint(t, stack) != circularConstraintType_;
+}
+
+// This is a worker function. Use getConstraintOfTypeParameter which guards against circular constraints
+Type* Checker::getConstraintFromTypeParameter(Type* t) {
+  if (!core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+    return nullptr;
+  }
+  TypeParameter* tp = t->asTypeParameter();
+  if (tp->constraint == nullptr) {
+    Type* constraint = nullptr;
+    if (tp->target != nullptr) {
+      constraint = instantiateType(getConstraintOfTypeParameter(tp->target), tp->mapper);
+    } else {
+      ast::Node* constraintDeclaration = getConstraintDeclaration(t);
+      if (constraintDeclaration != nullptr) {
+        constraint = getTypeFromTypeNode(constraintDeclaration);
+        if (core::hasFlag(constraint->flags, TypeFlags::Any) && !isErrorType(constraint)) {
+          // use stringNumberSymbolType as the base constraint for mapped type key constraints (unknown isn;t
+          // assignable to that, but `any` was), use unknown otherwise
+          if (ast::isMappedTypeNode(constraintDeclaration->parent->parent)) {
+            constraint = stringNumberSymbolType_;
+          } else {
+            constraint = unknownType_;
+          }
+        }
+      } else {
+        constraint = getInferredTypeParameterConstraint(t, false);
+      }
+    }
+    if (constraint == nullptr) {
+      constraint = noConstraintType_;
+    }
+    tp->constraint = constraint;
+  }
+  if (tp->constraint != noConstraintType_) {
+    return tp->constraint;
+  }
+  return nullptr;
+}
+
+Type* Checker::getInferredTypeParameterConstraint(Type* t, bool /*omitTypeReferences*/) {
+  if (t->symbol != nullptr) {
+    for (ast::Node* declaration : t->symbol->declarations()) {
+      if (ast::isInferTypeNode(declaration->parent)) {
+        recordNotPorted("getInferredTypeParameterConstraint");
+        break;
+      }
+    }
+  }
+  return nullptr;
+}
+
+bool Checker::symbolHasNonMethodDeclaration(ast::Symbol* symbol) {
+  return forEachProperty(symbol,
+                         [](ast::Symbol* prop) { return !core::hasFlag(prop->flags(), ast::SymbolFlags::Method); });
+}
+
+bool Checker::isNodeUsedDuringClassInitialization(ast::Node* node) {
+  return ast::findAncestorOrQuit(node, [](ast::Node* element) {
+           if ((ast::isConstructorDeclaration(element) && ast::nodeIsPresent(element->body())) ||
+               ast::isPropertyDeclaration(element)) {
+             return ast::FindAncestorResult::True;
+           }
+           if (ast::isClassLike(element) || ast::isFunctionLikeDeclaration(element)) {
+             return ast::FindAncestorResult::Quit;
+           }
+           return ast::FindAncestorResult::False;
+         }) != nullptr;
+}
+
+bool Checker::isNodeWithinClass(ast::Node* node, ast::Node* classDeclaration) {
+  return forEachEnclosingClass(node, [&](ast::Node* n) { return n == classDeclaration; });
+}
+
+bool Checker::forEachEnclosingClass(ast::Node* node, const std::function<bool(ast::Node*)>& callback) {
+  for (ast::Node* containingClass = ast::getContainingClass(node); containingClass != nullptr;
+       containingClass = ast::getContainingClass(containingClass)) {
+    if (callback(containingClass)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+Type* Checker::getDeclaringClass(ast::Symbol* prop) {
+  if (prop->parent() != nullptr && core::hasFlag(prop->parent()->flags(), ast::SymbolFlags::Class)) {
+    return getDeclaredTypeOfSymbol(getParentOfSymbol(prop));
+  }
+  return nullptr;
+}
+
+bool Checker::isClassDerivedFromDeclaringClasses(Type* checkClass, ast::Symbol* prop, bool writing) {
+  return !forEachProperty(prop, [&](ast::Symbol* p) {
+    if (core::hasFlag(getDeclarationModifierFlagsFromSymbolEx(p, writing), ast::ModifierFlags::Protected)) {
+      return !hasBaseType(checkClass, getDeclaringClass(p));
+    }
+    return false;
+  });
+}
+
+Type* Checker::getEnclosingClassFromThisParameter(ast::Node* node) {
+  // 'this' type for a node comes from, in priority order...
+  // 1. The type of a syntactic 'this' parameter in the enclosing function scope
+  ast::Node* thisParameter = getThisParameterFromNodeContext(node);
+  Type* thisType = nullptr;
+  if (thisParameter != nullptr && thisParameter->type() != nullptr) {
+    thisType = getTypeFromTypeNode(thisParameter->type());
+  }
+  if (thisType != nullptr) {
+    // 2. The constraint of a type parameter used for an explicit 'this' parameter
+    if (core::hasFlag(thisType->flags, TypeFlags::TypeParameter)) {
+      thisType = getConstraintOfTypeParameter(thisType);
+    }
+  } else {
+    // 3. The 'this' parameter of a contextual type
+    ast::Node* thisContainer =
+        ast::getThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
+    if (thisContainer != nullptr && ast::isFunctionLike(thisContainer)) {
+      thisType = getContextualThisParameterType(thisContainer);
+    }
+  }
+  if (thisType != nullptr &&
+      core::hasFlag(thisType->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) {
+    return getTargetType(thisType);
+  }
+  return nullptr;
+}
+
+ast::Node* getThisParameterFromNodeContext(ast::Node* node) {
+  ast::Node* thisContainer =
+      ast::getThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
+  if (thisContainer != nullptr && ast::isFunctionLike(thisContainer)) {
+    return ast::getThisParameter(thisContainer);
+  }
+  return nullptr;
+}
+
+bool Checker::forEachProperty(ast::Symbol* prop, const std::function<bool(ast::Symbol*)>& callback) {
+  if (!core::hasFlag(prop->checkFlags(), ast::CheckFlags::Synthetic)) {
+    return callback(prop);
+  }
+  recordNotPorted("forEachProperty:synthetic");
+  return false;
+}
+
+bool Checker::isThisPropertyAccessInConstructor(ast::Node* node, ast::Symbol* prop) {
+  ast::Node* constructor = nullptr;
+  if (prop->valueDeclaration() != nullptr && ast::isBinaryExpression(prop->valueDeclaration())) {
+    recordNotPorted("isConstructorDeclaredThisProperty");
+    return false;
+  }
+  if (isThisProperty(node) && isAutoTypedProperty(prop)) {
+    constructor = getDeclaringConstructor(prop);
+  }
+  return ast::getThisContainer(node, true /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/) ==
+         constructor;
+}
+
+bool Checker::isAutoTypedProperty(ast::Symbol* symbol) {
+  // A property is auto-typed when its declaration has no type annotation or initializer and we're in
+  // noImplicitAny mode or a .js file.
+  ast::Node* declaration = symbol->valueDeclaration();
+  return declaration != nullptr && ast::isPropertyDeclaration(declaration) && declaration->type() == nullptr &&
+         declaration->initializer() == nullptr && noImplicitAny_;
+}
+
+ast::Node* Checker::getDeclaringConstructor(ast::Symbol* symbol) {
+  for (ast::Node* declaration : symbol->declarations()) {
+    ast::Node* container =
+        ast::getThisContainer(declaration, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
+    if (container != nullptr && ast::isConstructorDeclaration(container)) {
+      return container;
+    }
+  }
+  return nullptr;
+}
+
+void Checker::markPropertyAsReferenced(ast::Symbol* prop, ast::Node* nodeForCheckWriteOnly, bool isSelfTypeAccess) {
+  if (!core::hasFlag(prop->flags(), ast::SymbolFlags::ClassMember) || prop->valueDeclaration() == nullptr) {
+    return;
+  }
+  bool hasPrivateModifier = ast::hasSyntacticModifier(prop->valueDeclaration(), ast::ModifierFlags::Private);
+  bool hasPrivateIdentifier =
+      prop->valueDeclaration()->name() != nullptr && ast::isPrivateIdentifier(prop->valueDeclaration()->name());
+  if (!hasPrivateModifier && !hasPrivateIdentifier) {
+    return;
+  }
+  if (nodeForCheckWriteOnly != nullptr && ast::isWriteOnlyAccess(nodeForCheckWriteOnly) &&
+      !core::hasFlag(prop->flags(), ast::SymbolFlags::SetAccessor)) {
+    return;
+  }
+  if (isSelfTypeAccess) {
+    // Find any FunctionLikeDeclaration because those create a new 'this' binding. But this should only matter for
+    // methods (or getters/setters).
+    ast::Node* containingMethod =
+        ast::findAncestor(nodeForCheckWriteOnly, [](ast::Node* n) { return ast::isFunctionLikeDeclaration(n); });
+    if (containingMethod != nullptr && containingMethod->declarationData() != nullptr &&
+        containingMethod->declarationData()->symbol == prop) {
+      return;
+    }
+  }
+  ast::Symbol* target = prop;
+  if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated)) {
+    target = valueSymbolLinks_.get(prop)->target;
+  }
+  symbolReferenceLinks_.get(target)->referenceKinds |= ast::SymbolFlags::All;
+}
+
+bool Checker::isSelfTypeAccess(ast::Node* name, ast::Symbol* parent) {
+  return name->kind == ast::Kind::ThisKeyword || (parent != nullptr && ast::isEntityNameExpression(name) &&
+                                                  parent == getResolvedSymbol(ast::getFirstIdentifier(name)));
 }
 
 Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop, Type* propType,
@@ -2151,50 +2603,94 @@ void Checker::reportNonexistentProperty(ast::Node* propNode, Type* containingTyp
     return;
   }
   links->flags |= NodeCheckFlags::TypeChecked;
-  ast::DiagnosticPtr child;
+  ast::DiagnosticPtr diagnostic;
   if (!ast::isPrivateIdentifier(propNode) && core::hasFlag(containingType->flags, TypeFlags::Union) &&
       !core::hasFlag(containingType->flags, TypeFlags::Primitive)) {
     for (Type* subtype : containingType->types()) {
       if (getPropertyOfType(subtype, propNode->text()) == nullptr &&
           getApplicableIndexInfoForName(subtype, propNode->text()) == nullptr) {
-        child = newDiagnosticForNode(propNode, diagnostics::Property_0_does_not_exist_on_type_1,
-                                     {scanner::declarationNameToString(propNode), typeToString(subtype)});
+        diagnostic = newDiagnosticChainForNode(diagnostic, propNode, diagnostics::Property_0_does_not_exist_on_type_1,
+                                               {scanner::declarationNameToString(propNode), typeToString(subtype)});
         break;
       }
     }
   }
-  std::string missingProperty = scanner::declarationNameToString(propNode);
-  std::string container = typeToString(containingType);
-  std::string_view libSuggestion = getSuggestedLibForNonExistentProperty(missingProperty, containingType);
-  ast::DiagnosticPtr diagnostic;
-  if (!libSuggestion.empty()) {
-    diagnostic = newDiagnosticForNode(
-        propNode,
-        diagnostics::
-            Property_0_does_not_exist_on_type_1_Do_you_need_to_change_your_target_library_Try_changing_the_lib_compiler_option_to_2_or_later,
-        {missingProperty, container, std::string(libSuggestion)});
+  if (typeHasStaticProperty(propNode->text(), containingType)) {
+    std::string propName = scanner::declarationNameToString(propNode);
+    std::string typeName = typeToString(containingType);
+    diagnostic = newDiagnosticChainForNode(
+        diagnostic, propNode,
+        diagnostics::Property_0_does_not_exist_on_type_1_Did_you_mean_to_access_the_static_member_2_instead,
+        {propName, typeName, typeName + "." + propName});
   } else {
-    ast::Symbol* suggestion = getSuggestedSymbolForNonexistentProperty(propNode, containingType);
-    if (suggestion != nullptr) {
-      std::string suggestedName(ast::symbolName(suggestion));
-      const diagnostics::Message& msg = isUncheckedJS ? diagnostics::Property_0_may_not_exist_on_type_1_Did_you_mean_2
-                                                      : diagnostics::Property_0_does_not_exist_on_type_1_Did_you_mean_2;
-      diagnostic = newDiagnosticForNode(propNode, msg, {missingProperty, container, suggestedName});
-      if (suggestion->valueDeclaration() != nullptr) {
-        diagnostic->addRelatedInfo(
-            newDiagnosticForNode(suggestion->valueDeclaration(), diagnostics::X_0_is_declared_here, {suggestedName}));
-      }
-    } else {
-      diagnostic = newDiagnosticForNode(propNode, diagnostics::Property_0_does_not_exist_on_type_1,
-                                        {missingProperty, container});
+    Type* promisedType = nullptr;
+    if (!isTypeAny(containingType) && getPropertyOfType(containingType, "then") != nullptr) {
+      // Go GetPromisedTypeOfPromise; a type without `then` has no promised type.
+      recordNotPorted("getPromisedTypeOfPromise");
     }
-  }
-  if (child != nullptr) {
-    diagnostic->addMessageChain(std::move(child));
+    if (promisedType != nullptr) {
+      // Go chains "Property does not exist" with a "Did you forget to use 'await'?" related information here.
+    } else {
+      std::string missingProperty = scanner::declarationNameToString(propNode);
+      std::string container = typeToString(containingType);
+      std::string_view libSuggestion = getSuggestedLibForNonExistentProperty(missingProperty, containingType);
+      if (!libSuggestion.empty()) {
+        diagnostic = newDiagnosticChainForNode(
+            diagnostic, propNode,
+            diagnostics::
+                Property_0_does_not_exist_on_type_1_Do_you_need_to_change_your_target_library_Try_changing_the_lib_compiler_option_to_2_or_later,
+            {missingProperty, container, std::string(libSuggestion)});
+      } else {
+        ast::Symbol* suggestion = getSuggestedSymbolForNonexistentProperty(propNode, containingType);
+        if (suggestion != nullptr) {
+          std::string suggestedName(ast::symbolName(suggestion));
+          const diagnostics::Message& message = isUncheckedJS
+                                                    ? diagnostics::Property_0_may_not_exist_on_type_1_Did_you_mean_2
+                                                    : diagnostics::Property_0_does_not_exist_on_type_1_Did_you_mean_2;
+          diagnostic =
+              newDiagnosticChainForNode(diagnostic, propNode, message, {missingProperty, container, suggestedName});
+          if (suggestion->valueDeclaration() != nullptr) {
+            diagnostic->addRelatedInfo(newDiagnosticForNode(suggestion->valueDeclaration(),
+                                                            diagnostics::X_0_is_declared_here, {suggestedName}));
+          }
+        } else {
+          diagnostic = elaborateNeverIntersection(diagnostic, propNode, containingType);
+          const diagnostics::Message& message =
+              containerSeemsToBeEmptyDomElement(containingType)
+                  ? diagnostics::Property_0_does_not_exist_on_type_1_Try_changing_the_lib_compiler_option_to_include_dom
+                  : diagnostics::Property_0_does_not_exist_on_type_1;
+          diagnostic = newDiagnosticChainForNode(diagnostic, propNode, message, {missingProperty, container});
+        }
+      }
+    }
   }
   bool isError =
       !isUncheckedJS || diagnostic->code() != diagnostics::Property_0_may_not_exist_on_type_1_Did_you_mean_2.code;
   addErrorOrSuggestion(isError, std::move(diagnostic));
+}
+
+bool Checker::typeHasStaticProperty(std::string_view propName, Type* containingType) {
+  if (containingType->symbol != nullptr) {
+    ast::Symbol* prop = getPropertyOfType(getTypeOfSymbol(containingType->symbol), propName);
+    return prop != nullptr && prop->valueDeclaration() != nullptr && ast::isStatic(prop->valueDeclaration());
+  }
+  return false;
+}
+
+bool Checker::containerSeemsToBeEmptyDomElement(Type* containingType) {
+  bool hasDomLib = std::ranges::find(compilerOptions_.lib, "lib.dom.d.ts") != compilerOptions_.lib.end();
+  auto hasCommonDomTypeName = [](Type* t) {
+    if (t->symbol == nullptr) {
+      return false;
+    }
+    std::string_view name = t->symbol->name();
+    return name == "EventTarget" || name == "Node" || name == "Element" ||
+           (name.starts_with("HTML") && name.ends_with("Element"));
+  };
+  bool everyDom = core::hasFlag(containingType->flags, TypeFlags::UnionOrIntersection)
+                      ? std::ranges::all_of(containingType->types(), hasCommonDomTypeName)
+                      : hasCommonDomTypeName(containingType);
+  return !hasDomLib && everyDom && isEmptyObjectType(containingType);
 }
 
 std::string_view Checker::getSuggestedLibForNonExistentProperty(std::string_view missingProperty,
@@ -2342,7 +2838,15 @@ void Checker::checkCollisionsForDeclarationName(ast::Node* node, ast::Node* name
   }
   checkCollisionWithRequireExportsInGeneratedCode(node, name);
   checkCollisionWithGlobalObjectInGeneratedCode(node, name);
-  if (ast::isEnumDeclaration(node)) {
+  checkCollisionWithGlobalPromiseInGeneratedCode(node, name);
+  recordPotentialCollisionWithWeakMapSetInGeneratedCode(node, name);
+  recordPotentialCollisionWithReflectInGeneratedCode(node, name);
+  if (ast::isClassLike(node)) {
+    checkTypeNameIsReserved(name, diagnostics::Class_name_cannot_be_0);
+    if (!core::hasFlag(node->flags, ast::NodeFlags::Ambient)) {
+      checkClassNameCollisionWithObject(name);
+    }
+  } else if (ast::isEnumDeclaration(node)) {
     checkTypeNameIsReserved(name, diagnostics::Enum_name_cannot_be_0);
   }
 }
@@ -2384,6 +2888,29 @@ void Checker::checkCollisionWithGlobalObjectInGeneratedCode(ast::Node* node, ast
   }
 }
 
+void Checker::checkCollisionWithGlobalPromiseInGeneratedCode(ast::Node* node, ast::Node* name) {
+  if (name == nullptr || languageVersion_ >= core::ScriptTarget::ES2017 ||
+      !needCollisionCheckForIdentifier(node, name, "Promise")) {
+    return;
+  }
+  // Uninstantiated modules shouldn't do this check
+  if (ast::isModuleDeclaration(node) && ast::getModuleInstanceState(node) != ast::ModuleInstanceState::Instantiated) {
+    return;
+  }
+  // In case of variable declaration, node.parent is variable statement so look at the variable statement's parent
+  ast::Node* parent = getDeclarationContainer(node);
+  if (ast::isSourceFile(parent) && ast::isExternalOrCommonJSModule(parent->asSourceFile()) &&
+      core::hasFlag(parent->flags, ast::NodeFlags::HasAsyncFunctions)) {
+    // If the declaration happens to be in external module, report error that Promise is a reserved identifier.
+    std::string declName = scanner::declarationNameToString(name);
+    errorSkippedOnNoEmit(
+        name,
+        diagnostics::
+            Duplicate_identifier_0_Compiler_reserves_name_1_in_top_level_scope_of_a_module_containing_async_functions,
+        {declName, declName});
+  }
+}
+
 bool Checker::needCollisionCheckForIdentifier(ast::Node* node, ast::Node* identifier, std::string_view name) {
   if (identifier != nullptr && identifier->text() != name) {
     return false;
@@ -2414,6 +2941,87 @@ bool Checker::needCollisionCheckForIdentifier(ast::Node* node, ast::Node* identi
     return false;
   }
   return true;
+}
+
+void Checker::setNodeLinksForPrivateIdentifierScope(ast::Node* node) {
+  if (ast::Node* name = node->name(); name != nullptr && ast::isPrivateIdentifier(name)) {
+    if (languageVersion_ < languageFeatureMinimumTarget.privateNamesAndClassStaticBlocks ||
+        languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators ||
+        !core::getUseDefineForClassFields(compilerOptions_)) {
+      for (ast::Node* lexicalScope = ast::getEnclosingBlockScopeContainer(node); lexicalScope != nullptr;
+           lexicalScope = ast::getEnclosingBlockScopeContainer(lexicalScope)) {
+        nodeLinks_.get(lexicalScope)->flags |= NodeCheckFlags::ContainsClassWithPrivateIdentifiers;
+      }
+    }
+  }
+}
+
+void Checker::recordPotentialCollisionWithWeakMapSetInGeneratedCode(ast::Node* node, ast::Node* name) {
+  if (languageVersion_ <= core::ScriptTarget::ES2021 && (needCollisionCheckForIdentifier(node, name, "WeakMap") ||
+                                                         needCollisionCheckForIdentifier(node, name, "WeakSet"))) {
+    deferredDiagnosticCallbacks_.emplace_back([this, node] { checkWeakMapSetCollision(node); });
+  }
+}
+
+void Checker::checkWeakMapSetCollision(ast::Node* node) {
+  ast::Node* enclosingBlockScope = ast::getEnclosingBlockScopeContainer(node);
+  if (core::hasFlag(nodeLinks_.get(enclosingBlockScope)->flags, NodeCheckFlags::ContainsClassWithPrivateIdentifiers)) {
+    ast::Node* name = node->name();
+    if (name != nullptr && ast::isIdentifier(name)) {
+      errorSkippedOnNoEmit(node, diagnostics::Compiler_reserves_name_0_when_emitting_private_identifier_downlevel,
+                           {std::string(name->text())});
+    }
+  }
+}
+
+void Checker::recordPotentialCollisionWithReflectInGeneratedCode(ast::Node* node, ast::Node* name) {
+  if (name != nullptr && languageVersion_ <= core::ScriptTarget::ES2021 &&
+      needCollisionCheckForIdentifier(node, name, "Reflect")) {
+    deferredDiagnosticCallbacks_.emplace_back([this, node] { checkReflectCollision(node); });
+  }
+}
+
+void Checker::checkReflectCollision(ast::Node* node) {
+  bool hasCollision = false;
+  if (ast::isClassExpression(node)) {
+    // ClassExpression names don't contribute to their containers, but do matter for any of their block-scoped
+    // members.
+    for (ast::Node* member : node->members()) {
+      if (core::hasFlag(nodeLinks_.get(member)->flags, NodeCheckFlags::ContainsSuperPropertyInStaticInitializer)) {
+        hasCollision = true;
+        break;
+      }
+    }
+  } else if (ast::isFunctionExpression(node)) {
+    // FunctionExpression names don't contribute to their containers, but do matter for their contents
+    if (core::hasFlag(nodeLinks_.get(node)->flags, NodeCheckFlags::ContainsSuperPropertyInStaticInitializer)) {
+      hasCollision = true;
+    }
+  } else {
+    ast::Node* container = ast::getEnclosingBlockScopeContainer(node);
+    if (container != nullptr &&
+        core::hasFlag(nodeLinks_.get(container)->flags, NodeCheckFlags::ContainsSuperPropertyInStaticInitializer)) {
+      hasCollision = true;
+    }
+  }
+  if (hasCollision) {
+    ast::Node* name = node->name();
+    if (name != nullptr && ast::isIdentifier(name)) {
+      errorSkippedOnNoEmit(
+          node,
+          diagnostics::
+              Duplicate_identifier_0_Compiler_reserves_name_1_when_emitting_super_references_in_static_initializers,
+          {scanner::declarationNameToString(name), "Reflect"});
+    }
+  }
+}
+
+void Checker::checkClassNameCollisionWithObject(ast::Node* name) {
+  if (name->text() == "Object" &&
+      program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(name)) < core::ModuleKind::ES2015) {
+    error(name, diagnostics::Class_name_cannot_be_Object_when_targeting_ES5_and_above_with_module_0,
+          {core::toString(moduleKind_)});
+  }
 }
 
 Type* Checker::checkTypeOfExpression(ast::Node* node) {
@@ -2567,8 +3175,7 @@ Type* Checker::checkExpressionWithTypeArguments(ast::Node* node) {
   } else {
     ast::Node* exprName = node->asTypeQueryNode()->exprName;
     if (ast::isThisIdentifier(exprName)) {
-      recordNotPorted("checkThisExpression");
-      exprType = anyType_;
+      exprType = checkThisExpression(exprName);
     } else {
       exprType = checkExpression(exprName);
     }
@@ -2591,6 +3198,222 @@ Type* Checker::checkSatisfiesExpression(ast::Node* node) {
   checkTypeAssignableToAndOptionallyElaborate(exprType, targetType, node, node->expression(),
                                               &diagnostics::Type_0_does_not_satisfy_the_expected_type_1, nullptr);
   return exprType;
+}
+
+Type* Checker::getContextualThisParameterType(ast::Node* fn) {
+  if (ast::isArrowFunction(fn)) {
+    return nullptr;
+  }
+  if (isContextSensitiveFunctionOrObjectLiteralMethod(fn)) {
+    Signature* contextualSignature = getContextualSignature(fn);
+    if (contextualSignature != nullptr) {
+      if (ast::Symbol* thisParameter = contextualSignature->thisParameter(); thisParameter != nullptr) {
+        return getTypeOfSymbol(thisParameter);
+      }
+    }
+  }
+  bool inJs = ast::isInJSFile(fn);
+  if (noImplicitThis_ || inJs) {
+    ast::Node* containingLiteral = getContainingObjectLiteral(fn);
+    if (containingLiteral != nullptr) {
+      // We have an object literal method. Check if the containing object literal has a contextual type
+      // that includes a ThisType<T>. If so, T is the contextual type for 'this'. We continue looking in
+      // any directly enclosing object literals.
+      Type* contextualType = getApparentTypeOfContextualType(containingLiteral, ContextFlags::None);
+      Type* thisType = getThisTypeOfObjectLiteralFromContextualType(containingLiteral, contextualType);
+      if (thisType != nullptr) {
+        recordNotPorted("getContextualThisParameterType:inferenceContext");
+        return thisType;
+      }
+      // There was no contextual ThisType<T> for the containing object literal, so the contextual type
+      // for 'this' is the non-null form of the contextual type for the containing object literal or
+      // the type of the object literal itself.
+      if (contextualType != nullptr) {
+        thisType = getNonNullableType(contextualType);
+      } else {
+        thisType = checkExpressionCached(containingLiteral);
+      }
+      return getWidenedType(thisType);
+    }
+    // In an assignment of the form 'obj.xxx = function(...)' or 'obj[xxx] = function(...)', the
+    // contextual type for 'this' is 'obj'.
+    ast::Node* parent = ast::walkUpParenthesizedExpressions(fn->parent);
+    if (ast::isAssignmentExpression(parent, false)) {
+      ast::Node* target = parent->asBinaryExpression()->left;
+      if (ast::isAccessExpression(target)) {
+        ast::Node* expression = target->expression();
+        // Don't contextually type `this` as `exports` in `exports.Point = function(x, y) { this.x = x; this.y = y; }`
+        if (inJs && ast::isIdentifier(expression)) {
+          ast::SourceFile* sourceFile = ast::getSourceFileOfNode(parent);
+          if (sourceFile->commonJSModuleIndicator != nullptr &&
+              core::hasFlag(getResolvedSymbol(expression)->flags(), ast::SymbolFlags::ModuleExports)) {
+            return nullptr;
+          }
+        }
+        return getWidenedType(checkExpressionCached(expression));
+      }
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::checkThisExpression(ast::Node* node) {
+  // Stop at the first arrow function so that we can
+  // tell whether 'this' needs to be captured.
+  ast::Node* container =
+      ast::getThisContainer(node, true /*includeArrowFunctions*/, true /*includeClassComputedPropertyName*/);
+  bool capturedByArrowFunction = false;
+  bool thisInComputedPropertyName = false;
+  if (ast::isConstructorDeclaration(container)) {
+    checkThisBeforeSuper(
+        node, container,
+        diagnostics::X_super_must_be_called_before_accessing_this_in_the_constructor_of_a_derived_class);
+  }
+  for (;;) {
+    // Now skip arrow functions to get the "real" owner of 'this'.
+    if (ast::isArrowFunction(container)) {
+      container = ast::getThisContainer(container, false /*includeArrowFunctions*/, !thisInComputedPropertyName);
+      capturedByArrowFunction = true;
+    }
+    if (ast::isComputedPropertyName(container)) {
+      container =
+          ast::getThisContainer(container, !capturedByArrowFunction, false /*includeClassComputedPropertyName*/);
+      thisInComputedPropertyName = true;
+      continue;
+    }
+    break;
+  }
+  checkThisInStaticClassFieldInitializerInDecoratedClass(node, container);
+  if (thisInComputedPropertyName) {
+    error(node, diagnostics::X_this_cannot_be_referenced_in_a_computed_property_name);
+  } else {
+    switch (container->kind) {
+      case ast::Kind::ModuleDeclaration:
+        error(node, diagnostics::X_this_cannot_be_referenced_in_a_module_or_namespace_body);
+        // do not return here so in case if lexical this is captured - it will be reflected in flags on NodeLinks
+        break;
+      case ast::Kind::EnumDeclaration:
+        error(node, diagnostics::X_this_cannot_be_referenced_in_current_location);
+        // do not return here so in case if lexical this is captured - it will be reflected in flags on NodeLinks
+        break;
+      default:
+        break;
+    }
+  }
+  Type* t = tryGetThisTypeAtEx(node, true /*includeGlobalThis*/, container);
+  if (noImplicitThis_) {
+    Type* globalThisType = getTypeOfSymbol(globalThisSymbol_);
+    if (t == globalThisType && capturedByArrowFunction) {
+      error(node, diagnostics::The_containing_arrow_function_captures_the_global_value_of_this);
+    } else if (t == nullptr) {
+      // With noImplicitThis, functions may not reference 'this' if it has type 'any'
+      ast::DiagnosticPtr diag =
+          error(node, diagnostics::X_this_implicitly_has_type_any_because_it_does_not_have_a_type_annotation);
+      if (!ast::isSourceFile(container)) {
+        Type* outsideThis = tryGetThisTypeAt(container);
+        if (outsideThis != nullptr && outsideThis != globalThisType) {
+          diag->addRelatedInfo(
+              newDiagnosticForNode(container, diagnostics::An_outer_value_of_this_is_shadowed_by_this_container, {}));
+        }
+      }
+    }
+  }
+  if (t == nullptr) {
+    return anyType_;
+  }
+  return t;
+}
+
+Type* Checker::tryGetThisTypeAt(ast::Node* node) {
+  return tryGetThisTypeAtEx(node, true /*includeGlobalThis*/, nullptr /*container*/);
+}
+
+Type* Checker::tryGetThisTypeAtEx(ast::Node* node, bool includeGlobalThis, ast::Node* container) {
+  if (container == nullptr) {
+    container =
+        ast::getThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
+  }
+  if (ast::isFunctionLike(container) &&
+      (!isInParameterInitializerBeforeContainingFunction(node) || ast::getThisParameter(container) != nullptr)) {
+    Signature* sig = getSignatureOfFullSignatureType(container);
+    if (sig == nullptr) {
+      sig = getSignatureFromDeclaration(container);
+    }
+    Type* thisType = getThisTypeOfSignature(sig);
+    // Note: a parameter initializer should refer to class-this unless function-this is explicitly annotated.
+    // If this is a function in a JS file, it might be a class method.
+    if (thisType == nullptr) {
+      thisType = getContextualThisParameterType(container);
+    }
+    if (thisType != nullptr) {
+      return getFlowTypeOfReference(node, thisType);
+    }
+  }
+  if (container->parent != nullptr && ast::isClassLike(container->parent)) {
+    ast::Symbol* symbol = getSymbolOfDeclaration(container->parent);
+    Type* t = ast::isStatic(container) ? getTypeOfSymbol(symbol)
+                                       : getDeclaredTypeOfSymbol(symbol)->asInterfaceType()->thisType;
+    return getFlowTypeOfReference(node, t);
+  }
+  if (ast::isSourceFile(container)) {
+    // look up in the source file's locals or exports
+    if (container->asSourceFile()->externalModuleIndicator != nullptr) {
+      // TODO: Maybe issue a better error than 'object is possibly undefined'
+      return undefinedType_;
+    }
+    if (includeGlobalThis) {
+      return getTypeOfSymbol(globalThisSymbol_);
+    }
+  }
+  return nullptr;
+}
+
+bool Checker::isInParameterInitializerBeforeContainingFunction(ast::Node* node) {
+  bool inBindingInitializer = false;
+  while (node->parent != nullptr && !ast::isFunctionLike(node->parent)) {
+    if (ast::isParameterDeclaration(node->parent)) {
+      if (inBindingInitializer || node->parent->initializer() == node) {
+        return true;
+      }
+    }
+    if (ast::isBindingElement(node->parent) && node->parent->initializer() == node) {
+      inBindingInitializer = true;
+    }
+    node = node->parent;
+  }
+  return false;
+}
+
+void Checker::checkThisInStaticClassFieldInitializerInDecoratedClass(ast::Node* thisExpression, ast::Node* container) {
+  if (ast::isPropertyDeclaration(container) && ast::hasStaticModifier(container) && legacyDecorators_) {
+    ast::Node* initializer = container->initializer();
+    if (initializer != nullptr && initializer->loc.containsInclusive(thisExpression->pos()) &&
+        ast::hasSyntacticModifier(container->parent, ast::ModifierFlags::Decorator)) {
+      error(thisExpression, diagnostics::Cannot_use_this_in_a_static_property_initializer_of_a_decorated_class);
+    }
+  }
+}
+
+void Checker::checkThisBeforeSuper(ast::Node* node, ast::Node* container,
+                                   const diagnostics::Message& diagnosticMessage) {
+  ast::Node* containingClassDecl = container->parent;
+  ast::Node* baseTypeNode = ast::getClassExtendsHeritageElement(containingClassDecl);
+  // If a containing class does not have extends clause or the class extends null
+  // skip checking whether super statement is called before "this" accessing.
+  if (baseTypeNode != nullptr && !classDeclarationExtendsNull(containingClassDecl)) {
+    if (node->flowNodeData() != nullptr && !isPostSuperFlowNode(node->flowNodeData()->flowNode, false)) {
+      error(node, diagnosticMessage);
+    }
+  }
+}
+
+// Check if the given class-declaration extends null then return true.
+// Otherwise, return false
+bool Checker::classDeclarationExtendsNull(ast::Node* classDecl) {
+  ast::Symbol* classSymbol = getSymbolOfDeclaration(classDecl);
+  Type* classInstanceType = getDeclaredTypeOfSymbol(classSymbol);
+  Type* baseConstructorType = getBaseConstructorTypeOfClass(classInstanceType);
+  return baseConstructorType == nullWideningType_;
 }
 
 Type* Checker::checkAssertion(ast::Node* node, CheckMode checkMode) {
@@ -2680,15 +3503,14 @@ bool Checker::isValidConstAssertionArgument(ast::Node* node) {
 
 Type* Checker::checkIdentifier(ast::Node* node, CheckMode /*checkMode*/) {
   if (ast::isThisInTypeQuery(node)) {
-    recordNotPorted("checkThisExpression");
-    return anyType_;
+    return checkThisExpression(node);
   }
   ast::Symbol* symbol = getResolvedSymbol(node);
   if (symbol == unknownSymbol_) {
     return errorType_;
   }
   if (symbol == argumentsSymbol_) {
-    if (isInPropertyInitializerOrClassStaticBlock(node)) {
+    if (isInPropertyInitializerOrClassStaticBlock(node, true /*ignoreArrowFunctions*/)) {
       error(
           node,
           diagnostics::X_arguments_cannot_be_referenced_in_property_initializers_or_class_static_initialization_blocks);

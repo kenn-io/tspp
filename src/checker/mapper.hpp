@@ -99,6 +99,8 @@ inline const T* castTypeMapper(const TypeMapper* m, TypeMapperKind kind) {
   return static_cast<const T*>(m);
 }
 
+// Go newTypeMapper: a simple mapper for one source, an array mapper otherwise.
+TypeMapper* newTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets);
 TypeMapper* newSimpleTypeMapper(core::Arena& arena, Type* source, Type* target);
 TypeMapper* newArrayTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets);
 TypeMapper* newArrayToSingleTypeMapper(core::Arena& arena, std::span<Type* const> sources, Type* target);

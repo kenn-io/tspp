@@ -586,6 +586,15 @@ enum class TypeSystemPropertyName : uint8_t {
   AliasTarget,
 };
 
+// Go RecursionId: an object identity (a node, symbol, or type) shared among instantiations of a type.
+using RecursionId = const void*;
+
+// baseConstraintFrame records a type's recursion identity and type ID on the getResolvedBaseConstraint stack.
+struct BaseConstraintFrame {
+  RecursionId identity;
+  TypeId id;
+};
+
 using TypeSystemEntity = std::variant<std::monostate, ast::Symbol*, Type*, Signature*, ast::Node*>;
 
 struct TypeResolution {
@@ -676,6 +685,7 @@ enum class CachedTypeKind : uint8_t {
   ApparentType,
   DefaultOnlyType,
   SyntheticType,
+  EquivalentBaseType,
 };
 
 struct CachedTypeKey {
@@ -1083,6 +1093,53 @@ struct IndexInfo {
   std::span<ast::Node* const> components;
 };
 
+// Go LanguageFeatureMinimumTarget: the first target that supports each feature natively.
+struct LanguageFeatureMinimumTargetMap {
+  core::ScriptTarget exponentiation;
+  core::ScriptTarget asyncFunctions;
+  core::ScriptTarget forAwaitOf;
+  core::ScriptTarget asyncGenerators;
+  core::ScriptTarget asyncIteration;
+  core::ScriptTarget objectSpreadRest;
+  core::ScriptTarget regularExpressionFlagsDotAll;
+  core::ScriptTarget bindinglessCatch;
+  core::ScriptTarget bigInt;
+  core::ScriptTarget nullishCoalesce;
+  core::ScriptTarget optionalChaining;
+  core::ScriptTarget logicalAssignment;
+  core::ScriptTarget topLevelAwait;
+  core::ScriptTarget classFields;
+  core::ScriptTarget privateNamesAndClassStaticBlocks;
+  core::ScriptTarget regularExpressionFlagsHasIndices;
+  core::ScriptTarget shebangComments;
+  core::ScriptTarget usingAndAwaitUsing;
+  core::ScriptTarget classAndClassElementDecorators;
+  core::ScriptTarget regularExpressionFlagsUnicodeSets;
+};
+
+inline constexpr LanguageFeatureMinimumTargetMap languageFeatureMinimumTarget = {
+    .exponentiation = core::ScriptTarget::ES2016,
+    .asyncFunctions = core::ScriptTarget::ES2017,
+    .forAwaitOf = core::ScriptTarget::ES2018,
+    .asyncGenerators = core::ScriptTarget::ES2018,
+    .asyncIteration = core::ScriptTarget::ES2018,
+    .objectSpreadRest = core::ScriptTarget::ES2018,
+    .regularExpressionFlagsDotAll = core::ScriptTarget::ES2018,
+    .bindinglessCatch = core::ScriptTarget::ES2019,
+    .bigInt = core::ScriptTarget::ES2020,
+    .nullishCoalesce = core::ScriptTarget::ES2020,
+    .optionalChaining = core::ScriptTarget::ES2020,
+    .logicalAssignment = core::ScriptTarget::ES2021,
+    .topLevelAwait = core::ScriptTarget::ES2022,
+    .classFields = core::ScriptTarget::ES2022,
+    .privateNamesAndClassStaticBlocks = core::ScriptTarget::ES2022,
+    .regularExpressionFlagsHasIndices = core::ScriptTarget::ES2022,
+    .shebangComments = core::ScriptTarget::ESNext,
+    .usingAndAwaitUsing = core::ScriptTarget::ESNext,
+    .classAndClassElementDecorators = core::ScriptTarget::ESNext,
+    .regularExpressionFlagsUnicodeSets = core::ScriptTarget::ESNext,
+};
+
 // Verify all arena-allocated checker types stay trivially destructible.
 static_assert(std::is_trivially_destructible_v<IntrinsicType>);
 static_assert(std::is_trivially_destructible_v<LiteralType>);
@@ -1229,6 +1286,8 @@ struct SymbolNodeLinks {
 struct TypeNodeLinks {
   Type* resolvedType = nullptr;
   std::span<Type* const> outerTypeParameters;
+  // Go tells a computed empty list from an unset one by nil.
+  bool outerTypeParametersComputed = false;
 };
 
 struct ComputedNameNodeLinks {
