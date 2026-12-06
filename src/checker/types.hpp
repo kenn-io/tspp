@@ -640,10 +640,40 @@ struct Relation {
   size_t size() const { return results.size(); }
 };
 
+enum class SignatureCheckMode : uint32_t {
+  None = 0,
+  BivariantCallback = 1U << 0,
+  StrictCallback = 1U << 1,
+  Callback = BivariantCallback | StrictCallback,
+  StrictArity = 1U << 2,
+  StrictTopSignature = 1U << 3,
+  IgnoreReturnTypes = 1U << 4,
+};
+TSPP_BITMASK(SignatureCheckMode)
+
+enum class MinArgumentCountFlags : uint32_t {
+  None = 0,
+  StrongArityForUntypedJS = 1U << 0,
+  VoidIsNonOptional = 1U << 1,
+};
+TSPP_BITMASK(MinArgumentCountFlags)
+
+enum class DeclarationMeaning : uint8_t {
+  None = 0,
+  GetAccessor = 1U << 0,
+  SetAccessor = 1U << 1,
+  PropertyAssignment = 1U << 2,
+  Method = 1U << 3,
+  GetOrSetAccessor = GetAccessor | SetAccessor,
+};
+TSPP_BITMASK(DeclarationMeaning)
+
 enum class CachedTypeKind : uint8_t {
   Widened = 0,
   LiteralUnionBaseType,
   NonDistributedConditionalType,
+  RegularObjectLiteral,
+  ApparentType,
 };
 
 struct CachedTypeKey {
@@ -760,6 +790,7 @@ struct Type {
   Type* target();
   TypeMapper* mapper();
   std::span<Type* const> types();
+  std::span<Type* const> distributed(Type*& singleSlot);
   InterfaceType* targetInterfaceType();
   TupleType* targetTupleType();
 
@@ -1346,6 +1377,17 @@ inline UnionOrIntersectionType* Type::asUnionOrIntersectionType() {
     return static_cast<UnionOrIntersectionType*>(this);
   }
   return nullptr;
+}
+
+inline std::span<Type* const> Type::distributed(Type*& singleSlot) {
+  if (core::hasFlag(flags, TypeFlags::Union)) {
+    return asUnionType()->types;
+  }
+  if (core::hasFlag(flags, TypeFlags::Never)) {
+    return {};
+  }
+  singleSlot = this;
+  return {&singleSlot, 1};
 }
 
 // Utilities from types.go

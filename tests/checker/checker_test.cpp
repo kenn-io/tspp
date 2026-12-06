@@ -18,6 +18,25 @@ using testutil::harnessutil::CompilationResult;
 using testutil::harnessutil::compileFiles;
 using testutil::harnessutil::TestConfiguration;
 
+std::string formatChain(const ast::Diagnostic& d, int depth = 0) {
+  std::string out(static_cast<size_t>(depth * 2), ' ');
+  out += d.toString();
+  for (const ast::DiagnosticPtr& child : d.messageChain()) {
+    out += "\n";
+    out += formatChain(*child, depth + 1);
+  }
+  return out;
+}
+
+std::vector<std::string> formatDiagnosticsWithChains(const CompilationResult& result) {
+  std::vector<std::string> out;
+  for (const ast::DiagnosticPtr& d : result.diagnostics) {
+    std::string prefix = d->file() == nullptr ? "<global>" : d->file()->fileName().asString();
+    out.push_back(prefix + ":" + std::to_string(d->code()) + ":" + formatChain(*d));
+  }
+  return out;
+}
+
 std::vector<std::string> formatDiagnostics(const CompilationResult& result) {
   std::vector<std::string> out;
   for (const ast::DiagnosticPtr& d : result.diagnostics) {
@@ -340,6 +359,287 @@ TEST(Checker, ReportsBinderUnreachableCodeAndNarrowsLogicalAndFalsyTypes) {
   EXPECT_TRUE(nonNullUnknown->unported.empty());
   EXPECT_EQ(formatDiagnostics(*nonNullUnknown),
             (std::vector<std::string>{"/.src/nn.ts:2322:Type '{}' is not assignable to type 'string'."}));
+}
+
+TEST(Checker, ChecksControlFlowStatementsLabelsAndSwitch) {
+  TestConfiguration cfg = {
+      {"strict", "true"},
+      {"nofallthroughcasesinswitch", "true"},
+      {"allowunusedlabels", "false"},
+  };
+  auto result = compileFiles({{"/.src/ctrl.ts",
+                               "declare function fn(): boolean;\n"
+                               "if (fn) {}\n"
+                               "if (true);\n"
+                               "declare let n: number;\n"
+                               "switch (n) {\n"
+                               "  case \"a\":\n"
+                               "    break;\n"
+                               "  case 1:\n"
+                               "    n = 2;\n"
+                               "  case 2:\n"
+                               "    break;\n"
+                               "}\n"
+                               "try {} catch (e: number) {}\n"
+                               "unusedLabel: {\n"
+                               "  break missingLabel;\n"
+                               "}\n"
+                               "return 1;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_TRUE(result->unported.empty());
+  EXPECT_EQ(
+      formatDiagnostics(*result),
+      (std::vector<std::string>{
+          "/.src/ctrl.ts:2774:This condition will always return true since this function is always defined. Did you "
+          "mean to call it instead?",
+          "/.src/ctrl.ts:1313:The body of an 'if' statement cannot be the empty statement.",
+          "/.src/ctrl.ts:2678:Type 'string' is not comparable to type 'number'.",
+          "/.src/ctrl.ts:7029:Fallthrough case in switch.",
+          "/.src/ctrl.ts:1196:Catch clause variable type annotation must be 'any' or 'unknown' if specified.",
+          "/.src/ctrl.ts:7028:Unused label.",
+          "/.src/ctrl.ts:1116:A 'break' statement can only jump to a label of an enclosing statement.",
+          "/.src/ctrl.ts:1108:A 'return' statement can only be used within a function body.",
+      }));
+
+  auto withResult = compileFiles({{"/.src/with.ts", "declare let obj: { a: number };\nwith (obj) {}\n"}}, {}, nullptr,
+                                 nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(withResult->error, "");
+  EXPECT_TRUE(withResult->unported.empty());
+  EXPECT_EQ(formatDiagnostics(*withResult),
+            (std::vector<std::string>{
+                "/.src/with.ts:1101:'with' statements are not allowed in strict mode.",
+                "/.src/with.ts:2410:The 'with' statement is not supported. All symbols in a 'with' block will have "
+                "type 'any'.",
+            }));
+}
+
+TEST(Checker, ChecksNonGenericFunctionsOverloadsParametersAndFlowCall) {
+  TestConfiguration cfg = {{"strict", "true"}, {"noimplicitreturns", "true"}};
+  auto result = compileFiles({{"/.src/funcs.ts",
+                               "function fail(): never {\n"
+                               "  throw \"boom\";\n"
+                               "}\n"
+                               "function returnsViaNever(flag: boolean): number {\n"
+                               "  if (flag) {\n"
+                               "    return 1;\n"
+                               "  }\n"
+                               "  fail();\n"
+                               "}\n"
+                               "function missingReturn(flag: boolean): number {\n"
+                               "  if (flag) {\n"
+                               "    return 1;\n"
+                               "  }\n"
+                               "}\n"
+                               "function implicitReturn(flag: boolean) {\n"
+                               "  if (flag) {\n"
+                               "    return 1;\n"
+                               "  }\n"
+                               "}\n"
+                               "function badParams(a?: number, b: number) {}\n"
+                               "declare function badDefault(x: number = 1): void;\n"
+                               "function implicitAnyParam(x) { return x; }\n"
+                               "function badThisPos(x: number, this: string) {}\n"
+                               "function missingImpl(x: number): string;\n"
+                               "function badOverload(x: number): number;\n"
+                               "function badOverload(x: string): number { return 0; }\n"
+                               "const arrow: (x: number) => string = x => x + 1;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnostics(*result),
+      (std::vector<std::string>{
+          "/.src/funcs.ts:2366:Function lacks ending return statement and return type does not include 'undefined'.",
+          "/.src/funcs.ts:7030:Not all code paths return a value.",
+          "/.src/funcs.ts:1016:A required parameter cannot follow an optional parameter.",
+          "/.src/funcs.ts:2371:A parameter initializer is only allowed in a function or constructor implementation.",
+          "/.src/funcs.ts:7006:Parameter 'x' implicitly has an 'any' type.",
+          "/.src/funcs.ts:2680:A 'this' parameter must be the first parameter.",
+          "/.src/funcs.ts:2391:Function implementation is missing or not immediately following the declaration.",
+          "/.src/funcs.ts:2394:This overload signature is not compatible with its implementation signature.",
+          "/.src/funcs.ts:2322:Type 'number' is not assignable to type 'string'.",
+      }));
+}
+
+TEST(Checker, ChecksInterfacesTypeAliasesTypeLiteralsAndIndexSignatures) {
+  TestConfiguration cfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/ifaces.ts",
+                               "interface Circ extends Circ {}\n"
+                               "interface Base { x: number; }\n"
+                               "interface Sub extends Base { x: string; }\n"
+                               "interface A { k: number; }\n"
+                               "interface B { k: string; }\n"
+                               "interface Conflict extends A, B {}\n"
+                               "interface BadIndex {\n"
+                               "  [s: string]: number;\n"
+                               "  [n: number]: string;\n"
+                               "  badProp: boolean;\n"
+                               "  [s2: string]: number;\n"
+                               "}\n"
+                               "interface NeverIndex {\n"
+                               "  [k: never]: string;\n"
+                               "}\n"
+                               "type CircAlias = CircAlias;\n"
+                               "type number = string;\n"
+                               "type FnOrStr = ((a: number) => void) | string;\n"
+                               "declare let fnOrStr: FnOrStr;\n"
+                               "let numVal: number = fnOrStr;\n"
+                               "declare let inlineFnOrStr: ((a: number) => void) | string;\n"
+                               "let numVal2: number = inlineFnOrStr;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_TRUE(result->unported.empty());
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/ifaces.ts:2310:Type 'Circ' recursively references itself as a base type.",
+                "/.src/ifaces.ts:2430:Interface 'Sub' incorrectly extends interface 'Base'.\n"
+                "  Types of property 'x' are incompatible.\n"
+                "    Type 'string' is not assignable to type 'number'.",
+                "/.src/ifaces.ts:2320:Interface 'Conflict' cannot simultaneously extend types 'A' and 'B'.\n"
+                "  Named property 'k' of types 'A' and 'B' are not identical.",
+                "/.src/ifaces.ts:2374:Duplicate index signature for type 'string'.",
+                "/.src/ifaces.ts:2413:'number' index type 'string' is not assignable to 'string' index type 'number'.",
+                "/.src/ifaces.ts:2411:Property 'badProp' of type 'boolean' is not assignable to 'string' index type "
+                "'number'.",
+                "/.src/ifaces.ts:2374:Duplicate index signature for type 'string'.",
+                "/.src/ifaces.ts:1268:An index signature parameter type must be 'string', 'number', 'symbol', or a "
+                "template literal type.",
+                "/.src/ifaces.ts:2456:Type alias 'CircAlias' circularly references itself.",
+                "/.src/ifaces.ts:2457:Type alias name cannot be 'number'.",
+                "/.src/ifaces.ts:2322:Type 'FnOrStr' is not assignable to type 'number'.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+                "/.src/ifaces.ts:2322:Type 'string | ((a: number) => void)' is not assignable to type 'number'.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, ChecksObjectLiteralsPropertyAccessElementAccessAndLateBinding) {
+  TestConfiguration cfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/objs.ts",
+                               "interface Counter { count: number; label: string; }\n"
+                               "const c1: Counter = { count: 1, label: \"a\", extra: 3 };\n"
+                               "const c2: Counter = { count: 1, label: \"a\", coutn: 2 };\n"
+                               "interface Weak { alpha?: number; beta?: string; }\n"
+                               "const nonFresh = { gamma: 1 };\n"
+                               "const w: Weak = nonFresh;\n"
+                               "const ro: { readonly a: number } = { a: 1 };\n"
+                               "ro.a = 2;\n"
+                               "interface Nested { inner: { count: number }; }\n"
+                               "const nested: Nested = { inner: { count: \"bad\" } };\n"
+                               "const typoProp = c1.coutn;\n"
+                               "const dynObj = { a: 1 };\n"
+                               "declare let key: string;\n"
+                               "const dynVal = dynObj[key];\n"
+                               "const s: string = \"hello\";\n"
+                               "const sLen: number = s.length;\n"
+                               "const sLenBad: string = s.length;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/objs.ts:2353:Object literal may only specify known properties, and 'extra' does not exist in "
+                "type 'Counter'.",
+                "/.src/objs.ts:2561:Object literal may only specify known properties, but 'coutn' does not exist in "
+                "type 'Counter'. Did you mean to write 'count'?",
+                "/.src/objs.ts:2559:Type '{ gamma: number; }' has no properties in common with type 'Weak'.",
+                "/.src/objs.ts:2540:Cannot assign to 'a' because it is a read-only property.",
+                "/.src/objs.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/objs.ts:2551:Property 'coutn' does not exist on type 'Counter'. Did you mean 'count'?",
+                "/.src/objs.ts:7053:Element implicitly has an 'any' type because expression of type 'string' can't be "
+                "used to index type '{ a: number; }'.\n"
+                "  No index signature with a parameter of type 'string' was found on type '{ a: number; }'.",
+                "/.src/objs.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
+TEST(Checker, ChecksCallsNewOverloadResolutionAndStructuralRelations) {
+  TestConfiguration cfg = {{"strict", "true"}, {"exactoptionalpropertytypes", "true"}};
+  auto result = compileFiles({{"/.src/calls.ts",
+                               "declare function takeTwo(a: number, b: string): boolean;\n"
+                               "takeTwo(1);\n"
+                               "takeTwo(1, \"a\", 2);\n"
+                               "declare let notCallable: number;\n"
+                               "notCallable();\n"
+                               "new notCallable();\n"
+                               "declare function makeNum(): number;\n"
+                               "const forgotCall: number = makeNum;\n"
+                               "interface HasThis {\n"
+                               "  name: string;\n"
+                               "  greet(this: HasThis): void;\n"
+                               "}\n"
+                               "declare let ht: HasThis;\n"
+                               "const detached = ht.greet;\n"
+                               "detached();\n"
+                               "declare function ov(a: number): number;\n"
+                               "declare function ov(a: string): number;\n"
+                               "const ov1: number = ov(1);\n"
+                               "const ov2: number = ov(\"a\");\n"
+                               "ov(true);\n"
+                               "interface ExactOpt { a?: number; }\n"
+                               "const exactBad: ExactOpt = { a: undefined };\n"
+                               "interface NeedTwo { a: number; b: string; }\n"
+                               "const missOne: NeedTwo = { a: 1 };\n"
+                               "const missBoth: NeedTwo = {};\n"
+                               "let cb: (x: number | string) => number = (x: number) => x;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/calls.ts:2554:Expected 2 arguments, but got 1.",
+                "/.src/calls.ts:2554:Expected 2 arguments, but got 3.",
+                "/.src/calls.ts:2349:This expression is not callable.\n"
+                "  Type 'Number' has no call signatures.",
+                "/.src/calls.ts:2351:This expression is not constructable.\n"
+                "  Type 'Number' has no construct signatures.",
+                "/.src/calls.ts:2322:Type '() => number' is not assignable to type 'number'.",
+                "/.src/calls.ts:2684:The 'this' context of type 'void' is not assignable to method's 'this' of type "
+                "'HasThis'.",
+                "/.src/calls.ts:2769:No overload matches this call.\n"
+                "  The last overload gave the following error.\n"
+                "    Argument of type 'boolean' is not assignable to parameter of type 'string'.",
+                "/.src/calls.ts:2375:Type '{ a: undefined; }' is not assignable to type 'ExactOpt' with "
+                "'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's "
+                "properties.\n"
+                "  Types of property 'a' are incompatible.\n"
+                "    Type 'undefined' is not assignable to type 'number'.",
+                "/.src/calls.ts:2741:Property 'b' is missing in type '{ a: number; }' but required in type 'NeedTwo'.",
+                "/.src/calls.ts:2739:Type '{}' is missing the following properties from type 'NeedTwo': a, b",
+                "/.src/calls.ts:2322:Type '(x: number) => number' is not assignable to type '(x: string | number) => "
+                "number'.\n"
+                "  Types of parameters 'x' and 'x' are incompatible.\n"
+                "    Type 'string | number' is not assignable to type 'number'.\n"
+                "      Type 'string' is not assignable to type 'number'.",
+            }));
+  // Check related info for did-you-mean-to-call (index 4).
+  ASSERT_EQ(result->diagnostics.size(), 11U);
+  ASSERT_EQ(result->diagnostics[4]->relatedInformation().size(), 1U);
+  EXPECT_EQ(result->diagnostics[4]->relatedInformation()[0]->toString(), "Did you mean to call this expression?");
+}
+
+TEST(Checker, ChecksCallbackAssignedNonNullAndUnionIndexInfos) {
+  TestConfiguration cfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/regress.ts",
+                               "declare function initialize(callback: (cancel: () => void) => void): void;\n"
+                               "function start() {\n"
+                               "  let cancel;\n"
+                               "  initialize(value => {\n"
+                               "    cancel = value;\n"
+                               "  });\n"
+                               "  cancel!();\n"
+                               "}\n"
+                               "var x = 1;\n"
+                               "var badTypeof: number = typeof x;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/regress.ts:2322:Type 'string' is not assignable to type 'number'.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+            }));
 }
 
 }  // namespace

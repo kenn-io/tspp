@@ -323,5 +323,19 @@ bool isTypeOnlyImportDeclaration(Node* node);
 FunctionFlags getFunctionFlags(Node* node);
 bool isLocalsContainer(Node* node);
 std::string_view symbolName(Symbol* symbol);
+bool isIterationStatement(const Node* node, bool lookInLabeledStatements);
+bool isObjectLiteralElement(const Node* node);
+bool canHaveIllegalModifiers(const Node* node);
+bool canHaveModifiers(const Node* node);
+bool forEachReturnStatement(Node* body, core::FunctionRef<bool(Node*)> visitor);
+bool isThisParameter(Node* node);
+Node* getClassLikeDeclarationOfSymbol(const Symbol* symbol);
+bool isTypeReferenceType(const Node* node);
+Node* getThisParameter(Node* signature);
+bool isCallOrNewExpression(const Node* node);
+bool hasModifier(Node* node, ModifierFlags flags);
+bool hasAbstractModifier(Node* node);
+bool isSuperProperty(Node* node);
+Node* walkUpBindingElementsAndPatterns(Node* binding);
 
 }  // namespace tspp::ast
