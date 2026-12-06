@@ -111,6 +111,7 @@ class SymbolTable {
   void erase(std::string_view key);
   void clear();
   SymbolTable* clone(core::Arena& arena) const;
+  void reserve(core::Arena& arena, size_t capacity);
 
  private:
   bool setOrAdd(core::Arena& arena, std::string_view key, Symbol* symbol, bool replace);
@@ -125,6 +126,7 @@ class SymbolTable {
 };
 
 SymbolTable* newSymbolTable(core::Arena& arena);
+SymbolTable* newSymbolTableWithCapacity(core::Arena& arena, size_t capacity);
 SymbolTable* symbolTableOf(core::Arena& arena, std::string_view name, Symbol* symbol);
 
 // Size and find are null-safe, as Go's methods on a nil *SymbolMap are.

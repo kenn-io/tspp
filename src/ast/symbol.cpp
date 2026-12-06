@@ -129,6 +129,12 @@ size_t indexSizeFor(size_t n) {
 
 SymbolTable* newSymbolTable(core::Arena& arena) { return arena.make<SymbolTable>(); }
 
+SymbolTable* newSymbolTableWithCapacity(core::Arena& arena, size_t capacity) {
+  SymbolTable* table = newSymbolTable(arena);
+  table->reserve(arena, capacity);
+  return table;
+}
+
 SymbolTable* symbolTableOf(core::Arena& arena, std::string_view name, Symbol* symbol) {
   SymbolTable* table = newSymbolTable(arena);
   table->set(arena, name, symbol);
@@ -259,6 +265,25 @@ SymbolTable* SymbolTable::clone(core::Arena& arena) const {
     copy->buildIndex(arena);
   }
   return copy;
+}
+
+void SymbolTable::reserve(core::Arena& arena, size_t capacity) {
+  if (capacity > capacity_) {
+    std::span<Symbol*> grown = arena.makeArray<Symbol*>(capacity);
+    std::copy(entries_, entries_ + size_, grown.begin());
+    entries_ = grown.data();
+    capacity_ = capacity;
+  }
+  if (capacity > linearMax) {
+    size_t indexLen = indexSizeFor(capacity);
+    if (indexSize_ < indexLen) {
+      index_ = arena.makeArray<int32_t>(indexLen).data();
+      indexSize_ = indexLen;
+      for (size_t i = 0; i < size_; i++) {
+        insertIndex(keyAt(i), i);
+      }
+    }
+  }
 }
 
 }  // namespace tspp::ast

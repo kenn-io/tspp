@@ -38,4 +38,7 @@ void encodeJSStringRune(std::string& out, Rune ch);
 // Decodes one rune from s, recognizing the lone-surrogate encoding of encodeJSStringRune.
 gostd::utf8::DecodedRune decodeJSStringRune(std::string_view s);
 
+// Merges adjacent high+low surrogate sentinel pairs into supplementary code points.
+std::string combineSurrogatePairs(std::string_view s);
+
 }  // namespace tspp::stringutil

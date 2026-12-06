@@ -880,6 +880,8 @@ namespace {
 
 std::atomic<uint64_t> nextNodeId{0};
 std::atomic<uint64_t> nextSymbolId{0};
+std::atomic<uint64_t> nextNodeBlockId{0};
+std::atomic<uint64_t> nextSymbolBlockId{0};
 
 }  // namespace
 
@@ -901,6 +903,40 @@ uint64_t getSymbolId(Symbol* symbol) {
   if (id == 0) {
     // Worst case, we burn a few ids if we have to CAS.
     id = nextSymbolId.fetch_add(1) + 1;
+    uint64_t expected = 0;
+    if (!symbol->id.compare_exchange_strong(expected, id)) {
+      id = expected;
+    }
+  }
+  return id;
+}
+
+uint64_t NodeIdGenerator::getNodeId(Node* node) {
+  uint64_t id = node->id.load();
+  if (id == 0) {
+    if (nextId == lastId) {
+      nextId = nextNodeBlockId.fetch_add(blockIdSize);
+      lastId = nextId + blockIdSize;
+    }
+    id = nextId + blockIdOffset;
+    nextId++;
+    uint64_t expected = 0;
+    if (!node->id.compare_exchange_strong(expected, id)) {
+      id = expected;
+    }
+  }
+  return id;
+}
+
+uint64_t SymbolIdGenerator::getSymbolId(Symbol* symbol) {
+  uint64_t id = symbol->id.load();
+  if (id == 0) {
+    if (nextId == lastId) {
+      nextId = nextSymbolBlockId.fetch_add(blockIdSize);
+      lastId = nextId + blockIdSize;
+    }
+    id = nextId + blockIdOffset;
+    nextId++;
     uint64_t expected = 0;
     if (!symbol->id.compare_exchange_strong(expected, id)) {
       id = expected;
@@ -1032,6 +1068,8 @@ bool isLogicalExpression(Node* node) {
   }
 }
 
+bool isAccessor(const Node* node) { return node->kind == Kind::GetAccessor || node->kind == Kind::SetAccessor; }
+
 bool isPropertyNameLiteral(const Node* node) {
   switch (node->kind) {
     case Kind::Identifier:
@@ -1043,6 +1081,8 @@ bool isPropertyNameLiteral(const Node* node) {
       return false;
   }
 }
+
+bool isEntityName(const Node* node) { return node->kind == Kind::Identifier || node->kind == Kind::QualifiedName; }
 
 bool isIdentifierName(Node* node) {
   Node* parent = node->parent;
@@ -1245,6 +1285,10 @@ bool hasStaticModifier(Node* node) { return hasSyntacticModifier(node, ModifierF
 bool isStatic(Node* node) {
   // https://tc39.es/ecma262/#sec-static-semantics-isstatic
   return (isClassElement(node) && hasStaticModifier(node)) || isClassStaticBlockDeclaration(node);
+}
+
+bool isFunctionOrModuleBlock(const Node* node) {
+  return isSourceFile(node) || isModuleBlock(node) || (isBlock(node) && isFunctionLike(node->parent));
 }
 
 bool isFunctionExpressionOrArrowFunction(const Node* node) {
@@ -1463,6 +1507,54 @@ bool isModuleAugmentationExternal(Node* node) {
 
 Node* getContainingClass(Node* node) {
   return findAncestor(node->parent, [](Node* n) { return isClassLike(n); });
+}
+
+namespace {
+
+NodeList* getHeritageClauses(Node* node) {
+  switch (node->kind) {
+    case Kind::ClassDeclaration:
+      return node->asClassDeclaration()->heritageClauses;
+    case Kind::ClassExpression:
+      return node->asClassExpression()->heritageClauses;
+    case Kind::InterfaceDeclaration:
+      return node->asInterfaceDeclaration()->heritageClauses;
+    default:
+      return nullptr;
+  }
+}
+
+}  // namespace
+
+std::span<Node* const> getExtendsHeritageClauseElements(Node* node) {
+  return getHeritageElements(node, Kind::ExtendsKeyword);
+}
+
+std::span<Node* const> getHeritageElements(Node* node, Kind kind) {
+  Node* clause = getHeritageClause(node, kind);
+  if (clause != nullptr) {
+    return clause->asHeritageClause()->types->nodes;
+  }
+  return {};
+}
+
+Node* getHeritageClauseElementName(Node* node) {
+  if (isTypeReferenceNode(node)) {
+    return node->asTypeReferenceNode()->typeName;
+  }
+  return node->asExpressionWithTypeArguments()->expression;
+}
+
+Node* getHeritageClause(Node* node, Kind kind) {
+  NodeList* clauses = getHeritageClauses(node);
+  if (clauses != nullptr) {
+    for (Node* clause : clauses->nodes) {
+      if (clause->asHeritageClause()->token == kind) {
+        return clause;
+      }
+    }
+  }
+  return nullptr;
 }
 
 bool isPartOfTypeQuery(Node* node) {
@@ -1728,6 +1820,12 @@ ModuleInstanceState getModuleInstanceState(Node* node) {
   return getModuleInstanceState(node, {}, visited);
 }
 
+bool isInstantiatedModule(Node* node, bool preserveConstEnums) {
+  ModuleInstanceState moduleState = getModuleInstanceState(node);
+  return moduleState == ModuleInstanceState::Instantiated ||
+         (preserveConstEnums && moduleState == ModuleInstanceState::ConstEnumOnly);
+}
+
 bool nodeHasName(Node* statement, Node* id) {
   Node* name = statement->name();
   if (name != nullptr) {
@@ -1739,6 +1837,15 @@ bool nodeHasName(Node* statement, Node* id) {
     return std::any_of(declarations.begin(), declarations.end(), [id](Node* d) { return nodeHasName(d, id); });
   }
   return false;
+}
+
+bool isNonLocalAlias(const Symbol* symbol, SymbolFlags excludes) {
+  if (symbol == nullptr) {
+    return false;
+  }
+  return (symbol->flags() & (SymbolFlags::Alias | excludes)) == SymbolFlags::Alias ||
+         (core::hasFlag(symbol->flags(), SymbolFlags::Alias) &&
+          core::hasFlag(symbol->flags(), SymbolFlags::Assignment));
 }
 
 bool moduleExportNameIsDefault(Node* node) { return node->text() == internalSymbolNameDefault; }
@@ -1853,6 +1960,25 @@ bool isPotentiallyExecutableNode(Node* node) {
     return true;
   }
   return isClassDeclaration(node) || isEnumDeclaration(node) || isModuleDeclaration(node);
+}
+
+bool isTypeDeclaration(Node* node) {
+  switch (node->kind) {
+    case Kind::TypeParameter:
+    case Kind::ClassDeclaration:
+    case Kind::InterfaceDeclaration:
+    case Kind::TypeAliasDeclaration:
+    case Kind::JSTypeAliasDeclaration:
+    case Kind::EnumDeclaration:
+      return true;
+    case Kind::ImportClause:
+      return node->isTypeOnly() && node->asImportClause()->name() != nullptr;
+    case Kind::ImportSpecifier:
+    case Kind::ExportSpecifier:
+      return node->parent->parent->isTypeOnly();
+    default:
+      return false;
+  }
 }
 
 bool isAsyncFunction(Node* node) {

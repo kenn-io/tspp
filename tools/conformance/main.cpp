@@ -2,10 +2,11 @@
 // test runner and compares each configuration's error baseline with tsgo's reference baseline. It prints one line
 // per configuration, sorted: "PASS <suite>/<test>", "FAIL <suite>/<test>" or "SKIP <suite>/<test>: <reason>".
 //
-// Usage: tspp-conformance [--suite compiler|conformance] [--local <dir>] [--failures <file>] [filter]
+// Usage: tspp-conformance [--suite compiler|conformance] [--local <dir>] [--failures <file>] [--unported] [filter]
 //   --suite <name>     run one suite (default: both)
 //   --local <dir>      write each differing baseline under <dir>/<suite>/ (default: nowhere)
 //   --failures <file>  write each failing configuration's failure text to <file>
+//   --unported         print a ranked frequency table of unported checker functions to stderr
 //   filter             run only the test files whose base name contains filter
 
 #include <tbb/global_control.h>
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "core/stack.hpp"
@@ -34,6 +36,7 @@ int run(int argc, char** argv) {
   std::string localRoot;
   std::string failuresPath;
   std::string filter;
+  bool printUnported = false;
   for (int i = 1; i < argc; ++i) {
     std::string_view arg = argv[i];
     if (arg == "--suite" && i + 1 < argc) {
@@ -50,12 +53,14 @@ int run(int argc, char** argv) {
       localRoot = argv[++i];
     } else if (arg == "--failures" && i + 1 < argc) {
       failuresPath = argv[++i];
+    } else if (arg == "--unported") {
+      printUnported = true;
     } else if (!arg.starts_with("--") && filter.empty()) {
       filter = arg;
     } else {
       std::fprintf(stderr,
                    "usage: tspp-conformance [--suite compiler|conformance] [--local <dir>] "
-                   "[--failures <file>] [filter]\n");
+                   "[--failures <file>] [--unported] [filter]\n");
       return 2;
     }
   }
@@ -97,6 +102,8 @@ int run(int argc, char** argv) {
   size_t passed = 0;
   size_t failed = 0;
   size_t skipped = 0;
+  size_t unportedTests = 0;
+  std::unordered_map<std::string, size_t> unportedCounts;
   std::ofstream failures;
   if (!failuresPath.empty()) {
     failures.open(failuresPath, std::ios::binary);
@@ -108,6 +115,18 @@ int run(int argc, char** argv) {
       passed++;
     } else if (line.text.starts_with("FAIL")) {
       failed++;
+      if (line.failure.starts_with("UNPORTED: ")) {
+        unportedTests++;
+        if (printUnported) {
+          std::string_view list = std::string_view(line.failure).substr(10);
+          while (!list.empty()) {
+            size_t comma = list.find(", ");
+            std::string_view fn = comma == std::string_view::npos ? list : list.substr(0, comma);
+            unportedCounts[std::string(fn)]++;
+            list = comma == std::string_view::npos ? std::string_view{} : list.substr(comma + 2);
+          }
+        }
+      }
       if (failures.is_open()) {
         failures << line.text << "\n" << line.failure << "\n";
       }
@@ -115,7 +134,18 @@ int run(int argc, char** argv) {
       skipped++;
     }
   }
-  std::fprintf(stderr, "tspp-conformance: %zu passed, %zu failed, %zu skipped\n", passed, failed, skipped);
+  std::fprintf(stderr, "tspp-conformance: %zu passed, %zu failed (%zu unported), %zu skipped\n", passed, failed,
+               unportedTests, skipped);
+  if (printUnported && !unportedCounts.empty()) {
+    std::vector<std::pair<std::string, size_t>> ranked(unportedCounts.begin(), unportedCounts.end());
+    std::ranges::sort(ranked, [](const auto& a, const auto& b) {
+      return a.second != b.second ? a.second > b.second : a.first < b.first;
+    });
+    std::fprintf(stderr, "Top unported checker functions:\n");
+    for (size_t i = 0; i < ranked.size() && i < 40; ++i) {
+      std::fprintf(stderr, "  %6zu  %s\n", ranked[i].second, ranked[i].first.c_str());
+    }
+  }
   return 0;
 }
 

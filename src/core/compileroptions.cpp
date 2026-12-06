@@ -143,6 +143,10 @@ bool getIsolatedModules(const CompilerOptions& options) {
 
 bool isIncremental(const CompilerOptions& options) { return isTrue(options.incremental) || isTrue(options.composite); }
 
+bool getEmitStandardClassFields(const CompilerOptions& options) {
+  return options.useDefineForClassFields != Tristate::False && getEmitScriptTarget(options) >= ScriptTarget::ES2022;
+}
+
 bool getUseDefineForClassFields(const CompilerOptions& options) {
   if (options.useDefineForClassFields == Tristate::Unknown) {
     return getEmitScriptTarget(options) >= ScriptTarget::ES2022;

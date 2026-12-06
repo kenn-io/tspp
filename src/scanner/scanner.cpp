@@ -2676,6 +2676,24 @@ core::TextRange getErrorRangeForNode(ast::SourceFile* sourceFile, ast::Node* nod
   return core::newTextRange(pos, errorNode->end());
 }
 
+int32_t getTokenPosOfNode(ast::Node* node, ast::SourceFile* sourceFile, bool includeJSDoc) {
+  if (ast::nodeIsMissing(node)) {
+    return node->pos();
+  }
+  if ((node->kind >= ast::FirstJSDocNode && node->kind <= ast::LastJSDocNode) || node->kind == Kind::JsxText) {
+    SkipTriviaOptions opts{.stopAtComments = true};
+    return skipTriviaEx(sourceFile->text, node->pos(), &opts);
+  }
+  if (includeJSDoc) {
+    std::span<ast::Node* const> jsdocs = node->jsDoc(sourceFile);
+    if (!jsdocs.empty()) {
+      return getTokenPosOfNode(jsdocs[0], sourceFile, false /*includeJSDoc*/);
+    }
+  }
+  SkipTriviaOptions opts{.inJSDoc = core::hasFlag(node->flags, ast::NodeFlags::JSDoc)};
+  return skipTriviaEx(sourceFile->text, node->pos(), &opts);
+}
+
 int32_t computeLineOfPosition(std::span<const core::TextPos> lineStarts, int32_t pos) {
   int32_t low = 0;
   auto high = static_cast<int32_t>(lineStarts.size()) - 1;

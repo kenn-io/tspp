@@ -40,10 +40,12 @@ class Diagnostic {
   std::span<const DiagnosticPtr> relatedInformation() const { return relatedInformation_; }
   bool reportsUnnecessary() const { return reportsUnnecessary_; }
   bool reportsDeprecated() const { return reportsDeprecated_; }
+  bool skippedOnNoEmit() const { return skippedOnNoEmit_; }
 
   void setFile(SourceFile* file) { file_ = file; }
   void setLocation(core::TextRange loc) { loc_ = loc; }
   void setCategory(diagnostics::Category category) { category_ = category; }
+  void setSkippedOnNoEmit() { skippedOnNoEmit_ = true; }
   Diagnostic& setMessageChain(std::vector<DiagnosticPtr> messageChain);
   Diagnostic& addMessageChain(DiagnosticPtr messageChain);
   Diagnostic& setRelatedInfo(std::vector<DiagnosticPtr> relatedInformation);
@@ -64,6 +66,7 @@ class Diagnostic {
   std::vector<DiagnosticPtr> relatedInformation_;
   bool reportsUnnecessary_;
   bool reportsDeprecated_;
+  bool skippedOnNoEmit_ = false;
 };
 
 // Converts diagnostic arguments to strings, as Go's diagnostics.StringifyArgs does with fmt's %v.

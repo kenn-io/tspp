@@ -1,0 +1,109 @@
+#pragma once
+
+// Port of tsc/internal/checker/mapper.go: TypeMapper and concrete mappers, arena-allocated and non-virtual.
+
+#include <cstdint>
+#include <span>
+#include <type_traits>
+
+#include "checker/types.hpp"
+#include "core/arena.hpp"
+#include "core/assert.hpp"
+
+namespace tspp::checker {
+
+class Checker;
+
+enum class TypeMapperKind : uint8_t {
+  Unknown = 0,
+  Simple,
+  Array,
+  ArrayToSingle,
+  Function,
+  Merged,
+  Composite,
+};
+
+struct TypeMapper {
+  TypeMapperKind kind = TypeMapperKind::Unknown;
+
+  Type* map(Checker& c, Type* t);
+  bool mapsThisOnly() const;
+};
+
+struct TypeMapperBase : TypeMapper {};
+
+struct SimpleTypeMapper : TypeMapperBase {
+  Type* source = nullptr;
+  Type* target = nullptr;
+
+  Type* map(Type* t) const { return t == source ? target : t; }
+  bool mapsThisOnly() const;
+};
+
+struct ArrayTypeMapper : TypeMapperBase {
+  std::span<Type* const> sources;
+  std::span<Type* const> targets;
+
+  Type* map(Type* t) const;
+  bool mapsThisOnly() const;
+};
+
+struct ArrayToSingleTypeMapper : TypeMapperBase {
+  std::span<Type* const> sources;
+  Type* target = nullptr;
+
+  Type* map(Type* t) const;
+  bool mapsThisOnly() const;
+};
+
+// For built-in checker mappers (uniqueLiteralMapper, restrictiveMapper, etc.) without std::function heap overhead.
+using CheckerMapperFn = Type* (Checker::*)(Type*);
+
+struct FunctionTypeMapper : TypeMapperBase {
+  CheckerMapperFn fn = nullptr;
+
+  Type* map(Checker& c, Type* t) const { return (c.*fn)(t); }
+};
+
+struct MergedTypeMapper : TypeMapperBase {
+  TypeMapper* m1 = nullptr;
+  TypeMapper* m2 = nullptr;
+
+  Type* map(Checker& c, Type* t) const { return m2->map(c, m1->map(c, t)); }
+};
+
+struct CompositeTypeMapper : TypeMapperBase {
+  TypeMapper* m1 = nullptr;
+  TypeMapper* m2 = nullptr;
+
+  Type* map(Checker& c, Type* t) const;
+};
+
+static_assert(std::is_trivially_destructible_v<SimpleTypeMapper>);
+static_assert(std::is_trivially_destructible_v<ArrayTypeMapper>);
+static_assert(std::is_trivially_destructible_v<ArrayToSingleTypeMapper>);
+static_assert(std::is_trivially_destructible_v<FunctionTypeMapper>);
+static_assert(std::is_trivially_destructible_v<MergedTypeMapper>);
+static_assert(std::is_trivially_destructible_v<CompositeTypeMapper>);
+
+template <class T>
+inline T* castTypeMapper(TypeMapper* m, TypeMapperKind kind) {
+  TSPP_ASSERT(m != nullptr && m->kind == kind, "Incorrect type mapper kind");
+  return static_cast<T*>(m);
+}
+
+template <class T>
+inline const T* castTypeMapper(const TypeMapper* m, TypeMapperKind kind) {
+  TSPP_ASSERT(m != nullptr && m->kind == kind, "Incorrect type mapper kind");
+  return static_cast<const T*>(m);
+}
+
+TypeMapper* newSimpleTypeMapper(core::Arena& arena, Type* source, Type* target);
+TypeMapper* newArrayTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets);
+TypeMapper* newArrayToSingleTypeMapper(core::Arena& arena, std::span<Type* const> sources, Type* target);
+TypeMapper* newFunctionTypeMapper(core::Arena& arena, CheckerMapperFn fn);
+TypeMapper* newMergedTypeMapper(core::Arena& arena, TypeMapper* m1, TypeMapper* m2);
+TypeMapper* newCompositeTypeMapper(core::Arena& arena, TypeMapper* m1, TypeMapper* m2);
+
+}  // namespace tspp::checker

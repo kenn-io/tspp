@@ -12,9 +12,11 @@
 #include "ast/kind.gen.hpp"
 #include "ast/modifierflags.gen.hpp"
 #include "ast/nodeflags.gen.hpp"
+#include "ast/symbolflags.gen.hpp"
 #include "core/arena.hpp"
 #include "core/flags.hpp"
 #include "core/function_ref.hpp"
+#include "core/linkstore.hpp"
 #include "core/options.gen.hpp"
 #include "tspath/path.hpp"
 
@@ -155,6 +157,24 @@ bool tagNamesAreEquivalent(Node* lhs, Node* rhs);
 // Binder utilities (utilities.go, ast.go, symbol.go)
 uint64_t getNodeId(Node* node);
 uint64_t getSymbolId(Symbol* symbol);
+
+inline constexpr uint64_t blockIdOffset = 0x1'0000'0000'0000ULL;
+inline constexpr uint64_t blockIdSize = core::linkPageSize;
+
+struct NodeIdGenerator {
+  uint64_t nextId = 0;
+  uint64_t lastId = 0;
+
+  uint64_t getNodeId(Node* node);
+};
+
+struct SymbolIdGenerator {
+  uint64_t nextId = 0;
+  uint64_t lastId = 0;
+
+  uint64_t getSymbolId(Symbol* symbol);
+};
+
 SymbolTable* getSymbolTable(SymbolTable*& data, core::Arena& arena);
 SymbolTable* getMembers(Symbol* symbol, core::Arena& arena);
 SymbolTable* getExports(Symbol* symbol, core::Arena& arena);
@@ -169,7 +189,9 @@ bool isLogicalOrCoalescingBinaryOperator(Kind token);
 bool isLogicalOrCoalescingBinaryExpression(Node* expr);
 bool isLogicalOrCoalescingAssignmentExpression(Node* expr);
 bool isLogicalExpression(Node* node);
+bool isAccessor(const Node* node);
 bool isPropertyNameLiteral(const Node* node);
+bool isEntityName(const Node* node);
 bool isIdentifierName(Node* node);
 bool isPushOrUnshiftIdentifier(Node* node);
 bool isBooleanLiteral(const Node* node);
@@ -197,6 +219,7 @@ Node* findAncestor(Node* node, core::FunctionRef<bool(Node*)> callback);
 bool hasAccessorModifier(Node* node);
 bool hasStaticModifier(Node* node);
 bool isStatic(Node* node);
+bool isFunctionOrModuleBlock(const Node* node);
 bool isFunctionExpressionOrArrowFunction(const Node* node);
 Node* getRootDeclaration(Node* node);
 ModifierFlags getCombinedModifierFlags(Node* node);
@@ -212,6 +235,10 @@ std::optional<std::string_view> tryGetAmbientModuleNameFromSymbolName(std::strin
 bool isExternalOrCommonJSModule(const SourceFile* file);
 bool isModuleAugmentationExternal(Node* node);
 Node* getContainingClass(Node* node);
+std::span<Node* const> getExtendsHeritageClauseElements(Node* node);
+std::span<Node* const> getHeritageElements(Node* node, Kind kind);
+Node* getHeritageClauseElementName(Node* node);
+Node* getHeritageClause(Node* node, Kind kind);
 bool isPartOfTypeQuery(Node* node);
 bool isPartOfParameterDeclaration(Node* node);
 bool isInTopLevelContext(Node* node);
@@ -229,7 +256,9 @@ enum class ModuleInstanceState : int32_t {
 };
 
 ModuleInstanceState getModuleInstanceState(Node* node);
+bool isInstantiatedModule(Node* node, bool preserveConstEnums);
 bool nodeHasName(Node* statement, Node* id);
+bool isNonLocalAlias(const Symbol* symbol, SymbolFlags excludes);
 bool moduleExportNameIsDefault(Node* node);
 core::ModuleKind getImpliedNodeFormatForFile(const tspath::RootedFilePath& fileName, std::string_view packageJsonType);
 core::ModuleKind getEmitModuleFormatOfFileWorker(const tspath::RootedFilePath& fileName,
@@ -243,6 +272,7 @@ bool isVariableDeclarationInitializedWithRequireHelper(Node* node, bool allowAcc
 bool isExpandoInitializer(Node* declaration, Node* initializer);
 bool isImplicitlyExportedJSDocDeclaration(Node* node);
 bool isPotentiallyExecutableNode(Node* node);
+bool isTypeDeclaration(Node* node);
 bool isAsyncFunction(Node* node);
 bool isLocalsContainer(Node* node);
 std::string_view symbolName(Symbol* symbol);

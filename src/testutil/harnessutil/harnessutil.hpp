@@ -66,6 +66,8 @@ struct CompilationResult {
   std::unique_ptr<compiler::CompilerHost> host;
   std::unique_ptr<compiler::Program> program;
   std::vector<ast::DiagnosticPtr> diagnostics;
+  // Unported checker functions reached during checking (D4: any non-empty entry fails the test).
+  std::vector<std::string> unported;
   // Why the compilation could not run (Go's t.Fatalf), or empty.
   std::string error;
 };

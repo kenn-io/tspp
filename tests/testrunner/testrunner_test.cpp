@@ -247,7 +247,8 @@ TEST(HarnessUtil, PlainJSKeepsOnlyItsErrors) {
   EXPECT_EQ(messages(*js), (std::vector<std::string>{"1100@18"}));
   auto ts = compileFiles({{"/.src/a.ts", text}}, {}, nullptr, nullptr,
                          tspath::rootedDirectoryPathFromNormalized("/.src"), {});
-  EXPECT_EQ(messages(*ts), (std::vector<std::string>{"1100@18", "2300@34", "2300@45"}));
+  // With the checker active, global merging also catches `var eval` conflicting with lib.es5.d.ts's `eval` (TS2300@18).
+  EXPECT_EQ(messages(*ts), (std::vector<std::string>{"1100@18", "2300@18", "2300@34", "2300@45"}));
 }
 
 }  // namespace
