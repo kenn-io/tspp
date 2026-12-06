@@ -47,9 +47,17 @@ std::string escape(std::string_view s) {
 }
 
 void AstDumper::line(std::string_view text) {
-  out_.append(static_cast<size_t>(depth_) * 2, ' ');
-  out_.append(text);
-  out_.push_back('\n');
+  buffer_.append(static_cast<size_t>(depth_) * 2, ' ');
+  buffer_.append(text);
+  buffer_.push_back('\n');
+  if (buffer_.size() >= bufferLimit) {
+    flush();
+  }
+}
+
+void AstDumper::flush() {
+  std::fwrite(buffer_.data(), 1, buffer_.size(), out_);
+  buffer_.clear();
 }
 
 void AstDumper::str(std::string_view name, std::string_view v) { line("." + std::string(name) + " = " + escape(v)); }
@@ -223,15 +231,14 @@ int dumpAst(std::string_view manifest) {
     opts.fileName = fields[0];
     opts.externalModuleIndicatorOptions.jsx = fields[2] == "1";
     opts.externalModuleIndicatorOptions.force = fields[3] == "1";
-    std::string out = "# " + fields[0] + "\n";
+    std::fprintf(stdout, "# %s\n", fields[0].c_str());
     // Parsing and dumping recurse as deep as the input nests, so both run on a stack as large as Go's limit.
     core::callWithStack(core::goMaxStackSize, [&] {
       std::unique_ptr<ast::SourceFile> sourceFile =
           parser::parseSourceFile(opts, text, static_cast<core::ScriptKind>(std::stoi(fields[1])));
-      AstDumper d(out, sourceFile.get());
+      AstDumper d(stdout, sourceFile.get());
       d.sourceFile(sourceFile.get());
     });
-    std::fwrite(out.data(), 1, out.size(), stdout);
   }
   return 0;
 }

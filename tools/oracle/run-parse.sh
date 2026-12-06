@@ -21,6 +21,7 @@ if [[ ${1:-} == --files ]]; then
   shift
 fi
 cd "$root"
+source tools/oracle/stream-compare.sh
 scripts/ts-ref.sh go-build parse
 oracle=$root/build/oracle/tspp-oracle-parse
 dump=$build/tools/dump/tspp-dump
@@ -47,9 +48,16 @@ split -l 64 "$work/manifest" "$work/batch."
 
 compare_batch() {
   local batch=$1 line
-  # Stream both dumps into cmp: dumps of large inputs run to gigabytes.
-  # Compare stdout only (allocator warnings go to stderr); a crash shows as truncated output.
-  if cmp -s <("$oracle" dump "$batch") <("$dump" ast "$batch" 2>/dev/null); then
+  # Stream both dumps into cmp: dumps of large inputs run to gigabytes. Compare stdout only (allocator warnings go
+  # to stderr), and require both dumpers to exit 0.
+  local -a go_cmd=("$oracle" dump "$batch") cpp_cmd=("$dump" ast "$batch")
+  cmd_a=go_cmd cmd_b=cpp_cmd
+  if stream_compare "$work"; then
+    return
+  fi
+  if [[ $status_a -ne 0 || $status_b -ne 0 ]]; then
+    echo "MISMATCH # exit status go=$status_a cpp=$status_b in the batch starting $(head -1 "$batch" | cut -f1)"
+    echo "  cpp stderr: $("$dump" ast "$batch" 2>&1 >/dev/null | tail -3)"
     return
   fi
   line=$(cmp <("$oracle" dump "$batch") <("$dump" ast "$batch" 2>/dev/null) | awk '{print $NF}')
@@ -58,8 +66,8 @@ compare_batch() {
   echo "  cpp: $("$dump" ast "$batch" 2>/dev/null | sed -n "${line}p")"
   echo "  cpp stderr: $("$dump" ast "$batch" 2>&1 >/dev/null | tail -3)"
 }
-export -f compare_batch
-export oracle dump
+export -f compare_batch stream_compare
+export oracle dump work
 find "$work" -maxdepth 1 -name 'batch.*' -print0 | xargs -0 -P "$(nproc)" -I{} bash -c 'compare_batch {}' >"$work/report"
 
 total=$(wc -l <"$work/manifest")

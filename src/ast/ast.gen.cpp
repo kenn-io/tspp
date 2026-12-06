@@ -5169,777 +5169,1162 @@ Node* Node::visitEachChild(NodeVisitor& v) {
     case Kind::QualifiedName:
     {
       auto* self = static_cast<QualifiedName*>(this);
-      return v.factory->updateQualifiedName(self, requiredChild(self->left, v.visitNodeHooked(self->left)), requiredChild(self->right, v.visitNodeHooked(self->right)));
+      auto left_ = requiredChild(self->left, v.visitNodeHooked(self->left));
+      auto right_ = requiredChild(self->right, v.visitNodeHooked(self->right));
+      return v.factory->updateQualifiedName(self, left_, right_);
     }
     case Kind::ComputedPropertyName:
     {
       auto* self = static_cast<ComputedPropertyName*>(this);
-      return v.factory->updateComputedPropertyName(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateComputedPropertyName(self, expression_);
     }
     case Kind::Decorator:
     {
       auto* self = static_cast<Decorator*>(this);
-      return v.factory->updateDecorator(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateDecorator(self, expression_);
     }
     case Kind::IfStatement:
     {
       auto* self = static_cast<IfStatement*>(this);
-      return v.factory->updateIfStatement(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), requiredChild(self->thenStatement, v.visitEmbeddedStatementHooked(self->thenStatement)), v.visitEmbeddedStatementHooked(self->elseStatement));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto thenStatement_ = requiredChild(self->thenStatement, v.visitEmbeddedStatementHooked(self->thenStatement));
+      auto elseStatement_ = v.visitEmbeddedStatementHooked(self->elseStatement);
+      return v.factory->updateIfStatement(self, expression_, thenStatement_, elseStatement_);
     }
     case Kind::DoStatement:
     {
       auto* self = static_cast<DoStatement*>(this);
-      return v.factory->updateDoStatement(self, requiredChild(self->statement, v.visitIterationBody(self->statement)), requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto statement_ = requiredChild(self->statement, v.visitIterationBody(self->statement));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateDoStatement(self, statement_, expression_);
     }
     case Kind::WhileStatement:
     {
       auto* self = static_cast<WhileStatement*>(this);
-      return v.factory->updateWhileStatement(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), requiredChild(self->statement, v.visitIterationBody(self->statement)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto statement_ = requiredChild(self->statement, v.visitIterationBody(self->statement));
+      return v.factory->updateWhileStatement(self, expression_, statement_);
     }
     case Kind::ForStatement:
     {
       auto* self = static_cast<ForStatement*>(this);
-      return v.factory->updateForStatement(self, v.visitNodeHooked(self->initializer), v.visitNodeHooked(self->condition), v.visitNodeHooked(self->incrementor), requiredChild(self->statement, v.visitIterationBody(self->statement)));
+      auto initializer_ = v.visitNodeHooked(self->initializer);
+      auto condition_ = v.visitNodeHooked(self->condition);
+      auto incrementor_ = v.visitNodeHooked(self->incrementor);
+      auto statement_ = requiredChild(self->statement, v.visitIterationBody(self->statement));
+      return v.factory->updateForStatement(self, initializer_, condition_, incrementor_, statement_);
     }
     case Kind::ForInStatement:
     case Kind::ForOfStatement:
     {
       auto* self = static_cast<ForInOrOfStatement*>(this);
-      return v.factory->updateForInOrOfStatement(self, v.visitNodeHooked(self->awaitModifier), requiredChild(self->initializer, v.visitNodeHooked(self->initializer)), requiredChild(self->expression, v.visitNodeHooked(self->expression)), requiredChild(self->statement, v.visitIterationBody(self->statement)));
+      auto awaitModifier_ = v.visitNodeHooked(self->awaitModifier);
+      auto initializer_ = requiredChild(self->initializer, v.visitNodeHooked(self->initializer));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto statement_ = requiredChild(self->statement, v.visitIterationBody(self->statement));
+      return v.factory->updateForInOrOfStatement(self, awaitModifier_, initializer_, expression_, statement_);
     }
     case Kind::BreakStatement:
     {
       auto* self = static_cast<BreakStatement*>(this);
-      return v.factory->updateBreakStatement(self, v.visitNodeHooked(self->label));
+      auto label_ = v.visitNodeHooked(self->label);
+      return v.factory->updateBreakStatement(self, label_);
     }
     case Kind::ContinueStatement:
     {
       auto* self = static_cast<ContinueStatement*>(this);
-      return v.factory->updateContinueStatement(self, v.visitNodeHooked(self->label));
+      auto label_ = v.visitNodeHooked(self->label);
+      return v.factory->updateContinueStatement(self, label_);
     }
     case Kind::ReturnStatement:
     {
       auto* self = static_cast<ReturnStatement*>(this);
-      return v.factory->updateReturnStatement(self, v.visitNodeHooked(self->expression));
+      auto expression_ = v.visitNodeHooked(self->expression);
+      return v.factory->updateReturnStatement(self, expression_);
     }
     case Kind::WithStatement:
     {
       auto* self = static_cast<WithStatement*>(this);
-      return v.factory->updateWithStatement(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), requiredChild(self->statement, v.visitEmbeddedStatementHooked(self->statement)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto statement_ = requiredChild(self->statement, v.visitEmbeddedStatementHooked(self->statement));
+      return v.factory->updateWithStatement(self, expression_, statement_);
     }
     case Kind::SwitchStatement:
     {
       auto* self = static_cast<SwitchStatement*>(this);
-      return v.factory->updateSwitchStatement(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), requiredChild(self->caseBlock, v.visitNodeHooked(self->caseBlock)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto caseBlock_ = requiredChild(self->caseBlock, v.visitNodeHooked(self->caseBlock));
+      return v.factory->updateSwitchStatement(self, expression_, caseBlock_);
     }
     case Kind::CaseBlock:
     {
       auto* self = static_cast<CaseBlock*>(this);
-      return v.factory->updateCaseBlock(self, requiredChild(self->clauses, v.visitNodesHooked(self->clauses)));
+      auto clauses_ = requiredChild(self->clauses, v.visitNodesHooked(self->clauses));
+      return v.factory->updateCaseBlock(self, clauses_);
     }
     case Kind::CaseClause:
     {
       auto* self = static_cast<CaseClause*>(this);
-      return v.factory->updateCaseClause(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), requiredChild(self->statements, v.visitNodesHooked(self->statements)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto statements_ = requiredChild(self->statements, v.visitNodesHooked(self->statements));
+      return v.factory->updateCaseClause(self, expression_, statements_);
     }
     case Kind::DefaultClause:
     {
       auto* self = static_cast<DefaultClause*>(this);
-      return v.factory->updateDefaultClause(self, requiredChild(self->statements, v.visitNodesHooked(self->statements)));
+      auto statements_ = requiredChild(self->statements, v.visitNodesHooked(self->statements));
+      return v.factory->updateDefaultClause(self, statements_);
     }
     case Kind::ThrowStatement:
     {
       auto* self = static_cast<ThrowStatement*>(this);
-      return v.factory->updateThrowStatement(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateThrowStatement(self, expression_);
     }
     case Kind::TryStatement:
     {
       auto* self = static_cast<TryStatement*>(this);
-      return v.factory->updateTryStatement(self, requiredChild(self->tryBlock, v.visitNodeHooked(self->tryBlock)), v.visitNodeHooked(self->catchClause), v.visitNodeHooked(self->finallyBlock));
+      auto tryBlock_ = requiredChild(self->tryBlock, v.visitNodeHooked(self->tryBlock));
+      auto catchClause_ = v.visitNodeHooked(self->catchClause);
+      auto finallyBlock_ = v.visitNodeHooked(self->finallyBlock);
+      return v.factory->updateTryStatement(self, tryBlock_, catchClause_, finallyBlock_);
     }
     case Kind::CatchClause:
     {
       auto* self = static_cast<CatchClause*>(this);
-      return v.factory->updateCatchClause(self, v.visitNodeHooked(self->variableDeclaration), requiredChild(self->block, v.visitNodeHooked(self->block)));
+      auto variableDeclaration_ = v.visitNodeHooked(self->variableDeclaration);
+      auto block_ = requiredChild(self->block, v.visitNodeHooked(self->block));
+      return v.factory->updateCatchClause(self, variableDeclaration_, block_);
     }
     case Kind::LabeledStatement:
     {
       auto* self = static_cast<LabeledStatement*>(this);
-      return v.factory->updateLabeledStatement(self, requiredChild(self->label, v.visitNodeHooked(self->label)), requiredChild(self->statement, v.visitEmbeddedStatementHooked(self->statement)));
+      auto label_ = requiredChild(self->label, v.visitNodeHooked(self->label));
+      auto statement_ = requiredChild(self->statement, v.visitEmbeddedStatementHooked(self->statement));
+      return v.factory->updateLabeledStatement(self, label_, statement_);
     }
     case Kind::ExpressionStatement:
     {
       auto* self = static_cast<ExpressionStatement*>(this);
-      return v.factory->updateExpressionStatement(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateExpressionStatement(self, expression_);
     }
     case Kind::Block:
     {
       auto* self = static_cast<Block*>(this);
-      return v.factory->updateBlock(self, requiredChild(self->statements, v.visitNodesHooked(self->statements)), self->multiLine);
+      auto statements_ = requiredChild(self->statements, v.visitNodesHooked(self->statements));
+      return v.factory->updateBlock(self, statements_, self->multiLine);
     }
     case Kind::VariableStatement:
     {
       auto* self = static_cast<VariableStatement*>(this);
-      return v.factory->updateVariableStatement(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->declarationList, v.visitNodeHooked(self->declarationList)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto declarationList_ = requiredChild(self->declarationList, v.visitNodeHooked(self->declarationList));
+      return v.factory->updateVariableStatement(self, modifiers_, declarationList_);
     }
     case Kind::VariableDeclaration:
     {
       auto* self = static_cast<VariableDeclaration*>(this);
-      return v.factory->updateVariableDeclaration(self, requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->exclamationToken), v.visitNodeHooked(self->type), v.visitNodeHooked(self->initializer));
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto exclamationToken_ = v.visitNodeHooked(self->exclamationToken);
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto initializer_ = v.visitNodeHooked(self->initializer);
+      return v.factory->updateVariableDeclaration(self, name_, exclamationToken_, typeNode_, initializer_);
     }
     case Kind::VariableDeclarationList:
     {
       auto* self = static_cast<VariableDeclarationList*>(this);
-      return v.factory->updateVariableDeclarationList(self, requiredChild(self->declarations, v.visitNodesHooked(self->declarations)), self->flags);
+      auto declarations_ = requiredChild(self->declarations, v.visitNodesHooked(self->declarations));
+      return v.factory->updateVariableDeclarationList(self, declarations_, self->flags);
     }
     case Kind::ObjectBindingPattern:
     case Kind::ArrayBindingPattern:
     {
       auto* self = static_cast<BindingPattern*>(this);
-      return v.factory->updateBindingPattern(self, requiredChild(self->elements, v.visitNodesHooked(self->elements)));
+      auto elements_ = requiredChild(self->elements, v.visitNodesHooked(self->elements));
+      return v.factory->updateBindingPattern(self, elements_);
     }
     case Kind::Parameter:
     {
       auto* self = static_cast<ParameterDeclaration*>(this);
-      return v.factory->updateParameterDeclaration(self, v.visitModifiersHooked(self->modifiers_), v.visitNodeHooked(self->dotDotDotToken), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->questionToken), v.visitNodeHooked(self->type), v.visitNodeHooked(self->initializer));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto dotDotDotToken_ = v.visitNodeHooked(self->dotDotDotToken);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto questionToken_ = v.visitNodeHooked(self->questionToken);
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto initializer_ = v.visitNodeHooked(self->initializer);
+      return v.factory->updateParameterDeclaration(self, modifiers_, dotDotDotToken_, name_, questionToken_, typeNode_, initializer_);
     }
     case Kind::BindingElement:
     {
       auto* self = static_cast<BindingElement*>(this);
-      return v.factory->updateBindingElement(self, v.visitNodeHooked(self->dotDotDotToken), v.visitNodeHooked(self->propertyName), v.visitNodeHooked(self->name_), v.visitNodeHooked(self->initializer));
+      auto dotDotDotToken_ = v.visitNodeHooked(self->dotDotDotToken);
+      auto propertyName_ = v.visitNodeHooked(self->propertyName);
+      auto name_ = v.visitNodeHooked(self->name_);
+      auto initializer_ = v.visitNodeHooked(self->initializer);
+      return v.factory->updateBindingElement(self, dotDotDotToken_, propertyName_, name_, initializer_);
     }
     case Kind::MissingDeclaration:
     {
       auto* self = static_cast<MissingDeclaration*>(this);
-      return v.factory->updateMissingDeclaration(self, v.visitModifiersHooked(self->modifiers_));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      return v.factory->updateMissingDeclaration(self, modifiers_);
     }
     case Kind::FunctionDeclaration:
     {
       auto* self = static_cast<FunctionDeclaration*>(this);
-      return v.factory->updateFunctionDeclaration(self, v.visitModifiersHooked(self->modifiers_), v.visitNodeHooked(self->asteriskToken), v.visitNodeHooked(self->name_), v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitParameters(self->parameters)), v.visitNodeHooked(self->type), v.visitNodeHooked(self->fullSignature), v.visitFunctionBody(self->body));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto asteriskToken_ = v.visitNodeHooked(self->asteriskToken);
+      auto name_ = v.visitNodeHooked(self->name_);
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitParameters(self->parameters));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto fullSignature_ = v.visitNodeHooked(self->fullSignature);
+      auto body_ = v.visitFunctionBody(self->body);
+      return v.factory->updateFunctionDeclaration(self, modifiers_, asteriskToken_, name_, typeParameters_, parameters_, typeNode_, fullSignature_, body_);
     }
     case Kind::ClassDeclaration:
     {
       auto* self = static_cast<ClassDeclaration*>(this);
-      return v.factory->updateClassDeclaration(self, v.visitModifiersHooked(self->modifiers_), v.visitNodeHooked(self->name_), v.visitNodesHooked(self->typeParameters), v.visitNodesHooked(self->heritageClauses), requiredChild(self->members, v.visitNodesHooked(self->members)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = v.visitNodeHooked(self->name_);
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto heritageClauses_ = v.visitNodesHooked(self->heritageClauses);
+      auto members_ = requiredChild(self->members, v.visitNodesHooked(self->members));
+      return v.factory->updateClassDeclaration(self, modifiers_, name_, typeParameters_, heritageClauses_, members_);
     }
     case Kind::ClassExpression:
     {
       auto* self = static_cast<ClassExpression*>(this);
-      return v.factory->updateClassExpression(self, v.visitModifiersHooked(self->modifiers_), v.visitNodeHooked(self->name_), v.visitNodesHooked(self->typeParameters), v.visitNodesHooked(self->heritageClauses), requiredChild(self->members, v.visitNodesHooked(self->members)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = v.visitNodeHooked(self->name_);
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto heritageClauses_ = v.visitNodesHooked(self->heritageClauses);
+      auto members_ = requiredChild(self->members, v.visitNodesHooked(self->members));
+      return v.factory->updateClassExpression(self, modifiers_, name_, typeParameters_, heritageClauses_, members_);
     }
     case Kind::HeritageClause:
     {
       auto* self = static_cast<HeritageClause*>(this);
-      return v.factory->updateHeritageClause(self, self->token, requiredChild(self->types, v.visitNodesHooked(self->types)));
+      auto types_ = requiredChild(self->types, v.visitNodesHooked(self->types));
+      return v.factory->updateHeritageClause(self, self->token, types_);
     }
     case Kind::InterfaceDeclaration:
     {
       auto* self = static_cast<InterfaceDeclaration*>(this);
-      return v.factory->updateInterfaceDeclaration(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodesHooked(self->typeParameters), v.visitNodesHooked(self->heritageClauses), requiredChild(self->members, v.visitNodesHooked(self->members)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto heritageClauses_ = v.visitNodesHooked(self->heritageClauses);
+      auto members_ = requiredChild(self->members, v.visitNodesHooked(self->members));
+      return v.factory->updateInterfaceDeclaration(self, modifiers_, name_, typeParameters_, heritageClauses_, members_);
     }
     case Kind::TypeAliasDeclaration:
     case Kind::JSTypeAliasDeclaration:
     {
       auto* self = static_cast<TypeAliasDeclaration*>(this);
-      return v.factory->updateTypeAliasDeclaration(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodesHooked(self->typeParameters), requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateTypeAliasDeclaration(self, modifiers_, name_, typeParameters_, typeNode_);
     }
     case Kind::EnumMember:
     {
       auto* self = static_cast<EnumMember*>(this);
-      return v.factory->updateEnumMember(self, requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->initializer));
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto initializer_ = v.visitNodeHooked(self->initializer);
+      return v.factory->updateEnumMember(self, name_, initializer_);
     }
     case Kind::EnumDeclaration:
     {
       auto* self = static_cast<EnumDeclaration*>(this);
-      return v.factory->updateEnumDeclaration(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->name_, v.visitNodeHooked(self->name_)), requiredChild(self->members, v.visitNodesHooked(self->members)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto members_ = requiredChild(self->members, v.visitNodesHooked(self->members));
+      return v.factory->updateEnumDeclaration(self, modifiers_, name_, members_);
     }
     case Kind::ModuleBlock:
     {
       auto* self = static_cast<ModuleBlock*>(this);
-      return v.factory->updateModuleBlock(self, requiredChild(self->statements, v.visitNodesHooked(self->statements)));
+      auto statements_ = requiredChild(self->statements, v.visitNodesHooked(self->statements));
+      return v.factory->updateModuleBlock(self, statements_);
     }
     case Kind::ImportDeclaration:
     case Kind::JSImportDeclaration:
     {
       auto* self = static_cast<ImportDeclaration*>(this);
-      return v.factory->updateImportDeclaration(self, v.visitModifiersHooked(self->modifiers_), v.visitNodeHooked(self->importClause), requiredChild(self->moduleSpecifier, v.visitNodeHooked(self->moduleSpecifier)), v.visitNodeHooked(self->attributes));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto importClause_ = v.visitNodeHooked(self->importClause);
+      auto moduleSpecifier_ = requiredChild(self->moduleSpecifier, v.visitNodeHooked(self->moduleSpecifier));
+      auto attributes_ = v.visitNodeHooked(self->attributes);
+      return v.factory->updateImportDeclaration(self, modifiers_, importClause_, moduleSpecifier_, attributes_);
     }
     case Kind::ExternalModuleReference:
     {
       auto* self = static_cast<ExternalModuleReference*>(this);
-      return v.factory->updateExternalModuleReference(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateExternalModuleReference(self, expression_);
     }
     case Kind::NamespaceImport:
     {
       auto* self = static_cast<NamespaceImport*>(this);
-      return v.factory->updateNamespaceImport(self, requiredChild(self->name_, v.visitNodeHooked(self->name_)));
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      return v.factory->updateNamespaceImport(self, name_);
     }
     case Kind::NamedImports:
     {
       auto* self = static_cast<NamedImports*>(this);
-      return v.factory->updateNamedImports(self, requiredChild(self->elements, v.visitNodesHooked(self->elements)));
+      auto elements_ = requiredChild(self->elements, v.visitNodesHooked(self->elements));
+      return v.factory->updateNamedImports(self, elements_);
     }
     case Kind::ExportAssignment:
     {
       auto* self = static_cast<ExportAssignment*>(this);
-      return v.factory->updateExportAssignment(self, v.visitModifiersHooked(self->modifiers_), self->isExportEquals, v.visitNodeHooked(self->type), requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateExportAssignment(self, modifiers_, self->isExportEquals, typeNode_, expression_);
     }
     case Kind::NamespaceExportDeclaration:
     {
       auto* self = static_cast<NamespaceExportDeclaration*>(this);
-      return v.factory->updateNamespaceExportDeclaration(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->name_, v.visitNodeHooked(self->name_)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      return v.factory->updateNamespaceExportDeclaration(self, modifiers_, name_);
     }
     case Kind::NamespaceExport:
     {
       auto* self = static_cast<NamespaceExport*>(this);
-      return v.factory->updateNamespaceExport(self, requiredChild(self->name_, v.visitNodeHooked(self->name_)));
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      return v.factory->updateNamespaceExport(self, name_);
     }
     case Kind::NamedExports:
     {
       auto* self = static_cast<NamedExports*>(this);
-      return v.factory->updateNamedExports(self, requiredChild(self->elements, v.visitNodesHooked(self->elements)));
+      auto elements_ = requiredChild(self->elements, v.visitNodesHooked(self->elements));
+      return v.factory->updateNamedExports(self, elements_);
     }
     case Kind::ExportSpecifier:
     {
       auto* self = static_cast<ExportSpecifier*>(this);
-      return v.factory->updateExportSpecifier(self, self->isTypeOnly, v.visitNodeHooked(self->propertyName), requiredChild(self->name_, v.visitNodeHooked(self->name_)));
+      auto propertyName_ = v.visitNodeHooked(self->propertyName);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      return v.factory->updateExportSpecifier(self, self->isTypeOnly, propertyName_, name_);
     }
     case Kind::CallSignature:
     {
       auto* self = static_cast<CallSignatureDeclaration*>(this);
-      return v.factory->updateCallSignatureDeclaration(self, v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitNodesHooked(self->parameters)), v.visitNodeHooked(self->type));
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitNodesHooked(self->parameters));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      return v.factory->updateCallSignatureDeclaration(self, typeParameters_, parameters_, typeNode_);
     }
     case Kind::ConstructSignature:
     {
       auto* self = static_cast<ConstructSignatureDeclaration*>(this);
-      return v.factory->updateConstructSignatureDeclaration(self, v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitNodesHooked(self->parameters)), v.visitNodeHooked(self->type));
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitNodesHooked(self->parameters));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      return v.factory->updateConstructSignatureDeclaration(self, typeParameters_, parameters_, typeNode_);
     }
     case Kind::Constructor:
     {
       auto* self = static_cast<ConstructorDeclaration*>(this);
-      return v.factory->updateConstructorDeclaration(self, v.visitModifiersHooked(self->modifiers_), v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitParameters(self->parameters)), v.visitNodeHooked(self->type), v.visitNodeHooked(self->fullSignature), v.visitFunctionBody(self->body));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitParameters(self->parameters));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto fullSignature_ = v.visitNodeHooked(self->fullSignature);
+      auto body_ = v.visitFunctionBody(self->body);
+      return v.factory->updateConstructorDeclaration(self, modifiers_, typeParameters_, parameters_, typeNode_, fullSignature_, body_);
     }
     case Kind::GetAccessor:
     {
       auto* self = static_cast<GetAccessorDeclaration*>(this);
-      return v.factory->updateGetAccessorDeclaration(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitParameters(self->parameters)), v.visitNodeHooked(self->type), v.visitNodeHooked(self->fullSignature), v.visitFunctionBody(self->body));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitParameters(self->parameters));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto fullSignature_ = v.visitNodeHooked(self->fullSignature);
+      auto body_ = v.visitFunctionBody(self->body);
+      return v.factory->updateGetAccessorDeclaration(self, modifiers_, name_, typeParameters_, parameters_, typeNode_, fullSignature_, body_);
     }
     case Kind::SetAccessor:
     {
       auto* self = static_cast<SetAccessorDeclaration*>(this);
-      return v.factory->updateSetAccessorDeclaration(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitParameters(self->parameters)), v.visitNodeHooked(self->type), v.visitNodeHooked(self->fullSignature), v.visitFunctionBody(self->body));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitParameters(self->parameters));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto fullSignature_ = v.visitNodeHooked(self->fullSignature);
+      auto body_ = v.visitFunctionBody(self->body);
+      return v.factory->updateSetAccessorDeclaration(self, modifiers_, name_, typeParameters_, parameters_, typeNode_, fullSignature_, body_);
     }
     case Kind::IndexSignature:
     {
       auto* self = static_cast<IndexSignatureDeclaration*>(this);
-      return v.factory->updateIndexSignatureDeclaration(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->parameters, v.visitNodesHooked(self->parameters)), v.visitNodeHooked(self->type));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto parameters_ = requiredChild(self->parameters, v.visitNodesHooked(self->parameters));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      return v.factory->updateIndexSignatureDeclaration(self, modifiers_, parameters_, typeNode_);
     }
     case Kind::MethodSignature:
     {
       auto* self = static_cast<MethodSignatureDeclaration*>(this);
-      return v.factory->updateMethodSignatureDeclaration(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->postfixToken), v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitNodesHooked(self->parameters)), v.visitNodeHooked(self->type));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto postfixToken_ = v.visitNodeHooked(self->postfixToken);
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitNodesHooked(self->parameters));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      return v.factory->updateMethodSignatureDeclaration(self, modifiers_, name_, postfixToken_, typeParameters_, parameters_, typeNode_);
     }
     case Kind::MethodDeclaration:
     {
       auto* self = static_cast<MethodDeclaration*>(this);
-      return v.factory->updateMethodDeclaration(self, v.visitModifiersHooked(self->modifiers_), v.visitNodeHooked(self->asteriskToken), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->postfixToken), v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitParameters(self->parameters)), v.visitNodeHooked(self->type), v.visitNodeHooked(self->fullSignature), v.visitFunctionBody(self->body));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto asteriskToken_ = v.visitNodeHooked(self->asteriskToken);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto postfixToken_ = v.visitNodeHooked(self->postfixToken);
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitParameters(self->parameters));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto fullSignature_ = v.visitNodeHooked(self->fullSignature);
+      auto body_ = v.visitFunctionBody(self->body);
+      return v.factory->updateMethodDeclaration(self, modifiers_, asteriskToken_, name_, postfixToken_, typeParameters_, parameters_, typeNode_, fullSignature_, body_);
     }
     case Kind::PropertySignature:
     {
       auto* self = static_cast<PropertySignatureDeclaration*>(this);
-      return v.factory->updatePropertySignatureDeclaration(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->postfixToken), v.visitNodeHooked(self->type), v.visitNodeHooked(self->initializer));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto postfixToken_ = v.visitNodeHooked(self->postfixToken);
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto initializer_ = v.visitNodeHooked(self->initializer);
+      return v.factory->updatePropertySignatureDeclaration(self, modifiers_, name_, postfixToken_, typeNode_, initializer_);
     }
     case Kind::PropertyDeclaration:
     {
       auto* self = static_cast<PropertyDeclaration*>(this);
-      return v.factory->updatePropertyDeclaration(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->postfixToken), v.visitNodeHooked(self->type), v.visitNodeHooked(self->initializer));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto postfixToken_ = v.visitNodeHooked(self->postfixToken);
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto initializer_ = v.visitNodeHooked(self->initializer);
+      return v.factory->updatePropertyDeclaration(self, modifiers_, name_, postfixToken_, typeNode_, initializer_);
     }
     case Kind::ClassStaticBlockDeclaration:
     {
       auto* self = static_cast<ClassStaticBlockDeclaration*>(this);
-      return v.factory->updateClassStaticBlockDeclaration(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->body, v.visitNodeHooked(self->body)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto body_ = requiredChild(self->body, v.visitNodeHooked(self->body));
+      return v.factory->updateClassStaticBlockDeclaration(self, modifiers_, body_);
     }
     case Kind::BinaryExpression:
     {
       auto* self = static_cast<BinaryExpression*>(this);
-      return v.factory->updateBinaryExpression(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->left, v.visitNodeHooked(self->left)), v.visitNodeHooked(self->type), requiredChild(self->operatorToken, v.visitNodeHooked(self->operatorToken)), requiredChild(self->right, v.visitNodeHooked(self->right)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto left_ = requiredChild(self->left, v.visitNodeHooked(self->left));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto operatorToken_ = requiredChild(self->operatorToken, v.visitNodeHooked(self->operatorToken));
+      auto right_ = requiredChild(self->right, v.visitNodeHooked(self->right));
+      return v.factory->updateBinaryExpression(self, modifiers_, left_, typeNode_, operatorToken_, right_);
     }
     case Kind::PrefixUnaryExpression:
     {
       auto* self = static_cast<PrefixUnaryExpression*>(this);
-      return v.factory->updatePrefixUnaryExpression(self, self->operator_, requiredChild(self->operand, v.visitNodeHooked(self->operand)));
+      auto operand_ = requiredChild(self->operand, v.visitNodeHooked(self->operand));
+      return v.factory->updatePrefixUnaryExpression(self, self->operator_, operand_);
     }
     case Kind::PostfixUnaryExpression:
     {
       auto* self = static_cast<PostfixUnaryExpression*>(this);
-      return v.factory->updatePostfixUnaryExpression(self, requiredChild(self->operand, v.visitNodeHooked(self->operand)), self->operator_);
+      auto operand_ = requiredChild(self->operand, v.visitNodeHooked(self->operand));
+      return v.factory->updatePostfixUnaryExpression(self, operand_, self->operator_);
     }
     case Kind::YieldExpression:
     {
       auto* self = static_cast<YieldExpression*>(this);
-      return v.factory->updateYieldExpression(self, v.visitNodeHooked(self->asteriskToken), v.visitNodeHooked(self->expression));
+      auto asteriskToken_ = v.visitNodeHooked(self->asteriskToken);
+      auto expression_ = v.visitNodeHooked(self->expression);
+      return v.factory->updateYieldExpression(self, asteriskToken_, expression_);
     }
     case Kind::ArrowFunction:
     {
       auto* self = static_cast<ArrowFunction*>(this);
-      return v.factory->updateArrowFunction(self, v.visitModifiersHooked(self->modifiers_), v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitParameters(self->parameters)), v.visitNodeHooked(self->type), v.visitNodeHooked(self->fullSignature), requiredChild(self->equalsGreaterThanToken, v.visitNodeHooked(self->equalsGreaterThanToken)), requiredChild(self->body, v.visitFunctionBody(self->body)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitParameters(self->parameters));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto fullSignature_ = v.visitNodeHooked(self->fullSignature);
+      auto equalsGreaterThanToken_ = requiredChild(self->equalsGreaterThanToken, v.visitNodeHooked(self->equalsGreaterThanToken));
+      auto body_ = requiredChild(self->body, v.visitFunctionBody(self->body));
+      return v.factory->updateArrowFunction(self, modifiers_, typeParameters_, parameters_, typeNode_, fullSignature_, equalsGreaterThanToken_, body_);
     }
     case Kind::FunctionExpression:
     {
       auto* self = static_cast<FunctionExpression*>(this);
-      return v.factory->updateFunctionExpression(self, v.visitModifiersHooked(self->modifiers_), v.visitNodeHooked(self->asteriskToken), v.visitNodeHooked(self->name_), v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitParameters(self->parameters)), v.visitNodeHooked(self->type), v.visitNodeHooked(self->fullSignature), requiredChild(self->body, v.visitFunctionBody(self->body)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto asteriskToken_ = v.visitNodeHooked(self->asteriskToken);
+      auto name_ = v.visitNodeHooked(self->name_);
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitParameters(self->parameters));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto fullSignature_ = v.visitNodeHooked(self->fullSignature);
+      auto body_ = requiredChild(self->body, v.visitFunctionBody(self->body));
+      return v.factory->updateFunctionExpression(self, modifiers_, asteriskToken_, name_, typeParameters_, parameters_, typeNode_, fullSignature_, body_);
     }
     case Kind::AsExpression:
     {
       auto* self = static_cast<AsExpression*>(this);
-      return v.factory->updateAsExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateAsExpression(self, expression_, typeNode_);
     }
     case Kind::SatisfiesExpression:
     {
       auto* self = static_cast<SatisfiesExpression*>(this);
-      return v.factory->updateSatisfiesExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateSatisfiesExpression(self, expression_, typeNode_);
     }
     case Kind::ConditionalExpression:
     {
       auto* self = static_cast<ConditionalExpression*>(this);
-      return v.factory->updateConditionalExpression(self, requiredChild(self->condition, v.visitNodeHooked(self->condition)), requiredChild(self->questionToken, v.visitNodeHooked(self->questionToken)), requiredChild(self->whenTrue, v.visitNodeHooked(self->whenTrue)), requiredChild(self->colonToken, v.visitNodeHooked(self->colonToken)), requiredChild(self->whenFalse, v.visitNodeHooked(self->whenFalse)));
+      auto condition_ = requiredChild(self->condition, v.visitNodeHooked(self->condition));
+      auto questionToken_ = requiredChild(self->questionToken, v.visitNodeHooked(self->questionToken));
+      auto whenTrue_ = requiredChild(self->whenTrue, v.visitNodeHooked(self->whenTrue));
+      auto colonToken_ = requiredChild(self->colonToken, v.visitNodeHooked(self->colonToken));
+      auto whenFalse_ = requiredChild(self->whenFalse, v.visitNodeHooked(self->whenFalse));
+      return v.factory->updateConditionalExpression(self, condition_, questionToken_, whenTrue_, colonToken_, whenFalse_);
     }
     case Kind::PropertyAccessExpression:
     {
       auto* self = static_cast<PropertyAccessExpression*>(this);
-      return v.factory->updatePropertyAccessExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), v.visitNodeHooked(self->questionDotToken), requiredChild(self->name_, v.visitNodeHooked(self->name_)), self->flags);
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto questionDotToken_ = v.visitNodeHooked(self->questionDotToken);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      return v.factory->updatePropertyAccessExpression(self, expression_, questionDotToken_, name_, self->flags);
     }
     case Kind::ElementAccessExpression:
     {
       auto* self = static_cast<ElementAccessExpression*>(this);
-      return v.factory->updateElementAccessExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), v.visitNodeHooked(self->questionDotToken), requiredChild(self->argumentExpression, v.visitNodeHooked(self->argumentExpression)), self->flags);
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto questionDotToken_ = v.visitNodeHooked(self->questionDotToken);
+      auto argumentExpression_ = requiredChild(self->argumentExpression, v.visitNodeHooked(self->argumentExpression));
+      return v.factory->updateElementAccessExpression(self, expression_, questionDotToken_, argumentExpression_, self->flags);
     }
     case Kind::CallExpression:
     {
       auto* self = static_cast<CallExpression*>(this);
-      return v.factory->updateCallExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), v.visitNodeHooked(self->questionDotToken), v.visitNodesHooked(self->typeArguments), requiredChild(self->arguments, v.visitNodesHooked(self->arguments)), self->flags);
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto questionDotToken_ = v.visitNodeHooked(self->questionDotToken);
+      auto typeArguments_ = v.visitNodesHooked(self->typeArguments);
+      auto arguments_ = requiredChild(self->arguments, v.visitNodesHooked(self->arguments));
+      return v.factory->updateCallExpression(self, expression_, questionDotToken_, typeArguments_, arguments_, self->flags);
     }
     case Kind::NewExpression:
     {
       auto* self = static_cast<NewExpression*>(this);
-      return v.factory->updateNewExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), v.visitNodesHooked(self->typeArguments), v.visitNodesHooked(self->arguments));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto typeArguments_ = v.visitNodesHooked(self->typeArguments);
+      auto arguments_ = v.visitNodesHooked(self->arguments);
+      return v.factory->updateNewExpression(self, expression_, typeArguments_, arguments_);
     }
     case Kind::MetaProperty:
     {
       auto* self = static_cast<MetaProperty*>(this);
-      return v.factory->updateMetaProperty(self, self->keywordToken, requiredChild(self->name_, v.visitNodeHooked(self->name_)));
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      return v.factory->updateMetaProperty(self, self->keywordToken, name_);
     }
     case Kind::NonNullExpression:
     {
       auto* self = static_cast<NonNullExpression*>(this);
-      return v.factory->updateNonNullExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), self->flags);
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateNonNullExpression(self, expression_, self->flags);
     }
     case Kind::SpreadElement:
     {
       auto* self = static_cast<SpreadElement*>(this);
-      return v.factory->updateSpreadElement(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateSpreadElement(self, expression_);
     }
     case Kind::TemplateExpression:
     {
       auto* self = static_cast<TemplateExpression*>(this);
-      return v.factory->updateTemplateExpression(self, requiredChild(self->head, v.visitNodeHooked(self->head)), requiredChild(self->templateSpans, v.visitNodesHooked(self->templateSpans)));
+      auto head_ = requiredChild(self->head, v.visitNodeHooked(self->head));
+      auto templateSpans_ = requiredChild(self->templateSpans, v.visitNodesHooked(self->templateSpans));
+      return v.factory->updateTemplateExpression(self, head_, templateSpans_);
     }
     case Kind::TemplateSpan:
     {
       auto* self = static_cast<TemplateSpan*>(this);
-      return v.factory->updateTemplateSpan(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), requiredChild(self->literal, v.visitNodeHooked(self->literal)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto literal_ = requiredChild(self->literal, v.visitNodeHooked(self->literal));
+      return v.factory->updateTemplateSpan(self, expression_, literal_);
     }
     case Kind::TaggedTemplateExpression:
     {
       auto* self = static_cast<TaggedTemplateExpression*>(this);
-      return v.factory->updateTaggedTemplateExpression(self, requiredChild(self->tag, v.visitNodeHooked(self->tag)), v.visitNodeHooked(self->questionDotToken), v.visitNodesHooked(self->typeArguments), requiredChild(self->template_, v.visitNodeHooked(self->template_)), self->flags);
+      auto tag_ = requiredChild(self->tag, v.visitNodeHooked(self->tag));
+      auto questionDotToken_ = v.visitNodeHooked(self->questionDotToken);
+      auto typeArguments_ = v.visitNodesHooked(self->typeArguments);
+      auto template__ = requiredChild(self->template_, v.visitNodeHooked(self->template_));
+      return v.factory->updateTaggedTemplateExpression(self, tag_, questionDotToken_, typeArguments_, template__, self->flags);
     }
     case Kind::ParenthesizedExpression:
     {
       auto* self = static_cast<ParenthesizedExpression*>(this);
-      return v.factory->updateParenthesizedExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateParenthesizedExpression(self, expression_);
     }
     case Kind::ArrayLiteralExpression:
     {
       auto* self = static_cast<ArrayLiteralExpression*>(this);
-      return v.factory->updateArrayLiteralExpression(self, requiredChild(self->elements, v.visitNodesHooked(self->elements)), self->multiLine);
+      auto elements_ = requiredChild(self->elements, v.visitNodesHooked(self->elements));
+      return v.factory->updateArrayLiteralExpression(self, elements_, self->multiLine);
     }
     case Kind::ObjectLiteralExpression:
     {
       auto* self = static_cast<ObjectLiteralExpression*>(this);
-      return v.factory->updateObjectLiteralExpression(self, requiredChild(self->properties, v.visitNodesHooked(self->properties)), self->multiLine);
+      auto properties_ = requiredChild(self->properties, v.visitNodesHooked(self->properties));
+      return v.factory->updateObjectLiteralExpression(self, properties_, self->multiLine);
     }
     case Kind::SpreadAssignment:
     {
       auto* self = static_cast<SpreadAssignment*>(this);
-      return v.factory->updateSpreadAssignment(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateSpreadAssignment(self, expression_);
     }
     case Kind::PropertyAssignment:
     {
       auto* self = static_cast<PropertyAssignment*>(this);
-      return v.factory->updatePropertyAssignment(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->postfixToken), v.visitNodeHooked(self->type), requiredChild(self->initializer, v.visitNodeHooked(self->initializer)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto postfixToken_ = v.visitNodeHooked(self->postfixToken);
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto initializer_ = requiredChild(self->initializer, v.visitNodeHooked(self->initializer));
+      return v.factory->updatePropertyAssignment(self, modifiers_, name_, postfixToken_, typeNode_, initializer_);
     }
     case Kind::ShorthandPropertyAssignment:
     {
       auto* self = static_cast<ShorthandPropertyAssignment*>(this);
-      return v.factory->updateShorthandPropertyAssignment(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->postfixToken), v.visitNodeHooked(self->type), v.visitNodeHooked(self->equalsToken), v.visitNodeHooked(self->objectAssignmentInitializer));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto postfixToken_ = v.visitNodeHooked(self->postfixToken);
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto equalsToken_ = v.visitNodeHooked(self->equalsToken);
+      auto objectAssignmentInitializer_ = v.visitNodeHooked(self->objectAssignmentInitializer);
+      return v.factory->updateShorthandPropertyAssignment(self, modifiers_, name_, postfixToken_, typeNode_, equalsToken_, objectAssignmentInitializer_);
     }
     case Kind::DeleteExpression:
     {
       auto* self = static_cast<DeleteExpression*>(this);
-      return v.factory->updateDeleteExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateDeleteExpression(self, expression_);
     }
     case Kind::TypeOfExpression:
     {
       auto* self = static_cast<TypeOfExpression*>(this);
-      return v.factory->updateTypeOfExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateTypeOfExpression(self, expression_);
     }
     case Kind::VoidExpression:
     {
       auto* self = static_cast<VoidExpression*>(this);
-      return v.factory->updateVoidExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateVoidExpression(self, expression_);
     }
     case Kind::AwaitExpression:
     {
       auto* self = static_cast<AwaitExpression*>(this);
-      return v.factory->updateAwaitExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateAwaitExpression(self, expression_);
     }
     case Kind::TypeAssertionExpression:
     {
       auto* self = static_cast<TypeAssertion*>(this);
-      return v.factory->updateTypeAssertion(self, requiredChild(self->type, v.visitNodeHooked(self->type)), requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateTypeAssertion(self, typeNode_, expression_);
     }
     case Kind::UnionType:
     {
       auto* self = static_cast<UnionTypeNode*>(this);
-      return v.factory->updateUnionTypeNode(self, requiredChild(self->types, v.visitNodesHooked(self->types)));
+      auto types_ = requiredChild(self->types, v.visitNodesHooked(self->types));
+      return v.factory->updateUnionTypeNode(self, types_);
     }
     case Kind::IntersectionType:
     {
       auto* self = static_cast<IntersectionTypeNode*>(this);
-      return v.factory->updateIntersectionTypeNode(self, requiredChild(self->types, v.visitNodesHooked(self->types)));
+      auto types_ = requiredChild(self->types, v.visitNodesHooked(self->types));
+      return v.factory->updateIntersectionTypeNode(self, types_);
     }
     case Kind::ConditionalType:
     {
       auto* self = static_cast<ConditionalTypeNode*>(this);
-      return v.factory->updateConditionalTypeNode(self, requiredChild(self->checkType, v.visitNodeHooked(self->checkType)), requiredChild(self->extendsType, v.visitNodeHooked(self->extendsType)), requiredChild(self->trueType, v.visitNodeHooked(self->trueType)), requiredChild(self->falseType, v.visitNodeHooked(self->falseType)));
+      auto checkType_ = requiredChild(self->checkType, v.visitNodeHooked(self->checkType));
+      auto extendsType_ = requiredChild(self->extendsType, v.visitNodeHooked(self->extendsType));
+      auto trueType_ = requiredChild(self->trueType, v.visitNodeHooked(self->trueType));
+      auto falseType_ = requiredChild(self->falseType, v.visitNodeHooked(self->falseType));
+      return v.factory->updateConditionalTypeNode(self, checkType_, extendsType_, trueType_, falseType_);
     }
     case Kind::TypeOperator:
     {
       auto* self = static_cast<TypeOperatorNode*>(this);
-      return v.factory->updateTypeOperatorNode(self, self->operator_, requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateTypeOperatorNode(self, self->operator_, typeNode_);
     }
     case Kind::InferType:
     {
       auto* self = static_cast<InferTypeNode*>(this);
-      return v.factory->updateInferTypeNode(self, requiredChild(self->typeParameter, v.visitNodeHooked(self->typeParameter)));
+      auto typeParameter_ = requiredChild(self->typeParameter, v.visitNodeHooked(self->typeParameter));
+      return v.factory->updateInferTypeNode(self, typeParameter_);
     }
     case Kind::ArrayType:
     {
       auto* self = static_cast<ArrayTypeNode*>(this);
-      return v.factory->updateArrayTypeNode(self, requiredChild(self->elementType, v.visitNodeHooked(self->elementType)));
+      auto elementType_ = requiredChild(self->elementType, v.visitNodeHooked(self->elementType));
+      return v.factory->updateArrayTypeNode(self, elementType_);
     }
     case Kind::IndexedAccessType:
     {
       auto* self = static_cast<IndexedAccessTypeNode*>(this);
-      return v.factory->updateIndexedAccessTypeNode(self, requiredChild(self->objectType, v.visitNodeHooked(self->objectType)), requiredChild(self->indexType, v.visitNodeHooked(self->indexType)));
+      auto objectType_ = requiredChild(self->objectType, v.visitNodeHooked(self->objectType));
+      auto indexType_ = requiredChild(self->indexType, v.visitNodeHooked(self->indexType));
+      return v.factory->updateIndexedAccessTypeNode(self, objectType_, indexType_);
     }
     case Kind::TypeReference:
     {
       auto* self = static_cast<TypeReferenceNode*>(this);
-      return v.factory->updateTypeReferenceNode(self, requiredChild(self->typeName, v.visitNodeHooked(self->typeName)), v.visitNodesHooked(self->typeArguments));
+      auto typeName_ = requiredChild(self->typeName, v.visitNodeHooked(self->typeName));
+      auto typeArguments_ = v.visitNodesHooked(self->typeArguments);
+      return v.factory->updateTypeReferenceNode(self, typeName_, typeArguments_);
     }
     case Kind::ExpressionWithTypeArguments:
     {
       auto* self = static_cast<ExpressionWithTypeArguments*>(this);
-      return v.factory->updateExpressionWithTypeArguments(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), v.visitNodesHooked(self->typeArguments));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto typeArguments_ = v.visitNodesHooked(self->typeArguments);
+      return v.factory->updateExpressionWithTypeArguments(self, expression_, typeArguments_);
     }
     case Kind::LiteralType:
     {
       auto* self = static_cast<LiteralTypeNode*>(this);
-      return v.factory->updateLiteralTypeNode(self, requiredChild(self->literal, v.visitNodeHooked(self->literal)));
+      auto literal_ = requiredChild(self->literal, v.visitNodeHooked(self->literal));
+      return v.factory->updateLiteralTypeNode(self, literal_);
     }
     case Kind::TypePredicate:
     {
       auto* self = static_cast<TypePredicateNode*>(this);
-      return v.factory->updateTypePredicateNode(self, v.visitNodeHooked(self->assertsModifier), requiredChild(self->parameterName, v.visitNodeHooked(self->parameterName)), v.visitNodeHooked(self->type));
+      auto assertsModifier_ = v.visitNodeHooked(self->assertsModifier);
+      auto parameterName_ = requiredChild(self->parameterName, v.visitNodeHooked(self->parameterName));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      return v.factory->updateTypePredicateNode(self, assertsModifier_, parameterName_, typeNode_);
     }
     case Kind::ImportAttribute:
     {
       auto* self = static_cast<ImportAttribute*>(this);
-      return v.factory->updateImportAttribute(self, requiredChild(self->name_, v.visitNodeHooked(self->name_)), requiredChild(self->value, v.visitNodeHooked(self->value)));
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto value_ = requiredChild(self->value, v.visitNodeHooked(self->value));
+      return v.factory->updateImportAttribute(self, name_, value_);
     }
     case Kind::ImportAttributes:
     {
       auto* self = static_cast<ImportAttributes*>(this);
-      return v.factory->updateImportAttributes(self, self->token, requiredChild(self->attributes, v.visitNodesHooked(self->attributes)), self->multiLine);
+      auto attributes_ = requiredChild(self->attributes, v.visitNodesHooked(self->attributes));
+      return v.factory->updateImportAttributes(self, self->token, attributes_, self->multiLine);
     }
     case Kind::TypeQuery:
     {
       auto* self = static_cast<TypeQueryNode*>(this);
-      return v.factory->updateTypeQueryNode(self, requiredChild(self->exprName, v.visitNodeHooked(self->exprName)), v.visitNodesHooked(self->typeArguments));
+      auto exprName_ = requiredChild(self->exprName, v.visitNodeHooked(self->exprName));
+      auto typeArguments_ = v.visitNodesHooked(self->typeArguments);
+      return v.factory->updateTypeQueryNode(self, exprName_, typeArguments_);
     }
     case Kind::MappedType:
     {
       auto* self = static_cast<MappedTypeNode*>(this);
-      return v.factory->updateMappedTypeNode(self, v.visitNodeHooked(self->readonlyToken), requiredChild(self->typeParameter, v.visitNodeHooked(self->typeParameter)), v.visitNodeHooked(self->nameType), v.visitNodeHooked(self->questionToken), v.visitNodeHooked(self->type), v.visitNodesHooked(self->members));
+      auto readonlyToken_ = v.visitNodeHooked(self->readonlyToken);
+      auto typeParameter_ = requiredChild(self->typeParameter, v.visitNodeHooked(self->typeParameter));
+      auto nameType_ = v.visitNodeHooked(self->nameType);
+      auto questionToken_ = v.visitNodeHooked(self->questionToken);
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      auto members_ = v.visitNodesHooked(self->members);
+      return v.factory->updateMappedTypeNode(self, readonlyToken_, typeParameter_, nameType_, questionToken_, typeNode_, members_);
     }
     case Kind::TypeLiteral:
     {
       auto* self = static_cast<TypeLiteralNode*>(this);
-      return v.factory->updateTypeLiteralNode(self, requiredChild(self->members, v.visitNodesHooked(self->members)));
+      auto members_ = requiredChild(self->members, v.visitNodesHooked(self->members));
+      return v.factory->updateTypeLiteralNode(self, members_);
     }
     case Kind::TupleType:
     {
       auto* self = static_cast<TupleTypeNode*>(this);
-      return v.factory->updateTupleTypeNode(self, requiredChild(self->elements, v.visitNodesHooked(self->elements)));
+      auto elements_ = requiredChild(self->elements, v.visitNodesHooked(self->elements));
+      return v.factory->updateTupleTypeNode(self, elements_);
     }
     case Kind::NamedTupleMember:
     {
       auto* self = static_cast<NamedTupleMember*>(this);
-      return v.factory->updateNamedTupleMember(self, v.visitNodeHooked(self->dotDotDotToken), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->questionToken), requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto dotDotDotToken_ = v.visitNodeHooked(self->dotDotDotToken);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto questionToken_ = v.visitNodeHooked(self->questionToken);
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateNamedTupleMember(self, dotDotDotToken_, name_, questionToken_, typeNode_);
     }
     case Kind::OptionalType:
     {
       auto* self = static_cast<OptionalTypeNode*>(this);
-      return v.factory->updateOptionalTypeNode(self, requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateOptionalTypeNode(self, typeNode_);
     }
     case Kind::RestType:
     {
       auto* self = static_cast<RestTypeNode*>(this);
-      return v.factory->updateRestTypeNode(self, requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateRestTypeNode(self, typeNode_);
     }
     case Kind::ParenthesizedType:
     {
       auto* self = static_cast<ParenthesizedTypeNode*>(this);
-      return v.factory->updateParenthesizedTypeNode(self, requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateParenthesizedTypeNode(self, typeNode_);
     }
     case Kind::FunctionType:
     {
       auto* self = static_cast<FunctionTypeNode*>(this);
-      return v.factory->updateFunctionTypeNode(self, v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitNodesHooked(self->parameters)), requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitNodesHooked(self->parameters));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateFunctionTypeNode(self, typeParameters_, parameters_, typeNode_);
     }
     case Kind::ConstructorType:
     {
       auto* self = static_cast<ConstructorTypeNode*>(this);
-      return v.factory->updateConstructorTypeNode(self, v.visitModifiersHooked(self->modifiers_), v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitNodesHooked(self->parameters)), requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitNodesHooked(self->parameters));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateConstructorTypeNode(self, modifiers_, typeParameters_, parameters_, typeNode_);
     }
     case Kind::TemplateLiteralType:
     {
       auto* self = static_cast<TemplateLiteralTypeNode*>(this);
-      return v.factory->updateTemplateLiteralTypeNode(self, requiredChild(self->head, v.visitNodeHooked(self->head)), requiredChild(self->templateSpans, v.visitNodesHooked(self->templateSpans)));
+      auto head_ = requiredChild(self->head, v.visitNodeHooked(self->head));
+      auto templateSpans_ = requiredChild(self->templateSpans, v.visitNodesHooked(self->templateSpans));
+      return v.factory->updateTemplateLiteralTypeNode(self, head_, templateSpans_);
     }
     case Kind::TemplateLiteralTypeSpan:
     {
       auto* self = static_cast<TemplateLiteralTypeSpan*>(this);
-      return v.factory->updateTemplateLiteralTypeSpan(self, requiredChild(self->type, v.visitNodeHooked(self->type)), requiredChild(self->literal, v.visitNodeHooked(self->literal)));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      auto literal_ = requiredChild(self->literal, v.visitNodeHooked(self->literal));
+      return v.factory->updateTemplateLiteralTypeSpan(self, typeNode_, literal_);
     }
     case Kind::SyntheticExpression:
     {
       auto* self = static_cast<SyntheticExpression*>(this);
-      return v.factory->updateSyntheticExpression(self, self->type, self->isSpread, v.visitNodeHooked(self->tupleNameSource));
+      auto tupleNameSource_ = v.visitNodeHooked(self->tupleNameSource);
+      return v.factory->updateSyntheticExpression(self, self->type, self->isSpread, tupleNameSource_);
     }
     case Kind::PartiallyEmittedExpression:
     {
       auto* self = static_cast<PartiallyEmittedExpression*>(this);
-      return v.factory->updatePartiallyEmittedExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updatePartiallyEmittedExpression(self, expression_);
     }
     case Kind::JsxElement:
     {
       auto* self = static_cast<JsxElement*>(this);
-      return v.factory->updateJsxElement(self, requiredChild(self->openingElement, v.visitNodeHooked(self->openingElement)), requiredChild(self->children, v.visitNodesHooked(self->children)), requiredChild(self->closingElement, v.visitNodeHooked(self->closingElement)));
+      auto openingElement_ = requiredChild(self->openingElement, v.visitNodeHooked(self->openingElement));
+      auto children_ = requiredChild(self->children, v.visitNodesHooked(self->children));
+      auto closingElement_ = requiredChild(self->closingElement, v.visitNodeHooked(self->closingElement));
+      return v.factory->updateJsxElement(self, openingElement_, children_, closingElement_);
     }
     case Kind::JsxAttributes:
     {
       auto* self = static_cast<JsxAttributes*>(this);
-      return v.factory->updateJsxAttributes(self, requiredChild(self->properties, v.visitNodesHooked(self->properties)));
+      auto properties_ = requiredChild(self->properties, v.visitNodesHooked(self->properties));
+      return v.factory->updateJsxAttributes(self, properties_);
     }
     case Kind::JsxNamespacedName:
     {
       auto* self = static_cast<JsxNamespacedName*>(this);
-      return v.factory->updateJsxNamespacedName(self, requiredChild(self->namespace_, v.visitNodeHooked(self->namespace_)), requiredChild(self->name_, v.visitNodeHooked(self->name_)));
+      auto namespace__ = requiredChild(self->namespace_, v.visitNodeHooked(self->namespace_));
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      return v.factory->updateJsxNamespacedName(self, namespace__, name_);
     }
     case Kind::JsxOpeningElement:
     {
       auto* self = static_cast<JsxOpeningElement*>(this);
-      return v.factory->updateJsxOpeningElement(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodesHooked(self->typeArguments), requiredChild(self->attributes, v.visitNodeHooked(self->attributes)));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto typeArguments_ = v.visitNodesHooked(self->typeArguments);
+      auto attributes_ = requiredChild(self->attributes, v.visitNodeHooked(self->attributes));
+      return v.factory->updateJsxOpeningElement(self, tagName_, typeArguments_, attributes_);
     }
     case Kind::JsxSelfClosingElement:
     {
       auto* self = static_cast<JsxSelfClosingElement*>(this);
-      return v.factory->updateJsxSelfClosingElement(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodesHooked(self->typeArguments), requiredChild(self->attributes, v.visitNodeHooked(self->attributes)));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto typeArguments_ = v.visitNodesHooked(self->typeArguments);
+      auto attributes_ = requiredChild(self->attributes, v.visitNodeHooked(self->attributes));
+      return v.factory->updateJsxSelfClosingElement(self, tagName_, typeArguments_, attributes_);
     }
     case Kind::JsxFragment:
     {
       auto* self = static_cast<JsxFragment*>(this);
-      return v.factory->updateJsxFragment(self, requiredChild(self->openingFragment, v.visitNodeHooked(self->openingFragment)), requiredChild(self->children, v.visitNodesHooked(self->children)), requiredChild(self->closingFragment, v.visitNodeHooked(self->closingFragment)));
+      auto openingFragment_ = requiredChild(self->openingFragment, v.visitNodeHooked(self->openingFragment));
+      auto children_ = requiredChild(self->children, v.visitNodesHooked(self->children));
+      auto closingFragment_ = requiredChild(self->closingFragment, v.visitNodeHooked(self->closingFragment));
+      return v.factory->updateJsxFragment(self, openingFragment_, children_, closingFragment_);
     }
     case Kind::JsxAttribute:
     {
       auto* self = static_cast<JsxAttribute*>(this);
-      return v.factory->updateJsxAttribute(self, requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->initializer));
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto initializer_ = v.visitNodeHooked(self->initializer);
+      return v.factory->updateJsxAttribute(self, name_, initializer_);
     }
     case Kind::JsxSpreadAttribute:
     {
       auto* self = static_cast<JsxSpreadAttribute*>(this);
-      return v.factory->updateJsxSpreadAttribute(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      return v.factory->updateJsxSpreadAttribute(self, expression_);
     }
     case Kind::JsxClosingElement:
     {
       auto* self = static_cast<JsxClosingElement*>(this);
-      return v.factory->updateJsxClosingElement(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      return v.factory->updateJsxClosingElement(self, tagName_);
     }
     case Kind::JsxExpression:
     {
       auto* self = static_cast<JsxExpression*>(this);
-      return v.factory->updateJsxExpression(self, v.visitNodeHooked(self->dotDotDotToken), v.visitNodeHooked(self->expression));
+      auto dotDotDotToken_ = v.visitNodeHooked(self->dotDotDotToken);
+      auto expression_ = v.visitNodeHooked(self->expression);
+      return v.factory->updateJsxExpression(self, dotDotDotToken_, expression_);
     }
     case Kind::SyntaxList:
     {
       auto* self = static_cast<SyntaxList*>(this);
-      auto children = v.sameMapNodes(self->children);
-      return v.factory->updateSyntaxList(self, children);
+      auto children_ = v.sameMapNodes(self->children);
+      return v.factory->updateSyntaxList(self, children_);
     }
     case Kind::JSDoc:
     {
       auto* self = static_cast<JSDoc*>(this);
-      return v.factory->updateJSDoc(self, requiredChild(self->comment, v.visitNodesHooked(self->comment)), v.visitNodesHooked(self->tags));
+      auto comment_ = requiredChild(self->comment, v.visitNodesHooked(self->comment));
+      auto tags_ = v.visitNodesHooked(self->tags);
+      return v.factory->updateJSDoc(self, comment_, tags_);
     }
     case Kind::JSDocTypeExpression:
     {
       auto* self = static_cast<JSDocTypeExpression*>(this);
-      return v.factory->updateJSDocTypeExpression(self, requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateJSDocTypeExpression(self, typeNode_);
     }
     case Kind::JSDocNonNullableType:
     {
       auto* self = static_cast<JSDocNonNullableType*>(this);
-      return v.factory->updateJSDocNonNullableType(self, requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateJSDocNonNullableType(self, typeNode_);
     }
     case Kind::JSDocNullableType:
     {
       auto* self = static_cast<JSDocNullableType*>(this);
-      return v.factory->updateJSDocNullableType(self, requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateJSDocNullableType(self, typeNode_);
     }
     case Kind::JSDocVariadicType:
     {
       auto* self = static_cast<JSDocVariadicType*>(this);
-      return v.factory->updateJSDocVariadicType(self, requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateJSDocVariadicType(self, typeNode_);
     }
     case Kind::JSDocOptionalType:
     {
       auto* self = static_cast<JSDocOptionalType*>(this);
-      return v.factory->updateJSDocOptionalType(self, requiredChild(self->type, v.visitNodeHooked(self->type)));
+      auto typeNode_ = requiredChild(self->type, v.visitNodeHooked(self->type));
+      return v.factory->updateJSDocOptionalType(self, typeNode_);
     }
     case Kind::JSDocTypeTag:
     {
       auto* self = static_cast<JSDocTypeTag*>(this);
-      return v.factory->updateJSDocTypeTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), requiredChild(self->typeExpression, v.visitNodeHooked(self->typeExpression)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto typeExpression_ = requiredChild(self->typeExpression, v.visitNodeHooked(self->typeExpression));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocTypeTag(self, tagName_, typeExpression_, comment_);
     }
     case Kind::JSDocUnknownTag:
     {
       auto* self = static_cast<JSDocUnknownTag*>(this);
-      return v.factory->updateJSDocUnknownTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocUnknownTag(self, tagName_, comment_);
     }
     case Kind::JSDocTemplateTag:
     {
       auto* self = static_cast<JSDocTemplateTag*>(this);
-      return v.factory->updateJSDocTemplateTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodeHooked(self->constraint), requiredChild(self->typeParameters, v.visitNodesHooked(self->typeParameters)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto constraint_ = v.visitNodeHooked(self->constraint);
+      auto typeParameters_ = requiredChild(self->typeParameters, v.visitNodesHooked(self->typeParameters));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocTemplateTag(self, tagName_, constraint_, typeParameters_, comment_);
     }
     case Kind::JSDocReturnTag:
     {
       auto* self = static_cast<JSDocReturnTag*>(this);
-      return v.factory->updateJSDocReturnTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodeHooked(self->typeExpression), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto typeExpression_ = v.visitNodeHooked(self->typeExpression);
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocReturnTag(self, tagName_, typeExpression_, comment_);
     }
     case Kind::JSDocPublicTag:
     {
       auto* self = static_cast<JSDocPublicTag*>(this);
-      return v.factory->updateJSDocPublicTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocPublicTag(self, tagName_, comment_);
     }
     case Kind::JSDocPrivateTag:
     {
       auto* self = static_cast<JSDocPrivateTag*>(this);
-      return v.factory->updateJSDocPrivateTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocPrivateTag(self, tagName_, comment_);
     }
     case Kind::JSDocProtectedTag:
     {
       auto* self = static_cast<JSDocProtectedTag*>(this);
-      return v.factory->updateJSDocProtectedTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocProtectedTag(self, tagName_, comment_);
     }
     case Kind::JSDocReadonlyTag:
     {
       auto* self = static_cast<JSDocReadonlyTag*>(this);
-      return v.factory->updateJSDocReadonlyTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocReadonlyTag(self, tagName_, comment_);
     }
     case Kind::JSDocOverrideTag:
     {
       auto* self = static_cast<JSDocOverrideTag*>(this);
-      return v.factory->updateJSDocOverrideTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocOverrideTag(self, tagName_, comment_);
     }
     case Kind::JSDocDeprecatedTag:
     {
       auto* self = static_cast<JSDocDeprecatedTag*>(this);
-      return v.factory->updateJSDocDeprecatedTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocDeprecatedTag(self, tagName_, comment_);
     }
     case Kind::JSDocSeeTag:
     {
       auto* self = static_cast<JSDocSeeTag*>(this);
-      return v.factory->updateJSDocSeeTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodeHooked(self->nameExpression), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto nameExpression_ = v.visitNodeHooked(self->nameExpression);
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocSeeTag(self, tagName_, nameExpression_, comment_);
     }
     case Kind::JSDocImplementsTag:
     {
       auto* self = static_cast<JSDocImplementsTag*>(this);
-      return v.factory->updateJSDocImplementsTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), requiredChild(self->className, v.visitNodeHooked(self->className)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto className_ = requiredChild(self->className, v.visitNodeHooked(self->className));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocImplementsTag(self, tagName_, className_, comment_);
     }
     case Kind::JSDocAugmentsTag:
     {
       auto* self = static_cast<JSDocAugmentsTag*>(this);
-      return v.factory->updateJSDocAugmentsTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), requiredChild(self->className, v.visitNodeHooked(self->className)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto className_ = requiredChild(self->className, v.visitNodeHooked(self->className));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocAugmentsTag(self, tagName_, className_, comment_);
     }
     case Kind::JSDocSatisfiesTag:
     {
       auto* self = static_cast<JSDocSatisfiesTag*>(this);
-      return v.factory->updateJSDocSatisfiesTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), requiredChild(self->typeExpression, v.visitNodeHooked(self->typeExpression)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto typeExpression_ = requiredChild(self->typeExpression, v.visitNodeHooked(self->typeExpression));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocSatisfiesTag(self, tagName_, typeExpression_, comment_);
     }
     case Kind::JSDocThrowsTag:
     {
       auto* self = static_cast<JSDocThrowsTag*>(this);
-      return v.factory->updateJSDocThrowsTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodeHooked(self->typeExpression), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto typeExpression_ = v.visitNodeHooked(self->typeExpression);
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocThrowsTag(self, tagName_, typeExpression_, comment_);
     }
     case Kind::JSDocThisTag:
     {
       auto* self = static_cast<JSDocThisTag*>(this);
-      return v.factory->updateJSDocThisTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), requiredChild(self->typeExpression, v.visitNodeHooked(self->typeExpression)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto typeExpression_ = requiredChild(self->typeExpression, v.visitNodeHooked(self->typeExpression));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocThisTag(self, tagName_, typeExpression_, comment_);
     }
     case Kind::JSDocImportTag:
     {
       auto* self = static_cast<JSDocImportTag*>(this);
-      return v.factory->updateJSDocImportTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodeHooked(self->importClause), requiredChild(self->moduleSpecifier, v.visitNodeHooked(self->moduleSpecifier)), v.visitNodeHooked(self->attributes), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto importClause_ = v.visitNodeHooked(self->importClause);
+      auto moduleSpecifier_ = requiredChild(self->moduleSpecifier, v.visitNodeHooked(self->moduleSpecifier));
+      auto attributes_ = v.visitNodeHooked(self->attributes);
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocImportTag(self, tagName_, importClause_, moduleSpecifier_, attributes_, comment_);
     }
     case Kind::JSDocCallbackTag:
     {
       auto* self = static_cast<JSDocCallbackTag*>(this);
-      return v.factory->updateJSDocCallbackTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), requiredChild(self->typeExpression, v.visitNodeHooked(self->typeExpression)), v.visitNodeHooked(self->name_), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto typeExpression_ = requiredChild(self->typeExpression, v.visitNodeHooked(self->typeExpression));
+      auto name_ = v.visitNodeHooked(self->name_);
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocCallbackTag(self, tagName_, typeExpression_, name_, comment_);
     }
     case Kind::JSDocOverloadTag:
     {
       auto* self = static_cast<JSDocOverloadTag*>(this);
-      return v.factory->updateJSDocOverloadTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), requiredChild(self->typeExpression, v.visitNodeHooked(self->typeExpression)), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto typeExpression_ = requiredChild(self->typeExpression, v.visitNodeHooked(self->typeExpression));
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocOverloadTag(self, tagName_, typeExpression_, comment_);
     }
     case Kind::JSDocTypedefTag:
     {
       auto* self = static_cast<JSDocTypedefTag*>(this);
-      return v.factory->updateJSDocTypedefTag(self, requiredChild(self->tagName, v.visitNodeHooked(self->tagName)), v.visitNodeHooked(self->typeExpression), v.visitNodeHooked(self->name_), v.visitNodesHooked(self->comment));
+      auto tagName_ = requiredChild(self->tagName, v.visitNodeHooked(self->tagName));
+      auto typeExpression_ = v.visitNodeHooked(self->typeExpression);
+      auto name_ = v.visitNodeHooked(self->name_);
+      auto comment_ = v.visitNodesHooked(self->comment);
+      return v.factory->updateJSDocTypedefTag(self, tagName_, typeExpression_, name_, comment_);
     }
     case Kind::JSDocSignature:
     {
       auto* self = static_cast<JSDocSignature*>(this);
-      return v.factory->updateJSDocSignature(self, v.visitNodesHooked(self->typeParameters), requiredChild(self->parameters, v.visitNodesHooked(self->parameters)), v.visitNodeHooked(self->type));
+      auto typeParameters_ = v.visitNodesHooked(self->typeParameters);
+      auto parameters_ = requiredChild(self->parameters, v.visitNodesHooked(self->parameters));
+      auto typeNode_ = v.visitNodeHooked(self->type);
+      return v.factory->updateJSDocSignature(self, typeParameters_, parameters_, typeNode_);
     }
     case Kind::JSDocNameReference:
     {
       auto* self = static_cast<JSDocNameReference*>(this);
-      return v.factory->updateJSDocNameReference(self, requiredChild(self->name_, v.visitNodeHooked(self->name_)));
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      return v.factory->updateJSDocNameReference(self, name_);
     }
     case Kind::SourceFile:
     {
@@ -5949,63 +6334,92 @@ Node* Node::visitEachChild(NodeVisitor& v) {
     case Kind::ModuleDeclaration:
     {
       auto* self = static_cast<ModuleDeclaration*>(this);
-      return v.factory->updateModuleDeclaration(self, v.visitModifiersHooked(self->modifiers_), self->keyword, requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->attributes), v.visitNodeHooked(self->body));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto attributes_ = v.visitNodeHooked(self->attributes);
+      auto body_ = v.visitNodeHooked(self->body);
+      return v.factory->updateModuleDeclaration(self, modifiers_, self->keyword, name_, attributes_, body_);
     }
     case Kind::ImportEqualsDeclaration:
     {
       auto* self = static_cast<ImportEqualsDeclaration*>(this);
-      return v.factory->updateImportEqualsDeclaration(self, v.visitModifiersHooked(self->modifiers_), self->isTypeOnly, requiredChild(self->name_, v.visitNodeHooked(self->name_)), requiredChild(self->moduleReference, v.visitNodeHooked(self->moduleReference)));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto moduleReference_ = requiredChild(self->moduleReference, v.visitNodeHooked(self->moduleReference));
+      return v.factory->updateImportEqualsDeclaration(self, modifiers_, self->isTypeOnly, name_, moduleReference_);
     }
     case Kind::ExportDeclaration:
     {
       auto* self = static_cast<ExportDeclaration*>(this);
-      return v.factory->updateExportDeclaration(self, v.visitModifiersHooked(self->modifiers_), self->isTypeOnly, v.visitNodeHooked(self->exportClause), v.visitNodeHooked(self->moduleSpecifier), v.visitNodeHooked(self->attributes));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto exportClause_ = v.visitNodeHooked(self->exportClause);
+      auto moduleSpecifier_ = v.visitNodeHooked(self->moduleSpecifier);
+      auto attributes_ = v.visitNodeHooked(self->attributes);
+      return v.factory->updateExportDeclaration(self, modifiers_, self->isTypeOnly, exportClause_, moduleSpecifier_, attributes_);
     }
     case Kind::ImportType:
     {
       auto* self = static_cast<ImportTypeNode*>(this);
-      return v.factory->updateImportTypeNode(self, self->isTypeOf, requiredChild(self->argument, v.visitNodeHooked(self->argument)), v.visitNodeHooked(self->attributes), v.visitNodeHooked(self->qualifier), v.visitNodesHooked(self->typeArguments));
+      auto argument_ = requiredChild(self->argument, v.visitNodeHooked(self->argument));
+      auto attributes_ = v.visitNodeHooked(self->attributes);
+      auto qualifier_ = v.visitNodeHooked(self->qualifier);
+      auto typeArguments_ = v.visitNodesHooked(self->typeArguments);
+      return v.factory->updateImportTypeNode(self, self->isTypeOf, argument_, attributes_, qualifier_, typeArguments_);
     }
     case Kind::ImportClause:
     {
       auto* self = static_cast<ImportClause*>(this);
-      return v.factory->updateImportClause(self, self->phaseModifier, v.visitNodeHooked(self->name_), v.visitNodeHooked(self->namedBindings));
+      auto name_ = v.visitNodeHooked(self->name_);
+      auto namedBindings_ = v.visitNodeHooked(self->namedBindings);
+      return v.factory->updateImportClause(self, self->phaseModifier, name_, namedBindings_);
     }
     case Kind::ImportSpecifier:
     {
       auto* self = static_cast<ImportSpecifier*>(this);
-      return v.factory->updateImportSpecifier(self, self->isTypeOnly, v.visitNodeHooked(self->propertyName), requiredChild(self->name_, v.visitNodeHooked(self->name_)));
+      auto propertyName_ = v.visitNodeHooked(self->propertyName);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      return v.factory->updateImportSpecifier(self, self->isTypeOnly, propertyName_, name_);
     }
     case Kind::JSDocLink:
     {
       auto* self = static_cast<JSDocLink*>(this);
-      return v.factory->updateJSDocLink(self, v.visitNodeHooked(self->name_), self->text_);
+      auto name_ = v.visitNodeHooked(self->name_);
+      return v.factory->updateJSDocLink(self, name_, self->text_);
     }
     case Kind::JSDocLinkPlain:
     {
       auto* self = static_cast<JSDocLinkPlain*>(this);
-      return v.factory->updateJSDocLinkPlain(self, v.visitNodeHooked(self->name_), self->text_);
+      auto name_ = v.visitNodeHooked(self->name_);
+      return v.factory->updateJSDocLinkPlain(self, name_, self->text_);
     }
     case Kind::JSDocLinkCode:
     {
       auto* self = static_cast<JSDocLinkCode*>(this);
-      return v.factory->updateJSDocLinkCode(self, v.visitNodeHooked(self->name_), self->text_);
+      auto name_ = v.visitNodeHooked(self->name_);
+      return v.factory->updateJSDocLinkCode(self, name_, self->text_);
     }
     case Kind::TypeParameter:
     {
       auto* self = static_cast<TypeParameterDeclaration*>(this);
-      return v.factory->updateTypeParameterDeclaration(self, v.visitModifiersHooked(self->modifiers_), requiredChild(self->name_, v.visitNodeHooked(self->name_)), v.visitNodeHooked(self->constraint), v.visitNodeHooked(self->expression), v.visitNodeHooked(self->defaultType));
+      auto modifiers_ = v.visitModifiersHooked(self->modifiers_);
+      auto name_ = requiredChild(self->name_, v.visitNodeHooked(self->name_));
+      auto constraint_ = v.visitNodeHooked(self->constraint);
+      auto expression_ = v.visitNodeHooked(self->expression);
+      auto defaultType_ = v.visitNodeHooked(self->defaultType);
+      return v.factory->updateTypeParameterDeclaration(self, modifiers_, name_, constraint_, expression_, defaultType_);
     }
     case Kind::SyntheticReferenceExpression:
     {
       auto* self = static_cast<SyntheticReferenceExpression*>(this);
-      return v.factory->updateSyntheticReferenceExpression(self, requiredChild(self->expression, v.visitNodeHooked(self->expression)), requiredChild(self->thisArg, v.visitNodeHooked(self->thisArg)));
+      auto expression_ = requiredChild(self->expression, v.visitNodeHooked(self->expression));
+      auto thisArg_ = requiredChild(self->thisArg, v.visitNodeHooked(self->thisArg));
+      return v.factory->updateSyntheticReferenceExpression(self, expression_, thisArg_);
     }
     case Kind::JSDocTypeLiteral:
     {
       auto* self = static_cast<JSDocTypeLiteral*>(this);
-      auto jsdocPropertyTags = v.sameMapNodes(self->jsDocPropertyTags);
-      return v.factory->updateJSDocTypeLiteral(self, jsdocPropertyTags, self->isArrayType);
+      auto jsdocPropertyTags_ = v.sameMapNodes(self->jsDocPropertyTags);
+      return v.factory->updateJSDocTypeLiteral(self, jsdocPropertyTags_, self->isArrayType);
     }
     case Kind::JSDocParameterTag:
     case Kind::JSDocPropertyTag:

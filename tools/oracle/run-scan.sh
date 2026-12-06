@@ -14,6 +14,7 @@ if [[ ${1:-} == --build ]]; then
   shift 2
 fi
 cd "$root"
+source tools/oracle/stream-compare.sh
 scripts/ts-ref.sh go-build scan
 oracle=$root/build/oracle/tspp-oracle-scan
 dump=$build/tools/dump/tspp-dump
@@ -34,8 +35,16 @@ compare_batch() {
   mapfile -t files <"$batch"
   for mode in "--rescan" "--trivia --rescan" "--entry=jsx" "--entry=jsdoc" "--entry=jsdoc-text"; do
     read -ra modeArgs <<<"$mode"
-    # Stream both dumps into cmp: token dumps of large minified files run to gigabytes.
-    if cmp -s <("$oracle" "${modeArgs[@]}" "${files[@]}") <("$dump" tokens "${modeArgs[@]}" "${files[@]}"); then
+    # Stream both dumps into cmp: token dumps of large minified files run to gigabytes. Both scanners must also exit
+    # 0, or two failures with empty output would compare as equal.
+    local -a go_cmd=("$oracle" "${modeArgs[@]}" "${files[@]}")
+    local -a cpp_cmd=("$dump" tokens "${modeArgs[@]}" "${files[@]}")
+    cmd_a=go_cmd cmd_b=cpp_cmd
+    if stream_compare "$work"; then
+      continue
+    fi
+    if [[ $status_a -ne 0 || $status_b -ne 0 ]]; then
+      echo "MISMATCH $mode # exit status go=$status_a cpp=$status_b in the batch starting ${files[0]}"
       continue
     fi
     # Rerun to report the file and first differing line.
@@ -46,8 +55,8 @@ compare_batch() {
     echo "  cpp: $("$dump" tokens "${modeArgs[@]}" "${files[@]}" | sed -n "${line}p")"
   done
 }
-export -f compare_batch
-export oracle dump
+export -f compare_batch stream_compare
+export oracle dump work
 find "$work" -name 'batch.*' -print0 | xargs -0 -P "$(nproc)" -I{} bash -c 'compare_batch {}' >"$work/report"
 
 total=$(wc -l <"$work/files")
