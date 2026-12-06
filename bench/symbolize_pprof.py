@@ -133,28 +133,17 @@ def runtime_to_elf_vaddr(
     m_offset: int,
     e_type: int,
     segs: list[tuple[int, int, int, int]],
-    page_size: int = 4096,
 ) -> int:
     if e_type == 2:  # ET_EXEC (non-PIE)
         return addr
-    page_mask = ~(page_size - 1)
     file_off = (addr - m_start) + m_offset
-    # Prefer executable PT_LOAD segments (PF_X = 1) using page-rounded mapping boundaries,
-    # since /proc/self/maps records only r-xp mappings and a segment may begin mid-page.
+    # Prefer executable PT_LOAD segments (PF_X = 1) containing file_off; matching by file_off
+    # works for any host page size (4 KiB, 16 KiB, 64 KiB) without assuming m_offset rounding.
     for require_exec in (True, False):
         for p_flags, p_offset, p_vaddr, p_filesz in segs:
             if require_exec and (p_flags & 1) == 0:
                 continue
-            seg_page_start = p_offset & page_mask
-            seg_page_end = (p_offset + max(p_filesz, 1) + page_size - 1) & page_mask
-            if seg_page_start <= m_offset < seg_page_end and p_offset <= file_off < p_offset + max(p_filesz, 1):
-                return file_off + (p_vaddr - p_offset)
-        for p_flags, p_offset, p_vaddr, p_filesz in segs:
-            if require_exec and (p_flags & 1) == 0:
-                continue
-            seg_page_start = p_offset & page_mask
-            seg_page_end = (p_offset + max(p_filesz, 1) + page_size - 1) & page_mask
-            if seg_page_start <= m_offset < seg_page_end:
+            if p_offset <= file_off < p_offset + max(p_filesz, 1):
                 return file_off + (p_vaddr - p_offset)
     return file_off
 
