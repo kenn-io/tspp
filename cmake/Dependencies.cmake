@@ -15,14 +15,32 @@ set(TBB_ENABLE_IPO OFF CACHE BOOL "" FORCE)
 # The thread composability manager needs hwloc, and tspp runs a single TBB arena per process.
 set(TCM_BUILD OFF CACHE BOOL "" FORCE)
 
-FetchContent_Declare(mimalloc
-  URL https://github.com/microsoft/mimalloc/archive/refs/tags/v3.6.1.tar.gz
-  URL_HASH SHA256=2672e6a99d4579fb4bb32d9de0d63aa424ce600d31fbfaf06eb74d940d2e07a6
-  SYSTEM)
-set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
-set(MI_BUILD_OBJECT OFF CACHE BOOL "" FORCE)
-set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(MI_OVERRIDE OFF CACHE BOOL "" FORCE)
+set(TSPP_HAS_ASAN OFF)
+if(CMAKE_CXX_FLAGS MATCHES "fsanitize=address" OR CMAKE_C_FLAGS MATCHES "fsanitize=address")
+  set(TSPP_HAS_ASAN ON)
+endif()
+
+if(TSPP_HAS_ASAN)
+  set(_tspp_default_allocator "system")
+else()
+  set(_tspp_default_allocator "mimalloc")
+endif()
+set(TSPP_ALLOCATOR "${_tspp_default_allocator}" CACHE STRING "Global allocator: mimalloc or system")
+set_property(CACHE TSPP_ALLOCATOR PROPERTY STRINGS "mimalloc" "system")
+
+set(_tspp_fetch_deps tbb unordered_dense googletest benchmark)
+if(TSPP_ALLOCATOR STREQUAL "mimalloc" AND NOT TSPP_HAS_ASAN)
+  FetchContent_Declare(mimalloc
+    URL https://github.com/microsoft/mimalloc/archive/refs/tags/v3.6.1.tar.gz
+    URL_HASH SHA256=2672e6a99d4579fb4bb32d9de0d63aa424ce600d31fbfaf06eb74d940d2e07a6
+    SYSTEM)
+  set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+  set(MI_BUILD_STATIC ON CACHE BOOL "" FORCE)
+  set(MI_BUILD_OBJECT ON CACHE BOOL "" FORCE)
+  set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(MI_OVERRIDE ON CACHE BOOL "" FORCE)
+  list(APPEND _tspp_fetch_deps mimalloc)
+endif()
 
 FetchContent_Declare(unordered_dense
   URL https://github.com/martinus/unordered_dense/archive/refs/tags/v5.3.2.tar.gz
@@ -42,4 +60,4 @@ FetchContent_Declare(benchmark
 set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 
-FetchContent_MakeAvailable(tbb mimalloc unordered_dense googletest benchmark)
+FetchContent_MakeAvailable(${_tspp_fetch_deps})

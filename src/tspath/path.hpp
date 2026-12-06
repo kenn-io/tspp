@@ -16,6 +16,8 @@
 #include <utility>
 #include <vector>
 
+#include <ankerl/unordered_dense.h>
+
 namespace tspp::tspath {
 
 // A typed path: Go's `type T string`.
@@ -378,8 +380,9 @@ std::vector<std::string> getPossibleOriginalInputExtensionForExtension(std::stri
 
 template <class Tag>
 struct std::hash<tspp::tspath::TypedPath<Tag>> {
+  using is_avalanching = void;
   size_t operator()(const tspp::tspath::TypedPath<Tag>& p) const noexcept {
-    return std::hash<std::string>{}(p.asString());
+    return ankerl::unordered_dense::hash<std::string_view>{}(p.asString());
   }
 };
 template <>

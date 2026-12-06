@@ -91,8 +91,8 @@ void printDiagnostic(std::string& out, std::string_view prefix, const ast::Diagn
   }
 }
 
-template <class V>
-std::vector<tspath::PathKey> sortedKeys(const std::unordered_map<tspath::PathKey, V>& m) {
+template <class Map>
+std::vector<tspath::PathKey> sortedKeys(const Map& m) {
   std::vector<tspath::PathKey> keys;
   for (const auto& [k, v] : m) {
     keys.push_back(k);

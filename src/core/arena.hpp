@@ -19,7 +19,7 @@ namespace tspp::core {
 
 class Arena {
  public:
-  Arena() = default;
+  explicit Arena(size_t initialChunkSize = 4 * 1024) : nextChunkSize_(std::max<size_t>(initialChunkSize, 1024)) {}
   Arena(const Arena&) = delete;
   Arena& operator=(const Arena&) = delete;
   // Nothing moves an arena, and a defaulted move would leave the source's cursor in the destination's chunks.
@@ -69,13 +69,18 @@ class Arena {
   }
 
  private:
+  struct Chunk {
+    std::byte* data;
+    size_t size;
+  };
+
   void* allocateSlow(size_t size, size_t align);
 
   std::byte* cursor_ = nullptr;
   std::byte* limit_ = nullptr;
-  size_t nextChunkSize_ = 64 * 1024;
+  size_t nextChunkSize_ = 4 * 1024;
   size_t used_ = 0;
-  std::vector<std::byte*> chunks_;
+  std::vector<Chunk> chunks_;
 };
 
 }  // namespace tspp::core

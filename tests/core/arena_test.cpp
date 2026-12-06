@@ -66,5 +66,19 @@ TEST(Arena, CopiesStrings) {
   EXPECT_TRUE(arena.copyString("").empty());
 }
 
+TEST(Arena, PreSizedInitialChunkGrowsCleanlyOnOverflow) {
+  Arena arena(64 * 1024);
+  std::vector<Point*> points;
+  points.reserve(20000);
+  for (int i = 0; i < 20000; ++i) {
+    points.push_back(arena.make<Point>(Point{i, i * 2}));
+  }
+  for (int i = 0; i < 20000; ++i) {
+    ASSERT_EQ(points[static_cast<size_t>(i)]->x, i);
+    ASSERT_EQ(points[static_cast<size_t>(i)]->y, i * 2);
+  }
+  EXPECT_GE(arena.bytesUsed(), 20000 * sizeof(Point));
+}
+
 }  // namespace
 }  // namespace tspp::core

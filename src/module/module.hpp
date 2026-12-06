@@ -10,9 +10,10 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include <ankerl/unordered_dense.h>
 
 #include "ast/diagnostic.hpp"
 #include "core/flags.hpp"
@@ -40,8 +41,10 @@ struct ModeAwareCacheKey {
 };
 
 struct ModeAwareCacheKeyHash {
+  using is_avalanching = void;
   size_t operator()(const ModeAwareCacheKey& key) const noexcept {
-    return std::hash<std::string>{}(key.name) ^ (static_cast<size_t>(key.mode) * 0x9e3779b97f4a7c15ULL);
+    return ankerl::unordered_dense::hash<std::string_view>{}(key.name) ^
+           (static_cast<size_t>(key.mode) * 0x9e3779b97f4a7c15ULL);
   }
 };
 
@@ -111,7 +114,7 @@ using ResolvedTypeReferenceDirectivePtr = std::shared_ptr<ResolvedTypeReferenceD
 
 // Go ModeAwareCache[T].
 template <class T>
-using ModeAwareCache = std::unordered_map<ModeAwareCacheKey, T, ModeAwareCacheKeyHash>;
+using ModeAwareCache = ankerl::unordered_dense::map<ModeAwareCacheKey, T, ModeAwareCacheKeyHash>;
 
 enum class Extensions : int32_t {
   None = 0,

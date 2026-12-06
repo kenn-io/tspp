@@ -342,6 +342,46 @@ declarations), against the tsgo 7.1.0-beta binary in `bench/node_modules`:
 The runs do not do the same work: with `--listFilesOnly` tsgo also binds every file (its bind diagnostics are
 dropped), which tspp skips. tspp holds more memory, which fits the arena growth measured for the binder above.
 
+### Allocator and program-loader tuning, 2026-12-06
+
+Release preset (Clang 21, `-O3`, ThinLTO, no PGO), 16-core `systemd-run` quota (`CPUQuota=1600%`), `/usr/bin/time`
+medians over 3 runs (2 for `--singleThreaded`). Profiled with `bench/profile.sh` (`cpu` + `syscall`), which traced
+the initial M2b baseline's 51,841 `mprotect` syscalls and ~25% allocator CPU to `MI_OVERRIDE=OFF` leaving STL
+containers on glibc `malloc`, per-file `DefaultResolver` reconstruction inside `loadSourceFileMetaData`,
+`std::unordered_map` deep copies and `std::_Hash_bytes` across `SyncMap`/`ModeAwareCache`/`ProcessedFiles`, and
+unaligned 64 KiB minimum `Arena` chunks.
+
+Changes: static `mimalloc-obj` global override (`MI_OVERRIDE=ON`, `TSPP_ALLOCATOR` option defaulting to `mimalloc` on
+non-ASan builds and `system` on ASan), `Arena` sized from source length using standard aligned `operator new`/`delete`,
+cache-line-padded `SyncMap` and `ModeAwareCache`/`ProcessedFiles` on `ankerl::unordered_dense` with wyhash, sharded
+`packagejson::InfoCache`, `loadSourceFileMetaData` reusing `FileLoader::resolver`, and `FilesParser` `loadOrEmplace` +
+`std::move`:
+
+| Workload (`--listFilesOnly`) | Before (M2b) | After (`mimalloc v3.6.1`) | Speedup |
+| --- | ---: | ---: | ---: |
+| vscode `src` (10,427 files, 16-core) | 0.94 s (user 3.53 s, sys 0.88 s, 2.60 GiB) | 0.44 s (user 2.46 s, sys 0.52 s, 2.48 GiB) | 2.14x |
+| vscode `src` (`--singleThreaded`) | 3.49 s (user 2.85 s, sys 0.64 s, 2.54 GiB) | 2.35 s (user 2.05 s, sys 0.30 s, 2.19 GiB) | 1.49x |
+| t3code `apps/server` (16-core) | 0.33 s (user 1.31 s, sys 0.35 s, 0.88 GiB) | 0.18 s (user 0.99 s, sys 0.26 s, 1.09 GiB) | 1.83x |
+
+Syscalls on vscode `src` (`strace -f -c`): `mprotect` dropped from 51,841 to 7, `futex` from 15,003 to 4,109, and
+total syscalls from 165,381 to 101,959 (vs tsgo's 177,641).
+
+Head-to-head allocator comparison on the same post-tuning release binary (`-DTSPP_ALLOCATOR=system` with `LD_PRELOAD`
+for `jemalloc` and `tbbmalloc_proxy`; medians of 3 runs, 2 for `--singleThreaded`):
+
+| Allocator | vscode 16-core | vscode 1-thread | t3code 16-core | parse+bind 16t (`vscode/src`) |
+| --- | ---: | ---: | ---: | ---: |
+| `mimalloc v3.6.1` (default, THP) | 0.43 s / 2.46 GiB / 3.1k minflt | 2.35 s / 2.19 GiB | 0.18 s / 1.09 GiB | 0.24 s / 231 MiB |
+| `jemalloc` (`thp:always`) | 0.44 s / 2.19 GiB / 21.5k minflt | n/a | 0.19 s / 0.77 GiB | n/a |
+| `jemalloc` (default, 4 KiB) | 0.70 s / 1.66 GiB / 441k minflt | 3.51 s / 1.67 GiB | 0.28 s / 0.55 GiB | 0.24 s / 98 MiB |
+| `mimalloc v3.6.1` (`ALLOW_THP=0`) | 0.73 s / 1.64 GiB / 438k minflt | n/a | 0.28 s / 0.55 GiB | n/a |
+| `tbbmalloc_proxy` (oneTBB 2023.2) | 0.76 s / 1.68 GiB / 449k minflt | 3.83 s / 1.69 GiB | 0.31 s / 0.55 GiB | 0.28 s / 160 MiB |
+| `glibc` | 0.83 s / 1.62 GiB / 430k minflt | 3.74 s / 1.63 GiB | 0.37 s / 0.53 GiB | 0.24 s / 41 MiB |
+
+Transparent huge pages account for most of the gap between default `mimalloc` (0.43 s) and default `jemalloc` (0.70 s)
+or `tbbmalloc` (0.76 s), at the cost of ~0.8 GiB of 2 MiB THP padding on vscode. With THP enabled on both, `mimalloc`
+still edges out `jemalloc` on wall and user time and builds cleanly from source across platforms via `FetchContent`.
+
 Correctness: on 13,777 programs, the program matches tsgo. That covers every compiler and conformance test, built from
 its own tsconfig or from its option directives with the test runner's root files and `@link` symlinks, plus every
 tsconfig and jsconfig in vscode and t3code. The comparison covers the file order, each file's module format and

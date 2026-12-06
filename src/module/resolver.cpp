@@ -377,11 +377,13 @@ struct ModuleResolutionCacheKey {
 };
 
 struct ModuleResolutionCacheKeyHash {
+  using is_avalanching = void;
   size_t operator()(const ModuleResolutionCacheKey& key) const noexcept {
-    size_t h = std::hash<std::string>{}(key.containingDirectory.asString());
-    h = hashCombine(h, std::hash<std::string>{}(key.moduleName));
+    ankerl::unordered_dense::hash<std::string_view> hasher;
+    size_t h = hasher(key.containingDirectory.asString());
+    h = hashCombine(h, hasher(key.moduleName));
     h = hashCombine(h, static_cast<size_t>(key.resolutionMode));
-    return hashCombine(h, std::hash<std::string>{}(key.redirectConfigName.asString()));
+    return hashCombine(h, hasher(key.redirectConfigName.asString()));
   }
 };
 
@@ -396,11 +398,13 @@ struct TypeRefDirectiveResolutionCacheKey {
 };
 
 struct TypeRefDirectiveResolutionCacheKeyHash {
+  using is_avalanching = void;
   size_t operator()(const TypeRefDirectiveResolutionCacheKey& key) const noexcept {
-    size_t h = std::hash<std::string>{}(key.containingDirectory.asString());
-    h = hashCombine(h, std::hash<std::string>{}(key.typeReferenceName));
+    ankerl::unordered_dense::hash<std::string_view> hasher;
+    size_t h = hasher(key.containingDirectory.asString());
+    h = hashCombine(h, hasher(key.typeReferenceName));
     h = hashCombine(h, static_cast<size_t>(key.resolutionMode));
-    h = hashCombine(h, std::hash<std::string>{}(key.redirectConfigName.asString()));
+    h = hashCombine(h, hasher(key.redirectConfigName.asString()));
     return hashCombine(h, static_cast<size_t>(key.fromInferredTypesContainingFile));
   }
 };
