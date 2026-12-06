@@ -8,9 +8,11 @@
 #include <string_view>
 
 #include "bundled/bundled.hpp"
+#include "collections/syncmap.hpp"
 #include "core/assert.hpp"
 #include "core/core.hpp"
 #include "gostd/strings.hpp"
+#include "parser/parser.hpp"
 #include "repo/repo.hpp"
 #include "vfs/vfstest/vfstest.hpp"
 
@@ -440,6 +442,106 @@ void listFilesWorker(bool recursive, const std::filesystem::path& folder, std::v
   }
 }
 
+// Go keys the cache by the parse options, the text and the script kind. Hashing and comparing whole lib texts under
+// the cache's lock serializes the test run, so the key holds the text's hash, and a hit is checked against the text
+// outside the lock.
+struct SourceFileCacheKey {
+  std::string fileName;
+  std::string pathKey;
+  ast::ExternalModuleIndicatorOptions externalModuleIndicatorOptions;
+  size_t textHash;
+  core::ScriptKind scriptKind;
+
+  bool operator==(const SourceFileCacheKey& other) const {
+    return fileName == other.fileName && pathKey == other.pathKey &&
+           externalModuleIndicatorOptions.jsx == other.externalModuleIndicatorOptions.jsx &&
+           externalModuleIndicatorOptions.force == other.externalModuleIndicatorOptions.force &&
+           textHash == other.textHash && scriptKind == other.scriptKind;
+  }
+};
+
+struct SourceFileCacheKeyHash {
+  size_t operator()(const SourceFileCacheKey& key) const noexcept {
+    size_t h = std::hash<std::string>{}(key.fileName);
+    h = h * 31 + std::hash<std::string>{}(key.pathKey);
+    h = h * 31 + key.textHash;
+    return h * 31 + static_cast<size_t>(key.scriptKind) * 4 + (key.externalModuleIndicatorOptions.jsx ? 2 : 0) +
+           (key.externalModuleIndicatorOptions.force ? 1 : 0);
+  }
+};
+
+// Go sourceFileCache: the library files parsed so far, shared by every test's programs.
+collections::SyncMap<SourceFileCacheKey, std::shared_ptr<ast::SourceFile>, SourceFileCacheKeyHash>& sourceFileCache() {
+  static collections::SyncMap<SourceFileCacheKey, std::shared_ptr<ast::SourceFile>, SourceFileCacheKeyHash> cache;
+  return cache;
+}
+
+// Go cachedCompilerHost: a compiler host that shares parsed library files between compilations. (Go's also records
+// resolution traces for the module resolution baselines, which tspp does not produce.)
+class CachedCompilerHost final : public compiler::CompilerHost {
+ public:
+  explicit CachedCompilerHost(std::unique_ptr<compiler::CompilerHost> host) : host_(std::move(host)) {}
+
+  vfs::FS& fs() override { return host_->fs(); }
+  tspath::RootedDirectoryPath defaultLibraryPath() override { return host_->defaultLibraryPath(); }
+  void trace(const diagnostics::Message& message, std::span<const std::string> args) override {
+    host_->trace(message, args);
+  }
+  tsoptions::ParsedCommandLinePtr getResolvedProjectReference(const tspath::RootedFilePath& fileName,
+                                                              const tspath::PathKey& path) override {
+    return host_->getResolvedProjectReference(fileName, path);
+  }
+
+  std::shared_ptr<ast::SourceFile> getSourceFile(const ast::SourceFileParseOptions& opts) override {
+    std::optional<std::string> text = fs().readFile(opts.fileName);
+    if (!text.has_value()) {
+      return nullptr;
+    }
+
+    core::ScriptKind scriptKind = core::getScriptKindFromFileName(opts.fileName.asString());
+    if (scriptKind == core::ScriptKind::Unknown) {
+      core::fatal("Unknown script kind for file  " + opts.fileName.asString());
+    }
+
+    // Only library files are shared across tests; caching test files would retain every test's ASTs.
+    tspath::CaseSensitivity caseSensitivity = fs().caseSensitivity();
+    static const tspath::RootedDirectoryPath testLibDirectory =
+        tspath::rootedDirectoryPathFromNormalized(testLibFolder);
+    if (!caseSensitivity.containsPath(defaultLibraryPath(), opts.fileName.asPath()) &&
+        !caseSensitivity.containsPath(testLibDirectory, opts.fileName.asPath())) {
+      return parse(opts, std::move(*text), scriptKind);
+    }
+
+    SourceFileCacheKey key{.fileName = opts.fileName.asString(),
+                           .pathKey = opts.pathKey.asString(),
+                           .externalModuleIndicatorOptions = opts.externalModuleIndicatorOptions,
+                           .textHash = std::hash<std::string>{}(*text),
+                           .scriptKind = scriptKind};
+    if (std::optional<std::shared_ptr<ast::SourceFile>> cached = sourceFileCache().load(key)) {
+      if ((*cached)->text == *text) {
+        return *cached;
+      }
+      // Another text with the same hash: parse this one on its own.
+      return parse(opts, std::move(*text), scriptKind);
+    }
+
+    std::shared_ptr<ast::SourceFile> sourceFile = parse(opts, std::move(*text), scriptKind);
+    std::shared_ptr<ast::SourceFile> result = sourceFileCache().loadOrStore(key, sourceFile).first;
+    return result->text == sourceFile->text ? result : sourceFile;
+  }
+
+ private:
+  static std::shared_ptr<ast::SourceFile> parse(const ast::SourceFileParseOptions& opts, std::string text,
+                                                core::ScriptKind scriptKind) {
+    auto storage = std::make_shared<const std::string>(std::move(text));
+    std::shared_ptr<ast::SourceFile> file = parser::parseSourceFile(opts, *storage, scriptKind);
+    file->textStorage = std::move(storage);
+    return file;
+  }
+
+  std::unique_ptr<compiler::CompilerHost> host_;
+};
+
 // getCheckerDiagnostics returns the semantic diagnostics of program, querying it in the given order. Go also adds the
 // checkers' global diagnostics, and its "isolated", "typesfirst" and "editorfirst" orders query a checker first;
 // without a checker those orders give the default order's diagnostics.
@@ -572,7 +674,8 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   config->errors = std::move(errors);
 
   // Go's host also records resolution traces for the module resolution baselines, which tspp does not produce.
-  result->host = compiler::newCompilerHost(*result->fs, bundled::libPath(), nullptr, nullptr);
+  result->host = std::make_unique<CachedCompilerHost>(
+      compiler::newCompilerHost(*result->fs, bundled::libPath(), nullptr, nullptr));
 
   // Go compiles twice, comparing the diagnostics before and after emit, which can add checker errors. tspp has no
   // emit, so one program gives both.

@@ -206,7 +206,7 @@ class FileLoader {
 
   // Every file parsed, including those the program later drops.
   std::mutex ownedFilesMu;
-  std::vector<std::unique_ptr<ast::SourceFile>> ownedFiles;
+  std::vector<std::shared_ptr<ast::SourceFile>> ownedFiles;
 
   tspath::PathKey toPath(const tspath::RootedPath& file) const { return caseSensitivity.pathKey(file); }
   void addRootTask(const tspath::RootedFilePath& fileName, LibFilePtr libFile, FileIncludeReasonPtr includeReason);
