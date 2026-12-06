@@ -97,8 +97,8 @@ def iter_fields(data: bytes | memoryview):
             raise ValueError(f"unsupported wire type {wire}")
 
 
-def parse_elf_load_segments(path: str) -> tuple[int, list[tuple[int, int, int]]]:
-    """Return (e_type, list of (p_offset, p_vaddr, p_filesz)) for PT_LOAD segments."""
+def parse_elf_load_segments(path: str) -> tuple[int, list[tuple[int, int, int, int]]]:
+    """Return (e_type, list of (p_flags, p_offset, p_vaddr, p_filesz)) for PT_LOAD segments."""
     try:
         with open(path, "rb") as f:
             ehdr = f.read(64)
@@ -117,22 +117,46 @@ def parse_elf_load_segments(path: str) -> tuple[int, list[tuple[int, int, int]]]
                 off = i * e_phentsize
                 p_type = struct.unpack_from("<I", phdrs, off)[0]
                 if p_type == 1:  # PT_LOAD
+                    p_flags = struct.unpack_from("<I", phdrs, off + 4)[0]
                     p_offset = struct.unpack_from("<Q", phdrs, off + 8)[0]
                     p_vaddr = struct.unpack_from("<Q", phdrs, off + 16)[0]
                     p_filesz = struct.unpack_from("<Q", phdrs, off + 32)[0]
-                    segs.append((p_offset, p_vaddr, p_filesz))
+                    segs.append((p_flags, p_offset, p_vaddr, p_filesz))
             return e_type, segs
     except OSError:
         return 0, []
 
 
-def runtime_to_elf_vaddr(addr: int, m_start: int, m_offset: int, e_type: int, segs: list[tuple[int, int, int]]) -> int:
+def runtime_to_elf_vaddr(
+    addr: int,
+    m_start: int,
+    m_offset: int,
+    e_type: int,
+    segs: list[tuple[int, int, int, int]],
+    page_size: int = 4096,
+) -> int:
     if e_type == 2:  # ET_EXEC (non-PIE)
         return addr
-    for p_offset, p_vaddr, p_filesz in segs:
-        if p_offset <= m_offset < p_offset + max(p_filesz, 1):
-            return (addr - m_start) + (m_offset - p_offset) + p_vaddr
-    return (addr - m_start) + m_offset
+    page_mask = ~(page_size - 1)
+    file_off = (addr - m_start) + m_offset
+    # Prefer executable PT_LOAD segments (PF_X = 1) using page-rounded mapping boundaries,
+    # since /proc/self/maps records only r-xp mappings and a segment may begin mid-page.
+    for require_exec in (True, False):
+        for p_flags, p_offset, p_vaddr, p_filesz in segs:
+            if require_exec and (p_flags & 1) == 0:
+                continue
+            seg_page_start = p_offset & page_mask
+            seg_page_end = (p_offset + max(p_filesz, 1) + page_size - 1) & page_mask
+            if seg_page_start <= m_offset < seg_page_end and p_offset <= file_off < p_offset + max(p_filesz, 1):
+                return file_off + (p_vaddr - p_offset)
+        for p_flags, p_offset, p_vaddr, p_filesz in segs:
+            if require_exec and (p_flags & 1) == 0:
+                continue
+            seg_page_start = p_offset & page_mask
+            seg_page_end = (p_offset + max(p_filesz, 1) + page_size - 1) & page_mask
+            if seg_page_start <= m_offset < seg_page_end:
+                return file_off + (p_vaddr - p_offset)
+    return file_off
 
 
 def load_nm_symbols(path: str) -> tuple[list[int], list[tuple[int, str]]]:

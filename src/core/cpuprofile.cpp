@@ -66,7 +66,6 @@ struct ProfilerState {
   std::array<AddrRange, kMaxFpRanges> fpSafeRanges{};
   std::atomic<uint64_t> totalSamples{0};
   std::atomic<uint64_t> droppedSamples{0};
-  struct sigaction prevAction{};
   std::array<SampleShard, kNumShards> shards{};
 };
 
@@ -80,6 +79,7 @@ int64_t processCpuNanos() {
 
 std::atomic<ProfilerState*> gActive{nullptr};
 std::atomic<int32_t> gInHandler{0};
+std::atomic<bool> gHandlerInstalled{false};
 
 uint64_t hashStack(const uintptr_t* frames, size_t depth) noexcept {
   uint64_t h = 0xcbf29ce484222325ULL;
@@ -540,13 +540,18 @@ void ScopedCpuProfile::start(std::string outputPath, int hz) {
     }
   }
 
-  struct sigaction sa{};
-  sa.sa_sigaction = sigprofHandler;
-  sa.sa_flags = SA_RESTART | SA_SIGINFO;
-  sigemptyset(&sa.sa_mask);
-  if (::sigaction(SIGPROF, &sa, &st->prevAction) != 0) {
-    delete st;
-    return;
+  // Install the handler once and leave it installed after stop() so any SIGPROF still pending on another
+  // thread when ITIMER_PROF is disarmed is absorbed safely (gActive == nullptr) instead of hitting SIG_DFL.
+  if (!gHandlerInstalled.load()) {
+    struct sigaction sa{};
+    sa.sa_sigaction = sigprofHandler;
+    sa.sa_flags = SA_RESTART | SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    if (::sigaction(SIGPROF, &sa, nullptr) != 0) {
+      delete st;
+      return;
+    }
+    gHandlerInstalled.store(true);
   }
 
   gActive.store(st);
@@ -557,7 +562,9 @@ void ScopedCpuProfile::start(std::string outputPath, int hz) {
   it.it_value = it.it_interval;
   if (::setitimer(ITIMER_PROF, &it, nullptr) != 0) {
     gActive.store(nullptr);
-    ::sigaction(SIGPROF, &st->prevAction, nullptr);
+    while (gInHandler.load() > 0) {
+      // Wait for any in-flight SIGPROF handler to finish reading st.
+    }
     delete st;
     return;
   }
@@ -588,9 +595,8 @@ CpuProfileStats ScopedCpuProfile::stop() {
   if (st == nullptr) {
     return stats;
   }
-  ::sigaction(SIGPROF, &st->prevAction, nullptr);
   while (gInHandler.load() > 0) {
-    // Wait for any in-flight SIGPROF handler to finish reading st.
+    // Wait for any in-flight SIGPROF handler that loaded st before gActive was cleared.
   }
   stats = writePprof(outputPath_, *st);
   delete st;

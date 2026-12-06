@@ -74,6 +74,13 @@ cmd_cpu() {
   done
   (($# > 0)) || usage
 
+  if [[ -n "$cwd" ]]; then
+    if [[ ! -d "$cwd" ]] || ! (cd "$cwd" 2>/dev/null); then
+      echo "bench/profile.sh cpu: cannot change directory to '$cwd'" >&2
+      exit 2
+    fi
+  fi
+
   local bin
   bin=$(resolve_cmd "$preset" "$1")
   shift
@@ -86,6 +93,11 @@ cmd_cpu() {
   fi
   mkdir -p "$(dirname "$out")"
 
+  local tmp_out
+  tmp_out=$(mktemp "$(dirname "$out")/.capture-XXXXXX.pb")
+  rm -f "$tmp_out"
+  cleanup_files+=("$tmp_out")
+
   local timefile
   timefile=$(mktemp)
   cleanup_files+=("$timefile")
@@ -93,14 +105,14 @@ cmd_cpu() {
   local status=0
   (
     if [[ -n "$cwd" ]]; then
-      cd "$cwd"
+      cd "$cwd" || exit 126
     fi
     if ((quiet)); then
-      TSPP_CPUPROFILE="$out" TSPP_CPUPROFILE_HZ="$hz" \
+      TSPP_CPUPROFILE="$tmp_out" TSPP_CPUPROFILE_HZ="$hz" \
         /usr/bin/time -q -f 'wall=%es user=%Us sys=%Ss rss=%M KiB' -o "$timefile" \
         "$bin" "$@" >/dev/null
     else
-      TSPP_CPUPROFILE="$out" TSPP_CPUPROFILE_HZ="$hz" \
+      TSPP_CPUPROFILE="$tmp_out" TSPP_CPUPROFILE_HZ="$hz" \
         /usr/bin/time -q -f 'wall=%es user=%Us sys=%Ss rss=%M KiB' -o "$timefile" \
         "$bin" "$@"
     fi
@@ -108,11 +120,12 @@ cmd_cpu() {
 
   echo "=== timing (exit=$status) ==="
   cat "$timefile"
-  if [[ ! -s "$out" ]]; then
-    echo "bench/profile.sh: no profile written to $out" >&2
+  if [[ ! -s "$tmp_out" ]]; then
+    echo "bench/profile.sh: command did not produce a profile (exit=$status)" >&2
     exit 1
   fi
-  python3 "$root/bench/symbolize_pprof.py" "$out"
+  python3 "$root/bench/symbolize_pprof.py" "$tmp_out"
+  mv -f "$tmp_out" "$out"
   echo "profile: $out"
   echo ""
   echo "=== pprof top (flat, top $top) ==="
@@ -144,6 +157,13 @@ cmd_syscall() {
   done
   (($# > 0)) || usage
 
+  if [[ -n "$cwd" ]]; then
+    if [[ ! -d "$cwd" ]] || ! (cd "$cwd" 2>/dev/null); then
+      echo "bench/profile.sh syscall: cannot change directory to '$cwd'" >&2
+      exit 2
+    fi
+  fi
+
   local bin
   bin=$(resolve_cmd "$preset" "$1")
   shift
@@ -157,7 +177,7 @@ cmd_syscall() {
   local status=0
   (
     if [[ -n "$cwd" ]]; then
-      cd "$cwd"
+      cd "$cwd" || exit 126
     fi
     if ((quiet)); then
       /usr/bin/time -q -f 'wall=%es user=%Us sys=%Ss rss=%M KiB' -o "$timefile" \

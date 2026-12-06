@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #ifdef __linux__
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -189,6 +190,8 @@ TEST(CpuProfileTest, CapturesValidPprofProto) {
 
     stats = prof.stop();
     EXPECT_FALSE(prof.active());
+    // A late SIGPROF delivered after stop() must be absorbed instead of killing the process via SIG_DFL.
+    EXPECT_EQ(::raise(SIGPROF), 0);
     CpuProfileStats secondStop = prof.stop();
     EXPECT_EQ(secondStop.samples, 0U);
   }
