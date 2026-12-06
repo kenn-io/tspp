@@ -150,7 +150,6 @@ std::string getInputOptionName(std::string_view input) {
   return std::string(input);
 }
 
-std::pair<core::Slice<Any>, Diagnostics> parseListTypeOption(const CommandLineOption* opt, std::string_view value);
 
 void CommandLineParser::parseStrings(std::span<const std::string> args) {
   size_t i = 0;
@@ -359,6 +358,8 @@ size_t CommandLineParser::parseOptionValue(std::span<const std::string> args, si
   return i;
 }
 
+}  // namespace
+
 std::pair<core::Slice<Any>, Diagnostics> parseListTypeOption(const CommandLineOption* opt, std::string_view value) {
   value = trimSpace(value);
   Diagnostics errors;
@@ -417,6 +418,8 @@ std::pair<core::Slice<Any>, Diagnostics> parseListTypeOption(const CommandLineOp
       return {std::move(result), std::move(errors)};
   }
 }
+
+namespace {
 
 }  // namespace
 

@@ -1,0 +1,702 @@
+#include "testutil/harnessutil/harnessutil.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string_view>
+
+#include "bundled/bundled.hpp"
+#include "core/assert.hpp"
+#include "core/core.hpp"
+#include "gostd/strings.hpp"
+#include "repo/repo.hpp"
+#include "vfs/vfstest/vfstest.hpp"
+
+namespace tspp::testutil::harnessutil {
+
+namespace {
+
+// Posix-style path to additional test libraries
+constexpr std::string_view testLibFolder = "/.lib";
+
+// Go testLibFolderMap: testdata/tests/lib, read once.
+const std::map<std::string, std::string>& testLibFolderMap() {
+  static const std::map<std::string, std::string> files = [] {
+    std::map<std::string, std::string> result;
+    std::filesystem::path libDir = std::filesystem::path(repo::testDataPath()) / "tests" / "lib";
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(libDir)) {
+      if (entry.is_directory()) {
+        continue;
+      }
+      std::ifstream in(entry.path(), std::ios::binary);
+      if (!in) {
+        core::fatal("Failed to read lib dir: " + entry.path().string());
+      }
+      std::ostringstream content;
+      content << in.rdbuf();
+      result[std::string(testLibFolder) + "/" + std::filesystem::relative(entry.path(), libDir).generic_string()] =
+          std::move(content).str();
+    }
+    return result;
+  }();
+  return files;
+}
+
+// compilerOptions: the declarations plus the internal options tests may set.
+const std::vector<const tsoptions::CommandLineOption*>& testCompilerOptions() {
+  static const tsoptions::CommandLineOption internalOptions[] = {
+      {.name = "allowNonTsExtensions", .kind = tsoptions::CommandLineOptionKind::Boolean},
+      {.name = "noErrorTruncation", .kind = tsoptions::CommandLineOptionKind::Boolean},
+      {.name = "suppressOutputPathCheck", .kind = tsoptions::CommandLineOptionKind::Boolean},
+      {.name = "noCheck", .kind = tsoptions::CommandLineOptionKind::Boolean},
+  };
+  static const std::vector<const tsoptions::CommandLineOption*> options = [] {
+    std::vector<const tsoptions::CommandLineOption*> result = tsoptions::optionsDeclarations();
+    for (const tsoptions::CommandLineOption& option : internalOptions) {
+      result.push_back(&option);
+    }
+    return result;
+  }();
+  return options;
+}
+
+const tsoptions::CommandLineOption harnessCommandLineOptions[] = {
+    {.name = "useCaseSensitiveFileNames", .kind = tsoptions::CommandLineOptionKind::Boolean},
+    {.name = "baselineFile", .kind = tsoptions::CommandLineOptionKind::String},
+    {.name = "includeBuiltFile", .kind = tsoptions::CommandLineOptionKind::String},
+    {.name = "fileName", .kind = tsoptions::CommandLineOptionKind::String},
+    {.name = "libFiles", .kind = tsoptions::CommandLineOptionKind::List},
+    {.name = "noImplicitReferences", .kind = tsoptions::CommandLineOptionKind::Boolean},
+    {.name = "currentDirectory", .kind = tsoptions::CommandLineOptionKind::String},
+    {.name = "symlink", .kind = tsoptions::CommandLineOptionKind::String},
+    {.name = "link", .kind = tsoptions::CommandLineOptionKind::String},
+    {.name = "noTypesAndSymbols", .kind = tsoptions::CommandLineOptionKind::Boolean},
+    // Emitted js baseline will print full paths for every output file
+    {.name = "fullEmitPaths", .kind = tsoptions::CommandLineOptionKind::Boolean},
+    // used to enable error collection in `transpile` baselines
+    {.name = "reportDiagnostics", .kind = tsoptions::CommandLineOptionKind::Boolean},
+    // Adds suggestion diagnostics to error baselines
+    {.name = "captureSuggestions", .kind = tsoptions::CommandLineOptionKind::Boolean},
+    // Changes the order in which the checker is queried; see checkOrders
+    {.name = "checkOrder", .kind = tsoptions::CommandLineOptionKind::String},
+};
+
+// Checker results should not depend on the order in which files and locations are queried. tspp parses the orders
+// but has no checker to query yet.
+constexpr std::string_view checkOrders[] = {"default", "reverse", "isolated", "typesfirst", "editorfirst"};
+
+const tsoptions::CommandLineOption* getHarnessOption(std::string_view name) {
+  for (const tsoptions::CommandLineOption& option : harnessCommandLineOptions) {
+    if (gostd::strings::equalFold(option.name, name)) {
+      return &option;
+    }
+  }
+  return nullptr;
+}
+
+bool parseHarnessOption(std::string_view key, const tsoptions::Any& value, HarnessOptions& harnessOptions,
+                        std::string& error) {
+  if (key == "useCaseSensitiveFileNames") {
+    harnessOptions.caseSensitivity = *value.asBool() ? tspath::caseSensitive : tspath::caseInsensitive;
+  } else if (key == "baselineFile") {
+    harnessOptions.baselineFile = *value.asString();
+  } else if (key == "includeBuiltFile") {
+    harnessOptions.includeBuiltFile = *value.asString();
+  } else if (key == "fileName") {
+    harnessOptions.fileName = *value.asString();
+  } else if (key == "libFiles") {
+    harnessOptions.libFiles.clear();
+    for (const tsoptions::Any& v : *value.asSlice()) {
+      harnessOptions.libFiles.push_back(*v.asString());
+    }
+  } else if (key == "noImplicitReferences") {
+    harnessOptions.noImplicitReferences = *value.asBool();
+  } else if (key == "currentDirectory") {
+    harnessOptions.currentDirectory = tspath::toRootedDirectoryPath(*value.asString(), harnessOptions.currentDirectory);
+  } else if (key == "symlink") {
+    harnessOptions.symlink = *value.asString();
+  } else if (key == "link") {
+    harnessOptions.link = *value.asString();
+  } else if (key == "noTypesAndSymbols") {
+    harnessOptions.noTypesAndSymbols = *value.asBool();
+  } else if (key == "fullEmitPaths") {
+    harnessOptions.fullEmitPaths = *value.asBool();
+  } else if (key == "reportDiagnostics") {
+    harnessOptions.reportDiagnostics = *value.asBool();
+  } else if (key == "captureSuggestions") {
+    harnessOptions.captureSuggestions = *value.asBool();
+  } else if (key == "typescriptVersion") {
+    harnessOptions.typescriptVersion = *value.asString();
+  } else if (key == "checkOrder") {
+    std::string order = gostd::strings::toLower(*value.asString());
+    if (std::ranges::find(checkOrders, order) == std::end(checkOrders)) {
+      error = "Unknown check order '" + *value.asString() + "'.";
+      return false;
+    }
+    harnessOptions.checkOrder = order;
+  } else {
+    error = "Unknown harness option '" + std::string(key) + "'.";
+    return false;
+  }
+  return true;
+}
+
+// Go strings.Join(slices.Collect(option.EnumMap().Keys()), ",").
+std::string joinEnumKeys(const tsoptions::CommandLineOption& option) {
+  std::string result;
+  for (const std::string& key : option.enumMap()->keys()) {
+    if (!result.empty()) {
+      result += ',';
+    }
+    result += key;
+  }
+  return result;
+}
+
+bool getOptionValue(const tsoptions::CommandLineOption& option, const std::string& value,
+                    const tspath::RootedDirectoryPath& cwd, tsoptions::Any& result, std::string& error) {
+  switch (option.kind) {
+    case tsoptions::CommandLineOptionKind::String:
+      if (tsoptions::isRooted(option.pathKind)) {
+        result = tspath::getNormalizedAbsolutePath(value, cwd);
+      } else {
+        result = value;
+      }
+      return true;
+    case tsoptions::CommandLineOptionKind::Number: {
+      // Go strconv.Atoi: an optional sign and decimal digits.
+      std::string_view digits = value;
+      if (digits.starts_with('+')) {
+        digits.remove_prefix(1);
+      }
+      int64_t number = 0;
+      auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+      if (digits.empty() || digits.starts_with('-') != value.starts_with('-') || ec != std::errc() ||
+          end != digits.data() + digits.size()) {
+        error = "Value for option '" + std::string(option.name) + "' must be a number, got: " + value;
+        return false;
+      }
+      result = tsoptions::Any::goInt(number);
+      return true;
+    }
+    case tsoptions::CommandLineOptionKind::Boolean: {
+      std::string lower = gostd::strings::toLower(value);
+      if (lower == "true") {
+        result = true;
+      } else if (lower == "false") {
+        result = false;
+      } else {
+        error = "Value for option '" + std::string(option.name) + "' must be a boolean, got: " + value;
+        return false;
+      }
+      return true;
+    }
+    case tsoptions::CommandLineOptionKind::Enum: {
+      const tsoptions::Any* enumValue = option.enumMap()->get(gostd::strings::toLower(value));
+      if (enumValue == nullptr) {
+        error = "Value for option '" + std::string(option.name) + "' must be one of " + joinEnumKeys(option) +
+                ", got: " + value;
+        return false;
+      }
+      result = *enumValue;
+      return true;
+    }
+    case tsoptions::CommandLineOptionKind::List:
+    case tsoptions::CommandLineOptionKind::ListOrElement: {
+      const tsoptions::CommandLineOption* elements = option.elements();
+      if (elements == nullptr) {
+        // Go dereferences the missing element declaration and panics.
+        error = "Option '" + std::string(option.name) + "' has no element type";
+        return false;
+      }
+      auto [listValue, errors] = tsoptions::parseListTypeOption(&option, value);
+      if (tsoptions::isRooted(elements->pathKind)) {
+        core::Slice<tsoptions::Any> absolute;
+        for (const tsoptions::Any& item : listValue) {
+          absolute.push_back(tspath::getNormalizedAbsolutePath(*item.asString(), cwd));
+        }
+        result = std::move(absolute);
+        return true;
+      }
+      if (!errors.empty()) {
+        error = "Unknown value '" + value + "' for compiler option '" + std::string(option.name) + "'";
+        return false;
+      }
+      result = std::move(listValue);
+      return true;
+    }
+    case tsoptions::CommandLineOptionKind::Object:
+      error = "Object type options like '" + std::string(option.name) + "' are not supported";
+      return false;
+  }
+  return true;
+}
+
+const tsoptions::CommandLineOption* getCommandLineOption(std::string_view option) {
+  for (const tsoptions::CommandLineOption* optionDecl : testCompilerOptions()) {
+    if (gostd::strings::equalFold(optionDecl->name, option)) {
+      return optionDecl;
+    }
+  }
+  return nullptr;
+}
+
+std::string getFileBasedTestConfigurationDescription(const TestConfiguration& config) {
+  std::string output;
+  for (const auto& [key, value] : config) {
+    if (!output.empty()) {
+      output += ',';
+    }
+    output += key + "=" + gostd::strings::toLower(value);
+  }
+  return output;
+}
+
+// Go tryGetValueOfOptionString, with the value as a key that compares as Go's CompilerOptionsValue interface does.
+bool tryGetValueOfOptionString(std::string_view option, const std::string& value, std::string& key) {
+  const tsoptions::CommandLineOption* optionDecl = getCommandLineOption(option);
+  if (optionDecl == nullptr) {
+    optionDecl = getHarnessOption(option);
+  }
+  if (optionDecl == nullptr) {
+    return false;
+  }
+  switch (optionDecl->kind) {
+    case tsoptions::CommandLineOptionKind::Enum: {
+      const tsoptions::Any* enumValue = optionDecl->enumMap()->get(gostd::strings::toLower(value));
+      if (enumValue == nullptr) {
+        return false;
+      }
+      const tsoptions::EnumValue* v = enumValue->asEnumValue();
+      TSPP_ASSERT(v != nullptr, "enum option values are enums");
+      key = "enum:" + std::to_string(v->value);
+      return true;
+    }
+    case tsoptions::CommandLineOptionKind::Boolean: {
+      std::string lower = gostd::strings::toLower(value);
+      if (lower == "true" || lower == "false") {
+        key = "bool:" + lower;
+        return true;
+      }
+      return false;
+    }
+    default:
+      key = "string:" + value;
+      return true;
+  }
+}
+
+bool getValueOfOptionString(std::string_view option, const std::string& value, std::string& key,
+                            std::string& error) {
+  if (!tryGetValueOfOptionString(option, value, key)) {
+    error = "Unknown value '" + value + "' for option '" + std::string(option) + "'";
+    return false;
+  }
+  return true;
+}
+
+std::vector<std::string> getAllValuesForOption(std::string_view option) {
+  const tsoptions::CommandLineOption* optionDecl = getCommandLineOption(option);
+  if (optionDecl == nullptr) {
+    return {};
+  }
+  switch (optionDecl->kind) {
+    case tsoptions::CommandLineOptionKind::Enum:
+      return optionDecl->enumMap()->keys();
+    case tsoptions::CommandLineOptionKind::Boolean:
+      return {"true", "false"};
+    default:
+      return {};
+  }
+}
+
+// Splits a string value into the values it names for the option, handling `*` (every value of the option) and
+// exclusions with `-` or `!`. Go returns the values in map order; the configurations they make are named by their
+// values, so the order is not observable in baselines. These are in the order they were first named.
+bool splitOptionValues(const std::string& value, std::string_view option, std::vector<std::string>& result,
+                       std::string& error) {
+  result.clear();
+  if (value.empty()) {
+    return true;
+  }
+
+  bool star = false;
+  std::vector<std::string> includes;
+  std::vector<std::string> excludes;
+  for (std::string_view part : gostd::strings::split(value, ",")) {
+    std::string_view s = gostd::strings::trimSpace(part);
+    if (s.empty()) {
+      continue;
+    }
+    if (s == "*") {
+      star = true;
+    } else if (s.starts_with('-') || s.starts_with('!')) {
+      excludes.emplace_back(s.substr(1));
+    } else {
+      includes.emplace_back(s);
+    }
+  }
+
+  if (includes.empty() && !star && excludes.empty()) {
+    return true;
+  }
+
+  // Dedupe the variations by their normalized values
+  std::vector<std::pair<std::string, std::string>> variations;
+  auto add = [&](const std::string& include) {
+    std::string key;
+    if (!getValueOfOptionString(option, include, key, error)) {
+      return false;
+    }
+    if (std::ranges::find(variations, key, &std::pair<std::string, std::string>::first) == variations.end()) {
+      variations.emplace_back(key, include);
+    }
+    return true;
+  };
+
+  // add (and deduplicate) all included entries
+  for (const std::string& include : includes) {
+    if (!add(include)) {
+      return false;
+    }
+  }
+
+  std::vector<std::string> allValues = getAllValuesForOption(option);
+  if (star && !allValues.empty()) {
+    // add all entries
+    for (const std::string& include : allValues) {
+      if (!add(include)) {
+        return false;
+      }
+    }
+  }
+
+  // remove all excluded entries
+  for (const std::string& exclude : excludes) {
+    std::string key;
+    if (!tryGetValueOfOptionString(option, exclude, key)) {
+      // The excluded value is not recognized (e.g., a removed option like "es3").
+      // Just skip it since there's nothing to remove.
+      continue;
+    }
+    std::erase_if(variations, [&](const auto& variation) { return variation.first == key; });
+  }
+
+  if (variations.empty()) {
+    error = "Variations in test option '@" + std::string(option) + "' resulted in an empty set.";
+    return false;
+  }
+  for (auto& [key, include] : variations) {
+    result.push_back(std::move(include));
+  }
+  return true;
+}
+
+void computeFileBasedTestConfigurationVariationsWorker(std::vector<TestConfiguration>& configurations,
+                                                       const std::vector<std::vector<std::string>>& optionEntries,
+                                                       size_t index, TestConfiguration& variationState) {
+  if (index >= optionEntries.size()) {
+    configurations.push_back(variationState);
+    return;
+  }
+
+  const std::string& optionKey = optionEntries[index][0];
+  for (size_t i = 1; i < optionEntries[index].size(); ++i) {
+    // set or overwrite the variation, then compute the next variation
+    variationState[optionKey] = optionEntries[index][i];
+    computeFileBasedTestConfigurationVariationsWorker(configurations, optionEntries, index + 1, variationState);
+  }
+}
+
+std::vector<TestConfiguration> computeFileBasedTestConfigurationVariations(
+    size_t variationCount, const std::vector<std::vector<std::string>>& optionEntries) {
+  std::vector<TestConfiguration> configurations;
+  configurations.reserve(variationCount);
+  TestConfiguration variationState;
+  computeFileBasedTestConfigurationVariationsWorker(configurations, optionEntries, 0, variationState);
+  return configurations;
+}
+
+void listFilesWorker(bool recursive, const std::filesystem::path& folder, std::vector<std::string>& paths) {
+  // Go os.ReadDir: entries sorted by file name.
+  std::vector<std::filesystem::directory_entry> entries(std::filesystem::directory_iterator(folder), {});
+  std::ranges::sort(entries, [](const auto& a, const auto& b) {
+    return a.path().filename().string() < b.path().filename().string();
+  });
+  for (const auto& entry : entries) {
+    if (entry.is_directory()) {
+      if (recursive) {
+        listFilesWorker(recursive, entry.path(), paths);
+      }
+      continue;
+    }
+    std::string path = entry.path().generic_string();
+    if (path.ends_with(".ts") || path.ends_with(".tsx")) {
+      paths.push_back(std::move(path));
+    }
+  }
+}
+
+}  // namespace
+
+std::unique_ptr<CompilationResult> compileFiles(const std::vector<TestFile>& inputFiles,
+                                                const std::vector<TestFile>& otherFiles,
+                                                const TestConfiguration* testConfig,
+                                                const tsoptions::ParsedCommandLinePtr& tsconfig,
+                                                const tspath::RootedDirectoryPath& currentDirectory,
+                                                const std::map<std::string, std::string>& symlinks) {
+  std::shared_ptr<core::CompilerOptions> compilerOptions;
+  if (tsconfig != nullptr && tsconfig->compilerOptions() != nullptr) {
+    compilerOptions = std::make_shared<core::CompilerOptions>(*tsconfig->compilerOptions());
+  }
+  if (compilerOptions == nullptr) {
+    compilerOptions = std::make_shared<core::CompilerOptions>();
+  }
+  // Set default options for tests
+  if (compilerOptions->newLine == core::NewLineKind::None) {
+    compilerOptions->newLine = core::NewLineKind::CRLF;
+  }
+  if (compilerOptions->skipDefaultLibCheck == core::Tristate::Unknown) {
+    compilerOptions->skipDefaultLibCheck = core::Tristate::True;
+  }
+  compilerOptions->noErrorTruncation = core::Tristate::True;
+  HarnessOptions harnessOptions{.caseSensitivity = tspath::caseSensitive, .currentDirectory = currentDirectory};
+
+  // Parse harness and compiler options from the test configuration
+  if (testConfig != nullptr) {
+    std::string error;
+    if (!setOptionsFromTestConfig(*testConfig, *compilerOptions, harnessOptions, currentDirectory,
+                                  false /*allowUnknownOptions*/, error)) {
+      auto result = std::make_unique<CompilationResult>();
+      result->error = std::move(error);
+      return result;
+    }
+  }
+
+  return compileFilesEx(inputFiles, otherFiles, harnessOptions, std::move(compilerOptions), currentDirectory,
+                        symlinks, tsconfig);
+}
+
+std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& inputFiles,
+                                                  const std::vector<TestFile>& otherFiles,
+                                                  const HarnessOptions& harnessOptions,
+                                                  std::shared_ptr<core::CompilerOptions> compilerOptions,
+                                                  const tspath::RootedDirectoryPath& currentDirectory,
+                                                  const std::map<std::string, std::string>& symlinks,
+                                                  const tsoptions::ParsedCommandLinePtr& tsconfig) {
+  auto result = std::make_unique<CompilationResult>();
+  result->options = compilerOptions;
+  result->harnessOptions = harnessOptions;
+
+  std::vector<tspath::RootedFilePath> programFileNames;
+  for (const TestFile& file : inputFiles) {
+    tspath::RootedFilePath fileName = tspath::toRootedFilePath(file.unitName, currentDirectory);
+    if (!fileName.extensionIs(tspath::extensionJson) && !fileName.extensionIs(tspath::extensionTsBuildInfo)) {
+      programFileNames.push_back(std::move(fileName));
+    }
+  }
+
+  // Performance optimization; avoid copying in the /.lib folder if the test doesn't need it.
+  std::string libFolderPrefix = std::string(testLibFolder) + "/";
+  bool includeLibDir = std::ranges::any_of(
+      inputFiles, [&](const TestFile& file) { return file.content.find(libFolderPrefix) != std::string::npos; });
+
+  // Files from testdata\lib that are requested by "@libFiles"
+  for (const std::string& libFile : harnessOptions.libFiles) {
+    if (libFile == "lib.d.ts" && compilerOptions->noLib != core::Tristate::True) {
+      // We used to override lib with a custom lib.d.ts for some reason. Skip this unless it becomes necessary.
+      continue;
+    }
+    programFileNames.push_back(currentDirectory.resolveFile(std::string(testLibFolder) + "/" + libFile));
+    includeLibDir = true;
+  }
+
+  // Create fake FS for testing
+  std::map<std::string, vfs::vfstest::MapEntry> testfs;
+  for (const TestFile& file : inputFiles) {
+    testfs[tspath::getNormalizedAbsolutePath(file.unitName, currentDirectory)] = file.content;
+  }
+  for (const TestFile& file : otherFiles) {
+    testfs[tspath::getNormalizedAbsolutePath(file.unitName, currentDirectory)] = file.content;
+  }
+  for (const auto& [src, target] : symlinks) {
+    testfs[tspath::getNormalizedAbsolutePath(src, currentDirectory)] =
+        vfs::vfstest::Symlink{tspath::getNormalizedAbsolutePath(target, currentDirectory)};
+  }
+  if (includeLibDir) {
+    for (const auto& [path, content] : testLibFolderMap()) {
+      testfs[path] = content;
+    }
+  }
+
+  result->testFS = vfs::vfstest::fromMap(testfs, harnessOptions.caseSensitivity);
+  result->fs = bundled::wrapFS(*result->testFS);
+
+  tsoptions::TsConfigSourceFilePtr configFile;
+  std::vector<ast::DiagnosticPtr> errors;
+  if (tsconfig != nullptr) {
+    configFile = tsconfig->configFile;
+    errors = tsconfig->errors;
+  }
+  tspath::RootedDirectoryPath baseDirectory = currentDirectory;
+  if (tsconfig != nullptr && !tsconfig->baseDirectory().empty()) {
+    baseDirectory = tsconfig->baseDirectory();
+  }
+  tsoptions::ParsedCommandLinePtr config = tsoptions::newParsedCommandLine(
+      compilerOptions, std::move(programFileNames), {}, baseDirectory, harnessOptions.caseSensitivity);
+  config->configFile = configFile;
+  config->errors = std::move(errors);
+
+  // Go's host also records resolution traces for the module resolution baselines, which tspp does not produce.
+  result->host = compiler::newCompilerHost(*result->fs, bundled::libPath(), nullptr, nullptr);
+
+  // Go compiles twice, comparing the diagnostics before and after emit, which can add checker errors. tspp has no
+  // checker or emit, so one program gives both.
+  result->program = compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*result->host});
+  std::vector<ast::DiagnosticPtr> diagnostics = result->program->getConfigFileParsingDiagnostics();
+  std::ranges::move(result->program->getProgramDiagnostics(), std::back_inserter(diagnostics));
+  std::ranges::move(result->program->getSyntacticDiagnostics(nullptr), std::back_inserter(diagnostics));
+  result->diagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(diagnostics));
+  result->options = config->compilerOptions();
+  return result;
+}
+
+bool setOptionsFromTestConfig(const TestConfiguration& testConfig, core::CompilerOptions& compilerOptions,
+                              HarnessOptions& harnessOptions, const tspath::RootedDirectoryPath& currentDirectory,
+                              bool allowUnknownOptions, std::string& error) {
+  for (const auto& [name, value] : testConfig) {
+    if (name == "typescriptversion") {
+      continue;
+    }
+
+    if (const tsoptions::CommandLineOption* commandLineOption = getCommandLineOption(name)) {
+      tsoptions::Any parsedValue;
+      if (!getOptionValue(*commandLineOption, value, currentDirectory, parsedValue, error)) {
+        return false;
+      }
+      tsoptions::parseCompilerOptions(commandLineOption->name, parsedValue, &compilerOptions);
+      continue;
+    }
+    if (const tsoptions::CommandLineOption* harnessOption = getHarnessOption(name)) {
+      tsoptions::Any parsedValue;
+      if (!getOptionValue(*harnessOption, value, currentDirectory, parsedValue, error) ||
+          !parseHarnessOption(harnessOption->name, parsedValue, harnessOptions, error)) {
+        return false;
+      }
+      continue;
+    }
+    if (!allowUnknownOptions) {
+      error = "Unknown compiler option '" + name + "'.";
+      return false;
+    }
+  }
+  return true;
+}
+
+std::vector<std::string> enumerateTestFiles(std::string_view folder, bool recursive) {
+  std::vector<std::string> paths;
+  listFilesWorker(recursive, std::filesystem::path(repo::testDataPath()) / folder, paths);
+  return paths;
+}
+
+std::vector<NamedTestConfiguration> getFileBasedTestConfigurations(
+    const std::map<std::string, std::string>& settings, const std::set<std::string, std::less<>>& varyByOptions,
+    std::string& error) {
+  // Each element has the option name as the first element, and the values as the rest
+  std::vector<std::vector<std::string>> optionEntries;
+  size_t variationCount = 1;
+  TestConfiguration nonVaryingOptions;
+  for (const auto& [option, value] : settings) {
+    if (varyByOptions.contains(option)) {
+      std::vector<std::string> entries;
+      if (!splitOptionValues(value, option, entries, error)) {
+        return {};
+      }
+      if (entries.size() > 1) {
+        variationCount *= entries.size();
+        if (variationCount > 25) {
+          error = "Provided test options exceeded the maximum number of variations";
+          return {};
+        }
+        entries.insert(entries.begin(), option);
+        optionEntries.push_back(std::move(entries));
+      } else if (entries.size() == 1) {
+        nonVaryingOptions[option] = entries[0];
+      }
+    } else {
+      // Variation is not supported for the option
+      nonVaryingOptions[option] = value;
+    }
+  }
+
+  std::vector<NamedTestConfiguration> configurations;
+  if (!optionEntries.empty()) {
+    // Merge varying and non-varying options
+    for (TestConfiguration& varyingConfig :
+         computeFileBasedTestConfigurationVariations(variationCount, optionEntries)) {
+      std::string description = getFileBasedTestConfigurationDescription(varyingConfig);
+      for (const auto& [key, value] : nonVaryingOptions) {
+        varyingConfig[key] = value;
+      }
+      configurations.push_back(NamedTestConfiguration{std::move(description), std::move(varyingConfig)});
+    }
+  } else if (!nonVaryingOptions.empty()) {
+    // Only non-varying options
+    configurations.push_back(NamedTestConfiguration{"", std::move(nonVaryingOptions)});
+  }
+  return configurations;
+}
+
+std::string getConfigNameFromFileName(std::string_view filename) {
+  std::string basenameLower = gostd::strings::toLower(tspath::getBaseFileName(filename));
+  if (basenameLower == "tsconfig.json" || basenameLower == "jsconfig.json") {
+    return basenameLower;
+  }
+  return "";
+}
+
+std::string skipUnsupportedCompilerOptions(const core::CompilerOptions& options, std::string& error) {
+  // failOnUnsupportedCompilerOptions
+  if (options.module == core::ModuleKind::AMD) {
+    error = "unsupported module kind " + core::toString(options.module);
+    return "";
+  }
+  if (!options.outFile.empty()) {
+    error = "unsupported outFile " + options.outFile.asString();
+    return "";
+  }
+  switch (options.module) {
+    case core::ModuleKind::UMD:
+    case core::ModuleKind::System:
+      return "unsupported module kind " + core::toString(options.module);
+    default:
+      break;
+  }
+  switch (options.moduleResolution) {
+    case core::ModuleResolutionKind::Node10:
+    case core::ModuleResolutionKind::Classic:
+      return "unsupported module resolution kind " + std::to_string(static_cast<int32_t>(options.moduleResolution));
+    default:
+      break;
+  }
+  if (options.esModuleInterop == core::Tristate::False) {
+    return "esModuleInterop=false is unsupported";
+  }
+  if (options.allowSyntheticDefaultImports == core::Tristate::False) {
+    return "allowSyntheticDefaultImports=false is unsupported";
+  }
+  if (!options.baseUrl.empty()) {
+    return "unsupported baseUrl " + options.baseUrl.asString();
+  }
+  if (options.target == core::ScriptTarget::ES5) {
+    return "unsupported target " + core::toString(options.target);
+  }
+  if (options.alwaysStrict == core::Tristate::False) {
+    return "alwaysStrict=false is unsupported";
+  }
+  return "";
+}
+
+}  // namespace tspp::testutil::harnessutil

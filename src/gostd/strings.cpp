@@ -92,4 +92,35 @@ std::string toLower(std::string_view s) {
   return out;
 }
 
+std::string_view trimSpace(std::string_view s) {
+  while (!s.empty()) {
+    auto [r, size] = utf8::decodeRuneInString(s);
+    if (!unicode::isSpace(r)) {
+      break;
+    }
+    s.remove_prefix(static_cast<size_t>(size));
+  }
+  while (!s.empty()) {
+    auto [r, size] = utf8::decodeLastRuneInString(s);
+    if (!unicode::isSpace(r)) {
+      break;
+    }
+    s.remove_suffix(static_cast<size_t>(size));
+  }
+  return s;
+}
+
+std::vector<std::string_view> split(std::string_view s, std::string_view sep) {
+  std::vector<std::string_view> result;
+  for (;;) {
+    size_t i = s.find(sep);
+    if (i == std::string_view::npos) {
+      result.push_back(s);
+      return result;
+    }
+    result.push_back(s.substr(0, i));
+    s.remove_prefix(i + sep.size());
+  }
+}
+
 }  // namespace tspp::gostd::strings

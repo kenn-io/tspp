@@ -908,6 +908,48 @@ bool CaseSensitivity::equal(std::string_view a, std::string_view b) const {
                            : stringutil::equateStringCaseInsensitive(a, b);
 }
 
+int comparePaths(std::string_view aPath, std::string_view bPath, CaseSensitivity caseSensitivity) {
+  std::string a = combinePaths("", aPath);
+  std::string b = combinePaths("", bPath);
+  if (a == b) {
+    return 0;
+  }
+  if (a.empty()) {
+    return -1;
+  }
+  if (b.empty()) {
+    return 1;
+  }
+
+  // NOTE: Performance optimization - shortcut if the root segments differ as there would be no
+  //       need to perform path reduction.
+  std::string_view aRoot = std::string_view(a).substr(0, static_cast<size_t>(getRootLength(a)));
+  std::string_view bRoot = std::string_view(b).substr(0, static_cast<size_t>(getRootLength(b)));
+  if (int result = stringutil::compareStringsCaseInsensitive(aRoot, bRoot); result != 0) {
+    return result;
+  }
+
+  // NOTE: Performance optimization - shortcut if there are no relative path segments in
+  //       the non-root portion of the path
+  std::string_view aRest = std::string_view(a).substr(aRoot.size());
+  std::string_view bRest = std::string_view(b).substr(bRoot.size());
+  if (!hasRelativePathSegment(aRest) && !hasRelativePathSegment(bRest)) {
+    return caseSensitivity.compare(aRest, bRest);
+  }
+
+  // The path contains a relative path segment. Normalize the paths and perform a slower component
+  // by component comparison.
+  std::vector<std::string> aComponents = reducePathComponents(getPathComponents(a));
+  std::vector<std::string> bComponents = reducePathComponents(getPathComponents(b));
+  size_t sharedLength = std::min(aComponents.size(), bComponents.size());
+  for (size_t i = 1; i < sharedLength; i++) {
+    if (int result = caseSensitivity.compare(aComponents[i], bComponents[i]); result != 0) {
+      return result;
+    }
+  }
+  return aComponents.size() < bComponents.size() ? -1 : aComponents.size() > bComponents.size() ? 1 : 0;
+}
+
 bool fileExtensionIs(std::string_view path, std::string_view extension) {
   return path.size() > extension.size() && path.ends_with(extension);
 }

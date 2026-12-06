@@ -21,6 +21,9 @@ ECMALineStarts computeECMALineStarts(std::string_view text);
 
 // Go levenshteinWithMax: the case-aware edit distance between s1 and s2 (a case-only substitution costs 0.1), or
 // -1 if it exceeds maxValue.
+// Go UTF16Len: the UTF-16 length of s, counting each invalid byte as one code unit (Go's RuneError).
+int32_t utf16Len(std::string_view s);
+
 // Go GetScriptKindFromFileName and EnsureScriptKindFromFileName, on a normalized file name.
 ScriptKind getScriptKindFromFileName(std::string_view fileName);
 ScriptKind ensureScriptKindFromFileName(std::string_view fileName);

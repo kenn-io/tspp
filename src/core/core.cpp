@@ -86,6 +86,21 @@ bool spellingCandidateAllowed(std::string_view name, size_t nameRuneCount, std::
   return true;
 }
 
+int32_t utf16Len(std::string_view s) {
+  int32_t n = 0;
+  while (!s.empty()) {
+    if (static_cast<unsigned char>(s[0]) < 0x80) {
+      n++;
+      s.remove_prefix(1);
+      continue;
+    }
+    auto [r, size] = gostd::utf8::decodeRuneInString(s);
+    n += r >= 0x10000 ? 2 : 1;
+    s.remove_prefix(static_cast<size_t>(size));
+  }
+  return n;
+}
+
 ScriptKind getScriptKindFromFileName(std::string_view fileName) {
   // Go fileName.AnyExtension(nil, CaseSensitive): the base name's text from its last dot.
   std::string_view base = fileName.substr(fileName.rfind('/') == std::string_view::npos ? 0 : fileName.rfind('/') + 1);
