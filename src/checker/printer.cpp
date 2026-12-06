@@ -457,11 +457,46 @@ struct TypePrinter {
     return out;
   }
 
+  // Go typeParameterToDeclaration: modifiers, the name, the constraint, and the default.
+  std::string formatTypeParameterDeclaration(Type* typeParameter) {
+    std::string out;
+    ast::ModifierFlags modifiers = c->getTypeParameterModifiers(typeParameter);
+    if (core::hasFlag(modifiers, ast::ModifierFlags::Const)) {
+      out.append("const ");
+    }
+    if (core::hasFlag(modifiers, ast::ModifierFlags::In)) {
+      out.append("in ");
+    }
+    if (core::hasFlag(modifiers, ast::ModifierFlags::Out)) {
+      out.append("out ");
+    }
+    out.append(typeParameter->symbol != nullptr ? std::string(typeParameter->symbol->name()) : "?");
+    if (Type* constraint = c->getConstraintOfTypeParameter(typeParameter); constraint != nullptr) {
+      if (ast::Node* constraintNode = c->getConstraintDeclaration(typeParameter);
+          constraintNode != nullptr && typeNodeTextContainsQuote(constraintNode)) {
+        // tsgo reuses the constraint as written (typeToTypeNodeHelperWithPossibleReusableTypeNode).
+        c->recordNotPorted("typeToString:reuseExistingTypeNode");
+      }
+      out.append(" extends ");
+      out.append(formatType(constraint, false /*inTypeAlias*/).text);
+    }
+    if (Type* defaultType = c->getDefaultFromTypeParameter(typeParameter); defaultType != nullptr) {
+      out.append(" = ");
+      out.append(formatType(defaultType, false /*inTypeAlias*/).text);
+    }
+    return out;
+  }
+
+  static bool typeNodeTextContainsQuote(ast::Node* typeNode) {
+    ast::SourceFile* file = ast::getSourceFileOfNode(typeNode);
+    return file != nullptr && typeNode->pos() >= 0 &&
+           file->text
+                   .substr(static_cast<size_t>(typeNode->pos()), static_cast<size_t>(typeNode->end() - typeNode->pos()))
+                   .find('\'') != std::string_view::npos;
+  }
+
   std::string formatSignature(Signature* sig, bool arrowStyle, bool isConstructor, std::string_view methodName = {},
                               bool isOptionalMethod = false) {
-    if (!sig->typeParameters().empty()) {
-      c->recordNotPorted("signatureToString.typeParameters");
-    }
     if (sig->declaration != nullptr && sig->declaration->type() != nullptr &&
         ast::isTypePredicateNode(sig->declaration->type())) {
       c->recordNotPorted("signatureToString.typePredicate");
@@ -477,6 +512,18 @@ struct TypePrinter {
         out.append("abstract ");
       }
       out.append("new ");
+    }
+    if (!sig->typeParameters().empty()) {
+      out.push_back('<');
+      bool firstTypeParameter = true;
+      for (Type* typeParameter : sig->typeParameters()) {
+        if (!firstTypeParameter) {
+          out.append(", ");
+        }
+        firstTypeParameter = false;
+        out.append(formatTypeParameterDeclaration(typeParameter));
+      }
+      out.push_back('>');
     }
     out.push_back('(');
     bool first = true;
@@ -768,12 +815,31 @@ struct TypePrinter {
     if (core::hasFlag(ty->flags, TypeFlags::NonPrimitive)) {
       return {"object", PrintedKind::Atomic};
     }
+    if (isThisTypeParameter(ty)) {
+      return {"this", PrintedKind::Atomic};
+    }
     if (!inTypeAlias && ty->alias != nullptr &&
         core::hasFlag(flags, TypeFormatFlags::UseAliasDefinedOutsideCurrentScope)) {
-      if (!ty->alias->typeArguments.empty()) {
-        c->recordNotPorted("typeToString.genericAlias");
+      ast::Symbol* sym = ty->alias->symbol;
+      if (isReservedMemberName(sym->name()) && !core::hasFlag(sym->flags(), ast::SymbolFlags::Class)) {
+        c->recordNotPorted("typeToString.reservedAliasName");
       }
-      return {formatSymbolTypeName(ty->alias->symbol), PrintedKind::Atomic};
+      std::string text = formatSymbolTypeName(sym);
+      if (!ty->alias->typeArguments.empty()) {
+        if (ty->alias->typeArguments.size() == 1 && c->globalArrayType_ != nullptr &&
+            sym == c->globalArrayType_->symbol) {
+          c->recordNotPorted("typeToString.arrayAlias");
+        }
+        text.push_back('<');
+        for (size_t k = 0; k < ty->alias->typeArguments.size(); ++k) {
+          if (k > 0) {
+            text.append(", ");
+          }
+          text.append(formatType(ty->alias->typeArguments[k], false /*inTypeAlias*/).text);
+        }
+        text.push_back('>');
+      }
+      return {std::move(text), PrintedKind::Atomic};
     }
 
     if (core::hasFlag(ty->objectFlags, ObjectFlags::Reference)) {
@@ -796,22 +862,60 @@ struct TypePrinter {
         c->recordNotPorted("typeToString.tuple");
         return {"?", PrintedKind::Atomic};
       }
-      // A reference's `this` type argument is never printed; its other type arguments are not ported.
-      if (!ty->target()->asInterfaceType()->typeParameters().empty()) {
-        c->recordNotPorted("typeToString.genericReference");
-      }
+      // Go typeReferenceToTypeNode. A reference's `this` type argument is never printed.
       if (ty->symbol != nullptr) {
-        return {formatSymbolTypeName(ty->symbol), PrintedKind::Atomic};
+        InterfaceType* target = ty->target()->asInterfaceType();
+        auto typeArguments = c->getTypeArguments(ty);
+        auto outerTypeParameters = target->outerTypeParameters();
+        size_t i = 0;
+        if (!outerTypeParameters.empty()) {
+          // Groups of outer type arguments print only when they differ from the outer type parameters.
+          size_t n = std::min(outerTypeParameters.size(), typeArguments.size());
+          if (!std::ranges::equal(outerTypeParameters.subspan(0, n), typeArguments.subspan(0, n))) {
+            c->recordNotPorted("typeToString.outerTypeArguments");
+          }
+          i = outerTypeParameters.size();
+        }
+        std::string text = formatSymbolTypeName(ty->symbol);
+        if (!typeArguments.empty()) {
+          auto typeParams = target->typeParameters();
+          size_t typeParameterCount = std::min(typeParams.size(), typeArguments.size());
+          std::string_view targetName = ty->target()->symbol != nullptr ? ty->target()->symbol->name() : "";
+          if (targetName == "Iterable" || targetName == "IterableIterator" || targetName == "AsyncIterable" ||
+              targetName == "AsyncIterableIterator") {
+            // Go elides trailing type arguments equal to their defaults for the global iterable types.
+            c->recordNotPorted("typeToString.iterableDefaults");
+          }
+          if (i < typeParameterCount) {
+            text.push_back('<');
+            for (size_t k = i; k < typeParameterCount; ++k) {
+              if (k > i) {
+                text.append(", ");
+              }
+              text.append(formatType(typeArguments[k], false /*inTypeAlias*/).text);
+            }
+            text.push_back('>');
+          }
+        }
+        return {std::move(text), PrintedKind::Atomic};
       }
     }
 
-    if (core::hasFlag(ty->objectFlags, ObjectFlags::ClassOrInterface)) {
-      if (!ty->asInterfaceType()->typeParameters().empty()) {
+    if (core::hasFlag(ty->flags, TypeFlags::TypeParameter) ||
+        core::hasFlag(ty->objectFlags, ObjectFlags::ClassOrInterface)) {
+      if (core::hasFlag(ty->objectFlags, ObjectFlags::ClassOrInterface) &&
+          !ty->asInterfaceType()->typeParameters().empty()) {
         c->recordNotPorted("typeToString.genericInterface");
       }
+      // Ignore constraint/default when creating a usage (as opposed to declaration) of a type parameter.
       if (ty->symbol != nullptr) {
+        if (core::hasFlag(ty->flags, TypeFlags::TypeParameter)) {
+          return {std::string(ty->symbol->name()), PrintedKind::Atomic};
+        }
         return {formatSymbolTypeName(ty->symbol), PrintedKind::Atomic};
       }
+      c->recordNotPorted("typeToString.anonymousTypeParameter");
+      return {"?", PrintedKind::Atomic};
     }
 
     if (core::hasFlag(ty->flags, TypeFlags::Union) && ty->asUnionType()->origin != nullptr) {

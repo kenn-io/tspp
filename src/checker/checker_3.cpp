@@ -5344,6 +5344,40 @@ bool Checker::hasTypeParameterDefault(Type* t) {
          });
 }
 
+std::vector<Type*> Checker::fillMissingTypeArguments(std::span<Type* const> typeArguments,
+                                                     std::span<Type* const> typeParameters,
+                                                     int32_t /*minTypeArgumentCount*/, bool isJavaScriptImplicitAny) {
+  size_t numTypeParameters = typeParameters.size();
+  if (numTypeParameters == 0) {
+    return {};
+  }
+  size_t numTypeArguments = typeArguments.size();
+  if (isJavaScriptImplicitAny || numTypeArguments < numTypeParameters) {
+    // Go's mapper shares the result slice, so defaults instantiated later see the arguments filled in before them.
+    std::span<Type*> result = arena_.makeArray<Type*>(numTypeParameters);
+    std::copy_n(typeArguments.begin(), std::min(numTypeArguments, numTypeParameters), result.begin());
+    // Map invalid forward references in default types to the error type
+    for (size_t i = numTypeArguments; i < numTypeParameters; ++i) {
+      result[i] = errorType_;
+    }
+    Type* baseDefaultType = getDefaultTypeArgumentType(isJavaScriptImplicitAny);
+    for (size_t i = numTypeArguments; i < numTypeParameters; ++i) {
+      Type* defaultType = getDefaultFromTypeParameter(typeParameters[i]);
+      if (isJavaScriptImplicitAny && defaultType != nullptr &&
+          (isTypeIdenticalTo(defaultType, unknownType_) || isTypeIdenticalTo(defaultType, emptyObjectType_))) {
+        defaultType = anyType_;
+      }
+      if (defaultType != nullptr) {
+        result[i] = instantiateType(defaultType, newTypeMapper(arena_, typeParameters, result));
+      } else {
+        result[i] = baseDefaultType;
+      }
+    }
+    return {result.begin(), result.end()};
+  }
+  return {typeArguments.begin(), typeArguments.end()};
+}
+
 Type* Checker::getDefaultTypeArgumentType(bool isInJavaScriptFile) {
   if (isInJavaScriptFile) {
     return anyType_;
@@ -5642,11 +5676,65 @@ Type* Checker::getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, 
 
 std::span<Type* const> Checker::getTypeArguments(Type* t) {
   TypeReference* d = t->asTypeReference();
-  auto args = resolvedTypeArguments(d);
-  if (args.empty() && d->node != nullptr) {
-    recordNotPorted("getTypeArguments:deferred");
+  if (resolvedTypeArguments(d).empty() && d->node != nullptr) {
+    // Only deferred type references (which have a node) resolve their arguments lazily; the others were created with
+    // their arguments, so an empty list is their resolved value.
+    InterfaceType* n = d->target->asInterfaceType();
+    auto errorArguments = [&]() {
+      std::span<Type*> errors = arena_.makeArray<Type*>(n->typeParameters().size());
+      std::ranges::fill(errors, errorType_);
+      return std::span<Type* const>(errors);
+    };
+    if (!pushTypeResolution(t, TypeSystemPropertyName::ResolvedTypeArguments)) {
+      return errorArguments();
+    }
+    std::vector<Type*> typeArguments;
+    ast::Node* node = d->node;
+    switch (node->kind) {
+      case ast::Kind::TypeReference: {
+        typeArguments.assign(n->outerTypeParameters().begin(), n->outerTypeParameters().end());
+        std::vector<Type*> effective = getEffectiveTypeArguments(node, n->localTypeParameters());
+        typeArguments.insert(typeArguments.end(), effective.begin(), effective.end());
+        break;
+      }
+      case ast::Kind::ArrayType:
+        typeArguments.push_back(getTypeFromTypeNode(node->asArrayTypeNode()->elementType));
+        break;
+      case ast::Kind::TupleType:
+        for (ast::Node* element : node->elements()) {
+          typeArguments.push_back(getTypeFromTypeNode(element));
+        }
+        break;
+      default:
+        core::fatal("Unhandled case in getTypeArguments");
+    }
+    if (popTypeResolution()) {
+      if (resolvedTypeArguments(d).empty()) {
+        setResolvedTypeArguments(d, instantiateTypes(arena_.copyArray<Type*>(typeArguments), d->mapper));
+      }
+    } else {
+      if (resolvedTypeArguments(d).empty()) {
+        setResolvedTypeArguments(d, errorArguments());
+      }
+      ast::Node* errorNode = node != nullptr ? node : currentNode_;
+      if (d->target->symbol != nullptr) {
+        error(errorNode, diagnostics::Type_arguments_for_0_circularly_reference_themselves,
+              {symbolToString(d->target->symbol)});
+      } else {
+        error(errorNode, diagnostics::Tuple_type_arguments_circularly_reference_themselves);
+      }
+    }
   }
-  return args;
+  return resolvedTypeArguments(d);
+}
+
+std::vector<Type*> Checker::getEffectiveTypeArguments(ast::Node* node, std::span<Type* const> typeParameters) {
+  std::vector<Type*> typeArguments;
+  for (ast::Node* typeArgument : node->typeArguments()) {
+    typeArguments.push_back(getTypeFromTypeNode(typeArgument));
+  }
+  return fillMissingTypeArguments(typeArguments, typeParameters, getMinTypeArgumentCount(typeParameters),
+                                  ast::isInJSFile(node));
 }
 
 Type* Checker::getNonNullableType(Type* t) {

@@ -339,8 +339,47 @@ Type* Checker::getTypeFromClassOrInterfaceReference(ast::Node* node, ast::Symbol
   InterfaceType* d = t->asInterfaceType();
   auto typeParameters = d->localTypeParameters();
   if (!typeParameters.empty()) {
-    recordNotPorted("getTypeFromClassOrInterfaceReference:generic");
-    return errorType_;
+    size_t numTypeArguments = node->typeArguments().size();
+    int32_t minTypeArgumentCount = getMinTypeArgumentCount(typeParameters);
+    bool isJs = ast::isInJSFile(node);
+    bool isJsImplicitAny = !noImplicitAny_ && isJs;
+    if (!isJsImplicitAny &&
+        (static_cast<int32_t>(numTypeArguments) < minTypeArgumentCount || numTypeArguments > typeParameters.size())) {
+      const diagnostics::Message* message = nullptr;
+      bool missingAugmentsTag = isJs && ast::isExpressionWithTypeArguments(node);
+      if (missingAugmentsTag) {
+        message = &diagnostics::Expected_0_type_arguments_provide_these_with_an_extends_tag;
+        if (static_cast<size_t>(minTypeArgumentCount) < typeParameters.size()) {
+          message = &diagnostics::Expected_0_1_type_arguments_provide_these_with_an_extends_tag;
+        }
+      } else {
+        message = &diagnostics::Generic_type_0_requires_1_type_argument_s;
+        if (static_cast<size_t>(minTypeArgumentCount) < typeParameters.size()) {
+          message = &diagnostics::Generic_type_0_requires_between_1_and_2_type_arguments;
+        }
+      }
+      std::string typeStr =
+          typeToStringEx(t, nullptr /*enclosingDeclaration*/, TypeFormatFlags::WriteArrayAsGenericType);
+      error(node, *message,
+            {std::move(typeStr), std::to_string(minTypeArgumentCount), std::to_string(typeParameters.size())});
+      if (!isJs) {
+        // TODO: Adopt same permissive behavior in TS as in JS to reduce follow-on editing experience failures
+        // (requires editing fillMissingTypeArguments)
+        return errorType_;
+      }
+    }
+    if (node->kind == ast::Kind::TypeReference &&
+        isDeferredTypeReferenceNode(node, numTypeArguments != typeParameters.size())) {
+      return createDeferredTypeReference(t, node, nullptr /*mapper*/, nullptr /*alias*/);
+    }
+    // In a type reference, the outer type parameters of the referenced class or interface are automatically
+    // supplied as type arguments and the type reference only specifies arguments for the local type parameters
+    // of the class or interface.
+    std::vector<Type*> localTypeArguments =
+        fillMissingTypeArguments(getTypeArgumentsFromNode(node), typeParameters, minTypeArgumentCount, isJs);
+    std::vector<Type*> typeArguments(d->outerTypeParameters().begin(), d->outerTypeParameters().end());
+    typeArguments.insert(typeArguments.end(), localTypeArguments.begin(), localTypeArguments.end());
+    return createTypeReferenceEx(t, arena_.copyArray<Type*>(typeArguments), ObjectFlags::FromTypeNode);
   }
   if (checkNoTypeArguments(node, symbol)) {
     return t;
@@ -391,6 +430,84 @@ ast::Symbol* Checker::getAliasSymbolForTypeNode(ast::Node* node) {
 
 std::vector<Type*> Checker::getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(ast::Symbol* symbol) {
   return appendLocalTypeParametersOfClassOrInterfaceOrTypeAlias({}, symbol);
+}
+
+bool Checker::isDeferredTypeReferenceNode(ast::Node* node, bool hasDefaultTypeArguments) {
+  if (getAliasSymbolForTypeNode(node) != nullptr) {
+    return true;
+  }
+  if (isResolvedByTypeAlias(node)) {
+    switch (node->kind) {
+      case ast::Kind::ArrayType:
+        return mayResolveTypeAlias(node->asArrayTypeNode()->elementType);
+      case ast::Kind::TupleType:
+        return std::ranges::any_of(node->elements(), [this](ast::Node* e) { return mayResolveTypeAlias(e); });
+      case ast::Kind::TypeReference:
+        return hasDefaultTypeArguments ||
+               std::ranges::any_of(node->typeArguments(), [this](ast::Node* a) { return mayResolveTypeAlias(a); });
+      default:
+        break;
+    }
+    core::fatal("Unhandled case in isDeferredTypeReferenceNode");
+  }
+  return false;
+}
+
+bool Checker::isResolvedByTypeAlias(ast::Node* node) {
+  ast::Node* parent = node->parent;
+  switch (parent->kind) {
+    case ast::Kind::ParenthesizedType:
+    case ast::Kind::NamedTupleMember:
+    case ast::Kind::TypeReference:
+    case ast::Kind::UnionType:
+    case ast::Kind::IntersectionType:
+    case ast::Kind::IndexedAccessType:
+    case ast::Kind::ConditionalType:
+    case ast::Kind::TypeOperator:
+    case ast::Kind::ArrayType:
+    case ast::Kind::TupleType:
+      return isResolvedByTypeAlias(parent);
+    case ast::Kind::TypeAliasDeclaration:
+    case ast::Kind::JSTypeAliasDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool Checker::mayResolveTypeAlias(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::TypeReference:
+      return core::hasFlag(resolveTypeReferenceName(node, ast::SymbolFlags::Type, false)->flags(),
+                           ast::SymbolFlags::TypeAlias);
+    case ast::Kind::TypeQuery:
+      return true;
+    case ast::Kind::TypeOperator:
+      return node->asTypeOperatorNode()->operator_ != ast::Kind::UniqueKeyword && mayResolveTypeAlias(node->type());
+    case ast::Kind::ParenthesizedType:
+    case ast::Kind::OptionalType:
+    case ast::Kind::NamedTupleMember:
+      return mayResolveTypeAlias(node->type());
+    case ast::Kind::RestType:
+      return node->type()->kind != ast::Kind::ArrayType ||
+             mayResolveTypeAlias(node->type()->asArrayTypeNode()->elementType);
+    case ast::Kind::UnionType:
+      return std::ranges::any_of(node->asUnionTypeNode()->types->nodes,
+                                 [this](ast::Node* t) { return mayResolveTypeAlias(t); });
+    case ast::Kind::IntersectionType:
+      return std::ranges::any_of(node->asIntersectionTypeNode()->types->nodes,
+                                 [this](ast::Node* t) { return mayResolveTypeAlias(t); });
+    case ast::Kind::IndexedAccessType:
+      return mayResolveTypeAlias(node->asIndexedAccessTypeNode()->objectType) ||
+             mayResolveTypeAlias(node->asIndexedAccessTypeNode()->indexType);
+    case ast::Kind::ConditionalType:
+      return mayResolveTypeAlias(node->asConditionalTypeNode()->checkType) ||
+             mayResolveTypeAlias(node->asConditionalTypeNode()->extendsType) ||
+             mayResolveTypeAlias(node->asConditionalTypeNode()->trueType) ||
+             mayResolveTypeAlias(node->asConditionalTypeNode()->falseType);
+    default:
+      return false;
+  }
 }
 
 bool Checker::checkNoTypeArguments(ast::Node* node, ast::Symbol* symbol) {

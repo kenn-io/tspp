@@ -506,6 +506,9 @@ class Checker {
   ast::DiagnosticPtr elaborateNeverIntersection(ast::DiagnosticPtr chain, ast::Node* node, Type* t);
   int32_t getMinTypeArgumentCount(std::span<Type* const> typeParameters);
   bool hasTypeParameterDefault(Type* t);
+  std::vector<Type*> fillMissingTypeArguments(std::span<Type* const> typeArguments,
+                                              std::span<Type* const> typeParameters, int32_t minTypeArgumentCount,
+                                              bool isJavaScriptImplicitAny);
   Type* getDefaultTypeArgumentType(bool isInJavaScriptFile);
   Type* getDefaultFromTypeParameter(Type* t);
   Type* getResolvedTypeParameterDefault(Type* t);
@@ -1188,6 +1191,7 @@ class Checker {
   bool typeHasCallOrConstructSignatures(Type* t);
   Type* getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, bool includeNonPublic);
   std::span<Type* const> getTypeArguments(Type* t);
+  std::vector<Type*> getEffectiveTypeArguments(ast::Node* node, std::span<Type* const> typeParameters);
   Type* getNonNullableType(Type* t);
   Type* getOptionalType(Type* t, bool isProperty);
   Type* addOptionality(Type* t);
@@ -1234,6 +1238,9 @@ class Checker {
   TypeAlias* getAliasForTypeNode(ast::Node* node);
   ast::Symbol* getAliasSymbolForTypeNode(ast::Node* node);
   std::vector<Type*> getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(ast::Symbol* symbol);
+  bool isDeferredTypeReferenceNode(ast::Node* node, bool hasDefaultTypeArguments);
+  bool isResolvedByTypeAlias(ast::Node* node);
+  bool mayResolveTypeAlias(ast::Node* node);
   bool checkNoTypeArguments(ast::Node* node, ast::Symbol* symbol);
   Type* getTypeFromUnionTypeNode(ast::Node* node);
   IndexInfo* newIndexInfo(Type* keyType, Type* valueType, bool isReadonly, ast::Node* declaration,
