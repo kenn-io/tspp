@@ -1095,6 +1095,15 @@ std::span<Node* const> Node::jsDoc(SourceFile* file) {
   return it == file->jsdocCache.end() ? std::span<Node* const>{} : it->second;
 }
 
+std::span<Node* const> Node::eagerJSDoc(SourceFile* file) {
+  if (!core::hasFlag(flags, NodeFlags::HasJSDoc)) {
+    return {};
+  }
+  TSPP_ASSERT(file != nullptr, "Node::eagerJSDoc needs the source file");
+  auto it = file->jsdocCache.find(this);
+  return it == file->jsdocCache.end() ? std::span<Node* const>{} : it->second;
+}
+
 // Determines if `n` contains `descendant` by walking up the `Parent` pointers from `descendant`. This method panics if
 // `descendant` or one of its ancestors is not parented except when that node is a `SourceFile`.
 

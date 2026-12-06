@@ -55,7 +55,11 @@ struct ScannerState {
   ast::Kind token = ast::Kind::Unknown;
   std::string tokenValue;  // Parsed value of current token
   ast::TokenFlags tokenFlags = ast::TokenFlags::None;
-  size_t commentDirectiveCount = 0;       // Go keeps the slice in the state; rewinding truncates the shared vector.
+  // Go keeps the directives slice in the state. Here the state holds the slice's window into one shared vector:
+  // setText starts a new window past the old one, so a rewind across setText (JSDoc parsing) finds its own window
+  // intact, as Go's rewind finds its old slice.
+  size_t commentDirectiveStart = 0;
+  size_t commentDirectiveCount = 0;
   int32_t skipJSDocLeadingAsterisks = 0;  // Leading asterisks to skip when scanning types inside JSDoc
 };
 
@@ -80,7 +84,7 @@ class Scanner {
   std::string_view tokenValue() const { return state_.tokenValue; }
   core::TextRange tokenRange() const { return {state_.tokenStart, state_.pos}; }
   std::span<const ast::CommentDirective> commentDirectives() const {
-    return std::span(commentDirectives_).first(state_.commentDirectiveCount);
+    return std::span(commentDirectives_).subspan(state_.commentDirectiveStart, state_.commentDirectiveCount);
   }
 
   ScannerState mark() const { return state_; }

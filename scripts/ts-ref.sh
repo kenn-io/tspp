@@ -3,7 +3,7 @@
 #
 #   scripts/ts-ref.sh setup            clone ts-ref/ (sparse) at the pin
 #   scripts/ts-ref.sh verify           fail unless ts-ref/ is at the pin and unmodified
-#   scripts/ts-ref.sh go-build <name>  build tools/oracle/<name>/main.go against ts-ref into build/oracle/
+#   scripts/ts-ref.sh go-build <name>  build tools/oracle/<name>/*.go against ts-ref into build/oracle/
 #   scripts/ts-ref.sh gen-deps         install the one npm package tsgo's AST schema module imports (tinyexec), at the
 #                                      version ts-ref's package-lock.json pins, into ts-ref/node_modules
 #
@@ -51,16 +51,22 @@ cmd_verify() {
 
 cmd_go_build() {
   local name=${1:?usage: ts-ref.sh go-build <oracle name>}
-  local src=$root/tools/oracle/$name/main.go
+  local src_dir=$root/tools/oracle/$name
   local cmd_dir=$ref/tsc/cmd/tspp-oracle-$name
   local bin=$root/build/oracle/tspp-oracle-$name
-  # Skip the build when the binary is newer than its source and the pin, so concurrent gate runs share it.
-  if [[ -x $bin && $bin -nt $src && $bin -nt $pin_file ]]; then
+  # Skip the build when the binary is newer than every source and the pin, so concurrent gate runs share it.
+  local fresh=1 src
+  for src in "$src_dir"/*.go "$pin_file"; do
+    [[ -x $bin && $bin -nt $src ]] || fresh=0
+  done
+  if [[ $fresh -eq 1 ]]; then
     return
   fi
+  rm -rf "$cmd_dir"
   mkdir -p "$cmd_dir" "$root/build/oracle"
-  cp "$src" "$cmd_dir/main.go"
-  (cd "$ref/tsc" && GOTOOLCHAIN=auto GOWORK=off go build -o "$bin.tmp" "./cmd/tspp-oracle-$name")
+  cp "$src_dir"/*.go "$cmd_dir/"
+  # The parse oracle imports tsgo test packages that locate the repo through source paths, so no -trimpath.
+  (cd "$ref/tsc" && GOFLAGS=-trimpath=false GOTOOLCHAIN=auto GOWORK=off go build -o "$bin.tmp" "./cmd/tspp-oracle-$name")
   mv "$bin.tmp" "$bin"
 }
 

@@ -364,7 +364,7 @@ void Scanner::setText(std::string_view text) {
   text_ = text;
   end_ = len(text);
   state_ = ScannerState{};
-  commentDirectives_.clear();
+  state_.commentDirectiveStart = commentDirectives_.size();
 }
 
 core::ScriptTarget Scanner::languageVersion() const {
@@ -974,7 +974,7 @@ void Scanner::processCommentDirective(int32_t start, int32_t end, bool multiline
   } else {
     return;
   }
-  commentDirectives_.resize(state_.commentDirectiveCount);
+  commentDirectives_.resize(state_.commentDirectiveStart + state_.commentDirectiveCount);
   commentDirectives_.push_back(ast::CommentDirective{core::newTextRange(start, end), kind});
   state_.commentDirectiveCount++;
 }

@@ -106,6 +106,8 @@ struct Node {
   Node* className();
   // Go's JSDoc(file). A null file is not supported yet (Go walks up to find it).
   std::span<Node* const> jsDoc(SourceFile* file);
+  // Go's EagerJSDoc(file): JSDoc already parsed and cached, without triggering lazy parsing.
+  std::span<Node* const> eagerJSDoc(SourceFile* file);
 };
 
 // Go's NodeBase embeds NodeDefault, which embeds Node.

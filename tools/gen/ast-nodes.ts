@@ -12,6 +12,7 @@
 // Needs `scripts/ts-ref.sh gen-deps` (the schema module imports tinyexec).
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { escapeKeyword, fieldName, lowerFirst } from "./ast-names.ts";
 import { tsRef, writeGenerated } from "./common.ts";
 
 const schemaModule = await import(pathToFileURL(path.join(tsRef, "tools/scripts/tsc/schema.ts")).href);
@@ -23,38 +24,12 @@ type Type = any;
 const source = "tools/scripts/tsc/ast.json";
 const generator = "ast-nodes.ts";
 
-const cppKeywords = new Set([
-  "alignas", "alignof", "and", "asm", "auto", "bool", "break", "case", "catch", "char", "class", "concept", "const",
-  "consteval", "constexpr", "constinit", "continue", "decltype", "default", "delete", "do", "double", "else", "enum",
-  "explicit", "export", "extern", "false", "float", "for", "friend", "goto", "if", "inline", "int", "long", "mutable",
-  "namespace", "new", "noexcept", "not", "nullptr", "operator", "or", "private", "protected", "public", "register",
-  "requires", "return", "short", "signed", "sizeof", "static", "struct", "switch", "template", "this", "throw",
-  "true", "try", "typedef", "typeid", "typename", "union", "unsigned", "using", "virtual", "void", "volatile",
-  "while", "xor",
-]);
-
-// Lowercases a leading initialism as well: JSDocPropertyTags becomes jsDocPropertyTags, IsArrayType isArrayType.
-function lowerFirst(s: string): string {
-  const run = /^[A-Z]+/.exec(s)?.[0] ?? "";
-  if (run.length <= 1 || run.length === s.length) return s.charAt(0).toLowerCase() + s.slice(1);
-  const keep = /[a-z]/.test(s.charAt(run.length)) ? run.length - 1 : run.length;
-  return s.slice(0, keep).toLowerCase() + s.slice(keep);
-}
-
-function escapeKeyword(name: string): string {
-  return cppKeywords.has(name) ? `${name}_` : name;
-}
-
 // Go's private (lowercase) fields get a trailing underscore; exported fields become lowerCamelCase.
 function isPrivateMember(m: MemberInfo): boolean {
   if (m.inherited) return !!m.inheritedField?.private || /^[a-z]/.test(m.name);
   return !!m.private || /^[a-z]/.test(m.name);
 }
 
-function fieldName(m: MemberInfo): string {
-  if (/^[a-z]/.test(m.name)) return `${m.name}_`;
-  return escapeKeyword(lowerFirst(m.name));
-}
 
 function paramName(m: MemberInfo): string {
   return escapeKeyword(m.goParamName());
