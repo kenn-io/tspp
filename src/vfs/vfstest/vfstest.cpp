@@ -62,8 +62,10 @@ class MapFS final : public FS {
       TSPP_ASSERT(inserted, "vfstest: duplicate paths with the same canonical path");
     }
     // Sort the input by depth and path so we ensure parent dirs are created before their children.
-    std::sort(input.begin(), input.end(),
-              [](const auto& a, const auto& b) { return comparePathsByParts(a.first, b.first) < 0; });
+    // comparePathsByParts is not a strict weak order for every set of paths (a/b.ts < a-b/c.ts < a.b.ts < a/b.ts).
+    // Go's sort tolerates that; std::sort may read out of bounds, while std::stable_sort only orders them oddly.
+    std::stable_sort(input.begin(), input.end(),
+                     [](const auto& a, const auto& b) { return comparePathsByParts(a.first, b.first) < 0; });
     for (auto& [path, file] : input) {
       // Create all missing intermediate directories so we can attach the realpath to each of them.
       if (std::string dir = dirName(path); !dir.empty()) {
@@ -144,12 +146,14 @@ class MapFS final : public FS {
 
   // Go ioFS.Realpath over MapFS.Realpath: the original spelling of the path symbolic links lead to.
   tspath::RootedPath realpath(const tspath::RootedPath& path) override {
+    // Go passes the path without its leading '/' to MapFS.Realpath, so a drive root keeps its trailing separator
+    // ("c:/") and is not found, and a root other than '/' or a drive is not found either.
     const std::string& text = path.asString();
-    std::optional<std::string> key = keyFor(text);
-    if (!key.has_value()) {
-      return path;
+    std::string_view name = text;
+    if (name.starts_with('/')) {
+      name.remove_prefix(1);
     }
-    auto [file, canonical, error] = getFollowingSymlinks(getCanonicalPath(*key));
+    auto [file, canonical, error] = getFollowingSymlinks(getCanonicalPath(name));
     if (error != LookupError::None) {
       return path;
     }

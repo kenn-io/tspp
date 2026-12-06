@@ -44,34 +44,41 @@ std::vector<std::string_view> splitLines(std::string_view code) {
   return lines;
 }
 
-// optionRegex, `^\/{2}\s*@(\w+)\s*:\s*([^\r\n]*)`, at the start of line: the name and the value.
-bool matchOption(std::string_view line, std::string_view& name, std::string_view& value) {
-  if (!line.starts_with("//")) {
+// optionRegex, `(?m)^\/{2}\s*@(\w+)\s*:\s*([^\r\n]*)`, at text[start:]: the name, the value, and where the match
+// ends. \s includes '\r' and '\n', so the spaces may cross line ends when text has them.
+bool matchOption(std::string_view text, size_t start, std::string_view& name, std::string_view& value, size_t& end) {
+  if (!text.substr(start).starts_with("//")) {
     return false;
   }
-  size_t i = skipSpaces(line, 2);
-  if (i >= line.size() || line[i] != '@') {
+  size_t i = skipSpaces(text, start + 2);
+  if (i >= text.size() || text[i] != '@') {
     return false;
   }
   size_t nameStart = ++i;
-  while (i < line.size() && isWordChar(line[i])) {
+  while (i < text.size() && isWordChar(text[i])) {
     i++;
   }
   if (i == nameStart) {
     return false;
   }
-  name = line.substr(nameStart, i - nameStart);
-  i = skipSpaces(line, i);
-  if (i >= line.size() || line[i] != ':') {
+  name = text.substr(nameStart, i - nameStart);
+  i = skipSpaces(text, i);
+  if (i >= text.size() || text[i] != ':') {
     return false;
   }
-  i = skipSpaces(line, i + 1);
-  size_t end = line.find_first_of("\r\n", i);
-  value = line.substr(i, end == std::string_view::npos ? std::string_view::npos : end - i);
+  i = skipSpaces(text, i + 1);
+  end = std::min(text.find_first_of("\r\n", i), text.size());
+  value = text.substr(i, end - i);
   return true;
 }
 
-// linkRegex, `^\/{2}\s*@link\s*:\s*([^\r\n]*)\s*->\s*([^\r\n]*)`: the greedy first group ends at the last "->".
+bool matchOption(std::string_view line, std::string_view& name, std::string_view& value) {
+  size_t end = 0;
+  return matchOption(line, 0, name, value, end);
+}
+
+// linkRegex, `(?m)^\/{2}\s*@link\s*:\s*([^\r\n]*)\s*->\s*([^\r\n]*)`, on one line (which may hold a bare '\r').
+// The greedy first group ends at the last "->" that only spaces separate from a stretch without '\r'.
 bool parseSymlinkFromTest(std::string_view line, std::map<std::string, std::string>& symlinks) {
   if (!line.starts_with("//")) {
     return false;
@@ -85,16 +92,21 @@ bool parseSymlinkFromTest(std::string_view line, std::map<std::string, std::stri
     return false;
   }
   i = skipSpaces(line, i + 1);
-  std::string_view rest = line.substr(i);
-  rest = rest.substr(0, rest.find_first_of("\r\n"));
-  size_t arrow = rest.rfind("->");
-  if (arrow == std::string_view::npos) {
-    return false;
+  // The first group cannot hold '\r', so it ends at or before the first one.
+  size_t groupLimit = std::min(line.find('\r', i), line.size());
+  for (size_t groupEnd = groupLimit + 1; groupEnd-- > i;) {
+    size_t arrow = skipSpaces(line, groupEnd);
+    if (!line.substr(arrow).starts_with("->")) {
+      continue;
+    }
+    size_t targetStart = skipSpaces(line, arrow + 2);
+    size_t targetEnd = std::min(line.find('\r', targetStart), line.size());
+    std::string target(gostd::strings::trimSpace(line.substr(i, groupEnd - i)));
+    std::string link(gostd::strings::trimSpace(line.substr(targetStart, targetEnd - targetStart)));
+    symlinks[link] = target;
+    return true;
   }
-  std::string target(gostd::strings::trimSpace(rest.substr(0, arrow)));
-  std::string link(gostd::strings::trimSpace(rest.substr(arrow + 2)));
-  symlinks[link] = target;
-  return true;
+  return false;
 }
 
 }  // namespace
@@ -235,19 +247,26 @@ ParsedTestFiles parseTestFilesAndSymlinks(std::string_view code, std::string_vie
 
 RawCompilerSettings extractCompilerSettings(std::string_view content) {
   RawCompilerSettings opts;
-  // Go matches optionRegex with (?m) over the whole content: at the start of each line, where lines end at '\n'.
+  // Go optionRegex.FindAllStringSubmatch(content, -1): non-overlapping matches, each starting at a line start (the
+  // start of content or after '\n').
   size_t start = 0;
-  for (;;) {
-    size_t newline = content.find('\n', start);
-    std::string_view line =
-        content.substr(start, newline == std::string_view::npos ? std::string_view::npos : newline - start);
-    if (std::string_view name, value; matchOption(line, name, value)) {
+  while (start <= content.size()) {
+    std::string_view name;
+    std::string_view value;
+    size_t end = 0;
+    if (matchOption(content, start, name, value, end)) {
       std::string trimmed(gostd::strings::trimSpace(value));
       if (trimmed.ends_with(';')) {
         trimmed.pop_back();
       }
       opts[gostd::strings::toLower(name)] = trimmed;
+      start = end;
+      // The next match starts at the next line start at or after the end of this one.
+      if (start > 0 && content[start - 1] == '\n') {
+        continue;
+      }
     }
+    size_t newline = content.find('\n', start);
     if (newline == std::string_view::npos) {
       break;
     }

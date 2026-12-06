@@ -1,22 +1,35 @@
 #!/usr/bin/env bash
 # Runs tsgo's compiler and conformance tests through tspp-conformance and checks them against the ratchet in
 # tools/conformance/passing.txt: every configuration listed there must still pass. Configurations that now pass but
-# are not listed are counted; --update rewrites the list to the configurations that pass now.
+# are not listed are counted; --update adds them.
 #
-# Usage: tools/conformance/run.sh [--build <dir>] [--update]
-#   --build <dir>  CMake build directory holding tools/conformance/tspp-conformance (default: build/dev)
-#   --update       rewrite tools/conformance/passing.txt
+# Usage: tools/conformance/run.sh [--build <dir>] [--update [--drop-regressions]]
+#   --build <dir>        CMake build directory holding tools/conformance/tspp-conformance (default: build/dev)
+#   --update             rewrite tools/conformance/passing.txt to the configurations that pass now, if every listed
+#                        one still passes
+#   --drop-regressions   with --update, also drop listed configurations that no longer pass (say why in the PR)
 set -euo pipefail
+usage() {
+  echo "usage: tools/conformance/run.sh [--build <dir>] [--update [--drop-regressions]]" >&2
+  exit 2
+}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 build=$root/build/dev
 update=0
+drop=0
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --build) build=$2; shift 2 ;;
+    --build)
+      [[ $# -ge 2 ]] || usage
+      build=$(realpath -m "$2")
+      shift 2
+      ;;
     --update) update=1; shift ;;
-    *) echo "usage: tools/conformance/run.sh [--build <dir>] [--update]" >&2; exit 2 ;;
+    --drop-regressions) drop=1; shift ;;
+    *) usage ;;
   esac
 done
+((update || !drop)) || usage
 cd "$root"
 export LC_ALL=C
 runner=$build/tools/conformance/tspp-conformance
@@ -29,22 +42,25 @@ trap 'find "$work" -delete' EXIT
 "$runner" --failures "$work/failures" >"$work/results"
 sed -n 's/^PASS //p' "$work/results" >"$work/passing"
 
-if ((update)); then
-  cp "$work/passing" "$passing"
-  echo "conformance: $(wc -l <"$passing") passing configurations written to $passing"
-  exit 0
-fi
-
-# Configurations the ratchet lists that no longer pass.
+# Configurations the ratchet lists that no longer pass, and those that pass but are not listed.
 comm -23 "$passing" "$work/passing" >"$work/regressed"
 newly=$(comm -13 "$passing" "$work/passing" | wc -l)
-if [[ -s $work/regressed ]]; then
-  echo "conformance: $(wc -l <"$work/regressed") configurations in $passing no longer pass:" >&2
-  head -20 "$work/regressed" >&2
-  # The first regression's failure text, to start from.
+regressed=$(wc -l <"$work/regressed")
+
+if ((regressed && !(update && drop))); then
+  echo "conformance: $regressed configurations in $passing no longer pass:" >&2
+  head -20 "$work/regressed" >&2 || true
+  # The first regression's result line and failure text, to start from.
   first=$(head -1 "$work/regressed")
+  grep -F -x -e "FAIL $first" "$work/results" >&2 || grep -F -e "SKIP $first: " "$work/results" >&2 || true
   awk -v name="FAIL $first" '$0 == name { found = 1; next } /^(FAIL|PASS|SKIP) / { found = 0 } found' \
-    "$work/failures" | head -20 >&2
+    "$work/failures" | head -20 >&2 || true
   exit 1
 fi
-echo "conformance: $(wc -l <"$work/passing") configurations pass ($newly not yet in $passing; run with --update)"
+
+if ((update)); then
+  cp "$work/passing" "$passing"
+  echo "conformance: $passing now lists $(wc -l <"$passing") configurations ($newly added, $regressed dropped)"
+  exit 0
+fi
+echo "conformance: $newly passes not yet in $passing; add them with --update"

@@ -58,6 +58,21 @@ TEST(TestRunner, ExtractCompilerSettingsDropsATrailingSemicolon) {
   EXPECT_EQ(settings, (RawCompilerSettings{{"target", "es2015"}, {"strict", "true"}}));
 }
 
+// Go matches optionRegex over the whole content, where \s crosses line ends.
+TEST(TestRunner, ExtractCompilerSettingsMatchesAcrossLines) {
+  EXPECT_EQ(extractCompilerSettings("// @target:\n// @strict: true\n"),
+            (RawCompilerSettings{{"target", "// @strict: true"}}));
+  EXPECT_EQ(extractCompilerSettings("//\n@strict: true\n"), (RawCompilerSettings{{"strict", "true"}}));
+}
+
+// Go's linkRegex lets the spaces before "->" include a bare '\r'.
+TEST(TestRunner, LinkDirectivesWithCarriageReturns) {
+  EXPECT_EQ(parseTestFilesAndSymlinks("// @link: /a\r-> /b\nlet x;", "test.ts").symlinks,
+            (std::map<std::string, std::string>{{"/b", "/a"}}));
+  EXPECT_EQ(parseTestFilesAndSymlinks("// @link: /a -> /b\r-> /c\nlet x;", "test.ts").symlinks,
+            (std::map<std::string, std::string>{{"/c", "/a -> /b"}}));
+}
+
 }  // namespace
 }  // namespace tspp::testrunner
 
@@ -110,6 +125,17 @@ TEST(HarnessUtil, ConfigurationErrors) {
                                   {"jsx", "preserve, react, react-jsx"}},
                                  testrunner::compilerVaryBy(), error);
   EXPECT_EQ(error, "Provided test options exceeded the maximum number of variations");
+}
+
+// An empty typeRoots directive is an empty list, which turns off the automatic @types lookup.
+TEST(HarnessUtil, EmptyTypeRootsIsAnEmptyList) {
+  core::CompilerOptions options;
+  HarnessOptions harness{.currentDirectory = tspath::rootedDirectoryPathFromNormalized("/.src")};
+  std::string error;
+  ASSERT_TRUE(setOptionsFromTestConfig({{"typeroots", ","}}, options, harness, harness.currentDirectory, false, error))
+      << error;
+  EXPECT_FALSE(options.typeRoots.isNil());
+  EXPECT_TRUE(options.typeRoots.empty());
 }
 
 TEST(HarnessUtil, SetOptionsFromTestConfig) {

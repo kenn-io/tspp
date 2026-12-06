@@ -120,5 +120,20 @@ TEST(VFSTest, Symlinks) {
   }
 }
 
+// Go asks MapFS for "c:/", which it stores as "c:", so a drive root's real path is the path as given.
+TEST(VFSTest, RealpathOfADriveRoot) {
+  auto fs = fromMap({{"c:/foo.ts", ""}}, tspath::caseInsensitive);
+  EXPECT_EQ(realpath(*fs, "C:/"), "C:/");
+  EXPECT_EQ(realpath(*fs, "C:/Foo.ts"), "c:/foo.ts");
+}
+
+// These paths are not totally ordered by Go's comparePathsByParts; building from them must still work.
+TEST(VFSTest, PathsComparePathsByPartsCannotOrder) {
+  auto fs = fromMap({{"/a/b.ts", "1"}, {"/a-b/c.ts", "2"}, {"/a.b.ts", "3"}}, tspath::caseSensitive);
+  EXPECT_EQ(read(*fs, "/a/b.ts"), "1");
+  EXPECT_EQ(read(*fs, "/a-b/c.ts"), "2");
+  EXPECT_EQ(read(*fs, "/a.b.ts"), "3");
+}
+
 }  // namespace
 }  // namespace tspp::vfs::vfstest

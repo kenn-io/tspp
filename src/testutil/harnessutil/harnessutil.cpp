@@ -213,7 +213,9 @@ bool getOptionValue(const tsoptions::CommandLineOption& option, const std::strin
       }
       auto [listValue, errors] = tsoptions::parseListTypeOption(&option, value);
       if (tsoptions::isRooted(elements->pathKind)) {
-        core::Slice<tsoptions::Any> absolute;
+        // Go core.Map keeps a nil slice nil and an empty one empty; an empty typeRoots turns off @types lookup.
+        core::Slice<tsoptions::Any> absolute =
+            listValue.isNil() ? core::Slice<tsoptions::Any>{} : core::Slice<tsoptions::Any>::make();
         for (const tsoptions::Any& item : listValue) {
           absolute.push_back(tspath::getNormalizedAbsolutePath(*item.asString(), cwd));
         }
