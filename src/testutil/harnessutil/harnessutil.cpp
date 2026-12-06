@@ -440,6 +440,27 @@ void listFilesWorker(bool recursive, const std::filesystem::path& folder, std::v
   }
 }
 
+// getCheckerDiagnostics returns the semantic diagnostics of program, querying it in the given order. Go also adds the
+// checkers' global diagnostics, and its "isolated", "typesfirst" and "editorfirst" orders query a checker first;
+// without a checker those orders give the default order's diagnostics.
+std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(compiler::Program& program, std::string_view order) {
+  std::vector<ast::DiagnosticPtr> result;
+  if (order == "reverse") {
+    std::span<ast::SourceFile* const> files = program.getSourceFiles();
+    for (auto it = files.rbegin(); it != files.rend(); ++it) {
+      if (!program.skipTypeChecking(*it, false)) {
+        std::ranges::move(program.getSemanticDiagnostics(*it), std::back_inserter(result));
+      }
+    }
+  } else if (order.empty() || order == "default" || order == "isolated" || order == "typesfirst" ||
+             order == "editorfirst") {
+    result = program.getSemanticDiagnostics(nullptr);
+  } else {
+    core::fatal("unknown check order " + std::string(order));
+  }
+  return compiler::sortAndDeduplicateDiagnostics(std::move(result));
+}
+
 }  // namespace
 
 std::unique_ptr<CompilationResult> compileFiles(const std::vector<TestFile>& inputFiles,
@@ -554,11 +575,13 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   result->host = compiler::newCompilerHost(*result->fs, bundled::libPath(), nullptr, nullptr);
 
   // Go compiles twice, comparing the diagnostics before and after emit, which can add checker errors. tspp has no
-  // checker or emit, so one program gives both.
+  // emit, so one program gives both.
   result->program = compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*result->host});
   std::vector<ast::DiagnosticPtr> diagnostics = result->program->getConfigFileParsingDiagnostics();
   std::ranges::move(result->program->getProgramDiagnostics(), std::back_inserter(diagnostics));
   std::ranges::move(result->program->getSyntacticDiagnostics(nullptr), std::back_inserter(diagnostics));
+  std::ranges::move(getCheckerDiagnostics(*result->program, result->harnessOptions.checkOrder),
+                    std::back_inserter(diagnostics));
   result->diagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(diagnostics));
   result->options = config->compilerOptions();
   return result;

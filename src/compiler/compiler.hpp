@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -270,8 +271,14 @@ class Program final : public outputpaths::OutputPathsHost {
   std::vector<ast::DiagnosticPtr> getConfigFileParsingDiagnostics() const;
   // Of one file, or of every file when sourceFile is null.
   std::vector<ast::DiagnosticPtr> getSyntacticDiagnostics(ast::SourceFile* sourceFile) const;
+  // Of one file, or of every file when sourceFile is null: the bind diagnostics, the file-located inclusion
+  // diagnostics, and the unused @ts-expect-error directives, less those a comment directive suppresses. The checker's
+  // diagnostics join these once it is ported.
+  std::vector<ast::DiagnosticPtr> getSemanticDiagnostics(ast::SourceFile* sourceFile);
   // The option and file-inclusion diagnostics, sorted and deduplicated.
   std::vector<ast::DiagnosticPtr> getProgramDiagnostics();
+  std::vector<ast::DiagnosticPtr> getIncludeProcessorDiagnostics(ast::SourceFile* sourceFile);
+  bool skipTypeChecking(const ast::SourceFile* sourceFile, bool ignoreNoCheck) const;
   // Go ExplainFiles (--explainFiles): each file, relative to currentDirectory, with why it is in the program.
   void explainFiles(const std::function<void(std::string_view)>& write,
                     const tspath::RootedDirectoryPath& currentDirectory);
@@ -295,6 +302,8 @@ class Program final : public outputpaths::OutputPathsHost {
   tspath::RootedFilePath getSourceOfProjectReferenceIfOutputIncluded(const tspath::RootedFilePath& fileName,
                                                                      const tspath::PathKey& path) const;
   tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromSource(const tspath::PathKey& path) const;
+  bool isSourceFileDefaultLibrary(const tspath::PathKey& path) const { return processed_.libFiles.contains(path); }
+  bool isSourceFromProjectReference(const tspath::PathKey& path) const;
   bool isSourceFileFromExternalLibrary(const ast::SourceFile* file) const;
   bool isEmitBlocked(const tspath::RootedFilePath& emitFileName) const;
   IncludeProcessor& includeProcessor() { return includeProcessor_; }
@@ -312,6 +321,16 @@ class Program final : public outputpaths::OutputPathsHost {
   std::vector<ast::DiagnosticPtr> collectDiagnostics(
       ast::SourceFile* sourceFile,
       const std::function<std::vector<ast::DiagnosticPtr>(ast::SourceFile*)>& collect) const;
+  // Go collectCheckerDiagnostics, without checkers to group the files by.
+  std::vector<ast::DiagnosticPtr> collectCheckerDiagnostics(
+      ast::SourceFile* sourceFile, const std::function<std::vector<ast::DiagnosticPtr>(ast::SourceFile*)>& collect);
+  bool canIncludeBindAndCheckDiagnostics(const ast::SourceFile* sourceFile) const;
+  std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithChecker(ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getBindAndCheckDiagnosticsWithChecker(ast::SourceFile* sourceFile);
+  // The diagnostics no comment directive suppresses, and the directives by line, with the used ones turned into
+  // @ts-ignore.
+  std::pair<std::vector<ast::DiagnosticPtr>, std::map<int32_t, ast::CommentDirective>>
+  getDiagnosticsWithPrecedingDirectives(ast::SourceFile* sourceFile, std::vector<ast::DiagnosticPtr> diags);
 
   ProgramOptions opts_;
   std::shared_ptr<module::ResolutionData> resolutionData_;

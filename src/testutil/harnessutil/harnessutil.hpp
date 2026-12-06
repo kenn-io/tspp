@@ -2,8 +2,8 @@
 
 // Port of tsc/internal/testutil/harnessutil/harnessutil.go: compiling a compiler test's files on an in-memory file
 // system with the test's options. tspp has no checker or emitter yet, so a compilation builds one program and reports
-// its config, program and syntactic diagnostics; Go's pre-emit program, emit outputs and check orders are not ported.
-// Go's t.Fatalf becomes an error string on the result.
+// its config, program, syntactic and semantic diagnostics (the semantic ones without the checker's); Go's pre-emit
+// program, emit outputs and checker query orders are not ported. Go's t.Fatalf becomes an error string on the result.
 
 #include <map>
 #include <memory>

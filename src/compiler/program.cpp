@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "binder/binder.hpp"
 #include "compiler/loader.hpp"
 #include "core/assert.hpp"
 #include "core/compileroptions.hpp"
@@ -43,6 +44,10 @@ tspath::RootedFilePath Program::getSourceOfProjectReferenceIfOutputIncluded(cons
 
 tsoptions::SourceOutputAndProjectReference* Program::getProjectReferenceFromSource(const tspath::PathKey& path) const {
   return processed_.projectReferenceFileMapper->getProjectReferenceFromSource(path);
+}
+
+bool Program::isSourceFromProjectReference(const tspath::PathKey& path) const {
+  return processed_.projectReferenceFileMapper->isSourceFromProjectReference(path);
 }
 
 std::vector<ast::DiagnosticPtr> Program::getConfigFileParsingDiagnostics() const {
@@ -94,6 +99,26 @@ std::vector<ast::DiagnosticPtr> Program::collectDiagnostics(
     }
   }
   // Go filterAndSortDiagnostics also drops unnecessary-code diagnostics that a content mapper's span map hides.
+  return sortAndDeduplicateDiagnostics(std::move(result));
+}
+
+std::vector<ast::DiagnosticPtr> Program::collectCheckerDiagnostics(
+    ast::SourceFile* sourceFile, const std::function<std::vector<ast::DiagnosticPtr>(ast::SourceFile*)>& collect) {
+  if (sourceFile != nullptr) {
+    if (skipTypeChecking(sourceFile, false)) {
+      return {};
+    }
+    return sortAndDeduplicateDiagnostics(collect(sourceFile));
+  }
+  // Go checks the files on its checkers in parallel. Without a checker, binding is all the work, and it runs here.
+  std::vector<ast::DiagnosticPtr> result;
+  for (ast::SourceFile* file : processed_.files) {
+    if (skipTypeChecking(file, false)) {
+      continue;
+    }
+    std::vector<ast::DiagnosticPtr> diagnostics = collect(file);
+    result.insert(result.end(), diagnostics.begin(), diagnostics.end());
+  }
   return sortAndDeduplicateDiagnostics(std::move(result));
 }
 
@@ -196,6 +221,11 @@ std::vector<ast::DiagnosticPtr> compactAndMergeRelatedInfos(std::vector<ast::Dia
 
 }  // namespace
 
+std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile* sourceFile) {
+  return collectCheckerDiagnostics(sourceFile,
+                                   [this](ast::SourceFile* file) { return getSemanticDiagnosticsWithChecker(file); });
+}
+
 std::vector<ast::DiagnosticPtr> Program::getProgramDiagnostics() {
   // Go also adds content mapper and content mapper option diagnostics, which tspp never has.
   std::vector<ast::DiagnosticPtr> result = programDiagnostics_;
@@ -204,9 +234,48 @@ std::vector<ast::DiagnosticPtr> Program::getProgramDiagnostics() {
   return sortAndDeduplicateDiagnostics(std::move(result));
 }
 
+std::vector<ast::DiagnosticPtr> Program::getIncludeProcessorDiagnostics(ast::SourceFile* sourceFile) {
+  if (skipTypeChecking(sourceFile, false)) {
+    return {};
+  }
+  return getDiagnosticsWithPrecedingDirectives(
+             sourceFile, includeProcessor_.getDiagnostics(*this).getDiagnosticsForFile(sourceFile))
+      .first;
+}
+
+bool Program::skipTypeChecking(const ast::SourceFile* sourceFile, bool ignoreNoCheck) const {
+  return (!ignoreNoCheck && core::isTrue(options().noCheck)) ||
+         (core::isTrue(options().skipLibCheck) && sourceFile->isDeclarationFile) ||
+         (core::isTrue(options().skipDefaultLibCheck) &&
+          isSourceFileDefaultLibrary(sourceFile->parseOptions.pathKey)) ||
+         isSourceFromProjectReference(sourceFile->parseOptions.pathKey) ||
+         !canIncludeBindAndCheckDiagnostics(sourceFile);
+}
+
+bool Program::canIncludeBindAndCheckDiagnostics(const ast::SourceFile* sourceFile) const {
+  if (sourceFile->checkJsDirective.has_value() && !sourceFile->checkJsDirective->enabled) {
+    return false;
+  }
+
+  if (sourceFile->scriptKind == core::ScriptKind::TS || sourceFile->scriptKind == core::ScriptKind::TSX) {
+    return true;
+  }
+
+  bool isJS = sourceFile->scriptKind == core::ScriptKind::JS || sourceFile->scriptKind == core::ScriptKind::JSX;
+  bool isCheckJS = isJS && ast::isCheckJSEnabledForFile(sourceFile, options());
+  bool isPlainJS = ast::isPlainJSFile(sourceFile, options().checkJs);
+
+  // By default, only type-check .ts, .tsx, plain JS, and checked JS
+  // - plain JS: .js files with no // ts-check and checkJs: undefined
+  // - check JS: .js files with either // ts-check or checkJs: true
+  return isPlainJS || isCheckJS;
+}
+
 namespace {
 
 bool hasZeroOrOneAsteriskCharacter(std::string_view str);
+bool isCommentOrBlankLine(std::string_view text, size_t pos);
+const std::unordered_set<int32_t>& plainJSErrors();
 bool moduleResolutionSupportsPackageJsonExportsAndImports(core::ModuleResolutionKind moduleResolution);
 bool emitModuleKindIsNonNodeESM(core::ModuleKind moduleKind);
 
@@ -871,6 +940,103 @@ bool emitModuleKindIsNonNodeESM(core::ModuleKind moduleKind) {
 
 }  // namespace
 
+std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithChecker(ast::SourceFile* sourceFile) {
+  // Go first drops the checker's diagnostics that are skipped on noEmit; bind diagnostics never are.
+  std::vector<ast::DiagnosticPtr> result = getBindAndCheckDiagnosticsWithChecker(sourceFile);
+  std::vector<ast::DiagnosticPtr> include = getIncludeProcessorDiagnostics(sourceFile);
+  result.insert(result.end(), include.begin(), include.end());
+  return result;
+}
+
+// getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file, including bind diagnostics and
+// handling of @ts-ignore/@ts-expect-error directives. Go also adds the checker's diagnostics for the file and, for
+// incremental builds, newly discovered global diagnostics; tspp has no checker yet.
+std::vector<ast::DiagnosticPtr> Program::getBindAndCheckDiagnosticsWithChecker(ast::SourceFile* sourceFile) {
+  const core::CompilerOptions& compilerOptions = options();
+  if (skipTypeChecking(sourceFile, false)) {
+    return {};
+  }
+
+  // Checker creation forces binding, so bind diagnostics will be populated.
+  binder::bindSourceFile(sourceFile);
+  std::vector<ast::DiagnosticPtr> diags = sourceFile->bindDiagnostics;
+
+  bool isPlainJS = ast::isPlainJSFile(sourceFile, compilerOptions.checkJs);
+  if (isPlainJS) {
+    std::erase_if(diags, [](const ast::DiagnosticPtr& d) { return !plainJSErrors().contains(d->code()); });
+    return diags;
+  }
+
+  bool isJS = sourceFile->scriptKind == core::ScriptKind::JS || sourceFile->scriptKind == core::ScriptKind::JSX;
+  bool isCheckJS = isJS && ast::isCheckJSEnabledForFile(sourceFile, compilerOptions);
+  if (isCheckJS) {
+    diags.insert(diags.end(), sourceFile->jsdocDiagnostics.begin(), sourceFile->jsdocDiagnostics.end());
+  }
+
+  auto [filtered, directivesByLine] = getDiagnosticsWithPrecedingDirectives(sourceFile, std::move(diags));
+  for (const auto& [line, directive] : directivesByLine) {
+    // Above we changed all used directive kinds to @ts-ignore, so any @ts-expect-error directives that
+    // remain are unused and thus errors.
+    if (directive.kind == ast::CommentDirectiveKind::ExpectError) {
+      filtered.push_back(ast::newDiagnostic(sourceFile, directive.loc, diagnostics::Unused_ts_expect_error_directive));
+    }
+  }
+  // Go then applies content mappers' diagnostic directives; tspp runs no content mappers.
+  return std::move(filtered);
+}
+
+std::pair<std::vector<ast::DiagnosticPtr>, std::map<int32_t, ast::CommentDirective>>
+Program::getDiagnosticsWithPrecedingDirectives(ast::SourceFile* sourceFile, std::vector<ast::DiagnosticPtr> diags) {
+  if (sourceFile->commentDirectives.empty()) {
+    return {std::move(diags), {}};
+  }
+  // Build map of directives by line number. (Go iterates its map in random order; callers here see line order.)
+  std::map<int32_t, ast::CommentDirective> directivesByLine;
+  for (const ast::CommentDirective& directive : sourceFile->commentDirectives) {
+    int32_t line = scanner::getECMALineOfPosition(sourceFile, directive.loc.pos());
+    directivesByLine[line] = directive;
+  }
+  std::span<const core::TextPos> lineStarts = scanner::getECMALineStarts(sourceFile);
+  std::vector<ast::DiagnosticPtr> filtered;
+  filtered.reserve(diags.size());
+  for (ast::DiagnosticPtr& diagnostic : diags) {
+    bool ignoreDiagnostic = false;
+    if (diagnostic->file() != sourceFile) {
+      filtered.push_back(std::move(diagnostic));
+      continue;
+    }
+    for (int32_t line = scanner::computeLineOfPosition(lineStarts, diagnostic->pos()) - 1; line >= 0; line--) {
+      // If line contains a @ts-ignore or @ts-expect-error directive, ignore this diagnostic and change
+      // the directive kind to @ts-ignore to indicate it was used.
+      if (auto it = directivesByLine.find(line); it != directivesByLine.end()) {
+        ignoreDiagnostic = true;
+        it->second.kind = ast::CommentDirectiveKind::Ignore;
+        break;
+      }
+      // Stop searching backwards when we encounter a line that isn't blank or a comment.
+      if (!isCommentOrBlankLine(sourceFile->text, static_cast<size_t>(lineStarts[static_cast<size_t>(line)]))) {
+        break;
+      }
+    }
+    if (!ignoreDiagnostic) {
+      filtered.push_back(std::move(diagnostic));
+    }
+  }
+  return {std::move(filtered), std::move(directivesByLine)};
+}
+
+namespace {
+
+bool isCommentOrBlankLine(std::string_view text, size_t pos) {
+  while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t')) {
+    pos++;
+  }
+  return pos == text.size() || (pos < text.size() && (text[pos] == '\r' || text[pos] == '\n')) ||
+         (pos + 1 < text.size() && text[pos] == '/' && text[pos + 1] == '/');
+}
+
+}  // namespace
+
 std::vector<ast::DiagnosticPtr> sortAndDeduplicateDiagnostics(std::vector<ast::DiagnosticPtr> diagnostics) {
   // Go slices.SortFunc is not stable; equal diagnostics are merged below, so their order does not matter.
   std::stable_sort(
@@ -1001,5 +1167,128 @@ void Program::explainFiles(const std::function<void(std::string_view)>& write,
   // Explain any remaining sourceFiles
   explainSourceFiles(files.size() + redirectFiles.size());
 }
+
+namespace {
+
+const std::unordered_set<int32_t>& plainJSErrors() {
+  static const std::unordered_set<int32_t> codes = {
+      // binder errors
+      diagnostics::Cannot_redeclare_block_scoped_variable_0.code,
+      diagnostics::A_module_cannot_have_multiple_default_exports.code,
+      diagnostics::Another_export_default_is_here.code,
+      diagnostics::The_first_export_default_is_here.code,
+      diagnostics::Identifier_expected_0_is_a_reserved_word_at_the_top_level_of_a_module.code,
+      diagnostics::Identifier_expected_0_is_a_reserved_word_in_strict_mode_Modules_are_automatically_in_strict_mode
+          .code,
+      diagnostics::Identifier_expected_0_is_a_reserved_word_that_cannot_be_used_here.code,
+      diagnostics::X_constructor_is_a_reserved_word.code,
+      diagnostics::X_delete_cannot_be_called_on_an_identifier_in_strict_mode.code,
+      diagnostics::
+          Code_contained_in_a_class_is_evaluated_in_JavaScript_s_strict_mode_which_does_not_allow_this_use_of_0_For_more_information_see_https_Colon_Slash_Slashdeveloper_mozilla_org_Slashen_US_Slashdocs_SlashWeb_SlashJavaScript_SlashReference_SlashStrict_mode
+              .code,
+      diagnostics::Invalid_use_of_0_Modules_are_automatically_in_strict_mode.code,
+      diagnostics::Invalid_use_of_0_in_strict_mode.code,
+      diagnostics::A_label_is_not_allowed_here.code,
+      diagnostics::X_with_statements_are_not_allowed_in_strict_mode.code,
+      // grammar errors
+      diagnostics::A_break_statement_can_only_be_used_within_an_enclosing_iteration_or_switch_statement.code,
+      diagnostics::A_break_statement_can_only_jump_to_a_label_of_an_enclosing_statement.code,
+      diagnostics::A_class_declaration_without_the_default_modifier_must_have_a_name.code,
+      diagnostics::A_class_member_cannot_have_the_0_keyword.code,
+      diagnostics::A_comma_expression_is_not_allowed_in_a_computed_property_name.code,
+      diagnostics::A_continue_statement_can_only_be_used_within_an_enclosing_iteration_statement.code,
+      diagnostics::A_continue_statement_can_only_jump_to_a_label_of_an_enclosing_iteration_statement.code,
+      diagnostics::A_default_clause_cannot_appear_more_than_once_in_a_switch_statement.code,
+      diagnostics::A_default_export_must_be_at_the_top_level_of_a_file_or_module_declaration.code,
+      diagnostics::A_deferred_import_must_specify_a_namespace_binding.code,
+      diagnostics::A_definite_assignment_assertion_is_not_permitted_in_this_context.code,
+      diagnostics::A_destructuring_declaration_must_have_an_initializer.code,
+      diagnostics::A_get_accessor_cannot_have_parameters.code,
+      diagnostics::A_rest_element_cannot_contain_a_binding_pattern.code,
+      diagnostics::A_rest_element_cannot_have_a_property_name.code,
+      diagnostics::A_rest_element_cannot_have_an_initializer.code,
+      diagnostics::A_rest_element_must_be_last_in_a_destructuring_pattern.code,
+      diagnostics::A_rest_parameter_cannot_have_an_initializer.code,
+      diagnostics::A_rest_parameter_must_be_last_in_a_parameter_list.code,
+      diagnostics::A_rest_parameter_or_binding_pattern_may_not_have_a_trailing_comma.code,
+      diagnostics::A_return_statement_cannot_be_used_inside_a_class_static_block.code,
+      diagnostics::A_set_accessor_cannot_have_rest_parameter.code,
+      diagnostics::A_set_accessor_must_have_exactly_one_parameter.code,
+      diagnostics::A_source_phase_import_must_specify_a_local_binding.code,
+      diagnostics::An_export_declaration_can_only_be_used_at_the_top_level_of_a_module.code,
+      diagnostics::An_export_declaration_cannot_have_modifiers.code,
+      diagnostics::An_import_declaration_can_only_be_used_at_the_top_level_of_a_module.code,
+      diagnostics::An_import_declaration_cannot_have_modifiers.code,
+      diagnostics::An_object_member_cannot_be_declared_optional.code,
+      diagnostics::Argument_of_dynamic_import_cannot_be_spread_element.code,
+      diagnostics::Cannot_assign_to_private_method_0_Private_methods_are_not_writable.code,
+      diagnostics::Cannot_redeclare_identifier_0_in_catch_clause.code,
+      diagnostics::Catch_clause_variable_cannot_have_an_initializer.code,
+      diagnostics::
+          Class_decorators_can_t_be_used_with_static_private_identifier_Consider_removing_the_experimental_decorator
+              .code,
+      diagnostics::Classes_can_only_extend_a_single_class.code,
+      diagnostics::Classes_may_not_have_a_field_named_constructor.code,
+      diagnostics::
+          Did_you_mean_to_use_a_Colon_An_can_only_follow_a_property_name_when_the_containing_object_literal_is_part_of_a_destructuring_pattern
+              .code,
+      diagnostics::Duplicate_label_0.code,
+      diagnostics::Dynamic_imports_can_only_accept_a_module_specifier_and_an_optional_set_of_attributes_as_arguments
+          .code,
+      diagnostics::X_for_await_loops_cannot_be_used_inside_a_class_static_block.code,
+      diagnostics::JSX_attributes_must_only_be_assigned_a_non_empty_expression.code,
+      diagnostics::JSX_elements_cannot_have_multiple_attributes_with_the_same_name.code,
+      diagnostics::JSX_expressions_may_not_use_the_comma_operator_Did_you_mean_to_write_an_array.code,
+      diagnostics::JSX_property_access_expressions_cannot_include_JSX_namespace_names.code,
+      diagnostics::Jump_target_cannot_cross_function_boundary.code,
+      diagnostics::Line_terminator_not_permitted_before_arrow.code,
+      diagnostics::Modifiers_cannot_appear_here.code,
+      diagnostics::Named_and_namespace_imports_are_not_allowed_in_a_source_phase_import.code,
+      diagnostics::Only_a_single_variable_declaration_is_allowed_in_a_for_in_statement.code,
+      diagnostics::Only_a_single_variable_declaration_is_allowed_in_a_for_of_statement.code,
+      diagnostics::Optional_chaining_cannot_be_used_with_import_source.code,
+      diagnostics::Private_identifiers_are_not_allowed_outside_class_bodies.code,
+      diagnostics::
+          Private_identifiers_are_only_allowed_in_class_bodies_and_may_only_be_used_as_part_of_a_class_member_declaration_property_access_or_on_the_left_hand_side_of_an_in_expression
+              .code,
+      diagnostics::Property_0_is_not_accessible_outside_class_1_because_it_has_a_private_identifier.code,
+      diagnostics::Source_phase_imports_are_not_allowed_on_statements_that_compile_to_CommonJS_require_calls.code,
+      diagnostics::Source_phase_imports_are_only_supported_when_the_module_option_is_set_to_esnext_nodenext_or_preserve
+          .code,
+      diagnostics::Tagged_template_expressions_are_not_permitted_in_an_optional_chain.code,
+      diagnostics::The_left_hand_side_of_a_for_of_statement_may_not_be_async.code,
+      diagnostics::The_variable_declaration_of_a_for_in_statement_cannot_have_an_initializer.code,
+      diagnostics::The_variable_declaration_of_a_for_of_statement_cannot_have_an_initializer.code,
+      diagnostics::Trailing_comma_not_allowed.code,
+      diagnostics::Variable_declaration_list_cannot_be_empty.code,
+      diagnostics::X_0_and_1_operations_cannot_be_mixed_without_parentheses.code,
+      diagnostics::X_0_expected.code,
+      diagnostics::X_0_is_not_a_valid_meta_property_for_keyword_import_Did_you_mean_meta_defer_or_source.code,
+      diagnostics::X_0_is_not_a_valid_meta_property_for_keyword_1_Did_you_mean_2.code,
+      diagnostics::X_0_list_cannot_be_empty.code,
+      diagnostics::X_0_modifier_already_seen.code,
+      diagnostics::X_0_modifier_cannot_appear_on_a_constructor_declaration.code,
+      diagnostics::X_0_modifier_cannot_appear_on_a_module_or_namespace_element.code,
+      diagnostics::X_0_modifier_cannot_appear_on_a_parameter.code,
+      diagnostics::X_0_modifier_cannot_appear_on_class_elements_of_this_kind.code,
+      diagnostics::X_0_modifier_cannot_be_used_here.code,
+      diagnostics::X_0_modifier_must_precede_1_modifier.code,
+      diagnostics::X_0_declarations_can_only_be_declared_inside_a_block.code,
+      diagnostics::X_0_declarations_must_be_initialized.code,
+      diagnostics::X_extends_clause_already_seen.code,
+      diagnostics::X_let_is_not_allowed_to_be_used_as_a_name_in_let_or_const_declarations.code,
+      diagnostics::Class_constructor_may_not_be_a_generator.code,
+      diagnostics::Class_constructor_may_not_be_an_accessor.code,
+      diagnostics::X_await_expressions_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules.code,
+      diagnostics::X_await_using_statements_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules
+          .code,
+      diagnostics::Private_field_0_must_be_declared_in_an_enclosing_class.code,
+      // Type errors
+      diagnostics::This_condition_will_always_return_0_since_JavaScript_compares_objects_by_reference_not_value.code,
+  };
+  return codes;
+}
+
+}  // namespace
 
 }  // namespace tspp::compiler
