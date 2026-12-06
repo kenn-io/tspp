@@ -1069,6 +1069,16 @@ std::string Checker::getTypeNameForErrorDisplay(Type* t) {
   return typeToStringEx(t, nullptr /*enclosingDeclaration*/, TypeFormatFlags::UseFullyQualifiedType);
 }
 
+ast::ModifierFlags Checker::getTypeParameterModifiers(Type* tp) {
+  ast::ModifierFlags flags = ast::ModifierFlags::None;
+  if (tp->symbol != nullptr) {
+    for (ast::Node* d : tp->symbol->declarations()) {
+      flags |= d->modifierFlags();
+    }
+  }
+  return flags & (ast::ModifierFlags::In | ast::ModifierFlags::Out | ast::ModifierFlags::Const);
+}
+
 bool Checker::isSignatureAssignableTo(Signature* source, Signature* target, bool ignoreReturnTypes) {
   return compareSignaturesRelated(
              source, target, ignoreReturnTypes ? SignatureCheckMode::IgnoreReturnTypes : SignatureCheckMode::None,

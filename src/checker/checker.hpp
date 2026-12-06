@@ -506,6 +506,9 @@ class Checker {
   ast::DiagnosticPtr elaborateNeverIntersection(ast::DiagnosticPtr chain, ast::Node* node, Type* t);
   int32_t getMinTypeArgumentCount(std::span<Type* const> typeParameters);
   bool hasTypeParameterDefault(Type* t);
+  Type* getDefaultTypeArgumentType(bool isInJavaScriptFile);
+  Type* getDefaultFromTypeParameter(Type* t);
+  Type* getResolvedTypeParameterDefault(Type* t);
   std::vector<Type*> getTypeArgumentsFromNode(ast::Node* node);
   std::vector<Signature*> getDefaultConstructSignatures(Type* classType);
 
@@ -536,6 +539,7 @@ class Checker {
                                            std::span<ast::Node* const> staticBlocks, int32_t startPos, int32_t endPos);
   bool isPropertyInitializedInConstructor(ast::Node* propName, Type* propType, ast::Node* constructor);
   void checkTypeParameters(std::span<ast::Node* const> typeParameterDeclarations);
+  void checkTypeParametersNotReferenced(ast::Node* root, std::span<ast::Node* const> typeParameters, size_t index);
   void registerForUnusedIdentifiersCheck(ast::Node* node);
   void checkDecorators(ast::Node* node);
   bool checkGrammarClassLikeDeclaration(ast::Node* node);
@@ -678,6 +682,8 @@ class Checker {
   bool isSourceElementUnreachable(ast::Node* node);
   void checkDeferredNodes(ast::SourceFile* sourceFile);
   void checkNodeDeferred(ast::Node* node);
+  void checkTypeParameter(ast::Node* node);
+  void checkTypeParameterDeferred(ast::Node* node);
   bool shouldCheckErasableSyntax(ast::Node* node);
   void checkParameter(ast::Node* node);
   void checkPropertyDeclaration(ast::Node* node);
@@ -1397,6 +1403,7 @@ class Checker {
   bool checkGrammarStatementInAmbientContext(ast::Node* node);
   void checkGrammarNumericLiteral(ast::NumericLiteral* node);
   bool checkGrammarBigIntLiteral(ast::BigIntLiteral* node);
+  bool checkGrammarTypeParameterList(ast::NodeList* typeParameters, ast::SourceFile* file);
   bool checkGrammarParameterList(ast::NodeList* parameters);
   bool checkGrammarForUseStrictSimpleParameterList(ast::Node* node);
   bool checkGrammarFunctionLikeDeclaration(ast::Node* node);
@@ -1485,6 +1492,7 @@ class Checker {
   ast::Symbol* getUnmatchedPropertiesWorker(Type* source, Type* target, bool requireOptionalProperties,
                                             bool matchDiscriminantProperties, std::vector<ast::Symbol*>* propsOut);
   bool isObjectTypeWithInferableIndex(Type* t);
+  ast::ModifierFlags getTypeParameterModifiers(Type* tp);
   bool isSignatureAssignableTo(Signature* source, Signature* target, bool ignoreReturnTypes);
   Ternary compareSignaturesRelated(Signature* source, Signature* target, SignatureCheckMode checkMode,
                                    bool reportErrors, const ErrorReporter& errorReporter,

@@ -1373,7 +1373,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
 
   switch (node->kind) {
     case ast::Kind::TypeParameter:
-      recordNotPorted("checkTypeParameter");
+      checkTypeParameter(node);
       break;
     case ast::Kind::Parameter:
       checkParameter(node);
@@ -1655,6 +1655,9 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
       case ast::Kind::AsExpression:
         checkAssertionDeferred(node);
         break;
+      case ast::Kind::TypeParameter:
+        checkTypeParameterDeferred(node);
+        break;
       default:
         recordNotPorted("checkDeferredNode");
         break;
@@ -1670,6 +1673,46 @@ void Checker::checkNodeDeferred(ast::Node* node) {
   SourceFileLinks* links = sourceFileLinks_.get(file);
   if (links->deferredNodesSet.insert(node).second) {
     links->deferredNodes.push_back(node);
+  }
+}
+
+void Checker::checkTypeParameter(ast::Node* node) {
+  // Grammar Checking
+  checkGrammarModifiers(node);
+  ast::TypeParameterDeclaration* tpNode = node->asTypeParameterDeclaration();
+  if (ast::Node* expr = tpNode->expression; expr != nullptr) {
+    grammarErrorOnFirstToken(expr, diagnostics::Type_expected);
+  }
+  checkSourceElement(tpNode->constraint);
+  checkSourceElement(tpNode->defaultType);
+  Type* typeParameter = getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node));
+  // Resolve base constraint to reveal circularity errors
+  getBaseConstraintOfType(typeParameter);
+  if (getResolvedTypeParameterDefault(typeParameter) == circularConstraintType_) {
+    error(tpNode->defaultType, diagnostics::Type_parameter_0_has_a_circular_default, {typeToString(typeParameter)});
+  }
+  Type* constraintType = getConstraintOfTypeParameter(typeParameter);
+  Type* defaultType = getDefaultFromTypeParameter(typeParameter);
+  if (constraintType != nullptr && defaultType != nullptr) {
+    checkTypeAssignableTo(
+        defaultType,
+        getTypeWithThisArgument(instantiateType(constraintType, newSimpleTypeMapper(arena_, typeParameter, defaultType)),
+                                defaultType, false),
+        tpNode->defaultType, &diagnostics::Type_0_does_not_satisfy_the_constraint_1);
+  }
+  checkTypeNameIsReserved(node->name(), diagnostics::Type_parameter_name_cannot_be_0);
+  checkNodeDeferred(node);
+}
+
+void Checker::checkTypeParameterDeferred(ast::Node* node) {
+  if (ast::isInterfaceDeclaration(node->parent) || ast::isClassLike(node->parent) ||
+      ast::isTypeOrJSTypeAliasDeclaration(node->parent)) {
+    Type* typeParameter = getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node));
+    ast::ModifierFlags modifiers =
+        getTypeParameterModifiers(typeParameter) & (ast::ModifierFlags::In | ast::ModifierFlags::Out);
+    if (modifiers != ast::ModifierFlags::None) {
+      recordNotPorted("checkTypeParameterDeferred:variance");
+    }
   }
 }
 
@@ -1767,9 +1810,7 @@ void Checker::checkSignatureDeclaration(ast::Node* node) {
       !core::hasFlag(functionFlags, ast::FunctionFlags::Invalid)) {
     recordNotPorted("checkSignatureDeclaration:asyncOrGenerator");
   }
-  if (!node->typeParameters().empty()) {
-    recordNotPorted("checkTypeParameters");
-  }
+  checkTypeParameters(node->typeParameters());
   checkSourceElements(node->parameters());
   ast::Node* returnTypeNode = node->type();
   if (returnTypeNode != nullptr) {
@@ -3839,9 +3880,42 @@ bool Checker::typeHasProtectedAccessibleBase(ast::Symbol* target, Type* t) {
 }
 
 void Checker::checkTypeParameters(std::span<ast::Node* const> typeParameterDeclarations) {
-  if (!typeParameterDeclarations.empty()) {
-    recordNotPorted("checkTypeParameters");
+  bool seenDefault = false;
+  for (size_t i = 0; i < typeParameterDeclarations.size(); ++i) {
+    ast::Node* node = typeParameterDeclarations[i];
+    checkTypeParameter(node);
+    ast::Node* defaultTypeNode = node->asTypeParameterDeclaration()->defaultType;
+    if (defaultTypeNode != nullptr) {
+      seenDefault = true;
+      checkTypeParametersNotReferenced(defaultTypeNode, typeParameterDeclarations, i);
+    } else if (seenDefault) {
+      error(node, diagnostics::Required_type_parameters_may_not_follow_optional_type_parameters);
+    }
+    for (size_t j = 0; j < i; ++j) {
+      if (typeParameterDeclarations[j]->declarationData()->symbol == node->declarationData()->symbol) {
+        error(node->name(), diagnostics::Duplicate_identifier_0, {scanner::declarationNameToString(node->name())});
+      }
+    }
   }
+}
+
+// Check that type parameter defaults only reference previously declared type parameters
+void Checker::checkTypeParametersNotReferenced(ast::Node* root, std::span<ast::Node* const> typeParameters,
+                                               size_t index) {
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* node) -> bool {
+    if (ast::isTypeReferenceNode(node)) {
+      Type* t = getTypeFromTypeReference(node);
+      if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+        for (size_t i = index; i < typeParameters.size(); ++i) {
+          if (t->symbol == getSymbolOfDeclaration(typeParameters[i])) {
+            error(node, diagnostics::Type_parameter_defaults_can_only_reference_previously_declared_type_parameters);
+          }
+        }
+      }
+    }
+    return node->forEachChild(visit);
+  };
+  visit(root);
 }
 
 void Checker::registerForUnusedIdentifiersCheck(ast::Node* node) {
@@ -3866,9 +3940,7 @@ void Checker::checkInterfaceDeclaration(ast::Node* node) {
   if (!containerAllowsBlockScopedVariable(node->parent)) {
     grammarErrorOnNode(node, diagnostics::X_0_declarations_can_only_be_declared_inside_a_block, {"interface"});
   }
-  if (!node->typeParameters().empty()) {
-    recordNotPorted("checkTypeParameters");
-  }
+  checkTypeParameters(node->typeParameters());
   checkTypeNameIsReserved(node->name(), diagnostics::Interface_name_cannot_be_0);
   checkExportsOnMergedDeclarations(node);
   ast::Symbol* symbol = getSymbolOfDeclaration(node);
@@ -4975,9 +5047,7 @@ void Checker::checkTypeAliasDeclaration(ast::Node* node) {
   checkExportsOnMergedDeclarations(node);
   ast::Node* typeNode = node->type();
   auto typeParameters = node->typeParameters();
-  if (!typeParameters.empty()) {
-    recordNotPorted("checkTypeParameters");
-  }
+  checkTypeParameters(typeParameters);
   if (typeNode != nullptr && typeNode->kind == ast::Kind::IntrinsicKeyword) {
     std::string_view nameText = node->name()->text();
     bool validIntrinsic = (typeParameters.empty() && nameText == "BuiltinIteratorReturn") ||

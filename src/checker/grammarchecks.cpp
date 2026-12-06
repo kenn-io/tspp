@@ -965,6 +965,15 @@ bool Checker::checkGrammarBigIntLiteral(ast::BigIntLiteral* node) {
   return false;
 }
 
+bool Checker::checkGrammarTypeParameterList(ast::NodeList* typeParameters, ast::SourceFile* file) {
+  if (typeParameters != nullptr && typeParameters->nodes.empty()) {
+    int32_t start = typeParameters->pos() - 1;  // len("<")
+    int32_t end = scanner::skipTrivia(file->text, typeParameters->end()) + 1;  // len(">")
+    return grammarErrorAtPos(file, start, end - start, diagnostics::Type_parameter_list_cannot_be_empty);
+  }
+  return false;
+}
+
 bool Checker::checkGrammarParameterList(ast::NodeList* parameters) {
   if (parameters == nullptr) {
     return false;
@@ -1041,10 +1050,9 @@ bool Checker::checkGrammarForUseStrictSimpleParameterList(ast::Node* node) {
 bool Checker::checkGrammarFunctionLikeDeclaration(ast::Node* node) {
   ast::SourceFile* file = ast::getSourceFileOfNode(node);
   ast::FunctionLikeBase* funcData = node->functionLikeData();
-  if (funcData != nullptr && funcData->typeParameters != nullptr) {
-    recordNotPorted("checkGrammarTypeParameterList");
-  }
-  return checkGrammarModifiers(node) || (funcData != nullptr && checkGrammarParameterList(funcData->parameters)) ||
+  return checkGrammarModifiers(node) ||
+         (funcData != nullptr && checkGrammarTypeParameterList(funcData->typeParameters, file)) ||
+         (funcData != nullptr && checkGrammarParameterList(funcData->parameters)) ||
          checkGrammarArrowFunction(node, file) ||
          (ast::isFunctionLikeDeclaration(node) && checkGrammarForUseStrictSimpleParameterList(node));
 }
@@ -1152,10 +1160,9 @@ bool Checker::checkGrammarExpressionWithTypeArguments(ast::Node* node) {
 }
 
 bool Checker::checkGrammarClassLikeDeclaration(ast::Node* node) {
-  if (node->typeParameterList() != nullptr) {
-    recordNotPorted("checkGrammarTypeParameterList");
-  }
-  return checkGrammarClassDeclarationHeritageClauses(node);
+  ast::SourceFile* file = ast::getSourceFileOfNode(node);
+  return checkGrammarClassDeclarationHeritageClauses(node) ||
+         checkGrammarTypeParameterList(node->typeParameterList(), file);
 }
 
 bool Checker::checkGrammarClassDeclarationHeritageClauses(ast::Node* node) {

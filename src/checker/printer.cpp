@@ -682,6 +682,9 @@ struct TypePrinter {
         return {formatSymbolTypeName(ty->alias->symbol), PrintedKind::Atomic};
       }
       if (ty == c->unresolvedType_) {
+        // tsgo reaches an unresolved type through a type annotation, which its node builder reuses as written (for
+        // example `T` from a static member); no reference baseline prints the placeholder itself.
+        c->recordNotPorted("typeToString:reuseExistingTypeNode");
         return {"/*unresolved*/ any", PrintedKind::Atomic};
       }
       return {ty == c->intrinsicMarkerType_ ? "intrinsic" : "any", PrintedKind::Atomic};

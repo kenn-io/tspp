@@ -5344,6 +5344,62 @@ bool Checker::hasTypeParameterDefault(Type* t) {
          });
 }
 
+Type* Checker::getDefaultTypeArgumentType(bool isInJavaScriptFile) {
+  if (isInJavaScriptFile) {
+    return anyType_;
+  }
+  return unknownType_;
+}
+
+Type* Checker::getDefaultFromTypeParameter(Type* t) {
+  if (!core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+    return nullptr;
+  }
+  Type* defaultType = getResolvedTypeParameterDefault(t);
+  if (defaultType != noConstraintType_ && defaultType != circularConstraintType_) {
+    return defaultType;
+  }
+  return nullptr;
+}
+
+Type* Checker::getResolvedTypeParameterDefault(Type* t) {
+  TypeParameter* d = t->asTypeParameter();
+  if (d->resolvedDefaultType == nullptr) {
+    if (d->target != nullptr) {
+      Type* targetDefault = getResolvedTypeParameterDefault(d->target);
+      if (targetDefault != nullptr) {
+        d->resolvedDefaultType = instantiateType(targetDefault, d->mapper);
+      } else {
+        d->resolvedDefaultType = noConstraintType_;
+      }
+    } else {
+      // To block recursion, set the initial value to the resolvingDefaultType.
+      d->resolvedDefaultType = resolvingDefaultType_;
+      Type* defaultType = noConstraintType_;
+      if (t->symbol != nullptr) {
+        ast::Node* defaultDeclaration = nullptr;
+        for (ast::Node* decl : t->symbol->declarations()) {
+          if (ast::isTypeParameterDeclaration(decl) && decl->asTypeParameterDeclaration()->defaultType != nullptr) {
+            defaultDeclaration = decl->asTypeParameterDeclaration()->defaultType;
+            break;
+          }
+        }
+        if (defaultDeclaration != nullptr) {
+          defaultType = getTypeFromTypeNode(defaultDeclaration);
+        }
+      }
+      if (d->resolvedDefaultType == resolvingDefaultType_) {
+        // If we have not been called recursively, set the correct default type.
+        d->resolvedDefaultType = defaultType;
+      }
+    }
+  } else if (d->resolvedDefaultType == resolvingDefaultType_) {
+    // If we are called recursively for this type parameter, mark the default as circular.
+    d->resolvedDefaultType = circularConstraintType_;
+  }
+  return d->resolvedDefaultType;
+}
+
 std::vector<Type*> Checker::getTypeArgumentsFromNode(ast::Node* node) {
   std::vector<Type*> result;
   for (ast::Node* typeArgument : node->typeArguments()) {
