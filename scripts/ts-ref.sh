@@ -4,6 +4,8 @@
 #   scripts/ts-ref.sh setup            clone ts-ref/ (sparse) at the pin
 #   scripts/ts-ref.sh verify           fail unless ts-ref/ is at the pin and unmodified
 #   scripts/ts-ref.sh go-build <name>  build tools/oracle/<name>/main.go against ts-ref into build/oracle/
+#   scripts/ts-ref.sh gen-deps         install the one npm package tsgo's AST schema module imports (tinyexec), at the
+#                                      version ts-ref's package-lock.json pins, into ts-ref/node_modules
 #
 # The pin lives in cmake/Pin.cmake (override the file with TSPP_PIN_FILE).
 set -euo pipefail
@@ -31,6 +33,7 @@ cmd_setup() {
   git clone --filter=blob:none --sparse https://github.com/microsoft/TypeScript "$ref"
   git -C "$ref" sparse-checkout set "${sparse_paths[@]}"
   git -C "$ref" checkout --detach "$commit"
+  cmd_gen_deps
 }
 
 cmd_verify() {
@@ -61,12 +64,29 @@ cmd_go_build() {
   mv "$bin.tmp" "$bin"
 }
 
+cmd_gen_deps() {
+  local version
+  version=$(node -e 'console.log(require(process.argv[1]).packages["node_modules/tinyexec"].version)' \
+    "$ref/package-lock.json")
+  if [[ -f $ref/node_modules/tinyexec/package.json ]] &&
+    [[ $(node -p 'require(process.argv[1]).version' "$ref/node_modules/tinyexec/package.json") == "$version" ]]; then
+    return
+  fi
+  local tmp
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' RETURN
+  (cd "$tmp" && npm pack --silent "tinyexec@$version" >/dev/null)
+  mkdir -p "$ref/node_modules/tinyexec"
+  tar -xzf "$tmp"/tinyexec-*.tgz -C "$ref/node_modules/tinyexec" --strip-components=1
+}
+
 case ${1:-} in
   setup) cmd_setup ;;
   verify) cmd_verify ;;
   go-build) cmd_go_build "${2:-}" ;;
+  gen-deps) cmd_gen_deps ;;
   *)
-    echo "usage: ts-ref.sh setup|verify|go-build <name>" >&2
+    echo "usage: ts-ref.sh setup|verify|go-build <name>|gen-deps" >&2
     exit 2
     ;;
 esac
