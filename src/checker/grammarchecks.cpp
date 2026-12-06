@@ -1170,7 +1170,8 @@ bool Checker::checkGrammarClassDeclarationHeritageClauses(ast::Node* node) {
           return grammarErrorOnFirstToken(heritageClauseNode, diagnostics::X_extends_clause_already_seen);
         }
         if (seenImplementsClause) {
-          return grammarErrorOnFirstToken(heritageClauseNode, diagnostics::X_extends_clause_must_precede_implements_clause);
+          return grammarErrorOnFirstToken(heritageClauseNode,
+                                          diagnostics::X_extends_clause_must_precede_implements_clause);
         }
         std::span<ast::Node* const> typeNodes = heritageClause->types->nodes;
         if (typeNodes.size() > 1) {

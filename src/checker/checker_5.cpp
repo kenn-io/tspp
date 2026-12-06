@@ -64,11 +64,10 @@ Signature* Checker::instantiateSignatureEx(Signature* sig, TypeMapper* m, bool e
   // Don't compute resolvedReturnType and resolvedTypePredicate now,
   // because using `mapper` now could trigger inferences to become fixed. (See `createInferenceContext`.)
   // See GH#17600.
-  Signature* result = newSignature(sig->flags & SignatureFlags::PropagatingFlags, sig->declaration,
-                                   arena_.copyArray<Type*>(freshTypeParameters),
-                                   instantiateSymbol(sig->thisParameter(), m), instantiateSymbols(sig->parameters, m),
-                                   nullptr /*resolvedReturnType*/, nullptr /*resolvedTypePredicate*/,
-                                   sig->minArgumentCount);
+  Signature* result = newSignature(
+      sig->flags & SignatureFlags::PropagatingFlags, sig->declaration, arena_.copyArray<Type*>(freshTypeParameters),
+      instantiateSymbol(sig->thisParameter(), m), instantiateSymbols(sig->parameters, m),
+      nullptr /*resolvedReturnType*/, nullptr /*resolvedTypePredicate*/, sig->minArgumentCount);
   result->target = sig;
   result->mapper = m;
   return result;
@@ -238,9 +237,9 @@ bool Checker::couldContainTypeVariables(Type* t) {
         !t->symbol->declarations().empty() && !isModuleWrapperSymbol(t->symbol)) {
       result = true;
     }
-    if (!result && core::hasFlag(objectFlags, ObjectFlags::Mapped | ObjectFlags::ReverseMapped |
-                                                  ObjectFlags::ObjectRestType |
-                                                  ObjectFlags::InstantiationExpressionType)) {
+    if (!result &&
+        core::hasFlag(objectFlags, ObjectFlags::Mapped | ObjectFlags::ReverseMapped | ObjectFlags::ObjectRestType |
+                                       ObjectFlags::InstantiationExpressionType)) {
       result = true;
     }
   } else if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection) &&
@@ -385,8 +384,7 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
     std::vector<Type*> typeParameters = getOuterTypeParameters(declaration, true /*includeThisTypes*/);
     if (aliasTypeArguments(target->alias).empty()) {
       if (core::hasFlag(t->objectFlags, ObjectFlags::Reference | ObjectFlags::InstantiationExpressionType)) {
-        std::erase_if(typeParameters,
-                      [&](Type* tp) { return !isTypeParameterPossiblyReferenced(tp, declaration); });
+        std::erase_if(typeParameters, [&](Type* tp) { return !isTypeParameterPossiblyReferenced(tp, declaration); });
       } else if (core::hasFlag(target->symbol->flags(), ast::SymbolFlags::Method | ast::SymbolFlags::TypeLiteral)) {
         std::erase_if(typeParameters, [&](Type* tp) {
           return std::ranges::none_of(t->symbol->declarations(),
@@ -413,8 +411,8 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
     newAlias = instantiateTypeAlias(t->alias, m);
   }
   ObjectType* data = target->asObjectType();
-  CacheHashKey key = getTypeInstantiationKey(typeArguments, newAlias,
-                                             core::hasFlag(t->objectFlags, ObjectFlags::SingleSignatureType));
+  CacheHashKey key =
+      getTypeInstantiationKey(typeArguments, newAlias, core::hasFlag(t->objectFlags, ObjectFlags::SingleSignatureType));
   InstantiationMap* instantiationMap = instantiations(data);
   if (instantiationMap == nullptr) {
     instantiationMap = &ensureInstantiations(data);
@@ -530,10 +528,10 @@ bool Checker::isTypeParameterPossiblyReferenced(Type* tp, ast::Node* node) {
 }
 
 Type* Checker::instantiateAnonymousType(Type* t, TypeMapper* m, TypeAlias* alias) {
-  Type* result = newObjectType((t->objectFlags & ~(ObjectFlags::CouldContainTypeVariablesComputed |
-                                                    ObjectFlags::CouldContainTypeVariables)) |
-                                   ObjectFlags::Instantiated,
-                               t->symbol);
+  Type* result = newObjectType(
+      (t->objectFlags & ~(ObjectFlags::CouldContainTypeVariablesComputed | ObjectFlags::CouldContainTypeVariables)) |
+          ObjectFlags::Instantiated,
+      t->symbol);
   if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
     recordNotPorted("instantiateAnonymousType:mapped");
   } else if (core::hasFlag(t->objectFlags, ObjectFlags::InstantiationExpressionType)) {
