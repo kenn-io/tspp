@@ -1396,14 +1396,14 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkMethodDeclaration(node);
       break;
     case ast::Kind::ClassStaticBlockDeclaration:
-      recordNotPorted("checkClassStaticBlockDeclaration");
+      checkClassStaticBlockDeclaration(node);
       break;
     case ast::Kind::Constructor:
-      recordNotPorted("checkConstructorDeclaration");
+      checkConstructorDeclaration(node);
       break;
     case ast::Kind::GetAccessor:
     case ast::Kind::SetAccessor:
-      recordNotPorted("checkAccessorDeclaration");
+      checkAccessorDeclaration(node);
       break;
     case ast::Kind::TypeReference:
       checkTypeReferenceNode(node);
@@ -1810,6 +1810,212 @@ void Checker::checkMethodDeclaration(ast::Node* node) {
   if (node->name() != nullptr && ast::isPrivateIdentifier(node->name()) && ast::getContainingClass(node) == nullptr) {
     error(node, diagnostics::Private_identifiers_are_not_allowed_outside_class_bodies);
   }
+  setNodeLinksForPrivateIdentifierScope(node);
+}
+
+void Checker::checkClassStaticBlockDeclaration(ast::Node* node) {
+  // Grammar checking
+  checkGrammarModifiers(node);
+  node->forEachChild([this](ast::Node* child) {
+    checkSourceElement(child);
+    return false;
+  });
+  if (ast::symbolTableSize(ast::nodeLocals(node)) != 0) {
+    registerForUnusedIdentifiersCheck(node);
+  }
+}
+
+void Checker::checkConstructorDeclaration(ast::Node* node) {
+  // Grammar check on signature of constructor and modifier of the constructor is done in checkSignatureDeclaration
+  // function.
+  checkSignatureDeclaration(node);
+  // Grammar check for checking only related to constructorDeclaration
+  if (!checkGrammarConstructorTypeParameters(node)) {
+    checkGrammarConstructorTypeAnnotation(node);
+  }
+  checkSourceElement(node->body());
+  ast::Symbol* symbol = getSymbolOfDeclaration(node);
+  checkFunctionOrConstructorSymbol(symbol);
+  // exit early in the case of signature - super checks are not relevant to them
+  if (ast::nodeIsMissing(node->body())) {
+    return;
+  }
+  // TS 1.0 spec (April 2014): 8.3.2
+  // Constructors of classes with no extends clause may not contain super calls, whereas
+  // constructors of derived classes must contain at least one super call somewhere in their function body.
+  ast::Node* containingClassDecl = node->parent;
+  if (ast::getClassExtendsHeritageElement(containingClassDecl) == nullptr) {
+    return;
+  }
+  bool classExtendsNull = classDeclarationExtendsNull(containingClassDecl);
+  ast::Node* superCall = findFirstSuperCall(node->body());
+  if (superCall != nullptr) {
+    if (classExtendsNull) {
+      error(superCall, diagnostics::A_constructor_cannot_contain_a_super_call_when_its_class_extends_null);
+    }
+    // A super call must be root-level in a constructor if both of the following are true:
+    // - The containing class is a derived class.
+    // - The constructor declares parameter properties
+    //   or the containing class declares instance member variables with initializers.
+    bool superCallShouldBeRootLevel = false;
+    if (!emitStandardClassFields_) {
+      for (ast::Node* member : node->parent->members()) {
+        if (isInstancePropertyWithInitializerOrPrivateIdentifierProperty(member)) {
+          superCallShouldBeRootLevel = true;
+          break;
+        }
+      }
+      if (!superCallShouldBeRootLevel) {
+        for (ast::Node* p : node->parameters()) {
+          if (ast::hasSyntacticModifier(p, ast::ModifierFlags::ParameterPropertyModifier)) {
+            superCallShouldBeRootLevel = true;
+            break;
+          }
+        }
+      }
+    }
+    if (superCallShouldBeRootLevel) {
+      // Until we have better flow analysis, it is an error to place the super call within any kind of block or
+      // conditional See GH #8277
+      if (!superCallIsRootLevelInConstructor(superCall, node->body())) {
+        error(
+            superCall,
+            diagnostics::
+                A_super_call_must_be_a_root_level_statement_within_a_constructor_of_a_derived_class_that_contains_initialized_properties_parameter_properties_or_private_identifiers);
+      } else {
+        ast::Node* superCallStatement = nullptr;
+        for (ast::Node* statement : node->body()->statements()) {
+          if (ast::isExpressionStatement(statement) &&
+              isSuperCall(ast::skipOuterExpressions(statement->expression(), ast::OuterExpressionKinds::All))) {
+            superCallStatement = statement;
+            break;
+          }
+          if (nodeImmediatelyReferencesSuperOrThis(statement)) {
+            break;
+          }
+        }
+        // Until we have better flow analysis, it is an error to place the super call within any kind of block or
+        // conditional See GH #8277
+        if (superCallStatement == nullptr) {
+          error(
+              node,
+              diagnostics::
+                  A_super_call_must_be_the_first_statement_in_the_constructor_to_refer_to_super_or_this_when_a_derived_class_contains_initialized_properties_parameter_properties_or_private_identifiers);
+        }
+      }
+    }
+  } else if (!classExtendsNull) {
+    error(node, diagnostics::Constructors_for_derived_classes_must_contain_a_super_call);
+  }
+}
+
+ast::Node* Checker::findFirstSuperCall(ast::Node* node) {
+  ast::Node* superCall = nullptr;
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
+    if (isSuperCall(n)) {
+      superCall = n;
+      return true;
+    }
+    if (ast::isFunctionLike(n)) {
+      return false;
+    }
+    return n->forEachChild(visit);
+  };
+  visit(node);
+  return superCall;
+}
+
+bool isInstancePropertyWithInitializerOrPrivateIdentifierProperty(ast::Node* n) {
+  return ast::isPrivateIdentifierClassElementDeclaration(n) ||
+         (ast::isPropertyDeclaration(n) && !ast::isStatic(n) && n->initializer() != nullptr);
+}
+
+bool superCallIsRootLevelInConstructor(ast::Node* superCall, ast::Node* body) {
+  ast::Node* superCallParent = ast::walkUpParenthesizedExpressions(superCall->parent);
+  return ast::isExpressionStatement(superCallParent) && superCallParent->parent == body;
+}
+
+bool nodeImmediatelyReferencesSuperOrThis(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::SuperKeyword:
+    case ast::Kind::ThisKeyword:
+      return true;
+    case ast::Kind::ArrowFunction:
+    case ast::Kind::FunctionDeclaration:
+    case ast::Kind::FunctionExpression:
+    case ast::Kind::PropertyDeclaration:
+      return false;
+    case ast::Kind::Block:
+      switch (node->parent->kind) {
+        case ast::Kind::Constructor:
+        case ast::Kind::MethodDeclaration:
+        case ast::Kind::GetAccessor:
+        case ast::Kind::SetAccessor:
+          return false;
+        default:
+          break;
+      }
+      break;
+    default:
+      break;
+  }
+  return node->forEachChild([](ast::Node* child) { return nodeImmediatelyReferencesSuperOrThis(child); });
+}
+
+void Checker::checkAccessorDeclaration(ast::Node* node) {
+  // Grammar checking accessors
+  if (!checkGrammarFunctionLikeDeclaration(node) && !checkGrammarAccessor(node)) {
+    checkGrammarComputedPropertyName(node->name());
+  }
+  ast::Node* name = node->name();
+  if (ast::isIdentifier(name) && name->text() == "constructor" && ast::isClassLike(node->parent)) {
+    error(node->name(), diagnostics::Class_constructor_may_not_be_an_accessor);
+  }
+  checkDecorators(node);
+  checkSignatureDeclaration(node);
+  if (ast::isGetAccessorDeclaration(node)) {
+    if (!core::hasFlag(node->flags, ast::NodeFlags::Ambient) && ast::nodeIsPresent(node->body()) &&
+        core::hasFlag(node->flags, ast::NodeFlags::HasImplicitReturn)) {
+      if (!core::hasFlag(node->flags, ast::NodeFlags::HasExplicitReturn)) {
+        error(name, diagnostics::A_get_accessor_must_return_a_value);
+      }
+    }
+  }
+  // Do not use hasDynamicName here, because that returns false for well known symbols.
+  // We want to perform checkComputedPropertyName for all computed properties, including
+  // well known symbols.
+  if (ast::isComputedPropertyName(name)) {
+    checkComputedPropertyName(name);
+  }
+  if (hasBindableName(node)) {
+    // TypeScript 1.0 spec (April 2014): 8.4.3
+    // Accessors for the same member name must specify the same accessibility.
+    ast::Symbol* symbol = getSymbolOfDeclaration(node);
+    ast::Node* getter = ast::getDeclarationOfKind(symbol, ast::Kind::GetAccessor);
+    ast::Node* setter = ast::getDeclarationOfKind(symbol, ast::Kind::SetAccessor);
+    if (getter != nullptr && setter != nullptr &&
+        !core::hasFlag(nodeLinks_.get(getter)->flags, NodeCheckFlags::TypeChecked)) {
+      nodeLinks_.get(getter)->flags |= NodeCheckFlags::TypeChecked;
+      ast::ModifierFlags getterFlags = getter->modifierFlags();
+      ast::ModifierFlags setterFlags = setter->modifierFlags();
+      if ((getterFlags & ast::ModifierFlags::Abstract) != (setterFlags & ast::ModifierFlags::Abstract)) {
+        error(getter->name(), diagnostics::Accessors_must_both_be_abstract_or_non_abstract);
+        error(setter->name(), diagnostics::Accessors_must_both_be_abstract_or_non_abstract);
+      }
+      if ((core::hasFlag(getterFlags, ast::ModifierFlags::Protected) &&
+           !core::hasFlag(setterFlags, ast::ModifierFlags::Protected | ast::ModifierFlags::Private)) ||
+          (core::hasFlag(getterFlags, ast::ModifierFlags::Private) &&
+           !core::hasFlag(setterFlags, ast::ModifierFlags::Private))) {
+        error(getter->name(), diagnostics::A_get_accessor_must_be_at_least_as_accessible_as_the_setter);
+        error(setter->name(), diagnostics::A_get_accessor_must_be_at_least_as_accessible_as_the_setter);
+      }
+    }
+  }
+  Type* returnType = getTypeOfAccessors(getSymbolOfDeclaration(node));
+  if (node->kind == ast::Kind::GetAccessor) {
+    checkAllCodePathsInNonVoidFunctionReturnOrThrow(node, returnType);
+  }
+  checkSourceElement(node->body());
   setNodeLinksForPrivateIdentifierScope(node);
 }
 
@@ -3563,6 +3769,15 @@ bool isPrototypeProperty(ast::Symbol* symbol) {
 
 bool isExclamationToken(ast::Node* node) { return node != nullptr && node->kind == ast::Kind::ExclamationToken; }
 
+ast::Node* getSetAccessorValueParameter(ast::Node* accessor) {
+  std::span<ast::Node* const> parameters = accessor->parameters();
+  if (!parameters.empty()) {
+    bool hasThis = parameters.size() == 2 && ast::isThisParameter(parameters[0]);
+    return parameters[hasThis ? 1 : 0];
+  }
+  return nullptr;
+}
+
 std::string quotedAndCommaSeparated(std::span<const std::string> items) {
   std::string result;
   for (const std::string& item : items) {
@@ -3579,7 +3794,7 @@ bool Checker::isNonBindableDynamicName(ast::Node* node) {
 }
 
 std::optional<Checker::ConstructorAccessibilityError> Checker::getConstructorAccessibilityError(
-    ast::Node* /*node*/, std::span<Signature* const> signatures, ast::ModifierFlags modifiersMask) {
+    ast::Node* node, std::span<Signature* const> signatures, ast::ModifierFlags modifiersMask) {
   for (Signature* signature : signatures) {
     if (signature->declaration == nullptr) {
       continue;
@@ -3590,10 +3805,37 @@ std::optional<Checker::ConstructorAccessibilityError> Checker::getConstructorAcc
     if (modifiers == ast::ModifierFlags::None || !ast::isConstructorDeclaration(declaration)) {
       continue;
     }
-    recordNotPorted("getConstructorAccessibilityError");
-    return std::nullopt;
+    ast::Symbol* classSymbol = declaration->parent->declarationData()->symbol;
+    ast::Node* declaringClassDeclaration = ast::getClassLikeDeclarationOfSymbol(classSymbol);
+    // A private or protected constructor can only be instantiated within its own class (or a subclass, for protected)
+    if (!isNodeWithinClass(node, declaringClassDeclaration)) {
+      ast::Node* containingClass = ast::getContainingClass(node);
+      if (containingClass != nullptr && core::hasFlag(modifiers, ast::ModifierFlags::Protected)) {
+        Type* containingType = getTypeOfNode(containingClass);
+        if (typeHasProtectedAccessibleBase(classSymbol, containingType)) {
+          continue;
+        }
+      }
+      return ConstructorAccessibilityError{modifiers, getDeclaredTypeOfSymbol(classSymbol)};
+    }
   }
   return std::nullopt;
+}
+
+bool Checker::typeHasProtectedAccessibleBase(ast::Symbol* target, Type* t) {
+  std::span<Type* const> baseTypes = getBaseTypes(getTargetType(t));
+  if (baseTypes.empty()) {
+    return false;
+  }
+  Type* firstBase = baseTypes[0];
+  if (core::hasFlag(firstBase->flags, TypeFlags::Intersection)) {
+    recordNotPorted("typeHasProtectedAccessibleBase:intersection");
+    return false;
+  }
+  if (firstBase->symbol == target) {
+    return true;
+  }
+  return typeHasProtectedAccessibleBase(target, firstBase);
 }
 
 void Checker::checkTypeParameters(std::span<ast::Node* const> typeParameterDeclarations) {

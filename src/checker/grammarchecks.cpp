@@ -1386,6 +1386,59 @@ bool Checker::checkGrammarObjectLiteralExpression(ast::ObjectLiteralExpression* 
   return false;
 }
 
+bool Checker::checkGrammarAccessor(ast::Node* accessor) {
+  ast::Node* body = accessor->body();
+  if (!core::hasFlag(accessor->flags, ast::NodeFlags::Ambient) && accessor->parent->kind != ast::Kind::TypeLiteral &&
+      accessor->parent->kind != ast::Kind::InterfaceDeclaration) {
+    if (body == nullptr && !ast::hasSyntacticModifier(accessor, ast::ModifierFlags::Abstract)) {
+      return grammarErrorAtPos(accessor, accessor->end() - 1, 1, diagnostics::X_0_expected, {"{"});
+    }
+  }
+  if (body != nullptr) {
+    if (ast::hasSyntacticModifier(accessor, ast::ModifierFlags::Abstract)) {
+      return grammarErrorOnNode(accessor, diagnostics::An_abstract_accessor_cannot_have_an_implementation);
+    }
+    if (accessor->parent->kind == ast::Kind::TypeLiteral || accessor->parent->kind == ast::Kind::InterfaceDeclaration) {
+      return grammarErrorOnNode(body, diagnostics::An_implementation_cannot_be_declared_in_ambient_contexts);
+    }
+  }
+  ast::FunctionLikeBase* funcData = accessor->functionLikeData();
+  ast::NodeList* typeParameters = funcData != nullptr ? funcData->typeParameters : nullptr;
+  if (typeParameters != nullptr) {
+    return grammarErrorOnNode(accessor->name(), diagnostics::An_accessor_cannot_have_type_parameters);
+  }
+  if (!doesAccessorHaveCorrectParameterCount(accessor)) {
+    return grammarErrorOnNode(accessor->name(), accessor->kind == ast::Kind::GetAccessor
+                                                    ? diagnostics::A_get_accessor_cannot_have_parameters
+                                                    : diagnostics::A_set_accessor_must_have_exactly_one_parameter);
+  }
+  if (accessor->kind == ast::Kind::SetAccessor) {
+    if (funcData->type != nullptr) {
+      return grammarErrorOnNode(accessor->name(), diagnostics::A_set_accessor_cannot_have_a_return_type_annotation);
+    }
+    ast::Node* parameterNode = getSetAccessorValueParameter(accessor);
+    TSPP_ASSERT(parameterNode != nullptr, "Return value does not match parameter count assertion.");
+    ast::ParameterDeclaration* parameter = parameterNode->asParameterDeclaration();
+    if (parameter->dotDotDotToken != nullptr) {
+      return grammarErrorOnNode(parameter->dotDotDotToken, diagnostics::A_set_accessor_cannot_have_rest_parameter);
+    }
+    if (parameter->questionToken != nullptr) {
+      return grammarErrorOnNode(parameter->questionToken, diagnostics::A_set_accessor_cannot_have_an_optional_parameter);
+    }
+    if (parameter->initializer != nullptr) {
+      return grammarErrorOnNode(accessor->name(), diagnostics::A_set_accessor_parameter_cannot_have_an_initializer);
+    }
+  }
+  return false;
+}
+
+bool Checker::doesAccessorHaveCorrectParameterCount(ast::Node* accessor) {
+  // `getAccessorThisParameter` returns `nil` if the accessor's arity is incorrect,
+  // even if there is a `this` parameter declared.
+  return getAccessorThisParameter(accessor) != nullptr ||
+         accessor->parameters().size() == (accessor->kind == ast::Kind::GetAccessor ? 0U : 1U);
+}
+
 bool Checker::checkGrammarMethod(ast::Node* node) {
   if (checkGrammarFunctionLikeDeclaration(node)) {
     return true;
@@ -1461,6 +1514,29 @@ bool Checker::checkGrammarBreakOrContinueStatement(ast::Node* node) {
           ? diagnostics::A_break_statement_can_only_be_used_within_an_enclosing_iteration_or_switch_statement
           : diagnostics::A_continue_statement_can_only_be_used_within_an_enclosing_iteration_statement;
   return grammarErrorOnNode(node, message);
+}
+
+bool Checker::checkGrammarConstructorTypeParameters(ast::Node* node) {
+  ast::NodeList* range = node->asConstructorDeclaration()->typeParameters;
+  if (range != nullptr) {
+    int32_t pos = 0;
+    if (range->pos() == range->end()) {
+      pos = range->pos();
+    } else {
+      pos = scanner::skipTrivia(ast::getSourceFileOfNode(node)->text, range->pos());
+    }
+    return grammarErrorAtPos(node, pos, range->end() - pos,
+                             diagnostics::Type_parameters_cannot_appear_on_a_constructor_declaration);
+  }
+  return false;
+}
+
+bool Checker::checkGrammarConstructorTypeAnnotation(ast::Node* node) {
+  ast::Node* t = node->asConstructorDeclaration()->type;
+  if (t != nullptr) {
+    return grammarErrorOnNode(t, diagnostics::Type_annotation_cannot_appear_on_a_constructor_declaration);
+  }
+  return false;
 }
 
 bool Checker::checkGrammarProperty(ast::Node* node) {

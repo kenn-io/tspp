@@ -670,8 +670,7 @@ Type* Checker::getTypeOfDottedName(ast::Node* node, ast::DiagnosticPtr diagnosti
       case ast::Kind::ThisKeyword:
         return getExplicitThisType(node);
       case ast::Kind::SuperKeyword:
-        recordNotPorted("checkSuperExpression");
-        return nullptr;
+        return checkSuperExpression(node);
       case ast::Kind::PropertyAccessExpression: {
         Type* t = getTypeOfDottedName(node->expression(), diagnostic);
         if (t != nullptr) {

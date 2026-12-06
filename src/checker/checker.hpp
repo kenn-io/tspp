@@ -288,6 +288,8 @@ bool isSimpleIdentifierTypeReference(ast::Node* node);
 bool isModuleWrapperSymbol(ast::Symbol* symbol);
 bool isPrototypeProperty(ast::Symbol* symbol);
 bool isExclamationToken(ast::Node* node);
+ast::Node* getSetAccessorValueParameter(ast::Node* accessor);
+ast::Node* getEffectiveSetAccessorTypeAnnotationNode(ast::Node* node);
 std::string quotedAndCommaSeparated(std::span<const std::string> items);
 ast::Node* getBaseTypeNodeOfClass(Type* t);
 bool isInheritedMember(const ast::SymbolTable* symbols, ast::Symbol* base);
@@ -333,6 +335,7 @@ bool isTypeUsableAsPropertyName(const Type* t);
 std::string getPropertyNameFromType(Type* t);
 bool isLateBoundName(std::string_view name);
 bool isCallChain(const ast::Node* node);
+bool isSuperCall(ast::Node* n);
 ast::Node* getEnclosingContainer(ast::Node* node);
 bool isConstEnumObjectType(const Type* t);
 bool hasReadonlyModifier(ast::Node* node);
@@ -347,6 +350,10 @@ IndexInfo* findIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
 bool nodeHasDecorators(ast::Node* node);
 bool isInRightSideOfImportOrExportAssignment(ast::Node* node);
 ast::Node* getContainingObjectLiteral(ast::Node* f);
+ast::Node* getSuperContainer(ast::Node* node, bool stopOnFunctions);
+bool isInstancePropertyWithInitializerOrPrivateIdentifierProperty(ast::Node* n);
+bool superCallIsRootLevelInConstructor(ast::Node* superCall, ast::Node* body);
+bool nodeImmediatelyReferencesSuperOrThis(ast::Node* node);
 ast::Node* getDeclarationContainer(ast::Node* node);
 ast::Node* getAliasDeclarationFromName(ast::Node* node);
 ast::Node* getContainingQualifiedNameNode(ast::Node* node);
@@ -541,6 +548,7 @@ class Checker {
   std::optional<ConstructorAccessibilityError> getConstructorAccessibilityError(ast::Node* node,
                                                                                 std::span<Signature* const> signatures,
                                                                                 ast::ModifierFlags modifiersMask);
+  bool typeHasProtectedAccessibleBase(ast::Symbol* target, Type* t);
   bool isNonBindableDynamicName(ast::Node* node);
   bool checkTypeArgumentConstraints(ast::Node* node, std::span<Type* const> typeParameters);
   void checkCollisionWithGlobalPromiseInGeneratedCode(ast::Node* node, ast::Node* name);
@@ -676,6 +684,10 @@ class Checker {
   void checkPropertySignature(ast::Node* node);
   void checkSignatureDeclaration(ast::Node* node);
   void checkMethodDeclaration(ast::Node* node);
+  void checkClassStaticBlockDeclaration(ast::Node* node);
+  void checkConstructorDeclaration(ast::Node* node);
+  void checkAccessorDeclaration(ast::Node* node);
+  ast::Node* findFirstSuperCall(ast::Node* node);
   void checkTypeQuery(ast::Node* node);
   void checkTypeLiteral(ast::Node* node);
   core::ResolutionMode getResolutionModeOverride(ast::Node* node, bool reportErrors);
@@ -858,6 +870,8 @@ class Checker {
   Type* checkTruthinessExpression(ast::Node* node, CheckMode checkMode);
   Type* checkExpressionWithTypeArguments(ast::Node* node);
   Type* checkSatisfiesExpression(ast::Node* node);
+  Type* checkSuperExpression(ast::Node* node);
+  bool isInConstructorArgumentInitializer(ast::Node* node, ast::Node* constructorDecl);
   Type* checkThisExpression(ast::Node* node);
   Type* tryGetThisTypeAt(ast::Node* node);
   Type* tryGetThisTypeAtEx(ast::Node* node, bool includeGlobalThis, ast::Node* container);
@@ -1015,6 +1029,8 @@ class Checker {
   ast::Node* getDeclarationOfAliasSymbol(ast::Symbol* symbol);
   ast::Symbol* getSymbolIfSameReference(ast::Symbol* s1, ast::Symbol* s2);
   Type* getTypeOfEnumMember(ast::Symbol* symbol);
+  Type* getTypeOfAccessors(ast::Symbol* symbol);
+  Type* getWriteTypeOfAccessors(ast::Symbol* symbol);
   Type* getTypeOfAlias(ast::Symbol* symbol);
   ast::Symbol* getParentOfSymbol(ast::Symbol* symbol);
   void mergeSymbolTable(ast::SymbolTable* target, const ast::SymbolTable* source, bool unidirectional,
@@ -1112,6 +1128,7 @@ class Checker {
   Type* getIndexTypeOfTypeEx(Type* t, Type* keyType, Type* defaultType);
   IndexInfo* getApplicableIndexInfo(Type* t, Type* keyType);
   IndexInfo* getApplicableIndexInfoForName(Type* t, std::string_view name);
+  Type* getTypeOfNode(ast::Node* node);
   Type* getThisTypeOfObjectLiteralFromContextualType(ast::Node* containingLiteral, Type* contextualType);
   Type* getThisTypeFromContextualType(Type* t);
   Type* getThisTypeArgument(Type* t);
@@ -1138,11 +1155,15 @@ class Checker {
   std::span<Signature* const> getSignaturesOfSymbol(ast::Symbol* symbol);
   Signature* getSignatureFromDeclaration(ast::Node* declaration);
   std::vector<Type*> getTypeParametersFromDeclaration(ast::Node* declaration);
+  ast::Symbol* getAnnotatedAccessorThisParameter(ast::Node* accessor);
+  ast::Node* getAccessorThisParameter(ast::Node* accessor);
   bool hasBindableName(ast::Node* node);
   Type* getReturnTypeOfSignature(Signature* sig);
   Type* getNonCircularReturnTypeOfSignature(Signature* sig);
   Type* getReturnTypeFromAnnotation(ast::Node* declaration);
   Signature* getSignatureOfFullSignatureType(ast::Node* node);
+  Type* getAnnotatedAccessorType(ast::Node* accessor);
+  ast::Node* getAnnotatedAccessorTypeNode(ast::Node* accessor);
   Type* getReturnTypeFromBody(ast::Node* fn, CheckMode checkMode);
   std::pair<std::vector<Type*>, bool> checkAndAggregateReturnExpressionTypes(ast::Node* fn, CheckMode checkMode);
   bool functionHasImplicitReturn(ast::Node* fn);
@@ -1390,6 +1411,10 @@ class Checker {
   bool checkGrammarForInvalidQuestionMark(ast::Node* postfixToken, const diagnostics::Message& message);
   bool checkGrammarForInvalidExclamationToken(ast::Node* postfixToken, const diagnostics::Message& message);
   bool checkGrammarObjectLiteralExpression(ast::ObjectLiteralExpression* node, bool inDestructuring);
+  bool checkGrammarConstructorTypeParameters(ast::Node* node);
+  bool checkGrammarConstructorTypeAnnotation(ast::Node* node);
+  bool checkGrammarAccessor(ast::Node* accessor);
+  bool doesAccessorHaveCorrectParameterCount(ast::Node* accessor);
   bool checkGrammarMethod(ast::Node* node);
   bool checkGrammarBreakOrContinueStatement(ast::Node* node);
   bool checkGrammarProperty(ast::Node* node);
