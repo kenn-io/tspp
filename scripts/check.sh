@@ -31,6 +31,7 @@ if ((full)); then
   tools/oracle/run-scan.sh
   tools/oracle/run-parse.sh
   tools/oracle/run-parse.sh --bind
+  tools/oracle/run-parse.sh --jsdoc
   # Every corpus test with a tsconfig.json or jsconfig.json, and every config under bench/.work when it exists.
   tools/oracle/run-config.sh
   # Every corpus test's program (from its config or its option directives), and every config under bench/.work.
@@ -44,6 +45,7 @@ if ((full)); then
       -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.json' \) | sort >"$trees"
     tools/oracle/run-parse.sh --files "$trees"
     tools/oracle/run-parse.sh --bind --files "$trees"
+    tools/oracle/run-parse.sh --jsdoc --files "$trees"
     rm -f "$trees"
   fi
 fi

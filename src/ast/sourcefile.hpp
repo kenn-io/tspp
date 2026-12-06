@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -51,8 +52,12 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
   std::vector<Node*> moduleAugmentations;  // ModuleName
   std::vector<std::string_view> ambientModuleNames;
   std::vector<CommentDirective> commentDirectives;
+  // Once hasLazyJSDoc is set, jsdocCache grows as JSDoc is parsed lazily: read it under jsdocMu.
   std::unordered_map<Node*, std::span<Node* const>> jsdocCache;
+  std::shared_mutex jsdocMu;
   bool hasLazyJSDoc = false;
+  // Owns the nodes of lazily parsed JSDoc. Guarded by jsdocMu.
+  std::unique_ptr<NodeFactory> lazyJSDocFactory;
   std::vector<Node*> reparsedClones;
   std::vector<Pragma> pragmas;
   std::vector<FileReference> referencedFiles;
@@ -85,6 +90,9 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
 
   const tspath::RootedFilePath& fileName() const { return parseOptions.fileName; }
 
+  // Go resolveJSDoc: the JSDoc of n, parsed on first use and cached.
+  std::span<Node* const> resolveJSDoc(Node* n);
+
   // Go BindOnce: runs bind the first time any thread asks, and makes later callers wait for it.
   template <class F>
   void bindOnce(F&& bind) {
@@ -101,5 +109,10 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
   core::ECMALineStarts ecmaLineMap_;
   std::once_flag ecmaLineMapOnce_;
 };
+
+// Go SetParseJSDocForNode: the parser registers the function that parses a node's JSDoc lazily. It allocates the new
+// nodes in the file's lazyJSDocFactory and is called with jsdocMu held exclusively.
+using ParseJSDocForNode = std::vector<Node*> (*)(SourceFile* sourceFile, Node* node);
+void setParseJSDocForNode(ParseJSDocForNode fn);
 
 }  // namespace tspp::ast

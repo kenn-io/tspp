@@ -2,10 +2,21 @@
 
 #include <algorithm>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <utility>
 
 namespace tspp::ast {
+
+namespace {
+
+ParseJSDocForNode parseJSDocForNode = nullptr;
+
+}  // namespace
+
+// SetParseJSDocForNode registers the lazy JSDoc parse function. Called from the parser's static initialization.
+void setParseJSDocForNode(ParseJSDocForNode fn) { parseJSDocForNode = fn; }
 
 bool visit(Visitor v, Node* node) {
   if (node != nullptr) {
@@ -1109,23 +1120,41 @@ Node* Node::className() {
   core::fatal("Unhandled case in Node.ClassName: ");
 }
 
+// if you provide null for file, this code will walk to the root of the tree to find the file
 std::span<Node* const> Node::jsDoc(SourceFile* file) {
   if (!core::hasFlag(flags, NodeFlags::HasJSDoc)) {
     return {};
   }
-  TSPP_ASSERT(file != nullptr, "Node::jsDoc needs the source file");
+  if (file == nullptr) {
+    file = getSourceFileOfNode(this);
+    if (file == nullptr) {
+      return {};
+    }
+  }
   if (file->hasLazyJSDoc) {
-    core::fatal("lazy JSDoc parsing (TS files) is not ported yet");
+    return file->resolveJSDoc(this);
   }
   auto it = file->jsdocCache.find(this);
   return it == file->jsdocCache.end() ? std::span<Node* const>{} : it->second;
 }
 
+// EagerJSDoc returns JSDoc nodes that have already been parsed and cached,
+// without triggering lazy JSDoc parsing.
 std::span<Node* const> Node::eagerJSDoc(SourceFile* file) {
   if (!core::hasFlag(flags, NodeFlags::HasJSDoc)) {
     return {};
   }
-  TSPP_ASSERT(file != nullptr, "Node::eagerJSDoc needs the source file");
+  if (file == nullptr) {
+    file = getSourceFileOfNode(this);
+    if (file == nullptr) {
+      return {};
+    }
+  }
+  if (file->hasLazyJSDoc) {
+    std::shared_lock lock(file->jsdocMu);
+    auto it = file->jsdocCache.find(this);
+    return it == file->jsdocCache.end() ? std::span<Node* const>{} : it->second;
+  }
   auto it = file->jsdocCache.find(this);
   return it == file->jsdocCache.end() ? std::span<Node* const>{} : it->second;
 }
@@ -1158,6 +1187,33 @@ std::unique_ptr<SourceFile> NodeFactory::releaseSourceFile(SourceFile* file) {
     }
   }
   core::fatal("releaseSourceFile: the factory does not own this file");
+}
+
+std::span<Node* const> SourceFile::resolveJSDoc(Node* n) {
+  if (parseJSDocForNode == nullptr) {
+    core::fatal("resolveJSDoc called but parseJSDocForNode is not registered; ensure the parser is linked");
+  }
+  // Fast path: check cache under read lock
+  {
+    std::shared_lock lock(jsdocMu);
+    if (auto it = jsdocCache.find(n); it != jsdocCache.end()) {
+      return it->second;
+    }
+  }
+
+  // Slow path: parse and cache under write lock
+  std::unique_lock lock(jsdocMu);
+  // Double-check after acquiring write lock
+  if (auto it = jsdocCache.find(n); it != jsdocCache.end()) {
+    return it->second;
+  }
+  std::vector<Node*> jsdocs = parseJSDocForNode(this, n);
+  std::span<Node* const> result;
+  if (!jsdocs.empty()) {
+    result = lazyJSDocFactory->arena().copyArray<Node*>(jsdocs);
+  }
+  jsdocCache[n] = result;
+  return result;
 }
 
 Node* NodeFactory::newNode(Kind kind, Node* node) {

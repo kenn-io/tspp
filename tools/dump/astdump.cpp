@@ -124,7 +124,7 @@ void AstDumper::visit(ast::Node* n, ast::Node* parent) {
   if (n->parent != parent) {
     line("^ " + describe(n->parent));
   }
-  if (std::span<ast::Node* const> jsdoc = n->eagerJSDoc(file_); !jsdoc.empty()) {
+  if (std::span<ast::Node* const> jsdoc = lazyJSDoc_ ? n->jsDoc(file_) : n->eagerJSDoc(file_); !jsdoc.empty()) {
     line("@jsdoc " + std::to_string(jsdoc.size()));
     elements(jsdoc, n);
   }
@@ -345,7 +345,7 @@ void AstDumper::binderResults(ast::SourceFile* f) {
   }
 }
 
-int dumpAst(std::string_view manifest, bool bind) {
+int dumpAst(std::string_view manifest, bool bind, bool lazyJSDoc) {
   std::ifstream in{std::string(manifest)};
   if (!in) {
     std::fprintf(stderr, "tspp-dump: cannot read %s\n", std::string(manifest).c_str());
@@ -378,6 +378,7 @@ int dumpAst(std::string_view manifest, bool bind) {
       std::unique_ptr<ast::SourceFile> sourceFile =
           parser::parseSourceFile(opts, text, static_cast<core::ScriptKind>(std::stoi(fields[1])));
       AstDumper d(stdout, sourceFile.get());
+      d.setLazyJSDoc(lazyJSDoc);
       BinderState binderState;
       if (bind) {
         binder::bindSourceFile(sourceFile.get());

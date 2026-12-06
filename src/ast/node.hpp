@@ -106,7 +106,8 @@ struct Node {
   Node* questionDotToken();
   Node* typeExpression();
   Node* className();
-  // Go's JSDoc(file). A null file is not supported yet (Go walks up to find it).
+  // Go's JSDoc(file): parses a TypeScript file's JSDoc for this node on first use. A null file is found from the
+  // node.
   std::span<Node* const> jsDoc(SourceFile* file);
   // Go's EagerJSDoc(file): JSDoc already parsed and cached, without triggering lazy parsing.
   std::span<Node* const> eagerJSDoc(SourceFile* file);

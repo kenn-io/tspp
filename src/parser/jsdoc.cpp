@@ -1,7 +1,4 @@
 // Port of tsc/internal/parser/jsdoc.go.
-//
-// Go's init (registering parseJSDocForNode for lazy JSDoc parsing in TS files) and parseJSDocForNode itself are not
-// ported yet: nothing reads lazily parsed JSDoc.
 
 #include <algorithm>
 #include <optional>
@@ -42,6 +39,43 @@ std::string_view trimRightFunc(std::string_view s, F&& f) {
 std::vector<std::string_view> textViews(const std::vector<std::string>& comments) {
   return {comments.begin(), comments.end()};
 }
+
+}  // namespace
+
+// parseJSDocForNode lazily parses JSDoc for a node in a TS file.
+// Called on first access to Node.JSDoc() for non-JS source files, with the file's jsdocMu held exclusively; the new
+// nodes go into the file's lazyJSDocFactory.
+std::vector<Node*> parseJSDocForNode(ast::SourceFile* sourceFile, Node* node) {
+  Parser p;
+  p.initializeState(sourceFile->parseOptions, sourceFile->text, sourceFile->scriptKind);
+  if (sourceFile->lazyJSDocFactory != nullptr) {
+    p.factory = std::move(sourceFile->lazyJSDocFactory);
+    p.factory->setSourceText(sourceFile->text);
+  }
+  std::vector<ast::CommentRange> ranges = getJSDocCommentRanges({}, node, sourceFile->text);
+  std::vector<Node*> jsdoc;
+  if (!ranges.empty()) {
+    jsdoc.reserve(ranges.size());
+    int32_t pos = node->pos();
+    for (const ast::CommentRange& comment : ranges) {
+      if (Node* parsed = p.parseJSDocComment(node, comment.pos(), comment.end(), pos); parsed != nullptr) {
+        parsed->parent = node;
+        jsdoc.push_back(parsed);
+        pos = parsed->end();
+      }
+    }
+  }
+  sourceFile->lazyJSDocFactory = std::move(p.factory);
+  return jsdoc;
+}
+
+namespace {
+
+// Go's init: registers parseJSDocForNode with the ast package.
+[[maybe_unused]] const bool parseJSDocForNodeRegistered = [] {
+  ast::setParseJSDocForNode(parseJSDocForNode);
+  return true;
+}();
 
 }  // namespace
 

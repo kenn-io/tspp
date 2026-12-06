@@ -5,6 +5,8 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 #include "ast/ast.hpp"
 #include "core/stack.hpp"
@@ -217,6 +219,30 @@ TEST(Parser, DeeplyNestedExpressionOnLargeStack) {
     statements = file->statements->nodes.size();
   });
   EXPECT_EQ(statements, 1u);
+}
+
+// A TypeScript file's JSDoc is parsed on first use, once, even when several threads ask at once; the eager lookup
+// sees it only afterwards.
+TEST(Parser, LazyJSDocInTypeScriptFiles) {
+  auto file = parseTypeScript("/** Adds. @param x the x */\nfunction f(x: number) {}\n");
+  Node* f = file->statements->nodes[0];
+  ASSERT_TRUE(core::hasFlag(f->flags, NodeFlags::HasJSDoc));
+  EXPECT_TRUE(f->eagerJSDoc(file.get()).empty());
+  std::vector<std::span<Node* const>> seen(8);
+  std::vector<std::thread> threads;
+  for (size_t i = 0; i < seen.size(); ++i) {
+    threads.emplace_back([&, i] { seen[i] = f->jsDoc(nullptr); });
+  }
+  for (std::thread& t : threads) {
+    t.join();
+  }
+  ASSERT_EQ(seen[0].size(), 1u);
+  EXPECT_EQ(seen[0][0]->kind, Kind::JSDoc);
+  EXPECT_EQ(seen[0][0]->parent, f);
+  for (std::span<Node* const> s : seen) {
+    EXPECT_EQ(s.data(), seen[0].data());
+  }
+  EXPECT_EQ(f->eagerJSDoc(file.get()).data(), seen[0].data());
 }
 
 }  // namespace
