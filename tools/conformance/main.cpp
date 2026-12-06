@@ -1,0 +1,130 @@
+// tspp-conformance runs tsgo's compiler and conformance tests (ts-ref/tsc/testdata/tests/cases) through the ported
+// test runner and compares each configuration's error baseline with tsgo's reference baseline. It prints one line
+// per configuration, sorted: "PASS <suite>/<test>", "FAIL <suite>/<test>" or "SKIP <suite>/<test>: <reason>".
+//
+// Usage: tspp-conformance [--suite compiler|conformance] [--local <dir>] [--failures <file>] [filter]
+//   --suite <name>     run one suite (default: both)
+//   --local <dir>      write each differing baseline under <dir>/<suite>/ (default: nowhere)
+//   --failures <file>  write each failing configuration's failure text to <file>
+//   filter             run only the test files whose base name contains filter
+
+#include <tbb/global_control.h>
+#include <tbb/parallel_for.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "core/stack.hpp"
+#include "testrunner/testrunner.hpp"
+#include "tspath/path.hpp"
+
+namespace {
+
+struct Line {
+  std::string text;
+  std::string failure;
+};
+
+int run(int argc, char** argv) {
+  std::vector<tspp::testrunner::CompilerTestType> suites = {tspp::testrunner::CompilerTestType::Regression,
+                                                            tspp::testrunner::CompilerTestType::Conformance};
+  std::string localRoot;
+  std::string failuresPath;
+  std::string filter;
+  for (int i = 1; i < argc; ++i) {
+    std::string_view arg = argv[i];
+    if (arg == "--suite" && i + 1 < argc) {
+      std::string_view suite = argv[++i];
+      if (suite == "compiler") {
+        suites = {tspp::testrunner::CompilerTestType::Regression};
+      } else if (suite == "conformance") {
+        suites = {tspp::testrunner::CompilerTestType::Conformance};
+      } else {
+        std::fprintf(stderr, "tspp-conformance: unknown suite %s\n", argv[i]);
+        return 2;
+      }
+    } else if (arg == "--local" && i + 1 < argc) {
+      localRoot = argv[++i];
+    } else if (arg == "--failures" && i + 1 < argc) {
+      failuresPath = argv[++i];
+    } else if (!arg.starts_with("--") && filter.empty()) {
+      filter = arg;
+    } else {
+      std::fprintf(stderr,
+                   "usage: tspp-conformance [--suite compiler|conformance] [--local <dir>] "
+                   "[--failures <file>] [filter]\n");
+      return 2;
+    }
+  }
+
+  struct Job {
+    tspp::testrunner::CompilerTestType type;
+    std::string file;
+  };
+  std::vector<Job> jobs;
+  for (tspp::testrunner::CompilerTestType type : suites) {
+    for (std::string& file : tspp::testrunner::enumerateTestFiles(type)) {
+      if (filter.empty() || tspp::tspath::getBaseFileName(file).find(filter) != std::string::npos) {
+        jobs.push_back(Job{type, std::move(file)});
+      }
+    }
+  }
+
+  std::vector<std::vector<Line>> results(jobs.size());
+  tbb::parallel_for(size_t{0}, jobs.size(), [&](size_t i) {
+    std::string suite(tspp::testrunner::suiteName(jobs[i].type));
+    for (tspp::testrunner::CompilerTestResult& result :
+         tspp::testrunner::runTest(jobs[i].type, jobs[i].file, localRoot)) {
+      std::string name = suite + "/" + result.testName;
+      if (!result.skipped.empty()) {
+        results[i].push_back(Line{"SKIP " + name + ": " + result.skipped, ""});
+      } else if (!result.failure.empty()) {
+        results[i].push_back(Line{"FAIL " + name, std::move(result.failure)});
+      } else {
+        results[i].push_back(Line{"PASS " + name, ""});
+      }
+    }
+  });
+
+  std::vector<Line> lines;
+  for (std::vector<Line>& fileLines : results) {
+    std::ranges::move(fileLines, std::back_inserter(lines));
+  }
+  std::ranges::sort(lines, {}, &Line::text);
+  size_t passed = 0;
+  size_t failed = 0;
+  size_t skipped = 0;
+  std::ofstream failures;
+  if (!failuresPath.empty()) {
+    failures.open(failuresPath, std::ios::binary);
+  }
+  for (const Line& line : lines) {
+    std::fwrite(line.text.data(), 1, line.text.size(), stdout);
+    std::fputc('\n', stdout);
+    if (line.text.starts_with("PASS")) {
+      passed++;
+    } else if (line.text.starts_with("FAIL")) {
+      failed++;
+      if (failures.is_open()) {
+        failures << line.text << "\n" << line.failure << "\n";
+      }
+    } else {
+      skipped++;
+    }
+  }
+  std::fprintf(stderr, "tspp-conformance: %zu passed, %zu failed, %zu skipped\n", passed, failed, skipped);
+  return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  int status = 0;
+  // Parsing recurses as deep as the input nests; every worker gets a stack as large as Go's limit.
+  tbb::global_control stack(tbb::global_control::thread_stack_size, tspp::core::goMaxStackSize);
+  tspp::core::callWithStack(tspp::core::goMaxStackSize, [&] { status = run(argc, argv); });
+  return status;
+}

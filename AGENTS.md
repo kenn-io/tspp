@@ -10,7 +10,7 @@ scripts/ts-ref.sh setup        # once: sparse checkout of microsoft/TypeScript a
 cmake --preset dev             # Clang debug; gcc = GCC + ASan/UBSan; release = Clang -O3 ThinLTO
 cmake --build build/dev
 scripts/check.sh               # gate: dev and gcc builds and tests, clang-format, generator freshness
-scripts/check.sh --full        # also the corpus oracles (tools/oracle/run-*.sh)
+scripts/check.sh --full        # also the corpus oracles (tools/oracle/run-*.sh) and the conformance ratchet
 ```
 
 There is no CI. Run `scripts/check.sh --full` on your machine before asking for a merge and say what you ran.
@@ -38,6 +38,11 @@ Every ported stage gets an oracle: a Go program in `tools/oracle/<stage>/main.go
 `tools/oracle/run-<stage>.sh` compares the two on the whole compiler and conformance corpus, and must report no
 difference. Fix a mismatch with a unit test that reproduces it. Oracle dumps of large inputs are gigabytes: stream
 them into `cmp`, never into `/tmp`.
+
+tsgo's own compiler and conformance tests run through a port of its test runner (`src/testrunner`,
+`tools/conformance`), which compares each test configuration's error baseline with tsgo's reference baseline.
+`tools/conformance/passing.txt` lists the configurations that pass; `tools/conformance/run.sh` fails if one of them
+stops passing. When a change makes more pass, add them with `tools/conformance/run.sh --update` in the same PR.
 
 Performance claims need a benchmark run on the release preset, recorded in `docs/research/rust-ports-and-cpp.md`
 ("tspp measurements"). Unit tests never assert timing.

@@ -531,6 +531,7 @@ ParsedCommandLinePtr newParsedCommandLine(std::shared_ptr<core::CompilerOptions>
 
 // commandlineparser.go
 
+std::pair<core::Slice<Any>, Diagnostics> parseListTypeOption(const CommandLineOption* opt, std::string_view value);
 ParsedCommandLinePtr parseCommandLine(std::span<const std::string> commandLine, vfs::FS* fs,
                                       const tspath::RootedDirectoryPath& currentDirectory);
 std::pair<Any, Diagnostics> convertJsonOptionOfEnumType(const CommandLineOption* opt, std::string_view value,

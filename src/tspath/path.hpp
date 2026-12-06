@@ -117,6 +117,7 @@ std::string getLongestExtensionFromPath(std::string_view path, std::span<const s
 bool pathIsRelative(std::string_view path);
 std::string ensurePathIsNonModuleName(std::string_view path);
 bool isExternalModuleNameRelative(std::string_view moduleName);
+int comparePaths(std::string_view a, std::string_view b, CaseSensitivity caseSensitivity);
 bool fileExtensionIs(std::string_view path, std::string_view extension);
 bool hasExtension(std::string_view fileName);
 

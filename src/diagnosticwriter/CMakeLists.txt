@@ -1,0 +1,1 @@
+tspp_add_library(diagnosticwriter SOURCES diagnosticwriter.cpp DEPS tspp_scanner tspp_ast tspp_diagnostics tspp_core tspp_gostd)
