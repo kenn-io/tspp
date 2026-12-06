@@ -22,6 +22,10 @@
 //	typeref <file> <name> <mode> <result>  each type reference resolution, sorted the same way
 //	syntactic <code> <file> <pos> <end>    each syntactic diagnostic, in the order tsc reports them
 //	trace <message>               each --traceResolution line, in the order tsc prints them
+//	program <diagnostic>          each program diagnostic (options and file inclusion), in the order tsc reports them
+//
+// A diagnostic prints as "<code> <file> <pos> <end> <message>" ("-" for no file). Its message chain follows on
+// "  chain<depth> <code> <message>" lines, depth-first, and its related information on "  related <diagnostic>" lines.
 //
 // A resolution's result is "-" when unresolved, else its fields separated by spaces (see printModule and
 // printTypeRef). Strings print with escape.
@@ -39,6 +43,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
@@ -107,6 +112,30 @@ func printTypeRef(r *module.ResolvedTypeReferenceDirective) string {
 		escape(r.ResolvedFileName.AsString()), escape(string(r.ResolvedPath)), escape(r.OriginalPath.AsString()),
 		boolText(r.Primary), boolText(r.IsExternalLibraryImport), escape(r.PackageId.String()),
 		len(r.ResolutionDiagnostics))
+}
+
+func diagnosticText(d *ast.Diagnostic) string {
+	file := "-"
+	if d.File() != nil {
+		file = d.File().FileName().AsString()
+	}
+	return fmt.Sprintf("%d %s %d %d %s", d.Code(), escape(file), d.Pos(), d.End(), escape(d.String()))
+}
+
+func printChain(out *bufio.Writer, chain []*ast.Diagnostic, depth int) {
+	for _, c := range chain {
+		fmt.Fprintf(out, "  chain%d %d %s\n", depth, c.Code(), escape(c.String()))
+		printChain(out, c.MessageChain(), depth+1)
+	}
+}
+
+func printDiagnostic(out *bufio.Writer, prefix string, d *ast.Diagnostic) {
+	fmt.Fprintf(out, "%s%s\n", prefix, diagnosticText(d))
+	printChain(out, d.MessageChain(), 1)
+	for _, related := range d.RelatedInformation() {
+		fmt.Fprintf(out, "  related %s\n", diagnosticText(related))
+		printChain(out, related.MessageChain(), 1)
+	}
 }
 
 func sortedKeys[V any](m map[tspath.PathKey]V) []tspath.PathKey {
@@ -199,6 +228,9 @@ func program(out *bufio.Writer, config string) {
 			file = d.File().FileName().AsString()
 		}
 		fmt.Fprintf(out, "syntactic %d %s %d %d\n", d.Code(), escape(file), d.Pos(), d.End())
+	}
+	for _, d := range p.GetProgramDiagnostics() {
+		printDiagnostic(out, "program ", d)
 	}
 	for _, t := range traces {
 		fmt.Fprintf(out, "trace %s\n", escape(t))

@@ -24,6 +24,7 @@
 #include "core/options.gen.hpp"
 #include "core/tristate.gen.hpp"
 #include "module/module.hpp"
+#include "outputpaths/outputpaths.hpp"
 #include "tsoptions/tsoptions.hpp"
 #include "tspath/path.hpp"
 #include "vfs/vfs.hpp"
@@ -196,9 +197,65 @@ struct ProgramOptions {
   bool canUseProjectReferenceSource() const;
 };
 
+class Program;
+
+// fileInclude.go: where a referenced file's reason points in its source file.
+struct ReferenceFileLocation {
+  ast::SourceFile* file = nullptr;
+  ast::Node* node = nullptr;
+  const ast::FileReference* ref = nullptr;
+  module::PackageId packageId;
+  bool isSynthetic = false;
+
+  std::string text() const;
+  ast::DiagnosticPtr diagnosticAt(const diagnostics::Message& message, std::vector<std::string> args = {}) const;
+};
+
+std::shared_ptr<const ReferenceFileLocation> getReferencedLocation(const FileIncludeReason& r, Program& program);
+ast::DiagnosticPtr toDiagnostic(const FileIncludeReasonPtr& r, Program& program, bool relativeFileName,
+                                const tspath::RootedDirectoryPath& relativeTo);
+ast::DiagnosticPtr toRelatedInfo(const FileIncludeReasonPtr& r, Program& program);
+
+// processingDiagnostic.go
+ast::DiagnosticPtr toDiagnostic(const ProcessingDiagnostic& d, Program& program);
+
+// includeprocessor.go: turns the loader's processing diagnostics into program diagnostics, once, caching what the
+// explanations look up.
+class IncludeProcessor {
+ public:
+  ast::DiagnosticsCollection& getDiagnostics(Program& p);
+  std::shared_ptr<const ReferenceFileLocation> getReferenceLocation(const FileIncludeReasonPtr& r, Program& program);
+  ast::Node* getCompilerOptionsObjectLiteralSyntax(Program& program);
+  ast::DiagnosticPtr getRelatedInfo(const FileIncludeReasonPtr& r, Program& program);
+  std::vector<ast::DiagnosticPtr> explainRedirectAndImpliedFormat(
+      Program& program, const tspath::PathKey& filePath,
+      const std::function<std::string(const tspath::RootedFilePath&)>& toFileName);
+
+  struct ReasonDiagnosticKey {
+    const FileIncludeReason* reason;
+    bool relativeFileName;
+    tspath::RootedDirectoryPath relativeTo;
+    friend bool operator==(const ReasonDiagnosticKey&, const ReasonDiagnosticKey&) = default;
+  };
+  struct ReasonDiagnosticKeyHash {
+    size_t operator()(const ReasonDiagnosticKey& key) const noexcept;
+  };
+  collections::SyncMap<ReasonDiagnosticKey, ast::DiagnosticPtr, ReasonDiagnosticKeyHash> reasonDiagnostics;
+
+ private:
+  collections::SyncMap<const FileIncludeReason*, std::shared_ptr<const ReferenceFileLocation>>
+      reasonToReferenceLocation_;
+  collections::SyncMap<const FileIncludeReason*, ast::DiagnosticPtr> includeReasonToRelatedInfo_;
+  collections::SyncMap<tspath::PathKey, std::vector<ast::DiagnosticPtr>> redirectAndFileFormat_;
+  std::unique_ptr<ast::DiagnosticsCollection> computedDiagnostics_;
+  std::once_flag computedDiagnosticsOnce_;
+  ast::Node* compilerOptionsSyntax_ = nullptr;
+  std::once_flag compilerOptionsSyntaxOnce_;
+};
+
 // The source files, diagnostics and nodes a Program returns point into data the Program owns (as Go's garbage
 // collector would keep them alive); they are valid while it lives.
-class Program {
+class Program final : public outputpaths::OutputPathsHost {
  public:
   // Go NewProgram. Parses on TBB worker threads; the caller provides their stack size (see core/stack.hpp).
   static std::unique_ptr<Program> newProgram(const ProgramOptions& opts);
@@ -212,9 +269,42 @@ class Program {
   std::vector<ast::DiagnosticPtr> getConfigFileParsingDiagnostics() const;
   // Of one file, or of every file when sourceFile is null.
   std::vector<ast::DiagnosticPtr> getSyntacticDiagnostics(ast::SourceFile* sourceFile) const;
+  // The option and file-inclusion diagnostics, sorted and deduplicated.
+  std::vector<ast::DiagnosticPtr> getProgramDiagnostics();
+
+  tspath::RootedDirectoryPath baseDirectory() const { return opts_.config->baseDirectory(); }
+  tspath::CaseSensitivity caseSensitivity() const override { return caseSensitivity_; }
+  tspath::RootedDirectoryPath commonSourceDirectory() override;
+  CompilerHost& host() const { return *opts_.host; }
+  tspath::PathKey pathKeyForFileName(const tspath::RootedFilePath& fileName) const {
+    return caseSensitivity_.pathKey(fileName.asPath());
+  }
+  ast::SourceFile* getSourceFileByPath(const tspath::PathKey& path) const;
+  ast::SourceFileMetaData getSourceFileMetaData(const tspath::PathKey& path) const;
+  core::ModuleKind getImpliedNodeFormatForEmit(const tspath::RootedFilePath& fileName,
+                                               const tspath::PathKey& path) const;
+  core::ModuleKind getModeForUsageLocation(ast::SourceFile* sourceFile, ast::Node* location) const;
+  module::ResolvedModulePtr getResolvedModule(const tspath::PathKey& file, const std::string& moduleReference,
+                                              core::ModuleKind mode) const;
+  module::ResolvedModulePtr getResolvedModuleFromModuleSpecifier(ast::SourceFile* file,
+                                                                 ast::Node* moduleSpecifier) const;
+  tspath::RootedFilePath getSourceOfProjectReferenceIfOutputIncluded(const tspath::RootedFilePath& fileName,
+                                                                     const tspath::PathKey& path) const;
+  tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromSource(const tspath::PathKey& path) const;
+  bool isSourceFileFromExternalLibrary(const ast::SourceFile* file) const;
+  bool isEmitBlocked(const tspath::RootedFilePath& emitFileName) const;
+  IncludeProcessor& includeProcessor() { return includeProcessor_; }
 
  private:
   Program() = default;
+  void verifyCompilerOptions();
+  void blockEmittingOfFile(const tspath::RootedFilePath& emitFileName, ast::DiagnosticPtr diag);
+  void verifyProjectReferences();
+  bool checkSourceFilesBelongToPath(std::span<const tspath::RootedFilePath> sourceFiles,
+                                    const tspath::RootedDirectoryPath& rootDirectory);
+  void addProcessingDiagnostic(ProcessingDiagnosticPtr d) {
+    processed_.fileIncludeData.addProcessingDiagnostic(std::move(d));
+  }
   std::vector<ast::DiagnosticPtr> collectDiagnostics(
       ast::SourceFile* sourceFile,
       const std::function<std::vector<ast::DiagnosticPtr>(ast::SourceFile*)>& collect) const;
@@ -223,7 +313,17 @@ class Program {
   std::shared_ptr<module::ResolutionData> resolutionData_;
   tspath::CaseSensitivity caseSensitivity_;
   ProcessedFiles processed_;
+  IncludeProcessor includeProcessor_;
+  std::vector<ast::DiagnosticPtr> programDiagnostics_;
+  std::unordered_set<tspath::PathKey> hasEmitBlockingDiagnostics_;
+  tspath::RootedDirectoryPath commonSourceDirectory_;
+  std::once_flag commonSourceDirectoryOnce_;
 };
+
+// emitter.go
+bool sourceFileMayBeEmitted(const ast::SourceFile& sourceFile, const Program& host, bool forceDtsEmit,
+                            bool forceJsEmit);
+std::vector<ast::SourceFile*> getSourceFilesToEmit(const Program& host, bool forceDtsEmit, bool forceJsEmit);
 
 std::vector<ast::DiagnosticPtr> sortAndDeduplicateDiagnostics(std::vector<ast::DiagnosticPtr> diagnostics);
 

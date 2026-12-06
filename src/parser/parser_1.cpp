@@ -42,6 +42,14 @@ std::unique_ptr<ast::SourceFile> parseSourceFile(const ast::SourceFileParseOptio
   return owned;
 }
 
+bool parseIsolatedEntityName(std::string_view text) {
+  Parser p;
+  p.initializeState(ast::SourceFileParseOptions{}, text, core::ScriptKind::JS);
+  p.nextToken();
+  ast::Node* entityName = p.parseEntityName(true, false, nullptr);
+  return entityName != nullptr && p.token == Kind::EndOfFile && p.diagnostics.empty();
+}
+
 bool Parser::isJavaScript() { return scriptKind == core::ScriptKind::JS || scriptKind == core::ScriptKind::JSX; }
 
 ast::SourceFile* Parser::parseJSONText() {

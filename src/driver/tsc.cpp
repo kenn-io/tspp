@@ -57,11 +57,17 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
   });
 
   // Go GetDiagnosticsOfAnyProgram: config file diagnostics, then syntactic ones; when there are none of those, the
-  // program's diagnostics (not ported yet: verifyCompilerOptions and file include explanations). --listFilesOnly
-  // binds the files but drops their bind diagnostics, and stops before checking.
+  // program's option and file-inclusion diagnostics. --listFilesOnly binds the files but drops their bind
+  // diagnostics, and stops before checking.
   std::vector<ast::DiagnosticPtr> allDiagnostics = program->getConfigFileParsingDiagnostics();
+  size_t configFileParsingDiagnosticsLength = allDiagnostics.size();
   std::vector<ast::DiagnosticPtr> syntacticDiagnostics = program->getSyntacticDiagnostics(nullptr);
   allDiagnostics.insert(allDiagnostics.end(), syntacticDiagnostics.begin(), syntacticDiagnostics.end());
+  // If we didn't have any syntactic errors, then also try getting the program (options) errors.
+  if (allDiagnostics.size() == configFileParsingDiagnosticsLength) {
+    std::vector<ast::DiagnosticPtr> programDiagnostics = program->getProgramDiagnostics();
+    allDiagnostics.insert(allDiagnostics.end(), programDiagnostics.begin(), programDiagnostics.end());
+  }
 
   // With --listFilesOnly, emit is skipped and reports no diagnostics.
   allDiagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(allDiagnostics));

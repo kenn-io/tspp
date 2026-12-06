@@ -98,6 +98,9 @@ std::string ensureTrailingDirectorySeparator(std::string_view path);
 std::vector<std::string> getPathComponentsRelativeTo(std::vector<std::string> fromComponents,
                                                      std::vector<std::string> toComponents,
                                                      const CaseSensitivity& caseSensitivity);
+std::string getRelativePathFromDirectory(std::string_view fromDirectory, std::string_view to,
+                                         CaseSensitivity caseSensitivity);
+std::string getRelativePathFromFile(std::string_view from, std::string_view to, CaseSensitivity caseSensitivity);
 std::string convertToRelativePath(std::string_view absoluteOrRelativePath, const RootedDirectoryPath& currentDirectory,
                                   const CaseSensitivity& caseSensitivity);
 std::string resolveRelativePathToDirectoryOrUrl(std::string_view directoryPathOrUrl,

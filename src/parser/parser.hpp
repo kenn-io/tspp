@@ -207,4 +207,7 @@ class Parser {
 std::unique_ptr<ast::SourceFile> parseSourceFile(const ast::SourceFileParseOptions& opts, std::string_view sourceText,
                                                  core::ScriptKind scriptKind);
 
+// Go ParseIsolatedEntityName, for callers that only check whether text is an entity name (Go returns the name).
+bool parseIsolatedEntityName(std::string_view text);
+
 }  // namespace tspp::parser

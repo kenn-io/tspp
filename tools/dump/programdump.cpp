@@ -69,6 +69,28 @@ std::string printTypeRef(const module::ResolvedTypeReferenceDirectivePtr& r) {
          " diags=" + std::to_string(r->resolutionDiagnostics.size());
 }
 
+std::string diagnosticText(const ast::Diagnostic& d) {
+  std::string file = d.file() == nullptr ? "-" : d.file()->fileName().asString();
+  return std::to_string(d.code()) + " " + escape(file) + " " + std::to_string(d.pos()) + " " + std::to_string(d.end()) +
+         " " + escape(d.toString());
+}
+
+void printChain(std::string& out, std::span<const ast::DiagnosticPtr> chain, int depth) {
+  for (const ast::DiagnosticPtr& c : chain) {
+    out += "  chain" + std::to_string(depth) + " " + std::to_string(c->code()) + " " + escape(c->toString()) + "\n";
+    printChain(out, c->messageChain(), depth + 1);
+  }
+}
+
+void printDiagnostic(std::string& out, std::string_view prefix, const ast::Diagnostic& d) {
+  out += std::string(prefix) + diagnosticText(d) + "\n";
+  printChain(out, d.messageChain(), 1);
+  for (const ast::DiagnosticPtr& related : d.relatedInformation()) {
+    out += "  related " + diagnosticText(*related) + "\n";
+    printChain(out, related->messageChain(), 1);
+  }
+}
+
 template <class V>
 std::vector<tspath::PathKey> sortedKeys(const std::unordered_map<tspath::PathKey, V>& m) {
   std::vector<tspath::PathKey> keys;
@@ -162,6 +184,9 @@ void dumpProgram(std::string& out, const std::string& config) {
     std::string file = d->file() == nullptr ? "-" : d->file()->fileName().asString();
     out += "syntactic " + std::to_string(d->code()) + " " + escape(file) + " " + std::to_string(d->pos()) + " " +
            std::to_string(d->end()) + "\n";
+  }
+  for (const ast::DiagnosticPtr& d : p->getProgramDiagnostics()) {
+    printDiagnostic(out, "program ", *d);
   }
   for (const std::string& trace : traces) {
     out += "trace " + escape(trace) + "\n";
