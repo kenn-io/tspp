@@ -308,5 +308,29 @@ TEST(Checker, ChecksOperatorsLiteralsAndUnionErrorMessages) {
   EXPECT_EQ(result->diagnostics[6]->relatedInformation()[0]->toString(), "Did you mean 'Number.isNaN(num)'?");
 }
 
+TEST(Checker, ReportsBinderUnreachableCodeAndNarrowsLogicalAndFalsyTypes) {
+  TestConfiguration unreachableCfg = {{"allowunreachablecode", "false"}};
+  auto unreachable = compileFiles({{"/.src/unreach.ts", "throw 0;\nconst x = 1;\nconst y = 2;\n"}}, {}, &unreachableCfg,
+                                  nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(unreachable->error, "");
+  EXPECT_EQ(formatDiagnostics(*unreachable),
+            (std::vector<std::string>{"/.src/unreach.ts:7027:Unreachable code detected."}));
+
+  TestConfiguration strictCfg = {{"strict", "true"}};
+  auto logicalAnd = compileFiles({{"/.src/and.ts",
+                                   "declare let n: number;\n"
+                                   "declare let s: string;\n"
+                                   "declare let b: bigint;\n"
+                                   "let x: 0 | \"\" = n && \"\";\n"
+                                   "let y: \"\" | number = s && 1;\n"
+                                   "let z: 0n | boolean = b && true;\n"
+                                   "let badBigInt: 1n | true = b && true;\n"}},
+                                 {}, &strictCfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(logicalAnd->error, "");
+  EXPECT_TRUE(logicalAnd->unported.empty());
+  EXPECT_EQ(formatDiagnostics(*logicalAnd),
+            (std::vector<std::string>{"/.src/and.ts:2322:Type '0n | true' is not assignable to type '1n | true'."}));
+}
+
 }  // namespace
 }  // namespace tspp::checker

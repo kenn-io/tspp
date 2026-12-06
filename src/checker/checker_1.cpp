@@ -1431,38 +1431,51 @@ bool Checker::checkSourceElementUnreachable(ast::Node* node) {
     return false;
   }
   reportedUnreachableNodes_.insert(node);
-  if (node->kind == ast::Kind::VariableStatement) {
-    for (ast::Node* decl :
-         node->asVariableStatement()->declarationList->asVariableDeclarationList()->declarations->nodes) {
-      if (decl->initializer() != nullptr) {
-        addErrorOrSuggestion(compilerOptions_.allowUnreachableCode == core::Tristate::False,
-                             newDiagnosticForNode(node, diagnostics::Unreachable_code_detected));
-        return true;
+
+  ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
+  ast::Node* startNode = node;
+  ast::Node* endNode = node;
+
+  ast::Node* parent = node->parent;
+  if (parent != nullptr && parent->canHaveStatements()) {
+    std::span<ast::Node* const> statements = parent->statements();
+    auto it = std::ranges::find(statements, node);
+    if (it != statements.end()) {
+      size_t first = static_cast<size_t>(it - statements.begin());
+      size_t last = first;
+      for (size_t i = first + 1; i < statements.size(); ++i) {
+        ast::Node* nextNode = statements[i];
+        if (!ast::isPotentiallyExecutableNode(nextNode) || !isSourceElementUnreachable(nextNode)) {
+          break;
+        }
+        last = i;
+        reportedUnreachableNodes_.insert(nextNode);
       }
+      startNode = statements[first];
+      endNode = statements[last];
     }
-    return false;
   }
-  if (node->kind == ast::Kind::EmptyStatement) {
-    return false;
-  }
-  addErrorOrSuggestion(compilerOptions_.allowUnreachableCode == core::Tristate::False,
-                       newDiagnosticForNode(node, diagnostics::Unreachable_code_detected));
+
+  int32_t start = scanner::getTokenPosOfNode(startNode, sourceFile, false /*includeJSDoc*/);
+  ast::DiagnosticPtr diagnostic =
+      ast::newDiagnostic(sourceFile, core::TextRange(start, endNode->end()), diagnostics::Unreachable_code_detected);
+  addErrorOrSuggestion(compilerOptions_.allowUnreachableCode == core::Tristate::False, std::move(diagnostic));
   return true;
 }
 
 bool Checker::isSourceElementUnreachable(ast::Node* node) {
-  ast::FlowNodeBase* flowData = node->flowNodeData();
-  if (flowData != nullptr && flowData->flowNode != nullptr) {
-    return !isReachableFlowNode(flowData->flowNode);
-  }
-  if (node->kind == ast::Kind::VariableStatement) {
-    auto decls = node->asVariableStatement()->declarationList->asVariableDeclarationList()->declarations->nodes;
-    if (!decls.empty()) {
-      ast::FlowNodeBase* declFlow = decls[0]->flowNodeData();
-      if (declFlow != nullptr && declFlow->flowNode != nullptr) {
-        return !isReachableFlowNode(declFlow->flowNode);
-      }
+  if (core::hasFlag(node->flags, ast::NodeFlags::Unreachable)) {
+    switch (node->kind) {
+      case ast::Kind::EnumDeclaration:
+        return !ast::isEnumConst(node) || core::shouldPreserveConstEnums(compilerOptions_);
+      case ast::Kind::ModuleDeclaration:
+        return ast::isInstantiatedModule(node, core::shouldPreserveConstEnums(compilerOptions_));
+      default:
+        return true;
     }
+  }
+  if (ast::FlowNodeBase* flowData = node->flowNodeData(); flowData != nullptr && flowData->flowNode != nullptr) {
+    return !isReachableFlowNode(flowData->flowNode);
   }
   return false;
 }

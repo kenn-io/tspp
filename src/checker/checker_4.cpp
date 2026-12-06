@@ -943,7 +943,25 @@ Type* Checker::removeDefinitelyFalsyTypes(Type* t) {
 }
 
 Type* Checker::extractDefinitelyFalsyTypes(Type* t) {
-  return mapType(t, [this](Type* m) { return getTypeWithFacts(m, TypeFacts::Falsy); });
+  return mapType(t, [this](Type* m) -> Type* {
+    if (core::hasFlag(m->flags, TypeFlags::String)) {
+      return emptyStringType_;
+    }
+    if (core::hasFlag(m->flags, TypeFlags::Number)) {
+      return zeroType_;
+    }
+    if (core::hasFlag(m->flags, TypeFlags::BigInt)) {
+      return zeroBigIntType_;
+    }
+    if (m == regularFalseType_ || m == falseType_ ||
+        core::hasFlag(m->flags, TypeFlags::Void | TypeFlags::Undefined | TypeFlags::Null | TypeFlags::AnyOrUnknown) ||
+        (core::hasFlag(m->flags, TypeFlags::StringLiteral) && getStringLiteralValue(m).empty()) ||
+        (core::hasFlag(m->flags, TypeFlags::NumberLiteral) && getNumberLiteralValue(m) == jsnum::Number(0.0)) ||
+        (core::hasFlag(m->flags, TypeFlags::BigIntLiteral) && isZeroBigInt(m))) {
+      return m;
+    }
+    return neverType_;
+  });
 }
 
 Type* Checker::getTemplateLiteralType(std::span<std::string_view const> texts, std::span<Type* const> types) {

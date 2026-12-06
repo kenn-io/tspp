@@ -189,14 +189,7 @@ std::string Checker::typeToStringEx(Type* t, ast::Node* /*enclosingDeclaration*/
       return getNumberLiteralValue(ty).toString();
     }
     if (core::hasFlag(ty->flags, TypeFlags::BigIntLiteral)) {
-      BigIntValue v = getBigIntLiteralValue(ty);
-      std::string out;
-      if (v.negative) {
-        out.push_back('-');
-      }
-      out.append(v.base10Value);
-      out.push_back('n');
-      return out;
+      return getBigIntLiteralValue(ty).toPseudoBigInt().toString() + "n";
     }
     if (core::hasFlag(ty->flags, TypeFlags::BooleanLiteral)) {
       return getBooleanLiteralValue(ty) ? "true" : "false";
