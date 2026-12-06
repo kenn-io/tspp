@@ -1,4 +1,8 @@
-// Port of tsc/internal/checker/relater.go (core type relation engine + primitive/literal/union relations).
+// Port of tsc/internal/checker/relater.go.
+
+#include <algorithm>
+#include <bit>
+#include <ranges>
 
 #include "ast/casts.gen.hpp"
 #include "ast/utilities.hpp"
@@ -12,6 +16,11 @@ struct ErrorChain {
   ErrorChain* next = nullptr;
   const diagnostics::Message* message = nullptr;
   std::vector<std::string> args;
+};
+
+struct RelaterErrorState {
+  ErrorChain* errorChain = nullptr;
+  size_t relatedInfoSize = 0;
 };
 
 class Relater {
@@ -33,6 +42,13 @@ class Relater {
     relationCount_ = 0;
   }
 
+  RelaterErrorState getErrorState() const { return {errorChain_, relatedInfo_.size()}; }
+
+  void restoreErrorState(RelaterErrorState e) {
+    errorChain_ = e.errorChain;
+    relatedInfo_.resize(e.relatedInfoSize);
+  }
+
   Ternary isRelatedToSimple(Type* source, Type* target) {
     return isRelatedToEx(source, target, RecursionFlags::Both, false /*reportErrors*/, nullptr /*headMessage*/,
                          IntersectionState::None);
@@ -50,6 +66,7 @@ class Relater {
 
   Ternary isRelatedToEx(Type* originalSource, Type* originalTarget, RecursionFlags recursionFlags, bool reportErrors,
                         const diagnostics::Message* headMessage, IntersectionState intersectionState);
+  bool hasExcessProperties(Type* source, Type* target, bool reportErrors);
 
   Ternary unionOrIntersectionRelatedTo(Type* source, Type* target, bool reportErrors,
                                        IntersectionState intersectionState);
@@ -62,6 +79,34 @@ class Relater {
   Ternary recursiveTypeRelatedTo(Type* source, Type* target, bool reportErrors, IntersectionState intersectionState,
                                  RecursionFlags recursionFlags);
   Ternary structuredTypeRelatedTo(Type* source, Type* target, bool reportErrors, IntersectionState intersectionState);
+  Ternary structuredTypeRelatedToWorker(Type* source, Type* target, bool reportErrors,
+                                        IntersectionState intersectionState);
+  Ternary propertiesRelatedTo(Type* source, Type* target, bool reportErrors, bool optionalsOnly,
+                              IntersectionState intersectionState);
+  Ternary propertyRelatedTo(Type* source, Type* target, ast::Symbol* sourceProp, ast::Symbol* targetProp,
+                            const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty, bool reportErrors,
+                            IntersectionState intersectionState, bool skipOptional);
+  Ternary isPropertySymbolTypeRelated(ast::Symbol* sourceProp, ast::Symbol* targetProp,
+                                      const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty,
+                                      bool reportErrors, IntersectionState intersectionState);
+  void reportUnmatchedProperty(Type* source, Type* target, ast::Symbol* unmatchedProperty,
+                               bool requireOptionalProperties);
+  Ternary propertiesIdenticalTo(Type* source, Type* target);
+  Ternary signaturesRelatedTo(Type* source, Type* target, SignatureKind kind, bool reportErrors,
+                              IntersectionState intersectionState);
+  Ternary signatureRelatedTo(Signature* source, Signature* target, bool erase, bool reportErrors,
+                             IntersectionState intersectionState);
+  Ternary signaturesIdenticalTo(Type* source, Type* target, SignatureKind kind);
+  Ternary indexSignaturesRelatedTo(Type* source, Type* target, bool sourceIsPrimitive, bool reportErrors,
+                                   IntersectionState intersectionState);
+  Ternary typeRelatedToIndexInfo(Type* source, IndexInfo* targetInfo, bool reportErrors,
+                                 IntersectionState intersectionState);
+  Ternary membersRelatedToIndexInfo(Type* source, IndexInfo* targetInfo, bool reportErrors,
+                                    IntersectionState intersectionState);
+  Ternary indexInfoRelatedTo(IndexInfo* sourceInfo, IndexInfo* targetInfo, bool reportErrors,
+                             IntersectionState intersectionState);
+  Ternary indexSignaturesIdenticalTo(Type* source, Type* target);
+
   void reportErrorResults(Type* originalSource, Type* originalTarget, Type* source, Type* target,
                           const diagnostics::Message* headMessage);
   void tryElaborateErrorsForPrimitivesAndObjects(Type* source, Type* target);
@@ -129,18 +174,91 @@ CacheHashKey getSimpleRelationKey(Type* source, Type* target, IntersectionState 
   return b.hash();
 }
 
+bool shouldCheckAsExcessProperty(ast::Symbol* prop, ast::Symbol* container) {
+  return prop != nullptr && container != nullptr && prop->valueDeclaration() != nullptr &&
+         container->valueDeclaration() != nullptr && prop->valueDeclaration()->parent == container->valueDeclaration();
+}
+
+bool isIgnoredJsxProperty(Type* source, ast::Symbol* sourceProp) {
+  return core::hasFlag(source->objectFlags, ObjectFlags::JsxAttributes) && isHyphenatedJsxName(sourceProp->name());
+}
+
+bool isNonPrimitiveType(Type* t) { return !core::hasFlag(t->flags, TypeFlags::Primitive); }
+
+std::string getPropertyNameArg(std::string_view s) {
+  if (!s.empty() && (s[0] == '"' || s[0] == '\'' || s[0] == '`')) {
+    std::string out;
+    out.reserve(s.size() + 2);
+    out.push_back('[');
+    out.append(s);
+    out.push_back(']');
+    return out;
+  }
+  return std::string(s);
+}
+
+std::string addToDottedName(std::string_view headView, std::string_view tail) {
+  std::string head(headView);
+  if (head.starts_with("new ")) {
+    head = "(" + head + ")";
+  }
+  size_t pos = 0;
+  for (;;) {
+    if (tail.substr(pos).starts_with("(")) {
+      ++pos;
+    } else if (tail.substr(pos).starts_with("new ")) {
+      pos += 4;
+    } else {
+      break;
+    }
+  }
+  std::string_view prefix = tail.substr(0, pos);
+  std::string_view suffix = tail.substr(pos);
+  if (suffix.starts_with("[")) {
+    return std::string(prefix) + head + std::string(suffix);
+  }
+  return std::string(prefix) + head + "." + std::string(suffix);
+}
+
 bool isConversionOrInterfaceImplementationMessage(const diagnostics::Message* message) {
-  return message ==
+  return message == &diagnostics::Class_0_incorrectly_implements_interface_1 ||
+         message ==
+             &diagnostics::
+                 Class_0_incorrectly_implements_class_1_Did_you_mean_to_extend_1_and_inherit_its_members_as_a_subclass ||
+         message ==
              &diagnostics::
                  Conversion_of_type_0_to_type_1_may_be_a_mistake_because_neither_type_sufficiently_overlaps_with_the_other_If_this_was_intentional_convert_the_expression_to_unknown_first ||
-         message == &diagnostics::Class_0_incorrectly_implements_interface_1 ||
-         message == &diagnostics::Interface_0_incorrectly_extends_interface_1;
+         message == &diagnostics::Its_instance_type_0_is_not_a_valid_JSX_element ||
+         message == &diagnostics::Its_return_type_0_is_not_a_valid_JSX_element ||
+         message == &diagnostics::Its_element_type_0_is_not_a_valid_JSX_element;
+}
+
+bool isOrHasGenericConditional(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
+    return true;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    for (Type* m : t->types()) {
+      if (isOrHasGenericConditional(m)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 }  // namespace
 
 bool Checker::isTypeIdenticalTo(Type* source, Type* target) {
   return isTypeRelatedTo(source, target, &identityRelation_);
+}
+
+Ternary Checker::compareTypesIdentical(Type* source, Type* target) {
+  return isTypeRelatedTo(source, target, &identityRelation_) ? Ternary::True : Ternary::False;
+}
+
+Ternary Checker::compareTypesAssignable(Type* source, Type* target, bool /*reportErrors*/) {
+  return isTypeRelatedTo(source, target, &assignableRelation_) ? Ternary::True : Ternary::False;
 }
 
 bool Checker::isTypeAssignableTo(Type* source, Type* target) {
@@ -401,15 +519,17 @@ bool Checker::checkTypeRelatedToAndOptionallyElaborate(Type* source, Type* targe
 bool Checker::elaborateError(ast::Node* node, Type* source, Type* target, Relation* relation,
                              const diagnostics::Message* headMessage,
                              std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
-  if (node == nullptr || core::hasFlag(target->flags, TypeFlags::Conditional)) {
+  if (node == nullptr || isOrHasGenericConditional(target)) {
     return false;
   }
   if (compilerOptions_.noCheck == core::Tristate::True) {
     return false;
   }
-  if (source != emptyObjectType_ && source != emptyTypeLiteralType_ && source != unknownEmptyObjectType_ &&
-      core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection | TypeFlags::Instantiable)) {
-    recordNotPorted("elaborateDidYouMeanToCallOrConstruct");
+  if (elaborateDidYouMeanToCallOrConstruct(node, source, target, relation, SignatureKind::Construct, headMessage,
+                                           diagnosticOutput) ||
+      elaborateDidYouMeanToCallOrConstruct(node, source, target, relation, SignatureKind::Call, headMessage,
+                                           diagnosticOutput)) {
+    return true;
   }
   switch (node->kind) {
     case ast::Kind::AsExpression:
@@ -429,15 +549,382 @@ bool Checker::elaborateError(ast::Node* node, Type* source, Type* target, Relati
       break;
     }
     case ast::Kind::ObjectLiteralExpression:
+      return elaborateObjectLiteral(node, source, target, relation, diagnosticOutput);
     case ast::Kind::ArrayLiteralExpression:
+      recordNotPorted("elaborateArrayLiteral");
+      return false;
     case ast::Kind::ArrowFunction:
+      return elaborateArrowFunction(node, source, target, relation, diagnosticOutput);
     case ast::Kind::JsxAttributes:
-      recordNotPorted("elaborateError");
+      recordNotPorted("elaborateJsxComponents");
       return false;
     default:
       break;
   }
   return false;
+}
+
+bool Checker::elaborateDidYouMeanToCallOrConstruct(ast::Node* node, Type* source, Type* target, Relation* relation,
+                                                   SignatureKind kind, const diagnostics::Message* headMessage,
+                                                   std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  auto sigs = getSignaturesOfType(source, kind);
+  bool matchesReturn = false;
+  for (Signature* s : sigs) {
+    Type* returnType = getReturnTypeOfSignature(s);
+    if (!core::hasFlag(returnType->flags, TypeFlags::Any | TypeFlags::Never) &&
+        checkTypeRelatedTo(returnType, target, relation, nullptr /*errorNode*/)) {
+      matchesReturn = true;
+      break;
+    }
+  }
+  if (matchesReturn) {
+    std::vector<ast::DiagnosticPtr> diags;
+    if (!checkTypeRelatedToEx(source, target, relation, node, headMessage, &diags) && !diags.empty()) {
+      ast::DiagnosticPtr diagnostic = std::move(diags[0]);
+      const diagnostics::Message& message = kind == SignatureKind::Construct
+                                                ? diagnostics::Did_you_mean_to_use_new_with_this_expression
+                                                : diagnostics::Did_you_mean_to_call_this_expression;
+      diagnostic->addRelatedInfo(newDiagnosticForNode(node, message));
+      reportDiagnostic(std::move(diagnostic), diagnosticOutput);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Checker::elaborateObjectLiteral(ast::Node* node, Type* source, Type* target, Relation* relation,
+                                     std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  if (core::hasFlag(target->flags, TypeFlags::Primitive | TypeFlags::Never)) {
+    return false;
+  }
+  bool reportedError = false;
+  for (ast::Node* prop : node->properties()) {
+    if (ast::isSpreadAssignment(prop)) {
+      continue;
+    }
+    Type* nameType = getLiteralTypeFromProperty(getSymbolOfDeclaration(prop), TypeFlags::StringOrNumberLiteralOrUnique,
+                                                false /*includeNumericName*/);
+    if (nameType == nullptr || core::hasFlag(nameType->flags, TypeFlags::Never)) {
+      continue;
+    }
+    switch (prop->kind) {
+      case ast::Kind::SetAccessor:
+      case ast::Kind::GetAccessor:
+      case ast::Kind::MethodDeclaration:
+      case ast::Kind::ShorthandPropertyAssignment:
+        reportedError =
+            elaborateElement(source, target, relation, prop->name(), nullptr, nameType, nullptr, diagnosticOutput) ||
+            reportedError;
+        break;
+      case ast::Kind::PropertyAssignment: {
+        const diagnostics::Message* message =
+            ast::isComputedNonLiteralName(prop->name())
+                ? &diagnostics::Type_of_computed_property_s_value_is_0_which_is_not_assignable_to_type_1
+                : nullptr;
+        reportedError = elaborateElement(source, target, relation, prop->name(), prop->initializer(), nameType, message,
+                                         diagnosticOutput) ||
+                        reportedError;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return reportedError;
+}
+
+bool Checker::elaborateElement(Type* source, Type* target, Relation* relation, ast::Node* prop, ast::Node* next,
+                               Type* nameType, const diagnostics::Message* errorMessage,
+                               std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  Type* targetPropType = getBestMatchIndexedAccessTypeOrUndefined(source, target, nameType);
+  if (targetPropType == nullptr || core::hasFlag(targetPropType->flags, TypeFlags::IndexedAccess)) {
+    return false;
+  }
+  Type* sourcePropType = getIndexedAccessTypeOrUndefined(source, nameType, AccessFlags::None, nullptr, nullptr);
+  if (sourcePropType == nullptr || checkTypeRelatedTo(sourcePropType, targetPropType, relation, nullptr)) {
+    return false;
+  }
+  if (next != nullptr &&
+      elaborateError(next, sourcePropType, targetPropType, relation, nullptr /*headMessage*/, diagnosticOutput)) {
+    return true;
+  }
+  std::vector<ast::DiagnosticPtr> diags;
+  Type* specificSource = sourcePropType;
+  if (next != nullptr) {
+    specificSource = checkExpressionForMutableLocationWithContextualType(next, sourcePropType);
+  }
+  if (exactOptionalPropertyTypes_ && isExactOptionalPropertyMismatch(specificSource, targetPropType)) {
+    diags.push_back(newDiagnosticForNode(
+        prop,
+        diagnostics::
+            Type_0_is_not_assignable_to_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_type_of_the_target,
+        {typeToString(specificSource), typeToString(targetPropType)}));
+  } else {
+    std::string propName = getPropertyNameFromIndex(nameType, nullptr /*accessNode*/);
+    ast::Symbol* targetPropSym = getPropertyOfType(target, propName);
+    ast::Symbol* sourcePropSym = getPropertyOfType(source, propName);
+    bool targetIsOptional =
+        targetPropSym != nullptr && core::hasFlag(targetPropSym->flags(), ast::SymbolFlags::Optional);
+    bool sourceIsOptional =
+        sourcePropSym != nullptr && core::hasFlag(sourcePropSym->flags(), ast::SymbolFlags::Optional);
+    targetPropType = removeMissingType(targetPropType, targetIsOptional);
+    sourcePropType = removeMissingType(sourcePropType, targetIsOptional && sourceIsOptional);
+    bool result = checkTypeRelatedToEx(specificSource, targetPropType, relation, prop, errorMessage, &diags);
+    if (result && specificSource != sourcePropType) {
+      checkTypeRelatedToEx(sourcePropType, targetPropType, relation, prop, errorMessage, &diags);
+    }
+  }
+  if (diags.empty()) {
+    return false;
+  }
+  ast::DiagnosticPtr diagnostic = std::move(diags[0]);
+  std::string propertyName;
+  ast::Symbol* targetProp = nullptr;
+  if (isTypeUsableAsPropertyName(nameType)) {
+    propertyName = getPropertyNameFromType(nameType);
+    targetProp = getPropertyOfType(target, propertyName);
+  }
+  bool issuedElaboration = false;
+  if (targetProp == nullptr) {
+    IndexInfo* indexInfo = getApplicableIndexInfo(target, nameType);
+    if (indexInfo != nullptr && indexInfo->declaration != nullptr &&
+        !program_.isSourceFileDefaultLibrary(ast::getSourceFileOfNode(indexInfo->declaration)->parseOptions.pathKey)) {
+      issuedElaboration = true;
+      diagnostic->addRelatedInfo(
+          newDiagnosticForNode(indexInfo->declaration, diagnostics::The_expected_type_comes_from_this_index_signature));
+    }
+  }
+  if (!issuedElaboration && ((targetProp != nullptr && !targetProp->declarations().empty()) ||
+                             (target->symbol != nullptr && !target->symbol->declarations().empty()))) {
+    ast::Node* targetNode = (targetProp != nullptr && !targetProp->declarations().empty())
+                                ? targetProp->declarations()[0]
+                                : target->symbol->declarations()[0];
+    if (propertyName.empty() || core::hasFlag(nameType->flags, TypeFlags::UniqueESSymbol)) {
+      propertyName = typeToString(nameType);
+    }
+    if (!program_.isSourceFileDefaultLibrary(ast::getSourceFileOfNode(targetNode)->parseOptions.pathKey)) {
+      diagnostic->addRelatedInfo(newDiagnosticForNode(
+          targetNode, diagnostics::The_expected_type_comes_from_property_0_which_is_declared_here_on_type_1,
+          {propertyName, typeToString(target)}));
+    }
+  }
+  reportDiagnostic(std::move(diagnostic), diagnosticOutput);
+  return true;
+}
+
+Type* Checker::getBestMatchIndexedAccessTypeOrUndefined(Type* source, Type* target, Type* nameType) {
+  Type* idx = getIndexedAccessTypeOrUndefined(target, nameType, AccessFlags::None, nullptr, nullptr);
+  if (idx != nullptr) {
+    return idx;
+  }
+  if (core::hasFlag(target->flags, TypeFlags::Union)) {
+    Type* singleObj = nullptr;
+    int objCount = 0;
+    for (Type* m : target->types()) {
+      if (core::hasFlag(m->flags, TypeFlags::Object)) {
+        singleObj = m;
+        ++objCount;
+      }
+    }
+    if (objCount == 1 && singleObj != nullptr) {
+      return getIndexedAccessTypeOrUndefined(singleObj, nameType, AccessFlags::None, nullptr, nullptr);
+    }
+    if (objCount > 1) {
+      recordNotPorted("getBestMatchingType");
+    }
+  }
+  (void)source;
+  return nullptr;
+}
+
+Type* Checker::checkExpressionForMutableLocationWithContextualType(ast::Node* next, Type* sourcePropType) {
+  pushContextualType(next, sourcePropType, false /*isCache*/);
+  Type* result = checkExpressionForMutableLocation(next, CheckMode::Contextual);
+  popContextualType();
+  return result;
+}
+
+bool Checker::elaborateArrowFunction(ast::Node* node, Type* source, Type* target, Relation* relation,
+                                     std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  if (ast::isBlock(node->body())) {
+    return false;
+  }
+  for (ast::Node* p : node->parameters()) {
+    if (hasType(p)) {
+      return false;
+    }
+  }
+  Signature* sourceSig = getSingleCallSignature(source);
+  if (sourceSig == nullptr) {
+    return false;
+  }
+  auto targetSignatures = getSignaturesOfType(target, SignatureKind::Call);
+  if (targetSignatures.empty()) {
+    return false;
+  }
+  ast::Node* returnExpression = node->body();
+  Type* sourceReturn = getReturnTypeOfSignature(sourceSig);
+  std::vector<Type*> targetReturnTypes;
+  targetReturnTypes.reserve(targetSignatures.size());
+  for (Signature* s : targetSignatures) {
+    targetReturnTypes.push_back(getReturnTypeOfSignature(s));
+  }
+  Type* targetReturn = getUnionType(targetReturnTypes);
+  if (checkTypeRelatedTo(sourceReturn, targetReturn, relation, nullptr /*errorNode*/)) {
+    return false;
+  }
+  if (returnExpression != nullptr && elaborateError(returnExpression, sourceReturn, targetReturn, relation,
+                                                    nullptr /*headMessage*/, diagnosticOutput)) {
+    return true;
+  }
+  std::vector<ast::DiagnosticPtr> diags;
+  checkTypeRelatedToEx(sourceReturn, targetReturn, relation, returnExpression, nullptr /*headMessage*/, &diags);
+  if (!diags.empty()) {
+    ast::DiagnosticPtr diagnostic = std::move(diags[0]);
+    if (target->symbol != nullptr && !target->symbol->declarations().empty()) {
+      diagnostic->addRelatedInfo(
+          newDiagnosticForNode(target->symbol->declarations()[0],
+                               diagnostics::The_expected_type_comes_from_the_return_type_of_this_signature));
+    }
+    if (!core::hasFlag(ast::getFunctionFlags(node), ast::FunctionFlags::Async) &&
+        getTypeOfPropertyOfType(sourceReturn, "then") == nullptr &&
+        getTypeOfPropertyOfType(targetReturn, "then") != nullptr) {
+      recordNotPorted("elaborateArrowFunction.promise");
+    }
+    reportDiagnostic(std::move(diagnostic), diagnosticOutput);
+    return true;
+  }
+  return false;
+}
+
+bool Checker::isWeakType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Object)) {
+    StructuredType* resolved = resolveStructuredTypeMembers(t);
+    if (!resolved->getSignatures().empty() || !resolved->getIndexInfos().empty() || getPropertyCountOfType(t) == 0) {
+      return false;
+    }
+    for (ast::Symbol* p : getLayoutPropertiesOfType(t)) {
+      if (!core::hasFlag(p->flags(), ast::SymbolFlags::Optional)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Substitution)) {
+    return isWeakType(t->asSubstitutionType()->baseType);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    for (Type* m : t->types()) {
+      if (!isWeakType(m)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+bool Checker::hasCommonProperties(Type* source, Type* target, bool isComparingJsxAttributes) {
+  for (ast::Symbol* prop : getPropertiesOfType(source)) {
+    if (isKnownProperty(target, prop->name(), isComparingJsxAttributes)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Checker::isKnownProperty(Type* targetType, std::string_view name, bool isComparingJsxAttributes) {
+  if (core::hasFlag(targetType->flags, TypeFlags::Object)) {
+    if (getPropertyOfObjectType(targetType, name) != nullptr ||
+        getApplicableIndexInfoForName(targetType, name) != nullptr ||
+        (isLateBoundName(name) && getIndexInfoOfType(targetType, stringType_) != nullptr) ||
+        (isComparingJsxAttributes && isHyphenatedJsxName(name))) {
+      return true;
+    }
+  }
+  if (core::hasFlag(targetType->flags, TypeFlags::Substitution)) {
+    return isKnownProperty(targetType->asSubstitutionType()->baseType, name, isComparingJsxAttributes);
+  }
+  if (core::hasFlag(targetType->flags, TypeFlags::UnionOrIntersection) && isExcessPropertyCheckTarget(targetType)) {
+    for (Type* t : targetType->types()) {
+      if (isKnownProperty(t, name, isComparingJsxAttributes)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool Checker::shouldReportUnmatchedPropertyError(Type* source, Type* target) {
+  auto typeCallSignatures = getSignaturesOfStructuredType(source, SignatureKind::Call);
+  auto typeConstructSignatures = getSignaturesOfStructuredType(source, SignatureKind::Construct);
+  auto typeProperties = getPropertiesOfObjectType(source);
+  if ((!typeCallSignatures.empty() || !typeConstructSignatures.empty()) && typeProperties.empty()) {
+    if ((!getSignaturesOfType(target, SignatureKind::Call).empty() && !typeCallSignatures.empty()) ||
+        (!getSignaturesOfType(target, SignatureKind::Construct).empty() && !typeConstructSignatures.empty())) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+ast::Symbol* Checker::getUnmatchedProperty(Type* source, Type* target, bool requireOptionalProperties,
+                                           bool matchDiscriminantProperties) {
+  return getUnmatchedPropertiesWorker(source, target, requireOptionalProperties, matchDiscriminantProperties, nullptr);
+}
+
+std::vector<ast::Symbol*> Checker::getUnmatchedProperties(Type* source, Type* target, bool requireOptionalProperties,
+                                                          bool matchDiscriminantProperties) {
+  std::vector<ast::Symbol*> props;
+  getUnmatchedPropertiesWorker(source, target, requireOptionalProperties, matchDiscriminantProperties, &props);
+  return props;
+}
+
+ast::Symbol* Checker::getUnmatchedPropertiesWorker(Type* source, Type* target, bool requireOptionalProperties,
+                                                   bool matchDiscriminantProperties,
+                                                   std::vector<ast::Symbol*>* propsOut) {
+  for (ast::Symbol* targetProp : getLayoutPropertiesOfType(target)) {
+    if (isStaticPrivateIdentifierProperty(targetProp)) {
+      continue;
+    }
+    if (requireOptionalProperties || (!core::hasFlag(targetProp->flags(), ast::SymbolFlags::Optional) &&
+                                      !core::hasFlag(targetProp->checkFlags(), ast::CheckFlags::Partial))) {
+      ast::Symbol* sourceProp = getPropertyOfType(source, targetProp->name());
+      if (sourceProp == nullptr || matchDiscriminantProperties) {
+        targetProp = getPropertyOfType(target, targetProp->name());
+      }
+      if (sourceProp == nullptr) {
+        if (propsOut == nullptr) {
+          return targetProp;
+        }
+        propsOut->push_back(targetProp);
+      } else if (matchDiscriminantProperties) {
+        Type* targetType = getTypeOfSymbol(targetProp);
+        if (core::hasFlag(targetType->flags, TypeFlags::Unit)) {
+          Type* sourceType = getTypeOfSymbol(sourceProp);
+          if (!(core::hasFlag(sourceType->flags, TypeFlags::Any) ||
+                getRegularTypeOfLiteralType(sourceType) == getRegularTypeOfLiteralType(targetType))) {
+            if (propsOut == nullptr) {
+              return targetProp;
+            }
+            propsOut->push_back(targetProp);
+          }
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::filterPrimitivesIfContainsNonPrimitive(Type* unionType) {
+  if (maybeTypeOfKind(unionType, TypeFlags::NonPrimitive)) {
+    Type* result = filterType(unionType, isNonPrimitiveType);
+    if (!core::hasFlag(result->flags, TypeFlags::Never)) {
+      return result;
+    }
+  }
+  return unionType;
 }
 
 std::pair<std::string, std::string> Checker::getTypeNamesForErrorDisplay(Type* left, Type* right) {
@@ -452,6 +939,370 @@ std::pair<std::string, std::string> Checker::getTypeNamesForErrorDisplay(Type* l
 
 std::string Checker::getTypeNameForErrorDisplay(Type* t) {
   return typeToStringEx(t, nullptr /*enclosingDeclaration*/, TypeFormatFlags::UseFullyQualifiedType);
+}
+
+bool Checker::isSignatureAssignableTo(Signature* source, Signature* target, bool ignoreReturnTypes) {
+  return compareSignaturesRelated(
+             source, target, ignoreReturnTypes ? SignatureCheckMode::IgnoreReturnTypes : SignatureCheckMode::None,
+             false /*reportErrors*/, {},
+             [this](Type* s, Type* t, bool r) { return compareTypesAssignable(s, t, r); }) != Ternary::False;
+}
+
+Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, SignatureCheckMode checkMode,
+                                          bool reportErrors, const ErrorReporter& errorReporter,
+                                          const TypeComparer& compareTypes) {
+  if (source == target) {
+    return Ternary::True;
+  }
+  if (!(core::hasFlag(checkMode, SignatureCheckMode::StrictTopSignature) && isTopSignature(source)) &&
+      isTopSignature(target)) {
+    return Ternary::True;
+  }
+  if (core::hasFlag(checkMode, SignatureCheckMode::StrictTopSignature) && isTopSignature(source) &&
+      !isTopSignature(target)) {
+    return Ternary::False;
+  }
+  int32_t targetCount = getParameterCount(target);
+  bool sourceHasMoreParameters = false;
+  if (!hasEffectiveRestParameter(target)) {
+    if (core::hasFlag(checkMode, SignatureCheckMode::StrictArity)) {
+      sourceHasMoreParameters = hasEffectiveRestParameter(source) || getParameterCount(source) > targetCount;
+    } else {
+      sourceHasMoreParameters = getMinArgumentCount(source) > targetCount;
+    }
+  }
+  if (sourceHasMoreParameters) {
+    if (reportErrors && !core::hasFlag(checkMode, SignatureCheckMode::StrictArity)) {
+      errorReporter(&diagnostics::Target_signature_provides_too_few_arguments_Expected_0_or_more_but_got_1,
+                    {std::to_string(getMinArgumentCount(source)), std::to_string(targetCount)});
+    }
+    return Ternary::False;
+  }
+  if (!source->typeParameters().empty() && !std::ranges::equal(source->typeParameters(), target->typeParameters())) {
+    recordNotPorted("instantiateSignatureInContextOf");
+  }
+  int32_t sourceCount = getParameterCount(source);
+  auto hasNonArrayRest = [this](Signature* sig) -> bool {
+    if (!signatureHasRestParameter(sig)) {
+      return false;
+    }
+    Type* restType = getTypeOfSymbol(sig->parameters.back());
+    return !isArrayType(restType) && !isTypeAny(restType);
+  };
+  if (hasNonArrayRest(source) || hasNonArrayRest(target)) {
+    recordNotPorted("getNonArrayRestType");
+  }
+  ast::Kind kind = target->declaration != nullptr ? target->declaration->kind : ast::Kind::Unknown;
+  bool strictVariance = !core::hasFlag(checkMode, SignatureCheckMode::Callback) && strictFunctionTypes_ &&
+                        kind != ast::Kind::MethodDeclaration && kind != ast::Kind::MethodSignature &&
+                        kind != ast::Kind::Constructor;
+  Ternary result = Ternary::True;
+  Type* sourceThisType = getThisTypeOfSignature(source);
+  if (sourceThisType != nullptr && sourceThisType != voidType_) {
+    Type* targetThisType = getThisTypeOfSignature(target);
+    if (targetThisType != nullptr) {
+      Ternary related = Ternary::False;
+      if (!strictVariance) {
+        related = compareTypes(sourceThisType, targetThisType, false /*reportErrors*/);
+      }
+      if (related == Ternary::False) {
+        related = compareTypes(targetThisType, sourceThisType, reportErrors);
+      }
+      if (related == Ternary::False) {
+        if (reportErrors) {
+          errorReporter(&diagnostics::The_this_types_of_each_signature_are_incompatible, {});
+        }
+        return Ternary::False;
+      }
+      result &= related;
+    }
+  }
+  int32_t paramCount = std::max(sourceCount, targetCount);
+  for (int32_t i = 0; i < paramCount; ++i) {
+    Type* sourceType = tryGetTypeAtPosition(source, i);
+    Type* targetType = tryGetTypeAtPosition(target, i);
+    if (sourceType != nullptr && targetType != nullptr &&
+        (sourceType != targetType || core::hasFlag(checkMode, SignatureCheckMode::StrictArity))) {
+      Signature* sourceSig = nullptr;
+      Signature* targetSig = nullptr;
+      if (!core::hasFlag(checkMode, SignatureCheckMode::Callback)) {
+        sourceSig = getSingleCallSignature(getNonNullableType(sourceType));
+        targetSig = getSingleCallSignature(getNonNullableType(targetType));
+      }
+      bool callbacks = sourceSig != nullptr && targetSig != nullptr &&
+                       getTypeFacts(sourceType, TypeFacts::IsUndefinedOrNull) ==
+                           getTypeFacts(targetType, TypeFacts::IsUndefinedOrNull);
+      Ternary related = Ternary::False;
+      if (callbacks) {
+        SignatureCheckMode cbMode =
+            (checkMode & SignatureCheckMode::StrictArity) |
+            (strictVariance ? SignatureCheckMode::StrictCallback : SignatureCheckMode::BivariantCallback);
+        related = compareSignaturesRelated(targetSig, sourceSig, cbMode, reportErrors, errorReporter, compareTypes);
+      } else {
+        if (!core::hasFlag(checkMode, SignatureCheckMode::Callback) && !strictVariance) {
+          related = compareTypes(sourceType, targetType, false /*reportErrors*/);
+        }
+        if (related == Ternary::False) {
+          related = compareTypes(targetType, sourceType, reportErrors);
+        }
+      }
+      if (related != Ternary::False && core::hasFlag(checkMode, SignatureCheckMode::StrictArity) &&
+          i >= getMinArgumentCount(source) && i < getMinArgumentCount(target) &&
+          compareTypes(sourceType, targetType, false /*reportErrors*/) != Ternary::False) {
+        related = Ternary::False;
+      }
+      if (related == Ternary::False) {
+        if (reportErrors) {
+          errorReporter(&diagnostics::Types_of_parameters_0_and_1_are_incompatible,
+                        {getParameterNameAtPosition(source, i), getParameterNameAtPosition(target, i)});
+        }
+        return Ternary::False;
+      }
+      result &= related;
+    }
+  }
+  if (!core::hasFlag(checkMode, SignatureCheckMode::IgnoreReturnTypes)) {
+    Type* targetReturnType = getNonCircularReturnTypeOfSignature(target);
+    if (targetReturnType == voidType_ || targetReturnType == anyType_) {
+      return result;
+    }
+    Type* sourceReturnType = getNonCircularReturnTypeOfSignature(source);
+    if ((target->declaration != nullptr && target->declaration->type() != nullptr &&
+         ast::isTypePredicateNode(target->declaration->type())) ||
+        (source->declaration != nullptr && source->declaration->type() != nullptr &&
+         ast::isTypePredicateNode(source->declaration->type()))) {
+      recordNotPorted("getTypePredicateOfSignature");
+    }
+    Ternary related = Ternary::False;
+    if (core::hasFlag(checkMode, SignatureCheckMode::BivariantCallback)) {
+      related = compareTypes(targetReturnType, sourceReturnType, false /*reportErrors*/);
+    }
+    if (related == Ternary::False) {
+      related = compareTypes(sourceReturnType, targetReturnType, reportErrors);
+    }
+    result &= related;
+    if (result == Ternary::False && reportErrors) {
+      const diagnostics::Message* message = nullptr;
+      if (source->parameters.empty() && target->parameters.empty()) {
+        message = core::hasFlag(source->flags, SignatureFlags::Construct)
+                      ? &diagnostics::Construct_signatures_with_no_arguments_have_incompatible_return_types_0_and_1
+                      : &diagnostics::Call_signatures_with_no_arguments_have_incompatible_return_types_0_and_1;
+      } else {
+        message = core::hasFlag(source->flags, SignatureFlags::Construct)
+                      ? &diagnostics::Construct_signature_return_types_0_and_1_are_incompatible
+                      : &diagnostics::Call_signature_return_types_0_and_1_are_incompatible;
+      }
+      errorReporter(message, {typeToString(sourceReturnType), typeToString(targetReturnType)});
+    }
+  }
+  return result;
+}
+
+bool Checker::isTopSignature(Signature* s) {
+  if (s->typeParameters().empty() &&
+      (s->thisParameter() == nullptr || isTypeAny(getTypeOfParameter(s->thisParameter()))) &&
+      s->parameters.size() == 1 && signatureHasRestParameter(s)) {
+    Type* paramType = getTypeOfParameter(s->parameters[0]);
+    Type* restType = paramType;
+    if (isArrayType(paramType)) {
+      auto args = getTypeArguments(paramType);
+      if (!args.empty()) {
+        restType = args[0];
+      }
+    }
+    return core::hasFlag(restType->flags, TypeFlags::Any | TypeFlags::Never) &&
+           core::hasFlag(getReturnTypeOfSignature(s)->flags, TypeFlags::AnyOrUnknown);
+  }
+  return false;
+}
+
+int32_t Checker::getParameterCount(Signature* signature) {
+  int32_t length = static_cast<int32_t>(signature->parameters.size());
+  if (signatureHasRestParameter(signature)) {
+    Type* restType = getTypeOfSymbol(signature->parameters.back());
+    if (isTupleType(restType)) {
+      recordNotPorted("getParameterCount.tuple");
+    }
+  }
+  return length;
+}
+
+int32_t Checker::getMinArgumentCount(Signature* signature) {
+  return getMinArgumentCountEx(signature, MinArgumentCountFlags::None);
+}
+
+int32_t Checker::getMinArgumentCountEx(Signature* signature, MinArgumentCountFlags flags) {
+  bool strongArityForUntypedJS = core::hasFlag(flags, MinArgumentCountFlags::StrongArityForUntypedJS);
+  bool voidIsNonOptional = core::hasFlag(flags, MinArgumentCountFlags::VoidIsNonOptional);
+  if (voidIsNonOptional || signature->resolvedMinArgumentCount == -1) {
+    int32_t minArgumentCount = -1;
+    if (signatureHasRestParameter(signature)) {
+      Type* restType = getTypeOfSymbol(signature->parameters.back());
+      if (isTupleType(restType)) {
+        recordNotPorted("getMinArgumentCountEx.tuple");
+      }
+    }
+    if (minArgumentCount == -1) {
+      if (!strongArityForUntypedJS && core::hasFlag(signature->flags, SignatureFlags::IsUntypedSignatureInJSFile)) {
+        return 0;
+      }
+      minArgumentCount = signature->minArgumentCount;
+    }
+    if (voidIsNonOptional) {
+      return minArgumentCount;
+    }
+    for (int32_t i = minArgumentCount - 1; i >= 0; --i) {
+      Type* t = getTypeAtPosition(signature, i);
+      if (!someType(t, [](Type* m) { return core::hasFlag(m->flags, TypeFlags::Void); })) {
+        break;
+      }
+      minArgumentCount = i;
+    }
+    signature->resolvedMinArgumentCount = minArgumentCount;
+  }
+  return signature->resolvedMinArgumentCount;
+}
+
+bool Checker::hasEffectiveRestParameter(Signature* signature) {
+  if (signatureHasRestParameter(signature)) {
+    Type* restType = getTypeOfSymbol(signature->parameters.back());
+    if (isTupleType(restType)) {
+      recordNotPorted("hasEffectiveRestParameter.tuple");
+    }
+    return true;
+  }
+  return false;
+}
+
+Type* Checker::getTypeAtPosition(Signature* signature, int32_t pos) {
+  Type* t = tryGetTypeAtPosition(signature, pos);
+  return t != nullptr ? t : anyType_;
+}
+
+Type* Checker::tryGetTypeAtPosition(Signature* signature, int32_t pos) {
+  int32_t paramCount =
+      static_cast<int32_t>(signature->parameters.size()) - (signatureHasRestParameter(signature) ? 1 : 0);
+  if (pos < paramCount) {
+    return getTypeOfParameter(signature->parameters[static_cast<size_t>(pos)]);
+  }
+  if (signatureHasRestParameter(signature)) {
+    Type* restType = getTypeOfSymbol(signature->parameters[static_cast<size_t>(paramCount)]);
+    if (isTupleType(restType)) {
+      recordNotPorted("tryGetTypeAtPosition.tuple");
+      return anyType_;
+    }
+    if (isArrayType(restType)) {
+      auto args = getTypeArguments(restType);
+      return !args.empty() ? args[0] : anyType_;
+    }
+    int32_t index = pos - paramCount;
+    Type* res = getIndexedAccessTypeOrUndefined(
+        restType, getNumberLiteralType(jsnum::Number(static_cast<double>(index))), AccessFlags::None, nullptr, nullptr);
+    return res != nullptr ? res : errorType_;
+  }
+  return nullptr;
+}
+
+Type* Checker::getThisTypeOfSignature(Signature* signature) {
+  if (signature->thisParameter() != nullptr) {
+    return getTypeOfSymbol(signature->thisParameter());
+  }
+  return nullptr;
+}
+
+std::string Checker::getParameterNameAtPosition(Signature* signature, int32_t pos) {
+  int32_t paramCount =
+      static_cast<int32_t>(signature->parameters.size()) - (signatureHasRestParameter(signature) ? 1 : 0);
+  if (pos < paramCount) {
+    return std::string(signature->parameters[static_cast<size_t>(pos)]->name());
+  }
+  ast::Symbol* restParameter = signature->parameters[static_cast<size_t>(paramCount)];
+  Type* restType = getTypeOfSymbol(restParameter);
+  if (isTupleType(restType)) {
+    recordNotPorted("getParameterNameAtPosition.tuple");
+  }
+  return std::string(restParameter->name());
+}
+
+bool Checker::isResolvingReturnTypeOfSignature(Signature* signature) {
+  if (signature->extra != nullptr && signature->extra->composite != nullptr) {
+    for (Signature* s : signature->extra->composite->signatures) {
+      if (isResolvingReturnTypeOfSignature(s)) {
+        return true;
+      }
+    }
+  }
+  return signature->resolvedReturnType == nullptr &&
+         findResolutionCycleStartIndex(signature, TypeSystemPropertyName::ResolvedReturnType) >= 0;
+}
+
+Ternary Checker::compareSignaturesIdentical(Signature* source, Signature* target, bool partialMatch,
+                                            bool ignoreThisTypes, bool ignoreReturnTypes,
+                                            const SimpleTypeComparer& compareTypes) {
+  if (source == target) {
+    return Ternary::True;
+  }
+  if (!isMatchingSignature(source, target, partialMatch)) {
+    return Ternary::False;
+  }
+  if (source->typeParameters().size() != target->typeParameters().size()) {
+    return Ternary::False;
+  }
+  if (!target->typeParameters().empty()) {
+    recordNotPorted("compareSignaturesIdentical.generic");
+    return Ternary::False;
+  }
+  Ternary result = Ternary::True;
+  if (!ignoreThisTypes) {
+    Type* sourceThisType = getThisTypeOfSignature(source);
+    if (sourceThisType != nullptr) {
+      Type* targetThisType = getThisTypeOfSignature(target);
+      if (targetThisType != nullptr) {
+        Ternary related = compareTypes(sourceThisType, targetThisType);
+        if (related == Ternary::False) {
+          return Ternary::False;
+        }
+        result &= related;
+      }
+    }
+  }
+  int32_t targetCount = getParameterCount(target);
+  for (int32_t i = 0; i < targetCount; ++i) {
+    Type* s = getTypeAtPosition(source, i);
+    Type* t = getTypeAtPosition(target, i);
+    Ternary related = compareTypes(t, s);
+    if (related == Ternary::False) {
+      return Ternary::False;
+    }
+    result &= related;
+  }
+  if (!ignoreReturnTypes) {
+    if ((source->declaration != nullptr && source->declaration->type() != nullptr &&
+         ast::isTypePredicateNode(source->declaration->type())) ||
+        (target->declaration != nullptr && target->declaration->type() != nullptr &&
+         ast::isTypePredicateNode(target->declaration->type()))) {
+      recordNotPorted("compareTypePredicatesIdentical");
+    }
+    result &= compareTypes(getReturnTypeOfSignature(source), getReturnTypeOfSignature(target));
+  }
+  return result;
+}
+
+bool Checker::isMatchingSignature(Signature* source, Signature* target, bool partialMatch) {
+  int32_t sourceParameterCount = getParameterCount(source);
+  int32_t targetParameterCount = getParameterCount(target);
+  int32_t sourceMinArgumentCount = getMinArgumentCount(source);
+  int32_t targetMinArgumentCount = getMinArgumentCount(target);
+  bool sourceHasRestParameter = hasEffectiveRestParameter(source);
+  bool targetHasRestParameter = hasEffectiveRestParameter(target);
+  if (sourceParameterCount == targetParameterCount && sourceMinArgumentCount == targetMinArgumentCount &&
+      sourceHasRestParameter == targetHasRestParameter) {
+    return true;
+  }
+  if (partialMatch && sourceMinArgumentCount <= targetMinArgumentCount) {
+    return true;
+  }
+  return false;
 }
 
 bool Checker::typeCouldHaveTopLevelSingletonTypes(Type* t) {
@@ -470,6 +1321,132 @@ bool Checker::typeCouldHaveTopLevelSingletonTypes(Type* t) {
     recordNotPorted("typeCouldHaveTopLevelSingletonTypes.instantiable");
   }
   return isUnitType(t) || core::hasFlag(t->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping);
+}
+
+bool Checker::containsMissingType(Type* t) {
+  return t == missingType_ || (core::hasFlag(t->flags, TypeFlags::Union) && t->types()[0] == missingType_);
+}
+
+std::vector<ast::Symbol*> Checker::getExactOptionalUnassignableProperties(Type* source, Type* target) {
+  if (isTupleType(source) && isTupleType(target)) {
+    return {};
+  }
+  std::vector<ast::Symbol*> out;
+  for (ast::Symbol* targetProp : getPropertiesOfType(target)) {
+    Type* targetType = getTypeOfSymbol(targetProp);
+    if (containsMissingType(targetType) &&
+        isExactOptionalPropertyMismatch(getTypeOfPropertyOfType(source, targetProp->name()), targetType)) {
+      out.push_back(targetProp);
+    }
+  }
+  return out;
+}
+
+bool Checker::isExactOptionalPropertyMismatch(Type* source, Type* target) {
+  return source != nullptr && target != nullptr && maybeTypeOfKind(source, TypeFlags::Undefined) &&
+         containsMissingType(target);
+}
+
+std::string Checker::getPropertyNameFromIndex(Type* indexType, ast::Node* accessNode) {
+  if (isTypeUsableAsPropertyName(indexType)) {
+    return getPropertyNameFromType(indexType);
+  }
+  if (accessNode != nullptr) {
+    if (auto propName = getEffectivePropertyNameForPropertyNameNode(accessNode); propName.has_value()) {
+      return *propName;
+    }
+  }
+  return std::string(ast::internalSymbolNameMissing);
+}
+
+Type* Checker::getTypeOfPropertyInTypes(std::span<Type* const> types, std::string_view name) {
+  std::vector<Type*> propTypes;
+  propTypes.reserve(types.size());
+  for (Type* t : types) {
+    propTypes.push_back(getTypeOfPropertyInType(t, name));
+  }
+  return getUnionType(propTypes);
+}
+
+Type* Checker::getTypeOfPropertyInType(Type* t, std::string_view name) {
+  t = getApparentType(t);
+  ast::Symbol* prop = nullptr;
+  if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
+    recordNotPorted("getPropertyOfUnionOrIntersectionType");
+  } else {
+    prop = getPropertyOfObjectType(t, name);
+  }
+  if (prop != nullptr) {
+    return getTypeOfSymbol(prop);
+  }
+  IndexInfo* indexInfo = getApplicableIndexInfoForName(t, name);
+  if (indexInfo != nullptr) {
+    return indexInfo->valueType;
+  }
+  return undefinedType_;
+}
+
+bool Checker::isTypeSubsetOf(Type* source, Type* target) {
+  return source == target || core::hasFlag(source->flags, TypeFlags::Never) ||
+         (core::hasFlag(target->flags, TypeFlags::Union) && isTypeSubsetOfUnion(source, target));
+}
+
+bool Checker::isTypeSubsetOfUnion(Type* source, Type* target) {
+  if (core::hasFlag(source->flags, TypeFlags::Union)) {
+    auto sourceTypes = source->types();
+    auto targetTypes = target->types();
+    if (sourceTypes.size() > targetTypes.size()) {
+      return false;
+    }
+    size_t targetWidth = std::bit_width(targetTypes.size());
+    if (sourceTypes.size() * targetWidth * 8 >= targetTypes.size()) {
+      for (Type* t : sourceTypes) {
+        auto it = std::find(targetTypes.begin(), targetTypes.end(), t);
+        if (it == targetTypes.end()) {
+          return false;
+        }
+        targetTypes = targetTypes.subspan(static_cast<size_t>(it - targetTypes.begin()) + 1);
+      }
+      return true;
+    }
+    for (Type* t : sourceTypes) {
+      auto it = std::lower_bound(targetTypes.begin(), targetTypes.end(), t,
+                                 [this](Type* a, Type* b) { return compareTypes(a, b) < 0; });
+      if (it == targetTypes.end() || *it != t) {
+        return false;
+      }
+      targetTypes = targetTypes.subspan(static_cast<size_t>(it - targetTypes.begin()) + 1);
+    }
+    return true;
+  }
+  if (core::hasFlag(source->flags, TypeFlags::EnumLike)) {
+    recordNotPorted("getBaseTypeOfEnumLikeType");
+  }
+  return containsType(target->types(), source);
+}
+
+bool Checker::isObjectTypeWithInferableIndex(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    for (Type* m : t->types()) {
+      if (!isObjectTypeWithInferableIndex(m)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (t->symbol != nullptr &&
+      core::hasFlag(t->symbol->flags(), ast::SymbolFlags::ObjectLiteral | ast::SymbolFlags::TypeLiteral |
+                                            ast::SymbolFlags::Enum | ast::SymbolFlags::ValueModule) &&
+      !core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Class) && !typeHasCallOrConstructSignatures(t)) {
+    return true;
+  }
+  if (core::hasFlag(t->objectFlags, ObjectFlags::JSLiteral | ObjectFlags::ObjectRestType)) {
+    return true;
+  }
+  if (core::hasFlag(t->objectFlags, ObjectFlags::ReverseMapped)) {
+    return isObjectTypeWithInferableIndex(t->asReverseMappedType()->source);
+  }
+  return false;
 }
 
 Relater* Checker::getRelater() {
@@ -552,18 +1529,42 @@ Ternary Relater::isRelatedToEx(Type* originalSource, Type* originalTarget, Recur
   }
   if (core::hasFlag(source->flags, TypeFlags::StructuredOrInstantiable) ||
       core::hasFlag(target->flags, TypeFlags::StructuredOrInstantiable)) {
-    if (!core::hasFlag(intersectionState, IntersectionState::Target) && isObjectLiteralType(source) &&
-        core::hasFlag(source->objectFlags, ObjectFlags::FreshLiteral)) {
-      c_->recordNotPorted("hasExcessProperties");
+    bool isPerformingExcessPropertyChecks = !core::hasFlag(intersectionState, IntersectionState::Target) &&
+                                            isObjectLiteralType(source) &&
+                                            core::hasFlag(source->objectFlags, ObjectFlags::FreshLiteral);
+    if (isPerformingExcessPropertyChecks) {
+      if (hasExcessProperties(source, target, reportErrors)) {
+        if (reportErrors) {
+          reportRelationError(headMessage, source, originalTarget->alias != nullptr ? originalTarget : target);
+        }
+        return Ternary::False;
+      }
     }
-    bool targetIsCanonicalEmptyObject =
-        target == c_->emptyObjectType_ || target == c_->emptyTypeLiteralType_ || target == c_->unknownEmptyObjectType_;
-    if ((relation_ != &c_->comparableRelation_ || isUnitType(source)) &&
+    bool isPerformingCommonPropertyChecks =
+        (relation_ != &c_->comparableRelation_ || isUnitType(source)) &&
         !core::hasFlag(intersectionState, IntersectionState::Target) &&
         core::hasFlag(source->flags, TypeFlags::Primitive | TypeFlags::Object | TypeFlags::Intersection) &&
         source != c_->globalObjectType_ && core::hasFlag(target->flags, TypeFlags::Object | TypeFlags::Intersection) &&
-        !targetIsCanonicalEmptyObject) {
-      c_->recordNotPorted("isWeakType");
+        c_->isWeakType(target) &&
+        (!c_->getPropertiesOfType(source).empty() || c_->typeHasCallOrConstructSignatures(source));
+    bool isComparingJsxAttributes = core::hasFlag(source->objectFlags, ObjectFlags::JsxAttributes);
+    if (isPerformingCommonPropertyChecks && !c_->hasCommonProperties(source, target, isComparingJsxAttributes)) {
+      if (reportErrors) {
+        std::string sourceString = c_->typeToString(originalSource->alias != nullptr ? originalSource : source);
+        std::string targetString = c_->typeToString(originalTarget->alias != nullptr ? originalTarget : target);
+        auto calls = c_->getSignaturesOfType(source, SignatureKind::Call);
+        auto constructs = c_->getSignaturesOfType(source, SignatureKind::Construct);
+        if ((!calls.empty() && isRelatedTo(c_->getReturnTypeOfSignature(calls[0]), target, RecursionFlags::Source,
+                                           false) != Ternary::False) ||
+            (!constructs.empty() && isRelatedTo(c_->getReturnTypeOfSignature(constructs[0]), target,
+                                                RecursionFlags::Source, false) != Ternary::False)) {
+          reportError(&diagnostics::Value_of_type_0_has_no_properties_in_common_with_type_1_Did_you_mean_to_call_it,
+                      {sourceString, targetString});
+        } else {
+          reportError(&diagnostics::Type_0_has_no_properties_in_common_with_type_1, {sourceString, targetString});
+        }
+      }
+      return Ternary::False;
     }
     bool skipCaching = (core::hasFlag(source->flags, TypeFlags::Union) && source->types().size() < 4 &&
                         !core::hasFlag(target->flags, TypeFlags::Union)) ||
@@ -580,6 +1581,87 @@ Ternary Relater::isRelatedToEx(Type* originalSource, Type* originalTarget, Recur
     reportErrorResults(originalSource, originalTarget, source, target, headMessage);
   }
   return Ternary::False;
+}
+
+bool Relater::hasExcessProperties(Type* source, Type* target, bool reportErrors) {
+  if (!isExcessPropertyCheckTarget(target) ||
+      (!c_->noImplicitAny_ && core::hasFlag(target->objectFlags, ObjectFlags::JSLiteral))) {
+    return false;
+  }
+  bool isComparingJsxAttributes = core::hasFlag(source->objectFlags, ObjectFlags::JsxAttributes);
+  if ((relation_ == &c_->assignableRelation_ || relation_ == &c_->comparableRelation_) &&
+      (c_->isTypeSubsetOf(c_->globalObjectType_, target) ||
+       (!isComparingJsxAttributes && c_->isEmptyObjectType(target)))) {
+    return false;
+  }
+  Type* reducedTarget = target;
+  bool hasCheckTypes = false;
+  Type* singleSlot = nullptr;
+  std::span<Type* const> checkTypes;
+  if (core::hasFlag(target->flags, TypeFlags::Union)) {
+    int objCount = 0;
+    for (Type* m : target->types()) {
+      if (core::hasFlag(m->flags, TypeFlags::Object | TypeFlags::Intersection)) {
+        ++objCount;
+      }
+    }
+    if (objCount > 1) {
+      c_->recordNotPorted("findMatchingDiscriminantType");
+    }
+    reducedTarget = c_->filterPrimitivesIfContainsNonPrimitive(target);
+    checkTypes = reducedTarget->distributed(singleSlot);
+    hasCheckTypes = true;
+  }
+  for (ast::Symbol* prop : c_->getPropertiesOfType(source)) {
+    if (shouldCheckAsExcessProperty(prop, source->symbol) && !isIgnoredJsxProperty(source, prop)) {
+      if (!c_->isKnownProperty(reducedTarget, prop->name(), isComparingJsxAttributes)) {
+        if (reportErrors) {
+          Type* errorTarget = c_->filterType(reducedTarget, isExcessPropertyCheckTarget);
+          TSPP_ASSERT(errorNode_ != nullptr, "No errorNode in hasExcessProperties");
+          if (ast::isJsxAttributes(errorNode_) || ast::isJsxOpeningLikeElement(errorNode_) ||
+              (errorNode_->parent != nullptr && ast::isJsxOpeningLikeElement(errorNode_->parent))) {
+            c_->recordNotPorted("hasExcessProperties.jsx");
+          } else {
+            ast::Node* objectLiteralDeclaration = (source->symbol != nullptr && !source->symbol->declarations().empty())
+                                                      ? source->symbol->declarations()[0]
+                                                      : nullptr;
+            std::string suggestion;
+            if (prop->valueDeclaration() != nullptr && ast::isObjectLiteralElement(prop->valueDeclaration()) &&
+                objectLiteralDeclaration != nullptr &&
+                ast::findAncestor(prop->valueDeclaration(),
+                                  [objectLiteralDeclaration](ast::Node* d) { return d == objectLiteralDeclaration; }) !=
+                    nullptr &&
+                ast::getSourceFileOfNode(objectLiteralDeclaration) == ast::getSourceFileOfNode(errorNode_)) {
+              ast::Node* name = prop->valueDeclaration()->name();
+              errorNode_ = name;
+              if (name != nullptr && ast::isIdentifier(name)) {
+                suggestion = c_->getSuggestionForNonexistentProperty(name->text(), errorTarget);
+              }
+            }
+            if (!suggestion.empty()) {
+              reportError(
+                  &diagnostics::
+                      Object_literal_may_only_specify_known_properties_but_0_does_not_exist_in_type_1_Did_you_mean_to_write_2,
+                  {c_->symbolToString(prop), c_->typeToString(errorTarget), suggestion});
+            } else {
+              reportError(&diagnostics::Object_literal_may_only_specify_known_properties_and_0_does_not_exist_in_type_1,
+                          {c_->symbolToString(prop), c_->typeToString(errorTarget)});
+            }
+          }
+        }
+        return true;
+      }
+      if (hasCheckTypes &&
+          isRelatedTo(c_->getTypeOfSymbol(prop), c_->getTypeOfPropertyInTypes(checkTypes, prop->name()),
+                      RecursionFlags::Both, reportErrors) == Ternary::False) {
+        if (reportErrors) {
+          reportError(&diagnostics::Types_of_property_0_are_incompatible, {c_->symbolToString(prop)});
+        }
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 Ternary Relater::unionOrIntersectionRelatedTo(Type* source, Type* target, bool reportErrors,
@@ -610,10 +1692,7 @@ Ternary Relater::unionOrIntersectionRelatedTo(Type* source, Type* target, bool r
                                  intersectionState);
   }
   if (core::hasFlag(target->flags, TypeFlags::Union)) {
-    if (core::hasFlag(source->objectFlags, ObjectFlags::FreshLiteral) && isObjectLiteralType(source)) {
-      c_->recordNotPorted("getRegularTypeOfObjectLiteral");
-    }
-    return typeRelatedToSomeType(source, target,
+    return typeRelatedToSomeType(c_->getRegularTypeOfObjectLiteral(source), target,
                                  reportErrors && !core::hasFlag(source->flags, TypeFlags::Primitive) &&
                                      !core::hasFlag(target->flags, TypeFlags::Primitive),
                                  intersectionState);
@@ -725,12 +1804,52 @@ Ternary Relater::typeRelatedToSomeType(Type* source, Type* target, bool reportEr
     }
   }
   if (reportErrors) {
-    if (core::hasFlag(source->flags, TypeFlags::Object)) {
+    if (core::hasFlag(source->flags, TypeFlags::Object) && core::hasFlag(target->flags, TypeFlags::Union)) {
+      int objCount = 0;
+      Type* singleObj = nullptr;
       for (Type* t : targetTypes) {
-        if (core::hasFlag(t->flags, TypeFlags::Object)) {
-          c_->recordNotPorted("getBestMatchingType");
-          break;
+        if (core::hasFlag(t->flags, TypeFlags::Object | TypeFlags::Intersection)) {
+          singleObj = t;
+          ++objCount;
         }
+      }
+      if (objCount == 1 && singleObj != nullptr && core::hasFlag(singleObj->flags, TypeFlags::Object)) {
+        Type* bestMatch = nullptr;
+        // findMatchingTypeReferenceOrTypeAliasReference
+        ObjectFlags overlap = source->objectFlags & singleObj->objectFlags;
+        if (core::hasFlag(overlap, ObjectFlags::Reference) && source->target() == singleObj->target()) {
+          bestMatch = singleObj;
+        } else if (core::hasFlag(overlap, ObjectFlags::Anonymous) && source->alias != nullptr &&
+                   singleObj->alias != nullptr && source->alias->symbol == singleObj->alias->symbol) {
+          bestMatch = singleObj;
+        }
+        // findBestTypeForInvokable
+        if (bestMatch == nullptr && !c_->getSignaturesOfType(source, SignatureKind::Call).empty() &&
+            !c_->getSignaturesOfType(singleObj, SignatureKind::Call).empty()) {
+          bestMatch = singleObj;
+        }
+        if (bestMatch == nullptr && !c_->getSignaturesOfType(source, SignatureKind::Construct).empty() &&
+            !c_->getSignaturesOfType(singleObj, SignatureKind::Construct).empty()) {
+          bestMatch = singleObj;
+        }
+        // findMostOverlappyType (non-generic object property overlap)
+        if (bestMatch == nullptr) {
+          if (!c_->getIndexInfosOfType(source).empty() || !c_->getIndexInfosOfType(singleObj).empty()) {
+            c_->recordNotPorted("getBestMatchingType");
+          } else {
+            for (ast::Symbol* prop : c_->getPropertiesOfType(source)) {
+              if (c_->getPropertyOfObjectType(singleObj, prop->name()) != nullptr) {
+                bestMatch = singleObj;
+                break;
+              }
+            }
+          }
+        }
+        if (bestMatch != nullptr) {
+          isRelatedToEx(source, bestMatch, RecursionFlags::Target, true /*reportErrors*/, nullptr, intersectionState);
+        }
+      } else if (objCount > 1) {
+        c_->recordNotPorted("getBestMatchingType");
       }
     }
   }
@@ -841,6 +1960,32 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
 
 Ternary Relater::structuredTypeRelatedTo(Type* source, Type* target, bool reportErrors,
                                          IntersectionState intersectionState) {
+  RelaterErrorState saveErrorState = getErrorState();
+  Ternary result = structuredTypeRelatedToWorker(source, target, reportErrors, intersectionState);
+  if (relation_ != &c_->identityRelation_) {
+    if (result == Ternary::False &&
+        (core::hasFlag(source->flags, TypeFlags::Intersection) ||
+         (core::hasFlag(source->flags, TypeFlags::TypeParameter) && core::hasFlag(target->flags, TypeFlags::Union)))) {
+      c_->recordNotPorted("getEffectiveConstraintOfIntersection");
+    }
+    if (result != Ternary::False && !core::hasFlag(intersectionState, IntersectionState::Target) &&
+        core::hasFlag(target->flags, TypeFlags::Intersection) &&
+        core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection)) {
+      c_->recordNotPorted("structuredTypeRelatedTo.targetIntersection");
+    } else if (result != Ternary::False && core::hasFlag(source->flags, TypeFlags::Intersection) &&
+               core::hasFlag(target->flags, TypeFlags::Object)) {
+      c_->recordNotPorted("structuredTypeRelatedTo.sourceIntersection");
+    }
+  }
+  if (result != Ternary::False) {
+    restoreErrorState(saveErrorState);
+  }
+  return result;
+}
+
+Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool reportErrors,
+                                               IntersectionState intersectionState) {
+  RelaterErrorState saveErrorState = getErrorState();
   if (relation_ == &c_->identityRelation_) {
     if (core::hasFlag(source->flags, TypeFlags::UnionOrIntersection)) {
       Ternary result = eachTypeRelatedToSomeType(source, target);
@@ -865,52 +2010,535 @@ Ternary Relater::structuredTypeRelatedTo(Type* source, Type* target, bool report
       return Ternary::False;
     }
     if (!core::hasFlag(source->flags, TypeFlags::Object)) {
-      c_->recordNotPorted("structuredTypeRelatedTo.identity");
+      if (core::hasFlag(source->flags, TypeFlags::Index | TypeFlags::IndexedAccess | TypeFlags::Conditional |
+                                           TypeFlags::Substitution | TypeFlags::StringMapping)) {
+        c_->recordNotPorted("structuredTypeRelatedTo.identity");
+      }
       return Ternary::False;
     }
-    bool sourceIsCanonicalEmptyObject =
-        source == c_->emptyObjectType_ || source == c_->emptyTypeLiteralType_ || source == c_->unknownEmptyObjectType_;
-    bool targetIsCanonicalEmptyObject =
-        target == c_->emptyObjectType_ || target == c_->emptyTypeLiteralType_ || target == c_->unknownEmptyObjectType_;
-    if (sourceIsCanonicalEmptyObject && targetIsCanonicalEmptyObject) {
-      return Ternary::True;
-    }
-    c_->recordNotPorted("structuredTypeRelatedTo.object");
-    return Ternary::False;
-  }
-
-  if (core::hasFlag(source->flags, TypeFlags::UnionOrIntersection) ||
-      core::hasFlag(target->flags, TypeFlags::UnionOrIntersection)) {
+  } else if (core::hasFlag(source->flags, TypeFlags::UnionOrIntersection) ||
+             core::hasFlag(target->flags, TypeFlags::UnionOrIntersection)) {
     Ternary result = unionOrIntersectionRelatedTo(source, target, reportErrors, intersectionState);
     if (result != Ternary::False) {
       return result;
     }
-    bool sourceIsCanonicalEmptyObject =
-        source == c_->emptyObjectType_ || source == c_->emptyTypeLiteralType_ || source == c_->unknownEmptyObjectType_;
-    bool needsStructuralFallback =
-        core::hasFlag(source->flags, TypeFlags::Instantiable) ||
-        (core::hasFlag(source->flags, TypeFlags::Object) && !sourceIsCanonicalEmptyObject &&
-         core::hasFlag(target->flags, TypeFlags::Union)) ||
-        (core::hasFlag(source->flags, TypeFlags::Intersection) &&
-         core::hasFlag(target->flags, TypeFlags::Object | TypeFlags::Union | TypeFlags::Instantiable));
-    if (!needsStructuralFallback) {
+    if (!(core::hasFlag(source->flags, TypeFlags::Instantiable) ||
+          (core::hasFlag(source->flags, TypeFlags::Object) && core::hasFlag(target->flags, TypeFlags::Union)) ||
+          (core::hasFlag(source->flags, TypeFlags::Intersection) &&
+           core::hasFlag(target->flags, TypeFlags::Object | TypeFlags::Union | TypeFlags::Instantiable)))) {
       return Ternary::False;
     }
   }
 
-  if (target == c_->emptyObjectType_ || target == c_->emptyTypeLiteralType_ || target == c_->unknownEmptyObjectType_) {
-    if (core::hasFlag(source->flags, TypeFlags::StringLike | TypeFlags::NumberLike | TypeFlags::BigIntLike |
-                                         TypeFlags::BooleanLike | TypeFlags::ESSymbolLike | TypeFlags::NonPrimitive |
-                                         TypeFlags::Object)) {
-      return Ternary::True;
+  if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Conditional) && source->alias != nullptr &&
+      !source->alias->typeArguments.empty() && target->alias != nullptr &&
+      source->alias->symbol == target->alias->symbol) {
+    c_->recordNotPorted("structuredTypeRelatedTo.aliasVariance");
+  }
+  if (core::hasFlag(target->flags, TypeFlags::Instantiable) || core::hasFlag(source->flags, TypeFlags::Instantiable) ||
+      core::hasFlag(target->objectFlags, ObjectFlags::Mapped) ||
+      core::hasFlag(source->objectFlags, ObjectFlags::Mapped) || isTupleType(source) || isTupleType(target)) {
+    c_->recordNotPorted("structuredTypeRelatedTo.genericOrTuple");
+    return Ternary::False;
+  }
+
+  bool sourceIsPrimitive = core::hasFlag(source->flags, TypeFlags::Primitive);
+  if (relation_ != &c_->identityRelation_) {
+    source = c_->getApparentType(source);
+  }
+
+  if (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
+      core::hasFlag(target->objectFlags, ObjectFlags::Reference) && source->target() == target->target() &&
+      !c_->getTypeArguments(source).empty()) {
+    c_->recordNotPorted("structuredTypeRelatedTo.genericReference");
+  }
+  if (c_->isArrayType(target) && c_->isArrayType(source)) {
+    if (relation_ != &c_->identityRelation_) {
+      auto sArgs = c_->getTypeArguments(source);
+      auto tArgs = c_->getTypeArguments(target);
+      Type* sElem = !sArgs.empty() ? sArgs[0] : c_->anyType_;
+      Type* tElem = !tArgs.empty() ? tArgs[0] : c_->anyType_;
+      return isRelatedTo(sElem, tElem, RecursionFlags::Both, reportErrors);
     }
-    if (core::hasFlag(source->flags, TypeFlags::Nullable | TypeFlags::Void | TypeFlags::Unknown)) {
+    return Ternary::False;
+  }
+  if ((relation_ == &c_->subtypeRelation_ || relation_ == &c_->strictSubtypeRelation_) &&
+      c_->isEmptyObjectType(target) && core::hasFlag(target->objectFlags, ObjectFlags::FreshLiteral) &&
+      !c_->isEmptyObjectType(source)) {
+    return Ternary::False;
+  }
+
+  if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection) &&
+      core::hasFlag(target->flags, TypeFlags::Object)) {
+    if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
+      c_->recordNotPorted("structuredTypeRelatedTo.intersectionSource");
       return Ternary::False;
+    }
+    bool reportStructuralErrors = reportErrors && errorChain_ == saveErrorState.errorChain && !sourceIsPrimitive;
+    Ternary result =
+        propertiesRelatedTo(source, target, reportStructuralErrors, false /*optionalsOnly*/, intersectionState);
+    if (result != Ternary::False) {
+      result &= signaturesRelatedTo(source, target, SignatureKind::Call, reportStructuralErrors, intersectionState);
+      if (result != Ternary::False) {
+        result &=
+            signaturesRelatedTo(source, target, SignatureKind::Construct, reportStructuralErrors, intersectionState);
+        if (result != Ternary::False) {
+          result &=
+              indexSignaturesRelatedTo(source, target, sourceIsPrimitive, reportStructuralErrors, intersectionState);
+        }
+      }
+    }
+    if (result != Ternary::False) {
+      return result;
     }
   }
 
-  c_->recordNotPorted("structuredTypeRelatedTo");
+  if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection) &&
+      core::hasFlag(target->flags, TypeFlags::Union)) {
+    Type* objectOnlyTarget =
+        c_->extractTypesOfKind(target, TypeFlags::Object | TypeFlags::Intersection | TypeFlags::Substitution);
+    if (core::hasFlag(objectOnlyTarget->flags, TypeFlags::Union)) {
+      c_->recordNotPorted("typeRelatedToDiscriminatedType");
+    }
+  }
   return Ternary::False;
+}
+
+Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErrors, bool optionalsOnly,
+                                     IntersectionState intersectionState) {
+  if (relation_ == &c_->identityRelation_) {
+    return propertiesIdenticalTo(source, target);
+  }
+  if (isTupleType(target)) {
+    c_->recordNotPorted("propertiesRelatedTo.tuple");
+    return Ternary::False;
+  }
+  Ternary result = Ternary::True;
+  bool requireOptionalProperties = (relation_ == &c_->subtypeRelation_ || relation_ == &c_->strictSubtypeRelation_) &&
+                                   !isObjectLiteralType(source) && !isTupleType(source);
+  ast::Symbol* unmatchedProperty =
+      c_->getUnmatchedProperty(source, target, requireOptionalProperties, false /*matchDiscriminantProperties*/);
+  if (unmatchedProperty != nullptr) {
+    if (reportErrors && c_->shouldReportUnmatchedPropertyError(source, target)) {
+      reportUnmatchedProperty(source, target, unmatchedProperty, requireOptionalProperties);
+    }
+    return Ternary::False;
+  }
+  if (isObjectLiteralType(target)) {
+    for (ast::Symbol* sourceProp : c_->getPropertiesOfType(source)) {
+      if (c_->getPropertyOfObjectType(target, sourceProp->name()) == nullptr) {
+        if (reportErrors) {
+          reportError(&diagnostics::Property_0_does_not_exist_on_type_1,
+                      {c_->symbolToString(sourceProp), c_->typeToString(target)});
+        }
+        return Ternary::False;
+      }
+    }
+  }
+  auto properties = c_->getPropertiesOfType(target);
+  auto getSourcePropType = [this](ast::Symbol* sym) { return c_->getNonMissingTypeOfSymbol(sym); };
+  for (ast::Symbol* targetProp : properties) {
+    std::string_view name = targetProp->name();
+    if (!core::hasFlag(targetProp->flags(), ast::SymbolFlags::Prototype) &&
+        (!optionalsOnly || core::hasFlag(targetProp->flags(), ast::SymbolFlags::Optional))) {
+      ast::Symbol* sourceProp = c_->getPropertyOfType(source, name);
+      if (sourceProp != nullptr && sourceProp != targetProp) {
+        Ternary related = propertyRelatedTo(source, target, sourceProp, targetProp, getSourcePropType, reportErrors,
+                                            intersectionState, relation_ == &c_->comparableRelation_);
+        if (related == Ternary::False) {
+          return Ternary::False;
+        }
+        result &= related;
+      }
+    }
+  }
+  return result;
+}
+
+Ternary Relater::propertyRelatedTo(Type* source, Type* target, ast::Symbol* sourceProp, ast::Symbol* targetProp,
+                                   const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty, bool reportErrors,
+                                   IntersectionState intersectionState, bool skipOptional) {
+  ast::ModifierFlags sourcePropFlags = getDeclarationModifierFlagsFromSymbol(sourceProp);
+  ast::ModifierFlags targetPropFlags = getDeclarationModifierFlagsFromSymbol(targetProp);
+  if (core::hasFlag(sourcePropFlags, ast::ModifierFlags::Private) ||
+      core::hasFlag(targetPropFlags, ast::ModifierFlags::Private)) {
+    if (sourceProp->valueDeclaration() != targetProp->valueDeclaration()) {
+      if (reportErrors) {
+        if (core::hasFlag(sourcePropFlags, ast::ModifierFlags::Private) &&
+            core::hasFlag(targetPropFlags, ast::ModifierFlags::Private)) {
+          reportError(&diagnostics::Types_have_separate_declarations_of_a_private_property_0,
+                      {c_->symbolToString(targetProp)});
+        } else {
+          Type* privType = core::hasFlag(sourcePropFlags, ast::ModifierFlags::Private) ? source : target;
+          Type* nonPrivType = core::hasFlag(sourcePropFlags, ast::ModifierFlags::Private) ? target : source;
+          reportError(&diagnostics::Property_0_is_private_in_type_1_but_not_in_type_2,
+                      {c_->symbolToString(targetProp), c_->typeToString(privType), c_->typeToString(nonPrivType)});
+        }
+      }
+      return Ternary::False;
+    }
+  } else if (core::hasFlag(targetPropFlags, ast::ModifierFlags::Protected)) {
+    c_->recordNotPorted("isValidOverrideOf");
+    return Ternary::False;
+  } else if (core::hasFlag(sourcePropFlags, ast::ModifierFlags::Protected)) {
+    if (reportErrors) {
+      reportError(&diagnostics::Property_0_is_protected_in_type_1_but_public_in_type_2,
+                  {c_->symbolToString(targetProp), c_->typeToString(source), c_->typeToString(target)});
+    }
+    return Ternary::False;
+  }
+
+  if (relation_ == &c_->strictSubtypeRelation_ && c_->isReadonlySymbol(sourceProp) &&
+      !c_->isReadonlySymbol(targetProp)) {
+    return Ternary::False;
+  }
+  Ternary related =
+      isPropertySymbolTypeRelated(sourceProp, targetProp, getTypeOfSourceProperty, reportErrors, intersectionState);
+  if (related == Ternary::False) {
+    if (reportErrors) {
+      reportError(&diagnostics::Types_of_property_0_are_incompatible, {c_->symbolToString(targetProp)});
+    }
+    return Ternary::False;
+  }
+  if (!skipOptional && core::hasFlag(sourceProp->flags(), ast::SymbolFlags::Optional) &&
+      core::hasFlag(targetProp->flags(), ast::SymbolFlags::ClassMember) &&
+      !core::hasFlag(targetProp->flags(), ast::SymbolFlags::Optional)) {
+    if (reportErrors) {
+      reportError(&diagnostics::Property_0_is_optional_in_type_1_but_required_in_type_2,
+                  {c_->symbolToString(targetProp), c_->typeToString(source), c_->typeToString(target)});
+    }
+    return Ternary::False;
+  }
+  return related;
+}
+
+Ternary Relater::isPropertySymbolTypeRelated(ast::Symbol* sourceProp, ast::Symbol* targetProp,
+                                             const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty,
+                                             bool reportErrors, IntersectionState intersectionState) {
+  bool targetIsOptional = c_->strictNullChecks_ && core::hasFlag(targetProp->checkFlags(), ast::CheckFlags::Partial);
+  Type* effectiveTarget =
+      c_->addOptionalityEx(c_->getNonMissingTypeOfSymbol(targetProp), false /*isProperty*/, targetIsOptional);
+  TypeFlags anyMask = relation_ == &c_->strictSubtypeRelation_ ? TypeFlags::Any : TypeFlags::AnyOrUnknown;
+  if (core::hasFlag(effectiveTarget->flags, anyMask)) {
+    return Ternary::True;
+  }
+  Type* effectiveSource = getTypeOfSourceProperty(sourceProp);
+  return isRelatedToEx(effectiveSource, effectiveTarget, RecursionFlags::Both, reportErrors, nullptr /*headMessage*/,
+                       intersectionState);
+}
+
+void Relater::reportUnmatchedProperty(Type* source, Type* target, ast::Symbol* unmatchedProperty,
+                                      bool requireOptionalProperties) {
+  if (unmatchedProperty->valueDeclaration() != nullptr && unmatchedProperty->valueDeclaration()->name() != nullptr &&
+      ast::isPrivateIdentifier(unmatchedProperty->valueDeclaration()->name()) && source->symbol != nullptr &&
+      core::hasFlag(source->symbol->flags(), ast::SymbolFlags::Class)) {
+    c_->recordNotPorted("reportUnmatchedProperty.privateIdentifier");
+  }
+  std::vector<ast::Symbol*> props =
+      c_->getUnmatchedProperties(source, target, requireOptionalProperties, false /*matchDiscriminantProperties*/);
+  if (props.size() == 1) {
+    auto [sourceType, targetType] = c_->getTypeNamesForErrorDisplay(source, target);
+    std::string propName = c_->symbolToString(unmatchedProperty);
+    reportError(&diagnostics::Property_0_is_missing_in_type_1_but_required_in_type_2,
+                {propName, sourceType, targetType});
+    if (!unmatchedProperty->declarations().empty()) {
+      relatedInfo_.push_back(
+          newDiagnosticForNode(unmatchedProperty->declarations()[0], diagnostics::X_0_is_declared_here, {propName}));
+    }
+  } else {
+    auto [sourceType, targetType] = c_->getTypeNamesForErrorDisplay(source, target);
+    if (props.size() > 5) {
+      std::string propNames;
+      for (size_t i = 0; i < 4; ++i) {
+        if (i > 0) {
+          propNames.append(", ");
+        }
+        propNames.append(c_->symbolToString(props[i]));
+      }
+      reportError(&diagnostics::Type_0_is_missing_the_following_properties_from_type_1_Colon_2_and_3_more,
+                  {sourceType, targetType, propNames, std::to_string(props.size() - 4)});
+    } else {
+      std::string propNames;
+      for (size_t i = 0; i < props.size(); ++i) {
+        if (i > 0) {
+          propNames.append(", ");
+        }
+        propNames.append(c_->symbolToString(props[i]));
+      }
+      reportError(&diagnostics::Type_0_is_missing_the_following_properties_from_type_1_Colon_2,
+                  {sourceType, targetType, propNames});
+    }
+  }
+}
+
+Ternary Relater::propertiesIdenticalTo(Type* source, Type* target) {
+  if (!core::hasFlag(source->flags, TypeFlags::Object) || !core::hasFlag(target->flags, TypeFlags::Object)) {
+    return Ternary::False;
+  }
+  auto sourceProperties = c_->getPropertiesOfObjectType(source);
+  auto targetProperties = c_->getPropertiesOfObjectType(target);
+  if (sourceProperties.size() != targetProperties.size()) {
+    return Ternary::False;
+  }
+  Ternary result = Ternary::True;
+  auto cmp = [this](Type* s, Type* t) { return isRelatedToSimple(s, t); };
+  for (ast::Symbol* sourceProp : sourceProperties) {
+    ast::Symbol* targetProp = c_->getPropertyOfObjectType(target, sourceProp->name());
+    if (targetProp == nullptr) {
+      return Ternary::False;
+    }
+    Ternary related = c_->compareProperties(sourceProp, targetProp, cmp);
+    if (related == Ternary::False) {
+      return Ternary::False;
+    }
+    result &= related;
+  }
+  return result;
+}
+
+Ternary Relater::signaturesRelatedTo(Type* source, Type* target, SignatureKind kind, bool reportErrors,
+                                     IntersectionState intersectionState) {
+  if (relation_ == &c_->identityRelation_) {
+    return signaturesIdenticalTo(source, target, kind);
+  }
+  if (source == c_->anyFunctionType_) {
+    return Ternary::True;
+  }
+  if (target == c_->anyFunctionType_) {
+    return Ternary::False;
+  }
+  auto sourceSignatures = c_->getSignaturesOfType(source, kind);
+  auto targetSignatures = c_->getSignaturesOfType(target, kind);
+  if (kind == SignatureKind::Construct && !sourceSignatures.empty() && !targetSignatures.empty()) {
+    bool sourceIsAbstract = core::hasFlag(sourceSignatures[0]->flags, SignatureFlags::Abstract);
+    bool targetIsAbstract = core::hasFlag(targetSignatures[0]->flags, SignatureFlags::Abstract);
+    if (sourceIsAbstract && !targetIsAbstract) {
+      if (reportErrors) {
+        reportError(&diagnostics::Cannot_assign_an_abstract_constructor_type_to_a_non_abstract_constructor_type);
+      }
+      return Ternary::False;
+    }
+    if (sourceSignatures[0]->declaration != nullptr && targetSignatures[0]->declaration != nullptr) {
+      ast::ModifierFlags sAcc =
+          sourceSignatures[0]->declaration->modifierFlags() & ast::ModifierFlags::NonPublicAccessibilityModifier;
+      ast::ModifierFlags tAcc =
+          targetSignatures[0]->declaration->modifierFlags() & ast::ModifierFlags::NonPublicAccessibilityModifier;
+      if (sAcc != ast::ModifierFlags::None || tAcc != ast::ModifierFlags::None) {
+        c_->recordNotPorted("constructorVisibilitiesAreCompatible");
+      }
+    }
+  }
+  Ternary result = Ternary::True;
+  if ((core::hasFlag(source->objectFlags, ObjectFlags::Instantiated) &&
+       core::hasFlag(target->objectFlags, ObjectFlags::Instantiated) && source->symbol == target->symbol) ||
+      (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
+       core::hasFlag(target->objectFlags, ObjectFlags::Reference) && source->target() == target->target())) {
+    for (size_t i = 0; i < targetSignatures.size(); ++i) {
+      Ternary related =
+          signatureRelatedTo(sourceSignatures[i], targetSignatures[i], true /*erase*/, reportErrors, intersectionState);
+      if (related == Ternary::False) {
+        return Ternary::False;
+      }
+      result &= related;
+    }
+  } else if (sourceSignatures.size() == 1 && targetSignatures.size() == 1) {
+    bool eraseGenerics = relation_ == &c_->comparableRelation_;
+    result =
+        signatureRelatedTo(sourceSignatures[0], targetSignatures[0], eraseGenerics, reportErrors, intersectionState);
+  } else {
+    for (Signature* t : targetSignatures) {
+      RelaterErrorState saveErrorState = getErrorState();
+      bool shouldElaborateErrors = reportErrors;
+      bool matched = false;
+      for (Signature* s : sourceSignatures) {
+        Ternary related = signatureRelatedTo(s, t, true /*erase*/, shouldElaborateErrors, intersectionState);
+        if (related != Ternary::False) {
+          result &= related;
+          restoreErrorState(saveErrorState);
+          matched = true;
+          break;
+        }
+        shouldElaborateErrors = false;
+      }
+      if (!matched) {
+        if (shouldElaborateErrors) {
+          reportError(&diagnostics::Type_0_provides_no_match_for_the_signature_1,
+                      {c_->typeToString(source), c_->signatureToString(t)});
+        }
+        return Ternary::False;
+      }
+    }
+  }
+  return result;
+}
+
+Ternary Relater::signatureRelatedTo(Signature* source, Signature* target, bool erase, bool reportErrors,
+                                    IntersectionState intersectionState) {
+  SignatureCheckMode checkMode = SignatureCheckMode::None;
+  if (relation_ == &c_->subtypeRelation_) {
+    checkMode = SignatureCheckMode::StrictTopSignature;
+  } else if (relation_ == &c_->strictSubtypeRelation_) {
+    checkMode = SignatureCheckMode::StrictTopSignature | SignatureCheckMode::StrictArity;
+  }
+  if (erase) {
+    source = c_->getErasedSignature(source);
+    target = c_->getErasedSignature(target);
+  }
+  auto reporter = [this](const diagnostics::Message* msg, std::vector<std::string> args) {
+    reportError(msg, std::move(args));
+  };
+  auto comparer = [this, intersectionState](Type* s, Type* t, bool rep) {
+    return isRelatedToEx(s, t, RecursionFlags::Both, rep, nullptr /*headMessage*/, intersectionState);
+  };
+  return c_->compareSignaturesRelated(source, target, checkMode, reportErrors, reporter, comparer);
+}
+
+Ternary Relater::signaturesIdenticalTo(Type* source, Type* target, SignatureKind kind) {
+  auto sourceSignatures = c_->getSignaturesOfType(source, kind);
+  auto targetSignatures = c_->getSignaturesOfType(target, kind);
+  if (sourceSignatures.size() != targetSignatures.size()) {
+    return Ternary::False;
+  }
+  Ternary result = Ternary::True;
+  auto cmp = [this](Type* s, Type* t) { return isRelatedToSimple(s, t); };
+  for (size_t i = 0; i < sourceSignatures.size(); ++i) {
+    Ternary related = c_->compareSignaturesIdentical(sourceSignatures[i], targetSignatures[i], false /*partialMatch*/,
+                                                     false /*ignoreThisTypes*/, false /*ignoreReturnTypes*/, cmp);
+    if (related == Ternary::False) {
+      return Ternary::False;
+    }
+    result &= related;
+  }
+  return result;
+}
+
+Ternary Relater::indexSignaturesRelatedTo(Type* source, Type* target, bool sourceIsPrimitive, bool reportErrors,
+                                          IntersectionState intersectionState) {
+  if (relation_ == &c_->identityRelation_) {
+    return indexSignaturesIdenticalTo(source, target);
+  }
+  auto indexInfos = c_->getIndexInfosOfType(target);
+  bool targetHasStringIndex = false;
+  for (IndexInfo* info : indexInfos) {
+    if (info->keyType == c_->stringType_) {
+      targetHasStringIndex = true;
+      break;
+    }
+  }
+  Ternary result = Ternary::True;
+  for (IndexInfo* targetInfo : indexInfos) {
+    Ternary related = Ternary::False;
+    if (relation_ != &c_->strictSubtypeRelation_ && !sourceIsPrimitive && targetHasStringIndex &&
+        core::hasFlag(targetInfo->valueType->flags, TypeFlags::Any)) {
+      related = Ternary::True;
+    } else if (core::hasFlag(source->objectFlags, ObjectFlags::Mapped)) {
+      c_->recordNotPorted("indexSignaturesRelatedTo.mapped");
+      return Ternary::False;
+    } else {
+      related = typeRelatedToIndexInfo(source, targetInfo, reportErrors, intersectionState);
+    }
+    if (related == Ternary::False) {
+      return Ternary::False;
+    }
+    result &= related;
+  }
+  return result;
+}
+
+Ternary Relater::typeRelatedToIndexInfo(Type* source, IndexInfo* targetInfo, bool reportErrors,
+                                        IntersectionState intersectionState) {
+  IndexInfo* sourceInfo = c_->getApplicableIndexInfo(source, targetInfo->keyType);
+  if (sourceInfo != nullptr) {
+    return indexInfoRelatedTo(sourceInfo, targetInfo, reportErrors, intersectionState);
+  }
+  if (!core::hasFlag(intersectionState, IntersectionState::Source) &&
+      (relation_ != &c_->strictSubtypeRelation_ || core::hasFlag(source->objectFlags, ObjectFlags::FreshLiteral)) &&
+      c_->isObjectTypeWithInferableIndex(source)) {
+    return membersRelatedToIndexInfo(source, targetInfo, reportErrors, intersectionState);
+  }
+  if (reportErrors) {
+    reportError(&diagnostics::Index_signature_for_type_0_is_missing_in_type_1,
+                {c_->typeToString(targetInfo->keyType), c_->typeToString(source)});
+  }
+  return Ternary::False;
+}
+
+Ternary Relater::membersRelatedToIndexInfo(Type* source, IndexInfo* targetInfo, bool reportErrors,
+                                           IntersectionState intersectionState) {
+  Ternary result = Ternary::True;
+  Type* keyType = targetInfo->keyType;
+  if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
+    c_->recordNotPorted("getPropertiesOfUnionOrIntersectionType");
+    return Ternary::False;
+  }
+  auto props = c_->getPropertiesOfObjectType(source);
+  for (ast::Symbol* prop : props) {
+    if (isIgnoredJsxProperty(source, prop)) {
+      continue;
+    }
+    if (c_->isApplicableIndexType(c_->getLiteralTypeFromProperty(prop, TypeFlags::StringOrNumberLiteralOrUnique, false),
+                                  keyType)) {
+      Type* propType = c_->getNonMissingTypeOfSymbol(prop);
+      Type* t = nullptr;
+      if (c_->exactOptionalPropertyTypes_ || core::hasFlag(propType->flags, TypeFlags::Undefined) ||
+          keyType == c_->numberType_ || !core::hasFlag(prop->flags(), ast::SymbolFlags::Optional)) {
+        t = propType;
+      } else {
+        t = c_->getTypeWithFacts(propType, TypeFacts::NEUndefined);
+      }
+      Ternary related =
+          isRelatedToEx(t, targetInfo->valueType, RecursionFlags::Both, reportErrors, nullptr, intersectionState);
+      if (related == Ternary::False) {
+        if (reportErrors) {
+          reportError(&diagnostics::Property_0_is_incompatible_with_index_signature, {c_->symbolToString(prop)});
+        }
+        return Ternary::False;
+      }
+      result &= related;
+    }
+  }
+  for (IndexInfo* info : c_->getIndexInfosOfType(source)) {
+    if (c_->isApplicableIndexType(info->keyType, keyType)) {
+      Ternary related = indexInfoRelatedTo(info, targetInfo, reportErrors, intersectionState);
+      if (related == Ternary::False) {
+        return Ternary::False;
+      }
+      result &= related;
+    }
+  }
+  return result;
+}
+
+Ternary Relater::indexInfoRelatedTo(IndexInfo* sourceInfo, IndexInfo* targetInfo, bool reportErrors,
+                                    IntersectionState intersectionState) {
+  Ternary related = isRelatedToEx(sourceInfo->valueType, targetInfo->valueType, RecursionFlags::Both, reportErrors,
+                                  nullptr, intersectionState);
+  if (related == Ternary::False && reportErrors) {
+    if (sourceInfo->keyType == targetInfo->keyType) {
+      reportError(&diagnostics::X_0_index_signatures_are_incompatible, {c_->typeToString(sourceInfo->keyType)});
+    } else {
+      reportError(&diagnostics::X_0_and_1_index_signatures_are_incompatible,
+                  {c_->typeToString(sourceInfo->keyType), c_->typeToString(targetInfo->keyType)});
+    }
+  }
+  return related;
+}
+
+Ternary Relater::indexSignaturesIdenticalTo(Type* source, Type* target) {
+  auto sourceInfos = c_->getIndexInfosOfType(source);
+  auto targetInfos = c_->getIndexInfosOfType(target);
+  if (sourceInfos.size() != targetInfos.size()) {
+    return Ternary::False;
+  }
+  for (IndexInfo* targetInfo : targetInfos) {
+    IndexInfo* sourceInfo = c_->getIndexInfoOfType(source, targetInfo->keyType);
+    if (!(sourceInfo != nullptr &&
+          isRelatedTo(sourceInfo->valueType, targetInfo->valueType, RecursionFlags::Both, false) != Ternary::False &&
+          sourceInfo->isReadonly == targetInfo->isReadonly)) {
+      return Ternary::False;
+    }
+  }
+  return Ternary::True;
 }
 
 void Relater::reportErrorResults(Type* originalSource, Type* originalTarget, Type* source, Type* target,
@@ -934,7 +2562,8 @@ void Relater::reportErrorResults(Type* originalSource, Type* originalTarget, Typ
 void Relater::tryElaborateErrorsForPrimitivesAndObjects(Type* source, Type* target) {
   if ((source == c_->globalStringType_ && target == c_->stringType_) ||
       (source == c_->globalNumberType_ && target == c_->numberType_) ||
-      (source == c_->globalBooleanType_ && target == c_->booleanType_)) {
+      (source == c_->globalBooleanType_ && target == c_->booleanType_) ||
+      (source == c_->getGlobalESSymbolType() && target == c_->esSymbolType_)) {
     reportError(&diagnostics::X_0_is_a_primitive_but_1_is_a_wrapper_object_Prefer_using_0_when_possible,
                 {c_->typeToString(target), c_->typeToString(source)});
   }
@@ -955,6 +2584,10 @@ void Relater::reportRelationError(const diagnostics::Message* message, Type* sou
     } else if (sourceType == targetType) {
       message = &diagnostics::
                     Type_0_is_not_assignable_to_type_1_Two_different_types_with_this_name_exist_but_they_are_unrelated;
+    } else if (c_->exactOptionalPropertyTypes_ && !c_->getExactOptionalUnassignableProperties(source, target).empty()) {
+      message =
+          &diagnostics::
+              Type_0_is_not_assignable_to_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_types_of_the_target_s_properties;
     } else {
       if (core::hasFlag(source->flags, TypeFlags::StringLiteral) && core::hasFlag(target->flags, TypeFlags::Union)) {
         std::vector<Type*> candidates;
@@ -976,6 +2609,11 @@ void Relater::reportRelationError(const diagnostics::Message* message, Type* sou
       }
       message = &diagnostics::Type_0_is_not_assignable_to_type_1;
     }
+  } else if (message == &diagnostics::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1 &&
+             c_->exactOptionalPropertyTypes_ && !c_->getExactOptionalUnassignableProperties(source, target).empty()) {
+    message =
+        &diagnostics::
+            Argument_of_type_0_is_not_assignable_to_parameter_of_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_types_of_the_target_s_properties;
   }
   const diagnostics::Message* top = getChainMessage(0);
   if (top == &diagnostics::Object_literal_may_only_specify_known_properties_and_0_does_not_exist_in_type_1 ||
@@ -1003,6 +2641,45 @@ void Relater::reportRelationError(const diagnostics::Message* message, Type* sou
 }
 
 void Relater::reportError(const diagnostics::Message* message, std::vector<std::string> args) {
+  if (message == &diagnostics::Types_of_property_0_are_incompatible) {
+    const diagnostics::Message* top = getChainMessage(0);
+    if (top == &diagnostics::Object_literal_may_only_specify_known_properties_and_0_does_not_exist_in_type_1 ||
+        top ==
+            &diagnostics::
+                Object_literal_may_only_specify_known_properties_but_0_does_not_exist_in_type_1_Did_you_mean_to_write_2) {
+      return;
+    }
+    const diagnostics::Message* second = getChainMessage(1);
+    std::string arg;
+    if (second == &diagnostics::Call_signatures_with_no_arguments_have_incompatible_return_types_0_and_1) {
+      arg = getPropertyNameArg(args[0]) + "()";
+    } else if (second == &diagnostics::Construct_signatures_with_no_arguments_have_incompatible_return_types_0_and_1) {
+      arg = "new " + getPropertyNameArg(args[0]) + "()";
+    } else if (second == &diagnostics::Call_signature_return_types_0_and_1_are_incompatible) {
+      arg = getPropertyNameArg(args[0]) + "(...)";
+    } else if (second == &diagnostics::Construct_signature_return_types_0_and_1_are_incompatible) {
+      arg = "new " + getPropertyNameArg(args[0]) + "(...)";
+    }
+    if (!arg.empty()) {
+      message = &diagnostics::The_types_returned_by_0_are_incompatible_between_these_types;
+      args[0] = std::move(arg);
+      errorChain_ = errorChain_->next->next;
+    }
+    second = getChainMessage(1);
+    if (second == &diagnostics::Types_of_property_0_are_incompatible ||
+        second == &diagnostics::The_types_of_0_are_incompatible_between_these_types ||
+        second == &diagnostics::The_types_returned_by_0_are_incompatible_between_these_types) {
+      std::string head = getPropertyNameArg(args[0]);
+      std::string tail = getPropertyNameArg(errorChain_->next->args[0]);
+      std::string combined = addToDottedName(head, tail);
+      errorChain_ = errorChain_->next->next;
+      if (message == &diagnostics::Types_of_property_0_are_incompatible) {
+        message = &diagnostics::The_types_of_0_are_incompatible_between_these_types;
+      }
+      reportError(message, {std::move(combined)});
+      return;
+    }
+  }
   ErrorChain& node = errorNodes_.emplace_back();
   node.next = errorChain_;
   node.message = message;

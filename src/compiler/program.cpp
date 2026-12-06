@@ -241,6 +241,9 @@ class ProgramCheckerHost final : public checker::CheckerHost {
     return ast::getEmitModuleFormatOfFileWorker(file->fileName(), program_.options(),
                                                 program_.getSourceFileMetaData(file->parseOptions.pathKey));
   }
+  bool isSourceFileDefaultLibrary(const tspath::PathKey& path) const override {
+    return program_.isSourceFileDefaultLibrary(path);
+  }
 
  private:
   Program& program_;

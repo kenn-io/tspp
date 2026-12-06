@@ -150,9 +150,11 @@ FlowType Checker::getTypeAtFlowNode(FlowState* f, ast::FlowNode* flow) {
         continue;
       }
     } else if (core::hasFlag(flags, ast::FlowFlags::Call)) {
-      recordNotPorted("getTypeAtFlowCall");
-      flow = flow->antecedent;
-      continue;
+      t = getTypeAtFlowCall(f, flow);
+      if (t.isNil()) {
+        flow = flow->antecedent;
+        continue;
+      }
     } else if (core::hasFlag(flags, ast::FlowFlags::Condition)) {
       FlowType antType = getTypeAtFlowNode(f, flow->antecedent);
       if (core::hasFlag(antType.t->flags, TypeFlags::Never)) {
@@ -426,8 +428,16 @@ FlowType Checker::getTypeAtFlowAssignment(FlowState* f, ast::FlowNode* flow) {
     }
     return FlowType{t, false};
   }
-  if (ast::isAccessExpression(f->reference)) {
-    recordNotPorted("containsMatchingReference");
+  if (containsMatchingReference(f->reference, node)) {
+    if (!isReachableFlowNode(flow)) {
+      return FlowType{unreachableNeverType_, false};
+    }
+    if (ast::isVariableDeclaration(node) && (ast::isInJSFile(node) || ast::isVarConstLike(node))) {
+      ast::Node* init = node->initializer();
+      if (init != nullptr && ast::isFunctionExpressionOrArrowFunction(init)) {
+        return getTypeAtFlowNode(f, flow->antecedent);
+      }
+    }
     return FlowType{f->declaredType, false};
   }
   if (ast::isVariableDeclaration(node) && node->parent != nullptr && node->parent->parent != nullptr &&
@@ -501,6 +511,16 @@ bool Checker::isMatchingReference(ast::Node* source, ast::Node* target) {
   }
 }
 
+bool Checker::containsMatchingReference(ast::Node* source, ast::Node* target) {
+  while (ast::isAccessExpression(source)) {
+    source = source->expression();
+    if (isMatchingReference(source, target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool Checker::isReachableFlowNode(ast::FlowNode* flow) {
   FlowState* f = getFlowState();
   bool result = isReachableFlowNodeWorker(f, flow, false /*noCacheCheck*/);
@@ -531,7 +551,15 @@ bool Checker::isReachableFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool 
     if (core::hasFlag(flags, ast::FlowFlags::Assignment | ast::FlowFlags::Condition | ast::FlowFlags::ArrayMutation)) {
       flow = flow->antecedent;
     } else if (core::hasFlag(flags, ast::FlowFlags::Call)) {
-      recordNotPorted("isReachableFlowNode.call");
+      if (Signature* signature = getEffectsSignature(flow->node); signature != nullptr) {
+        if (signature->declaration != nullptr && signature->declaration->type() != nullptr &&
+            ast::isTypePredicateNode(signature->declaration->type())) {
+          recordNotPorted("isReachableFlowNode.callPredicate");
+        }
+        if (core::hasFlag(getReturnTypeOfSignature(signature)->flags, TypeFlags::Never)) {
+          return false;
+        }
+      }
       flow = flow->antecedent;
     } else if (core::hasFlag(flags, ast::FlowFlags::BranchLabel)) {
       for (ast::FlowList* list = getBranchLabelAntecedents(flow, f->reduceLabels); list != nullptr; list = list->next) {
@@ -561,6 +589,182 @@ bool Checker::isReachableFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool 
       return !core::hasFlag(flags, ast::FlowFlags::Unreachable);
     }
   }
+}
+
+FlowType Checker::getTypeAtFlowCall(FlowState* /*f*/, ast::FlowNode* flow) {
+  Signature* signature = getEffectsSignature(flow->node);
+  if (signature != nullptr) {
+    if (signature->declaration != nullptr && signature->declaration->type() != nullptr &&
+        ast::isTypePredicateNode(signature->declaration->type())) {
+      recordNotPorted("getTypeAtFlowCall.predicate");
+    }
+    if (core::hasFlag(getReturnTypeOfSignature(signature)->flags, TypeFlags::Never)) {
+      return FlowType{unreachableNeverType_, false};
+    }
+  }
+  return FlowType{};
+}
+
+Signature* Checker::getEffectsSignature(ast::Node* node) {
+  SignatureLinks* links = signatureLinks_.get(node);
+  Signature* signature = links->effectsSignature;
+  if (signature == nullptr) {
+    Type* funcType = nullptr;
+    if (ast::isBinaryExpression(node)) {
+      recordNotPorted("getSymbolHasInstanceMethodOfObjectType");
+    } else if (node->parent != nullptr && ast::isExpressionStatement(node->parent)) {
+      funcType = getTypeOfDottedName(node->expression(), nullptr);
+    } else if (node->expression()->kind != ast::Kind::SuperKeyword) {
+      if (ast::isOptionalChain(node)) {
+        recordNotPorted("getEffectsSignature.optionalChain");
+      } else {
+        funcType = checkNonNullExpression(node->expression());
+      }
+    }
+    Type* apparentType = funcType != nullptr ? getApparentType(funcType) : unknownType_;
+    auto signatures = getSignaturesOfType(apparentType, SignatureKind::Call);
+    if (signatures.size() == 1 && signatures[0]->typeParameters().empty()) {
+      signature = signatures[0];
+    } else {
+      bool anyEffect = false;
+      for (Signature* s : signatures) {
+        if (hasTypePredicateOrNeverReturnType(s)) {
+          anyEffect = true;
+          break;
+        }
+      }
+      if (anyEffect) {
+        signature = getResolvedSignature(node, nullptr, CheckMode::Normal);
+      }
+    }
+    if (!(signature != nullptr && hasTypePredicateOrNeverReturnType(signature))) {
+      signature = unknownSignature_;
+    }
+    links->effectsSignature = signature;
+  }
+  if (signature == unknownSignature_) {
+    return nullptr;
+  }
+  return signature;
+}
+
+Type* Checker::getTypeOfDottedName(ast::Node* node, ast::DiagnosticPtr diagnostic) {
+  if (!core::hasFlag(node->flags, ast::NodeFlags::InWithStatement)) {
+    switch (node->kind) {
+      case ast::Kind::Identifier: {
+        ast::Symbol* symbol = getExportSymbolOfValueSymbolIfExported(getResolvedSymbol(node));
+        return getExplicitTypeOfSymbol(symbol, diagnostic);
+      }
+      case ast::Kind::ThisKeyword:
+        return getExplicitThisType(node);
+      case ast::Kind::SuperKeyword:
+        recordNotPorted("checkSuperExpression");
+        return nullptr;
+      case ast::Kind::PropertyAccessExpression: {
+        Type* t = getTypeOfDottedName(node->expression(), diagnostic);
+        if (t != nullptr) {
+          ast::Node* name = node->name();
+          ast::Symbol* prop = nullptr;
+          if (ast::isPrivateIdentifier(name)) {
+            recordNotPorted("getTypeOfDottedName.privateIdentifier");
+          } else {
+            prop = getPropertyOfType(t, name->text());
+          }
+          if (prop != nullptr) {
+            return getExplicitTypeOfSymbol(prop, diagnostic);
+          }
+        }
+        break;
+      }
+      case ast::Kind::ParenthesizedExpression:
+        return getTypeOfDottedName(node->expression(), diagnostic);
+      default:
+        break;
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::getExplicitTypeOfSymbol(ast::Symbol* symbol, ast::DiagnosticPtr diagnostic) {
+  if (symbol == nullptr) {
+    return nullptr;
+  }
+  symbol = resolveSymbol(symbol);
+  if (!resolvingExplicitTypeOfSymbol_.insert(symbol).second) {
+    return nullptr;
+  }
+  struct Cleanup {
+    ankerl::unordered_dense::set<ast::Symbol*>& set;
+    ast::Symbol* sym;
+    ~Cleanup() { set.erase(sym); }
+  } cleanup{resolvingExplicitTypeOfSymbol_, symbol};
+
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Function | ast::SymbolFlags::Method | ast::SymbolFlags::Class |
+                                         ast::SymbolFlags::ValueModule)) {
+    return getTypeOfSymbol(symbol);
+  }
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Variable | ast::SymbolFlags::Property)) {
+    if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Mapped)) {
+      recordNotPorted("getExplicitTypeOfSymbol.mapped");
+      return nullptr;
+    }
+    ast::Node* declaration = symbol->valueDeclaration();
+    if (declaration != nullptr) {
+      bool hasExplicitAnn =
+          ((ast::isVariableDeclaration(declaration) || ast::isPropertyDeclaration(declaration) ||
+            ast::isPropertySignatureDeclaration(declaration) || ast::isParameterDeclaration(declaration)) &&
+           declaration->type() != nullptr) ||
+          (ast::isBinaryExpression(declaration) && ast::isFunctionLike(declaration->asBinaryExpression()->right) &&
+           declaration->asBinaryExpression()->right->type() != nullptr);
+      if (hasExplicitAnn) {
+        return getTypeOfSymbol(symbol);
+      }
+      if (ast::isVariableDeclaration(declaration) && declaration->parent != nullptr &&
+          declaration->parent->parent != nullptr && ast::isForOfStatement(declaration->parent->parent)) {
+        recordNotPorted("getExplicitTypeOfSymbol.forOf");
+        return nullptr;
+      }
+      if (diagnostic != nullptr) {
+        diagnostic->addRelatedInfo(newDiagnosticForNode(declaration, diagnostics::X_0_needs_an_explicit_type_annotation,
+                                                        {symbolToString(symbol)}));
+      }
+    }
+  }
+  return nullptr;
+}
+
+bool Checker::hasTypePredicateOrNeverReturnType(Signature* sig) {
+  if (sig->declaration != nullptr && sig->declaration->type() != nullptr &&
+      ast::isTypePredicateNode(sig->declaration->type())) {
+    recordNotPorted("getTypePredicateOfSignature");
+    return true;
+  }
+  if (sig->declaration != nullptr) {
+    Type* ret = getReturnTypeFromAnnotation(sig->declaration);
+    if (ret != nullptr && core::hasFlag(ret->flags, TypeFlags::Never)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+Type* Checker::getExplicitThisType(ast::Node* node) {
+  ast::Node* container =
+      ast::getThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
+  if (container != nullptr && ast::isFunctionLike(container)) {
+    Signature* signature = getSignatureFromDeclaration(container);
+    if (signature->thisParameter() != nullptr) {
+      return getExplicitTypeOfSymbol(signature->thisParameter(), nullptr);
+    }
+  }
+  if (container != nullptr && container->parent != nullptr && ast::isClassLike(container->parent)) {
+    ast::Symbol* symbol = getSymbolOfDeclaration(container->parent);
+    if (ast::isStatic(container)) {
+      return getTypeOfSymbol(symbol);
+    }
+    return getDeclaredTypeOfSymbol(symbol)->asInterfaceType()->thisType;
+  }
+  return nullptr;
 }
 
 bool Checker::isFalseExpression(ast::Node* expr) {

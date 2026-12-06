@@ -688,6 +688,17 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   for (std::string_view fn : result->program->checkerUnportedFunctions()) {
     result->unported.emplace_back(fn);
   }
+  if (result->harnessOptions.checkOrder == "typesfirst" || result->harnessOptions.checkOrder == "editorfirst") {
+    result->unported.emplace_back("checkOrder:" + result->harnessOptions.checkOrder);
+  }
+  if (core::getEmitDeclarations(*config->compilerOptions())) {
+    bool hasDeclarationEmitTarget = std::ranges::any_of(result->program->getSourceFiles(), [](ast::SourceFile* f) {
+      return !f->isDeclarationFile && !ast::isJsonSourceFile(f);
+    });
+    if (hasDeclarationEmitTarget) {
+      result->unported.emplace_back("getDeclarationDiagnostics");
+    }
+  }
   result->diagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(diagnostics));
   result->options = config->compilerOptions();
   return result;

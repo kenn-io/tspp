@@ -6,6 +6,7 @@
 
 #include "ast/casts.gen.hpp"
 #include "ast/utilities.hpp"
+#include "binder/binder.hpp"
 #include "checker/checker.hpp"
 #include "scanner/scanner.hpp"
 #include "scanner/utilities.hpp"
@@ -721,8 +722,6 @@ ast::FlowNode* getFlowNodeOfNode(ast::Node* node) {
   return data != nullptr ? data->flowNode : nullptr;
 }
 
-namespace {
-
 bool nodeHasDecorators(ast::Node* node) {
   if (node == nullptr) {
     return false;
@@ -734,6 +733,8 @@ bool nodeHasDecorators(ast::Node* node) {
   }
   return false;
 }
+
+namespace {
 
 bool classOrConstructorParameterIsDecorated(ast::Node* node) {
   if (nodeHasDecorators(node)) {
@@ -751,6 +752,8 @@ bool classOrConstructorParameterIsDecorated(ast::Node* node) {
   }
   return false;
 }
+
+}  // namespace
 
 ast::ModifierFlags getDeclarationModifierFlagsFromSymbol(ast::Symbol* s) {
   if (core::hasFlag(s->checkFlags(), ast::CheckFlags::Synthetic)) {
@@ -792,7 +795,159 @@ ast::ModifierFlags getDeclarationModifierFlagsFromSymbol(ast::Symbol* s) {
   return ast::ModifierFlags::None;
 }
 
-}  // namespace
+bool hasDotDotDotToken(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::Parameter:
+      return node->asParameterDeclaration()->dotDotDotToken != nullptr;
+    case ast::Kind::BindingElement:
+      return node->asBindingElement()->dotDotDotToken != nullptr;
+    case ast::Kind::NamedTupleMember:
+      return node->asNamedTupleMember()->dotDotDotToken != nullptr;
+    case ast::Kind::JsxExpression:
+      return node->asJsxExpression()->dotDotDotToken != nullptr;
+    default:
+      return false;
+  }
+}
+
+bool isRestParameter(ast::Node* param) { return param->asParameterDeclaration()->dotDotDotToken != nullptr; }
+
+bool hasRestParameter(ast::Node* signature) {
+  auto params = signature->parameters();
+  return !params.empty() && isRestParameter(params.back());
+}
+
+bool isPrivateWithinAmbient(ast::Node* node) {
+  return (ast::hasModifier(node, ast::ModifierFlags::Private) ||
+          ast::isPrivateIdentifierClassElementDeclaration(node)) &&
+         core::hasFlag(node->flags, ast::NodeFlags::Ambient);
+}
+
+bool isTypeAssertion(ast::Node* node) { return ast::isAssertionExpression(ast::skipParentheses(node)); }
+
+ast::Node* getContainingFunctionOrClassStaticBlock(ast::Node* node) {
+  return ast::findAncestor(node->parent,
+                           [](ast::Node* n) { return ast::isFunctionLikeOrClassStaticBlockDeclaration(n); });
+}
+
+bool isTypeUsableAsPropertyName(const Type* t) {
+  return core::hasFlag(t->flags, TypeFlags::StringOrNumberLiteralOrUnique);
+}
+
+std::string getPropertyNameFromType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::StringLiteral)) {
+    return std::string(getStringLiteralValue(t));
+  }
+  if (core::hasFlag(t->flags, TypeFlags::NumberLiteral)) {
+    return getNumberLiteralValue(t).toString();
+  }
+  if (core::hasFlag(t->flags, TypeFlags::UniqueESSymbol)) {
+    return std::string(t->asUniqueESSymbolType()->name);
+  }
+  core::fatal("Unhandled case in getPropertyNameFromType");
+}
+
+bool isLateBoundName(std::string_view name) { return name.size() >= 2 && name[0] == '\xfe' && name[1] == '@'; }
+
+bool isCallChain(const ast::Node* node) {
+  return ast::isCallExpression(node) && core::hasFlag(node->flags, ast::NodeFlags::OptionalChain);
+}
+
+ast::Node* getEnclosingContainer(ast::Node* node) {
+  return ast::findAncestor(node->parent, [](ast::Node* n) {
+    return core::hasFlag(binder::getContainerFlags(n), binder::ContainerFlags::IsContainer);
+  });
+}
+
+bool isConstEnumObjectType(const Type* t) {
+  return core::hasFlag(t->objectFlags, ObjectFlags::Anonymous) && t->symbol != nullptr &&
+         core::hasFlag(t->symbol->flags(), ast::SymbolFlags::ConstEnum);
+}
+
+bool hasReadonlyModifier(ast::Node* node) { return ast::hasModifier(node, ast::ModifierFlags::Readonly); }
+
+bool isStaticPrivateIdentifierProperty(const ast::Symbol* s) {
+  return s->valueDeclaration() != nullptr && ast::isPrivateIdentifierClassElementDeclaration(s->valueDeclaration()) &&
+         ast::isStatic(s->valueDeclaration());
+}
+
+std::string getNameFromIndexInfo(const IndexInfo* info) {
+  if (info->declaration != nullptr) {
+    auto params = info->declaration->parameters();
+    if (!params.empty()) {
+      return scanner::declarationNameToString(params[0]->name());
+    }
+  }
+  return "x";
+}
+
+Type* getTargetType(Type* t) {
+  if (core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
+    return t->target();
+  }
+  return t;
+}
+
+bool isExcessPropertyCheckTarget(const Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Object) &&
+      !core::hasFlag(t->objectFlags, ObjectFlags::ObjectLiteralPatternWithComputedProperties)) {
+    return true;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::NonPrimitive)) {
+    return true;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Substitution)) {
+    return isExcessPropertyCheckTarget(const_cast<Type*>(t)->asSubstitutionType()->baseType);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    for (Type* sub : const_cast<Type*>(t)->types()) {
+      if (isExcessPropertyCheckTarget(sub)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    auto subs = const_cast<Type*>(t)->types();
+    if (subs.empty()) {
+      return false;
+    }
+    for (Type* sub : subs) {
+      if (!isExcessPropertyCheckTarget(sub)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+bool isHyphenatedJsxName(std::string_view name) { return name.find('-') != std::string_view::npos; }
+
+bool isNotOverload(ast::Node* node) {
+  return (!ast::isFunctionDeclaration(node) && !ast::isMethodDeclaration(node)) || node->body() != nullptr;
+}
+
+bool mayReturnNever(const ast::Node* fn) {
+  switch (fn->kind) {
+    case ast::Kind::FunctionExpression:
+    case ast::Kind::ArrowFunction:
+      return true;
+    case ast::Kind::MethodDeclaration:
+      return fn->parent != nullptr && ast::isObjectLiteralExpression(fn->parent);
+    default:
+      return false;
+  }
+}
+
+IndexInfo* findIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType) {
+  for (IndexInfo* info : indexInfos) {
+    if (info->keyType == keyType) {
+      return info;
+    }
+  }
+  return nullptr;
+}
 
 bool Checker::isUncheckedJSSuggestion(ast::Node* node, ast::Symbol* suggestion, bool excludeClasses) {
   ast::SourceFile* file = node != nullptr ? ast::getSourceFileOfNode(node) : nullptr;
@@ -984,6 +1139,30 @@ bool Checker::isIndirectCall(ast::Node* node) {
          ((ast::isCallExpression(node->parent->parent) && node->parent->parent->expression() == node->parent) ||
           ast::isTaggedTemplateExpression(node->parent->parent)) &&
          (ast::isAccessExpression(right) || (ast::isIdentifier(right) && right->text() == "eval"));
+}
+
+bool Checker::isOptionalParameter(ast::Node* node) {
+  if (ast::isParameterDeclaration(node) && node->questionToken() != nullptr) {
+    return true;
+  }
+  if (!ast::isParameterDeclaration(node)) {
+    return false;
+  }
+  if (node->initializer() != nullptr) {
+    Signature* signature = getSignatureFromDeclaration(node->parent);
+    auto params = node->parent->parameters();
+    int32_t parameterIndex = -1;
+    for (size_t i = 0; i < params.size(); ++i) {
+      if (params[i] == node) {
+        parameterIndex = static_cast<int32_t>(i);
+        break;
+      }
+    }
+    TSPP_ASSERT(parameterIndex >= 0, "Parameter not found in parent parameter list");
+    return parameterIndex >= getMinArgumentCountEx(signature, MinArgumentCountFlags::StrongArityForUntypedJS |
+                                                                  MinArgumentCountFlags::VoidIsNonOptional);
+  }
+  return false;
 }
 
 }  // namespace tspp::checker

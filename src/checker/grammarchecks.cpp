@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <string>
 
+#include "binder/binder.hpp"
 #include "checker/checker.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "jsnum/string.hpp"
 #include "scanner/scanner.hpp"
 #include "scanner/utilities.hpp"
+#include "stringutil/util.hpp"
 
 namespace tspp::checker {
 
@@ -957,6 +959,518 @@ bool Checker::checkGrammarBigIntLiteral(ast::BigIntLiteral* node) {
     if (!core::hasFlag(node->flags, ast::NodeFlags::Ambient) && languageVersion_ < core::ScriptTarget::ES2020) {
       if (grammarErrorOnNode(node, diagnostics::BigInt_literals_are_not_available_when_targeting_lower_than_ES2020)) {
         return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarParameterList(ast::NodeList* parameters) {
+  if (parameters == nullptr) {
+    return false;
+  }
+  bool seenOptionalParameter = false;
+  size_t parameterCount = parameters->nodes.size();
+  for (size_t i = 0; i < parameterCount; ++i) {
+    ast::ParameterDeclaration* parameter = parameters->nodes[i]->asParameterDeclaration();
+    if (parameter->dotDotDotToken != nullptr) {
+      if (i + 1 != parameterCount) {
+        return grammarErrorOnNode(parameter->dotDotDotToken,
+                                  diagnostics::A_rest_parameter_must_be_last_in_a_parameter_list);
+      }
+      if (!core::hasFlag(parameter->flags, ast::NodeFlags::Ambient)) {
+        checkGrammarForDisallowedTrailingComma(
+            parameters, diagnostics::A_rest_parameter_or_binding_pattern_may_not_have_a_trailing_comma);
+      }
+      if (parameter->questionToken != nullptr) {
+        return grammarErrorOnNode(parameter->questionToken, diagnostics::A_rest_parameter_cannot_be_optional);
+      }
+      if (parameter->initializer != nullptr) {
+        return grammarErrorOnNode(parameter->name(), diagnostics::A_rest_parameter_cannot_have_an_initializer);
+      }
+    } else if (isOptionalDeclaration(parameter)) {
+      seenOptionalParameter = true;
+      if (parameter->questionToken != nullptr &&
+          !core::hasFlag(parameter->questionToken->flags, ast::NodeFlags::Reparsed) &&
+          parameter->initializer != nullptr) {
+        return grammarErrorOnNode(parameter->name(), diagnostics::Parameter_cannot_have_question_mark_and_initializer);
+      }
+    } else if (seenOptionalParameter && parameter->initializer == nullptr) {
+      return grammarErrorOnNode(parameter->name(),
+                                diagnostics::A_required_parameter_cannot_follow_an_optional_parameter);
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarForUseStrictSimpleParameterList(ast::Node* node) {
+  if (languageVersion_ >= core::ScriptTarget::ES2016) {
+    ast::Node* body = node->body();
+    ast::Node* useStrictDirective = nullptr;
+    if (body != nullptr && ast::isBlock(body)) {
+      useStrictDirective = binder::findUseStrictPrologue(ast::getSourceFileOfNode(node), body->statements());
+    }
+    if (useStrictDirective != nullptr) {
+      std::vector<ast::Node*> nonSimpleParameters;
+      for (ast::Node* n : node->parameters()) {
+        ast::ParameterDeclaration* param = n->asParameterDeclaration();
+        if (param->initializer != nullptr || ast::isBindingPattern(param->name()) || isRestParameter(param)) {
+          nonSimpleParameters.push_back(n);
+        }
+      }
+      if (!nonSimpleParameters.empty()) {
+        for (ast::Node* parameter : nonSimpleParameters) {
+          ast::DiagnosticPtr err =
+              error(parameter, diagnostics::This_parameter_is_not_allowed_with_use_strict_directive);
+          err->addRelatedInfo(newDiagnosticForNode(useStrictDirective, diagnostics::X_use_strict_directive_used_here));
+        }
+        ast::DiagnosticPtr err = error(
+            useStrictDirective, diagnostics::X_use_strict_directive_cannot_be_used_with_non_simple_parameter_list);
+        for (size_t index = 0; index < nonSimpleParameters.size(); ++index) {
+          const diagnostics::Message& relatedMessage =
+              index == 0 ? diagnostics::Non_simple_parameter_declared_here : diagnostics::X_and_here;
+          err->addRelatedInfo(newDiagnosticForNode(nonSimpleParameters[index], relatedMessage));
+        }
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarFunctionLikeDeclaration(ast::Node* node) {
+  ast::SourceFile* file = ast::getSourceFileOfNode(node);
+  ast::FunctionLikeBase* funcData = node->functionLikeData();
+  if (funcData != nullptr && funcData->typeParameters != nullptr) {
+    recordNotPorted("checkGrammarTypeParameterList");
+  }
+  return checkGrammarModifiers(node) || (funcData != nullptr && checkGrammarParameterList(funcData->parameters)) ||
+         checkGrammarArrowFunction(node, file) ||
+         (ast::isFunctionLikeDeclaration(node) && checkGrammarForUseStrictSimpleParameterList(node));
+}
+
+bool Checker::checkGrammarArrowFunction(ast::Node* node, ast::SourceFile* file) {
+  if (!ast::isArrowFunction(node)) {
+    return false;
+  }
+  ast::ArrowFunction* arrowFunc = node->asArrowFunction();
+  ast::Node* equalsGreaterThanToken = arrowFunc->equalsGreaterThanToken;
+  if (equalsGreaterThanToken != nullptr && equalsGreaterThanToken->pos() >= 0 &&
+      equalsGreaterThanToken->end() <= static_cast<int32_t>(file->text.size())) {
+    std::string_view arrowFullText =
+        file->text.substr(static_cast<size_t>(equalsGreaterThanToken->pos()),
+                          static_cast<size_t>(equalsGreaterThanToken->end() - equalsGreaterThanToken->pos()));
+    for (size_t i = 0; i < arrowFullText.size();) {
+      auto [ch, sz] = gostd::utf8::decodeRuneInString(arrowFullText.substr(i));
+      if (stringutil::isLineBreak(ch)) {
+        return grammarErrorOnNode(equalsGreaterThanToken, diagnostics::Line_terminator_not_permitted_before_arrow);
+      }
+      i += static_cast<size_t>(sz);
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarIndexSignatureParameters(ast::IndexSignatureDeclaration* node) {
+  std::span<ast::Node* const> paramNodes =
+      node->parameters != nullptr ? node->parameters->nodes : std::span<ast::Node* const>{};
+  if (paramNodes.empty()) {
+    return grammarErrorOnNode(node, diagnostics::An_index_signature_must_have_exactly_one_parameter);
+  }
+  ast::ParameterDeclaration* parameter = paramNodes[0]->asParameterDeclaration();
+  if (paramNodes.size() != 1) {
+    return grammarErrorOnNode(parameter->name(), diagnostics::An_index_signature_must_have_exactly_one_parameter);
+  }
+  checkGrammarForDisallowedTrailingComma(node->parameters,
+                                         diagnostics::An_index_signature_cannot_have_a_trailing_comma);
+  if (parameter->dotDotDotToken != nullptr) {
+    return grammarErrorOnNode(parameter->dotDotDotToken, diagnostics::An_index_signature_cannot_have_a_rest_parameter);
+  }
+  if (!parameter->modifierNodes().empty()) {
+    return grammarErrorOnNode(parameter->name(),
+                              diagnostics::An_index_signature_parameter_cannot_have_an_accessibility_modifier);
+  }
+  if (parameter->questionToken != nullptr) {
+    return grammarErrorOnNode(parameter->questionToken,
+                              diagnostics::An_index_signature_parameter_cannot_have_a_question_mark);
+  }
+  if (parameter->initializer != nullptr) {
+    return grammarErrorOnNode(parameter->name(), diagnostics::An_index_signature_parameter_cannot_have_an_initializer);
+  }
+  ast::Node* typeNode = parameter->type;
+  if (typeNode == nullptr) {
+    return grammarErrorOnNode(parameter->name(), diagnostics::An_index_signature_parameter_must_have_a_type_annotation);
+  }
+  Type* t = getTypeFromTypeNode(typeNode);
+  if (someType(t, [](Type* sub) { return core::hasFlag(sub->flags, TypeFlags::StringOrNumberLiteralOrUnique); }) ||
+      isGenericIndexType(t)) {
+    return grammarErrorOnNode(
+        parameter->name(),
+        diagnostics::
+            An_index_signature_parameter_type_cannot_be_a_literal_type_or_generic_type_Consider_using_a_mapped_object_type_instead);
+  }
+  if (!everyType(t, [this](Type* sub) { return isValidIndexKeyType(sub); })) {
+    return grammarErrorOnNode(
+        parameter->name(),
+        diagnostics::An_index_signature_parameter_type_must_be_string_number_symbol_or_a_template_literal_type);
+  }
+  return false;
+}
+
+bool Checker::checkGrammarIndexSignature(ast::IndexSignatureDeclaration* node) {
+  return checkGrammarModifiers(node) || checkGrammarIndexSignatureParameters(node);
+}
+
+bool Checker::checkGrammarHeritageClause(ast::HeritageClause* node) {
+  ast::NodeList* types = node->types;
+  if (checkGrammarForDisallowedTrailingComma(types, diagnostics::Trailing_comma_not_allowed)) {
+    return true;
+  }
+  if (types != nullptr && types->nodes.empty()) {
+    std::string listType(scanner::tokenToString(node->token));
+    return grammarErrorAtPos(node, types->pos(), 0, diagnostics::X_0_list_cannot_be_empty, {std::move(listType)});
+  }
+  if (types != nullptr) {
+    for (ast::Node* typeNode : types->nodes) {
+      if (checkGrammarExpressionWithTypeArguments(typeNode)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarExpressionWithTypeArguments(ast::Node* node) {
+  if (ast::isExpressionWithTypeArguments(node) && node->expression()->kind == ast::Kind::ImportKeyword &&
+      node->typeArgumentList() != nullptr) {
+    return grammarErrorOnNode(
+        node,
+        diagnostics::
+            This_use_of_import_is_invalid_import_calls_can_be_written_but_they_must_have_parentheses_and_cannot_have_type_arguments);
+  }
+  return checkGrammarTypeArguments(node, node->typeArgumentList());
+}
+
+bool Checker::checkGrammarInterfaceDeclaration(ast::InterfaceDeclaration* node) {
+  if (node->heritageClauses != nullptr) {
+    bool seenExtendsClause = false;
+    for (ast::Node* heritageClauseNode : node->heritageClauses->nodes) {
+      ast::HeritageClause* heritageClause = heritageClauseNode->asHeritageClause();
+      switch (heritageClause->token) {
+        case ast::Kind::ExtendsKeyword:
+          if (seenExtendsClause) {
+            return grammarErrorOnFirstToken(heritageClauseNode, diagnostics::X_extends_clause_already_seen);
+          }
+          seenExtendsClause = true;
+          break;
+        case ast::Kind::ImplementsKeyword:
+          return grammarErrorOnFirstToken(heritageClauseNode,
+                                          diagnostics::Interface_declaration_cannot_have_implements_clause);
+        default:
+          core::fatal("Unexpected token in interface heritage clause");
+      }
+      checkGrammarHeritageClause(heritageClause);
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarComputedPropertyName(ast::Node* node) {
+  if (node == nullptr || node->kind != ast::Kind::ComputedPropertyName) {
+    return false;
+  }
+  ast::ComputedPropertyName* computedPropertyName = node->asComputedPropertyName();
+  if (computedPropertyName->expression->kind == ast::Kind::BinaryExpression &&
+      computedPropertyName->expression->asBinaryExpression()->operatorToken->kind == ast::Kind::CommaToken) {
+    return grammarErrorOnNode(computedPropertyName->expression,
+                              diagnostics::A_comma_expression_is_not_allowed_in_a_computed_property_name);
+  }
+  return false;
+}
+
+bool Checker::checkGrammarForGenerator(ast::Node* node) {
+  ast::BodyBase* bodyData = node->bodyData();
+  if (bodyData != nullptr && bodyData->asteriskToken != nullptr) {
+    if (core::hasFlag(node->flags, ast::NodeFlags::Ambient)) {
+      return grammarErrorOnNode(bodyData->asteriskToken, diagnostics::Generators_are_not_allowed_in_an_ambient_context);
+    }
+    if (bodyData->body == nullptr) {
+      return grammarErrorOnNode(bodyData->asteriskToken,
+                                diagnostics::An_overload_signature_cannot_be_declared_as_a_generator);
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarForInvalidQuestionMark(ast::Node* postfixToken, const diagnostics::Message& message) {
+  return postfixToken != nullptr && postfixToken->kind == ast::Kind::QuestionToken &&
+         grammarErrorOnNode(postfixToken, message);
+}
+
+bool Checker::checkGrammarForInvalidExclamationToken(ast::Node* postfixToken, const diagnostics::Message& message) {
+  return postfixToken != nullptr && postfixToken->kind == ast::Kind::ExclamationToken &&
+         grammarErrorOnNode(postfixToken, message);
+}
+
+std::optional<std::string> Checker::getEffectivePropertyNameForPropertyNameNode(ast::Node* name) {
+  std::string text;
+  if (ast::tryGetTextOfPropertyName(name, text)) {
+    return text;
+  }
+  if (ast::isComputedPropertyName(name)) {
+    recordNotPorted("getEffectivePropertyNameForPropertyNameNode:computed");
+  }
+  return std::nullopt;
+}
+
+bool Checker::checkGrammarObjectLiteralExpression(ast::ObjectLiteralExpression* node, bool inDestructuring) {
+  ankerl::unordered_dense::map<std::string, DeclarationMeaning> seen;
+  std::span<ast::Node* const> properties =
+      node->properties != nullptr ? node->properties->nodes : std::span<ast::Node* const>{};
+  for (ast::Node* prop : properties) {
+    if (prop->kind == ast::Kind::SpreadAssignment) {
+      if (inDestructuring) {
+        ast::Node* expression = ast::skipParentheses(prop->asSpreadAssignment()->expression);
+        if (ast::isArrayLiteralExpression(expression) || ast::isObjectLiteralExpression(expression)) {
+          return grammarErrorOnNode(prop->asSpreadAssignment()->expression,
+                                    diagnostics::A_rest_element_cannot_contain_a_binding_pattern);
+        }
+      }
+      continue;
+    }
+    ast::Node* name = prop->name();
+    if (name != nullptr && name->kind == ast::Kind::ComputedPropertyName) {
+      checkGrammarComputedPropertyName(name);
+    }
+    if (prop->kind == ast::Kind::ShorthandPropertyAssignment && !inDestructuring) {
+      ast::ShorthandPropertyAssignment* shorthandProp = prop->asShorthandPropertyAssignment();
+      if (shorthandProp->objectAssignmentInitializer != nullptr) {
+        ast::Node* lastNodeBeforeInitializer = nullptr;
+        prop->forEachChild([&](ast::Node* child) {
+          if (child != shorthandProp->objectAssignmentInitializer) {
+            lastNodeBeforeInitializer = child;
+            return false;
+          }
+          return true;
+        });
+        grammarErrorOnFirstToken(
+            lastNodeBeforeInitializer,
+            diagnostics::
+                Did_you_mean_to_use_a_Colon_An_can_only_follow_a_property_name_when_the_containing_object_literal_is_part_of_a_destructuring_pattern);
+      }
+    }
+    if (name != nullptr && name->kind == ast::Kind::PrivateIdentifier) {
+      grammarErrorOnNode(name, diagnostics::Private_identifiers_are_not_allowed_outside_class_bodies);
+    }
+    auto modifiers = prop->modifierNodes();
+    if (!modifiers.empty()) {
+      if (ast::canHaveModifiers(prop)) {
+        for (ast::Node* mod : modifiers) {
+          if (ast::isModifier(mod) &&
+              (mod->kind != ast::Kind::AsyncKeyword || prop->kind != ast::Kind::MethodDeclaration)) {
+            grammarErrorOnNode(mod, diagnostics::X_0_modifier_cannot_be_used_here, {scanner::getTextOfNode(mod)});
+          }
+        }
+      } else if (ast::canHaveIllegalModifiers(prop)) {
+        for (ast::Node* mod : modifiers) {
+          if (ast::isModifier(mod)) {
+            grammarErrorOnNode(mod, diagnostics::X_0_modifier_cannot_be_used_here, {scanner::getTextOfNode(mod)});
+          }
+        }
+      }
+    }
+
+    DeclarationMeaning currentKind = DeclarationMeaning::None;
+    switch (prop->kind) {
+      case ast::Kind::ShorthandPropertyAssignment:
+      case ast::Kind::PropertyAssignment: {
+        ast::Node* postfixToken = prop->postfixToken();
+        checkGrammarForInvalidExclamationToken(
+            postfixToken, diagnostics::A_definite_assignment_assertion_is_not_permitted_in_this_context);
+        checkGrammarForInvalidQuestionMark(postfixToken, diagnostics::An_object_member_cannot_be_declared_optional);
+        if (name->kind == ast::Kind::NumericLiteral) {
+          checkGrammarNumericLiteral(name->asNumericLiteral());
+        }
+        if (name->kind == ast::Kind::BigIntLiteral) {
+          addErrorOrSuggestion(
+              true, newDiagnosticForNode(name, diagnostics::A_bigint_literal_cannot_be_used_as_a_property_name));
+        }
+        currentKind = DeclarationMeaning::PropertyAssignment;
+        break;
+      }
+      case ast::Kind::MethodDeclaration:
+        currentKind = DeclarationMeaning::Method;
+        break;
+      case ast::Kind::GetAccessor:
+        currentKind = DeclarationMeaning::GetAccessor;
+        break;
+      case ast::Kind::SetAccessor:
+        currentKind = DeclarationMeaning::SetAccessor;
+        break;
+      default:
+        core::fatal("Unexpected object literal element kind");
+    }
+
+    if (!inDestructuring) {
+      std::optional<std::string> effectiveName = getEffectivePropertyNameForPropertyNameNode(name);
+      if (!effectiveName.has_value()) {
+        continue;
+      }
+      DeclarationMeaning& existingKind = seen[*effectiveName];
+      if (existingKind == DeclarationMeaning::None) {
+        existingKind = currentKind;
+      } else {
+        if (core::hasFlag(currentKind, DeclarationMeaning::Method) &&
+            core::hasFlag(existingKind, DeclarationMeaning::Method)) {
+          grammarErrorOnNode(name, diagnostics::Duplicate_identifier_0, {scanner::getTextOfNode(name)});
+        } else if (core::hasFlag(currentKind, DeclarationMeaning::PropertyAssignment) &&
+                   core::hasFlag(existingKind, DeclarationMeaning::PropertyAssignment)) {
+          grammarErrorOnNode(name, diagnostics::An_object_literal_cannot_have_multiple_properties_with_the_same_name,
+                             {scanner::getTextOfNode(name)});
+        } else if (core::hasFlag(currentKind, DeclarationMeaning::GetOrSetAccessor) &&
+                   core::hasFlag(existingKind, DeclarationMeaning::GetOrSetAccessor)) {
+          if (existingKind != DeclarationMeaning::GetOrSetAccessor && currentKind != existingKind) {
+            existingKind = currentKind | existingKind;
+          } else {
+            return grammarErrorOnNode(
+                name, diagnostics::An_object_literal_cannot_have_multiple_get_Slashset_accessors_with_the_same_name);
+          }
+        } else {
+          return grammarErrorOnNode(
+              name, diagnostics::An_object_literal_cannot_have_property_and_accessor_with_the_same_name);
+        }
+      }
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarMethod(ast::Node* node) {
+  if (checkGrammarFunctionLikeDeclaration(node)) {
+    return true;
+  }
+  if (node->kind == ast::Kind::MethodDeclaration) {
+    if (node->parent != nullptr && node->parent->kind == ast::Kind::ObjectLiteralExpression) {
+      auto modifiers = node->modifierNodes();
+      if (!modifiers.empty() && !(modifiers.size() == 1 && modifiers[0]->kind == ast::Kind::AsyncKeyword)) {
+        return grammarErrorOnFirstToken(node, diagnostics::Modifiers_cannot_appear_here);
+      }
+      ast::Node* postfixToken = node->postfixToken();
+      if (checkGrammarForInvalidQuestionMark(postfixToken, diagnostics::An_object_member_cannot_be_declared_optional)) {
+        return true;
+      }
+      if (checkGrammarForInvalidExclamationToken(
+              postfixToken, diagnostics::A_definite_assignment_assertion_is_not_permitted_in_this_context)) {
+        return true;
+      }
+      if (node->body() == nullptr) {
+        return grammarErrorAtPos(node, node->end() - 1, 1, diagnostics::X_0_expected, {"{"});
+      }
+    }
+    if (checkGrammarForGenerator(node)) {
+      return true;
+    }
+  }
+  if (node->name() != nullptr && ast::isComputedPropertyName(node->name())) {
+    recordNotPorted("checkGrammarForInvalidDynamicName");
+  }
+  return false;
+}
+
+bool Checker::checkGrammarBreakOrContinueStatement(ast::Node* node) {
+  ast::Node* targetLabel = node->label();
+  for (ast::Node* current = node; current != nullptr; current = current->parent) {
+    if (ast::isFunctionLikeOrClassStaticBlockDeclaration(current)) {
+      return grammarErrorOnNode(node, diagnostics::Jump_target_cannot_cross_function_boundary);
+    }
+    switch (current->kind) {
+      case ast::Kind::LabeledStatement:
+        if (targetLabel != nullptr && current->label()->text() == targetLabel->text()) {
+          bool isMisplacedContinueLabel =
+              node->kind == ast::Kind::ContinueStatement &&
+              !ast::isIterationStatement(current->statement(), true /*lookInLabeledStatements*/);
+          if (isMisplacedContinueLabel) {
+            return grammarErrorOnNode(
+                node, diagnostics::A_continue_statement_can_only_jump_to_a_label_of_an_enclosing_iteration_statement);
+          }
+          return false;
+        }
+        break;
+      case ast::Kind::SwitchStatement:
+        if (node->kind == ast::Kind::BreakStatement && targetLabel == nullptr) {
+          return false;
+        }
+        break;
+      default:
+        if (ast::isIterationStatement(current, false /*lookInLabeledStatements*/) && targetLabel == nullptr) {
+          return false;
+        }
+        break;
+    }
+  }
+  if (targetLabel != nullptr) {
+    const diagnostics::Message& message =
+        node->kind == ast::Kind::BreakStatement
+            ? diagnostics::A_break_statement_can_only_jump_to_a_label_of_an_enclosing_statement
+            : diagnostics::A_continue_statement_can_only_jump_to_a_label_of_an_enclosing_iteration_statement;
+    return grammarErrorOnNode(node, message);
+  }
+  const diagnostics::Message& message =
+      node->kind == ast::Kind::BreakStatement
+          ? diagnostics::A_break_statement_can_only_be_used_within_an_enclosing_iteration_or_switch_statement
+          : diagnostics::A_continue_statement_can_only_be_used_within_an_enclosing_iteration_statement;
+  return grammarErrorOnNode(node, message);
+}
+
+bool Checker::checkGrammarProperty(ast::Node* node) {
+  ast::Node* propertyName = node->name();
+  if (propertyName != nullptr && ast::isComputedPropertyName(propertyName) &&
+      ast::isBinaryExpression(propertyName->expression()) &&
+      propertyName->expression()->asBinaryExpression()->operatorToken->kind == ast::Kind::InKeyword) {
+    return grammarErrorOnNode(node->parent->members()[0],
+                              diagnostics::A_mapped_type_may_not_declare_properties_or_methods);
+  }
+  if (propertyName != nullptr && ast::isComputedPropertyName(propertyName)) {
+    recordNotPorted("checkGrammarForInvalidDynamicName");
+  }
+  if (ast::isClassLike(node->parent)) {
+    if (propertyName != nullptr && ast::isStringLiteral(propertyName) && propertyName->text() == "constructor") {
+      return grammarErrorOnNode(propertyName, diagnostics::Classes_may_not_have_a_field_named_constructor);
+    }
+    if (ast::isAutoAccessorPropertyDeclaration(node) &&
+        checkGrammarForInvalidQuestionMark(node->postfixToken(),
+                                           diagnostics::An_accessor_property_cannot_be_declared_optional)) {
+      return true;
+    }
+  } else if (ast::isInterfaceDeclaration(node->parent)) {
+    if (node->initializer() != nullptr) {
+      return grammarErrorOnNode(node->initializer(), diagnostics::An_interface_property_cannot_have_an_initializer);
+    }
+  } else if (ast::isTypeLiteralNode(node->parent)) {
+    if (node->initializer() != nullptr) {
+      return grammarErrorOnNode(node->initializer(), diagnostics::A_type_literal_property_cannot_have_an_initializer);
+    }
+  }
+  if (core::hasFlag(node->flags, ast::NodeFlags::Ambient)) {
+    checkAmbientInitializer(node);
+  }
+  if (ast::isPropertyDeclaration(node)) {
+    ast::PropertyDeclaration* propDecl = node->asPropertyDeclaration();
+    ast::Node* postfixToken = propDecl->postfixToken;
+    if (postfixToken != nullptr && postfixToken->kind == ast::Kind::ExclamationToken) {
+      if (propDecl->initializer != nullptr) {
+        return grammarErrorOnNode(
+            postfixToken, diagnostics::Declarations_with_initializers_cannot_also_have_definite_assignment_assertions);
+      }
+      if (propDecl->type == nullptr) {
+        return grammarErrorOnNode(
+            postfixToken,
+            diagnostics::Declarations_with_definite_assignment_assertions_must_also_have_type_annotations);
+      }
+      if (!ast::isClassLike(node->parent) || core::hasFlag(node->flags, ast::NodeFlags::Ambient) ||
+          ast::isStatic(node) || ast::hasAbstractModifier(node)) {
+        return grammarErrorOnNode(postfixToken,
+                                  diagnostics::A_definite_assignment_assertion_is_not_permitted_in_this_context);
       }
     }
   }

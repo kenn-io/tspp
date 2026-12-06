@@ -2651,4 +2651,158 @@ std::string_view symbolName(Symbol* symbol) {
   return symbol->name();
 }
 
+bool isIterationStatement(const Node* node, bool lookInLabeledStatements) {
+  switch (node->kind) {
+    case Kind::ForStatement:
+    case Kind::ForInStatement:
+    case Kind::ForOfStatement:
+    case Kind::DoStatement:
+    case Kind::WhileStatement:
+      return true;
+    case Kind::LabeledStatement:
+      return lookInLabeledStatements &&
+             isIterationStatement(node->asLabeledStatement()->statement, lookInLabeledStatements);
+    default:
+      return false;
+  }
+}
+
+bool isObjectLiteralElement(const Node* node) {
+  switch (node->kind) {
+    case Kind::PropertyAssignment:
+    case Kind::ShorthandPropertyAssignment:
+    case Kind::SpreadAssignment:
+    case Kind::MethodDeclaration:
+    case Kind::GetAccessor:
+    case Kind::SetAccessor:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool canHaveIllegalModifiers(const Node* node) {
+  switch (node->kind) {
+    case Kind::ClassStaticBlockDeclaration:
+    case Kind::PropertyAssignment:
+    case Kind::ShorthandPropertyAssignment:
+    case Kind::MissingDeclaration:
+    case Kind::NamespaceExportDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool canHaveModifiers(const Node* node) {
+  switch (node->kind) {
+    case Kind::TypeParameter:
+    case Kind::Parameter:
+    case Kind::PropertySignature:
+    case Kind::PropertyDeclaration:
+    case Kind::MethodSignature:
+    case Kind::MethodDeclaration:
+    case Kind::Constructor:
+    case Kind::GetAccessor:
+    case Kind::SetAccessor:
+    case Kind::IndexSignature:
+    case Kind::ConstructorType:
+    case Kind::FunctionExpression:
+    case Kind::ArrowFunction:
+    case Kind::ClassExpression:
+    case Kind::VariableStatement:
+    case Kind::FunctionDeclaration:
+    case Kind::ClassDeclaration:
+    case Kind::InterfaceDeclaration:
+    case Kind::TypeAliasDeclaration:
+    case Kind::EnumDeclaration:
+    case Kind::ModuleDeclaration:
+    case Kind::ImportEqualsDeclaration:
+    case Kind::ImportDeclaration:
+    case Kind::JSImportDeclaration:
+    case Kind::ExportAssignment:
+    case Kind::ExportDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool forEachReturnStatement(Node* body, core::FunctionRef<bool(Node*)> visitor) {
+  auto traverse = [&](auto& self, Node* node) -> bool {
+    if (node == nullptr) {
+      return false;
+    }
+    switch (node->kind) {
+      case Kind::ReturnStatement:
+        return visitor(node);
+      case Kind::CaseBlock:
+      case Kind::Block:
+      case Kind::IfStatement:
+      case Kind::DoStatement:
+      case Kind::WhileStatement:
+      case Kind::ForStatement:
+      case Kind::ForInStatement:
+      case Kind::ForOfStatement:
+      case Kind::WithStatement:
+      case Kind::SwitchStatement:
+      case Kind::CaseClause:
+      case Kind::DefaultClause:
+      case Kind::LabeledStatement:
+      case Kind::TryStatement:
+      case Kind::CatchClause:
+        return node->forEachChild([&](Node* child) { return self(self, child); });
+      default:
+        return false;
+    }
+  };
+  return traverse(traverse, body);
+}
+
+bool isThisParameter(Node* node) {
+  return isParameterDeclaration(node) && node->name() != nullptr && isThisIdentifier(node->name());
+}
+
+Node* getClassLikeDeclarationOfSymbol(const Symbol* symbol) {
+  for (Node* d : symbol->declarations()) {
+    if (isClassLike(d)) {
+      return d;
+    }
+  }
+  return nullptr;
+}
+
+bool isTypeReferenceType(const Node* node) {
+  return node->kind == Kind::TypeReference || node->kind == Kind::ExpressionWithTypeArguments;
+}
+
+Node* getThisParameter(Node* signature) {
+  auto params = signature->parameters();
+  if (!params.empty() && isThisParameter(params[0])) {
+    return params[0];
+  }
+  return nullptr;
+}
+
+bool isCallOrNewExpression(const Node* node) {
+  return node->kind == Kind::CallExpression || node->kind == Kind::NewExpression;
+}
+
+bool hasModifier(Node* node, ModifierFlags flags) { return core::hasFlag(node->modifierFlags(), flags); }
+
+bool hasAbstractModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Abstract); }
+
+bool isSuperProperty(Node* node) {
+  return (node->kind == Kind::PropertyAccessExpression || node->kind == Kind::ElementAccessExpression) &&
+         node->expression()->kind == Kind::SuperKeyword;
+}
+
+Node* walkUpBindingElementsAndPatterns(Node* binding) {
+  Node* node = binding->parent;
+  while (node != nullptr && node->parent != nullptr && isBindingElement(node->parent)) {
+    node = node->parent->parent;
+  }
+  return node != nullptr ? node->parent : nullptr;
+}
+
 }  // namespace tspp::ast
