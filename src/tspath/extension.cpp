@@ -1,5 +1,6 @@
 // Port of tsc/internal/tspath/extension.go (the functions ported so far).
 
+#include <algorithm>
 #include <array>
 #include <string>
 
@@ -7,9 +8,14 @@
 
 namespace tspp::tspath {
 
+const std::vector<std::string_view> supportedDeclarationExtensions = {extensionDts, extensionDcts, extensionDmts};
+const std::vector<std::string_view> supportedTSImplementationExtensions = {extensionTs, extensionTsx, extensionMts,
+                                                                           extensionCts};
+
 namespace {
 
-constexpr std::array<std::string_view, 3> supportedDeclarationExtensions = {extensionDts, extensionDcts, extensionDmts};
+const std::vector<std::string_view> supportedTSExtensionsForExtractExtension = {
+    extensionDts, extensionDcts, extensionDmts, extensionTs, extensionTsx, extensionMts, extensionCts};
 
 constexpr std::array<std::string_view, 12> extensionsToRemove = {
     extensionDts, extensionDmts, extensionDcts, extensionMjs, extensionMts, extensionCjs,
@@ -22,8 +28,9 @@ const ExtensionGroups allSupportedExtensions = {{extensionTs, extensionTsx, exte
                                                 {extensionMts, extensionDmts, extensionMjs}};
 const ExtensionGroups supportedTSExtensions = {
     {extensionTs, extensionTsx, extensionDts}, {extensionCts, extensionDcts}, {extensionMts, extensionDmts}};
-const std::vector<std::string_view> supportedJSExtensionsFlat = {extensionJs, extensionJsx, extensionMjs,
-                                                                 extensionCjs};
+const std::vector<std::string_view> supportedTSExtensionsFlat = {
+    extensionTs, extensionTsx, extensionDts, extensionCts, extensionDcts, extensionMts, extensionDmts};
+const std::vector<std::string_view> supportedJSExtensionsFlat = {extensionJs, extensionJsx, extensionMjs, extensionCjs};
 const ExtensionGroups allSupportedExtensionsWithJson = [] {
   ExtensionGroups groups = allSupportedExtensions;
   groups.push_back({extensionJson});
@@ -34,6 +41,18 @@ const ExtensionGroups supportedTSExtensionsWithJson = [] {
   groups.push_back({extensionJson});
   return groups;
 }();
+
+const std::vector<std::string_view> supportedTSExtensionsWithJsonFlat = [] {
+  std::vector<std::string_view> extensions = supportedTSExtensionsFlat;
+  extensions.push_back(extensionJson);
+  return extensions;
+}();
+
+bool extensionIsTs(std::string_view ext) {
+  return ext == extensionTs || ext == extensionTsx || ext == extensionDts || ext == extensionMts ||
+         ext == extensionDmts || ext == extensionCts || ext == extensionDcts ||
+         (ext.size() >= 7 && ext.substr(0, 3) == ".d." && ext.substr(ext.size() - 3) == ".ts");
+}
 
 std::string removeFileExtension(std::string_view path) {
   // Remove any known extension even if it has more than one dot
@@ -54,6 +73,10 @@ std::string_view tryGetExtensionFromPath(std::string_view p) {
   return "";
 }
 
+std::string removeExtension(std::string_view path, std::string_view extension) {
+  return std::string(path.substr(0, path.size() - extension.size()));
+}
+
 bool fileExtensionIsOneOf(std::string_view path, std::span<const std::string_view> extensions) {
   for (std::string_view ext : extensions) {
     if (fileExtensionIs(path, ext)) {
@@ -63,9 +86,28 @@ bool fileExtensionIsOneOf(std::string_view path, std::span<const std::string_vie
   return false;
 }
 
+std::string_view tryExtractTSExtension(std::string_view fileName) {
+  for (std::string_view ext : supportedTSExtensionsForExtractExtension) {
+    if (fileExtensionIs(fileName, ext)) {
+      return ext;
+    }
+  }
+  return "";
+}
+
+bool hasTSFileExtension(std::string_view path) { return fileExtensionIsOneOf(path, supportedTSExtensionsFlat); }
+
+bool hasImplementationTSFileExtension(std::string_view path) {
+  return fileExtensionIsOneOf(path, supportedTSImplementationExtensions) && !isDeclarationFileName(path);
+}
+
 bool hasJSFileExtension(std::string_view path) { return fileExtensionIsOneOf(path, supportedJSExtensionsFlat); }
 
 bool isDeclarationFileName(std::string_view fileName) { return !getDeclarationFileExtension(fileName).empty(); }
+
+bool extensionIsOneOf(std::string_view ext, std::span<const std::string_view> extensions) {
+  return std::find(extensions.begin(), extensions.end(), ext) != extensions.end();
+}
 
 std::string getDeclarationFileExtension(std::string_view fileName) {
   std::string normalized = normalizeSlashes(fileName);
@@ -88,8 +130,8 @@ std::string_view getDeclarationFileExtensionFromNormalized(std::string_view file
   return "";
 }
 
-std::string changeAnyExtension(std::string_view path, std::string_view ext, std::span<const std::string_view> extensions,
-                               CaseSensitivity caseSensitivity) {
+std::string changeAnyExtension(std::string_view path, std::string_view ext,
+                               std::span<const std::string_view> extensions, CaseSensitivity caseSensitivity) {
   std::string pathext = getAnyExtensionFromPath(path, extensions, caseSensitivity);
   if (!pathext.empty()) {
     std::string result(path.substr(0, path.size() - pathext.size()));
@@ -106,6 +148,22 @@ std::string changeAnyExtension(std::string_view path, std::string_view ext, std:
 
 std::string changeExtension(std::string_view path, std::string_view newExtension) {
   return changeAnyExtension(path, newExtension, extensionsToRemove, caseSensitive);
+}
+
+std::vector<std::string> getPossibleOriginalInputExtensionForExtension(std::string_view path) {
+  if (fileExtensionIsOneOf(path, std::vector<std::string_view>{extensionDmts, extensionMjs, extensionMts})) {
+    return {std::string(extensionMts), std::string(extensionMjs)};
+  }
+  if (fileExtensionIsOneOf(path, std::vector<std::string_view>{extensionDcts, extensionCjs, extensionCts})) {
+    return {std::string(extensionCts), std::string(extensionCjs)};
+  }
+  // Handle any custom .d.x.ts extension (e.g., .d.json.ts -> .json, .d.css.ts -> .css)
+  if (std::string ext = getDeclarationFileExtension(path); !ext.empty() && ext != extensionDts) {
+    std::string inner = ext.substr(std::string_view(".d.").size(),
+                                   ext.size() - std::string_view(".d.").size() - std::string_view(".ts").size());
+    return {"." + inner};
+  }
+  return {std::string(extensionTsx), std::string(extensionTs), std::string(extensionJsx), std::string(extensionJs)};
 }
 
 }  // namespace tspp::tspath

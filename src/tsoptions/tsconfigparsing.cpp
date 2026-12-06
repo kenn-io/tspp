@@ -14,6 +14,7 @@
 #include "gostd/json.hpp"
 #include "gostd/strings.hpp"
 #include "jsnum/string.hpp"
+#include "module/module.hpp"
 #include "parser/parser.hpp"
 #include "scanner/scanner.hpp"
 #include "tsoptions/tsoptions.hpp"
@@ -43,6 +44,8 @@ struct ExtendsResult {
   core::Slice<Any> include;
   core::Slice<Any> exclude;
   core::Slice<Any> files;
+  core::Slice<Any> contentMappers;
+  TsConfigSourceFilePtr contentMapperSourceFile;
   bool compileOnSave = false;
   std::set<tspath::RootedFilePath> extendedSourceFiles;  // Go collections.Set: only membership is used
 };
@@ -56,6 +59,8 @@ std::vector<tspath::RootedFilePath> ExtendedConfigCacheEntry::extendedFileNames(
 
 struct ParsedTsconfig {
   Any raw;
+  // The config file that declared the content mappers this config has (its own, or an extended config's).
+  TsConfigSourceFilePtr contentMapperSourceFile;
   ParsedCompilerOptionsPtr options;
   std::shared_ptr<core::TypeAcquisition> typeAcquisition;
   std::vector<tspath::RootedFilePath> extendedConfigPaths;
@@ -126,11 +131,9 @@ std::pair<ParsedTsconfig, Diagnostics> parseOwnConfigOfJsonSourceFile(ast::Sourc
                 sourceFile, propertyName(propertyAssignment), *extraKeyDidYouMeanDiagnostics(parentOption->name),
                 {keyText, std::string(possibleOption->name)}));
           } else {
-            propertySetErrors.push_back(createUnknownOptionError(keyText, unknownNameDiag, "" /*unknownOptionErrorText*/,
-                                                                 propertyName(propertyAssignment), sourceFile,
-                                                                 nullptr /*alternateMode*/,
-                                                                 nullptr /*unknownDidYouMeanDiagnostic*/,
-                                                                 nullptr /*optionsNameMap*/));
+            propertySetErrors.push_back(createUnknownOptionError(
+                keyText, unknownNameDiag, "" /*unknownOptionErrorText*/, propertyName(propertyAssignment), sourceFile,
+                nullptr /*alternateMode*/, nullptr /*unknownDidYouMeanDiagnostic*/, nullptr /*optionsNameMap*/));
           }
         }
       }
@@ -161,7 +164,8 @@ std::pair<ParsedTsconfig, Diagnostics> parseOwnConfigOfJsonSourceFile(ast::Sourc
   if (const AnyMapPtr* jsonObject = json.asMap();
       !rootCompilerOptions.empty() && jsonObject != nullptr && !(*jsonObject)->has("compilerOptions")) {
     errors.push_back(createDiagnosticForNodeInSourceFile(
-        sourceFile, rootCompilerOptions[0], diagnostics::X_0_should_be_set_inside_the_compilerOptions_object_of_the_config_json_file,
+        sourceFile, rootCompilerOptions[0],
+        diagnostics::X_0_should_be_set_inside_the_compilerOptions_object_of_the_config_json_file,
         {ast::getTextOfPropertyName(rootCompilerOptions[0])}));
   }
   return {ParsedTsconfig{.raw = std::move(json),
@@ -185,8 +189,9 @@ TsConfigSourceFilePtr newTsconfigSourceFileFromFilePath(const tspath::RootedFile
                                                         std::shared_ptr<const std::string> configSourceText) {
   auto result = std::make_shared<TsConfigSourceFile>();
   result->text = std::move(configSourceText);
-  result->sourceFile = parser::parseSourceFile(ast::SourceFileParseOptions{.fileName = configFileName, .pathKey = configPath},
-                                               *result->text, core::ScriptKind::JSON);
+  result->sourceFile =
+      parser::parseSourceFile(ast::SourceFileParseOptions{.fileName = configFileName, .pathKey = configPath},
+                              *result->text, core::ScriptKind::JSON);
   return result;
 }
 
@@ -203,9 +208,8 @@ std::pair<Any, Diagnostics> convertConfigFileToObject(ast::SourceFile* sourceFil
     if (sourceFile->fileName().baseName() == "jsconfig.json") {
       baseFileName = "jsconfig.json";
     }
-    Diagnostics errors{createDiagnosticForNodeInSourceFile(sourceFile, rootExpression,
-                                                           diagnostics::The_root_value_of_a_0_file_must_be_an_object,
-                                                           {baseFileName})};
+    Diagnostics errors{createDiagnosticForNodeInSourceFile(
+        sourceFile, rootExpression, diagnostics::The_root_value_of_a_0_file_must_be_an_object, {baseFileName})};
     // Last-ditch error recovery. Somewhat useful because the JSON parser will recover from some parse errors by
     // synthesizing a top-level array literal expression. There's a reasonable chance the first element of that array
     // is a well-formed configuration object, made into an array element by stray characters.
@@ -268,8 +272,7 @@ std::pair<Any, Diagnostics> validateJsonOptionValue(const CommandLineOption* opt
 
 namespace {
 
-std::pair<core::Slice<Any>, Diagnostics> convertJsonOptionOfListType(const CommandLineOption* option,
-                                                                     const Any& values,
+std::pair<core::Slice<Any>, Diagnostics> convertJsonOptionOfListType(const CommandLineOption* option, const Any& values,
                                                                      const tspath::RootedDirectoryPath& basePath,
                                                                      ast::Node* propertyAssignment,
                                                                      ast::Node* valueExpression,
@@ -284,8 +287,8 @@ std::pair<core::Slice<Any>, Diagnostics> convertJsonOptionOfListType(const Comma
         if (valueExpression != nullptr) {
           expression = valueExpression->elements()[index];
         }
-        auto [result, err] = convertJsonOption(option->elements(), (*list)[index], basePath, propertyAssignment,
-                                               expression, sourceFile);
+        auto [result, err] =
+            convertJsonOption(option->elements(), (*list)[index], basePath, propertyAssignment, expression, sourceFile);
         append(errors, err);
         mappedValues.push_back(std::move(result));
       }
@@ -364,8 +367,9 @@ std::pair<Any, Diagnostics> convertJsonOption(const CommandLineOption* opt, Any 
       nodeValue = propertyName(propertyAssignment);
     }
     if (sourceFile == nullptr && nodeValue == nullptr) {
-      return {Any(), {ast::newCompilerDiagnostic(diagnostics::Option_0_can_only_be_specified_on_command_line,
-                                                 {std::string(opt->name)})}};
+      return {Any(),
+              {ast::newCompilerDiagnostic(diagnostics::Option_0_can_only_be_specified_on_command_line,
+                                          {std::string(opt->name)})}};
     }
     return {Any(),
             {createDiagnosticForNodeInSourceFileOrCompilerDiagnostic(
@@ -492,9 +496,15 @@ std::pair<tspath::RootedFilePath, Diagnostics> getExtendsConfigPath(std::string 
     return {std::move(extendedConfigPath), std::move(errors)};
   }
   // If the path isn't a rooted or relative path, resolve like a module
+  if (std::shared_ptr<module::ResolvedModule> resolved =
+          module::resolveConfig(extendedConfig, basePath.resolveFile("tsconfig.json"), fs);
+      resolved->isResolved()) {
+    return {resolved->resolvedFileName, std::move(errors)};
+  }
   if (!extendedConfig.empty()) {
-    core::fatal("tspp: \"extends\": \"" + extendedConfig +
-                "\" needs module resolution, which tspp has not ported yet");
+    errors.push_back(createDiagnosticForNodeInSourceFileOrCompilerDiagnostic(
+        errorFile, valueExpression, diagnostics::File_0_not_found, {extendedConfig}));
+    return {tspath::RootedFilePath(), std::move(errors)};
   }
   errors.push_back(createDiagnosticForNodeInSourceFileOrCompilerDiagnostic(
       errorFile, valueExpression, diagnostics::Compiler_option_0_cannot_be_given_an_empty_string, {"extends"}));
@@ -683,7 +693,8 @@ std::pair<Any, Diagnostics> convertPropertyValueToJson(ast::SourceFile* sourceFi
   } else {
     errors.push_back(ast::newDiagnostic(
         sourceFile, valueExpression->loc,
-        diagnostics::Property_value_can_only_be_string_literal_numeric_literal_true_false_null_object_literal_or_array_literal));
+        diagnostics::
+            Property_value_can_only_be_string_literal_numeric_literal_true_false_null_object_literal_or_array_literal));
   }
   return {Any(), std::move(errors)};
 }
@@ -715,10 +726,12 @@ std::pair<TsConfigSourceFilePtr, Diagnostics> readJsonConfigFile(const tspath::R
   return {std::move(file), std::move(diagnostic)};
 }
 
-std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> parseConfig(
-    const TsConfigSourceFilePtr& sourceFile, vfs::FS& fs, const tspath::RootedDirectoryPath& basePath,
-    const tspath::RootedFilePath& configFileName, std::vector<tspath::PathKey> resolutionStack,
-    ExtendedConfigCache* extendedConfigCache);
+std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> parseConfig(const TsConfigSourceFilePtr& sourceFile,
+                                                                    vfs::FS& fs,
+                                                                    const tspath::RootedDirectoryPath& basePath,
+                                                                    const tspath::RootedFilePath& configFileName,
+                                                                    std::vector<tspath::PathKey> resolutionStack,
+                                                                    ExtendedConfigCache* extendedConfigCache);
 
 std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> getExtendedConfig(
     const TsConfigSourceFilePtr& sourceFile, const tspath::RootedFilePath& extendedConfigFileName, vfs::FS& fs,
@@ -731,10 +744,11 @@ std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> getExtendedConfig(
   // the circularity error via its own resolution stack check.
   if (extendedConfigCache != nullptr &&
       std::find(resolutionStack.begin(), resolutionStack.end(), extendedConfigPath) == resolutionStack.end()) {
-    cacheEntry = extendedConfigCache->getExtendedConfig(extendedConfigFileName, extendedConfigPath, resolutionStack, fs);
+    cacheEntry =
+        extendedConfigCache->getExtendedConfig(extendedConfigFileName, extendedConfigPath, resolutionStack, fs);
   } else {
-    cacheEntry = parseExtendedConfig(extendedConfigFileName, extendedConfigPath, resolutionStack, fs,
-                                     extendedConfigCache);
+    cacheEntry =
+        parseExtendedConfig(extendedConfigFileName, extendedConfigPath, resolutionStack, fs, extendedConfigCache);
   }
   if (!cacheEntry->errors.empty()) {
     append(errors, cacheEntry->errors);
@@ -779,10 +793,12 @@ namespace {
 
 // parseConfig just extracts options/include/exclude/files out of a config file. It does not resolve the included
 // files.
-std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> parseConfig(
-    const TsConfigSourceFilePtr& sourceFile, vfs::FS& fs, const tspath::RootedDirectoryPath& basePath,
-    const tspath::RootedFilePath& configFileName, std::vector<tspath::PathKey> resolutionStack,
-    ExtendedConfigCache* extendedConfigCache) {
+std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> parseConfig(const TsConfigSourceFilePtr& sourceFile,
+                                                                    vfs::FS& fs,
+                                                                    const tspath::RootedDirectoryPath& basePath,
+                                                                    const tspath::RootedFilePath& configFileName,
+                                                                    std::vector<tspath::PathKey> resolutionStack,
+                                                                    ExtendedConfigCache* extendedConfigCache) {
   tspath::CaseSensitivity caseSensitivity = fs.caseSensitivity();
   tspath::PathKey resolvedPath = caseSensitivity.pathKey(basePath.asPath());
   if (!configFileName.empty()) {
@@ -805,6 +821,7 @@ std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> parseConfig(
       parseOwnConfigOfJsonSourceFile(tsconfigToSourceFile(sourceFile), fs, basePath, configFileName);
   auto ownConfig = std::make_shared<ParsedTsconfig>(std::move(ownConfigValue));
   append(errors, err);
+  ownConfig->contentMapperSourceFile = sourceFile;
   if (ownConfig->options != nullptr && ownConfig->options->compilerOptions->paths != nullptr) {
     // If we end up needing to resolve relative paths from 'paths' relative to the config file location, we'll need to
     // know where that config file was. Since 'paths' can be inherited from an extended config in another directory,
@@ -828,8 +845,8 @@ std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> parseConfig(
             continue;
           }
           if (relativeDifference.empty()) {
-            relativeDifference = tspath::convertToRelativePath(extendedConfigPath.directory().asString(), basePath,
-                                                               caseSensitivity);
+            relativeDifference =
+                tspath::convertToRelativePath(extendedConfigPath.directory().asString(), basePath, caseSensitivity);
           }
           rebased.push_back(Any(tspath::combinePaths(relativeDifference, *spec)));
         }
@@ -858,15 +875,31 @@ std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> parseConfig(
       setPropertyValue("files");
       if (const AnyMapPtr* extendedRawMap = extendsRaw.asMap();
           extendedRawMap != nullptr && (*extendedRawMap)->has("contentMappers")) {
-        // The inherited mappers only matter when there are any, and tspp does not run content mappers.
-        if (const core::Slice<Any>* mappers = (*extendedRawMap)->getOrZero("contentMappers").asSlice();
-            mappers != nullptr && !mappers->empty()) {
-          core::fatal("tspp: contentMappers are not supported");
+        result.contentMapperSourceFile = extendedConfig->contentMapperSourceFile;
+        result.contentMappers = core::Slice<Any>();
+        if (const Any* mappersValue = (*extendedRawMap)->get("contentMappers");
+            const core::Slice<Any>* mappers = mappersValue->asSlice()) {
+          result.contentMappers = *mappers;
+        }
+        // Go core.Map: each mapper object with an include array gets a copy with the include rebased.
+        for (Any& value : result.contentMappers) {
+          const AnyMapPtr* mapper = value.asMap();
+          if (mapper == nullptr || *mapper == nullptr) {
+            continue;
+          }
+          const Any* includeValue = (*mapper)->get("include");
+          const core::Slice<Any>* include = includeValue == nullptr ? nullptr : includeValue->asSlice();
+          if (include == nullptr) {
+            continue;
+          }
+          AnyMapPtr copy = (*mapper)->clone();
+          copy->set("include", Any(rebaseExtendedSpecs(*include)));
+          value = Any(copy);
         }
       }
       if (const AnyMapPtr* extendedRawMap = extendsRaw.asMap();
           extendedRawMap != nullptr && (*extendedRawMap)->has("compileOnSave")) {
-        if (const bool* compileOnSave = (*extendedRawMap)->getOrZero("compileOnSave").asBool()) {
+        if (const bool* compileOnSave = (*extendedRawMap)->get("compileOnSave")->asBool()) {
           result.compileOnSave = *compileOnSave;
         }
       }
@@ -893,6 +926,10 @@ std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> parseConfig(
     }
     if (!result.files.isNil()) {
       raw.set("files", Any(result.files));
+    }
+    if (!result.contentMappers.isNil() && !raw.has("contentMappers")) {
+      raw.set("contentMappers", Any(result.contentMappers));
+      ownConfig->contentMapperSourceFile = result.contentMapperSourceFile;
     }
     if (result.compileOnSave && !raw.has("compileOnSave")) {
       raw.set("compileOnSave", Any(result.compileOnSave));
@@ -942,9 +979,21 @@ std::pair<std::vector<tspath::RootedFilePath>, int> getFileNamesFromConfigSpecs(
     const core::CompilerOptions& options, vfs::FS& host);
 
 DiagnosticPtr createDiagnosticAtProjectReferenceProperty(const TsConfigSourceFilePtr& sourceFile, size_t index,
-                                                        std::string_view propertyName,
-                                                        const diagnostics::Message& message,
-                                                        std::vector<std::string> args);
+                                                         std::string_view propertyName,
+                                                         const diagnostics::Message& message,
+                                                         std::vector<std::string> args);
+
+ast::Node* getContentMapperSyntax(ast::SourceFile* sourceFile, size_t index, std::string_view subKey);
+ast::Node* getContentMappersKeySyntax(ast::SourceFile* sourceFile);
+ast::Node* getContentMapperExtensionSyntax(ast::SourceFile* sourceFile, size_t index, std::string_view ext);
+DiagnosticPtr setContentMapperDiagnosticLocation(DiagnosticPtr diagnostic, ast::SourceFile* sourceFile,
+                                                 ast::Node* node);
+using contentmapper::hasReservedSourceExtension;
+using ContentMapper = contentmapper::Mapper;
+bool isValidContentMapperExtension(std::string_view extension) { return contentmapper::isValidExtension(extension); }
+
+const diagnostics::Message* specToDiagnostic(std::string_view spec, bool disallowTrailingRecursion,
+                                             const tspath::RootedDirectoryPath& basePath);
 
 std::string stringifySpecs(const Any& specs) {
   // Go core.StringifyJson(specs, "", ""): compact json/v2.
@@ -956,7 +1005,8 @@ std::string stringifySpecs(const Any& specs) {
 
 }  // namespace
 
-std::string getSubstitutedPathWithConfigDirTemplate(std::string_view value, const tspath::RootedDirectoryPath& basePath) {
+std::string getSubstitutedPathWithConfigDirTemplate(std::string_view value,
+                                                    const tspath::RootedDirectoryPath& basePath) {
   // TODO: Match the case-insensitive prefix check; Replace currently only substitutes "${configDir}" with this exact
   // casing.
   std::string replaced(value);
@@ -1043,9 +1093,8 @@ ParsedCommandLinePtr parseJsonConfigFileContentWorker(const TsConfigSourceFilePt
           }
         }
       }
-      errors.push_back(createDiagnosticForNodeInSourceFile(sourceFile->sourceFile.get(), nodeValue,
-                                                           diagnostics::The_files_list_in_config_file_0_is_empty,
-                                                           {fileName}));
+      errors.push_back(createDiagnosticForNodeInSourceFile(
+          sourceFile->sourceFile.get(), nodeValue, diagnostics::The_files_list_in_config_file_0_is_empty, {fileName}));
     }
   }
   PropOfRaw includeSpecs = getPropFromRaw("include", isStringValue, "string");
@@ -1151,9 +1200,129 @@ ParsedCommandLinePtr parseJsonConfigFileContentWorker(const TsConfigSourceFilePt
   });
   sourceFile->configFileSpecs = configFileSpecs;
 
+  // Content mappers. tspp does not run them: with --runExternalCode, resolving a mapper's package stops with a
+  // message; without it, the mappers are validated and then dropped with an error, as tsgo does.
+  ast::SourceFile* contentMapperSourceFile = tsconfigToSourceFile(parsedConfig->contentMapperSourceFile);
+  std::vector<std::shared_ptr<ContentMapper>> contentMappers;
+  std::unordered_map<const ContentMapper*, size_t> contentMapperIndices;
   PropOfRaw contentMappersOfRaw = getPropFromRaw("contentMappers", isObject, "object");
-  if (!contentMappersOfRaw.sliceValue.empty()) {
-    core::fatal("tspp: contentMappers are not supported");
+  for (size_t i = 0; i < contentMappersOfRaw.sliceValue.size(); ++i) {
+    const Any& element = contentMappersOfRaw.sliceValue[i];
+    auto [mapper, mapperErrors] = parseContentMapper(element);
+    for (const DiagnosticPtr& mapperError : mapperErrors) {
+      errors.push_back(setContentMapperDiagnosticLocation(mapperError, contentMapperSourceFile,
+                                                          getContentMapperSyntax(contentMapperSourceFile, i, "")));
+    }
+    if (mapper != nullptr) {
+      if (parsedConfig->options != nullptr && core::isTrue(parsedConfig->options->compilerOptions->runExternalCode)) {
+        core::fatal("tspp: content mappers (--runExternalCode) are not supported");
+      }
+      for (const std::string& spec : mapper->include) {
+        if (const diagnostics::Message* diagnostic = specToDiagnostic(spec, true, basePathForFileNames)) {
+          errors.push_back(setContentMapperDiagnosticLocation(
+              ast::newCompilerDiagnostic(*diagnostic, {spec}), contentMapperSourceFile,
+              getContentMapperSyntax(contentMapperSourceFile, i, "include")));
+        }
+      }
+      if (auto substitutedInclude =
+              getSubstitutedStringArrayWithConfigDirTemplate(mapper->include, basePathForFileNames);
+          !substitutedInclude.isNil()) {
+        mapper->include = std::move(substitutedInclude);
+      }
+      contentMapperIndices[mapper.get()] = i;
+      contentMappers.push_back(std::move(mapper));
+    }
+  }
+  std::unordered_set<std::string> seenContentMapperExtensions;
+  auto canonicalExtension = [&](std::string_view extension) { return fs.caseSensitivity().canonicalize(extension); };
+  for (const auto& mapper : contentMappers) {
+    size_t index = contentMapperIndices[mapper.get()];
+    const AnyMap& rawMapper = **contentMappersOfRaw.sliceValue[index].asMap();
+    core::Slice<std::string> validExtensions = core::Slice<std::string>::make();
+    std::unordered_set<std::string> seenMapperExtensions;
+    for (const std::string& ext : mapper->extensions) {
+      ast::Node* extNode = getContentMapperExtensionSyntax(contentMapperSourceFile, index, ext);
+      if (!rawMapper.has("extensions")) {
+        extNode = getContentMapperSyntax(contentMapperSourceFile, index, "package");
+      }
+      std::string canonicalExt = canonicalExtension(ext);
+      if (!ext.starts_with(".")) {
+        errors.push_back(setContentMapperDiagnosticLocation(
+            ast::newCompilerDiagnostic(diagnostics::Content_mapper_file_extension_0_must_begin_with_a, {ext}),
+            contentMapperSourceFile, extNode));
+      } else if (ext.find_first_of("/\\") != std::string::npos) {
+        errors.push_back(setContentMapperDiagnosticLocation(
+            ast::newCompilerDiagnostic(diagnostics::Content_mapper_extension_0_must_not_contain_path_separators, {ext}),
+            contentMapperSourceFile, extNode));
+      } else if (hasReservedSourceExtension(ext)) {
+        errors.push_back(setContentMapperDiagnosticLocation(
+            ast::newCompilerDiagnostic(
+                diagnostics::
+                    Content_mapper_file_extension_0_cannot_be_registered_because_it_ends_in_a_built_in_extension,
+                {ext}),
+            contentMapperSourceFile, extNode));
+      } else {
+        bool seenByMapper = seenMapperExtensions.contains(canonicalExt);
+        bool seenByFallback = seenContentMapperExtensions.contains(canonicalExt);
+        if (seenByMapper || (seenByFallback && mapper->include.isNil())) {
+          errors.push_back(setContentMapperDiagnosticLocation(
+              ast::newCompilerDiagnostic(
+                  diagnostics::Content_mapper_file_extension_0_is_registered_by_more_than_one_content_mapper, {ext}),
+              contentMapperSourceFile, extNode));
+        } else {
+          seenMapperExtensions.insert(canonicalExt);
+          if (mapper->include.isNil()) {
+            seenContentMapperExtensions.insert(canonicalExt);
+          }
+          validExtensions.push_back(ext);
+        }
+      }
+    }
+    mapper->extensions = validExtensions;
+    // std::map iterates the output extensions in sorted order, as Go's slices.Sorted(maps.Keys(...)) does.
+    for (const auto& [sourceExtension, outputExtension] : mapper->outputExtensions) {
+      ast::Node* outputExtensionsNode = getContentMapperSyntax(contentMapperSourceFile, index, "outputExtensions");
+      if (sourceExtension.find_first_of("/\\") != std::string::npos) {
+        errors.push_back(setContentMapperDiagnosticLocation(
+            ast::newCompilerDiagnostic(diagnostics::Content_mapper_extension_0_must_not_contain_path_separators,
+                                       {sourceExtension}),
+            contentMapperSourceFile, outputExtensionsNode));
+      } else if (!isValidContentMapperExtension(sourceExtension)) {
+        errors.push_back(setContentMapperDiagnosticLocation(
+            ast::newCompilerDiagnostic(
+                diagnostics::Content_mapper_output_extension_0_must_be_non_empty_and_begin_with_a, {sourceExtension}),
+            contentMapperSourceFile, outputExtensionsNode));
+      }
+      if (outputExtension.find_first_of("/\\") != std::string::npos) {
+        errors.push_back(setContentMapperDiagnosticLocation(
+            ast::newCompilerDiagnostic(diagnostics::Content_mapper_extension_0_must_not_contain_path_separators,
+                                       {outputExtension}),
+            contentMapperSourceFile, outputExtensionsNode));
+      } else if (!isValidContentMapperExtension(outputExtension)) {
+        errors.push_back(setContentMapperDiagnosticLocation(
+            ast::newCompilerDiagnostic(
+                diagnostics::Content_mapper_output_extension_0_must_be_non_empty_and_begin_with_a, {outputExtension}),
+            contentMapperSourceFile, outputExtensionsNode));
+      }
+      if (rawMapper.has("outputExtensions") &&
+          std::none_of(validExtensions.begin(), validExtensions.end(), [&](const std::string& extension) {
+            return canonicalExtension(extension) == canonicalExtension(sourceExtension);
+          })) {
+        errors.push_back(setContentMapperDiagnosticLocation(
+            ast::newCompilerDiagnostic(
+                diagnostics::Content_mapper_output_extension_mapping_source_0_is_not_registered_by_this_content_mapper,
+                {sourceExtension}),
+            contentMapperSourceFile, outputExtensionsNode));
+      }
+    }
+  }
+  if (!contentMappers.empty()) {
+    // Without the flag the mappers are not trusted to run, so drop them entirely: their extensions are not
+    // registered and their files are not intercepted (they are treated as unknown foreign files).
+    errors.push_back(setContentMapperDiagnosticLocation(
+        ast::newCompilerDiagnostic(
+            diagnostics::Content_mappers_require_the_runExternalCode_command_line_flag_to_be_enabled),
+        contentMapperSourceFile, getContentMappersKeySyntax(contentMapperSourceFile)));
   }
 
   auto getFileNames = [&](const tspath::RootedDirectoryPath& basePathForFiles) {
@@ -1213,7 +1382,8 @@ ParsedCommandLinePtr parseJsonConfigFileContentWorker(const TsConfigSourceFilePt
   auto [fileNames, literalFileNamesLen] = getFileNames(basePathForFileNames);
   std::optional<bool> compileOnSave = false;
   if (const AnyMapPtr* raw = parsedConfig->raw.asMap()) {
-    if (const bool* value = (*raw)->getOrZero("compileOnSave").asBool()) {
+    if (const Any* compileOnSaveValue = (*raw)->get("compileOnSave");
+        const bool* value = compileOnSaveValue == nullptr ? nullptr : compileOnSaveValue->asBool()) {
       compileOnSave = *value;
     }
   }
@@ -1368,9 +1538,9 @@ DiagnosticPtr createDiagnosticForSpec(ast::SourceFile* jsonSourceFile, std::stri
 }
 
 DiagnosticPtr createDiagnosticAtProjectReferenceProperty(const TsConfigSourceFilePtr& sourceFile, size_t index,
-                                                        std::string_view propertyName,
-                                                        const diagnostics::Message& message,
-                                                        std::vector<std::string> args) {
+                                                         std::string_view propertyName,
+                                                         const diagnostics::Message& message,
+                                                         std::vector<std::string> args) {
   ast::Node* node = nullptr;
   if (sourceFile != nullptr) {
     node = forEachTsConfigPropArray(sourceFile->sourceFile.get(), "references", [&](ast::Node* property) -> ast::Node* {
@@ -1397,6 +1567,77 @@ DiagnosticPtr createDiagnosticAtProjectReferenceProperty(const TsConfigSourceFil
   }
   return createDiagnosticForNodeInSourceFileOrCompilerDiagnostic(tsconfigToSourceFile(sourceFile), node, message,
                                                                  std::move(args));
+}
+
+// getContentMapperSyntax returns the tsconfig JSON node to attribute a diagnostic about the content mapper at index to:
+// the value of subKey within that mapper's object (when subKey is non-empty), falling back to the mapper element, then
+// to the "contentMappers" array. An index outside the array yields the array itself. Returns nil when there is no
+// source file (JSON API).
+ast::Node* getContentMapperSyntax(ast::SourceFile* sourceFile, size_t index, std::string_view subKey) {
+  if (sourceFile == nullptr) {
+    return nullptr;
+  }
+  return forEachTsConfigPropArray(sourceFile, "contentMappers", [&](ast::Node* property) -> ast::Node* {
+    ast::Node* initializer = propertyInitializer(property);
+    if (!ast::isArrayLiteralExpression(initializer)) {
+      return initializer;
+    }
+    std::span<ast::Node* const> elements = initializer->elements();
+    if (index >= elements.size()) {
+      return initializer;
+    }
+    ast::Node* element = elements[index];
+    if (!subKey.empty() && ast::isObjectLiteralExpression(element)) {
+      for (ast::Node* member : element->asObjectLiteralExpression()->properties->nodes) {
+        if (!ast::isPropertyAssignment(member)) {
+          continue;
+        }
+        if (std::string name; ast::tryGetTextOfPropertyName(member->name(), name) && name == subKey) {
+          if (ast::Node* node = propertyInitializer(member)) {
+            return node;
+          }
+          break;
+        }
+      }
+    }
+    return element;
+  });
+}
+
+// getContentMappersKeySyntax returns the "contentMappers" property key node, used to attribute a diagnostic about the
+// setting as a whole rather than a specific mapper.
+ast::Node* getContentMappersKeySyntax(ast::SourceFile* sourceFile) {
+  if (sourceFile == nullptr) {
+    return nullptr;
+  }
+  return forEachTsConfigPropArray(sourceFile, "contentMappers",
+                                  [](ast::Node* property) -> ast::Node* { return propertyName(property); });
+}
+
+// getContentMapperExtensionSyntax returns the node for a specific extension string within the content mapper at index,
+// falling back to the "extensions" array or the mapper element.
+ast::Node* getContentMapperExtensionSyntax(ast::SourceFile* sourceFile, size_t index, std::string_view ext) {
+  ast::Node* node = getContentMapperSyntax(sourceFile, index, "extensions");
+  if (node != nullptr && ast::isArrayLiteralExpression(node)) {
+    for (ast::Node* element : node->elements()) {
+      if (ast::isStringLiteral(element) && element->text() == ext) {
+        return element;
+      }
+    }
+  }
+  return node;
+}
+
+// setContentMapperDiagnosticLocation attaches a source location to a content mapper diagnostic when a tsconfig source
+// file and node are available (the jsonSourceFile API), leaving it as a location-less compiler diagnostic otherwise
+// (the JSON API).
+DiagnosticPtr setContentMapperDiagnosticLocation(DiagnosticPtr diagnostic, ast::SourceFile* sourceFile,
+                                                 ast::Node* node) {
+  if (sourceFile != nullptr && node != nullptr) {
+    diagnostic->setFile(sourceFile);
+    diagnostic->setLocation(core::TextRange(scanner::skipTrivia(sourceFile->text, node->pos()), node->end()));
+  }
+  return diagnostic;
 }
 
 // extensionSiblings computes keys of files that differ from file only by extension.
@@ -1528,8 +1769,8 @@ std::pair<std::vector<tspath::RootedFilePath>, int> getFileNamesFromConfigSpecs(
     for (const tspath::PathPattern& include : validatedIncludeSpecs) {
       includes.push_back(include.asString());
     }
-    std::vector<tspath::RootedFilePath> files = vfs::vfsmatch::readDirectory(
-        host, basePath, extensions, excludes, includes, vfs::vfsmatch::unlimitedDepth);
+    std::vector<tspath::RootedFilePath> files =
+        vfs::vfsmatch::readDirectory(host, basePath, extensions, excludes, includes, vfs::vfsmatch::unlimitedDepth);
     for (const tspath::RootedFilePath& file : files) {
       if (file.extensionIs(tspath::extensionJson)) {
         if (!jsonOnlyIncludeMatchersComputed) {
@@ -1540,8 +1781,8 @@ std::pair<std::vector<tspath::RootedFilePath>, int> getFileNamesFromConfigSpecs(
               jsonIncludes.push_back(include.asString());
             }
           }
-          jsonOnlyIncludeMatchers = vfs::vfsmatch::newSpecMatcher(jsonIncludes, basePath,
-                                                                   vfs::vfsmatch::Usage::Files, host.caseSensitivity());
+          jsonOnlyIncludeMatchers = vfs::vfsmatch::newSpecMatcher(jsonIncludes, basePath, vfs::vfsmatch::Usage::Files,
+                                                                  host.caseSensitivity());
         }
         int includeIndex = -1;
         if (jsonOnlyIncludeMatchers != nullptr) {
@@ -1607,13 +1848,10 @@ const tspath::ExtensionGroups& getSupportedExtensionsWithJsonIfResolveJsonModule
 
 }  // namespace
 
-ParsedCommandLinePtr parseJsonSourceFileConfigFileContent(const TsConfigSourceFilePtr& sourceFile,
-                                                          ParseConfigHost& host,
-                                                          const tspath::RootedDirectoryPath& basePath,
-                                                          const core::CompilerOptions* existingOptions,
-                                                          const AnyMapPtr& existingOptionsRaw,
-                                                          std::vector<tspath::PathKey> resolutionStack,
-                                                          ExtendedConfigCache* extendedConfigCache) {
+ParsedCommandLinePtr parseJsonSourceFileConfigFileContent(
+    const TsConfigSourceFilePtr& sourceFile, ParseConfigHost& host, const tspath::RootedDirectoryPath& basePath,
+    const core::CompilerOptions* existingOptions, const AnyMapPtr& existingOptionsRaw,
+    std::vector<tspath::PathKey> resolutionStack, ExtendedConfigCache* extendedConfigCache) {
   return parseJsonConfigFileContentWorker(sourceFile, host, basePath, existingOptions, existingOptionsRaw,
                                           sourceFile->sourceFile->fileName(), std::move(resolutionStack),
                                           extendedConfigCache);
@@ -1629,8 +1867,8 @@ std::pair<ParsedCommandLinePtr, Diagnostics> getParsedCommandLineOfConfigFilePat
   }
   TsConfigSourceFilePtr tsConfigSourceFile = newTsconfigSourceFileFromFilePath(
       configFileName, path, std::make_shared<const std::string>(std::move(configFileText)));
-  return {parseJsonSourceFileConfigFileContent(tsConfigSourceFile, host, configFileName.directory(), options, optionsRaw,
-                                               {}, extendedConfigCache),
+  return {parseJsonSourceFileConfigFileContent(tsConfigSourceFile, host, configFileName.directory(), options,
+                                               optionsRaw, {}, extendedConfigCache),
           {}};
 }
 

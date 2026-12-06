@@ -29,7 +29,14 @@ using StringListMap = collections::OrderedMap<std::string, core::Slice<std::stri
 using StringListMapPtr = std::shared_ptr<StringListMap>;
 
 // The Go types of the option enums, which an `any` remembers.
-enum class EnumType : uint8_t { ModuleDetectionKind, ModuleKind, ModuleResolutionKind, NewLineKind, ScriptTarget, JsxEmit };
+enum class EnumType : uint8_t {
+  ModuleDetectionKind,
+  ModuleKind,
+  ModuleResolutionKind,
+  NewLineKind,
+  ScriptTarget,
+  JsxEmit
+};
 
 template <class E>
 constexpr EnumType enumTypeOf() {
@@ -78,21 +85,21 @@ class Any {
   };
 
   Any() = default;
-  Any(std::nullptr_t) {}                                      // NOLINT(google-explicit-constructor)
-  Any(bool value) : value_(value) {}                          // NOLINT(google-explicit-constructor)
-  Any(double value) : value_(value) {}                        // NOLINT(google-explicit-constructor)
-  Any(std::string value) : value_(std::move(value)) {}        // NOLINT(google-explicit-constructor)
-  Any(std::string_view value) : value_(std::string(value)) {} // NOLINT(google-explicit-constructor)
-  Any(const char* value) : value_(std::string(value)) {}      // NOLINT(google-explicit-constructor)
-  Any(core::Tristate value) : value_(value) {}                // NOLINT(google-explicit-constructor)
+  Any(std::nullptr_t) {}                                       // NOLINT(google-explicit-constructor)
+  Any(bool value) : value_(value) {}                           // NOLINT(google-explicit-constructor)
+  Any(double value) : value_(value) {}                         // NOLINT(google-explicit-constructor)
+  Any(std::string value) : value_(std::move(value)) {}         // NOLINT(google-explicit-constructor)
+  Any(std::string_view value) : value_(std::string(value)) {}  // NOLINT(google-explicit-constructor)
+  Any(const char* value) : value_(std::string(value)) {}       // NOLINT(google-explicit-constructor)
+  Any(core::Tristate value) : value_(value) {}                 // NOLINT(google-explicit-constructor)
   template <class E>
     requires std::is_enum_v<E> && (!std::is_same_v<E, core::Tristate>)
   Any(E value) : value_(EnumValue{enumTypeOf<E>(), static_cast<int32_t>(value)}) {}  // NOLINT
   Any(core::Slice<Any> value) : value_(std::move(value)) {}                          // NOLINT
   Any(core::Slice<std::string> value) : value_(std::move(value)) {}                  // NOLINT
-  Any(AnyMapPtr value) : value_(std::move(value)) {}                                  // NOLINT
-  Any(StringListMapPtr value) : value_(std::move(value)) {}                           // NOLINT
-  Any(EmptyStruct value) : value_(value) {}                                           // NOLINT
+  Any(AnyMapPtr value) : value_(std::move(value)) {}                                 // NOLINT
+  Any(StringListMapPtr value) : value_(std::move(value)) {}                          // NOLINT
+  Any(EmptyStruct value) : value_(value) {}                                          // NOLINT
 
   // Go int (a number parsed from the command line), 64 bits as on tsgo's platforms.
   static Any goInt(int64_t value) {
@@ -105,17 +112,29 @@ class Any {
   bool isNil() const { return kind() == Kind::Nil; }
 
   // Go type assertions: the value when it has that dynamic type, else nullptr.
-  const bool* asBool() const { return std::get_if<bool>(&value_); }
-  const double* asFloat64() const { return std::get_if<double>(&value_); }
-  const int64_t* asInt() const { return std::get_if<int64_t>(&value_); }
-  const std::string* asString() const { return std::get_if<std::string>(&value_); }
-  const core::Tristate* asTristate() const { return std::get_if<core::Tristate>(&value_); }
-  const EnumValue* asEnumValue() const { return std::get_if<EnumValue>(&value_); }
-  const core::Slice<Any>* asSlice() const { return std::get_if<core::Slice<Any>>(&value_); }
-  const core::Slice<std::string>* asStringSlice() const { return std::get_if<core::Slice<std::string>>(&value_); }
+  const bool* asBool() const& { return std::get_if<bool>(&value_); }
+  const double* asFloat64() const& { return std::get_if<double>(&value_); }
+  const int64_t* asInt() const& { return std::get_if<int64_t>(&value_); }
+  const std::string* asString() const& { return std::get_if<std::string>(&value_); }
+  const core::Tristate* asTristate() const& { return std::get_if<core::Tristate>(&value_); }
+  const EnumValue* asEnumValue() const& { return std::get_if<EnumValue>(&value_); }
+  const core::Slice<Any>* asSlice() const& { return std::get_if<core::Slice<Any>>(&value_); }
+  const core::Slice<std::string>* asStringSlice() const& { return std::get_if<core::Slice<std::string>>(&value_); }
   // Go value.(*OrderedMap[string, any]). A nil map pointer in an interface still has the map type, as in Go.
-  const AnyMapPtr* asMap() const { return std::get_if<AnyMapPtr>(&value_); }
-  const StringListMapPtr* asStringListMap() const { return std::get_if<StringListMapPtr>(&value_); }
+  const AnyMapPtr* asMap() const& { return std::get_if<AnyMapPtr>(&value_); }
+  const StringListMapPtr* asStringListMap() const& { return std::get_if<StringListMapPtr>(&value_); }
+
+  // The pointers above point into this Any; asking a temporary for one would leave it dangling.
+  void asBool() const&& = delete;
+  void asFloat64() const&& = delete;
+  void asInt() const&& = delete;
+  void asString() const&& = delete;
+  void asTristate() const&& = delete;
+  void asEnumValue() const&& = delete;
+  void asSlice() const&& = delete;
+  void asStringSlice() const&& = delete;
+  void asMap() const&& = delete;
+  void asStringListMap() const&& = delete;
 
   template <class E>
   std::optional<E> asEnum() const {

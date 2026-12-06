@@ -283,6 +283,16 @@ std::vector<std::string> reducePathComponents(std::span<const std::string> compo
   return reduced;
 }
 
+std::string resolvePath(std::string_view path, std::initializer_list<std::string_view> paths) {
+  std::string combinedPath;
+  if (paths.size() > 0) {
+    combinedPath = combinePaths(path, paths);
+  } else {
+    combinedPath = normalizeSlashes(path);
+  }
+  return normalizePath(combinedPath);
+}
+
 namespace {
 
 std::vector<std::string> getNormalizedPathComponentsFromCombined(std::string_view path) {
@@ -441,8 +451,8 @@ std::string getNormalizedAbsolutePathFromNormalizedSlashes(std::string_view file
     if (index > segmentStart) {
       // Seen superfluous separator
       if (!changed) {
-        normalized = fileName.substr(0, static_cast<size_t>(std::max(static_cast<int64_t>(rootLength),
-                                                                     static_cast<int64_t>(segmentStart) - 1)));
+        normalized = fileName.substr(
+            0, static_cast<size_t>(std::max(static_cast<int64_t>(rootLength), static_cast<int64_t>(segmentStart) - 1)));
         changed = true;
       }
       if (index == length) {
@@ -479,8 +489,8 @@ std::string getNormalizedAbsolutePathFromNormalizedSlashes(std::string_view file
       } else if (!changed) {
         if (normalizedUpTo >= 1) {
           int64_t lastSlash = lastSlashAtOrBefore(fileName.substr(0, normalizedUpTo - 1));
-          normalized = fileName.substr(0, static_cast<size_t>(std::max<int64_t>(static_cast<int64_t>(rootLength),
-                                                                                    lastSlash)));
+          normalized =
+              fileName.substr(0, static_cast<size_t>(std::max<int64_t>(static_cast<int64_t>(rootLength), lastSlash)));
         } else {
           normalized = fileName.substr(0, normalizedUpTo);
         }
@@ -726,8 +736,7 @@ std::vector<std::string> getPathComponentsRelativeTo(std::vector<std::string> fr
   return result;
 }
 
-std::string convertToRelativePath(std::string_view absoluteOrRelativePath,
-                                  const RootedDirectoryPath& currentDirectory,
+std::string convertToRelativePath(std::string_view absoluteOrRelativePath, const RootedDirectoryPath& currentDirectory,
                                   const CaseSensitivity& caseSensitivity) {
   if (!isRootedDiskPath(absoluteOrRelativePath)) {
     return std::string(absoluteOrRelativePath);
@@ -806,6 +815,21 @@ std::string_view getAnyExtensionFromNormalizedPath(std::string_view path) {
     return baseFileName.substr(extensionIndex);
   }
   return "";
+}
+
+std::string getLongestExtensionFromPath(std::string_view path, std::span<const std::string> extensions,
+                                        CaseSensitivity caseSensitivity) {
+  path = removeTrailingDirectorySeparator(path);
+  std::string longest;
+  for (const std::string& extension : extensions) {
+    if (extension.size() > longest.size()) {
+      if (std::string matched = tryGetExtensionFromPathWithComparer(path, extension, caseSensitivity);
+          !matched.empty()) {
+        longest = std::move(matched);
+      }
+    }
+  }
+  return longest;
 }
 
 bool pathIsRelative(std::string_view path) {

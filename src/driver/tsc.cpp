@@ -34,7 +34,8 @@ void showConfig(System& sys, const tsoptions::ParsedCommandLine& config, const t
 }  // namespace
 
 ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineArgs) {
-  tsoptions::ParsedCommandLinePtr commandLine = tsoptions::parseCommandLine(commandLineArgs, &sys.fs, sys.currentDirectory);
+  tsoptions::ParsedCommandLinePtr commandLine =
+      tsoptions::parseCommandLine(commandLineArgs, &sys.fs, sys.currentDirectory);
   tspath::RootedFilePath configFileName;
   if (!commandLine->errors.empty()) {
     for (const ast::DiagnosticPtr& e : commandLine->errors) {
@@ -59,8 +60,9 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
     if (sys.fs.directoryExists(directory)) {
       configFileName = directory.resolveFile("tsconfig.json");
       if (!sys.fs.fileExists(configFileName)) {
-        sys.reportDiagnostic(ast::newCompilerDiagnostic(
-            diagnostics::Cannot_find_a_tsconfig_json_file_at_the_current_directory_Colon_0, {configFileName.asString()}));
+        sys.reportDiagnostic(
+            ast::newCompilerDiagnostic(diagnostics::Cannot_find_a_tsconfig_json_file_at_the_current_directory_Colon_0,
+                                       {configFileName.asString()}));
         return ExitStatus::DiagnosticsPresentOutputsSkipped;
       }
     } else {
@@ -85,9 +87,9 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
       }
     } else if (configFileName.empty()) {
       if (core::isTrue(options.showConfig)) {
-        sys.reportDiagnostic(ast::newCompilerDiagnostic(
-            diagnostics::Cannot_find_a_tsconfig_json_file_at_the_current_directory_Colon_0,
-            {sys.currentDirectory.asString()}));
+        sys.reportDiagnostic(
+            ast::newCompilerDiagnostic(diagnostics::Cannot_find_a_tsconfig_json_file_at_the_current_directory_Colon_0,
+                                       {sys.currentDirectory.asString()}));
         return ExitStatus::DiagnosticsPresentOutputsSkipped;
       }
       sys.write("tspp: printing help is not implemented\n");

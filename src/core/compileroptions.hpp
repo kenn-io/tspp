@@ -22,5 +22,8 @@ bool isIncremental(const CompilerOptions& options);
 bool getUseDefineForClassFields(const CompilerOptions& options);
 bool getEmitDeclarations(const CompilerOptions& options);
 bool getAreDeclarationMapsEnabled(const CompilerOptions& options);
+const Slice<tspath::RootedDirectoryPath>& getEffectiveRootDirs(const CompilerOptions& options);
+tspath::RootedDirectoryPath getPathsBasePath(const CompilerOptions& options,
+                                             const tspath::RootedDirectoryPath& currentDirectory);
 
 }  // namespace tspp::core

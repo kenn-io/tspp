@@ -51,6 +51,15 @@ class CaseSensitivity;
 inline constexpr std::string_view dynamicURIFileNamePrefix = "^/~ts-uri~/";
 bool isEncodedDynamicFileName(std::string_view path);
 std::string canonicalDynamicURIPath(std::string_view path);
+std::string encodeDynamicRelativeURIPath(std::string_view path);
+std::string encodeDynamicRelativeURIDirectoryPath(std::string_view path);
+std::string encodeDynamicModuleSpecifier(std::string_view specifier);
+std::string encodeDynamicDirectorySpecifier(std::string_view specifier);
+std::string decodeDynamicURIPath(std::string_view path);
+// Go DecodeDynamicURIPathForDisk: false when the decoded path is not a plain relative path.
+bool decodeDynamicURIPathForDisk(std::string_view path, std::string& result);
+std::string decodeDynamicURIPathSegment(std::string_view segment);
+bool tryDecodeDynamicURIPathSegment(std::string_view segment, std::string& result);
 
 // path.go
 inline constexpr char directorySeparator = '/';
@@ -74,6 +83,7 @@ std::string_view getDirectoryPathFromNormalized(std::string_view path);
 std::string getPathFromPathComponents(std::span<const std::string> pathComponents);
 std::string normalizeSlashes(std::string_view path);
 std::vector<std::string> reducePathComponents(std::span<const std::string> components);
+std::string resolvePath(std::string_view path, std::initializer_list<std::string_view> paths = {});
 std::vector<std::string> getNormalizedPathComponents(std::string_view path, std::string_view currentDirectory);
 std::string getNormalizedAbsolutePath(std::string_view fileName, const RootedDirectoryPath& currentDirectory);
 std::string getNormalizedAbsolutePathFromDirectory(std::string_view fileName,
@@ -88,8 +98,7 @@ std::string ensureTrailingDirectorySeparator(std::string_view path);
 std::vector<std::string> getPathComponentsRelativeTo(std::vector<std::string> fromComponents,
                                                      std::vector<std::string> toComponents,
                                                      const CaseSensitivity& caseSensitivity);
-std::string convertToRelativePath(std::string_view absoluteOrRelativePath,
-                                  const RootedDirectoryPath& currentDirectory,
+std::string convertToRelativePath(std::string_view absoluteOrRelativePath, const RootedDirectoryPath& currentDirectory,
                                   const CaseSensitivity& caseSensitivity);
 std::string resolveRelativePathToDirectoryOrUrl(std::string_view directoryPathOrUrl,
                                                 std::string_view relativeOrAbsolutePath, bool isAbsolutePathAnUrl,
@@ -100,6 +109,8 @@ std::string_view getBaseFileNameFromNormalized(std::string_view path);
 std::string getAnyExtensionFromPath(std::string_view path, std::span<const std::string_view> extensions,
                                     const CaseSensitivity& caseSensitivity);
 std::string_view getAnyExtensionFromNormalizedPath(std::string_view path);
+std::string getLongestExtensionFromPath(std::string_view path, std::span<const std::string> extensions,
+                                        CaseSensitivity caseSensitivity);
 bool pathIsRelative(std::string_view path);
 std::string ensurePathIsNonModuleName(std::string_view path);
 bool isExternalModuleNameRelative(std::string_view moduleName);
@@ -129,9 +140,16 @@ class CaseSensitivity {
   int comparePaths(const RootedPath& a, const RootedPath& b) const;
   bool containsFilePath(const RootedDirectoryPath& parent, const RootedFilePath& child) const;
   bool containsPath(const RootedDirectoryPath& parent, const RootedPath& child) const;
+  bool relativeFilePathFromDirectory(const RootedDirectoryPath& directory, const RootedFilePath& fileName,
+                                     RelativePath& result) const;
+  bool relativePathWithinDirectory(const RootedDirectoryPath& directory, const RootedPath& path,
+                                   RelativePath& result) const;
 
   // pathkey.go
   PathKey pathKey(const RootedPath& path) const;
+
+  // Go's unexported trimContainedPath, used across the tspath package.
+  bool trimContainedPath(std::string_view parent, std::string_view child, std::string_view& relative) const;
 
   // relative_path.go
   bool relativePathFromDirectory(const RootedDirectoryPath& directory, const RootedFilePath& fileName,
@@ -143,7 +161,6 @@ class CaseSensitivity {
 
  private:
   int compareRootedText(std::string_view a, std::string_view b) const;
-  bool trimContainedPath(std::string_view parent, std::string_view child, std::string_view& relative) const;
 
   Value value_ = Insensitive;
 };
@@ -162,6 +179,8 @@ class RootedPath : public TypedPath<RootedPath> {
   bool isDynamic() const;
   // Go RootAndRelativePath.
   std::pair<RootedDirectoryPath, std::string_view> rootAndRelativePath() const;
+  // Go RelativeTo: false when the path is not within directory (compared case-sensitively).
+  bool relativeTo(const RootedDirectoryPath& directory, RelativePath& result) const;
 };
 
 // A RootedPath used as a file path.
@@ -172,13 +191,27 @@ class RootedFilePath : public TypedPath<RootedFilePath> {
   ModuleSpecifier asModuleSpecifier() const;
   RootedDirectoryPath directory() const;
   RootedFilePath appendSuffix(std::string_view suffix) const;
+  FileNameStem asStem() const;
+  FileNameStem removeFileExtension() const;
+  FileNameStem removeExtension(std::string_view extension) const;
   RootedFilePath changeExtension(std::string_view extension) const;
   std::string_view baseName() const;
   bool extensionIs(std::string_view extension) const;
   bool extensionIsOneOf(std::span<const std::string_view> extensions) const;
   std::string_view extension() const;
+  std::string longestExtension(std::span<const std::string> extensions, CaseSensitivity caseSensitivity) const;
+  bool hasImplementationTSFileExtension() const;
+  std::string_view tryExtractTSExtension() const;
+  std::vector<std::string> possibleOriginalInputExtensions() const;
   bool hasJSFileExtension() const;
   bool isDeclarationFile() const;
+  bool relativeTo(const RootedDirectoryPath& directory, RelativePath& result) const;
+  // Go SplitAtLastComponent: the directories before and through the last occurrence of component.
+  bool splitAtLastComponent(std::string_view component, RootedDirectoryPath& before,
+                            RootedDirectoryPath& through) const;
+  bool containsLowercaseDirectorySequence(std::string_view sequence) const {
+    return value_.find(sequence) != std::string::npos;
+  }
 };
 
 // A RootedPath used as a directory path.
@@ -187,7 +220,12 @@ class RootedDirectoryPath : public TypedPath<RootedDirectoryPath> {
   using TypedPath::TypedPath;
   RootedPath asPath() const { return RootedPath(value_); }
   std::string_view baseName() const;
+  bool containsLowercaseDirectorySequence(std::string_view sequence) const {
+    return value_.find(sequence) != std::string::npos;
+  }
   RootedFilePath resolveFile(std::string_view path) const;
+  RootedFilePath resolveRelativeFile(const RelativePath& path) const;
+  RootedFilePath resolveFileFromNormalizedRelative(std::string_view path) const;
   RootedDirectoryPath resolveDirectory(std::string_view path) const;
 };
 
@@ -195,6 +233,7 @@ class RootedDirectoryPath : public TypedPath<RootedDirectoryPath> {
 class FileNameStem : public TypedPath<FileNameStem> {
  public:
   using TypedPath::TypedPath;
+  RootedFilePath appendSuffix(std::string_view suffix) const;
 };
 
 RootedPath toRootedPath(std::string_view path, const RootedDirectoryPath& currentDirectory);
@@ -218,6 +257,8 @@ std::string relativePathFromNormalizedPaths(std::string_view from, std::string_v
 class PathKey : public TypedPath<PathKey> {
  public:
   using TypedPath::TypedPath;
+  // The lexical parent key; root keys are fixed points.
+  PathKey parent() const { return PathKey(getDirectoryPathFromNormalized(value_)); }
 };
 
 // relative_path.go: a normalized path without a root.
@@ -225,6 +266,11 @@ class RelativePath : public TypedPath<RelativePath> {
  public:
   using TypedPath::TypedPath;
   ModuleSpecifier asModuleSpecifier() const;
+  bool isParentRelative() const { return value_ == ".." || std::string_view(value_).starts_with("../"); }
+  bool hasTrailingDirectorySeparator() const { return tspath::hasTrailingDirectorySeparator(value_); }
+  RelativePath withoutTrailingDirectorySeparator() const;
+  RelativePath withTrailingDirectorySeparator() const;
+  bool requiresResolution() const { return isParentRelative() || tspath::hasTrailingDirectorySeparator(value_); }
 };
 
 // module_specifier.go: source text that identifies a module.
@@ -266,22 +312,34 @@ inline constexpr std::string_view extensionCts = ".cts";
 inline constexpr std::string_view extensionDcts = ".d.cts";
 
 using ExtensionGroups = std::vector<std::vector<std::string_view>>;
+extern const std::vector<std::string_view> supportedDeclarationExtensions;
+extern const std::vector<std::string_view> supportedTSImplementationExtensions;
 extern const ExtensionGroups allSupportedExtensions;
 extern const ExtensionGroups supportedTSExtensions;
 extern const ExtensionGroups allSupportedExtensionsWithJson;
 extern const ExtensionGroups supportedTSExtensionsWithJson;
+extern const std::vector<std::string_view> supportedTSExtensionsFlat;
 extern const std::vector<std::string_view> supportedJSExtensionsFlat;
+extern const std::vector<std::string_view> supportedTSExtensionsWithJsonFlat;
+
+bool extensionIsTs(std::string_view ext);
 
 std::string removeFileExtension(std::string_view path);
 std::string_view tryGetExtensionFromPath(std::string_view p);
+std::string removeExtension(std::string_view path, std::string_view extension);
 bool fileExtensionIsOneOf(std::string_view path, std::span<const std::string_view> extensions);
+std::string_view tryExtractTSExtension(std::string_view fileName);
+bool hasTSFileExtension(std::string_view path);
+bool hasImplementationTSFileExtension(std::string_view path);
 bool hasJSFileExtension(std::string_view path);
+bool extensionIsOneOf(std::string_view ext, std::span<const std::string_view> extensions);
 bool isDeclarationFileName(std::string_view fileName);
 std::string getDeclarationFileExtension(std::string_view fileName);
 std::string_view getDeclarationFileExtensionFromNormalized(std::string_view fileName);
-std::string changeAnyExtension(std::string_view path, std::string_view ext, std::span<const std::string_view> extensions,
-                               CaseSensitivity caseSensitivity);
+std::string changeAnyExtension(std::string_view path, std::string_view ext,
+                               std::span<const std::string_view> extensions, CaseSensitivity caseSensitivity);
 std::string changeExtension(std::string_view path, std::string_view newExtension);
+std::vector<std::string> getPossibleOriginalInputExtensionForExtension(std::string_view path);
 
 }  // namespace tspp::tspath
 

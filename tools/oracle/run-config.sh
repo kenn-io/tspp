@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compares tspp's `tsc -p <config> --showConfig` with tsgo's: every compiler and conformance test that has a
 # tsconfig.json or jsconfig.json (written out with its other files under build/), and every tsconfig/jsconfig in the
-# bench checkouts outside node_modules. Both sides print the diagnostics tsc would report or the configuration it
+# bench checkouts, node_modules included. Both sides print the diagnostics tsc would report or the configuration it
 # would show (format in tools/oracle/config/main.go). Prints the first difference in each differing batch of 32
 # configs and exits 1 if any batch differs.
 #
@@ -34,8 +34,7 @@ else
   "$oracle" split "$work/tests" "$work/units" >"$work/configs"
   for tree in bench/.work/vscode bench/.work/t3code; do
     [[ -d $tree ]] || continue
-    find "$root/$tree" -name node_modules -prune -o -type f \( -name 'tsconfig*.json' -o -name 'jsconfig*.json' \) \
-      -print | sort >>"$work/configs"
+    find "$root/$tree" -type f \( -name 'tsconfig*.json' -o -name 'jsconfig*.json' \) | sort >>"$work/configs"
   done
 fi
 split -l 32 "$work/configs" "$work/batch."

@@ -437,9 +437,8 @@ ParsedCommandLinePtr parseCommandLine(std::span<const std::string> commandLine, 
   for (const std::string& fileName : parser.fileNames_) {
     rootFileNames.push_back(tspath::toRootedFilePath(fileName, currentDirectory));
   }
-  ParsedCommandLinePtr result =
-      newParsedCommandLine(compilerOptions.compilerOptions, std::move(rootFileNames), {}, currentDirectory,
-                           fs->caseSensitivity());
+  ParsedCommandLinePtr result = newParsedCommandLine(compilerOptions.compilerOptions, std::move(rootFileNames), {},
+                                                     currentDirectory, fs->caseSensitivity());
   result->rootFileNamesForDiagnostics_ = parser.fileNames_;
   result->errors = std::move(parser.errors_);
   result->raw = Any(parser.options_);

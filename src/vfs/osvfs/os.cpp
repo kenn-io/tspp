@@ -37,7 +37,7 @@ bool nativeRealpath(const std::string& path, std::string& result) {
     return false;
   }
   static const bool hasProcSelfFD = [] {
-    struct stat st {};
+    struct stat st{};
     return ::stat("/proc/self/fd/", &st) == 0;
   }();
   if (!hasProcSelfFD) {
@@ -110,7 +110,7 @@ tspath::CaseSensitivity fileSystemCaseSensitivity() {
     TSPP_ASSERT(n > 0, "vfs: failed to get executable path");
     exe.resize(static_cast<size_t>(n));
     std::string swapped = swapCase(exe);
-    struct stat st {};
+    struct stat st{};
     if (::stat(swapped.c_str(), &st) != 0) {
       TSPP_ASSERT(errno == ENOENT || errno == ENOTDIR, "vfs: failed to stat the swapped-case executable path");
       return tspath::caseSensitive;

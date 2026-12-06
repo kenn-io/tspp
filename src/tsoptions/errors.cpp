@@ -30,8 +30,8 @@ DiagnosticPtr createDiagnosticForInvalidEnumType(const CommandLineOption* opt, a
   std::vector<std::string> namesOfType = opt->enumMap()->keys();
   std::string stringNames = formatEnumTypeKeys(opt, std::move(namesOfType));
   std::string optName = "--" + std::string(opt->name);
-  return createDiagnosticForNodeInSourceFileOrCompilerDiagnostic(sourceFile, node, diagnostics::Argument_for_0_option_must_be_Colon_1,
-                                                                 {optName, stringNames});
+  return createDiagnosticForNodeInSourceFileOrCompilerDiagnostic(
+      sourceFile, node, diagnostics::Argument_for_0_option_must_be_Colon_1, {optName, stringNames});
 }
 
 std::string getCompilerOptionValueTypeString(const CommandLineOption* option) {
@@ -79,8 +79,9 @@ DiagnosticPtr createUnknownOptionError(std::string_view unknownOption,
 
 DiagnosticPtr createDiagnosticForNodeInSourceFile(ast::SourceFile* sourceFile, ast::Node* node,
                                                   const diagnostics::Message& message, std::vector<std::string> args) {
-  return ast::newDiagnostic(sourceFile, core::TextRange(scanner::skipTrivia(sourceFile->text, node->pos()), node->end()),
-                            message, std::move(args));
+  return ast::newDiagnostic(sourceFile,
+                            core::TextRange(scanner::skipTrivia(sourceFile->text, node->pos()), node->end()), message,
+                            std::move(args));
 }
 
 DiagnosticPtr createDiagnosticForNodeInSourceFileOrCompilerDiagnostic(ast::SourceFile* sourceFile, ast::Node* node,

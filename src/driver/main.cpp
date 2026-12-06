@@ -35,8 +35,8 @@ std::string formatDiagnostic(const tspp::ast::Diagnostic& diagnostic, const tspp
     int32_t line = tspp::scanner::getECMALineOfPosition(file, diagnostic.pos());
     int32_t lineStart = tspp::scanner::getECMALineStarts(file)[static_cast<size_t>(line)];
     int32_t character = 0;
-    for (std::string_view text = file->text.substr(static_cast<size_t>(lineStart),
-                                                   static_cast<size_t>(diagnostic.pos() - lineStart));
+    for (std::string_view text =
+             file->text.substr(static_cast<size_t>(lineStart), static_cast<size_t>(diagnostic.pos() - lineStart));
          !text.empty();) {
       auto [r, size] = tspp::gostd::utf8::decodeRuneInString(text);
       character += r >= 0x10000 ? 2 : 1;
@@ -79,7 +79,6 @@ int main(int argc, char** argv) {
       .write = [](std::string_view text) { std::fwrite(text.data(), 1, text.size(), stdout); },
   };
   auto status = tspp::driver::ExitStatus::Success;
-  tspp::core::callWithStack(tspp::core::goMaxStackSize,
-                            [&] { status = tspp::driver::tscCompilation(sys, args); });
+  tspp::core::callWithStack(tspp::core::goMaxStackSize, [&] { status = tspp::driver::tscCompilation(sys, args); });
   return static_cast<int>(status);
 }

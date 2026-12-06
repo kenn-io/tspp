@@ -106,9 +106,7 @@ bool getIsolatedModules(const CompilerOptions& options) {
   return options.isolatedModules == Tristate::True || options.verbatimModuleSyntax == Tristate::True;
 }
 
-bool isIncremental(const CompilerOptions& options) {
-  return isTrue(options.incremental) || isTrue(options.composite);
-}
+bool isIncremental(const CompilerOptions& options) { return isTrue(options.incremental) || isTrue(options.composite); }
 
 bool getUseDefineForClassFields(const CompilerOptions& options) {
   if (options.useDefineForClassFields == Tristate::Unknown) {
@@ -123,6 +121,21 @@ bool getEmitDeclarations(const CompilerOptions& options) {
 
 bool getAreDeclarationMapsEnabled(const CompilerOptions& options) {
   return options.declarationMap == Tristate::True && getEmitDeclarations(options);
+}
+
+const Slice<tspath::RootedDirectoryPath>& getEffectiveRootDirs(const CompilerOptions& options) {
+  return options.rootDirs;
+}
+
+tspath::RootedDirectoryPath getPathsBasePath(const CompilerOptions& options,
+                                             const tspath::RootedDirectoryPath& currentDirectory) {
+  if (options.paths == nullptr || options.paths->size() == 0) {
+    return {};
+  }
+  if (!options.pathsBasePath.empty()) {
+    return options.pathsBasePath;
+  }
+  return currentDirectory;
 }
 
 }  // namespace tspp::core

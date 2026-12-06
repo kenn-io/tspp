@@ -1,7 +1,9 @@
 // Port of tsc/internal/tsoptions/parsinghelpers.go (the functions ported so far; content mappers are not ported).
 
 #include <climits>
+#include <map>
 
+#include "diagnostics/messages.gen.hpp"
 #include "tsoptions/tsoptions.hpp"
 
 namespace tspp::tsoptions {
@@ -140,6 +142,97 @@ std::optional<ProjectReferenceParseResult> parseProjectReference(const Any& json
   return result;
 }
 
+namespace {
+
+// parseStringStringMapStrict: the object's entries when every value is a string.
+bool parseStringStringMapStrict(const Any& value, std::map<std::string, std::string>& result) {
+  const AnyMapPtr* object = value.asMap();
+  if (object == nullptr || *object == nullptr) {
+    return object != nullptr;
+  }
+  for (const std::string& key : (*object)->keys()) {
+    const std::string* str = (*object)->valueAt(key).asString();
+    if (str == nullptr) {
+      return false;
+    }
+    result[key] = *str;
+  }
+  return true;
+}
+
+// parseStringArrayStrict returns the string slice and true only if value is an array whose elements are all strings.
+// A missing element or wrong element type yields false.
+bool parseStringArrayStrict(const Any& value, core::Slice<std::string>& result) {
+  const core::Slice<Any>* arr = value.asSlice();
+  if (arr == nullptr) {
+    return false;
+  }
+  result = core::Slice<std::string>::make();
+  for (const Any& v : *arr) {
+    const std::string* str = v.asString();
+    if (str == nullptr) {
+      return false;
+    }
+    result.push_back(*str);
+  }
+  return true;
+}
+
+}  // namespace
+
+std::pair<std::shared_ptr<contentmapper::Mapper>, Diagnostics> parseContentMapper(const Any& value) {
+  const AnyMapPtr* v = value.asMap();
+  if (v == nullptr || *v == nullptr) {
+    return {nullptr, {}};
+  }
+  Diagnostics errors;
+  auto mapper = std::make_shared<contentmapper::Mapper>();
+  auto typeError = [&](std::string_view name, std::string_view type) {
+    errors.push_back(ast::newCompilerDiagnostic(diagnostics::Compiler_option_0_requires_a_value_of_type_1,
+                                                {std::string(name), std::string(type)}));
+  };
+  if (const Any* pkg = (*v)->get("package")) {
+    if (const std::string* str = pkg->asString(); str != nullptr && !str->empty()) {
+      mapper->package = *str;
+    } else {
+      typeError("contentMapper.package", "string");
+    }
+  } else {
+    typeError("contentMapper.package", "string");
+  }
+  if (const Any* extensions = (*v)->get("extensions")) {
+    if (core::Slice<std::string> strs; parseStringArrayStrict(*extensions, strs)) {
+      mapper->extensions = std::move(strs);
+    } else {
+      typeError("contentMapper.extensions", "string[]");
+    }
+  }
+  if (const Any* include = (*v)->get("include")) {
+    if (core::Slice<std::string> strs; parseStringArrayStrict(*include, strs)) {
+      mapper->include = std::move(strs);
+    } else {
+      typeError("contentMapper.include", "string[]");
+    }
+  }
+  if (const Any* outputExtensions = (*v)->get("outputExtensions");
+      outputExtensions != nullptr && !outputExtensions->isNil()) {
+    if (std::map<std::string, std::string> values; parseStringStringMapStrict(*outputExtensions, values)) {
+      mapper->outputExtensions = std::move(values);
+    } else {
+      typeError("contentMapper.outputExtensions", "object or null");
+    }
+  }
+  if (const Any* options = (*v)->get("options")) {
+    if (options->asMap() == nullptr) {
+      typeError("contentMapper.options", "object");
+    }
+  }
+  if (!errors.empty()) {
+    return {nullptr, std::move(errors)};
+  }
+  return {std::move(mapper), std::move(errors)};
+}
+
 AnyMapPtr parseJsonToStringKey(const Any& json) {
   AnyMapPtr result = AnyMap::withSizeHint(6);
   if (const AnyMapPtr* mp = json.asMap(); mp != nullptr && *mp != nullptr) {
@@ -248,7 +341,8 @@ ParsedCompilerOptionsPtr mergeParsedCompilerOptions(ParsedCompilerOptionsPtr tar
   if (const AnyMapPtr* rawMap = rawSource.asMap(); rawMap != nullptr && *rawMap != nullptr) {
     if (const Any* compilerOptionsRaw = (*rawMap)->get("compilerOptions")) {
       if (const AnyMapPtr* compilerOptionsMap = compilerOptionsRaw->asMap();
-          compilerOptionsMap != nullptr && *compilerOptionsMap != nullptr && targetOptions->unresolvedPaths != nullptr) {
+          compilerOptionsMap != nullptr && *compilerOptionsMap != nullptr &&
+          targetOptions->unresolvedPaths != nullptr) {
         for (const std::string& key : (*compilerOptionsMap)->keys()) {
           targetOptions->unresolvedPaths->erase(key);
         }

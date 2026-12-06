@@ -26,7 +26,7 @@ std::optional<FileInfo> statPath(const std::string& path) {
   if (!usable(path)) {
     return std::nullopt;
   }
-  struct stat st {};
+  struct stat st{};
   int result;
   do {
     result = ::stat(path.c_str(), &st);
@@ -61,7 +61,7 @@ std::vector<DirEntry> readDir(const std::string& path) {
     }
     unsigned char type = entry->d_type;
     if (type == DT_UNKNOWN) {
-      struct stat st {};
+      struct stat st{};
       std::string full = path;
       if (!full.ends_with('/')) {
         full.push_back('/');
@@ -165,7 +165,7 @@ std::optional<std::string> Common::readFile(const tspath::RootedFilePath& path) 
     return std::nullopt;
   }
   std::string bytes;
-  struct stat st {};
+  struct stat st{};
   if (::fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
     ::close(fd);
     return std::nullopt;

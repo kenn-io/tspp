@@ -9,6 +9,20 @@ namespace tspp::tspath {
 
 ModuleSpecifier RelativePath::asModuleSpecifier() const { return ModuleSpecifier(ensurePathIsNonModuleName(value_)); }
 
+RelativePath RelativePath::withoutTrailingDirectorySeparator() const {
+  if (!hasTrailingDirectorySeparator()) {
+    return *this;
+  }
+  return RelativePath(removeTrailingDirectorySeparator(value_));
+}
+
+RelativePath RelativePath::withTrailingDirectorySeparator() const {
+  if (value_.empty() || hasTrailingDirectorySeparator()) {
+    return *this;
+  }
+  return RelativePath(value_ + "/");
+}
+
 bool CaseSensitivity::relativePathFromDirectory(const RootedDirectoryPath& directory, const RootedFilePath& fileName,
                                                 RelativePath& result) const {
   return relativePathFromPath(directory, fileName.asPath(), result);

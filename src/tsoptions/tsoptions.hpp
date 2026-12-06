@@ -20,6 +20,7 @@
 
 #include "ast/diagnostic.hpp"
 #include "ast/sourcefile.hpp"
+#include "contentmapper/contentmapper.hpp"
 #include "core/options.gen.hpp"
 #include "core/projectreference.hpp"
 #include "core/slice.hpp"
@@ -161,6 +162,7 @@ struct ProjectReferenceParseResult {
 };
 std::optional<ProjectReferenceParseResult> parseProjectReference(const Any& json);
 
+std::pair<std::shared_ptr<contentmapper::Mapper>, Diagnostics> parseContentMapper(const Any& value);
 AnyMapPtr parseJsonToStringKey(const Any& json);
 bool compilerOptionContainsConfigDirTemplate(std::string_view key, const Any& value);
 void parseCompilerOptions(std::string_view key, const Any& value, core::CompilerOptions* allOptions);
@@ -330,13 +332,10 @@ using ParsedCommandLinePtr = std::shared_ptr<ParsedCommandLine>;
 TsConfigSourceFilePtr newTsconfigSourceFileFromFilePath(const tspath::RootedFilePath& configFileName,
                                                         const tspath::PathKey& configPath,
                                                         std::shared_ptr<const std::string> configSourceText);
-ParsedCommandLinePtr parseJsonSourceFileConfigFileContent(const TsConfigSourceFilePtr& sourceFile,
-                                                          ParseConfigHost& host,
-                                                          const tspath::RootedDirectoryPath& basePath,
-                                                          const core::CompilerOptions* existingOptions,
-                                                          const AnyMapPtr& existingOptionsRaw,
-                                                          std::vector<tspath::PathKey> resolutionStack,
-                                                          ExtendedConfigCache* extendedConfigCache);
+ParsedCommandLinePtr parseJsonSourceFileConfigFileContent(
+    const TsConfigSourceFilePtr& sourceFile, ParseConfigHost& host, const tspath::RootedDirectoryPath& basePath,
+    const core::CompilerOptions* existingOptions, const AnyMapPtr& existingOptionsRaw,
+    std::vector<tspath::PathKey> resolutionStack, ExtendedConfigCache* extendedConfigCache);
 std::shared_ptr<ExtendedConfigCacheEntry> parseExtendedConfig(const tspath::RootedFilePath& fileName,
                                                               const tspath::PathKey& path,
                                                               std::span<const tspath::PathKey> resolutionStack,
@@ -348,7 +347,8 @@ std::pair<Any, Diagnostics> validateJsonOptionValue(const CommandLineOption* opt
                                                     ast::SourceFile* sourceFile);
 bool startsWithConfigDirTemplate(std::string_view value);
 bool isNetworkPathValue(std::string_view value, const tspath::RootedDirectoryPath& basePath);
-std::string getSubstitutedPathWithConfigDirTemplate(std::string_view value, const tspath::RootedDirectoryPath& basePath);
+std::string getSubstitutedPathWithConfigDirTemplate(std::string_view value,
+                                                    const tspath::RootedDirectoryPath& basePath);
 // Go getSubstitutedStringArrayWithConfigDirTemplate: the list with ${configDir} substituted, or nil if no element
 // uses it.
 template <class T>

@@ -38,8 +38,7 @@ int32_t lastDirectorySeparator(std::string_view path) {
 
 bool canAppendPathWithoutNormalization(std::string_view path);
 bool isNormalizedSlashesRelativePath(std::string_view path);
-bool appendPathWithLeadingDotSegments(const RootedDirectoryPath& directory, std::string_view path,
-                                      std::string& result);
+bool appendPathWithLeadingDotSegments(const RootedDirectoryPath& directory, std::string_view path, std::string& result);
 std::string appendPathToDirectory(const RootedDirectoryPath& directory, std::string_view path);
 RootedFilePath rootedFilePathFromResolved(std::string path);
 
@@ -164,6 +163,27 @@ RootedFilePath RootedFilePath::appendSuffix(std::string_view suffix) const {
   return result;
 }
 
+FileNameStem RootedFilePath::asStem() const { return FileNameStem(value_); }
+
+FileNameStem RootedFilePath::removeFileExtension() const { return FileNameStem(tspath::removeFileExtension(value_)); }
+
+FileNameStem RootedFilePath::removeExtension(std::string_view extension) const {
+  validateFileExtension(extension);
+  if (!std::string_view(value_).ends_with(extension)) {
+    core::fatal("file name does not have extension: " + std::string(extension));
+  }
+  return FileNameStem(tspath::removeExtension(value_, extension));
+}
+
+RootedFilePath FileNameStem::appendSuffix(std::string_view suffix) const {
+  validateFileNameSuffix(value_, suffix);
+  std::string result = value_ + std::string(suffix);
+  if (result.empty()) {
+    return {};
+  }
+  return rootedFilePathFromNormalized(result);
+}
+
 RootedFilePath RootedFilePath::changeExtension(std::string_view extension) const {
   validateFileExtension(extension);
   return rootedFilePathFromExtensionMutation(tspath::changeExtension(value_, extension));
@@ -181,11 +201,64 @@ bool RootedFilePath::extensionIsOneOf(std::span<const std::string_view> extensio
 
 std::string_view RootedFilePath::extension() const { return tryGetExtensionFromPath(value_); }
 
+std::string RootedFilePath::longestExtension(std::span<const std::string> extensions,
+                                             CaseSensitivity caseSensitivity) const {
+  return getLongestExtensionFromPath(value_, extensions, caseSensitivity);
+}
+
+bool RootedFilePath::hasImplementationTSFileExtension() const {
+  return tspath::hasImplementationTSFileExtension(value_);
+}
+
+std::string_view RootedFilePath::tryExtractTSExtension() const { return tspath::tryExtractTSExtension(value_); }
+
+std::vector<std::string> RootedFilePath::possibleOriginalInputExtensions() const {
+  return getPossibleOriginalInputExtensionForExtension(value_);
+}
+
 bool RootedFilePath::hasJSFileExtension() const { return tspath::hasJSFileExtension(value_); }
 
 bool RootedPath::isDynamic() const { return isDynamicFileName(value_); }
 
 bool RootedFilePath::isDeclarationFile() const { return !getDeclarationFileExtensionFromNormalized(value_).empty(); }
+
+bool RootedFilePath::relativeTo(const RootedDirectoryPath& directory, RelativePath& result) const {
+  return asPath().relativeTo(directory, result);
+}
+
+bool RootedPath::relativeTo(const RootedDirectoryPath& directory, RelativePath& result) const {
+  std::string_view relative;
+  if (!caseSensitive.trimContainedPath(directory.asString(), value_, relative)) {
+    return false;
+  }
+  result = RelativePath(relative);
+  return true;
+}
+
+bool RootedFilePath::splitAtLastComponent(std::string_view component, RootedDirectoryPath& before,
+                                          RootedDirectoryPath& through) const {
+  TSPP_ASSERT(!(component.empty() || component.find_first_of("/\\") != std::string_view::npos || component == "." ||
+                component == ".."),
+              "invalid path component");
+  std::string needle = "/" + std::string(component);
+  std::string_view path = value_;
+  auto rootLength = static_cast<size_t>(getRootLength(path));
+  for (size_t end = path.size(); end > 0;) {
+    size_t index = path.substr(0, end).rfind(needle);
+    if (index == std::string_view::npos) {
+      return false;
+    }
+    size_t componentEnd = index + needle.size();
+    if (index + 1 >= rootLength && (componentEnd == path.size() || path[componentEnd] == directorySeparator)) {
+      size_t beforeEnd = std::max(index, rootLength);
+      before = RootedDirectoryPath(path.substr(0, beforeEnd));
+      through = RootedDirectoryPath(path.substr(0, componentEnd));
+      return true;
+    }
+    end = index;
+  }
+  return false;
+}
 
 int CaseSensitivity::compareFilePaths(const RootedFilePath& a, const RootedFilePath& b) const {
   return comparePaths(a.asPath(), b.asPath());
@@ -210,8 +283,8 @@ int CaseSensitivity::compareRootedText(std::string_view aString, std::string_vie
   }
   auto aRootLength = static_cast<size_t>(getRootLength(aString));
   auto bRootLength = static_cast<size_t>(getRootLength(bString));
-  if (int result = stringutil::compareStringsCaseInsensitive(aString.substr(0, aRootLength),
-                                                             bString.substr(0, bRootLength));
+  if (int result =
+          stringutil::compareStringsCaseInsensitive(aString.substr(0, aRootLength), bString.substr(0, bRootLength));
       result != 0) {
     return result;
   }
@@ -225,6 +298,21 @@ bool CaseSensitivity::containsFilePath(const RootedDirectoryPath& parent, const 
 bool CaseSensitivity::containsPath(const RootedDirectoryPath& parent, const RootedPath& child) const {
   std::string_view relative;
   return trimContainedPath(parent.asString(), child.asString(), relative);
+}
+
+bool CaseSensitivity::relativeFilePathFromDirectory(const RootedDirectoryPath& directory,
+                                                    const RootedFilePath& fileName, RelativePath& result) const {
+  return relativePathWithinDirectory(directory, fileName.asPath(), result);
+}
+
+bool CaseSensitivity::relativePathWithinDirectory(const RootedDirectoryPath& directory, const RootedPath& path,
+                                                  RelativePath& result) const {
+  std::string_view relative;
+  if (!trimContainedPath(directory.asString(), path.asString(), relative)) {
+    return false;
+  }
+  result = RelativePath(relative);
+  return true;
 }
 
 bool CaseSensitivity::trimContainedPath(std::string_view parent, std::string_view child,
@@ -294,9 +382,9 @@ RootedFilePath RootedDirectoryPath::resolveFile(std::string_view path) const {
   if (path.empty()) {
     return RootedFilePath(value_);
   }
-  TSPP_ASSERT(!(getEncodedRootLength(path) == 0 && hasURLRoot(value_) &&
-                path.find_first_of("?#") != std::string_view::npos),
-              "relative URL path must not contain a query or fragment");
+  TSPP_ASSERT(
+      !(getEncodedRootLength(path) == 0 && hasURLRoot(value_) && path.find_first_of("?#") != std::string_view::npos),
+      "relative URL path must not contain a query or fragment");
   if (canAppendPathWithoutNormalization(path)) {
     return rootedFilePathFromResolved(appendPathToDirectory(*this, path));
   }
@@ -304,9 +392,36 @@ RootedFilePath RootedDirectoryPath::resolveFile(std::string_view path) const {
     if (std::string resolved; appendPathWithLeadingDotSegments(*this, path, resolved)) {
       return rootedFilePathFromResolved(std::move(resolved));
     }
-    return rootedFilePathFromResolved(getNormalizedAbsolutePathFromNormalizedSlashes(appendPathToDirectory(*this, path)));
+    return rootedFilePathFromResolved(
+        getNormalizedAbsolutePathFromNormalizedSlashes(appendPathToDirectory(*this, path)));
   }
   return toRootedFilePath(path, *this);
+}
+
+RootedFilePath RootedDirectoryPath::resolveRelativeFile(const RelativePath& path) const {
+  TSPP_ASSERT(!empty(), "cannot resolve from an empty directory name");
+  if (path.empty()) {
+    return RootedFilePath(value_);
+  }
+  TSPP_ASSERT(!(hasURLRoot(value_) && path.asString().find_first_of("?#") != std::string::npos),
+              "relative URL path must not contain a query or fragment");
+  if (path.requiresResolution()) {
+    return toRootedFilePath(path.asString(), *this);
+  }
+  return rootedFilePathFromResolved(appendPathToDirectory(*this, path.asString()));
+}
+
+RootedFilePath RootedDirectoryPath::resolveFileFromNormalizedRelative(std::string_view path) const {
+  TSPP_ASSERT(!empty(), "cannot resolve from an empty directory path");
+  TSPP_ASSERT(!path.empty(), "path must not be empty");
+  TSPP_ASSERT(
+      !(getEncodedRootLength(path) == 0 && hasURLRoot(value_) && path.find_first_of("?#") != std::string_view::npos),
+      "relative URL path must not contain a query or fragment");
+  if (isAnyDirectorySeparator(path[0]) || normalizeSlashes(path) != path || hasRelativePathSegment(path) ||
+      hasTrailingDirectorySeparator(path)) {
+    core::fatal("path must be relative and normalized: " + std::string(path));
+  }
+  return rootedFilePathFromResolved(appendPathToDirectory(*this, path));
 }
 
 RootedDirectoryPath RootedDirectoryPath::resolveDirectory(std::string_view path) const {
@@ -314,9 +429,9 @@ RootedDirectoryPath RootedDirectoryPath::resolveDirectory(std::string_view path)
   if (path.empty()) {
     return *this;
   }
-  TSPP_ASSERT(!(getEncodedRootLength(path) == 0 && hasURLRoot(value_) &&
-                path.find_first_of("?#") != std::string_view::npos),
-              "relative URL path must not contain a query or fragment");
+  TSPP_ASSERT(
+      !(getEncodedRootLength(path) == 0 && hasURLRoot(value_) && path.find_first_of("?#") != std::string_view::npos),
+      "relative URL path must not contain a query or fragment");
   if (canAppendPathWithoutNormalization(path)) {
     return RootedDirectoryPath(rootedFilePathFromResolved(appendPathToDirectory(*this, path)).asString());
   }
@@ -339,8 +454,7 @@ RootedFilePath rootedFilePathFromResolved(std::string path) {
 }
 
 bool canAppendPathWithoutNormalization(std::string_view path) {
-  return isNormalizedSlashesRelativePath(path) && !hasRelativePathSegment(path) &&
-         !hasTrailingDirectorySeparator(path);
+  return isNormalizedSlashesRelativePath(path) && !hasRelativePathSegment(path) && !hasTrailingDirectorySeparator(path);
 }
 
 bool isNormalizedSlashesRelativePath(std::string_view path) {

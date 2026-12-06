@@ -165,13 +165,15 @@ std::string getNameOfCompilerOptionValue(const Any& value, const AnyMap& enumMap
 
 std::string serializeCompilerOptionPath(const tspath::RootedPath& value, const tspath::RootedFilePath& configFilePath,
                                         tspath::CaseSensitivity caseSensitivity) {
-  if (tspath::RelativePath relativePath; caseSensitivity.relativePathFromFileToPath(configFilePath, value, relativePath)) {
+  if (tspath::RelativePath relativePath;
+      caseSensitivity.relativePathFromFileToPath(configFilePath, value, relativePath)) {
     return relativePath.asModuleSpecifier().asString();
   }
   return value.asString();
 }
 
-core::Slice<std::string> serializeCompilerOptionEnumList(const core::Slice<std::string>& values, const AnyMap& enumMap) {
+core::Slice<std::string> serializeCompilerOptionEnumList(const core::Slice<std::string>& values,
+                                                         const AnyMap& enumMap) {
   auto result = core::Slice<std::string>::make(values.size());
   for (size_t i = 0; i < values.size(); ++i) {
     if (std::string name = getNameOfCompilerOptionValue(Any(values[i]), enumMap); !name.empty()) {
