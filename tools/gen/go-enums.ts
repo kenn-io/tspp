@@ -56,6 +56,24 @@ const files: FileSpec[] = [
     enums: [{ type: "ModifierFlags", bitmask: true }],
   },
   {
+    go: "tsc/internal/ast/symbolflags.go",
+    out: "src/ast/symbolflags.gen.hpp",
+    namespace: "tspp::ast",
+    enums: [{ type: "SymbolFlags", bitmask: true }],
+  },
+  {
+    go: "tsc/internal/ast/checkflags.go",
+    out: "src/ast/checkflags.gen.hpp",
+    namespace: "tspp::ast",
+    enums: [{ type: "CheckFlags", bitmask: true }],
+  },
+  {
+    go: "tsc/internal/ast/flow.go",
+    out: "src/ast/flowflags.gen.hpp",
+    namespace: "tspp::ast",
+    enums: [{ type: "FlowFlags", bitmask: true }],
+  },
+  {
     go: "tsc/internal/ast/functionflags.go",
     out: "src/ast/functionflags.gen.hpp",
     namespace: "tspp::ast",
@@ -77,6 +95,10 @@ const goToCppUnderlying: Record<string, string> = {
 };
 
 function translateExpr(expr: string, prefix: string): string {
+  // Go's << binds tighter than + and -, C++'s looser: parenthesize shifts that sit next to other operators.
+  if (/<</.test(expr) && /[-+]/.test(expr.replace(/\w+\s*<<\s*\w+/g, ""))) {
+    expr = expr.replace(/(\w+)\s*<<\s*(\w+)/g, "($1 << $2)");
+  }
   return expr
     .replace(/&\^/g, "& ~")
     .replace(/\^(?=\s*[A-Za-z(])/g, "~")

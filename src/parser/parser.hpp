@@ -119,13 +119,7 @@ struct ParserState {
   bool jsdocHasCommonJSConstruct;
 };
 
-// Converts diagnostic arguments to strings, as Go's diagnostics.StringifyArgs does with fmt's %v.
-inline std::string stringifyArg(std::string_view s) { return std::string(s); }
-inline std::string stringifyArg(const std::string& s) { return s; }
-inline std::string stringifyArg(const char* s) { return s; }
-inline std::string stringifyArg(int32_t n) { return std::to_string(n); }
-inline std::string stringifyArg(int64_t n) { return std::to_string(n); }
-inline std::string stringifyArg(size_t n) { return std::to_string(n); }
+using ast::stringifyArg;
 
 class Parser {
  public:
