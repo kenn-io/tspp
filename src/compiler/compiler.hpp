@@ -41,7 +41,7 @@ class CompilerHost {
   virtual tspath::RootedDirectoryPath defaultLibraryPath() = 0;
   virtual void trace(const diagnostics::Message& message, std::span<const std::string> args) = 0;
   // The parsed file, or null if it cannot be read. Thread-safe.
-  virtual std::unique_ptr<ast::SourceFile> getSourceFile(const ast::SourceFileParseOptions& opts) = 0;
+  virtual std::shared_ptr<ast::SourceFile> getSourceFile(const ast::SourceFileParseOptions& opts) = 0;
   virtual tsoptions::ParsedCommandLinePtr getResolvedProjectReference(const tspath::RootedFilePath& fileName,
                                                                       const tspath::PathKey& path) = 0;
 };
@@ -153,7 +153,8 @@ struct RedirectsFile {
 
 class ProjectReferenceFileMapper;
 
-// Go processedFiles: the program's files and what loading them found. Owns the source files, including those parsed
+// Go processedFiles: the program's files and what loading them found. Holds the source files (which a host may share
+// between programs), including those parsed
 // and then dropped (Go's duplicateSourceFiles), and the nodes of synthetic imports.
 struct ProcessedFiles {
   std::vector<ast::SourceFile*> files;
@@ -178,7 +179,7 @@ struct ProcessedFiles {
   std::unordered_map<tspath::PathKey, std::shared_ptr<RedirectsFile>> redirectFilesByPath;
   bool finishedProcessing = false;
 
-  std::vector<std::unique_ptr<ast::SourceFile>> ownedFiles;
+  std::vector<std::shared_ptr<ast::SourceFile>> ownedFiles;
   std::unique_ptr<ast::NodeFactory> syntheticImportFactory;
 };
 

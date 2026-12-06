@@ -262,7 +262,7 @@ ast::SourceFile* FileLoader::parseSourceFile(ParseTask& t) {
       .externalModuleIndicatorOptions =
           ast::getExternalModuleIndicatorOptions(t.normalizedFilePath, *options, t.result->metadata),
   };
-  std::unique_ptr<ast::SourceFile> file = host.getSourceFile(parseOptions);
+  std::shared_ptr<ast::SourceFile> file = host.getSourceFile(parseOptions);
   if (file == nullptr) {
     return nullptr;
   }

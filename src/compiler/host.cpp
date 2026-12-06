@@ -29,13 +29,13 @@ class DefaultCompilerHost final : public CompilerHost {
     }
   }
 
-  std::unique_ptr<ast::SourceFile> getSourceFile(const ast::SourceFileParseOptions& opts) override {
+  std::shared_ptr<ast::SourceFile> getSourceFile(const ast::SourceFileParseOptions& opts) override {
     std::optional<std::string> text = fs().readFile(opts.fileName);
     if (!text.has_value()) {
       return nullptr;
     }
     auto storage = std::make_shared<const std::string>(std::move(*text));
-    std::unique_ptr<ast::SourceFile> file =
+    std::shared_ptr<ast::SourceFile> file =
         parser::parseSourceFile(opts, *storage, core::ensureScriptKindFromFileName(opts.fileName.asString()));
     file->textStorage = std::move(storage);
     return file;
