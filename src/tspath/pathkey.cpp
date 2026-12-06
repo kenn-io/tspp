@@ -11,4 +11,17 @@ PathKey CaseSensitivity::pathKey(const RootedPath& path) const {
   return PathKey(canonicalize(path.asString()));
 }
 
+bool PathKey::extensionIsOneOf(std::span<const std::string_view> extensions) const {
+  return fileExtensionIsOneOf(value_, extensions);
+}
+
+bool PathKey::hasJSFileExtension() const { return tspath::hasJSFileExtension(value_); }
+
+PathKey PathKey::caseInsensitiveKey() const {
+  if (isEncodedDynamicFileName(value_)) {
+    return *this;
+  }
+  return PathKey(toFileNameLowerCase(value_));
+}
+
 }  // namespace tspp::tspath

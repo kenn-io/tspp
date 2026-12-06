@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/scriptkind.gen.hpp"
 #include "core/text.hpp"
 #include "gostd/rune.hpp"
 
@@ -20,6 +21,10 @@ ECMALineStarts computeECMALineStarts(std::string_view text);
 
 // Go levenshteinWithMax: the case-aware edit distance between s1 and s2 (a case-only substitution costs 0.1), or
 // -1 if it exceeds maxValue.
+// Go GetScriptKindFromFileName and EnsureScriptKindFromFileName, on a normalized file name.
+ScriptKind getScriptKindFromFileName(std::string_view fileName);
+ScriptKind ensureScriptKindFromFileName(std::string_view fileName);
+
 double levenshteinWithMax(const std::vector<Rune>& s1, const std::vector<Rune>& s2, double maxValue);
 
 // Go core.Same: whether two slices are the same slice (equal length and, when non-empty, the same first element).

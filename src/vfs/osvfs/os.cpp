@@ -18,18 +18,6 @@ namespace tspp::vfs::osvfs {
 
 namespace {
 
-// nativepath.IsNetworkPath: UNC, Win32 device and NT object paths, which tsgo never accesses on any platform.
-bool isNetworkPath(std::string_view path) {
-  if (path.size() < 2 || !tspath::isAnyDirectorySeparator(path[0])) {
-    return false;
-  }
-  if (tspath::isAnyDirectorySeparator(path[1])) {
-    return true;
-  }
-  return path.size() >= 3 && path[1] == '?' && path[2] == '?' &&
-         (path.size() == 3 || tspath::isAnyDirectorySeparator(path[3]));
-}
-
 // nativepath.Realpath on Linux: open with O_PATH, which follows every symlink, and read the canonical path the
 // kernel computed back from /proc/self/fd. Falls back to realpath(3) without procfs.
 bool nativeRealpath(const std::string& path, std::string& result) {
@@ -182,6 +170,18 @@ class OsFS final : public FS {
 };
 
 }  // namespace
+
+// nativepath.IsNetworkPath: UNC, Win32 device and NT object paths, which tsgo never accesses on any platform.
+bool isNetworkPath(std::string_view path) {
+  if (path.size() < 2 || !tspath::isAnyDirectorySeparator(path[0])) {
+    return false;
+  }
+  if (tspath::isAnyDirectorySeparator(path[1])) {
+    return true;
+  }
+  return path.size() >= 3 && path[1] == '?' && path[2] == '?' &&
+         (path.size() == 3 || tspath::isAnyDirectorySeparator(path[3]));
+}
 
 FS& fs() {
   static OsFS osVFS;

@@ -145,6 +145,9 @@ class CaseSensitivity {
   bool relativePathWithinDirectory(const RootedDirectoryPath& directory, const RootedPath& path,
                                    RelativePath& result) const;
 
+  // Go CommonDirectoryOfFiles: the deepest directory containing every file, spelled as in the first file name.
+  RootedDirectoryPath commonDirectoryOfFiles(std::span<const RootedFilePath> fileNames) const;
+
   // pathkey.go
   PathKey pathKey(const RootedPath& path) const;
 
@@ -199,6 +202,11 @@ class RootedFilePath : public TypedPath<RootedFilePath> {
   bool extensionIs(std::string_view extension) const;
   bool extensionIsOneOf(std::span<const std::string_view> extensions) const;
   std::string_view extension() const;
+  // Go AnyExtension with no extensions: the extension after the last dot of the base name.
+  std::string_view anyExtension() const;
+  bool hasExtension() const { return baseName().find('.') != std::string_view::npos; }
+  std::string withoutRoot() const;
+  std::string declarationEmitExtension() const;
   std::string longestExtension(std::span<const std::string> extensions, CaseSensitivity caseSensitivity) const;
   bool hasImplementationTSFileExtension() const;
   std::string_view tryExtractTSExtension() const;
@@ -227,6 +235,23 @@ class RootedDirectoryPath : public TypedPath<RootedDirectoryPath> {
   RootedFilePath resolveRelativeFile(const RelativePath& path) const;
   RootedFilePath resolveFileFromNormalizedRelative(std::string_view path) const;
   RootedDirectoryPath resolveDirectory(std::string_view path) const;
+
+  // Go ForEachAncestorDirectory: calls callback on this directory and each ancestor until it returns true. Returns
+  // whether it did.
+  template <class F>
+  bool forEachAncestorDirectory(F&& callback) const {
+    RootedDirectoryPath directory = *this;
+    for (;;) {
+      if (callback(directory)) {
+        return true;
+      }
+      RootedDirectoryPath parent(getDirectoryPathFromNormalized(directory.asString()));
+      if (parent == directory) {
+        return false;
+      }
+      directory = std::move(parent);
+    }
+  }
 };
 
 // A rooted filename prefix, not a normalized path.
@@ -259,6 +284,9 @@ class PathKey : public TypedPath<PathKey> {
   using TypedPath::TypedPath;
   // The lexical parent key; root keys are fixed points.
   PathKey parent() const { return PathKey(getDirectoryPathFromNormalized(value_)); }
+  bool extensionIsOneOf(std::span<const std::string_view> extensions) const;
+  bool hasJSFileExtension() const;
+  PathKey caseInsensitiveKey() const;
 };
 
 // relative_path.go: a normalized path without a root.
@@ -335,6 +363,7 @@ bool hasJSFileExtension(std::string_view path);
 bool extensionIsOneOf(std::string_view ext, std::span<const std::string_view> extensions);
 bool isDeclarationFileName(std::string_view fileName);
 std::string getDeclarationFileExtension(std::string_view fileName);
+std::string getDeclarationEmitExtensionForPath(std::string_view path);
 std::string_view getDeclarationFileExtensionFromNormalized(std::string_view fileName);
 std::string changeAnyExtension(std::string_view path, std::string_view ext,
                                std::span<const std::string_view> extensions, CaseSensitivity caseSensitivity);

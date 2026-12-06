@@ -1,13 +1,58 @@
-// Port of tsc/internal/ast/parseoptions.go (external module detection; option computation arrives with the
-// program).
+// Port of tsc/internal/ast/parseoptions.go.
 
 #include "ast/parseoptions.hpp"
 
+#include <array>
+
 #include "ast/ast.hpp"
+#include "core/compileroptions.hpp"
 
 namespace tspp::ast {
 
 namespace {
+
+bool isFileForcedToBeModuleByFormat(const tspath::RootedFilePath& fileName, const core::CompilerOptions& options,
+                                    const SourceFileMetaData& metadata);
+
+}  // namespace
+
+ExternalModuleIndicatorOptions getExternalModuleIndicatorOptions(const tspath::RootedFilePath& fileName,
+                                                                 const core::CompilerOptions& options,
+                                                                 const SourceFileMetaData& metadata) {
+  if (fileName.isDeclarationFile()) {
+    return {};
+  }
+  switch (core::getEmitModuleDetectionKind(options)) {
+    case core::ModuleDetectionKind::Force:
+      // All non-declaration files are modules, declaration files still do the usual isFileProbablyExternalModule
+      return {.force = true};
+    case core::ModuleDetectionKind::Legacy:
+      // Files are modules if they have imports, exports, or import.meta
+      return {};
+    case core::ModuleDetectionKind::Auto:
+      // If module is nodenext or node16, all esm format files are modules
+      // If jsx is react-jsx or react-jsxdev then jsx tags force module-ness
+      // otherwise, the presence of import or export statments (or import.meta) implies module-ness
+      return {.jsx = options.jsx == core::JsxEmit::ReactJSX || options.jsx == core::JsxEmit::ReactJSXDev,
+              .force = isFileForcedToBeModuleByFormat(fileName, options, metadata)};
+    default:
+      return {};
+  }
+}
+
+namespace {
+
+bool isFileForcedToBeModuleByFormat(const tspath::RootedFilePath& fileName, const core::CompilerOptions& options,
+                                    const SourceFileMetaData& metadata) {
+  static constexpr std::array<std::string_view, 4> isFileForcedToBeModuleByFormatExtensions{
+      tspath::extensionCjs, tspath::extensionCts, tspath::extensionMjs, tspath::extensionMts};
+  // Excludes declaration files - they still require an explicit `export {}` or the like
+  // for back compat purposes. The only non-declaration files _not_ forced to be a module are `.js` files
+  // that aren't esm-mode (meaning not in a `type: module` scope).
+  return getImpliedNodeFormatForEmitWorker(fileName, core::getEmitModuleKind(options), metadata) ==
+             core::ModuleKind::ESNext ||
+         fileName.extensionIsOneOf(isFileForcedToBeModuleByFormatExtensions);
+}
 
 bool isAnExternalModuleIndicatorNode(Node* node) {
   return hasSyntacticModifier(node, ModifierFlags::Export) ||

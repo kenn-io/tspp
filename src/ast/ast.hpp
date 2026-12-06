@@ -3,6 +3,8 @@
 // The AST: port of tsc/internal/ast (ast.go, ast_generated.go and their companions). Include this header to use
 // nodes; it pulls in the generated node structs, casts, guards and the factory.
 
+#include <optional>
+
 #include "ast/ast_types.hpp"
 #include "ast/casts.gen.hpp"
 #include "ast/diagnostic.hpp"
@@ -24,5 +26,6 @@ bool visit(Visitor v, Node* node);
 bool visitNodes(Visitor v, std::span<Node* const> nodes);
 bool visitNodeList(Visitor v, NodeList* nodeList);
 bool visitModifiers(Visitor v, ModifierList* modifiers);
+std::optional<core::ModuleKind> getResolutionModeOverride(Node* importAttributes);
 
 }  // namespace tspp::ast

@@ -114,6 +114,25 @@ std::string getDeclarationFileExtension(std::string_view fileName) {
   return std::string(getDeclarationFileExtensionFromNormalized(normalized));
 }
 
+std::string getDeclarationEmitExtensionForPath(std::string_view path) {
+  static constexpr std::array<std::string_view, 2> esm{extensionMjs, extensionMts};
+  static constexpr std::array<std::string_view, 2> cjs{extensionCjs, extensionCts};
+  static constexpr std::array<std::string_view, 4> plain{extensionTs, extensionTsx, extensionJs, extensionJsx};
+  if (fileExtensionIsOneOf(path, esm)) {
+    return std::string(extensionDmts);
+  }
+  if (fileExtensionIsOneOf(path, cjs)) {
+    return std::string(extensionDcts);
+  }
+  if (fileExtensionIsOneOf(path, plain)) {
+    return std::string(extensionDts);
+  }
+  if (std::string ext = getAnyExtensionFromPath(path, {}, caseSensitive); !ext.empty()) {
+    return ".d" + ext + ".ts";
+  }
+  return std::string(extensionDts);
+}
+
 std::string_view getDeclarationFileExtensionFromNormalized(std::string_view fileName) {
   std::string_view base = getBaseFileNameFromNormalized(fileName);
   for (std::string_view ext : supportedDeclarationExtensions) {

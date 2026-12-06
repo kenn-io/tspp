@@ -1,5 +1,6 @@
 // Port of tsc/internal/tsoptions/parsedcommandline.go (the functions ported so far).
 
+#include "core/tristate.hpp"
 #include "tsoptions/tsoptions.hpp"
 
 namespace tspp::tsoptions {
@@ -27,6 +28,73 @@ const ConfigFileSpecs* ParsedCommandLine::getConfigFileSpecs() const {
     return configFile->configFileSpecs.get();
   }
   return nullptr;
+}
+
+tspath::RootedFilePath ParsedCommandLine::configName() const {
+  if (configFile == nullptr) {
+    return {};
+  }
+  return configFile->sourceFile->fileName();
+}
+
+void ParsedCommandLine::parseInputOutputNames() {
+  std::call_once(sourceAndOutputMapsOnce_, [this] {
+    SourceOutputAndProjectReferenceMap sourceToOutput;
+    SourceOutputAndProjectReferenceMap outputDtsToSource;
+    // Go getOutputDeclarationAndSourceFileNames, inlined.
+    for (const tspath::RootedFilePath& fileName : parsedConfig->fileNames) {
+      tspath::RootedFilePath outputDts;
+      if (!fileName.isDeclarationFile() && !fileName.extensionIs(tspath::extensionJson)) {
+        outputDts = outputpaths::getOutputDeclarationFileNameWorker(fileName, *compilerOptions(), *this);
+      }
+      auto projectReference = std::make_shared<SourceOutputAndProjectReference>();
+      projectReference->source = fileName;
+      projectReference->sourcePath = caseSensitivity_.pathKey(fileName.asPath());
+      projectReference->outputDts = outputDts;
+      projectReference->resolved = this;
+      if (!outputDts.empty()) {
+        projectReference->outputDtsPath = caseSensitivity_.pathKey(outputDts.asPath());
+        outputDtsToSource[projectReference->outputDtsPath] = projectReference;
+      }
+      sourceToOutput[projectReference->sourcePath] = projectReference;
+    }
+    outputDtsToProjectReference_ = std::move(outputDtsToSource);
+    sourceToProjectReference_ = std::move(sourceToOutput);
+  });
+}
+
+tspath::RootedDirectoryPath ParsedCommandLine::commonSourceDirectory() {
+  std::call_once(commonSourceDirectoryOnce_, [this] {
+    auto files = [this] {
+      std::vector<tspath::RootedFilePath> result;
+      for (const tspath::RootedFilePath& file : parsedConfig->fileNames) {
+        if (!(core::isTrue(parsedConfig->compilerOptions->noEmitForJsFiles) && file.hasJSFileExtension()) &&
+            !file.isDeclarationFile()) {
+          result.push_back(file);
+        }
+      }
+      return result;
+    };
+    commonSourceDirectory_ =
+        outputpaths::getCommonSourceDirectory(*parsedConfig->compilerOptions, files, baseDirectory_, caseSensitivity_);
+  });
+  return commonSourceDirectory_;
+}
+
+std::string ParsedCommandLine::rootFileNameForDiagnostic(size_t index) const {
+  if (index < rootFileNamesForDiagnostics_.size()) {
+    return rootFileNamesForDiagnostics_[index];
+  }
+  return parsedConfig->fileNames[index].asString();
+}
+
+const std::vector<tspath::RootedFilePath>& ParsedCommandLine::resolvedProjectReferencePaths() {
+  std::call_once(resolvedProjectReferencePathsOnce_, [this] {
+    for (const std::shared_ptr<core::ProjectReference>& ref : parsedConfig->projectReferences) {
+      resolvedProjectReferencePaths_.push_back(core::resolveProjectReferencePath(*ref));
+    }
+  });
+  return resolvedProjectReferencePaths_;
 }
 
 }  // namespace tspp::tsoptions

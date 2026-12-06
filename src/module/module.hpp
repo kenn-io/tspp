@@ -1,14 +1,17 @@
 #pragma once
 
-// Port of tsc/internal/module (types.go, util.go, cache.go, resolver.go): Node-style module resolution. The functions
-// ported so far are those tsconfig "extends" resolution (ResolveConfig) reaches; the program's module and type
-// reference resolution arrive with the program loader.
+// Port of tsc/internal/module (types.go, util.go, cache.go, resolver.go): Node-style module resolution, for tsconfig
+// "extends" (ResolveConfig) and for the program's imports and type reference directives. The language service's
+// entrypoint enumeration and the static resolver are not ported.
 
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "ast/diagnostic.hpp"
@@ -28,6 +31,26 @@ class ResolutionHost {
   virtual ~ResolutionHost() = default;
   virtual vfs::FS& fs() = 0;
   virtual tspath::RootedDirectoryPath getCurrentDirectory() = 0;
+};
+
+struct ModeAwareCacheKey {
+  std::string name;
+  core::ModuleKind mode = core::ModuleKind::None;  // Go core.ResolutionMode
+  friend bool operator==(const ModeAwareCacheKey&, const ModeAwareCacheKey&) = default;
+};
+
+struct ModeAwareCacheKeyHash {
+  size_t operator()(const ModeAwareCacheKey& key) const noexcept {
+    return std::hash<std::string>{}(key.name) ^ (static_cast<size_t>(key.mode) * 0x9e3779b97f4a7c15ULL);
+  }
+};
+
+// Go ResolvedProjectReference: a project reference whose options apply to files of that project.
+class ResolvedProjectReference {
+ public:
+  virtual ~ResolvedProjectReference() = default;
+  virtual tspath::RootedFilePath configName() const = 0;
+  virtual const std::shared_ptr<core::CompilerOptions>& compilerOptions() const = 0;
 };
 
 enum class NodeResolutionFeatures : int32_t {
@@ -71,6 +94,24 @@ struct ResolvedModule {
 
   bool isResolved() const { return !resolvedFileName.empty(); }
 };
+using ResolvedModulePtr = std::shared_ptr<ResolvedModule>;
+
+struct ResolvedTypeReferenceDirective {
+  std::vector<ast::DiagnosticPtr> resolutionDiagnostics;
+  bool primary = false;
+  tspath::RootedFilePath resolvedFileName;
+  tspath::PathKey resolvedPath;
+  tspath::RootedFilePath originalPath;
+  PackageId packageId;
+  bool isExternalLibraryImport = false;
+
+  bool isResolved() const { return !resolvedFileName.empty(); }
+};
+using ResolvedTypeReferenceDirectivePtr = std::shared_ptr<ResolvedTypeReferenceDirective>;
+
+// Go ModeAwareCache[T].
+template <class T>
+using ModeAwareCache = std::unordered_map<ModeAwareCacheKey, T, ModeAwareCacheKeyHash>;
 
 enum class Extensions : int32_t {
   None = 0,
@@ -92,18 +133,30 @@ struct DiagAndArgs {
   std::vector<std::string> args;
 };
 
+const std::shared_ptr<core::CompilerOptions>& getCompilerOptionsWithRedirect(
+    const std::shared_ptr<core::CompilerOptions>& compilerOptions, const ResolvedProjectReference* redirectedReference);
+
 // util.go
+inline constexpr std::string_view inferredTypesContainingFile = "__inferred type names__.ts";
 std::pair<std::string, std::string> parsePackageName(std::string_view moduleName);
 std::string mangleScopedPackageName(std::string_view packageName);
 bool isApplicableVersionedTypesKey(std::string_view key);
 tspath::RootedDirectoryPath nodeModulePackageRootForFile(const tspath::RootedFilePath& resolved);
 int comparePatternKeys(std::string_view a, std::string_view b);
+// Go GetResolutionDiagnostic: the message for a resolved module the program will not include because of its
+// extension, or null.
+const diagnostics::Message* getResolutionDiagnostic(const core::CompilerOptions& options,
+                                                    const ResolvedModule& resolvedModule, const ast::SourceFile& file);
 
 // cache.go
 
-class ResolutionData {
+class DefaultResolver;
+
+class ResolutionData : public std::enable_shared_from_this<ResolutionData> {
  public:
-  std::shared_ptr<const core::CompilerOptions> compilerOptions;
+  std::shared_ptr<DefaultResolver> newResolver(ResolutionHost& host);
+
+  std::shared_ptr<core::CompilerOptions> compilerOptions;
   tspath::RootedDirectoryPath typingsLocation;
   std::string projectName;
   std::vector<std::string> extraExtensions;
@@ -115,18 +168,29 @@ std::shared_ptr<ResolutionData> newResolutionData(const ResolverOptions& opts);
 
 struct ResolverOptions {
   ResolutionHost* host = nullptr;
-  std::shared_ptr<const core::CompilerOptions> compilerOptions;
+  std::shared_ptr<core::CompilerOptions> compilerOptions;
   tspath::RootedDirectoryPath typingsLocation;
   std::string projectName;
   std::vector<std::string> extraExtensions;
   std::shared_ptr<packagejson::InfoCache> packageJsonCache;
 };
 
+// Go DefaultResolver. Safe to use from several threads at once.
 class DefaultResolver {
  public:
   DefaultResolver(std::shared_ptr<ResolutionData> data, ResolutionHost& host);
+  ~DefaultResolver();
 
   const tspath::RootedDirectoryPath& baseDirectory() const { return baseDirectory_; }
+  const std::shared_ptr<ResolutionData>& getResolutionData() const { return data_; }
+  packagejson::InfoCacheEntryPtr getPackageScopeForPath(const tspath::RootedDirectoryPath& directory);
+
+  std::pair<ResolvedTypeReferenceDirectivePtr, std::vector<DiagAndArgs>> resolveTypeReferenceDirective(
+      const std::string& typeReferenceDirectiveName, const tspath::RootedFilePath& containingFile,
+      core::ModuleKind resolutionMode, const ResolvedProjectReference* redirectedReference);
+  std::pair<ResolvedModulePtr, std::vector<DiagAndArgs>> resolveModuleName(
+      const std::string& moduleName, const tspath::RootedFilePath& containingFile, core::ModuleKind resolutionMode,
+      const ResolvedProjectReference* redirectedReference);
 
   // Go's unexported resolveConfig.
   std::shared_ptr<ResolvedModule> resolveConfig(std::string_view moduleName,
@@ -135,16 +199,29 @@ class DefaultResolver {
   const std::shared_ptr<ResolutionData>& data() const { return data_; }
   vfs::FS& fs() const { return fs_; }
 
+  // The caches, defined in resolver.cpp.
+  struct Caches;
+  Caches& caches() { return *caches_; }
+
  private:
+  std::pair<ResolvedModulePtr, std::vector<DiagAndArgs>> resolveModuleName_(
+      const std::string& moduleName, const tspath::RootedPath& containingFile,
+      const tspath::RootedDirectoryPath& containingDirectory, core::ModuleKind resolutionMode,
+      const ResolvedProjectReference* redirectedReference);
+
   std::shared_ptr<ResolutionData> data_;
   vfs::FS& fs_;
   tspath::RootedDirectoryPath baseDirectory_;
+  std::unique_ptr<Caches> caches_;
 };
 
-std::unique_ptr<DefaultResolver> newResolver(const ResolverOptions& opts);
+std::shared_ptr<DefaultResolver> newResolver(const ResolverOptions& opts);
 
 // Resolves the module name of a config's "extends" like a module, from containingFile.
 std::shared_ptr<ResolvedModule> resolveConfig(std::string_view moduleName, const tspath::RootedFilePath& containingFile,
                                               vfs::FS& fs);
+
+std::vector<std::string> getAutomaticTypeDirectiveNames(const core::CompilerOptions& options,
+                                                        const tspath::RootedDirectoryPath& baseDirectory, vfs::FS& fs);
 
 }  // namespace tspp::module

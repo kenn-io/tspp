@@ -3,15 +3,18 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <tbb/global_control.h>
+
+#include "bundled/bundled.hpp"
 #include "core/stack.hpp"
 #include "driver/tsc.hpp"
 #include "gostd/utf8.hpp"
 #include "scanner/scanner.hpp"
-#include "vfs/cachedvfs/cachedvfs.hpp"
 #include "vfs/osvfs/os.hpp"
 
 namespace {
@@ -59,20 +62,23 @@ int main(int argc, char** argv) {
     return 1;
   }
   cwd.resize(cwd.find('\0'));
-  tspp::vfs::cachedvfs::CachedFS fs(tspp::vfs::osvfs::fs());
+  std::unique_ptr<tspp::vfs::FS> fs = tspp::bundled::wrapFS(tspp::vfs::osvfs::fs());
   tspp::tspath::RootedDirectoryPath currentDirectory = tspp::tspath::rootedDirectoryPathFromAbsolute(cwd);
   tspp::driver::System sys{
-      .fs = fs,
+      .fs = *fs,
       .currentDirectory = currentDirectory,
+      .defaultLibraryPath = tspp::bundled::libPath(),
       .reportDiagnostic =
           [&](const tspp::ast::DiagnosticPtr& d) {
-            std::string text = formatDiagnostic(*d, currentDirectory, fs.caseSensitivity());
+            std::string text = formatDiagnostic(*d, currentDirectory, fs->caseSensitivity());
             std::fwrite(text.data(), 1, text.size(), stdout);
           },
       .versionBanner = versionBanner(),
       .write = [](std::string_view text) { std::fwrite(text.data(), 1, text.size(), stdout); },
   };
   auto status = tspp::driver::ExitStatus::Success;
+  // Parsing recurses as deep as the input nests; every worker gets a stack as large as Go's limit.
+  tbb::global_control stack(tbb::global_control::thread_stack_size, tspp::core::goMaxStackSize);
   tspp::core::callWithStack(tspp::core::goMaxStackSize, [&] { status = tspp::driver::tscCompilation(sys, args); });
   return static_cast<int>(status);
 }

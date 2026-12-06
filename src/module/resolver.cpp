@@ -1,11 +1,12 @@
-// Port of tsc/internal/module/resolver.go (the functions ported so far: those ResolveConfig reaches). Go's
-// `*resolved` is a nullable pointer; continueSearching() is nullptr.
+// Port of tsc/internal/module/resolver.go, without the language service's entrypoint enumeration. Go's `*resolved` is
+// a nullable pointer; continueSearching() is nullptr.
 
 #include <algorithm>
 #include <map>
 #include <mutex>
 #include <unordered_set>
 
+#include "collections/syncmap.hpp"
 #include "core/assert.hpp"
 #include "core/compileroptions.hpp"
 #include "core/pattern.hpp"
@@ -13,6 +14,7 @@
 #include "core/version.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "module/module.hpp"
+#include "packagejson/packagejson.hpp"
 
 namespace tspp::module {
 
@@ -176,6 +178,11 @@ class Tracer {
   void write(const diagnostics::Message& diag, std::vector<std::string> args = {}) {
     traces_.push_back(DiagAndArgs{&diag, std::move(args)});
   }
+  std::vector<DiagAndArgs> getTraces() const { return traces_; }
+
+  void traceResolutionUsingProjectReference(const ResolvedProjectReference* redirectedReference);
+  void traceTypeReferenceDirectiveResult(const std::string& typeReferenceDirectiveName,
+                                         const ResolvedTypeReferenceDirective& result);
 
  private:
   std::vector<DiagAndArgs> traces_;
@@ -207,15 +214,22 @@ class ResolutionState {
                   DefaultResolver& resolver, Tracer* traceBuilder);
 
   std::shared_ptr<ResolvedModule> resolveNodeLike();
+  ResolvedTypeReferenceDirectivePtr resolveTypeReferenceDirective(
+      std::span<const tspath::RootedDirectoryPath> typeRoots, bool fromConfig, bool fromInferredTypesContainingFile);
+  packagejson::InfoCacheEntryPtr getPackageScopeForPath(const tspath::RootedDirectoryPath& directory);
+  ResolvedPtr loadModuleFromImmediateNodeModulesDirectory(Extensions extensions,
+                                                          const tspath::RootedDirectoryPath& directory,
+                                                          bool typesScopeOnly);
+  std::shared_ptr<ResolvedModule> createResolvedModule(const ResolvedPtr& resolved, bool isExternalLibraryImport);
 
   bool isConfigLookup = false;
   Extensions extensions_ = Extensions::None;
 
  private:
+  std::string containingDirectoryPath() const;
   ResolutionCandidate getCandidateFromTypeRoot(const tspath::RootedDirectoryPath& typeRoot);
   std::string mangleScopedPackageNameTraced(std::string_view name);
   ResolvedPtr resolveFromTypeRoot();
-  packagejson::InfoCacheEntryPtr getPackageScopeForPath(const tspath::RootedDirectoryPath& directory);
   std::shared_ptr<ResolvedModule> resolveNodeLikeWorker();
   ResolvedPtr loadModuleFromSelfNameReference();
   ResolvedPtr loadModuleFromImports();
@@ -234,14 +248,11 @@ class ResolutionState {
   ResolvedPtr loadModuleFromNearestNodeModulesDirectory(bool typesScopeOnly);
   ResolvedPtr loadModuleFromNearestNodeModulesDirectoryWorker(Extensions ext, core::ModuleKind mode,
                                                               bool typesScopeOnly);
-  ResolvedPtr loadModuleFromImmediateNodeModulesDirectory(Extensions extensions,
-                                                          const tspath::RootedDirectoryPath& directory,
-                                                          bool typesScopeOnly);
   ResolvedPtr loadModuleFromSpecificNodeModulesDirectory(Extensions ext, const std::string& moduleName,
                                                          const tspath::RootedDirectoryPath& nodeModulesDirectory);
   std::shared_ptr<ResolvedModule> createResolvedModuleHandlingSymlink(const ResolvedPtr& resolved);
   bool shouldResolveSymlink(const tspath::RootedFilePath& fileName);
-  std::shared_ptr<ResolvedModule> createResolvedModule(const ResolvedPtr& resolved, bool isExternalLibraryImport);
+  ResolvedTypeReferenceDirectivePtr createResolvedTypeReferenceDirective(const ResolvedPtr& resolved, bool primary);
   std::pair<tspath::RootedFilePath, tspath::RootedFilePath> getOriginalAndResolvedFileName(
       const tspath::RootedFilePath& fileName);
   ResolvedPtr tryLoadModuleUsingOptionalResolutionSettings();
@@ -303,8 +314,6 @@ class ResolutionState {
   bool resolvedPackageDirectory_ = false;
   std::vector<ast::DiagnosticPtr> diagnostics_;
   tspath::RootedFilePath unclaimedCandidate_;
-
-  std::map<const PathsMap*, std::shared_ptr<ParsedPatterns>> parsedPatternsForPaths_;
 };
 
 ResolutionState::ResolutionState(std::string name, tspath::RootedDirectoryPath containingDirectory,
@@ -346,18 +355,346 @@ ResolutionState::ResolutionState(std::string name, tspath::RootedDirectoryPath c
   }
 }
 
+std::string ResolutionState::containingDirectoryPath() const {
+  if (containingDirectoryHasTrailingSeparator_) {
+    return tspath::ensureTrailingDirectorySeparator(containingDirectory_.asString());
+  }
+  return containingDirectory_.asString();
+}
+
+// cache.go's keys.
+
+size_t hashCombine(size_t seed, size_t value) {
+  return seed ^ (value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2));
+}
+
+struct ModuleResolutionCacheKey {
+  tspath::RootedDirectoryPath containingDirectory;
+  std::string moduleName;
+  core::ModuleKind resolutionMode;
+  tspath::RootedFilePath redirectConfigName;
+  friend bool operator==(const ModuleResolutionCacheKey&, const ModuleResolutionCacheKey&) = default;
+};
+
+struct ModuleResolutionCacheKeyHash {
+  size_t operator()(const ModuleResolutionCacheKey& key) const noexcept {
+    size_t h = std::hash<std::string>{}(key.containingDirectory.asString());
+    h = hashCombine(h, std::hash<std::string>{}(key.moduleName));
+    h = hashCombine(h, static_cast<size_t>(key.resolutionMode));
+    return hashCombine(h, std::hash<std::string>{}(key.redirectConfigName.asString()));
+  }
+};
+
+struct TypeRefDirectiveResolutionCacheKey {
+  tspath::RootedDirectoryPath containingDirectory;
+  std::string typeReferenceName;
+  core::ModuleKind resolutionMode;
+  tspath::RootedFilePath redirectConfigName;
+  bool fromInferredTypesContainingFile;
+  friend bool operator==(const TypeRefDirectiveResolutionCacheKey&,
+                         const TypeRefDirectiveResolutionCacheKey&) = default;
+};
+
+struct TypeRefDirectiveResolutionCacheKeyHash {
+  size_t operator()(const TypeRefDirectiveResolutionCacheKey& key) const noexcept {
+    size_t h = std::hash<std::string>{}(key.containingDirectory.asString());
+    h = hashCombine(h, std::hash<std::string>{}(key.typeReferenceName));
+    h = hashCombine(h, static_cast<size_t>(key.resolutionMode));
+    h = hashCombine(h, std::hash<std::string>{}(key.redirectConfigName.asString()));
+    return hashCombine(h, static_cast<size_t>(key.fromInferredTypesContainingFile));
+  }
+};
+
+tspath::RootedFilePath getRedirectConfigName(const ResolvedProjectReference* redirect) {
+  if (redirect == nullptr) {
+    return {};
+  }
+  return redirect->configName();
+}
+
 }  // namespace
 
+const std::shared_ptr<core::CompilerOptions>& getCompilerOptionsWithRedirect(
+    const std::shared_ptr<core::CompilerOptions>& compilerOptions,
+    const ResolvedProjectReference* redirectedReference) {
+  if (redirectedReference == nullptr) {
+    return compilerOptions;
+  }
+  if (const std::shared_ptr<core::CompilerOptions>& optionsFromRedirect = redirectedReference->compilerOptions();
+      optionsFromRedirect != nullptr) {
+    return optionsFromRedirect;
+  }
+  return compilerOptions;
+}
+
+struct DefaultResolver::Caches {
+  // Go moduleResolutionCache: the first result stored for a key wins.
+  collections::SyncMap<ModuleResolutionCacheKey, ResolvedModulePtr, ModuleResolutionCacheKeyHash> moduleResolutionCache;
+  // Go typeRefDirectiveResolutionCache: the last result stored for a key wins.
+  collections::SyncMap<TypeRefDirectiveResolutionCacheKey, ResolvedTypeReferenceDirectivePtr,
+                       TypeRefDirectiveResolutionCacheKeyHash>
+      typeRefDirectiveResolutionCache;
+  // Cached representations for `core.CompilerOptions.paths`, keyed by the path mappings themselves. This does not
+  // handle other path patterns such as `typesVersions`.
+  collections::SyncMap<std::shared_ptr<PathsMap>, std::shared_ptr<ParsedPatterns>> parsedPatternsForPaths;
+};
+
 DefaultResolver::DefaultResolver(std::shared_ptr<ResolutionData> data, ResolutionHost& host)
-    : data_(std::move(data)), fs_(host.fs()), baseDirectory_(host.getCurrentDirectory()) {
+    : data_(std::move(data)),
+      fs_(host.fs()),
+      baseDirectory_(host.getCurrentDirectory()),
+      caches_(std::make_unique<Caches>()) {
   TSPP_ASSERT(!baseDirectory_.empty(), "resolver must have a rooted base directory");
   TSPP_ASSERT(data_->packageJsonInfoCache->caseSensitivity() == fs_.caseSensitivity(),
               "package JSON cache and resolver must use the same case sensitivity");
 }
 
-std::unique_ptr<DefaultResolver> newResolver(const ResolverOptions& opts) {
-  return std::make_unique<DefaultResolver>(newResolutionData(opts), *opts.host);
+DefaultResolver::~DefaultResolver() = default;
+
+std::shared_ptr<DefaultResolver> newResolver(const ResolverOptions& opts) {
+  return newResolutionData(opts)->newResolver(*opts.host);
 }
+
+std::shared_ptr<DefaultResolver> ResolutionData::newResolver(ResolutionHost& host) {
+  return std::make_shared<DefaultResolver>(shared_from_this(), host);
+}
+
+namespace {
+
+std::unique_ptr<Tracer> newTraceBuilder(const core::CompilerOptions& compilerOptions) {
+  if (compilerOptions.traceResolution == core::Tristate::True) {
+    return std::make_unique<Tracer>();
+  }
+  return nullptr;
+}
+
+std::vector<DiagAndArgs> getTraces(const std::unique_ptr<Tracer>& tracer) {
+  if (tracer != nullptr) {
+    return tracer->getTraces();
+  }
+  return {};
+}
+
+std::string joinTypeRoots(std::span<const tspath::RootedDirectoryPath> typeRoots, std::string_view separator) {
+  std::string result;
+  for (size_t i = 0; i < typeRoots.size(); ++i) {
+    if (i > 0) {
+      result += separator;
+    }
+    result += typeRoots[i].asString();
+  }
+  return result;
+}
+
+}  // namespace
+
+packagejson::InfoCacheEntryPtr DefaultResolver::getPackageScopeForPath(const tspath::RootedDirectoryPath& directory) {
+  ResolutionState state(std::string(), tspath::RootedDirectoryPath(), false, core::ModuleKind::None,
+                        *data_->compilerOptions, *this, nullptr);
+  return state.getPackageScopeForPath(directory);
+}
+
+namespace {
+
+void Tracer::traceResolutionUsingProjectReference(const ResolvedProjectReference* redirectedReference) {
+  if (redirectedReference != nullptr && redirectedReference->compilerOptions() != nullptr) {
+    write(diagnostics::Using_compiler_options_of_project_reference_redirect_0,
+          {redirectedReference->configName().asString()});
+  }
+}
+
+}  // namespace
+
+std::pair<ResolvedTypeReferenceDirectivePtr, std::vector<DiagAndArgs>> DefaultResolver::resolveTypeReferenceDirective(
+    const std::string& typeReferenceDirectiveName, const tspath::RootedFilePath& containingFile,
+    core::ModuleKind resolutionMode, const ResolvedProjectReference* redirectedReference) {
+  tspath::RootedDirectoryPath containingDirectory = containingFile.directory();
+  std::unique_ptr<Tracer> traceBuilder = newTraceBuilder(*data_->compilerOptions);
+
+  bool fromInferredTypesContainingFile = containingFile.baseName() == inferredTypesContainingFile;
+
+  TypeRefDirectiveResolutionCacheKey cacheKey{
+      .containingDirectory = containingDirectory,
+      .typeReferenceName = typeReferenceDirectiveName,
+      .resolutionMode = resolutionMode,
+      .redirectConfigName = getRedirectConfigName(redirectedReference),
+      .fromInferredTypesContainingFile = fromInferredTypesContainingFile,
+  };
+
+  if (traceBuilder == nullptr) {
+    if (std::optional<ResolvedTypeReferenceDirectivePtr> cached =
+            caches_->typeRefDirectiveResolutionCache.load(cacheKey)) {
+      return {*cached, {}};
+    }
+  }
+
+  const std::shared_ptr<core::CompilerOptions>& compilerOptions =
+      getCompilerOptionsWithRedirect(data_->compilerOptions, redirectedReference);
+
+  auto [typeRoots, fromConfig] = core::getEffectiveTypeRoots(*compilerOptions, baseDirectory_);
+  if (traceBuilder != nullptr) {
+    traceBuilder->write(diagnostics::Resolving_type_reference_directive_0_containing_file_1_root_directory_2,
+                        {typeReferenceDirectiveName, containingFile.asString(), joinTypeRoots(typeRoots, ",")});
+    traceBuilder->traceResolutionUsingProjectReference(redirectedReference);
+  }
+
+  ResolutionState state(typeReferenceDirectiveName, containingDirectory, true /*isTypeReferenceDirective*/,
+                        resolutionMode, *compilerOptions, *this, traceBuilder.get());
+  ResolvedTypeReferenceDirectivePtr result =
+      state.resolveTypeReferenceDirective(typeRoots, fromConfig, fromInferredTypesContainingFile);
+
+  if (traceBuilder != nullptr) {
+    traceBuilder->traceTypeReferenceDirectiveResult(typeReferenceDirectiveName, *result);
+  }
+
+  caches_->typeRefDirectiveResolutionCache.store(cacheKey, result);
+
+  return {result, getTraces(traceBuilder)};
+}
+
+namespace {
+ResolvedModulePtr tryResolveFromTypingsLocation(DefaultResolver& r, const std::string& moduleName,
+                                                const tspath::RootedDirectoryPath& containingDirectory,
+                                                const ResolvedModulePtr& originalResult, Tracer* traceBuilder);
+}  // namespace
+
+std::pair<ResolvedModulePtr, std::vector<DiagAndArgs>> DefaultResolver::resolveModuleName(
+    const std::string& moduleName, const tspath::RootedFilePath& containingFile, core::ModuleKind resolutionMode,
+    const ResolvedProjectReference* redirectedReference) {
+  return resolveModuleName_(moduleName, containingFile.asPath(), containingFile.directory(), resolutionMode,
+                            redirectedReference);
+}
+
+namespace {
+
+// Go ModuleResolutionKind.String (options_generated.go).
+std::string_view moduleResolutionKindString(core::ModuleResolutionKind kind) {
+  switch (kind) {
+    case core::ModuleResolutionKind::Unknown:
+      break;
+    case core::ModuleResolutionKind::Classic:
+      return "Classic";
+    case core::ModuleResolutionKind::Node10:
+      return "Node10";
+    case core::ModuleResolutionKind::Node16:
+      return "Node16";
+    case core::ModuleResolutionKind::NodeNext:
+      return "NodeNext";
+    case core::ModuleResolutionKind::Bundler:
+      return "Bundler";
+  }
+  core::fatal("should not use zero value of ModuleResolutionKind");
+}
+
+}  // namespace
+
+std::pair<ResolvedModulePtr, std::vector<DiagAndArgs>> DefaultResolver::resolveModuleName_(
+    const std::string& moduleName, const tspath::RootedPath& containingFile,
+    const tspath::RootedDirectoryPath& containingDirectory, core::ModuleKind resolutionMode,
+    const ResolvedProjectReference* redirectedReference) {
+  std::unique_ptr<Tracer> traceBuilder = newTraceBuilder(*data_->compilerOptions);
+
+  ModuleResolutionCacheKey cacheKey{
+      .containingDirectory = containingDirectory,
+      .moduleName = moduleName,
+      .resolutionMode = resolutionMode,
+      .redirectConfigName = getRedirectConfigName(redirectedReference),
+  };
+
+  if (traceBuilder == nullptr) {
+    if (std::optional<ResolvedModulePtr> cached = caches_->moduleResolutionCache.load(cacheKey)) {
+      return {*cached, {}};
+    }
+  }
+
+  const std::shared_ptr<core::CompilerOptions>& compilerOptions =
+      getCompilerOptionsWithRedirect(data_->compilerOptions, redirectedReference);
+  if (traceBuilder != nullptr) {
+    traceBuilder->write(diagnostics::Resolving_module_0_from_1, {moduleName, containingFile.asString()});
+    traceBuilder->traceResolutionUsingProjectReference(redirectedReference);
+  }
+
+  core::ModuleResolutionKind moduleResolution = core::getModuleResolutionKind(*compilerOptions);
+  if (compilerOptions->moduleResolution != moduleResolution) {
+    if (traceBuilder != nullptr) {
+      traceBuilder->write(diagnostics::Module_resolution_kind_is_not_specified_using_0,
+                          {std::string(moduleResolutionKindString(moduleResolution))});
+    }
+  } else {
+    if (traceBuilder != nullptr) {
+      traceBuilder->write(diagnostics::Explicitly_specified_module_resolution_kind_Colon_0,
+                          {std::string(moduleResolutionKindString(moduleResolution))});
+    }
+  }
+
+  ResolvedModulePtr result;
+  switch (moduleResolution) {
+    case core::ModuleResolutionKind::Node16:
+    case core::ModuleResolutionKind::NodeNext:
+    case core::ModuleResolutionKind::Bundler: {
+      ResolutionState state(moduleName, containingDirectory, false /*isTypeReferenceDirective*/, resolutionMode,
+                            *compilerOptions, *this, traceBuilder.get());
+      result = state.resolveNodeLike();
+      break;
+    }
+    default:
+      core::fatal("Unexpected moduleResolution");
+  }
+
+  if (traceBuilder != nullptr) {
+    if (result->isResolved()) {
+      if (!result->packageId.name.empty()) {
+        traceBuilder->write(diagnostics::Module_name_0_was_successfully_resolved_to_1_with_Package_ID_2,
+                            {moduleName, result->resolvedFileName.asString(), result->packageId.toString()});
+      } else {
+        traceBuilder->write(diagnostics::Module_name_0_was_successfully_resolved_to_1,
+                            {moduleName, result->resolvedFileName.asString()});
+      }
+    } else {
+      traceBuilder->write(diagnostics::Module_name_0_was_not_resolved, {moduleName});
+    }
+  }
+
+  ResolvedModulePtr finalResult =
+      tryResolveFromTypingsLocation(*this, moduleName, containingDirectory, result, traceBuilder.get());
+  caches_->moduleResolutionCache.loadOrStore(cacheKey, finalResult);
+
+  return {finalResult, getTraces(traceBuilder)};
+}
+
+namespace {
+
+ResolvedModulePtr tryResolveFromTypingsLocation(DefaultResolver& r, const std::string& moduleName,
+                                                const tspath::RootedDirectoryPath& containingDirectory,
+                                                const ResolvedModulePtr& originalResult, Tracer* traceBuilder) {
+  const std::shared_ptr<ResolutionData>& data_ = r.data();
+  if (data_->typingsLocation.empty() || tspath::isExternalModuleNameRelative(moduleName) ||
+      (!originalResult->resolvedFileName.empty() &&
+       tspath::extensionIsOneOf(originalResult->extension, tspath::supportedTSExtensionsWithJsonFlat))) {
+    return originalResult;
+  }
+
+  ResolutionState state(moduleName, containingDirectory, false /*isTypeReferenceDirective*/,
+                        core::ModuleKind::None /*resolutionMode*/, *data_->compilerOptions, r, traceBuilder);
+  if (traceBuilder != nullptr) {
+    traceBuilder->write(
+        diagnostics::
+            Auto_discovery_for_typings_is_enabled_in_project_0_Running_extra_resolution_pass_for_module_1_using_cache_location_2,
+        {data_->projectName, moduleName, data_->typingsLocation.asString()});
+  }
+  ResolvedPtr globalResolved =
+      state.loadModuleFromImmediateNodeModulesDirectory(Extensions::Declaration, data_->typingsLocation, false);
+  if (globalResolved == nullptr) {
+    return originalResult;
+  }
+  ResolvedModulePtr result = state.createResolvedModule(globalResolved, true);
+  std::vector<ast::DiagnosticPtr> diagnostics = originalResult->resolutionDiagnostics;
+  diagnostics.insert(diagnostics.end(), result->resolutionDiagnostics.begin(), result->resolutionDiagnostics.end());
+  result->resolutionDiagnostics = std::move(diagnostics);
+  return result;
+}
+
+}  // namespace
 
 std::shared_ptr<ResolvedModule> DefaultResolver::resolveConfig(std::string_view moduleName,
                                                                const tspath::RootedFilePath& containingFile) {
@@ -368,6 +705,84 @@ std::shared_ptr<ResolvedModule> DefaultResolver::resolveConfig(std::string_view 
   state.extensions_ = Extensions::Json;
   return state.resolveNodeLike();
 }
+
+namespace {
+
+void Tracer::traceTypeReferenceDirectiveResult(const std::string& typeReferenceDirectiveName,
+                                               const ResolvedTypeReferenceDirective& result) {
+  if (!result.isResolved()) {
+    write(diagnostics::Type_reference_directive_0_was_not_resolved, {typeReferenceDirectiveName});
+  } else if (!result.packageId.name.empty()) {
+    write(diagnostics::Type_reference_directive_0_was_successfully_resolved_to_1_with_Package_ID_2_primary_Colon_3,
+          {typeReferenceDirectiveName, result.resolvedFileName.asString(), result.packageId.toString(),
+           boolText(result.primary)});
+  } else {
+    write(diagnostics::Type_reference_directive_0_was_successfully_resolved_to_1_primary_Colon_2,
+          {typeReferenceDirectiveName, result.resolvedFileName.asString(), boolText(result.primary)});
+  }
+}
+
+ResolvedTypeReferenceDirectivePtr ResolutionState::resolveTypeReferenceDirective(
+    std::span<const tspath::RootedDirectoryPath> typeRoots, bool fromConfig, bool fromInferredTypesContainingFile) {
+  // Primary lookup
+  if (!typeRoots.empty()) {
+    if (tracer_ != nullptr) {
+      tracer_->write(diagnostics::Resolving_with_primary_search_path_0, {joinTypeRoots(typeRoots, ", ")});
+    }
+    for (const tspath::RootedDirectoryPath& typeRoot : typeRoots) {
+      ResolutionCandidate candidate = getCandidateFromTypeRoot(typeRoot);
+      bool directoryExists = resolver_.fs().directoryExists(typeRoot);
+      if (!directoryExists) {
+        if (tracer_ != nullptr) {
+          tracer_->write(diagnostics::Directory_0_does_not_exist_skipping_all_lookups_in_it, {typeRoot.asString()});
+        }
+        continue;
+      }
+      if (fromConfig) {
+        // Custom typeRoots resolve as file or directory just like we do modules
+        if (!candidate.hasTrailingDirectorySeparator()) {
+          if (ResolvedPtr resolvedFromFile = loadModuleFromFile(Extensions::Declaration, candidate);
+              !shouldContinueSearching(resolvedFromFile)) {
+            tspath::RootedDirectoryPath packageDirectoryPath = nodeModulePackageRootForFile(resolvedFromFile->path);
+            if (!packageDirectoryPath.empty()) {
+              resolvedFromFile->packageId =
+                  getPackageId(resolvedFromFile->path, getPackageJsonInfo(packageDirectory(packageDirectoryPath)));
+            }
+            return createResolvedTypeReferenceDirective(resolvedFromFile, true /*primary*/);
+          }
+        }
+      }
+      if (ResolvedPtr resolvedFromDirectory =
+              loadNodeModuleFromDirectory(Extensions::Declaration, candidate, true /*considerPackageJson*/);
+          !shouldContinueSearching(resolvedFromDirectory)) {
+        return createResolvedTypeReferenceDirective(resolvedFromDirectory, true /*primary*/);
+      }
+    }
+  } else if (tracer_ != nullptr) {
+    tracer_->write(diagnostics::Root_directory_cannot_be_determined_skipping_primary_search_paths);
+  }
+
+  // Secondary lookup
+  ResolvedPtr resolved;
+  if (!fromConfig || !fromInferredTypesContainingFile) {
+    if (tracer_ != nullptr) {
+      tracer_->write(diagnostics::Looking_up_in_node_modules_folder_initial_location_0, {containingDirectoryPath()});
+    }
+    if (!tspath::isExternalModuleNameRelative(name_)) {
+      resolved = loadModuleFromNearestNodeModulesDirectory(false /*typesScopeOnly*/);
+    } else {
+      ResolutionCandidate candidate = normalizePathForCJSResolution(containingDirectory_, name_);
+      resolved = nodeLoadModuleByRelativeName(Extensions::Declaration, candidate, true /*considerPackageJson*/);
+    }
+  } else if (tracer_ != nullptr) {
+    tracer_->write(
+        diagnostics::
+            Resolving_type_reference_directive_for_program_that_specifies_custom_typeRoots_skipping_lookup_in_node_modules_folder);
+  }
+  return createResolvedTypeReferenceDirective(resolved, false /*primary*/);
+}
+
+}  // namespace
 
 namespace {
 
@@ -1184,6 +1599,32 @@ std::shared_ptr<ResolvedModule> ResolutionState::createResolvedModule(const Reso
   return resolvedModule;
 }
 
+ResolvedTypeReferenceDirectivePtr ResolutionState::createResolvedTypeReferenceDirective(const ResolvedPtr& resolved,
+                                                                                        bool primary) {
+  auto resolvedTypeReferenceDirective = std::make_shared<ResolvedTypeReferenceDirective>();
+  resolvedTypeReferenceDirective->resolutionDiagnostics = diagnostics_;
+
+  if (resolved != nullptr && resolved->isResolved()) {
+    TSPP_ASSERT(tspath::extensionIsTs(resolved->extension), "expected a TypeScript file extension");
+    resolvedTypeReferenceDirective->resolvedFileName = resolved->path;
+    resolvedTypeReferenceDirective->primary = primary;
+    resolvedTypeReferenceDirective->packageId = resolved->packageId;
+    resolvedTypeReferenceDirective->isExternalLibraryImport =
+        resolved->path.containsLowercaseDirectorySequence("/node_modules/");
+
+    if (compilerOptions_.preserveSymlinks != core::Tristate::True) {
+      auto [originalPath, resolvedFileName] = getOriginalAndResolvedFileName(resolved->path);
+      if (!originalPath.empty()) {
+        resolvedTypeReferenceDirective->resolvedFileName = resolvedFileName;
+        resolvedTypeReferenceDirective->originalPath = originalPath;
+      }
+    }
+    resolvedTypeReferenceDirective->resolvedPath =
+        resolver_.fs().caseSensitivity().pathKey(resolvedTypeReferenceDirective->resolvedFileName.asPath());
+  }
+  return resolvedTypeReferenceDirective;
+}
+
 std::pair<tspath::RootedFilePath, tspath::RootedFilePath> ResolutionState::getOriginalAndResolvedFileName(
     const tspath::RootedFilePath& fileName) {
   tspath::RootedFilePath resolvedFileName = realPath(fileName);
@@ -1210,11 +1651,11 @@ ResolvedPtr ResolutionState::tryLoadModuleUsingOptionalResolutionSettings() {
 std::shared_ptr<ParsedPatterns> ResolutionState::getParsedPatternsForPaths() {
   // Go DefaultResolver.getParsedPatternsForPaths, cached by the paths map's identity.
   const std::shared_ptr<PathsMap>& paths = compilerOptions_.paths;
-  auto [it, inserted] = parsedPatternsForPaths_.try_emplace(paths.get());
-  if (inserted) {
-    it->second = tryParsePatterns(paths);
+  auto& cache = resolver_.caches().parsedPatternsForPaths;
+  if (std::optional<std::shared_ptr<ParsedPatterns>> patterns = cache.load(paths)) {
+    return *patterns;
   }
-  return it->second;
+  return cache.loadOrStore(paths, tryParsePatterns(paths)).first;
 }
 
 ResolvedPtr ResolutionState::tryLoadModuleUsingPathsIfEligible() {
@@ -2109,8 +2550,63 @@ std::shared_ptr<ResolvedModule> resolveConfig(std::string_view moduleName, const
   ResolverOptions resolverOptions;
   resolverOptions.host = &host;
   resolverOptions.compilerOptions = std::move(options);
-  std::unique_ptr<DefaultResolver> resolver = newResolver(resolverOptions);
+  std::shared_ptr<DefaultResolver> resolver = newResolver(resolverOptions);
   return resolver->resolveConfig(moduleName, containingFile);
+}
+
+std::vector<std::string> getAutomaticTypeDirectiveNames(const core::CompilerOptions& options,
+                                                        const tspath::RootedDirectoryPath& baseDirectory, vfs::FS& fs) {
+  if (!core::usesWildcardTypes(options)) {
+    return std::vector<std::string>(options.types.begin(), options.types.end());
+  }
+
+  // Walk the primary type lookup locations
+  std::vector<std::string> wildcardMatches;
+  auto [typeRoots, fromConfig] = core::getEffectiveTypeRoots(options, baseDirectory);
+  for (const tspath::RootedDirectoryPath& root : typeRoots) {
+    if (fs.directoryExists(root)) {
+      vfs::EntriesPtr entries = fs.getAccessibleEntries(root);
+      for (const std::string& typeDirectivePath : entries->directories) {
+        tspath::RootedDirectoryPath typeDirectiveDirectory = root.resolveDirectory(typeDirectivePath);
+        tspath::RootedFilePath packageJsonPath = typeDirectiveDirectory.resolveFile("package.json");
+        bool isNotNeededPackage = false;
+        if (fs.fileExists(packageJsonPath)) {
+          std::optional<std::string> contents = fs.readFile(packageJsonPath);
+          packagejson::Fields packageJsonContent;
+          packagejson::parse(contents.value_or(""), packageJsonContent);
+          // `types-publisher` sometimes creates packages with `"typings": null` for packages that don't provide
+          // their own types. See `createNotNeededPackageJSON` in the types-publisher` repo.
+          isNotNeededPackage = packageJsonContent.typings.null;
+        }
+        if (!isNotNeededPackage) {
+          std::string baseFileName(typeDirectiveDirectory.asPath().baseName());
+          if (!baseFileName.starts_with(".")) {
+            wildcardMatches.push_back(std::move(baseFileName));
+          }
+        }
+      }
+    }
+  }
+
+  // Order potentially matters in program construction, so substitute
+  // in the wildcard in the position it was specified in the types array
+  std::vector<std::string> result;
+  for (const std::string& t : options.types) {
+    if (t == "*") {
+      result.insert(result.end(), wildcardMatches.begin(), wildcardMatches.end());
+    } else {
+      result.push_back(t);
+    }
+  }
+  // Go core.Deduplicate: keep the first occurrence of each name.
+  std::vector<std::string> deduplicated;
+  std::unordered_set<std::string> seen;
+  for (std::string& name : result) {
+    if (seen.insert(name).second) {
+      deduplicated.push_back(std::move(name));
+    }
+  }
+  return deduplicated;
 }
 
 }  // namespace tspp::module

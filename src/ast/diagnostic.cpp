@@ -1,6 +1,9 @@
 #include "ast/diagnostic.hpp"
 
+#include <algorithm>
 #include <utility>
+
+#include "ast/sourcefile.hpp"
 
 namespace tspp::ast {
 
@@ -49,6 +52,160 @@ DiagnosticPtr newDiagnostic(SourceFile* file, core::TextRange loc, const diagnos
 
 DiagnosticPtr newCompilerDiagnostic(const diagnostics::Message& message, std::vector<std::string> args) {
   return newDiagnostic(nullptr, core::undefinedTextRange(), message, std::move(args));
+}
+
+namespace {
+
+std::string_view getDiagnosticPath(const Diagnostic& d) {
+  if (d.file() != nullptr) {
+    return d.file()->fileName().asString();
+  }
+  return "";
+}
+
+// Go getDiagnosticMessageIdentity. tspp has no external diagnostics (messageText) and no code -1 messages.
+std::string_view getDiagnosticMessageIdentity(const Diagnostic& diagnostic) { return diagnostic.messageKey(); }
+
+int compareStrings(std::string_view a, std::string_view b) { return a.compare(b) < 0 ? -1 : a.compare(b) > 0 ? 1 : 0; }
+
+// Go slices.Compare on []string.
+int compareStringSlices(std::span<const std::string> a, std::span<const std::string> b) {
+  for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+    if (int c = compareStrings(a[i], b[i]); c != 0) {
+      return c;
+    }
+  }
+  if (a.size() < b.size()) {
+    return -1;
+  }
+  if (a.size() > b.size()) {
+    return 1;
+  }
+  return 0;
+}
+
+bool equalStringSlices(std::span<const std::string> a, std::span<const std::string> b) {
+  return std::equal(a.begin(), a.end(), b.begin(), b.end());
+}
+
+bool equalMessageChain(const DiagnosticPtr& c1, const DiagnosticPtr& c2) {
+  if (c1 == c2) {
+    return true;
+  }
+  return c1->code() == c2->code() && equalStringSlices(c1->messageArgs(), c2->messageArgs()) &&
+         std::equal(c1->messageChain().begin(), c1->messageChain().end(), c2->messageChain().begin(),
+                    c2->messageChain().end(), equalMessageChain);
+}
+
+int compareMessageChainSize(std::span<const DiagnosticPtr> c1, std::span<const DiagnosticPtr> c2) {
+  int c = static_cast<int>(c2.size()) - static_cast<int>(c1.size());
+  if (c != 0) {
+    return c;
+  }
+  for (size_t i = 0; i < c1.size(); ++i) {
+    c = compareMessageChainSize(c1[i]->messageChain(), c2[i]->messageChain());
+    if (c != 0) {
+      return c;
+    }
+  }
+  return 0;
+}
+
+int compareMessageChainContent(std::span<const DiagnosticPtr> c1, std::span<const DiagnosticPtr> c2) {
+  for (size_t i = 0; i < c1.size(); ++i) {
+    int c = compareStringSlices(c1[i]->messageArgs(), c2[i]->messageArgs());
+    if (c != 0) {
+      return c;
+    }
+    if (!c1[i]->messageChain().empty()) {
+      c = compareMessageChainContent(c1[i]->messageChain(), c2[i]->messageChain());
+      if (c != 0) {
+        return c;
+      }
+    }
+  }
+  return 0;
+}
+
+int compareRelatedInfo(std::span<const DiagnosticPtr> r1, std::span<const DiagnosticPtr> r2) {
+  int c = static_cast<int>(r2.size()) - static_cast<int>(r1.size());
+  if (c != 0) {
+    return c;
+  }
+  for (size_t i = 0; i < r1.size(); ++i) {
+    c = compareDiagnostics(*r1[i], *r2[i]);
+    if (c != 0) {
+      return c;
+    }
+  }
+  return 0;
+}
+
+}  // namespace
+
+bool equalDiagnostics(const Diagnostic& d1, const Diagnostic& d2) {
+  if (&d1 == &d2) {
+    return true;
+  }
+  return equalDiagnosticsNoRelatedInfo(d1, d2) &&
+         std::equal(d1.relatedInformation().begin(), d1.relatedInformation().end(), d2.relatedInformation().begin(),
+                    d2.relatedInformation().end(),
+                    [](const DiagnosticPtr& a, const DiagnosticPtr& b) { return equalDiagnostics(*a, *b); });
+}
+
+bool equalDiagnosticsNoRelatedInfo(const Diagnostic& d1, const Diagnostic& d2) {
+  if (&d1 == &d2) {
+    return true;
+  }
+  return getDiagnosticPath(d1) == getDiagnosticPath(d2) && d1.pos() == d2.pos() && d1.end() == d2.end() &&
+         d1.code() == d2.code() && d1.category() == d2.category() &&
+         getDiagnosticMessageIdentity(d1) == getDiagnosticMessageIdentity(d2) &&
+         equalStringSlices(d1.messageArgs(), d2.messageArgs()) &&
+         std::equal(d1.messageChain().begin(), d1.messageChain().end(), d2.messageChain().begin(),
+                    d2.messageChain().end(), equalMessageChain);
+}
+
+int compareDiagnostics(const Diagnostic& d1, const Diagnostic& d2) {
+  if (&d1 == &d2) {
+    return 0;
+  }
+  int c = compareStrings(getDiagnosticPath(d1), getDiagnosticPath(d2));
+  if (c != 0) {
+    return c;
+  }
+  c = d1.pos() - d2.pos();
+  if (c != 0) {
+    return c;
+  }
+  c = d1.end() - d2.end();
+  if (c != 0) {
+    return c;
+  }
+  c = d1.code() - d2.code();
+  if (c != 0) {
+    return c;
+  }
+  c = static_cast<int>(d1.category()) - static_cast<int>(d2.category());
+  if (c != 0) {
+    return c;
+  }
+  c = compareStrings(getDiagnosticMessageIdentity(d1), getDiagnosticMessageIdentity(d2));
+  if (c != 0) {
+    return c;
+  }
+  c = compareStringSlices(d1.messageArgs(), d2.messageArgs());
+  if (c != 0) {
+    return c;
+  }
+  c = compareMessageChainSize(d1.messageChain(), d2.messageChain());
+  if (c != 0) {
+    return c;
+  }
+  c = compareMessageChainContent(d1.messageChain(), d2.messageChain());
+  if (c != 0) {
+    return c;
+  }
+  return compareRelatedInfo(d1.relatedInformation(), d2.relatedInformation());
 }
 
 }  // namespace tspp::ast

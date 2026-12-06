@@ -52,3 +52,25 @@ TEST(TspathTest, DynamicSegmentsRoundTrip) {
 
 }  // namespace
 }  // namespace tspp::tspath
+
+namespace tspp::tspath {
+namespace {
+
+// Go TestCommonDirectoryOfFiles.
+TEST(TspathTest, CommonDirectoryOfFiles) {
+  std::vector<RootedFilePath> fileNames = {
+      rootedFilePathFromNormalized("/Project/src/a.ts"),
+      rootedFilePathFromNormalized("/project/src/nested/b.ts"),
+      rootedFilePathFromNormalized("/project/test/c.ts"),
+  };
+  EXPECT_EQ(caseInsensitive.commonDirectoryOfFiles(fileNames), rootedDirectoryPathFromNormalized("/Project"));
+  EXPECT_EQ(caseSensitive.commonDirectoryOfFiles(fileNames), rootedDirectoryPathFromNormalized("/"));
+  std::vector<RootedFilePath> dotted = {
+      rootedFilePathFromNormalized("/repo/\xc4\xb0project/a.ts"),
+      rootedFilePathFromNormalized("/repo/iproject/b.ts"),
+  };
+  EXPECT_EQ(caseInsensitive.commonDirectoryOfFiles(dotted), rootedDirectoryPathFromNormalized("/repo"));
+}
+
+}  // namespace
+}  // namespace tspp::tspath

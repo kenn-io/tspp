@@ -86,6 +86,43 @@ bool spellingCandidateAllowed(std::string_view name, size_t nameRuneCount, std::
   return true;
 }
 
+ScriptKind getScriptKindFromFileName(std::string_view fileName) {
+  // Go fileName.AnyExtension(nil, CaseSensitive): the base name's text from its last dot.
+  std::string_view base = fileName.substr(fileName.rfind('/') == std::string_view::npos ? 0 : fileName.rfind('/') + 1);
+  size_t dot = base.rfind('.');
+  if (dot != std::string_view::npos) {
+    std::string extension(base.substr(dot));
+    for (char& c : extension) {
+      if (c >= 'A' && c <= 'Z') {
+        c = static_cast<char>(c - 'A' + 'a');
+      }
+    }
+    if (extension == ".js" || extension == ".cjs" || extension == ".mjs") {
+      return ScriptKind::JS;
+    }
+    if (extension == ".jsx") {
+      return ScriptKind::JSX;
+    }
+    if (extension == ".ts" || extension == ".cts" || extension == ".mts") {
+      return ScriptKind::TS;
+    }
+    if (extension == ".tsx") {
+      return ScriptKind::TSX;
+    }
+    if (extension == ".json") {
+      return ScriptKind::JSON;
+    }
+  }
+  return ScriptKind::Unknown;
+}
+
+ScriptKind ensureScriptKindFromFileName(std::string_view fileName) {
+  if (ScriptKind kind = getScriptKindFromFileName(fileName); kind != ScriptKind::Unknown) {
+    return kind;
+  }
+  return ScriptKind::TS;
+}
+
 double levenshteinWithMax(const std::vector<Rune>& s1, const std::vector<Rune>& s2, double maxValue) {
   size_t bufferSize = s2.size() + 1;
   std::vector<double> previous(bufferSize);

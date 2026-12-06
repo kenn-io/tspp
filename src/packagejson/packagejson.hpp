@@ -122,7 +122,8 @@ class PackageJson {
   bool parseable = false;
 
   // Go GetVersionPaths: computed once; replays the traces to trace when it is set.
-  const VersionPaths& getVersionPaths(const TraceFunc& trace);
+  // A copy, as Go returns one: each copy computes its paths map itself, so threads never share that lazy state.
+  VersionPaths getVersionPaths(const TraceFunc& trace);
 
  private:
   std::once_flag once_;

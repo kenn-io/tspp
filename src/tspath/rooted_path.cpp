@@ -1,6 +1,7 @@
 // Port of tsc/internal/tspath/rooted_path.go (the functions ported so far).
 
 #include <algorithm>
+#include <optional>
 
 #include "core/assert.hpp"
 #include "stringutil/compare.hpp"
@@ -201,6 +202,12 @@ bool RootedFilePath::extensionIsOneOf(std::span<const std::string_view> extensio
 
 std::string_view RootedFilePath::extension() const { return tryGetExtensionFromPath(value_); }
 
+std::string_view RootedFilePath::anyExtension() const { return getAnyExtensionFromNormalizedPath(value_); }
+
+std::string RootedFilePath::withoutRoot() const { return value_.substr(static_cast<size_t>(getRootLength(value_))); }
+
+std::string RootedFilePath::declarationEmitExtension() const { return getDeclarationEmitExtensionForPath(value_); }
+
 std::string RootedFilePath::longestExtension(std::span<const std::string> extensions,
                                              CaseSensitivity caseSensitivity) const {
   return getLongestExtensionFromPath(value_, extensions, caseSensitivity);
@@ -353,6 +360,47 @@ bool CaseSensitivity::trimContainedPath(std::string_view parent, std::string_vie
   }
   relative = rest;
   return true;
+}
+
+RootedDirectoryPath CaseSensitivity::commonDirectoryOfFiles(std::span<const RootedFilePath> fileNames) const {
+  std::optional<std::vector<std::string>> commonPathComponents;
+  for (const RootedFilePath& fileName : fileNames) {
+    std::vector<std::string> components = getPathComponents(fileName.asString());
+    components.pop_back();
+    if (!commonPathComponents.has_value()) {
+      commonPathComponents = std::move(components);
+      continue;
+    }
+    size_t n = std::min(commonPathComponents->size(), components.size());
+    CaseSensitivity effectiveCaseSensitivity = *this;
+    if (isEncodedDynamicFileName(fileName.asString()) ||
+        isEncodedDynamicFileName(getPathFromPathComponents(*commonPathComponents))) {
+      effectiveCaseSensitivity = caseSensitive;
+      if ((*commonPathComponents)[0].ends_with('/')) {
+        (*commonPathComponents)[0].pop_back();
+      }
+      if (components[0].ends_with('/')) {
+        components[0].pop_back();
+      }
+    }
+    for (size_t i = 0; i < n; ++i) {
+      if (effectiveCaseSensitivity.canonicalize((*commonPathComponents)[i]) !=
+          effectiveCaseSensitivity.canonicalize(components[i])) {
+        if (i == 0) {
+          return RootedDirectoryPath();
+        }
+        commonPathComponents->resize(i);
+        break;
+      }
+    }
+    if (components.size() < commonPathComponents->size()) {
+      commonPathComponents->resize(components.size());
+    }
+  }
+  if (!commonPathComponents.has_value() || commonPathComponents->empty()) {
+    return RootedDirectoryPath();
+  }
+  return RootedDirectoryPath(getPathFromPathComponents(*commonPathComponents));
 }
 
 std::string relativePathFromNormalizedPaths(std::string_view from, std::string_view to,
