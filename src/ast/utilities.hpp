@@ -116,7 +116,11 @@ bool isImportPhaseMetaProperty(Node* node);
 bool isImportDeferMetaProperty(Node* node);
 bool isImportSourceMetaProperty(Node* node);
 bool isImportMetaProperty(Node* node, std::string_view name);
+bool isComputedNonLiteralName(Node* name);
 bool isQuestionToken(const Node* node);
+std::string getTextOfPropertyName(Node* name);
+// Go TryGetTextOfPropertyName: sets text and returns true when name has static text.
+bool tryGetTextOfPropertyName(Node* name, std::string& text);
 Node* getNodeAtPosition(SourceFile* file, int32_t position, bool includeJSDoc);
 bool nodeContainsPosition(const Node* node, int32_t position);
 bool forEachDynamicImportOrRequireCall(SourceFile* file, bool includeTypeSpaceImports,

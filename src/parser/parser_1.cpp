@@ -300,7 +300,7 @@ JsdocScannerInfo Parser::jsdocScannerInfo() {
 }
 
 ast::SourceFile* Parser::parseSourceFileWorker() {
-  bool isDeclarationFile = tspath::isDeclarationFileName(opts.fileName);
+  bool isDeclarationFile = tspath::isDeclarationFileName(opts.fileName.asString());
   if (isDeclarationFile) {
     contextFlags |= NodeFlags::Ambient;
   }

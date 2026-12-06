@@ -13,7 +13,7 @@ namespace {
 
 std::unique_ptr<ast::SourceFile> parseAndBind(std::string_view text) {
   ast::SourceFileParseOptions opts;
-  opts.fileName = "/main.ts";
+  opts.fileName = tspath::RootedFilePath("/main.ts");
   auto file = parser::parseSourceFile(opts, text, core::ScriptKind::TS);
   bindSourceFile(file.get());
   return file;

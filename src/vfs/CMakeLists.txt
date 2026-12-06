@@ -1,0 +1,2 @@
+tspp_add_library(vfs SOURCES internal/internal.cpp osvfs/os.cpp cachedvfs/cachedvfs.cpp vfsmatch/vfsmatch.cpp
+                 DEPS tspp_tspath tspp_core tspp_gostd)

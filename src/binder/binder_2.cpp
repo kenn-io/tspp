@@ -284,7 +284,7 @@ void Binder::bindSourceFileIfExternalModule() {
 
 void Binder::bindSourceFileAsExternalModule() {
   bindAnonymousDeclaration(file, SymbolFlags::ValueModule,
-                           intern("\"" + tspath::removeFileExtension(file->fileName()) + "\""));
+                           intern("\"" + tspath::removeFileExtension(file->fileName().asString()) + "\""));
 }
 
 void Binder::bindModuleDeclaration(Node* node) {

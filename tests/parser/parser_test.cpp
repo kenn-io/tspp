@@ -17,7 +17,7 @@ namespace {
 std::unique_ptr<ast::SourceFile> parse(std::string_view fileName, std::string_view text, core::ScriptKind kind,
                                        bool force = false) {
   ast::SourceFileParseOptions opts;
-  opts.fileName = std::string(fileName);
+  opts.fileName = tspath::RootedFilePath(fileName);
   opts.externalModuleIndicatorOptions.force = force;
   return parseSourceFile(opts, text, kind);
 }

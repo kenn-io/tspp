@@ -47,4 +47,8 @@ DiagnosticPtr newDiagnostic(SourceFile* file, core::TextRange loc, const diagnos
   return std::make_shared<Diagnostic>(file, loc, message, std::move(args));
 }
 
+DiagnosticPtr newCompilerDiagnostic(const diagnostics::Message& message, std::vector<std::string> args) {
+  return newDiagnostic(nullptr, core::undefinedTextRange(), message, std::move(args));
+}
+
 }  // namespace tspp::ast

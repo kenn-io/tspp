@@ -1,0 +1,1 @@
+tspp_add_library(packagejson SOURCES packagejson.cpp DEPS tspp_semver tspp_diagnostics tspp_tspath tspp_core tspp_gostd)
