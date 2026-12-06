@@ -35,7 +35,6 @@ void writeErrorSummaryText(std::string& output, std::span<const ast::DiagnosticP
                            const FormattingOptions& formatOpts);
 void writeFormatDiagnostics(std::string& output, std::span<const ast::DiagnosticPtr> diagnostics,
                             const FormattingOptions& formatOpts);
-void writeFormatDiagnostic(std::string& output, const ast::Diagnostic& diagnostic,
-                           const FormattingOptions& formatOpts);
+void writeFormatDiagnostic(std::string& output, const ast::Diagnostic& diagnostic, const FormattingOptions& formatOpts);
 
 }  // namespace tspp::diagnosticwriter

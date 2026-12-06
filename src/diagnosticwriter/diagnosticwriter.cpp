@@ -59,7 +59,8 @@ std::pair<int32_t, int32_t> getECMALineAndUTF16CharacterOfPosition(ast::SourceFi
   std::span<const core::TextPos> lineMap = scanner::getECMALineStarts(file);
   int32_t line = scanner::computeLineOfPosition(lineMap, pos);
   int32_t lineStart = lineMap[static_cast<size_t>(line)];
-  return {line, core::utf16Len(file->text.substr(static_cast<size_t>(lineStart), static_cast<size_t>(pos - lineStart)))};
+  return {line,
+          core::utf16Len(file->text.substr(static_cast<size_t>(lineStart), static_cast<size_t>(pos - lineStart)))};
 }
 
 // Go strings.TrimRightFunc(s, unicode.IsSpace).
@@ -133,8 +134,7 @@ void writeCodeSnippet(std::string& writer, ast::SourceFile* sourceFile, int32_t 
     lastLineChar++;  // When length is zero, squiggle the character right after the start position.
   }
 
-  int32_t lastLineOfFile =
-      scanner::getECMALineOfPosition(sourceFile, static_cast<int32_t>(sourceFile->text.size()));
+  int32_t lastLineOfFile = scanner::getECMALineOfPosition(sourceFile, static_cast<int32_t>(sourceFile->text.size()));
 
   bool hasMoreThanFiveLines = lastLine - firstLine >= 4;
   size_t gutterWidth = std::to_string(lastLine + 1).size();
@@ -227,8 +227,7 @@ void flattenDiagnosticMessageChain(std::string& writer, const ast::Diagnostic& c
 
 }  // namespace
 
-void writeFlattenedDiagnosticMessage(std::string& writer, const ast::Diagnostic& diagnostic,
-                                     std::string_view newline) {
+void writeFlattenedDiagnosticMessage(std::string& writer, const ast::Diagnostic& diagnostic, std::string_view newline) {
   writer += diagnostic.toString();
   for (const ast::DiagnosticPtr& chain : diagnostic.messageChain()) {
     flattenDiagnosticMessageChain(writer, *chain, newline, 1 /*level*/);

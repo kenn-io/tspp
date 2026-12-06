@@ -150,7 +150,6 @@ std::string getInputOptionName(std::string_view input) {
   return std::string(input);
 }
 
-
 void CommandLineParser::parseStrings(std::span<const std::string> args) {
   size_t i = 0;
   while (i < args.size()) {
@@ -418,10 +417,6 @@ std::pair<core::Slice<Any>, Diagnostics> parseListTypeOption(const CommandLineOp
       return {std::move(result), std::move(errors)};
   }
 }
-
-namespace {
-
-}  // namespace
 
 ParsedCommandLinePtr parseCommandLine(std::span<const std::string> commandLine, vfs::FS* fs,
                                       const tspath::RootedDirectoryPath& currentDirectory) {
