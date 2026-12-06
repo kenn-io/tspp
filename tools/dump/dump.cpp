@@ -39,6 +39,7 @@
 #include "ast/kind.gen.hpp"
 #include "astdump.hpp"
 #include "binder/binder.hpp"
+#include "core/cpuprofile.hpp"
 #include "core/stack.hpp"
 #include "diagnostics/diagnostics.hpp"
 #include "driver/tsc.hpp"
@@ -407,6 +408,7 @@ int dumpConfigs(const char* listFile) {
 }
 
 int main(int argc, char** argv) {
+  tspp::core::ScopedCpuProfile cpuProfile;
   std::span<char*> args(argv, static_cast<size_t>(argc));
   if (args.size() >= 2 && std::string_view(args[1]) == "tokens") {
     return dumpTokens(args.subspan(2));
