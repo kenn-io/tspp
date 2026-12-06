@@ -2,9 +2,9 @@
 
 // Port of tsc/internal/compiler (the program loader): host.go, fileInclude.go, processingDiagnostic.go,
 // includeprocessor.go, fileloader.go, filesparser.go, projectreferencefilemapper.go, projectreferenceparser.go and
-// program.go. Ported so far: building a program's file list and resolutions, its syntactic diagnostics and its
-// config file diagnostics. Program diagnostics (verifyCompilerOptions and the file include explanations), the
-// checker pool, emit, content mappers and the language service's use of project reference sources are not ported.
+// program.go, plus emitter.go's emit filter. Ported so far: building a program's file list and resolutions, and its
+// config file, syntactic and program (option and file inclusion) diagnostics. The checker pool, emit, content
+// mappers and the language service's use of project reference sources are not ported.
 
 #include <atomic>
 #include <cstdint>
@@ -220,7 +220,8 @@ ast::DiagnosticPtr toRelatedInfo(const FileIncludeReasonPtr& r, Program& program
 ast::DiagnosticPtr toDiagnostic(const ProcessingDiagnostic& d, Program& program);
 
 // includeprocessor.go: turns the loader's processing diagnostics into program diagnostics, once, caching what the
-// explanations look up.
+// explanations look up. Its caches are keyed by FileIncludeReason address, so callers pass only reasons the program
+// holds (in its file include data or processing diagnostics), which live as long as it does.
 class IncludeProcessor {
  public:
   ast::DiagnosticsCollection& getDiagnostics(Program& p);
@@ -271,6 +272,9 @@ class Program final : public outputpaths::OutputPathsHost {
   std::vector<ast::DiagnosticPtr> getSyntacticDiagnostics(ast::SourceFile* sourceFile) const;
   // The option and file-inclusion diagnostics, sorted and deduplicated.
   std::vector<ast::DiagnosticPtr> getProgramDiagnostics();
+  // Go ExplainFiles (--explainFiles): each file, relative to currentDirectory, with why it is in the program.
+  void explainFiles(const std::function<void(std::string_view)>& write,
+                    const tspath::RootedDirectoryPath& currentDirectory);
 
   tspath::RootedDirectoryPath baseDirectory() const { return opts_.config->baseDirectory(); }
   tspath::CaseSensitivity caseSensitivity() const override { return caseSensitivity_; }

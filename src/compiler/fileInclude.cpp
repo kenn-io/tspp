@@ -46,9 +46,13 @@ std::shared_ptr<const ReferenceFileLocation> getReferencedLocation(const FileInc
       bool isSynthetic = ref.synthetic != SyntheticImportKind::None;
       const ProcessedFiles& processed = program.processedFiles();
       if (ref.synthetic == SyntheticImportKind::Helpers) {
-        specifier = processed.importHelpersImportSpecifiers.at(ref.file);
+        auto it = processed.importHelpersImportSpecifiers.find(ref.file);
+        TSPP_ASSERT(it != processed.importHelpersImportSpecifiers.end(), "importHelpers reason without its import");
+        specifier = it->second;
       } else if (ref.synthetic == SyntheticImportKind::JSXRuntime) {
-        specifier = processed.jsxRuntimeImportSpecifiers.at(ref.file)->specifier;
+        auto it = processed.jsxRuntimeImportSpecifiers.find(ref.file);
+        TSPP_ASSERT(it != processed.jsxRuntimeImportSpecifiers.end(), "JSX runtime reason without its import");
+        specifier = it->second->specifier;
       } else if (static_cast<size_t>(ref.index) < file->imports.size()) {
         specifier = file->imports[static_cast<size_t>(ref.index)];
       } else {

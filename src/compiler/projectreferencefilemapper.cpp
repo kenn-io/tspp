@@ -1,5 +1,5 @@
 // Port of tsc/internal/compiler/projectreferencefilemapper.go, without the language service's use of project
-// reference sources (useSourceOfProjectReference) and the range helpers the program's diagnostics use.
+// reference sources (useSourceOfProjectReference).
 
 #include "compiler/loader.hpp"
 #include "core/assert.hpp"

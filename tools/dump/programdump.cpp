@@ -188,6 +188,13 @@ void dumpProgram(std::string& out, const std::string& config) {
   for (const ast::DiagnosticPtr& d : p->getProgramDiagnostics()) {
     printDiagnostic(out, "program ", *d);
   }
+  std::string explained;
+  p->explainFiles([&explained](std::string_view text) { explained += text; }, currentDirectory);
+  for (std::string_view rest = explained; !rest.empty();) {
+    size_t newline = rest.find('\n');
+    out += "explain " + escape(rest.substr(0, newline)) + "\n";
+    rest.remove_prefix(newline == std::string_view::npos ? rest.size() : newline + 1);
+  }
   for (const std::string& trace : traces) {
     out += "trace " + escape(trace) + "\n";
   }

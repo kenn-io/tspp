@@ -42,10 +42,6 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
     sys.write("tspp: only --showConfig and --listFilesOnly are implemented so far\n");
     return ExitStatus::NotImplemented;
   }
-  if (core::isTrue(options.explainFiles)) {
-    sys.write("tspp: --explainFiles is not implemented\n");
-    return ExitStatus::NotImplemented;
-  }
   std::unique_ptr<compiler::CompilerHost> host =
       compiler::newCachedFSCompilerHost(sys.fs, sys.defaultLibraryPath, &extendedConfigCache,
                                         [&sys](const diagnostics::Message& message, std::span<const std::string> args) {
@@ -75,9 +71,13 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
     reportDiagnostic(diagnostic);
   }
 
-  // Go listFiles.
-  for (ast::SourceFile* file : program->getSourceFiles()) {
-    sys.write(file->fileName().asString() + "\n");
+  // Go listFiles. --listEmittedFiles lists nothing, since nothing is emitted.
+  if (core::isTrue(options.explainFiles)) {
+    program->explainFiles(sys.write, sys.currentDirectory);
+  } else {
+    for (ast::SourceFile* file : program->getSourceFiles()) {
+      sys.write(file->fileName().asString() + "\n");
+    }
   }
 
   if (!allDiagnostics.empty()) {

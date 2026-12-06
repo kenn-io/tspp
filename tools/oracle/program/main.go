@@ -21,6 +21,7 @@
 //	module <file> <name> <mode> <result>   each module resolution, sorted by file, then name, then mode
 //	typeref <file> <name> <mode> <result>  each type reference resolution, sorted the same way
 //	syntactic <code> <file> <pos> <end>    each syntactic diagnostic, in the order tsc reports them
+//	explain <line>                each line --explainFiles prints, relative to the config's directory
 //	trace <message>               each --traceResolution line, in the order tsc prints them
 //	program <diagnostic>          each program diagnostic (options and file inclusion), in the order tsc reports them
 //
@@ -231,6 +232,11 @@ func program(out *bufio.Writer, config string) {
 	}
 	for _, d := range p.GetProgramDiagnostics() {
 		printDiagnostic(out, "program ", d)
+	}
+	var explained strings.Builder
+	p.ExplainFiles(context.Background(), &explained, locale.Default, currentDirectory)
+	for line := range strings.Lines(explained.String()) {
+		fmt.Fprintf(out, "explain %s\n", escape(strings.TrimSuffix(line, "\n")))
 	}
 	for _, t := range traces {
 		fmt.Fprintf(out, "trace %s\n", escape(t))

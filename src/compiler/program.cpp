@@ -949,4 +949,57 @@ bool Program::isSourceFileFromExternalLibrary(const ast::SourceFile* file) const
   return processed_.sourceFilesFoundSearchingNodeModules.contains(file->parseOptions.pathKey);
 }
 
+void Program::explainFiles(const std::function<void(std::string_view)>& write,
+                           const tspath::RootedDirectoryPath& currentDirectory) {
+  auto toRelativeFileName = [&](const tspath::RootedFilePath& fileName) {
+    if (tspath::RelativePath relativePath;
+        caseSensitivity_.relativePathFromDirectory(currentDirectory, fileName, relativePath)) {
+      return relativePath.asString();
+    }
+    return fileName.asString();
+  };
+  size_t filesExplained = 0;
+  auto explainFile = [&](const tspath::RootedFilePath& fileName, const tspath::PathKey& path) {
+    write(toRelativeFileName(fileName) + "\n");
+    if (auto reasons = processed_.fileIncludeData.fileIncludeReasons.find(path);
+        reasons != processed_.fileIncludeData.fileIncludeReasons.end()) {
+      for (const FileIncludeReasonPtr& reason : reasons->second) {
+        // Go fmt.Fprintln(w, "  ", text) puts a space between its operands.
+        write("   " + toDiagnostic(reason, *this, true, currentDirectory)->toString() + "\n");
+      }
+    }
+    for (const ast::DiagnosticPtr& diag :
+         includeProcessor_.explainRedirectAndImpliedFormat(*this, path, toRelativeFileName)) {
+      write("   " + diag->toString() + "\n");
+    }
+    filesExplained++;
+  };
+
+  std::vector<const RedirectsFile*> redirectFiles;
+  for (const auto& [path, file] : processed_.redirectFilesByPath) {
+    redirectFiles.push_back(file.get());
+  }
+  std::sort(redirectFiles.begin(), redirectFiles.end(),
+            [](const RedirectsFile* a, const RedirectsFile* b) { return a->index < b->index; });
+
+  std::span<ast::SourceFile* const> files = getSourceFiles();
+  size_t sourceFileIndex = 0;
+  auto explainSourceFiles = [&](size_t endIndex) {
+    while (filesExplained < endIndex) {
+      ast::SourceFile* file = files[sourceFileIndex];
+      explainFile(file->fileName(), file->parseOptions.pathKey);
+      sourceFileIndex++;
+    }
+  };
+
+  for (const RedirectsFile* redirectFile : redirectFiles) {
+    // Explain all sourceFiles till we reach this redirectFile index
+    explainSourceFiles(redirectFile->index);
+    explainFile(redirectFile->fileName, redirectFile->path);
+  }
+
+  // Explain any remaining sourceFiles
+  explainSourceFiles(files.size() + redirectFiles.size());
+}
+
 }  // namespace tspp::compiler
