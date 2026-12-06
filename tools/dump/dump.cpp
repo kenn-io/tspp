@@ -11,6 +11,8 @@
 //                                                      and print files, bytes, tokens and seconds
 //   tspp-dump config <config-list>  run `tsc -p <config> --showConfig` on each listed config and print the
 //                                   diagnostics or the configuration (see tools/oracle/config/main.go)
+//   tspp-dump program <config-list> build each listed config's program and print its files and resolutions (see
+//                                   tools/oracle/program/main.go)
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -40,6 +42,7 @@
 #include "diagnostics/diagnostics.hpp"
 #include "driver/tsc.hpp"
 #include "parser/parser.hpp"
+#include "programdump.hpp"
 #include "scanner/scanner.hpp"
 #include "vfs/cachedvfs/cachedvfs.hpp"
 #include "vfs/osvfs/os.hpp"
@@ -419,6 +422,12 @@ int main(int argc, char** argv) {
   if (args.size() == 3 && std::string_view(args[1]) == "bind") {
     return tspp::dump::dumpAst(args[2], true);
   }
+  if (args.size() == 3 && std::string_view(args[1]) == "program") {
+    int status = 0;
+    tbb::global_control stack(tbb::global_control::thread_stack_size, tspp::core::goMaxStackSize);
+    tspp::core::callWithStack(tspp::core::goMaxStackSize, [&] { status = tspp::dump::dumpPrograms(args[2]); });
+    return status;
+  }
   if (args.size() == 3 && std::string_view(args[1]) == "config") {
     int status = 0;
     tspp::core::callWithStack(tspp::core::goMaxStackSize, [&] { status = dumpConfigs(args[2]); });
@@ -426,6 +435,7 @@ int main(int argc, char** argv) {
   }
   std::fprintf(stderr,
                "usage: tspp-dump tokens [--trivia] [--rescan] <file>... | scan-tree <dir> [--threads N] | "
-               "ast <manifest> | bind <manifest> | parse-tree <dir> [--threads N] [--bind] | config <config-list>\n");
+               "ast <manifest> | bind <manifest> | parse-tree <dir> [--threads N] [--bind] | config <config-list> | "
+               "program <config-list>\n");
   return 2;
 }

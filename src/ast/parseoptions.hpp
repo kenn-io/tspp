@@ -1,10 +1,10 @@
 #pragma once
 
-// Port of tsc/internal/ast/parseoptions.go (the option types and external module detection; computing the options
-// arrives with the program).
+// Port of tsc/internal/ast/parseoptions.go.
 
 #include <string>
 
+#include "core/options.gen.hpp"
 #include "tspath/path.hpp"
 
 namespace tspp::ast {
@@ -21,6 +21,11 @@ struct SourceFileParseOptions {
 };
 
 struct SourceFile;
+struct SourceFileMetaData;
+
+ExternalModuleIndicatorOptions getExternalModuleIndicatorOptions(const tspath::RootedFilePath& fileName,
+                                                                 const core::CompilerOptions& options,
+                                                                 const SourceFileMetaData& metadata);
 
 void setExternalModuleIndicator(SourceFile* file, const ExternalModuleIndicatorOptions& opts);
 

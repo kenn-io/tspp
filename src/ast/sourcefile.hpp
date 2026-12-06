@@ -82,6 +82,9 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
   // The factory that created this file's nodes; it owns their memory.
   std::unique_ptr<NodeFactory> factory;
 
+  // Holds text's bytes when the file's creator hands them over; a Go string keeps its bytes alive by itself.
+  std::shared_ptr<const std::string> textStorage;
+
   const tspath::RootedFilePath& fileName() const { return parseOptions.fileName; }
 
  private:

@@ -1,0 +1,228 @@
+#pragma once
+
+// Port of tsc/internal/compiler (the program loader): host.go, fileInclude.go, processingDiagnostic.go,
+// includeprocessor.go, fileloader.go, filesparser.go, projectreferencefilemapper.go, projectreferenceparser.go and
+// program.go. Ported so far: building a program's file list and resolutions, its syntactic diagnostics and its
+// config file diagnostics. Program diagnostics (verifyCompilerOptions and the file include explanations), the
+// checker pool, emit, content mappers and the language service's use of project reference sources are not ported.
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "ast/ast.hpp"
+#include "collections/syncmap.hpp"
+#include "core/options.gen.hpp"
+#include "core/tristate.gen.hpp"
+#include "module/module.hpp"
+#include "tsoptions/tsoptions.hpp"
+#include "tspath/path.hpp"
+#include "vfs/vfs.hpp"
+
+namespace tspp::compiler {
+
+// host.go
+
+class CompilerHost {
+ public:
+  virtual ~CompilerHost() = default;
+  virtual vfs::FS& fs() = 0;
+  virtual tspath::RootedDirectoryPath defaultLibraryPath() = 0;
+  virtual void trace(const diagnostics::Message& message, std::span<const std::string> args) = 0;
+  // The parsed file, or null if it cannot be read. Thread-safe.
+  virtual std::unique_ptr<ast::SourceFile> getSourceFile(const ast::SourceFileParseOptions& opts) = 0;
+  virtual tsoptions::ParsedCommandLinePtr getResolvedProjectReference(const tspath::RootedFilePath& fileName,
+                                                                      const tspath::PathKey& path) = 0;
+};
+
+using TraceFunc = std::function<void(const diagnostics::Message&, std::span<const std::string>)>;
+
+// Go NewCachedFSCompilerHost: a host over fs wrapped in a caching file system.
+std::unique_ptr<CompilerHost> newCachedFSCompilerHost(vfs::FS& fs, tspath::RootedDirectoryPath defaultLibraryPath,
+                                                      tsoptions::ExtendedConfigCache* extendedConfigCache,
+                                                      TraceFunc trace);
+std::unique_ptr<CompilerHost> newCompilerHost(vfs::FS& fs, tspath::RootedDirectoryPath defaultLibraryPath,
+                                              tsoptions::ExtendedConfigCache* extendedConfigCache, TraceFunc trace);
+
+// fileInclude.go
+
+enum class FileIncludeKind : uint8_t {
+  // References from file
+  Import,
+  ReferenceFile,
+  TypeReferenceDirective,
+  LibReferenceDirective,
+
+  RootFile,
+  LibFile,
+  AutomaticTypeDirectiveFile,
+  ContentMapperSupplemental,
+};
+
+// Identifies a synthetic import by kind rather than by node.
+enum class SyntheticImportKind : uint8_t { None, Helpers, JSXRuntime };
+
+struct ReferencedFileData {
+  tspath::PathKey file;
+  int index = 0;
+  SyntheticImportKind synthetic = SyntheticImportKind::None;
+};
+
+struct AutomaticTypeDirectiveFileData {
+  std::string typeReference;
+  module::PackageId packageId;
+};
+
+struct FileIncludeReason {
+  FileIncludeKind kind = FileIncludeKind::Import;
+  bool isDefaultLib = false;
+  int index = 0;
+  std::optional<ReferencedFileData> referencedFile;
+  std::optional<AutomaticTypeDirectiveFileData> automaticTypeDirective;
+  tspath::PathKey canonicalSourceFile;
+
+  bool isReferencedFile() const { return kind <= FileIncludeKind::LibReferenceDirective; }
+};
+using FileIncludeReasonPtr = std::shared_ptr<const FileIncludeReason>;
+
+FileIncludeReasonPtr newReferencedFileIncludeReason(FileIncludeKind kind, const tspath::PathKey& file, int index,
+                                                    SyntheticImportKind synthetic);
+
+// processingDiagnostic.go
+
+enum class ProcessingDiagnosticKind { UnknownReference, ExplainingFileInclude };
+
+struct IncludeExplainingDiagnostic {
+  tspath::PathKey file;
+  FileIncludeReasonPtr diagnosticReason;
+  const diagnostics::Message* message = nullptr;
+  std::vector<std::string> args;
+};
+
+struct ProcessingDiagnostic {
+  ProcessingDiagnosticKind kind = ProcessingDiagnosticKind::UnknownReference;
+  FileIncludeReasonPtr reason;
+  std::shared_ptr<IncludeExplainingDiagnostic> explanation;
+};
+using ProcessingDiagnosticPtr = std::shared_ptr<const ProcessingDiagnostic>;
+
+// includeprocessor.go
+
+struct FileIncludeData {
+  std::unordered_map<tspath::PathKey, std::vector<FileIncludeReasonPtr>> fileIncludeReasons;
+  std::vector<ProcessingDiagnosticPtr> processingDiagnostics;
+
+  void addProcessingDiagnostic(ProcessingDiagnosticPtr d) { processingDiagnostics.push_back(std::move(d)); }
+  void addProcessingDiagnosticsForFileCasing(const tspath::PathKey& file, const std::string& existingCasing,
+                                             const std::string& currentCasing, const FileIncludeReasonPtr& reason);
+};
+
+// fileloader.go
+
+struct LibFile {
+  std::string name;
+  tspath::RootedFilePath path;
+  tspath::PathKey pathKey;
+  bool replaced = false;
+};
+using LibFilePtr = std::shared_ptr<const LibFile>;
+
+struct JsxRuntimeImportSpecifier {
+  std::string moduleReference;
+  ast::Node* specifier = nullptr;
+};
+
+struct RedirectsFile {
+  // Index of file at which this redirect file needs to be iterated
+  size_t index = 0;
+  tspath::RootedFilePath fileName;
+  tspath::PathKey path;
+  tspath::PathKey target;
+};
+
+class ProjectReferenceFileMapper;
+
+// Go processedFiles: the program's files and what loading them found. Owns the source files, including those parsed
+// and then dropped (Go's duplicateSourceFiles), and the nodes of synthetic imports.
+struct ProcessedFiles {
+  std::vector<ast::SourceFile*> files;
+  std::unordered_map<tspath::PathKey, ast::SourceFile*> filesByPath;
+  std::shared_ptr<ProjectReferenceFileMapper> projectReferenceFileMapper;
+  std::unordered_set<tspath::PathKey> missingFiles;
+  std::unordered_map<tspath::PathKey, module::ModeAwareCache<module::ResolvedModulePtr>> resolvedModules;
+  std::unordered_map<tspath::PathKey, module::ModeAwareCache<module::ResolvedTypeReferenceDirectivePtr>>
+      typeResolutionsInFile;
+  std::unordered_map<tspath::PathKey, ast::SourceFileMetaData> sourceFileMetaDatas;
+  std::unordered_map<tspath::PathKey, std::shared_ptr<JsxRuntimeImportSpecifier>> jsxRuntimeImportSpecifiers;
+  std::unordered_map<tspath::PathKey, ast::Node*> importHelpersImportSpecifiers;
+  std::unordered_map<tspath::PathKey, LibFilePtr> libFiles;
+  std::unordered_set<tspath::PathKey> sourceFilesFoundSearchingNodeModules;
+  FileIncludeData fileIncludeData;
+  // if file was included using source file and its output is actually part of program
+  // this contains mapping from output to source file
+  std::unordered_map<tspath::PathKey, tspath::RootedFilePath> outputFileToProjectReferenceSource;
+  // Key is a file path. Value is the list of files that redirect to it (same package, different install location)
+  std::unordered_map<tspath::PathKey, std::vector<tspath::RootedFilePath>> redirectTargetsMap;
+  // filesByPath for redirect files
+  std::unordered_map<tspath::PathKey, std::shared_ptr<RedirectsFile>> redirectFilesByPath;
+  bool finishedProcessing = false;
+
+  std::vector<std::unique_ptr<ast::SourceFile>> ownedFiles;
+  std::unique_ptr<ast::NodeFactory> syntheticImportFactory;
+};
+
+// program.go
+
+struct ProgramOptions {
+  tsoptions::ParsedCommandLinePtr config;
+  bool useSourceOfProjectReference = false;
+  core::Tristate singleThreaded = core::Tristate::Unknown;
+  tspath::RootedDirectoryPath typingsLocation;
+  std::string projectName;
+  // SkipModuleResolution avoids all module and type reference resolution while
+  // still collecting import metadata needed for emit.
+  bool skipModuleResolution = false;
+  CompilerHost* host = nullptr;
+
+  bool canUseProjectReferenceSource() const;
+};
+
+class Program {
+ public:
+  // Go NewProgram. Parses on TBB worker threads; the caller provides their stack size (see core/stack.hpp).
+  static std::unique_ptr<Program> newProgram(const ProgramOptions& opts);
+  ~Program();
+
+  std::span<ast::SourceFile* const> getSourceFiles() const { return processed_.files; }
+  const core::CompilerOptions& options() const { return *opts_.config->compilerOptions(); }
+  const tsoptions::ParsedCommandLine& commandLine() const { return *opts_.config; }
+  const ProcessedFiles& processedFiles() const { return processed_; }
+  bool singleThreaded() const;
+  std::vector<ast::DiagnosticPtr> getConfigFileParsingDiagnostics() const;
+  // Of one file, or of every file when sourceFile is null.
+  std::vector<ast::DiagnosticPtr> getSyntacticDiagnostics(ast::SourceFile* sourceFile) const;
+
+ private:
+  Program() = default;
+  std::vector<ast::DiagnosticPtr> collectDiagnostics(
+      ast::SourceFile* sourceFile,
+      const std::function<std::vector<ast::DiagnosticPtr>(ast::SourceFile*)>& collect) const;
+
+  ProgramOptions opts_;
+  std::shared_ptr<module::ResolutionData> resolutionData_;
+  tspath::CaseSensitivity caseSensitivity_;
+  ProcessedFiles processed_;
+};
+
+std::vector<ast::DiagnosticPtr> sortAndDeduplicateDiagnostics(std::vector<ast::DiagnosticPtr> diagnostics);
+
+}  // namespace tspp::compiler

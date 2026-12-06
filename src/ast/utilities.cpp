@@ -1,6 +1,7 @@
 #include "ast/utilities.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <optional>
 #include <string>
@@ -11,6 +12,7 @@
 
 #include "ast/ast.hpp"
 #include "core/assert.hpp"
+#include "core/compileroptions.hpp"
 #include "core/flags.hpp"
 
 namespace tspp::ast {
@@ -244,6 +246,14 @@ Node* skipParentheses(Node* node) { return skipOuterExpressions(node, OuterExpre
 
 Node* skipPartiallyEmittedExpressions(Node* node) {
   return skipOuterExpressions(node, OuterExpressionKinds::PartiallyEmittedExpressions);
+}
+
+// Walks up the parents of a parenthesized expression to find the containing node
+Node* walkUpParenthesizedExpressions(Node* node) {
+  while (node != nullptr && node->kind == Kind::ParenthesizedExpression) {
+    node = node->parent;
+  }
+  return node;
 }
 
 // Go's newParentInChildrenSetter and its sync.Pool reduce to a recursive walk.
@@ -553,6 +563,18 @@ bool isImportPhaseMetaProperty(Node* node) {
 
 bool isImportDeferMetaProperty(Node* node) { return isImportMetaProperty(node, "defer"); }
 
+bool isSourcePhaseImport(Node* node) {
+  if (isImportDeclaration(node)) {
+    Node* clause = node->asImportDeclaration()->importClause;
+    return clause != nullptr && clause->asImportClause()->phaseModifier == Kind::SourceKeyword;
+  }
+  return isSourcePhaseImportCall(node);
+}
+
+bool isSourcePhaseImportCall(Node* node) {
+  return isCallExpression(node) && isImportSourceMetaProperty(node->expression());
+}
+
 bool isImportSourceMetaProperty(Node* node) { return isImportMetaProperty(node, "source"); }
 
 bool isImportMetaProperty(Node* node, std::string_view name) {
@@ -704,11 +726,89 @@ bool isRequireCall(Node* node, bool requireStringLiteralLikeArgument) {
   return !requireStringLiteralLikeArgument || isStringLiteralLike(call->arguments->nodes[0]);
 }
 
+std::string getJSXImplicitImportBase(const core::CompilerOptions& compilerOptions, const SourceFile* file) {
+  const Pragma* jsxImportSourcePragma = getPragmaFromSourceFile(file, "jsximportsource");
+  const Pragma* jsxRuntimePragma = getPragmaFromSourceFile(file, "jsxruntime");
+  if (getPragmaArgument(jsxRuntimePragma, "factory") == "classic") {
+    return "";
+  }
+  if (compilerOptions.jsx == core::JsxEmit::ReactJSX || compilerOptions.jsx == core::JsxEmit::ReactJSXDev ||
+      !compilerOptions.jsxImportSource.empty() || jsxImportSourcePragma != nullptr ||
+      getPragmaArgument(jsxRuntimePragma, "factory") == "automatic") {
+    std::string result = getPragmaArgument(jsxImportSourcePragma, "factory");
+    if (result.empty()) {
+      result = compilerOptions.jsxImportSource;
+    }
+    if (result.empty()) {
+      result = "react";
+    }
+    return result;
+  }
+  return "";
+}
+
+std::string getJSXRuntimeImport(std::string_view base, const core::CompilerOptions& options) {
+  if (base.empty()) {
+    return std::string(base);
+  }
+  return std::string(base) + "/" + (options.jsx == core::JsxEmit::ReactJSXDev ? "jsx-dev-runtime" : "jsx-runtime");
+}
+
+const Pragma* getPragmaFromSourceFile(const SourceFile* file, std::string_view name) {
+  const Pragma* result = nullptr;
+  if (file != nullptr) {
+    for (const Pragma& pragma : file->pragmas) {
+      if (pragma.name == name) {
+        result = &pragma;  // Last one wins
+      }
+    }
+  }
+  return result;
+}
+
+std::string getPragmaArgument(const Pragma* pragma, std::string_view name) {
+  if (pragma != nullptr) {
+    if (auto it = pragma->args.find(name); it != pragma->args.end()) {
+      return it->second.value;
+    }
+  }
+  return "";
+}
+
 bool isModuleExportsAccessExpression(Node* node) {
   if (isAccessExpression(node) && isModuleIdentifier(node->expression())) {
     if (Node* name = getElementOrPropertyAccessName(node); name != nullptr) {
       return name->text() == "exports";
     }
+  }
+  return false;
+}
+
+bool isCheckJSEnabledForFile(const SourceFile* sourceFile, const core::CompilerOptions& compilerOptions) {
+  if (sourceFile->checkJsDirective.has_value()) {
+    return sourceFile->checkJsDirective->enabled;
+  }
+  return compilerOptions.checkJs == core::Tristate::True;
+}
+
+bool isPlainJSFile(const SourceFile* file, core::Tristate checkJs) {
+  return file != nullptr && (file->scriptKind == core::ScriptKind::JS || file->scriptKind == core::ScriptKind::JSX) &&
+         !file->checkJsDirective.has_value() && checkJs == core::Tristate::Unknown;
+}
+
+bool isExclusivelyTypeOnlyImportOrExport(Node* node) {
+  switch (node->kind) {
+    case Kind::ExportDeclaration:
+      return node->isTypeOnly();
+    case Kind::ImportDeclaration:
+    case Kind::JSImportDeclaration:
+    case Kind::JSDocImportTag:
+      if (Node* importClause = node->importClause(); importClause != nullptr) {
+        return importClause->isTypeOnly();
+      }
+      break;
+    default:
+      break;
   }
   return false;
 }
@@ -720,6 +820,16 @@ bool isClassMemberModifier(Kind token) {
 
 bool isParameterPropertyModifier(Kind kind) {
   return core::hasFlag(modifierToFlag(kind), ModifierFlags::ParameterPropertyModifier);
+}
+
+bool shouldTransformImportCall(const tspath::RootedFilePath& /*fileName*/, const core::CompilerOptions& options,
+                               core::ModuleKind impliedNodeFormatForEmit) {
+  core::ModuleKind moduleKind = core::getEmitModuleKind(options);
+  if ((core::ModuleKind::Node16 <= moduleKind && moduleKind <= core::ModuleKind::NodeNext) ||
+      moduleKind == core::ModuleKind::Preserve) {
+    return false;
+  }
+  return impliedNodeFormatForEmit < core::ModuleKind::ES2015;
 }
 
 int compareNodePositions(const Node* n1, const Node* n2) { return core::compareTextRanges(n1->loc, n2->loc); }
@@ -754,6 +864,10 @@ bool isImportMeta(Node* node) {
            node->asMetaProperty()->name()->text() == "meta";
   }
   return false;
+}
+
+bool isSourceFileJS(const SourceFile* file) {
+  return file->scriptKind == core::ScriptKind::JS || file->scriptKind == core::ScriptKind::JSX;
 }
 
 }  // namespace tspp::ast
@@ -1628,6 +1742,54 @@ bool nodeHasName(Node* statement, Node* id) {
 }
 
 bool moduleExportNameIsDefault(Node* node) { return node->text() == internalSymbolNameDefault; }
+
+core::ModuleKind getImpliedNodeFormatForFile(const tspath::RootedFilePath& fileName, std::string_view packageJsonType) {
+  static constexpr std::array<std::string_view, 3> esm{tspath::extensionDmts, tspath::extensionMts,
+                                                       tspath::extensionMjs};
+  static constexpr std::array<std::string_view, 3> cjs{tspath::extensionDcts, tspath::extensionCts,
+                                                       tspath::extensionCjs};
+  static constexpr std::array<std::string_view, 5> either{
+      tspath::extensionDts, tspath::extensionTs, tspath::extensionTsx, tspath::extensionJs, tspath::extensionJsx};
+  core::ModuleKind impliedNodeFormat = core::resolutionModeNone;
+  if (fileName.extensionIsOneOf(esm)) {
+    impliedNodeFormat = core::resolutionModeESM;
+  } else if (fileName.extensionIsOneOf(cjs)) {
+    impliedNodeFormat = core::resolutionModeCommonJS;
+  } else if (fileName.extensionIsOneOf(either)) {
+    impliedNodeFormat = packageJsonType == "module" ? core::resolutionModeESM : core::resolutionModeCommonJS;
+  }
+  return impliedNodeFormat;
+}
+
+core::ModuleKind getEmitModuleFormatOfFileWorker(const tspath::RootedFilePath& fileName,
+                                                 const core::CompilerOptions& options,
+                                                 const SourceFileMetaData& sourceFileMetaData) {
+  core::ModuleKind result =
+      getImpliedNodeFormatForEmitWorker(fileName, core::getEmitModuleKind(options), sourceFileMetaData);
+  if (result != core::ModuleKind::None) {
+    return result;
+  }
+  return core::getEmitModuleKind(options);
+}
+
+core::ModuleKind getImpliedNodeFormatForEmitWorker(const tspath::RootedFilePath& fileName,
+                                                   core::ModuleKind emitModuleKind,
+                                                   const SourceFileMetaData& sourceFileMetaData) {
+  static constexpr std::array<std::string_view, 2> cjs{tspath::extensionCjs, tspath::extensionCts};
+  static constexpr std::array<std::string_view, 2> esm{tspath::extensionMjs, tspath::extensionMts};
+  if (core::ModuleKind::Node16 <= emitModuleKind && emitModuleKind <= core::ModuleKind::NodeNext) {
+    return sourceFileMetaData.impliedNodeFormat;
+  }
+  if (sourceFileMetaData.impliedNodeFormat == core::ModuleKind::CommonJS &&
+      (sourceFileMetaData.packageJsonType == "commonjs" || fileName.extensionIsOneOf(cjs))) {
+    return core::ModuleKind::CommonJS;
+  }
+  if (sourceFileMetaData.impliedNodeFormat == core::ModuleKind::ESNext &&
+      (sourceFileMetaData.packageJsonType == "module" || fileName.extensionIsOneOf(esm))) {
+    return core::ModuleKind::ESNext;
+  }
+  return core::ModuleKind::None;
+}
 
 bool isVariableDeclarationInitializedToRequire(Node* node) {
   if (node->kind == Kind::BindingElement) {

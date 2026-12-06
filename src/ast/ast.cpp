@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace tspp::ast {
@@ -786,6 +787,31 @@ bool Node::isTypeOnly() {
       break;
   }
   return false;
+}
+
+// Go (*ImportAttributesNode).GetResolutionModeOverride without the grammar-error callback, which only the checker
+// passes: the mode a resolution-mode attribute selects, if any.
+std::optional<core::ModuleKind> getResolutionModeOverride(Node* node) {
+  if (node == nullptr) {
+    return std::nullopt;
+  }
+  NodeList* attributes = node->asImportAttributes()->attributes;
+  auto it = std::find_if(attributes->nodes.begin(), attributes->nodes.end(),
+                         [](Node* attribute) { return attribute->name()->text() == "resolution-mode"; });
+  if (it == attributes->nodes.end()) {
+    return std::nullopt;
+  }
+  ImportAttribute* elem = (*it)->asImportAttribute();
+  if (!isStringLiteralLike(elem->value)) {
+    return std::nullopt;
+  }
+  if (elem->value->text() != "import" && elem->value->text() != "require") {
+    return std::nullopt;
+  }
+  if (elem->value->text() == "import") {
+    return core::ModuleKind::ESNext;
+  }
+  return core::ModuleKind::CommonJS;
 }
 
 // If updating this function, also update `hasComment`.

@@ -1,6 +1,10 @@
 // Port of tsc/internal/module/util.go (the functions ported so far).
 
+#include "ast/ast.hpp"
+#include "core/compileroptions.hpp"
+#include "core/tristate.hpp"
 #include "core/version.hpp"
+#include "diagnostics/messages.gen.hpp"
 #include "module/module.hpp"
 #include "semver/semver.hpp"
 
@@ -107,6 +111,61 @@ int comparePatternKeys(std::string_view a, std::string_view b) {
     return 1;
   }
   return 0;
+}
+
+const diagnostics::Message* getResolutionDiagnostic(const core::CompilerOptions& options,
+                                                    const ResolvedModule& resolvedModule, const ast::SourceFile& file) {
+  auto needJsx = [&]() -> const diagnostics::Message* {
+    if (options.jsx != core::JsxEmit::None) {
+      return nullptr;
+    }
+    return &diagnostics::Module_0_was_resolved_to_1_but_jsx_is_not_set;
+  };
+  auto needAllowJs = [&]() -> const diagnostics::Message* {
+    if (core::getAllowJS(options) || !core::isTrue(core::defaultIfUnknown(options.noImplicitAny, options.strict))) {
+      return nullptr;
+    }
+    return &diagnostics::Could_not_find_a_declaration_file_for_module_0_1_implicitly_has_an_any_type;
+  };
+  auto needResolveJsonModule = [&]() -> const diagnostics::Message* {
+    if (core::getResolveJsonModule(options)) {
+      return nullptr;
+    }
+    return &diagnostics::Module_0_was_resolved_to_1_but_resolveJsonModule_is_not_used;
+  };
+  auto needAllowArbitraryExtensions = [&]() -> const diagnostics::Message* {
+    if (file.isDeclarationFile || core::isTrue(options.allowArbitraryExtensions)) {
+      return nullptr;
+    }
+    return &diagnostics::Module_0_was_resolved_to_1_but_allowArbitraryExtensions_is_not_set;
+  };
+
+  if (resolvedModule.resolvedUsingExtraExtensions) {
+    return nullptr;
+  }
+
+  const std::string& extension = resolvedModule.extension;
+  if (extension == tspath::extensionTs || extension == tspath::extensionDts || extension == tspath::extensionMts ||
+      extension == tspath::extensionDmts || extension == tspath::extensionCts || extension == tspath::extensionDcts) {
+    // These are always allowed.
+    return nullptr;
+  }
+  if (extension == tspath::extensionTsx) {
+    return needJsx();
+  }
+  if (extension == tspath::extensionJsx) {
+    if (const diagnostics::Message* message = needJsx(); message != nullptr) {
+      return message;
+    }
+    return needAllowJs();
+  }
+  if (extension == tspath::extensionJs || extension == tspath::extensionMjs || extension == tspath::extensionCjs) {
+    return needAllowJs();
+  }
+  if (extension == tspath::extensionJson) {
+    return needResolveJsonModule();
+  }
+  return needAllowArbitraryExtensions();
 }
 
 }  // namespace tspp::module

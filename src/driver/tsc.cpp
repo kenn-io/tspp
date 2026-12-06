@@ -1,7 +1,8 @@
-// Port of the parts of tsc/internal/execute/tsc.go that tspp runs so far (see tsc.hpp).
+// Port of the parts of tsc/internal/execute/tsc.go and execute/tsc/emit.go that tspp runs so far (see tsc.hpp).
 
 #include "driver/tsc.hpp"
 
+#include "compiler/compiler.hpp"
 #include "core/tristate.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "driver/extendedconfigcache.hpp"
@@ -29,6 +30,53 @@ tspath::RootedFilePath findConfigFile(const tspath::RootedDirectoryPath& searchP
 void showConfig(System& sys, const tsoptions::ParsedCommandLine& config, const tspath::RootedFilePath& configFileName) {
   tsoptions::TSConfig tsConfig = tsoptions::convertToTSConfig(config, configFileName);
   sys.write(tsoptions::marshalTSConfig(tsConfig));
+}
+
+// Go performCompilation and tsc.EmitAndReportStatistics/EmitFilesAndReportErrors, for the --listFiles and
+// --listFilesOnly runs tspp handles: they build the program and stop before checking and emit.
+ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr& config,
+                              ExtendedConfigCache& extendedConfigCache) {
+  const core::CompilerOptions& options = *config->compilerOptions();
+  if (!core::isTrue(options.listFilesOnly)) {
+    sys.write("tspp: only --showConfig and --listFilesOnly are implemented so far\n");
+    return ExitStatus::NotImplemented;
+  }
+  if (core::isTrue(options.explainFiles)) {
+    sys.write("tspp: --explainFiles is not implemented\n");
+    return ExitStatus::NotImplemented;
+  }
+  std::unique_ptr<compiler::CompilerHost> host =
+      compiler::newCachedFSCompilerHost(sys.fs, sys.defaultLibraryPath, &extendedConfigCache,
+                                        [&sys](const diagnostics::Message& message, std::span<const std::string> args) {
+                                          sys.write(diagnostics::format(message.text, args) + "\n");
+                                        });
+  std::unique_ptr<compiler::Program> program = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = config,
+      .host = host.get(),
+  });
+
+  // Go GetDiagnosticsOfAnyProgram: config file diagnostics, then syntactic ones; when there are none of those, the
+  // program's diagnostics (not ported yet: verifyCompilerOptions and file include explanations). --listFilesOnly
+  // binds the files but drops their bind diagnostics, and stops before checking.
+  std::vector<ast::DiagnosticPtr> allDiagnostics = program->getConfigFileParsingDiagnostics();
+  std::vector<ast::DiagnosticPtr> syntacticDiagnostics = program->getSyntacticDiagnostics(nullptr);
+  allDiagnostics.insert(allDiagnostics.end(), syntacticDiagnostics.begin(), syntacticDiagnostics.end());
+
+  // With --listFilesOnly, emit is skipped and reports no diagnostics.
+  allDiagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(allDiagnostics));
+  for (const ast::DiagnosticPtr& diagnostic : allDiagnostics) {
+    sys.reportDiagnostic(diagnostic);
+  }
+
+  // Go listFiles.
+  for (ast::SourceFile* file : program->getSourceFiles()) {
+    sys.write(file->fileName().asString() + "\n");
+  }
+
+  if (!allDiagnostics.empty()) {
+    return ExitStatus::DiagnosticsPresentOutputsSkipped;
+  }
+  return ExitStatus::Success;
 }
 
 }  // namespace
@@ -144,8 +192,13 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
     showConfig(sys, *configForCompilation, configFileName);
     return ExitStatus::Success;
   }
-  sys.write("tspp: only --showConfig is implemented so far\n");
-  return ExitStatus::NotImplemented;
+  if (core::isTrue(configForCompilation->compilerOptions()->watch)) {
+    sys.write("tspp: --watch is not implemented\n");
+    return ExitStatus::NotImplemented;
+  }
+  // Go takes performIncrementalCompilation for incremental configs; with --listFilesOnly that reads the build info
+  // and lists the same program, so both paths run performCompilation here.
+  return performCompilation(sys, configForCompilation, extendedConfigCache);
 }
 
 }  // namespace tspp::driver

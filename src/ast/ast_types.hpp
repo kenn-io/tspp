@@ -33,6 +33,12 @@ struct CommentRange : core::TextRange {
   bool hasTrailingNewLine = false;
 };
 
+struct SourceFileMetaData {
+  std::string packageJsonType;
+  tspath::RootedDirectoryPath packageJsonDirectory;
+  core::ModuleKind impliedNodeFormat = core::ModuleKind::None;  // Go core.ResolutionMode
+};
+
 struct FileReference : core::TextRange {
   std::string fileName;
   core::ModuleKind resolutionMode = core::ModuleKind::None;

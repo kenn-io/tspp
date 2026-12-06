@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -25,6 +26,8 @@
 #include "core/projectreference.hpp"
 #include "core/slice.hpp"
 #include "diagnostics/diagnostics.hpp"
+#include "module/module.hpp"
+#include "outputpaths/outputpaths.hpp"
 #include "tsoptions/any.hpp"
 #include "tspath/path.hpp"
 #include "vfs/vfs.hpp"
@@ -124,9 +127,14 @@ extern const CommandLineOption extendsOptionDeclaration;
 extern const CommandLineOption compileOnSaveCommandLineOption;
 extern const CommandLineOption tsconfigRootOptionsMap;
 const AnyMapPtr& libMap();
+const std::vector<std::string>& libs();  // enummaps.go Libs: the lib names in load order
 const AnyMap* commandLineOptionEnumMap(std::string_view name);
 const std::unordered_set<std::string_view>* commandLineOptionDeprecated(std::string_view name);
 const std::vector<std::pair<core::ScriptTarget, std::string_view>>& targetToLibMap();
+
+// enummaps.go
+std::optional<std::string> getLibFileName(std::string_view libName);
+std::string getDefaultLibFileName(const core::CompilerOptions& options);
 
 // parsinghelpers.go
 
@@ -265,6 +273,9 @@ const diagnostics::Message* extraKeyDiagnostics(std::string_view s);
 const diagnostics::Message* extraKeyDidYouMeanDiagnostics(std::string_view s);
 
 // tsconfigparsing.go
+const tspath::ExtensionGroups& getSupportedExtensions(const core::CompilerOptions& compilerOptions);
+const tspath::ExtensionGroups& getSupportedExtensionsWithJsonIfResolveJsonModule(
+    const core::CompilerOptions* compilerOptions, const tspath::ExtensionGroups& supportedExtensions);
 
 struct ConfigFileSpecs {
   Any filesSpecs;
@@ -398,7 +409,17 @@ struct ParsedOptions {
 
 // parsedcommandline.go
 
-class ParsedCommandLine {
+struct SourceOutputAndProjectReference {
+  tspath::RootedFilePath source;
+  tspath::PathKey sourcePath;
+  tspath::RootedFilePath outputDts;
+  tspath::PathKey outputDtsPath;
+  ParsedCommandLine* resolved = nullptr;
+};
+using SourceOutputAndProjectReferenceMap =
+    std::unordered_map<tspath::PathKey, std::shared_ptr<SourceOutputAndProjectReference>>;
+
+class ParsedCommandLine final : public module::ResolvedProjectReference, public outputpaths::OutputPathsHost {
  public:
   std::shared_ptr<ParsedOptions> parsedConfig;
   TsConfigSourceFilePtr configFile;
@@ -413,13 +434,34 @@ class ParsedCommandLine {
   std::vector<std::string> rootFileNamesForDiagnostics_;
 
   const ConfigFileSpecs* getConfigFileSpecs() const;
-  const std::shared_ptr<core::CompilerOptions>& compilerOptions() const { return parsedConfig->compilerOptions; }
+  tspath::RootedFilePath configName() const override;
+  const std::unordered_map<tspath::PathKey, std::shared_ptr<SourceOutputAndProjectReference>>&
+  sourceToProjectReference() const {
+    return sourceToProjectReference_;
+  }
+  const SourceOutputAndProjectReferenceMap& outputDtsToProjectReference() const { return outputDtsToProjectReference_; }
+  void parseInputOutputNames();
+  tspath::RootedDirectoryPath commonSourceDirectory() override;
+  const std::shared_ptr<core::CompilerOptions>& compilerOptions() const override {
+    return parsedConfig->compilerOptions;
+  }
   const std::vector<tspath::RootedFilePath>& fileNames() const { return parsedConfig->fileNames; }
   const core::Slice<std::shared_ptr<core::ProjectReference>>& projectReferences() const {
     return parsedConfig->projectReferences;
   }
   const tspath::RootedDirectoryPath& baseDirectory() const { return baseDirectory_; }
-  tspath::CaseSensitivity caseSensitivity() const { return caseSensitivity_; }
+  tspath::CaseSensitivity caseSensitivity() const override { return caseSensitivity_; }
+  std::string rootFileNameForDiagnostic(size_t index) const;
+  const std::vector<tspath::RootedFilePath>& resolvedProjectReferencePaths();
+
+ private:
+  std::once_flag sourceAndOutputMapsOnce_;
+  SourceOutputAndProjectReferenceMap sourceToProjectReference_;
+  SourceOutputAndProjectReferenceMap outputDtsToProjectReference_;
+  std::once_flag commonSourceDirectoryOnce_;
+  tspath::RootedDirectoryPath commonSourceDirectory_;
+  std::once_flag resolvedProjectReferencePathsOnce_;
+  std::vector<tspath::RootedFilePath> resolvedProjectReferencePaths_;
 };
 
 ParsedCommandLinePtr newParsedCommandLine(std::shared_ptr<core::CompilerOptions> compilerOptions,

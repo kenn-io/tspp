@@ -5,14 +5,18 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 
+#include "ast/ast_types.hpp"
 #include "ast/kind.gen.hpp"
 #include "ast/modifierflags.gen.hpp"
 #include "ast/nodeflags.gen.hpp"
 #include "core/arena.hpp"
 #include "core/flags.hpp"
 #include "core/function_ref.hpp"
+#include "core/options.gen.hpp"
+#include "tspath/path.hpp"
 
 namespace tspp::ast {
 
@@ -59,6 +63,7 @@ bool isOuterExpression(Node* node, OuterExpressionKinds kinds);
 Node* skipOuterExpressions(Node* node, OuterExpressionKinds kinds);
 Node* skipParentheses(Node* node);
 Node* skipPartiallyEmittedExpressions(Node* node);
+Node* walkUpParenthesizedExpressions(Node* node);
 void setParentInChildren(Node* node);
 ModifierFlags modifierToFlag(Kind token);
 ModifierFlags modifiersToFlags(std::span<Node* const> modifiers);
@@ -66,6 +71,7 @@ bool hasSyntacticModifier(Node* node, ModifierFlags flags);
 bool canHaveIllegalDecorators(const Node* node);
 bool canHaveDecorators(const Node* node);
 bool isImportMeta(Node* node);
+bool isSourceFileJS(const SourceFile* file);
 bool isInJSFile(const Node* node);
 bool isLiteralImportTypeNode(Node* node);
 bool isExportsIdentifier(Node* node);
@@ -116,6 +122,8 @@ bool isImportPhaseMetaProperty(Node* node);
 bool isImportDeferMetaProperty(Node* node);
 bool isImportSourceMetaProperty(Node* node);
 bool isImportMetaProperty(Node* node, std::string_view name);
+bool isSourcePhaseImport(Node* node);
+bool isSourcePhaseImportCall(Node* node);
 bool isComputedNonLiteralName(Node* name);
 bool isQuestionToken(const Node* node);
 std::string getTextOfPropertyName(Node* name);
@@ -127,9 +135,18 @@ bool forEachDynamicImportOrRequireCall(SourceFile* file, bool includeTypeSpaceIm
                                        bool requireStringLiteralLikeArgument,
                                        core::FunctionRef<bool(Node* node, Node* argument)> cb);
 bool isRequireCall(Node* node, bool requireStringLiteralLikeArgument);
+std::string getJSXImplicitImportBase(const core::CompilerOptions& compilerOptions, const SourceFile* file);
+std::string getJSXRuntimeImport(std::string_view base, const core::CompilerOptions& options);
+const Pragma* getPragmaFromSourceFile(const SourceFile* file, std::string_view name);
+std::string getPragmaArgument(const Pragma* pragma, std::string_view name);
 bool isModuleExportsAccessExpression(Node* node);
+bool isCheckJSEnabledForFile(const SourceFile* sourceFile, const core::CompilerOptions& compilerOptions);
+bool isPlainJSFile(const SourceFile* file, core::Tristate checkJs);
+bool isExclusivelyTypeOnlyImportOrExport(Node* node);
 bool isClassMemberModifier(Kind token);
 bool isParameterPropertyModifier(Kind kind);
+bool shouldTransformImportCall(const tspath::RootedFilePath& fileName, const core::CompilerOptions& options,
+                               core::ModuleKind impliedNodeFormatForEmit);
 bool isJsxOpeningLikeElement(const Node* node);
 int compareNodePositions(const Node* n1, const Node* n2);
 bool isKeyword(Kind token);
@@ -214,6 +231,13 @@ enum class ModuleInstanceState : int32_t {
 ModuleInstanceState getModuleInstanceState(Node* node);
 bool nodeHasName(Node* statement, Node* id);
 bool moduleExportNameIsDefault(Node* node);
+core::ModuleKind getImpliedNodeFormatForFile(const tspath::RootedFilePath& fileName, std::string_view packageJsonType);
+core::ModuleKind getEmitModuleFormatOfFileWorker(const tspath::RootedFilePath& fileName,
+                                                 const core::CompilerOptions& options,
+                                                 const SourceFileMetaData& sourceFileMetaData);
+core::ModuleKind getImpliedNodeFormatForEmitWorker(const tspath::RootedFilePath& fileName,
+                                                   core::ModuleKind emitModuleKind,
+                                                   const SourceFileMetaData& sourceFileMetaData);
 bool isVariableDeclarationInitializedToRequire(Node* node);
 bool isVariableDeclarationInitializedWithRequireHelper(Node* node, bool allowAccessedRequire);
 bool isExpandoInitializer(Node* declaration, Node* initializer);

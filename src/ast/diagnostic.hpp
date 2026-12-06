@@ -77,4 +77,8 @@ DiagnosticPtr newDiagnostic(SourceFile* file, core::TextRange loc, const diagnos
 // Go NewCompilerDiagnostic: a diagnostic with no file or location.
 DiagnosticPtr newCompilerDiagnostic(const diagnostics::Message& message, std::vector<std::string> args = {});
 
+bool equalDiagnostics(const Diagnostic& d1, const Diagnostic& d2);
+bool equalDiagnosticsNoRelatedInfo(const Diagnostic& d1, const Diagnostic& d2);
+int compareDiagnostics(const Diagnostic& d1, const Diagnostic& d2);
+
 }  // namespace tspp::ast

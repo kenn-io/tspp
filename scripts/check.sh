@@ -33,6 +33,8 @@ if ((full)); then
   tools/oracle/run-parse.sh --bind
   # Every corpus test with a tsconfig.json or jsconfig.json, and every config under bench/.work when it exists.
   tools/oracle/run-config.sh
+  # Every corpus test's program (from its config or its option directives), and every config under bench/.work.
+  tools/oracle/run-program.sh
   # Real-world trees, when bench/.work has them (see docs/research/rust-ports-and-cpp.md).
   if [[ -d bench/.work ]]; then
     trees=$(mktemp)

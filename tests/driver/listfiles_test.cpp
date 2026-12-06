@@ -1,0 +1,126 @@
+// tsc -p <config> --listFilesOnly on a small project; the expected file list is what tsgo prints for the same files.
+
+#include <gtest/gtest.h>
+#include <stdlib.h>
+
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <tbb/global_control.h>
+
+#include "bundled/bundled.hpp"
+#include "core/stack.hpp"
+#include "driver/tsc.hpp"
+#include "vfs/osvfs/os.hpp"
+
+namespace tspp::driver {
+namespace {
+
+class ListFilesTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    std::string pattern = ::testing::TempDir() + "tspp-listfiles-XXXXXX";
+    ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
+    root_ = std::filesystem::canonical(pattern);
+  }
+  void TearDown() override { std::filesystem::remove_all(root_); }
+
+  void write(const std::string& relative, const std::string& text) {
+    std::filesystem::path path = root_ / relative;
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream(path) << text;
+  }
+
+  // Runs tsc with args from the project directory; returns the exit status and fills output and diagnostics.
+  ExitStatus run(std::vector<std::string> args, std::string& output, std::vector<std::string>& diagnostics) {
+    std::unique_ptr<vfs::FS> fs = bundled::wrapFS(vfs::osvfs::fs());
+    System sys{
+        .fs = *fs,
+        .currentDirectory = tspath::rootedDirectoryPathFromAbsolute((root_ / "proj").string()),
+        .defaultLibraryPath = bundled::libPath(),
+        .reportDiagnostic =
+            [&](const ast::DiagnosticPtr& d) {
+              diagnostics.push_back(std::to_string(d->code()) + " " + d->toString());
+            },
+        .write = [&](std::string_view text) { output += text; },
+    };
+    ExitStatus status = ExitStatus::Success;
+    tbb::global_control stack(tbb::global_control::thread_stack_size, core::goMaxStackSize);
+    core::callWithStack(core::goMaxStackSize, [&] { status = tscCompilation(sys, args); });
+    return status;
+  }
+
+  std::filesystem::path root_;
+};
+
+TEST_F(ListFilesTest, ReferencesImportsAndPackages) {
+  write("proj/tsconfig.json",
+        R"({ "compilerOptions": { "module": "nodenext", "lib": ["es2020"], "types": ["foo"], "allowJs": true,
+             "jsx": "react-jsx" }, "include": ["src"] })");
+  write("proj/src/index.ts",
+        "/// <reference path=\"./ref.d.ts\" />\n/// <reference types=\"foo\" />\n/// <reference lib=\"es2017.string\" "
+        "/>\nimport { u } from \"./util.js\";\nimport type { P } from \"pkg\";\nimport cjs = require(\"cjs\");\nexport "
+        "const x = u + cjs;\n");
+  write("proj/src/util.ts", "export const u = 1;\n");
+  write("proj/src/ref.d.ts", "declare const ref: number;\n");
+  write("proj/src/comp.tsx", "export default function C() { return <div/>; }\n");
+  write("proj/src/legacy.js", "module.exports = 1;\n");
+  write("proj/node_modules/pkg/package.json",
+        R"({"name":"pkg","version":"1.2.3","type":"module","exports":{".":{"types":"./dist/index.d.ts"}}})");
+  write("proj/node_modules/pkg/dist/index.d.ts", "export interface P {}\n");
+  write("proj/node_modules/@types/foo/index.d.ts", "declare const foo: string;\n");
+  write("proj/node_modules/cjs/package.json", R"({"name":"cjs","version":"0.1.0","main":"index.js"})");
+  write("proj/node_modules/cjs/index.js", "module.exports = 2;\n");
+  write("proj/node_modules/cjs/index.d.ts", "declare const c: number; export = c;\n");
+
+  std::string output;
+  std::vector<std::string> diagnostics;
+  EXPECT_EQ(run({"-p", "tsconfig.json", "--listFilesOnly"}, output, diagnostics), ExitStatus::Success);
+  EXPECT_TRUE(diagnostics.empty());
+
+  std::vector<std::string> libs;
+  std::vector<std::string> files;
+  std::istringstream lines(output);
+  for (std::string line; std::getline(lines, line);) {
+    if (line.starts_with("bundled:///libs/")) {
+      libs.push_back(line.substr(std::string_view("bundled:///libs/").size()));
+    } else {
+      ASSERT_TRUE(line.starts_with(root_.string() + "/")) << line;
+      files.push_back(line.substr(root_.string().size() + 1));
+    }
+  }
+  // es2020's libs in load order, with lib.es2017.string.d.ts (from the reference) in its place, then decorators.
+  ASSERT_EQ(libs.size(), 45u);
+  EXPECT_EQ(libs.front(), "lib.es5.d.ts");
+  EXPECT_EQ(libs[22], "lib.es2017.string.d.ts");
+  EXPECT_EQ(libs.back(), "lib.decorators.legacy.d.ts");
+  std::vector<std::string> expected = {
+      "proj/src/comp.tsx",
+      "proj/src/ref.d.ts",
+      "proj/node_modules/@types/foo/index.d.ts",
+      "proj/src/util.ts",
+      "proj/node_modules/pkg/dist/index.d.ts",
+      "proj/node_modules/cjs/index.d.ts",
+      "proj/src/index.ts",
+      "proj/src/legacy.js",
+  };
+  EXPECT_EQ(files, expected);
+}
+
+TEST_F(ListFilesTest, ReportsSyntaxErrors) {
+  write("proj/tsconfig.json", R"({ "compilerOptions": { "noLib": true }, "files": ["a.ts"] })");
+  write("proj/a.ts", "let x = ;\n");
+  std::string output;
+  std::vector<std::string> diagnostics;
+  EXPECT_EQ(run({"-p", "tsconfig.json", "--listFilesOnly"}, output, diagnostics),
+            ExitStatus::DiagnosticsPresentOutputsSkipped);
+  EXPECT_EQ(diagnostics, std::vector<std::string>{"1109 Expression expected."});
+  EXPECT_EQ(output, (root_ / "proj/a.ts").string() + "\n");
+}
+
+}  // namespace
+}  // namespace tspp::driver

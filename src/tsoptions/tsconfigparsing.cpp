@@ -1724,10 +1724,6 @@ void removeWildcardFilesWithLowerPriorityExtension(const ExtensionSiblings& sibl
   }
 }
 
-const tspath::ExtensionGroups& getSupportedExtensions(const core::CompilerOptions& compilerOptions);
-const tspath::ExtensionGroups& getSupportedExtensionsWithJsonIfResolveJsonModule(
-    const core::CompilerOptions* compilerOptions, const tspath::ExtensionGroups& supportedExtensions);
-
 // getFileNamesFromConfigSpecs gets the file names from the provided config file specs that contain, files, include,
 // exclude and other properties needed to resolve the file names
 std::pair<std::vector<tspath::RootedFilePath>, int> getFileNamesFromConfigSpecs(
@@ -1829,6 +1825,8 @@ std::pair<std::vector<tspath::RootedFilePath>, int> getFileNamesFromConfigSpecs(
   return {std::move(files), static_cast<int>(literalFileMap.size())};
 }
 
+}  // namespace
+
 const tspath::ExtensionGroups& getSupportedExtensions(const core::CompilerOptions& compilerOptions) {
   bool needJSExtensions = core::getAllowJS(compilerOptions);
   if (needJSExtensions) {
@@ -1850,8 +1848,6 @@ const tspath::ExtensionGroups& getSupportedExtensionsWithJsonIfResolveJsonModule
   }
   core::fatal("tspp: extra supported extensions arrive with content mappers");
 }
-
-}  // namespace
 
 ParsedCommandLinePtr parseJsonSourceFileConfigFileContent(
     const TsConfigSourceFilePtr& sourceFile, ParseConfigHost& host, const tspath::RootedDirectoryPath& basePath,
