@@ -30,7 +30,7 @@ struct Line {
 
 int run(int argc, char** argv) {
   std::vector<tspp::testrunner::CompilerTestType> suites = {tspp::testrunner::CompilerTestType::Regression,
-                                                             tspp::testrunner::CompilerTestType::Conformance};
+                                                            tspp::testrunner::CompilerTestType::Conformance};
   std::string localRoot;
   std::string failuresPath;
   std::string filter;
@@ -53,8 +53,9 @@ int run(int argc, char** argv) {
     } else if (!arg.starts_with("--") && filter.empty()) {
       filter = arg;
     } else {
-      std::fprintf(stderr, "usage: tspp-conformance [--suite compiler|conformance] [--local <dir>] "
-                           "[--failures <file>] [filter]\n");
+      std::fprintf(stderr,
+                   "usage: tspp-conformance [--suite compiler|conformance] [--local <dir>] "
+                   "[--failures <file>] [filter]\n");
       return 2;
     }
   }

@@ -277,9 +277,8 @@ std::vector<std::string> iterateErrorBaseline(std::span<const harnessutil::TestF
     size_t start = 0;
     for (;;) {
       size_t newline = withoutPrefixes.find('\n', start);
-      std::string_view line =
-          std::string_view(withoutPrefixes)
-              .substr(start, newline == std::string::npos ? std::string::npos : newline - start);
+      std::string_view line = std::string_view(withoutPrefixes)
+                                  .substr(start, newline == std::string::npos ? std::string::npos : newline - start);
       if (line.ends_with('\r')) {
         line.remove_suffix(1);
       }
@@ -346,9 +345,8 @@ std::vector<std::string> iterateErrorBaseline(std::span<const harnessutil::TestF
     std::string unitName = removeTestPathPrefixes(inputFile.unitName, false);
     std::vector<const ast::Diagnostic*> fileErrors;
     for (const ast::DiagnosticPtr& e : diagnostics) {
-      if (e->file() != nullptr &&
-          tspath::comparePaths(removeTestPathPrefixes(e->file()->fileName().asString(), false), unitName,
-                               tspath::caseInsensitive) == 0) {
+      if (e->file() != nullptr && tspath::comparePaths(removeTestPathPrefixes(e->file()->fileName().asString(), false),
+                                                       unitName, tspath::caseInsensitive) == 0) {
         fileErrors.push_back(&*e);
       }
     }
@@ -407,9 +405,9 @@ std::vector<std::string> iterateErrorBaseline(std::span<const harnessutil::TestF
           outputLines += blankNonWhitespace(line.substr(0, static_cast<size_t>(squiggleStart)));
           // This was `new Array(count).join("~")`; which maps 0 to "", 1 to "", 2 to "~", 3 to "~~", etc.
           int64_t squiggleEnd = std::max(squiggleStart, std::min(squiggleStart + length, lineLength));
-          outputLines += std::string(
-              runeCount(line.substr(static_cast<size_t>(squiggleStart), static_cast<size_t>(squiggleEnd - squiggleStart))),
-              '~');
+          outputLines += std::string(runeCount(line.substr(static_cast<size_t>(squiggleStart),
+                                                           static_cast<size_t>(squiggleEnd - squiggleStart))),
+                                     '~');
           // If the error ended here, or we're at the end of the file, emit its message
           if (lastLine || nextLineStart > end) {
             outputErrorText(*errDiagnostic);

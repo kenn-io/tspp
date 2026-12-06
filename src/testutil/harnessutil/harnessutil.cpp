@@ -288,8 +288,7 @@ bool tryGetValueOfOptionString(std::string_view option, const std::string& value
   }
 }
 
-bool getValueOfOptionString(std::string_view option, const std::string& value, std::string& key,
-                            std::string& error) {
+bool getValueOfOptionString(std::string_view option, const std::string& value, std::string& key, std::string& error) {
   if (!tryGetValueOfOptionString(option, value, key)) {
     error = "Unknown value '" + value + "' for option '" + std::string(option) + "'";
     return false;
@@ -475,8 +474,8 @@ std::unique_ptr<CompilationResult> compileFiles(const std::vector<TestFile>& inp
     }
   }
 
-  return compileFilesEx(inputFiles, otherFiles, harnessOptions, std::move(compilerOptions), currentDirectory,
-                        symlinks, tsconfig);
+  return compileFilesEx(inputFiles, otherFiles, harnessOptions, std::move(compilerOptions), currentDirectory, symlinks,
+                        tsconfig);
 }
 
 std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& inputFiles,

@@ -2,13 +2,12 @@
 // source map, type and symbol, module resolution, union ordering and parent pointer checks are not ported.
 
 #include <algorithm>
-#include <fstream>
-#include <sstream>
 
 #include "gostd/strings.hpp"
 #include "testrunner/testrunner.hpp"
 #include "testutil/harnessutil/harnessutil.hpp"
 #include "testutil/tsbaseline/tsbaseline.hpp"
+#include "vfs/osvfs/os.hpp"
 
 namespace tspp::testrunner {
 
@@ -20,7 +19,8 @@ constexpr std::string_view requireStr = "require(";
 bool matchesReferencesRegex(std::string_view content) {
   for (size_t i = content.find("reference"); i != std::string_view::npos; i = content.find("reference", i + 1)) {
     std::string_view rest = content.substr(i + 9);
-    if (rest.size() >= 5 && (rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\f' || rest[0] == '\r' || rest[0] == ' ') &&
+    if (rest.size() >= 5 &&
+        (rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\f' || rest[0] == '\r' || rest[0] == ' ') &&
         rest.substr(1).starts_with("path")) {
       return true;
     }
@@ -82,7 +82,8 @@ constexpr std::string_view skippedTests[] = {
 constexpr std::pair<std::string_view, std::string_view> concurrentSkippedTests[] = {
     {"checkOrderCircularDefaults.ts", "Circular default results depend on which checker resolves the cycle first."},
     {"checkOrderSpreadCycle.ts", "Spread cycle results depend on which checker resolves the cycle first."},
-    {"checkOrderStableInstantiationErrors.ts", "Instantiation limit errors depend on which checker instantiates first."},
+    {"checkOrderStableInstantiationErrors.ts",
+     "Instantiation limit errors depend on which checker instantiates first."},
 };
 
 // compilerTestVaryBy adds harness options that may vary to the compiler options that may vary.
@@ -102,15 +103,14 @@ struct CompilerFileBasedTest {
 };
 
 bool getCompilerFileBasedTest(const std::string& filename, CompilerFileBasedTest& test, std::string& error) {
-  std::ifstream in(filename, std::ios::binary);
-  if (!in) {
+  // The OS file system decodes the file as Go's does (a byte order mark is dropped).
+  std::optional<std::string> content = vfs::osvfs::fs().readFile(tspath::rootedFilePathFromNormalized(filename));
+  if (!content.has_value()) {
     error = "Could not read test file: " + filename;
     return false;
   }
-  std::ostringstream content;
-  content << in.rdbuf();
   test.filename = filename;
-  test.content = std::move(content).str();
+  test.content = std::move(*content);
   RawCompilerSettings settings = extractCompilerSettings(test.content);
   test.configurations = testutil::harnessutil::getFileBasedTestConfigurations(settings, compilerTestVaryBy(), error);
   return error.empty();

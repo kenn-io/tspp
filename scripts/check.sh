@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local gate: builds and tests every preset that must stay green, checks formatting,
-# and (with --full) runs the corpus oracles.
+# and (with --full) runs the corpus oracles and the conformance ratchet.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -35,6 +35,8 @@ if ((full)); then
   tools/oracle/run-config.sh
   # Every corpus test's program (from its config or its option directives), and every config under bench/.work.
   tools/oracle/run-program.sh
+  # tsgo's compiler and conformance tests: every configuration in tools/conformance/passing.txt must still pass.
+  tools/conformance/run.sh
   # Real-world trees, when bench/.work has them (see docs/research/rust-ports-and-cpp.md).
   if [[ -d bench/.work ]]; then
     trees=$(mktemp)

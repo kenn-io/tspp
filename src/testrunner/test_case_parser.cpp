@@ -125,7 +125,8 @@ TestCaseContent makeUnitsFromTest(std::string_view code, std::string_view fileNa
   // Content mappers are gated behind --runExternalCode, a command-line-only option. tspp runs no content mappers;
   // Go passes the option through when a test sets it, which only registers mappers.
   std::optional<core::CompilerOptions> existingOptions;
-  if (auto it = parsed.globalOptions.find("runexternalcode"); it != parsed.globalOptions.end() && it->second == "true") {
+  if (auto it = parsed.globalOptions.find("runexternalcode");
+      it != parsed.globalOptions.end() && it->second == "true") {
     existingOptions.emplace();
     existingOptions->runExternalCode = core::Tristate::True;
   }
@@ -139,9 +140,9 @@ TestCaseContent makeUnitsFromTest(std::string_view code, std::string_view fileNa
       tspath::PathKey path = configFS->caseSensitivity().pathKey(configFileName.asPath());
       auto tsConfigSourceFile = std::make_shared<tsoptions::TsConfigSourceFile>();
       tsConfigSourceFile->text = std::make_shared<const std::string>(data.content);
-      tsConfigSourceFile->sourceFile = parser::parseSourceFile(
-          ast::SourceFileParseOptions{.fileName = configFileName, .pathKey = path}, *tsConfigSourceFile->text,
-          core::ScriptKind::JSON);
+      tsConfigSourceFile->sourceFile =
+          parser::parseSourceFile(ast::SourceFileParseOptions{.fileName = configFileName, .pathKey = path},
+                                  *tsConfigSourceFile->text, core::ScriptKind::JSON);
       tspath::RootedDirectoryPath configDir = configFileName.directory();
       tsoptions::DefaultParseConfigHost host(*configFS);
       result.tsConfig = tsoptions::parseJsonSourceFileConfigFileContent(
@@ -238,8 +239,8 @@ RawCompilerSettings extractCompilerSettings(std::string_view content) {
   size_t start = 0;
   for (;;) {
     size_t newline = content.find('\n', start);
-    std::string_view line = content.substr(start, newline == std::string_view::npos ? std::string_view::npos
-                                                                                    : newline - start);
+    std::string_view line =
+        content.substr(start, newline == std::string_view::npos ? std::string_view::npos : newline - start);
     if (std::string_view name, value; matchOption(line, name, value)) {
       std::string trimmed(gostd::strings::trimSpace(value));
       if (trimmed.ends_with(';')) {

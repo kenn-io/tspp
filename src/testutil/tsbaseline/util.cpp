@@ -61,8 +61,8 @@ std::string replace(std::string_view text, const Replacements& replacements) {
 }  // namespace
 
 std::string removeTestPathPrefixes(std::string_view text, bool retainTrailingDirectorySeparator) {
-  return replace(text, retainTrailingDirectorySeparator ? testPathTrailingReplacerTrailingSeparator
-                                                        : testPathPrefixReplacer);
+  return replace(text,
+                 retainTrailingDirectorySeparator ? testPathTrailingReplacerTrailingSeparator : testPathPrefixReplacer);
 }
 
 bool isDefaultLibraryFile(std::string_view filePath) {
