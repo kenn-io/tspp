@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/cpuprofile.hpp"
 #include "core/stack.hpp"
 #include "testrunner/testrunner.hpp"
 #include "tspath/path.hpp"
@@ -152,6 +153,7 @@ int run(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  tspp::core::ScopedCpuProfile cpuProfile;
   int status = 0;
   // Parsing recurses as deep as the input nests; every worker gets a stack as large as Go's limit.
   tbb::global_control stack(tbb::global_control::thread_stack_size, tspp::core::goMaxStackSize);

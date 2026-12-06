@@ -11,6 +11,7 @@
 #include <tbb/global_control.h>
 
 #include "bundled/bundled.hpp"
+#include "core/cpuprofile.hpp"
 #include "core/stack.hpp"
 #include "driver/tsc.hpp"
 #include "gostd/utf8.hpp"
@@ -71,6 +72,7 @@ std::string formatDiagnostic(const tspp::ast::Diagnostic& diagnostic, const tspp
 }  // namespace
 
 int main(int argc, char** argv) {
+  tspp::core::ScopedCpuProfile cpuProfile;
   std::vector<std::string> args(argv + 1, argv + argc);
   std::string cwd(4096, '\0');
   if (::getcwd(cwd.data(), cwd.size()) == nullptr) {
