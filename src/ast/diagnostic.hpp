@@ -74,4 +74,7 @@ inline std::string stringifyArg(size_t n) { return std::to_string(n); }
 DiagnosticPtr newDiagnostic(SourceFile* file, core::TextRange loc, const diagnostics::Message& message,
                             std::vector<std::string> args = {});
 
+// Go NewCompilerDiagnostic: a diagnostic with no file or location.
+DiagnosticPtr newCompilerDiagnostic(const diagnostics::Message& message, std::vector<std::string> args = {});
+
 }  // namespace tspp::ast

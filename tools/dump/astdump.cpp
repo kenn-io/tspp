@@ -369,7 +369,7 @@ int dumpAst(std::string_view manifest, bool bind) {
     }
     std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     ast::SourceFileParseOptions opts;
-    opts.fileName = fields[0];
+    opts.fileName = tspath::RootedFilePath(fields[0]);
     opts.externalModuleIndicatorOptions.jsx = fields[2] == "1";
     opts.externalModuleIndicatorOptions.force = fields[3] == "1";
     std::fprintf(stdout, "# %s\n", fields[0].c_str());

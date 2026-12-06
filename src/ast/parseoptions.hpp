@@ -5,6 +5,8 @@
 
 #include <string>
 
+#include "tspath/path.hpp"
+
 namespace tspp::ast {
 
 struct ExternalModuleIndicatorOptions {
@@ -13,8 +15,8 @@ struct ExternalModuleIndicatorOptions {
 };
 
 struct SourceFileParseOptions {
-  std::string fileName;  // Go tspath.RootedFilePath
-  std::string pathKey;   // Go tspath.PathKey
+  tspath::RootedFilePath fileName;
+  tspath::PathKey pathKey;
   ExternalModuleIndicatorOptions externalModuleIndicatorOptions;
 };
 

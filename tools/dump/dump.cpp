@@ -9,6 +9,8 @@
 //                                                      in parallel; print files, bytes, nodes, arena bytes, seconds
 //   tspp-dump scan-tree <dir> [--threads N]           scan every TypeScript/JavaScript file under dir in parallel
 //                                                      and print files, bytes, tokens and seconds
+//   tspp-dump config <config-list>  run `tsc -p <config> --showConfig` on each listed config and print the
+//                                   diagnostics or the configuration (see tools/oracle/config/main.go)
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -36,8 +38,11 @@
 #include "binder/binder.hpp"
 #include "core/stack.hpp"
 #include "diagnostics/diagnostics.hpp"
+#include "driver/tsc.hpp"
 #include "parser/parser.hpp"
 #include "scanner/scanner.hpp"
+#include "vfs/cachedvfs/cachedvfs.hpp"
+#include "vfs/osvfs/os.hpp"
 
 namespace {
 
@@ -323,7 +328,7 @@ int parseTree(std::span<char*> args) {
       tbb::parallel_for_each(files.begin(), files.end(), [&totals, bind](const std::string& file) {
         MappedFile mapped(file);
         tspp::ast::SourceFileParseOptions opts;
-        opts.fileName = file;
+        opts.fileName = tspp::tspath::RootedFilePath(file);
         std::unique_ptr<tspp::ast::SourceFile> sourceFile =
             tspp::parser::parseSourceFile(opts, mapped.text(), scriptKindOf(file));
         if (bind) {
@@ -348,6 +353,55 @@ int parseTree(std::span<char*> args) {
 
 }  // namespace
 
+void printConfigDiagnostic(std::string& out, const std::string& prefix, const tspp::ast::Diagnostic& d) {
+  std::string file = d.file() == nullptr ? "-" : d.file()->fileName().asString();
+  out += "= " + prefix + " " + std::to_string(d.code()) + " " + escape(file) + " " + std::to_string(d.pos()) + " " +
+         std::to_string(d.end()) + " " + escape(d.toString()) + "\n";
+}
+
+int dumpConfigs(const char* listFile) {
+  std::string list;
+  if (!readFile(listFile, list)) {
+    std::fprintf(stderr, "tspp-dump: cannot read %s\n", listFile);
+    return 1;
+  }
+  std::string out;
+  for (std::string_view rest = list; !rest.empty();) {
+    size_t newline = rest.find('\n');
+    std::string config(rest.substr(0, newline));
+    rest.remove_prefix(newline == std::string_view::npos ? rest.size() : newline + 1);
+    if (config.empty()) {
+      continue;
+    }
+    // A fresh file system per config, as each tsc run has.
+    tspp::vfs::cachedvfs::CachedFS fs(tspp::vfs::osvfs::fs());
+    out += "# " + config + "\n";
+    std::string written;
+    tspp::driver::System sys{
+        .fs = fs,
+        .currentDirectory = tspp::tspath::rootedDirectoryPathFromAbsolute(tspp::tspath::getDirectoryPath(config)),
+        .reportDiagnostic =
+            [&](const tspp::ast::DiagnosticPtr& d) {
+              printConfigDiagnostic(out, "diag", *d);
+              for (const tspp::ast::DiagnosticPtr& related : d->relatedInformation()) {
+                printConfigDiagnostic(out, "diag>", *related);
+              }
+            },
+        .write = [&](std::string_view text) { written += text; },
+    };
+    std::vector<std::string> args = {"-p", config, "--showConfig"};
+    if (tspp::driver::tscCompilation(sys, args) == tspp::driver::ExitStatus::Success) {
+      out += written + "\n";
+    }
+    if (out.size() > (1 << 20)) {
+      std::fwrite(out.data(), 1, out.size(), stdout);
+      out.clear();
+    }
+  }
+  std::fwrite(out.data(), 1, out.size(), stdout);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   std::span<char*> args(argv, static_cast<size_t>(argc));
   if (args.size() >= 2 && std::string_view(args[1]) == "tokens") {
@@ -365,8 +419,13 @@ int main(int argc, char** argv) {
   if (args.size() == 3 && std::string_view(args[1]) == "bind") {
     return tspp::dump::dumpAst(args[2], true);
   }
+  if (args.size() == 3 && std::string_view(args[1]) == "config") {
+    int status = 0;
+    tspp::core::callWithStack(tspp::core::goMaxStackSize, [&] { status = dumpConfigs(args[2]); });
+    return status;
+  }
   std::fprintf(stderr,
                "usage: tspp-dump tokens [--trivia] [--rescan] <file>... | scan-tree <dir> [--threads N] | "
-               "ast <manifest> | bind <manifest> | parse-tree <dir> [--threads N] [--bind]\n");
+               "ast <manifest> | bind <manifest> | parse-tree <dir> [--threads N] [--bind] | config <config-list>\n");
   return 2;
 }

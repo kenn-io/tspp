@@ -8,7 +8,7 @@
 #include <string_view>
 
 #include "ast/kind.gen.hpp"
-#include "core/modulekind.gen.hpp"
+#include "core/options.gen.hpp"
 #include "core/text.hpp"
 
 namespace tspp::ast {

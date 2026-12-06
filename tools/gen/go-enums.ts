@@ -38,12 +38,6 @@ const files: FileSpec[] = [
     enums: [{ type: "Tristate", bitmask: false, prefix: "TS" }],
   },
   {
-    go: "tsc/internal/core/options_generated.go",
-    out: "src/core/modulekind.gen.hpp",
-    namespace: "tspp::core",
-    enums: [{ type: "ModuleKind", bitmask: false }],
-  },
-  {
     go: "tsc/internal/ast/nodeflags.go",
     out: "src/ast/nodeflags.gen.hpp",
     namespace: "tspp::ast",

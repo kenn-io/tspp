@@ -82,7 +82,7 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
   // The factory that created this file's nodes; it owns their memory.
   std::unique_ptr<NodeFactory> factory;
 
-  std::string_view fileName() const { return parseOptions.fileName; }
+  const tspath::RootedFilePath& fileName() const { return parseOptions.fileName; }
 
  private:
   core::ECMALineStarts ecmaLineMap_;

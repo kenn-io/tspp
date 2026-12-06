@@ -18,7 +18,7 @@
 #include "ast/tokenflags.hpp"
 #include "core/function_ref.hpp"
 #include "core/languagevariant.hpp"
-#include "core/scripttarget.hpp"
+#include "core/options.gen.hpp"
 #include "core/text.hpp"
 #include "diagnostics/diagnostics.hpp"
 #include "gostd/rune.hpp"

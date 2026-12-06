@@ -560,7 +560,43 @@ bool isImportMetaProperty(Node* node, std::string_view name) {
          node->asMetaProperty()->name()->text() == name;
 }
 
+bool isComputedNonLiteralName(Node* name) {
+  return isComputedPropertyName(name) && !isStringOrNumericLiteralLike(name->expression());
+}
+
 bool isQuestionToken(const Node* node) { return node != nullptr && node->kind == Kind::QuestionToken; }
+
+std::string getTextOfPropertyName(Node* name) {
+  std::string text;
+  tryGetTextOfPropertyName(name, text);
+  return text;
+}
+
+bool tryGetTextOfPropertyName(Node* name, std::string& text) {
+  switch (name->kind) {
+    case Kind::Identifier:
+    case Kind::PrivateIdentifier:
+    case Kind::StringLiteral:
+    case Kind::NumericLiteral:
+    case Kind::BigIntLiteral:
+    case Kind::NoSubstitutionTemplateLiteral:
+      text = name->text();
+      return true;
+    case Kind::ComputedPropertyName:
+      if (isStringOrNumericLiteralLike(name->expression())) {
+        text = name->expression()->text();
+        return true;
+      }
+      break;
+    case Kind::JsxNamespacedName:
+      text = std::string(name->asJsxNamespacedName()->namespace_->text()) + ":" + std::string(name->name()->text());
+      return true;
+    default:
+      break;
+  }
+  text.clear();
+  return false;
+}
 
 Node* getNodeAtPosition(SourceFile* file, int32_t position, bool includeJSDoc) {
   Node* current = file;
