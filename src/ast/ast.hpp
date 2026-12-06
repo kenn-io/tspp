@@ -28,6 +28,18 @@ bool visitNodeList(Visitor v, NodeList* nodeList);
 bool visitModifiers(Visitor v, ModifierList* modifiers);
 std::optional<core::ModuleKind> getResolutionModeOverride(Node* importAttributes);
 inline bool isDeclarationNode(Node* node) { return node->declarationData() != nullptr; }
+inline Symbol* nodeSymbol(Node* node) {
+  DeclarationBase* data = node->declarationData();
+  return data != nullptr ? data->symbol : nullptr;
+}
+inline Symbol* nodeLocalSymbol(Node* node) {
+  ExportableBase* data = node->exportableData();
+  return data != nullptr ? data->localSymbol : nullptr;
+}
+inline SymbolTable* nodeLocals(Node* node) {
+  LocalsContainerBase* data = node->localsContainerData();
+  return data != nullptr ? data->locals : nullptr;
+}
 inline bool isTypeOrJSTypeAliasDeclaration(const Node* node) {
   return node->kind == Kind::TypeAliasDeclaration || node->kind == Kind::JSTypeAliasDeclaration;
 }

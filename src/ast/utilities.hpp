@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "ast/ast_types.hpp"
+#include "ast/functionflags.gen.hpp"
 #include "ast/kind.gen.hpp"
 #include "ast/modifierflags.gen.hpp"
 #include "ast/nodeflags.gen.hpp"
@@ -274,6 +275,52 @@ bool isImplicitlyExportedJSDocDeclaration(Node* node);
 bool isPotentiallyExecutableNode(Node* node);
 bool isTypeDeclaration(Node* node);
 bool isAsyncFunction(Node* node);
+bool isLiteralExpression(const Node* node);
+bool isFunctionLikeDeclaration(const Node* node);
+bool isStatement(const Node* node);
+bool isFunctionBlock(const Node* node);
+Node* walkUpParenthesizedTypes(Node* node);
+
+enum class FindAncestorResult : uint8_t {
+  False = 0,
+  True = 1,
+  Quit = 2,
+};
+
+inline FindAncestorResult toFindAncestorResult(bool b) {
+  return b ? FindAncestorResult::True : FindAncestorResult::False;
+}
+
+Node* findAncestorOrQuit(Node* node, core::FunctionRef<FindAncestorResult(Node*)> callback);
+bool isNodeDescendantOf(const Node* node, const Node* ancestor);
+bool isVarConstLike(Node* node);
+bool isVarLet(Node* node);
+bool isModuleOrEnumDeclaration(const Node* node);
+bool isJsxTagName(const Node* node);
+bool isExpressionNode(Node* node);
+bool isInExpressionContext(Node* node);
+bool isPartOfTypeNode(Node* node);
+bool isJSDocLinkLike(const Node* node);
+bool isConstAssertion(Node* node);
+bool isConstTypeReference(Node* node);
+bool isGlobalSourceFile(const Node* node);
+Node* getDeclarationOfKind(const Symbol* symbol, Kind kind);
+Node* findConstructorDeclaration(Node* node);
+Node* getFirstIdentifier(Node* node);
+bool isThisInTypeQuery(Node* node);
+bool isVariableLike(const Node* node);
+bool isValidTypeOnlyAliasUseSite(Node* useSite);
+bool isRightSideOfQualifiedNameOrPropertyAccess(const Node* node);
+Node* getContainingFunction(Node* node);
+bool isWriteOnlyAccess(Node* node);
+bool isWriteAccess(Node* node);
+bool isBlockScope(const Node* node, const Node* parentNode);
+Node* getEnclosingBlockScopeContainer(Node* node);
+bool isAssertionExpression(const Node* node);
+bool isEffectiveExternalModule(const SourceFile* node, const core::CompilerOptions& compilerOptions);
+bool isPropertyAccessOrQualifiedName(const Node* node);
+bool isTypeOnlyImportDeclaration(Node* node);
+FunctionFlags getFunctionFlags(Node* node);
 bool isLocalsContainer(Node* node);
 std::string_view symbolName(Symbol* symbol);
 
