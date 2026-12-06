@@ -450,6 +450,216 @@ enum class Ternary : int8_t {
 };
 TSPP_BITMASK(Ternary)
 
+enum class TypeFacts : uint32_t {
+  None = 0,
+  TypeofEQString = 1U << 0,
+  TypeofEQNumber = 1U << 1,
+  TypeofEQBigInt = 1U << 2,
+  TypeofEQBoolean = 1U << 3,
+  TypeofEQSymbol = 1U << 4,
+  TypeofEQObject = 1U << 5,
+  TypeofEQFunction = 1U << 6,
+  TypeofEQHostObject = 1U << 7,
+  TypeofNEString = 1U << 8,
+  TypeofNENumber = 1U << 9,
+  TypeofNEBigInt = 1U << 10,
+  TypeofNEBoolean = 1U << 11,
+  TypeofNESymbol = 1U << 12,
+  TypeofNEObject = 1U << 13,
+  TypeofNEFunction = 1U << 14,
+  TypeofNEHostObject = 1U << 15,
+  EQUndefined = 1U << 16,
+  EQNull = 1U << 17,
+  EQUndefinedOrNull = 1U << 18,
+  NEUndefined = 1U << 19,
+  NENull = 1U << 20,
+  NEUndefinedOrNull = 1U << 21,
+  Truthy = 1U << 22,
+  Falsy = 1U << 23,
+  IsUndefined = 1U << 24,
+  IsNull = 1U << 25,
+  IsUndefinedOrNull = IsUndefined | IsNull,
+  All = (1U << 27) - 1,
+
+  BaseStringStrictFacts = TypeofEQString | TypeofNENumber | TypeofNEBigInt | TypeofNEBoolean | TypeofNESymbol |
+                          TypeofNEObject | TypeofNEFunction | TypeofNEHostObject | NEUndefined | NENull |
+                          NEUndefinedOrNull,
+  BaseStringFacts = BaseStringStrictFacts | EQUndefined | EQNull | EQUndefinedOrNull | Falsy,
+  StringStrictFacts = BaseStringStrictFacts | Truthy | Falsy,
+  StringFacts = BaseStringFacts | Truthy,
+  EmptyStringStrictFacts = BaseStringStrictFacts | Falsy,
+  EmptyStringFacts = BaseStringFacts,
+  NonEmptyStringStrictFacts = BaseStringStrictFacts | Truthy,
+  NonEmptyStringFacts = BaseStringFacts | Truthy,
+
+  BaseNumberStrictFacts = TypeofEQNumber | TypeofNEString | TypeofNEBigInt | TypeofNEBoolean | TypeofNESymbol |
+                          TypeofNEObject | TypeofNEFunction | TypeofNEHostObject | NEUndefined | NENull |
+                          NEUndefinedOrNull,
+  BaseNumberFacts = BaseNumberStrictFacts | EQUndefined | EQNull | EQUndefinedOrNull | Falsy,
+  NumberStrictFacts = BaseNumberStrictFacts | Truthy | Falsy,
+  NumberFacts = BaseNumberFacts | Truthy,
+  ZeroNumberStrictFacts = BaseNumberStrictFacts | Falsy,
+  ZeroNumberFacts = BaseNumberFacts,
+  NonZeroNumberStrictFacts = BaseNumberStrictFacts | Truthy,
+  NonZeroNumberFacts = BaseNumberFacts | Truthy,
+
+  BaseBigIntStrictFacts = TypeofEQBigInt | TypeofNEString | TypeofNENumber | TypeofNEBoolean | TypeofNESymbol |
+                          TypeofNEObject | TypeofNEFunction | TypeofNEHostObject | NEUndefined | NENull |
+                          NEUndefinedOrNull,
+  BaseBigIntFacts = BaseBigIntStrictFacts | EQUndefined | EQNull | EQUndefinedOrNull | Falsy,
+  BigIntStrictFacts = BaseBigIntStrictFacts | Truthy | Falsy,
+  BigIntFacts = BaseBigIntFacts | Truthy,
+  ZeroBigIntStrictFacts = BaseBigIntStrictFacts | Falsy,
+  ZeroBigIntFacts = BaseBigIntFacts,
+  NonZeroBigIntStrictFacts = BaseBigIntStrictFacts | Truthy,
+  NonZeroBigIntFacts = BaseBigIntFacts | Truthy,
+
+  BaseBooleanStrictFacts = TypeofEQBoolean | TypeofNEString | TypeofNENumber | TypeofNEBigInt | TypeofNESymbol |
+                           TypeofNEObject | TypeofNEFunction | TypeofNEHostObject | NEUndefined | NENull |
+                           NEUndefinedOrNull,
+  BaseBooleanFacts = BaseBooleanStrictFacts | EQUndefined | EQNull | EQUndefinedOrNull | Falsy,
+  BooleanStrictFacts = BaseBooleanStrictFacts | Truthy | Falsy,
+  BooleanFacts = BaseBooleanFacts | Truthy,
+  FalseStrictFacts = BaseBooleanStrictFacts | Falsy,
+  FalseFacts = BaseBooleanFacts,
+  TrueStrictFacts = BaseBooleanStrictFacts | Truthy,
+  TrueFacts = BaseBooleanFacts | Truthy,
+
+  SymbolStrictFacts = TypeofEQSymbol | TypeofNEString | TypeofNENumber | TypeofNEBigInt | TypeofNEBoolean |
+                      TypeofNEObject | TypeofNEFunction | TypeofNEHostObject | NEUndefined | NENull |
+                      NEUndefinedOrNull | Truthy,
+  SymbolFacts = SymbolStrictFacts | EQUndefined | EQNull | EQUndefinedOrNull | Falsy,
+  ObjectStrictFacts = TypeofEQObject | TypeofEQHostObject | TypeofNEString | TypeofNENumber | TypeofNEBigInt |
+                      TypeofNEBoolean | TypeofNESymbol | TypeofNEFunction | NEUndefined | NENull | NEUndefinedOrNull |
+                      Truthy,
+  ObjectFacts = ObjectStrictFacts | EQUndefined | EQNull | EQUndefinedOrNull | Falsy,
+  FunctionStrictFacts = TypeofEQFunction | TypeofEQHostObject | TypeofNEString | TypeofNENumber | TypeofNEBigInt |
+                        TypeofNEBoolean | TypeofNESymbol | TypeofNEObject | NEUndefined | NENull | NEUndefinedOrNull |
+                        Truthy,
+  FunctionFacts = FunctionStrictFacts | EQUndefined | EQNull | EQUndefinedOrNull | Falsy,
+  VoidFacts = TypeofNEString | TypeofNENumber | TypeofNEBigInt | TypeofNEBoolean | TypeofNESymbol | TypeofNEObject |
+              TypeofNEFunction | TypeofNEHostObject | EQUndefined | EQUndefinedOrNull | NENull | Falsy,
+  UndefinedFacts = VoidFacts | IsUndefined,
+  NullFacts = TypeofEQObject | TypeofNEString | TypeofNENumber | TypeofNEBigInt | TypeofNEBoolean | TypeofNESymbol |
+              TypeofNEFunction | TypeofNEHostObject | EQNull | EQUndefinedOrNull | NEUndefined | Falsy | IsNull,
+  EmptyObjectStrictFacts = All & ~(EQUndefined | EQNull | EQUndefinedOrNull | IsUndefinedOrNull),
+  EmptyObjectFacts = All & ~IsUndefinedOrNull,
+  UnknownFacts = All & ~IsUndefinedOrNull,
+  AllTypeofNE = TypeofNEString | TypeofNENumber | TypeofNEBigInt | TypeofNEBoolean | TypeofNESymbol | TypeofNEObject |
+                TypeofNEFunction | NEUndefined,
+  OrFactsMask = TypeofEQFunction | TypeofNEObject,
+  AndFactsMask = All & ~OrFactsMask,
+};
+TSPP_BITMASK(TypeFacts)
+
+enum class WideningKind : int32_t {
+  Normal = 0,
+  FunctionReturn = 1,
+  GeneratorNext = 2,
+  GeneratorYield = 3,
+};
+
+enum class AssignmentKind : int32_t {
+  None = 0,
+  Definite = 1,
+  Compound = 2,
+};
+
+enum class PredicateSemantics : uint32_t {
+  None = 0,
+  Always = 1U << 0,
+  Never = 1U << 1,
+  Sometimes = Always | Never,
+};
+TSPP_BITMASK(PredicateSemantics)
+
+enum class TypeSystemPropertyName : uint8_t {
+  Type = 0,
+  DeclaredType,
+  ResolvedTypeArguments,
+  ResolvedBaseTypes,
+  ResolvedBaseConstructorType,
+  ResolvedReturnType,
+  ResolvedBaseConstraint,
+  InitializerIsUndefined,
+  WriteType,
+  AliasTarget,
+};
+
+using TypeSystemEntity = std::variant<std::monostate, ast::Symbol*, Type*, Signature*, ast::Node*>;
+
+struct TypeResolution {
+  TypeSystemEntity target;
+  TypeSystemPropertyName propertyName = TypeSystemPropertyName::Type;
+  bool result = true;
+};
+
+enum class IntersectionState : uint32_t {
+  None = 0,
+  Source = 1U << 0,
+  Target = 1U << 1,
+};
+TSPP_BITMASK(IntersectionState)
+
+enum class RecursionFlags : uint32_t {
+  None = 0,
+  Source = 1U << 0,
+  Target = 1U << 1,
+  Both = Source | Target,
+};
+TSPP_BITMASK(RecursionFlags)
+
+enum class ExpandingFlags : uint8_t {
+  None = 0,
+  Source = 1U << 0,
+  Target = 1U << 1,
+  Both = Source | Target,
+};
+TSPP_BITMASK(ExpandingFlags)
+
+enum class RelationComparisonResult : uint32_t {
+  None = 0,
+  Succeeded = 1U << 0,
+  Failed = 1U << 1,
+  ReportsUnmeasurable = 1U << 3,
+  ReportsUnreliable = 1U << 4,
+  ComplexityOverflow = 1U << 5,
+  ReportsMask = ReportsUnmeasurable | ReportsUnreliable,
+  Overflow = ComplexityOverflow,
+};
+TSPP_BITMASK(RelationComparisonResult)
+
+struct Relation {
+  ankerl::unordered_dense::map<CacheHashKey, RelationComparisonResult, CacheHashKeyHash> results;
+
+  RelationComparisonResult get(CacheHashKey key) const {
+    auto it = results.find(key);
+    return it == results.end() ? RelationComparisonResult::None : it->second;
+  }
+  void set(CacheHashKey key, RelationComparisonResult result) { results[key] = result; }
+  size_t size() const { return results.size(); }
+};
+
+enum class CachedTypeKind : uint8_t {
+  Widened = 0,
+  LiteralUnionBaseType,
+  NonDistributedConditionalType,
+};
+
+struct CachedTypeKey {
+  CachedTypeKind kind = CachedTypeKind::Widened;
+  TypeId typeId = 0;
+
+  friend bool operator==(CachedTypeKey a, CachedTypeKey b) = default;
+};
+
+struct CachedTypeKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(CachedTypeKey k) const noexcept {
+    return ankerl::unordered_dense::hash<uint64_t>{}((uint64_t{static_cast<uint8_t>(k.kind)} << 32) | k.typeId);
+  }
+};
+
 enum class TypeKind : uint8_t {
   Intrinsic = 0,
   Literal,

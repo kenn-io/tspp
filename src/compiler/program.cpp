@@ -234,6 +234,13 @@ class ProgramCheckerHost final : public checker::CheckerHost {
   const core::CompilerOptions& options() const override { return program_.options(); }
   std::span<ast::SourceFile* const> sourceFiles() const override { return program_.getSourceFiles(); }
   void bindSourceFiles() override { program_.bindSourceFiles(); }
+  ast::SourceFileMetaData getSourceFileMetaData(const tspath::PathKey& path) const override {
+    return program_.getSourceFileMetaData(path);
+  }
+  core::ModuleKind getEmitModuleFormatOfFile(const ast::SourceFile* file) const override {
+    return ast::getEmitModuleFormatOfFileWorker(file->fileName(), program_.options(),
+                                                program_.getSourceFileMetaData(file->parseOptions.pathKey));
+  }
 
  private:
   Program& program_;

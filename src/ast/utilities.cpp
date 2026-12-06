@@ -1996,6 +1996,650 @@ bool isAsyncFunction(Node* node) {
   }
 }
 
+bool isLiteralExpression(const Node* node) { return isLiteralKind(node->kind); }
+
+bool isFunctionLikeDeclaration(const Node* node) {
+  return node != nullptr && isFunctionLikeDeclarationKind(node->kind);
+}
+
+namespace {
+
+bool isStatementKindButNotDeclarationKind(Kind kind) {
+  switch (kind) {
+    case Kind::BreakStatement:
+    case Kind::ContinueStatement:
+    case Kind::DebuggerStatement:
+    case Kind::DoStatement:
+    case Kind::ExpressionStatement:
+    case Kind::EmptyStatement:
+    case Kind::ForInStatement:
+    case Kind::ForOfStatement:
+    case Kind::ForStatement:
+    case Kind::IfStatement:
+    case Kind::LabeledStatement:
+    case Kind::ReturnStatement:
+    case Kind::SwitchStatement:
+    case Kind::ThrowStatement:
+    case Kind::TryStatement:
+    case Kind::VariableStatement:
+    case Kind::WhileStatement:
+    case Kind::WithStatement:
+    case Kind::NotEmittedStatement:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isBlockStatement(const Node* node) {
+  if (node->kind != Kind::Block) {
+    return false;
+  }
+  if (node->parent != nullptr &&
+      (node->parent->kind == Kind::TryStatement || node->parent->kind == Kind::CatchClause)) {
+    return false;
+  }
+  return !isFunctionBlock(node);
+}
+
+bool isPartOfTypeExpressionWithTypeArguments(Node* node) {
+  Node* parent = node->parent;
+  return isHeritageClause(parent) &&
+         (!isClassLike(parent->parent) || parent->asHeritageClause()->token == Kind::ImplementsKeyword);
+}
+
+bool isPartOfTypeNodeInParent(Node* node) {
+  Node* parent = node->parent;
+  if (parent->kind == Kind::TypeQuery) {
+    return false;
+  }
+  if (parent->kind == Kind::ImportType) {
+    return !parent->asImportTypeNode()->isTypeOf;
+  }
+  if (parent->kind >= FirstTypeNode && parent->kind <= LastTypeNode) {
+    return true;
+  }
+  switch (parent->kind) {
+    case Kind::ExpressionWithTypeArguments:
+      return isPartOfTypeExpressionWithTypeArguments(parent);
+    case Kind::TypeParameter:
+      return node == parent->asTypeParameterDeclaration()->constraint;
+    case Kind::VariableDeclaration:
+    case Kind::Parameter:
+    case Kind::PropertyDeclaration:
+    case Kind::PropertySignature:
+    case Kind::FunctionDeclaration:
+    case Kind::FunctionExpression:
+    case Kind::ArrowFunction:
+    case Kind::Constructor:
+    case Kind::MethodDeclaration:
+    case Kind::MethodSignature:
+    case Kind::GetAccessor:
+    case Kind::SetAccessor:
+    case Kind::CallSignature:
+    case Kind::ConstructSignature:
+    case Kind::IndexSignature:
+    case Kind::TypeAssertionExpression:
+      return node == parent->type();
+    case Kind::CallExpression:
+    case Kind::NewExpression:
+    case Kind::TaggedTemplateExpression:
+      return std::ranges::find(parent->typeArguments(), node) != parent->typeArguments().end();
+    default:
+      return false;
+  }
+}
+
+bool isIdentifierInNonEmittingHeritageClause(Node* node) {
+  if (!isIdentifier(node)) {
+    return false;
+  }
+  Node* parent = node->parent;
+  while (isPropertyAccessExpression(parent) || isExpressionWithTypeArguments(parent)) {
+    parent = parent->parent;
+  }
+  return isHeritageClause(parent) &&
+         (parent->asHeritageClause()->token == Kind::ImplementsKeyword || isInterfaceDeclaration(parent->parent));
+}
+
+bool isPartOfPossiblyValidTypeOrAbstractComputedPropertyName(Node* node) {
+  while (node->kind == Kind::Identifier || node->kind == Kind::PropertyAccessExpression) {
+    node = node->parent;
+  }
+  if (node->kind != Kind::ComputedPropertyName) {
+    return false;
+  }
+  if (hasSyntacticModifier(node->parent, ModifierFlags::Abstract)) {
+    return true;
+  }
+  return node->parent->parent->kind == Kind::InterfaceDeclaration || node->parent->parent->kind == Kind::TypeLiteral;
+}
+
+bool isShorthandPropertyNameUseSite(Node* useSite) {
+  return isIdentifier(useSite) && isShorthandPropertyAssignment(useSite->parent) &&
+         useSite->parent->asShorthandPropertyAssignment()->name() == useSite;
+}
+
+}  // namespace
+
+bool isStatement(const Node* node) {
+  Kind kind = node->kind;
+  return isStatementKindButNotDeclarationKind(kind) || isDeclarationStatementKind(kind) || isBlockStatement(node);
+}
+
+bool isFunctionBlock(const Node* node) {
+  return node != nullptr && node->kind == Kind::Block && node->parent != nullptr && isFunctionLike(node->parent);
+}
+
+Node* walkUpParenthesizedTypes(Node* node) {
+  while (node != nullptr && node->kind == Kind::ParenthesizedType) {
+    node = node->parent;
+  }
+  return node;
+}
+
+Node* findAncestorOrQuit(Node* node, core::FunctionRef<FindAncestorResult(Node*)> callback) {
+  while (node != nullptr) {
+    switch (callback(node)) {
+      case FindAncestorResult::Quit:
+        return nullptr;
+      case FindAncestorResult::True:
+        return node;
+      case FindAncestorResult::False:
+        break;
+    }
+    node = node->parent;
+  }
+  return nullptr;
+}
+
+bool isNodeDescendantOf(const Node* node, const Node* ancestor) {
+  while (node != nullptr) {
+    if (node == ancestor) {
+      return true;
+    }
+    node = node->parent;
+  }
+  return false;
+}
+
+bool isVarConstLike(Node* node) {
+  switch (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) {
+    case NodeFlags::Const:
+    case NodeFlags::Using:
+    case NodeFlags::AwaitUsing:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isVarLet(Node* node) { return (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) == NodeFlags::Let; }
+
+bool isModuleOrEnumDeclaration(const Node* node) {
+  return node->kind == Kind::ModuleDeclaration || node->kind == Kind::EnumDeclaration;
+}
+
+bool isJsxTagName(const Node* node) {
+  const Node* parent = node->parent;
+  switch (parent->kind) {
+    case Kind::JsxOpeningElement:
+    case Kind::JsxClosingElement:
+    case Kind::JsxSelfClosingElement:
+      return const_cast<Node*>(parent)->tagName() == node;
+    default:
+      return false;
+  }
+}
+
+bool isExpressionNode(Node* node) {
+  switch (node->kind) {
+    case Kind::SuperKeyword:
+    case Kind::NullKeyword:
+    case Kind::TrueKeyword:
+    case Kind::FalseKeyword:
+    case Kind::RegularExpressionLiteral:
+    case Kind::ArrayLiteralExpression:
+    case Kind::ObjectLiteralExpression:
+    case Kind::PropertyAccessExpression:
+    case Kind::ElementAccessExpression:
+    case Kind::CallExpression:
+    case Kind::NewExpression:
+    case Kind::TaggedTemplateExpression:
+    case Kind::AsExpression:
+    case Kind::TypeAssertionExpression:
+    case Kind::SatisfiesExpression:
+    case Kind::NonNullExpression:
+    case Kind::ParenthesizedExpression:
+    case Kind::FunctionExpression:
+    case Kind::ClassExpression:
+    case Kind::ArrowFunction:
+    case Kind::VoidExpression:
+    case Kind::DeleteExpression:
+    case Kind::TypeOfExpression:
+    case Kind::PrefixUnaryExpression:
+    case Kind::PostfixUnaryExpression:
+    case Kind::BinaryExpression:
+    case Kind::ConditionalExpression:
+    case Kind::SpreadElement:
+    case Kind::TemplateExpression:
+    case Kind::OmittedExpression:
+    case Kind::JsxElement:
+    case Kind::JsxSelfClosingElement:
+    case Kind::JsxFragment:
+    case Kind::YieldExpression:
+    case Kind::AwaitExpression:
+      return true;
+    case Kind::MetaProperty:
+      return !isImportCall(node->parent) || node->parent->expression() != node;
+    case Kind::ExpressionWithTypeArguments:
+      return !isHeritageClause(node->parent);
+    case Kind::QualifiedName:
+      while (node->parent->kind == Kind::QualifiedName) {
+        node = node->parent;
+      }
+      return isTypeQueryNode(node->parent) || isJSDocLinkLike(node->parent) || isJSDocNameReference(node->parent) ||
+             isJsxTagName(node);
+    case Kind::PrivateIdentifier:
+      return isBinaryExpression(node->parent) && node->parent->asBinaryExpression()->left == node &&
+             node->parent->asBinaryExpression()->operatorToken->kind == Kind::InKeyword;
+    case Kind::Identifier:
+      if (isTypeQueryNode(node->parent) || isJSDocLinkLike(node->parent) || isJSDocNameReference(node->parent) ||
+          isJsxTagName(node)) {
+        return true;
+      }
+      [[fallthrough]];
+    case Kind::NumericLiteral:
+    case Kind::BigIntLiteral:
+    case Kind::StringLiteral:
+    case Kind::NoSubstitutionTemplateLiteral:
+    case Kind::ThisKeyword:
+      return isInExpressionContext(node);
+    default:
+      return false;
+  }
+}
+
+bool isInExpressionContext(Node* node) {
+  Node* parent = node->parent;
+  switch (parent->kind) {
+    case Kind::VariableDeclaration:
+    case Kind::Parameter:
+    case Kind::PropertyDeclaration:
+    case Kind::PropertySignature:
+    case Kind::EnumMember:
+    case Kind::PropertyAssignment:
+    case Kind::BindingElement:
+      return parent->initializer() == node;
+    case Kind::ExpressionStatement:
+    case Kind::IfStatement:
+    case Kind::DoStatement:
+    case Kind::WhileStatement:
+    case Kind::ReturnStatement:
+    case Kind::WithStatement:
+    case Kind::SwitchStatement:
+    case Kind::CaseClause:
+    case Kind::DefaultClause:
+    case Kind::ThrowStatement:
+    case Kind::TypeAssertionExpression:
+    case Kind::AsExpression:
+    case Kind::TemplateSpan:
+    case Kind::ComputedPropertyName:
+    case Kind::SatisfiesExpression:
+      return parent->expression() == node;
+    case Kind::ForStatement: {
+      ForStatement* s = parent->asForStatement();
+      return (s->initializer == node && s->initializer->kind != Kind::VariableDeclarationList) ||
+             s->condition == node || s->incrementor == node;
+    }
+    case Kind::ForInStatement:
+    case Kind::ForOfStatement: {
+      ForInOrOfStatement* s = parent->asForInOrOfStatement();
+      return (s->initializer == node && s->initializer->kind != Kind::VariableDeclarationList) || s->expression == node;
+    }
+    case Kind::Decorator:
+    case Kind::JsxExpression:
+    case Kind::JsxSpreadAttribute:
+    case Kind::SpreadAssignment:
+      return true;
+    case Kind::ExpressionWithTypeArguments:
+      return parent->expression() == node && !isPartOfTypeNode(parent);
+    case Kind::ShorthandPropertyAssignment:
+      return parent->asShorthandPropertyAssignment()->objectAssignmentInitializer == node;
+    case Kind::FunctionExpression:
+    case Kind::ClassExpression:
+      return parent->name() != node;
+    default:
+      return isExpressionNode(parent);
+  }
+}
+
+bool isPartOfTypeNode(Node* node) {
+  Kind kind = node->kind;
+  if (kind >= FirstTypeNode && kind <= LastTypeNode) {
+    return true;
+  }
+  switch (node->kind) {
+    case Kind::AnyKeyword:
+    case Kind::UnknownKeyword:
+    case Kind::NumberKeyword:
+    case Kind::BigIntKeyword:
+    case Kind::StringKeyword:
+    case Kind::BooleanKeyword:
+    case Kind::SymbolKeyword:
+    case Kind::ObjectKeyword:
+    case Kind::UndefinedKeyword:
+    case Kind::NullKeyword:
+    case Kind::NeverKeyword:
+      return true;
+    case Kind::VoidKeyword:
+      return node->parent->kind != Kind::VoidExpression;
+    case Kind::ExpressionWithTypeArguments:
+      return isPartOfTypeExpressionWithTypeArguments(node);
+    case Kind::TypeParameter:
+      return node->parent->kind == Kind::MappedType || node->parent->kind == Kind::InferType;
+    case Kind::Identifier: {
+      Node* parent = node->parent;
+      if (isQualifiedName(parent) && parent->asQualifiedName()->right == node) {
+        return isPartOfTypeNodeInParent(parent);
+      }
+      if (isPropertyAccessExpression(parent) && parent->asPropertyAccessExpression()->name() == node) {
+        return isPartOfTypeNodeInParent(parent);
+      }
+      return isPartOfTypeNodeInParent(node);
+    }
+    case Kind::QualifiedName:
+    case Kind::PropertyAccessExpression:
+    case Kind::ThisKeyword:
+      return isPartOfTypeNodeInParent(node);
+    default:
+      return false;
+  }
+}
+
+bool isJSDocLinkLike(const Node* node) {
+  return node->kind == Kind::JSDocLink || node->kind == Kind::JSDocLinkCode || node->kind == Kind::JSDocLinkPlain;
+}
+
+bool isConstAssertion(Node* node) {
+  switch (node->kind) {
+    case Kind::AsExpression:
+    case Kind::TypeAssertionExpression:
+      return isConstTypeReference(node->type());
+    default:
+      return false;
+  }
+}
+
+bool isConstTypeReference(Node* node) {
+  return isTypeReferenceNode(node) && node->typeArguments().empty() &&
+         isIdentifier(node->asTypeReferenceNode()->typeName) &&
+         node->asTypeReferenceNode()->typeName->text() == "const";
+}
+
+bool isGlobalSourceFile(const Node* node) {
+  return node->kind == Kind::SourceFile && !isExternalOrCommonJSModule(node->asSourceFile());
+}
+
+Node* getDeclarationOfKind(const Symbol* symbol, Kind kind) {
+  for (Node* declaration : symbol->declarations()) {
+    if (declaration->kind == kind) {
+      return declaration;
+    }
+  }
+  return nullptr;
+}
+
+Node* findConstructorDeclaration(Node* node) {
+  for (Node* member : node->members()) {
+    if (isConstructorDeclaration(member) && nodeIsPresent(member->body())) {
+      return member;
+    }
+  }
+  return nullptr;
+}
+
+Node* getFirstIdentifier(Node* node) {
+  switch (node->kind) {
+    case Kind::Identifier:
+      return node;
+    case Kind::QualifiedName:
+      return getFirstIdentifier(node->asQualifiedName()->left);
+    case Kind::PropertyAccessExpression:
+      return getFirstIdentifier(node->asPropertyAccessExpression()->expression);
+    default:
+      core::fatal("Unhandled case in getFirstIdentifier");
+  }
+}
+
+bool isThisInTypeQuery(Node* node) {
+  if (!isThisIdentifier(node)) {
+    return false;
+  }
+  while (isQualifiedName(node->parent) && node->parent->asQualifiedName()->left == node) {
+    node = node->parent;
+  }
+  return node->parent->kind == Kind::TypeQuery;
+}
+
+bool isVariableLike(const Node* node) {
+  switch (node->kind) {
+    case Kind::BindingElement:
+    case Kind::EnumMember:
+    case Kind::Parameter:
+    case Kind::PropertyAssignment:
+    case Kind::PropertyDeclaration:
+    case Kind::PropertySignature:
+    case Kind::ShorthandPropertyAssignment:
+    case Kind::VariableDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isValidTypeOnlyAliasUseSite(Node* useSite) {
+  return core::hasFlag(useSite->flags, NodeFlags::Ambient | NodeFlags::JSDoc) || isPartOfTypeQuery(useSite) ||
+         isIdentifierInNonEmittingHeritageClause(useSite) ||
+         isPartOfPossiblyValidTypeOrAbstractComputedPropertyName(useSite) ||
+         !(isExpressionNode(useSite) || isShorthandPropertyNameUseSite(useSite));
+}
+
+bool isRightSideOfQualifiedNameOrPropertyAccess(const Node* node) {
+  const Node* parent = node->parent;
+  switch (parent->kind) {
+    case Kind::QualifiedName:
+      return parent->asQualifiedName()->right == node;
+    case Kind::PropertyAccessExpression:
+      return parent->asPropertyAccessExpression()->name() == node;
+    case Kind::MetaProperty:
+      return parent->asMetaProperty()->name() == node;
+    default:
+      return false;
+  }
+}
+
+Node* getContainingFunction(Node* node) {
+  return findAncestor(node->parent, [](Node* n) { return isFunctionLike(n); });
+}
+
+namespace {
+
+enum class AccessKind : int32_t {
+  Read = 0,
+  Write = 1,
+  ReadWrite = 2,
+};
+
+AccessKind reverseAccessKind(AccessKind a) {
+  switch (a) {
+    case AccessKind::Read:
+      return AccessKind::Write;
+    case AccessKind::Write:
+      return AccessKind::Read;
+    case AccessKind::ReadWrite:
+      return AccessKind::ReadWrite;
+  }
+  core::fatal("Unhandled case in reverseAccessKind");
+}
+
+AccessKind accessKind(Node* node) {
+  Node* parent = node->parent;
+  if (parent == nullptr) {
+    return AccessKind::Read;
+  }
+  switch (parent->kind) {
+    case Kind::ParenthesizedExpression:
+      return accessKind(parent);
+    case Kind::PrefixUnaryExpression: {
+      Kind op = parent->asPrefixUnaryExpression()->operator_;
+      if (op == Kind::PlusPlusToken || op == Kind::MinusMinusToken) {
+        return AccessKind::ReadWrite;
+      }
+      return AccessKind::Read;
+    }
+    case Kind::PostfixUnaryExpression: {
+      Kind op = parent->asPostfixUnaryExpression()->operator_;
+      if (op == Kind::PlusPlusToken || op == Kind::MinusMinusToken) {
+        return AccessKind::ReadWrite;
+      }
+      return AccessKind::Read;
+    }
+    case Kind::BinaryExpression: {
+      BinaryExpression* bin = parent->asBinaryExpression();
+      if (bin->left == node && isAssignmentOperator(bin->operatorToken->kind)) {
+        return bin->operatorToken->kind == Kind::EqualsToken ? AccessKind::Write : AccessKind::ReadWrite;
+      }
+      return AccessKind::Read;
+    }
+    case Kind::PropertyAccessExpression:
+      if (parent->asPropertyAccessExpression()->name() != node) {
+        return AccessKind::Read;
+      }
+      return accessKind(parent);
+    case Kind::PropertyAssignment: {
+      AccessKind parentAccess = accessKind(parent->parent);
+      if (node == parent->asPropertyAssignment()->name()) {
+        return reverseAccessKind(parentAccess);
+      }
+      return parentAccess;
+    }
+    case Kind::ShorthandPropertyAssignment:
+      if (node == parent->asShorthandPropertyAssignment()->objectAssignmentInitializer) {
+        return AccessKind::Read;
+      }
+      return accessKind(parent->parent);
+    case Kind::ArrayLiteralExpression:
+      return accessKind(parent);
+    case Kind::ForInStatement:
+    case Kind::ForOfStatement:
+      if (node == parent->asForInOrOfStatement()->initializer) {
+        return AccessKind::Write;
+      }
+      return AccessKind::Read;
+    default:
+      return AccessKind::Read;
+  }
+}
+
+bool isCommonJSContainingModuleKind(core::ModuleKind kind) {
+  return kind == core::ModuleKind::CommonJS || (core::ModuleKind::Node16 <= kind && kind <= core::ModuleKind::NodeNext);
+}
+
+}  // namespace
+
+bool isWriteOnlyAccess(Node* node) { return accessKind(node) == AccessKind::Write; }
+
+bool isWriteAccess(Node* node) { return accessKind(node) != AccessKind::Read; }
+
+bool isBlockScope(const Node* node, const Node* parentNode) {
+  switch (node->kind) {
+    case Kind::SourceFile:
+    case Kind::CaseBlock:
+    case Kind::CatchClause:
+    case Kind::ModuleDeclaration:
+    case Kind::ForStatement:
+    case Kind::ForInStatement:
+    case Kind::ForOfStatement:
+    case Kind::Constructor:
+    case Kind::MethodDeclaration:
+    case Kind::GetAccessor:
+    case Kind::SetAccessor:
+    case Kind::FunctionDeclaration:
+    case Kind::FunctionExpression:
+    case Kind::ArrowFunction:
+    case Kind::PropertyDeclaration:
+    case Kind::ClassStaticBlockDeclaration:
+      return true;
+    case Kind::Block:
+      return !isFunctionLikeOrClassStaticBlockDeclaration(parentNode);
+    default:
+      return false;
+  }
+}
+
+Node* getEnclosingBlockScopeContainer(Node* node) {
+  return findAncestor(node->parent, [](Node* current) { return isBlockScope(current, current->parent); });
+}
+
+bool isAssertionExpression(const Node* node) {
+  return node->kind == Kind::TypeAssertionExpression || node->kind == Kind::AsExpression;
+}
+
+bool isEffectiveExternalModule(const SourceFile* node, const core::CompilerOptions& compilerOptions) {
+  return isExternalModule(node) || (isCommonJSContainingModuleKind(core::getEmitModuleKind(compilerOptions)) &&
+                                    node->commonJSModuleIndicator != nullptr);
+}
+
+bool isPropertyAccessOrQualifiedName(const Node* node) {
+  return node->kind == Kind::PropertyAccessExpression || node->kind == Kind::QualifiedName;
+}
+
+bool isTypeOnlyImportDeclaration(Node* node) {
+  switch (node->kind) {
+    case Kind::ImportSpecifier:
+      return node->isTypeOnly() || node->parent->parent->isTypeOnly();
+    case Kind::NamespaceImport:
+      return node->parent->isTypeOnly();
+    case Kind::ImportClause:
+    case Kind::ImportEqualsDeclaration:
+      return node->isTypeOnly();
+    default:
+      return false;
+  }
+}
+
+FunctionFlags getFunctionFlags(Node* node) {
+  if (node == nullptr) {
+    return FunctionFlags::Invalid;
+  }
+  BodyBase* data = node->bodyData();
+  if (data == nullptr) {
+    return FunctionFlags::Invalid;
+  }
+  FunctionFlags flags = FunctionFlags::Normal;
+  switch (node->kind) {
+    case Kind::FunctionDeclaration:
+    case Kind::FunctionExpression:
+    case Kind::MethodDeclaration:
+      if (data->asteriskToken != nullptr) {
+        flags |= FunctionFlags::Generator;
+      }
+      [[fallthrough]];
+    case Kind::ArrowFunction:
+      if (hasSyntacticModifier(node, ModifierFlags::Async)) {
+        flags |= FunctionFlags::Async;
+      }
+      break;
+    default:
+      break;
+  }
+  if (data->body == nullptr) {
+    flags |= FunctionFlags::Invalid;
+  }
+  return flags;
+}
+
 // ast.go
 bool isLocalsContainer(Node* node) { return node->localsContainerData() != nullptr; }
 

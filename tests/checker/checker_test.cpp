@@ -178,10 +178,134 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
             (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
 
   // A file containing an unported statement records it so the conformance runner never treats it as passing.
-  auto unported = compileFiles({{"/.src/v.ts", "const x = 1;\n"}}, {}, nullptr, nullptr,
+  auto unported = compileFiles({{"/.src/v.ts", "class C {}\n"}}, {}, nullptr, nullptr,
                                tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
-  EXPECT_EQ(unported->unported, (std::vector<std::string>{"checkVariableStatement"}));
+  EXPECT_EQ(unported->unported, (std::vector<std::string>{"checkClassDeclaration"}));
+}
+
+TEST(Checker, ResolvesNamesWithSpellingSuggestionsLibHintsAndBlockScopeTDZ) {
+  auto result = compileFiles({{"/.src/names.ts",
+                               "const counter = 1;\n"
+                               "const typo = countre;\n"
+                               "const missing = completelyUnknownName;\n"
+                               "const before = later;\n"
+                               "const later = 1;\n"
+                               "const val = 1;\n"
+                               "let badType: val;\n"}},
+                             {}, nullptr, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_TRUE(result->unported.empty());
+  EXPECT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{
+                "/.src/names.ts:2552:Cannot find name 'countre'. Did you mean 'counter'?",
+                "/.src/names.ts:2304:Cannot find name 'completelyUnknownName'.",
+                "/.src/names.ts:2448:Block-scoped variable 'later' used before its declaration.",
+                "/.src/names.ts:2454:Variable 'later' is used before being assigned.",
+                "/.src/names.ts:2749:'val' refers to a value, but is being used as a type here. Did you mean 'typeof "
+                "val'?",
+            }));
+  ASSERT_EQ(result->diagnostics.size(), 5U);
+  EXPECT_EQ(result->diagnostics[0]->relatedInformation().size(), 1U);
+  EXPECT_EQ(result->diagnostics[2]->relatedInformation().size(), 1U);
+
+  // Missing ES2015 global suggests updating --lib when lib is ES5.
+  TestConfiguration es5LibCfg = {{"lib", "es5"}};
+  auto libHint = compileFiles({{"/.src/lib.ts", "const m = Map;\n"}}, {}, &es5LibCfg, nullptr,
+                              tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(libHint->error, "");
+  EXPECT_TRUE(libHint->unported.empty());
+  EXPECT_EQ(formatDiagnostics(*libHint),
+            (std::vector<std::string>{
+                "/.src/lib.ts:2583:Cannot find name 'Map'. Do you need to change your target library? Try changing "
+                "the 'lib' compiler option to 'es2015' or later.",
+            }));
+}
+
+TEST(Checker, ChecksVariableDeclarationsModifiersAndRedeclaration) {
+  auto result = compileFiles({{"/.src/vars.ts",
+                               "const uninit;\n"
+                               "declare const amb: number = 1;\n"
+                               "let n: number = \"bad\";\n"
+                               "var r: number = 1;\n"
+                               "var r: string = \"a\";\n"
+                               "const c = 1;\n"
+                               "c = 2;\n"}},
+                             {}, nullptr, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_TRUE(result->unported.empty());
+  EXPECT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{
+                "/.src/vars.ts:1155:'const' declarations must be initialized.",
+                "/.src/vars.ts:7005:Variable 'uninit' implicitly has an 'any' type.",
+                "/.src/vars.ts:1039:Initializers are not allowed in ambient contexts.",
+                "/.src/vars.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/vars.ts:2403:Subsequent variable declarations must have the same type.  Variable 'r' must be "
+                "of type 'number', but here has type 'string'.",
+                "/.src/vars.ts:2588:Cannot assign to 'c' because it is a constant.",
+            }));
+  ASSERT_EQ(result->diagnostics.size(), 6U);
+  EXPECT_EQ(result->diagnostics[4]->relatedInformation().size(), 1U);
+}
+
+TEST(Checker, ChecksDefiniteAssignmentImplicitAnyAndUnionNarrowing) {
+  TestConfiguration strictCfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/flow.ts",
+                               "let uninit: number;\n"
+                               "let readUninit = uninit + 1;\n"
+                               "let init: number;\n"
+                               "init = 1;\n"
+                               "let readInit = init + 1;\n"
+                               "let evolving;\n"
+                               "evolving = 123;\n"
+                               "let badEvolving: string = evolving;\n"
+                               "let narrow: string | number;\n"
+                               "narrow = 42;\n"
+                               "let asNum: number = narrow;\n"}},
+                             {}, &strictCfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_TRUE(result->unported.empty());
+  EXPECT_EQ(formatDiagnostics(*result), (std::vector<std::string>{
+                                            "/.src/flow.ts:2454:Variable 'uninit' is used before being assigned.",
+                                            "/.src/flow.ts:2322:Type 'number' is not assignable to type 'string'.",
+                                        }));
+}
+
+TEST(Checker, ChecksOperatorsLiteralsAndUnionErrorMessages) {
+  TestConfiguration strictCfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/ops.ts",
+                               "declare let u: \"a\" | \"b\" | number;\n"
+                               "let plusUnion = u + 100;\n"
+                               "let litTypo: \"hello\" | \"world\" = \"helo\";\n"
+                               "let num: number = 1;\n"
+                               "let badEq = num === \"a\";\n"
+                               "let str: string = \"a\";\n"
+                               "let badSub = str - 1;\n"
+                               "let bitBool = true & false;\n"
+                               "let v: void = undefined;\n"
+                               "let badVoid = !v;\n"
+                               "let nanCmp = num === NaN;\n"
+                               "let escaped: \"a\\\"b\\nc\" = \"x\";\n"}},
+                             {}, &strictCfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_TRUE(result->unported.empty());
+  EXPECT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{
+                "/.src/ops.ts:2365:Operator '+' cannot be applied to types 'string | number' and 'number'.",
+                "/.src/ops.ts:2820:Type '\"helo\"' is not assignable to type '\"hello\" | \"world\"'. Did you mean "
+                "'\"hello\"'?",
+                "/.src/ops.ts:2367:This comparison appears to be unintentional because the types 'number' and "
+                "'string' have no overlap.",
+                "/.src/ops.ts:2362:The left-hand side of an arithmetic operation must be of type 'any', 'number', "
+                "'bigint' or an enum type.",
+                "/.src/ops.ts:2447:The '&' operator is not allowed for boolean types. Consider using '&&' instead.",
+                "/.src/ops.ts:1345:An expression of type 'void' cannot be tested for truthiness.",
+                "/.src/ops.ts:2845:This condition will always return 'false'.",
+                "/.src/ops.ts:2322:Type '\"x\"' is not assignable to type '\"a\\\"b\\nc\"'.",
+            }));
+  ASSERT_EQ(result->diagnostics.size(), 8U);
+  ASSERT_EQ(result->diagnostics[6]->relatedInformation().size(), 1U);
+  EXPECT_EQ(result->diagnostics[6]->relatedInformation()[0]->toString(), "Did you mean 'Number.isNaN(num)'?");
 }
 
 }  // namespace
