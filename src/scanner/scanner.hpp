@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-#include "ast/ast.hpp"
+#include "ast/ast_types.hpp"
 #include "ast/kind.gen.hpp"
 #include "ast/tokenflags.hpp"
 #include "core/languagevariant.hpp"

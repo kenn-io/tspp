@@ -1,0 +1,69 @@
+#pragma once
+
+// Port of the Diagnostic type in tsc/internal/ast/diagnostic.go. Diagnostics are shared: one can sit in a file's
+// list, a message chain and a related-information list at once, as Go's *Diagnostic does, so they are held by
+// shared_ptr. They are rare enough that the reference counts cost nothing measurable.
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "core/text.hpp"
+#include "diagnostics/diagnostics.hpp"
+
+namespace tspp::ast {
+
+struct SourceFile;
+class Diagnostic;
+using DiagnosticPtr = std::shared_ptr<Diagnostic>;
+
+class Diagnostic {
+ public:
+  Diagnostic(SourceFile* file, core::TextRange loc, const diagnostics::Message& message, std::vector<std::string> args);
+
+  SourceFile* file() const { return file_; }
+  int32_t pos() const { return loc_.pos(); }
+  int32_t end() const { return loc_.end(); }
+  int32_t len() const { return loc_.len(); }
+  core::TextRange loc() const { return loc_; }
+  int32_t code() const { return code_; }
+  diagnostics::Category category() const { return category_; }
+  const diagnostics::Message* message() const { return message_; }
+  std::string_view messageKey() const { return messageKey_; }
+  std::span<const std::string> messageArgs() const { return messageArgs_; }
+  std::span<const DiagnosticPtr> messageChain() const { return messageChain_; }
+  std::span<const DiagnosticPtr> relatedInformation() const { return relatedInformation_; }
+  bool reportsUnnecessary() const { return reportsUnnecessary_; }
+  bool reportsDeprecated() const { return reportsDeprecated_; }
+
+  void setFile(SourceFile* file) { file_ = file; }
+  void setLocation(core::TextRange loc) { loc_ = loc; }
+  void setCategory(diagnostics::Category category) { category_ = category; }
+  Diagnostic& setMessageChain(std::vector<DiagnosticPtr> messageChain);
+  Diagnostic& addMessageChain(DiagnosticPtr messageChain);
+  Diagnostic& setRelatedInfo(std::vector<DiagnosticPtr> relatedInformation);
+  Diagnostic& addRelatedInfo(DiagnosticPtr relatedInformation);
+
+  // The formatted message (Go's String, in the default locale).
+  std::string toString() const;
+
+ private:
+  SourceFile* file_;
+  core::TextRange loc_;
+  int32_t code_;
+  diagnostics::Category category_;
+  const diagnostics::Message* message_;
+  std::string_view messageKey_;
+  std::vector<std::string> messageArgs_;
+  std::vector<DiagnosticPtr> messageChain_;
+  std::vector<DiagnosticPtr> relatedInformation_;
+  bool reportsUnnecessary_;
+  bool reportsDeprecated_;
+};
+
+DiagnosticPtr newDiagnostic(SourceFile* file, core::TextRange loc, const diagnostics::Message& message,
+                            std::vector<std::string> args = {});
+
+}  // namespace tspp::ast
