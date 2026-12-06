@@ -89,6 +89,7 @@ class Relater {
   Ternary isPropertySymbolTypeRelated(ast::Symbol* sourceProp, ast::Symbol* targetProp,
                                       const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty,
                                       bool reportErrors, IntersectionState intersectionState);
+  bool tryElaborateArrayLikeErrors(Type* source, Type* target, bool reportErrors);
   void reportUnmatchedProperty(Type* source, Type* target, ast::Symbol* unmatchedProperty,
                                bool requireOptionalProperties);
   Ternary propertiesIdenticalTo(Type* source, Type* target);
@@ -2305,11 +2306,40 @@ Ternary Relater::isPropertySymbolTypeRelated(ast::Symbol* sourceProp, ast::Symbo
                        intersectionState);
 }
 
+bool Relater::tryElaborateArrayLikeErrors(Type* source, Type* target, bool reportErrors) {
+  /**
+   * The spec for elaboration is:
+   * - If the source is a readonly tuple and the target is a mutable array or tuple, elaborate on mutability and skip
+   * property elaborations.
+   * - If the source is a tuple then skip property elaborations if the target is an array or tuple.
+   * - If the source is a readonly array and the target is a mutable array or tuple, elaborate on mutability and skip
+   * property elaborations.
+   * - If the source an array then skip property elaborations if the target is a tuple.
+   */
+  if (isTupleType(source) || isTupleType(target)) {
+    c_->recordNotPorted("tryElaborateArrayLikeErrors:tuple");
+    return true;
+  }
+  bool sourceIsReadonlyArray = core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
+                               source->target() == c_->globalReadonlyArrayType_;
+  bool targetIsMutableArray = c_->isArrayType(target) && !(core::hasFlag(target->objectFlags, ObjectFlags::Reference) &&
+                                                           target->target() == c_->globalReadonlyArrayType_);
+  if (sourceIsReadonlyArray && targetIsMutableArray) {
+    if (reportErrors) {
+      reportError(&diagnostics::The_type_0_is_readonly_and_cannot_be_assigned_to_the_mutable_type_1,
+                  {c_->typeToString(source), c_->typeToString(target)});
+    }
+    return false;
+  }
+  return true;
+}
+
 void Relater::reportUnmatchedProperty(Type* source, Type* target, ast::Symbol* unmatchedProperty,
                                       bool requireOptionalProperties) {
   if (unmatchedProperty->valueDeclaration() != nullptr && unmatchedProperty->valueDeclaration()->name() != nullptr &&
-      ast::isPrivateIdentifier(unmatchedProperty->valueDeclaration()->name()) && source->symbol != nullptr &&
-      core::hasFlag(source->symbol->flags(), ast::SymbolFlags::Class)) {
+      ast::isPrivateIdentifier(unmatchedProperty->valueDeclaration()->name())) {
+    // tsgo reports a missing private name against the class that declares the source's members (e.g. an interface's
+    // base class), which tspp does not reproduce yet.
     c_->recordNotPorted("reportUnmatchedProperty.privateIdentifier");
   }
   std::vector<ast::Symbol*> props =
@@ -2323,7 +2353,7 @@ void Relater::reportUnmatchedProperty(Type* source, Type* target, ast::Symbol* u
       relatedInfo_.push_back(
           newDiagnosticForNode(unmatchedProperty->declarations()[0], diagnostics::X_0_is_declared_here, {propName}));
     }
-  } else {
+  } else if (tryElaborateArrayLikeErrors(source, target, false /*reportErrors*/)) {
     auto [sourceType, targetType] = c_->getTypeNamesForErrorDisplay(source, target);
     if (props.size() > 5) {
       std::string propNames;
@@ -2621,11 +2651,16 @@ Ternary Relater::indexSignaturesIdenticalTo(Type* source, Type* target) {
 
 void Relater::reportErrorResults(Type* originalSource, Type* originalTarget, Type* source, Type* target,
                                  const diagnostics::Message* headMessage) {
-  if (originalSource->alias != nullptr) {
+  bool sourceHasBase = c_->getSingleBaseForNonAugmentingSubtype(originalSource) != nullptr;
+  bool targetHasBase = c_->getSingleBaseForNonAugmentingSubtype(originalTarget) != nullptr;
+  if (originalSource->alias != nullptr || sourceHasBase) {
     source = originalSource;
   }
-  if (originalTarget->alias != nullptr) {
+  if (originalTarget->alias != nullptr || targetHasBase) {
     target = originalTarget;
+  }
+  if (core::hasFlag(source->flags, TypeFlags::Object) && core::hasFlag(target->flags, TypeFlags::Object)) {
+    tryElaborateArrayLikeErrors(source, target, true /*reportErrors*/);
   }
   if (core::hasFlag(source->flags, TypeFlags::Object) && core::hasFlag(target->flags, TypeFlags::Primitive)) {
     tryElaborateErrorsForPrimitivesAndObjects(source, target);

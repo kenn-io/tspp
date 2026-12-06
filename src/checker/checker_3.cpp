@@ -93,8 +93,12 @@ ast::SymbolFlags getExcludedSymbolFlags(ast::SymbolFlags flags) {
 }
 
 bool declarationBelongsToPrivateAmbientMember(ast::Node* declaration) {
-  return core::hasFlag(declaration->flags, ast::NodeFlags::Ambient) &&
-         ast::hasSyntacticModifier(declaration, ast::ModifierFlags::Private);
+  ast::Node* root = ast::getRootDeclaration(declaration);
+  ast::Node* memberDeclaration = root;
+  if (root->kind == ast::Kind::Parameter) {
+    memberDeclaration = root->parent;
+  }
+  return isPrivateWithinAmbient(memberDeclaration);
 }
 
 std::span<ast::Node* const> getMembersOfDeclaration(ast::Node* node) {
@@ -274,12 +278,6 @@ std::string getPropertyNameForPropertyNameNodeLocal(ast::Node* name) {
   }
 }
 
-TypeMapper* newMapperForTypes(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets) {
-  if (sources.size() == 1) {
-    return newSimpleTypeMapper(arena, sources[0], targets[0]);
-  }
-  return newArrayTypeMapper(arena, arena.copyArray(sources), arena.copyArray(targets));
-}
 
 }  // namespace
 
@@ -2761,10 +2759,6 @@ Type* Checker::getTypeOfFuncClassEnumModule(ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeOfFuncClassEnumModuleWorker(ast::Symbol* symbol) {
-  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class)) {
-    recordNotPorted("getTypeOfFuncClassEnumModule:class");
-    return errorType_;
-  }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Module) && isShorthandAmbientModuleSymbol(symbol)) {
     return anyType_;
   }
@@ -2777,10 +2771,110 @@ Type* Checker::getTypeOfFuncClassEnumModuleWorker(ast::Symbol* symbol) {
     }
   }
   Type* t = newObjectType(ObjectFlags::Anonymous, symbol);
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class)) {
+    if (getBaseTypeVariableOfClass(symbol) != nullptr) {
+      recordNotPorted("getTypeOfFuncClassEnumModule:baseTypeVariable");
+      return errorType_;
+    }
+    return t;
+  }
   if (strictNullChecks_ && core::hasFlag(symbol->flags(), ast::SymbolFlags::Optional)) {
     return getOptionalType(t, true /*isProperty*/);
   }
   return t;
+}
+
+Type* Checker::getBaseTypeVariableOfClass(ast::Symbol* symbol) {
+  Type* baseConstructorType = getBaseConstructorTypeOfClass(getDeclaredTypeOfClassOrInterface(symbol));
+  if (core::hasFlag(baseConstructorType->flags, TypeFlags::TypeVariable)) {
+    return baseConstructorType;
+  }
+  if (core::hasFlag(baseConstructorType->flags, TypeFlags::Intersection)) {
+    for (Type* t : baseConstructorType->types()) {
+      if (core::hasFlag(t->flags, TypeFlags::TypeVariable)) {
+        return t;
+      }
+    }
+  }
+  return nullptr;
+}
+
+/**
+ * The base constructor of a class can resolve to
+ * * undefinedType if the class has no extends clause,
+ * * errorType if an error occurred during resolution of the extends expression,
+ * * nullType if the extends expression is the null value,
+ * * anyType if the extends expression has type any, or
+ * * an object type with at least one construct signature.
+ */
+Type* Checker::getBaseConstructorTypeOfClass(Type* t) {
+  InterfaceType* data = t->asInterfaceType();
+  if (data->resolvedBaseConstructorType != nullptr) {
+    return data->resolvedBaseConstructorType;
+  }
+  ast::Node* baseTypeNode = getBaseTypeNodeOfClass(t);
+  if (baseTypeNode == nullptr) {
+    data->resolvedBaseConstructorType = undefinedType_;
+    return data->resolvedBaseConstructorType;
+  }
+  if (!pushTypeResolution(t, TypeSystemPropertyName::ResolvedBaseConstructorType)) {
+    return errorType_;
+  }
+  Type* baseConstructorType = checkExpression(baseTypeNode->expression());
+  if (core::hasFlag(baseConstructorType->flags, TypeFlags::Object | TypeFlags::Intersection)) {
+    // Resolving the members of a class requires us to resolve the base class of that class.
+    // We force resolution here such that we catch circularities now.
+    resolveStructuredTypeMembers(baseConstructorType);
+  }
+  if (!popTypeResolution()) {
+    error(t->symbol->valueDeclaration(), diagnostics::X_0_is_referenced_directly_or_indirectly_in_its_own_base_expression,
+          {symbolToString(t->symbol)});
+    if (data->resolvedBaseConstructorType == nullptr) {
+      data->resolvedBaseConstructorType = errorType_;
+    }
+    return data->resolvedBaseConstructorType;
+  }
+  if (!core::hasFlag(baseConstructorType->flags, TypeFlags::Any) && baseConstructorType != nullWideningType_ &&
+      !isConstructorType(baseConstructorType)) {
+    error(baseTypeNode->expression(), diagnostics::Type_0_is_not_a_constructor_function_type,
+          {typeToString(baseConstructorType)});
+    if (core::hasFlag(baseConstructorType->flags, TypeFlags::TypeParameter)) {
+      recordNotPorted("getConstraintFromTypeParameter");
+    }
+    if (data->resolvedBaseConstructorType == nullptr) {
+      data->resolvedBaseConstructorType = errorType_;
+    }
+    return data->resolvedBaseConstructorType;
+  }
+  if (data->resolvedBaseConstructorType == nullptr) {
+    data->resolvedBaseConstructorType = baseConstructorType;
+  }
+  return data->resolvedBaseConstructorType;
+}
+
+bool Checker::isConstructorType(Type* t) {
+  if (!getSignaturesOfType(t, SignatureKind::Construct).empty()) {
+    return true;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::TypeVariable)) {
+    recordNotPorted("getBaseConstraintOfType");
+    return false;
+  }
+  return false;
+}
+
+// A type is a mixin constructor if it has a single construct signature taking no type parameters and a single
+// rest parameter of type any[].
+bool Checker::isMixinConstructorType(Type* t) {
+  auto signatures = getSignaturesOfType(t, SignatureKind::Construct);
+  if (signatures.size() == 1) {
+    Signature* s = signatures[0];
+    if (s->typeParameters().empty() && s->parameters.size() == 1 && s->hasRestParameter()) {
+      Type* paramType = getTypeOfParameter(s->parameters[0]);
+      return isTypeAny(paramType) || getElementTypeOfArrayType(paramType) == anyType_;
+    }
+  }
+  return false;
 }
 
 Type* Checker::getTypeOfVariableOrParameterOrProperty(ast::Symbol* symbol) {
@@ -3069,10 +3163,12 @@ bool Checker::isNamedMember(ast::Symbol* symbol, std::string_view id) {
   return !isReservedMemberName(id) && symbolIsValue(symbol);
 }
 
-bool Checker::symbolIsValue(ast::Symbol* symbol) {
+bool Checker::symbolIsValue(ast::Symbol* symbol) { return symbolIsValueEx(symbol, false /*includeTypeOnlyMembers*/); }
+
+bool Checker::symbolIsValueEx(ast::Symbol* symbol, bool includeTypeOnlyMembers) {
   return core::hasFlag(symbol->flags(), ast::SymbolFlags::Value) ||
          (core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias) &&
-          core::hasFlag(getSymbolFlagsEx(symbol, true /*excludeTypeOnlyMeanings*/, false /*excludeLocalMeanings*/),
+          core::hasFlag(getSymbolFlagsEx(symbol, !includeTypeOnlyMembers, false /*excludeLocalMeanings*/),
                         ast::SymbolFlags::Value));
 }
 
@@ -3718,7 +3814,7 @@ ast::Symbol* Checker::getPropertyOfTypeEx(Type* t, std::string_view name, bool s
           return nullptr;
         }
       }
-      if (symbolIsValue(symbol) || (includeTypeOnlyMembers && core::hasFlag(symbol->flags(), ast::SymbolFlags::Type))) {
+      if (symbolIsValueEx(symbol, includeTypeOnlyMembers)) {
         return symbol;
       }
     }
@@ -4036,11 +4132,13 @@ void Checker::resolveObjectTypeMembers(Type* t) {
                                resolved->declaredConstructSignatures.end());
     indexInfos.assign(resolved->declaredIndexInfos.begin(), resolved->declaredIndexInfos.end());
   } else {
-    mapper = newMapperForTypes(arena_, typeParameters, typeArguments);
-    if (!resolved->declaredCallSignatures.empty() || !resolved->declaredConstructSignatures.empty() ||
-        !resolved->declaredIndexInfos.empty()) {
-      recordNotPorted("resolveObjectTypeMembers:instantiateSignaturesOrIndexInfos");
-    }
+    mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(typeArguments));
+    auto calls = instantiateSignatures(resolved->declaredCallSignatures, mapper);
+    callSignatures.assign(calls.begin(), calls.end());
+    auto constructs = instantiateSignatures(resolved->declaredConstructSignatures, mapper);
+    constructSignatures.assign(constructs.begin(), constructs.end());
+    auto infos = instantiateIndexInfos(resolved->declaredIndexInfos, mapper);
+    indexInfos.assign(infos.begin(), infos.end());
   }
   auto baseTypes = getBaseTypes(source);
   resolvingObjectTypeStack_.push_back(ResolvingObjectType{t, mapper, {}, nullptr});
@@ -4049,14 +4147,8 @@ void Checker::resolveObjectTypeMembers(Type* t) {
   if (!baseTypes.empty() && thisArgument != nullptr) {
     for (size_t i = 0; i < baseTypes.size(); ++i) {
       Type* base = baseTypes[i];
-      if (mapper != nullptr) {
-        if (mapper->mapsThisOnly() && !core::hasFlag(base->objectFlags, ObjectFlags::Reference)) {
-          // Non-generic base type unaffected by this-only mapper.
-        } else {
-          base = instantiateType(base, mapper);
-        }
-      }
-      instantiatedBaseTypes[i] = getTypeWithThisArgument(base, thisArgument, false /*needApparentType*/);
+      instantiatedBaseTypes[i] =
+          getTypeWithThisArgument(instantiateType(base, mapper), thisArgument, false /*needsApparentType*/);
     }
   }
   std::span<Type* const> instBasesSpan = arena_.copyArray<Type*>(instantiatedBaseTypes);
@@ -4204,7 +4296,7 @@ std::span<Type* const> Checker::getBaseTypes(Type* t) {
       recordNotPorted("getTupleBaseType");
     } else if (core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Class | ast::SymbolFlags::Interface)) {
       if (core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Class)) {
-        recordNotPorted("resolveBaseTypesOfClass");
+        resolveBaseTypesOfClass(t);
       }
       if (core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Interface)) {
         resolveBaseTypesOfInterface(t);
@@ -4223,6 +4315,97 @@ std::span<Type* const> Checker::getBaseTypes(Type* t) {
     data->baseTypesResolved = true;
   }
   return data->resolvedBaseTypes;
+}
+
+void Checker::resolveBaseTypesOfClass(Type* t) {
+  Type* baseConstructorType = getApparentType(getBaseConstructorTypeOfClass(t));
+  if (!core::hasFlag(baseConstructorType->flags, TypeFlags::Object | TypeFlags::Intersection | TypeFlags::Any)) {
+    return;
+  }
+  ast::Node* baseTypeNode = getBaseTypeNodeOfClass(t);
+  Type* baseType = nullptr;
+  Type* originalBaseType = nullptr;
+  if (baseConstructorType->symbol != nullptr) {
+    originalBaseType = getDeclaredTypeOfSymbol(baseConstructorType->symbol);
+  }
+  if (baseConstructorType->symbol != nullptr &&
+      core::hasFlag(baseConstructorType->symbol->flags(), ast::SymbolFlags::Class) &&
+      areAllOuterTypeParametersApplied(originalBaseType)) {
+    // When base constructor type is a class with no captured type arguments we know that the constructors all have
+    // the same type parameters as the class and all return the instance type of the class. There is no need for
+    // further checks and we can apply the type arguments in the same manner as a type reference to get the same
+    // error reporting experience.
+    baseType = getTypeFromClassOrInterfaceReference(baseTypeNode, baseConstructorType->symbol);
+  } else if (core::hasFlag(baseConstructorType->flags, TypeFlags::Any)) {
+    baseType = baseConstructorType;
+  } else {
+    // The class derives from a "class-like" constructor function, check that we have at least one construct
+    // signature with a matching number of type parameters and use the return type of the first instantiated
+    // signature. Elsewhere we check that all instantiated signatures return the same type.
+    std::vector<Signature*> constructors =
+        getInstantiatedConstructorsForTypeArguments(baseConstructorType, baseTypeNode->typeArguments(), baseTypeNode);
+    if (constructors.empty()) {
+      error(baseTypeNode->expression(), diagnostics::No_base_constructor_has_the_specified_number_of_type_arguments);
+      return;
+    }
+    baseType = getReturnTypeOfSignature(constructors[0]);
+  }
+  if (isErrorType(baseType)) {
+    return;
+  }
+  Type* reducedBaseType = getReducedType(baseType);
+  if (!isValidBaseType(reducedBaseType)) {
+    ast::Node* errorNode = baseTypeNode->expression();
+    ast::DiagnosticPtr diagnostic = elaborateNeverIntersection(nullptr, errorNode, baseType);
+    diagnostic = newDiagnosticChainForNode(
+        diagnostic, errorNode,
+        diagnostics::Base_constructor_return_type_0_is_not_an_object_type_or_intersection_of_object_types_with_statically_known_members,
+        {typeToString(reducedBaseType)});
+    addDiagnostic(diagnostic);
+    return;
+  }
+  if (t == reducedBaseType || hasBaseType(reducedBaseType, t)) {
+    error(t->symbol->valueDeclaration(), diagnostics::Type_0_recursively_references_itself_as_a_base_type,
+          {typeToString(t)});
+    return;
+  }
+  t->asInterfaceType()->resolvedBaseTypes = arena_.copyArray<Type*>(std::vector<Type*>{reducedBaseType});
+}
+
+ast::Node* getBaseTypeNodeOfClass(Type* t) {
+  ast::Node* decl = ast::getClassLikeDeclarationOfSymbol(t->symbol);
+  if (decl != nullptr) {
+    return ast::getClassExtendsHeritageElement(decl);
+  }
+  return nullptr;
+}
+
+std::vector<Signature*> Checker::getInstantiatedConstructorsForTypeArguments(Type* t,
+                                                                            std::span<ast::Node* const> typeArgumentNodes,
+                                                                            ast::Node* location) {
+  std::vector<Signature*> signatures = getConstructorsForTypeArguments(t, typeArgumentNodes, location);
+  for (Signature* sig : signatures) {
+    if (!sig->typeParameters().empty()) {
+      // The uninstantiated signatures would leak their type parameters into the class's base type.
+      recordNotPorted("getSignatureInstantiation");
+      return {};
+    }
+  }
+  return signatures;
+}
+
+std::vector<Signature*> Checker::getConstructorsForTypeArguments(Type* t,
+                                                                 std::span<ast::Node* const> typeArgumentNodes,
+                                                                 ast::Node* /*location*/) {
+  size_t typeArgCount = typeArgumentNodes.size();
+  std::vector<Signature*> result;
+  for (Signature* sig : getSignaturesOfType(t, SignatureKind::Construct)) {
+    if (typeArgCount >= static_cast<size_t>(getMinTypeArgumentCount(sig->typeParameters())) &&
+        typeArgCount <= sig->typeParameters().size()) {
+      result.push_back(sig);
+    }
+  }
+  return result;
 }
 
 void Checker::resolveBaseTypesOfInterface(Type* t) {
@@ -4273,6 +4456,18 @@ bool Checker::isValidBaseType(Type* t) {
     return std::ranges::all_of(t->types(), [this](Type* m) { return isValidBaseType(m); });
   }
   return false;
+}
+
+bool Checker::areAllOuterTypeParametersApplied(Type* t) {
+  // An unapplied type parameter has its symbol still the same as the matching argument symbol.
+  // Since parameters are applied outer-to-inner, only the last outer parameter needs to be checked.
+  std::span<Type* const> outerTypeParameters = t->asInterfaceType()->outerTypeParameters();
+  if (!outerTypeParameters.empty()) {
+    size_t last = outerTypeParameters.size() - 1;
+    std::span<Type* const> typeArguments = getTypeArguments(t);
+    return outerTypeParameters[last]->symbol != typeArguments[last]->symbol;
+  }
+  return true;
 }
 
 bool Checker::hasBaseType(Type* t, Type* checkBase) {
@@ -4719,8 +4914,13 @@ Type* Checker::unwrapReturnType(Type* returnType, ast::FunctionFlags functionFla
 void Checker::resolveAnonymousTypeMembers(Type* t) {
   ObjectType* d = t->asObjectType();
   if (d->target != nullptr) {
-    recordNotPorted("resolveAnonymousTypeMembers:instantiated");
     setStructuredTypeMembers(t, nullptr, {}, {}, {});
+    ast::SymbolTable* members = createInstantiatedSymbolTable(getPropertiesOfObjectType(d->target), d->mapper);
+    auto callSignatures = instantiateSignatures(getSignaturesOfType(d->target, SignatureKind::Call), d->mapper);
+    auto constructSignatures =
+        instantiateSignatures(getSignaturesOfType(d->target, SignatureKind::Construct), d->mapper);
+    auto indexInfos = instantiateIndexInfos(getIndexInfosOfType(d->target), d->mapper);
+    setStructuredTypeMembers(t, members, callSignatures, constructSignatures, indexInfos);
     return;
   }
   ast::Symbol* symbol = getMergedSymbol(t->symbol);
@@ -4751,32 +4951,55 @@ void Checker::resolveAnonymousTypeMembers(Type* t) {
     }
     members = varsOnly;
   }
+  IndexInfo* baseConstructorIndexInfo = nullptr;
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class)) {
-    recordNotPorted("resolveAnonymousTypeMembers:class");
-    setStructuredTypeMembers(t, members, {}, {}, {});
-    return;
+    Type* classType = getDeclaredTypeOfClassOrInterface(symbol);
+    Type* baseConstructorType = getBaseConstructorTypeOfClass(classType);
+    if (core::hasFlag(baseConstructorType->flags,
+                      TypeFlags::Object | TypeFlags::Intersection | TypeFlags::TypeVariable)) {
+      // Base static members are usually all shadowed (e.g. 'prototype'), in which case
+      // the exports table can be used as is.
+      auto baseProps = getPropertiesOfType(baseConstructorType);
+      auto it = std::ranges::find_if(baseProps, [&](ast::Symbol* base) { return isInheritedMember(members, base); });
+      if (it != baseProps.end()) {
+        members = members != nullptr ? members->clone(arena_) : nullptr;
+        members = addInheritedMembers(members, std::span<ast::Symbol* const>(it, baseProps.end()));
+      }
+    } else if (baseConstructorType == anyType_) {
+      baseConstructorIndexInfo = anyBaseTypeIndexInfo_;
+    }
   }
   setStructuredTypeMembers(t, members, {}, {}, {});
+  std::vector<IndexInfo*> indexInfos;
   if (ast::Symbol* indexSymbol = ast::symbolTableGet(members, ast::internalSymbolNameIndex); indexSymbol != nullptr) {
-    auto indexInfos = getIndexInfosOfIndexSymbol(indexSymbol);
-    if (!indexInfos.empty()) {
-      ensureStructuredExtra(d)->indexInfos = indexInfos;
+    auto infos = getIndexInfosOfIndexSymbol(indexSymbol);
+    indexInfos.assign(infos.begin(), infos.end());
+  } else {
+    if (baseConstructorIndexInfo != nullptr) {
+      indexInfos.push_back(baseConstructorIndexInfo);
     }
-  } else if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Enum)) {
-    bool hasNumeric = core::hasFlag(getDeclaredTypeOfSymbol(symbol)->flags, TypeFlags::Enum);
-    if (!hasNumeric) {
-      for (ast::Symbol* prop : structuredProperties(d)) {
-        if (core::hasFlag(getTypeOfSymbol(prop)->flags, TypeFlags::NumberLike)) {
-          hasNumeric = true;
-          break;
+    if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Enum)) {
+      bool hasNumeric = core::hasFlag(getDeclaredTypeOfSymbol(symbol)->flags, TypeFlags::Enum);
+      if (!hasNumeric) {
+        for (ast::Symbol* prop : structuredProperties(d)) {
+          if (core::hasFlag(getTypeOfSymbol(prop)->flags, TypeFlags::NumberLike)) {
+            hasNumeric = true;
+            break;
+          }
         }
       }
-    }
-    if (hasNumeric) {
-      std::array<IndexInfo*, 1> infos = {enumNumberIndexInfo_};
-      ensureStructuredExtra(d)->indexInfos = arena_.copyArray<IndexInfo*>(infos);
+      if (hasNumeric) {
+        indexInfos.push_back(enumNumberIndexInfo_);
+      }
     }
   }
+  if (!indexInfos.empty()) {
+    ensureStructuredExtra(d)->indexInfos = arena_.copyArray<IndexInfo*>(indexInfos);
+  }
+  // We resolve the members before computing the signatures because a signature may use
+  // typeof with a qualified name expression that circularly references the type we are
+  // in the process of resolving (see issue #6072). The temporarily empty signature list
+  // will never be observed because a qualified name can't reference signatures.
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Function | ast::SymbolFlags::Method)) {
     auto signatures = getSignaturesOfSymbol(symbol);
     if (!signatures.empty()) {
@@ -4785,6 +5008,123 @@ void Checker::resolveAnonymousTypeMembers(Type* t) {
       extra->callSignatureCount = static_cast<int32_t>(signatures.size());
     }
   }
+  // And likewise for construct signatures for classes
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class)) {
+    Type* classType = getDeclaredTypeOfClassOrInterface(symbol);
+    std::span<Signature* const> constructSignatures =
+        getSignaturesOfSymbol(ast::symbolTableGet(symbol->members(), ast::internalSymbolNameConstructor));
+    std::vector<Signature*> defaults;
+    if (constructSignatures.empty()) {
+      defaults = getDefaultConstructSignatures(classType);
+      constructSignatures = defaults;
+    }
+    if (!constructSignatures.empty()) {
+      StructuredTypeExtra* extra = ensureStructuredExtra(d);
+      std::vector<Signature*> all(extra->signatures.begin(), extra->signatures.end());
+      all.insert(all.end(), constructSignatures.begin(), constructSignatures.end());
+      extra->signatures = arena_.copyArray<Signature*>(all);
+    }
+  }
+}
+
+ast::SymbolTable* Checker::addInheritedMembers(ast::SymbolTable* symbols, std::span<ast::Symbol* const> baseSymbols) {
+  for (ast::Symbol* base : baseSymbols) {
+    if (isInheritedMember(symbols, base)) {
+      if (symbols == nullptr) {
+        symbols = ast::newSymbolTable(arena_);
+      }
+      symbols->set(arena_, base->name(), base);
+    }
+  }
+  return symbols;
+}
+
+// Reports whether addInheritedMembers would add the base symbol to the given symbols.
+bool isInheritedMember(const ast::SymbolTable* symbols, ast::Symbol* base) {
+  if (isStaticPrivateIdentifierProperty(base)) {
+    return false;
+  }
+  ast::Symbol* s = ast::symbolTableGet(symbols, base->name());
+  return s == nullptr || !core::hasFlag(s->flags(), ast::SymbolFlags::Value);
+}
+
+Type* Checker::getElementTypeOfArrayType(Type* t) {
+  if (isArrayType(t)) {
+    return getTypeArguments(t)[0];
+  }
+  return nullptr;
+}
+
+ast::DiagnosticPtr Checker::elaborateNeverIntersection(ast::DiagnosticPtr chain, ast::Node* /*node*/, Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Intersection) &&
+      core::hasFlag(t->objectFlags, ObjectFlags::IsNeverIntersection)) {
+    recordNotPorted("elaborateNeverIntersection");
+  }
+  return chain;
+}
+
+int32_t Checker::getMinTypeArgumentCount(std::span<Type* const> typeParameters) {
+  int32_t minTypeArgumentCount = 0;
+  for (size_t i = 0; i < typeParameters.size(); ++i) {
+    if (!hasTypeParameterDefault(typeParameters[i])) {
+      minTypeArgumentCount = static_cast<int32_t>(i) + 1;
+    }
+  }
+  return minTypeArgumentCount;
+}
+
+bool Checker::hasTypeParameterDefault(Type* t) {
+  return t->symbol != nullptr && std::ranges::any_of(t->symbol->declarations(), [](ast::Node* d) {
+           return ast::isTypeParameterDeclaration(d) && d->asTypeParameterDeclaration()->defaultType != nullptr;
+         });
+}
+
+std::vector<Type*> Checker::getTypeArgumentsFromNode(ast::Node* node) {
+  std::vector<Type*> result;
+  for (ast::Node* typeArgument : node->typeArguments()) {
+    result.push_back(getTypeFromTypeNode(typeArgument));
+  }
+  return result;
+}
+
+std::vector<Signature*> Checker::getDefaultConstructSignatures(Type* classType) {
+  Type* baseConstructorType = getBaseConstructorTypeOfClass(classType);
+  auto baseSignatures = getSignaturesOfType(baseConstructorType, SignatureKind::Construct);
+  ast::Node* declaration = ast::getClassLikeDeclarationOfSymbol(classType->symbol);
+  bool isAbstract = declaration != nullptr && ast::hasSyntacticModifier(declaration, ast::ModifierFlags::Abstract);
+  if (baseSignatures.empty()) {
+    SignatureFlags flags =
+        isAbstract ? SignatureFlags::Construct | SignatureFlags::Abstract : SignatureFlags::Construct;
+    return {newSignature(flags, nullptr, classType->asInterfaceType()->localTypeParameters(), nullptr, {}, classType,
+                         nullptr, 0)};
+  }
+  ast::Node* baseTypeNode = getBaseTypeNodeOfClass(classType);
+  bool isJavaScript = declaration != nullptr && ast::isInJSFile(declaration);
+  std::vector<Type*> typeArguments = getTypeArgumentsFromNode(baseTypeNode);
+  size_t typeArgCount = typeArguments.size();
+  std::vector<Signature*> result;
+  for (Signature* baseSig : baseSignatures) {
+    size_t minTypeArgumentCount = static_cast<size_t>(getMinTypeArgumentCount(baseSig->typeParameters()));
+    size_t typeParamCount = baseSig->typeParameters().size();
+    if (isJavaScript || (typeArgCount >= minTypeArgumentCount && typeArgCount <= typeParamCount)) {
+      Signature* sig = nullptr;
+      if (typeParamCount != 0) {
+        recordNotPorted("createSignatureInstantiation");
+        sig = cloneSignature(baseSig);
+      } else {
+        sig = cloneSignature(baseSig);
+      }
+      setSignatureTypeParameters(sig, classType->asInterfaceType()->localTypeParameters());
+      sig->resolvedReturnType = classType;
+      if (isAbstract) {
+        sig->flags |= SignatureFlags::Abstract;
+      } else {
+        sig->flags &= ~SignatureFlags::Abstract;
+      }
+      result.push_back(sig);
+    }
+  }
+  return result;
 }
 
 ast::Symbol* Checker::instantiateSymbol(ast::Symbol* symbol, TypeMapper* m) {

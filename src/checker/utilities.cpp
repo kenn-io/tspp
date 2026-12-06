@@ -120,13 +120,12 @@ ast::DiagnosticPtr newDiagnosticForNode(ast::Node* node, const diagnostics::Mess
   return ast::newDiagnostic(file, loc, message, std::move(args));
 }
 
-ast::DiagnosticPtr newDiagnosticChainForNode(ast::DiagnosticPtr next, ast::Node* node,
+ast::DiagnosticPtr newDiagnosticChainForNode(ast::DiagnosticPtr chain, ast::Node* node,
                                              const diagnostics::Message& message, std::vector<std::string> args) {
-  ast::DiagnosticPtr d = newDiagnosticForNode(node, message, std::move(args));
-  if (next != nullptr) {
-    d->setMessageChain({std::move(next)});
+  if (chain != nullptr) {
+    return ast::newDiagnosticChain(chain, message, std::move(args));
   }
-  return d;
+  return newDiagnosticForNode(node, message, std::move(args));
 }
 
 bool isTypeAlias(const ast::Node* node) { return ast::isTypeOrJSTypeAliasDeclaration(node); }
@@ -766,23 +765,39 @@ bool classOrConstructorParameterIsDecorated(ast::Node* node) {
 }  // namespace
 
 ast::ModifierFlags getDeclarationModifierFlagsFromSymbol(ast::Symbol* s) {
+  return getDeclarationModifierFlagsFromSymbolEx(s, false /*isWrite*/);
+}
+
+ast::ModifierFlags getDeclarationModifierFlagsFromSymbolEx(ast::Symbol* s, bool isWrite) {
   if (core::hasFlag(s->checkFlags(), ast::CheckFlags::Synthetic)) {
     ast::ModifierFlags accessModifier = ast::ModifierFlags::None;
-    if (core::hasFlag(s->checkFlags(), ast::CheckFlags::ContainsPublic)) {
+    ast::CheckFlags checkFlags = s->checkFlags();
+    if ((!isWrite && core::hasFlag(checkFlags, ast::CheckFlags::ContainsPublic)) ||
+        (isWrite && core::hasFlag(checkFlags, ast::CheckFlags::ContainsWritePublic))) {
       accessModifier = ast::ModifierFlags::Public;
-    } else if (core::hasFlag(s->checkFlags(), ast::CheckFlags::ContainsProtected)) {
+    } else if ((!isWrite && core::hasFlag(checkFlags, ast::CheckFlags::ContainsProtected)) ||
+               (isWrite && core::hasFlag(checkFlags, ast::CheckFlags::ContainsWriteProtected))) {
       accessModifier = ast::ModifierFlags::Protected;
-    } else if (core::hasFlag(s->checkFlags(), ast::CheckFlags::ContainsPrivate)) {
+    } else if ((!isWrite && core::hasFlag(checkFlags, ast::CheckFlags::ContainsPrivate)) ||
+               (isWrite && core::hasFlag(checkFlags, ast::CheckFlags::ContainsWritePrivate))) {
       accessModifier = ast::ModifierFlags::Private;
     }
-    if (core::hasFlag(s->checkFlags(), ast::CheckFlags::ContainsStatic)) {
+    if (core::hasFlag(checkFlags, ast::CheckFlags::ContainsStatic)) {
       return accessModifier | ast::ModifierFlags::Static;
     }
     return accessModifier;
   }
   if (s->valueDeclaration() != nullptr) {
     ast::Node* declaration = nullptr;
-    if (core::hasFlag(s->flags(), ast::SymbolFlags::GetAccessor)) {
+    if (isWrite) {
+      for (ast::Node* d : s->declarations()) {
+        if (ast::isSetAccessorDeclaration(d)) {
+          declaration = d;
+          break;
+        }
+      }
+    }
+    if (declaration == nullptr && core::hasFlag(s->flags(), ast::SymbolFlags::GetAccessor)) {
       for (ast::Node* d : s->declarations()) {
         if (ast::isGetAccessorDeclaration(d)) {
           declaration = d;
@@ -1335,6 +1350,34 @@ const diagnostics::Message& getVerbatimModuleSyntaxErrorMessage(ast::Node* node)
   }
   return diagnostics::
       ECMAScript_imports_and_exports_cannot_be_written_in_a_CommonJS_file_under_verbatimModuleSyntax_Adjust_the_type_field_in_the_nearest_package_json_to_make_this_file_an_ECMAScript_module_or_adjust_your_verbatimModuleSyntax_module_and_moduleResolution_settings_in_TypeScript;
+}
+
+bool isThisProperty(ast::Node* node) {
+  return (ast::isPropertyAccessExpression(node) || ast::isElementAccessExpression(node)) &&
+         node->expression()->kind == ast::Kind::ThisKeyword;
+}
+
+bool isClassInstanceProperty(ast::Node* node) {
+  if (ast::isInJSFile(node) && ast::isExpandoPropertyDeclaration(node)) {
+    ast::Node* left = node->asBinaryExpression()->left;
+    return (!ast::isBindableStaticAccessExpression(left, false /*excludeThisKeyword*/) ||
+            !ast::isPrototypeAccess(left->expression())) &&
+           !ast::isBindableStaticNameExpression(left, true /*excludeThisKeyword*/);
+  }
+  return node->parent != nullptr && ast::isClassLike(node->parent) && ast::isPropertyDeclaration(node) &&
+         !ast::hasAccessorModifier(node);
+}
+
+bool isThisInitializedObjectBindingExpression(ast::Node* node) {
+  return node != nullptr && (ast::isShorthandPropertyAssignment(node) || ast::isPropertyAssignment(node)) &&
+         ast::isBinaryExpression(node->parent->parent) &&
+         node->parent->parent->asBinaryExpression()->operatorToken->kind == ast::Kind::EqualsToken &&
+         node->parent->parent->asBinaryExpression()->right->kind == ast::Kind::ThisKeyword;
+}
+
+bool isThisInitializedDeclaration(ast::Node* node) {
+  return node != nullptr && ast::isVariableDeclaration(node) && node->initializer() != nullptr &&
+         node->initializer()->kind == ast::Kind::ThisKeyword;
 }
 
 }  // namespace tspp::checker

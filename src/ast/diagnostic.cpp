@@ -50,6 +50,20 @@ DiagnosticPtr newDiagnostic(SourceFile* file, core::TextRange loc, const diagnos
   return std::make_shared<Diagnostic>(file, loc, message, std::move(args));
 }
 
+// Go NewDiagnosticChain: a diagnostic with message at chain's location, whose message chain and related information
+// are chain's, or a diagnostic with no file when chain is null.
+DiagnosticPtr newDiagnosticChain(const DiagnosticPtr& chain, const diagnostics::Message& message,
+                                 std::vector<std::string> args) {
+  if (chain != nullptr) {
+    DiagnosticPtr result = newDiagnostic(chain->file(), chain->loc(), message, std::move(args));
+    result->addMessageChain(chain);
+    result->setRelatedInfo(
+        std::vector<DiagnosticPtr>(chain->relatedInformation().begin(), chain->relatedInformation().end()));
+    return result;
+  }
+  return newDiagnostic(nullptr, core::TextRange{}, message, std::move(args));
+}
+
 DiagnosticPtr newCompilerDiagnostic(const diagnostics::Message& message, std::vector<std::string> args) {
   return newDiagnostic(nullptr, core::undefinedTextRange(), message, std::move(args));
 }

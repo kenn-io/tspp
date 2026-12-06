@@ -70,6 +70,13 @@ Type* CompositeTypeMapper::map(Checker& c, Type* t) const {
   return m2->map(c, t);
 }
 
+TypeMapper* newTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets) {
+  if (sources.size() == 1) {
+    return newSimpleTypeMapper(arena, sources[0], targets[0]);
+  }
+  return newArrayTypeMapper(arena, arena.copyArray(sources), arena.copyArray(targets));
+}
+
 TypeMapper* newSimpleTypeMapper(core::Arena& arena, Type* source, Type* target) {
   auto* m = arena.make<SimpleTypeMapper>();
   m->kind = TypeMapperKind::Simple;

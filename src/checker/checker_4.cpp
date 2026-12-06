@@ -1657,14 +1657,94 @@ Type* Checker::convertAutoToAny(Type* t) {
   return t;
 }
 
-Type* Checker::getNormalizedType(Type* t, bool /*writing*/) {
-  if (isFreshLiteralType(t)) {
-    return t->asLiteralType()->regularType;
+Type* Checker::getNormalizedType(Type* t, bool writing) {
+  for (;;) {
+    Type* n = nullptr;
+    if (isFreshLiteralType(t)) {
+      n = t->asLiteralType()->regularType;
+    } else if (core::hasFlag(t->objectFlags, ObjectFlags::Reference) &&
+               core::hasFlag(t->target()->objectFlags, ObjectFlags::Tuple)) {
+      // Go isGenericTupleType / getNormalizedTupleType come first; tuples are not ported.
+      recordNotPorted("getNormalizedTupleType");
+      return t;
+    } else if (core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
+      if (t->asTypeReference()->node != nullptr) {
+        n = createTypeReference(t->target(), getTypeArguments(t));
+      } else {
+        n = getSingleBaseForNonAugmentingSubtype(t);
+        if (n == nullptr) {
+          n = t;
+        }
+      }
+    } else if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
+      n = getNormalizedUnionOrIntersectionType(t, writing);
+    } else if (core::hasFlag(t->flags, TypeFlags::Substitution | TypeFlags::Simplifiable)) {
+      recordNotPorted("getNormalizedType:simplifiable");
+      return t;
+    } else {
+      return t;
+    }
+    if (n == t) {
+      return n;
+    }
+    t = n;
   }
-  if (core::hasFlag(t->flags, TypeFlags::Simplifiable | TypeFlags::Substitution)) {
-    recordNotPorted("getNormalizedType:simplifiable");
+}
+
+Type* Checker::getNormalizedUnionOrIntersectionType(Type* t, bool /*writing*/) {
+  if (Type* reduced = getReducedType(t); reduced != t) {
+    return reduced;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    recordNotPorted("shouldNormalizeIntersection");
   }
   return t;
+}
+
+Type* Checker::getSingleBaseForNonAugmentingSubtype(Type* t) {
+  if (!core::hasFlag(t->objectFlags, ObjectFlags::Reference) ||
+      !core::hasFlag(t->target()->objectFlags, ObjectFlags::ClassOrInterface)) {
+    return nullptr;
+  }
+  CachedTypeKey key{.kind = CachedTypeKind::EquivalentBaseType, .typeId = t->id};
+  if (core::hasFlag(t->objectFlags, ObjectFlags::IdenticalBaseTypeCalculated)) {
+    auto it = cachedTypes_.find(key);
+    return it == cachedTypes_.end() ? nullptr : it->second;
+  }
+  t->objectFlags |= ObjectFlags::IdenticalBaseTypeCalculated;
+  Type* target = t->target();
+  if (core::hasFlag(target->objectFlags, ObjectFlags::Class)) {
+    ast::Node* baseTypeNode = getBaseTypeNodeOfClass(target);
+    // A base type expression may circularly reference the class itself (e.g. as an argument to function call), so
+    // we only check for base types specified as simple qualified names.
+    if (baseTypeNode != nullptr && !ast::isIdentifier(baseTypeNode->expression()) &&
+        !ast::isPropertyAccessExpression(baseTypeNode->expression())) {
+      return nullptr;
+    }
+  }
+  auto bases = getBaseTypes(target);
+  if (bases.size() != 1) {
+    return nullptr;
+  }
+  if (ast::symbolTableSize(getMembersOfSymbol(t->symbol)) != 0) {
+    // If the interface has any members, they may subtype members in the base, so we should do a full structural
+    // comparison
+    return nullptr;
+  }
+  Type* instantiatedBase = nullptr;
+  std::span<Type* const> typeParameters = target->asInterfaceType()->typeParameters();
+  std::span<Type* const> typeArguments = getTypeArguments(t);
+  if (typeParameters.empty()) {
+    instantiatedBase = bases[0];
+  } else {
+    instantiatedBase =
+        instantiateType(bases[0], newTypeMapper(arena_, typeParameters, typeArguments.subspan(0, typeParameters.size())));
+  }
+  if (typeArguments.size() > typeParameters.size()) {
+    instantiatedBase = getTypeWithThisArgument(instantiatedBase, typeArguments.back(), false);
+  }
+  cachedTypes_[key] = instantiatedBase;
+  return instantiatedBase;
 }
 
 bool Checker::isUnknownLikeUnionType(Type* t) {

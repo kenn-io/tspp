@@ -1530,6 +1530,10 @@ std::span<Node* const> getExtendsHeritageClauseElements(Node* node) {
   return getHeritageElements(node, Kind::ExtendsKeyword);
 }
 
+std::span<Node* const> getImplementsHeritageClauseElements(Node* node) {
+  return getHeritageElements(node, Kind::ImplementsKeyword);
+}
+
 std::span<Node* const> getHeritageElements(Node* node, Kind kind) {
   Node* clause = getHeritageClause(node, kind);
   if (clause != nullptr) {
@@ -2794,6 +2798,8 @@ bool hasModifier(Node* node, ModifierFlags flags) { return core::hasFlag(node->m
 
 bool hasAbstractModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Abstract); }
 
+bool isExpandoPropertyDeclaration(Node* node) { return node != nullptr && isBinaryExpression(node); }
+
 bool isSuperProperty(Node* node) {
   return (node->kind == Kind::PropertyAccessExpression || node->kind == Kind::ElementAccessExpression) &&
          node->expression()->kind == Kind::SuperKeyword;
@@ -3039,6 +3045,23 @@ Node* getModuleSpecifierOfBareOrAccessedRequire(Node* node) {
     }
   }
   return nullptr;
+}
+
+Node* getClassExtendsHeritageElement(Node* node) {
+  std::span<Node* const> heritageElements = getHeritageElements(node, Kind::ExtendsKeyword);
+  if (!heritageElements.empty()) {
+    return heritageElements[0];
+  }
+  return nullptr;
+}
+
+bool isPrototypeAccess(Node* node) {
+  if (isBindableStaticAccessExpression(node, false /*excludeThisKeyword*/)) {
+    if (Node* name = getElementOrPropertyAccessName(node); name != nullptr) {
+      return name->text() == "prototype";
+    }
+  }
+  return false;
 }
 
 }  // namespace tspp::ast
