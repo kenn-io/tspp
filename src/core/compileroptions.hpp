@@ -20,6 +20,7 @@ ModuleDetectionKind getEmitModuleDetectionKind(const CompilerOptions& options);
 bool getResolvePackageJsonExports(const CompilerOptions& options);
 bool getResolvePackageJsonImports(const CompilerOptions& options);
 bool getAllowImportingTsExtensions(const CompilerOptions& options);
+bool allowImportingTsExtensionsFrom(const CompilerOptions& options, const tspath::RootedFilePath& fileName);
 bool getResolveJsonModule(const CompilerOptions& options);
 bool shouldPreserveConstEnums(const CompilerOptions& options);
 bool getAllowJS(const CompilerOptions& options);
@@ -53,7 +54,11 @@ std::string_view toString(JsxEmit value);
 // Go ModuleKindToModuleResolutionKind.
 std::optional<ModuleResolutionKind> moduleKindToModuleResolutionKind(ModuleKind kind);
 
-// Go ModuleKind.IsNonNodeESM.
+// Go ModuleKind.IsNonNodeESM / Supports* / NodeCoreModules.
 bool isNonNodeESM(ModuleKind moduleKind);
+bool supportsImportAttributes(ModuleKind moduleKind);
+bool supportsDeferredImports(ModuleKind moduleKind);
+bool supportsSourcePhaseImports(ModuleKind moduleKind);
+bool isNodeCoreModule(std::string_view moduleName);
 
 }  // namespace tspp::core

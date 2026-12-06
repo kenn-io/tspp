@@ -8,6 +8,7 @@
 #include "ast/utilities.hpp"
 #include "binder/binder.hpp"
 #include "checker/checker.hpp"
+#include "diagnostics/messages.gen.hpp"
 #include "scanner/scanner.hpp"
 #include "scanner/utilities.hpp"
 
@@ -117,6 +118,15 @@ ast::DiagnosticPtr newDiagnosticForNode(ast::Node* node, const diagnostics::Mess
     loc = scanner::getErrorRangeForNode(file, node);
   }
   return ast::newDiagnostic(file, loc, message, std::move(args));
+}
+
+ast::DiagnosticPtr newDiagnosticChainForNode(ast::DiagnosticPtr next, ast::Node* node,
+                                             const diagnostics::Message& message, std::vector<std::string> args) {
+  ast::DiagnosticPtr d = newDiagnosticForNode(node, message, std::move(args));
+  if (next != nullptr) {
+    d->setMessageChain({std::move(next)});
+  }
+  return d;
 }
 
 bool isTypeAlias(const ast::Node* node) { return ast::isTypeOrJSTypeAliasDeclaration(node); }
@@ -1045,6 +1055,54 @@ bool Checker::isReadonlySymbol(ast::Symbol* symbol) {
   return false;
 }
 
+bool Checker::isAssignmentToReadonlyEntity(ast::Node* expr, ast::Symbol* symbol, AssignmentKind assignmentKind) {
+  if (assignmentKind == AssignmentKind::None) {
+    return false;
+  }
+  if (ast::isAccessExpression(expr)) {
+    ast::Node* node = ast::skipParentheses(expr->expression());
+    if (ast::isIdentifier(node)) {
+      ast::Symbol* expressionSymbol = getResolvedSymbol(node);
+      if (expressionSymbol != nullptr && core::hasFlag(expressionSymbol->flags(), ast::SymbolFlags::ModuleExports)) {
+        return false;
+      }
+    }
+  }
+  if (isReadonlySymbol(symbol)) {
+    if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Property) && ast::isAccessExpression(expr) &&
+        expr->expression()->kind == ast::Kind::ThisKeyword) {
+      ast::Node* ctor = getControlFlowContainer(expr);
+      if (ctor == nullptr || !ast::isConstructorDeclaration(ctor)) {
+        return true;
+      }
+      if (symbol->valueDeclaration() != nullptr) {
+        bool isAssignmentDeclaration = ast::isBinaryExpression(symbol->valueDeclaration());
+        bool isLocalPropertyDeclaration = ctor->parent == symbol->valueDeclaration()->parent;
+        bool isLocalParameterProperty = ctor == symbol->valueDeclaration()->parent;
+        bool isLocalThisPropertyAssignment = isAssignmentDeclaration && symbol->parent() != nullptr &&
+                                             symbol->parent()->valueDeclaration() == ctor->parent;
+        bool isLocalThisPropertyAssignmentConstructorFunction =
+            isAssignmentDeclaration && symbol->parent() != nullptr && symbol->parent()->valueDeclaration() == ctor;
+        bool isWriteableSymbol = isLocalPropertyDeclaration || isLocalParameterProperty ||
+                                 isLocalThisPropertyAssignment || isLocalThisPropertyAssignmentConstructorFunction;
+        return !isWriteableSymbol;
+      }
+    }
+    return true;
+  }
+  if (ast::isAccessExpression(expr)) {
+    ast::Node* node = ast::skipParentheses(expr->expression());
+    if (ast::isIdentifier(node)) {
+      ast::Symbol* expressionSymbol = getResolvedSymbol(node);
+      if (expressionSymbol != nullptr && core::hasFlag(expressionSymbol->flags(), ast::SymbolFlags::Alias)) {
+        ast::Node* declaration = getDeclarationOfAliasSymbol(expressionSymbol);
+        return declaration != nullptr && ast::isNamespaceImport(declaration);
+      }
+    }
+  }
+  return false;
+}
+
 bool Checker::isNullOrUndefined(ast::Node* node) {
   ast::Node* expr = ast::skipParentheses(node);
   switch (expr->kind) {
@@ -1163,6 +1221,120 @@ bool Checker::isOptionalParameter(ast::Node* node) {
                                                                   MinArgumentCountFlags::VoidIsNonOptional);
   }
   return false;
+}
+
+bool isInRightSideOfImportOrExportAssignment(ast::Node* node) {
+  while (node != nullptr && node->parent != nullptr && node->parent->kind == ast::Kind::QualifiedName) {
+    node = node->parent;
+  }
+  if (node == nullptr || node->parent == nullptr) {
+    return false;
+  }
+  return (node->parent->kind == ast::Kind::ImportEqualsDeclaration &&
+          node->parent->asImportEqualsDeclaration()->moduleReference == node) ||
+         (node->parent->kind == ast::Kind::ExportAssignment && node->parent->expression() == node);
+}
+
+ast::Node* getDeclarationContainer(ast::Node* node) {
+  ast::Node* found = ast::findAncestor(ast::getRootDeclaration(node), [](ast::Node* n) {
+    switch (n->kind) {
+      case ast::Kind::VariableDeclaration:
+      case ast::Kind::VariableDeclarationList:
+      case ast::Kind::ImportSpecifier:
+      case ast::Kind::NamedImports:
+      case ast::Kind::NamespaceImport:
+      case ast::Kind::ImportClause:
+        return false;
+      default:
+        return true;
+    }
+  });
+  return found != nullptr ? found->parent : nullptr;
+}
+
+ast::Node* getAliasDeclarationFromName(ast::Node* node) {
+  if (node == nullptr || node->parent == nullptr) {
+    return nullptr;
+  }
+  switch (node->parent->kind) {
+    case ast::Kind::ImportClause:
+    case ast::Kind::ImportSpecifier:
+    case ast::Kind::NamespaceImport:
+    case ast::Kind::ExportSpecifier:
+    case ast::Kind::ExportAssignment:
+    case ast::Kind::ImportEqualsDeclaration:
+    case ast::Kind::NamespaceExport:
+      return node->parent;
+    case ast::Kind::QualifiedName:
+      return getAliasDeclarationFromName(node->parent);
+    default:
+      return nullptr;
+  }
+}
+
+ast::Node* getContainingQualifiedNameNode(ast::Node* node) {
+  while (node->parent != nullptr && ast::isQualifiedName(node->parent)) {
+    node = node->parent;
+  }
+  return node;
+}
+
+bool isSideEffectImport(ast::Node* node) {
+  ast::Node* ancestor = ast::findAncestor(node, [](ast::Node* n) { return ast::isImportDeclaration(n); });
+  return ancestor != nullptr && ancestor->asImportDeclaration()->importClause == nullptr;
+}
+
+ast::Node* getExternalModuleRequireArgument(ast::Node* node) {
+  if (ast::isVariableDeclarationInitializedToRequire(node)) {
+    return node->initializer()->asCallExpression()->arguments->nodes[0];
+  }
+  return nullptr;
+}
+
+bool isTopLevelInExternalModuleAugmentation(ast::Node* node) {
+  return node != nullptr && node->parent != nullptr && ast::isModuleBlock(node->parent) &&
+         ast::isExternalModuleAugmentation(node->parent->parent);
+}
+
+bool isSyntacticDefault(ast::Node* node) {
+  return (ast::isExportAssignment(node) && !node->asExportAssignment()->isExportEquals) ||
+         ast::hasSyntacticModifier(node, ast::ModifierFlags::Default) || ast::isExportSpecifier(node) ||
+         ast::isNamespaceExport(node);
+}
+
+bool hasExportAssignmentSymbol(ast::Symbol* moduleSymbol) {
+  return moduleSymbol != nullptr &&
+         ast::symbolTableGet(moduleSymbol->exports(), ast::internalSymbolNameExportEquals) != nullptr;
+}
+
+ast::Node* getModuleSpecifierFromNode(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ImportDeclaration:
+    case ast::Kind::JSImportDeclaration:
+      return node->asImportDeclaration()->moduleSpecifier;
+    case ast::Kind::ExportDeclaration:
+      return node->asExportDeclaration()->moduleSpecifier;
+    default:
+      core::fatal("Unhandled case in getModuleSpecifierFromNode");
+  }
+}
+
+bool isContainedByNamespace(ast::Node* node) {
+  ast::Node* container = node->parent;
+  if (container != nullptr && !ast::isSourceFile(container)) {
+    container = container->parent;
+  }
+  return container != nullptr && ast::isModuleDeclaration(container) && !ast::isAmbientModule(container);
+}
+
+const diagnostics::Message& getVerbatimModuleSyntaxErrorMessage(ast::Node* node) {
+  ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
+  const auto& fileName = sourceFile->fileName();
+  if (fileName.extensionIs(tspath::extensionCts) || fileName.extensionIs(tspath::extensionCjs)) {
+    return diagnostics::ECMAScript_imports_and_exports_cannot_be_written_in_a_CommonJS_file_under_verbatimModuleSyntax;
+  }
+  return diagnostics::
+      ECMAScript_imports_and_exports_cannot_be_written_in_a_CommonJS_file_under_verbatimModuleSyntax_Adjust_the_type_field_in_the_nearest_package_json_to_make_this_file_an_ECMAScript_module_or_adjust_your_verbatimModuleSyntax_module_and_moduleResolution_settings_in_TypeScript;
 }
 
 }  // namespace tspp::checker

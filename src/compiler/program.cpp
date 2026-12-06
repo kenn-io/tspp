@@ -46,6 +46,48 @@ tsoptions::SourceOutputAndProjectReference* Program::getProjectReferenceFromSour
   return processed_.projectReferenceFileMapper->getProjectReferenceFromSource(path);
 }
 
+tsoptions::SourceOutputAndProjectReference* Program::getProjectReferenceFromOutputDts(
+    const tspath::PathKey& path) const {
+  return processed_.projectReferenceFileMapper->getProjectReferenceFromOutputDts(path);
+}
+
+tsoptions::ParsedCommandLine* Program::getRedirectForResolution(const ast::SourceFile* file) const {
+  return processed_.projectReferenceFileMapper->getRedirectForResolution(file->fileName(), file->parseOptions.pathKey)
+      .first;
+}
+
+ast::SourceFile* Program::getSourceFileForResolvedModule(const module::ResolvedModule& resolved) const {
+  if (ast::SourceFile* file = getSourceFileByPath(resolved.resolvedPath); file != nullptr) {
+    return file;
+  }
+  if (auto it = processed_.redirectFilesByPath.find(resolved.resolvedPath);
+      it != processed_.redirectFilesByPath.end()) {
+    if (ast::SourceFile* target = getSourceFileByPath(it->second->target); target != nullptr) {
+      return target;
+    }
+  }
+  auto [redirect, redirectName] =
+      processed_.projectReferenceFileMapper->getRedirectForResolution(resolved.resolvedFileName, resolved.resolvedPath);
+  if (redirect != nullptr && !redirectName.empty()) {
+    return getSourceFileByPath(pathKeyForFileName(redirectName));
+  }
+  return nullptr;
+}
+
+const ankerl::unordered_dense::map<std::string, bool>& Program::getPackagesMap() {
+  std::call_once(packagesMapOnce_, [this] {
+    for (const auto& [filePath, resolvedModulesInFile] : processed_.resolvedModules) {
+      for (const auto& [key, mod] : resolvedModulesInFile) {
+        if (mod != nullptr && !mod->packageId.name.empty()) {
+          bool& isDts = packagesMap_[mod->packageId.name];
+          isDts = isDts || mod->extension == tspath::extensionDts;
+        }
+      }
+    }
+  });
+  return packagesMap_;
+}
+
 bool Program::isSourceFromProjectReference(const tspath::PathKey& path) const {
   return processed_.projectReferenceFileMapper->isSourceFromProjectReference(path);
 }
@@ -226,6 +268,11 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile*
                                    [this](ast::SourceFile* file) { return getSemanticDiagnosticsWithChecker(file); });
 }
 
+std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnostics(ast::SourceFile* sourceFile) {
+  return collectCheckerDiagnostics(sourceFile,
+                                   [this](ast::SourceFile* file) { return getSuggestionDiagnosticsWithChecker(file); });
+}
+
 namespace {
 
 class ProgramCheckerHost final : public checker::CheckerHost {
@@ -243,6 +290,48 @@ class ProgramCheckerHost final : public checker::CheckerHost {
   }
   bool isSourceFileDefaultLibrary(const tspath::PathKey& path) const override {
     return program_.isSourceFileDefaultLibrary(path);
+  }
+  bool isSourceFileFromExternalLibrary(const ast::SourceFile* file) const override {
+    return program_.isSourceFileFromExternalLibrary(file);
+  }
+  module::ResolvedModulePtr getResolvedModule(ast::SourceFile* file, const std::string& moduleReference,
+                                              core::ModuleKind mode) const override {
+    return program_.getResolvedModule(file->parseOptions.pathKey, moduleReference, mode);
+  }
+  ast::SourceFile* getSourceFileForResolvedModule(const module::ResolvedModule& resolved) const override {
+    return program_.getSourceFileForResolvedModule(resolved);
+  }
+  core::ModuleKind getModeForUsageLocation(ast::SourceFile* file, ast::Node* location) const override {
+    return program_.getModeForUsageLocation(file, location);
+  }
+  core::ModuleKind getDefaultResolutionModeForFile(ast::SourceFile* file) const override {
+    return program_.getDefaultResolutionModeForFile(file);
+  }
+  core::ModuleKind getEmitSyntaxForUsageLocation(ast::SourceFile* file, ast::Node* location) const override {
+    return program_.getEmitSyntaxForUsageLocation(file, location);
+  }
+  core::ModuleKind getImpliedNodeFormatForEmit(const ast::SourceFile* file) const override {
+    return program_.getImpliedNodeFormatForEmit(file->fileName(), file->parseOptions.pathKey);
+  }
+  bool fileExists(const tspath::RootedFilePath& fileName) const override {
+    return program_.host().fs().fileExists(fileName);
+  }
+  tspath::CaseSensitivity caseSensitivity() const override { return program_.caseSensitivity(); }
+  tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromSource(
+      const tspath::PathKey& path) const override {
+    return program_.getProjectReferenceFromSource(path);
+  }
+  tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromOutputDts(
+      const tspath::PathKey& path) const override {
+    return program_.getProjectReferenceFromOutputDts(path);
+  }
+  tsoptions::ParsedCommandLine* getRedirectForResolution(const ast::SourceFile* file) const override {
+    return program_.getRedirectForResolution(file);
+  }
+  const ankerl::unordered_dense::map<std::string, bool>& getPackagesMap() override { return program_.getPackagesMap(); }
+  tspath::RootedDirectoryPath commonSourceDirectory() override { return program_.commonSourceDirectory(); }
+  bool sourceFileMayBeEmitted(const ast::SourceFile* file, bool forceDtsEmit) const override {
+    return compiler::sourceFileMayBeEmitted(*file, program_, forceDtsEmit, false /*forceJsEmit*/);
   }
 
  private:
@@ -1016,6 +1105,14 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithChecker(ast::
   return result;
 }
 
+std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnosticsWithChecker(ast::SourceFile* sourceFile) {
+  if (skipTypeChecking(sourceFile, false)) {
+    return {};
+  }
+  std::lock_guard<std::mutex> lock(checkerMu_);
+  return getTypeChecker().getSuggestionDiagnostics(sourceFile);
+}
+
 // getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file, including bind diagnostics,
 // checker diagnostics, and handling of @ts-ignore/@ts-expect-error directives.
 std::vector<ast::DiagnosticPtr> Program::getBindAndCheckDiagnosticsWithChecker(ast::SourceFile* sourceFile) {
@@ -1136,6 +1233,20 @@ core::ModuleKind Program::getModeForUsageLocation(ast::SourceFile* sourceFile, a
   return compiler::getModeForUsageLocation(
       sourceFile->fileName(), getSourceFileMetaData(path), location,
       processed_.projectReferenceFileMapper->getCompilerOptionsForFile(sourceFile->fileName(), path).get());
+}
+
+core::ModuleKind Program::getDefaultResolutionModeForFile(ast::SourceFile* sourceFile) const {
+  const tspath::PathKey& path = sourceFile->parseOptions.pathKey;
+  return compiler::getDefaultResolutionModeForFile(
+      sourceFile->fileName(), getSourceFileMetaData(path),
+      *processed_.projectReferenceFileMapper->getCompilerOptionsForFile(sourceFile->fileName(), path));
+}
+
+core::ModuleKind Program::getEmitSyntaxForUsageLocation(ast::SourceFile* sourceFile, ast::Node* location) const {
+  const tspath::PathKey& path = sourceFile->parseOptions.pathKey;
+  return compiler::getEmitSyntaxForUsageLocationWorker(
+      sourceFile->fileName(), getSourceFileMetaData(path), location,
+      *processed_.projectReferenceFileMapper->getCompilerOptionsForFile(sourceFile->fileName(), path));
 }
 
 tspath::RootedDirectoryPath Program::commonSourceDirectory() {

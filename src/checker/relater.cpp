@@ -320,27 +320,23 @@ bool Checker::isTypeRelatedTo(Type* source, Type* target, Relation* relation) {
   return false;
 }
 
-bool Checker::isSimpleTypeRelatedTo(Type* source, Type* target, Relation* relation) {
+bool Checker::isSimpleTypeRelatedTo(Type* source, Type* target, Relation* relation,
+                                    const ErrorReporter& errorReporter) {
   if ((source->flags & ~TypeFlags::StructuredOrInstantiable) == TypeFlags::None &&
       (target->flags & ~(TypeFlags::StructuredOrInstantiable & ~TypeFlags::Union)) == TypeFlags::None) {
     return false;
   }
-  return isSimpleTypeRelatedToWorker(source, target, relation);
+  return isSimpleTypeRelatedToWorker(source, target, relation, errorReporter);
 }
 
-bool Checker::isSimpleTypeRelatedToWorker(Type* source, Type* target, Relation* relation) {
+bool Checker::isSimpleTypeRelatedToWorker(Type* source, Type* target, Relation* relation,
+                                          const ErrorReporter& errorReporter) {
   TypeFlags s = source->flags;
   TypeFlags t = target->flags;
   if (s == t && (s == (TypeFlags::NumberLiteral | TypeFlags::EnumLiteral) ||
                  s == (TypeFlags::StringLiteral | TypeFlags::EnumLiteral))) {
-    if (source->asLiteralType()->value != target->asLiteralType()->value) {
-      return false;
-    }
-    if (source->symbol == target->symbol) {
-      return true;
-    }
-    recordNotPorted("isEnumTypeRelatedTo");
-    return false;
+    return source->asLiteralType()->value == target->asLiteralType()->value &&
+           isEnumTypeRelatedTo(source->symbol, target->symbol, errorReporter);
   }
   if (((s | t) & ~TypeFlags::StructuredOrInstantiable) == TypeFlags::None) {
     return core::hasFlag(t, TypeFlags::Union) &&
@@ -382,28 +378,19 @@ bool Checker::isSimpleTypeRelatedToWorker(Type* source, Type* target, Relation* 
     return true;
   }
   if (core::hasFlag(s, TypeFlags::Enum) && core::hasFlag(t, TypeFlags::Enum) &&
-      source->symbol->name() == target->symbol->name()) {
-    if (source->symbol == target->symbol) {
-      return true;
-    }
-    recordNotPorted("isEnumTypeRelatedTo");
-    return false;
+      source->symbol->name() == target->symbol->name() &&
+      isEnumTypeRelatedTo(source->symbol, target->symbol, errorReporter)) {
+    return true;
   }
   if (core::hasFlag(s, TypeFlags::EnumLiteral) && core::hasFlag(t, TypeFlags::EnumLiteral)) {
-    if (core::hasFlag(s, TypeFlags::Union) && core::hasFlag(t, TypeFlags::Union)) {
-      if (source->symbol == target->symbol) {
-        return true;
-      }
-      recordNotPorted("isEnumTypeRelatedTo");
-      return false;
+    if (core::hasFlag(s, TypeFlags::Union) && core::hasFlag(t, TypeFlags::Union) &&
+        isEnumTypeRelatedTo(source->symbol, target->symbol, errorReporter)) {
+      return true;
     }
     if (core::hasFlag(s, TypeFlags::Literal) && core::hasFlag(t, TypeFlags::Literal) &&
-        source->asLiteralType()->value == target->asLiteralType()->value) {
-      if (source->symbol == target->symbol) {
-        return true;
-      }
-      recordNotPorted("isEnumTypeRelatedTo");
-      return false;
+        source->asLiteralType()->value == target->asLiteralType()->value &&
+        isEnumTypeRelatedTo(source->symbol, target->symbol, errorReporter)) {
+      return true;
     }
   }
   if (core::hasFlag(s, TypeFlags::Undefined) &&
@@ -440,6 +427,73 @@ bool Checker::isSimpleTypeRelatedToWorker(Type* source, Type* target, Relation* 
     }
   }
   return false;
+}
+
+bool Checker::isEnumTypeRelatedTo(ast::Symbol* source, ast::Symbol* target, const ErrorReporter& errorReporter) {
+  ast::Symbol* sourceSymbol =
+      core::hasFlag(source->flags(), ast::SymbolFlags::EnumMember) ? getParentOfSymbol(source) : source;
+  ast::Symbol* targetSymbol =
+      core::hasFlag(target->flags(), ast::SymbolFlags::EnumMember) ? getParentOfSymbol(target) : target;
+  if (sourceSymbol == targetSymbol) {
+    return true;
+  }
+  if (sourceSymbol->name() != targetSymbol->name() ||
+      !core::hasFlag(sourceSymbol->flags(), ast::SymbolFlags::RegularEnum) ||
+      !core::hasFlag(targetSymbol->flags(), ast::SymbolFlags::RegularEnum)) {
+    return false;
+  }
+  EnumRelationKey key{sourceSymbol, targetSymbol};
+  if (auto it = enumRelation_.find(key);
+      it != enumRelation_.end() && it->second != RelationComparisonResult::None &&
+      !(core::hasFlag(it->second, RelationComparisonResult::Failed) && errorReporter)) {
+    return core::hasFlag(it->second, RelationComparisonResult::Succeeded);
+  }
+  Type* targetEnumType = getTypeOfSymbol(targetSymbol);
+  for (ast::Symbol* sourceProperty : getPropertiesOfType(getTypeOfSymbol(sourceSymbol))) {
+    if (core::hasFlag(sourceProperty->flags(), ast::SymbolFlags::EnumMember)) {
+      ast::Symbol* targetProperty = getPropertyOfType(targetEnumType, sourceProperty->name());
+      if (targetProperty == nullptr || !core::hasFlag(targetProperty->flags(), ast::SymbolFlags::EnumMember)) {
+        if (errorReporter) {
+          errorReporter(&diagnostics::Property_0_is_missing_in_type_1,
+                        {symbolToString(sourceProperty),
+                         typeToStringEx(getDeclaredTypeOfSymbol(targetSymbol), nullptr /*enclosingDeclaration*/,
+                                        TypeFormatFlags::UseFullyQualifiedType)});
+        }
+        enumRelation_[key] = RelationComparisonResult::Failed;
+        return false;
+      }
+      evaluator::Value sourceValue =
+          getEnumMemberValue(ast::getDeclarationOfKind(sourceProperty, ast::Kind::EnumMember)).value;
+      evaluator::Value targetValue =
+          getEnumMemberValue(ast::getDeclarationOfKind(targetProperty, ast::Kind::EnumMember)).value;
+      if (sourceValue != targetValue) {
+        if (!evaluator::isNilValue(sourceValue) && !evaluator::isNilValue(targetValue)) {
+          if (errorReporter) {
+            errorReporter(
+                &diagnostics::Each_declaration_of_0_1_differs_in_its_value_where_2_was_expected_but_3_was_given,
+                {symbolToString(targetSymbol), symbolToString(targetProperty), valueToString(targetValue),
+                 valueToString(sourceValue)});
+          }
+          enumRelation_[key] = RelationComparisonResult::Failed;
+          return false;
+        }
+        bool sourceIsString = std::holds_alternative<std::string>(sourceValue);
+        bool targetIsString = std::holds_alternative<std::string>(targetValue);
+        if (sourceIsString || targetIsString) {
+          if (errorReporter) {
+            const evaluator::Value& knownStringValue = sourceIsString ? sourceValue : targetValue;
+            errorReporter(
+                &diagnostics::One_value_of_0_1_is_the_string_2_and_the_other_is_assumed_to_be_an_unknown_numeric_value,
+                {symbolToString(targetSymbol), symbolToString(targetProperty), valueToString(knownStringValue)});
+          }
+          enumRelation_[key] = RelationComparisonResult::Failed;
+          return false;
+        }
+      }
+    }
+  }
+  enumRelation_[key] = RelationComparisonResult::Succeeded;
+  return true;
 }
 
 bool Checker::checkTypeAssignableTo(Type* source, Type* target, ast::Node* errorNode,
@@ -479,6 +533,18 @@ bool Checker::checkTypeRelatedToEx(Type* source, Type* target, Relation* relatio
                                           {typeToString(source), typeToString(target)}),
                      diagnosticOutput);
   } else if (r->errorChain_ != nullptr) {
+    if (headMessage != nullptr && errorNode != nullptr && result == Ternary::False && source->symbol != nullptr &&
+        exportTypeLinks_.has(source->symbol)) {
+      ExportTypeLinks* links = exportTypeLinks_.get(source->symbol);
+      if (links->originatingImport != nullptr && !ast::isImportCall(links->originatingImport)) {
+        if (checkTypeRelatedTo(getTypeOfSymbol(links->target), target, relation, nullptr /*errorNode*/)) {
+          r->relatedInfo_.push_back(newDiagnosticForNode(
+              links->originatingImport,
+              diagnostics::
+                  Type_originates_at_this_import_A_namespace_style_import_cannot_be_called_or_constructed_and_will_cause_a_failure_at_runtime_Consider_using_a_default_import_or_import_require_here_instead));
+        }
+      }
+    }
     reportDiagnostic(createDiagnosticChainFromErrorChain(r->errorChain_, r->errorNode_, r->relatedInfo_),
                      diagnosticOutput);
   }
@@ -1419,8 +1485,8 @@ bool Checker::isTypeSubsetOfUnion(Type* source, Type* target) {
     }
     return true;
   }
-  if (core::hasFlag(source->flags, TypeFlags::EnumLike)) {
-    recordNotPorted("getBaseTypeOfEnumLikeType");
+  if (core::hasFlag(source->flags, TypeFlags::EnumLike) && getBaseTypeOfEnumLikeType(source) == target) {
+    return true;
   }
   return containsType(target->types(), source);
 }
@@ -1474,9 +1540,15 @@ Ternary Relater::isRelatedToEx(Type* originalSource, Type* originalTarget, Recur
   }
   if (core::hasFlag(originalSource->flags, TypeFlags::Object) &&
       core::hasFlag(originalTarget->flags, TypeFlags::Primitive)) {
+    ErrorReporter reporter;
+    if (reportErrors) {
+      reporter = [this](const diagnostics::Message* msg, std::vector<std::string> args) {
+        reportError(msg, std::move(args));
+      };
+    }
     if ((relation_ == &c_->comparableRelation_ && !core::hasFlag(originalTarget->flags, TypeFlags::Never) &&
          c_->isSimpleTypeRelatedTo(originalTarget, originalSource, relation_)) ||
-        c_->isSimpleTypeRelatedTo(originalSource, originalTarget, relation_)) {
+        c_->isSimpleTypeRelatedTo(originalSource, originalTarget, relation_, reporter)) {
       return Ternary::True;
     }
     if (reportErrors) {
@@ -1522,9 +1594,15 @@ Ternary Relater::isRelatedToEx(Type* originalSource, Type* originalTarget, Recur
       }
     }
   }
+  ErrorReporter simpleReporter;
+  if (reportErrors) {
+    simpleReporter = [this](const diagnostics::Message* msg, std::vector<std::string> args) {
+      reportError(msg, std::move(args));
+    };
+  }
   if ((relation_ == &c_->comparableRelation_ && !core::hasFlag(target->flags, TypeFlags::Never) &&
        c_->isSimpleTypeRelatedTo(target, source, relation_)) ||
-      c_->isSimpleTypeRelatedTo(source, target, relation_)) {
+      c_->isSimpleTypeRelatedTo(source, target, relation_, simpleReporter)) {
     return Ternary::True;
   }
   if (core::hasFlag(source->flags, TypeFlags::StructuredOrInstantiable) ||

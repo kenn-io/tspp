@@ -24,14 +24,18 @@
 #include "checker/mapper.hpp"
 #include "checker/types.hpp"
 #include "core/arena.hpp"
+#include "core/compileroptions.hpp"
 #include "core/linkstore.hpp"
 #include "core/options.gen.hpp"
 #include "core/tristate.hpp"
 #include "diagnostics/diagnostics.hpp"
+#include "evaluator/evaluator.hpp"
 #include "jsnum/jsnum.hpp"
 #include "jsnum/pseudobigint.hpp"
 #include "jsnum/string.hpp"
+#include "module/module.hpp"
 #include "scanner/scanner.hpp"
+#include "tsoptions/tsoptions.hpp"
 
 namespace tspp::checker {
 
@@ -45,6 +49,72 @@ class CheckerHost {
   virtual ast::SourceFileMetaData getSourceFileMetaData(const tspath::PathKey& path) const = 0;
   virtual core::ModuleKind getEmitModuleFormatOfFile(const ast::SourceFile* file) const = 0;
   virtual bool isSourceFileDefaultLibrary(const tspath::PathKey& path) const = 0;
+  virtual bool isSourceFileFromExternalLibrary(const ast::SourceFile* file) const = 0;
+  virtual module::ResolvedModulePtr getResolvedModule(ast::SourceFile* file, const std::string& moduleReference,
+                                                      core::ModuleKind mode) const = 0;
+  virtual ast::SourceFile* getSourceFileForResolvedModule(const module::ResolvedModule& resolved) const = 0;
+  virtual core::ModuleKind getModeForUsageLocation(ast::SourceFile* file, ast::Node* location) const = 0;
+  virtual core::ModuleKind getDefaultResolutionModeForFile(ast::SourceFile* file) const = 0;
+  virtual core::ModuleKind getEmitSyntaxForUsageLocation(ast::SourceFile* file, ast::Node* location) const = 0;
+  virtual core::ModuleKind getImpliedNodeFormatForEmit(const ast::SourceFile* file) const = 0;
+  virtual bool fileExists(const tspath::RootedFilePath& fileName) const = 0;
+  virtual tspath::CaseSensitivity caseSensitivity() const = 0;
+  virtual tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromSource(
+      const tspath::PathKey& path) const = 0;
+  virtual tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromOutputDts(
+      const tspath::PathKey& path) const = 0;
+  virtual tsoptions::ParsedCommandLine* getRedirectForResolution(const ast::SourceFile* file) const = 0;
+  virtual const ankerl::unordered_dense::map<std::string, bool>& getPackagesMap() = 0;
+  virtual tspath::RootedDirectoryPath commonSourceDirectory() = 0;
+  virtual bool sourceFileMayBeEmitted(const ast::SourceFile* file, bool forceDtsEmit) const = 0;
+};
+
+struct EnumMemberLinks {
+  evaluator::Result value;
+};
+
+struct EnumRelationKey {
+  ast::Symbol* source = nullptr;
+  ast::Symbol* target = nullptr;
+
+  friend bool operator==(EnumRelationKey, EnumRelationKey) = default;
+};
+
+struct EnumRelationKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(EnumRelationKey k) const noexcept {
+    uint64_t h = ankerl::unordered_dense::hash<ast::Symbol*>{}(k.source);
+    return h ^ (ankerl::unordered_dense::hash<ast::Symbol*>{}(k.target) * 0x9e3779b97f4a7c15ULL);
+  }
+};
+
+struct EnumLiteralKey {
+  ast::Symbol* enumSymbol = nullptr;
+  // Tag: 0 = string, 1 = number (canonicalized so -0.0 == +0.0, NaN handled separately).
+  uint8_t tag = 0;
+  std::string_view stringValue;
+  double numberValue = 0.0;
+
+  friend bool operator==(const EnumLiteralKey& a, const EnumLiteralKey& b) {
+    return a.enumSymbol == b.enumSymbol && a.tag == b.tag &&
+           (a.tag == 0 ? a.stringValue == b.stringValue : a.numberValue == b.numberValue);
+  }
+};
+
+struct EnumLiteralKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(const EnumLiteralKey& k) const noexcept {
+    uint64_t h = ankerl::unordered_dense::hash<ast::Symbol*>{}(k.enumSymbol);
+    if (k.tag == 0) {
+      h ^= ankerl::unordered_dense::hash<std::string_view>{}(k.stringValue) * 0x9e3779b97f4a7c15ULL;
+    } else {
+      double v = k.numberValue == 0.0 ? 0.0 : k.numberValue;
+      uint64_t bits = 0;
+      std::memcpy(&bits, &v, sizeof(bits));
+      h ^= ankerl::unordered_dense::hash<uint64_t>{}(bits) * 0xbf58476d1ce4e5b9ULL;
+    }
+    return h ^ k.tag;
+  }
 };
 
 struct UnionOfUnionKey {
@@ -205,6 +275,8 @@ struct RelaterDeleter {
 // utilities.go
 ast::DiagnosticPtr newDiagnosticForNode(ast::Node* node, const diagnostics::Message& message,
                                         std::vector<std::string> args = {});
+ast::DiagnosticPtr newDiagnosticChainForNode(ast::DiagnosticPtr next, ast::Node* node,
+                                             const diagnostics::Message& message, std::vector<std::string> args = {});
 bool isTypeAlias(const ast::Node* node);
 bool isReservedMemberName(std::string_view name);
 bool isThisTypeParameter(const Type* t);
@@ -224,6 +296,7 @@ bool isConstTypeReferenceName(ast::Node* node);
 bool isExportAssignmentExpressionName(ast::Node* node);
 bool isTypeReferenceIdentifier(ast::Node* node);
 bool isInTypeQuery(ast::Node* node);
+bool shouldMarkIdentifierAliasReferenced(ast::Node* node);
 bool isOptionalDeclaration(ast::Node* declaration);
 bool isDeclarationReadonly(ast::Node* declaration);
 bool isEmptyArrayLiteral(ast::Node* node);
@@ -255,6 +328,18 @@ bool isNotOverload(ast::Node* node);
 bool mayReturnNever(const ast::Node* fn);
 IndexInfo* findIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
 bool nodeHasDecorators(ast::Node* node);
+bool isInRightSideOfImportOrExportAssignment(ast::Node* node);
+ast::Node* getDeclarationContainer(ast::Node* node);
+ast::Node* getAliasDeclarationFromName(ast::Node* node);
+ast::Node* getContainingQualifiedNameNode(ast::Node* node);
+bool isSideEffectImport(ast::Node* node);
+ast::Node* getExternalModuleRequireArgument(ast::Node* node);
+bool isTopLevelInExternalModuleAugmentation(ast::Node* node);
+bool isSyntacticDefault(ast::Node* node);
+bool hasExportAssignmentSymbol(ast::Symbol* moduleSymbol);
+ast::Node* getModuleSpecifierFromNode(ast::Node* node);
+bool isContainedByNamespace(ast::Node* node);
+const diagnostics::Message& getVerbatimModuleSyntaxErrorMessage(ast::Node* node);
 
 inline bool isTupleType(Type* t) {
   return t != nullptr && core::hasFlag(t->objectFlags, ObjectFlags::Reference) &&
@@ -293,6 +378,17 @@ bool everyType(Type* t, Fn&& predicate) {
   return predicate(t);
 }
 
+enum class ReferenceHint : uint8_t {
+  Unspecified = 0,
+  Identifier,
+  Property,
+  ExportAssignment,
+  Jsx,
+  ExportImportEquals,
+  ExportSpecifier,
+  Decorator,
+};
+
 class Checker {
  public:
   explicit Checker(CheckerHost& program);
@@ -301,6 +397,7 @@ class Checker {
   Checker& operator=(const Checker&) = delete;
 
   std::vector<ast::DiagnosticPtr> getDiagnostics(ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getSuggestionDiagnostics(ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getGlobalDiagnostics();
 
   bool hasUnported() const { return !unportedFunctions_.empty(); }
@@ -411,6 +508,11 @@ class Checker {
   bool isBlockScopedNameDeclaredBeforeUse(ast::Node* declaration, ast::Node* usage);
   bool isUsedInFunctionOrInstanceProperty(ast::Node* usage, ast::Node* declaration, ast::Node* declContainer);
   ast::Symbol* getSymbol(const ast::SymbolTable* symbols, std::string_view name, ast::SymbolFlags meaning);
+  ast::Node* getTypeOnlyAliasDeclaration(ast::Symbol* symbol);
+  ast::Node* getTypeOnlyAliasDeclarationEx(ast::Symbol* symbol, ast::SymbolFlags meaning);
+  ast::Symbol* getImmediateAliasedSymbol(ast::Symbol* symbol);
+  ast::DiagnosticPtr addTypeOnlyDeclarationRelatedInfo(ast::DiagnosticPtr diagnostic, ast::Node* typeOnlyDeclaration,
+                                                       std::string_view name);
   void checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused);
   void checkSourceElements(std::span<ast::Node* const> nodes);
   bool checkSourceElement(ast::Node* node);
@@ -425,7 +527,9 @@ class Checker {
   void checkPropertySignature(ast::Node* node);
   void checkSignatureDeclaration(ast::Node* node);
   void checkMethodDeclaration(ast::Node* node);
+  void checkTypeQuery(ast::Node* node);
   void checkTypeLiteral(ast::Node* node);
+  core::ResolutionMode getResolutionModeOverride(ast::Node* node, bool reportErrors);
   void checkObjectTypeForDuplicateDeclarations(ast::Node* node, bool checkPrivateNames);
   void reportDuplicateMemberErrors(ast::Node* node, std::string_view name, bool checkStatic, bool isStatic,
                                    const diagnostics::Message& message);
@@ -462,7 +566,34 @@ class Checker {
   void checkInterfaceDeclaration(ast::Node* node);
   bool checkInheritedPropertiesAreIdentical(Type* t, ast::Node* typeNode);
   bool isPropertyIdenticalTo(ast::Symbol* sourceProp, ast::Symbol* targetProp);
+  void checkEnumDeclaration(ast::Node* node);
+  void checkEnumMember(ast::Node* node);
+  void checkModuleDeclaration(ast::Node* node);
+  void checkImportAttributesType(ast::Node* attributes);
+  Type* getTypeOfModuleDeclarationImportAttributes(ast::Node* attributes);
+  Type* getTypeOfModuleImportAttributes(ast::Symbol* symbol);
+  std::string_view getIsolatedModulesLikeFlagName() const;
+  void checkModuleAugmentationElement(ast::Node* node);
+  void checkImportDeclaration(ast::Node* node);
+  bool checkExternalImportOrExportDeclaration(ast::Node* node);
+  void checkImportBinding(ast::Node* node);
+  void checkModuleExportName(ast::Node* name, bool allowStringLiteral);
+  void checkImportAttributes(ast::Node* declaration);
+  Type* getTypeFromImportAttributes(ast::Node* node);
+  Type* checkImportAttributesExpression(ast::Node* node);
+  Type* getImportAttributesTypeForModuleSpecifier(ast::Node* moduleSpecifier);
+  void checkImportEqualsDeclaration(ast::Node* node);
+  void checkExportDeclaration(ast::Node* node);
+  void checkExternalModuleNameInGlobalScope(ast::Node* node);
+  void checkExportSpecifier(ast::Node* node);
+  void checkExportAssignment(ast::Node* node);
   void checkExternalModuleExports(ast::Node* node);
+  bool hasExportedMembersOfKind(ast::Symbol* moduleSymbol, ast::SymbolFlags kind);
+  bool hasShadowedNamespace(ast::Symbol* symbol);
+  void checkNamespaceExportDeclaration(ast::Node* node);
+  void checkAliasSymbol(ast::Node* node);
+  Type* getGlobalImportAttributesTypeChecked();
+  Type* getGlobalAbstractModuleSourceType();
   void checkTypeReferenceNode(ast::Node* node);
   void checkTypeReferenceOrImport(ast::Node* node);
   void checkUnionOrIntersectionType(ast::Node* node);
@@ -493,9 +624,12 @@ class Checker {
   Type* checkExpressionWithContextualType(ast::Node* node, Type* contextualType, CheckMode checkMode);
   Type* checkExpression(ast::Node* node);
   Type* checkExpressionEx(ast::Node* node, CheckMode checkMode);
+  void checkConstEnumAccess(ast::Node* node, Type* t);
   Type* checkExpressionWorker(ast::Node* node, CheckMode checkMode);
   Type* checkTemplateExpression(ast::Node* node);
+  bool isTemplateLiteralContextualType(Type* t);
   Type* checkRegularExpressionLiteral(ast::Node* node);
+  Type* checkQualifiedName(ast::Node* node, CheckMode checkMode);
   Type* checkIndexedAccess(ast::Node* node, CheckMode checkMode);
   Type* checkElementAccessExpression(ast::Node* node, Type* exprType, CheckMode checkMode);
   Type* checkCallExpression(ast::Node* node, CheckMode checkMode);
@@ -509,6 +643,7 @@ class Checker {
                              size_t numConstructSignatures);
   void invocationError(ast::Node* errorTarget, Type* apparentType, SignatureKind kind,
                        ast::DiagnosticPtr relatedInfo = nullptr);
+  void invocationErrorRecovery(Type* apparentType, SignatureKind kind, const ast::DiagnosticPtr& diagnostic);
   Signature* resolveCall(ast::Node* node, std::span<Signature* const> signatures,
                          std::vector<Signature*>* candidatesOutArray, CheckMode checkMode,
                          SignatureFlags callChainFlags, const diagnostics::Message* headMessage);
@@ -572,6 +707,11 @@ class Checker {
   Type* getUnaryResultType(Type* operandType);
   Type* checkConditionalExpression(ast::Node* node, CheckMode checkMode);
   Type* checkTruthinessExpression(ast::Node* node, CheckMode checkMode);
+  Type* checkExpressionWithTypeArguments(ast::Node* node);
+  Type* checkSatisfiesExpression(ast::Node* node);
+  Type* checkAssertion(ast::Node* node, CheckMode checkMode);
+  void checkAssertionDeferred(ast::Node* node);
+  bool isValidConstAssertionArgument(ast::Node* node);
   Type* checkIdentifier(ast::Node* node, CheckMode checkMode);
   bool checkAndReportErrorForExtendingInterface(ast::Node* errorLocation);
   ast::Node* getEntityNameForExtendingInterface(ast::Node* node);
@@ -635,7 +775,91 @@ class Checker {
   Type* checkComputedPropertyName(ast::Node* node);
   void resolveUnionTypeMembers(Type* t);
   std::vector<IndexInfo*> getUnionIndexInfos(std::span<Type* const> types);
+  ast::Symbol* getTargetOfImportEqualsDeclaration(ast::Node* node);
+  Type* resolveExternalModuleTypeByLiteral(ast::Node* name);
+  ast::Symbol* getSymbolOfPartOfRightHandSideOfImportEquals(ast::Node* entityName);
+  void checkAndReportErrorForResolvingImportAliasToTypeOnlySymbol(ast::Node* node, ast::Symbol* resolved);
+  ast::Node* getTypeOnlyDeclarationOfEntityName(ast::Node* name);
+  ast::Symbol* getTargetOfImportClause(ast::Node* node);
+  ast::Symbol* getTargetOfModuleDefault(ast::Symbol* moduleSymbol, ast::Node* node, bool dontResolveAlias);
+  void reportNonDefaultExport(ast::Symbol* moduleSymbol, ast::Node* node);
+  ast::Symbol* resolveExportByName(ast::Symbol* moduleSymbol, std::string_view name, ast::Node* sourceNode,
+                                   bool dontResolveAlias);
+  ast::Symbol* getTargetOfNamespaceImport(ast::Node* node, bool dontRecursivelyResolve);
+  ast::Symbol* getTargetOfNamespaceExport(ast::Node* node, bool dontRecursivelyResolve);
+  ast::Symbol* getTargetOfImportSpecifier(ast::Node* node);
+  ast::Symbol* getExternalModuleMember(ast::Node* node, ast::Node* specifier, bool dontResolveAlias);
+  ast::Symbol* getPropertyOfVariable(ast::Symbol* symbol, std::string_view name);
+  ast::Symbol* combineValueAndTypeSymbols(ast::Symbol* valueSymbol, ast::Symbol* typeSymbol);
+  ast::Symbol* getExportOfModule(ast::Symbol* symbol, std::string_view nameText, ast::Node* specifier,
+                                 bool dontResolveAlias);
+  bool isOnlyImportableAsDefault(ast::Node* usage, ast::Symbol* resolvedModule, Type* importAttributesType);
+  bool canHaveSyntheticDefault(ast::Node* file, ast::Symbol* moduleSymbol, bool dontResolveAlias, ast::Node* usage);
+  core::ResolutionMode getEmitSyntaxForModuleSpecifierExpression(ast::Node* usage);
+  void errorNoModuleMemberSymbol(ast::Symbol* moduleSymbol, ast::Symbol* targetSymbol, ast::Node* node,
+                                 ast::Node* name);
+  void reportNonExportedMember(ast::Node* name, std::string_view declarationName, ast::Symbol* moduleSymbol,
+                               std::string_view moduleName);
+  void reportInvalidImportEqualsExportMember(ast::Node* name, std::string_view declarationName,
+                                             std::string_view moduleName);
+  ast::Symbol* getTargetOfExportSpecifier(ast::Node* node, ast::SymbolFlags meaning, bool dontResolveAlias);
+  ast::Symbol* getTargetOfExportAssignment(ast::Node* node);
+  ast::Symbol* getTargetOfBinaryExpression(ast::Node* node);
+  ast::Symbol* getTargetOfAliasLikeExpression(ast::Node* expression);
+  ast::Symbol* getTargetOfNamespaceExportDeclaration(ast::Node* node);
+  ast::Symbol* getTargetOfAccessExpression(ast::Node* node);
+  ast::Node* getModuleSpecifierForImportOrExport(ast::Node* node);
+  bool markSymbolOfAliasDeclarationIfTypeOnly(ast::Node* aliasDeclaration, ast::Node* exportStarDeclaration);
+  ast::Symbol* resolveExternalModuleName(ast::Node* location, ast::Node* moduleReferenceExpression, bool ignoreErrors,
+                                         Type* importAttributesType);
+  const diagnostics::Message* getCannotResolveModuleNameErrorForSpecificModule(ast::Node* moduleName);
+  ast::Symbol* resolveExternalModuleNameWorker(ast::Node* location, ast::Node* moduleReferenceExpression,
+                                               const diagnostics::Message* moduleNotFoundError, bool ignoreErrors,
+                                               bool isForAugmentation, Type* importAttributesType);
+  ast::Symbol* resolveExternalModule(ast::Node* location, std::string_view moduleReference,
+                                     const diagnostics::Message* moduleNotFoundError, ast::Node* errorNode,
+                                     bool isForAugmentation, Type* importAttributesType);
+  ast::Symbol* tryResolvePatternAmbientModule(ast::Symbol* resolvedSymbol, std::string_view moduleReference,
+                                              Type* importAttributesType);
+  std::string getSuggestedImportSource(std::string_view moduleReference, std::string_view tsExtension,
+                                       core::ResolutionMode mode);
+  std::string_view getSuggestedImportExtension(const tspath::RootedFilePath& extensionlessImportPath);
+  void errorOnImplicitAnyModule(bool isError, ast::Node* errorNode, core::ResolutionMode mode,
+                                const module::ResolvedModule& resolvedModule, std::string_view moduleReference);
+  ast::DiagnosticPtr createModuleNotFoundChain(const module::ResolvedModule& resolvedModule, ast::Node* errorNode,
+                                               std::string_view moduleReference, core::ResolutionMode mode,
+                                               std::string_view packageName);
+  ast::DiagnosticPtr createModeMismatchDetails(ast::SourceFile* sourceFile, ast::Node* errorNode);
+  ast::Symbol* tryFindAmbientModule(std::string_view moduleName, bool withAugmentations);
+  ast::Symbol* resolveExternalModuleSymbol(ast::Symbol* moduleSymbol, bool dontResolveAlias);
+  ast::Symbol* resolveESModuleSymbol(ast::Symbol* moduleSymbol, ast::Node* node, ast::Node* moduleSpecifier,
+                                     bool dontRecursivelyResolve);
+  bool hasSignatures(Type* t);
+  Type* getTypeWithSyntheticDefaultOnly(Type* t, ast::Symbol* symbol, ast::Symbol* originalSymbol,
+                                        ast::Node* moduleSpecifier, Type* importAttributesType);
+  Type* getTypeWithSyntheticDefaultImportType(Type* t, ast::Symbol* symbol, ast::Symbol* originalSymbol,
+                                              ast::Node* moduleSpecifier);
+  bool isCommonJSRequire(ast::Node* node);
+  Type* createDefaultPropertyWrapperForModule(ast::Symbol* symbol, ast::Symbol* originalSymbol,
+                                              ast::Symbol* anonymousSymbol);
+  ast::Symbol* cloneTypeAsModuleType(ast::Symbol* symbol, Type* moduleType, ast::Node* referenceParent);
+  ast::Symbol* getTargetOfAliasDeclaration(ast::Node* node, bool dontRecursivelyResolve);
+  ast::Symbol* tryGetQualifiedNameAsValue(ast::Node* node);
+  ast::Symbol* getSuggestedSymbolForNonexistentModule(ast::Node* name, ast::Symbol* targetModule);
+  std::string getFullyQualifiedName(ast::Symbol* symbol, ast::Node* containingLocation);
   ast::SymbolTable* getExportsOfModule(ast::Symbol* moduleSymbol);
+  std::pair<ast::SymbolTable*, ankerl::unordered_dense::map<std::string, ast::Node*>> getExportsOfModuleWorker(
+      ast::Symbol* moduleSymbol);
+  ast::Symbol* resolveAlias(ast::Symbol* symbol);
+  ast::Symbol* resolveIndirectionAlias(ast::Symbol* source, ast::Symbol* target);
+  ast::Symbol* tryResolveAlias(ast::Symbol* symbol);
+  ast::Symbol* resolveAliasWithDeprecationCheck(ast::Symbol* symbol, ast::Node* location);
+  ast::SymbolFlags getSymbolFlags(ast::Symbol* symbol);
+  ast::SymbolFlags getSymbolFlagsEx(ast::Symbol* symbol, bool excludeTypeOnlyMeanings, bool excludeLocalMeanings);
+  ast::Node* getDeclarationOfAliasSymbol(ast::Symbol* symbol);
+  ast::Symbol* getSymbolIfSameReference(ast::Symbol* s1, ast::Symbol* s2);
+  Type* getTypeOfEnumMember(ast::Symbol* symbol);
+  Type* getTypeOfAlias(ast::Symbol* symbol);
   ast::Symbol* getParentOfSymbol(ast::Symbol* symbol);
   void mergeSymbolTable(ast::SymbolTable* target, const ast::SymbolTable* source, bool unidirectional,
                         ast::Symbol* mergedParent);
@@ -659,7 +883,6 @@ class Checker {
                                  ast::Node* location);
   ast::Symbol* resolveQualifiedName(ast::Node* name, ast::Node* left, ast::Node* right, ast::SymbolFlags meaning,
                                     bool ignoreErrors, ast::Node* location);
-  ast::SymbolFlags getSymbolFlags(ast::Symbol* symbol);
   Type* getTypeOfSymbol(ast::Symbol* symbol);
   Type* getTypeOfParameter(ast::Symbol* symbol);
   Type* getNonMissingTypeOfSymbol(ast::Symbol* symbol);
@@ -789,6 +1012,21 @@ class Checker {
   void reportErrorsFromWidening(ast::Node* declaration, Type* t, WideningKind wideningKind);
 
   // checker_4.cpp (checker.go lines ~23700..33343: getTypeFromTypeNode, type ctors, literals, unions, TypeFacts)
+  Type* getDeclaredTypeOfEnum(ast::Symbol* symbol);
+  evaluator::Result getEnumMemberValue(ast::Node* node);
+  Type* createComputedEnumType(ast::Symbol* symbol);
+  Type* getDeclaredTypeOfEnumMember(ast::Symbol* symbol);
+  void computeEnumMemberValues(ast::Node* node);
+  evaluator::Result computeEnumMemberValue(ast::Node* member, std::optional<jsnum::Number> autoValue,
+                                           ast::Node* previous);
+  evaluator::Result computeConstantEnumMemberValue(ast::Node* member);
+  evaluator::Result evaluateEntity(ast::Node* expr, ast::Node* location);
+  evaluator::Result evaluateEnumMember(ast::Node* expr, ast::Symbol* symbol, ast::Node* location);
+  Type* getDeclaredTypeOfAlias(ast::Symbol* symbol);
+  Type* getTypeFromTypeQueryNode(ast::Node* node);
+  Type* getEnumLiteralType(const evaluator::Value& value, ast::Symbol* enumSymbol, ast::Symbol* symbol);
+  Type* getMatchingNonEnumLiteral(Type* t);
+  Type* getBaseTypeOfEnumLikeType(Type* t);
   Type* getTypeFromTypeNode(ast::Node* node);
   Type* getTypeFromTypeNodeWorker(ast::Node* node);
   Type* getTypeFromLiteralTypeNode(ast::Node* node);
@@ -864,6 +1102,7 @@ class Checker {
   Type* getTemplateLiteralType(std::span<std::string_view const> texts, std::span<Type* const> types);
   std::string getTemplateStringForType(Type* t);
   Type* mapType(Type* t, const std::function<Type*(Type*)>& mapper);
+  Type* mapTypeEx(Type* t, const std::function<Type*(Type*)>& mapper, bool noReductions);
   Type* filterType(Type* t, const std::function<bool(Type*)>& predicate);
   Type* extractTypesOfKind(Type* t, TypeFlags kind);
   Type* convertAutoToAny(Type* t);
@@ -932,6 +1171,12 @@ class Checker {
   bool grammarErrorOnNodeSkippedOnNoEmit(ast::Node* node, const diagnostics::Message& message,
                                          std::vector<std::string> args = {});
   bool checkGrammarRegularExpressionLiteral(ast::RegularExpressionLiteral* node);
+  bool checkGrammarExportDeclaration(ast::ExportDeclaration* node);
+  bool checkGrammarModuleElementContext(ast::Node* node, const diagnostics::Message& errorMessage);
+  bool checkGrammarImportClause(ast::ImportClause* node);
+  bool checkGrammarImportAttributeValues(ast::ImportAttributes* node);
+  bool checkGrammarTypeOnlyNamedImportsOrExports(ast::Node* namedBindings);
+  bool checkGrammarImportAttributesType(ast::TypeLiteralNode* attributes);
   bool checkGrammarModifiers(ast::Node* node);
   bool reportObviousModifierErrors(ast::Node* node);
   ast::Node* findFirstModifierExcept(ast::Node* node, ast::Kind allowedModifier);
@@ -982,8 +1227,10 @@ class Checker {
   bool isTypeComparableTo(Type* source, Type* target);
   bool areTypesComparable(Type* type1, Type* type2);
   bool isTypeRelatedTo(Type* source, Type* target, Relation* relation);
-  bool isSimpleTypeRelatedTo(Type* source, Type* target, Relation* relation);
-  bool isSimpleTypeRelatedToWorker(Type* source, Type* target, Relation* relation);
+  bool isSimpleTypeRelatedTo(Type* source, Type* target, Relation* relation, const ErrorReporter& errorReporter = {});
+  bool isSimpleTypeRelatedToWorker(Type* source, Type* target, Relation* relation,
+                                   const ErrorReporter& errorReporter = {});
+  bool isEnumTypeRelatedTo(ast::Symbol* source, ast::Symbol* target, const ErrorReporter& errorReporter);
   bool checkTypeAssignableTo(Type* source, Type* target, ast::Node* errorNode, const diagnostics::Message* headMessage);
   bool checkTypeAssignableToEx(Type* source, Type* target, ast::Node* errorNode,
                                const diagnostics::Message* headMessage,
@@ -1063,7 +1310,24 @@ class Checker {
   std::string typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags);
   std::string signatureToString(Signature* s);
   std::string symbolToString(ast::Symbol* symbol);
+  std::string symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* enclosingDeclaration);
+  std::string valueToString(const evaluator::Value& value);
   std::vector<Type*> formatUnionTypes(std::span<Type* const> types, bool expandingEnum);
+
+  // Reference / alias marking (checker_4.cpp)
+  void markLinkedReferences(ast::Node* location, ReferenceHint hint, ast::Symbol* propSymbol = nullptr,
+                            Type* parentType = nullptr);
+  void markIdentifierAliasReferenced(ast::Node* location);
+  void markPropertyAliasReferenced(ast::Node* location, ast::Symbol* propSymbol, Type* parentType);
+  void markExportAssignmentAliasReferenced(ast::Node* location);
+  void markImportEqualsAliasReferenced(ast::Node* location);
+  void markExportSpecifierAliasReferenced(ast::Node* location);
+  void markAliasReferenced(ast::Symbol* symbol, ast::Node* location);
+  void markAliasSymbolAsReferenced(ast::Symbol* symbol);
+  void markExportAsReferenced(ast::Node* node);
+
+  std::vector<ast::DiagnosticPtr> getDiagnosticsImpl(ast::SourceFile* sourceFile,
+                                                     ast::DiagnosticsCollection& collection);
 
   // utilities.cpp (Checker member helpers)
   bool isUncheckedJSSuggestion(ast::Node* node, ast::Symbol* suggestion, bool excludeClasses);
@@ -1073,6 +1337,7 @@ class Checker {
   bool isVarConstLike(ast::Node* node);
   bool isConstantVariable(ast::Symbol* symbol);
   bool isReadonlySymbol(ast::Symbol* symbol);
+  bool isAssignmentToReadonlyEntity(ast::Node* expr, ast::Symbol* symbol, AssignmentKind assignmentKind);
   bool isNullOrUndefined(ast::Node* node);
   bool isMutableLocalVariableDeclaration(ast::Node* node);
   bool isParameterOrMutableLocalVariable(ast::Symbol* symbol);
@@ -1158,6 +1423,9 @@ class Checker {
   core::LinkStore<ast::Symbol*, DeclaredTypeLinks> declaredTypeLinks_;
   SymbolLinkStore<MembersAndExportsLinks> membersAndExportsLinks_;
   core::LinkStore<ast::Symbol*, ModuleSymbolLinks> moduleSymbolLinks_;
+  core::LinkStore<ast::Symbol*, ExportTypeLinks> exportTypeLinks_;
+  core::LinkStore<ast::Node*, EnumMemberLinks> enumMemberLinks_;
+  core::LinkStore<ast::Node*, AssertionLinks> assertionLinks_;
   core::LinkStore<ast::SourceFile*, SourceFileLinks> sourceFileLinks_;
 
   // Relations
@@ -1177,6 +1445,13 @@ class Checker {
   ankerl::unordered_dense::map<jsnum::Number, Type*, NumberHash> numberLiteralTypes_;
   Type* nanType_ = nullptr;
   ankerl::unordered_dense::map<BigIntValue, Type*, BigIntKeyHash> bigintLiteralTypes_;
+  ankerl::unordered_dense::map<EnumLiteralKey, Type*, EnumLiteralKeyHash> enumLiteralTypes_;
+  ankerl::unordered_dense::map<ast::Symbol*, Type*> enumNaNLiteralTypes_;
+  ankerl::unordered_dense::map<EnumRelationKey, RelationComparisonResult, EnumRelationKeyHash> enumRelation_;
+  ankerl::unordered_dense::map<ast::Symbol*, Type*> moduleImportAttributesTypes_;
+  ast::SymbolTable* patternAmbientModuleAugmentations_ = nullptr;
+  ast::SymbolTable* patternAmbientModuleAugmentationTargets_ = nullptr;
+  evaluator::Evaluator evaluator_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> templateLiteralTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
   ankerl::unordered_dense::map<UnionOfUnionKey, Type*, UnionOfUnionKeyHash> unionOfUnionTypes_;
@@ -1282,6 +1557,8 @@ class Checker {
   Type* globalESSymbolType_ = nullptr;
   Type* globalRegExpType_ = nullptr;
   Type* globalThisType_ = nullptr;
+  Type* globalImportAttributesType_ = nullptr;
+  Type* globalAbstractModuleSourceType_ = nullptr;
   Type* anyArrayType_ = nullptr;
   Type* autoArrayType_ = nullptr;
   Type* anyReadonlyArrayType_ = nullptr;

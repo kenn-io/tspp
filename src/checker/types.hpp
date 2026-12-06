@@ -674,6 +674,8 @@ enum class CachedTypeKind : uint8_t {
   NonDistributedConditionalType,
   RegularObjectLiteral,
   ApparentType,
+  DefaultOnlyType,
+  SyntheticType,
 };
 
 struct CachedTypeKey {

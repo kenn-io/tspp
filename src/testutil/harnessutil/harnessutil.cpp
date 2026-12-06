@@ -685,6 +685,9 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   std::ranges::move(result->program->getSyntacticDiagnostics(nullptr), std::back_inserter(diagnostics));
   std::ranges::move(getCheckerDiagnostics(*result->program, result->harnessOptions.checkOrder),
                     std::back_inserter(diagnostics));
+  if (result->harnessOptions.captureSuggestions) {
+    std::ranges::move(result->program->getSuggestionDiagnostics(nullptr), std::back_inserter(diagnostics));
+  }
   for (std::string_view fn : result->program->checkerUnportedFunctions()) {
     result->unported.emplace_back(fn);
   }

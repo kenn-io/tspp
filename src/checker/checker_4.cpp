@@ -10,6 +10,8 @@
 #include "ast/ast.hpp"
 #include "checker/checker.hpp"
 #include "diagnostics/messages.gen.hpp"
+#include "evaluator/evaluator.hpp"
+#include "jsnum/jsnum.hpp"
 #include "jsnum/string.hpp"
 #include "scanner/utilities.hpp"
 #include "stringutil/util.hpp"
@@ -85,8 +87,7 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
     case ast::Kind::TypePredicate:
       return node->asTypePredicateNode()->assertsModifier != nullptr ? voidType_ : booleanType_;
     case ast::Kind::TypeQuery:
-      recordNotPorted("getTypeFromTypeQueryNode");
-      return errorType_;
+      return getTypeFromTypeQueryNode(node);
     case ast::Kind::ArrayType:
     case ast::Kind::TupleType:
       recordNotPorted("getTypeFromArrayOrTupleTypeNode");
@@ -416,6 +417,264 @@ Type* Checker::getTypeFromUnionTypeNode(ast::Node* node) {
   return links->resolvedType;
 }
 
+Type* Checker::getDeclaredTypeOfEnum(ast::Symbol* symbol) {
+  DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
+  if (links->declaredType == nullptr) {
+    std::vector<Type*> memberTypeList;
+    for (ast::Node* declaration : symbol->declarations()) {
+      if (declaration->kind == ast::Kind::EnumDeclaration) {
+        for (ast::Node* member : declaration->members()) {
+          if (!ast::hasDynamicName(member)) {
+            ast::Symbol* memberSymbol = getSymbolOfDeclaration(member);
+            evaluator::Value value = getEnumMemberValue(member).value;
+            Type* memberType = nullptr;
+            if (!evaluator::isNilValue(value)) {
+              memberType = getEnumLiteralType(value, symbol, memberSymbol);
+            } else {
+              memberType = createComputedEnumType(memberSymbol);
+            }
+            declaredTypeLinks_.get(memberSymbol)->declaredType = getFreshTypeOfLiteralType(memberType);
+            memberTypeList.push_back(memberType);
+          }
+        }
+      }
+    }
+    Type* enumType = nullptr;
+    if (!memberTypeList.empty()) {
+      TypeAlias* alias = arena_.make<TypeAlias>();
+      alias->symbol = symbol;
+      enumType = getUnionTypeEx(memberTypeList, UnionReduction::Literal, alias, nullptr /*origin*/);
+    } else {
+      enumType = createComputedEnumType(symbol);
+    }
+    if (core::hasFlag(enumType->flags, TypeFlags::Union)) {
+      enumType->flags |= TypeFlags::EnumLiteral;
+      enumType->symbol = symbol;
+    }
+    links->declaredType = enumType;
+  }
+  return links->declaredType;
+}
+
+evaluator::Result Checker::getEnumMemberValue(ast::Node* node) {
+  computeEnumMemberValues(node->parent);
+  return enumMemberLinks_.get(node)->value;
+}
+
+Type* Checker::createComputedEnumType(ast::Symbol* symbol) {
+  Type* regularType = newLiteralType(TypeFlags::Enum, std::monostate{}, nullptr);
+  regularType->symbol = symbol;
+  Type* freshType = newLiteralType(TypeFlags::Enum, std::monostate{}, regularType);
+  freshType->symbol = symbol;
+  regularType->asLiteralType()->freshType = freshType;
+  freshType->asLiteralType()->freshType = freshType;
+  return regularType;
+}
+
+Type* Checker::getDeclaredTypeOfEnumMember(ast::Symbol* symbol) {
+  DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
+  if (links->declaredType == nullptr) {
+    Type* enumType = getDeclaredTypeOfEnum(getParentOfSymbol(symbol));
+    if (links->declaredType == nullptr) {
+      links->declaredType = enumType;
+    }
+  }
+  return links->declaredType;
+}
+
+void Checker::computeEnumMemberValues(ast::Node* node) {
+  NodeLinks* nodeLinks = nodeLinks_.get(node);
+  if (!core::hasFlag(nodeLinks->flags, NodeCheckFlags::EnumValuesComputed)) {
+    nodeLinks->flags |= NodeCheckFlags::EnumValuesComputed;
+    std::optional<jsnum::Number> autoValue = jsnum::Number(0.0);
+    ast::Node* previous = nullptr;
+    for (ast::Node* member : node->members()) {
+      evaluator::Result result = computeEnumMemberValue(member, autoValue, previous);
+      enumMemberLinks_.get(member)->value = result;
+      if (const auto* numVal = std::get_if<jsnum::Number>(&result.value)) {
+        autoValue = jsnum::Number(numVal->value + 1.0);
+      } else {
+        autoValue = std::nullopt;
+      }
+      previous = member;
+    }
+  }
+}
+
+evaluator::Result Checker::computeEnumMemberValue(ast::Node* member, std::optional<jsnum::Number> autoValue,
+                                                  ast::Node* previous) {
+  if (ast::isComputedNonLiteralName(member->name())) {
+    error(member->name(), diagnostics::Computed_property_names_are_not_allowed_in_enums);
+  } else if (ast::isBigIntLiteral(member->name())) {
+    error(member->name(), diagnostics::An_enum_member_cannot_have_a_numeric_name);
+  } else {
+    std::string text = ast::getTextOfPropertyName(member->name());
+    if (jsnum::isNumericLiteralName(text) && !ast::isInfinityOrNaNString(text)) {
+      error(member->name(), diagnostics::An_enum_member_cannot_have_a_numeric_name);
+    }
+  }
+  if (member->initializer() != nullptr) {
+    return computeConstantEnumMemberValue(member);
+  }
+  // In ambient non-const numeric enum declarations, enum members without initializers are
+  // considered computed members (as opposed to having auto-incremented values).
+  if (core::hasFlag(member->parent->flags, ast::NodeFlags::Ambient) && !ast::isEnumConst(member->parent)) {
+    return evaluator::newResult(std::monostate{}, false, false, false);
+  }
+  // If the member declaration specifies no value, the member is considered a constant enum member.
+  // If the member is the first member in the enum declaration, it is assigned the value zero.
+  // Otherwise, it is assigned the value of the immediately preceding member plus one, and an error
+  // occurs if the immediately preceding member is not a constant enum member.
+  if (!autoValue.has_value()) {
+    error(member->name(), diagnostics::Enum_member_must_have_initializer);
+    return evaluator::newResult(std::monostate{}, false, false, false);
+  }
+  if (core::getIsolatedModules(compilerOptions_) && previous != nullptr && previous->initializer() != nullptr) {
+    evaluator::Result prevValue = getEnumMemberValue(previous);
+    bool prevIsNum = std::holds_alternative<jsnum::Number>(prevValue.value);
+    if (!prevIsNum || prevValue.resolvedOtherFiles) {
+      error(
+          member->name(),
+          diagnostics::
+              Enum_member_following_a_non_literal_numeric_member_must_have_an_initializer_when_isolatedModules_is_enabled);
+    }
+  }
+  return evaluator::newResult(*autoValue, false, false, false);
+}
+
+evaluator::Result Checker::computeConstantEnumMemberValue(ast::Node* member) {
+  bool isConstEnum = ast::isEnumConst(member->parent);
+  ast::Node* initializer = member->initializer();
+  evaluator::Result result = evaluator_(initializer, member);
+  if (!evaluator::isNilValue(result.value)) {
+    if (isConstEnum) {
+      if (const auto* numValue = std::get_if<jsnum::Number>(&result.value);
+          numValue != nullptr && (numValue->isInf() || numValue->isNaN())) {
+        error(initializer, numValue->isNaN()
+                               ? diagnostics::X_const_enum_member_initializer_was_evaluated_to_disallowed_value_NaN
+                               : diagnostics::X_const_enum_member_initializer_was_evaluated_to_a_non_finite_value);
+      }
+    }
+    if (core::getIsolatedModules(compilerOptions_)) {
+      if (std::holds_alternative<std::string>(result.value) && !result.isSyntacticallyString) {
+        std::string memberName =
+            std::string(member->parent->name()->text()) + "." + std::string(member->name()->text());
+        error(
+            initializer,
+            diagnostics::
+                X_0_has_a_string_type_but_must_have_syntactically_recognizable_string_syntax_when_isolatedModules_is_enabled,
+            {std::move(memberName)});
+      }
+    }
+  } else if (isConstEnum) {
+    error(initializer, diagnostics::X_const_enum_member_initializers_must_be_constant_expressions);
+  } else if (core::hasFlag(member->parent->flags, ast::NodeFlags::Ambient)) {
+    error(initializer, diagnostics::In_ambient_enum_declarations_member_initializer_must_be_constant_expression);
+  } else {
+    checkTypeAssignableTo(checkExpression(initializer), numberType_, initializer,
+                          &diagnostics::Type_0_is_not_assignable_to_type_1_as_required_for_computed_enum_member_values);
+  }
+  return result;
+}
+
+evaluator::Result Checker::evaluateEntity(ast::Node* expr, ast::Node* location) {
+  switch (expr->kind) {
+    case ast::Kind::Identifier:
+    case ast::Kind::PropertyAccessExpression: {
+      ast::Symbol* symbol = resolveEntityName(expr, ast::SymbolFlags::Value, true /*ignoreErrors*/, false, nullptr);
+      if (symbol == nullptr) {
+        return evaluator::newResult(std::monostate{}, false, false, false);
+      }
+      if (expr->kind == ast::Kind::Identifier) {
+        if (ast::isInfinityOrNaNString(expr->text()) &&
+            symbol == getGlobalSymbol(expr->text(), ast::SymbolFlags::Value, nullptr /*diagnostic*/)) {
+          return evaluator::newResult(jsnum::fromString(expr->text()), false, false, false);
+        }
+      }
+      if (core::hasFlag(symbol->flags(), ast::SymbolFlags::EnumMember)) {
+        if (location != nullptr) {
+          return evaluateEnumMember(expr, symbol, location);
+        }
+        return getEnumMemberValue(symbol->valueDeclaration());
+      }
+      if (isConstantVariable(symbol)) {
+        ast::Node* declaration = symbol->valueDeclaration();
+        if (declaration != nullptr && ast::isVariableDeclaration(declaration) && declaration->type() == nullptr &&
+            declaration->initializer() != nullptr &&
+            (location == nullptr ||
+             (declaration != location && isBlockScopedNameDeclaredBeforeUse(declaration, location)))) {
+          evaluator::Result result = evaluator_(declaration->initializer(), declaration);
+          if (location != nullptr && ast::getSourceFileOfNode(location) != ast::getSourceFileOfNode(declaration)) {
+            return evaluator::newResult(std::move(result.value), false, true, true);
+          }
+          return evaluator::newResult(std::move(result.value), result.isSyntacticallyString, result.resolvedOtherFiles,
+                                      true /*hasExternalReferences*/);
+        }
+      }
+      return evaluator::newResult(std::monostate{}, false, false, false);
+    }
+    case ast::Kind::ElementAccessExpression: {
+      ast::Node* root = expr->expression();
+      ast::Node* argExpr = expr->asElementAccessExpression()->argumentExpression;
+      if (ast::isEntityNameExpression(root) && ast::isStringLiteralLike(argExpr)) {
+        ast::Symbol* rootSymbol =
+            resolveEntityName(root, ast::SymbolFlags::Value, true /*ignoreErrors*/, false, nullptr);
+        if (rootSymbol != nullptr && core::hasFlag(rootSymbol->flags(), ast::SymbolFlags::Enum)) {
+          std::string_view name = argExpr->text();
+          ast::Symbol* member = ast::symbolTableGet(rootSymbol->exports(), name);
+          if (member != nullptr && core::hasFlag(member->flags(), ast::SymbolFlags::EnumMember)) {
+            if (location != nullptr) {
+              return evaluateEnumMember(expr, member, location);
+            }
+            return getEnumMemberValue(member->valueDeclaration());
+          }
+        }
+      }
+      return evaluator::newResult(std::monostate{}, false, false, false);
+    }
+    default:
+      core::fatal("Unhandled case in evaluateEntity");
+  }
+}
+
+evaluator::Result Checker::evaluateEnumMember(ast::Node* expr, ast::Symbol* symbol, ast::Node* location) {
+  ast::Node* declaration = symbol->valueDeclaration();
+  if (declaration == nullptr || declaration == location) {
+    error(expr, diagnostics::Property_0_is_used_before_being_assigned, {symbolToString(symbol)});
+    return evaluator::newResult(std::monostate{}, false, false, false);
+  }
+  if (!isBlockScopedNameDeclaredBeforeUse(declaration, location)) {
+    error(
+        expr,
+        diagnostics::
+            A_member_initializer_in_a_enum_declaration_cannot_reference_members_declared_after_it_including_members_defined_in_other_enums);
+    return evaluator::newResult(jsnum::Number(0.0), false, false, false);
+  }
+  evaluator::Result value = getEnumMemberValue(declaration);
+  if (location->parent != declaration->parent) {
+    return evaluator::newResult(std::move(value.value), value.isSyntacticallyString, value.resolvedOtherFiles,
+                                true /*hasExternalReferences*/);
+  }
+  return value;
+}
+
+Type* Checker::getDeclaredTypeOfAlias(ast::Symbol* symbol) {
+  DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
+  if (links->declaredType == nullptr) {
+    links->declaredType = getDeclaredTypeOfSymbol(resolveAlias(symbol));
+  }
+  return links->declaredType;
+}
+
+Type* Checker::getTypeFromTypeQueryNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    Type* t = checkExpressionWithTypeArguments(node);
+    links->resolvedType = getRegularTypeOfLiteralType(getWidenedType(t));
+  }
+  return links->resolvedType;
+}
+
 IndexInfo* Checker::newIndexInfo(Type* keyType, Type* valueType, bool isReadonly, ast::Node* declaration,
                                  std::span<ast::Node* const> components) {
   IndexInfo* info = arena_.make<IndexInfo>();
@@ -695,10 +954,65 @@ Type* Checker::getBigIntLiteralType(BigIntValue value) {
   return t;
 }
 
+Type* Checker::getEnumLiteralType(const evaluator::Value& value, ast::Symbol* enumSymbol, ast::Symbol* symbol) {
+  TypeFlags flags = TypeFlags::None;
+  EnumLiteralKey key{};
+  key.enumSymbol = enumSymbol;
+  if (const auto* s = std::get_if<std::string>(&value)) {
+    flags = TypeFlags::EnumLiteral | TypeFlags::StringLiteral;
+    key.tag = 0;
+    key.stringValue = *s;
+    if (auto it = enumLiteralTypes_.find(key); it != enumLiteralTypes_.end()) {
+      return it->second;
+    }
+    std::string_view owned = arena_.copyString(*s);
+    key.stringValue = owned;
+    Type* t = newLiteralType(flags, owned, nullptr);
+    t->symbol = symbol;
+    enumLiteralTypes_[key] = t;
+    return t;
+  }
+  if (const auto* num = std::get_if<jsnum::Number>(&value)) {
+    flags = TypeFlags::EnumLiteral | TypeFlags::NumberLiteral;
+    if (num->isNaN()) {
+      if (auto it = enumNaNLiteralTypes_.find(enumSymbol); it != enumNaNLiteralTypes_.end()) {
+        return it->second;
+      }
+      Type* t = newLiteralType(flags, *num, nullptr);
+      t->symbol = symbol;
+      enumNaNLiteralTypes_[enumSymbol] = t;
+      return t;
+    }
+    key.tag = 1;
+    key.numberValue = num->value == 0.0 ? 0.0 : num->value;
+    if (auto it = enumLiteralTypes_.find(key); it != enumLiteralTypes_.end()) {
+      return it->second;
+    }
+    Type* t = newLiteralType(flags, *num, nullptr);
+    t->symbol = symbol;
+    enumLiteralTypes_[key] = t;
+    return t;
+  }
+  core::fatal("Unhandled case in getEnumLiteralType");
+}
+
+Type* Checker::getMatchingNonEnumLiteral(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::EnumLiteral)) {
+    if (core::hasFlag(t->flags, TypeFlags::StringLiteral)) {
+      auto it = stringLiteralTypes_.find(getStringLiteralValue(t));
+      return it != stringLiteralTypes_.end() ? it->second : nullptr;
+    }
+    if (core::hasFlag(t->flags, TypeFlags::NumberLiteral)) {
+      auto it = numberLiteralTypes_.find(getNumberLiteralValue(t));
+      return it != numberLiteralTypes_.end() ? it->second : nullptr;
+    }
+  }
+  return nullptr;
+}
+
 Type* Checker::getBaseTypeOfLiteralType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::EnumLike)) {
-    recordNotPorted("getBaseTypeOfEnumLikeType");
-    return t;
+    return getBaseTypeOfEnumLikeType(t);
   }
   if (core::hasFlag(t->flags, TypeFlags::StringLiteral | TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
     return stringType_;
@@ -737,6 +1051,14 @@ Type* Checker::getBaseTypeOfLiteralTypeForComparison(Type* t) {
   return t;
 }
 
+Type* Checker::getBaseTypeOfEnumLikeType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::EnumLike) && t->symbol != nullptr &&
+      core::hasFlag(t->symbol->flags(), ast::SymbolFlags::EnumMember)) {
+    return getDeclaredTypeOfSymbol(getParentOfSymbol(t->symbol));
+  }
+  return t;
+}
+
 Type* Checker::getBaseTypeOfLiteralTypeUnion(Type* t) {
   CachedTypeKey key{CachedTypeKind::LiteralUnionBaseType, t->id};
   if (auto it = cachedTypes_.find(key); it != cachedTypes_.end()) {
@@ -749,8 +1071,7 @@ Type* Checker::getBaseTypeOfLiteralTypeUnion(Type* t) {
 
 Type* Checker::getWidenedLiteralType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::EnumLike) && isFreshLiteralType(t)) {
-    recordNotPorted("getBaseTypeOfEnumLikeType");
-    return t;
+    return getBaseTypeOfEnumLikeType(t);
   }
   if (core::hasFlag(t->flags, TypeFlags::StringLiteral) && isFreshLiteralType(t)) {
     return stringType_;
@@ -1265,22 +1586,43 @@ std::string Checker::getTemplateStringForType(Type* t) {
 }
 
 Type* Checker::mapType(Type* t, const std::function<Type*(Type*)>& mapper) {
+  return mapTypeEx(t, mapper, false /*noReductions*/);
+}
+
+Type* Checker::mapTypeEx(Type* t, const std::function<Type*(Type*)>& mapper, bool noReductions) {
   if (core::hasFlag(t->flags, TypeFlags::Never)) {
     return t;
   }
   if (!core::hasFlag(t->flags, TypeFlags::Union)) {
     return mapper(t);
   }
-  std::vector<Type*> mapped;
-  auto members = t->types();
-  mapped.reserve(members.size());
-  for (Type* member : members) {
-    Type* m = mapper(member);
-    if (m != nullptr) {
-      mapped.push_back(m);
+  UnionType* u = t->asUnionType();
+  auto members = u->types;
+  if (u->origin != nullptr && core::hasFlag(u->origin->flags, TypeFlags::Union)) {
+    members = u->origin->types();
+  }
+  std::vector<Type*> mappedTypes;
+  bool changed = false;
+  for (size_t i = 0; i < members.size(); ++i) {
+    Type* s = members[i];
+    Type* mapped = core::hasFlag(s->flags, TypeFlags::Union) ? mapTypeEx(s, mapper, noReductions) : mapper(s);
+    if (mapped != s && !changed) {
+      changed = true;
+      mappedTypes.reserve(members.size());
+      mappedTypes.insert(mappedTypes.end(), members.begin(), members.begin() + static_cast<ptrdiff_t>(i));
+    }
+    if (changed && mapped != nullptr) {
+      mappedTypes.push_back(mapped);
     }
   }
-  return getUnionType(mapped);
+  if (changed) {
+    if (mappedTypes.empty()) {
+      return nullptr;
+    }
+    return getUnionTypeEx(mappedTypes, noReductions ? UnionReduction::None : UnionReduction::Literal, nullptr /*alias*/,
+                          nullptr /*origin*/);
+  }
+  return t;
 }
 
 Type* Checker::filterType(Type* t, const std::function<bool(Type*)>& predicate) {
@@ -1542,7 +1884,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
       ast::Symbol* prop = getPropertyOfType(apparentObjectType, propName);
       if (prop != nullptr) {
         if (accessExpression != nullptr) {
-          if (getAssignmentTargetKind(accessExpression) != AssignmentKind::None && isReadonlySymbol(prop)) {
+          if (isAssignmentToReadonlyEntity(accessExpression, prop, getAssignmentTargetKind(accessExpression))) {
             error(accessExpression->asElementAccessExpression()->argumentExpression,
                   diagnostics::Cannot_assign_to_0_because_it_is_a_read_only_property, {symbolToString(prop)});
             return nullptr;
@@ -1606,7 +1948,12 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
           error(accessExpression, diagnostics::Index_signature_in_type_0_only_permits_reading,
                 {typeToString(apparentObjectType)});
         }
-        if (core::hasFlag(flags, AccessFlags::IncludeUndefined)) {
+        if (core::hasFlag(flags, AccessFlags::IncludeUndefined) &&
+            !(apparentObjectType->symbol != nullptr &&
+              core::hasFlag(apparentObjectType->symbol->flags(),
+                            ast::SymbolFlags::RegularEnum | ast::SymbolFlags::ConstEnum) &&
+              singleIndexType->symbol != nullptr && core::hasFlag(singleIndexType->flags, TypeFlags::EnumLiteral) &&
+              getParentOfSymbol(singleIndexType->symbol) == apparentObjectType->symbol)) {
           std::array<Type*, 2> parts = {indexInfo->valueType, missingType_};
           return getUnionType(parts);
         }
@@ -1659,7 +2006,15 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
                     {propName, typeToString(apparentObjectType), std::move(suggestion)});
             } else {
               ast::DiagnosticPtr child;
-              if (core::hasFlag(singleIndexType->flags, TypeFlags::StringLiteral)) {
+              if (core::hasFlag(singleIndexType->flags, TypeFlags::EnumLiteral)) {
+                child =
+                    newDiagnosticForNode(accessExpression, diagnostics::Property_0_does_not_exist_on_type_1,
+                                         {"[" + typeToString(singleIndexType) + "]", typeToString(apparentObjectType)});
+              } else if (core::hasFlag(singleIndexType->flags, TypeFlags::UniqueESSymbol)) {
+                std::string symbolName = getFullyQualifiedName(singleIndexType->symbol, accessExpression);
+                child = newDiagnosticForNode(accessExpression, diagnostics::Property_0_does_not_exist_on_type_1,
+                                             {"[" + symbolName + "]", typeToString(apparentObjectType)});
+              } else if (core::hasFlag(singleIndexType->flags, TypeFlags::StringLiteral)) {
                 child = newDiagnosticForNode(
                     accessExpression, diagnostics::Property_0_does_not_exist_on_type_1,
                     {std::string(getStringLiteralValue(singleIndexType)), typeToString(apparentObjectType)});
@@ -2184,6 +2539,239 @@ bool Checker::isConstContext(ast::Node* node) {
     return isConstContext(parent->parent);
   }
   return false;
+}
+
+namespace {
+
+bool isConstEnumOrConstEnumOnlyModule(ast::Symbol* s) {
+  return s != nullptr && core::hasFlag(s->flags(), ast::SymbolFlags::ConstEnum | ast::SymbolFlags::ConstEnumOnlyModule);
+}
+
+bool isExportOrExportExpression(ast::Node* location) {
+  return ast::findAncestor(location, [](ast::Node* n) {
+           ast::Node* parent = n->parent;
+           if (parent != nullptr) {
+             if (ast::isExportAssignment(parent)) {
+               return parent->expression() == n && ast::isEntityNameExpression(n);
+             }
+             if (ast::isExportSpecifier(parent)) {
+               return parent->name() == n || parent->propertyName() == n;
+             }
+           }
+           return false;
+         }) != nullptr;
+}
+
+bool isPartOfImportEqualsModuleReference(ast::Node* location) {
+  ast::Node* importEquals = ast::findAncestor(location, [](ast::Node* n) { return ast::isImportEqualsDeclaration(n); });
+  if (importEquals == nullptr) {
+    return false;
+  }
+  ast::Node* moduleRef = importEquals->asImportEqualsDeclaration()->moduleReference;
+  for (ast::Node* node = location; node != nullptr && node != importEquals; node = node->parent) {
+    if (node == moduleRef) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+bool shouldMarkIdentifierAliasReferenced(ast::Node* node) {
+  ast::Node* parent = node->parent;
+  if (parent != nullptr) {
+    if (ast::isPropertyAccessExpression(parent) && parent->expression() == node) {
+      return false;
+    }
+    if (ast::isExportSpecifier(parent) && parent->asExportSpecifier()->isTypeOnly) {
+      return false;
+    }
+    if (parent->parent != nullptr) {
+      ast::Node* greatGrandparent = parent->parent->parent;
+      if (greatGrandparent != nullptr && ast::isExportDeclaration(greatGrandparent) &&
+          greatGrandparent->asExportDeclaration()->isTypeOnly) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+void Checker::markLinkedReferences(ast::Node* location, ReferenceHint hint, ast::Symbol* propSymbol, Type* parentType) {
+  if (!canCollectSymbolAliasAccessibilityData_) {
+    return;
+  }
+  if (core::hasFlag(location->flags, ast::NodeFlags::Ambient) && !ast::isPropertySignatureDeclaration(location) &&
+      !ast::isPropertyDeclaration(location)) {
+    return;
+  }
+  switch (hint) {
+    case ReferenceHint::Identifier:
+      markIdentifierAliasReferenced(location);
+      break;
+    case ReferenceHint::Property:
+      markPropertyAliasReferenced(location, propSymbol, parentType);
+      break;
+    case ReferenceHint::ExportAssignment:
+      markExportAssignmentAliasReferenced(location);
+      break;
+    case ReferenceHint::ExportImportEquals:
+      markImportEqualsAliasReferenced(location);
+      break;
+    case ReferenceHint::ExportSpecifier:
+      markExportSpecifierAliasReferenced(location);
+      break;
+    case ReferenceHint::Jsx:
+    case ReferenceHint::Decorator:
+    case ReferenceHint::Unspecified:
+      break;
+  }
+}
+
+void Checker::markIdentifierAliasReferenced(ast::Node* location) {
+  if (ast::isThisInTypeQuery(location)) {
+    return;
+  }
+  ast::Symbol* symbol = getResolvedSymbol(location);
+  if (symbol != nullptr && symbol != argumentsSymbol_ && symbol != unknownSymbol_) {
+    markAliasReferenced(symbol, location);
+  }
+}
+
+void Checker::markPropertyAliasReferenced(ast::Node* location, ast::Symbol* propSymbol, Type* parentType) {
+  if (isPartOfImportEqualsModuleReference(location)) {
+    return;
+  }
+  ast::Node* left =
+      ast::isPropertyAccessExpression(location) ? location->expression() : location->asQualifiedName()->left;
+  if (ast::isThisIdentifier(left) || !ast::isIdentifier(left)) {
+    return;
+  }
+  ast::Symbol* parentSymbol = getResolvedSymbol(left);
+  if (parentSymbol == nullptr || parentSymbol == unknownSymbol_) {
+    return;
+  }
+  if (core::getIsolatedModules(compilerOptions_) ||
+      (core::shouldPreserveConstEnums(compilerOptions_) && isExportOrExportExpression(location))) {
+    markAliasReferenced(parentSymbol, location);
+    return;
+  }
+  Type* leftType = parentType != nullptr ? parentType : checkExpressionCached(left);
+  if (isTypeAny(leftType) || leftType == silentNeverType_) {
+    markAliasReferenced(parentSymbol, location);
+    return;
+  }
+  ast::Symbol* prop = propSymbol;
+  if (prop == nullptr && parentType == nullptr) {
+    ast::Node* right = ast::isPropertyAccessExpression(location) ? location->asPropertyAccessExpression()->name()
+                                                                 : location->asQualifiedName()->right;
+    AssignmentKind assignmentKind = getAssignmentTargetKind(location);
+    Type* apparentType = (assignmentKind != AssignmentKind::None || isMethodAccessForCall(location))
+                             ? getApparentType(getWidenedType(leftType))
+                             : getApparentType(leftType);
+    if (!ast::isPrivateIdentifier(right)) {
+      prop = getPropertyOfType(apparentType, right->text());
+    }
+  }
+  if (!(prop != nullptr && (isConstEnumOrConstEnumOnlyModule(prop) ||
+                            (core::hasFlag(prop->flags(), ast::SymbolFlags::EnumMember) &&
+                             location->parent != nullptr && location->parent->kind == ast::Kind::EnumMember)))) {
+    markAliasReferenced(parentSymbol, location);
+  }
+}
+
+void Checker::markExportAssignmentAliasReferenced(ast::Node* location) {
+  ast::Node* id = location->expression();
+  if (ast::isIdentifier(id)) {
+    ast::Symbol* sym = getExportSymbolOfValueSymbolIfExported(
+        resolveEntityName(id, ast::SymbolFlags::All, true /*ignoreErrors*/, true /*dontResolveAlias*/, location));
+    if (sym != nullptr) {
+      markAliasReferenced(sym, id);
+    }
+  }
+}
+
+void Checker::markImportEqualsAliasReferenced(ast::Node* location) {
+  if (ast::hasSyntacticModifier(location, ast::ModifierFlags::Export)) {
+    markExportAsReferenced(location);
+  }
+}
+
+void Checker::markExportSpecifierAliasReferenced(ast::Node* location) {
+  ast::Node* exportDecl = location->parent->parent;
+  if (exportDecl->asExportDeclaration()->moduleSpecifier == nullptr && !location->asExportSpecifier()->isTypeOnly &&
+      !exportDecl->asExportDeclaration()->isTypeOnly) {
+    ast::Node* exportedName = location->propertyNameOrName();
+    if (exportedName->kind == ast::Kind::StringLiteral) {
+      return;
+    }
+    ast::Symbol* symbol = resolveName(
+        exportedName, exportedName->text(),
+        ast::SymbolFlags::Value | ast::SymbolFlags::Type | ast::SymbolFlags::Namespace | ast::SymbolFlags::Alias,
+        nullptr, true /*isUse*/, false /*excludeGlobals*/);
+    if (symbol != nullptr && (symbol == undefinedSymbol_ || symbol == globalThisSymbol_ ||
+                              (!symbol->declarations().empty() &&
+                               ast::isGlobalSourceFile(getDeclarationContainer(symbol->declarations()[0]))))) {
+      return;
+    }
+    ast::Symbol* target = symbol;
+    if (target != nullptr && core::hasFlag(target->flags(), ast::SymbolFlags::Alias)) {
+      target = resolveAlias(target);
+    }
+    if (target == nullptr || core::hasFlag(getSymbolFlags(target), ast::SymbolFlags::Value)) {
+      markExportAsReferenced(location);
+      markIdentifierAliasReferenced(exportedName);
+    }
+  }
+}
+
+void Checker::markAliasReferenced(ast::Symbol* symbol, ast::Node* location) {
+  if (!canCollectSymbolAliasAccessibilityData_) {
+    return;
+  }
+  if (ast::isNonLocalAlias(symbol, ast::SymbolFlags::Value /*excludes*/) && !isInTypeQuery(location)) {
+    ast::Symbol* target = resolveAlias(symbol);
+    if (core::hasFlag(getSymbolFlagsEx(symbol, true /*excludeTypeOnlyMeanings*/, false /*excludeLocalMeanings*/),
+                      ast::SymbolFlags::Value | ast::SymbolFlags::ExportValue)) {
+      if (core::getIsolatedModules(compilerOptions_) ||
+          (core::shouldPreserveConstEnums(compilerOptions_) && isExportOrExportExpression(location)) ||
+          !isConstEnumOrConstEnumOnlyModule(getExportSymbolOfValueSymbolIfExported(target))) {
+        markAliasSymbolAsReferenced(symbol);
+      }
+    }
+  }
+}
+
+void Checker::markAliasSymbolAsReferenced(ast::Symbol* symbol) {
+  AliasSymbolLinks* links = aliasSymbolLinks_.get(symbol);
+  if (!links->referenced) {
+    links->referenced = true;
+    ast::Node* node = getDeclarationOfAliasSymbol(symbol);
+    TSPP_ASSERT(node != nullptr, "Unexpected nil in markAliasSymbolAsReferenced");
+    if (ast::isImportEqualsDeclaration(node) &&
+        node->asImportEqualsDeclaration()->moduleReference->kind != ast::Kind::ExternalModuleReference) {
+      if (core::hasFlag(getSymbolFlags(resolveSymbol(symbol)), ast::SymbolFlags::Value)) {
+        ast::Node* left = ast::getFirstIdentifier(node->asImportEqualsDeclaration()->moduleReference);
+        markIdentifierAliasReferenced(left);
+      }
+    }
+  }
+}
+
+void Checker::markExportAsReferenced(ast::Node* node) {
+  ast::Symbol* symbol = getSymbolOfDeclaration(node);
+  ast::Symbol* target = resolveAlias(symbol);
+  if (target != nullptr) {
+    bool markAlias =
+        target == unknownSymbol_ ||
+        (core::hasFlag(getSymbolFlagsEx(symbol, true /*excludeTypeOnlyMeanings*/, false /*excludeLocalMeanings*/),
+                       ast::SymbolFlags::Value) &&
+         !isConstEnumOrConstEnumOnlyModule(target));
+    if (markAlias) {
+      markAliasSymbolAsReferenced(symbol);
+    }
+  }
 }
 
 }  // namespace tspp::checker

@@ -1916,7 +1916,9 @@ bool isVariableDeclarationInitializedWithRequireHelper(Node* node, bool allowAcc
   if (initializer == nullptr) {
     return false;
   }
-  TSPP_ASSERT(!allowAccessedRequire, "getLeftmostAccessExpression is not ported yet");
+  if (allowAccessedRequire) {
+    initializer = getLeftmostAccessExpression(initializer);
+  }
   return !core::hasFlag(node->parent->parent->modifierFlags(), ModifierFlags::Export) && node->type() == nullptr &&
          isRequireCall(initializer, true /*requireStringLiteralLikeArgument*/);
 }
@@ -2803,6 +2805,240 @@ Node* walkUpBindingElementsAndPatterns(Node* binding) {
     node = node->parent->parent;
   }
   return node != nullptr ? node->parent : nullptr;
+}
+
+bool isLiteralImportTypeNode(const Node* node) {
+  return isImportTypeNode(node) && isLiteralTypeNode(node->asImportTypeNode()->argument) &&
+         isStringLiteral(node->asImportTypeNode()->argument->asLiteralTypeNode()->literal);
+}
+
+bool isImportOrExportSpecifier(const Node* node) { return isImportSpecifier(node) || isExportSpecifier(node); }
+
+bool isModuleWithStringLiteralName(Node* node) {
+  return isModuleDeclaration(node) && node->name() != nullptr && node->name()->kind == Kind::StringLiteral;
+}
+
+bool hasImportAttributes(const Node* node) {
+  switch (node->kind) {
+    case Kind::ImportDeclaration:
+    case Kind::JSImportDeclaration:
+    case Kind::ExportDeclaration:
+    case Kind::ImportType:
+      return true;
+    default:
+      return false;
+  }
+}
+
+Node* getImportAttributes(Node* node) {
+  switch (node->kind) {
+    case Kind::ImportDeclaration:
+    case Kind::JSImportDeclaration:
+      return node->asImportDeclaration()->attributes;
+    case Kind::ExportDeclaration:
+      return node->asExportDeclaration()->attributes;
+    case Kind::ImportType:
+      return node->asImportTypeNode()->attributes;
+    default:
+      core::fatal("Unhandled case in getImportAttributes");
+  }
+}
+
+bool isInternalModuleImportEqualsDeclaration(Node* node) {
+  return isImportEqualsDeclaration(node) &&
+         node->asImportEqualsDeclaration()->moduleReference->kind != Kind::ExternalModuleReference;
+}
+
+bool isExternalModuleImportEqualsDeclaration(Node* node) {
+  return isImportEqualsDeclaration(node) &&
+         node->asImportEqualsDeclaration()->moduleReference->kind == Kind::ExternalModuleReference;
+}
+
+Node* getExternalModuleImportEqualsDeclarationExpression(Node* node) {
+  TSPP_ASSERT(isExternalModuleImportEqualsDeclaration(node), "expected external module import equals declaration");
+  return node->asImportEqualsDeclaration()->moduleReference->expression();
+}
+
+Node* getNamespaceDeclarationNode(Node* node) {
+  switch (node->kind) {
+    case Kind::ImportDeclaration:
+    case Kind::JSImportDeclaration: {
+      Node* importClause = node->asImportDeclaration()->importClause;
+      if (importClause != nullptr && importClause->asImportClause()->namedBindings != nullptr &&
+          isNamespaceImport(importClause->asImportClause()->namedBindings)) {
+        return importClause->asImportClause()->namedBindings;
+      }
+      return nullptr;
+    }
+    case Kind::ImportEqualsDeclaration:
+      return node;
+    case Kind::ExportDeclaration: {
+      Node* exportClause = node->asExportDeclaration()->exportClause;
+      if (exportClause != nullptr && isNamespaceExport(exportClause)) {
+        return exportClause;
+      }
+      return nullptr;
+    }
+    default:
+      core::fatal("Unhandled case in getNamespaceDeclarationNode");
+  }
+}
+
+bool isAliasSymbolDeclaration(Node* node) {
+  switch (node->kind) {
+    case Kind::ImportEqualsDeclaration:
+    case Kind::NamespaceExportDeclaration:
+    case Kind::NamespaceImport:
+    case Kind::NamespaceExport:
+    case Kind::ImportSpecifier:
+    case Kind::ExportSpecifier:
+      return true;
+    case Kind::ImportClause:
+      return node->asImportClause()->name() != nullptr;
+    case Kind::ExportAssignment:
+      return expressionIsAlias(node->expression());
+    case Kind::VariableDeclaration:
+    case Kind::BindingElement:
+      return isVariableDeclarationInitializedToRequire(node);
+    case Kind::BinaryExpression: {
+      JSDeclarationKind dk = getAssignmentDeclarationKind(node);
+      return (dk == JSDeclarationKind::ModuleExports || dk == JSDeclarationKind::ExportsProperty) &&
+             expressionIsAlias(node->asBinaryExpression()->right);
+    }
+    default:
+      return false;
+  }
+}
+
+bool isTypeOnlyExportDeclaration(Node* node) {
+  switch (node->kind) {
+    case Kind::ExportSpecifier:
+      return node->asExportSpecifier()->isTypeOnly || (node->parent != nullptr && node->parent->parent != nullptr &&
+                                                       node->parent->parent->asExportDeclaration()->isTypeOnly);
+    case Kind::ExportDeclaration: {
+      auto* d = node->asExportDeclaration();
+      return d->isTypeOnly && d->moduleSpecifier != nullptr && d->exportClause == nullptr;
+    }
+    case Kind::NamespaceExport:
+      return node->parent != nullptr && node->parent->asExportDeclaration()->isTypeOnly;
+    default:
+      return false;
+  }
+}
+
+bool isTypeOnlyImportOrExportDeclaration(Node* node) {
+  return isTypeOnlyImportDeclaration(node) || isTypeOnlyExportDeclaration(node);
+}
+
+bool isPartOfTypeOnlyImportOrExportDeclaration(Node* node) {
+  return findAncestor(node, [](Node* n) { return isTypeOnlyImportOrExportDeclaration(n); }) != nullptr;
+}
+
+bool isEmittableImport(Node* node) {
+  switch (node->kind) {
+    case Kind::ImportDeclaration: {
+      Node* clause = node->asImportDeclaration()->importClause;
+      return clause != nullptr && clause->asImportClause()->phaseModifier != Kind::TypeKeyword;
+    }
+    case Kind::ExportDeclaration:
+      return !node->asExportDeclaration()->isTypeOnly;
+    case Kind::ImportEqualsDeclaration:
+      return !node->asImportEqualsDeclaration()->isTypeOnly;
+    case Kind::CallExpression:
+      return isImportCall(node);
+    default:
+      return false;
+  }
+}
+
+bool isResolutionModeOverrideHost(const Node* node) {
+  if (node == nullptr) {
+    return false;
+  }
+  switch (node->kind) {
+    case Kind::ImportType:
+    case Kind::ExportDeclaration:
+    case Kind::ImportDeclaration:
+    case Kind::JSImportDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool hasResolutionModeOverride(Node* node) {
+  if (node == nullptr) {
+    return false;
+  }
+  Node* attributes = nullptr;
+  switch (node->kind) {
+    case Kind::ImportType:
+      attributes = node->asImportTypeNode()->attributes;
+      break;
+    case Kind::ImportDeclaration:
+    case Kind::JSImportDeclaration:
+      attributes = node->asImportDeclaration()->attributes;
+      break;
+    case Kind::ExportDeclaration:
+      attributes = node->asExportDeclaration()->attributes;
+      break;
+    default:
+      break;
+  }
+  return attributes != nullptr && getResolutionModeOverride(attributes).has_value();
+}
+
+bool isExternalModuleAugmentation(Node* node) { return isAmbientModule(node) && isModuleAugmentationExternal(node); }
+
+Node* getNonAugmentationDeclaration(const Symbol* symbol) {
+  for (Node* d : symbol->declarations()) {
+    if (!isExternalModuleAugmentation(d) && !isGlobalScopeAugmentation(d)) {
+      return d;
+    }
+  }
+  return nullptr;
+}
+
+SourceFile* getSourceFileOfModule(const Symbol* module) {
+  Node* declaration = module->valueDeclaration();
+  if (declaration == nullptr) {
+    declaration = getNonAugmentationDeclaration(module);
+  }
+  return declaration == nullptr ? nullptr : getSourceFileOfNode(declaration);
+}
+
+bool isImportOrImportEqualsDeclaration(const Node* node) {
+  return isImportDeclaration(node) || isImportEqualsDeclaration(node);
+}
+
+bool isImportDeclarationOrJSImportDeclaration(const Node* node) {
+  return node != nullptr && (node->kind == Kind::ImportDeclaration || node->kind == Kind::JSImportDeclaration);
+}
+
+bool isInfinityOrNaNString(std::string_view name) { return name == "Infinity" || name == "-Infinity" || name == "NaN"; }
+
+Node* getLeftmostAccessExpression(Node* expr) {
+  while (isAccessExpression(expr)) {
+    expr = expr->expression();
+  }
+  return expr;
+}
+
+bool isVariableDeclarationInitializedToBareOrAccessedRequire(Node* node) {
+  return isVariableDeclarationInitializedWithRequireHelper(node, true /*allowAccessedRequire*/);
+}
+
+Node* getModuleSpecifierOfBareOrAccessedRequire(Node* node) {
+  if (isVariableDeclarationInitializedWithRequireHelper(node, false /*allowAccessedRequire*/)) {
+    return node->initializer()->asCallExpression()->arguments->nodes[0];
+  }
+  if (isVariableDeclarationInitializedWithRequireHelper(node, true /*allowAccessedRequire*/)) {
+    Node* leftmost = getLeftmostAccessExpression(node->initializer());
+    if (isRequireCall(leftmost, true /*requireStringLiteralLikeArgument*/)) {
+      return leftmost->asCallExpression()->arguments->nodes[0];
+    }
+  }
+  return nullptr;
 }
 
 }  // namespace tspp::ast

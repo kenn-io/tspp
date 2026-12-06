@@ -15,6 +15,7 @@ struct PseudoBigInt {
   std::string toString() const;
   int sign() const;
   int compare(const PseudoBigInt& other) const;
+  friend bool operator==(const PseudoBigInt&, const PseudoBigInt&) = default;
 };
 
 PseudoBigInt newPseudoBigInt(std::string_view value, bool negative);
