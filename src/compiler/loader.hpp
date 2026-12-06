@@ -134,25 +134,25 @@ struct ParseTaskData {
   // map of tasks by file casing
   std::map<tspath::RootedFilePath, ParseTask*> tasks;
   std::mutex mu;
-  int lowestDepth = std::numeric_limits<int>::max();
+  int64_t lowestDepth = std::numeric_limits<int64_t>::max();  // Go int
   bool startedSubTasks = false;
   module::PackageId packageId;
 };
 
 class FilesParser {
  public:
-  FilesParser(bool singleThreaded, int maxDepth) : wg_(singleThreaded), maxDepth_(maxDepth) {}
+  FilesParser(bool singleThreaded, int64_t maxDepth) : wg_(singleThreaded), maxDepth_(maxDepth) {}
 
   void parse(FileLoader& loader, std::vector<std::unique_ptr<ParseTask>>& tasks);
   ProcessedFiles getProcessedFiles(FileLoader& loader);
 
  private:
-  void start(FileLoader& loader, std::vector<std::unique_ptr<ParseTask>>& tasks, int depth);
+  void start(FileLoader& loader, std::vector<std::unique_ptr<ParseTask>>& tasks, int64_t depth);
   void addIncludeReason(FileIncludeData& includeProcessor, ParseTask* task, const FileIncludeReasonPtr& reason);
 
   core::WorkGroup wg_;
   collections::SyncMap<tspath::PathKey, std::shared_ptr<ParseTaskData>> taskDataByPath_;
-  int maxDepth_;
+  int64_t maxDepth_;
 };
 
 // fileloader.go

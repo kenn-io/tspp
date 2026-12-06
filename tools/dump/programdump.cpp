@@ -12,6 +12,7 @@
 
 #include "bundled/bundled.hpp"
 #include "compiler/compiler.hpp"
+#include "core/tristate.hpp"
 #include "driver/extendedconfigcache.hpp"
 #include "vfs/osvfs/os.hpp"
 
@@ -117,10 +118,19 @@ void dumpProgram(std::string& out, const std::string& config) {
     }
     return;
   }
-  std::unique_ptr<compiler::CompilerHost> host =
-      compiler::newCachedFSCompilerHost(*fs, bundled::libPath(), &extendedConfigCache, nullptr);
-  std::unique_ptr<compiler::Program> p =
-      compiler::Program::newProgram(compiler::ProgramOptions{.config = configParseResult, .host = host.get()});
+  std::vector<std::string> traces;
+  std::unique_ptr<compiler::CompilerHost> host = compiler::newCachedFSCompilerHost(
+      *fs, bundled::libPath(), &extendedConfigCache,
+      [&traces](const diagnostics::Message& message, std::span<const std::string> messageArgs) {
+        traces.push_back(diagnostics::format(message.text, messageArgs));
+      });
+  // A traced program is built on one thread, as the oracle builds it: which trace says a package.json was cached
+  // depends on the order the parse tasks run.
+  core::Tristate singleThreaded = core::isTrue(configParseResult->compilerOptions()->traceResolution)
+                                      ? core::Tristate::True
+                                      : core::Tristate::Unknown;
+  std::unique_ptr<compiler::Program> p = compiler::Program::newProgram(
+      compiler::ProgramOptions{.config = configParseResult, .singleThreaded = singleThreaded, .host = host.get()});
   for (ast::SourceFile* file : p->getSourceFiles()) {
     out += "file " + escape(file->fileName().asString()) + "\n";
   }
@@ -152,6 +162,9 @@ void dumpProgram(std::string& out, const std::string& config) {
     std::string file = d->file() == nullptr ? "-" : d->file()->fileName().asString();
     out += "syntactic " + std::to_string(d->code()) + " " + escape(file) + " " + std::to_string(d->pos()) + " " +
            std::to_string(d->end()) + "\n";
+  }
+  for (const std::string& trace : traces) {
+    out += "trace " + escape(trace) + "\n";
   }
 }
 

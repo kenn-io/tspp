@@ -141,7 +141,7 @@ void FilesParser::parse(FileLoader& loader, std::vector<std::unique_ptr<ParseTas
   wg_.runAndWait();
 }
 
-void FilesParser::start(FileLoader& loader, std::vector<std::unique_ptr<ParseTask>>& tasks, int depth) {
+void FilesParser::start(FileLoader& loader, std::vector<std::unique_ptr<ParseTask>>& tasks, int64_t depth) {
   for (std::unique_ptr<ParseTask>& taskOwner : tasks) {
     ParseTask* task = taskOwner.get();
     TSPP_ASSERT(!task->path.empty(), "parse task must have a path key");
@@ -166,7 +166,7 @@ void FilesParser::start(FileLoader& loader, std::vector<std::unique_ptr<ParseTas
         data->packageId = *task->packageId;
       }
 
-      int currentDepth = task->increaseDepth ? depth + 1 : depth;
+      int64_t currentDepth = task->increaseDepth ? depth + 1 : depth;
       bool lowered = currentDepth < data->lowestDepth;
       if (lowered) {
         // If we're seeing this task at a lower depth than before,

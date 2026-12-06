@@ -414,6 +414,8 @@ struct SourceOutputAndProjectReference {
   tspath::PathKey sourcePath;
   tspath::RootedFilePath outputDts;
   tspath::PathKey outputDtsPath;
+  // The command line these maps belong to; whoever holds the maps keeps it alive (a program's project reference
+  // mapper holds every referenced command line).
   ParsedCommandLine* resolved = nullptr;
 };
 using SourceOutputAndProjectReferenceMap =

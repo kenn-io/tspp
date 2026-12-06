@@ -38,6 +38,14 @@ std::vector<std::shared_ptr<ProjectReferenceParseTask>> createProjectReferencePa
 class ProjectReferenceParser {
  public:
   ProjectReferenceParser(FileLoader& loader, bool singleThreaded) : loader_(loader), wg_(singleThreaded) {}
+  // Circular references make the tasks own each other through subTasks; break the cycles so they are freed.
+  ~ProjectReferenceParser() {
+    for (const tspath::PathKey& path : tasksByFileName_.keys()) {
+      if (std::optional<std::shared_ptr<ProjectReferenceParseTask>> task = tasksByFileName_.load(path)) {
+        (*task)->subTasks.clear();
+      }
+    }
+  }
 
   void parse(std::vector<std::shared_ptr<ProjectReferenceParseTask>>& tasks) {
     start(tasks);

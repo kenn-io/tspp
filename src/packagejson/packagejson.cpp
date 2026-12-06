@@ -287,7 +287,7 @@ bool JSONValue::isSubpaths() const { return objectKindOf(*this) == ObjectKind::S
 bool JSONValue::isImports() const { return objectKindOf(*this) == ObjectKind::Imports; }
 bool JSONValue::isConditions() const { return objectKindOf(*this) == ObjectKind::Conditions; }
 
-const VersionPaths& PackageJson::getVersionPaths(const TraceFunc& trace) {
+VersionPaths PackageJson::getVersionPaths(const TraceFunc& trace) {
   std::call_once(once_, [&] {
     static const semver::Version typeScriptVersion = semver::mustParse(core::version());
     if (fields.typesVersions.type == JSONValueType::NotPresent) {

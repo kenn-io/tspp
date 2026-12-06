@@ -57,8 +57,7 @@ FileLoader::FileLoader(const ProgramOptions& programOptions, bool singleThreaded
       supportedExtensions(tsoptions::getSupportedExtensions(*programOptions.config->compilerOptions())),
       supportedExtensionsWithJsonIfResolveJsonModule(tsoptions::getSupportedExtensionsWithJsonIfResolveJsonModule(
           programOptions.config->compilerOptions().get(), supportedExtensions)),
-      filesParser(singleThreaded,
-                  static_cast<int>(programOptions.config->compilerOptions()->maxNodeModuleJsDepth.value_or(0))),
+      filesParser(singleThreaded, programOptions.config->compilerOptions()->maxNodeModuleJsDepth.value_or(0)),
       factory(std::make_unique<ast::NodeFactory>()) {}
 
 ProcessedFiles processAllProgramFiles(const ProgramOptions& opts, bool singleThreaded,

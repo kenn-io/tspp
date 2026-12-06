@@ -436,7 +436,7 @@ struct DefaultResolver::Caches {
       typeRefDirectiveResolutionCache;
   // Cached representations for `core.CompilerOptions.paths`, keyed by the path mappings themselves. This does not
   // handle other path patterns such as `typesVersions`.
-  collections::SyncMap<const PathsMap*, std::shared_ptr<ParsedPatterns>> parsedPatternsForPaths;
+  collections::SyncMap<std::shared_ptr<PathsMap>, std::shared_ptr<ParsedPatterns>> parsedPatternsForPaths;
 };
 
 DefaultResolver::DefaultResolver(std::shared_ptr<ResolutionData> data, ResolutionHost& host)
@@ -1652,10 +1652,10 @@ std::shared_ptr<ParsedPatterns> ResolutionState::getParsedPatternsForPaths() {
   // Go DefaultResolver.getParsedPatternsForPaths, cached by the paths map's identity.
   const std::shared_ptr<PathsMap>& paths = compilerOptions_.paths;
   auto& cache = resolver_.caches().parsedPatternsForPaths;
-  if (std::optional<std::shared_ptr<ParsedPatterns>> patterns = cache.load(paths.get())) {
+  if (std::optional<std::shared_ptr<ParsedPatterns>> patterns = cache.load(paths)) {
     return *patterns;
   }
-  return cache.loadOrStore(paths.get(), tryParsePatterns(paths)).first;
+  return cache.loadOrStore(paths, tryParsePatterns(paths)).first;
 }
 
 ResolvedPtr ResolutionState::tryLoadModuleUsingPathsIfEligible() {
@@ -2565,7 +2565,8 @@ std::vector<std::string> getAutomaticTypeDirectiveNames(const core::CompilerOpti
   auto [typeRoots, fromConfig] = core::getEffectiveTypeRoots(options, baseDirectory);
   for (const tspath::RootedDirectoryPath& root : typeRoots) {
     if (fs.directoryExists(root)) {
-      for (const std::string& typeDirectivePath : fs.getAccessibleEntries(root)->directories) {
+      vfs::EntriesPtr entries = fs.getAccessibleEntries(root);
+      for (const std::string& typeDirectivePath : entries->directories) {
         tspath::RootedDirectoryPath typeDirectiveDirectory = root.resolveDirectory(typeDirectivePath);
         tspath::RootedFilePath packageJsonPath = typeDirectiveDirectory.resolveFile("package.json");
         bool isNotNeededPackage = false;

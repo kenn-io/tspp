@@ -19,3 +19,4 @@ tspp_add_test(packagejson_test SOURCES packagejson/packagejson_test.cpp DEPS tsp
 tspp_add_test(showconfig_test SOURCES driver/showconfig_test.cpp DEPS tspp_driver)
 tspp_add_test(listfiles_test SOURCES driver/listfiles_test.cpp DEPS tspp_driver TBB::tbb)
 tspp_add_test(outputpaths_test SOURCES outputpaths/outputpaths_test.cpp DEPS tspp_outputpaths)
+tspp_add_test(module_test SOURCES module/automatic_types_test.cpp DEPS tspp_module)

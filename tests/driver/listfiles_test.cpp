@@ -122,5 +122,18 @@ TEST_F(ListFilesTest, ReportsSyntaxErrors) {
   EXPECT_EQ(output, (root_ / "proj/a.ts").string() + "\n");
 }
 
+// maxNodeModuleJsDepth is a Go int, so a depth beyond 32 bits still admits JavaScript from node_modules.
+TEST_F(ListFilesTest, KeepsMaxNodeModuleJsDepthWide) {
+  write("proj/tsconfig.json",
+        R"({ "compilerOptions": { "noLib": true, "allowJs": true, "maxNodeModuleJsDepth": 2147483648 },
+             "files": ["a.ts"] })");
+  write("proj/a.ts", "import foo from \"foo\";\n");
+  write("proj/node_modules/foo/index.js", "module.exports = 1;\n");
+  std::string output;
+  std::vector<std::string> diagnostics;
+  EXPECT_EQ(run({"-p", "tsconfig.json", "--listFilesOnly"}, output, diagnostics), ExitStatus::Success);
+  EXPECT_EQ(output, (root_ / "proj/node_modules/foo/index.js").string() + "\n" + (root_ / "proj/a.ts").string() + "\n");
+}
+
 }  // namespace
 }  // namespace tspp::driver

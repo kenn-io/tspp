@@ -196,6 +196,8 @@ struct ProgramOptions {
   bool canUseProjectReferenceSource() const;
 };
 
+// The source files, diagnostics and nodes a Program returns point into data the Program owns (as Go's garbage
+// collector would keep them alive); they are valid while it lives.
 class Program {
  public:
   // Go NewProgram. Parses on TBB worker threads; the caller provides their stack size (see core/stack.hpp).

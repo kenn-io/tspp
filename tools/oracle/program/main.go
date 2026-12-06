@@ -8,7 +8,8 @@
 //	                                                outdir/<n>/ and print the path of a config for it: the test's
 //	                                                own tsconfig.json or jsconfig.json, or else a generated
 //	                                                tsconfig.tspp.json with the test's compiler option directives
-//	                                                and its source units as "files"
+//	                                                and, as "files", the units the compiler test runner would make
+//	                                                roots
 //	tspp-oracle-program dump <config-list>          build the program of each listed config (absolute paths) and
 //	                                                print it
 //
@@ -20,6 +21,7 @@
 //	module <file> <name> <mode> <result>   each module resolution, sorted by file, then name, then mode
 //	typeref <file> <name> <mode> <result>  each type reference resolution, sorted the same way
 //	syntactic <code> <file> <pos> <end>    each syntactic diagnostic, in the order tsc reports them
+//	trace <message>               each --traceResolution line, in the order tsc prints them
 //
 // A resolution's result is "-" when unresolved, else its fields separated by spaces (see printModule and
 // printTypeRef). Strings print with escape.
@@ -33,13 +35,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/diagnostics"
 	"github.com/microsoft/TypeScript/tsc/internal/execute/tsc"
+	"github.com/microsoft/TypeScript/tsc/internal/locale"
 	"github.com/microsoft/TypeScript/tsc/internal/module"
 	"github.com/microsoft/TypeScript/tsc/internal/testrunner"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
@@ -145,9 +151,19 @@ func program(out *bufio.Writer, config string) {
 		}
 		return
 	}
-	host := compiler.NewCachedFSCompilerHost(fs, bundled.LibPath(), extendedConfigCache, nil, nil)
+	var traces []string
+	trace := func(msg *diagnostics.Message, args ...any) {
+		traces = append(traces, msg.Localize(locale.Default, args...))
+	}
+	host := compiler.NewCachedFSCompilerHost(fs, bundled.LibPath(), extendedConfigCache, trace, nil)
+	// Which resolution first finds a package.json, and so which trace says it was cached, depends on the order the
+	// parse tasks run; a traced program is built on one thread, which runs them in a fixed order.
+	singleThreaded := core.TSUnknown
+	if configParseResult.CompilerOptions().TraceResolution.IsTrue() {
+		singleThreaded = core.TSTrue
+	}
 	p, err := compiler.NewProgram(context.Background(), compiler.ProgramOptions{
-		ProgramConfig: compiler.ProgramConfig{Config: configParseResult},
+		ProgramConfig: compiler.ProgramConfig{Config: configParseResult, SingleThreaded: singleThreaded},
 		ProgramHosts:  compiler.ProgramHosts{Host: host},
 	})
 	if err != nil {
@@ -184,9 +200,12 @@ func program(out *bufio.Writer, config string) {
 		}
 		fmt.Fprintf(out, "syntactic %d %s %d %d\n", d.Code(), escape(file), d.Pos(), d.End())
 	}
+	for _, t := range traces {
+		fmt.Fprintf(out, "trace %s\n", escape(t))
+	}
 }
 
-var sourceExtensions = []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
+var referencesRegex = regexp.MustCompile(`reference\spath`)
 
 // optionValue converts a test's option directive to its tsconfig.json name and value, or false when the directive is
 // not a compiler option. A directive listing several values for a non-list option names test variations; the first is
@@ -260,7 +279,7 @@ func split(listFile string, outDir string) {
 			}
 			return filepath.Join(dir, name), true
 		}
-		var configs, roots []string
+		var configs, paths []string
 		for _, u := range units {
 			path, ok := inside(u.name)
 			if !ok {
@@ -275,9 +294,8 @@ func split(listFile string, outDir string) {
 			base := strings.ToLower(filepath.Base(u.name))
 			if base == "tsconfig.json" || base == "jsconfig.json" {
 				configs = append(configs, path)
-			} else if slices.ContainsFunc(sourceExtensions, func(ext string) bool { return strings.HasSuffix(base, ext) }) {
-				roots = append(roots, path)
 			}
+			paths = append(paths, path)
 		}
 		for link, target := range symlinks {
 			linkPath, ok1 := inside(link)
@@ -296,8 +314,16 @@ func split(listFile string, outDir string) {
 			}
 			continue
 		}
-		if len(roots) == 0 {
+		if len(units) == 0 || len(paths) != len(units) {
 			continue
+		}
+		// The roots the compiler test runner picks (compiler_runner.go): only the last unit when the test says
+		// @noImplicitReferences or that unit uses require or a reference path, else every unit.
+		roots := paths
+		last := units[len(units)-1].content
+		if globalOptions["noimplicitreferences"] != "" || strings.Contains(last, "require(") ||
+			referencesRegex.MatchString(last) {
+			roots = paths[len(paths)-1:]
 		}
 		compilerOptions := map[string]any{}
 		for name, value := range globalOptions {
