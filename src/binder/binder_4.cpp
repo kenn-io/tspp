@@ -107,8 +107,7 @@ void Binder::bindSwitchStatement(Node* node) {
   bind(stmt->caseBlock);
   addAntecedent(postSwitchLabel, currentFlow);
   std::span<Node* const> clauses = stmt->caseBlock->asCaseBlock()->clauses->nodes;
-  bool hasDefault =
-      std::any_of(clauses.begin(), clauses.end(), [](Node* c) { return c->kind == Kind::DefaultClause; });
+  bool hasDefault = std::any_of(clauses.begin(), clauses.end(), [](Node* c) { return c->kind == Kind::DefaultClause; });
   if (!hasDefault) {
     addAntecedent(postSwitchLabel, createFlowSwitchClause(preSwitchCaseFlow, node, 0, 0));
   }
@@ -583,8 +582,7 @@ void Binder::addDeclarationToSymbol(Symbol* symbol, Node* node, SymbolFlags symb
 
 void setValueDeclaration(Symbol* symbol, Node* node) {
   Node* valueDeclaration = symbol->valueDeclaration();
-  if (valueDeclaration == nullptr ||
-      (isAssignmentDeclaration(valueDeclaration) && !isAssignmentDeclaration(node)) ||
+  if (valueDeclaration == nullptr || (isAssignmentDeclaration(valueDeclaration) && !isAssignmentDeclaration(node)) ||
       (valueDeclaration->kind != node->kind && isEffectiveModuleDeclaration(valueDeclaration))) {
     // Non-assignment declarations take precedence over assignment declarations and non-namespace declarations take
     // precedence over namespace declarations.
@@ -631,8 +629,7 @@ ContainerFlags getContainerFlags(Node* node) {
     case Kind::ConstructorType:
       return IsContainer | IsControlFlowContainer | HasLocals | IsFunctionLike | PropagatesThisKeyword;
     case Kind::FunctionExpression:
-      return IsContainer | IsControlFlowContainer | HasLocals | IsFunctionLike | IsFunctionExpression |
-             IsThisContainer;
+      return IsContainer | IsControlFlowContainer | HasLocals | IsFunctionLike | IsFunctionExpression | IsThisContainer;
     case Kind::ArrowFunction:
       return IsContainer | IsControlFlowContainer | HasLocals | IsFunctionLike | IsFunctionExpression |
              PropagatesThisKeyword;
@@ -756,8 +753,7 @@ bool isNarrowingBinaryExpression(ast::BinaryExpression* expr) {
       Node* left = ast::skipParentheses(expr->left);
       Node* right = ast::skipParentheses(expr->right);
       return isNarrowableOperand(left) || isNarrowableOperand(right) || isNarrowingTypeOfOperands(right, left) ||
-             isNarrowingTypeOfOperands(left, right) ||
-             (ast::isBooleanLiteral(right) && isNarrowingExpression(left)) ||
+             isNarrowingTypeOfOperands(left, right) || (ast::isBooleanLiteral(right) && isNarrowingExpression(left)) ||
              (ast::isBooleanLiteral(left) && isNarrowingExpression(right));
     }
     case Kind::InstanceOfKeyword:
@@ -794,8 +790,7 @@ bool isNarrowableOperand(Node* expr) {
 }
 
 bool isNarrowingTypeOfOperands(Node* expr1, Node* expr2) {
-  return ast::isTypeOfExpression(expr1) && isNarrowableOperand(expr1->expression()) &&
-         ast::isStringLiteralLike(expr2);
+  return ast::isTypeOfExpression(expr1) && isNarrowableOperand(expr1->expression()) && ast::isStringLiteralLike(expr2);
 }
 
 void Binder::errorOnFirstTokenArgs(Node* node, const diag::Message& message, std::vector<std::string> args) {
@@ -826,7 +821,7 @@ bool isSignedNumericLiteral(Node* node) {
 SymbolFlags getOptionalSymbolFlagForNode(Node* node) {
   Node* postfixToken = node->postfixToken();
   return postfixToken != nullptr && postfixToken->kind == Kind::QuestionToken ? SymbolFlags::Optional
-                                                                               : SymbolFlags::None;
+                                                                              : SymbolFlags::None;
 }
 
 bool isFunctionSymbol(Symbol* symbol) {

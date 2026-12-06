@@ -135,22 +135,54 @@ inline Symbol* symbolTableGet(const SymbolTable* table, std::string_view key) {
 
 // "\xFE" is an invalid UTF-8 sequence, so it never occurs in an IdentifierName.
 inline constexpr std::string_view internalSymbolNamePrefix = "\xFE";
-inline constexpr std::string_view internalSymbolNameCall = "\xFE" "call";                // Call signatures
-inline constexpr std::string_view internalSymbolNameConstructor = "\xFE" "constructor";  // Constructor implementations
-inline constexpr std::string_view internalSymbolNameNew = "\xFE" "new";                  // Constructor signatures
-inline constexpr std::string_view internalSymbolNameIndex = "\xFE" "index";              // Index signatures
-inline constexpr std::string_view internalSymbolNameExportStar = "\xFE" "export";        // Module export * declarations
-inline constexpr std::string_view internalSymbolNameGlobal = "\xFE" "global";            // Global self-reference
-inline constexpr std::string_view internalSymbolNameMissing = "\xFE" "missing";          // Indicates missing symbol
-inline constexpr std::string_view internalSymbolNameType = "\xFE" "type";                // Anonymous type literal symbol
-inline constexpr std::string_view internalSymbolNameObject = "\xFE" "object";  // Anonymous object literal declaration
-inline constexpr std::string_view internalSymbolNameJSXAttributes = "\xFE" "jsxAttributes";
-inline constexpr std::string_view internalSymbolNameClass = "\xFE" "class";        // Unnamed class expression
-inline constexpr std::string_view internalSymbolNameFunction = "\xFE" "function";  // Unnamed function expression
-inline constexpr std::string_view internalSymbolNameComputed = "\xFE" "computed";  // Computed name with dynamic name
-inline constexpr std::string_view internalSymbolNameAssignmentDeclaration = "\xFE" "assignment";
-inline constexpr std::string_view internalSymbolNameInstantiationExpression = "\xFE" "instantiationExpression";
-inline constexpr std::string_view internalSymbolNameImportAttributes = "\xFE" "importAttributes";
+inline constexpr std::string_view internalSymbolNameCall =
+    "\xFE"
+    "call";  // Call signatures
+inline constexpr std::string_view internalSymbolNameConstructor =
+    "\xFE"
+    "constructor";  // Constructor implementations
+inline constexpr std::string_view internalSymbolNameNew =
+    "\xFE"
+    "new";  // Constructor signatures
+inline constexpr std::string_view internalSymbolNameIndex =
+    "\xFE"
+    "index";  // Index signatures
+inline constexpr std::string_view internalSymbolNameExportStar =
+    "\xFE"
+    "export";  // Module export * declarations
+inline constexpr std::string_view internalSymbolNameGlobal =
+    "\xFE"
+    "global";  // Global self-reference
+inline constexpr std::string_view internalSymbolNameMissing =
+    "\xFE"
+    "missing";  // Indicates missing symbol
+inline constexpr std::string_view internalSymbolNameType =
+    "\xFE"
+    "type";  // Anonymous type literal symbol
+inline constexpr std::string_view internalSymbolNameObject =
+    "\xFE"
+    "object";  // Anonymous object literal declaration
+inline constexpr std::string_view internalSymbolNameJSXAttributes =
+    "\xFE"
+    "jsxAttributes";
+inline constexpr std::string_view internalSymbolNameClass =
+    "\xFE"
+    "class";  // Unnamed class expression
+inline constexpr std::string_view internalSymbolNameFunction =
+    "\xFE"
+    "function";  // Unnamed function expression
+inline constexpr std::string_view internalSymbolNameComputed =
+    "\xFE"
+    "computed";  // Computed name with dynamic name
+inline constexpr std::string_view internalSymbolNameAssignmentDeclaration =
+    "\xFE"
+    "assignment";
+inline constexpr std::string_view internalSymbolNameInstantiationExpression =
+    "\xFE"
+    "instantiationExpression";
+inline constexpr std::string_view internalSymbolNameImportAttributes =
+    "\xFE"
+    "importAttributes";
 inline constexpr std::string_view internalSymbolNameExportEquals = "export=";  // Export assignment symbol
 inline constexpr std::string_view internalSymbolNameDefault = "default";       // Default export symbol
 inline constexpr std::string_view internalSymbolNameThis = "this";

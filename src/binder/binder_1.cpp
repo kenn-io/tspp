@@ -52,8 +52,9 @@ Symbol* Binder::declareSymbol(SymbolTable* symbolTable, Symbol* parent, Node* no
 Symbol* Binder::declareSymbolEx(SymbolTable* symbolTable, Symbol* parent, Node* node, SymbolFlags includes,
                                 SymbolFlags excludes, bool isReplaceableByMethod, bool isComputedName) {
   TSPP_ASSERT(isComputedName || !ast::hasDynamicName(node), "declareSymbol on a dynamic name");
-  bool isDefaultExport = ast::hasSyntacticModifier(node, ast::ModifierFlags::Default) ||
-                         (ast::isExportSpecifier(node) && ast::moduleExportNameIsDefault(node->asExportSpecifier()->name()));
+  bool isDefaultExport =
+      ast::hasSyntacticModifier(node, ast::ModifierFlags::Default) ||
+      (ast::isExportSpecifier(node) && ast::moduleExportNameIsDefault(node->asExportSpecifier()->name()));
   // The exported symbol for an export default function/class node is always named "default"
   std::string_view name;
   if (isComputedName) {
@@ -330,8 +331,8 @@ Symbol* Binder::declareModuleMember(Node* node, SymbolFlags symbolFlags, SymbolF
     if (core::hasFlag(symbolFlags, SymbolFlags::Value)) {
       exportKind = SymbolFlags::ExportValue;
     }
-    Symbol* local = declareSymbol(ast::getLocals(container, arena()), nullptr /*parent*/, node, exportKind,
-                                  symbolExcludes);
+    Symbol* local =
+        declareSymbol(ast::getLocals(container, arena()), nullptr /*parent*/, node, exportKind, symbolExcludes);
     Symbol* exportSymbol =
         declareSymbol(ast::getExports(containerSymbol, arena()), containerSymbol, node, symbolFlags, symbolExcludes);
     local->setExportSymbol(exportSymbol, arena());
@@ -344,11 +345,9 @@ Symbol* Binder::declareModuleMember(Node* node, SymbolFlags symbolFlags, SymbolF
 Symbol* Binder::declareClassMember(Node* node, SymbolFlags symbolFlags, SymbolFlags symbolExcludes) {
   Symbol* containerSymbol = container->declarationData()->symbol;
   if (ast::isStatic(node)) {
-    return declareSymbol(ast::getExports(containerSymbol, arena()), containerSymbol, node, symbolFlags,
-                         symbolExcludes);
+    return declareSymbol(ast::getExports(containerSymbol, arena()), containerSymbol, node, symbolFlags, symbolExcludes);
   }
-  return declareSymbol(ast::getMembers(containerSymbol, arena()), containerSymbol, node, symbolFlags,
-                       symbolExcludes);
+  return declareSymbol(ast::getMembers(containerSymbol, arena()), containerSymbol, node, symbolFlags, symbolExcludes);
 }
 
 Symbol* Binder::declareSourceFileMember(Node* node, SymbolFlags symbolFlags, SymbolFlags symbolExcludes) {

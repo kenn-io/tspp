@@ -7,6 +7,7 @@
 #include "ast/casts.gen.hpp"
 #include "ast/diagnostic.hpp"
 #include "ast/factory.hpp"
+#include "ast/flow.hpp"
 #include "ast/functionflags.gen.hpp"
 #include "ast/node.hpp"
 #include "ast/nodes.gen.hpp"
@@ -14,7 +15,6 @@
 #include "ast/precedence.hpp"
 #include "ast/sourcefile.hpp"
 #include "ast/symbol.hpp"
-#include "ast/flow.hpp"
 #include "ast/utilities.hpp"
 #include "ast/visitor.hpp"
 

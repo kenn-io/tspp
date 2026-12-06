@@ -136,15 +136,15 @@ class Scanner {
   friend int32_t getStringLiteralSourceOffset(std::string_view contents, int32_t valueOffset, bool isTemplate);
 
   std::unique_ptr<Scanner> getScannerForSourceFile(ast::SourceFile* sourceFile, int32_t pos);
-ast::Kind scanTokenAtPosition(ast::SourceFile* sourceFile, int32_t pos);
-core::TextRange getRangeOfTokenAtPosition(ast::SourceFile* sourceFile, int32_t pos);
-core::TextRange getErrorRangeForNode(ast::SourceFile* sourceFile, ast::Node* node);
-int32_t computeLineOfPosition(std::span<const core::TextPos> lineStarts, int32_t pos);
-std::span<const core::TextPos> getECMALineStarts(ast::SourceFile* sourceFile);
-int32_t getECMALineOfPosition(ast::SourceFile* sourceFile, int32_t pos);
-int32_t getECMAEndLinePosition(ast::SourceFile* sourceFile, int32_t line);
+  ast::Kind scanTokenAtPosition(ast::SourceFile* sourceFile, int32_t pos);
+  core::TextRange getRangeOfTokenAtPosition(ast::SourceFile* sourceFile, int32_t pos);
+  core::TextRange getErrorRangeForNode(ast::SourceFile* sourceFile, ast::Node* node);
+  int32_t computeLineOfPosition(std::span<const core::TextPos> lineStarts, int32_t pos);
+  std::span<const core::TextPos> getECMALineStarts(ast::SourceFile* sourceFile);
+  int32_t getECMALineOfPosition(ast::SourceFile* sourceFile, int32_t pos);
+  int32_t getECMAEndLinePosition(ast::SourceFile* sourceFile, int32_t line);
 
-// Go returns an iter.Seq[ast.CommentRange]; here the callback is the loop body and returns false to stop.
+  // Go returns an iter.Seq[ast.CommentRange]; here the callback is the loop body and returns false to stop.
   using CommentRangeCallback = core::FunctionRef<bool(const ast::CommentRange&)>;
   void getLeadingCommentRanges(std::string_view text, int32_t pos, CommentRangeCallback yield);
   void getTrailingCommentRanges(std::string_view text, int32_t pos, CommentRangeCallback yield);

@@ -15,8 +15,8 @@ namespace diag = diagnostics;
 
 // Should be called only on prologue directives (ast::isPrologueDirective(node) should be true)
 bool isUseStrictPrologueDirective(ast::SourceFile* sourceFile, Node* node) {
-  std::string nodeText = scanner::getSourceTextOfNodeFromSourceFile(sourceFile, node->expression(),
-                                                                    false /*includeTrivia*/);
+  std::string nodeText =
+      scanner::getSourceTextOfNodeFromSourceFile(sourceFile, node->expression(), false /*includeTrivia*/);
   // Note: the node text must be exactly "use strict" or 'use strict'. It is not ok for the string to contain
   // unicode escapes (as per ES5).
   return nodeText == "\"use strict\"" || nodeText == "'use strict'";
@@ -186,11 +186,11 @@ void Binder::bindContainer(Node* node, ContainerFlags containerFlags) {
     ActiveLabel* saveActiveLabelList = activeLabelList;
     bool saveHasExplicitReturn = hasExplicitReturn;
     bool saveSeenThisKeyword = seenThisKeyword;
-    bool isImmediatelyInvoked = (core::hasFlag(containerFlags, ContainerFlags::IsFunctionExpression) &&
-                                 !ast::hasSyntacticModifier(node, ast::ModifierFlags::Async) &&
-                                 !isGeneratorFunctionExpression(node) &&
-                                 ast::getImmediatelyInvokedFunctionExpression(node) != nullptr) ||
-                                node->kind == Kind::ClassStaticBlockDeclaration;
+    bool isImmediatelyInvoked =
+        (core::hasFlag(containerFlags, ContainerFlags::IsFunctionExpression) &&
+         !ast::hasSyntacticModifier(node, ast::ModifierFlags::Async) && !isGeneratorFunctionExpression(node) &&
+         ast::getImmediatelyInvokedFunctionExpression(node) != nullptr) ||
+        node->kind == Kind::ClassStaticBlockDeclaration;
     // A non-async, non-generator IIFE is considered part of the containing control flow. Return statements behave
     // similarly to break statements that exit to a label just past the statement body.
     if (!isImmediatelyInvoked) {

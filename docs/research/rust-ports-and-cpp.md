@@ -308,3 +308,22 @@ units), and 131,555 `.ts`/`.tsx`/`.js`/`.json` files from vscode and t3code (sou
 same AST and parse results as tsgo: every node with its kind, range, flags and every schema member, its real parent,
 eagerly parsed JSDoc, diagnostics, imports, pragmas, references and module indicators. Both the Clang build and the
 GCC build with ASan and UBSan pass.
+
+### Binder (M2a), 2026-12-05
+
+Release preset, same host, load average near 18; single runs. `tspp-dump parse-tree --bind` parses and binds every
+file:
+
+| vscode `src` (9,641 files, 134 MB) | 1 thread | 16 threads | 64 threads | Arena |
+| --- | ---: | ---: | ---: | ---: |
+| Parse | 1.57 s | 0.114 s | 0.120 s | 1.28 GB |
+| Parse and bind | 2.18 s | 0.156 s | 0.117 s | 1.63 GB |
+
+Binding costs about 40% of parse time on one thread. Nodes now carry Go's 8-byte id (assigned on first
+`getNodeId`), which is most of the arena growth since M1b (16.9M nodes); the dense per-file ids in the design would
+remove it.
+
+Correctness: on the same 18,145 corpus units and 131,555 vscode and t3code files, the bound file matches tsgo: every
+node's symbol, local symbol, locals table and flow nodes, every symbol's flags, name, parent, declarations, members
+and exports, every flow node's flags, node and antecedents, and the binder diagnostics. Clang and GCC with ASan and
+UBSan both pass.

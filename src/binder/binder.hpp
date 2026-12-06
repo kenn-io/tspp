@@ -4,9 +4,9 @@
 // declarations live in binder_methods.inc, kept in sync with the definitions in binder_*.cpp.
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
-#include <span>
 #include <unordered_set>
 #include <utility>
 #include <vector>

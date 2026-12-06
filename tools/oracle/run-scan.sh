@@ -43,7 +43,7 @@ compare_batch() {
     if stream_compare "$work"; then
       continue
     fi
-    if [[ $status_a -ne 0 || $status_b -ne 0 ]]; then
+    if [[ $streams_differ -eq 0 ]]; then
       echo "MISMATCH $mode # exit status go=$status_a cpp=$status_b in the batch starting ${files[0]}"
       continue
     fi

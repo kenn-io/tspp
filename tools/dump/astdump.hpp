@@ -5,13 +5,28 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 #include "ast/ast.hpp"
 
 namespace tspp::dump {
+
+// Numbers symbols and flow nodes in the order the dump first reaches them, and queues them so each prints once after
+// the tree (tools/oracle/parse/bind.go).
+struct BinderState {
+  std::unordered_map<ast::Symbol*, int> symbols;
+  std::deque<ast::Symbol*> symbolQueue;
+  std::unordered_map<ast::FlowNode*, int> flows;
+  std::deque<ast::FlowNode*> flowQueue;
+
+  std::string symbolRef(ast::Symbol* s);
+  std::string flowRef(ast::FlowNode* f);
+  std::string tableRef(ast::SymbolTable* t);
+};
 
 class AstDumper {
  public:
@@ -35,18 +50,24 @@ class AstDumper {
 
   void visit(ast::Node* n, ast::Node* parent);
   void sourceFile(ast::SourceFile* f);
+  // Set before sourceFile to dump binder results too.
+  void setBinder(BinderState* binder) { binder_ = binder; }
+  void binderResults(ast::SourceFile* f);
 
  private:
   void line(std::string_view text);
   void elements(std::span<ast::Node* const> nodes, ast::Node* parent);
   void diagnostics(std::string_view prefix, std::span<const ast::DiagnosticPtr> diags);
   void references(std::string_view prefix, std::span<const ast::FileReference> refs);
+  void binderFields(ast::Node* n);
+  std::string flowNodeTarget(ast::Node* n);
 
   static constexpr size_t bufferLimit = size_t{1} << 20;
 
   std::FILE* out_;
   std::string buffer_;
   ast::SourceFile* file_;
+  BinderState* binder_ = nullptr;
   int depth_ = 0;
 };
 
@@ -57,6 +78,7 @@ void dumpFields(AstDumper& d, ast::Node* n);
 std::string escape(std::string_view s);
 
 // Parses each unit listed in a manifest (see tools/oracle/parse/main.go) and dumps it to stdout.
-int dumpAst(std::string_view manifest);
+// With bind, binds each unit and dumps its symbols and flow graph too.
+int dumpAst(std::string_view manifest, bool bind);
 
 }  // namespace tspp::dump

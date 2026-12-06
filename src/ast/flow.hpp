@@ -15,9 +15,9 @@ struct FlowList;
 
 struct FlowNode {
   FlowFlags flags = FlowFlags::Unreachable;
-  Node* node = nullptr;                // Associated AST node
-  FlowNode* antecedent = nullptr;      // Antecedent for all but FlowLabel
-  FlowList* antecedents = nullptr;     // Linked list of antecedents for FlowLabel
+  Node* node = nullptr;             // Associated AST node
+  FlowNode* antecedent = nullptr;   // Antecedent for all but FlowLabel
+  FlowList* antecedents = nullptr;  // Linked list of antecedents for FlowLabel
 };
 
 struct FlowList {

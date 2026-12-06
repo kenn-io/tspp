@@ -277,8 +277,7 @@ void Binder::bindSourceFileIfExternalModule() {
     bindSourceFileAsExternalModule();
     // Create symbol equivalent for the module.exports = {}
     Symbol* originalSymbol = file->symbol;
-    declareSymbol(ast::getExports(file->symbol, arena()), file->symbol, file, SymbolFlags::Property,
-                  SymbolFlags::All);
+    declareSymbol(ast::getExports(file->symbol, arena()), file->symbol, file, SymbolFlags::Property, SymbolFlags::All);
     file->symbol = originalSymbol;
   }
 }
@@ -294,13 +293,15 @@ void Binder::bindModuleDeclaration(Node* node) {
     if (ast::hasSyntacticModifier(node, ast::ModifierFlags::Export)) {
       errorOnFirstToken(
           node,
-          diag::X_export_modifier_cannot_be_applied_to_ambient_modules_and_module_augmentations_since_they_are_always_visible);
+          diag::
+              X_export_modifier_cannot_be_applied_to_ambient_modules_and_module_augmentations_since_they_are_always_visible);
     }
     if (ast::isModuleAugmentationExternal(node)) {
       declareModuleSymbol(node);
     } else {
       Node* name = node->asModuleDeclaration()->name();
-      Symbol* symbol = declareSymbolAndAddToSymbolTable(node, SymbolFlags::ValueModule, SymbolFlags::ValueModuleExcludes);
+      Symbol* symbol =
+          declareSymbolAndAddToSymbolTable(node, SymbolFlags::ValueModule, SymbolFlags::ValueModuleExcludes);
       if (ast::isStringLiteral(name)) {
         Node* attributes = node->asModuleDeclaration()->attributes;
         core::Pattern pattern = core::tryParsePattern(name->text());
@@ -312,7 +313,8 @@ void Binder::bindModuleDeclaration(Node* node) {
         } else if (attributes != nullptr) {
           errorOnNode(
               name,
-              diag::An_ambient_module_declaration_with_import_attributes_must_use_a_pattern_name_with_an_Asterisk_character);
+              diag::
+                  An_ambient_module_declaration_with_import_attributes_must_use_a_pattern_name_with_an_Asterisk_character);
         }
       }
     }
@@ -340,9 +342,9 @@ void Binder::bindModuleDeclaration(Node* node) {
 ast::ModuleInstanceState Binder::declareModuleSymbol(Node* node) {
   ast::ModuleInstanceState state = ast::getModuleInstanceState(node);
   bool instantiated = state != ast::ModuleInstanceState::NonInstantiated;
-  declareSymbolAndAddToSymbolTable(node, instantiated ? SymbolFlags::ValueModule : SymbolFlags::NamespaceModule,
-                                   instantiated ? SymbolFlags::ValueModuleExcludes
-                                                : SymbolFlags::NamespaceModuleExcludes);
+  declareSymbolAndAddToSymbolTable(
+      node, instantiated ? SymbolFlags::ValueModule : SymbolFlags::NamespaceModule,
+      instantiated ? SymbolFlags::ValueModuleExcludes : SymbolFlags::NamespaceModuleExcludes);
   return state;
 }
 
@@ -393,8 +395,8 @@ void Binder::bindExportAssignment(Node* node) {
     // If there is an `export default x;` alias declaration, can't `export default` anything else. (In contrast, you
     // can still have `export default function f() {}` and `export default interface I {}`.)
     SymbolFlags flags = ast::expressionIsAlias(node->expression()) ? SymbolFlags::Alias : SymbolFlags::Property;
-    Symbol* symbol = declareSymbol(ast::getExports(containerSymbol, arena()), containerSymbol, node, flags,
-                                   SymbolFlags::All);
+    Symbol* symbol =
+        declareSymbol(ast::getExports(containerSymbol, arena()), containerSymbol, node, flags, SymbolFlags::All);
     if (node->asExportAssignment()->isExportEquals) {
       // Ensure export assignments have a ValueDeclaration set.
       setValueDeclaration(symbol, node);
@@ -568,8 +570,8 @@ void Binder::bindModuleExportsAssignment(Node* node) {
     SymbolFlags flags =
         ast::expressionIsAlias(node->asBinaryExpression()->right) ? SymbolFlags::Alias : SymbolFlags::Property;
     Symbol* containerSymbol = containerNode->declarationData()->symbol;
-    Symbol* symbol = declareSymbol(ast::getExports(containerSymbol, arena()), containerSymbol, node, flags,
-                                   SymbolFlags::None);
+    Symbol* symbol =
+        declareSymbol(ast::getExports(containerSymbol, arena()), containerSymbol, node, flags, SymbolFlags::None);
     setValueDeclaration(symbol, node);
   }
 }
@@ -806,8 +808,7 @@ void Binder::bindFunctionDeclaration(Node* node) {
 Node* Binder::getInferTypeContainer(Node* node) {
   Node* extendsType = ast::findAncestor(node, [](Node* n) {
     Node* parent = n->parent;
-    return parent != nullptr && ast::isConditionalTypeNode(parent) &&
-           parent->asConditionalTypeNode()->extendsType == n;
+    return parent != nullptr && ast::isConditionalTypeNode(parent) && parent->asConditionalTypeNode()->extendsType == n;
   });
   if (extendsType != nullptr) {
     return extendsType->parent;

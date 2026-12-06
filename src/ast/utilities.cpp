@@ -851,14 +851,17 @@ Node* getAssignmentTarget(Node* node) {
   }
 }
 
-bool isLogicalBinaryOperator(Kind token) { return token == Kind::BarBarToken || token == Kind::AmpersandAmpersandToken; }
+bool isLogicalBinaryOperator(Kind token) {
+  return token == Kind::BarBarToken || token == Kind::AmpersandAmpersandToken;
+}
 
 bool isLogicalOrCoalescingBinaryOperator(Kind token) {
   return isLogicalBinaryOperator(token) || token == Kind::QuestionQuestionToken;
 }
 
 bool isLogicalOrCoalescingBinaryExpression(Node* expr) {
-  return isBinaryExpression(expr) && isLogicalOrCoalescingBinaryOperator(expr->asBinaryExpression()->operatorToken->kind);
+  return isBinaryExpression(expr) &&
+         isLogicalOrCoalescingBinaryOperator(expr->asBinaryExpression()->operatorToken->kind);
 }
 
 bool isLogicalOrCoalescingAssignmentExpression(Node* expr) {
@@ -954,9 +957,9 @@ bool isOptionalChainRoot(Node* node) {
 //     and `d` is the end of the chain starting at `a?.`)
 bool isOutermostOptionalChain(Node* node) {
   Node* parent = node->parent;
-  return !isOptionalChain(parent) ||      // cases 1, 2, and 3
-         isOptionalChainRoot(parent) ||   // case 4
-         node != parent->expression();    // case 5
+  return !isOptionalChain(parent) ||     // cases 1, 2, and 3
+         isOptionalChainRoot(parent) ||  // case 4
+         node != parent->expression();   // case 5
 }
 
 // Determines whether a node is the expression preceding an optional chain (i.e. `a` in `a?.b`).
@@ -1417,7 +1420,7 @@ bool isJsonSourceFile(const SourceFile* file) { return file->scriptKind == core:
 namespace {
 
 using Ancestors = std::vector<Node*>;
-using Visited = std::unordered_map<Node*, ModuleInstanceState>;
+using Visited = std::unordered_map<uint64_t, ModuleInstanceState>;
 
 ModuleInstanceState getModuleInstanceState(Node* node, Ancestors ancestors, Visited& visited);
 ModuleInstanceState getModuleInstanceStateCached(Node* node, const Ancestors& ancestors, Visited& visited);
@@ -1553,17 +1556,18 @@ ModuleInstanceState getModuleInstanceState(Node* node, Ancestors ancestors, Visi
   return ModuleInstanceState::Instantiated;
 }
 
-// Go keys the visited map by node id; the node pointer identifies the node as well and assigns no ids.
+// Keyed by node id as in Go: getNodeId assigns ids, and ids show up in symbol names, so the same nodes must get them.
 ModuleInstanceState getModuleInstanceStateCached(Node* node, const Ancestors& ancestors, Visited& visited) {
-  if (auto it = visited.find(node); it != visited.end()) {
+  uint64_t nodeId = getNodeId(node);
+  if (auto it = visited.find(nodeId); it != visited.end()) {
     if (it->second != ModuleInstanceState::Unknown) {
       return it->second;
     }
     return ModuleInstanceState::NonInstantiated;
   }
-  visited[node] = ModuleInstanceState::Unknown;
+  visited[nodeId] = ModuleInstanceState::Unknown;
   ModuleInstanceState result = getModuleInstanceStateWorker(node, ancestors, visited);
-  visited[node] = result;
+  visited[nodeId] = result;
   return result;
 }
 
@@ -1646,8 +1650,7 @@ bool isPotentiallyExecutableNode(Node* node) {
         return true;
       }
       std::span<Node* const> declarations = declarationList->asVariableDeclarationList()->declarations->nodes;
-      return std::any_of(declarations.begin(), declarations.end(),
-                         [](Node* d) { return d->initializer() != nullptr; });
+      return std::any_of(declarations.begin(), declarations.end(), [](Node* d) { return d->initializer() != nullptr; });
     }
     return true;
   }

@@ -5,7 +5,8 @@
 std::string_view intern(std::string_view text);
 Symbol* newSymbol(SymbolFlags flags, std::string_view name);
 Symbol* declareSymbol(SymbolTable* symbolTable, Symbol* parent, Node* node, SymbolFlags includes, SymbolFlags excludes);
-Symbol* declareSymbolEx(SymbolTable* symbolTable, Symbol* parent, Node* node, SymbolFlags includes, SymbolFlags excludes, bool isReplaceableByMethod, bool isComputedName);
+Symbol* declareSymbolEx(SymbolTable* symbolTable, Symbol* parent, Node* node, SymbolFlags includes,
+                        SymbolFlags excludes, bool isReplaceableByMethod, bool isComputedName);
 std::string_view getDeclarationName(Node* node);
 std::string getDisplayName(Node* node);
 Symbol* declareModuleMember(Node* node, SymbolFlags symbolFlags, SymbolFlags symbolExcludes);
@@ -92,7 +93,8 @@ void bindNodeList(NodeList* nodeList);
 void bindModifiers(ast::ModifierList* modifiers);
 void bindEachStatementFunctionsFirst(NodeList* statements);
 FlowLabel* setContinueTarget(Node* node, FlowLabel* target);
-void doWithConditionalBranches(core::FunctionRef<bool(Node*)> action, Node* value, FlowLabel* trueTarget, FlowLabel* falseTarget);
+void doWithConditionalBranches(core::FunctionRef<bool(Node*)> action, Node* value, FlowLabel* trueTarget,
+                               FlowLabel* falseTarget);
 void bindCondition(Node* node, FlowLabel* trueTarget, FlowLabel* falseTarget);
 void bindIterativeStatement(Node* node, FlowLabel* breakTarget, FlowLabel* continueTarget);
 void bindAssignmentTargetFlow(Node* node);
@@ -106,7 +108,8 @@ void bindReturnStatement(Node* node);
 void bindThrowStatement(Node* node);
 void bindBreakStatement(Node* node);
 void bindContinueStatement(Node* node);
-void bindBreakOrContinueStatement(Node* label, FlowNode* currentTarget, core::FunctionRef<FlowNode*(ActiveLabel*)> getTarget);
+void bindBreakOrContinueStatement(Node* label, FlowNode* currentTarget,
+                                  core::FunctionRef<FlowNode*(ActiveLabel*)> getTarget);
 ActiveLabel* findActiveLabel(std::string_view name);
 void bindBreakOrContinueFlow(FlowLabel* flowLabel);
 
@@ -140,5 +143,6 @@ void bindInitializer(Node* node);
 void addToContainerChain(Node* next);
 void addDeclarationToSymbol(Symbol* symbol, Node* node, SymbolFlags symbolFlags);
 void errorOnFirstTokenArgs(Node* node, const diagnostics::Message& message, std::vector<std::string> args);
-ast::DiagnosticPtr createDiagnosticForNode(Node* node, const diagnostics::Message& message, std::vector<std::string> args);
+ast::DiagnosticPtr createDiagnosticForNode(Node* node, const diagnostics::Message& message,
+                                           std::vector<std::string> args);
 void addDiagnostic(ast::DiagnosticPtr diagnostic);
