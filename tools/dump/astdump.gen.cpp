@@ -8,127 +8,109 @@ using ast::Kind;
 
 void dumpFields(AstDumper& d, ast::Node* n) {
   switch (n->kind) {
-    case Kind::NumericLiteral:
-    {
+    case Kind::NumericLiteral: {
       auto* x = n->asNumericLiteral();
       d.str("Text", x->text);
       d.hex("TokenFlags", static_cast<int64_t>(x->tokenFlags));
       break;
     }
-    case Kind::BigIntLiteral:
-    {
+    case Kind::BigIntLiteral: {
       auto* x = n->asBigIntLiteral();
       d.str("Text", x->text);
       d.hex("TokenFlags", static_cast<int64_t>(x->tokenFlags));
       break;
     }
-    case Kind::StringLiteral:
-    {
+    case Kind::StringLiteral: {
       auto* x = n->asStringLiteral();
       d.str("Text", x->text);
       d.hex("TokenFlags", static_cast<int64_t>(x->tokenFlags));
       break;
     }
-    case Kind::JsxText:
-    {
+    case Kind::JsxText: {
       auto* x = n->asJsxText();
       d.str("Text", x->text);
       d.boolean("ContainsOnlyTriviaWhiteSpaces", x->containsOnlyTriviaWhiteSpaces);
       break;
     }
-    case Kind::RegularExpressionLiteral:
-    {
+    case Kind::RegularExpressionLiteral: {
       auto* x = n->asRegularExpressionLiteral();
       d.str("Text", x->text);
       d.hex("TokenFlags", static_cast<int64_t>(x->tokenFlags));
       break;
     }
-    case Kind::NoSubstitutionTemplateLiteral:
-    {
+    case Kind::NoSubstitutionTemplateLiteral: {
       auto* x = n->asNoSubstitutionTemplateLiteral();
       d.str("Text", x->text);
       d.hex("TemplateFlags", static_cast<int64_t>(x->templateFlags));
       break;
     }
-    case Kind::TemplateHead:
-    {
+    case Kind::TemplateHead: {
       auto* x = n->asTemplateHead();
       d.str("Text", x->text);
       d.str("RawText", x->rawText);
       d.hex("TemplateFlags", static_cast<int64_t>(x->templateFlags));
       break;
     }
-    case Kind::TemplateMiddle:
-    {
+    case Kind::TemplateMiddle: {
       auto* x = n->asTemplateMiddle();
       d.str("Text", x->text);
       d.str("RawText", x->rawText);
       d.hex("TemplateFlags", static_cast<int64_t>(x->templateFlags));
       break;
     }
-    case Kind::TemplateTail:
-    {
+    case Kind::TemplateTail: {
       auto* x = n->asTemplateTail();
       d.str("Text", x->text);
       d.str("RawText", x->rawText);
       d.hex("TemplateFlags", static_cast<int64_t>(x->templateFlags));
       break;
     }
-    case Kind::Identifier:
-    {
+    case Kind::Identifier: {
       auto* x = n->asIdentifier();
       d.str("Text", x->text);
       break;
     }
-    case Kind::PrivateIdentifier:
-    {
+    case Kind::PrivateIdentifier: {
       auto* x = n->asPrivateIdentifier();
       d.str("Text", x->text);
       break;
     }
-    case Kind::QualifiedName:
-    {
+    case Kind::QualifiedName: {
       auto* x = n->asQualifiedName();
       d.node("Left", x->left, n);
       d.node("Right", x->right, n);
       break;
     }
-    case Kind::ComputedPropertyName:
-    {
+    case Kind::ComputedPropertyName: {
       auto* x = n->asComputedPropertyName();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::Decorator:
-    {
+    case Kind::Decorator: {
       auto* x = n->asDecorator();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::IfStatement:
-    {
+    case Kind::IfStatement: {
       auto* x = n->asIfStatement();
       d.node("Expression", x->expression, n);
       d.node("ThenStatement", x->thenStatement, n);
       d.node("ElseStatement", x->elseStatement, n);
       break;
     }
-    case Kind::DoStatement:
-    {
+    case Kind::DoStatement: {
       auto* x = n->asDoStatement();
       d.node("Statement", x->statement, n);
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::WhileStatement:
-    {
+    case Kind::WhileStatement: {
       auto* x = n->asWhileStatement();
       d.node("Expression", x->expression, n);
       d.node("Statement", x->statement, n);
       break;
     }
-    case Kind::ForStatement:
-    {
+    case Kind::ForStatement: {
       auto* x = n->asForStatement();
       d.node("Initializer", x->initializer, n);
       d.node("Condition", x->condition, n);
@@ -137,8 +119,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       break;
     }
     case Kind::ForInStatement:
-    case Kind::ForOfStatement:
-    {
+    case Kind::ForOfStatement: {
       auto* x = n->asForInOrOfStatement();
       d.node("AwaitModifier", x->awaitModifier, n);
       d.node("Initializer", x->initializer, n);
@@ -146,107 +127,91 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Statement", x->statement, n);
       break;
     }
-    case Kind::BreakStatement:
-    {
+    case Kind::BreakStatement: {
       auto* x = n->asBreakStatement();
       d.node("Label", x->label, n);
       break;
     }
-    case Kind::ContinueStatement:
-    {
+    case Kind::ContinueStatement: {
       auto* x = n->asContinueStatement();
       d.node("Label", x->label, n);
       break;
     }
-    case Kind::ReturnStatement:
-    {
+    case Kind::ReturnStatement: {
       auto* x = n->asReturnStatement();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::WithStatement:
-    {
+    case Kind::WithStatement: {
       auto* x = n->asWithStatement();
       d.node("Expression", x->expression, n);
       d.node("Statement", x->statement, n);
       break;
     }
-    case Kind::SwitchStatement:
-    {
+    case Kind::SwitchStatement: {
       auto* x = n->asSwitchStatement();
       d.node("Expression", x->expression, n);
       d.node("CaseBlock", x->caseBlock, n);
       break;
     }
-    case Kind::CaseBlock:
-    {
+    case Kind::CaseBlock: {
       auto* x = n->asCaseBlock();
       d.nodeList("Clauses", x->clauses, n);
       break;
     }
-    case Kind::CaseClause:
-    {
+    case Kind::CaseClause: {
       auto* x = n->asCaseClause();
       d.node("Expression", x->expression, n);
       d.nodeList("Statements", x->statements, n);
       break;
     }
-    case Kind::DefaultClause:
-    {
+    case Kind::DefaultClause: {
       auto* x = n->asDefaultClause();
       d.nodeList("Statements", x->statements, n);
       break;
     }
-    case Kind::ThrowStatement:
-    {
+    case Kind::ThrowStatement: {
       auto* x = n->asThrowStatement();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::TryStatement:
-    {
+    case Kind::TryStatement: {
       auto* x = n->asTryStatement();
       d.node("TryBlock", x->tryBlock, n);
       d.node("CatchClause", x->catchClause, n);
       d.node("FinallyBlock", x->finallyBlock, n);
       break;
     }
-    case Kind::CatchClause:
-    {
+    case Kind::CatchClause: {
       auto* x = n->asCatchClause();
       d.node("VariableDeclaration", x->variableDeclaration, n);
       d.node("Block", x->block, n);
       break;
     }
-    case Kind::LabeledStatement:
-    {
+    case Kind::LabeledStatement: {
       auto* x = n->asLabeledStatement();
       d.node("Label", x->label, n);
       d.node("Statement", x->statement, n);
       break;
     }
-    case Kind::ExpressionStatement:
-    {
+    case Kind::ExpressionStatement: {
       auto* x = n->asExpressionStatement();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::Block:
-    {
+    case Kind::Block: {
       auto* x = n->asBlock();
       d.nodeList("Statements", x->statements, n);
       d.boolean("MultiLine", x->multiLine);
       break;
     }
-    case Kind::VariableStatement:
-    {
+    case Kind::VariableStatement: {
       auto* x = n->asVariableStatement();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("DeclarationList", x->declarationList, n);
       break;
     }
-    case Kind::VariableDeclaration:
-    {
+    case Kind::VariableDeclaration: {
       auto* x = n->asVariableDeclaration();
       d.node("name", x->name_, n);
       d.node("ExclamationToken", x->exclamationToken, n);
@@ -254,21 +219,18 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Initializer", x->initializer, n);
       break;
     }
-    case Kind::VariableDeclarationList:
-    {
+    case Kind::VariableDeclarationList: {
       auto* x = n->asVariableDeclarationList();
       d.nodeList("Declarations", x->declarations, n);
       break;
     }
     case Kind::ObjectBindingPattern:
-    case Kind::ArrayBindingPattern:
-    {
+    case Kind::ArrayBindingPattern: {
       auto* x = n->asBindingPattern();
       d.nodeList("Elements", x->elements, n);
       break;
     }
-    case Kind::Parameter:
-    {
+    case Kind::Parameter: {
       auto* x = n->asParameterDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("DotDotDotToken", x->dotDotDotToken, n);
@@ -278,8 +240,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Initializer", x->initializer, n);
       break;
     }
-    case Kind::BindingElement:
-    {
+    case Kind::BindingElement: {
       auto* x = n->asBindingElement();
       d.node("DotDotDotToken", x->dotDotDotToken, n);
       d.node("PropertyName", x->propertyName, n);
@@ -287,14 +248,12 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Initializer", x->initializer, n);
       break;
     }
-    case Kind::MissingDeclaration:
-    {
+    case Kind::MissingDeclaration: {
       auto* x = n->asMissingDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       break;
     }
-    case Kind::FunctionDeclaration:
-    {
+    case Kind::FunctionDeclaration: {
       auto* x = n->asFunctionDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("AsteriskToken", x->asteriskToken, n);
@@ -306,8 +265,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Body", x->body, n);
       break;
     }
-    case Kind::ClassDeclaration:
-    {
+    case Kind::ClassDeclaration: {
       auto* x = n->asClassDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
@@ -316,8 +274,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.nodeList("Members", x->members, n);
       break;
     }
-    case Kind::ClassExpression:
-    {
+    case Kind::ClassExpression: {
       auto* x = n->asClassExpression();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
@@ -326,15 +283,13 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.nodeList("Members", x->members, n);
       break;
     }
-    case Kind::HeritageClause:
-    {
+    case Kind::HeritageClause: {
       auto* x = n->asHeritageClause();
       d.kind("Token", x->token);
       d.nodeList("Types", x->types, n);
       break;
     }
-    case Kind::InterfaceDeclaration:
-    {
+    case Kind::InterfaceDeclaration: {
       auto* x = n->asInterfaceDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
@@ -344,8 +299,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       break;
     }
     case Kind::TypeAliasDeclaration:
-    case Kind::JSTypeAliasDeclaration:
-    {
+    case Kind::JSTypeAliasDeclaration: {
       auto* x = n->asTypeAliasDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
@@ -353,30 +307,26 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::EnumMember:
-    {
+    case Kind::EnumMember: {
       auto* x = n->asEnumMember();
       d.node("name", x->name_, n);
       d.node("Initializer", x->initializer, n);
       break;
     }
-    case Kind::EnumDeclaration:
-    {
+    case Kind::EnumDeclaration: {
       auto* x = n->asEnumDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
       d.nodeList("Members", x->members, n);
       break;
     }
-    case Kind::ModuleBlock:
-    {
+    case Kind::ModuleBlock: {
       auto* x = n->asModuleBlock();
       d.nodeList("Statements", x->statements, n);
       break;
     }
     case Kind::ImportDeclaration:
-    case Kind::JSImportDeclaration:
-    {
+    case Kind::JSImportDeclaration: {
       auto* x = n->asImportDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("ImportClause", x->importClause, n);
@@ -384,26 +334,22 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Attributes", x->attributes, n);
       break;
     }
-    case Kind::ExternalModuleReference:
-    {
+    case Kind::ExternalModuleReference: {
       auto* x = n->asExternalModuleReference();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::NamespaceImport:
-    {
+    case Kind::NamespaceImport: {
       auto* x = n->asNamespaceImport();
       d.node("name", x->name_, n);
       break;
     }
-    case Kind::NamedImports:
-    {
+    case Kind::NamedImports: {
       auto* x = n->asNamedImports();
       d.nodeList("Elements", x->elements, n);
       break;
     }
-    case Kind::ExportAssignment:
-    {
+    case Kind::ExportAssignment: {
       auto* x = n->asExportAssignment();
       d.modifiers("modifiers", x->modifiers_, n);
       d.boolean("IsExportEquals", x->isExportEquals);
@@ -411,51 +357,44 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::NamespaceExportDeclaration:
-    {
+    case Kind::NamespaceExportDeclaration: {
       auto* x = n->asNamespaceExportDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
       break;
     }
-    case Kind::NamespaceExport:
-    {
+    case Kind::NamespaceExport: {
       auto* x = n->asNamespaceExport();
       d.node("name", x->name_, n);
       break;
     }
-    case Kind::NamedExports:
-    {
+    case Kind::NamedExports: {
       auto* x = n->asNamedExports();
       d.nodeList("Elements", x->elements, n);
       break;
     }
-    case Kind::ExportSpecifier:
-    {
+    case Kind::ExportSpecifier: {
       auto* x = n->asExportSpecifier();
       d.boolean("IsTypeOnly", x->isTypeOnly);
       d.node("PropertyName", x->propertyName, n);
       d.node("name", x->name_, n);
       break;
     }
-    case Kind::CallSignature:
-    {
+    case Kind::CallSignature: {
       auto* x = n->asCallSignatureDeclaration();
       d.nodeList("TypeParameters", x->typeParameters, n);
       d.nodeList("Parameters", x->parameters, n);
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::ConstructSignature:
-    {
+    case Kind::ConstructSignature: {
       auto* x = n->asConstructSignatureDeclaration();
       d.nodeList("TypeParameters", x->typeParameters, n);
       d.nodeList("Parameters", x->parameters, n);
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::Constructor:
-    {
+    case Kind::Constructor: {
       auto* x = n->asConstructorDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.nodeList("TypeParameters", x->typeParameters, n);
@@ -465,8 +404,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Body", x->body, n);
       break;
     }
-    case Kind::GetAccessor:
-    {
+    case Kind::GetAccessor: {
       auto* x = n->asGetAccessorDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
@@ -477,8 +415,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Body", x->body, n);
       break;
     }
-    case Kind::SetAccessor:
-    {
+    case Kind::SetAccessor: {
       auto* x = n->asSetAccessorDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
@@ -489,16 +426,14 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Body", x->body, n);
       break;
     }
-    case Kind::IndexSignature:
-    {
+    case Kind::IndexSignature: {
       auto* x = n->asIndexSignatureDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.nodeList("Parameters", x->parameters, n);
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::MethodSignature:
-    {
+    case Kind::MethodSignature: {
       auto* x = n->asMethodSignatureDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
@@ -508,8 +443,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::MethodDeclaration:
-    {
+    case Kind::MethodDeclaration: {
       auto* x = n->asMethodDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("AsteriskToken", x->asteriskToken, n);
@@ -522,8 +456,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Body", x->body, n);
       break;
     }
-    case Kind::PropertySignature:
-    {
+    case Kind::PropertySignature: {
       auto* x = n->asPropertySignatureDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
@@ -532,8 +465,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Initializer", x->initializer, n);
       break;
     }
-    case Kind::PropertyDeclaration:
-    {
+    case Kind::PropertyDeclaration: {
       auto* x = n->asPropertyDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
@@ -542,15 +474,13 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Initializer", x->initializer, n);
       break;
     }
-    case Kind::ClassStaticBlockDeclaration:
-    {
+    case Kind::ClassStaticBlockDeclaration: {
       auto* x = n->asClassStaticBlockDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("Body", x->body, n);
       break;
     }
-    case Kind::BinaryExpression:
-    {
+    case Kind::BinaryExpression: {
       auto* x = n->asBinaryExpression();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("Left", x->left, n);
@@ -559,29 +489,25 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Right", x->right, n);
       break;
     }
-    case Kind::PrefixUnaryExpression:
-    {
+    case Kind::PrefixUnaryExpression: {
       auto* x = n->asPrefixUnaryExpression();
       d.kind("Operator", x->operator_);
       d.node("Operand", x->operand, n);
       break;
     }
-    case Kind::PostfixUnaryExpression:
-    {
+    case Kind::PostfixUnaryExpression: {
       auto* x = n->asPostfixUnaryExpression();
       d.node("Operand", x->operand, n);
       d.kind("Operator", x->operator_);
       break;
     }
-    case Kind::YieldExpression:
-    {
+    case Kind::YieldExpression: {
       auto* x = n->asYieldExpression();
       d.node("AsteriskToken", x->asteriskToken, n);
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::ArrowFunction:
-    {
+    case Kind::ArrowFunction: {
       auto* x = n->asArrowFunction();
       d.modifiers("modifiers", x->modifiers_, n);
       d.nodeList("TypeParameters", x->typeParameters, n);
@@ -592,8 +518,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Body", x->body, n);
       break;
     }
-    case Kind::FunctionExpression:
-    {
+    case Kind::FunctionExpression: {
       auto* x = n->asFunctionExpression();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("AsteriskToken", x->asteriskToken, n);
@@ -605,22 +530,19 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Body", x->body, n);
       break;
     }
-    case Kind::AsExpression:
-    {
+    case Kind::AsExpression: {
       auto* x = n->asAsExpression();
       d.node("Expression", x->expression, n);
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::SatisfiesExpression:
-    {
+    case Kind::SatisfiesExpression: {
       auto* x = n->asSatisfiesExpression();
       d.node("Expression", x->expression, n);
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::ConditionalExpression:
-    {
+    case Kind::ConditionalExpression: {
       auto* x = n->asConditionalExpression();
       d.node("Condition", x->condition, n);
       d.node("QuestionToken", x->questionToken, n);
@@ -629,24 +551,21 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("WhenFalse", x->whenFalse, n);
       break;
     }
-    case Kind::PropertyAccessExpression:
-    {
+    case Kind::PropertyAccessExpression: {
       auto* x = n->asPropertyAccessExpression();
       d.node("Expression", x->expression, n);
       d.node("QuestionDotToken", x->questionDotToken, n);
       d.node("name", x->name_, n);
       break;
     }
-    case Kind::ElementAccessExpression:
-    {
+    case Kind::ElementAccessExpression: {
       auto* x = n->asElementAccessExpression();
       d.node("Expression", x->expression, n);
       d.node("QuestionDotToken", x->questionDotToken, n);
       d.node("ArgumentExpression", x->argumentExpression, n);
       break;
     }
-    case Kind::CallExpression:
-    {
+    case Kind::CallExpression: {
       auto* x = n->asCallExpression();
       d.node("Expression", x->expression, n);
       d.node("QuestionDotToken", x->questionDotToken, n);
@@ -654,49 +573,42 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.nodeList("Arguments", x->arguments, n);
       break;
     }
-    case Kind::NewExpression:
-    {
+    case Kind::NewExpression: {
       auto* x = n->asNewExpression();
       d.node("Expression", x->expression, n);
       d.nodeList("TypeArguments", x->typeArguments, n);
       d.nodeList("Arguments", x->arguments, n);
       break;
     }
-    case Kind::MetaProperty:
-    {
+    case Kind::MetaProperty: {
       auto* x = n->asMetaProperty();
       d.kind("KeywordToken", x->keywordToken);
       d.node("name", x->name_, n);
       break;
     }
-    case Kind::NonNullExpression:
-    {
+    case Kind::NonNullExpression: {
       auto* x = n->asNonNullExpression();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::SpreadElement:
-    {
+    case Kind::SpreadElement: {
       auto* x = n->asSpreadElement();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::TemplateExpression:
-    {
+    case Kind::TemplateExpression: {
       auto* x = n->asTemplateExpression();
       d.node("Head", x->head, n);
       d.nodeList("TemplateSpans", x->templateSpans, n);
       break;
     }
-    case Kind::TemplateSpan:
-    {
+    case Kind::TemplateSpan: {
       auto* x = n->asTemplateSpan();
       d.node("Expression", x->expression, n);
       d.node("Literal", x->literal, n);
       break;
     }
-    case Kind::TaggedTemplateExpression:
-    {
+    case Kind::TaggedTemplateExpression: {
       auto* x = n->asTaggedTemplateExpression();
       d.node("Tag", x->tag, n);
       d.node("QuestionDotToken", x->questionDotToken, n);
@@ -704,34 +616,29 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Template", x->template_, n);
       break;
     }
-    case Kind::ParenthesizedExpression:
-    {
+    case Kind::ParenthesizedExpression: {
       auto* x = n->asParenthesizedExpression();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::ArrayLiteralExpression:
-    {
+    case Kind::ArrayLiteralExpression: {
       auto* x = n->asArrayLiteralExpression();
       d.nodeList("Elements", x->elements, n);
       d.boolean("MultiLine", x->multiLine);
       break;
     }
-    case Kind::ObjectLiteralExpression:
-    {
+    case Kind::ObjectLiteralExpression: {
       auto* x = n->asObjectLiteralExpression();
       d.nodeList("Properties", x->properties, n);
       d.boolean("MultiLine", x->multiLine);
       break;
     }
-    case Kind::SpreadAssignment:
-    {
+    case Kind::SpreadAssignment: {
       auto* x = n->asSpreadAssignment();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::PropertyAssignment:
-    {
+    case Kind::PropertyAssignment: {
       auto* x = n->asPropertyAssignment();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
@@ -740,8 +647,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Initializer", x->initializer, n);
       break;
     }
-    case Kind::ShorthandPropertyAssignment:
-    {
+    case Kind::ShorthandPropertyAssignment: {
       auto* x = n->asShorthandPropertyAssignment();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
@@ -751,51 +657,43 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("ObjectAssignmentInitializer", x->objectAssignmentInitializer, n);
       break;
     }
-    case Kind::DeleteExpression:
-    {
+    case Kind::DeleteExpression: {
       auto* x = n->asDeleteExpression();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::TypeOfExpression:
-    {
+    case Kind::TypeOfExpression: {
       auto* x = n->asTypeOfExpression();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::VoidExpression:
-    {
+    case Kind::VoidExpression: {
       auto* x = n->asVoidExpression();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::AwaitExpression:
-    {
+    case Kind::AwaitExpression: {
       auto* x = n->asAwaitExpression();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::TypeAssertionExpression:
-    {
+    case Kind::TypeAssertionExpression: {
       auto* x = n->asTypeAssertion();
       d.node("Type", x->type, n);
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::UnionType:
-    {
+    case Kind::UnionType: {
       auto* x = n->asUnionTypeNode();
       d.nodeList("Types", x->types, n);
       break;
     }
-    case Kind::IntersectionType:
-    {
+    case Kind::IntersectionType: {
       auto* x = n->asIntersectionTypeNode();
       d.nodeList("Types", x->types, n);
       break;
     }
-    case Kind::ConditionalType:
-    {
+    case Kind::ConditionalType: {
       auto* x = n->asConditionalTypeNode();
       d.node("CheckType", x->checkType, n);
       d.node("ExtendsType", x->extendsType, n);
@@ -803,84 +701,72 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("FalseType", x->falseType, n);
       break;
     }
-    case Kind::TypeOperator:
-    {
+    case Kind::TypeOperator: {
       auto* x = n->asTypeOperatorNode();
       d.kind("Operator", x->operator_);
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::InferType:
-    {
+    case Kind::InferType: {
       auto* x = n->asInferTypeNode();
       d.node("TypeParameter", x->typeParameter, n);
       break;
     }
-    case Kind::ArrayType:
-    {
+    case Kind::ArrayType: {
       auto* x = n->asArrayTypeNode();
       d.node("ElementType", x->elementType, n);
       break;
     }
-    case Kind::IndexedAccessType:
-    {
+    case Kind::IndexedAccessType: {
       auto* x = n->asIndexedAccessTypeNode();
       d.node("ObjectType", x->objectType, n);
       d.node("IndexType", x->indexType, n);
       break;
     }
-    case Kind::TypeReference:
-    {
+    case Kind::TypeReference: {
       auto* x = n->asTypeReferenceNode();
       d.node("TypeName", x->typeName, n);
       d.nodeList("TypeArguments", x->typeArguments, n);
       break;
     }
-    case Kind::ExpressionWithTypeArguments:
-    {
+    case Kind::ExpressionWithTypeArguments: {
       auto* x = n->asExpressionWithTypeArguments();
       d.node("Expression", x->expression, n);
       d.nodeList("TypeArguments", x->typeArguments, n);
       break;
     }
-    case Kind::LiteralType:
-    {
+    case Kind::LiteralType: {
       auto* x = n->asLiteralTypeNode();
       d.node("Literal", x->literal, n);
       break;
     }
-    case Kind::TypePredicate:
-    {
+    case Kind::TypePredicate: {
       auto* x = n->asTypePredicateNode();
       d.node("AssertsModifier", x->assertsModifier, n);
       d.node("ParameterName", x->parameterName, n);
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::ImportAttribute:
-    {
+    case Kind::ImportAttribute: {
       auto* x = n->asImportAttribute();
       d.node("name", x->name_, n);
       d.node("Value", x->value, n);
       break;
     }
-    case Kind::ImportAttributes:
-    {
+    case Kind::ImportAttributes: {
       auto* x = n->asImportAttributes();
       d.kind("Token", x->token);
       d.nodeList("Attributes", x->attributes, n);
       d.boolean("MultiLine", x->multiLine);
       break;
     }
-    case Kind::TypeQuery:
-    {
+    case Kind::TypeQuery: {
       auto* x = n->asTypeQueryNode();
       d.node("ExprName", x->exprName, n);
       d.nodeList("TypeArguments", x->typeArguments, n);
       break;
     }
-    case Kind::MappedType:
-    {
+    case Kind::MappedType: {
       auto* x = n->asMappedTypeNode();
       d.node("ReadonlyToken", x->readonlyToken, n);
       d.node("TypeParameter", x->typeParameter, n);
@@ -890,20 +776,17 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.nodeList("Members", x->members, n);
       break;
     }
-    case Kind::TypeLiteral:
-    {
+    case Kind::TypeLiteral: {
       auto* x = n->asTypeLiteralNode();
       d.nodeList("Members", x->members, n);
       break;
     }
-    case Kind::TupleType:
-    {
+    case Kind::TupleType: {
       auto* x = n->asTupleTypeNode();
       d.nodeList("Elements", x->elements, n);
       break;
     }
-    case Kind::NamedTupleMember:
-    {
+    case Kind::NamedTupleMember: {
       auto* x = n->asNamedTupleMember();
       d.node("DotDotDotToken", x->dotDotDotToken, n);
       d.node("name", x->name_, n);
@@ -911,34 +794,29 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::OptionalType:
-    {
+    case Kind::OptionalType: {
       auto* x = n->asOptionalTypeNode();
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::RestType:
-    {
+    case Kind::RestType: {
       auto* x = n->asRestTypeNode();
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::ParenthesizedType:
-    {
+    case Kind::ParenthesizedType: {
       auto* x = n->asParenthesizedTypeNode();
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::FunctionType:
-    {
+    case Kind::FunctionType: {
       auto* x = n->asFunctionTypeNode();
       d.nodeList("TypeParameters", x->typeParameters, n);
       d.nodeList("Parameters", x->parameters, n);
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::ConstructorType:
-    {
+    case Kind::ConstructorType: {
       auto* x = n->asConstructorTypeNode();
       d.modifiers("modifiers", x->modifiers_, n);
       d.nodeList("TypeParameters", x->typeParameters, n);
@@ -946,164 +824,140 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::TemplateLiteralType:
-    {
+    case Kind::TemplateLiteralType: {
       auto* x = n->asTemplateLiteralTypeNode();
       d.node("Head", x->head, n);
       d.nodeList("TemplateSpans", x->templateSpans, n);
       break;
     }
-    case Kind::TemplateLiteralTypeSpan:
-    {
+    case Kind::TemplateLiteralTypeSpan: {
       auto* x = n->asTemplateLiteralTypeSpan();
       d.node("Type", x->type, n);
       d.node("Literal", x->literal, n);
       break;
     }
-    case Kind::SyntheticExpression:
-    {
+    case Kind::SyntheticExpression: {
       auto* x = n->asSyntheticExpression();
       d.boolean("IsSpread", x->isSpread);
       d.node("TupleNameSource", x->tupleNameSource, n);
       break;
     }
-    case Kind::PartiallyEmittedExpression:
-    {
+    case Kind::PartiallyEmittedExpression: {
       auto* x = n->asPartiallyEmittedExpression();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::JsxElement:
-    {
+    case Kind::JsxElement: {
       auto* x = n->asJsxElement();
       d.node("OpeningElement", x->openingElement, n);
       d.nodeList("Children", x->children, n);
       d.node("ClosingElement", x->closingElement, n);
       break;
     }
-    case Kind::JsxAttributes:
-    {
+    case Kind::JsxAttributes: {
       auto* x = n->asJsxAttributes();
       d.nodeList("Properties", x->properties, n);
       break;
     }
-    case Kind::JsxNamespacedName:
-    {
+    case Kind::JsxNamespacedName: {
       auto* x = n->asJsxNamespacedName();
       d.node("Namespace", x->namespace_, n);
       d.node("name", x->name_, n);
       break;
     }
-    case Kind::JsxOpeningElement:
-    {
+    case Kind::JsxOpeningElement: {
       auto* x = n->asJsxOpeningElement();
       d.node("TagName", x->tagName, n);
       d.nodeList("TypeArguments", x->typeArguments, n);
       d.node("Attributes", x->attributes, n);
       break;
     }
-    case Kind::JsxSelfClosingElement:
-    {
+    case Kind::JsxSelfClosingElement: {
       auto* x = n->asJsxSelfClosingElement();
       d.node("TagName", x->tagName, n);
       d.nodeList("TypeArguments", x->typeArguments, n);
       d.node("Attributes", x->attributes, n);
       break;
     }
-    case Kind::JsxFragment:
-    {
+    case Kind::JsxFragment: {
       auto* x = n->asJsxFragment();
       d.node("OpeningFragment", x->openingFragment, n);
       d.nodeList("Children", x->children, n);
       d.node("ClosingFragment", x->closingFragment, n);
       break;
     }
-    case Kind::JsxAttribute:
-    {
+    case Kind::JsxAttribute: {
       auto* x = n->asJsxAttribute();
       d.node("name", x->name_, n);
       d.node("Initializer", x->initializer, n);
       break;
     }
-    case Kind::JsxSpreadAttribute:
-    {
+    case Kind::JsxSpreadAttribute: {
       auto* x = n->asJsxSpreadAttribute();
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::JsxClosingElement:
-    {
+    case Kind::JsxClosingElement: {
       auto* x = n->asJsxClosingElement();
       d.node("TagName", x->tagName, n);
       break;
     }
-    case Kind::JsxExpression:
-    {
+    case Kind::JsxExpression: {
       auto* x = n->asJsxExpression();
       d.node("DotDotDotToken", x->dotDotDotToken, n);
       d.node("Expression", x->expression, n);
       break;
     }
-    case Kind::SyntaxList:
-    {
+    case Kind::SyntaxList: {
       auto* x = n->asSyntaxList();
       d.nodes("Children", x->children, n);
       break;
     }
-    case Kind::JSDoc:
-    {
+    case Kind::JSDoc: {
       auto* x = n->asJSDoc();
       d.nodeList("Comment", x->comment, n);
       d.nodeList("Tags", x->tags, n);
       break;
     }
-    case Kind::JSDocTypeExpression:
-    {
+    case Kind::JSDocTypeExpression: {
       auto* x = n->asJSDocTypeExpression();
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::JSDocNonNullableType:
-    {
+    case Kind::JSDocNonNullableType: {
       auto* x = n->asJSDocNonNullableType();
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::JSDocNullableType:
-    {
+    case Kind::JSDocNullableType: {
       auto* x = n->asJSDocNullableType();
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::JSDocVariadicType:
-    {
+    case Kind::JSDocVariadicType: {
       auto* x = n->asJSDocVariadicType();
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::JSDocOptionalType:
-    {
+    case Kind::JSDocOptionalType: {
       auto* x = n->asJSDocOptionalType();
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::JSDocTypeTag:
-    {
+    case Kind::JSDocTypeTag: {
       auto* x = n->asJSDocTypeTag();
       d.node("TagName", x->tagName, n);
       d.node("TypeExpression", x->typeExpression, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocUnknownTag:
-    {
+    case Kind::JSDocUnknownTag: {
       auto* x = n->asJSDocUnknownTag();
       d.node("TagName", x->tagName, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocTemplateTag:
-    {
+    case Kind::JSDocTemplateTag: {
       auto* x = n->asJSDocTemplateTag();
       d.node("TagName", x->tagName, n);
       d.node("Constraint", x->constraint, n);
@@ -1111,106 +965,92 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocReturnTag:
-    {
+    case Kind::JSDocReturnTag: {
       auto* x = n->asJSDocReturnTag();
       d.node("TagName", x->tagName, n);
       d.node("TypeExpression", x->typeExpression, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocPublicTag:
-    {
+    case Kind::JSDocPublicTag: {
       auto* x = n->asJSDocPublicTag();
       d.node("TagName", x->tagName, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocPrivateTag:
-    {
+    case Kind::JSDocPrivateTag: {
       auto* x = n->asJSDocPrivateTag();
       d.node("TagName", x->tagName, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocProtectedTag:
-    {
+    case Kind::JSDocProtectedTag: {
       auto* x = n->asJSDocProtectedTag();
       d.node("TagName", x->tagName, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocReadonlyTag:
-    {
+    case Kind::JSDocReadonlyTag: {
       auto* x = n->asJSDocReadonlyTag();
       d.node("TagName", x->tagName, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocOverrideTag:
-    {
+    case Kind::JSDocOverrideTag: {
       auto* x = n->asJSDocOverrideTag();
       d.node("TagName", x->tagName, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocDeprecatedTag:
-    {
+    case Kind::JSDocDeprecatedTag: {
       auto* x = n->asJSDocDeprecatedTag();
       d.node("TagName", x->tagName, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocSeeTag:
-    {
+    case Kind::JSDocSeeTag: {
       auto* x = n->asJSDocSeeTag();
       d.node("TagName", x->tagName, n);
       d.node("NameExpression", x->nameExpression, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocImplementsTag:
-    {
+    case Kind::JSDocImplementsTag: {
       auto* x = n->asJSDocImplementsTag();
       d.node("TagName", x->tagName, n);
       d.node("ClassName", x->className, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocAugmentsTag:
-    {
+    case Kind::JSDocAugmentsTag: {
       auto* x = n->asJSDocAugmentsTag();
       d.node("TagName", x->tagName, n);
       d.node("ClassName", x->className, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocSatisfiesTag:
-    {
+    case Kind::JSDocSatisfiesTag: {
       auto* x = n->asJSDocSatisfiesTag();
       d.node("TagName", x->tagName, n);
       d.node("TypeExpression", x->typeExpression, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocThrowsTag:
-    {
+    case Kind::JSDocThrowsTag: {
       auto* x = n->asJSDocThrowsTag();
       d.node("TagName", x->tagName, n);
       d.node("TypeExpression", x->typeExpression, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocThisTag:
-    {
+    case Kind::JSDocThisTag: {
       auto* x = n->asJSDocThisTag();
       d.node("TagName", x->tagName, n);
       d.node("TypeExpression", x->typeExpression, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocImportTag:
-    {
+    case Kind::JSDocImportTag: {
       auto* x = n->asJSDocImportTag();
       d.node("TagName", x->tagName, n);
       d.node("ImportClause", x->importClause, n);
@@ -1219,8 +1059,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocCallbackTag:
-    {
+    case Kind::JSDocCallbackTag: {
       auto* x = n->asJSDocCallbackTag();
       d.node("TagName", x->tagName, n);
       d.node("TypeExpression", x->typeExpression, n);
@@ -1228,16 +1067,14 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocOverloadTag:
-    {
+    case Kind::JSDocOverloadTag: {
       auto* x = n->asJSDocOverloadTag();
       d.node("TagName", x->tagName, n);
       d.node("TypeExpression", x->typeExpression, n);
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocTypedefTag:
-    {
+    case Kind::JSDocTypedefTag: {
       auto* x = n->asJSDocTypedefTag();
       d.node("TagName", x->tagName, n);
       d.node("TypeExpression", x->typeExpression, n);
@@ -1245,22 +1082,19 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.nodeList("Comment", x->comment, n);
       break;
     }
-    case Kind::JSDocSignature:
-    {
+    case Kind::JSDocSignature: {
       auto* x = n->asJSDocSignature();
       d.nodeList("TypeParameters", x->typeParameters, n);
       d.nodeList("Parameters", x->parameters, n);
       d.node("Type", x->type, n);
       break;
     }
-    case Kind::JSDocNameReference:
-    {
+    case Kind::JSDocNameReference: {
       auto* x = n->asJSDocNameReference();
       d.node("name", x->name_, n);
       break;
     }
-    case Kind::ModuleDeclaration:
-    {
+    case Kind::ModuleDeclaration: {
       auto* x = n->asModuleDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.kind("Keyword", x->keyword);
@@ -1269,8 +1103,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Body", x->body, n);
       break;
     }
-    case Kind::ImportEqualsDeclaration:
-    {
+    case Kind::ImportEqualsDeclaration: {
       auto* x = n->asImportEqualsDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.boolean("IsTypeOnly", x->isTypeOnly);
@@ -1278,8 +1111,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("ModuleReference", x->moduleReference, n);
       break;
     }
-    case Kind::ExportDeclaration:
-    {
+    case Kind::ExportDeclaration: {
       auto* x = n->asExportDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.boolean("IsTypeOnly", x->isTypeOnly);
@@ -1288,8 +1120,7 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("Attributes", x->attributes, n);
       break;
     }
-    case Kind::ImportType:
-    {
+    case Kind::ImportType: {
       auto* x = n->asImportTypeNode();
       d.boolean("IsTypeOf", x->isTypeOf);
       d.node("Argument", x->argument, n);
@@ -1298,50 +1129,43 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.nodeList("TypeArguments", x->typeArguments, n);
       break;
     }
-    case Kind::ImportClause:
-    {
+    case Kind::ImportClause: {
       auto* x = n->asImportClause();
       d.kind("PhaseModifier", x->phaseModifier);
       d.node("name", x->name_, n);
       d.node("NamedBindings", x->namedBindings, n);
       break;
     }
-    case Kind::ImportSpecifier:
-    {
+    case Kind::ImportSpecifier: {
       auto* x = n->asImportSpecifier();
       d.boolean("IsTypeOnly", x->isTypeOnly);
       d.node("PropertyName", x->propertyName, n);
       d.node("name", x->name_, n);
       break;
     }
-    case Kind::JSDocText:
-    {
+    case Kind::JSDocText: {
       d.str("text", n->textString());
       break;
     }
-    case Kind::JSDocLink:
-    {
+    case Kind::JSDocLink: {
       auto* x = n->asJSDocLink();
       d.node("name", x->name_, n);
       d.str("text", n->textString());
       break;
     }
-    case Kind::JSDocLinkPlain:
-    {
+    case Kind::JSDocLinkPlain: {
       auto* x = n->asJSDocLinkPlain();
       d.node("name", x->name_, n);
       d.str("text", n->textString());
       break;
     }
-    case Kind::JSDocLinkCode:
-    {
+    case Kind::JSDocLinkCode: {
       auto* x = n->asJSDocLinkCode();
       d.node("name", x->name_, n);
       d.str("text", n->textString());
       break;
     }
-    case Kind::TypeParameter:
-    {
+    case Kind::TypeParameter: {
       auto* x = n->asTypeParameterDeclaration();
       d.modifiers("modifiers", x->modifiers_, n);
       d.node("name", x->name_, n);
@@ -1350,23 +1174,20 @@ void dumpFields(AstDumper& d, ast::Node* n) {
       d.node("DefaultType", x->defaultType, n);
       break;
     }
-    case Kind::SyntheticReferenceExpression:
-    {
+    case Kind::SyntheticReferenceExpression: {
       auto* x = n->asSyntheticReferenceExpression();
       d.node("Expression", x->expression, n);
       d.node("ThisArg", x->thisArg, n);
       break;
     }
-    case Kind::JSDocTypeLiteral:
-    {
+    case Kind::JSDocTypeLiteral: {
       auto* x = n->asJSDocTypeLiteral();
       d.nodes("JSDocPropertyTags", x->jsDocPropertyTags, n);
       d.boolean("IsArrayType", x->isArrayType);
       break;
     }
     case Kind::JSDocParameterTag:
-    case Kind::JSDocPropertyTag:
-    {
+    case Kind::JSDocPropertyTag: {
       auto* x = n->asJSDocParameterOrPropertyTag();
       d.node("TagName", x->tagName, n);
       d.node("name", x->name_, n);

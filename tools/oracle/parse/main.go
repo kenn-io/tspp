@@ -11,13 +11,15 @@
 //	tspp-oracle-parse dump <manifest>             parse and dump every unit in the manifest
 //	tspp-oracle-parse bind <manifest>             parse and bind every unit, and dump it with its symbols and flow
 //	                                               graph (bind.go)
+//	tspp-oracle-parse jsdoc <manifest>            parse and dump every unit with every node's JSDoc, parsing the
+//	                                               JSDoc that TypeScript files parse on first use
 //
 // A manifest line is "<path>\t<scriptKind>\t<jsx>\t<force>": the unit's file, its ScriptKind, and the
 // ExternalModuleIndicatorOptions the parser gets (0 or 1 each).
 //
 // The dump of a unit starts with "# <path>". Each node prints as "<Kind> <pos> <end> <flags>" indented two spaces
 // per level, then, one level deeper: "^ <parent>" when its Parent is not the node it was reached from, "@jsdoc" and
-// its JSDoc nodes when it has eagerly parsed JSDoc, and one line per schema member (fields.gen.go): ".<Name> = <v>"
+// its JSDoc nodes when it has eagerly parsed JSDoc (any JSDoc in jsdoc mode), and one line per schema member (fields.gen.go): ".<Name> = <v>"
 // for scalars, ".<Name>" followed by the child for nodes, ".<Name> [<pos> <end>] <n>" followed by the elements for
 // node lists and ".<Name> {<pos> <end> <modifierFlags>} <n>" for modifier lists; "-" marks a nil. After the tree
 // come the SourceFile's parse results, one per line, each starting with "= ".
@@ -59,6 +61,7 @@ type dumper struct {
 	file   *ast.SourceFile
 	depth  int
 	binder *binderState // set when dumping a bound file
+	lazy   bool         // dump JSDoc with Node.JSDoc, parsing it lazily in TypeScript files
 }
 
 func (d *dumper) line(format string, args ...any) {
@@ -139,7 +142,11 @@ func (d *dumper) visit(n *ast.Node, parent *ast.Node) {
 	if n.Parent != parent {
 		d.line("^ %s", describe(n.Parent))
 	}
-	if jsdoc := n.EagerJSDoc(d.file); len(jsdoc) > 0 {
+	jsdoc := n.EagerJSDoc(d.file)
+	if d.lazy {
+		jsdoc = n.JSDoc(d.file)
+	}
+	if len(jsdoc) > 0 {
 		d.line("@jsdoc %d", len(jsdoc))
 		d.elements(jsdoc, n)
 	}
@@ -307,7 +314,7 @@ func files(listFile string) {
 	}
 }
 
-func dump(manifest string, bind bool) {
+func dump(manifest string, bind bool, lazy bool) {
 	data, err := os.ReadFile(manifest)
 	if err != nil {
 		fail(err)
@@ -334,7 +341,7 @@ func dump(manifest string, bind bool) {
 		}
 		file := parser.ParseSourceFile(opts, string(text), core.ScriptKind(kind))
 		fmt.Fprintf(out, "# %s\n", path)
-		d := &dumper{out: out, file: file}
+		d := &dumper{out: out, file: file, lazy: lazy}
 		if bind {
 			binder.BindSourceFile(file)
 			d.binder = newBinderState()
@@ -356,13 +363,17 @@ func main() {
 		return
 	}
 	if len(os.Args) == 3 && os.Args[1] == "dump" {
-		dump(os.Args[2], false)
+		dump(os.Args[2], false, false)
 		return
 	}
 	if len(os.Args) == 3 && os.Args[1] == "bind" {
-		dump(os.Args[2], true)
+		dump(os.Args[2], true, false)
 		return
 	}
-	fmt.Fprintln(os.Stderr, "usage: tspp-oracle-parse split <test-list> <outdir> | files <file-list> | dump <manifest> | bind <manifest>")
+	if len(os.Args) == 3 && os.Args[1] == "jsdoc" {
+		dump(os.Args[2], false, true)
+		return
+	}
+	fmt.Fprintln(os.Stderr, "usage: tspp-oracle-parse split <test-list> <outdir> | files <file-list> | dump <manifest> | bind <manifest> | jsdoc <manifest>")
 	os.Exit(2)
 }

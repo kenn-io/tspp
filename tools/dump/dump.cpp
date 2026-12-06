@@ -5,6 +5,7 @@
 //                                   (see tools/oracle/scan/main.go for the format)
 //   tspp-dump ast <manifest>        parse and dump each unit of an oracle manifest (see tools/oracle/parse/main.go)
 //   tspp-dump bind <manifest>       the same, after binding, with symbols and the flow graph
+//   tspp-dump jsdoc <manifest>      the same as ast, with every node's JSDoc, parsed lazily in TypeScript files
 //   tspp-dump parse-tree <dir> [--threads N] [--bind] parse (and bind) every TypeScript/JavaScript file under dir
 //                                                      in parallel; print files, bytes, nodes, arena bytes, seconds
 //   tspp-dump scan-tree <dir> [--threads N]           scan every TypeScript/JavaScript file under dir in parallel
@@ -422,6 +423,9 @@ int main(int argc, char** argv) {
   if (args.size() == 3 && std::string_view(args[1]) == "bind") {
     return tspp::dump::dumpAst(args[2], true);
   }
+  if (args.size() == 3 && std::string_view(args[1]) == "jsdoc") {
+    return tspp::dump::dumpAst(args[2], false, true);
+  }
   if (args.size() == 3 && std::string_view(args[1]) == "program") {
     int status = 0;
     tbb::global_control stack(tbb::global_control::thread_stack_size, tspp::core::goMaxStackSize);
@@ -435,7 +439,8 @@ int main(int argc, char** argv) {
   }
   std::fprintf(stderr,
                "usage: tspp-dump tokens [--trivia] [--rescan] <file>... | scan-tree <dir> [--threads N] | "
-               "ast <manifest> | bind <manifest> | parse-tree <dir> [--threads N] [--bind] | config <config-list> | "
+               "ast <manifest> | bind <manifest> | jsdoc <manifest> | parse-tree <dir> [--threads N] [--bind] | config "
+               "<config-list> | "
                "program <config-list>\n");
   return 2;
 }

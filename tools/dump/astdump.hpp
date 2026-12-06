@@ -33,6 +33,7 @@ class AstDumper {
   // Writes to out through a bounded buffer, as the oracle writes through bufio: a deeply nested unit's dump can be
   // far larger than the memory its tree takes.
   AstDumper(std::FILE* out, ast::SourceFile* file) : out_(out), file_(file) {}
+  void setLazyJSDoc(bool lazy) { lazyJSDoc_ = lazy; }
   ~AstDumper() { flush(); }
   AstDumper(const AstDumper&) = delete;
   AstDumper& operator=(const AstDumper&) = delete;
@@ -67,6 +68,7 @@ class AstDumper {
   std::FILE* out_;
   std::string buffer_;
   ast::SourceFile* file_;
+  bool lazyJSDoc_ = false;
   BinderState* binder_ = nullptr;
   int depth_ = 0;
 };
@@ -78,7 +80,8 @@ void dumpFields(AstDumper& d, ast::Node* n);
 std::string escape(std::string_view s);
 
 // Parses each unit listed in a manifest (see tools/oracle/parse/main.go) and dumps it to stdout.
-// With bind, binds each unit and dumps its symbols and flow graph too.
-int dumpAst(std::string_view manifest, bool bind);
+// With bind, binds each unit and dumps its symbols and flow graph too. With lazyJSDoc, dumps every node's JSDoc,
+// parsing it on first use in TypeScript files.
+int dumpAst(std::string_view manifest, bool bind, bool lazyJSDoc = false);
 
 }  // namespace tspp::dump
