@@ -1418,7 +1418,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkTypeLiteral(node);
       break;
     case ast::Kind::ArrayType:
-      recordNotPorted("checkArrayType");
+      checkArrayType(node);
       break;
     case ast::Kind::TupleType:
       recordNotPorted("checkTupleType");
@@ -1694,11 +1694,11 @@ void Checker::checkTypeParameter(ast::Node* node) {
   Type* constraintType = getConstraintOfTypeParameter(typeParameter);
   Type* defaultType = getDefaultFromTypeParameter(typeParameter);
   if (constraintType != nullptr && defaultType != nullptr) {
-    checkTypeAssignableTo(
-        defaultType,
-        getTypeWithThisArgument(instantiateType(constraintType, newSimpleTypeMapper(arena_, typeParameter, defaultType)),
-                                defaultType, false),
-        tpNode->defaultType, &diagnostics::Type_0_does_not_satisfy_the_constraint_1);
+    checkTypeAssignableTo(defaultType,
+                          getTypeWithThisArgument(
+                              instantiateType(constraintType, newSimpleTypeMapper(arena_, typeParameter, defaultType)),
+                              defaultType, false),
+                          tpNode->defaultType, &diagnostics::Type_0_does_not_satisfy_the_constraint_1);
   }
   checkTypeNameIsReserved(node->name(), diagnostics::Type_parameter_name_cannot_be_0);
   checkNodeDeferred(node);
@@ -3787,11 +3787,27 @@ bool Checker::isPropertyInitializedInConstructor(ast::Node* propName, Type* prop
   return !containsUndefinedType(flowType);
 }
 
-bool Checker::checkTypeArgumentConstraints(ast::Node* /*node*/, std::span<Type* const> typeParameters) {
-  if (!typeParameters.empty()) {
-    recordNotPorted("checkTypeArgumentConstraints");
+bool Checker::checkTypeArgumentConstraints(ast::Node* node, std::span<Type* const> typeParameters) {
+  std::vector<Type*> typeArguments;
+  bool typeArgumentsComputed = false;
+  TypeMapper* mapper = nullptr;
+  bool result = true;
+  for (size_t i = 0; i < typeParameters.size(); ++i) {
+    Type* typeParameter = typeParameters[i];
+    Type* constraint = getConstraintOfTypeParameter(typeParameter);
+    if (constraint != nullptr) {
+      if (!typeArgumentsComputed) {
+        typeArguments = getEffectiveTypeArguments(node, typeParameters);
+        mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(typeArguments));
+        typeArgumentsComputed = true;
+      }
+      auto nodeTypeArguments = node->typeArguments();
+      ast::Node* errorNode = i < nodeTypeArguments.size() ? nodeTypeArguments[i] : nullptr;
+      result = result && checkTypeAssignableTo(typeArguments[i], instantiateType(constraint, mapper), errorNode,
+                                               &diagnostics::Type_0_does_not_satisfy_the_constraint_1);
+    }
   }
-  return true;
+  return result;
 }
 
 ast::Symbol* Checker::getTargetSymbol(ast::Symbol* s) {
@@ -5096,10 +5112,15 @@ void Checker::checkTypeReferenceOrImport(ast::Node* node) {
   Type* t = getTypeFromTypeNode(node);
   if (!isErrorType(t)) {
     if (!node->typeArguments().empty()) {
-      recordNotPorted("checkTypeArgumentConstraints");
+      std::span<Type* const> typeParameters = getTypeParametersForTypeReferenceOrImport(node);
+      if (!typeParameters.empty()) {
+        checkTypeArgumentConstraints(node, typeParameters);
+      }
     }
   }
 }
+
+void Checker::checkArrayType(ast::Node* node) { checkSourceElement(node->asArrayTypeNode()->elementType); }
 
 void Checker::checkUnionOrIntersectionType(ast::Node* node) {
   node->forEachChild([this](ast::Node* child) { return checkSourceElement(child); });

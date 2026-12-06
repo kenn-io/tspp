@@ -2570,6 +2570,31 @@ Type* Checker::getInferredTypeParameterConstraint(Type* t, bool /*omitTypeRefere
   return nullptr;
 }
 
+std::span<Type* const> Checker::getTypeParametersForTypeReferenceOrImport(ast::Node* node) {
+  Type* t = getTypeFromTypeNode(node);
+  if (!isErrorType(t)) {
+    ast::Symbol* symbol = getResolvedSymbolOrNil(node);
+    if (symbol != nullptr) {
+      return getTypeParametersForTypeAndSymbol(t, symbol);
+    }
+  }
+  return {};
+}
+
+std::span<Type* const> Checker::getTypeParametersForTypeAndSymbol(Type* t, ast::Symbol* symbol) {
+  if (!isErrorType(t)) {
+    if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias)) {
+      if (auto typeParameters = typeAliasLinks_.get(symbol)->typeParameters; !typeParameters.empty()) {
+        return typeParameters;
+      }
+    }
+    if (core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
+      return t->target()->asInterfaceType()->localTypeParameters();
+    }
+  }
+  return {};
+}
+
 bool Checker::symbolHasNonMethodDeclaration(ast::Symbol* symbol) {
   return forEachProperty(symbol,
                          [](ast::Symbol* prop) { return !core::hasFlag(prop->flags(), ast::SymbolFlags::Method); });
@@ -4228,11 +4253,15 @@ Type* Checker::checkBinaryLikeExpression(ast::Node* left, ast::Node* operatorTok
 
 void Checker::reportOperatorError(Type* leftType, ast::Kind op, Type* rightType, ast::Node* errorNode,
                                   const std::function<bool(Type*, Type*)>& isRelated) {
-  if (isRelated &&
-      ((core::hasFlag(leftType->flags, TypeFlags::Instantiable) ||
-        (core::hasFlag(leftType->flags, TypeFlags::Object) && getPropertyOfType(leftType, "then") != nullptr)) ||
-       (core::hasFlag(rightType->flags, TypeFlags::Instantiable) ||
-        (core::hasFlag(rightType->flags, TypeFlags::Object) && getPropertyOfType(rightType, "then") != nullptr)))) {
+  // getAwaitedTypeNoAlias maps over union constituents; an instantiable or thenable constituent needs the unported
+  // promise machinery.
+  auto mayHaveDifferentAwaitedType = [this](Type* t) {
+    return someType(t, [this](Type* u) {
+      return core::hasFlag(u->flags, TypeFlags::Instantiable) ||
+             (core::hasFlag(u->flags, TypeFlags::Object) && getPropertyOfType(u, "then") != nullptr);
+    });
+  };
+  if (isRelated && (mayHaveDifferentAwaitedType(leftType) || mayHaveDifferentAwaitedType(rightType))) {
     recordNotPorted("getAwaitedTypeNoAlias");
   }
   Type* effectiveLeft = leftType;

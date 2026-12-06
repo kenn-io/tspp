@@ -90,8 +90,7 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
       return getTypeFromTypeQueryNode(node);
     case ast::Kind::ArrayType:
     case ast::Kind::TupleType:
-      recordNotPorted("getTypeFromArrayOrTupleTypeNode");
-      return errorType_;
+      return getTypeFromArrayOrTupleTypeNode(node);
     case ast::Kind::OptionalType:
       recordNotPorted("getTypeFromOptionalTypeNode");
       return errorType_;
@@ -790,6 +789,64 @@ Type* Checker::getTypeFromTypeQueryNode(ast::Node* node) {
     links->resolvedType = getRegularTypeOfLiteralType(getWidenedType(t));
   }
   return links->resolvedType;
+}
+
+Type* Checker::getTypeFromArrayOrTupleTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    if (node->kind == ast::Kind::TupleType) {
+      recordNotPorted("getTypeFromArrayOrTupleTypeNode:tuple");
+      return errorType_;
+    }
+    Type* target = getArrayOrTupleTargetType(node);
+    if (target == emptyGenericType_) {
+      links->resolvedType = emptyObjectType_;
+    } else if (isDeferredTypeReferenceNode(node, false)) {
+      links->resolvedType = createDeferredTypeReference(target, node, nullptr /*mapper*/, nullptr /*alias*/);
+    } else {
+      std::array<Type*, 1> elementTypes = {getTypeFromTypeNode(node->asArrayTypeNode()->elementType)};
+      links->resolvedType =
+          createTypeReferenceEx(target, arena_.copyArray<Type*>(elementTypes), ObjectFlags::FromTypeNode);
+    }
+  }
+  return links->resolvedType;
+}
+
+Type* Checker::getArrayOrTupleTargetType(ast::Node* node) {
+  bool readonly = isReadonlyTypeOperator(node->parent);
+  ast::Node* elementType = getArrayElementTypeNode(node);
+  if (elementType != nullptr) {
+    return readonly ? globalReadonlyArrayType_ : globalArrayType_;
+  }
+  recordNotPorted("getTupleTargetType");
+  return emptyGenericType_;
+}
+
+bool Checker::isReadonlyTypeOperator(ast::Node* node) {
+  return ast::isTypeOperatorNode(node) && node->asTypeOperatorNode()->operator_ == ast::Kind::ReadonlyKeyword;
+}
+
+ast::Node* Checker::getArrayElementTypeNode(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ParenthesizedType:
+      return getArrayElementTypeNode(node->type());
+    case ast::Kind::TupleType:
+      if (node->elements().size() == 1) {
+        node = node->elements()[0];
+        if (node->kind == ast::Kind::RestType) {
+          return getArrayElementTypeNode(node->type());
+        }
+        if (node->kind == ast::Kind::NamedTupleMember && node->asNamedTupleMember()->dotDotDotToken != nullptr) {
+          return getArrayElementTypeNode(node->type());
+        }
+      }
+      break;
+    case ast::Kind::ArrayType:
+      return node->asArrayTypeNode()->elementType;
+    default:
+      break;
+  }
+  return nullptr;
 }
 
 IndexInfo* Checker::newIndexInfo(Type* keyType, Type* valueType, bool isReadonly, ast::Node* declaration,

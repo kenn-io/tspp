@@ -486,6 +486,7 @@ class Checker {
  private:
   friend class Relater;
   friend struct TypePrinter;
+  friend class TypeNodeWriter;
 
   void recordNotPorted(std::string_view fn);
 
@@ -580,6 +581,8 @@ class Checker {
   bool hasNonCircularBaseConstraint(Type* t);
   Type* getConstraintFromTypeParameter(Type* t);
   Type* getInferredTypeParameterConstraint(Type* t, bool omitTypeReferences);
+  std::span<Type* const> getTypeParametersForTypeReferenceOrImport(ast::Node* node);
+  std::span<Type* const> getTypeParametersForTypeAndSymbol(Type* t, ast::Symbol* symbol);
   Type* getContextualThisParameterType(ast::Node* fn);
   bool symbolHasNonMethodDeclaration(ast::Symbol* symbol);
   bool isNodeUsedDuringClassInitialization(ast::Node* node);
@@ -766,6 +769,7 @@ class Checker {
   Type* getGlobalAbstractModuleSourceType();
   void checkTypeReferenceNode(ast::Node* node);
   void checkTypeReferenceOrImport(ast::Node* node);
+  void checkArrayType(ast::Node* node);
   void checkUnionOrIntersectionType(ast::Node* node);
   void checkTypeAliasDeclaration(ast::Node* node);
   void checkTypeNameIsReserved(ast::Node* name, const diagnostics::Message& message);
@@ -1218,6 +1222,10 @@ class Checker {
   evaluator::Result evaluateEnumMember(ast::Node* expr, ast::Symbol* symbol, ast::Node* location);
   Type* getDeclaredTypeOfAlias(ast::Symbol* symbol);
   Type* getTypeFromTypeQueryNode(ast::Node* node);
+  Type* getTypeFromArrayOrTupleTypeNode(ast::Node* node);
+  Type* getArrayOrTupleTargetType(ast::Node* node);
+  bool isReadonlyTypeOperator(ast::Node* node);
+  ast::Node* getArrayElementTypeNode(ast::Node* node);
   Type* getEnumLiteralType(const evaluator::Value& value, ast::Symbol* enumSymbol, ast::Symbol* symbol);
   Type* getMatchingNonEnumLiteral(Type* t);
   Type* getBaseTypeOfEnumLikeType(Type* t);

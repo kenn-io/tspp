@@ -2263,7 +2263,8 @@ Type* Checker::getTypeWithSyntheticDefaultImportType(Type* t, ast::Symbol* symbo
           mergedMembers->set(arena_, prop->name(), prop);
         }
         StructuredType* defResolved = resolveStructuredTypeMembers(defaultContainingObject);
-        if (ast::Symbol* defSym = ast::symbolTableGet(structuredMembers(defResolved), ast::internalSymbolNameDefault);
+        if (ast::Symbol* defSym =
+                ast::symbolTableGet(structuredGetMembers(defResolved), ast::internalSymbolNameDefault);
             defSym != nullptr) {
           mergedMembers->set(arena_, ast::internalSymbolNameDefault, defSym);
         }
@@ -2339,7 +2340,7 @@ ast::Symbol* Checker::cloneTypeAsModuleType(ast::Symbol* symbol, Type* moduleTyp
   links->originatingImport = referenceParent;
   StructuredType* resolvedModuleType = resolveStructuredTypeMembers(moduleType);
   valueSymbolLinks_.get(result)->resolvedType =
-      newAnonymousType(result, structuredMembers(resolvedModuleType), {}, {}, resolvedModuleType->getIndexInfos());
+      newAnonymousType(result, structuredGetMembers(resolvedModuleType), {}, {}, resolvedModuleType->getIndexInfos());
   return result;
 }
 
@@ -5246,7 +5247,7 @@ void Checker::resolveAnonymousTypeMembers(Type* t) {
     if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Enum)) {
       bool hasNumeric = core::hasFlag(getDeclaredTypeOfSymbol(symbol)->flags, TypeFlags::Enum);
       if (!hasNumeric) {
-        for (ast::Symbol* prop : structuredProperties(d)) {
+        for (ast::Symbol* prop : structuredGetProperties(d)) {
           if (core::hasFlag(getTypeOfSymbol(prop)->flags, TypeFlags::NumberLike)) {
             hasNumeric = true;
             break;
