@@ -1,2 +1,7 @@
-tspp_add_library(core SOURCES core.cpp arena.cpp compileroptions.cpp nodemodules.cpp stack.cpp DEPS tspp_stringutil tspp_gostd mimalloc-static unordered_dense::unordered_dense)
+set(_tspp_allocator_dep)
+if(TSPP_ALLOCATOR STREQUAL "mimalloc" AND NOT TSPP_HAS_ASAN)
+  find_package(Threads REQUIRED)
+  set(_tspp_allocator_dep mimalloc-obj Threads::Threads)
+endif()
+tspp_add_library(core SOURCES core.cpp arena.cpp compileroptions.cpp nodemodules.cpp stack.cpp DEPS tspp_stringutil tspp_gostd ${_tspp_allocator_dep} unordered_dense::unordered_dense)
 target_compile_definitions(tspp_core PUBLIC TSPP_TS_VERSION="${TSPP_TS_VERSION}")

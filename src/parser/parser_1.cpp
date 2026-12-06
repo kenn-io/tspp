@@ -195,7 +195,9 @@ void Parser::validateJsonObjectLiteral(ast::SourceFile* sourceFile, ast::ObjectL
 void Parser::initializeState(const ast::SourceFileParseOptions& options, std::string_view text, core::ScriptKind kind) {
   TSPP_ASSERT(kind != core::ScriptKind::Unknown, "ScriptKind must be specified when parsing source file");
   scanner = std::make_unique<scanner::Scanner>();
-  factory = std::make_unique<ast::NodeFactory>();
+  // Empirical AST footprint is ~8.5 bytes per source byte; size the first chunk to fit most files in one allocation.
+  size_t estimatedArena = std::clamp<size_t>((text.size() * 9 + 4095) & ~size_t{4095}, 4096, 1024 * 1024);
+  factory = std::make_unique<ast::NodeFactory>(ast::NodeFactoryHooks{}, estimatedArena);
   factory->setSourceText(text);
   opts = options;
   sourceText = text;

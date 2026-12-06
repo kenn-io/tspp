@@ -145,9 +145,11 @@ void FilesParser::start(FileLoader& loader, std::vector<std::unique_ptr<ParseTas
   for (std::unique_ptr<ParseTask>& taskOwner : tasks) {
     ParseTask* task = taskOwner.get();
     TSPP_ASSERT(!task->path.empty(), "parse task must have a path key");
-    auto candidate = std::make_shared<ParseTaskData>();
-    candidate->tasks[task->normalizedFilePath] = task;
-    auto [data, loaded] = taskDataByPath_.loadOrStore(task->path, candidate);
+    auto [data, loaded] = taskDataByPath_.loadOrEmplace(task->path, [task] {
+      auto candidate = std::make_shared<ParseTaskData>();
+      candidate->tasks[task->normalizedFilePath] = task;
+      return candidate;
+    });
     wg_.queue([this, &loader, task, data, loaded, depth] {
       std::lock_guard lock(data->mu);
       bool startSubtasks = false;
@@ -209,26 +211,29 @@ ProcessedFiles FilesParser::getProcessedFiles(FileLoader& loader) {
   std::vector<ast::SourceFile*> libFiles;
   libFiles.reserve(totalFileCount);
   result.filesByPath.reserve(totalFileCount);
+  result.resolvedModules.reserve(totalFileCount);
+  result.sourceFileMetaDatas.reserve(totalFileCount);
+  result.fileIncludeData.fileIncludeReasons.reserve(totalFileCount);
   // stores 'filename -> file association' ignoring case
   // used to track cases when two file names differ only in casing
-  std::optional<std::unordered_map<tspath::PathKey, ParseTask*>> tasksSeenByNameIgnoreCase;
+  std::optional<ankerl::unordered_dense::map<tspath::PathKey, ParseTask*>> tasksSeenByNameIgnoreCase;
   if (loader.caseSensitivity.isCaseSensitive()) {
     tasksSeenByNameIgnoreCase.emplace();
+    tasksSeenByNameIgnoreCase->reserve(totalFileCount);
   }
   FileIncludeData& includeData = result.fileIncludeData;
   const core::CompilerOptions& compilerOptions = *loader.opts.config->compilerOptions();
   bool canUseProjectReferenceSource = loader.opts.canUseProjectReferenceSource();
   // Go keeps these maps nil unless deduplicatePackages is on.
   bool deduplicatePackages = !core::isFalse(compilerOptions.deduplicatePackages);
-  std::unordered_map<std::string, ast::SourceFile*> packageIdToSourceFile;  // keyed by Go's PackageId struct
+  ankerl::unordered_dense::map<std::string, ast::SourceFile*> packageIdToSourceFile;  // keyed by Go's PackageId struct
   auto packageIdKey = [](const module::PackageId& id) {
     return id.name + '\0' + id.subModuleName + '\0' + id.version + '\0' + id.peerDependencies;
   };
 
-  std::function<void(std::vector<std::unique_ptr<ParseTask>>&,
-                     std::unordered_map<ParseTaskData*, tspath::RootedFilePath>&)>
-      collectFiles = [&](std::vector<std::unique_ptr<ParseTask>>& tasks,
-                         std::unordered_map<ParseTaskData*, tspath::RootedFilePath>& seen) {
+  using SeenMap = ankerl::unordered_dense::map<ParseTaskData*, tspath::RootedFilePath>;
+  std::function<void(std::vector<std::unique_ptr<ParseTask>>&, SeenMap&)> collectFiles =
+      [&](std::vector<std::unique_ptr<ParseTask>>& tasks, SeenMap& seen) {
         for (std::unique_ptr<ParseTask>& taskOwner : tasks) {
           ParseTask* task = taskOwner.get();
           FileIncludeReasonPtr includeReason = task->includeReason;
@@ -320,7 +325,7 @@ ProcessedFiles FilesParser::getProcessedFiles(FileLoader& loader) {
           }
 
           if (task->isForAutomaticTypeDirective) {
-            result.typeResolutionsInFile[task->path] = task->result->typeResolutionsInFile;
+            result.typeResolutionsInFile[task->path] = std::move(task->result->typeResolutionsInFile);
             includeData.processingDiagnostics.insert(includeData.processingDiagnostics.end(),
                                                      task->result->processingDiagnostics.begin(),
                                                      task->result->processingDiagnostics.end());
@@ -344,9 +349,11 @@ ProcessedFiles FilesParser::getProcessedFiles(FileLoader& loader) {
             files.push_back(file);
           }
           result.filesByPath[path] = file;
-          result.resolvedModules[path] = task->result->resolutionsInFile;
-          result.typeResolutionsInFile[path] = task->result->typeResolutionsInFile;
-          result.sourceFileMetaDatas[path] = task->result->metadata;
+          result.resolvedModules[path] = std::move(task->result->resolutionsInFile);
+          if (!task->result->typeResolutionsInFile.empty()) {
+            result.typeResolutionsInFile[path] = std::move(task->result->typeResolutionsInFile);
+          }
+          result.sourceFileMetaDatas[path] = std::move(task->result->metadata);
 
           if (task->result->jsxRuntimeImportSpecifier != nullptr) {
             result.jsxRuntimeImportSpecifiers[path] = task->result->jsxRuntimeImportSpecifier;
@@ -360,7 +367,8 @@ ProcessedFiles FilesParser::getProcessedFiles(FileLoader& loader) {
         }
       };
 
-  std::unordered_map<ParseTaskData*, tspath::RootedFilePath> seen;
+  SeenMap seen;
+  seen.reserve(totalFileCount);
   collectFiles(loader.rootTasks, seen);
 
   loader.sortLibs(libFiles);

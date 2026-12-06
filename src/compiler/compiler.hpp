@@ -20,6 +20,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include <ankerl/unordered_dense.h>
+
 #include "ast/ast.hpp"
 #include "checker/checker.hpp"
 #include "collections/syncmap.hpp"
@@ -121,7 +123,7 @@ using ProcessingDiagnosticPtr = std::shared_ptr<const ProcessingDiagnostic>;
 // includeprocessor.go
 
 struct FileIncludeData {
-  std::unordered_map<tspath::PathKey, std::vector<FileIncludeReasonPtr>> fileIncludeReasons;
+  ankerl::unordered_dense::map<tspath::PathKey, std::vector<FileIncludeReasonPtr>> fileIncludeReasons;
   std::vector<ProcessingDiagnosticPtr> processingDiagnostics;
 
   void addProcessingDiagnostic(ProcessingDiagnosticPtr d) { processingDiagnostics.push_back(std::move(d)); }
@@ -159,25 +161,25 @@ class ProjectReferenceFileMapper;
 // and then dropped (Go's duplicateSourceFiles), and the nodes of synthetic imports.
 struct ProcessedFiles {
   std::vector<ast::SourceFile*> files;
-  std::unordered_map<tspath::PathKey, ast::SourceFile*> filesByPath;
+  ankerl::unordered_dense::map<tspath::PathKey, ast::SourceFile*> filesByPath;
   std::shared_ptr<ProjectReferenceFileMapper> projectReferenceFileMapper;
-  std::unordered_set<tspath::PathKey> missingFiles;
-  std::unordered_map<tspath::PathKey, module::ModeAwareCache<module::ResolvedModulePtr>> resolvedModules;
-  std::unordered_map<tspath::PathKey, module::ModeAwareCache<module::ResolvedTypeReferenceDirectivePtr>>
+  ankerl::unordered_dense::set<tspath::PathKey> missingFiles;
+  ankerl::unordered_dense::map<tspath::PathKey, module::ModeAwareCache<module::ResolvedModulePtr>> resolvedModules;
+  ankerl::unordered_dense::map<tspath::PathKey, module::ModeAwareCache<module::ResolvedTypeReferenceDirectivePtr>>
       typeResolutionsInFile;
-  std::unordered_map<tspath::PathKey, ast::SourceFileMetaData> sourceFileMetaDatas;
-  std::unordered_map<tspath::PathKey, std::shared_ptr<JsxRuntimeImportSpecifier>> jsxRuntimeImportSpecifiers;
-  std::unordered_map<tspath::PathKey, ast::Node*> importHelpersImportSpecifiers;
-  std::unordered_map<tspath::PathKey, LibFilePtr> libFiles;
-  std::unordered_set<tspath::PathKey> sourceFilesFoundSearchingNodeModules;
+  ankerl::unordered_dense::map<tspath::PathKey, ast::SourceFileMetaData> sourceFileMetaDatas;
+  ankerl::unordered_dense::map<tspath::PathKey, std::shared_ptr<JsxRuntimeImportSpecifier>> jsxRuntimeImportSpecifiers;
+  ankerl::unordered_dense::map<tspath::PathKey, ast::Node*> importHelpersImportSpecifiers;
+  ankerl::unordered_dense::map<tspath::PathKey, LibFilePtr> libFiles;
+  ankerl::unordered_dense::set<tspath::PathKey> sourceFilesFoundSearchingNodeModules;
   FileIncludeData fileIncludeData;
   // if file was included using source file and its output is actually part of program
   // this contains mapping from output to source file
-  std::unordered_map<tspath::PathKey, tspath::RootedFilePath> outputFileToProjectReferenceSource;
+  ankerl::unordered_dense::map<tspath::PathKey, tspath::RootedFilePath> outputFileToProjectReferenceSource;
   // Key is a file path. Value is the list of files that redirect to it (same package, different install location)
-  std::unordered_map<tspath::PathKey, std::vector<tspath::RootedFilePath>> redirectTargetsMap;
+  ankerl::unordered_dense::map<tspath::PathKey, std::vector<tspath::RootedFilePath>> redirectTargetsMap;
   // filesByPath for redirect files
-  std::unordered_map<tspath::PathKey, std::shared_ptr<RedirectsFile>> redirectFilesByPath;
+  ankerl::unordered_dense::map<tspath::PathKey, std::shared_ptr<RedirectsFile>> redirectFilesByPath;
   bool finishedProcessing = false;
 
   std::vector<std::shared_ptr<ast::SourceFile>> ownedFiles;

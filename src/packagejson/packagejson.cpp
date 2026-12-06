@@ -387,15 +387,11 @@ InfoCacheEntryPtr InfoCacheEntry::withPackageDirectory(const InfoCacheEntryPtr& 
 }
 
 InfoCacheEntryPtr InfoCache::get(const PackageDirectory& directory) {
-  std::lock_guard lock(mutex_);
-  auto it = entries_.find(directory.pathKey());
-  return it == entries_.end() ? nullptr : it->second;
+  return entries_.load(directory.pathKey()).value_or(nullptr);
 }
 
 InfoCacheEntryPtr InfoCache::set(const PackageDirectory& directory, InfoCacheEntryPtr info) {
-  std::lock_guard lock(mutex_);
-  auto [it, inserted] = entries_.try_emplace(directory.pathKey(), std::move(info));
-  return it->second;
+  return entries_.loadOrStore(directory.pathKey(), std::move(info)).first;
 }
 
 }  // namespace tspp::packagejson

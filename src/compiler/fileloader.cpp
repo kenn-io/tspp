@@ -226,8 +226,9 @@ ast::SourceFileMetaData FileLoader::loadSourceFileMetaData(const tspath::RootedF
     return ast::SourceFileMetaData{.impliedNodeFormat = ast::getImpliedNodeFormatForFile(fileName, "")};
   }
 
-  packagejson::InfoCacheEntryPtr packageJsonScope =
-      resolver->getResolutionData()->newResolver(*projectReferences.host)->getPackageScopeForPath(fileName.directory());
+  // Reuse loader.resolver directly: it already uses projectReferences.host and shared packageJsonInfoCache,
+  // avoiding a fresh DefaultResolver (and its 3 sharded SyncMap caches) on every source file.
+  packagejson::InfoCacheEntryPtr packageJsonScope = resolver->getPackageScopeForPath(fileName.directory());
   core::ModuleResolutionKind moduleResolutionKind = core::getModuleResolutionKind(*opts.config->compilerOptions());
 
   std::string packageJsonType;

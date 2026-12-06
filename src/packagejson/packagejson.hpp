@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "collections/ordered_map.hpp"
+#include "collections/syncmap.hpp"
 #include "core/slice.hpp"
 #include "diagnostics/diagnostics.hpp"
 #include "tspath/path.hpp"
@@ -180,8 +181,7 @@ class InfoCache {
   InfoCacheEntryPtr set(const PackageDirectory& directory, InfoCacheEntryPtr info);
 
  private:
-  std::mutex mutex_;
-  std::unordered_map<tspath::PathKey, InfoCacheEntryPtr> entries_;
+  collections::SyncMap<tspath::PathKey, InfoCacheEntryPtr> entries_;
   tspath::CaseSensitivity caseSensitivity_;
 };
 
