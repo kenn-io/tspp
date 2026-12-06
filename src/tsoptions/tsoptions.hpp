@@ -289,9 +289,10 @@ struct TsConfigSourceFile {
   std::shared_ptr<ConfigFileSpecs> configFileSpecs;
   std::shared_ptr<const std::string> text;
   std::unique_ptr<ast::SourceFile> sourceFile;
-  // The extended configs whose diagnostics this config's errors carry. A diagnostic points at its file without owning
-  // it, and an extended config parsed outside the cache (a cycle, or no cache) is otherwise freed on return.
-  std::vector<std::shared_ptr<ExtendedConfigCacheEntry>> extendedConfigsWithErrors;
+  // Extended configs this config's diagnostics may point into: those with errors, and every one parsed outside the
+  // cache (a cycle, or no cache), which nothing else keeps alive. A diagnostic points at its file without owning it,
+  // and later validation (of inherited content mappers, say) can report against an extended file.
+  std::vector<std::shared_ptr<ExtendedConfigCacheEntry>> retainedExtendedConfigs;
 };
 using TsConfigSourceFilePtr = std::shared_ptr<TsConfigSourceFile>;
 

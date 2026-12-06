@@ -20,10 +20,9 @@ constexpr std::string_view kTsppVersion = "0.0.0";
 constexpr std::string_view kTypeScriptVersion = TSPP_TS_VERSION;
 constexpr std::string_view kTypeScriptCommit = TSPP_TS_COMMIT;
 
-void printVersion() {
-  std::printf("tspp %.*s (TypeScript %.*s, microsoft/TypeScript@%.*s)\n", static_cast<int>(kTsppVersion.size()),
-              kTsppVersion.data(), static_cast<int>(kTypeScriptVersion.size()), kTypeScriptVersion.data(), 10,
-              kTypeScriptCommit.data());
+std::string versionBanner() {
+  return "tspp " + std::string(kTsppVersion) + " (TypeScript " + std::string(kTypeScriptVersion) +
+         ", microsoft/TypeScript@" + std::string(kTypeScriptCommit.substr(0, 10)) + ")\n";
 }
 
 // diagnosticwriter.WriteFormatDiagnostic (tsc's output without --pretty): "<file>(<line>,<column>): " for a
@@ -54,12 +53,6 @@ std::string formatDiagnostic(const tspp::ast::Diagnostic& diagnostic, const tspp
 
 int main(int argc, char** argv) {
   std::vector<std::string> args(argv + 1, argv + argc);
-  for (const std::string& arg : args) {
-    if (arg == "--version" || arg == "-v") {
-      printVersion();
-      return 0;
-    }
-  }
   std::string cwd(4096, '\0');
   if (::getcwd(cwd.data(), cwd.size()) == nullptr) {
     std::perror("tspp: cannot read current directory");
@@ -76,6 +69,7 @@ int main(int argc, char** argv) {
             std::string text = formatDiagnostic(*d, currentDirectory, fs.caseSensitivity());
             std::fwrite(text.data(), 1, text.size(), stdout);
           },
+      .versionBanner = versionBanner(),
       .write = [](std::string_view text) { std::fwrite(text.data(), 1, text.size(), stdout); },
   };
   auto status = tspp::driver::ExitStatus::Success;

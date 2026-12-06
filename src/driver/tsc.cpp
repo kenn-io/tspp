@@ -37,21 +37,32 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
   tsoptions::ParsedCommandLinePtr commandLine =
       tsoptions::parseCommandLine(commandLineArgs, &sys.fs, sys.currentDirectory);
   tspath::RootedFilePath configFileName;
+  // Go tsc.CreateDiagnosticReporter: --quiet reports nothing.
+  bool quiet = core::isTrue(commandLine->compilerOptions()->quiet);
+  auto reportDiagnostic = [&sys, quiet](const ast::DiagnosticPtr& d) {
+    if (!quiet) {
+      sys.reportDiagnostic(d);
+    }
+  };
   if (!commandLine->errors.empty()) {
     for (const ast::DiagnosticPtr& e : commandLine->errors) {
-      sys.reportDiagnostic(e);
+      reportDiagnostic(e);
     }
     return ExitStatus::DiagnosticsPresentOutputsSkipped;
   }
   const core::CompilerOptions& options = *commandLine->compilerOptions();
+  if (core::isTrue(options.version)) {
+    sys.write(sys.versionBanner);
+    return ExitStatus::Success;
+  }
   if (core::isTrue(options.watch) && core::isTrue(options.listFilesOnly)) {
-    sys.reportDiagnostic(
+    reportDiagnostic(
         ast::newCompilerDiagnostic(diagnostics::Options_0_and_1_cannot_be_combined, {"watch", "listFilesOnly"}));
     return ExitStatus::DiagnosticsPresentOutputsSkipped;
   }
   if (!options.project.empty()) {
     if (!commandLine->fileNames().empty()) {
-      sys.reportDiagnostic(
+      reportDiagnostic(
           ast::newCompilerDiagnostic(diagnostics::Option_project_cannot_be_mixed_with_source_files_on_a_command_line));
       return ExitStatus::DiagnosticsPresentOutputsSkipped;
     }
@@ -60,7 +71,7 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
     if (sys.fs.directoryExists(directory)) {
       configFileName = directory.resolveFile("tsconfig.json");
       if (!sys.fs.fileExists(configFileName)) {
-        sys.reportDiagnostic(
+        reportDiagnostic(
             ast::newCompilerDiagnostic(diagnostics::Cannot_find_a_tsconfig_json_file_at_the_current_directory_Colon_0,
                                        {configFileName.asString()}));
         return ExitStatus::DiagnosticsPresentOutputsSkipped;
@@ -68,8 +79,8 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
     } else {
       configFileName = tspath::rootedFilePathFromPath(fileOrDirectory);
       if (!sys.fs.fileExists(configFileName)) {
-        sys.reportDiagnostic(ast::newCompilerDiagnostic(diagnostics::The_specified_path_does_not_exist_Colon_0,
-                                                        {fileOrDirectory.asString()}));
+        reportDiagnostic(ast::newCompilerDiagnostic(diagnostics::The_specified_path_does_not_exist_Colon_0,
+                                                    {fileOrDirectory.asString()}));
         return ExitStatus::DiagnosticsPresentOutputsSkipped;
       }
     }
@@ -80,14 +91,14 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
     if (!commandLine->fileNames().empty()) {
       if (!configFileName.empty()) {
         // Error to not specify config file
-        sys.reportDiagnostic(ast::newCompilerDiagnostic(
+        reportDiagnostic(ast::newCompilerDiagnostic(
             diagnostics::
                 X_tsconfig_json_is_present_but_will_not_be_loaded_if_files_are_specified_on_commandline_Use_ignoreConfig_to_skip_this_error));
         return ExitStatus::DiagnosticsPresentOutputsSkipped;
       }
     } else if (configFileName.empty()) {
       if (core::isTrue(options.showConfig)) {
-        sys.reportDiagnostic(
+        reportDiagnostic(
             ast::newCompilerDiagnostic(diagnostics::Cannot_find_a_tsconfig_json_file_at_the_current_directory_Colon_0,
                                        {sys.currentDirectory.asString()}));
         return ExitStatus::DiagnosticsPresentOutputsSkipped;
@@ -116,7 +127,7 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
     if (!errors.empty()) {
       // these are unrecoverable errors--exit to report them as diagnostics
       for (const ast::DiagnosticPtr& e : errors) {
-        sys.reportDiagnostic(e);
+        reportDiagnostic(e);
       }
       return ExitStatus::DiagnosticsPresentOutputsGenerated;
     }
@@ -126,7 +137,7 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
   if (core::isTrue(compilerOptionsFromCommandLine->showConfig)) {
     if (!configForCompilation->errors.empty()) {
       for (const ast::DiagnosticPtr& e : configForCompilation->errors) {
-        sys.reportDiagnostic(e);
+        reportDiagnostic(e);
       }
       return ExitStatus::DiagnosticsPresentOutputsSkipped;
     }

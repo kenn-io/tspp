@@ -26,6 +26,8 @@ struct System {
   tspath::RootedDirectoryPath currentDirectory;
   // Receives each diagnostic tsc would print.
   std::function<void(const ast::DiagnosticPtr&)> reportDiagnostic;
+  // What --version prints.
+  std::string versionBanner;
   // Receives text tsc writes to its output.
   std::function<void(std::string_view)> write;
 };

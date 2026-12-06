@@ -739,6 +739,7 @@ std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> getExtendedConfig(
   Diagnostics errors;
   tspath::PathKey extendedConfigPath = fs.caseSensitivity().pathKey(extendedConfigFileName.asPath());
   std::shared_ptr<ExtendedConfigCacheEntry> cacheEntry;
+  bool cached = false;
   // Bypass the cache when we detect a cycle in the resolution stack. The cache locks entries during parsing, and a
   // cycle would cause the same goroutine to re-lock the same entry, resulting in a deadlock. Let parseConfig handle
   // the circularity error via its own resolution stack check.
@@ -746,15 +747,16 @@ std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> getExtendedConfig(
       std::find(resolutionStack.begin(), resolutionStack.end(), extendedConfigPath) == resolutionStack.end()) {
     cacheEntry =
         extendedConfigCache->getExtendedConfig(extendedConfigFileName, extendedConfigPath, resolutionStack, fs);
+    cached = true;
   } else {
     cacheEntry =
         parseExtendedConfig(extendedConfigFileName, extendedConfigPath, resolutionStack, fs, extendedConfigCache);
   }
   if (!cacheEntry->errors.empty()) {
     append(errors, cacheEntry->errors);
-    if (sourceFile != nullptr) {
-      sourceFile->extendedConfigsWithErrors.push_back(cacheEntry);
-    }
+  }
+  if (sourceFile != nullptr && (!cached || !cacheEntry->errors.empty())) {
+    sourceFile->retainedExtendedConfigs.push_back(cacheEntry);
   }
   if (cacheEntry->extendedResult != nullptr) {
     if (sourceFile != nullptr) {
