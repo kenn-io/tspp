@@ -1088,6 +1088,7 @@ class Checker {
   ast::Symbol* structuredGetMember(StructuredType* t, std::string_view name);
   ast::Symbol* structuredGetPropertyAt(StructuredType* t, size_t index);
   std::span<ast::Symbol* const> structuredGetProperties(StructuredType* t);
+  ast::SymbolTable* structuredGetMembers(StructuredType* t);
   std::span<ast::Symbol* const> getPropertiesOfType(Type* t);
   std::span<ast::Symbol* const> getPropertiesOfObjectType(Type* t);
   std::span<ast::Symbol* const> getLayoutPropertiesOfType(Type* t);

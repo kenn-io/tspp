@@ -3690,6 +3690,19 @@ Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
   return links->declaredType;
 }
 
+ast::SymbolTable* Checker::structuredGetMembers(StructuredType* t) {
+  if (structuredMembers(t) == nullptr) {
+    if (std::span<ast::Symbol* const> properties = structuredGetProperties(t); !properties.empty()) {
+      ast::SymbolTable* members = ast::newSymbolTableWithCapacity(arena_, properties.size());
+      for (ast::Symbol* member : properties) {
+        members->set(arena_, member->name(), member);
+      }
+      setStructuredMembers(t, members);
+    }
+  }
+  return structuredMembers(t);
+}
+
 ast::Symbol* Checker::structuredGetMember(StructuredType* t, std::string_view name) {
   if (structuredMembers(t) != nullptr) {
     return structuredMembers(t)->get(name);

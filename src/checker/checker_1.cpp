@@ -2948,7 +2948,9 @@ Type* Checker::getTypeWithoutSignatures(Type* t) {
     if (!resolved->getSignatures().empty()) {
       Type* result = newObjectType(ObjectFlags::Anonymous, t->symbol);
       result->objectFlags |= ObjectFlags::MembersResolved;
-      setStructuredMembers(result->asObjectType(), structuredMembers(resolved));
+      setStructuredMembers(result->asObjectType(), structuredGetMembers(resolved));
+      // Go's getProperties: materialize lazily instantiated properties, then share the resolved slice.
+      structuredGetProperties(resolved);
       setStructuredProperties(result->asObjectType(), structuredProperties(resolved));
       return result;
     }

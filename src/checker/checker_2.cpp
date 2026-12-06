@@ -2152,6 +2152,8 @@ bool Checker::isOptionalPropertyDeclaration(ast::Node* node) {
 }
 
 bool Checker::isPropertyDeclaredInAncestorClass(ast::Symbol* prop) {
+  // Go dereferences a nil parent here and panics (for example on `globalThis.x` in a static initializer).
+  TSPP_ASSERT(prop->parent() != nullptr, "isPropertyDeclaredInAncestorClass: property has no parent symbol");
   if (core::hasFlag(prop->parent()->flags(), ast::SymbolFlags::Class)) {
     if (auto baseTypes = getBaseTypes(getDeclaredTypeOfSymbol(prop->parent())); !baseTypes.empty()) {
       ast::Symbol* superProperty = getPropertyOfType(baseTypes[0], prop->name());
