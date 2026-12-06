@@ -252,3 +252,35 @@ That rule set is language-neutral, and Bun's comments document it well.
 - [Bun `bun check` docs](https://bun.com/docs/runtime/check.md)
 - [John Rysana's C++ port announcement](https://x.com/jrysana/status/2107568601662439709)
 - [kartikkabadi/typescript-cpp PR #1](https://github.com/kartikkabadi/typescript-cpp/pull/1)
+
+## tspp measurements
+
+### Scanner (M1a), 2026-12-05
+
+Release preset (Clang 21, `-O3`, ThinLTO, no PGO), on the same 128-core host with a load average near 40 from
+other work. Single runs; treat differences under 10% as noise.
+
+`scanner_bench` (Google Benchmark, one thread, text already in memory):
+
+| Input | Size | Throughput |
+| --- | ---: | ---: |
+| `lib.dom.d.ts` | 2.4 MB | 778 MiB/s |
+| `manyConstExports.ts` (largest corpus file) | 154 KB | 258 MiB/s |
+
+`tspp-dump scan-tree` scans every `.ts`/`.tsx`/`.js` file under a directory with `tbb::parallel_for_each`, each file
+memory-mapped. These are warm-cache runs, so the time includes `mmap`, page faults and `munmap`:
+
+| Tree | Files | Bytes | 1 thread | 16 threads | 64 threads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| vscode `src` | 9,641 | 134 MB | 0.50 s | 0.10 s | 0.11 s |
+| vscode `node_modules` | 25,660 | 312 MB | 1.19 s | 0.23 s | 0.29 s |
+
+Scanning scales to about 16 threads and then gets slightly slower. A likely cause, not yet profiled: each `munmap`
+flushes the TLB of every core running the process. tsrs measured the same cost when it returns memory at 32
+checkers (`notes/mem-leaf-regions-32.md`). The front end loads each file once, so M2 should map files once per
+program and unmap them together at exit.
+
+Correctness: on the 13,203 compiler and conformance test files and on 94,627 `.ts`/`.tsx`/`.js`/`.mts`/`.cts`
+files from vscode and t3code (sources and `node_modules`), the token streams match tsgo's byte for byte. The
+comparison covers five modes: `Scan` with and without trivia (plus rescans of `/`, `}` and `>`), `ScanJsxToken`,
+`ScanJSDocToken` and `ScanJSDocCommentTextToken`.
