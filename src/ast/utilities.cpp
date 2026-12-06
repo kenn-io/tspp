@@ -1084,6 +1084,19 @@ bool isPropertyNameLiteral(const Node* node) {
 
 bool isEntityName(const Node* node) { return node->kind == Kind::Identifier || node->kind == Kind::QualifiedName; }
 
+bool isPropertyName(const Node* node) {
+  switch (node->kind) {
+    case Kind::Identifier:
+    case Kind::PrivateIdentifier:
+    case Kind::StringLiteral:
+    case Kind::NumericLiteral:
+    case Kind::ComputedPropertyName:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool isIdentifierName(Node* node) {
   Node* parent = node->parent;
   switch (parent->kind) {
@@ -2934,6 +2947,36 @@ bool isTypeOnlyExportDeclaration(Node* node) {
 
 bool isTypeOnlyImportOrExportDeclaration(Node* node) {
   return isTypeOnlyImportDeclaration(node) || isTypeOnlyExportDeclaration(node);
+}
+
+std::string getPropertyNameForPropertyNameNode(Node* name) {
+  switch (name->kind) {
+    case Kind::Identifier:
+    case Kind::PrivateIdentifier:
+    case Kind::StringLiteral:
+    case Kind::NoSubstitutionTemplateLiteral:
+    case Kind::NumericLiteral:
+    case Kind::BigIntLiteral:
+    case Kind::JsxNamespacedName:
+      return std::string(name->text());
+    case Kind::ComputedPropertyName: {
+      Node* nameExpression = name->expression();
+      if (isStringOrNumericLiteralLike(nameExpression)) {
+        return std::string(nameExpression->text());
+      }
+      if (isSignedNumericLiteral(nameExpression)) {
+        std::string text(nameExpression->asPrefixUnaryExpression()->operand->text());
+        if (nameExpression->asPrefixUnaryExpression()->operator_ == Kind::MinusToken) {
+          text = "-" + text;
+        }
+        return text;
+      }
+      return std::string(internalSymbolNameMissing);
+    }
+    default:
+      break;
+  }
+  core::fatal("Unhandled case in getPropertyNameForPropertyNameNode");
 }
 
 bool isPartOfTypeOnlyImportOrExportDeclaration(Node* node) {

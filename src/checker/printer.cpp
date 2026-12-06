@@ -563,8 +563,12 @@ struct TypePrinter {
   }
 
   PrintedType formatAnonymousObject(Type* ty) {
+    // Go shouldEmitTypeOfSymbol (non-function case): the static side of a class without a base type variable, an
+    // enum, or a namespace prints as `typeof Name`. typeToString never sets WriteClassExpressionAsTypeLiteral.
     if (ty->symbol != nullptr &&
-        core::hasFlag(ty->symbol->flags(), ast::SymbolFlags::Enum | ast::SymbolFlags::ValueModule)) {
+        ((core::hasFlag(ty->symbol->flags(), ast::SymbolFlags::Class) &&
+          c->getBaseTypeVariableOfClass(ty->symbol) == nullptr) ||
+         core::hasFlag(ty->symbol->flags(), ast::SymbolFlags::Enum | ast::SymbolFlags::ValueModule))) {
       return {formatSymbolTypeName(ty->symbol, true /*isTypeOf*/), PrintedKind::Atomic};
     }
     if (ty->symbol != nullptr && visitedTypes.contains(ty->id)) {

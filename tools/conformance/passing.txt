@@ -116,6 +116,8 @@ compiler/assignToExistingClass.ts
 compiler/assignToFn.ts
 compiler/assignToInvalidLHS.ts
 compiler/assignToModule.ts
+compiler/assignToObjectTypeWithPrototypeProperty.ts
+compiler/assignToPrototype1.ts
 compiler/assigningFromObjectToAnythingElse.ts
 compiler/assignmentCompat1.ts
 compiler/assignmentCompatBug2.ts
@@ -225,6 +227,7 @@ compiler/cachedModuleResolution6.ts
 compiler/cachedModuleResolution7.ts
 compiler/callConstructAssignment.ts
 compiler/callExpressionWithMissingTypeArgument1.ts
+compiler/callOnClass.ts
 compiler/callOverloadViaElementAccessExpression.ts
 compiler/callSignatureFunctionOverload.ts
 compiler/callbackArgsDifferByOptionality.ts
@@ -289,6 +292,7 @@ compiler/classOverloadForFunction2.ts
 compiler/classPropertyInferenceFromBroaderTypeConst.ts
 compiler/classSideInheritance1.ts
 compiler/classStaticInitializersUsePropertiesBeforeDeclaration.ts
+compiler/classStaticPropertyAccess.ts target=es2015
 compiler/classWithDuplicateIdentifier.ts
 compiler/classWithMultipleBaseClasses.ts
 compiler/classWithOverloadImplementationOfWrongName.ts
@@ -548,6 +552,7 @@ compiler/declaredExternalModuleWithExportAssignment.ts
 compiler/decrementAndIncrementOperators.ts
 compiler/deduplicatePackages.ts deduplicatepackages=false
 compiler/deduplicatePackages.ts deduplicatepackages=true
+compiler/deeplyNestedAssignabilityErrorsCombined.ts
 compiler/deeplyNestedAssignabilityIssue.ts
 compiler/defaultArgsInFunctionExpressions.ts
 compiler/defaultArgsInOverloads.ts
@@ -699,6 +704,7 @@ compiler/enumIdentifierLiterals.ts
 compiler/enumInitializersWithExponents.ts
 compiler/enumLiteralAssignableToEnumInsideUnion.ts
 compiler/enumMapBackIntoItself.ts
+compiler/enumMemberListModuleBlock.ts
 compiler/enumMemberReduction.ts
 compiler/enumMemberResolution.ts
 compiler/enumNaNValues.ts
@@ -735,6 +741,7 @@ compiler/errorOnEnumReferenceInCondition.ts
 compiler/errorOnInitializerInInterfaceProperty.ts
 compiler/errorOnInitializerInObjectTypeLiteralProperty.ts
 compiler/errorRecoveryWithDotFollowedByNamespaceKeyword.ts
+compiler/errorSupression1.ts
 compiler/errorsOnImportedSymbol.ts target=es2015
 compiler/es5-commonjs2.ts target=es2015
 compiler/es5-commonjs3.ts target=es2015
@@ -752,6 +759,7 @@ compiler/es6ExportAssignment2.ts
 compiler/es6ExportAssignment3.ts
 compiler/es6ExportAssignment4.ts
 compiler/es6ExportClauseWithAssignmentInEs5.ts target=es2015
+compiler/es6ExportEqualsInterop.ts
 compiler/es6ImportDefaultBindingMergeErrors.ts target=es2015
 compiler/es6ImportDefaultBindingNoDefaultProperty.ts
 compiler/es6ImportEqualsDeclaration.ts
@@ -1153,12 +1161,16 @@ compiler/inheritanceMemberFuncOverridingProperty.ts
 compiler/inheritanceMemberPropertyOverridingMethod.ts
 compiler/inheritanceMemberPropertyOverridingProperty.ts
 compiler/inheritanceStaticFuncOverridingMethod.ts
+compiler/inheritanceStaticFuncOverridingProperty.ts
 compiler/inheritanceStaticFuncOverridingPropertyOfFuncType.ts
 compiler/inheritanceStaticFunctionOverridingInstanceProperty.ts
 compiler/inheritanceStaticMembersCompatible.ts
+compiler/inheritanceStaticMembersIncompatible.ts
+compiler/inheritanceStaticPropertyOverridingMethod.ts
 compiler/inheritanceStaticPropertyOverridingProperty.ts
 compiler/inheritedFunctionAssignmentCompatibility.ts
 compiler/inheritedMembersAndIndexSignaturesFromDifferentBases.ts
+compiler/inheritedModuleMembersForClodule.ts
 compiler/inheritedOutputDirectoryRoot.ts
 compiler/inheritedStringIndexersFromDifferentBaseTypes.ts
 compiler/inheritedStringIndexersFromDifferentBaseTypes2.ts
@@ -1221,6 +1233,7 @@ compiler/internalImportUnInstantiatedModuleMergedWithClassNotReferencingInstance
 compiler/internalImportUnInstantiatedModuleNotReferencingInstanceNoConflict.ts
 compiler/invalidGlobalAugmentation.ts
 compiler/invalidReferenceSyntax1.ts
+compiler/invalidStaticField.ts
 compiler/invalidThisEmitInContextualObjectLiteral.ts
 compiler/invalidTripleSlashReference.ts
 compiler/invalidTypeNames.ts
@@ -1412,6 +1425,7 @@ compiler/moduleAugmentationDoesInterfaceMergeOfReexport.ts
 compiler/moduleAugmentationDoesNamespaceEnumMergeOfReexport.ts
 compiler/moduleAugmentationDoesNamespaceMergeOfReexport.ts
 compiler/moduleAugmentationEnumClassMergeOfReexportIsError.ts
+compiler/moduleAugmentationImportsAndExports4.ts
 compiler/moduleAugmentationInDependency.ts
 compiler/moduleAugmentationInDependency2.ts
 compiler/moduleAugmentationOfAlias.ts
@@ -1730,6 +1744,7 @@ compiler/overloadingOnConstantsInImplementation.ts
 compiler/overloadingStaticFunctionsInFunctions.ts
 compiler/overloadsInDifferentContainersDisagreeOnAmbient.ts
 compiler/overloadsWithinClasses.ts
+compiler/overridingPrivateStaticMembers.ts
 compiler/packageJsonImportsWildcardNoCrash.ts
 compiler/packageJsonImportsWildcardTsExtensionError.ts
 compiler/parameterDecoratorInJsFile.ts checkjs=false
@@ -2028,15 +2043,18 @@ compiler/staticGetter2.ts
 compiler/staticIndexSignatureAndNormalIndexSignature.ts
 compiler/staticInheritance.ts
 compiler/staticInstanceResolution3.ts
+compiler/staticInstanceResolution4.ts
 compiler/staticInstanceResolution5.ts
 compiler/staticInterfaceAssignmentCompat.ts
 compiler/staticMemberAccessOffDerivedType1.ts
 compiler/staticMemberExportAccess.ts
+compiler/staticMemberOfClassAndPublicMemberOfAnotherClassAssignment.ts
 compiler/staticMemberWithStringAndNumberNames.ts
 compiler/staticMismatchBecauseOfPrototype.ts
 compiler/staticModifierAlreadySeen.ts
 compiler/staticMustPrecedePublic.ts
 compiler/staticOffOfInstance1.ts
+compiler/staticPrototypeProperty.ts
 compiler/staticsInAFunction.ts
 compiler/staticsNotInScopeInClodule.ts
 compiler/stradac.ts
@@ -2057,8 +2075,10 @@ compiler/stringPropCodeGen.ts
 compiler/stringTrim.ts
 compiler/structural1.ts
 compiler/styleOptions.ts
+compiler/switchAssignmentCompat.ts
 compiler/switchCaseInternalComments.ts
 compiler/switchCases.ts
+compiler/switchCasesExpressionTypeMismatch.ts
 compiler/switchFallThroughs.ts
 compiler/symlinkedPackageReachedRelativelyIsNotExternalLibrary.ts
 compiler/syntheticDefaultCallbackContext.ts
@@ -2076,6 +2096,7 @@ compiler/thisInClassBodyStaticESNext.ts
 compiler/thisInInnerFunctions.ts
 compiler/thisInModule.ts
 compiler/thisInModuleFunction1.ts
+compiler/thisInOuterClassBody.ts
 compiler/thisInStaticMethod1.ts
 compiler/thisKeyword.ts
 compiler/thisReferencedInFunctionInsideArrowFunction1.ts
@@ -2114,8 +2135,10 @@ compiler/typeCheckReturnExpression.ts
 compiler/typeComparisonCaching.ts
 compiler/typeIdentityConsidersBrands.ts
 compiler/typeInfer1.ts
+compiler/typeMatch1.ts
 compiler/typeOfEnumAndVarRedeclarations.ts
 compiler/typeOfOperator1.ts
+compiler/typeOfPrototype.ts
 compiler/typeOnlyExportAsIfBody.ts
 compiler/typeOnlyExportImportAliasElidesNamespaceImport.ts
 compiler/typeOnlyStarDefaultCollision.ts
@@ -2133,7 +2156,10 @@ compiler/typeVal.ts
 compiler/typeValueConflict1.ts
 compiler/typecheckCommaExpression.ts
 compiler/typecheckIfCondition.ts
+compiler/typeofAmbientExternalModules.ts
+compiler/typeofClass.ts
 compiler/typeofEnum.ts
+compiler/typeofExternalModules.ts
 compiler/typeofInObjectLiteralType.ts
 compiler/typeofInterface.ts
 compiler/typeofInternalModules.ts
@@ -2264,6 +2290,7 @@ conformance/YieldExpression18_es6.ts
 conformance/YieldExpression1_es6.ts
 conformance/YieldStarExpression2_es6.ts
 conformance/additionOperatorWithAnyAndEveryType.ts
+conformance/additionOperatorWithInvalidOperands.ts
 conformance/additionOperatorWithNullValueAndInvalidOperator.ts
 conformance/additionOperatorWithNullValueAndValidOperator.ts
 conformance/additionOperatorWithNumberAndEnum.ts
@@ -2429,11 +2456,16 @@ conformance/circularTypeAliasForUnionWithClass.ts
 conformance/circularTypeAliasForUnionWithInterface.ts
 conformance/cjsImportInES2015.ts
 conformance/classAbstractAsIdentifier.ts
+conformance/classAbstractAssignabilityConstructorFunction.ts
+conformance/classAbstractClinterfaceAssignability.ts
+conformance/classAbstractConstructorAssignability.ts
 conformance/classAbstractExtends.ts
+conformance/classAbstractFactoryFunction.ts
 conformance/classAbstractImportInstantiation.ts
 conformance/classAbstractInAModule.ts
 conformance/classAbstractInheritance1.ts
 conformance/classAbstractInstantiations1.ts
+conformance/classAbstractInstantiations2.ts
 conformance/classAbstractManyKeywords.ts
 conformance/classAbstractMergedDeclaration.ts
 conformance/classAbstractMethodInNonAbstractClass.ts
@@ -2538,6 +2570,7 @@ conformance/defaultExportsCannotMerge03.ts target=es2015
 conformance/defaultExportsCannotMerge04.ts target=es2015
 conformance/defaultExportsGetExportedCommonjs.ts
 conformance/derivedClassOverridesIndexersWithAssignmentCompatibility.ts
+conformance/derivedClassOverridesPrivates.ts
 conformance/derivedClassOverridesWithoutSubtype.ts
 conformance/derivedClassTransitivity.ts
 conformance/derivedClassTransitivity2.ts
@@ -2716,6 +2749,7 @@ conformance/filterNamespace_import.ts
 conformance/fluentClasses.ts
 conformance/forBreakStatements.ts
 conformance/forContinueStatements.ts
+conformance/forgottenNew.ts
 conformance/functionCalls.ts
 conformance/functionNameConflicts.ts
 conformance/functionOverloadCompatibilityWithVoid01.ts
@@ -2776,6 +2810,7 @@ conformance/independentPropertyVariance.ts
 conformance/inferringClassMembersFromAssignments2.ts
 conformance/inferringClassMembersFromAssignments8.ts
 conformance/initializersWidened.ts
+conformance/instanceMemberAssignsToClassPrototype.ts
 conformance/instantiateNonGenericTypeWithTypeArguments.ts
 conformance/instantiatedModule.ts
 conformance/interfaceExtendingClassWithPrivates.ts
@@ -3559,6 +3594,7 @@ conformance/propertyAccessStringIndexSignature.ts noimplicitany=true
 conformance/propertyAndFunctionWithSameName.ts
 conformance/propertyAssignmentOnUnresolvedImportedSymbol.ts
 conformance/propertyNameWithoutTypeAnnotation.ts
+conformance/propertyNamedPrototype.ts
 conformance/propertyNamesOfReservedWords.ts
 conformance/propertyOverridesMethod.ts
 conformance/protectedStaticNotAccessibleInClodule.ts
@@ -3621,8 +3657,10 @@ conformance/staticIndexSignature7.ts
 conformance/staticMemberAssignsToConstructorFunctionMembers.ts
 conformance/staticMemberInitialization.ts
 conformance/staticPropertyAndFunctionWithSameName.ts
+conformance/staticPropertyNameConflictsInAmbientContext.ts
 conformance/strictModeOctalLiterals.ts
 conformance/stringEnumInElementAccess01.ts
+conformance/stringIndexerConstrainsPropertyDeclarations2.ts
 conformance/stringIndexingResults.ts
 conformance/stringLiteralType.ts
 conformance/stringLiteralTypesInImplementationSignatures.ts
@@ -3831,6 +3869,7 @@ conformance/typeOnlyMerge2.ts
 conformance/typeOnlyMerge3.ts
 conformance/typePredicateASI.ts
 conformance/typeQuery.ts
+conformance/typeQueryWithReservedWords.ts
 conformance/typeSatisfactionWithDefaultExport.ts
 conformance/typeSatisfaction_contextualTyping1.ts
 conformance/typeSatisfaction_js.ts

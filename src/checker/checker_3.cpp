@@ -2902,8 +2902,7 @@ Type* Checker::getTypeOfVariableOrParameterOrProperty(ast::Symbol* symbol) {
 
 Type* Checker::getTypeOfVariableOrParameterOrPropertyWorker(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Prototype)) {
-    recordNotPorted("getTypeOfPrototypeProperty");
-    return errorType_;
+    return getTypeOfPrototypeProperty(symbol);
   }
   if (symbol == requireSymbol_) {
     return anyType_;
@@ -3364,6 +3363,21 @@ ObjectFlags Checker::getGenericObjectFlags(Type* t) {
     return isPatternLiteralType(t) ? ObjectFlags::None : ObjectFlags::IsGenericIndexType;
   }
   return ObjectFlags::None;
+}
+
+Type* Checker::getTypeOfPrototypeProperty(ast::Symbol* prototype) {
+  // TypeScript 1.0 spec (April 2014): 8.4
+  // Every class automatically contains a static property member named 'prototype',
+  // the type of which is an instantiation of the class type with type Any supplied as a type argument for each type
+  // parameter. It is an error to explicitly declare a static property member with the name 'prototype'.
+  Type* classType = getDeclaredTypeOfSymbol(getParentOfSymbol(prototype));
+  std::span<Type* const> allTypeParameters = classType->asInterfaceType()->allTypeParameters;
+  if (allTypeParameters.size() > 1) {
+    // InterfaceType.TypeParameters: every type parameter but the trailing this-type.
+    std::vector<Type*> typeArguments(allTypeParameters.size() - 1, anyType_);
+    return createTypeReference(classType, typeArguments);
+  }
+  return classType;
 }
 
 Type* Checker::widenTypeForVariableLikeDeclaration(Type* t, ast::Node* declaration, bool reportErrors) {

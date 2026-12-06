@@ -311,6 +311,7 @@ bool isOptionalDeclaration(ast::Node* declaration);
 bool isDeclarationReadonly(ast::Node* declaration);
 bool isEmptyArrayLiteral(ast::Node* node);
 std::string entityNameToString(ast::Node* node);
+std::string tryGetPropertyAccessOrIdentifierToString(ast::Node* expr);
 ast::Node* getTypeReferenceName(ast::Node* node);
 std::string_view visibilityToString(ast::ModifierFlags flags);
 std::string_view getSuggestedLibForFeature(std::string_view name);
@@ -1074,6 +1075,7 @@ class Checker {
   Type* createArrayTypeEx(Type* elementType, bool readonly);
   bool isGenericIndexType(Type* t);
   ObjectFlags getGenericObjectFlags(Type* t);
+  Type* getTypeOfPrototypeProperty(ast::Symbol* prototype);
   Type* widenTypeForVariableLikeDeclaration(Type* t, ast::Node* declaration, bool reportErrors);
   void reportImplicitAny(ast::Node* declaration, Type* t, WideningKind wideningKind);
   Type* getWidenedType(Type* t);
@@ -1290,6 +1292,7 @@ class Checker {
   Type* getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType, AccessFlags accessFlags,
                                         ast::Node* accessNode, TypeAlias* alias);
   std::string getSuggestionForNonexistentProperty(std::string_view name, Type* containingType);
+  std::string getSuggestionForNonexistentIndexSignature(Type* objectType, ast::Node* expr, Type* keyedType);
   Ternary compareProperties(ast::Symbol* sourceProp, ast::Symbol* targetProp, const SimpleTypeComparer& compareTypes);
   Type* getRegularTypeOfObjectLiteral(Type* t);
   ast::SymbolTable* transformTypeOfMembers(Type* t, const std::function<Type*(Type*)>& f);

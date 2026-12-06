@@ -593,6 +593,26 @@ bool isEmptyArrayLiteral(ast::Node* node) {
   return node != nullptr && ast::isArrayLiteralExpression(node) && node->elements().empty();
 }
 
+std::string tryGetPropertyAccessOrIdentifierToString(ast::Node* expr) {
+  if (ast::isPropertyAccessExpression(expr)) {
+    std::string baseStr = tryGetPropertyAccessOrIdentifierToString(expr->expression());
+    if (!baseStr.empty()) {
+      return baseStr + "." + entityNameToString(expr->name());
+    }
+  } else if (ast::isElementAccessExpression(expr)) {
+    std::string baseStr = tryGetPropertyAccessOrIdentifierToString(expr->expression());
+    ast::Node* argument = expr->asElementAccessExpression()->argumentExpression;
+    if (!baseStr.empty() && ast::isPropertyName(argument)) {
+      return baseStr + "." + ast::getPropertyNameForPropertyNameNode(argument);
+    }
+  } else if (ast::isIdentifier(expr)) {
+    return std::string(expr->text());
+  } else if (ast::isJsxNamespacedName(expr)) {
+    return entityNameToString(expr);
+  }
+  return "";
+}
+
 std::string entityNameToString(ast::Node* node) {
   switch (node->kind) {
     case ast::Kind::ThisKeyword:

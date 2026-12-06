@@ -2267,7 +2267,15 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
           }
         }
         if (noImplicitAny_ && !core::hasFlag(flags, AccessFlags::SuppressNoImplicitAnyError)) {
-          if (getIndexTypeOfType(apparentObjectType, numberType_) != nullptr) {
+          if (hasPropName && typeHasStaticProperty(propName, apparentObjectType)) {
+            std::string typeName = typeToString(apparentObjectType);
+            error(
+                accessExpression,
+                diagnostics::Property_0_does_not_exist_on_type_1_Did_you_mean_to_access_the_static_member_2_instead,
+                {propName, typeName,
+                 typeName + "[" +
+                     scanner::getTextOfNode(accessExpression->asElementAccessExpression()->argumentExpression) + "]"});
+          } else if (getIndexTypeOfType(apparentObjectType, numberType_) != nullptr) {
             error(accessExpression->asElementAccessExpression()->argumentExpression,
                   diagnostics::Element_implicitly_has_an_any_type_because_index_expression_is_not_of_type_number);
           } else {
@@ -2277,6 +2285,13 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
               error(accessExpression->asElementAccessExpression()->argumentExpression,
                     diagnostics::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
                     {propName, typeToString(apparentObjectType), std::move(suggestion)});
+            } else if (suggestion = getSuggestionForNonexistentIndexSignature(apparentObjectType, accessExpression,
+                                                                              singleIndexType);
+                       !suggestion.empty()) {
+              error(accessExpression,
+                    diagnostics::
+                        Element_implicitly_has_an_any_type_because_type_0_has_no_index_signature_Did_you_mean_to_call_1,
+                    {typeToString(apparentObjectType), std::move(suggestion)});
             } else {
               ast::DiagnosticPtr child;
               if (core::hasFlag(singleIndexType->flags, TypeFlags::EnumLiteral)) {
@@ -2378,6 +2393,27 @@ std::string Checker::getSuggestionForNonexistentProperty(std::string_view name, 
   auto props = getPropertiesOfType(containingType);
   ast::Symbol* symbol = getSpellingSuggestionForName(name, props, ast::SymbolFlags::Value);
   return symbol != nullptr ? std::string(symbol->name()) : std::string{};
+}
+
+std::string Checker::getSuggestionForNonexistentIndexSignature(Type* objectType, ast::Node* expr, Type* keyedType) {
+  // check if object type has setter or getter
+  auto hasProp = [&](std::string_view name) {
+    ast::Symbol* prop = getPropertyOfObjectType(objectType, name);
+    if (prop != nullptr) {
+      Signature* s = getSingleCallSignature(getTypeOfSymbol(prop));
+      return s != nullptr && getMinArgumentCount(s) >= 1 && isTypeAssignableTo(keyedType, getTypeAtPosition(s, 0));
+    }
+    return false;
+  };
+  std::string_view suggestedMethod = ast::isAssignmentTarget(expr) ? "set" : "get";
+  if (!hasProp(suggestedMethod)) {
+    return "";
+  }
+  std::string suggestion = tryGetPropertyAccessOrIdentifierToString(expr->expression());
+  if (suggestion.empty()) {
+    return std::string(suggestedMethod);
+  }
+  return suggestion + "." + std::string(suggestedMethod);
 }
 
 Ternary Checker::compareProperties(ast::Symbol* sourceProp, ast::Symbol* targetProp,
