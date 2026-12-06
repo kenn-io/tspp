@@ -232,6 +232,9 @@ std::string Checker::typeToStringEx(Type* t, ast::Node* /*enclosingDeclaration*/
       }
       return out;
     }
+    if (ty == emptyObjectType_ || ty == emptyTypeLiteralType_ || ty == unknownEmptyObjectType_) {
+      return "{}";
+    }
     if (core::hasFlag(ty->flags, TypeFlags::Object) && core::hasFlag(ty->objectFlags, ObjectFlags::ClassOrInterface) &&
         isTopLevelSimpleSymbol(ty->symbol) && ty->asInterfaceType()->typeParameters().empty()) {
       return std::string(ty->symbol->name());

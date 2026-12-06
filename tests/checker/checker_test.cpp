@@ -330,6 +330,16 @@ TEST(Checker, ReportsBinderUnreachableCodeAndNarrowsLogicalAndFalsyTypes) {
   EXPECT_TRUE(logicalAnd->unported.empty());
   EXPECT_EQ(formatDiagnostics(*logicalAnd),
             (std::vector<std::string>{"/.src/and.ts:2322:Type '0n | true' is not assignable to type '1n | true'."}));
+
+  auto nonNullUnknown = compileFiles({{"/.src/nn.ts",
+                                       "declare let x: unknown;\n"
+                                       "let y: object = x!;\n"
+                                       "let z: string = x!;\n"}},
+                                     {}, &strictCfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(nonNullUnknown->error, "");
+  EXPECT_TRUE(nonNullUnknown->unported.empty());
+  EXPECT_EQ(formatDiagnostics(*nonNullUnknown),
+            (std::vector<std::string>{"/.src/nn.ts:2322:Type '{}' is not assignable to type 'string'."}));
 }
 
 }  // namespace

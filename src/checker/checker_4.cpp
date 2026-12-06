@@ -701,7 +701,25 @@ Type* Checker::getUnionTypeWorker(std::span<Type* const> types, UnionReduction u
       bool hasStructuredOrInstantiable = std::ranges::any_of(
           typeSet, [](const Type* m) { return core::hasFlag(m->flags, TypeFlags::StructuredOrInstantiable); });
       if (hasObjectTypes || hasStructuredOrInstantiable) {
-        recordNotPorted("removeSubtypes");
+        bool onlyCanonicalEmptyObjects = std::ranges::all_of(typeSet, [this](const Type* m) {
+          if (core::hasFlag(m->flags, TypeFlags::Object)) {
+            return m == emptyObjectType_ || m == emptyTypeLiteralType_ || m == unknownEmptyObjectType_;
+          }
+          return !core::hasFlag(m->flags, TypeFlags::StructuredOrInstantiable);
+        });
+        if (onlyCanonicalEmptyObjects) {
+          for (size_t i = typeSet.size(); i > 0; --i) {
+            Type* source = typeSet[i - 1];
+            for (Type* target : typeSet) {
+              if (source != target && isTypeRelatedTo(source, target, &strictSubtypeRelation_)) {
+                typeSet.erase(typeSet.begin() + static_cast<ptrdiff_t>(i - 1));
+                break;
+              }
+            }
+          }
+        } else {
+          recordNotPorted("removeSubtypes");
+        }
       }
     }
     if (typeSet.empty()) {

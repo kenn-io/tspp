@@ -407,7 +407,8 @@ bool Checker::elaborateError(ast::Node* node, Type* source, Type* target, Relati
   if (compilerOptions_.noCheck == core::Tristate::True) {
     return false;
   }
-  if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection | TypeFlags::Instantiable)) {
+  if (source != emptyObjectType_ && source != emptyTypeLiteralType_ && source != unknownEmptyObjectType_ &&
+      core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection | TypeFlags::Instantiable)) {
     recordNotPorted("elaborateDidYouMeanToCallOrConstruct");
   }
   switch (node->kind) {
@@ -555,10 +556,13 @@ Ternary Relater::isRelatedToEx(Type* originalSource, Type* originalTarget, Recur
         core::hasFlag(source->objectFlags, ObjectFlags::FreshLiteral)) {
       c_->recordNotPorted("hasExcessProperties");
     }
+    bool targetIsCanonicalEmptyObject =
+        target == c_->emptyObjectType_ || target == c_->emptyTypeLiteralType_ || target == c_->unknownEmptyObjectType_;
     if ((relation_ != &c_->comparableRelation_ || isUnitType(source)) &&
         !core::hasFlag(intersectionState, IntersectionState::Target) &&
         core::hasFlag(source->flags, TypeFlags::Primitive | TypeFlags::Object | TypeFlags::Intersection) &&
-        source != c_->globalObjectType_ && core::hasFlag(target->flags, TypeFlags::Object | TypeFlags::Intersection)) {
+        source != c_->globalObjectType_ && core::hasFlag(target->flags, TypeFlags::Object | TypeFlags::Intersection) &&
+        !targetIsCanonicalEmptyObject) {
       c_->recordNotPorted("isWeakType");
     }
     bool skipCaching = (core::hasFlag(source->flags, TypeFlags::Union) && source->types().size() < 4 &&
@@ -864,6 +868,13 @@ Ternary Relater::structuredTypeRelatedTo(Type* source, Type* target, bool report
       c_->recordNotPorted("structuredTypeRelatedTo.identity");
       return Ternary::False;
     }
+    bool sourceIsCanonicalEmptyObject =
+        source == c_->emptyObjectType_ || source == c_->emptyTypeLiteralType_ || source == c_->unknownEmptyObjectType_;
+    bool targetIsCanonicalEmptyObject =
+        target == c_->emptyObjectType_ || target == c_->emptyTypeLiteralType_ || target == c_->unknownEmptyObjectType_;
+    if (sourceIsCanonicalEmptyObject && targetIsCanonicalEmptyObject) {
+      return Ternary::True;
+    }
     c_->recordNotPorted("structuredTypeRelatedTo.object");
     return Ternary::False;
   }
@@ -874,12 +885,26 @@ Ternary Relater::structuredTypeRelatedTo(Type* source, Type* target, bool report
     if (result != Ternary::False) {
       return result;
     }
+    bool sourceIsCanonicalEmptyObject =
+        source == c_->emptyObjectType_ || source == c_->emptyTypeLiteralType_ || source == c_->unknownEmptyObjectType_;
     bool needsStructuralFallback =
         core::hasFlag(source->flags, TypeFlags::Instantiable) ||
-        (core::hasFlag(source->flags, TypeFlags::Object) && core::hasFlag(target->flags, TypeFlags::Union)) ||
+        (core::hasFlag(source->flags, TypeFlags::Object) && !sourceIsCanonicalEmptyObject &&
+         core::hasFlag(target->flags, TypeFlags::Union)) ||
         (core::hasFlag(source->flags, TypeFlags::Intersection) &&
          core::hasFlag(target->flags, TypeFlags::Object | TypeFlags::Union | TypeFlags::Instantiable));
     if (!needsStructuralFallback) {
+      return Ternary::False;
+    }
+  }
+
+  if (target == c_->emptyObjectType_ || target == c_->emptyTypeLiteralType_ || target == c_->unknownEmptyObjectType_) {
+    if (core::hasFlag(source->flags, TypeFlags::StringLike | TypeFlags::NumberLike | TypeFlags::BigIntLike |
+                                         TypeFlags::BooleanLike | TypeFlags::ESSymbolLike | TypeFlags::NonPrimitive |
+                                         TypeFlags::Object)) {
+      return Ternary::True;
+    }
+    if (core::hasFlag(source->flags, TypeFlags::Nullable | TypeFlags::Void | TypeFlags::Unknown)) {
       return Ternary::False;
     }
   }

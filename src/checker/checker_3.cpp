@@ -1039,7 +1039,20 @@ Type* Checker::getWidenedType(Type* t) {
 }
 
 Type* Checker::getNonNullableType(Type* t) {
-  return strictNullChecks_ ? getTypeWithFacts(t, TypeFacts::NEUndefinedOrNull) : t;
+  if (!strictNullChecks_) {
+    return t;
+  }
+  Type* input = core::hasFlag(t->flags, TypeFlags::Unknown) ? unknownUnionType_ : t;
+  Type* reduced = getTypeWithFacts(input, TypeFacts::NEUndefinedOrNull);
+  if (reduced == unknownUnionType_) {
+    reduced = unknownType_;
+  }
+  return mapType(reduced, [this](Type* m) -> Type* {
+    if (!core::hasFlag(m->flags, TypeFlags::Any) && hasTypeFacts(m, TypeFacts::EQUndefinedOrNull)) {
+      recordNotPorted("getGlobalNonNullableTypeInstantiation");
+    }
+    return m;
+  });
 }
 
 Type* Checker::getOptionalType(Type* t, bool isProperty) {
