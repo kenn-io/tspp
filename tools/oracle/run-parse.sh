@@ -4,8 +4,9 @@
 # results (format in tools/oracle/parse/main.go). Prints the first difference in each differing batch of 64 units
 # and exits 1 if any batch differs.
 #
-# Usage: tools/oracle/run-parse.sh [--build <dir>] [--files] [list]
+# Usage: tools/oracle/run-parse.sh [--build <dir>] [--bind] [--files] [list]
 #   --build <dir>  CMake build directory holding tools/dump/tspp-dump (default: build/dev)
+#   --bind         also bind each unit and compare its symbols, flow graph and binder diagnostics
 #   --files        list names plain source files (any tree) to compare as they are, not tests to split
 #   list           newline-separated test files (or, with --files, source files) instead of the whole corpus
 set -euo pipefail
@@ -14,6 +15,13 @@ build=$root/build/dev
 if [[ ${1:-} == --build ]]; then
   build=$2
   shift 2
+fi
+mode=dump
+dumpMode=ast
+if [[ ${1:-} == --bind ]]; then
+  mode=bind
+  dumpMode=bind
+  shift
 fi
 plain=0
 if [[ ${1:-} == --files ]]; then
@@ -50,32 +58,32 @@ compare_batch() {
   local batch=$1 line
   # Stream both dumps into cmp: dumps of large inputs run to gigabytes. Compare stdout only (allocator warnings go
   # to stderr), and require both dumpers to exit 0.
-  local -a go_cmd=("$oracle" dump "$batch") cpp_cmd=("$dump" ast "$batch")
+  local -a go_cmd=("$oracle" "$mode" "$batch") cpp_cmd=("$dump" "$dumpMode" "$batch")
   cmd_a=go_cmd cmd_b=cpp_cmd
   if stream_compare "$work"; then
     return
   fi
-  if [[ $status_a -ne 0 || $status_b -ne 0 ]]; then
+  if [[ $streams_differ -eq 0 ]]; then
     echo "MISMATCH # exit status go=$status_a cpp=$status_b in the batch starting $(head -1 "$batch" | cut -f1)"
-    echo "  cpp stderr: $("$dump" ast "$batch" 2>&1 >/dev/null | tail -3)"
+    echo "  cpp stderr: $("$dump" "$dumpMode" "$batch" 2>&1 >/dev/null | tail -3)"
     return
   fi
-  line=$(cmp <("$oracle" dump "$batch") <("$dump" ast "$batch" 2>/dev/null) | awk '{print $NF}')
-  echo "MISMATCH $("$oracle" dump "$batch" | head -n "$line" | grep '^# ' | tail -1)"
-  echo "  go:  $("$oracle" dump "$batch" | sed -n "${line}p")"
-  echo "  cpp: $("$dump" ast "$batch" 2>/dev/null | sed -n "${line}p")"
-  echo "  cpp stderr: $("$dump" ast "$batch" 2>&1 >/dev/null | tail -3)"
+  line=$(cmp <("$oracle" "$mode" "$batch") <("$dump" "$dumpMode" "$batch" 2>/dev/null) | awk '{print $NF}')
+  echo "MISMATCH $("$oracle" "$mode" "$batch" | head -n "$line" | grep '^# ' | tail -1)"
+  echo "  go:  $("$oracle" "$mode" "$batch" | sed -n "${line}p")"
+  echo "  cpp: $("$dump" "$dumpMode" "$batch" 2>/dev/null | sed -n "${line}p")"
+  echo "  cpp stderr: $("$dump" "$dumpMode" "$batch" 2>&1 >/dev/null | tail -3)"
 }
 export -f compare_batch stream_compare
-export oracle dump work
+export oracle dump work mode dumpMode
 find "$work" -maxdepth 1 -name 'batch.*' -print0 | xargs -0 -P "$(nproc)" -I{} bash -c 'compare_batch {}' >"$work/report"
 
 total=$(wc -l <"$work/manifest")
 mismatched=$(grep -c '^MISMATCH' "$work/report" || true)
 head -60 "$work/report"
 if [[ $mismatched -eq 0 ]]; then
-  echo "parse: all $total units identical"
+  echo "${mode/dump/parse}: all $total units identical"
 else
-  echo "parse: $mismatched batches of 64 units differ among $total units"
+  echo "${mode/dump/parse}: $mismatched batches of 64 units differ among $total units"
   exit 1
 fi

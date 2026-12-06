@@ -6,6 +6,7 @@
 #include <sstream>
 #include <vector>
 
+#include "binder/binder.hpp"
 #include "core/stack.hpp"
 #include "parser/parser.hpp"
 
@@ -127,6 +128,9 @@ void AstDumper::visit(ast::Node* n, ast::Node* parent) {
     line("@jsdoc " + std::to_string(jsdoc.size()));
     elements(jsdoc, n);
   }
+  if (binder_ != nullptr) {
+    binderFields(n);
+  }
   if (n->kind == ast::Kind::SourceFile) {
     auto* f = n->asSourceFile();
     nodeList("Statements", f->statements, n);
@@ -204,7 +208,144 @@ void AstDumper::sourceFile(ast::SourceFile* f) {
   }
 }
 
-int dumpAst(std::string_view manifest) {
+std::string BinderState::symbolRef(ast::Symbol* s) {
+  if (s == nullptr) {
+    return "-";
+  }
+  auto [it, inserted] = symbols.try_emplace(s, static_cast<int>(symbols.size()) + 1);
+  if (inserted) {
+    symbolQueue.push_back(s);
+  }
+  return "#" + std::to_string(it->second);
+}
+
+std::string BinderState::flowRef(ast::FlowNode* f) {
+  if (f == nullptr) {
+    return "-";
+  }
+  auto [it, inserted] = flows.try_emplace(f, static_cast<int>(flows.size()) + 1);
+  if (inserted) {
+    flowQueue.push_back(f);
+  }
+  return "@" + std::to_string(it->second);
+}
+
+std::string BinderState::tableRef(ast::SymbolTable* t) {
+  if (t == nullptr) {
+    return "-";
+  }
+  std::string out = "{";
+  for (size_t i = 0; i < t->size(); i++) {
+    if (i > 0) {
+      out += " ";
+    }
+    out += escape(t->keyAt(i)) + ":" + symbolRef(t->symbolAt(i));
+  }
+  return out + "}";
+}
+
+void AstDumper::binderFields(ast::Node* n) {
+  BinderState& b = *binder_;
+  if (ast::DeclarationBase* data = n->declarationData(); data != nullptr && data->symbol != nullptr) {
+    line("$ symbol " + b.symbolRef(data->symbol));
+  }
+  if (ast::ExportableBase* data = n->exportableData(); data != nullptr && data->localSymbol != nullptr) {
+    line("$ localSymbol " + b.symbolRef(data->localSymbol));
+  }
+  if (ast::LocalsContainerBase* data = n->localsContainerData(); data != nullptr) {
+    if (data->locals != nullptr) {
+      line("$ locals " + b.tableRef(data->locals));
+    }
+    if (data->nextContainer != nullptr) {
+      line("$ nextContainer " + describe(data->nextContainer));
+    }
+  }
+  if (ast::FlowNodeBase* data = n->flowNodeData(); data != nullptr && data->flowNode != nullptr) {
+    line("$ flowNode " + b.flowRef(data->flowNode));
+  }
+  if (ast::BodyBase* data = n->bodyData(); data != nullptr && data->endFlowNode != nullptr) {
+    line("$ endFlowNode " + b.flowRef(data->endFlowNode));
+  }
+  ast::FlowNode* returnFlowNode = nullptr;
+  switch (n->kind) {
+    case ast::Kind::Constructor:
+      returnFlowNode = n->asConstructorDeclaration()->returnFlowNode;
+      break;
+    case ast::Kind::FunctionDeclaration:
+      returnFlowNode = n->asFunctionDeclaration()->returnFlowNode;
+      break;
+    case ast::Kind::FunctionExpression:
+      returnFlowNode = n->asFunctionExpression()->returnFlowNode;
+      break;
+    case ast::Kind::ClassStaticBlockDeclaration:
+      returnFlowNode = n->asClassStaticBlockDeclaration()->returnFlowNode;
+      break;
+    default:
+      break;
+  }
+  if (returnFlowNode != nullptr) {
+    line("$ returnFlowNode " + b.flowRef(returnFlowNode));
+  }
+  if (ast::CaseOrDefaultClauseBase* data = n->caseOrDefaultClauseData();
+      data != nullptr && data->fallthroughFlowNode != nullptr) {
+    line("$ fallthroughFlowNode " + b.flowRef(data->fallthroughFlowNode));
+  }
+}
+
+std::string AstDumper::flowNodeTarget(ast::Node* n) {
+  if (n->kind == ast::kindFlowSwitchClauseData) {
+    ast::FlowSwitchClauseData* data = ast::asFlowSwitchClauseData(n);
+    return "switch(" + describe(data->switchStatement) + " " + std::to_string(data->clauseStart) + " " +
+           std::to_string(data->clauseEnd) + ")";
+  }
+  if (n->kind == ast::kindFlowReduceLabelData) {
+    ast::FlowReduceLabelData* data = ast::asFlowReduceLabelData(n);
+    std::string antecedents;
+    for (ast::FlowList* list = data->antecedents; list != nullptr; list = list->next) {
+      antecedents += (antecedents.empty() ? "" : " ") + binder_->flowRef(list->flow);
+    }
+    return "reduce(" + binder_->flowRef(data->target) + " [" + antecedents + "])";
+  }
+  return describe(n);
+}
+
+void AstDumper::binderResults(ast::SourceFile* f) {
+  BinderState& b = *binder_;
+  line("= bound symbols " + std::to_string(f->symbolCount) + " globalExports " + b.tableRef(f->globalExports));
+  for (const ast::PatternAmbientModule& p : f->patternAmbientModules) {
+    line("= pattern " + escape(p.pattern.text) + " " + std::to_string(p.pattern.starIndex) + " " +
+         b.symbolRef(p.symbol));
+  }
+  diagnostics("binddiag", f->bindDiagnostics);
+  while (!b.symbolQueue.empty() || !b.flowQueue.empty()) {
+    while (!b.symbolQueue.empty()) {
+      ast::Symbol* s = b.symbolQueue.front();
+      b.symbolQueue.pop_front();
+      std::string decls;
+      for (ast::Node* decl : s->declarations()) {
+        decls += (decls.empty() ? "" : "; ") + describe(decl);
+      }
+      line("= symbol " + b.symbolRef(s) + " " + hexString(static_cast<uint32_t>(s->flags())) + " " +
+           hexString(static_cast<uint32_t>(s->checkFlags())) + " " + escape(s->name()) +
+           " parent=" + b.symbolRef(s->parent()) + " value=" + describe(s->valueDeclaration()) +
+           " export=" + b.symbolRef(s->exportSymbol()) + " decls=[" + decls + "] members=" + b.tableRef(s->members()) +
+           " exports=" + b.tableRef(s->exports()));
+    }
+    while (!b.flowQueue.empty()) {
+      ast::FlowNode* fl = b.flowQueue.front();
+      b.flowQueue.pop_front();
+      std::string antecedents;
+      for (ast::FlowList* list = fl->antecedents; list != nullptr; list = list->next) {
+        antecedents += (antecedents.empty() ? "" : " ") + b.flowRef(list->flow);
+      }
+      std::string target = fl->node == nullptr ? "-" : flowNodeTarget(fl->node);
+      line("= flow " + b.flowRef(fl) + " " + hexString(static_cast<uint32_t>(fl->flags)) + " " + target +
+           " antecedent=" + b.flowRef(fl->antecedent) + " antecedents=[" + antecedents + "]");
+    }
+  }
+}
+
+int dumpAst(std::string_view manifest, bool bind) {
   std::ifstream in{std::string(manifest)};
   if (!in) {
     std::fprintf(stderr, "tspp-dump: cannot read %s\n", std::string(manifest).c_str());
@@ -237,7 +378,15 @@ int dumpAst(std::string_view manifest) {
       std::unique_ptr<ast::SourceFile> sourceFile =
           parser::parseSourceFile(opts, text, static_cast<core::ScriptKind>(std::stoi(fields[1])));
       AstDumper d(stdout, sourceFile.get());
+      BinderState binderState;
+      if (bind) {
+        binder::bindSourceFile(sourceFile.get());
+        d.setBinder(&binderState);
+      }
       d.sourceFile(sourceFile.get());
+      if (bind) {
+        d.binderResults(sourceFile.get());
+      }
     });
   }
   return 0;

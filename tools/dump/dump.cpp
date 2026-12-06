@@ -4,8 +4,9 @@
 //   tspp-dump tokens [--trivia] [--rescan] [--entry=scan|jsx|jsdoc|jsdoc-text] <file>...
 //                                   (see tools/oracle/scan/main.go for the format)
 //   tspp-dump ast <manifest>        parse and dump each unit of an oracle manifest (see tools/oracle/parse/main.go)
-//   tspp-dump parse-tree <dir> [--threads N]          parse every TypeScript/JavaScript file under dir in parallel
-//                                                      and print files, bytes, nodes, arena bytes and seconds
+//   tspp-dump bind <manifest>       the same, after binding, with symbols and the flow graph
+//   tspp-dump parse-tree <dir> [--threads N] [--bind] parse (and bind) every TypeScript/JavaScript file under dir
+//                                                      in parallel; print files, bytes, nodes, arena bytes, seconds
 //   tspp-dump scan-tree <dir> [--threads N]           scan every TypeScript/JavaScript file under dir in parallel
 //                                                      and print files, bytes, tokens and seconds
 
@@ -32,6 +33,7 @@
 
 #include "ast/kind.gen.hpp"
 #include "astdump.hpp"
+#include "binder/binder.hpp"
 #include "core/stack.hpp"
 #include "diagnostics/diagnostics.hpp"
 #include "parser/parser.hpp"
@@ -286,10 +288,13 @@ tspp::core::ScriptKind scriptKindOf(std::string_view file) {
 int parseTree(std::span<char*> args) {
   std::string dir;
   int threads = static_cast<int>(tbb::this_task_arena::max_concurrency());
+  bool bind = false;
   for (size_t i = 0; i < args.size(); ++i) {
     std::string_view arg = args[i];
     if (arg == "--threads" && i + 1 < args.size()) {
       threads = std::stoi(args[++i]);
+    } else if (arg == "--bind") {
+      bind = true;
     } else {
       dir = arg;
     }
@@ -315,12 +320,15 @@ int parseTree(std::span<char*> args) {
     tbb::task_arena arena(threads);
     auto start = std::chrono::steady_clock::now();
     arena.execute([&] {
-      tbb::parallel_for_each(files.begin(), files.end(), [&totals](const std::string& file) {
+      tbb::parallel_for_each(files.begin(), files.end(), [&totals, bind](const std::string& file) {
         MappedFile mapped(file);
         tspp::ast::SourceFileParseOptions opts;
         opts.fileName = file;
         std::unique_ptr<tspp::ast::SourceFile> sourceFile =
             tspp::parser::parseSourceFile(opts, mapped.text(), scriptKindOf(file));
+        if (bind) {
+          tspp::binder::bindSourceFile(sourceFile.get());
+        }
         Totals& t = totals.local();
         t.bytes += mapped.text().size();
         t.nodes += static_cast<uint64_t>(sourceFile->nodeCount);
@@ -352,10 +360,13 @@ int main(int argc, char** argv) {
     return parseTree(args.subspan(2));
   }
   if (args.size() == 3 && std::string_view(args[1]) == "ast") {
-    return tspp::dump::dumpAst(args[2]);
+    return tspp::dump::dumpAst(args[2], false);
+  }
+  if (args.size() == 3 && std::string_view(args[1]) == "bind") {
+    return tspp::dump::dumpAst(args[2], true);
   }
   std::fprintf(stderr,
                "usage: tspp-dump tokens [--trivia] [--rescan] <file>... | scan-tree <dir> [--threads N] | "
-               "ast <manifest> | parse-tree <dir> [--threads N]\n");
+               "ast <manifest> | bind <manifest> | parse-tree <dir> [--threads N] [--bind]\n");
   return 2;
 }

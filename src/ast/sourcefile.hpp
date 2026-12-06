@@ -16,11 +16,18 @@
 #include "ast/factory.hpp"
 #include "ast/nodes.gen.hpp"
 #include "ast/parseoptions.hpp"
+#include "core/core.hpp"
 #include "core/languagevariant.hpp"
+#include "core/pattern.hpp"
 #include "core/scriptkind.gen.hpp"
 #include "core/tristate.gen.hpp"
 
 namespace tspp::ast {
+
+struct PatternAmbientModule {
+  core::Pattern pattern;
+  Symbol* symbol = nullptr;
+};
 
 struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBase {
   // Set by newSourceFile
@@ -56,10 +63,30 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
   // If this is the SourceFile itself, then this module was "forced" to be an external module.
   Node* externalModuleIndicator = nullptr;
 
+  // Set by the binder
+  bool isBound = false;
+  std::vector<DiagnosticPtr> bindDiagnostics;
+  int32_t symbolCount = 0;
+  std::vector<PatternAmbientModule> patternAmbientModules;
+  SymbolTable* globalExports = nullptr;
+
+  // Go's ECMALineMap: line starts, computed on first use. Not yet safe to compute from several threads at once.
+  std::span<const core::TextPos> ecmaLineMap() {
+    if (!ecmaLineMapComputed_) {
+      ecmaLineMap_ = core::computeECMALineStarts(text);
+      ecmaLineMapComputed_ = true;
+    }
+    return ecmaLineMap_;
+  }
+
   // The factory that created this file's nodes; it owns their memory.
   std::unique_ptr<NodeFactory> factory;
 
   std::string_view fileName() const { return parseOptions.fileName; }
+
+ private:
+  core::ECMALineStarts ecmaLineMap_;
+  bool ecmaLineMapComputed_ = false;
 };
 
 }  // namespace tspp::ast

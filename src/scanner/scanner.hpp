@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,6 +22,11 @@
 #include "core/text.hpp"
 #include "diagnostics/diagnostics.hpp"
 #include "gostd/rune.hpp"
+
+namespace tspp::ast {
+struct Node;
+struct SourceFile;
+}  // namespace tspp::ast
 
 namespace tspp::scanner {
 
@@ -129,6 +135,15 @@ class Scanner {
   friend class RegExpParser;
   friend int32_t getStringLiteralSourceOffset(std::string_view contents, int32_t valueOffset, bool isTemplate);
 
+  std::unique_ptr<Scanner> getScannerForSourceFile(ast::SourceFile* sourceFile, int32_t pos);
+  ast::Kind scanTokenAtPosition(ast::SourceFile* sourceFile, int32_t pos);
+  core::TextRange getRangeOfTokenAtPosition(ast::SourceFile* sourceFile, int32_t pos);
+  core::TextRange getErrorRangeForNode(ast::SourceFile* sourceFile, ast::Node* node);
+  int32_t computeLineOfPosition(std::span<const core::TextPos> lineStarts, int32_t pos);
+  std::span<const core::TextPos> getECMALineStarts(ast::SourceFile* sourceFile);
+  int32_t getECMALineOfPosition(ast::SourceFile* sourceFile, int32_t pos);
+  int32_t getECMAEndLinePosition(ast::SourceFile* sourceFile, int32_t line);
+
   // Go returns an iter.Seq[ast.CommentRange]; here the callback is the loop body and returns false to stop.
   using CommentRangeCallback = core::FunctionRef<bool(const ast::CommentRange&)>;
   void getLeadingCommentRanges(std::string_view text, int32_t pos, CommentRangeCallback yield);
@@ -206,6 +221,15 @@ std::string_view getShebang(std::string_view text);
 bool isConflictMarkerTrivia(std::string_view text, int32_t pos);
 int32_t scanConflictMarkerTrivia(std::string_view text, int32_t pos, Scanner* reporter);
 int32_t getStringLiteralSourceOffset(std::string_view contents, int32_t valueOffset, bool isTemplate);
+
+std::unique_ptr<Scanner> getScannerForSourceFile(ast::SourceFile* sourceFile, int32_t pos);
+ast::Kind scanTokenAtPosition(ast::SourceFile* sourceFile, int32_t pos);
+core::TextRange getRangeOfTokenAtPosition(ast::SourceFile* sourceFile, int32_t pos);
+core::TextRange getErrorRangeForNode(ast::SourceFile* sourceFile, ast::Node* node);
+int32_t computeLineOfPosition(std::span<const core::TextPos> lineStarts, int32_t pos);
+std::span<const core::TextPos> getECMALineStarts(ast::SourceFile* sourceFile);
+int32_t getECMALineOfPosition(ast::SourceFile* sourceFile, int32_t pos);
+int32_t getECMAEndLinePosition(ast::SourceFile* sourceFile, int32_t line);
 
 // Go returns an iter.Seq[ast.CommentRange]; here the callback is the loop body and returns false to stop.
 using CommentRangeCallback = core::FunctionRef<bool(const ast::CommentRange&)>;

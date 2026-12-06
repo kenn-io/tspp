@@ -1,9 +1,12 @@
 #include "scanner/scanner.hpp"
 
+#include "ast/ast.hpp"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -2512,6 +2515,199 @@ int32_t getStringLiteralSourceOffset(std::string_view contents, int32_t valueOff
     return -1;
   }
   return s.state_.pos;
+}
+
+std::unique_ptr<Scanner> getScannerForSourceFile(ast::SourceFile* sourceFile, int32_t pos) {
+  auto s = std::make_unique<Scanner>();
+  s->setText(sourceFile->text);
+  s->resetPos(pos);
+  s->setLanguageVariant(sourceFile->languageVariant);
+  s->scan();
+  return s;
+}
+
+Kind scanTokenAtPosition(ast::SourceFile* sourceFile, int32_t pos) {
+  return getScannerForSourceFile(sourceFile, pos)->token();
+}
+
+core::TextRange getRangeOfTokenAtPosition(ast::SourceFile* sourceFile, int32_t pos) {
+  std::unique_ptr<Scanner> s = getScannerForSourceFile(sourceFile, pos);
+  return core::newTextRange(s->tokenStart(), s->tokenEnd());
+}
+
+namespace {
+
+core::TextRange getErrorRangeForArrowFunction(ast::SourceFile* sourceFile, ast::Node* node) {
+  int32_t pos = skipTrivia(sourceFile->text, node->pos());
+  ast::Node* body = node->body();
+  if (body != nullptr && body->kind == Kind::Block) {
+    int32_t startLine = getECMALineOfPosition(sourceFile, body->pos());
+    int32_t endLine = getECMALineOfPosition(sourceFile, body->end());
+    if (startLine < endLine) {
+      // The arrow function spans multiple lines, make the error span be the first line, inclusive.
+      return core::newTextRange(pos, getECMAEndLinePosition(sourceFile, startLine) + 1);
+    }
+  }
+  return core::newTextRange(pos, node->end());
+}
+
+ast::Node* findOriginatingJSDocSatisfiesTag(ast::SourceFile* sourceFile, ast::Node* node) {
+  ast::Node* targetType = node->asSatisfiesExpression()->type;
+  if (!core::hasFlag(targetType->flags, ast::NodeFlags::Reparsed)) {
+    return nullptr;
+  }
+  for (ast::Node* current = node->parent; current != nullptr; current = current->parent) {
+    if (!core::hasFlag(current->flags, ast::NodeFlags::HasJSDoc)) {
+      continue;
+    }
+    ast::Node* firstSatisfiesTag = nullptr;
+    for (ast::Node* jsDoc : current->eagerJSDoc(sourceFile)) {
+      if (ast::NodeList* tags = jsDoc->asJSDoc()->tags; tags != nullptr) {
+        for (ast::Node* tag : tags->nodes) {
+          if (!ast::isJSDocSatisfiesTag(tag)) {
+            continue;
+          }
+          if (firstSatisfiesTag == nullptr) {
+            firstSatisfiesTag = tag;
+          }
+          if (ast::Node* typeExpr = tag->asJSDocSatisfiesTag()->typeExpression; typeExpr != nullptr) {
+            if (ast::Node* t = typeExpr->type(); t != nullptr && t->loc == targetType->loc) {
+              return tag;
+            }
+          }
+        }
+      }
+    }
+    return firstSatisfiesTag;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+core::TextRange getErrorRangeForNode(ast::SourceFile* sourceFile, ast::Node* node) {
+  ast::Node* errorNode = node;
+  switch (node->kind) {
+    case Kind::SourceFile: {
+      int32_t pos = skipTrivia(sourceFile->text, 0);
+      if (pos == len(sourceFile->text)) {
+        return core::newTextRange(0, 0);
+      }
+      return getRangeOfTokenAtPosition(sourceFile, pos);
+    }
+    // This list is a work in progress. Add missing node kinds to improve their error spans
+    case Kind::FunctionDeclaration:
+    case Kind::MethodDeclaration:
+      if (core::hasFlag(node->flags, ast::NodeFlags::Reparsed)) {
+        errorNode = node;
+        break;
+      }
+      [[fallthrough]];
+    case Kind::VariableDeclaration:
+    case Kind::BindingElement:
+    case Kind::ClassDeclaration:
+    case Kind::InterfaceDeclaration:
+    case Kind::ModuleDeclaration:
+    case Kind::EnumDeclaration:
+    case Kind::EnumMember:
+    case Kind::FunctionExpression:
+    case Kind::GetAccessor:
+    case Kind::SetAccessor:
+    case Kind::TypeAliasDeclaration:
+    case Kind::JSTypeAliasDeclaration:
+    case Kind::PropertyDeclaration:
+    case Kind::PropertySignature:
+    case Kind::NamespaceImport:
+      errorNode = ast::getNameOfDeclaration(node);
+      break;
+    case Kind::ClassExpression:
+      errorNode = node->name();
+      break;
+    case Kind::ArrowFunction:
+      return getErrorRangeForArrowFunction(sourceFile, node);
+    case Kind::CaseClause:
+    case Kind::DefaultClause: {
+      int32_t start = skipTrivia(sourceFile->text, node->pos());
+      int32_t end = node->end();
+      std::span<ast::Node* const> statements = node->statements();
+      if (!statements.empty()) {
+        end = statements[0]->pos();
+      }
+      return core::newTextRange(start, end);
+    }
+    case Kind::ReturnStatement:
+    case Kind::YieldExpression: {
+      int32_t pos = skipTrivia(sourceFile->text, node->pos());
+      return getRangeOfTokenAtPosition(sourceFile, pos);
+    }
+    case Kind::SatisfiesExpression: {
+      if (ast::Node* jsDocSatisfiesTag = findOriginatingJSDocSatisfiesTag(sourceFile, node);
+          jsDocSatisfiesTag != nullptr) {
+        int32_t pos = skipTrivia(sourceFile->text, jsDocSatisfiesTag->tagName()->pos());
+        return getRangeOfTokenAtPosition(sourceFile, pos);
+      }
+      int32_t pos = skipTrivia(sourceFile->text, node->asSatisfiesExpression()->expression->end());
+      return getRangeOfTokenAtPosition(sourceFile, pos);
+    }
+    case Kind::Constructor: {
+      if (core::hasFlag(node->flags, ast::NodeFlags::Reparsed)) {
+        errorNode = node;
+        break;
+      }
+      std::unique_ptr<Scanner> s = getScannerForSourceFile(sourceFile, node->pos());
+      int32_t start = s->tokenStart();
+      while (s->token() != Kind::ConstructorKeyword && s->token() != Kind::StringLiteral &&
+             s->token() != Kind::EndOfFile) {
+        s->scan();
+      }
+      return core::newTextRange(start, s->tokenEnd());
+    }
+    default:
+      break;
+  }
+  if (errorNode == nullptr) {
+    // If we don't have a better node, then just set the error on the first token of construct.
+    return getRangeOfTokenAtPosition(sourceFile, node->pos());
+  }
+  int32_t pos = errorNode->pos();
+  if (!ast::nodeIsMissing(errorNode) && !ast::isJsxText(errorNode)) {
+    pos = skipTrivia(sourceFile->text, pos);
+  }
+  return core::newTextRange(pos, errorNode->end());
+}
+
+int32_t computeLineOfPosition(std::span<const core::TextPos> lineStarts, int32_t pos) {
+  int32_t low = 0;
+  auto high = static_cast<int32_t>(lineStarts.size()) - 1;
+  while (low <= high) {
+    int32_t middle = low + ((high - low) >> 1);
+    int32_t value = lineStarts[middle];
+    if (value < pos) {
+      low = middle + 1;
+    } else if (value > pos) {
+      high = middle - 1;
+    } else {
+      return middle;
+    }
+  }
+  return low - 1;
+}
+
+std::span<const core::TextPos> getECMALineStarts(ast::SourceFile* sourceFile) { return sourceFile->ecmaLineMap(); }
+
+int32_t getECMALineOfPosition(ast::SourceFile* sourceFile, int32_t pos) {
+  return computeLineOfPosition(getECMALineStarts(sourceFile), pos);
+}
+
+int32_t getECMAEndLinePosition(ast::SourceFile* sourceFile, int32_t line) {
+  int32_t pos = getECMALineStarts(sourceFile)[line];
+  for (;;) {
+    auto [ch, size] = gostd::utf8::decodeRuneInString(sourceFile->text.substr(pos));
+    if (size == 0 || stringutil::isLineBreak(ch)) {
+      return pos - 1;
+    }
+    pos += size;
+  }
 }
 
 void getLeadingCommentRanges(std::string_view text, int32_t pos, CommentRangeCallback yield) {

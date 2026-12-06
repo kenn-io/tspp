@@ -9,6 +9,8 @@
 //	tspp-oracle-parse files <file-list>           print a manifest line for each listed source file (absolute
 //	                                               paths), with default module detection
 //	tspp-oracle-parse dump <manifest>             parse and dump every unit in the manifest
+//	tspp-oracle-parse bind <manifest>             parse and bind every unit, and dump it with its symbols and flow
+//	                                               graph (bind.go)
 //
 // A manifest line is "<path>\t<scriptKind>\t<jsx>\t<force>": the unit's file, its ScriptKind, and the
 // ExternalModuleIndicatorOptions the parser gets (0 or 1 each).
@@ -31,6 +33,7 @@ import (
 	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/binder"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/parser"
 	"github.com/microsoft/TypeScript/tsc/internal/testrunner"
@@ -52,9 +55,10 @@ func escape(s string) string {
 }
 
 type dumper struct {
-	out   *bufio.Writer
-	file  *ast.SourceFile
-	depth int
+	out    *bufio.Writer
+	file   *ast.SourceFile
+	depth  int
+	binder *binderState // set when dumping a bound file
 }
 
 func (d *dumper) line(format string, args ...any) {
@@ -138,6 +142,9 @@ func (d *dumper) visit(n *ast.Node, parent *ast.Node) {
 	if jsdoc := n.EagerJSDoc(d.file); len(jsdoc) > 0 {
 		d.line("@jsdoc %d", len(jsdoc))
 		d.elements(jsdoc, n)
+	}
+	if d.binder != nil {
+		d.binderFields(n)
 	}
 	if n.Kind == ast.KindSourceFile {
 		f := n.AsSourceFile()
@@ -300,7 +307,7 @@ func files(listFile string) {
 	}
 }
 
-func dump(manifest string) {
+func dump(manifest string, bind bool) {
 	data, err := os.ReadFile(manifest)
 	if err != nil {
 		fail(err)
@@ -328,7 +335,14 @@ func dump(manifest string) {
 		file := parser.ParseSourceFile(opts, string(text), core.ScriptKind(kind))
 		fmt.Fprintf(out, "# %s\n", path)
 		d := &dumper{out: out, file: file}
+		if bind {
+			binder.BindSourceFile(file)
+			d.binder = newBinderState()
+		}
 		d.sourceFile(file)
+		if bind {
+			d.binderResults(file)
+		}
 	}
 }
 
@@ -342,9 +356,13 @@ func main() {
 		return
 	}
 	if len(os.Args) == 3 && os.Args[1] == "dump" {
-		dump(os.Args[2])
+		dump(os.Args[2], false)
 		return
 	}
-	fmt.Fprintln(os.Stderr, "usage: tspp-oracle-parse split <test-list> <outdir> | files <file-list> | dump <manifest>")
+	if len(os.Args) == 3 && os.Args[1] == "bind" {
+		dump(os.Args[2], true)
+		return
+	}
+	fmt.Fprintln(os.Stderr, "usage: tspp-oracle-parse split <test-list> <outdir> | files <file-list> | dump <manifest> | bind <manifest>")
 	os.Exit(2)
 }

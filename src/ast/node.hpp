@@ -4,6 +4,7 @@
 // from Node first, so a Node* and the concrete pointer have the same address, as in Go, where every concrete node
 // embeds Node at offset zero.
 
+#include <atomic>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -51,6 +52,7 @@ struct Node {
   NodeFlags flags = NodeFlags::None;
   core::TextRange loc;
   Node* parent = nullptr;
+  std::atomic<uint64_t> id{0};  // assigned on first getNodeId
 
   int32_t pos() const { return loc.pos(); }
   int32_t end() const { return loc.end(); }

@@ -1,0 +1,131 @@
+// Ports of tsc/internal/ast/symbol_test.go that apply to C++, plus symbol table behavior.
+
+#include <gtest/gtest.h>
+
+#include <string>
+#include <vector>
+
+#include "ast/ast.hpp"
+
+namespace tspp::ast {
+namespace {
+
+TEST(Symbol, Accessors) {
+  core::Arena arena;
+  Symbol* symbol = newSymbol(arena);
+  EXPECT_EQ(symbol->flags(), SymbolFlags::None);
+  EXPECT_EQ(symbol->name(), "");
+  EXPECT_TRUE(symbol->declarations().empty());
+  EXPECT_EQ(symbol->members(), nullptr);
+  EXPECT_EQ(symbol->exports(), nullptr);
+  EXPECT_EQ(symbol->exportSymbol(), nullptr);
+
+  NodeFactory f;
+  Node* declaration = f.newIdentifier("C");
+  Symbol* member = newSymbol(arena);
+  Symbol* exportSymbol = newSymbol(arena);
+  Node* declarations[] = {declaration};
+  symbol->setFlags(SymbolFlags::Class | SymbolFlags::Transient);
+  symbol->setName("C");
+  symbol->setDeclarations(arena, declarations);
+  symbol->setValueDeclaration(declaration);
+  symbol->setMembers(symbolTableOf(arena, "member", member), arena);
+  symbol->setExportSymbol(exportSymbol, arena);
+  EXPECT_EQ(symbol->flags(), SymbolFlags::Class | SymbolFlags::Transient);
+  EXPECT_EQ(symbol->name(), "C");
+  EXPECT_EQ(symbol->declarations()[0], declaration);
+  EXPECT_EQ(symbol->members()->get("member"), member);
+  EXPECT_EQ(symbol->exportSymbol(), exportSymbol);
+
+  symbol->setMembers(nullptr, arena);
+  symbol->setExportSymbol(nullptr, arena);
+  EXPECT_EQ(symbol->members(), nullptr);
+  EXPECT_EQ(symbol->exportSymbol(), nullptr);
+}
+
+TEST(Symbol, TableInitialization) {
+  core::Arena arena;
+  Symbol* symbol = newSymbol(arena);
+  Symbol* member = newSymbol(arena);
+  getMembers(symbol, arena)->set(arena, "member", member);
+  EXPECT_EQ(symbol->members()->get("member"), member);
+  EXPECT_EQ(getMembers(symbol, arena)->get("member"), member);
+  symbol->setMembers(nullptr, arena);
+  EXPECT_NE(getMembers(symbol, arena), nullptr);
+  EXPECT_EQ(symbol->members()->size(), 0u);
+}
+
+TEST(Symbol, SharedData) {
+  core::Arena arena;
+  Symbol* symbol = newSymbol(arena);
+  Symbol* alias = newSymbol(arena);
+  alias->setSymbolData(symbol);
+  Symbol* member = newSymbol(arena);
+  alias->setMembers(symbolTableOf(arena, "member", member), arena);
+  EXPECT_EQ(symbol->members()->get("member"), member);
+  symbol->setMembers(nullptr, arena);
+  EXPECT_EQ(alias->members(), nullptr);
+}
+
+TEST(Symbol, AppendDeclarationGrows) {
+  core::Arena arena;
+  NodeFactory f;
+  Symbol* symbol = newSymbol(arena);
+  std::vector<Node*> nodes;
+  for (int i = 0; i < 10; i++) {
+    nodes.push_back(f.newIdentifier("x"));
+    symbol->appendDeclaration(arena, nodes.back());
+  }
+  ASSERT_EQ(symbol->declarations().size(), nodes.size());
+  for (size_t i = 0; i < nodes.size(); i++) {
+    EXPECT_EQ(symbol->declarations()[i], nodes[i]);
+  }
+}
+
+Symbol* named(core::Arena& arena, std::string_view name) {
+  Symbol* s = newSymbol(arena);
+  s->setName(arena.copyString(name));
+  return s;
+}
+
+TEST(SymbolTable, KeepsInsertionOrderAcrossTheHashIndex) {
+  core::Arena arena;
+  SymbolTable* table = newSymbolTable(arena);
+  std::vector<Symbol*> symbols;
+  // More entries than linearMax, so lookups go through the hash index.
+  for (int i = 0; i < 40; i++) {
+    symbols.push_back(named(arena, "s" + std::to_string(i)));
+    table->set(arena, symbols.back()->name(), symbols.back());
+  }
+  ASSERT_EQ(table->size(), symbols.size());
+  for (size_t i = 0; i < symbols.size(); i++) {
+    EXPECT_EQ(table->keyAt(i), symbols[i]->name());
+    EXPECT_EQ(table->get(symbols[i]->name()), symbols[i]);
+  }
+  EXPECT_EQ(table->get("missing"), nullptr);
+
+  // Replacing keeps the position; erasing shifts later entries down and keeps lookups working.
+  Symbol* replacement = named(arena, "s3");
+  table->set(arena, "s3", replacement);
+  EXPECT_EQ(table->symbolAt(3), replacement);
+  table->erase("s1");
+  EXPECT_EQ(table->size(), symbols.size() - 1);
+  EXPECT_EQ(table->keyAt(1), "s2");
+  EXPECT_EQ(table->get("s1"), nullptr);
+  EXPECT_EQ(table->get("s39"), symbols[39]);
+}
+
+TEST(SymbolTable, StoresAProxyWhenTheKeyIsNotTheName) {
+  core::Arena arena;
+  SymbolTable* table = newSymbolTable(arena);
+  Symbol* symbol = named(arena, "original");
+  EXPECT_TRUE(table->addIfAbsent(arena, "alias", symbol));
+  EXPECT_FALSE(table->addIfAbsent(arena, "alias", named(arena, "other")));
+  EXPECT_EQ(table->keyAt(0), "alias");
+  EXPECT_EQ(table->symbolAt(0), symbol);
+  EXPECT_EQ(table->get("alias"), symbol);
+  EXPECT_EQ(table->get("original"), nullptr);
+}
+
+}  // namespace
+}  // namespace tspp::ast

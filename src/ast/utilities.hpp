@@ -3,11 +3,14 @@
 // Port of tsc/internal/ast/utilities.go. Functions arrive as the parser and later stages use them, in Go's order.
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
 #include "ast/kind.gen.hpp"
 #include "ast/modifierflags.gen.hpp"
+#include "ast/nodeflags.gen.hpp"
+#include "core/arena.hpp"
 #include "core/flags.hpp"
 #include "core/function_ref.hpp"
 
@@ -15,6 +18,8 @@ namespace tspp::ast {
 
 struct Node;
 struct SourceFile;
+struct Symbol;
+class SymbolTable;
 
 bool nodeIsMissing(const Node* node);
 bool nodeIsPresent(const Node* node);
@@ -125,5 +130,93 @@ bool isJsxOpeningLikeElement(const Node* node);
 int compareNodePositions(const Node* n1, const Node* n2);
 bool isKeyword(Kind token);
 bool tagNamesAreEquivalent(Node* lhs, Node* rhs);
+
+// Binder utilities (utilities.go, ast.go, symbol.go)
+uint64_t getNodeId(Node* node);
+uint64_t getSymbolId(Symbol* symbol);
+SymbolTable* getSymbolTable(SymbolTable*& data, core::Arena& arena);
+SymbolTable* getMembers(Symbol* symbol, core::Arena& arena);
+SymbolTable* getExports(Symbol* symbol, core::Arena& arena);
+SymbolTable* getLocals(Node* container, core::Arena& arena);
+bool isDestructuringAssignment(Node* node);
+bool isBindingPattern(const Node* node);
+bool isForInOrOfStatement(const Node* node);
+bool isAssignmentTarget(Node* node);
+Node* getAssignmentTarget(Node* node);
+bool isLogicalBinaryOperator(Kind token);
+bool isLogicalOrCoalescingBinaryOperator(Kind token);
+bool isLogicalOrCoalescingBinaryExpression(Node* expr);
+bool isLogicalOrCoalescingAssignmentExpression(Node* expr);
+bool isLogicalExpression(Node* node);
+bool isPropertyNameLiteral(const Node* node);
+bool isIdentifierName(Node* node);
+bool isPushOrUnshiftIdentifier(Node* node);
+bool isBooleanLiteral(const Node* node);
+bool isSignedNumericLiteral(Node* node);
+bool isOptionalChainRoot(Node* node);
+bool isOutermostOptionalChain(Node* node);
+bool isExpressionOfOptionalChainRoot(Node* node);
+bool isNullishCoalesce(Node* node);
+bool isFunctionLikeOrClassStaticBlockDeclaration(const Node* node);
+bool isClassLike(const Node* node);
+bool isClassElement(const Node* node);
+bool isMethodOrAccessor(const Node* node);
+bool isPrivateIdentifierClassElementDeclaration(Node* node);
+bool isObjectLiteralOrClassExpressionMethodOrAccessor(Node* node);
+bool isObjectLiteralMethod(Node* node);
+bool isAutoAccessorPropertyDeclaration(Node* node);
+bool isParameterPropertyDeclaration(Node* node, Node* parent);
+bool isDeclarationStatementKind(Kind kind);
+bool isDeclarationStatement(const Node* node);
+bool isBlockOrCatchScoped(Node* declaration);
+bool isCatchClauseVariableDeclarationOrBindingElement(Node* declaration);
+bool isPrologueDirective(Node* node);
+SourceFile* getSourceFileOfNode(Node* node);
+Node* findAncestor(Node* node, core::FunctionRef<bool(Node*)> callback);
+bool hasAccessorModifier(Node* node);
+bool hasStaticModifier(Node* node);
+bool isStatic(Node* node);
+bool isFunctionExpressionOrArrowFunction(const Node* node);
+Node* getRootDeclaration(Node* node);
+ModifierFlags getCombinedModifierFlags(Node* node);
+NodeFlags getCombinedNodeFlags(Node* node);
+Node* getNameOfDeclaration(Node* declaration);
+Node* getNonAssignedNameOfDeclaration(Node* declaration);
+Node* getAssignedName(Node* node);
+bool hasDynamicName(Node* declaration);
+bool isDynamicName(Node* name);
+bool isDottedName(Node* node);
+bool isAmbientModuleSymbolName(std::string_view s);
+std::optional<std::string_view> tryGetAmbientModuleNameFromSymbolName(std::string_view s);
+bool isExternalOrCommonJSModule(const SourceFile* file);
+bool isModuleAugmentationExternal(Node* node);
+Node* getContainingClass(Node* node);
+bool isPartOfTypeQuery(Node* node);
+bool isPartOfParameterDeclaration(Node* node);
+bool isInTopLevelContext(Node* node);
+Node* getThisContainer(Node* node, bool includeArrowFunctions, bool includeClassComputedPropertyName);
+Node* getImmediatelyInvokedFunctionExpression(Node* fn);
+bool isEnumConst(Node* node);
+bool expressionIsAlias(Node* node);
+bool isJsonSourceFile(const SourceFile* file);
+
+enum class ModuleInstanceState : int32_t {
+  Unknown,
+  NonInstantiated,
+  Instantiated,
+  ConstEnumOnly,
+};
+
+ModuleInstanceState getModuleInstanceState(Node* node);
+bool nodeHasName(Node* statement, Node* id);
+bool moduleExportNameIsDefault(Node* node);
+bool isVariableDeclarationInitializedToRequire(Node* node);
+bool isVariableDeclarationInitializedWithRequireHelper(Node* node, bool allowAccessedRequire);
+bool isExpandoInitializer(Node* declaration, Node* initializer);
+bool isImplicitlyExportedJSDocDeclaration(Node* node);
+bool isPotentiallyExecutableNode(Node* node);
+bool isAsyncFunction(Node* node);
+bool isLocalsContainer(Node* node);
+std::string_view symbolName(Symbol* symbol);
 
 }  // namespace tspp::ast

@@ -10,5 +10,6 @@ tspp_add_test(jsnum_test SOURCES jsnum/string_test.cpp jsnum/pseudobigint_test.c
 tspp_add_test(ast_test SOURCES ast/kind_test.cpp DEPS tspp_ast)
 tspp_add_test(diagnostics_test SOURCES diagnostics/format_test.cpp DEPS tspp_diagnostics)
 tspp_add_test(scanner_test SOURCES scanner/scanner_test.cpp DEPS tspp_scanner)
-tspp_add_test(ast_factory_test SOURCES ast/factory_test.cpp ast/visitor_test.cpp DEPS tspp_ast)
+tspp_add_test(ast_factory_test SOURCES ast/factory_test.cpp ast/visitor_test.cpp ast/symbol_test.cpp DEPS tspp_ast)
 tspp_add_test(parser_test SOURCES parser/parser_test.cpp DEPS tspp_parser)
+tspp_add_test(binder_test SOURCES binder/binder_test.cpp DEPS tspp_binder)
