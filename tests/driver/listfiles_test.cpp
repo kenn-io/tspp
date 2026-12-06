@@ -156,6 +156,19 @@ TEST_F(ListFilesTest, ReportsProgramDiagnostics) {
                          }));
 }
 
+// --explainFiles lists each file, relative to the current directory, with why it is in the program.
+TEST_F(ListFilesTest, ExplainsFiles) {
+  write("proj/tsconfig.json", R"({ "compilerOptions": { "noLib": true }, "files": ["a.ts"] })");
+  write("proj/a.ts", "import \"./b\";\n");
+  write("proj/b.ts", "export {};\n");
+  std::string output;
+  std::vector<std::string> diagnostics;
+  EXPECT_EQ(run({"-p", "tsconfig.json", "--listFilesOnly", "--explainFiles"}, output, diagnostics),
+            ExitStatus::Success);
+  EXPECT_TRUE(diagnostics.empty());
+  EXPECT_EQ(output, "b.ts\n   Imported via \"./b\" from file 'a.ts'\na.ts\n   Part of 'files' list in tsconfig.json\n");
+}
+
 // maxNodeModuleJsDepth is a Go int, so a depth beyond 32 bits still admits JavaScript from node_modules.
 TEST_F(ListFilesTest, KeepsMaxNodeModuleJsDepthWide) {
   write("proj/tsconfig.json",
