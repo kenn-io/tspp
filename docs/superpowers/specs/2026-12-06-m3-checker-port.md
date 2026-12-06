@@ -52,6 +52,11 @@ stop the whole conformance run.
 missing functions can be counted across the corpus. A test can only pass if no unported function ran, and the
 ratchet keeps passing tests passing.
 
+This has a one-time cost. Most of today's passing configurations expect no errors and pass only because nothing
+checks them. Once the harness runs the checker, every one of them that reaches an unported function fails. The
+ratchet list is reset at that point to the configurations the checker really passes, and it grows from there.
+The alternative, running the checker only on tests it can finish, would keep the list but hide what is unported.
+
 ## D5. Port in slices chosen by the runner, in Go file order
 
 Functions keep Go's file and order (`checker.go` split into numbered parts). Which functions to port next comes from
