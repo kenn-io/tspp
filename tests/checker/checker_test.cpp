@@ -971,5 +971,19 @@ TEST(Checker, ChecksConstructorsSuperAndAccessors) {
       }));
 }
 
+TEST(Checker, ChecksThisInUnreachableConstructorParameterInitializer) {
+  // `this` in the unreachable right operand of a constructor parameter initializer is post-super for the
+  // before-super check, as in tsgo, which reports nothing here.
+  TestConfiguration cfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class A {}\n"
+                               "class B extends A { constructor(x = false && this) { super(); } }\n"
+                               "new B(false);\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
+}
+
 }  // namespace
 }  // namespace tspp::checker
