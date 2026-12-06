@@ -28,8 +28,20 @@ std::string versionBanner() {
          ", microsoft/TypeScript@" + std::string(kTypeScriptCommit.substr(0, 10)) + ")\n";
 }
 
+// diagnosticwriter.flattenDiagnosticMessageChain: each message of the chain on its own line, indented two spaces
+// per level.
+void writeMessageChain(std::string& out, const tspp::ast::Diagnostic& chain, int level) {
+  out += "\n";
+  out.append(static_cast<size_t>(2 * level), ' ');
+  out += chain.toString();
+  for (const tspp::ast::DiagnosticPtr& child : chain.messageChain()) {
+    writeMessageChain(out, *child, level + 1);
+  }
+}
+
 // diagnosticwriter.WriteFormatDiagnostic (tsc's output without --pretty): "<file>(<line>,<column>): " for a
-// diagnostic in a file, then "<category> TS<code>: <message>". Columns count UTF-16 code units, as tsc's do.
+// diagnostic in a file, then "<category> TS<code>: <message>" and its message chain. Columns count UTF-16 code
+// units, as tsc's do.
 std::string formatDiagnostic(const tspp::ast::Diagnostic& diagnostic, const tspp::tspath::RootedDirectoryPath& cwd,
                              tspp::tspath::CaseSensitivity caseSensitivity) {
   std::string out;
@@ -48,7 +60,11 @@ std::string formatDiagnostic(const tspp::ast::Diagnostic& diagnostic, const tspp
            std::to_string(line + 1) + "," + std::to_string(character + 1) + "): ";
   }
   out += std::string(tspp::diagnostics::categoryName(diagnostic.category())) + " TS" +
-         std::to_string(diagnostic.code()) + ": " + diagnostic.toString() + "\n";
+         std::to_string(diagnostic.code()) + ": " + diagnostic.toString();
+  for (const tspp::ast::DiagnosticPtr& chain : diagnostic.messageChain()) {
+    writeMessageChain(out, *chain, 1);
+  }
+  out += "\n";
   return out;
 }
 

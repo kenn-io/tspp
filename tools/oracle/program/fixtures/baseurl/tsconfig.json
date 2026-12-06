@@ -1,0 +1,1 @@
+{ "compilerOptions": { "baseUrl": "./src/lib", "noEmit": true } }

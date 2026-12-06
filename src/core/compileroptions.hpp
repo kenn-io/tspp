@@ -3,6 +3,9 @@
 // Port of tsc/internal/core/compileroptions.go: CompilerOptions' methods, as free functions taking the options (the
 // struct itself is generated in options.gen.hpp). The functions ported so far.
 
+#include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,6 +23,7 @@ bool getAllowImportingTsExtensions(const CompilerOptions& options);
 bool getResolveJsonModule(const CompilerOptions& options);
 bool shouldPreserveConstEnums(const CompilerOptions& options);
 bool getAllowJS(const CompilerOptions& options);
+bool getStrictOptionValue(const CompilerOptions& options, Tristate value);
 // Go GetEffectiveTypeRoots: the type roots and whether they came from the typeRoots option.
 std::pair<std::vector<tspath::RootedDirectoryPath>, bool> getEffectiveTypeRoots(
     const CompilerOptions& options, const tspath::RootedDirectoryPath& currentDirectory);
@@ -38,6 +42,15 @@ using ResolutionMode = ModuleKind;
 inline constexpr ResolutionMode resolutionModeNone = ModuleKind::None;
 inline constexpr ResolutionMode resolutionModeCommonJS = ModuleKind::CommonJS;
 inline constexpr ResolutionMode resolutionModeESM = ModuleKind::ESNext;
+
+// Go's String methods: ModuleKind's and ScriptTarget's from stringer (the constant names), ModuleResolutionKind's and
+// JsxEmit's from options_generated.go (which panic on the zero value; these stop with core::fatal).
+std::string toString(ModuleKind value);
+std::string toString(ScriptTarget value);
+std::string_view toString(ModuleResolutionKind value);
+std::string_view toString(JsxEmit value);
+// Go ModuleKindToModuleResolutionKind.
+std::optional<ModuleResolutionKind> moduleKindToModuleResolutionKind(ModuleKind kind);
 
 // Go ModuleKind.IsNonNodeESM.
 bool isNonNodeESM(ModuleKind moduleKind);

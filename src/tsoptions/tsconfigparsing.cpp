@@ -1489,52 +1489,33 @@ bool invalidDotDotAfterRecursiveWildcard(std::string_view s) {
   return lastDotIndex > wildcardIndex;
 }
 
-ast::Node* getTsConfigObjectLiteralExpression(ast::SourceFile* tsConfigSourceFile) {
-  if (tsConfigSourceFile != nullptr && tsConfigSourceFile->statements != nullptr &&
-      !tsConfigSourceFile->statements->nodes.empty()) {
-    ast::Node* expression = tsConfigSourceFile->statements->nodes[0]->expression();
-    if (ast::isObjectLiteralExpression(expression)) {
-      return expression;
-    }
-  }
-  return nullptr;
-}
-
-// Go ForEachPropertyAssignment with ForEachTsConfigPropArray's source file lookup.
-template <class F>
-ast::Node* forEachTsConfigPropArray(ast::SourceFile* tsConfigSourceFile, std::string_view propKey, F&& callback) {
-  if (tsConfigSourceFile == nullptr) {
-    return nullptr;
-  }
-  ast::Node* objectLiteral = getTsConfigObjectLiteralExpression(tsConfigSourceFile);
-  if (objectLiteral == nullptr) {
-    return nullptr;
-  }
-  for (ast::Node* property : objectLiteral->asObjectLiteralExpression()->properties->nodes) {
-    if (!ast::isPropertyAssignment(property)) {
-      continue;
-    }
-    if (std::string propName; ast::tryGetTextOfPropertyName(property->name(), propName) && propName == propKey) {
-      return callback(property);
-    }
-  }
-  return nullptr;
-}
+}  // namespace
 
 ast::Node* getTsConfigPropArrayElementValue(ast::SourceFile* tsConfigSourceFile, std::string_view propKey,
                                             std::string_view elementValue) {
-  return forEachTsConfigPropArray(tsConfigSourceFile, propKey, [&](ast::Node* property) -> ast::Node* {
-    ast::Node* initializer = propertyInitializer(property);
+  return forEachTsConfigPropArray(tsConfigSourceFile, propKey,
+                                  getCallbackForFindingPropertyAssignmentByValue(std::string(elementValue)));
+}
+
+DiagnosticPtr createDiagnosticAtReferenceSyntax(const ParsedCommandLine& config, size_t index,
+                                                const diagnostics::Message& message, std::vector<std::string> args) {
+  if (config.configFile == nullptr) {
+    return nullptr;
+  }
+  return forEachTsConfigPropArray(config.configFile->sourceFile.get(), "references", [&](ast::Node* property) {
+    ast::Node* initializer = property->asPropertyAssignment()->initializer;
     if (ast::isArrayLiteralExpression(initializer)) {
-      for (ast::Node* element : initializer->elements()) {
-        if (ast::isStringLiteral(element) && element->text() == elementValue) {
-          return element;
-        }
+      std::span<ast::Node* const> value = initializer->elements();
+      if (value.size() > index) {
+        return createDiagnosticForNodeInSourceFile(config.configFile->sourceFile.get(), value[index], message,
+                                                   std::move(args));
       }
     }
-    return nullptr;
+    return DiagnosticPtr();
   });
 }
+
+namespace {
 
 DiagnosticPtr createDiagnosticForSpec(ast::SourceFile* jsonSourceFile, std::string_view specKey,
                                       const diagnostics::Message& message, const std::string& spec) {
@@ -1573,6 +1554,30 @@ DiagnosticPtr createDiagnosticAtProjectReferenceProperty(const TsConfigSourceFil
   return createDiagnosticForNodeInSourceFileOrCompilerDiagnostic(tsconfigToSourceFile(sourceFile), node, message,
                                                                  std::move(args));
 }
+
+}  // namespace
+
+std::function<ast::Node*(ast::Node*)> getCallbackForFindingPropertyAssignmentByValue(std::string value) {
+  return [value = std::move(value)](ast::Node* property) -> ast::Node* {
+    ast::Node* initializer = property->asPropertyAssignment()->initializer;
+    if (ast::isArrayLiteralExpression(initializer)) {
+      for (ast::Node* element : initializer->elements()) {
+        if (ast::isStringLiteral(element) && element->text() == value) {
+          return element;
+        }
+      }
+    }
+    return nullptr;
+  };
+}
+
+ast::Node* getOptionsSyntaxByArrayElementValue(ast::Node* objectLiteral, std::string_view propKey,
+                                               std::string_view elementValue) {
+  return forEachPropertyAssignment(objectLiteral, propKey,
+                                   getCallbackForFindingPropertyAssignmentByValue(std::string(elementValue)));
+}
+
+namespace {
 
 // getContentMapperSyntax returns the tsconfig JSON node to attribute a diagnostic about the content mapper at index to:
 // the value of subKey within that mapper's object (when subKey is non-empty), falling back to the mapper element, then

@@ -60,7 +60,7 @@ class ListFilesTest : public ::testing::Test {
 TEST_F(ListFilesTest, ReferencesImportsAndPackages) {
   write("proj/tsconfig.json",
         R"({ "compilerOptions": { "module": "nodenext", "lib": ["es2020"], "types": ["foo"], "allowJs": true,
-             "jsx": "react-jsx" }, "include": ["src"] })");
+             "jsx": "react-jsx", "noEmit": true }, "include": ["src"] })");
   write("proj/src/index.ts",
         "/// <reference path=\"./ref.d.ts\" />\n/// <reference types=\"foo\" />\n/// <reference lib=\"es2017.string\" "
         "/>\nimport { u } from \"./util.js\";\nimport type { P } from \"pkg\";\nimport cjs = require(\"cjs\");\nexport "
@@ -132,6 +132,41 @@ TEST_F(ListFilesTest, QuietReportsNoDiagnostics) {
             ExitStatus::DiagnosticsPresentOutputsSkipped);
   EXPECT_TRUE(diagnostics.empty());
   EXPECT_EQ(output, (root_ / "proj/a.ts").string() + "\n");
+}
+
+// The program's option and file-inclusion diagnostics, in the order tsc reports them (tsgo's output for the same
+// project; the oracle also compares their message chains and related information).
+TEST_F(ListFilesTest, ReportsProgramDiagnostics) {
+  write("proj/tsconfig.json",
+        R"({ "compilerOptions": { "rootDir": "src", "outDir": "out", "composite": true, "lib": ["es5"],
+             "jsxFactory": "1bad" }, "files": ["src/a.ts", "other/b.ts", "missing.ts"] })");
+  write("proj/src/a.ts", "import { c } from \"../other/c\"; export const a = c;\n");
+  write("proj/other/b.ts", "export const b = 1;\n");
+  write("proj/other/c.ts", "export const c = 1;\n");
+  std::string output;
+  std::vector<std::string> diagnostics;
+  EXPECT_EQ(run({"-p", "tsconfig.json", "--listFilesOnly"}, output, diagnostics),
+            ExitStatus::DiagnosticsPresentOutputsSkipped);
+  std::string proj = (root_ / "proj").string();
+  EXPECT_EQ(diagnostics, (std::vector<std::string>{
+                             "6053 File '" + proj + "/missing.ts' not found.",
+                             "6059 File '" + proj + "/other/b.ts' is not under 'rootDir' '" + proj +
+                                 "/src'. 'rootDir' is expected to contain all source files.",
+                             "5067 Invalid value for 'jsxFactory'. '1bad' is not a valid identifier or qualified-name.",
+                         }));
+}
+
+// --explainFiles lists each file, relative to the current directory, with why it is in the program.
+TEST_F(ListFilesTest, ExplainsFiles) {
+  write("proj/tsconfig.json", R"({ "compilerOptions": { "noLib": true }, "files": ["a.ts"] })");
+  write("proj/a.ts", "import \"./b\";\n");
+  write("proj/b.ts", "export {};\n");
+  std::string output;
+  std::vector<std::string> diagnostics;
+  EXPECT_EQ(run({"-p", "tsconfig.json", "--listFilesOnly", "--explainFiles"}, output, diagnostics),
+            ExitStatus::Success);
+  EXPECT_TRUE(diagnostics.empty());
+  EXPECT_EQ(output, "b.ts\n   Imported via \"./b\" from file 'a.ts'\na.ts\n   Part of 'files' list in tsconfig.json\n");
 }
 
 // maxNodeModuleJsDepth is a Go int, so a depth beyond 32 bits still admits JavaScript from node_modules.

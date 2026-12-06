@@ -565,29 +565,6 @@ std::pair<ResolvedModulePtr, std::vector<DiagAndArgs>> DefaultResolver::resolveM
                             redirectedReference);
 }
 
-namespace {
-
-// Go ModuleResolutionKind.String (options_generated.go).
-std::string_view moduleResolutionKindString(core::ModuleResolutionKind kind) {
-  switch (kind) {
-    case core::ModuleResolutionKind::Unknown:
-      break;
-    case core::ModuleResolutionKind::Classic:
-      return "Classic";
-    case core::ModuleResolutionKind::Node10:
-      return "Node10";
-    case core::ModuleResolutionKind::Node16:
-      return "Node16";
-    case core::ModuleResolutionKind::NodeNext:
-      return "NodeNext";
-    case core::ModuleResolutionKind::Bundler:
-      return "Bundler";
-  }
-  core::fatal("should not use zero value of ModuleResolutionKind");
-}
-
-}  // namespace
-
 std::pair<ResolvedModulePtr, std::vector<DiagAndArgs>> DefaultResolver::resolveModuleName_(
     const std::string& moduleName, const tspath::RootedPath& containingFile,
     const tspath::RootedDirectoryPath& containingDirectory, core::ModuleKind resolutionMode,
@@ -618,12 +595,12 @@ std::pair<ResolvedModulePtr, std::vector<DiagAndArgs>> DefaultResolver::resolveM
   if (compilerOptions->moduleResolution != moduleResolution) {
     if (traceBuilder != nullptr) {
       traceBuilder->write(diagnostics::Module_resolution_kind_is_not_specified_using_0,
-                          {std::string(moduleResolutionKindString(moduleResolution))});
+                          {std::string(core::toString(moduleResolution))});
     }
   } else {
     if (traceBuilder != nullptr) {
       traceBuilder->write(diagnostics::Explicitly_specified_module_resolution_kind_Colon_0,
-                          {std::string(moduleResolutionKindString(moduleResolution))});
+                          {std::string(core::toString(moduleResolution))});
     }
   }
 

@@ -8,6 +8,7 @@
 // they are held by shared_ptr here.
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -19,8 +20,8 @@
 #include <utility>
 #include <vector>
 
+#include "ast/ast.hpp"
 #include "ast/diagnostic.hpp"
-#include "ast/sourcefile.hpp"
 #include "contentmapper/contentmapper.hpp"
 #include "core/options.gen.hpp"
 #include "core/projectreference.hpp"
@@ -273,6 +274,57 @@ const diagnostics::Message* extraKeyDiagnostics(std::string_view s);
 const diagnostics::Message* extraKeyDidYouMeanDiagnostics(std::string_view s);
 
 // tsconfigparsing.go
+
+class ParsedCommandLine;
+
+inline ast::Node* getTsConfigObjectLiteralExpression(ast::SourceFile* tsConfigSourceFile) {
+  if (tsConfigSourceFile != nullptr && tsConfigSourceFile->statements != nullptr &&
+      !tsConfigSourceFile->statements->nodes.empty()) {
+    ast::Node* expression = tsConfigSourceFile->statements->nodes[0]->expression();
+    if (expression != nullptr && expression->kind == ast::Kind::ObjectLiteralExpression) {
+      return expression;
+    }
+  }
+  return nullptr;
+}
+
+// Go ForEachPropertyAssignment: callback's result for the first property assignment of objectLiteral named key (or
+// key2, when given), else a null result.
+template <class F>
+auto forEachPropertyAssignment(ast::Node* objectLiteral, std::string_view key, F&& callback,
+                               std::optional<std::string_view> key2 = std::nullopt) -> decltype(callback(nullptr)) {
+  if (objectLiteral != nullptr) {
+    for (ast::Node* property : objectLiteral->asObjectLiteralExpression()->properties->nodes) {
+      if (property->kind != ast::Kind::PropertyAssignment) {
+        continue;
+      }
+      if (std::string propName; ast::tryGetTextOfPropertyName(property->name(), propName) &&
+                                (propName == key || (key2.has_value() && *key2 == propName))) {
+        return callback(property);
+      }
+    }
+  }
+  return {};
+}
+
+template <class F>
+auto forEachTsConfigPropArray(ast::SourceFile* tsConfigSourceFile, std::string_view propKey, F&& callback)
+    -> decltype(callback(nullptr)) {
+  if (tsConfigSourceFile != nullptr) {
+    return forEachPropertyAssignment(getTsConfigObjectLiteralExpression(tsConfigSourceFile), propKey,
+                                     std::forward<F>(callback));
+  }
+  return {};
+}
+
+ast::Node* getTsConfigPropArrayElementValue(ast::SourceFile* tsConfigSourceFile, std::string_view propKey,
+                                            std::string_view elementValue);
+DiagnosticPtr createDiagnosticAtReferenceSyntax(const ParsedCommandLine& config, size_t index,
+                                                const diagnostics::Message& message, std::vector<std::string> args);
+std::function<ast::Node*(ast::Node*)> getCallbackForFindingPropertyAssignmentByValue(std::string value);
+ast::Node* getOptionsSyntaxByArrayElementValue(ast::Node* objectLiteral, std::string_view propKey,
+                                               std::string_view elementValue);
+
 const tspath::ExtensionGroups& getSupportedExtensions(const core::CompilerOptions& compilerOptions);
 const tspath::ExtensionGroups& getSupportedExtensionsWithJsonIfResolveJsonModule(
     const core::CompilerOptions* compilerOptions, const tspath::ExtensionGroups& supportedExtensions);
@@ -454,6 +506,11 @@ class ParsedCommandLine final : public module::ResolvedProjectReference, public 
   const tspath::RootedDirectoryPath& baseDirectory() const { return baseDirectory_; }
   tspath::CaseSensitivity caseSensitivity() const override { return caseSensitivity_; }
   std::string rootFileNameForDiagnostic(size_t index) const;
+  tspath::RootedFilePath getBuildInfoFileName() const;
+  // Go GetMatchedFileSpec: the "files" entry naming fileName, or empty.
+  std::string getMatchedFileSpec(const tspath::RootedFilePath& fileName) const;
+  // Go GetMatchedIncludeSpec: the "include" pattern matching fileName (or empty), and whether it is the default one.
+  std::pair<std::string, bool> getMatchedIncludeSpec(const tspath::RootedFilePath& fileName) const;
   const std::vector<tspath::RootedFilePath>& resolvedProjectReferencePaths();
 
  private:

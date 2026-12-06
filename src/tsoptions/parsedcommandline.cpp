@@ -2,6 +2,7 @@
 
 #include "core/tristate.hpp"
 #include "tsoptions/tsoptions.hpp"
+#include "vfs/vfsmatch/vfsmatch.hpp"
 
 namespace tspp::tsoptions {
 
@@ -95,6 +96,36 @@ const std::vector<tspath::RootedFilePath>& ParsedCommandLine::resolvedProjectRef
     }
   });
   return resolvedProjectReferencePaths_;
+}
+
+tspath::RootedFilePath ParsedCommandLine::getBuildInfoFileName() const {
+  return outputpaths::getBuildInfoFileName(*compilerOptions(), caseSensitivity_);
+}
+
+std::string ParsedCommandLine::getMatchedFileSpec(const tspath::RootedFilePath& fileName) const {
+  const ConfigFileSpecs* specs = getConfigFileSpecs();
+  auto it = specs->fileSpecByPath.find(caseSensitivity_.pathKey(fileName.asPath()));
+  return it == specs->fileSpecByPath.end() ? std::string() : it->second.asString();
+}
+
+std::pair<std::string, bool> ParsedCommandLine::getMatchedIncludeSpec(const tspath::RootedFilePath& fileName) const {
+  const ConfigFileSpecs* specs = getConfigFileSpecs();
+  if (specs->validatedIncludeSpecs.empty()) {
+    return {"", false};
+  }
+  if (specs->isDefaultIncludeSpec) {
+    return {specs->validatedIncludeSpecs[0].asString(), true};
+  }
+  // Go configFileSpecs.getMatchedIncludeSpec.
+  for (size_t index = 0; index < specs->validatedIncludeSpecs.size(); ++index) {
+    std::vector<std::string> spec = {specs->validatedIncludeSpecs[index].asString()};
+    std::unique_ptr<vfs::vfsmatch::SpecMatcher> includeMatcher =
+        vfs::vfsmatch::newSpecMatcher(spec, baseDirectory_, vfs::vfsmatch::Usage::Files, caseSensitivity_);
+    if (includeMatcher != nullptr && includeMatcher->matchFileName(fileName)) {
+      return {specs->validatedIncludeSpecsBeforeSubstitution[index].asString(), false};
+    }
+  }
+  return {"", false};
 }
 
 }  // namespace tspp::tsoptions

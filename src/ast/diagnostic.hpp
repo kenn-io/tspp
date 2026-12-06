@@ -6,8 +6,11 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "core/text.hpp"
@@ -76,6 +79,35 @@ DiagnosticPtr newDiagnostic(SourceFile* file, core::TextRange loc, const diagnos
 
 // Go NewCompilerDiagnostic: a diagnostic with no file or location.
 DiagnosticPtr newCompilerDiagnostic(const diagnostics::Message& message, std::vector<std::string> args = {});
+
+// Go DiagnosticsCollection: diagnostics deduplicated by equality, kept per file, each list sorted when read.
+// Thread-safe.
+class DiagnosticsCollection {
+ public:
+  DiagnosticPtr add(DiagnosticPtr diagnostic);
+  std::vector<DiagnosticPtr> getGlobalDiagnostics();
+  std::vector<DiagnosticPtr> getDiagnosticsForFile(const SourceFile* file);
+
+ private:
+  struct LocationKey {
+    std::string path;
+    int32_t pos;
+    int32_t end;
+    int32_t code;
+    friend bool operator==(const LocationKey&, const LocationKey&) = default;
+  };
+  struct LocationKeyHash {
+    size_t operator()(const LocationKey& key) const noexcept;
+  };
+
+  std::mutex mu_;
+  std::unordered_map<std::string, std::vector<DiagnosticPtr>> fileDiagnostics_;
+  std::unordered_set<std::string> fileDiagnosticsSorted_;
+  std::vector<DiagnosticPtr> nonFileDiagnostics_;
+  bool nonFileDiagnosticsSorted_ = false;
+  std::unordered_map<LocationKey, DiagnosticPtr, LocationKeyHash> diagnosticIndex_;
+  std::unordered_map<LocationKey, std::vector<DiagnosticPtr>, LocationKeyHash> diagnosticCollisions_;
+};
 
 bool equalDiagnostics(const Diagnostic& d1, const Diagnostic& d2);
 bool equalDiagnosticsNoRelatedInfo(const Diagnostic& d1, const Diagnostic& d2);

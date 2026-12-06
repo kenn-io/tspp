@@ -1,5 +1,5 @@
 // Port of tsc/internal/compiler/projectreferencefilemapper.go, without the language service's use of project
-// reference sources (useSourceOfProjectReference) and the range helpers the program's diagnostics use.
+// reference sources (useSourceOfProjectReference).
 
 #include "compiler/loader.hpp"
 #include "core/assert.hpp"
@@ -69,6 +69,54 @@ std::pair<tsoptions::ParsedCommandLine*, tspath::RootedFilePath> ProjectReferenc
     return {(*realpathDts)->resolved, (*realpathDts)->source};
   }
   return {nullptr, fileName};
+}
+
+const std::shared_ptr<core::CompilerOptions>& ProjectReferenceFileMapper::getCompilerOptionsForFile(
+    const tspath::RootedFilePath& fileName, const tspath::PathKey& path) const {
+  return module::getCompilerOptionsWithRedirect(config->compilerOptions(),
+                                                getRedirectForResolution(fileName, path).first);
+}
+
+bool ProjectReferenceFileMapper::rangeResolvedProjectReference(const RangeCallback& f) const {
+  if (config->projectReferences().empty()) {
+    return false;
+  }
+  std::unordered_set<tspath::PathKey> seenRef;
+  tspath::PathKey root = rootConfigPath();
+  seenRef.insert(root);
+  auto it = referencesInConfigFile.find(root);
+  std::span<const tspath::PathKey> refs;
+  if (it != referencesInConfigFile.end()) {
+    refs = it->second;
+  }
+  return rangeResolvedReferenceWorker(refs, f, config.get(), seenRef);
+}
+
+bool ProjectReferenceFileMapper::rangeResolvedReferenceWorker(std::span<const tspath::PathKey> references,
+                                                              const RangeCallback& f,
+                                                              tsoptions::ParsedCommandLine* parent,
+                                                              std::unordered_set<tspath::PathKey>& seenRef) const {
+  for (size_t index = 0; index < references.size(); ++index) {
+    const tspath::PathKey& path = references[index];
+    if (!seenRef.insert(path).second) {
+      continue;
+    }
+    auto configIt = configToProjectReference.find(path);
+    tsoptions::ParsedCommandLine* refConfig =
+        configIt == configToProjectReference.end() ? nullptr : configIt->second.get();
+    if (!f(path, refConfig, parent, index)) {
+      return false;
+    }
+    auto refs = referencesInConfigFile.find(path);
+    std::span<const tspath::PathKey> childRefs;
+    if (refs != referencesInConfigFile.end()) {
+      childRefs = refs->second;
+    }
+    if (!rangeResolvedReferenceWorker(childRefs, f, refConfig, seenRef)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 std::pair<tspath::RootedFilePath, tspath::PathKey> ProjectReferenceFileMapperBuilder::getParseFileRedirect(

@@ -736,6 +736,20 @@ std::vector<std::string> getPathComponentsRelativeTo(std::vector<std::string> fr
   return result;
 }
 
+std::string getRelativePathFromDirectory(std::string_view fromDirectory, std::string_view to,
+                                         CaseSensitivity caseSensitivity) {
+  TSPP_ASSERT((getRootLength(fromDirectory) > 0) == (getRootLength(to) > 0),
+              "paths must either both be absolute or both be relative");
+  std::vector<std::string> pathComponents =
+      getPathComponentsRelativeTo(reducePathComponents(getPathComponents(fromDirectory)),
+                                  reducePathComponents(getPathComponents(to)), caseSensitivity);
+  return getPathFromPathComponents(pathComponents);
+}
+
+std::string getRelativePathFromFile(std::string_view from, std::string_view to, CaseSensitivity caseSensitivity) {
+  return ensurePathIsNonModuleName(getRelativePathFromDirectory(getDirectoryPath(from), to, caseSensitivity));
+}
+
 std::string convertToRelativePath(std::string_view absoluteOrRelativePath, const RootedDirectoryPath& currentDirectory,
                                   const CaseSensitivity& caseSensitivity) {
   if (!isRootedDiskPath(absoluteOrRelativePath)) {

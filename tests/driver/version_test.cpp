@@ -45,4 +45,25 @@ TEST(Driver, VersionFalseStillShowsTheConfig) {
   std::filesystem::remove_all(root);
 }
 
+// Diagnostics print with their message chains, as tsc prints them without --pretty.
+TEST(Driver, ListFilesOnlyPrintsMessageChains) {
+  std::string pattern = ::testing::TempDir() + "tspp-chain-XXXXXX";
+  ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
+  std::filesystem::path root = pattern;
+  std::ofstream(root / "tsconfig.json") << R"({ "compilerOptions": { "noLib": true, "baseUrl": "." },
+    "files": ["a.ts", "missing.ts"] })";
+  std::ofstream(root / "a.ts") << "";
+  int status = -1;
+  std::string output = runAndCapture(
+      "cd " + root.string() + " && " + std::string(TSPP_BINARY) + " -p tsconfig.json --listFilesOnly", &status);
+  EXPECT_EQ(status, 1);
+  EXPECT_EQ(output,
+            "error TS6053: File '" + root.string() +
+                "/missing.ts' not found.\n  The file is in the program because:\n    Part of 'files' list in "
+                "tsconfig.json\ntsconfig.json(1,39): error TS5102: Option 'baseUrl' has been removed. Please remove "
+                "it from your configuration.\n  Use '\"paths\": {\"*\": [\"./*\"]}' instead.\n" +
+                root.string() + "/a.ts\n");
+  std::filesystem::remove_all(root);
+}
+
 }  // namespace

@@ -3,6 +3,7 @@
 #include "core/compileroptions.hpp"
 
 #include <algorithm>
+#include <array>
 
 #include "core/assert.hpp"
 #include "core/tristate.hpp"
@@ -105,6 +106,13 @@ bool getAllowJS(const CompilerOptions& options) {
   return options.checkJs == Tristate::True;
 }
 
+bool getStrictOptionValue(const CompilerOptions& options, Tristate value) {
+  if (value != Tristate::Unknown) {
+    return value == Tristate::True;
+  }
+  return options.strict != Tristate::False;
+}
+
 std::pair<std::vector<tspath::RootedDirectoryPath>, bool> getEffectiveTypeRoots(
     const CompilerOptions& options, const tspath::RootedDirectoryPath& currentDirectory) {
   if (!options.typeRoots.isNil()) {
@@ -167,6 +175,103 @@ tspath::RootedDirectoryPath getPathsBasePath(const CompilerOptions& options,
 
 bool isNonNodeESM(ModuleKind moduleKind) {
   return moduleKind >= ModuleKind::ES2015 && moduleKind <= ModuleKind::ESNext;
+}
+
+std::string toString(ModuleKind value) {
+  switch (value) {
+    case ModuleKind::None:
+      return "None";
+    case ModuleKind::CommonJS:
+      return "CommonJS";
+    case ModuleKind::AMD:
+      return "AMD";
+    case ModuleKind::UMD:
+      return "UMD";
+    case ModuleKind::System:
+      return "System";
+    case ModuleKind::ES2015:
+      return "ES2015";
+    case ModuleKind::ES2020:
+      return "ES2020";
+    case ModuleKind::ES2022:
+      return "ES2022";
+    case ModuleKind::ESNext:
+      return "ESNext";
+    case ModuleKind::Node16:
+      return "Node16";
+    case ModuleKind::Node18:
+      return "Node18";
+    case ModuleKind::Node20:
+      return "Node20";
+    case ModuleKind::NodeNext:
+      return "NodeNext";
+    case ModuleKind::Preserve:
+      return "Preserve";
+  }
+  return "ModuleKind(" + std::to_string(static_cast<int32_t>(value)) + ")";
+}
+
+std::string toString(ScriptTarget value) {
+  static constexpr std::array<std::string_view, 14> names{"None",   "ES5",    "ES2015", "ES2016", "ES2017",
+                                                          "ES2018", "ES2019", "ES2020", "ES2021", "ES2022",
+                                                          "ES2023", "ES2024", "ES2025", "ES2026"};
+  auto i = static_cast<int32_t>(value);
+  if (i >= 0 && i < static_cast<int32_t>(names.size())) {
+    return std::string(names[static_cast<size_t>(i)]);
+  }
+  if (value == ScriptTarget::ESNext) {
+    return "ESNext";
+  }
+  if (value == ScriptTarget::JSON) {
+    return "JSON";
+  }
+  return "ScriptTarget(" + std::to_string(i) + ")";
+}
+
+std::string_view toString(ModuleResolutionKind value) {
+  switch (value) {
+    case ModuleResolutionKind::Unknown:
+      break;
+    case ModuleResolutionKind::Classic:
+      return "Classic";
+    case ModuleResolutionKind::Node10:
+      return "Node10";
+    case ModuleResolutionKind::Node16:
+      return "Node16";
+    case ModuleResolutionKind::NodeNext:
+      return "NodeNext";
+    case ModuleResolutionKind::Bundler:
+      return "Bundler";
+  }
+  fatal("should not use zero value of ModuleResolutionKind");
+}
+
+std::string_view toString(JsxEmit value) {
+  switch (value) {
+    case JsxEmit::None:
+      break;
+    case JsxEmit::Preserve:
+      return "preserve";
+    case JsxEmit::React:
+      return "react";
+    case JsxEmit::ReactNative:
+      return "react-native";
+    case JsxEmit::ReactJSX:
+      return "react-jsx";
+    case JsxEmit::ReactJSXDev:
+      return "react-jsxdev";
+  }
+  fatal("should not use zero value of JsxEmit");
+}
+
+std::optional<ModuleResolutionKind> moduleKindToModuleResolutionKind(ModuleKind kind) {
+  if (kind == ModuleKind::Node16) {
+    return ModuleResolutionKind::Node16;
+  }
+  if (kind == ModuleKind::NodeNext) {
+    return ModuleResolutionKind::NodeNext;
+  }
+  return std::nullopt;
 }
 
 }  // namespace tspp::core

@@ -208,4 +208,76 @@ int compareDiagnostics(const Diagnostic& d1, const Diagnostic& d2) {
   return compareRelatedInfo(d1.relatedInformation(), d2.relatedInformation());
 }
 
+namespace {
+
+std::string pathKeyOf(const Diagnostic& diagnostic) {
+  if (diagnostic.file() != nullptr) {
+    return diagnostic.file()->parseOptions.pathKey.asString();
+  }
+  return "";
+}
+
+void sortDiagnostics(std::vector<DiagnosticPtr>& diagnostics) {
+  std::stable_sort(diagnostics.begin(), diagnostics.end(),
+                   [](const DiagnosticPtr& a, const DiagnosticPtr& b) { return compareDiagnostics(*a, *b) < 0; });
+}
+
+}  // namespace
+
+size_t DiagnosticsCollection::LocationKeyHash::operator()(const LocationKey& key) const noexcept {
+  size_t h = std::hash<std::string>{}(key.path);
+  for (int32_t v : {key.pos, key.end, key.code}) {
+    h ^= std::hash<int32_t>{}(v) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+  }
+  return h;
+}
+
+DiagnosticPtr DiagnosticsCollection::add(DiagnosticPtr diagnostic) {
+  std::lock_guard lock(mu_);
+  LocationKey key{pathKeyOf(*diagnostic), diagnostic->pos(), diagnostic->end(), diagnostic->code()};
+  if (auto existing = diagnosticIndex_.find(key); existing != diagnosticIndex_.end()) {
+    if (equalDiagnostics(*existing->second, *diagnostic)) {
+      return existing->second;
+    }
+    if (auto collisions = diagnosticCollisions_.find(key); collisions != diagnosticCollisions_.end()) {
+      for (const DiagnosticPtr& collision : collisions->second) {
+        if (equalDiagnostics(*collision, *diagnostic)) {
+          return collision;
+        }
+      }
+    }
+    diagnosticCollisions_[key].push_back(diagnostic);
+  } else {
+    diagnosticIndex_.emplace(key, diagnostic);
+  }
+  if (diagnostic->file() != nullptr) {
+    fileDiagnostics_[key.path].push_back(diagnostic);
+    fileDiagnosticsSorted_.erase(key.path);
+  } else {
+    nonFileDiagnostics_.push_back(diagnostic);
+    nonFileDiagnosticsSorted_ = false;
+  }
+  return diagnostic;
+}
+
+std::vector<DiagnosticPtr> DiagnosticsCollection::getGlobalDiagnostics() {
+  std::lock_guard lock(mu_);
+  if (!nonFileDiagnosticsSorted_) {
+    sortDiagnostics(nonFileDiagnostics_);
+    nonFileDiagnosticsSorted_ = true;
+  }
+  return nonFileDiagnostics_;
+}
+
+std::vector<DiagnosticPtr> DiagnosticsCollection::getDiagnosticsForFile(const SourceFile* file) {
+  std::lock_guard lock(mu_);
+  const std::string& path = file->parseOptions.pathKey.asString();
+  std::vector<DiagnosticPtr>& diagnostics = fileDiagnostics_[path];
+  if (!fileDiagnosticsSorted_.contains(path)) {
+    sortDiagnostics(diagnostics);
+    fileDiagnosticsSorted_.insert(path);
+  }
+  return diagnostics;
+}
+
 }  // namespace tspp::ast

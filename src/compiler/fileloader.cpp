@@ -357,8 +357,6 @@ std::optional<module::PackageId> packageIdRef(const module::PackageId& id) {
 core::ModuleKind getModeForTypeReferenceDirectiveInFile(const ast::FileReference& ref, const ast::SourceFile& file,
                                                         const ast::SourceFileMetaData& meta,
                                                         const core::CompilerOptions& options);
-core::ModuleKind getModeForUsageLocation(const tspath::RootedFilePath& fileName, const ast::SourceFileMetaData& meta,
-                                         ast::Node* usage, const core::CompilerOptions* options);
 
 }  // namespace
 
@@ -645,6 +643,8 @@ core::ModuleKind getDefaultResolutionModeForFile(const tspath::RootedFilePath& f
   return core::resolutionModeNone;
 }
 
+}  // namespace
+
 core::ModuleKind getModeForUsageLocation(const tspath::RootedFilePath& fileName, const ast::SourceFileMetaData& meta,
                                          ast::Node* usage, const core::CompilerOptions* options) {
   ast::Node* parent = usage->parent;
@@ -683,6 +683,8 @@ core::ModuleKind getModeForUsageLocation(const tspath::RootedFilePath& fileName,
   }
   return core::resolutionModeNone;
 }
+
+namespace {
 
 bool importSyntaxAffectsModuleResolution(const core::CompilerOptions& options) {
   core::ModuleResolutionKind moduleResolution = core::getModuleResolutionKind(options);

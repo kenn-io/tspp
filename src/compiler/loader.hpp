@@ -46,6 +46,16 @@ class ProjectReferenceFileMapper {
   // The redirect's command line (or null) and the file name to resolve from.
   std::pair<tsoptions::ParsedCommandLine*, tspath::RootedFilePath> getRedirectForResolution(
       const tspath::RootedFilePath& fileName, const tspath::PathKey& path) const;
+  const std::shared_ptr<core::CompilerOptions>& getCompilerOptionsForFile(const tspath::RootedFilePath& fileName,
+                                                                          const tspath::PathKey& path) const;
+  using RangeCallback = std::function<bool(const tspath::PathKey& path, tsoptions::ParsedCommandLine* config,
+                                           tsoptions::ParsedCommandLine* parent, size_t index)>;
+  bool rangeResolvedProjectReference(const RangeCallback& f) const;
+
+ private:
+  bool rangeResolvedReferenceWorker(std::span<const tspath::PathKey> references, const RangeCallback& f,
+                                    tsoptions::ParsedCommandLine* parent,
+                                    std::unordered_set<tspath::PathKey>& seenRef) const;
 };
 
 // The resolution host of the program: the compiler host's file system, resolving from the config's directory.
@@ -226,6 +236,9 @@ class FileLoader {
 };
 
 std::string joinSupportedExtensions(const tspath::ExtensionGroups& extensions);
+
+core::ModuleKind getModeForUsageLocation(const tspath::RootedFilePath& fileName, const ast::SourceFileMetaData& meta,
+                                         ast::Node* usage, const core::CompilerOptions* options);
 
 ProcessedFiles processAllProgramFiles(const ProgramOptions& opts, bool singleThreaded,
                                       std::shared_ptr<module::ResolutionData>& resolutionData);

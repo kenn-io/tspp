@@ -1,0 +1,1 @@
+{ "compilerOptions": { "jsx": "react-jsx", "jsxFactory": "h", "jsxFragmentFactory": "F.", "reactNamespace": "R", "jsxImportSource": "x", "noEmit": true } }
