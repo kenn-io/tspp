@@ -542,9 +542,7 @@ class CachedCompilerHost final : public compiler::CompilerHost {
   std::unique_ptr<compiler::CompilerHost> host_;
 };
 
-// getCheckerDiagnostics returns the semantic diagnostics of program, querying it in the given order. Go also adds the
-// checkers' global diagnostics, and its "isolated", "typesfirst" and "editorfirst" orders query a checker first;
-// without a checker those orders give the default order's diagnostics.
+// getCheckerDiagnostics returns the semantic and global diagnostics of program, querying it in the given order.
 std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(compiler::Program& program, std::string_view order) {
   std::vector<ast::DiagnosticPtr> result;
   if (order == "reverse") {
@@ -554,9 +552,11 @@ std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(compiler::Program& program
         std::ranges::move(program.getSemanticDiagnostics(*it), std::back_inserter(result));
       }
     }
+    std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
   } else if (order.empty() || order == "default" || order == "isolated" || order == "typesfirst" ||
              order == "editorfirst") {
     result = program.getSemanticDiagnostics(nullptr);
+    std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
   } else {
     core::fatal("unknown check order " + std::string(order));
   }
@@ -685,6 +685,9 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   std::ranges::move(result->program->getSyntacticDiagnostics(nullptr), std::back_inserter(diagnostics));
   std::ranges::move(getCheckerDiagnostics(*result->program, result->harnessOptions.checkOrder),
                     std::back_inserter(diagnostics));
+  for (std::string_view fn : result->program->checkerUnportedFunctions()) {
+    result->unported.emplace_back(fn);
+  }
   result->diagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(diagnostics));
   result->options = config->compilerOptions();
   return result;

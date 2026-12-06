@@ -30,6 +30,7 @@ std::pair<std::vector<tspath::RootedDirectoryPath>, bool> getEffectiveTypeRoots(
 bool usesWildcardTypes(const CompilerOptions& options);
 bool getIsolatedModules(const CompilerOptions& options);
 bool isIncremental(const CompilerOptions& options);
+bool getEmitStandardClassFields(const CompilerOptions& options);
 bool getUseDefineForClassFields(const CompilerOptions& options);
 bool getEmitDeclarations(const CompilerOptions& options);
 bool getAreDeclarationMapsEnabled(const CompilerOptions& options);

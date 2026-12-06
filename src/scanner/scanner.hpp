@@ -226,6 +226,7 @@ std::unique_ptr<Scanner> getScannerForSourceFile(ast::SourceFile* sourceFile, in
 ast::Kind scanTokenAtPosition(ast::SourceFile* sourceFile, int32_t pos);
 core::TextRange getRangeOfTokenAtPosition(ast::SourceFile* sourceFile, int32_t pos);
 core::TextRange getErrorRangeForNode(ast::SourceFile* sourceFile, ast::Node* node);
+int32_t getTokenPosOfNode(ast::Node* node, ast::SourceFile* sourceFile, bool includeJSDoc);
 int32_t computeLineOfPosition(std::span<const core::TextPos> lineStarts, int32_t pos);
 std::span<const core::TextPos> getECMALineStarts(ast::SourceFile* sourceFile);
 int32_t getECMALineOfPosition(ast::SourceFile* sourceFile, int32_t pos);

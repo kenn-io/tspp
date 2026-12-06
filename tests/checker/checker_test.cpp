@@ -1,0 +1,188 @@
+#include "checker/checker.hpp"
+
+#include <gtest/gtest.h>
+
+#include <string>
+#include <vector>
+
+#include "ast/ast.hpp"
+#include "checker/links.hpp"
+#include "core/arena.hpp"
+#include "core/linkstore.hpp"
+#include "testutil/harnessutil/harnessutil.hpp"
+
+namespace tspp::checker {
+namespace {
+
+using testutil::harnessutil::CompilationResult;
+using testutil::harnessutil::compileFiles;
+using testutil::harnessutil::TestConfiguration;
+
+std::vector<std::string> formatDiagnostics(const CompilationResult& result) {
+  std::vector<std::string> out;
+  for (const ast::DiagnosticPtr& d : result.diagnostics) {
+    std::string prefix = d->file() == nullptr ? "<global>" : d->file()->fileName().asString();
+    out.push_back(prefix + ":" + std::to_string(d->code()) + ":" + d->toString());
+  }
+  return out;
+}
+
+TEST(LinkStore, TrivialAndNonTrivialLinksPreserveIdentityAndCleanup) {
+  core::Arena arena;
+  struct TrivialLink {
+    int32_t value = 0;
+  };
+  struct OwningLink {
+    std::string label;
+    std::vector<int32_t> items;
+  };
+
+  core::LinkStore<uint64_t, TrivialLink> trivialStore(arena);
+  EXPECT_EQ(trivialStore.tryGet(42), nullptr);
+  EXPECT_FALSE(trivialStore.has(42));
+  TrivialLink* first = trivialStore.get(42);
+  first->value = 7;
+  EXPECT_TRUE(trivialStore.has(42));
+  EXPECT_EQ(trivialStore.tryGet(42), first);
+  EXPECT_EQ(trivialStore.get(42)->value, 7);
+
+  // Pointer stability across many inserts into an owning (non-trivially-destructible) LinkStore.
+  core::LinkStore<uint64_t, OwningLink> owningStore(arena);
+  OwningLink* pinned = owningStore.get(1);
+  pinned->label = "stable";
+  pinned->items = {1, 2, 3};
+  for (uint64_t k = 2; k < 200; ++k) {
+    owningStore.get(k)->label = "entry-" + std::to_string(k);
+  }
+  EXPECT_EQ(owningStore.tryGet(1), pinned);
+  EXPECT_EQ(pinned->label, "stable");
+  EXPECT_EQ(pinned->items.size(), 3U);
+}
+
+TEST(PagedLinkStore, HandlesSparseHighKeysAcrossRadixLevels) {
+  core::Arena arena;
+  struct Slot {
+    uint64_t tag = 0;
+  };
+  core::PagedLinkStore<Slot> pages(arena);
+  EXPECT_EQ(pages.tryGet(0), nullptr);
+  EXPECT_EQ(pages.tryGet(10'000'000), nullptr);
+
+  Slot* low = pages.get(0);
+  Slot* mid = pages.get(257);
+  Slot* high = pages.get(10'000'000);
+  low->tag = 11;
+  mid->tag = 22;
+  high->tag = 33;
+
+  EXPECT_EQ(pages.tryGet(0), low);
+  EXPECT_EQ(pages.tryGet(257), mid);
+  EXPECT_EQ(pages.tryGet(10'000'000), high);
+  EXPECT_EQ(pages.tryGet(1), nullptr);
+  EXPECT_EQ(pages.tryGet(10'000'001), nullptr);
+  EXPECT_EQ(pages.tryGet(core::PagedLinkStore<Slot>::maxEntries), nullptr);
+}
+
+TEST(NodeIdGenerator, AssignsContiguousBlocksAndPreservesExistingIds) {
+  core::Arena arena;
+  ast::NodeIdGenerator gen;
+
+  // Pre-assigned id via global getNodeId is preserved.
+  ast::Node* preAssigned = arena.make<ast::Node>();
+  uint64_t existingId = ast::getNodeId(preAssigned);
+  EXPECT_GT(existingId, 0U);
+  EXPECT_LT(existingId, ast::blockIdOffset);
+  EXPECT_EQ(gen.getNodeId(preAssigned), existingId);
+
+  // Cross a 256-node block boundary and verify all ids are unique and within the block range.
+  std::vector<uint64_t> ids;
+  constexpr size_t count = ast::blockIdSize + 10;
+  ids.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    ast::Node* n = arena.make<ast::Node>();
+    uint64_t id = gen.getNodeId(n);
+    EXPECT_GE(id, ast::blockIdOffset);
+    EXPECT_EQ(gen.getNodeId(n), id);
+    ids.push_back(id);
+  }
+  std::ranges::sort(ids);
+  EXPECT_EQ(std::ranges::unique(ids).begin(), ids.end());
+}
+
+TEST(Checker, ReportsGlobalThisAndUndefinedRedeclaration) {
+  auto result = compileFiles({{"/.src/g.ts", "var globalThis = 1;\nvar undefined = 2;\n"}}, {}, nullptr, nullptr,
+                             tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{
+                "/.src/g.ts:2397:Declaration name conflicts with built-in global identifier 'globalThis'.",
+                "/.src/g.ts:2397:Declaration name conflicts with built-in global identifier 'undefined'.",
+            }));
+}
+
+TEST(Checker, ReportsCrossFileBlockScopedRedeclarationWithRelatedInfo) {
+  auto result = compileFiles({{"/.src/a.ts", "let x = 1;\n"}, {"/.src/b.ts", "let x = 2;\n"}}, {}, nullptr, nullptr,
+                             tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(formatDiagnostics(*result), (std::vector<std::string>{
+                                            "/.src/a.ts:2451:Cannot redeclare block-scoped variable 'x'.",
+                                            "/.src/b.ts:2451:Cannot redeclare block-scoped variable 'x'.",
+                                        }));
+  ASSERT_EQ(result->diagnostics.size(), 2U);
+  EXPECT_EQ(result->diagnostics[0]->relatedInformation().size(), 1U);
+  EXPECT_EQ(result->diagnostics[1]->relatedInformation().size(), 1U);
+}
+
+TEST(Checker, ReportsMissingGlobalTypesUnderNoLib) {
+  TestConfiguration strictCfg = {{"nolib", "true"}, {"strict", "true"}};
+  auto strictResult = compileFiles({{"/.src/empty.ts", ";\n"}}, {}, &strictCfg, nullptr,
+                                   tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(strictResult->error, "");
+  EXPECT_TRUE(strictResult->unported.empty());
+  EXPECT_EQ(formatDiagnostics(*strictResult), (std::vector<std::string>{
+                                                  "<global>:2318:Cannot find global type 'Array'.",
+                                                  "<global>:2318:Cannot find global type 'Boolean'.",
+                                                  "<global>:2318:Cannot find global type 'CallableFunction'.",
+                                                  "<global>:2318:Cannot find global type 'Function'.",
+                                                  "<global>:2318:Cannot find global type 'IArguments'.",
+                                                  "<global>:2318:Cannot find global type 'NewableFunction'.",
+                                                  "<global>:2318:Cannot find global type 'Number'.",
+                                                  "<global>:2318:Cannot find global type 'Object'.",
+                                                  "<global>:2318:Cannot find global type 'RegExp'.",
+                                                  "<global>:2318:Cannot find global type 'String'.",
+                                              }));
+
+  TestConfiguration nonStrictCfg = {{"nolib", "true"}, {"strict", "false"}};
+  auto nonStrictResult = compileFiles({{"/.src/empty.ts", ";\n"}}, {}, &nonStrictCfg, nullptr,
+                                      tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(nonStrictResult->error, "");
+  EXPECT_TRUE(nonStrictResult->unported.empty());
+  EXPECT_EQ(formatDiagnostics(*nonStrictResult), (std::vector<std::string>{
+                                                     "<global>:2318:Cannot find global type 'Array'.",
+                                                     "<global>:2318:Cannot find global type 'Boolean'.",
+                                                     "<global>:2318:Cannot find global type 'Function'.",
+                                                     "<global>:2318:Cannot find global type 'IArguments'.",
+                                                     "<global>:2318:Cannot find global type 'Number'.",
+                                                     "<global>:2318:Cannot find global type 'Object'.",
+                                                     "<global>:2318:Cannot find global type 'RegExp'.",
+                                                     "<global>:2318:Cannot find global type 'String'.",
+                                                 }));
+}
+
+TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
+  auto amb = compileFiles({{"/.src/amb.d.ts", "debugger;\n"}}, {}, nullptr, nullptr,
+                          tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(amb->error, "");
+  EXPECT_TRUE(amb->unported.empty());
+  EXPECT_EQ(formatDiagnostics(*amb),
+            (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
+
+  // A file containing an unported statement records it so the conformance runner never treats it as passing.
+  auto unported = compileFiles({{"/.src/v.ts", "const x = 1;\n"}}, {}, nullptr, nullptr,
+                               tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(unported->error, "");
+  EXPECT_EQ(unported->unported, (std::vector<std::string>{"checkVariableStatement"}));
+}
+
+}  // namespace
+}  // namespace tspp::checker

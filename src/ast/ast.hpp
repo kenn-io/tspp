@@ -27,5 +27,9 @@ bool visitNodes(Visitor v, std::span<Node* const> nodes);
 bool visitNodeList(Visitor v, NodeList* nodeList);
 bool visitModifiers(Visitor v, ModifierList* modifiers);
 std::optional<core::ModuleKind> getResolutionModeOverride(Node* importAttributes);
+inline bool isDeclarationNode(Node* node) { return node->declarationData() != nullptr; }
+inline bool isTypeOrJSTypeAliasDeclaration(const Node* node) {
+  return node->kind == Kind::TypeAliasDeclaration || node->kind == Kind::JSTypeAliasDeclaration;
+}
 
 }  // namespace tspp::ast

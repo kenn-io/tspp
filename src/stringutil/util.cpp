@@ -87,4 +87,26 @@ gostd::utf8::DecodedRune decodeJSStringRune(std::string_view s) {
   return gostd::utf8::decodeRuneInString(s);
 }
 
+std::string combineSurrogatePairs(std::string_view s) {
+  if (s.find(static_cast<char>(surrogateUTF8Lead)) == std::string_view::npos) {
+    return std::string(s);
+  }
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size();) {
+    auto [r, size] = decodeJSStringRune(s.substr(i));
+    if (isHighSurrogate(r)) {
+      auto [low, lowSize] = decodeJSStringRune(s.substr(i + static_cast<size_t>(size)));
+      if (isLowSurrogate(low)) {
+        gostd::utf8::appendRune(out, surrogatePairToCodePoint(r, low));
+        i += static_cast<size_t>(size + lowSize);
+        continue;
+      }
+    }
+    out.append(s.substr(i, static_cast<size_t>(size)));
+    i += static_cast<size_t>(size);
+  }
+  return out;
+}
+
 }  // namespace tspp::stringutil

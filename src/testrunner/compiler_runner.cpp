@@ -256,6 +256,15 @@ CompilerTestResult runSingleConfigTest(std::string testName, std::string_view su
     return result;
   }
 
+  if (!compilerTest.result->unported.empty()) {
+    result.failure = "UNPORTED:";
+    for (size_t i = 0; i < compilerTest.result->unported.size(); ++i) {
+      result.failure += (i == 0 ? " " : ", ");
+      result.failure += compilerTest.result->unported[i];
+    }
+    return result;
+  }
+
   result.failure = verifyDiagnostics(compilerTest, suite, localRoot);
   return result;
 }

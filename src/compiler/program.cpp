@@ -226,6 +226,64 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile*
                                    [this](ast::SourceFile* file) { return getSemanticDiagnosticsWithChecker(file); });
 }
 
+namespace {
+
+class ProgramCheckerHost final : public checker::CheckerHost {
+ public:
+  explicit ProgramCheckerHost(Program& program) : program_(program) {}
+  const core::CompilerOptions& options() const override { return program_.options(); }
+  std::span<ast::SourceFile* const> sourceFiles() const override { return program_.getSourceFiles(); }
+  void bindSourceFiles() override { program_.bindSourceFiles(); }
+
+ private:
+  Program& program_;
+};
+
+std::vector<ast::DiagnosticPtr> filterNoEmitSemanticDiagnostics(std::vector<ast::DiagnosticPtr> diagnostics,
+                                                                const core::CompilerOptions& options) {
+  if (!core::isTrue(options.noEmit)) {
+    return diagnostics;
+  }
+  std::erase_if(diagnostics, [](const ast::DiagnosticPtr& d) { return d->skippedOnNoEmit(); });
+  return diagnostics;
+}
+
+}  // namespace
+
+void Program::bindSourceFiles() {
+  std::call_once(bindOnce_, [this] {
+    for (ast::SourceFile* file : processed_.files) {
+      binder::bindSourceFile(file);
+    }
+  });
+}
+
+checker::Checker& Program::getTypeChecker() {
+  std::call_once(checkerOnce_, [this] {
+    checkerHost_ = std::make_unique<ProgramCheckerHost>(*this);
+    checker_ = std::make_unique<checker::Checker>(*checkerHost_);
+  });
+  return *checker_;
+}
+
+std::vector<ast::DiagnosticPtr> Program::getGlobalDiagnostics() {
+  if (processed_.files.empty()) {
+    return {};
+  }
+  bindSourceFiles();
+  std::lock_guard<std::mutex> lock(checkerMu_);
+  return getTypeChecker().getGlobalDiagnostics();
+}
+
+std::vector<std::string_view> Program::checkerUnportedFunctions() {
+  std::lock_guard<std::mutex> lock(checkerMu_);
+  if (checker_ == nullptr) {
+    return {};
+  }
+  std::span<const std::string_view> fns = checker_->unportedFunctions();
+  return {fns.begin(), fns.end()};
+}
+
 std::vector<ast::DiagnosticPtr> Program::getProgramDiagnostics() {
   // Go also adds content mapper and content mapper option diagnostics, which tspp never has.
   std::vector<ast::DiagnosticPtr> result = programDiagnostics_;
@@ -941,25 +999,30 @@ bool emitModuleKindIsNonNodeESM(core::ModuleKind moduleKind) {
 }  // namespace
 
 std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithChecker(ast::SourceFile* sourceFile) {
-  // Go first drops the checker's diagnostics that are skipped on noEmit; bind diagnostics never are.
-  std::vector<ast::DiagnosticPtr> result = getBindAndCheckDiagnosticsWithChecker(sourceFile);
+  std::vector<ast::DiagnosticPtr> result =
+      filterNoEmitSemanticDiagnostics(getBindAndCheckDiagnosticsWithChecker(sourceFile), options());
   std::vector<ast::DiagnosticPtr> include = getIncludeProcessorDiagnostics(sourceFile);
   result.insert(result.end(), include.begin(), include.end());
   return result;
 }
 
-// getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file, including bind diagnostics and
-// handling of @ts-ignore/@ts-expect-error directives. Go also adds the checker's diagnostics for the file and, for
-// incremental builds, newly discovered global diagnostics; tspp has no checker yet.
+// getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file, including bind diagnostics,
+// checker diagnostics, and handling of @ts-ignore/@ts-expect-error directives.
 std::vector<ast::DiagnosticPtr> Program::getBindAndCheckDiagnosticsWithChecker(ast::SourceFile* sourceFile) {
   const core::CompilerOptions& compilerOptions = options();
   if (skipTypeChecking(sourceFile, false)) {
     return {};
   }
 
-  // Checker creation forces binding, so bind diagnostics will be populated.
-  binder::bindSourceFile(sourceFile);
-  std::vector<ast::DiagnosticPtr> diags = sourceFile->bindDiagnostics;
+  std::vector<ast::DiagnosticPtr> diags;
+  {
+    std::lock_guard<std::mutex> lock(checkerMu_);
+    // Checker creation forces binding, so bind diagnostics will be populated.
+    checker::Checker& fileChecker = getTypeChecker();
+    diags = sourceFile->bindDiagnostics;
+    std::vector<ast::DiagnosticPtr> checkDiags = fileChecker.getDiagnostics(sourceFile);
+    diags.insert(diags.end(), std::make_move_iterator(checkDiags.begin()), std::make_move_iterator(checkDiags.end()));
+  }
 
   bool isPlainJS = ast::isPlainJSFile(sourceFile, compilerOptions.checkJs);
   if (isPlainJS) {

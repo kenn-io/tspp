@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "ast/ast.hpp"
+#include "checker/checker.hpp"
 #include "collections/syncmap.hpp"
 #include "core/options.gen.hpp"
 #include "core/tristate.gen.hpp"
@@ -272,10 +273,18 @@ class Program final : public outputpaths::OutputPathsHost {
   std::vector<ast::DiagnosticPtr> getConfigFileParsingDiagnostics() const;
   // Of one file, or of every file when sourceFile is null.
   std::vector<ast::DiagnosticPtr> getSyntacticDiagnostics(ast::SourceFile* sourceFile) const;
-  // Of one file, or of every file when sourceFile is null: the bind diagnostics, the file-located inclusion
-  // diagnostics, and the unused @ts-expect-error directives, less those a comment directive suppresses. The checker's
-  // diagnostics join these once it is ported.
+  // Of one file, or of every file when sourceFile is null: the bind diagnostics, the checker's diagnostics, the
+  // file-located inclusion diagnostics, and the unused @ts-expect-error directives, less those a comment directive
+  // suppresses.
   std::vector<ast::DiagnosticPtr> getSemanticDiagnostics(ast::SourceFile* sourceFile);
+  // Checker global diagnostics (for example missing global types under --noLib).
+  std::vector<ast::DiagnosticPtr> getGlobalDiagnostics();
+  // Binds every source file in the program once.
+  void bindSourceFiles();
+  // The single M3 type checker for this program, created on first use.
+  checker::Checker& getTypeChecker();
+  // Unported checker functions hit so far, if a checker was created.
+  std::vector<std::string_view> checkerUnportedFunctions();
   // The option and file-inclusion diagnostics, sorted and deduplicated.
   std::vector<ast::DiagnosticPtr> getProgramDiagnostics();
   std::vector<ast::DiagnosticPtr> getIncludeProcessorDiagnostics(ast::SourceFile* sourceFile);
@@ -342,6 +351,11 @@ class Program final : public outputpaths::OutputPathsHost {
   std::unordered_set<tspath::PathKey> hasEmitBlockingDiagnostics_;
   tspath::RootedDirectoryPath commonSourceDirectory_;
   std::once_flag commonSourceDirectoryOnce_;
+  std::once_flag bindOnce_;
+  std::once_flag checkerOnce_;
+  std::mutex checkerMu_;
+  std::unique_ptr<checker::CheckerHost> checkerHost_;
+  std::unique_ptr<checker::Checker> checker_;
 };
 
 // emitter.go

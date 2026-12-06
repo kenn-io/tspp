@@ -1,0 +1,1146 @@
+#pragma once
+
+// Port of tsc/internal/checker/types.go (plus shared key/flag types from checker.go).
+//
+// Concrete type structs derive directly from Type (32 bytes, non-virtual) and live in the checker's arena. Every
+// concrete Type struct, Signature, IndexInfo, TypePredicate, TypeAlias, and hot Link struct is trivially
+// destructible. Unlike Go, Type omits the checker back-pointer so Type stays half a cache line (32 bytes) and has
+// no single-checker affinity when M4 shares types across threads.
+
+#include <ankerl/unordered_dense.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <variant>
+#include <vector>
+
+#include "ast/ast.hpp"
+#include "core/assert.hpp"
+#include "core/flags.hpp"
+#include "core/options.gen.hpp"
+#include "core/tristate.gen.hpp"
+#include "jsnum/jsnum.hpp"
+#include "jsnum/pseudobigint.hpp"
+
+namespace tspp::checker {
+
+class Checker;
+struct Type;
+struct TypeBase;
+struct IntrinsicType;
+struct LiteralType;
+struct UniqueESSymbolType;
+struct ConstrainedType;
+struct StructuredType;
+struct StructuredTypeExtra;
+struct ObjectType;
+struct TypeReference;
+struct LazyState;
+struct MemberLayout;
+struct InterfaceType;
+struct TupleType;
+struct InstantiationExpressionType;
+struct MappedType;
+struct ReverseMappedType;
+struct EvolvingArrayType;
+struct UnionOrIntersectionType;
+struct UnionType;
+struct IntersectionType;
+struct TypeParameter;
+struct IndexType;
+struct IndexedAccessType;
+struct TemplateLiteralType;
+struct StringMappingType;
+struct SubstitutionType;
+struct ConditionalRoot;
+struct ConditionalType;
+struct Signature;
+struct SignatureExtra;
+struct CompositeSignature;
+struct TypePredicate;
+struct IndexInfo;
+struct TypeMapper;
+
+// 128-bit cache key for interning type lists, unions, intersections, instantiations, etc. (Go's xxh3.Uint128).
+struct CacheHashKey {
+  uint64_t lo = 0;
+  uint64_t hi = 0;
+
+  bool isZero() const { return lo == 0 && hi == 0; }
+  friend bool operator==(CacheHashKey a, CacheHashKey b) = default;
+};
+
+struct CacheHashKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(CacheHashKey k) const noexcept { return k.lo ^ (k.hi * 0x9e3779b97f4a7c15ULL); }
+};
+
+using InstantiationMap = ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash>;
+using ConstituentMap = ankerl::unordered_dense::map<Type*, Type*>;
+
+// Ids
+using TypeId = uint32_t;
+using SignatureId = uint32_t;
+
+// Enums from types.go
+
+enum class SignatureKind : int32_t {
+  Call = 0,
+  Construct = 1,
+};
+
+enum class IndexKind : int32_t {
+  String = 0,
+  Number = 1,
+};
+
+enum class MemberOverrideStatus : int32_t {
+  None = 0,
+  NeedsOverride = 1,
+  HasInvalidOverride = 2,
+};
+
+enum class ContextFlags : uint32_t {
+  None = 0,
+  Signature = 1U << 0,
+  NoConstraints = 1U << 1,
+  IgnoreNodeInferences = 1U << 2,
+  SkipBindingPatterns = 1U << 3,
+};
+TSPP_BITMASK(ContextFlags)
+
+enum class TypeFormatFlags : uint32_t {
+  None = 0,
+  NoTruncation = 1U << 0,
+  WriteArrayAsGenericType = 1U << 1,
+  GenerateNamesForShadowedTypeParams = 1U << 2,
+  UseStructuralFallback = 1U << 3,
+  WriteTypeArgumentsOfSignature = 1U << 5,
+  UseFullyQualifiedType = 1U << 6,
+  SuppressAnyReturnType = 1U << 8,
+  MultilineObjectLiterals = 1U << 10,
+  WriteClassExpressionAsTypeLiteral = 1U << 11,
+  UseTypeOfFunction = 1U << 12,
+  OmitParameterModifiers = 1U << 13,
+  UseAliasDefinedOutsideCurrentScope = 1U << 14,
+  AddUndefined = 1U << 17,
+  WriteArrowStyleSignature = 1U << 18,
+  InArrayType = 1U << 19,
+  AllowUniqueESSymbolType = 1U << 20,
+  InElementType = 1U << 21,
+  InFirstTypeArgument = 1U << 22,
+  InTypeAlias = 1U << 23,
+  OmitThisParameter = 1U << 25,
+  WriteCallStyleSignature = 1U << 27,
+  UseSingleQuotesForStringLiteralType = 1U << 28,
+  NoTypeReduction = 1U << 29,
+  UseInstantiationExpressions = 1U << 30,
+};
+TSPP_BITMASK(TypeFormatFlags)
+
+enum class SymbolFormatFlags : uint32_t {
+  None = 0,
+  WriteTypeParametersOrArguments = 1U << 0,
+  UseOnlyExternalAliasing = 1U << 1,
+  AllowAnyNodeKind = 1U << 2,
+  UseAliasDefinedOutsideCurrentScope = 1U << 3,
+  WriteComputedProps = 1U << 4,
+  DoNotIncludeSymbolChain = 1U << 5,
+};
+TSPP_BITMASK(SymbolFormatFlags)
+
+enum class ExternalEmitHelpers : uint32_t {
+  None = 0,
+  Rest = 1U << 0,
+  Decorate = 1U << 1,
+  Metadata = 1U << 2,
+  Param = 1U << 3,
+  Awaiter = 1U << 4,
+  Await = 1U << 5,
+  AsyncGenerator = 1U << 6,
+  AsyncDelegator = 1U << 7,
+  AsyncValues = 1U << 8,
+  ExportStar = 1U << 9,
+  ImportStar = 1U << 10,
+  ImportDefault = 1U << 11,
+  MakeTemplateObject = 1U << 12,
+  ClassPrivateFieldGet = 1U << 13,
+  ClassPrivateFieldSet = 1U << 14,
+  ClassPrivateFieldIn = 1U << 15,
+  SetFunctionName = 1U << 16,
+  PropKey = 1U << 17,
+  AddDisposableResourceAndDisposeResources = 1U << 18,
+  RewriteRelativeImportExtension = 1U << 19,
+};
+TSPP_BITMASK(ExternalEmitHelpers)
+
+enum class CheckMode : uint32_t {
+  Normal = 0,
+  Contextual = 1U << 0,
+  Inferential = 1U << 1,
+  SkipContextSensitive = 1U << 2,
+  SkipGenericFunctions = 1U << 3,
+  IsForSignatureHelp = 1U << 4,
+  RestBindingElement = 1U << 5,
+  TypeOnly = 1U << 6,
+  ForceTuple = 1U << 7,
+};
+TSPP_BITMASK(CheckMode)
+
+enum class UnionReduction : int32_t {
+  None = 0,
+  Literal = 1,
+  Subtype = 2,
+};
+
+enum class IntersectionFlags : uint32_t {
+  None = 0,
+  NoSupertypeReduction = 1U << 0,
+  NoConstraintReduction = 1U << 1,
+};
+TSPP_BITMASK(IntersectionFlags)
+
+enum class ExhaustiveState : uint8_t {
+  Unknown = 0,
+  Computing = 1,
+  False = 2,
+  True = 3,
+};
+
+enum class MembersOrExportsResolutionKind : int32_t {
+  ResolvedExports = 0,
+  ResolvedMembers = 1,
+};
+
+enum class VarianceFlags : uint32_t {
+  Invariant = 0,
+  Covariant = 1U << 0,
+  Contravariant = 1U << 1,
+  Bivariant = Covariant | Contravariant,
+  Independent = 1U << 2,
+  VarianceMask = Invariant | Covariant | Contravariant | Independent,
+  Unmeasurable = 1U << 3,
+  Unreliable = 1U << 4,
+  AllowsStructuralFallback = Unmeasurable | Unreliable,
+};
+TSPP_BITMASK(VarianceFlags)
+
+enum class AccessFlags : uint32_t {
+  None = 0,
+  IncludeUndefined = 1U << 0,
+  NoIndexSignatures = 1U << 1,
+  Writing = 1U << 2,
+  CacheSymbol = 1U << 3,
+  AllowMissing = 1U << 4,
+  ExpressionPosition = 1U << 5,
+  ReportDeprecated = 1U << 6,
+  SuppressNoImplicitAnyError = 1U << 7,
+  Contextual = 1U << 8,
+  Persistent = IncludeUndefined,
+};
+TSPP_BITMASK(AccessFlags)
+
+enum class NodeCheckFlags : uint32_t {
+  None = 0,
+  TypeChecked = 1U << 0,
+  ContextChecked = 1U << 6,
+  EnumValuesComputed = 1U << 10,
+  AssignmentsMarked = 1U << 17,
+  ContainsClassWithPrivateIdentifiers = 1U << 20,
+  ContainsSuperPropertyInStaticInitializer = 1U << 21,
+  InCheckIdentifier = 1U << 22,
+  InitializerIsUndefined = 1U << 24,
+  InitializerIsUndefinedComputed = 1U << 25,
+};
+TSPP_BITMASK(NodeCheckFlags)
+
+// Note: numeric values of TypeFlags determine CompareTypes ordering and union constituent order.
+enum class TypeFlags : uint32_t {
+  None = 0,
+  Any = 1U << 0,
+  Unknown = 1U << 1,
+  Undefined = 1U << 2,
+  Null = 1U << 3,
+  Void = 1U << 4,
+  String = 1U << 5,
+  Number = 1U << 6,
+  BigInt = 1U << 7,
+  Boolean = 1U << 8,
+  ESSymbol = 1U << 9,
+  StringLiteral = 1U << 10,
+  NumberLiteral = 1U << 11,
+  BigIntLiteral = 1U << 12,
+  BooleanLiteral = 1U << 13,
+  UniqueESSymbol = 1U << 14,
+  EnumLiteral = 1U << 15,
+  Enum = 1U << 16,
+  NonPrimitive = 1U << 17,
+  Never = 1U << 18,
+  TypeParameter = 1U << 19,
+  Object = 1U << 20,
+  Index = 1U << 21,
+  TemplateLiteral = 1U << 22,
+  StringMapping = 1U << 23,
+  Substitution = 1U << 24,
+  IndexedAccess = 1U << 25,
+  Conditional = 1U << 26,
+  Union = 1U << 27,
+  Intersection = 1U << 28,
+  Reserved1 = 1U << 29,
+  Reserved2 = 1U << 30,
+  Reserved3 = 1U << 31,
+
+  AnyOrUnknown = Any | Unknown,
+  Nullable = Undefined | Null,
+  Literal = StringLiteral | NumberLiteral | BigIntLiteral | BooleanLiteral,
+  Unit = Enum | Literal | UniqueESSymbol | Nullable,
+  Freshable = Enum | Literal,
+  StringOrNumberLiteral = StringLiteral | NumberLiteral,
+  StringOrNumberLiteralOrUnique = StringLiteral | NumberLiteral | UniqueESSymbol,
+  DefinitelyFalsy = StringLiteral | NumberLiteral | BigIntLiteral | BooleanLiteral | Void | Undefined | Null,
+  PossiblyFalsy = DefinitelyFalsy | String | Number | BigInt | Boolean,
+  Intrinsic = Any | Unknown | String | Number | BigInt | ESSymbol | Void | Undefined | Null | Never | NonPrimitive,
+  StringLike = String | StringLiteral | TemplateLiteral | StringMapping,
+  NumberLike = Number | NumberLiteral | Enum,
+  BigIntLike = BigInt | BigIntLiteral,
+  BooleanLike = Boolean | BooleanLiteral,
+  EnumLike = Enum | EnumLiteral,
+  ESSymbolLike = ESSymbol | UniqueESSymbol,
+  VoidLike = Void | Undefined,
+  Primitive = StringLike | NumberLike | BigIntLike | BooleanLike | EnumLike | ESSymbolLike | VoidLike | Null,
+  DefinitelyNonNullable =
+      StringLike | NumberLike | BigIntLike | BooleanLike | EnumLike | ESSymbolLike | Object | NonPrimitive,
+  DisjointDomains = NonPrimitive | StringLike | NumberLike | BigIntLike | BooleanLike | ESSymbolLike | VoidLike | Null,
+  UnionOrIntersection = Union | Intersection,
+  StructuredType = Object | Union | Intersection,
+  TypeVariable = TypeParameter | IndexedAccess,
+  InstantiableNonPrimitive = TypeVariable | Conditional | Substitution,
+  InstantiablePrimitive = Index | TemplateLiteral | StringMapping,
+  Instantiable = InstantiableNonPrimitive | InstantiablePrimitive,
+  StructuredOrInstantiable = StructuredType | Instantiable,
+  ObjectFlagsType = Any | Nullable | Never | Object | Union | Intersection,
+  Simplifiable = IndexedAccess | Conditional | Index,
+  Singleton =
+      Any | Unknown | String | Number | Boolean | BigInt | ESSymbol | Void | Undefined | Null | Never | NonPrimitive,
+  Narrowable = Any | Unknown | StructuredOrInstantiable | StringLike | NumberLike | BigIntLike | BooleanLike |
+               ESSymbol | UniqueESSymbol | NonPrimitive,
+  IncludesMask = Any | Unknown | Primitive | Never | Object | Union | Intersection | NonPrimitive | TemplateLiteral |
+                 StringMapping,
+  IncludesMissingType = TypeParameter,
+  IncludesNonWideningType = Index,
+  IncludesWildcard = IndexedAccess,
+  IncludesEmptyObject = Conditional,
+  IncludesInstantiable = Substitution,
+  IncludesConstrainedTypeVariable = Reserved1,
+  IncludesError = Reserved2,
+  NotPrimitiveUnion = Any | Unknown | Void | Never | Object | Intersection | IncludesInstantiable,
+};
+TSPP_BITMASK(TypeFlags)
+
+enum class ObjectFlags : uint32_t {
+  None = 0,
+  Class = 1U << 0,
+  Interface = 1U << 1,
+  Reference = 1U << 2,
+  Tuple = 1U << 3,
+  Anonymous = 1U << 4,
+  Mapped = 1U << 5,
+  Instantiated = 1U << 6,
+  ObjectLiteral = 1U << 7,
+  EvolvingArray = 1U << 8,
+  ObjectLiteralPatternWithComputedProperties = 1U << 9,
+  ReverseMapped = 1U << 10,
+  JsxAttributes = 1U << 11,
+  JSLiteral = 1U << 12,
+  FreshLiteral = 1U << 13,
+  ArrayLiteral = 1U << 14,
+  PrimitiveUnion = 1U << 15,
+  ContainsWideningType = 1U << 16,
+  ContainsObjectOrArrayLiteral = 1U << 17,
+  NonInferrableType = 1U << 18,
+  CouldContainTypeVariablesComputed = 1U << 19,
+  CouldContainTypeVariables = 1U << 20,
+  MembersResolved = 1U << 21,
+
+  ClassOrInterface = Class | Interface,
+  RequiresWidening = ContainsWideningType | ContainsObjectOrArrayLiteral,
+  PropagatingFlags = ContainsWideningType | ContainsObjectOrArrayLiteral | NonInferrableType,
+  InstantiatedMapped = Mapped | Instantiated,
+  ContainsSpread = 1U << 22,
+  ObjectRestType = 1U << 23,
+  InstantiationExpressionType = 1U << 24,
+  SingleSignatureType = 1U << 25,
+  IsClassInstanceClone = 1U << 26,
+  ObjectTypeKindMask = ClassOrInterface | Reference | Tuple | Anonymous | Mapped | ReverseMapped | EvolvingArray |
+                       InstantiationExpressionType | SingleSignatureType,
+  IdenticalBaseTypeCalculated = 1U << 27,
+  IdenticalBaseTypeExists = 1U << 28,
+  FromTypeNode = 1U << 29,
+  IsGenericTypeComputed = 1U << 22,
+  IsGenericObjectType = 1U << 23,
+  IsGenericIndexType = 1U << 24,
+  IsGenericType = IsGenericObjectType | IsGenericIndexType,
+  ContainsIntersections = 1U << 25,
+  IsUnknownLikeUnionComputed = 1U << 26,
+  IsUnknownLikeUnion = 1U << 27,
+  IsUniformEnumComputed = 1U << 28,
+  IsUniformEnum = 1U << 29,
+  IsNeverIntersectionComputed = 1U << 25,
+  IsNeverIntersection = 1U << 26,
+  IsConstrainedTypeVariable = 1U << 27,
+};
+TSPP_BITMASK(ObjectFlags)
+
+enum class ElementFlags : uint32_t {
+  None = 0,
+  Required = 1U << 0,
+  Optional = 1U << 1,
+  Rest = 1U << 2,
+  Variadic = 1U << 3,
+  Fixed = Required | Optional,
+  Variable = Rest | Variadic,
+  NonRequired = Optional | Rest | Variadic,
+  NonRest = Required | Optional | Variadic,
+};
+TSPP_BITMASK(ElementFlags)
+
+enum class IndexFlags : uint32_t {
+  None = 0,
+  StringsOnly = 1U << 0,
+  NoIndexSignatures = 1U << 1,
+  NoReducibleCheck = 1U << 2,
+};
+TSPP_BITMASK(IndexFlags)
+
+enum class SignatureFlags : uint32_t {
+  None = 0,
+  HasRestParameter = 1U << 0,
+  HasLiteralTypes = 1U << 1,
+  Construct = 1U << 2,
+  Abstract = 1U << 3,
+  IsInnerCallChain = 1U << 4,
+  IsOuterCallChain = 1U << 5,
+  IsUntypedSignatureInJSFile = 1U << 6,
+  IsNonInferrable = 1U << 7,
+  IsSignatureCandidateForOverloadFailure = 1U << 8,
+  NoTypePredicate = 1U << 9,
+  PropagatingFlags = HasRestParameter | HasLiteralTypes | Construct | Abstract | IsUntypedSignatureInJSFile |
+                     IsSignatureCandidateForOverloadFailure,
+  CallChainFlags = IsInnerCallChain | IsOuterCallChain,
+};
+TSPP_BITMASK(SignatureFlags)
+
+enum class TypePredicateKind : int32_t {
+  This = 0,
+  Identifier = 1,
+  AssertsThis = 2,
+  AssertsIdentifier = 3,
+};
+
+enum class Ternary : int8_t {
+  False = 0,
+  Unknown = 1,
+  Maybe = 3,
+  True = -1,
+};
+TSPP_BITMASK(Ternary)
+
+enum class TypeKind : uint8_t {
+  Intrinsic = 0,
+  Literal,
+  UniqueESSymbol,
+  // ConstrainedType subtypes
+  TypeParameter,
+  Index,
+  IndexedAccess,
+  TemplateLiteral,
+  StringMapping,
+  Substitution,
+  Conditional,
+  // StructuredType subtypes
+  // ObjectType subtypes
+  Object,
+  TypeReference,
+  Interface,
+  Tuple,
+  InstantiationExpression,
+  Mapped,
+  ReverseMapped,
+  EvolvingArray,
+  // UnionOrIntersectionType subtypes
+  Union,
+  Intersection,
+};
+
+// Arena-friendly bigint literal value (mirrors jsnum::PseudoBigInt without std::string heap ownership).
+struct BigIntValue {
+  bool negative = false;
+  std::string_view base10Value;
+
+  int compare(const BigIntValue& other) const;
+  jsnum::PseudoBigInt toPseudoBigInt() const { return {negative, std::string(base10Value)}; }
+  friend bool operator==(BigIntValue a, BigIntValue b) = default;
+};
+
+using LiteralValue = std::variant<std::monostate, std::string_view, jsnum::Number, bool, BigIntValue>;
+
+// TypeAlias
+
+struct TypeAlias {
+  ast::Symbol* symbol = nullptr;
+  std::span<Type* const> typeArguments;
+
+  ast::Symbol* getSymbol() const { return symbol; }
+  std::span<Type* const> getTypeArguments() const { return typeArguments; }
+};
+
+inline ast::Symbol* aliasSymbol(const TypeAlias* a) { return a == nullptr ? nullptr : a->symbol; }
+inline std::span<Type* const> aliasTypeArguments(const TypeAlias* a) {
+  return a == nullptr ? std::span<Type* const>{} : a->typeArguments;
+}
+
+// Type header (32 bytes, half a cache line).
+struct Type {
+  TypeFlags flags = TypeFlags::None;
+  ObjectFlags objectFlags = ObjectFlags::None;
+  TypeId id = 0;
+  TypeKind kind = TypeKind::Intrinsic;
+  ast::Symbol* symbol = nullptr;
+  TypeAlias* alias = nullptr;
+
+  TypeId getId() const { return id; }
+  TypeFlags getFlags() const { return flags; }
+  ObjectFlags getObjectFlags() const { return objectFlags; }
+  ast::Symbol* getSymbol() const { return symbol; }
+  TypeAlias* getAlias() const { return alias; }
+
+  // Concrete casts (assert kind matches).
+  IntrinsicType* asIntrinsicType();
+  LiteralType* asLiteralType();
+  UniqueESSymbolType* asUniqueESSymbolType();
+  TupleType* asTupleType();
+  InstantiationExpressionType* asInstantiationExpressionType();
+  MappedType* asMappedType();
+  ReverseMappedType* asReverseMappedType();
+  EvolvingArrayType* asEvolvingArrayType();
+  TypeParameter* asTypeParameter();
+  UnionType* asUnionType();
+  IntersectionType* asIntersectionType();
+  IndexType* asIndexType();
+  IndexedAccessType* asIndexedAccessType();
+  TemplateLiteralType* asTemplateLiteralType();
+  StringMappingType* asStringMappingType();
+  SubstitutionType* asSubstitutionType();
+  ConditionalType* asConditionalType();
+
+  // Base-category casts (return nullptr if not in range).
+  ConstrainedType* asConstrainedType();
+  StructuredType* asStructuredType();
+  ObjectType* asObjectType();
+  TypeReference* asTypeReference();
+  InterfaceType* asInterfaceType();
+  UnionOrIntersectionType* asUnionOrIntersectionType();
+
+  // Common accessors matching types.go.
+  Type* target();
+  TypeMapper* mapper();
+  std::span<Type* const> types();
+  InterfaceType* targetInterfaceType();
+  TupleType* targetTupleType();
+
+  bool isUnion() const { return core::hasFlag(flags, TypeFlags::Union); }
+  bool isString() const { return core::hasFlag(flags, TypeFlags::String); }
+  bool isIntersection() const { return core::hasFlag(flags, TypeFlags::Intersection); }
+  bool isStringLiteral() const { return core::hasFlag(flags, TypeFlags::StringLiteral); }
+  bool isNumberLiteral() const { return core::hasFlag(flags, TypeFlags::NumberLiteral); }
+  bool isBigIntLiteral() const { return core::hasFlag(flags, TypeFlags::BigIntLiteral); }
+  bool isEnumLiteral() const { return core::hasFlag(flags, TypeFlags::EnumLiteral); }
+  bool isBooleanLike() const { return core::hasFlag(flags, TypeFlags::BooleanLike); }
+  bool isStringLike() const { return core::hasFlag(flags, TypeFlags::StringLike); }
+  bool isClass() const { return core::hasFlag(objectFlags, ObjectFlags::Class); }
+  bool isTypeParameter() const { return core::hasFlag(flags, TypeFlags::TypeParameter); }
+  bool isIndex() const { return core::hasFlag(flags, TypeFlags::Index); }
+};
+
+static_assert(sizeof(Type) == 32, "Type header must stay 32 bytes (half a cache line)");
+static_assert(std::is_trivially_destructible_v<Type>);
+
+struct TypeBase : Type {
+  Type* asType() { return this; }
+};
+
+struct IntrinsicType : TypeBase {
+  std::string_view intrinsicName;
+};
+
+struct LiteralType : TypeBase {
+  LiteralValue value;
+  Type* freshType = nullptr;
+  Type* regularType = nullptr;
+};
+
+struct UniqueESSymbolType : TypeBase {
+  std::string_view name;
+};
+
+// ConstrainedType: base of types with a lazily computed base constraint (D2: accessed via Checker accessors).
+struct ConstrainedType : TypeBase {
+  Type* resolvedBaseConstraint = nullptr;
+};
+
+struct StructuredTypeExtra {
+  std::span<Signature* const> signatures;  // call + construct
+  int32_t callSignatureCount = 0;
+  std::span<IndexInfo* const> indexInfos;
+  Type* objectTypeWithoutAbstractConstructSignatures = nullptr;
+};
+
+struct StructuredType : ConstrainedType {
+  ast::SymbolTable* members = nullptr;
+  std::span<ast::Symbol*> properties;
+  StructuredTypeExtra* extra = nullptr;
+
+  std::span<Signature* const> callSignatures() const;
+  std::span<Signature* const> constructSignatures() const;
+  std::span<Signature* const> getSignatures() const;
+  std::span<IndexInfo* const> getIndexInfos() const;
+  LazyState* getLazyState();
+  bool hasProperties();
+};
+
+struct ObjectType : StructuredType {
+  Type* target = nullptr;
+  TypeMapper* mapper = nullptr;
+  InstantiationMap* instantiations = nullptr;  // owned by Checker's instantiationMaps_ deque
+};
+
+struct MemberLayout {
+  uint32_t id = 0;
+  ast::SymbolTable* members = nullptr;
+  std::span<int32_t const> baseIndices;
+  std::span<ast::Symbol* const> layoutProperties;
+};
+
+struct LazyState {
+  MemberLayout* layout = nullptr;
+  TypeMapper* mapper = nullptr;
+  std::span<Type* const> baseTypes;
+  bool propertiesResolved = false;
+};
+
+struct TypeReference : ObjectType {
+  ast::Node* node = nullptr;
+  std::span<Type* const> resolvedTypeArguments;
+  LazyState* lazy = nullptr;
+};
+
+struct InterfaceType : TypeReference {
+  std::span<Type* const> allTypeParameters;  // outer + local + thisType
+  int32_t outerTypeParameterCount = 0;
+  Type* thisType = nullptr;
+  bool baseTypesResolved = false;
+  bool declaredMembersResolved = false;
+  Type* resolvedBaseConstructorType = nullptr;
+  std::span<Type* const> resolvedBaseTypes;
+  ast::SymbolTable* declaredMembers = nullptr;
+  std::span<Signature* const> declaredCallSignatures;
+  std::span<Signature* const> declaredConstructSignatures;
+  std::span<IndexInfo* const> declaredIndexInfos;
+
+  std::span<Type* const> outerTypeParameters() const {
+    return allTypeParameters.empty() ? std::span<Type* const>{}
+                                     : allTypeParameters.subspan(0, static_cast<size_t>(outerTypeParameterCount));
+  }
+  std::span<Type* const> localTypeParameters() const {
+    if (allTypeParameters.empty()) {
+      return {};
+    }
+    return allTypeParameters.subspan(static_cast<size_t>(outerTypeParameterCount),
+                                     allTypeParameters.size() - 1 - static_cast<size_t>(outerTypeParameterCount));
+  }
+  std::span<Type* const> typeParameters() const {
+    return allTypeParameters.empty() ? std::span<Type* const>{}
+                                     : allTypeParameters.subspan(0, allTypeParameters.size() - 1);
+  }
+};
+
+struct TupleElementInfo {
+  ElementFlags flags = ElementFlags::None;
+  ast::Node* labeledDeclaration = nullptr;
+};
+
+struct TupleType : InterfaceType {
+  std::span<TupleElementInfo const> elementInfos;
+  int32_t minLength = 0;
+  int32_t fixedLength = 0;
+  ElementFlags combinedFlags = ElementFlags::None;
+  bool readonly = false;
+};
+
+struct InstantiationExpressionType : ObjectType {
+  ast::Node* node = nullptr;
+};
+
+struct MappedType : ObjectType {
+  ast::Node* declaration = nullptr;
+  Type* typeParameter = nullptr;
+  Type* constraintType = nullptr;
+  Type* nameType = nullptr;
+  Type* templateType = nullptr;
+  Type* modifiersType = nullptr;
+  Type* resolvedApparentType = nullptr;
+  bool containsError = false;
+};
+
+struct ReverseMappedType : ObjectType {
+  Type* source = nullptr;
+  Type* mappedType = nullptr;
+  Type* constraintType = nullptr;
+};
+
+struct EvolvingArrayType : ObjectType {
+  Type* elementType = nullptr;
+  Type* finalArrayType = nullptr;
+};
+
+struct UnionOrIntersectionType : StructuredType {
+  std::span<Type* const> types;
+  ast::SymbolTable* propertyCache = nullptr;
+  ast::SymbolTable* propertyCacheWithoutFunctionPropertyAugment = nullptr;
+  std::span<ast::Symbol* const> resolvedProperties;
+};
+
+struct UnionType : UnionOrIntersectionType {
+  Type* resolvedReducedType = nullptr;
+  Type* regularType = nullptr;
+  Type* origin = nullptr;
+  std::string_view keyPropertyName;
+  ConstituentMap* constituentMap = nullptr;  // owned by Checker's constituentMaps_ deque
+};
+
+struct IntersectionType : UnionOrIntersectionType {
+  Type* resolvedApparentType = nullptr;
+  Type* uniqueLiteralFilledInstantiation = nullptr;
+};
+
+struct TypeParameter : ConstrainedType {
+  Type* constraint = nullptr;
+  Type* target = nullptr;
+  TypeMapper* mapper = nullptr;
+  bool isThisType = false;
+  bool isDistributed = false;
+  Type* resolvedDefaultType = nullptr;
+  Type* distributedType = nullptr;
+};
+
+struct IndexType : ConstrainedType {
+  Type* target = nullptr;
+  IndexFlags indexFlags = IndexFlags::None;
+};
+
+struct IndexedAccessType : ConstrainedType {
+  Type* objectType = nullptr;
+  Type* indexType = nullptr;
+  AccessFlags accessFlags = AccessFlags::None;
+  Type* resolvedConstraint = nullptr;
+};
+
+struct TemplateLiteralType : ConstrainedType {
+  std::span<std::string_view const> texts;
+  std::span<Type* const> types;
+};
+
+struct StringMappingType : ConstrainedType {
+  Type* target = nullptr;
+};
+
+struct SubstitutionType : ConstrainedType {
+  Type* baseType = nullptr;
+  Type* constraint = nullptr;
+};
+
+struct ConditionalRoot {
+  ast::Node* node = nullptr;
+  Type* checkType = nullptr;
+  Type* extendsType = nullptr;
+  bool isDistributive = false;
+  std::span<Type* const> inferTypeParameters;
+  std::span<Type* const> outerTypeParameters;
+  InstantiationMap* instantiations = nullptr;
+  TypeAlias* alias = nullptr;
+};
+
+struct ConditionalType : ConstrainedType {
+  ConditionalRoot* root = nullptr;
+  Type* checkType = nullptr;
+  Type* extendsType = nullptr;
+  Type* resolvedTrueType = nullptr;
+  Type* resolvedFalseType = nullptr;
+  Type* resolvedInferredTrueType = nullptr;
+  Type* resolvedDefaultConstraint = nullptr;
+  Type* resolvedConstraintOfDistributive = nullptr;
+  TypeMapper* mapper = nullptr;
+  TypeMapper* combinedMapper = nullptr;
+};
+
+// Signature, TypePredicate, IndexInfo
+
+struct CompositeSignature {
+  bool isUnion = false;
+  std::span<Signature* const> signatures;
+};
+
+struct TypePredicate {
+  TypePredicateKind kind = TypePredicateKind::This;
+  int32_t parameterIndex = 0;
+  std::string_view parameterName;
+  Type* t = nullptr;
+};
+
+struct SignatureExtra {
+  std::span<Type* const> typeParameters;
+  ast::Symbol* thisParameter = nullptr;
+  TypePredicate* resolvedTypePredicate = nullptr;
+  Type* isolatedSignatureType = nullptr;
+  CompositeSignature* composite = nullptr;
+};
+
+struct Signature {
+  SignatureId id = 0;
+  SignatureFlags flags = SignatureFlags::None;
+  int32_t minArgumentCount = 0;
+  int32_t resolvedMinArgumentCount = -1;
+  ast::Node* declaration = nullptr;
+  std::span<ast::Symbol* const> parameters;
+  Type* resolvedReturnType = nullptr;
+  Signature* target = nullptr;
+  TypeMapper* mapper = nullptr;
+  SignatureExtra* extra = nullptr;
+
+  SignatureId getId() const { return id; }
+  SignatureFlags getFlags() const { return flags & ~SignatureFlags::NoTypePredicate; }
+  std::span<Type* const> typeParameters() const {
+    return extra == nullptr ? std::span<Type* const>{} : extra->typeParameters;
+  }
+  ast::Symbol* thisParameter() const { return extra == nullptr ? nullptr : extra->thisParameter; }
+  bool hasRestParameter() const { return core::hasFlag(flags, SignatureFlags::HasRestParameter); }
+};
+
+struct IndexInfo {
+  Type* keyType = nullptr;
+  Type* valueType = nullptr;
+  bool isReadonly = false;
+  ast::Node* declaration = nullptr;
+  ast::Symbol* indexSymbol = nullptr;
+  std::span<ast::Node* const> components;
+};
+
+// Verify all arena-allocated checker types stay trivially destructible.
+static_assert(std::is_trivially_destructible_v<IntrinsicType>);
+static_assert(std::is_trivially_destructible_v<LiteralType>);
+static_assert(std::is_trivially_destructible_v<UniqueESSymbolType>);
+static_assert(std::is_trivially_destructible_v<ConstrainedType>);
+static_assert(std::is_trivially_destructible_v<StructuredType>);
+static_assert(std::is_trivially_destructible_v<StructuredTypeExtra>);
+static_assert(std::is_trivially_destructible_v<ObjectType>);
+static_assert(std::is_trivially_destructible_v<TypeReference>);
+static_assert(std::is_trivially_destructible_v<InterfaceType>);
+static_assert(std::is_trivially_destructible_v<TupleType>);
+static_assert(std::is_trivially_destructible_v<InstantiationExpressionType>);
+static_assert(std::is_trivially_destructible_v<MappedType>);
+static_assert(std::is_trivially_destructible_v<ReverseMappedType>);
+static_assert(std::is_trivially_destructible_v<EvolvingArrayType>);
+static_assert(std::is_trivially_destructible_v<UnionOrIntersectionType>);
+static_assert(std::is_trivially_destructible_v<UnionType>);
+static_assert(std::is_trivially_destructible_v<IntersectionType>);
+static_assert(std::is_trivially_destructible_v<TypeParameter>);
+static_assert(std::is_trivially_destructible_v<IndexType>);
+static_assert(std::is_trivially_destructible_v<IndexedAccessType>);
+static_assert(std::is_trivially_destructible_v<TemplateLiteralType>);
+static_assert(std::is_trivially_destructible_v<StringMappingType>);
+static_assert(std::is_trivially_destructible_v<SubstitutionType>);
+static_assert(std::is_trivially_destructible_v<ConditionalRoot>);
+static_assert(std::is_trivially_destructible_v<ConditionalType>);
+static_assert(std::is_trivially_destructible_v<Signature>);
+static_assert(std::is_trivially_destructible_v<SignatureExtra>);
+static_assert(std::is_trivially_destructible_v<TypePredicate>);
+static_assert(std::is_trivially_destructible_v<IndexInfo>);
+static_assert(std::is_trivially_destructible_v<TypeAlias>);
+
+// Link structs (types.go)
+
+struct SymbolReferenceLinks {
+  ast::SymbolFlags referenceKinds = ast::SymbolFlags::None;
+};
+
+struct ValueSymbolExtra {
+  Type* writeType = nullptr;
+  Type* nameType = nullptr;
+  Type* containingType = nullptr;
+};
+
+struct ValueSymbolLinks {
+  Type* resolvedType = nullptr;
+  ast::Symbol* target = nullptr;
+  TypeMapper* mapper = nullptr;
+  ValueSymbolExtra* extra = nullptr;
+
+  Type* getWriteType() const { return extra == nullptr ? nullptr : extra->writeType; }
+  Type* getNameType() const { return extra == nullptr ? nullptr : extra->nameType; }
+  Type* getContainingType() const { return extra == nullptr ? nullptr : extra->containingType; }
+};
+
+struct MappedSymbolLinks {
+  Type* keyType = nullptr;
+  ast::Symbol* syntheticOrigin = nullptr;
+};
+
+struct DeferredSymbolLinks {
+  Type* parent = nullptr;
+  std::span<Type* const> constituents;
+  std::span<Type* const> writeConstituents;
+};
+
+struct AliasSymbolLinks {
+  ast::Symbol* immediateTarget = nullptr;
+  ast::Symbol* aliasTarget = nullptr;
+  bool referenced = false;
+  ast::Node* typeOnlyDeclaration = nullptr;
+};
+
+struct ModuleSymbolLinks {
+  ast::SymbolTable* resolvedExports = nullptr;
+  ankerl::unordered_dense::map<std::string, ast::Node*> typeOnlyExportStarMap;
+  bool exportsChecked = false;
+};
+
+struct ReverseMappedSymbolLinks {
+  Type* propertyType = nullptr;
+  Type* mappedType = nullptr;
+  Type* constraintType = nullptr;
+};
+
+struct LateBoundLinks {
+  ast::Symbol* lateSymbol = nullptr;
+};
+
+struct ExportTypeLinks {
+  ast::Symbol* target = nullptr;
+  ast::Node* originatingImport = nullptr;
+};
+
+struct TypeAliasLinks {
+  Type* declaredType = nullptr;
+  std::span<Type* const> typeParameters;
+  InstantiationMap* instantiations = nullptr;
+  bool isConstructorDeclaredProperty = false;
+};
+
+struct DeclaredTypeLinks {
+  Type* declaredType = nullptr;
+  bool interfaceChecked = false;
+  bool indexSignaturesChecked = false;
+  bool typeParametersChecked = false;
+  bool enumChecked = false;
+};
+
+struct ArrayLiteralLinks {
+  bool indicesComputed = false;
+  int32_t firstSpreadIndex = -1;
+  int32_t lastSpreadIndex = -1;
+};
+
+struct MembersAndExportsLinks {
+  std::array<ast::SymbolTable*, 2> tables = {nullptr, nullptr};
+};
+
+struct SpreadLinks {
+  ast::Symbol* leftSpread = nullptr;
+  ast::Symbol* rightSpread = nullptr;
+};
+
+struct VarianceLinks {
+  std::span<VarianceFlags const> variances;
+};
+
+struct MarkedAssignmentSymbolLinks {
+  int32_t lastAssignmentPos = 0;
+  bool hasDefiniteAssignment = false;
+};
+
+struct NodeLinks {
+  NodeCheckFlags flags = NodeCheckFlags::None;
+  core::Tristate declarationRequiresScopeChange = core::Tristate::Unknown;
+  bool hasReportedStatementInAmbientContext = false;
+};
+
+struct SymbolNodeLinks {
+  ast::Symbol* resolvedSymbol = nullptr;
+};
+
+struct TypeNodeLinks {
+  Type* resolvedType = nullptr;
+  std::span<Type* const> outerTypeParameters;
+};
+
+struct ComputedNameNodeLinks {
+  core::Tristate hasName = core::Tristate::Unknown;
+  std::string_view name;
+};
+
+struct AssertionLinks {
+  Type* exprType = nullptr;
+};
+
+struct SourceFileLinks {
+  bool typeChecked = false;
+  bool unusedChecked = false;
+  ast::Symbol* externalHelpersModule = nullptr;
+  ExternalEmitHelpers requestedExternalEmitHelpers = ExternalEmitHelpers::None;
+  std::vector<ast::Node*> deferredNodes;
+  ankerl::unordered_dense::set<ast::Node*> deferredNodesSet;
+  std::vector<ast::Node*> identifierCheckNodes;
+  std::string localJsxNamespace;
+  std::string localJsxFragmentNamespace;
+  ast::Node* localJsxFactory = nullptr;
+  ast::Node* localJsxFragmentFactory = nullptr;
+  Type* jsxFragmentType = nullptr;
+};
+
+struct SignatureLinks {
+  Signature* resolvedSignature = nullptr;
+  Signature* effectsSignature = nullptr;
+  Signature* decoratorSignature = nullptr;
+};
+
+static_assert(std::is_trivially_destructible_v<SymbolReferenceLinks>);
+static_assert(std::is_trivially_destructible_v<ValueSymbolLinks>);
+static_assert(std::is_trivially_destructible_v<AliasSymbolLinks>);
+static_assert(std::is_trivially_destructible_v<LateBoundLinks>);
+static_assert(std::is_trivially_destructible_v<TypeAliasLinks>);
+static_assert(std::is_trivially_destructible_v<DeclaredTypeLinks>);
+static_assert(std::is_trivially_destructible_v<NodeLinks>);
+static_assert(std::is_trivially_destructible_v<SymbolNodeLinks>);
+static_assert(std::is_trivially_destructible_v<TypeNodeLinks>);
+static_assert(std::is_trivially_destructible_v<SignatureLinks>);
+
+// KeyBuilder: builds 128-bit CacheHashKeys without heap allocation for keys up to 192 bytes.
+class KeyBuilder {
+ public:
+  void writeByte(uint8_t c);
+  void writeString(std::string_view s);
+  void writeUint32(uint32_t v);
+  void writeUint64(uint64_t v);
+  void writeInt(int64_t v) { writeUint64(static_cast<uint64_t>(v)); }
+  void writeSymbol(ast::Symbol* s);
+  void writeType(const Type* t) { writeUint32(t->id); }
+  void writeTypes(std::span<Type* const> types);
+  void writeAlias(const TypeAlias* alias);
+  CacheHashKey hash() const;
+
+ private:
+  void spill();
+
+  size_t inlineLength_ = 0;
+  std::vector<uint8_t> overflowBuffer_;
+  std::array<uint8_t, 192> inlineBuffer_{};
+};
+
+CacheHashKey getTypeListKey(std::span<Type* const> types);
+CacheHashKey getAliasKey(const TypeAlias* alias);
+CacheHashKey getUnionKey(std::span<Type* const> types, Type* origin, const TypeAlias* alias);
+CacheHashKey getTemplateTypeKey(std::span<std::string_view const> texts, std::span<Type* const> types);
+
+// Inline checked casts for Type (matching types.go).
+
+template <class T>
+inline T* castType(Type* t, TypeKind kind) {
+  TSPP_ASSERT(t != nullptr && t->kind == kind, "Invalid type cast");
+  return static_cast<T*>(t);
+}
+
+inline IntrinsicType* Type::asIntrinsicType() { return castType<IntrinsicType>(this, TypeKind::Intrinsic); }
+inline LiteralType* Type::asLiteralType() { return castType<LiteralType>(this, TypeKind::Literal); }
+inline UniqueESSymbolType* Type::asUniqueESSymbolType() {
+  return castType<UniqueESSymbolType>(this, TypeKind::UniqueESSymbol);
+}
+inline TupleType* Type::asTupleType() { return castType<TupleType>(this, TypeKind::Tuple); }
+inline InstantiationExpressionType* Type::asInstantiationExpressionType() {
+  return castType<InstantiationExpressionType>(this, TypeKind::InstantiationExpression);
+}
+inline MappedType* Type::asMappedType() { return castType<MappedType>(this, TypeKind::Mapped); }
+inline ReverseMappedType* Type::asReverseMappedType() {
+  return castType<ReverseMappedType>(this, TypeKind::ReverseMapped);
+}
+inline EvolvingArrayType* Type::asEvolvingArrayType() {
+  return castType<EvolvingArrayType>(this, TypeKind::EvolvingArray);
+}
+inline TypeParameter* Type::asTypeParameter() { return castType<TypeParameter>(this, TypeKind::TypeParameter); }
+inline UnionType* Type::asUnionType() { return castType<UnionType>(this, TypeKind::Union); }
+inline IntersectionType* Type::asIntersectionType() { return castType<IntersectionType>(this, TypeKind::Intersection); }
+inline IndexType* Type::asIndexType() { return castType<IndexType>(this, TypeKind::Index); }
+inline IndexedAccessType* Type::asIndexedAccessType() {
+  return castType<IndexedAccessType>(this, TypeKind::IndexedAccess);
+}
+inline TemplateLiteralType* Type::asTemplateLiteralType() {
+  return castType<TemplateLiteralType>(this, TypeKind::TemplateLiteral);
+}
+inline StringMappingType* Type::asStringMappingType() {
+  return castType<StringMappingType>(this, TypeKind::StringMapping);
+}
+inline SubstitutionType* Type::asSubstitutionType() { return castType<SubstitutionType>(this, TypeKind::Substitution); }
+inline ConditionalType* Type::asConditionalType() { return castType<ConditionalType>(this, TypeKind::Conditional); }
+
+inline ConstrainedType* Type::asConstrainedType() {
+  if (kind >= TypeKind::TypeParameter && kind <= TypeKind::Intersection) {
+    return static_cast<ConstrainedType*>(this);
+  }
+  return nullptr;
+}
+
+inline StructuredType* Type::asStructuredType() {
+  if (kind >= TypeKind::Object && kind <= TypeKind::Intersection) {
+    return static_cast<StructuredType*>(this);
+  }
+  return nullptr;
+}
+
+inline ObjectType* Type::asObjectType() {
+  if (kind >= TypeKind::Object && kind <= TypeKind::EvolvingArray) {
+    return static_cast<ObjectType*>(this);
+  }
+  return nullptr;
+}
+
+inline TypeReference* Type::asTypeReference() {
+  if (kind >= TypeKind::TypeReference && kind <= TypeKind::Tuple) {
+    return static_cast<TypeReference*>(this);
+  }
+  return nullptr;
+}
+
+inline InterfaceType* Type::asInterfaceType() {
+  if (kind >= TypeKind::Interface && kind <= TypeKind::Tuple) {
+    return static_cast<InterfaceType*>(this);
+  }
+  return nullptr;
+}
+
+inline UnionOrIntersectionType* Type::asUnionOrIntersectionType() {
+  if (kind >= TypeKind::Union && kind <= TypeKind::Intersection) {
+    return static_cast<UnionOrIntersectionType*>(this);
+  }
+  return nullptr;
+}
+
+// Utilities from types.go
+std::vector<std::string_view> formatTypeFlags(TypeFlags flags);
+std::string typeFlagsToString(TypeFlags flags);
+std::string varianceFlagsToString(VarianceFlags v);
+
+}  // namespace tspp::checker
