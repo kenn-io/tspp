@@ -642,5 +642,27 @@ TEST(Checker, ChecksCallbackAssignedNonNullAndUnionIndexInfos) {
             }));
 }
 
+TEST(Checker, ResolvesRecursiveComputedMembersDuringObjectResolution) {
+  TestConfiguration cfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/rec.ts",
+                               "declare const a: A;\n"
+                               "declare const b: B;\n"
+                               "declare const c: C;\n"
+                               "declare const d: D;\n"
+                               "const ok: number = a.x;\n"
+                               "const bad: string = a.x;\n"
+                               "interface A extends B {}\n"
+                               "interface B extends C { k: \"x\"; [a.k]: number; }\n"
+                               "interface C extends D { m: \"y\"; [b.m]: number; }\n"
+                               "interface D extends E { n: \"z\"; [c.n]: number; }\n"
+                               "interface E { p: \"w\"; [d.p]: number; }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/rec.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

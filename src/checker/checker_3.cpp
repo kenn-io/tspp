@@ -2041,16 +2041,19 @@ ast::Symbol* Checker::getPropertyOfObjectType(Type* t, std::string_view name) {
 
 ast::Symbol* Checker::getDeclaredPropertyOfResolvingType(Type* t, std::string_view name) {
   for (size_t i = resolvingObjectTypeStack_.size(); i > 0; --i) {
-    ResolvingObjectType& entry = resolvingObjectTypeStack_[i - 1];
-    if (entry.t == t) {
-      ast::Symbol* resolved = ast::symbolTableGet(entry.resolvedMembers, name);
+    size_t idx = i - 1;
+    if (resolvingObjectTypeStack_[idx].t == t) {
+      ast::Symbol* resolved = ast::symbolTableGet(resolvingObjectTypeStack_[idx].resolvedMembers, name);
       if (resolved == nullptr) {
         InterfaceType* decl = resolveDeclaredMembers(getTargetType(t));
         if (ast::Symbol* symbol = ast::symbolTableGet(decl->declaredMembers, name);
             symbol != nullptr && isNamedMember(symbol, name)) {
-          resolved = instantiateSymbol(symbol, entry.mapper);
+          resolved = instantiateSymbol(symbol, resolvingObjectTypeStack_[idx].mapper);
         } else {
-          for (Type* baseType : entry.baseTypes) {
+          // Copy the arena-backed span before recursive lookup, which may push onto
+          // resolvingObjectTypeStack_ and reallocate its buffer.
+          auto baseTypes = resolvingObjectTypeStack_[idx].baseTypes;
+          for (Type* baseType : baseTypes) {
             if (ast::Symbol* baseSymbol = getPropertyOfTypeEx(baseType, name, true, false);
                 baseSymbol != nullptr && !isStaticPrivateIdentifierProperty(baseSymbol)) {
               resolved = baseSymbol;
@@ -2059,6 +2062,7 @@ ast::Symbol* Checker::getDeclaredPropertyOfResolvingType(Type* t, std::string_vi
           }
         }
         if (resolved != nullptr) {
+          ResolvingObjectType& entry = resolvingObjectTypeStack_[idx];
           if (entry.resolvedMembers == nullptr) {
             entry.resolvedMembers = ast::newSymbolTableWithCapacity(arena_, 1);
           }
