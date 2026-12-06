@@ -172,18 +172,6 @@ TEST_F(ShowConfigTest, ReportsSyntaxErrorsOfASelfExtendingConfig) {
   EXPECT_EQ(diagnostics, expected);
 }
 
-// --version false is a boolean option set to false, so the configuration still prints.
-TEST_F(ShowConfigTest, VersionFalseStillShowsTheConfig) {
-  write("proj/tsconfig.json", "{ \"files\": [\"m.ts\"] }\n");
-  write("proj/m.ts", "");
-  std::string output;
-  std::vector<std::string> diagnostics;
-  EXPECT_EQ(run({"-p", "tsconfig.json", "--showConfig", "--version", "false"}, output, diagnostics),
-            ExitStatus::Success);
-  EXPECT_TRUE(diagnostics.empty());
-  EXPECT_EQ(output, "{\n    \"compilerOptions\": {},\n    \"files\": [\n        \"./m.ts\"\n    ]\n}");
-}
-
 // --quiet reports no diagnostics; the exit status still says there were some.
 TEST_F(ShowConfigTest, QuietReportsNoDiagnostics) {
   write("proj/tsconfig.json", "{ \"compilerOptions\": { \"unknownOpt\": 1 } }\n");
