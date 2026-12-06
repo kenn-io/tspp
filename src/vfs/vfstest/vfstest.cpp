@@ -21,16 +21,20 @@ struct File {
   std::string realpath;  // the path as written (Go's sys.realpath)
 };
 
-// Go comparePathsByParts.
-int comparePathsByParts(std::string_view a, std::string_view b) {
+// Go sorts with comparePathsByParts, which compares component by component while both paths have a '/' left and then
+// compares what remains as whole strings. That is not a strict weak order (a/b.ts < a-b/c.ts < a.b.ts < a/b.ts), which
+// Go's sort tolerates and C++'s sorts do not. The order only decides which spelling of a directory creates it first,
+// and for paths that both continue into a directory the two comparators agree, so this compares the component
+// sequences lexicographically instead.
+int comparePathComponents(std::string_view a, std::string_view b) {
   for (;;) {
     size_t aSlash = a.find('/');
     size_t bSlash = b.find('/');
-    if (aSlash == std::string_view::npos || bSlash == std::string_view::npos) {
-      return a.compare(b);
-    }
     if (int r = a.substr(0, aSlash).compare(b.substr(0, bSlash)); r != 0) {
       return r;
+    }
+    if (aSlash == std::string_view::npos || bSlash == std::string_view::npos) {
+      return (aSlash == std::string_view::npos ? 0 : 1) - (bSlash == std::string_view::npos ? 0 : 1);
     }
     a.remove_prefix(aSlash + 1);
     b.remove_prefix(bSlash + 1);
@@ -62,10 +66,8 @@ class MapFS final : public FS {
       TSPP_ASSERT(inserted, "vfstest: duplicate paths with the same canonical path");
     }
     // Sort the input by depth and path so we ensure parent dirs are created before their children.
-    // comparePathsByParts is not a strict weak order for every set of paths (a/b.ts < a-b/c.ts < a.b.ts < a/b.ts).
-    // Go's sort tolerates that; std::sort may read out of bounds, while std::stable_sort only orders them oddly.
-    std::stable_sort(input.begin(), input.end(),
-                     [](const auto& a, const auto& b) { return comparePathsByParts(a.first, b.first) < 0; });
+    std::sort(input.begin(), input.end(),
+              [](const auto& a, const auto& b) { return comparePathComponents(a.first, b.first) < 0; });
     for (auto& [path, file] : input) {
       // Create all missing intermediate directories so we can attach the realpath to each of them.
       if (std::string dir = dirName(path); !dir.empty()) {
