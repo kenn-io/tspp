@@ -283,11 +283,15 @@ struct ConfigFileSpecs {
 };
 
 // Go *TsConfigSourceFile. The parsed JSON file's text is kept here, since ast::SourceFile does not own its text.
+struct ExtendedConfigCacheEntry;
 struct TsConfigSourceFile {
   std::vector<tspath::RootedFilePath> extendedSourceFiles;
   std::shared_ptr<ConfigFileSpecs> configFileSpecs;
   std::shared_ptr<const std::string> text;
   std::unique_ptr<ast::SourceFile> sourceFile;
+  // The extended configs whose diagnostics this config's errors carry. A diagnostic points at its file without owning
+  // it, and an extended config parsed outside the cache (a cycle, or no cache) is otherwise freed on return.
+  std::vector<std::shared_ptr<ExtendedConfigCacheEntry>> extendedConfigsWithErrors;
 };
 using TsConfigSourceFilePtr = std::shared_ptr<TsConfigSourceFile>;
 

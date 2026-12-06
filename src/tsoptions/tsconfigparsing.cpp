@@ -752,6 +752,9 @@ std::pair<std::shared_ptr<ParsedTsconfig>, Diagnostics> getExtendedConfig(
   }
   if (!cacheEntry->errors.empty()) {
     append(errors, cacheEntry->errors);
+    if (sourceFile != nullptr) {
+      sourceFile->extendedConfigsWithErrors.push_back(cacheEntry);
+    }
   }
   if (cacheEntry->extendedResult != nullptr) {
     if (sourceFile != nullptr) {

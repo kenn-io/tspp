@@ -1,5 +1,6 @@
 // Port of tsc/internal/tsoptions/errors.go.
 
+#include "core/assert.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "gostd/strings.hpp"
 #include "scanner/scanner.hpp"
@@ -79,6 +80,8 @@ DiagnosticPtr createUnknownOptionError(std::string_view unknownOption,
 
 DiagnosticPtr createDiagnosticForNodeInSourceFile(ast::SourceFile* sourceFile, ast::Node* node,
                                                   const diagnostics::Message& message, std::vector<std::string> args) {
+  // Go dereferences node unconditionally and panics when it is nil (as for a config like `[{"files": []}]`).
+  TSPP_ASSERT(node != nullptr, "createDiagnosticForNodeInSourceFile: nil node");
   return ast::newDiagnostic(sourceFile,
                             core::TextRange(scanner::skipTrivia(sourceFile->text, node->pos()), node->end()), message,
                             std::move(args));

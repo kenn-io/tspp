@@ -38,7 +38,11 @@ class ShowConfigTest : public ::testing::Test {
         .currentDirectory = tspath::rootedDirectoryPathFromAbsolute((root_ / "proj").string()),
         .reportDiagnostic =
             [&](const ast::DiagnosticPtr& d) {
-              diagnostics.push_back(std::to_string(d->code()) + " " + d->toString());
+              std::string location;
+              if (d->file() != nullptr) {
+                location = d->file()->fileName().asString() + ":" + std::to_string(d->pos()) + " ";
+              }
+              diagnostics.push_back(location + std::to_string(d->code()) + " " + d->toString());
             },
         .write = [&](std::string_view text) { output += text; },
     };
@@ -114,10 +118,58 @@ TEST_F(ShowConfigTest, ReportsConfigErrorsInsteadOfTheConfig) {
   EXPECT_EQ(run({"-p", "tsconfig.json", "--showConfig"}, output, diagnostics),
             ExitStatus::DiagnosticsPresentOutputsSkipped);
   EXPECT_EQ(output, "");
+  std::string file = (root_ / "proj/tsconfig.json").string();
   ASSERT_EQ(diagnostics.size(), 3u);
-  EXPECT_EQ(diagnostics[0], "5023 Unknown compiler option 'unknownOpt'.");
-  EXPECT_EQ(diagnostics[1], "5025 Unknown compiler option 'strictt'. Did you mean 'strict'?");
-  EXPECT_EQ(diagnostics[2].substr(0, 5), "18002");
+  EXPECT_EQ(diagnostics[0], file + ":23 5023 Unknown compiler option 'unknownOpt'.");
+  EXPECT_EQ(diagnostics[1], file + ":40 5025 Unknown compiler option 'strictt'. Did you mean 'strict'?");
+  EXPECT_EQ(diagnostics[2].substr(0, file.size() + 5), file + ":68 1");
+}
+
+// ${configDir} in a later, long paths key: substituting it replaces the options' paths map while its keys are in use.
+TEST_F(ShowConfigTest, SubstitutesConfigDirInPaths) {
+  write("proj/tsconfig.json",
+        "{ \"compilerOptions\": { \"paths\": { \"@first/*\": [\"./x/*\"], "
+        "\"@a-rather-long-second-key-that-is-not-small/*\": [\"${configDir}/src/*\"] } }, \"files\": [\"m.ts\"] }\n");
+  write("proj/m.ts", "");
+  std::string output;
+  std::vector<std::string> diagnostics;
+  EXPECT_EQ(run({"-p", "tsconfig.json", "--showConfig"}, output, diagnostics), ExitStatus::Success);
+  EXPECT_TRUE(diagnostics.empty());
+  std::string expected = R"({
+    "compilerOptions": {
+        "paths": {
+            "@first/*": [
+                "./x/*"
+            ],
+            "@a-rather-long-second-key-that-is-not-small/*": [
+                "ROOT/proj/src/*"
+            ]
+        }
+    },
+    "files": [
+        "./m.ts"
+    ]
+})";
+  expected.replace(expected.find("ROOT"), 4, root_.string());
+  EXPECT_EQ(output, expected);
+}
+
+// A config that extends itself is parsed again outside the extended-config cache; the syntax errors of that parse
+// must keep their file alive until they are reported.
+TEST_F(ShowConfigTest, ReportsSyntaxErrorsOfASelfExtendingConfig) {
+  write("proj/tsconfig.json", "{ 'extends': './tsconfig.json', 'files': ['m.ts'] }\n");
+  write("proj/m.ts", "");
+  std::string output;
+  std::vector<std::string> diagnostics;
+  EXPECT_EQ(run({"-p", "tsconfig.json", "--showConfig"}, output, diagnostics),
+            ExitStatus::DiagnosticsPresentOutputsSkipped);
+  EXPECT_EQ(output, "");
+  std::string file = (root_ / "proj/tsconfig.json").string();
+  std::vector<std::string> expected;
+  for (int pos : {2, 13, 32, 42}) {
+    expected.push_back(file + ":" + std::to_string(pos) + " 1327 String literal with double quotes expected.");
+  }
+  EXPECT_EQ(diagnostics, expected);
 }
 
 }  // namespace

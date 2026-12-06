@@ -500,7 +500,8 @@ function optionsFile(): string {
         return `  if (${field} != nullptr) {
     std::shared_ptr<StringListMap> paths;
     for (size_t i = 0; i < ${field}->size(); ++i) {
-      const std::string& k = ${field}->keys()[i];
+      // A copy: replacing the map below would free the original's keys.
+      std::string k = ${field}->keys()[i];
       if (auto substitution = getSubstitutedStringArrayWithConfigDirTemplate(${field}->valueAt(k), basePath);
           !substitution.isNil()) {
         if (paths == nullptr) {

@@ -1323,7 +1323,8 @@ void handleOptionConfigDirTemplateSubstitution(ParsedCompilerOptions* compilerOp
   if (compilerOptions.compilerOptions->paths != nullptr) {
     std::shared_ptr<StringListMap> paths;
     for (size_t i = 0; i < compilerOptions.compilerOptions->paths->size(); ++i) {
-      const std::string& k = compilerOptions.compilerOptions->paths->keys()[i];
+      // A copy: replacing the map below would free the original's keys.
+      std::string k = compilerOptions.compilerOptions->paths->keys()[i];
       if (auto substitution = getSubstitutedStringArrayWithConfigDirTemplate(compilerOptions.compilerOptions->paths->valueAt(k), basePath);
           !substitution.isNil()) {
         if (paths == nullptr) {

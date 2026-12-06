@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
   }
   std::string cwd(4096, '\0');
   if (::getcwd(cwd.data(), cwd.size()) == nullptr) {
-    std::perror("tspp: getcwd");
+    std::perror("tspp: cannot read current directory");
     return 1;
   }
   cwd.resize(cwd.find('\0'));
