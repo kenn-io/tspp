@@ -3978,16 +3978,16 @@ Type* Checker::getThisTypeOfObjectLiteralFromContextualType(ast::Node* containin
 }
 
 Type* Checker::getThisTypeFromContextualType(Type* t) {
-  return mapType(t, [this](Type* t) -> Type* {
-    if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-      for (Type* member : t->asIntersectionType()->types) {
+  return mapType(t, [this](Type* u) -> Type* {
+    if (core::hasFlag(u->flags, TypeFlags::Intersection)) {
+      for (Type* member : u->asIntersectionType()->types) {
         if (Type* typeArg = getThisTypeArgument(member); typeArg != nullptr) {
           return typeArg;
         }
       }
       return nullptr;
     }
-    return getThisTypeArgument(t);
+    return getThisTypeArgument(u);
   });
 }
 
