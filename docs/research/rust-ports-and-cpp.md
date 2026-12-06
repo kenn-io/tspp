@@ -327,3 +327,24 @@ Correctness: on the same 18,145 corpus units and 131,555 vscode and t3code files
 node's symbol, local symbol, locals table and flow nodes, every symbol's flags, name, parent, declarations, members
 and exports, every flow node's flags, node and antecedents, and the binder diagnostics. Clang and GCC with ASan and
 UBSan both pass.
+
+### Program loader (M2b), 2026-12-05
+
+Release preset, same host, load average near 26; `/usr/bin/time` over three runs (two for one thread), median shown.
+`tsc -p src/tsconfig.json --listFilesOnly` in vscode (10,427 program files: libs, sources and `node_modules`
+declarations), against the tsgo 7.1.0-beta binary in `bench/node_modules`:
+
+| | Default threads | `--singleThreaded` | Peak RSS (default) |
+| --- | ---: | ---: | ---: |
+| tspp | 0.74 s | 3.05 s | 3.29 GB |
+| tsgo | 0.92 s | 6.16 s | 2.37 GB |
+
+The runs do not do the same work: with `--listFilesOnly` tsgo also binds every file (its bind diagnostics are
+dropped), which tspp skips. tspp holds more memory, which fits the arena growth measured for the binder above.
+
+Correctness: on 13,777 programs, the program matches tsgo. That covers every compiler and conformance test, built from
+its own tsconfig or from its option directives with the test runner's root files and `@link` symlinks, plus every
+tsconfig and jsconfig in vscode and t3code. The comparison covers the file order, each file's module format and
+package.json scope, every module and type reference resolution, the syntactic diagnostics, and the
+`--traceResolution` output. Traced programs are built single-threaded on both sides, because which trace says a
+package.json was cached depends on task order. Clang and GCC with ASan and UBSan both pass.
