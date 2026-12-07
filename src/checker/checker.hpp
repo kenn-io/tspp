@@ -1829,6 +1829,7 @@ class Checker {
   Type* getESSymbolLikeTypeForNode(ast::Node* node);
   bool isGlobalSymbolConstructor(ast::Node* node);
   bool hasComputedElementAccessAssignment(ast::Node* objectLiteral);
+  bool hasComputedElementAccessAssignmentWorker(ast::Node* objectLiteral);
   Type* getWidenedTypeForAssignmentDeclaration(ast::Symbol* symbol);
   Type* getAssignmentDeclarationInitializerType(ast::Node* node);
   bool hasParentWithTypeAnnotation(ast::Symbol* symbol);
@@ -3053,6 +3054,8 @@ class Checker {
   ankerl::unordered_dense::map<std::string, Type*> globalTypeCache_;
   ankerl::unordered_dense::map<std::string, ast::Symbol*> globalTypeAliasCache_;
   ankerl::unordered_dense::map<ast::Node*, Type*> contextFreeTypes_;
+  // hasComputedElementAccessAssignment, per object literal.
+  ankerl::unordered_dense::map<ast::Node*, bool> computedElementAccessAssignments_;
   ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;
   ankerl::unordered_dense::map<PropertiesTypesKey, Type*, PropertiesTypesKeyHash> propertiesTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> indexedAccessTypes_;

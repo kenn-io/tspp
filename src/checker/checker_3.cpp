@@ -4447,7 +4447,17 @@ Type* Checker::getTypeOfPrototypeProperty(ast::Symbol* prototype) {
 
 // Whether the variable an object literal initializes is assigned through an element access with a computed key in
 // the same container.
+// Each object literal's container is scanned once; every expando member of the literal asks again.
 bool Checker::hasComputedElementAccessAssignment(ast::Node* objectLiteral) {
+  if (auto it = computedElementAccessAssignments_.find(objectLiteral); it != computedElementAccessAssignments_.end()) {
+    return it->second;
+  }
+  bool found = hasComputedElementAccessAssignmentWorker(objectLiteral);
+  computedElementAccessAssignments_.emplace(objectLiteral, found);
+  return found;
+}
+
+bool Checker::hasComputedElementAccessAssignmentWorker(ast::Node* objectLiteral) {
   ast::Node* declaration = objectLiteral->parent;
   if (!ast::isVariableDeclaration(declaration) || !ast::isIdentifier(declaration->name())) {
     return false;
