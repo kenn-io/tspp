@@ -134,7 +134,6 @@ compiler/ambiguousCallsWhereReturnTypesAgree.ts
 compiler/ambiguousGenericAssertion1.ts
 compiler/ambiguousOverload.ts
 compiler/ambiguousOverloadResolution.ts
-compiler/amdLikeInputDeclarationEmit.ts
 compiler/anonterface.ts
 compiler/anonymousClassDeclarationWithClassDecorator.ts
 compiler/anonymousClassDecoratorEs2022.ts
@@ -1664,8 +1663,6 @@ compiler/declarationEmitDetachedComment2.ts target=es2015
 compiler/declarationEmitDuplicateParameterDestructuring.ts
 compiler/declarationEmitEnumNaN.ts
 compiler/declarationEmitEnumReferenceViaImportEquals.ts
-compiler/declarationEmitExactOptionalPropertyTypesNodeNotReused.ts exactoptionalpropertytypes=false
-compiler/declarationEmitExactOptionalPropertyTypesNodeNotReused.ts exactoptionalpropertytypes=true
 compiler/declarationEmitExpandoArrowFunctionParameter.ts
 compiler/declarationEmitExpandoFunction.ts
 compiler/declarationEmitExpandoFunctionInNamespace.ts
