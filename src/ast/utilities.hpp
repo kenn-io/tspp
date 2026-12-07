@@ -30,6 +30,7 @@ struct Symbol;
 class SymbolTable;
 
 bool nodeIsMissing(const Node* node);
+bool nodeIsSynthesized(const Node* node);
 bool nodeIsPresent(const Node* node);
 bool isModifier(const Node* node);
 bool isAssignmentExpression(Node* node, bool excludeCompoundAssignment);

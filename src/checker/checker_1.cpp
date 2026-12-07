@@ -12,6 +12,7 @@
 #include "ast/ast.hpp"
 #include "binder/binder.hpp"
 #include "checker/checker.hpp"
+#include "checker/nodebuilder.hpp"
 #include "core/compileroptions.hpp"
 #include "core/core.hpp"
 #include "core/tristate.hpp"

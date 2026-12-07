@@ -1401,6 +1401,11 @@ bool isJsxIntrinsicTagName(ast::Node* tagName) {
          ast::isJsxNamespacedName(tagName);
 }
 
+bool containsNonMissingUndefinedType(Checker* c, Type* t) {
+  Type* candidate = core::hasFlag(t->flags, TypeFlags::Union) ? t->types()[0] : t;
+  return core::hasFlag(candidate->flags, TypeFlags::Undefined) && candidate != c->missingType_;
+}
+
 ast::Node* getAnyImportSyntax(ast::Node* node) {
   switch (node->kind) {
     case ast::Kind::ImportEqualsDeclaration:

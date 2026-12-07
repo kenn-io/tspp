@@ -137,6 +137,13 @@ inline Symbol* symbolTableGet(const SymbolTable* table, std::string_view key) {
 
 // "\xFE" is an invalid UTF-8 sequence, so it never occurs in an IdentifierName.
 inline constexpr std::string_view internalSymbolNamePrefix = "\xFE";
+// Go EscapeInternalSymbolName: an internal name's prefix becomes `__`.
+inline std::string escapeInternalSymbolName(std::string_view name) {
+  if (name.starts_with(internalSymbolNamePrefix)) {
+    return "__" + std::string(name.substr(internalSymbolNamePrefix.size()));
+  }
+  return std::string(name);
+}
 inline constexpr std::string_view internalSymbolNameCall =
     "\xFE"
     "call";  // Call signatures

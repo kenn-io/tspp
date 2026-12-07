@@ -47,6 +47,9 @@ class ModuleSpecifierGenerationHost;
 
 namespace tspp::checker {
 
+class EmitContext;
+class NodeBuilder;
+
 // Port of checker.Program interface in checker.go.
 class CheckerHost {
  public:
@@ -513,6 +516,9 @@ ast::Node* getContainingFunctionOrClassStaticBlock(ast::Node* node);
 bool isTypeUsableAsPropertyName(const Type* t);
 std::string getPropertyNameFromType(Type* t);
 bool isLateBoundName(std::string_view name);
+bool hasNonGlobalAugmentationExternalModuleSymbol(ast::Node* declaration);
+bool containsNonMissingUndefinedType(Checker* c, Type* t);
+ast::SymbolFlags getQualifiedLeftMeaning(ast::SymbolFlags rightMeaning);
 void setValueSymbolNameType(core::Arena& arena, ValueSymbolLinks* links, Type* t);
 bool isNonNullAccess(ast::Node* node);
 bool isDeleteTarget(ast::Node* node);
@@ -740,6 +746,11 @@ class Checker {
   friend struct TypePrinter;
   friend class TypeNodeWriter;
   friend class EmitResolver;
+  friend class NodeBuilderImpl;
+  friend bool isClassInstanceSide(Checker* c, Type* t);
+  friend ast::Symbol* getTypeAliasForTypeLiteral(Checker* c, Type* t);
+  friend bool containsNonMissingUndefinedType(Checker* c, Type* t);
+  friend class NodeBuilder;
   friend struct DeferredTypeMapper;
   friend struct InferenceTypeMapper;
   friend struct TupleNormalizer;
@@ -1441,6 +1452,7 @@ class Checker {
   ast::Symbol* resolveExternalModuleName(ast::Node* location, ast::Node* moduleReferenceExpression, bool ignoreErrors,
                                          Type* importAttributesType);
   const diagnostics::Message* getCannotResolveModuleNameErrorForSpecificModule(ast::Node* moduleName);
+  ast::SourceFile* getExternalModuleFileFromDeclaration(ast::Node* declaration);
   ast::Symbol* resolveExternalModuleNameWorker(ast::Node* location, ast::Node* moduleReferenceExpression,
                                                const diagnostics::Message* moduleNotFoundError, bool ignoreErrors,
                                                bool isForAugmentation, Type* importAttributesType);
@@ -1542,6 +1554,7 @@ class Checker {
   Type* tryGetDeclaredTypeOfSymbol(ast::Symbol* symbol);
   std::vector<Type*> getOuterTypeParametersOfClassOrInterface(ast::Symbol* symbol);
   ast::Node* getClassOrInterfaceLikeDeclaration(ast::Symbol* symbol);
+  bool canGetTypeParametersOfClassOrInterface(ast::Symbol* symbol);
   std::vector<Type*> getOuterTypeParameters(ast::Node* node, bool includeThisTypes);
   std::vector<Type*> appendLocalTypeParametersOfClassOrInterfaceOrTypeAlias(std::vector<Type*> types,
                                                                             ast::Symbol* symbol);
@@ -2491,12 +2504,11 @@ class Checker {
   printer::SymbolAccessibilityResult isSymbolAccessible(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
                                                         ast::SymbolFlags meaning,
                                                         bool shouldComputeAliasesToMakeVisible);
+  bool isSymbolAccessibleByFlags(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags flags);
   printer::SymbolAccessibilityResult isSymbolAccessibleWorker(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
                                                               ast::SymbolFlags meaning,
                                                               bool shouldComputeAliasesToMakeVisible,
                                                               bool allowModules);
-  std::string symbolToStringForAccessibility(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
-                                             ast::SymbolFlags meaning);
 
   // emitsupport.cpp
   bool isDeclarationVisible(ast::Node* node);
@@ -2511,28 +2523,13 @@ class Checker {
   bool isOptionalUninitializedParameterProperty(ast::Node* parameter);
   bool isRequiredInitializedParameter(ast::Node* parameter, ast::Node* enclosingDeclaration);
 
-  // emitresolver.cpp (the type serialization checks behind EmitResolver's node builder entry points)
-  enum class CopiedName : uint8_t { Reused, Fallback, Unknown };
-  CopiedName copyEntityName(ast::Node* typeNode, ast::Node* enclosingDeclaration, std::vector<ast::Node*>& aliases);
-  bool typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
+  // nodebuilder.cpp
+  NodeBuilder& getNodeBuilder();
+
+  // emitresolver.cpp
   pseudochecker::PseudoChecker& pseudoChecker();
-  bool pseudoTypeSyntaxSerializesSilently(pseudochecker::PseudoType* t, ast::Node* enclosingDeclaration);
-  bool expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
-  bool declarationSyntaxSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration);
-  bool functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration, Signature* signature = nullptr);
-  bool returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration);
-  bool typeSyntaxNamesAnything(ast::Node* declaration);
-  bool lateBoundNameSerializesSilently(ast::Symbol* prop, ast::Node* enclosingDeclaration);
-  bool symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning);
-  bool symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
-                                       int depth);
-  bool typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration, ankerl::unordered_dense::set<Type*>& visited);
-  bool typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclaration,
-                                    ankerl::unordered_dense::set<Type*>& visited);
-  bool signatureSerializesSilently(Signature* sig, ast::Node* enclosingDeclaration,
-                                   ankerl::unordered_dense::set<Type*>& visited);
-  bool typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration);
-  bool returnTypeOfSignatureSerializesSilently(ast::Node* signatureDeclaration, ast::Node* enclosingDeclaration);
+  // The node builder's factory: the nodes the builder writes live as long as the checker.
+  ast::NodeFactory& nodeBuilderFactory();
 
   // jsdoc.cpp
   void checkUnmatchedJSDocParameters(ast::Node* node);
@@ -2769,6 +2766,8 @@ class Checker {
   // printer.cpp
   std::string typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags);
   std::string symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* enclosingDeclaration);
+  std::string symbolToStringEx(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
+                               SymbolFormatFlags flags);
   std::string getNameOfSymbolFromNameType(ast::Symbol* symbol);
   std::string valueToString(const evaluator::Value& value);
   std::vector<ast::Symbol*> getExpandedParameters(Signature* sig);
@@ -3014,12 +3013,6 @@ class Checker {
   core::LinkStore<ast::Symbol*, ContainingSymbolLinks> containingSymbolLinks_;
   core::LinkStore<ast::Node*, DeclarationLinks> declarationLinks_;
   ankerl::unordered_dense::map<ast::Symbol*, std::pair<ThisAssignmentDeclarationKind, ast::Node*>> thisExpandos_;
-  // The aliasing statements the type serialization checks found to paint late.
-  std::vector<ast::Node*> serializationAliasesToMakeVisible_;
-  bool allowUniqueESSymbolType_ = false;
-  size_t serializationLengthEstimate_ = 0;
-  ankerl::unordered_dense::map<Type*, size_t> serializationCosts_;
-  ankerl::unordered_dense::set<Type*> serializationActive_;
   bool globalESSymbolConstructorTypeSymbolResolved_ = false;
   ast::Symbol* globalESSymbolConstructorTypeSymbol_ = nullptr;
   core::LinkStore<ast::SourceFile*, DeclarationFileLinks> declarationFileLinks_;
@@ -3073,6 +3066,10 @@ class Checker {
   ankerl::unordered_dense::map<ast::Node*, Type*> contextFreeTypes_;
   // The declaration builder's pseudochecker, made on first use.
   std::unique_ptr<pseudochecker::PseudoChecker> pseudoChecker_;
+  std::unique_ptr<ast::NodeFactory> nodeBuilderFactory_;
+  // Go getNodeBuilder: the builder that names symbols and types in diagnostics.
+  std::unique_ptr<EmitContext> printerEmitContext_;
+  std::unique_ptr<NodeBuilder> printerNodeBuilder_;
   // hasComputedElementAccessAssignment, per object literal.
   ankerl::unordered_dense::map<ast::Node*, bool> computedElementAccessAssignments_;
   ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;

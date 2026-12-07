@@ -33,6 +33,11 @@ constexpr gostd::utf16::SurrogatePair codePointToSurrogatePair(Rune ch) { return
 
 // Appends ch to out. A lone surrogate, which UTF-8 cannot encode, is stored as the 3-byte WTF-8 sequence UTF-8
 // would use for it, so a JavaScript string value that contains one survives as bytes.
+std::string_view stripQuotes(std::string_view name);
+// Go UnquoteString: strips the quotes and replaces each backslash and the character after it with that character,
+// as Strada does.
+std::string unquoteString(std::string_view str);
+
 void encodeJSStringRune(std::string& out, Rune ch);
 
 // Decodes one rune from s, recognizing the lone-surrogate encoding of encodeJSStringRune.

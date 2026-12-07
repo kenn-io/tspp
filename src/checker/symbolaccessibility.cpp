@@ -15,8 +15,6 @@
 
 namespace tspp::checker {
 
-namespace {
-
 bool hasNonGlobalAugmentationExternalModuleSymbol(ast::Node* declaration) {
   return ast::isModuleWithStringLiteralName(declaration) ||
          (declaration->kind == ast::Kind::SourceFile && ast::isExternalOrCommonJSModule(declaration->asSourceFile()));
@@ -29,6 +27,8 @@ ast::SymbolFlags getQualifiedLeftMeaning(ast::SymbolFlags rightMeaning) {
   }
   return ast::SymbolFlags::Namespace;
 }
+
+namespace {
 
 bool hasExternalModuleSymbol(ast::Node* declaration) {
   return ast::isAmbientModule(declaration) ||
@@ -85,6 +85,13 @@ bool isPropertyOrMethodDeclarationSymbol(ast::Symbol* symbol) {
 }
 
 }  // namespace
+
+bool Checker::isSymbolAccessibleByFlags(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags flags) {
+  // Go: Strada passes allowModules false here, perhaps by mistake.
+  return isSymbolAccessibleWorker(symbol, enclosingDeclaration, flags, false /*shouldComputeAliasesToMakeVisible*/,
+                                  false /*allowModules*/)
+             .accessibility == printer::SymbolAccessibility::Accessible;
+}
 
 bool Checker::isTypeSymbolAccessible(ast::Symbol* typeSymbol, ast::Node* enclosingDeclaration) {
   printer::SymbolAccessibilityResult access = isSymbolAccessibleWorker(
@@ -161,12 +168,13 @@ std::optional<printer::SymbolAccessibilityResult> Checker::isAnySymbolAccessible
   if (hadAccessibleChain != nullptr) {
     std::string moduleName;
     if (hadAccessibleChain != initialSymbol) {
-      moduleName =
-          symbolToStringForAccessibility(hadAccessibleChain, enclosingDeclaration, ast::SymbolFlags::Namespace);
+      moduleName = symbolToStringEx(hadAccessibleChain, enclosingDeclaration, ast::SymbolFlags::Namespace,
+                                    SymbolFormatFlags::AllowAnyNodeKind);
     }
     printer::SymbolAccessibilityResult result;
     result.accessibility = printer::SymbolAccessibility::NotAccessible;
-    result.errorSymbolName = symbolToStringForAccessibility(initialSymbol, enclosingDeclaration, meaning);
+    result.errorSymbolName =
+        symbolToStringEx(initialSymbol, enclosingDeclaration, meaning, SymbolFormatFlags::AllowAnyNodeKind);
     result.errorModuleName = std::move(moduleName);
     return result;
   }
@@ -879,7 +887,8 @@ printer::SymbolAccessibilityResult Checker::isSymbolAccessibleWorker(ast::Symbol
         // name from different external module that is not visible
         printer::SymbolAccessibilityResult r;
         r.accessibility = printer::SymbolAccessibility::CannotBeNamed;
-        r.errorSymbolName = symbolToStringForAccessibility(symbol, enclosingDeclaration, meaning);
+        r.errorSymbolName =
+            symbolToStringEx(symbol, enclosingDeclaration, meaning, SymbolFormatFlags::AllowAnyNodeKind);
         r.errorModuleName = symbolToString(symbolExternalModule);
         r.errorNode = ast::isInJSFile(enclosingDeclaration) ? enclosingDeclaration : nullptr;
         return r;
@@ -888,26 +897,10 @@ printer::SymbolAccessibilityResult Checker::isSymbolAccessibleWorker(ast::Symbol
     // Just a local name that is not accessible
     printer::SymbolAccessibilityResult r;
     r.accessibility = printer::SymbolAccessibility::NotAccessible;
-    r.errorSymbolName = symbolToStringForAccessibility(symbol, enclosingDeclaration, meaning);
+    r.errorSymbolName = symbolToStringEx(symbol, enclosingDeclaration, meaning, SymbolFormatFlags::AllowAnyNodeKind);
     return r;
   }
   return printer::SymbolAccessibilityResult{};
-}
-
-// Go symbolToStringEx(symbol, enclosingDeclaration, meaning, SymbolFormatFlagsAllowAnyNodeKind) for the symbols
-// accessibility reports. Go names the symbol by the chain the node builder finds from enclosingDeclaration; a symbol
-// with no containers is named by itself, and other chains are not ported.
-std::string Checker::symbolToStringForAccessibility(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
-                                                    ast::SymbolFlags meaning) {
-  if (std::ranges::none_of(symbol->declarations(), hasNonGlobalAugmentationExternalModuleSymbol)) {
-    std::vector<ast::Symbol*> chain = getAccessibleSymbolChain(symbol, enclosingDeclaration, meaning, false);
-    bool named = chain.empty() ? getContainersOfSymbol(symbol, enclosingDeclaration, meaning).empty()
-                               : chain.size() == 1 && chain[0] == symbol;
-    if (!named) {
-      recordNotPorted("symbolToString:accessibleChain");
-    }
-  }
-  return symbolToStringWithLocation(symbol, enclosingDeclaration);
 }
 
 }  // namespace tspp::checker

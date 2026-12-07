@@ -8,6 +8,7 @@
 #include "ast/utilities.hpp"
 #include "binder/binder.hpp"
 #include "checker/checker.hpp"
+#include "checker/nodebuilder.hpp"
 #include "core/core.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "jsnum/string.hpp"
