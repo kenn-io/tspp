@@ -3005,6 +3005,19 @@ TEST(Checker, DeclarationEmitWritesStaticMethodsWithoutIdentifierNamesStructural
                                                   }));
 }
 
+TEST(Checker, DeclarationEmitLeavesInstantiatedFunctionBodiesToTheBuilder) {
+  // tsgo reports TS4025 for internal, through the assertion the builder copies from the returned expression.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "{ var hidden = 1; }\n"
+                               "let internal: typeof hidden = 1;\n"
+                               "function make<T>() { return (p: T) => 1 as typeof internal; }\n"
+                               "export let f = make<string>();\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{"createTypeOfDeclaration"});
+}
+
 TEST(Checker, DeclarationEmitLeavesInstantiatedAnnotationsToTheBuilder) {
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
   auto result = compileFiles({{"/.src/b.ts",
