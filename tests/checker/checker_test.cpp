@@ -3403,5 +3403,24 @@ TEST(Checker, StripsInternalDeclarations) {
       }));
 }
 
+TEST(Checker, ChecksAmbientEnumInitializersAndAsyncSuggestions) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "enum E { A = 1 }\n"
+                               "declare const x = E.A;\n"
+                               "declare const y = E[\"A\"];\n"
+                               "declare const z = Math.PI;\n"
+                               "const f: () => Promise<number> = () => 1;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:1254:A 'const' initializer in an ambient context must be a string or numeric literal or "
+                "literal enum reference.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'Promise<number>'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

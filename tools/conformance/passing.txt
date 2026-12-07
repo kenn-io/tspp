@@ -104,6 +104,7 @@ compiler/ambientClassDeclarationWithExtends.ts
 compiler/ambientClassDeclaredBeforeBase.ts
 compiler/ambientClassMergesOverloadsWithInterface.ts
 compiler/ambientClassOverloadForFunction.ts
+compiler/ambientConstInitializerNonEnumReference.ts
 compiler/ambientConstLiterals.ts
 compiler/ambientEnum1.ts
 compiler/ambientEnumElementInitializer1.ts
@@ -125,6 +126,7 @@ compiler/ambientGetters.ts target=es2015
 compiler/ambientModuleExports.ts
 compiler/ambientModuleImportingItselfNotResolved.ts
 compiler/ambientModuleWithClassDeclarationWithExtends.ts
+compiler/ambientModuleWithTemplateLiterals.ts
 compiler/ambientModules.ts
 compiler/ambientNameRestrictions.ts
 compiler/ambientPropertyDeclarationInJs.ts
@@ -2412,6 +2414,8 @@ compiler/errorOnContextuallyTypedReturnType.ts
 compiler/errorOnEnumReferenceInCondition.ts
 compiler/errorOnInitializerInInterfaceProperty.ts
 compiler/errorOnInitializerInObjectTypeLiteralProperty.ts
+compiler/errorOnUnionVsObjectShouldDeeplyDisambiguate.ts
+compiler/errorOnUnionVsObjectShouldDeeplyDisambiguate2.ts
 compiler/errorRecoveryInClassDeclaration.ts
 compiler/errorRecoveryWithDotFollowedByNamespaceKeyword.ts
 compiler/errorSpanForUnclosedJsxTag.tsx

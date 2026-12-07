@@ -2362,6 +2362,7 @@ class Checker {
   bool grammarErrorOnNode(ast::Node* node, const diagnostics::Message& message, std::vector<std::string> args = {});
   bool grammarErrorOnNodeSkippedOnNoEmit(ast::Node* node, const diagnostics::Message& message,
                                          std::vector<std::string> args = {});
+  bool isInitializerSimpleLiteralEnumReference(ast::Node* expr);
   bool checkGrammarRegularExpressionLiteral(ast::RegularExpressionLiteral* node);
   bool checkGrammarExportDeclaration(ast::ExportDeclaration* node);
   bool checkGrammarModuleElementContext(ast::Node* node, const diagnostics::Message& errorMessage);

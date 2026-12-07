@@ -806,6 +806,19 @@ bool Checker::checkGrammarTypeArguments(ast::Node* node, ast::NodeList* typeArgu
          checkGrammarForAtLeastOneTypeArgument(node, typeArguments);
 }
 
+bool Checker::isInitializerSimpleLiteralEnumReference(ast::Node* expr) {
+  if (ast::isPropertyAccessExpression(expr)) {
+    return core::hasFlag(checkExpressionCached(expr)->flags, TypeFlags::EnumLike);
+  }
+  if (ast::isElementAccessExpression(expr)) {
+    auto* elementAccess = expr->asElementAccessExpression();
+    return isInitializerStringOrNumberLiteralExpression(elementAccess->argumentExpression) &&
+           ast::isEntityNameExpression(elementAccess->expression) &&
+           core::hasFlag(checkExpressionCached(expr)->flags, TypeFlags::EnumLike);
+  }
+  return false;
+}
+
 bool Checker::checkGrammarTopLevelElementForRequiredDeclareModifier(ast::Node* node) {
   if (node->kind == ast::Kind::InterfaceDeclaration || node->kind == ast::Kind::TypeAliasDeclaration ||
       node->kind == ast::Kind::ImportDeclaration || node->kind == ast::Kind::JSImportDeclaration ||
@@ -1192,10 +1205,7 @@ bool Checker::checkAmbientInitializer(ast::Node* node) {
   }
 
   if (initializer != nullptr) {
-    bool isEnumRef = false;
-    if (ast::isPropertyAccessExpression(initializer) || ast::isElementAccessExpression(initializer)) {
-      recordNotPorted("isInitializerSimpleLiteralEnumReference");
-    }
+    bool isEnumRef = isInitializerSimpleLiteralEnumReference(initializer);
     bool isInvalidInitializer =
         !(isInitializerStringOrNumberLiteralExpression(initializer) || isEnumRef ||
           initializer->kind == ast::Kind::TrueKeyword || initializer->kind == ast::Kind::FalseKeyword ||

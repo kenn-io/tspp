@@ -1243,8 +1243,8 @@ bool Checker::elaborateArrowFunction(ast::Node* node, Type* source, Type* target
     }
     if (!core::hasFlag(ast::getFunctionFlags(node), ast::FunctionFlags::Async) &&
         getTypeOfPropertyOfType(sourceReturn, "then") == nullptr &&
-        getTypeOfPropertyOfType(targetReturn, "then") != nullptr) {
-      recordNotPorted("elaborateArrowFunction.promise");
+        checkTypeRelatedTo(createPromiseType(sourceReturn), targetReturn, relation, nullptr /*errorNode*/)) {
+      diagnostic->addRelatedInfo(newDiagnosticForNode(node, diagnostics::Did_you_mean_to_mark_this_function_as_async));
     }
     reportDiagnostic(std::move(diagnostic), diagnosticOutput);
     return true;
