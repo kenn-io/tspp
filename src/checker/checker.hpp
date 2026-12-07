@@ -2466,6 +2466,8 @@ class Checker {
   bool symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
                                        int depth);
   bool typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration, ankerl::unordered_dense::set<Type*>& visited);
+  bool typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclaration,
+                                    ankerl::unordered_dense::set<Type*>& visited);
   bool signatureSerializesSilently(Signature* sig, ast::Node* enclosingDeclaration,
                                    ankerl::unordered_dense::set<Type*>& visited);
   bool typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration);
@@ -2951,6 +2953,7 @@ class Checker {
   // The aliasing statements the type serialization checks found to paint late.
   std::vector<ast::Node*> serializationAliasesToMakeVisible_;
   size_t serializationLengthEstimate_ = 0;
+  ankerl::unordered_dense::map<Type*, size_t> serializationCosts_;
   bool globalESSymbolConstructorTypeSymbolResolved_ = false;
   ast::Symbol* globalESSymbolConstructorTypeSymbol_ = nullptr;
   core::LinkStore<ast::SourceFile*, DeclarationFileLinks> declarationFileLinks_;

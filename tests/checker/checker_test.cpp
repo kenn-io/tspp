@@ -2682,5 +2682,21 @@ TEST(Checker, DeclarationEmitLeavesInstantiatedAnnotationsToTheBuilder) {
                                                   }));
 }
 
+TEST(Checker, DeclarationEmitWritesResolvedMappedTypesByMember) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result =
+      compileFiles({{"/.src/a.ts",
+                     "{ var hidden = 1; }\n"
+                     "let internal: typeof hidden = 1;\n"
+                     "declare function make<T>(): { [K in \"a\"]: T extends string ? string : typeof internal };\n"
+                     "export let value = make<string>();\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

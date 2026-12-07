@@ -190,6 +190,7 @@ void EmitResolver::recordNotPorted(std::string_view fn) { checker_->recordNotPor
 std::vector<ast::Node*> EmitResolver::createTypeOfDeclaration(ast::Node* declaration, ast::Node* enclosingDeclaration) {
   checker_->serializationAliasesToMakeVisible_.clear();
   checker_->serializationLengthEstimate_ = 0;
+  checker_->serializationCosts_.clear();
   if (!checker_->typeOfDeclarationSerializesSilently(declaration, enclosingDeclaration)) {
     recordNotPorted("createTypeOfDeclaration");
   }
@@ -200,6 +201,7 @@ std::vector<ast::Node*> EmitResolver::createReturnTypeOfSignatureDeclaration(ast
                                                                              ast::Node* enclosingDeclaration) {
   checker_->serializationAliasesToMakeVisible_.clear();
   checker_->serializationLengthEstimate_ = 0;
+  checker_->serializationCosts_.clear();
   if (!checker_->returnTypeOfSignatureSerializesSilently(signatureDeclaration, enclosingDeclaration)) {
     recordNotPorted("createReturnTypeOfSignatureDeclaration");
   }
@@ -623,11 +625,32 @@ bool Checker::symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* en
   return false;
 }
 
+// A type written again is written in full again, so each type's share of the length estimate is remembered and
+// charged at every later occurrence.
 bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
                                      ankerl::unordered_dense::set<Type*>& visited) {
   if (t == nullptr) {
     return true;
   }
+  bool first = !visited.contains(t);
+  if (!first) {
+    if (auto it = serializationCosts_.find(t); it != serializationCosts_.end()) {
+      serializationLengthEstimate_ += it->second;
+      if (serializationLengthEstimate_ > kMaxSerializationLength) {
+        return false;
+      }
+    }
+  }
+  size_t before = serializationLengthEstimate_;
+  bool result = typeSerializesSilentlyWorker(t, enclosingDeclaration, visited);
+  if (first) {
+    serializationCosts_[t] = serializationLengthEstimate_ - before;
+  }
+  return result;
+}
+
+bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclaration,
+                                           ankerl::unordered_dense::set<Type*>& visited) {
   // Every visit is charged, so repeated output (a long tuple of one element type) counts too, and so is the text
   // of a literal type.
   serializationLengthEstimate_ += 4;
@@ -748,18 +771,23 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
   if (core::hasFlag(objectFlags, ObjectFlags::ClassOrInterface)) {
     return t->symbol != nullptr && symbolNamesSilently(t->symbol, enclosingDeclaration, ast::SymbolFlags::Type);
   }
-  if (core::hasFlag(objectFlags, ObjectFlags::Mapped)) {
-    // The builder writes the mapped type from its parts, or copies its declaration.
+  if (core::hasFlag(objectFlags, ObjectFlags::Mapped) && (isGenericMappedType(t) || t->asMappedType()->containsError)) {
+    // The builder writes a generic mapped type from its parts, or copies its declaration; an instantiated
+    // declaration may no longer describe it (see functionSyntaxSerializesSilently). It writes the members of any
+    // other mapped type.
     if (Type* nameType = getNameTypeFromMappedType(t);
         nameType != nullptr && !typeSerializesSilently(nameType, enclosingDeclaration, visited)) {
       return false;
     }
     ast::Node* declaration = t->asMappedType()->declaration;
+    bool declarationSilent =
+        declaration == nullptr ||
+        (t->asMappedType()->mapper != nullptr ? !typeSyntaxNamesAnything(declaration)
+                                              : typeSyntaxSerializesSilently(declaration, enclosingDeclaration));
     return typeSerializesSilently(getConstraintTypeFromMappedType(t), enclosingDeclaration, visited) &&
-           typeSerializesSilently(getTemplateTypeFromMappedType(t), enclosingDeclaration, visited) &&
-           (declaration == nullptr || typeSyntaxSerializesSilently(declaration, enclosingDeclaration));
+           typeSerializesSilently(getTemplateTypeFromMappedType(t), enclosingDeclaration, visited) && declarationSilent;
   }
-  if (!core::hasFlag(objectFlags, ObjectFlags::Anonymous) ||
+  if (!core::hasFlag(objectFlags, ObjectFlags::Anonymous | ObjectFlags::Mapped) ||
       core::hasFlag(objectFlags, ObjectFlags::InstantiationExpressionType)) {
     // Reverse mapped and evolving array types.
     return false;
@@ -834,7 +862,7 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
       }
       if (ast::Node* typeNode = d->type(); typeNode != nullptr) {
         // An instantiated member's annotation may no longer describe its type (see functionSyntaxSerializesSilently).
-        if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated)
+        if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated | ast::CheckFlags::Mapped)
                 ? typeSyntaxNamesAnything(d)
                 : !typeSyntaxSerializesSilently(typeNode, enclosingDeclaration)) {
           return false;
