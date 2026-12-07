@@ -54,7 +54,7 @@ ast::Node* NodeBuilderImpl::createMappedTypeNodeFromType(Type* t) {
       Type* sources[] = {ch->getTypeParameterFromMappedType(target), ch->getModifiersTypeFromMappedType(target)};
       Type* targets[] = {typeParameter, newConstraintParam};
       templateType =
-          ch->instantiateType(ch->getTemplateTypeFromMappedType(target), ch->newTypeMapper(sources, targets));
+          ch->instantiateType(ch->getTemplateTypeFromMappedType(target), newTypeMapper(ch->arena_, sources, targets));
     }
     ast::Node* indexTarget =
         newTypeVariable != nullptr ? newTypeVariable : typeToTypeNode(ch->getModifiersTypeFromMappedType(t));

@@ -25,7 +25,7 @@ ast::Node* NodeBuilderImpl::conditionalTypeToTypeNode(Type* type) {
     ast::Node* name = typeParameterToName(newParam);
     ast::Node* newTypeVariable = f->newTypeReferenceNode(name, nullptr);
     ctx->approximateLength += 37;  // 15 each for two added conditionals, 7 for an added infer type
-    TypeMapper* newMapper = prependTypeMapping(ch->arena(), t->root->checkType, newParam, t->mapper);
+    TypeMapper* newMapper = prependTypeMapping(ch->arena_, t->root->checkType, newParam, t->mapper);
     std::vector<Type*> saveInferTypeParameters = ctx->inferTypeParameters;
     ctx->inferTypeParameters.assign(t->root->inferTypeParameters.begin(), t->root->inferTypeParameters.end());
     ast::Node* extendsTypeNode = typeToTypeNode(ch->instantiateType(t->root->extendsType, newMapper));
@@ -168,10 +168,10 @@ ast::Node* NodeBuilderImpl::typeReferenceToTypeNode(Type* t) {
       typeParameterCount = std::min(typeParams.size(), typeArguments.size());
       // Type arguments equal to their defaults are elided for the iterable types, which now have three type
       // parameters instead of one, for backward-compatible declaration emit.
-      if (ch->isReferenceToType(t, ch->getGlobalIterableType()) ||
-          ch->isReferenceToType(t, ch->getGlobalIterableIteratorType()) ||
-          ch->isReferenceToType(t, ch->getGlobalAsyncIterableType()) ||
-          ch->isReferenceToType(t, ch->getGlobalAsyncIterableIteratorType())) {
+      if (ch->isReferenceToType(t, ch->getGlobalTypeCached("Iterable", 3, false)) ||
+          ch->isReferenceToType(t, ch->getGlobalTypeCached("IterableIterator", 3, false)) ||
+          ch->isReferenceToType(t, ch->getGlobalTypeCached("AsyncIterable", 3, false)) ||
+          ch->isReferenceToType(t, ch->getGlobalTypeCached("AsyncIterableIterator", 3, false))) {
         ast::Node* refNode = t->asTypeReference()->node;
         if (refNode == nullptr || !ast::isTypeReferenceNode(refNode) ||
             refNode->typeArguments().size() < typeParameterCount) {
@@ -237,7 +237,7 @@ ast::Node* NodeBuilderImpl::visitAndTransformType(Type* t, ast::Node* (NodeBuild
 
   CompositeTypeCacheIdentity key{typeId, ctx->flags, ctx->internalFlags, {}};
   if (!ctx->inferTypeParameters.empty()) {
-    key.inferTypeParameters = ch->getTypeListKey(ctx->inferTypeParameters);
+    key.inferTypeParameters = getTypeListKey(ctx->inferTypeParameters);
   }
   bool canUseCache = !core::hasFlag(ctx->flags, displayFlags);
   if (canUseCache && ctx->enclosingDeclaration != nullptr) {

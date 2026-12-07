@@ -514,6 +514,7 @@ bool isTypeUsableAsPropertyName(const Type* t);
 std::string getPropertyNameFromType(Type* t);
 bool isLateBoundName(std::string_view name);
 bool hasNonGlobalAugmentationExternalModuleSymbol(ast::Node* declaration);
+bool containsNonMissingUndefinedType(Checker* c, Type* t);
 ast::SymbolFlags getQualifiedLeftMeaning(ast::SymbolFlags rightMeaning);
 void setValueSymbolNameType(core::Arena& arena, ValueSymbolLinks* links, Type* t);
 bool isNonNullAccess(ast::Node* node);
@@ -743,6 +744,9 @@ class Checker {
   friend class TypeNodeWriter;
   friend class EmitResolver;
   friend class NodeBuilderImpl;
+  friend bool isClassInstanceSide(Checker* c, Type* t);
+  friend ast::Symbol* getTypeAliasForTypeLiteral(Checker* c, Type* t);
+  friend bool containsNonMissingUndefinedType(Checker* c, Type* t);
   friend class NodeBuilder;
   friend struct DeferredTypeMapper;
   friend struct InferenceTypeMapper;
@@ -1445,6 +1449,7 @@ class Checker {
   ast::Symbol* resolveExternalModuleName(ast::Node* location, ast::Node* moduleReferenceExpression, bool ignoreErrors,
                                          Type* importAttributesType);
   const diagnostics::Message* getCannotResolveModuleNameErrorForSpecificModule(ast::Node* moduleName);
+  ast::SourceFile* getExternalModuleFileFromDeclaration(ast::Node* declaration);
   ast::Symbol* resolveExternalModuleNameWorker(ast::Node* location, ast::Node* moduleReferenceExpression,
                                                const diagnostics::Message* moduleNotFoundError, bool ignoreErrors,
                                                bool isForAugmentation, Type* importAttributesType);
@@ -1546,6 +1551,7 @@ class Checker {
   Type* tryGetDeclaredTypeOfSymbol(ast::Symbol* symbol);
   std::vector<Type*> getOuterTypeParametersOfClassOrInterface(ast::Symbol* symbol);
   ast::Node* getClassOrInterfaceLikeDeclaration(ast::Symbol* symbol);
+  bool canGetTypeParametersOfClassOrInterface(ast::Symbol* symbol);
   std::vector<Type*> getOuterTypeParameters(ast::Node* node, bool includeThisTypes);
   std::vector<Type*> appendLocalTypeParametersOfClassOrInterfaceOrTypeAlias(std::vector<Type*> types,
                                                                             ast::Symbol* symbol);
@@ -2495,6 +2501,7 @@ class Checker {
   printer::SymbolAccessibilityResult isSymbolAccessible(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
                                                         ast::SymbolFlags meaning,
                                                         bool shouldComputeAliasesToMakeVisible);
+  bool isSymbolAccessibleByFlags(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags flags);
   printer::SymbolAccessibilityResult isSymbolAccessibleWorker(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
                                                               ast::SymbolFlags meaning,
                                                               bool shouldComputeAliasesToMakeVisible,

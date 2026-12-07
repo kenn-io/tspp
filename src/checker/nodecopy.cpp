@@ -47,7 +47,7 @@ ast::Node* NodeBuilderImpl::reuseName(ast::Node* node, bool isMethod) {
     default:
       return res;
   }
-  e->setOriginal(renamed, res);
+  emitContext->setOriginal(renamed, res);
   return setTextRange(renamed, res);
 }
 
@@ -199,7 +199,7 @@ ast::Node* NodeBuilderImpl::tryReuseExistingNodeHelper(ast::Node* existing) {
     ast::SymbolFlags meaning = getMeaningOfEntityNameReference(node);
     if (ast::isThisIdentifier(leftmost)) {
       // `this` is not bindable: its symbol is found directly, without a scope search.
-      ast::Symbol* sym = ch->getSymbolOfDeclaration(ch->getThisContainer(leftmost, false, false));
+      ast::Symbol* sym = ch->getSymbolOfDeclaration(ast::getThisContainer(leftmost, false, false));
       bool introducesError = false;
       if (ch->isSymbolAccessible(sym, leftmost, meaning, false).accessibility !=
           printer::SymbolAccessibility::Accessible) {
@@ -288,7 +288,7 @@ ast::Node* NodeBuilderImpl::tryReuseExistingNodeHelper(ast::Node* existing) {
     }
     if (core::hasFlag(s->flags(), ast::SymbolFlags::TypeParameter)) {
       Type* declaredType = ch->getDeclaredTypeOfSymbol(s);
-      if (ctx->mapper != nullptr && ch->mapType(ctx->mapper, declaredType) != declaredType) {
+      if (ctx->mapper != nullptr && getMappedType(*ch, declaredType, ctx->mapper) != declaredType) {
         return nullptr;  // a type parameter the context remaps
       }
     }
@@ -372,7 +372,7 @@ ast::Node* NodeBuilderImpl::tryReuseExistingNodeHelper(ast::Node* existing) {
     if (ast::isTypeReferenceNode(node) && ast::isIdentifier(node->asTypeReferenceNode()->typeName) &&
         node->asTypeReferenceNode()->typeName->text().empty()) {
       ast::Node* replacement = f->newKeywordTypeNode(ast::Kind::AnyKeyword);
-      e->setOriginal(replacement, node);
+      emitContext->setOriginal(replacement, node);
       return replacement;
     }
     if (ast::isThisTypeNode(node)) {
@@ -578,7 +578,7 @@ std::string NodeBuilderImpl::getModuleSpecifierOverride(ast::Node* parent, ast::
   auto* importType = parent->asImportTypeNode();
   core::ResolutionMode mode = core::resolutionModeNone;
   if (importType->attributes != nullptr) {
-    mode = ast::getResolutionModeOverride(importType->attributes, nullptr);
+    mode = ch->getResolutionModeOverride(importType->attributes, false);
   }
   std::string name(lit->text());
   std::string originalName = name;
@@ -590,7 +590,7 @@ std::string NodeBuilderImpl::getModuleSpecifierOverride(ast::Node* parent, ast::
           printer::SymbolAccessibility::Accessible) {
     parentSymbol = lookupSymbolChain(nodeSymbol, meaning, true)[0];
   }
-  if (parentSymbol != nullptr && isExternalModuleSymbol(parentSymbol)) {
+  if (parentSymbol != nullptr && parentSymbol->isExternalModule()) {
     name = getSpecifierForModuleSymbol(parentSymbol, mode).specifier;
   } else if (ast::SourceFile* targetFile = ch->getExternalModuleFileFromDeclaration(parent); targetFile != nullptr) {
     name = getSpecifierForModuleSymbol(targetFile->symbol, mode).specifier;
@@ -612,7 +612,7 @@ ast::Node* NodeBuilderImpl::rewriteModuleSpecifier(ast::Node* parent, ast::Node*
     return lit;
   }
   ast::Node* res = f->newStringLiteral(newName, ast::TokenFlags::None);
-  e->setOriginal(res, lit);
+  emitContext->setOriginal(res, lit);
   return res;
 }
 

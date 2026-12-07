@@ -20,6 +20,7 @@
 #include "ast/node.hpp"
 #include "ast/symbol.hpp"
 #include "checker/types.hpp"
+#include "core/compileroptions.hpp"
 #include "nodebuilder/types.hpp"
 #include "pseudochecker/checker.hpp"
 
@@ -300,7 +301,7 @@ class NodeBuilderImpl {
 
   Checker* ch;
   ast::NodeFactory* f;
-  EmitContext* e;
+  EmitContext* emitContext;
   pseudochecker::PseudoChecker* pc;
 
  private:

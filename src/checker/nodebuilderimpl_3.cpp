@@ -19,7 +19,7 @@ PropertyNameNodeKind classifyPropertyName(std::string_view name, bool stringName
   if (scanner::isIdentifierText(name, core::LanguageVariant::Standard)) {
     return PropertyNameNodeKind::Identifier;
   }
-  return !stringNamed && jsnum::isNumericLiteralName(name) && jsnum::fromString(name) >= jsnum::Number(0)
+  return !stringNamed && jsnum::isNumericLiteralName(name) && jsnum::fromString(name).value >= 0
              ? PropertyNameNodeKind::NumericLiteral
              : PropertyNameNodeKind::StringLiteral;
 }
@@ -223,8 +223,9 @@ void NodeBuilderImpl::addPropertyToElementList(ast::Symbol* propertySymbol, std:
         ast::Symbol* setterParam = ch->newSymbol(ast::SymbolFlags::FunctionScopedVariable, "arg");
         ch->valueSymbolLinks_.get(setterParam)->resolvedType = writeType;
         ast::Symbol* setterParams[] = {setterParam};
-        Signature* fakeSetterSignature = ch->newSignature(SignatureFlags::None, nullptr, {}, nullptr,
-                                                          ch->copySymbols(setterParams), ch->voidType_, nullptr, 0);
+        Signature* fakeSetterSignature =
+            ch->newSignature(SignatureFlags::None, nullptr, {}, nullptr,
+                             ch->arena_.copyArray<ast::Symbol*>(setterParams), ch->voidType_, nullptr, 0);
         typeElements.push_back(
             signatureToSignatureDeclarationHelper(fakeSetterSignature, ast::Kind::SetAccessor, &options));
         return;
@@ -295,7 +296,7 @@ ast::NodeList* NodeBuilderImpl::createTypeNodesFromResolvedType(Type* resolvedTy
     }
     typeElements.push_back(signatureToSignatureDeclarationHelper(signature, ast::Kind::ConstructSignature, nullptr));
   }
-  for (IndexInfo* info : resolved->indexInfos()) {
+  for (IndexInfo* info : resolved->getIndexInfos()) {
     ast::Node* typeNode = nullptr;
     if (core::hasFlag(resolvedType->objectFlags, ObjectFlags::ReverseMapped) &&
         core::hasFlag(ctx->flags, nodebuilder::Flags::AllowAnonymousIdentifier)) {
@@ -305,7 +306,7 @@ ast::NodeList* NodeBuilderImpl::createTypeNodesFromResolvedType(Type* resolvedTy
       typeElements.push_back(element);
     }
   }
-  std::span<ast::Symbol* const> properties = resolved->properties();
+  std::span<ast::Symbol* const> properties = resolved->properties;
   if (properties.empty()) {
     return f->newNodeList(typeElements);
   }
@@ -320,7 +321,7 @@ ast::NodeList* NodeBuilderImpl::createTypeNodesFromResolvedType(Type* resolvedTy
                         ast::ModifierFlags::Private | ast::ModifierFlags::Protected)) {
         ctx->tracker->reportPrivateInBaseOfClassExpression(propertySymbol->name());
       }
-      if (isPrivateIdentifierSymbol(propertySymbol)) {
+      if (propertySymbol->name().starts_with(std::string(ast::internalSymbolNamePrefix) + "#")) {
         ctx->tracker->reportPrivateInBaseOfClassExpression(ast::symbolName(propertySymbol));
       }
     }
@@ -346,7 +347,7 @@ ast::Node* NodeBuilderImpl::createTypeNodeFromObjectType(Type* t) {
   StructuredType* resolved = ch->resolveStructuredTypeMembers(t);
   std::span<Signature* const> callSigs = resolved->callSignatures();
   std::span<Signature* const> ctorSigs = resolved->constructSignatures();
-  if (resolved->properties().empty() && resolved->indexInfos().empty()) {
+  if (resolved->properties.empty() && resolved->getIndexInfos().empty()) {
     if (callSigs.empty() && ctorSigs.empty()) {
       ctx->approximateLength += 2;
       return f->newTypeLiteralNode(f->newNodeList({}));
@@ -370,14 +371,14 @@ ast::Node* NodeBuilderImpl::createTypeNodeFromObjectType(Type* t) {
       types.push_back(ch->getOrCreateTypeFromSignature(s));
     }
     // The type elements other than abstract constructors.
-    size_t propertyCount = resolved->properties().size();
+    size_t propertyCount = resolved->properties.size();
     if (core::hasFlag(ctx->flags, nodebuilder::Flags::WriteClassExpressionAsTypeLiteral)) {
-      propertyCount = static_cast<size_t>(std::ranges::count_if(resolved->properties(), [](ast::Symbol* p) {
+      propertyCount = static_cast<size_t>(std::ranges::count_if(resolved->properties, [](ast::Symbol* p) {
         return !core::hasFlag(p->flags(), ast::SymbolFlags::Prototype);
       }));
     }
-    size_t typeElementCount =
-        callSigs.size() + (ctorSigs.size() - abstractSignatures.size()) + resolved->indexInfos().size() + propertyCount;
+    size_t typeElementCount = callSigs.size() + (ctorSigs.size() - abstractSignatures.size()) +
+                              resolved->getIndexInfos().size() + propertyCount;
     // An empty object literal is left out when nothing else is on the static side: `abstract class C { }` is
     // `abstract new () => {}`, not `(abstract new () => {}) & {}`.
     if (typeElementCount != 0) {

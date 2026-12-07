@@ -86,6 +86,13 @@ bool isPropertyOrMethodDeclarationSymbol(ast::Symbol* symbol) {
 
 }  // namespace
 
+bool Checker::isSymbolAccessibleByFlags(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags flags) {
+  // Go: Strada passes allowModules false here, perhaps by mistake.
+  return isSymbolAccessibleWorker(symbol, enclosingDeclaration, flags, false /*shouldComputeAliasesToMakeVisible*/,
+                                  false /*allowModules*/)
+             .accessibility == printer::SymbolAccessibility::Accessible;
+}
+
 bool Checker::isTypeSymbolAccessible(ast::Symbol* typeSymbol, ast::Node* enclosingDeclaration) {
   printer::SymbolAccessibilityResult access = isSymbolAccessibleWorker(
       typeSymbol, enclosingDeclaration, ast::SymbolFlags::Type, false /*shouldComputeAliasesToMakeVisible*/, true);

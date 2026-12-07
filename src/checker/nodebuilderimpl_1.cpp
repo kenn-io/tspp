@@ -10,7 +10,7 @@
 #include "checker/checker.hpp"
 #include "checker/nodebuilder.hpp"
 #include "jsnum/string.hpp"
-#include "modulespecifiers/specifiers.hpp"
+#include "modulespecifiers/internal.hpp"
 #include "scanner/utilities.hpp"
 #include "stringutil/util.hpp"
 #include "tspath/path.hpp"
@@ -24,8 +24,8 @@ constexpr int noTruncationMaximumTruncationLength = 1'000'000;
 
 }  // namespace
 
-NodeBuilderImpl::NodeBuilderImpl(Checker* checker, EmitContext* emitContext)
-    : ch(checker), f(&checker->nodeBuilderFactory()), e(emitContext), pc(&checker->pseudoChecker()) {}
+NodeBuilderImpl::NodeBuilderImpl(Checker* checker, EmitContext* emitContext_)
+    : ch(checker), f(&checker->nodeBuilderFactory()), emitContext(emitContext_), pc(&checker->pseudoChecker()) {}
 
 std::function<void()> NodeBuilderImpl::saveRestoreFlags() {
   nodebuilder::Flags flags = ctx->flags;
@@ -56,13 +56,6 @@ bool NodeBuilderImpl::checkTruncationLength() {
 }
 
 namespace {
-
-ast::Node* getLastIdentifier(ast::Node* name) {
-  if (ast::isQualifiedName(name)) {
-    return name->asQualifiedName()->right;
-  }
-  return name;
-}
 
 std::vector<ast::Node*> getAccessStack(ast::Node* ref) {
   ast::Node* state = ref->asTypeReferenceNode()->typeName;
@@ -300,8 +293,8 @@ Type* NodeBuilderImpl::getResolvedTypeWithoutAbstractConstructSignatures(Type* t
   if (structured->constructSignatures().empty()) {
     return t;
   }
-  if (Type* cached = structured->objectTypeWithoutAbstractConstructSignatures(); cached != nullptr) {
-    return cached;
+  if (structured->extra != nullptr && structured->extra->objectTypeWithoutAbstractConstructSignatures != nullptr) {
+    return structured->extra->objectTypeWithoutAbstractConstructSignatures;
   }
   std::vector<Signature*> constructSignatures;
   for (Signature* signature : structured->constructSignatures()) {
@@ -310,13 +303,14 @@ Type* NodeBuilderImpl::getResolvedTypeWithoutAbstractConstructSignatures(Type* t
     }
   }
   if (constructSignatures.size() == structured->constructSignatures().size()) {
-    structured->setObjectTypeWithoutAbstractConstructSignatures(ch->arena(), t);
+    ch->ensureStructuredExtra(structured)->objectTypeWithoutAbstractConstructSignatures = t;
     return t;
   }
-  Type* typeCopy = ch->newAnonymousType(t->symbol, structured->members(), structured->callSignatures(),
-                                        ch->copySignatures(constructSignatures), structured->indexInfos());
-  structured->setObjectTypeWithoutAbstractConstructSignatures(ch->arena(), typeCopy);
-  typeCopy->asStructuredType()->setObjectTypeWithoutAbstractConstructSignatures(ch->arena(), typeCopy);
+  Type* typeCopy =
+      ch->newAnonymousType(t->symbol, structured->members, structured->callSignatures(),
+                           ch->arena_.copyArray<Signature*>(constructSignatures), structured->getIndexInfos());
+  ch->ensureStructuredExtra(structured)->objectTypeWithoutAbstractConstructSignatures = typeCopy;
+  ch->ensureStructuredExtra(typeCopy->asStructuredType())->objectTypeWithoutAbstractConstructSignatures = typeCopy;
   return typeCopy;
 }
 
@@ -404,11 +398,11 @@ ast::Node* NodeBuilderImpl::symbolToTypeNode(ast::Symbol* symbol, ast::SymbolFla
     if (typeParameterNodes == nullptr) {
       typeParameterNodes = lookupTypeParameterNodes(chain, 0);
     }
-    ast::SourceFile* contextFile = ast::getSourceFileOfNode(e->mostOriginal(ctx->enclosingDeclaration));
+    ast::SourceFile* contextFile = ast::getSourceFileOfNode(emitContext->mostOriginal(ctx->enclosingDeclaration));
     ast::SourceFile* targetFile = ast::getSourceFileOfModule(chain[0]);
     ModuleSpecifierResult specifierResult;
     core::ResolutionMode importModeOverride = core::resolutionModeNone;
-    core::ModuleResolutionKind resolution = ch->compilerOptions_.getModuleResolutionKind();
+    core::ModuleResolutionKind resolution = core::getModuleResolutionKind(ch->compilerOptions_);
     if (resolution == core::ModuleResolutionKind::Node16 || resolution == core::ModuleResolutionKind::NodeNext) {
       // An import type of an ESM file resolves only in ESM mode, so it gets the ESM mode assertion.
       if (targetFile != nullptr && contextFile != nullptr &&
@@ -491,7 +485,7 @@ ast::Node* NodeBuilderImpl::createAccessFromSymbolChain(std::span<ast::Symbol* c
         std::vector<std::pair<ast::Symbol*, std::string>> results;
         for (size_t i = 0; i < exports->size(); ++i) {
           ast::Symbol* ex = exports->symbolAt(i);
-          std::string_view name = exports->nameAt(i);
+          std::string_view name = exports->keyAt(i);
           if (ch->getSymbolIfSameReference(ex, symbol) != nullptr && !isLateBoundName(name) &&
               name != ast::internalSymbolNameExportEquals) {
             if (std::ranges::none_of(results, [&](const auto& r) { return r.first == ex; })) {
@@ -642,8 +636,8 @@ std::string NodeBuilderImpl::getNameOfSymbolAsWritten(ast::Symbol* symbol) {
       // `default`.
       (!core::hasFlag(ctx->flags, nodebuilder::Flags::InInitialEntityName) || symbol->declarations().empty() ||
        (ctx->enclosingDeclaration != nullptr &&
-        ast::findAncestor(symbol->declarations()[0], isDefaultBindingContext) !=
-            ast::findAncestor(ctx->enclosingDeclaration, isDefaultBindingContext)))) {
+        ast::findAncestor(symbol->declarations()[0], [](ast::Node* n) { return isDefaultBindingContext(n); }) !=
+            ast::findAncestor(ctx->enclosingDeclaration, [](ast::Node* n) { return isDefaultBindingContext(n); })))) {
     return "default";
   }
   if (!symbol->declarations().empty()) {
@@ -822,7 +816,7 @@ std::vector<ast::Symbol*> NodeBuilderImpl::getSymbolChain(ast::Symbol* symbol, a
 ModuleSpecifierResult NodeBuilderImpl::getSpecifierForModuleSymbol(ast::Symbol* symbol,
                                                                    core::ResolutionMode overrideImportMode) {
   Checker::ModuleSpecifierResult result =
-      ch->getSpecifierForModuleSymbol(symbol, e->mostOriginal(ctx->enclosingDeclaration), overrideImportMode);
+      ch->getSpecifierForModuleSymbol(symbol, emitContext->mostOriginal(ctx->enclosingDeclaration), overrideImportMode);
   return ModuleSpecifierResult{std::string(result.specifier.asString()), result.importAttributesType};
 }
 
@@ -897,12 +891,12 @@ ast::Node* NodeBuilderImpl::setTextRange(ast::Node* range, ast::Node* location) 
   if (range == nullptr || range == location || location == nullptr) {
     return range;
   }
-  ast::Node* original = e->original(range);
+  ast::Node* original = emitContext->original(range);
   while (original != nullptr && original != location) {
-    original = e->original(original);
+    original = emitContext->original(original);
   }
   if (original == nullptr) {
-    e->setOriginal(range, location);
+    emitContext->setOriginal(range, location);
   }
   return range;
 }

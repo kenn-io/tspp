@@ -31,8 +31,8 @@ ast::Node* NodeBuilderImpl::typeToTypeNode(Type* t) {
 
   if (core::hasFlag(t->flags, TypeFlags::Any)) {
     if (t->alias != nullptr) {
-      return f->newTypeReferenceNode(symbolToEntityNameNode(t->alias->symbol()),
-                                     mapToTypeNodes(t->alias->typeArguments(), false));
+      return f->newTypeReferenceNode(symbolToEntityNameNode(t->alias->symbol),
+                                     mapToTypeNodes(t->alias->typeArguments, false));
     }
     if (t == ch->unresolvedType_) {
       return f->newKeywordTypeNode(ast::Kind::AnyKeyword);  // Go adds an `/*unresolved*/` comment
@@ -93,7 +93,7 @@ ast::Node* NodeBuilderImpl::typeToTypeNode(Type* t) {
     jsnum::Number value = getNumberLiteralValue(t);
     std::string text = value.toString();
     ctx->approximateLength += static_cast<int>(text.size());
-    if (value < jsnum::Number(0)) {
+    if (value.value < 0) {
       return f->newLiteralTypeNode(f->newPrefixUnaryExpression(
           ast::Kind::MinusToken, f->newNumericLiteral(text.substr(1), ast::TokenFlags::None)));
     }
@@ -160,9 +160,9 @@ ast::Node* NodeBuilderImpl::typeToTypeNode(Type* t) {
 
   if (!inTypeAlias && t->alias != nullptr &&
       (core::hasFlag(ctx->flags, nodebuilder::Flags::UseAliasDefinedOutsideCurrentScope) ||
-       ch->isTypeSymbolAccessible(t->alias->symbol(), ctx->enclosingDeclaration))) {
-    ast::Symbol* sym = t->alias->symbol();
-    ast::NodeList* typeArgumentNodes = mapToTypeNodes(t->alias->typeArguments(), false);
+       ch->isTypeSymbolAccessible(t->alias->symbol, ctx->enclosingDeclaration))) {
+    ast::Symbol* sym = t->alias->symbol;
+    ast::NodeList* typeArgumentNodes = mapToTypeNodes(t->alias->typeArguments, false);
     if (isReservedMemberName(sym->name()) && !core::hasFlag(sym->flags(), ast::SymbolFlags::Class)) {
       return f->newTypeReferenceNode(f->newIdentifier(""), typeArgumentNodes);
     }
@@ -333,7 +333,7 @@ ast::NodeList* NodeBuilderImpl::lookupInstantiatedTypeArgumentNodes(std::span<as
   ValueSymbolLinks* links = ch->valueSymbolLinks_.tryGet(nextSymbol);
   if (TypeMapper* targetMapper = links != nullptr ? links->mapper : nullptr; targetMapper != nullptr) {
     for (Type*& param : params) {
-      param = ch->mapType(targetMapper, param);
+      param = getMappedType(*ch, param, targetMapper);
     }
   }
   return mapToTypeNodes(params, false);

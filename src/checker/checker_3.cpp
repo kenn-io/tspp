@@ -1761,6 +1761,31 @@ ast::Symbol* Checker::resolveExternalModuleNameWorker(ast::Node* location, ast::
   return nullptr;
 }
 
+ast::SourceFile* Checker::getExternalModuleFileFromDeclaration(ast::Node* declaration) {
+  ast::Node* specifier = nullptr;
+  if (declaration->kind == ast::Kind::ModuleDeclaration) {
+    if (ast::isStringLiteral(declaration->name())) {
+      specifier = declaration->name();
+    }
+  } else {
+    specifier = ast::getExternalModuleName(declaration);
+  }
+  Type* importAttributesType = nullptr;
+  if (ast::hasImportAttributes(declaration)) {
+    importAttributesType = getTypeFromImportAttributes(ast::getImportAttributes(declaration));
+  }
+  // Only emit and type printing use this, after checking reported any resolution errors for the specifier, so it
+  // resolves ignoring errors rather than add diagnostics (an implicit-any-module suggestion, say).
+  ast::Symbol* moduleSymbol =
+      resolveExternalModuleNameWorker(specifier, specifier, nullptr /*moduleNotFoundError*/, true /*ignoreErrors*/,
+                                      false /*isForAugmentation*/, importAttributesType);
+  if (moduleSymbol == nullptr) {
+    return nullptr;
+  }
+  ast::Node* decl = ast::getDeclarationOfKind(moduleSymbol, ast::Kind::SourceFile);
+  return decl == nullptr ? nullptr : decl->asSourceFile();
+}
+
 ast::Symbol* Checker::resolveExternalModule(ast::Node* location, std::string_view moduleReference,
                                             const diagnostics::Message* moduleNotFoundError, ast::Node* errorNode,
                                             bool isForAugmentation, Type* importAttributesType) {
@@ -4037,6 +4062,10 @@ ast::Node* Checker::getClassOrInterfaceLikeDeclaration(ast::Symbol* symbol) {
     }
   }
   return nullptr;
+}
+
+bool Checker::canGetTypeParametersOfClassOrInterface(ast::Symbol* symbol) {
+  return getClassOrInterfaceLikeDeclaration(symbol) != nullptr;
 }
 
 std::vector<Type*> Checker::getOuterTypeParameters(ast::Node* node, bool includeThisTypes) {

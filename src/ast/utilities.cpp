@@ -26,6 +26,8 @@ bool nodeIsMissing(const Node* node) {
 // Determines if a node is present
 bool nodeIsPresent(const Node* node) { return !nodeIsMissing(node); }
 
+bool nodeIsSynthesized(const Node* node) { return node->loc.pos() < 0 || node->loc.end() < 0; }
+
 bool isModifier(const Node* node) { return isModifierKind(node->kind); }
 
 bool isAssignmentExpression(Node* node, bool excludeCompoundAssignment) {
