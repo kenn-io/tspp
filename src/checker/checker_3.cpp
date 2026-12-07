@@ -6751,8 +6751,10 @@ Type* Checker::getReturnTypeOfSignature(Signature* sig) {
       }
     }
   }
-  if (core::hasFlag(sig->flags, SignatureFlags::IsInnerCallChain | SignatureFlags::IsOuterCallChain)) {
-    recordNotPorted("getReturnTypeOfSignature:callChain");
+  if (core::hasFlag(sig->flags, SignatureFlags::IsInnerCallChain)) {
+    t = addOptionalTypeMarker(t);
+  } else if (core::hasFlag(sig->flags, SignatureFlags::IsOuterCallChain)) {
+    t = getOptionalType(t, false /*isProperty*/);
   }
   if (!popTypeResolution()) {
     if (sig->declaration != nullptr) {

@@ -686,8 +686,7 @@ Type* Checker::getQuickTypeOfExpression(ast::Node* node) {
       !ast::isRequireCall(expr, true /*requireStringLiteralLikeArgument*/) && !isSymbolOrSymbolForCall(expr) &&
       !ast::isImportCall(expr)) {
     if (isCallChain(expr)) {
-      recordNotPorted("getReturnTypeOfSingleNonGenericSignatureOfCallChain");
-      return nullptr;
+      return getReturnTypeOfSingleNonGenericSignatureOfCallChain(expr);
     }
     return getReturnTypeOfSingleNonGenericSignature(checkNonNullExpression(expr->expression()), SignatureKind::Call);
   }
@@ -708,6 +707,16 @@ Type* Checker::getReturnTypeOfSingleNonGenericSignature(Type* funcType, Signatur
   Signature* signature = getSingleSignature(funcType, kind, true /*allowMembers*/);
   if (signature != nullptr && signature->typeParameters().empty()) {
     return getReturnTypeOfSignature(signature);
+  }
+  return nullptr;
+}
+
+Type* Checker::getReturnTypeOfSingleNonGenericSignatureOfCallChain(ast::Node* expr) {
+  Type* funcType = checkExpression(expr->expression());
+  Type* nonOptionalType = getOptionalExpressionType(funcType, expr->expression());
+  Type* returnType = getReturnTypeOfSingleNonGenericSignature(funcType, SignatureKind::Call);
+  if (returnType != nullptr) {
+    return propagateOptionalTypeMarker(returnType, expr, nonOptionalType != funcType);
   }
   return nullptr;
 }
@@ -1501,10 +1510,17 @@ Type* Checker::checkQualifiedName(ast::Node* node, CheckMode checkMode) {
 
 Type* Checker::checkIndexedAccess(ast::Node* node, CheckMode checkMode) {
   if (core::hasFlag(node->flags, ast::NodeFlags::OptionalChain)) {
-    recordNotPorted("checkElementAccessChain");
-    return errorType_;
+    return checkElementAccessChain(node, checkMode);
   }
   return checkElementAccessExpression(node, checkNonNullExpression(node->expression()), checkMode);
+}
+
+Type* Checker::checkElementAccessChain(ast::Node* node, CheckMode checkMode) {
+  Type* exprType = checkExpression(node->expression());
+  Type* nonOptionalType = getOptionalExpressionType(exprType, node->expression());
+  return propagateOptionalTypeMarker(
+      checkElementAccessExpression(node, checkNonNullType(nonOptionalType, node->expression()), checkMode), node,
+      nonOptionalType != exprType);
 }
 
 Type* Checker::checkElementAccessExpression(ast::Node* node, Type* exprType, CheckMode checkMode) {
@@ -1761,8 +1777,15 @@ Signature* Checker::resolveCallExpression(ast::Node* node, std::vector<Signature
   SignatureFlags callChainFlags = SignatureFlags::None;
   Type* funcType = checkExpression(node->expression());
   if (isCallChain(node)) {
-    recordNotPorted("resolveCallExpression:callChain");
-    return resolveErrorCall(node);
+    Type* nonOptionalType = getOptionalExpressionType(funcType, node->expression());
+    if (nonOptionalType == funcType) {
+      callChainFlags = SignatureFlags::None;
+    } else if (ast::isOutermostOptionalChain(node)) {
+      callChainFlags = SignatureFlags::IsOuterCallChain;
+    } else {
+      callChainFlags = SignatureFlags::IsInnerCallChain;
+    }
+    funcType = nonOptionalType;
   }
   funcType = checkNonNullTypeWithReporter(funcType, node->expression(),
                                           &Checker::reportCannotInvokePossiblyNullOrUndefinedError);
@@ -2581,11 +2604,25 @@ std::vector<Signature*> Checker::reorderCandidates(std::span<Signature* const> s
     } else {
       spliceIndex = index;
     }
-    if (callChainFlags != SignatureFlags::None) {
-      recordNotPorted("getOptionalCallSignature");
-    }
-    result.insert(result.begin() + static_cast<ptrdiff_t>(spliceIndex), signature);
+    result.insert(
+        result.begin() + static_cast<ptrdiff_t>(spliceIndex),
+        callChainFlags != SignatureFlags::None ? getOptionalCallSignature(signature, callChainFlags) : signature);
   }
+  return result;
+}
+
+Signature* Checker::getOptionalCallSignature(Signature* signature, SignatureFlags callChainFlags) {
+  if ((signature->flags & SignatureFlags::CallChainFlags) == callChainFlags) {
+    return signature;
+  }
+  CachedSignatureKey key{signature, callChainFlags == SignatureFlags::IsInnerCallChain ? SignatureKeyKind::Inner
+                                                                                       : SignatureKeyKind::Outer};
+  if (auto it = cachedSignatures_.find(key); it != cachedSignatures_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  Signature* result = cloneSignature(signature);
+  result->flags |= callChainFlags;
+  cachedSignatures_[key] = result;
   return result;
 }
 
@@ -3775,12 +3812,21 @@ bool Checker::isContextSensitiveFunctionOrObjectLiteralMethod(ast::Node* node) {
 
 Type* Checker::checkPropertyAccessExpression(ast::Node* node, CheckMode checkMode, bool writeOnly) {
   if (core::hasFlag(node->flags, ast::NodeFlags::OptionalChain)) {
-    recordNotPorted("checkPropertyAccessChain");
-    return errorType_;
+    return checkPropertyAccessChain(node, checkMode);
   }
   ast::Node* expr = node->expression();
   return checkPropertyAccessExpressionOrQualifiedName(node, expr, checkNonNullExpression(expr),
                                                       node->asPropertyAccessExpression()->name(), checkMode, writeOnly);
+}
+
+Type* Checker::checkPropertyAccessChain(ast::Node* node, CheckMode checkMode) {
+  Type* leftType = checkExpression(node->expression());
+  Type* nonOptionalType = getOptionalExpressionType(leftType, node->expression());
+  return propagateOptionalTypeMarker(
+      checkPropertyAccessExpressionOrQualifiedName(node, node->expression(),
+                                                   checkNonNullType(nonOptionalType, node->expression()), node->name(),
+                                                   checkMode, false),
+      node, nonOptionalType != leftType);
 }
 
 Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast::Node* left, Type* leftType,
@@ -5642,10 +5688,15 @@ Type* Checker::checkTypeOfExpression(ast::Node* node) {
 
 Type* Checker::checkNonNullAssertion(ast::Node* node) {
   if (core::hasFlag(node->flags, ast::NodeFlags::OptionalChain)) {
-    recordNotPorted("checkNonNullChain");
-    return getNonNullableType(checkExpression(node->expression()));
+    return checkNonNullChain(node);
   }
   return getNonNullableType(checkExpression(node->expression()));
+}
+
+Type* Checker::checkNonNullChain(ast::Node* node) {
+  Type* leftType = checkExpression(node->expression());
+  Type* nonOptionalType = getOptionalExpressionType(leftType, node->expression());
+  return propagateOptionalTypeMarker(getNonNullableType(nonOptionalType), node, nonOptionalType != leftType);
 }
 
 Type* Checker::checkDeleteExpression(ast::Node* node) {
@@ -6392,10 +6443,7 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   if (isAutomaticTypeInNonNull) {
     initialType = undefinedType_;
   } else if (assumeInitialized && isParameter) {
-    initialType = t;
-    if (strictNullChecks_ && declaration->initializer() != nullptr && hasTypeFacts(t, TypeFacts::IsUndefined)) {
-      recordNotPorted("removeOptionalityFromDeclaredType");
-    }
+    initialType = removeOptionalityFromDeclaredType(t, declaration);
   } else if (assumeInitialized) {
     initialType = t;
   } else if (typeIsAutomatic) {
@@ -6436,6 +6484,38 @@ bool Checker::isSameScopedBindingElement(ast::Node* node, ast::Node* declaration
     return bindingElement != nullptr && ast::getRootDeclaration(bindingElement) == ast::getRootDeclaration(declaration);
   }
   return false;
+}
+
+// Remove undefined from the annotated type of a parameter when there is an initializer (that doesn't include undefined)
+Type* Checker::removeOptionalityFromDeclaredType(Type* declaredType, ast::Node* declaration) {
+  bool removeUndefined = strictNullChecks_ && ast::isParameterDeclaration(declaration) &&
+                         declaration->initializer() != nullptr && hasTypeFacts(declaredType, TypeFacts::IsUndefined) &&
+                         !parameterInitializerContainsUndefined(declaration);
+  if (removeUndefined) {
+    return getTypeWithFacts(declaredType, TypeFacts::NEUndefined);
+  }
+  return declaredType;
+}
+
+bool Checker::parameterInitializerContainsUndefined(ast::Node* declaration) {
+  NodeLinks* links = nodeLinks_.get(declaration);
+  if (!core::hasFlag(links->flags, NodeCheckFlags::InitializerIsUndefinedComputed)) {
+    if (!pushTypeResolution(declaration, TypeSystemPropertyName::InitializerIsUndefined)) {
+      reportCircularityError(ast::nodeSymbol(declaration));
+      return true;
+    }
+    bool containsUndefined =
+        hasTypeFacts(checkDeclarationInitializer(declaration, CheckMode::Normal, nullptr), TypeFacts::IsUndefined);
+    if (!popTypeResolution()) {
+      reportCircularityError(ast::nodeSymbol(declaration));
+      return true;
+    }
+    if (!core::hasFlag(links->flags, NodeCheckFlags::InitializerIsUndefinedComputed)) {
+      links->flags |= NodeCheckFlags::InitializerIsUndefinedComputed |
+                      (containsUndefined ? NodeCheckFlags::InitializerIsUndefined : NodeCheckFlags::None);
+    }
+  }
+  return core::hasFlag(links->flags, NodeCheckFlags::InitializerIsUndefined);
 }
 
 bool Checker::checkAndReportErrorForExtendingInterface(ast::Node* errorLocation) {
@@ -7094,7 +7174,12 @@ void Checker::checkAssignmentOperator(ast::Node* left, ast::Kind op, ast::Node* 
     const diagnostics::Message* headMessage = nullptr;
     if (exactOptionalPropertyTypes_ && ast::isPropertyAccessExpression(left) &&
         maybeTypeOfKind(rightType, TypeFlags::Undefined)) {
-      recordNotPorted("isExactOptionalPropertyMismatch");
+      Type* target = getTypeOfPropertyOfType(getTypeOfExpression(left->expression()), left->name()->text());
+      if (isExactOptionalPropertyMismatch(rightType, target)) {
+        headMessage =
+            &diagnostics::
+                Type_0_is_not_assignable_to_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_type_of_the_target;
+      }
     }
     checkTypeAssignableToAndOptionallyElaborate(rightType, leftType, left, right, headMessage, nullptr);
   }

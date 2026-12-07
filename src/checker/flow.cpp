@@ -2258,7 +2258,8 @@ Signature* Checker::getEffectsSignature(ast::Node* node) {
       funcType = getTypeOfDottedName(node->expression(), nullptr);
     } else if (node->expression()->kind != ast::Kind::SuperKeyword) {
       if (ast::isOptionalChain(node)) {
-        recordNotPorted("getEffectsSignature.optionalChain");
+        funcType = checkNonNullType(getOptionalExpressionType(checkExpression(node->expression()), node->expression()),
+                                    node->expression());
       } else {
         funcType = checkNonNullExpression(node->expression());
       }

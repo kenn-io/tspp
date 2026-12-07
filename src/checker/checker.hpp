@@ -793,6 +793,7 @@ class Checker {
   // checker_5.cpp (checker.go ~21380..~23700: type instantiation; mapper.go helpers that need the checker)
   TypeMapper* combineTypeMappers(TypeMapper* m1, TypeMapper* m2);
   Type* mapTypeWithCompositeMapper(Type* t, TypeMapper* m1, TypeMapper* m2);
+  Type* addOptionalTypeMarker(Type* t);
   Signature* instantiateSignature(Signature* sig, TypeMapper* m);
   Signature* instantiateSignatureEx(Signature* sig, TypeMapper* m, bool eraseTypeParameters);
   IndexInfo* instantiateIndexInfo(IndexInfo* info, TypeMapper* m);
@@ -1020,6 +1021,7 @@ class Checker {
   bool isGenericTypeWithoutNullableConstraint(Type* t);
   bool hasContextualTypeWithNoGenericTypes(ast::Node* node, CheckMode checkMode);
   Type* getQuickTypeOfExpression(ast::Node* node);
+  Type* getReturnTypeOfSingleNonGenericSignatureOfCallChain(ast::Node* expr);
   Type* getReturnTypeOfSingleNonGenericSignature(Type* funcType, SignatureKind kind);
   Type* checkNonNullExpression(ast::Node* node);
   Type* checkNonNullType(Type* t, ast::Node* node);
@@ -1041,6 +1043,7 @@ class Checker {
   Type* checkRegularExpressionLiteral(ast::Node* node);
   Type* checkQualifiedName(ast::Node* node, CheckMode checkMode);
   Type* checkIndexedAccess(ast::Node* node, CheckMode checkMode);
+  Type* checkElementAccessChain(ast::Node* node, CheckMode checkMode);
   Type* checkElementAccessExpression(ast::Node* node, Type* exprType, CheckMode checkMode);
   Type* checkCallExpression(ast::Node* node, CheckMode checkMode);
   bool isSymbolOrSymbolForCall(ast::Node* node);
@@ -1059,6 +1062,7 @@ class Checker {
   Signature* resolveCall(ast::Node* node, std::span<Signature* const> signatures,
                          std::vector<Signature*>* candidatesOutArray, CheckMode checkMode,
                          SignatureFlags callChainFlags, const diagnostics::Message* headMessage);
+  Signature* getOptionalCallSignature(Signature* signature, SignatureFlags callChainFlags);
   std::vector<Signature*> reorderCandidates(std::span<Signature* const> signatures, SignatureFlags callChainFlags);
   Signature* chooseOverload(CallState& s, Relation* relation);
   bool hasCorrectTypeArgumentArity(Signature* candidate, std::span<ast::Node* const> typeArguments);
@@ -1112,6 +1116,7 @@ class Checker {
   void assignParameterType(ast::Symbol* parameter, Type* contextualType);
   bool isContextSensitive(ast::Node* node);
   bool isContextSensitiveFunctionOrObjectLiteralMethod(ast::Node* node);
+  Type* checkPropertyAccessChain(ast::Node* node, CheckMode checkMode);
   Type* checkPropertyAccessExpression(ast::Node* node, CheckMode checkMode, bool writeOnly);
   Type* checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast::Node* left, Type* leftType, ast::Node* right,
                                                      CheckMode checkMode, bool writeOnly);
@@ -1157,6 +1162,7 @@ class Checker {
   void checkCollisionWithGlobalObjectInGeneratedCode(ast::Node* node, ast::Node* name);
   bool needCollisionCheckForIdentifier(ast::Node* node, ast::Node* identifier, std::string_view name);
   Type* checkTypeOfExpression(ast::Node* node);
+  Type* checkNonNullChain(ast::Node* node);
   Type* checkNonNullAssertion(ast::Node* node);
   Type* checkVoidExpression(ast::Node* node);
   Type* checkPrefixUnaryExpression(ast::Node* node);
@@ -1490,6 +1496,9 @@ class Checker {
   bool areTypeParametersIdentical(
       std::span<ast::Node* const> declarations, std::span<Type* const> targetParameters,
       const std::function<std::vector<ast::Node*>(ast::Node*)>& getTypeParameterDeclarations);
+  Type* getOptionalExpressionType(Type* exprType, ast::Node* expression);
+  Type* removeOptionalTypeMarker(Type* t);
+  Type* propagateOptionalTypeMarker(Type* t, ast::Node* node, bool wasOptional);
   int32_t getCombinedMappedTypeOptionality(Type* t);
   Type* substituteIndexedMappedType(Type* objectType, Type* index);
   bool couldAccessOptionalProperty(Type* objectType, Type* indexType);
@@ -2157,6 +2166,8 @@ class Checker {
   bool isSomeSymbolAssigned(ast::Node* rootDeclaration);
   bool isSomeSymbolAssignedWorker(ast::Node* node);
   bool isSameScopedBindingElement(ast::Node* node, ast::Node* declaration);
+  Type* removeOptionalityFromDeclaredType(Type* declaredType, ast::Node* declaration);
+  bool parameterInitializerContainsUndefined(ast::Node* declaration);
 
   // grammarchecks.cpp
   bool grammarErrorOnFirstToken(ast::Node* node, const diagnostics::Message& message,

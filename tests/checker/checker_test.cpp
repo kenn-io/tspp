@@ -1953,5 +1953,42 @@ TEST(Checker, ChecksPrivateNames) {
       }));
 }
 
+TEST(Checker, ChecksOptionalChains) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result =
+      compileFiles({{"/.src/a.ts",
+                     "interface Link { next?: Link; value: number; fn?: (x: number) => string; arr?: number[] }\n"
+                     "declare const n: Link | undefined;\n"
+                     "const a: number = n?.value;\n"
+                     "const b: number = n?.next?.value;\n"
+                     "const c: string = n?.fn?.(1);\n"
+                     "const d: number = n?.arr?.[0];\n"
+                     "const e: string = n!.value;\n"
+                     "const f: number = n?.next!.value;\n"
+                     "n?.fn?.(\"x\");\n"
+                     "function g(x: number | undefined = 1) { const y: number = x; }\n"
+                     "function h(x: string | undefined = undefined) { const y: string = x; }\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number | undefined' is not assignable to type 'number'.\n"
+                "  Type 'undefined' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number | undefined' is not assignable to type 'number'.\n"
+                "  Type 'undefined' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'string | undefined' is not assignable to type 'string'.\n"
+                "  Type 'undefined' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'number | undefined' is not assignable to type 'number'.\n"
+                "  Type 'undefined' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'number | undefined' is not assignable to type 'number'.\n"
+                "  Type 'undefined' is not assignable to type 'number'.",
+                "/.src/a.ts:2345:Argument of type 'string' is not assignable to parameter of type 'number'.",
+                "/.src/a.ts:2322:Type 'string | undefined' is not assignable to type 'string'.\n"
+                "  Type 'undefined' is not assignable to type 'string'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

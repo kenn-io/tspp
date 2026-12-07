@@ -3115,6 +3115,33 @@ bool isPartialMappedType(Type* t) {
          core::hasFlag(getMappedTypeModifiers(t), MappedTypeModifiers::IncludeOptional);
 }
 
+Type* Checker::getOptionalExpressionType(Type* exprType, ast::Node* expression) {
+  if (ast::isExpressionOfOptionalChainRoot(expression)) {
+    return getNonNullableType(exprType);
+  }
+  if (ast::isOptionalChain(expression)) {
+    return removeOptionalTypeMarker(exprType);
+  }
+  return exprType;
+}
+
+Type* Checker::removeOptionalTypeMarker(Type* t) {
+  if (strictNullChecks_) {
+    return removeType(t, optionalType_);
+  }
+  return t;
+}
+
+Type* Checker::propagateOptionalTypeMarker(Type* t, ast::Node* node, bool wasOptional) {
+  if (wasOptional) {
+    if (ast::isOutermostOptionalChain(node)) {
+      return getOptionalType(t, false);
+    }
+    return addOptionalTypeMarker(t);
+  }
+  return t;
+}
+
 Type* Checker::substituteIndexedMappedType(Type* objectType, Type* index) {
   TypeMapper* mapper = newSimpleTypeMapper(arena_, getTypeParameterFromMappedType(objectType), index);
   TypeMapper* templateMapper = combineTypeMappers(objectType->asMappedType()->mapper, mapper);
