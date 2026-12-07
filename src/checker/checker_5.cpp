@@ -42,6 +42,93 @@ Type* Checker::mapTypeWithCompositeMapper(Type* t, TypeMapper* m1, TypeMapper* m
 
 // checker.go
 
+TypePredicate* Checker::getTypePredicateFromBody(ast::Node* fn) {
+  switch (fn->kind) {
+    case ast::Kind::Constructor:
+    case ast::Kind::GetAccessor:
+    case ast::Kind::SetAccessor:
+      return nullptr;
+    default:
+      break;
+  }
+  ast::FunctionFlags functionFlags = ast::getFunctionFlags(fn);
+  if (functionFlags != ast::FunctionFlags::Normal) {
+    return nullptr;
+  }
+  // Only attempt to infer a type predicate if there's exactly one return.
+  ast::Node* singleReturn = nullptr;
+  ast::Node* body = fn->body();
+  if (body != nullptr && !ast::isBlock(body)) {
+    // arrow function
+    singleReturn = body;
+  } else {
+    bool bailedEarly = ast::forEachReturnStatement(body, [&](ast::Node* returnStatement) {
+      if (singleReturn != nullptr || returnStatement->expression() == nullptr) {
+        return true;
+      }
+      singleReturn = returnStatement->expression();
+      return false;
+    });
+    if (bailedEarly || singleReturn == nullptr || functionHasImplicitReturn(fn)) {
+      return nullptr;
+    }
+  }
+  return checkIfExpressionRefinesAnyParameter(fn, singleReturn);
+}
+
+TypePredicate* Checker::checkIfExpressionRefinesAnyParameter(ast::Node* fn, ast::Node* expr) {
+  expr = ast::skipParentheses(expr);
+  Type* returnType = checkExpressionCached(expr);
+  if (!core::hasFlag(returnType->flags, TypeFlags::Boolean)) {
+    return nullptr;
+  }
+  auto parameters = fn->parameters();
+  for (size_t i = 0; i < parameters.size(); ++i) {
+    ast::Node* param = parameters[i];
+    Type* initType = getTypeOfSymbol(ast::nodeSymbol(param));
+    if (initType == nullptr || core::hasFlag(initType->flags, TypeFlags::Boolean) ||
+        !ast::isIdentifier(param->name()) || isSymbolAssigned(ast::nodeSymbol(param)) || isRestParameter(param)) {
+      // Refining "x: boolean" to "x is true" or "x is false" isn't useful.
+      continue;
+    }
+    if (Type* trueType = checkIfExpressionRefinesParameter(fn, expr, param, initType); trueType != nullptr) {
+      return newTypePredicate(TypePredicateKind::Identifier, param->name()->text(), static_cast<int32_t>(i), trueType);
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::checkIfExpressionRefinesParameter(ast::Node* fn, ast::Node* expr, ast::Node* param, Type* initType) {
+  ast::FlowNode* antecedent = getFlowNodeOfNode(expr);
+  if (antecedent == nullptr && ast::isReturnStatement(expr->parent)) {
+    antecedent = getFlowNodeOfNode(expr->parent);
+  }
+  if (antecedent == nullptr) {
+    antecedent = arena_.make<ast::FlowNode>();
+    antecedent->flags = ast::FlowFlags::Start;
+  }
+  ast::FlowNode* trueCondition = arena_.make<ast::FlowNode>();
+  trueCondition->flags = ast::FlowFlags::TrueCondition;
+  trueCondition->node = expr;
+  trueCondition->antecedent = antecedent;
+  Type* trueType = getFlowTypeOfReferenceEx(param->name(), initType, initType, fn, trueCondition);
+  if (trueType == initType) {
+    return nullptr;
+  }
+  // "x is T" means that x is T if and only if it returns true. If it returns false then x is not T.
+  // This means that if the function is called with an argument of type trueType, there can't be anything left in the
+  // `else` branch. It must reduce to `never`.
+  ast::FlowNode* falseCondition = arena_.make<ast::FlowNode>();
+  falseCondition->flags = ast::FlowFlags::FalseCondition;
+  falseCondition->node = expr;
+  falseCondition->antecedent = antecedent;
+  Type* falseSubtype = getReducedType(getFlowTypeOfReferenceEx(param->name(), initType, trueType, fn, falseCondition));
+  if (core::hasFlag(falseSubtype->flags, TypeFlags::Never)) {
+    return trueType;
+  }
+  return nullptr;
+}
+
 Signature* Checker::instantiateSignature(Signature* sig, TypeMapper* m) {
   return instantiateSignatureEx(sig, m, false /*eraseTypeParameters*/);
 }

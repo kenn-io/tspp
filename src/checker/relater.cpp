@@ -1227,6 +1227,125 @@ ast::Symbol* Checker::getUnmatchedPropertiesWorker(Type* source, Type* target, b
   return nullptr;
 }
 
+bool Checker::isDiscriminantProperty(Type* t, std::string_view name) {
+  if (t != nullptr && core::hasFlag(t->flags, TypeFlags::Union)) {
+    ast::Symbol* prop = getUnionOrIntersectionProperty(t, name, false /*skipObjectFunctionPropertyAugment*/);
+    if (prop != nullptr && core::hasFlag(prop->checkFlags(), ast::CheckFlags::SyntheticProperty)) {
+      if (!core::hasFlag(prop->checkFlags(), ast::CheckFlags::IsDiscriminantComputed)) {
+        prop->setCheckFlags(prop->checkFlags() | ast::CheckFlags::IsDiscriminantComputed);
+        if ((prop->checkFlags() & ast::CheckFlags::NonUniformAndLiteral) == ast::CheckFlags::NonUniformAndLiteral &&
+            !isGenericType(getTypeOfSymbol(prop))) {
+          prop->setCheckFlags(prop->checkFlags() | ast::CheckFlags::IsDiscriminant);
+        }
+      }
+      return core::hasFlag(prop->checkFlags(), ast::CheckFlags::IsDiscriminant);
+    }
+  }
+  return false;
+}
+
+// Return the name of a discriminant property for which it was possible and feasible to construct a map of
+// constituent types keyed by the literal types of the property by that name in each constituent type. Return
+// an empty string if no such discriminant property exists.
+std::string_view Checker::getKeyPropertyName(Type* t) {
+  UnionType* u = t->asUnionType();
+  if (u->keyPropertyName.empty()) {
+    computeKeyPropertyNameAndMap(t);
+  }
+  if (u->keyPropertyName == ast::internalSymbolNameMissing) {
+    return {};
+  }
+  return u->keyPropertyName;
+}
+
+// Given a union type for which getKeyPropertyName returned a non-empty string, return the constituent
+// that corresponds to the given key type for that property name.
+Type* Checker::getConstituentTypeForKeyType(Type* t, Type* keyType) {
+  ConstituentMap* constituentMap = t->asUnionType()->constituentMap;
+  Type* result = nullptr;
+  if (constituentMap != nullptr) {
+    if (auto it = constituentMap->find(getRegularTypeOfLiteralType(keyType)); it != constituentMap->end()) {
+      result = it->second;
+    }
+  }
+  if (result != unknownType_) {
+    return result;
+  }
+  return nullptr;
+}
+
+// Go returns the key property name and constituent map; they are stored on the union type here.
+void Checker::computeKeyPropertyNameAndMap(Type* t) {
+  UnionType* u = t->asUnionType();
+  std::span<Type* const> types = t->types();
+  u->keyPropertyName = ast::internalSymbolNameMissing;
+  if (types.size() < 10 || core::hasFlag(t->objectFlags, ObjectFlags::PrimitiveUnion) ||
+      std::ranges::count_if(types, isObjectOrInstantiableNonPrimitive) < 10) {
+    return;
+  }
+  std::string_view keyPropertyName = getKeyPropertyCandidateName(types);
+  if (keyPropertyName.empty()) {
+    return;
+  }
+  ConstituentMap* mapByKeyProperty = mapTypesByKeyProperty(types, keyPropertyName);
+  if (mapByKeyProperty == nullptr) {
+    return;
+  }
+  u->keyPropertyName = keyPropertyName;
+  u->constituentMap = mapByKeyProperty;
+}
+
+bool isObjectOrInstantiableNonPrimitive(Type* t) {
+  return core::hasFlag(t->flags, TypeFlags::Object | TypeFlags::InstantiableNonPrimitive);
+}
+
+std::string_view Checker::getKeyPropertyCandidateName(std::span<Type* const> types) {
+  for (Type* t : types) {
+    if (core::hasFlag(t->flags, TypeFlags::Object | TypeFlags::InstantiableNonPrimitive)) {
+      for (ast::Symbol* p : getPropertiesOfType(t)) {
+        if (isUnitType(getTypeOfSymbol(p))) {
+          return p->name();
+        }
+      }
+    }
+  }
+  return {};
+}
+
+// Given a set of constituent types and a property name, create and return a map keyed by the literal
+// types of the property by that name in each constituent type. No map is returned if some key property
+// has a non-literal type or if less than 10 or less than 50% of the constituents have a unique key.
+// Entries with duplicate keys have unknownType as the value.
+ConstituentMap* Checker::mapTypesByKeyProperty(std::span<Type* const> types, std::string_view keyPropertyName) {
+  ConstituentMap typesByKey;
+  size_t count = 0;
+  for (Type* t : types) {
+    if (core::hasFlag(t->flags, TypeFlags::Object | TypeFlags::Intersection | TypeFlags::InstantiableNonPrimitive)) {
+      Type* discriminant = getTypeOfPropertyOfType(t, keyPropertyName);
+      if (discriminant == nullptr || !isLiteralType(discriminant)) {
+        return nullptr;
+      }
+      bool duplicate = false;
+      Type* slot = nullptr;
+      for (Type* d : discriminant->distributed(slot)) {
+        Type* key = getRegularTypeOfLiteralType(d);
+        auto [it, inserted] = typesByKey.try_emplace(key, t);
+        if (!inserted && it->second != unknownType_) {
+          it->second = unknownType_;
+          duplicate = true;
+        }
+      }
+      if (!duplicate) {
+        count++;
+      }
+    }
+  }
+  if (count >= 10 && count * 2 >= types.size()) {
+    return &constituentMaps_.emplace_back(std::move(typesByKey));
+  }
+  return nullptr;
+}
+
 Type* Checker::filterPrimitivesIfContainsNonPrimitive(Type* unionType) {
   if (maybeTypeOfKind(unionType, TypeFlags::NonPrimitive)) {
     Type* result = filterType(unionType, isNonPrimitiveType);
@@ -1645,35 +1764,83 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
       return result;
     }
     Type* sourceReturnType = getNonCircularReturnTypeOfSignature(source);
-    if ((target->declaration != nullptr && target->declaration->type() != nullptr &&
-         ast::isTypePredicateNode(target->declaration->type())) ||
-        (source->declaration != nullptr && source->declaration->type() != nullptr &&
-         ast::isTypePredicateNode(source->declaration->type()))) {
-      recordNotPorted("getTypePredicateOfSignature");
-    }
-    Ternary related = Ternary::False;
-    if (core::hasFlag(checkMode, SignatureCheckMode::BivariantCallback)) {
-      related = compareTypes(targetReturnType, sourceReturnType, false /*reportErrors*/);
-    }
-    if (related == Ternary::False) {
-      related = compareTypes(sourceReturnType, targetReturnType, reportErrors);
-    }
-    result &= related;
-    if (result == Ternary::False && reportErrors) {
-      const diagnostics::Message* message = nullptr;
-      if (source->parameters.empty() && target->parameters.empty()) {
-        message = core::hasFlag(source->flags, SignatureFlags::Construct)
-                      ? &diagnostics::Construct_signatures_with_no_arguments_have_incompatible_return_types_0_and_1
-                      : &diagnostics::Call_signatures_with_no_arguments_have_incompatible_return_types_0_and_1;
-      } else {
-        message = core::hasFlag(source->flags, SignatureFlags::Construct)
-                      ? &diagnostics::Construct_signature_return_types_0_and_1_are_incompatible
-                      : &diagnostics::Call_signature_return_types_0_and_1_are_incompatible;
+    // The following block preserves behavior forbidding boolean returning functions from being assignable to type guard
+    // returning functions
+    if (TypePredicate* targetTypePredicate = getTypePredicateOfSignature(target); targetTypePredicate != nullptr) {
+      if (TypePredicate* sourceTypePredicate = getTypePredicateOfSignature(source); sourceTypePredicate != nullptr) {
+        result &= compareTypePredicateRelatedTo(sourceTypePredicate, targetTypePredicate, reportErrors, errorReporter,
+                                                compareTypes);
+      } else if (targetTypePredicate->kind == TypePredicateKind::Identifier ||
+                 targetTypePredicate->kind == TypePredicateKind::This) {
+        if (reportErrors) {
+          errorReporter(&diagnostics::Signature_0_must_be_a_type_predicate, {signatureToString(source)});
+        }
+        return Ternary::False;
       }
-      errorReporter(message, {typeToString(sourceReturnType), typeToString(targetReturnType)});
+    } else {
+      // When relating callback signatures, we still need to relate return types bi-variantly as otherwise
+      // the containing type wouldn't be co-variant. For example, interface Foo<T> { add(cb: () => T): void }
+      // wouldn't be co-variant for T without this rule.
+      Ternary related = Ternary::False;
+      if (core::hasFlag(checkMode, SignatureCheckMode::BivariantCallback)) {
+        related = compareTypes(targetReturnType, sourceReturnType, false /*reportErrors*/);
+      }
+      if (related == Ternary::False) {
+        related = compareTypes(sourceReturnType, targetReturnType, reportErrors);
+      }
+      result &= related;
+      if (result == Ternary::False && reportErrors) {
+        // The errors reported here serve as markers that trigger error chain reduction in the (*Relater).reportError
+        // method. The markers are elided in the final diagnostic chain and never actually reported.
+        const diagnostics::Message* message = nullptr;
+        if (source->parameters.empty() && target->parameters.empty()) {
+          message = core::hasFlag(source->flags, SignatureFlags::Construct)
+                        ? &diagnostics::Construct_signatures_with_no_arguments_have_incompatible_return_types_0_and_1
+                        : &diagnostics::Call_signatures_with_no_arguments_have_incompatible_return_types_0_and_1;
+        } else {
+          message = core::hasFlag(source->flags, SignatureFlags::Construct)
+                        ? &diagnostics::Construct_signature_return_types_0_and_1_are_incompatible
+                        : &diagnostics::Call_signature_return_types_0_and_1_are_incompatible;
+        }
+        errorReporter(message, {typeToString(sourceReturnType), typeToString(targetReturnType)});
+      }
     }
   }
   return result;
+}
+
+Ternary Checker::compareTypePredicateRelatedTo(TypePredicate* source, TypePredicate* target, bool reportErrors,
+                                               const ErrorReporter& errorReporter, const TypeComparer& compareTypes) {
+  if (source->kind != target->kind) {
+    if (reportErrors) {
+      errorReporter(&diagnostics::A_this_based_type_guard_is_not_compatible_with_a_parameter_based_type_guard, {});
+      errorReporter(&diagnostics::Type_predicate_0_is_not_assignable_to_1,
+                    {typePredicateToString(source), typePredicateToString(target)});
+    }
+    return Ternary::False;
+  }
+  if (source->kind == TypePredicateKind::Identifier || source->kind == TypePredicateKind::AssertsIdentifier) {
+    if (source->parameterIndex != target->parameterIndex) {
+      if (reportErrors) {
+        errorReporter(&diagnostics::Parameter_0_is_not_in_the_same_position_as_parameter_1,
+                      {std::string(source->parameterName), std::string(target->parameterName)});
+        errorReporter(&diagnostics::Type_predicate_0_is_not_assignable_to_1,
+                      {typePredicateToString(source), typePredicateToString(target)});
+      }
+      return Ternary::False;
+    }
+  }
+  Ternary related = Ternary::False;
+  if (source->t == target->t) {
+    related = Ternary::True;
+  } else if (source->t != nullptr && target->t != nullptr) {
+    related = compareTypes(source->t, target->t, reportErrors);
+  }
+  if (related == Ternary::False && reportErrors) {
+    errorReporter(&diagnostics::Type_predicate_0_is_not_assignable_to_1,
+                  {typePredicateToString(source), typePredicateToString(target)});
+  }
+  return related;
 }
 
 bool Checker::isTopSignature(Signature* s) {
@@ -1893,6 +2060,107 @@ std::string Checker::getTupleElementLabelFromBindingElement(ast::Node* node, int
   return "arg_" + std::to_string(index);
 }
 
+TypePredicate* Checker::getTypePredicateOfSignature(Signature* sig) {
+  if (getSignatureResolvedTypePredicate(sig) == nullptr) {
+    CompositeSignature* composite = sig->extra != nullptr ? sig->extra->composite : nullptr;
+    if (sig->target != nullptr) {
+      if (TypePredicate* targetTypePredicate = getTypePredicateOfSignature(sig->target);
+          targetTypePredicate != nullptr) {
+        setSignatureResolvedTypePredicate(sig, instantiateTypePredicate(targetTypePredicate, sig->mapper));
+      }
+    } else if (composite != nullptr) {
+      setSignatureResolvedTypePredicate(sig,
+                                        getUnionOrIntersectionTypePredicate(composite->signatures, composite->isUnion));
+    } else if (sig->declaration != nullptr) {
+      if (ast::Node* typeNode = sig->declaration->type(); typeNode != nullptr) {
+        if (ast::isTypePredicateNode(typeNode)) {
+          setSignatureResolvedTypePredicate(sig, createTypePredicateFromTypePredicateNode(typeNode, sig));
+        }
+      } else if (ast::isFunctionLikeDeclaration(sig->declaration) &&
+                 (sig->resolvedReturnType == nullptr ||
+                  core::hasFlag(sig->resolvedReturnType->flags, TypeFlags::Boolean)) &&
+                 getParameterCount(sig) > 0) {
+        setSignatureResolvedTypePredicate(sig, noTypePredicate_);  // avoid infinite loop
+        setSignatureResolvedTypePredicate(sig, getTypePredicateFromBody(sig->declaration));
+      }
+    }
+    if (getSignatureResolvedTypePredicate(sig) == nullptr) {
+      setSignatureResolvedTypePredicate(sig, noTypePredicate_);
+    }
+  }
+  TypePredicate* predicate = getSignatureResolvedTypePredicate(sig);
+  if (predicate == noTypePredicate_) {
+    return nullptr;
+  }
+  return predicate;
+}
+
+TypePredicate* Checker::getUnionOrIntersectionTypePredicate(std::span<Signature* const> signatures, bool isUnion) {
+  TypePredicate* last = nullptr;
+  std::vector<Type*> types;
+  for (Signature* sig : signatures) {
+    if (TypePredicate* pred = getTypePredicateOfSignature(sig); pred != nullptr) {
+      // Constituent type predicates must all have matching kinds. We don't create composite type predicates for
+      // assertions.
+      if ((pred->kind != TypePredicateKind::This && pred->kind != TypePredicateKind::Identifier) ||
+          (last != nullptr && !typePredicateKindsMatch(last, pred))) {
+        return nullptr;
+      }
+      last = pred;
+      types.push_back(pred->t);
+    } else {
+      // In composite union signatures we permit and ignore signatures with a return type `false`.
+      Type* returnType = isUnion ? getReturnTypeOfSignature(sig) : nullptr;
+      if (returnType != falseType_ && returnType != regularFalseType_) {
+        return nullptr;
+      }
+    }
+  }
+  if (last == nullptr) {
+    return nullptr;
+  }
+  Type* compositeType = getUnionOrIntersectionType(types, isUnion, UnionReduction::Literal);
+  return newTypePredicate(last->kind, last->parameterName, last->parameterIndex, compositeType);
+}
+
+bool Checker::typePredicateKindsMatch(TypePredicate* a, TypePredicate* b) {
+  return a->kind == b->kind && a->parameterIndex == b->parameterIndex;
+}
+
+TypePredicate* Checker::createTypePredicateFromTypePredicateNode(ast::Node* node, Signature* signature) {
+  ast::TypePredicateNode* predicateNode = node->asTypePredicateNode();
+  Type* t = predicateNode->type != nullptr ? getTypeFromTypeNode(predicateNode->type) : nullptr;
+  if (ast::isThisTypeNode(predicateNode->parameterName)) {
+    TypePredicateKind kind =
+        predicateNode->assertsModifier != nullptr ? TypePredicateKind::AssertsThis : TypePredicateKind::This;
+    return newTypePredicate(kind, "" /*parameterName*/, 0 /*parameterIndex*/, t);
+  }
+  TypePredicateKind kind =
+      predicateNode->assertsModifier != nullptr ? TypePredicateKind::AssertsIdentifier : TypePredicateKind::Identifier;
+  std::string_view name = predicateNode->parameterName->text();
+  auto it = std::ranges::find_if(signature->parameters, [&](ast::Symbol* p) { return p->name() == name; });
+  int32_t index = it == signature->parameters.end() ? -1 : static_cast<int32_t>(it - signature->parameters.begin());
+  return newTypePredicate(kind, name, index, t);
+}
+
+TypePredicate* Checker::instantiateTypePredicate(TypePredicate* predicate, TypeMapper* mapper) {
+  Type* t = instantiateType(predicate->t, mapper);
+  if (t == predicate->t) {
+    return predicate;
+  }
+  return newTypePredicate(predicate->kind, predicate->parameterName, predicate->parameterIndex, t);
+}
+
+TypePredicate* Checker::newTypePredicate(TypePredicateKind kind, std::string_view parameterName, int32_t parameterIndex,
+                                         Type* t) {
+  TypePredicate* predicate = arena_.make<TypePredicate>();
+  predicate->kind = kind;
+  predicate->parameterIndex = parameterIndex;
+  predicate->parameterName = parameterName;
+  predicate->t = t;
+  return predicate;
+}
+
 bool Checker::isResolvingReturnTypeOfSignature(Signature* signature) {
   if (signature->extra != nullptr && signature->extra->composite != nullptr) {
     for (Signature* s : signature->extra->composite->signatures) {
@@ -1946,13 +2214,13 @@ Ternary Checker::compareSignaturesIdentical(Signature* source, Signature* target
     result &= related;
   }
   if (!ignoreReturnTypes) {
-    if ((source->declaration != nullptr && source->declaration->type() != nullptr &&
-         ast::isTypePredicateNode(source->declaration->type())) ||
-        (target->declaration != nullptr && target->declaration->type() != nullptr &&
-         ast::isTypePredicateNode(target->declaration->type()))) {
-      recordNotPorted("compareTypePredicatesIdentical");
+    TypePredicate* sourceTypePredicate = getTypePredicateOfSignature(source);
+    TypePredicate* targetTypePredicate = getTypePredicateOfSignature(target);
+    if (sourceTypePredicate != nullptr || targetTypePredicate != nullptr) {
+      result &= compareTypePredicatesIdentical(sourceTypePredicate, targetTypePredicate, compareTypes);
+    } else {
+      result &= compareTypes(getReturnTypeOfSignature(source), getReturnTypeOfSignature(target));
     }
-    result &= compareTypes(getReturnTypeOfSignature(source), getReturnTypeOfSignature(target));
   }
   return result;
 }
@@ -1972,6 +2240,20 @@ bool Checker::isMatchingSignature(Signature* source, Signature* target, bool par
     return true;
   }
   return false;
+}
+
+Ternary Checker::compareTypePredicatesIdentical(TypePredicate* source, TypePredicate* target,
+                                                const SimpleTypeComparer& compareTypes) {
+  if (source == nullptr || target == nullptr || !typePredicateKindsMatch(source, target)) {
+    return Ternary::False;
+  }
+  if (source->t == target->t) {
+    return Ternary::True;
+  }
+  if (source->t != nullptr && target->t != nullptr) {
+    return compareTypes(source->t, target->t);
+  }
+  return Ternary::False;
 }
 
 bool Checker::typeCouldHaveTopLevelSingletonTypes(Type* t) {
@@ -3919,6 +4201,37 @@ bool Relater::chainArgsMatch(std::initializer_list<std::optional<std::string_vie
     ++i;
   }
   return true;
+}
+
+bool Checker::isTypeDerivedFrom(Type* source, Type* target) {
+  if (core::hasFlag(source->flags, TypeFlags::Union)) {
+    return std::ranges::all_of(source->types(), [&](Type* t) { return isTypeDerivedFrom(t, target); });
+  }
+  if (core::hasFlag(target->flags, TypeFlags::Union)) {
+    return std::ranges::any_of(target->types(), [&](Type* t) { return isTypeDerivedFrom(source, t); });
+  }
+  if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
+    return std::ranges::any_of(source->types(), [&](Type* t) { return isTypeDerivedFrom(t, target); });
+  }
+  if (core::hasFlag(source->flags, TypeFlags::InstantiableNonPrimitive)) {
+    Type* constraint = getBaseConstraintOfType(source);
+    if (constraint == nullptr) {
+      constraint = unknownType_;
+    }
+    return isTypeDerivedFrom(constraint, target);
+  }
+  if (isEmptyAnonymousObjectType(target)) {
+    return core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::NonPrimitive);
+  }
+  if (target == globalObjectType_) {
+    return core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::NonPrimitive) &&
+           !isEmptyAnonymousObjectType(source);
+  }
+  if (target == globalFunctionType_) {
+    return core::hasFlag(source->flags, TypeFlags::Object) && isFunctionObjectType(source);
+  }
+  return hasBaseType(source, getTargetType(target)) ||
+         (isArrayType(target) && !isReadonlyArrayType(target) && isTypeDerivedFrom(source, globalReadonlyArrayType_));
 }
 
 }  // namespace tspp::checker

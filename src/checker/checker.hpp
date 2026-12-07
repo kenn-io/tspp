@@ -353,6 +353,9 @@ ast::Node* getThisParameterFromNodeContext(ast::Node* node);
 bool isClassInstanceProperty(ast::Node* node);
 bool isThisInitializedObjectBindingExpression(ast::Node* node);
 bool isThisInitializedDeclaration(ast::Node* node);
+bool hasOnlyExpressionInitializer(ast::Node* node);
+bool isCoercibleUnderDoubleEquals(Type* source, Type* target);
+bool isObjectOrInstantiableNonPrimitive(Type* t);
 bool hasDotDotDotToken(ast::Node* node);
 bool isSpreadIntoCallOrNew(ast::Node* node);
 bool tupleTypesDefinitelyUnrelated(Type* source, Type* target);
@@ -368,6 +371,8 @@ bool isTypeUsableAsPropertyName(const Type* t);
 std::string getPropertyNameFromType(Type* t);
 bool isLateBoundName(std::string_view name);
 void setValueSymbolNameType(core::Arena& arena, ValueSymbolLinks* links, Type* t);
+bool isNonNullAccess(ast::Node* node);
+ast::Node* getBindingElementPropertyName(ast::Node* node);
 bool isCallChain(const ast::Node* node);
 bool isSuperCall(ast::Node* n);
 ast::Node* getEnclosingContainer(ast::Node* node);
@@ -754,6 +759,10 @@ class Checker {
   Type* getGlobalType(std::string_view name, size_t arity, bool reportErrors);
   // Go getGlobalTypeResolver: resolves a global type once per (name, arity, reportErrors).
   Type* getGlobalTypeCached(std::string_view name, size_t arity, bool reportErrors);
+  ast::Symbol* getGlobalTypeAliasSymbol(std::string_view name, size_t arity, bool reportErrors);
+  ast::Symbol* getGlobalTypeAliasSymbolCached(std::string_view name, size_t arity, bool reportErrors);
+  ast::Symbol* getGlobalNonNullableTypeAliasOrNil();
+  ast::Symbol* getGlobalRecordSymbol();
   ast::Symbol* getGlobalSymbol(std::string_view name, ast::SymbolFlags meaning, const diagnostics::Message* diagnostic);
   void initializeChecker();
   void mergeGlobalSymbol(ast::Symbol* symbol);
@@ -1645,6 +1654,102 @@ class Checker {
   bool isDestructuringAssignmentTarget(ast::Node* parent);
   bool isPostSuperFlowNode(ast::FlowNode* flow, bool noCacheCheck);
   bool isPostSuperFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool noCacheCheck);
+  Type* narrowTypeByTypePredicate(FlowState* f, Type* t, TypePredicate* predicate, ast::Node* callExpression,
+                                  bool assumeTrue);
+  Type* narrowTypeByAssertion(FlowState* f, Type* t, ast::Node* expr);
+  FlowType getTypeAtFlowCondition(FlowState* f, ast::FlowNode* flow);
+  Type* narrowType(FlowState* f, Type* t, ast::Node* expr, bool assumeTrue);
+  Type* narrowTypeByOptionality(FlowState* f, Type* t, ast::Node* expr, bool assumePresent);
+  Type* narrowTypeByTruthiness(FlowState* f, Type* t, ast::Node* expr, bool assumeTrue);
+  Type* narrowTypeByCallExpression(FlowState* f, Type* t, ast::Node* callExpression, bool assumeTrue);
+  Type* narrowTypeByBinaryExpression(FlowState* f, Type* t, ast::Node* node, bool assumeTrue);
+  Type* narrowTypeByEquality(Type* t, ast::Kind op, ast::Node* value, bool assumeTrue);
+  Type* narrowTypeByTypeof(FlowState* f, Type* t, ast::Node* typeOfExpr, ast::Kind op, ast::Node* literal,
+                           bool assumeTrue);
+  Type* narrowTypeByLiteralExpression(Type* t, ast::Node* literal, bool assumeTrue);
+  Type* narrowTypeByTypeName(Type* t, std::string_view typeName);
+  Type* narrowTypeByTypeFacts(Type* t, Type* impliedType, TypeFacts facts);
+  Type* narrowTypeByDiscriminantProperty(Type* t, ast::Node* access, ast::Kind op, ast::Node* value, bool assumeTrue);
+  Type* narrowTypeByDiscriminant(Type* t, ast::Node* access, const std::function<Type*(Type*)>& narrow);
+  bool isMatchingConstructorReference(FlowState* f, ast::Node* expr);
+  Type* narrowTypeByConstructor(Type* t, ast::Kind op, ast::Node* identifier, bool assumeTrue);
+  bool isConstructedBy(Type* source, Type* target);
+  Type* narrowTypeByBooleanComparison(FlowState* f, Type* t, ast::Node* expr, ast::Node* boolValue, ast::Kind op,
+                                      bool assumeTrue);
+  Type* narrowTypeByInstanceof(FlowState* f, Type* t, ast::Node* node, bool assumeTrue);
+  Type* getNarrowedType(Type* t, Type* candidate, bool assumeTrue, bool checkDerived);
+  Type* getNarrowedTypeWorker(Type* t, Type* candidate, bool assumeTrue, bool checkDerived);
+  Type* getInstanceType(Type* constructorType);
+  Type* narrowTypeByInKeyword(FlowState* f, Type* t, Type* nameType, bool assumeTrue);
+  bool isTypePresencePossible(Type* t, std::string_view propName, bool assumeTrue);
+  Type* narrowTypeByOptionalChainContainment(FlowState* f, Type* t, ast::Kind op, ast::Node* value, bool assumeTrue);
+  Type* finalizeEvolvingArrayType(Type* t);
+  ast::Node* getDiscriminantPropertyAccess(FlowState* f, ast::Node* expr, Type* computedType);
+  ast::Node* getCandidateDiscriminantPropertyAccess(FlowState* f, ast::Node* expr);
+  std::optional<std::string> getAccessedPropertyName(ast::Node* access);
+  std::optional<std::string> tryGetElementAccessExpressionName(ast::Node* node);
+  std::optional<std::string> tryGetNameFromEntityNameExpression(ast::Node* node);
+  std::optional<std::string> getDestructuringPropertyName(ast::Node* node);
+  std::optional<std::string> getLiteralPropertyNameText(ast::Node* name);
+  bool isConstantReference(ast::Node* node);
+  bool optionalChainContainsReference(ast::Node* source, ast::Node* target);
+  ast::Node* getReferenceCandidate(ast::Node* node);
+  bool hasMatchingArgument(ast::Node* expression, ast::Node* reference);
+  bool isOrContainsMatchingReference(ast::Node* source, ast::Node* target);
+  Type* replacePrimitivesWithLiterals(Type* typeWithPrimitives, Type* typeWithLiterals);
+  Type* getSymbolHasInstanceMethodOfObjectType(Type* t);
+  ast::Node* getTypePredicateArgument(TypePredicate* predicate, ast::Node* callExpression);
+  bool isSymbolAssignedDefinitely(ast::Symbol* symbol);
+  bool isSymbolAssigned(ast::Symbol* symbol);
+  bool isPastLastAssignment(ast::Symbol* symbol, ast::Node* location);
+  void ensureAssignmentsMarked(ast::Symbol* symbol);
+  bool hasParentWithAssignmentsMarked(ast::Node* node);
+  bool markNodeAssignmentsWorker(ast::Node* node);
+  int32_t extendAssignmentPosition(ast::Node* node, ast::Node* declaration);
+
+  // Type predicates and discriminants (relater.cpp)
+  TypePredicate* getTypePredicateOfSignature(Signature* sig);
+  TypePredicate* getUnionOrIntersectionTypePredicate(std::span<Signature* const> signatures, bool isUnion);
+  bool typePredicateKindsMatch(TypePredicate* a, TypePredicate* b);
+  TypePredicate* createTypePredicateFromTypePredicateNode(ast::Node* node, Signature* signature);
+  TypePredicate* instantiateTypePredicate(TypePredicate* predicate, TypeMapper* mapper);
+  TypePredicate* newTypePredicate(TypePredicateKind kind, std::string_view parameterName, int32_t parameterIndex,
+                                  Type* t);
+  Ternary compareTypePredicateRelatedTo(TypePredicate* source, TypePredicate* target, bool reportErrors,
+                                        const ErrorReporter& errorReporter, const TypeComparer& compareTypes);
+  Ternary compareTypePredicatesIdentical(TypePredicate* source, TypePredicate* target,
+                                         const SimpleTypeComparer& compareTypes);
+  bool isTypeDerivedFrom(Type* source, Type* target);
+  bool isDiscriminantProperty(Type* t, std::string_view name);
+  std::string_view getKeyPropertyName(Type* t);
+  Type* getConstituentTypeForKeyType(Type* t, Type* keyType);
+  void computeKeyPropertyNameAndMap(Type* t);
+  std::string_view getKeyPropertyCandidateName(std::span<Type* const> types);
+  ConstituentMap* mapTypesByKeyProperty(std::span<Type* const> types, std::string_view keyPropertyName);
+  TypePredicate* getTypePredicateFromBody(ast::Node* fn);
+  TypePredicate* checkIfExpressionRefinesAnyParameter(ast::Node* fn, ast::Node* expr);
+  Type* checkIfExpressionRefinesParameter(ast::Node* fn, ast::Node* expr, ast::Node* param, Type* initType);
+  std::string typePredicateToString(TypePredicate* typePredicate);
+
+  // Facts, nullability, and unions (checker_3.cpp, checker_4.cpp)
+  bool isFunctionType(Type* t);
+  bool isNullableType(Type* t);
+  bool isUnitLikeType(Type* t);
+  Type* removeType(Type* t, Type* targetType);
+  bool isUniformUnionType(Type* t);
+  bool computeIsUniformUnionType(std::span<Type* const> types);
+  Type* getTypeOfPropertyOrIndexSignatureOfType(Type* t, std::string_view name);
+  Type* getUnionOrIntersectionType(std::span<Type* const> types, bool isUnion, UnionReduction unionReduction);
+  bool allTypesAssignableToKind(Type* source, TypeFlags kind);
+  bool isFunctionObjectType(Type* t);
+  Type* getAdjustedTypeWithFacts(Type* t, TypeFacts facts);
+  Type* removeNullableByIntersection(Type* t, TypeFacts targetFacts, TypeFacts otherFacts, TypeFacts otherIncludesFacts,
+                                     Type* otherType);
+  Type* recombineUnknownType(Type* t);
+  Type* getGlobalNonNullableTypeInstantiation(Type* t);
+  bool isSomeSymbolAssigned(ast::Node* rootDeclaration);
+  bool isSomeSymbolAssignedWorker(ast::Node* node);
+  bool isSameScopedBindingElement(ast::Node* node, ast::Node* declaration);
 
   // grammarchecks.cpp
   bool grammarErrorOnFirstToken(ast::Node* node, const diagnostics::Message& message,
@@ -2041,6 +2146,7 @@ class Checker {
   core::LinkStore<ast::Node*, ComputedNameNodeLinks> computedNameLinks_;
   core::LinkStore<ast::SourceFile*, SourceFileLinks> sourceFileLinks_;
   core::LinkStore<ast::Symbol*, VarianceLinks> varianceLinks_;
+  core::LinkStore<ast::Symbol*, MarkedAssignmentSymbolLinks> markedAssignmentSymbolLinks_;
 
   // Relations
   Relation identityRelation_;
@@ -2070,6 +2176,9 @@ class Checker {
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> tupleTypes_;
   ankerl::unordered_dense::map<std::string, Type*> globalTypeCache_;
+  ankerl::unordered_dense::map<std::string, ast::Symbol*> globalTypeAliasCache_;
+  ankerl::unordered_dense::map<ast::Node*, Type*> contextFreeTypes_;
+  ankerl::unordered_dense::map<NarrowedTypeKey, Type*, NarrowedTypeKeyHash> narrowedTypes_;
   ankerl::unordered_dense::map<IterationTypesKey, IterationTypes, IterationTypesKeyHash> iterationTypesCache_;
   ankerl::unordered_dense::map<UnionOfUnionKey, Type*, UnionOfUnionKeyHash> unionOfUnionTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> intersectionTypes_;
@@ -2196,6 +2305,7 @@ class Checker {
   ast::Node* currentNode_ = nullptr;
   bool withinUnreachableCode_ = false;
   bool flowAnalysisDisabled_ = false;
+  int32_t inlineLevel_ = 0;
   ast::Node* lastGetCombinedNodeFlagsNode_ = nullptr;
   ast::NodeFlags lastGetCombinedNodeFlagsResult_ = ast::NodeFlags::None;
   ast::Node* lastGetCombinedModifierFlagsNode_ = nullptr;

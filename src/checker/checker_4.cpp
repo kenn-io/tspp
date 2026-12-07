@@ -1356,6 +1356,16 @@ Type* Checker::getMatchingNonEnumLiteral(Type* t) {
   return nullptr;
 }
 
+bool Checker::isUnitLikeType(Type* t) {
+  // Intersections that reduce to 'never' (e.g. 'T & null' where 'T extends {}') are not unit types.
+  t = getBaseConstraintOrType(t);
+  // Scan intersections such that tagged literal types are considered unit types.
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    return std::ranges::any_of(t->types(), [](Type* m) { return isUnitType(m); });
+  }
+  return isUnitType(t);
+}
+
 Type* Checker::getBaseTypeOfLiteralType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::EnumLike)) {
     return getBaseTypeOfEnumLikeType(t);
@@ -1435,6 +1445,13 @@ Type* Checker::getWidenedLiteralType(Type* t) {
     return mapType(t, [this](Type* m) { return getWidenedLiteralType(m); });
   }
   return t;
+}
+
+Type* Checker::getUnionOrIntersectionType(std::span<Type* const> types, bool isUnion, UnionReduction unionReduction) {
+  if (isUnion) {
+    return getUnionTypeEx(types, unionReduction, nullptr, nullptr);
+  }
+  return getIntersectionType(types);
 }
 
 Type* Checker::getUnionType(std::span<Type* const> types) {
@@ -2165,6 +2182,10 @@ bool Checker::isTypeAssignableToKind(Type* source, TypeFlags kind) {
   return isTypeAssignableToKindEx(source, kind, false /*strict*/);
 }
 
+bool Checker::allTypesAssignableToKind(Type* source, TypeFlags kind) {
+  return allTypesAssignableToKindEx(source, kind, false);
+}
+
 bool Checker::allTypesAssignableToKindEx(Type* source, TypeFlags kind, bool strict) {
   if (core::hasFlag(source->flags, TypeFlags::Union)) {
     return std::ranges::all_of(source->types(),
@@ -2524,6 +2545,16 @@ std::string Checker::getTemplateStringForType(Type* t) {
   return "";
 }
 
+Type* Checker::getTypeOfPropertyOrIndexSignatureOfType(Type* t, std::string_view name) {
+  if (Type* propType = getTypeOfPropertyOfType(t, name); propType != nullptr) {
+    return propType;
+  }
+  if (IndexInfo* indexInfo = getApplicableIndexInfoForName(t, name); indexInfo != nullptr) {
+    return addOptionalityEx(indexInfo->valueType, true /*isProperty*/, true /*isOptional*/);
+  }
+  return nullptr;
+}
+
 Type* Checker::mapType(Type* t, const std::function<Type*(Type*)>& mapper) {
   return mapTypeEx(t, mapper, false /*noReductions*/);
 }
@@ -2606,6 +2637,42 @@ Type* Checker::filterType(Type* t, const std::function<bool(Type*)>& predicate) 
     return getUnionTypeEx(filtered, UnionReduction::None, nullptr, nullptr);
   }
   return predicate(t) ? t : neverType_;
+}
+
+Type* Checker::removeType(Type* t, Type* targetType) {
+  if (!core::hasFlag(t->flags, TypeFlags::Union)) {
+    if (t == targetType) {
+      return neverType_;
+    }
+    return t;
+  }
+  if (Type* origin = t->asUnionType()->origin; origin != nullptr && core::hasFlag(origin->flags, TypeFlags::Union) &&
+                                               containsType(origin->types(), targetType)) {
+    return filterType(t, [&](Type* m) { return m != targetType; });
+  }
+  std::span<Type* const> types = t->types();
+  if (types.size() == 2) {
+    if (targetType == types[0]) {
+      return types[1];
+    }
+    if (targetType == types[1]) {
+      return types[0];
+    }
+    return t;
+  }
+  auto it = std::lower_bound(types.begin(), types.end(), targetType,
+                             [this](Type* a, Type* b) { return compareTypes(a, b) < 0; });
+  if (it != types.end() && *it == targetType) {
+    // Remove the target type from the slice.
+    std::vector<Type*> filtered;
+    filtered.reserve(types.size() - 1);
+    filtered.insert(filtered.end(), types.begin(), it);
+    filtered.insert(filtered.end(), it + 1, types.end());
+    return getUnionTypeFromSortedList(
+        filtered, t->objectFlags & (ObjectFlags::PrimitiveUnion | ObjectFlags::ContainsIntersections), nullptr,
+        nullptr);
+  }
+  return t;
 }
 
 Type* Checker::extractTypesOfKind(Type* t, TypeFlags kind) {
@@ -2781,6 +2848,41 @@ bool Checker::isUnknownLikeUnionType(Type* t) {
   return false;
 }
 
+bool Checker::isUniformUnionType(Type* t) {
+  if (core::hasFlag(t->objectFlags, ObjectFlags::PrimitiveUnion)) {
+    if (!core::hasFlag(t->objectFlags, ObjectFlags::IsUniformEnumComputed)) {
+      t->objectFlags |= ObjectFlags::IsUniformEnumComputed |
+                        (computeIsUniformUnionType(t->types()) ? ObjectFlags::IsUniformEnum : ObjectFlags::None);
+    }
+    return core::hasFlag(t->objectFlags, ObjectFlags::IsUniformEnum);
+  }
+  return false;
+}
+
+bool Checker::computeIsUniformUnionType(std::span<Type* const> types) {
+  ast::Symbol* enumSymbol = nullptr;
+  bool hasStringOrNumberLiteral = false;
+  for (Type* t : types) {
+    if (core::hasFlag(t->flags, TypeFlags::EnumLike)) {
+      if (hasStringOrNumberLiteral) {
+        return false;
+      }
+      ast::Symbol* parent = getParentOfSymbol(t->symbol);
+      if (enumSymbol == nullptr) {
+        enumSymbol = parent;
+      } else if (enumSymbol != parent) {
+        return false;
+      }
+    } else if (core::hasFlag(t->flags, TypeFlags::StringOrNumberLiteral)) {
+      if (enumSymbol != nullptr) {
+        return false;
+      }
+      hasStringOrNumberLiteral = true;
+    }
+  }
+  return true;
+}
+
 bool Checker::isEmptyObjectType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
     if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
@@ -2928,8 +3030,103 @@ TypeFacts Checker::getIntersectionTypeFacts(Type* t, TypeFacts callerOnlyNeeds) 
   return (oredFacts & TypeFacts::OrFactsMask) | (andedFacts & TypeFacts::AndFactsMask);
 }
 
+bool Checker::isFunctionObjectType(Type* t) {
+  if (core::hasFlag(t->objectFlags, ObjectFlags::EvolvingArray)) {
+    return false;
+  }
+  // We do a quick check for a "bind" property before performing the more expensive subtype
+  // check. This gives us a quicker out in the common case where an object type is not a function.
+  StructuredType* resolved = resolveStructuredTypeMembers(t);
+  return !resolved->getSignatures().empty() ||
+         (structuredGetMember(resolved, "bind") != nullptr && isTypeSubtypeOf(t, globalFunctionType_));
+}
+
 Type* Checker::getTypeWithFacts(Type* t, TypeFacts include) {
   return filterType(t, [&](Type* m) { return hasTypeFacts(m, include); });
+}
+
+// This function is similar to getTypeWithFacts, except that in strictNullChecks mode it replaces type
+// unknown with the union {} | null | undefined (and reduces that accordingly), and it intersects remaining
+// instantiable types with {}, {} | null, or {} | undefined in order to remove null and/or undefined.
+Type* Checker::getAdjustedTypeWithFacts(Type* t, TypeFacts facts) {
+  Type* reduced = recombineUnknownType(getTypeWithFacts(
+      strictNullChecks_ && core::hasFlag(t->flags, TypeFlags::Unknown) ? unknownUnionType_ : t, facts));
+  if (strictNullChecks_) {
+    switch (facts) {
+      case TypeFacts::NEUndefined:
+        return removeNullableByIntersection(reduced, TypeFacts::EQUndefined, TypeFacts::EQNull, TypeFacts::IsNull,
+                                            nullType_);
+      case TypeFacts::NENull:
+        return removeNullableByIntersection(reduced, TypeFacts::EQNull, TypeFacts::EQUndefined, TypeFacts::IsUndefined,
+                                            undefinedType_);
+      case TypeFacts::NEUndefinedOrNull:
+      case TypeFacts::Truthy:
+        return mapType(reduced, [this](Type* m) -> Type* {
+          if (hasTypeFacts(m, TypeFacts::EQUndefinedOrNull)) {
+            return getGlobalNonNullableTypeInstantiation(m);
+          }
+          return m;
+        });
+      default:
+        break;
+    }
+  }
+  return reduced;
+}
+
+Type* Checker::removeNullableByIntersection(Type* t, TypeFacts targetFacts, TypeFacts otherFacts,
+                                            TypeFacts otherIncludesFacts, Type* otherType) {
+  TypeFacts facts =
+      getTypeFacts(t, TypeFacts::EQUndefined | TypeFacts::EQNull | TypeFacts::IsUndefined | TypeFacts::IsNull);
+  // Simply return the type if it never compares equal to the target nullable.
+  if ((facts & targetFacts) == TypeFacts::None) {
+    return t;
+  }
+  // By default we intersect with a union of {} and the opposite nullable.
+  std::array<Type*, 2> unionParts = {emptyObjectType_, otherType};
+  Type* emptyAndOtherUnion = getUnionType(unionParts);
+  // For each constituent type that can compare equal to the target nullable, intersect with the above union
+  // if the type doesn't already include the opposite nullable and the constituent can compare equal to the
+  // opposite nullable; otherwise, just intersect with {}.
+  return mapType(t, [&](Type* m) -> Type* {
+    if (hasTypeFacts(m, targetFacts)) {
+      if ((facts & otherIncludesFacts) == TypeFacts::None && hasTypeFacts(m, otherFacts)) {
+        std::array<Type*, 2> parts = {m, emptyAndOtherUnion};
+        return getIntersectionType(parts);
+      }
+      std::array<Type*, 2> parts = {m, emptyObjectType_};
+      return getIntersectionType(parts);
+    }
+    return m;
+  });
+}
+
+Type* Checker::recombineUnknownType(Type* t) {
+  if (t == unknownUnionType_) {
+    return unknownType_;
+  }
+  return t;
+}
+
+Type* Checker::getGlobalNonNullableTypeInstantiation(Type* t) {
+  if (ast::Symbol* alias = getGlobalNonNullableTypeAliasOrNil(); alias != nullptr) {
+    std::array<Type*, 1> typeArguments = {t};
+    return getTypeAliasInstantiation(alias, typeArguments, nullptr);
+  }
+  std::array<Type*, 2> parts = {t, emptyObjectType_};
+  return getIntersectionType(parts);
+}
+
+bool Checker::isSomeSymbolAssigned(ast::Node* rootDeclaration) {
+  return isSomeSymbolAssignedWorker(rootDeclaration->name());
+}
+
+bool Checker::isSomeSymbolAssignedWorker(ast::Node* node) {
+  if (node->kind == ast::Kind::Identifier) {
+    return isSymbolAssigned(getSymbolOfDeclaration(node->parent));
+  }
+  return std::ranges::any_of(
+      node->elements(), [this](ast::Node* e) { return e->name() != nullptr && isSomeSymbolAssignedWorker(e->name()); });
 }
 
 bool Checker::containsType(std::span<Type* const> types, Type* t) {

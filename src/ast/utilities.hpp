@@ -40,6 +40,7 @@ bool isLeftHandSideExpression(Node* node);
 bool isAccessExpression(const Node* node);
 bool isFunctionLikeKind(Kind kind);
 bool isFunctionLike(const Node* node);
+bool isFunctionOrSourceFile(const Node* node);
 bool isTypeNodeKind(Kind kind);
 bool isTypeNode(const Node* node);
 bool isJSDocTypeAssertion(Node* node);

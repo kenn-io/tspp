@@ -161,6 +161,8 @@ bool isFunctionLikeKind(Kind kind) {
 // Determines if a node is function- or signature-like.
 bool isFunctionLike(const Node* node) { return node != nullptr && isFunctionLikeKind(node->kind); }
 
+bool isFunctionOrSourceFile(const Node* node) { return isFunctionLike(node) || isSourceFile(node); }
+
 bool isTypeNodeKind(Kind kind) {
   switch (kind) {
     case Kind::AnyKeyword:

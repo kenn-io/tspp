@@ -928,6 +928,9 @@ struct TypePrinter {
       out.append(TypeNodeWriter(c).write(sig->declaration->type()));
       return out;
     }
+    if (c->getTypePredicateOfSignature(sig) != nullptr) {
+      c->recordNotPorted("signatureToString.inferredTypePredicate");
+    }
     out.append(formatType(returnType, false /*inTypeAlias*/).text);
     return out;
   }
@@ -1523,6 +1526,11 @@ std::string Checker::signatureToString(Signature* s) {
   std::string result = printer.formatSignature(s, false /*arrowStyle*/, isConstructor);
   --serializationLevel_;
   return result;
+}
+
+std::string Checker::typePredicateToString(TypePredicate* /*typePredicate*/) {
+  recordNotPorted("typePredicateToString");
+  return {};
 }
 
 std::string Checker::symbolToString(ast::Symbol* symbol) {

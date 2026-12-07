@@ -1297,5 +1297,65 @@ TEST(Checker, IntersectionPropertyLookupSkipsPrototypeAugmentation) {
             }));
 }
 
+TEST(Checker, NarrowsByConditionsAndTypePredicates) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; s: number };\n"
+                               "function area(s: Shape) {\n"
+                               "    if (s.kind === \"circle\") {\n"
+                               "        const r: string = s.r;\n"
+                               "    } else {\n"
+                               "        const n: string = s.s;\n"
+                               "    }\n"
+                               "}\n"
+                               "function f1(x: string | number | undefined) {\n"
+                               "    if (typeof x === \"string\") {\n"
+                               "        const a: number = x;\n"
+                               "    } else if (x !== undefined) {\n"
+                               "        const b: string = x;\n"
+                               "    }\n"
+                               "    if (x) {\n"
+                               "        const c: boolean = x;\n"
+                               "    }\n"
+                               "}\n"
+                               "function isString(x: unknown) {\n"
+                               "    return typeof x === \"string\";\n"
+                               "}\n"
+                               "function f3(u: unknown) {\n"
+                               "    if (isString(u)) {\n"
+                               "        const n: number = u;\n"
+                               "    }\n"
+                               "}\n"
+                               "function f4(v: string | string[], p: string | null) {\n"
+                               "    if (Array.isArray(v)) {\n"
+                               "        const n: number = v;\n"
+                               "    }\n"
+                               "    if (p !== null) {\n"
+                               "        const g = () => { const q: number = p; };\n"
+                               "    }\n"
+                               "}\n"
+                               "class C {\n"
+                               "    private _x: number | string = 0;\n"
+                               "    get x(): number { return 0; }\n"
+                               "    set x(v: number | string) { this._x = v; }\n"
+                               "    m() { this.x += \"1\"; }\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string | number' is not assignable to type 'boolean'.\n"
+                "  Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'string[]' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

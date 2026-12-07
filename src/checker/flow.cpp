@@ -28,18 +28,13 @@ bool isEmptyArrayAssignmentNode(ast::Node* node) {
          isEmptyArrayLiteral(node->parent->asBinaryExpression()->right);
 }
 
-bool isOptionalityConditionExpr(ast::Node* expr) {
-  if (ast::isExpressionOfOptionalChainRoot(expr)) {
-    return true;
-  }
-  if (expr->parent != nullptr && ast::isBinaryExpression(expr->parent)) {
-    ast::Kind op = expr->parent->asBinaryExpression()->operatorToken->kind;
-    if ((op == ast::Kind::QuestionQuestionToken || op == ast::Kind::QuestionQuestionEqualsToken) &&
-        expr->parent->asBinaryExpression()->left == expr) {
-      return true;
+ast::Node* getCandidateVariableDeclarationInitializer(ast::Node* node) {
+  if (ast::isVariableDeclaration(node) && node->type() == nullptr) {
+    if (ast::Node* initializer = node->initializer(); initializer != nullptr) {
+      return ast::skipParentheses(initializer);
     }
   }
-  return false;
+  return nullptr;
 }
 
 }  // namespace
@@ -156,99 +151,7 @@ FlowType Checker::getTypeAtFlowNode(FlowState* f, ast::FlowNode* flow) {
         continue;
       }
     } else if (core::hasFlag(flags, ast::FlowFlags::Condition)) {
-      FlowType antType = getTypeAtFlowNode(f, flow->antecedent);
-      if (core::hasFlag(antType.t->flags, TypeFlags::Never)) {
-        t = antType;
-      } else {
-        bool assumeTrue = core::hasFlag(flags, ast::FlowFlags::TrueCondition);
-        ast::Node* expr = flow->node;
-        // Handle simple non-matching / direct truthiness / optionality / literal conditions cleanly;
-        // recordNotPorted on complex narrowing (typeof, equality matching, calls, discriminants, etc.).
-        auto narrowSimple = [this, f](auto& self, Type* ty, ast::Node* condExpr, bool isTrue) -> Type* {
-          if (isOptionalityConditionExpr(condExpr)) {
-            if (isMatchingReference(f->reference, condExpr)) {
-              if (strictNullChecks_ && (core::hasFlag(ty->flags, TypeFlags::Unknown | TypeFlags::Instantiable) ||
-                                        hasTypeFacts(ty, TypeFacts::EQUndefinedOrNull))) {
-                if (core::hasFlag(ty->flags, TypeFlags::Unknown | TypeFlags::Instantiable)) {
-                  recordNotPorted("getAdjustedTypeWithFacts");
-                  return ty;
-                }
-              }
-              return getTypeWithFacts(ty, isTrue ? TypeFacts::NEUndefinedOrNull : TypeFacts::EQUndefinedOrNull);
-            }
-            if (!ast::isAccessExpression(condExpr)) {
-              return ty;
-            }
-            recordNotPorted("narrowTypeByOptionality");
-            return ty;
-          }
-          switch (condExpr->kind) {
-            case ast::Kind::ParenthesizedExpression:
-            case ast::Kind::NonNullExpression:
-            case ast::Kind::SatisfiesExpression:
-              return self(self, ty, condExpr->expression(), isTrue);
-            case ast::Kind::PrefixUnaryExpression:
-              if (condExpr->asPrefixUnaryExpression()->operator_ == ast::Kind::ExclamationToken) {
-                return self(self, ty, condExpr->asPrefixUnaryExpression()->operand, !isTrue);
-              }
-              return ty;
-            case ast::Kind::Identifier: {
-              if (isMatchingReference(f->reference, condExpr)) {
-                if (strictNullChecks_ && core::hasFlag(ty->flags, TypeFlags::Unknown | TypeFlags::Instantiable)) {
-                  recordNotPorted("getAdjustedTypeWithFacts");
-                  return ty;
-                }
-                return getTypeWithFacts(ty, isTrue ? TypeFacts::Truthy : TypeFacts::Falsy);
-              }
-              ast::Symbol* sym = getResolvedSymbol(condExpr);
-              if (sym != nullptr && isConstantVariable(sym)) {
-                ast::Node* decl = sym->valueDeclaration();
-                if (decl != nullptr && ast::isVariableDeclaration(decl) && decl->type() == nullptr &&
-                    decl->initializer() != nullptr) {
-                  recordNotPorted("narrowType.aliasedCondition");
-                  return ty;
-                }
-              }
-              return ty;
-            }
-            case ast::Kind::NumericLiteral:
-            case ast::Kind::BigIntLiteral:
-            case ast::Kind::StringLiteral:
-            case ast::Kind::NoSubstitutionTemplateLiteral:
-            case ast::Kind::TemplateExpression:
-            case ast::Kind::RegularExpressionLiteral:
-            case ast::Kind::TrueKeyword:
-            case ast::Kind::FalseKeyword:
-            case ast::Kind::NullKeyword:
-            case ast::Kind::TypeOfExpression:
-            case ast::Kind::VoidExpression:
-            case ast::Kind::PostfixUnaryExpression:
-              return ty;
-            case ast::Kind::BinaryExpression: {
-              auto* bin = condExpr->asBinaryExpression();
-              ast::Kind op = bin->operatorToken->kind;
-              if (op == ast::Kind::CommaToken) {
-                return self(self, ty, bin->right, isTrue);
-              }
-              if (op == ast::Kind::EqualsToken || op == ast::Kind::BarBarEqualsToken ||
-                  op == ast::Kind::AmpersandAmpersandEqualsToken || op == ast::Kind::QuestionQuestionEqualsToken ||
-                  op == ast::Kind::EqualsEqualsToken || op == ast::Kind::ExclamationEqualsToken ||
-                  op == ast::Kind::EqualsEqualsEqualsToken || op == ast::Kind::ExclamationEqualsEqualsToken ||
-                  op == ast::Kind::InstanceOfKeyword || op == ast::Kind::InKeyword ||
-                  op == ast::Kind::AmpersandAmpersandToken || op == ast::Kind::BarBarToken) {
-                recordNotPorted("narrowTypeByBinaryExpression");
-                return ty;
-              }
-              return ty;
-            }
-            default:
-              recordNotPorted("getTypeAtFlowCondition");
-              return ty;
-          }
-        };
-        Type* narrowed = narrowSimple(narrowSimple, antType.t, expr, assumeTrue);
-        t = narrowed == antType.t ? antType : newFlowType(narrowed, antType.incomplete);
-      }
+      t = getTypeAtFlowCondition(f, flow);
     } else if (core::hasFlag(flags, ast::FlowFlags::SwitchClause)) {
       recordNotPorted("getTypeAtSwitchClause");
       t = FlowType{f->declaredType, false};
@@ -448,6 +351,76 @@ FlowType Checker::getTypeAtFlowAssignment(FlowState* f, ast::FlowNode* flow) {
   return FlowType{};
 }
 
+Type* Checker::finalizeEvolvingArrayType(Type* t) {
+  if (core::hasFlag(t->objectFlags, ObjectFlags::EvolvingArray)) {
+    recordNotPorted("getFinalArrayType");
+  }
+  return t;
+}
+
+ast::Node* Checker::getDiscriminantPropertyAccess(FlowState* f, ast::Node* expr, Type* computedType) {
+  // As long as the computed type is a subset of the declared type, we use the full declared type to detect
+  // a discriminant property. In cases where the computed type isn't a subset, e.g because of a preceding type
+  // predicate narrowing, we use the actual computed type.
+  if (core::hasFlag(f->declaredType->flags, TypeFlags::Union) || core::hasFlag(computedType->flags, TypeFlags::Union)) {
+    if (ast::Node* access = getCandidateDiscriminantPropertyAccess(f, expr); access != nullptr) {
+      if (std::optional<std::string> name = getAccessedPropertyName(access); name.has_value()) {
+        Type* t = computedType;
+        if (core::hasFlag(f->declaredType->flags, TypeFlags::Union) && isTypeSubsetOf(computedType, f->declaredType)) {
+          t = f->declaredType;
+        }
+        if (isDiscriminantProperty(t, *name)) {
+          return access;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+ast::Node* Checker::getCandidateDiscriminantPropertyAccess(FlowState* f, ast::Node* expr) {
+  if (ast::isBindingPattern(f->reference) || ast::isFunctionExpressionOrArrowFunction(f->reference) ||
+      ast::isObjectLiteralMethod(f->reference)) {
+    // When the reference is a binding pattern or function or arrow expression, we are narrowing a pseudo-reference in
+    // getNarrowedTypeOfSymbol. An identifier for a destructuring variable declared in the same binding pattern or
+    // parameter declared in the same parameter list is a candidate.
+    if (ast::isIdentifier(expr)) {
+      ast::Symbol* symbol = getResolvedSymbol(expr);
+      ast::Node* declaration = getExportSymbolOfValueSymbolIfExported(symbol)->valueDeclaration();
+      if (declaration != nullptr && (ast::isBindingElement(declaration) || ast::isParameterDeclaration(declaration)) &&
+          f->reference == declaration->parent && declaration->initializer() == nullptr &&
+          !hasDotDotDotToken(declaration)) {
+        return declaration;
+      }
+    }
+  } else if (ast::isAccessExpression(expr)) {
+    // An access expression is a candidate if the reference matches the left hand expression.
+    if (isMatchingReference(f->reference, expr->expression())) {
+      return expr;
+    }
+  } else if (ast::isIdentifier(expr)) {
+    ast::Symbol* symbol = getResolvedSymbol(expr);
+    if (isConstantVariable(symbol)) {
+      ast::Node* declaration = symbol->valueDeclaration();
+      ast::Node* initializer = getCandidateVariableDeclarationInitializer(declaration);
+      // Given 'const x = obj.kind', allow 'x' as an alias for 'obj.kind'
+      if (initializer != nullptr && ast::isAccessExpression(initializer) &&
+          isMatchingReference(f->reference, initializer->expression())) {
+        return initializer;
+      }
+      // Given 'const { kind: x } = obj', allow 'x' as an alias for 'obj.kind'
+      if (ast::isBindingElement(declaration) && declaration->initializer() == nullptr) {
+        initializer = getCandidateVariableDeclarationInitializer(declaration->parent->parent);
+        if (initializer != nullptr && (ast::isIdentifier(initializer) || ast::isAccessExpression(initializer)) &&
+            isMatchingReference(f->reference, initializer)) {
+          return declaration;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
 bool Checker::isMatchingReference(ast::Node* source, ast::Node* target) {
   switch (target->kind) {
     case ast::Kind::ParenthesizedExpression:
@@ -491,32 +464,168 @@ bool Checker::isMatchingReference(ast::Node* source, ast::Node* target) {
     case ast::Kind::SatisfiesExpression:
       return isMatchingReference(source->expression(), target);
     case ast::Kind::PropertyAccessExpression:
-      if (ast::isPropertyAccessExpression(target)) {
-        return source->name()->text() == target->name()->text() &&
-               isMatchingReference(source->expression(), target->expression());
-      }
-      if (ast::isElementAccessExpression(target)) {
-        recordNotPorted("isMatchingReference.access");
-      }
-      return false;
-    case ast::Kind::ElementAccessExpression:
+    case ast::Kind::ElementAccessExpression: {
       if (!ast::isAccessExpression(target)) {
         return false;
       }
-      recordNotPorted("isMatchingReference.access");
-      return false;
-    case ast::Kind::QualifiedName:
-      if (ast::isPropertyAccessExpression(target)) {
-        return source->asQualifiedName()->right->text() == target->name()->text() &&
-               isMatchingReference(source->asQualifiedName()->left, target->expression());
+      if (std::optional<std::string> sourcePropertyName = getAccessedPropertyName(source);
+          sourcePropertyName.has_value()) {
+        if (std::optional<std::string> targetPropertyName = getAccessedPropertyName(target);
+            targetPropertyName.has_value()) {
+          return *targetPropertyName == *sourcePropertyName &&
+                 isMatchingReference(source->expression(), target->expression());
+        }
       }
-      if (ast::isElementAccessExpression(target)) {
-        recordNotPorted("isMatchingReference.qualifiedName");
+      if (ast::isElementAccessExpression(source) && ast::isElementAccessExpression(target)) {
+        ast::Node* sourceArg = source->asElementAccessExpression()->argumentExpression;
+        ast::Node* targetArg = target->asElementAccessExpression()->argumentExpression;
+        if (ast::isIdentifier(sourceArg) && ast::isIdentifier(targetArg)) {
+          ast::Symbol* symbol = getResolvedSymbol(sourceArg);
+          if (symbol == getResolvedSymbol(targetArg) &&
+              (isConstantVariable(symbol) ||
+               (isParameterOrMutableLocalVariable(symbol) && !isSymbolAssigned(symbol)))) {
+            return isMatchingReference(source->expression(), target->expression());
+          }
+        }
+      }
+      return false;
+    }
+    case ast::Kind::QualifiedName:
+      if (ast::isAccessExpression(target)) {
+        if (std::optional<std::string> targetPropertyName = getAccessedPropertyName(target);
+            targetPropertyName.has_value()) {
+          return source->asQualifiedName()->right->text() == *targetPropertyName &&
+                 isMatchingReference(source->asQualifiedName()->left, target->expression());
+        }
       }
       return false;
     case ast::Kind::BinaryExpression: {
       auto* bin = source->asBinaryExpression();
       return bin->operatorToken->kind == ast::Kind::CommaToken && isMatchingReference(bin->right, target);
+    }
+    default:
+      return false;
+  }
+}
+
+std::optional<std::string> Checker::getAccessedPropertyName(ast::Node* access) {
+  if (ast::isPropertyAccessExpression(access)) {
+    return std::string(access->name()->text());
+  }
+  if (ast::isElementAccessExpression(access)) {
+    return tryGetElementAccessExpressionName(access);
+  }
+  if (ast::isBindingElement(access)) {
+    return getDestructuringPropertyName(access);
+  }
+  if (ast::isParameterDeclaration(access)) {
+    auto params = access->parent->parameters();
+    auto it = std::ranges::find(params, access);
+    return std::to_string(it - params.begin());
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> Checker::tryGetElementAccessExpressionName(ast::Node* node) {
+  ast::Node* argument = node->asElementAccessExpression()->argumentExpression;
+  if (ast::isStringOrNumericLiteralLike(argument)) {
+    return std::string(argument->text());
+  }
+  if (ast::isEntityNameExpression(argument)) {
+    return tryGetNameFromEntityNameExpression(argument);
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> Checker::tryGetNameFromEntityNameExpression(ast::Node* node) {
+  ast::Symbol* symbol = resolveEntityName(node, ast::SymbolFlags::Value, true /*ignoreErrors*/, false, nullptr);
+  if (symbol == nullptr ||
+      !(isConstantVariable(symbol) || core::hasFlag(symbol->flags(), ast::SymbolFlags::EnumMember))) {
+    return std::nullopt;
+  }
+  ast::Node* declaration = symbol->valueDeclaration();
+  if (declaration == nullptr) {
+    return std::nullopt;
+  }
+  if (Type* t = tryGetTypeFromTypeNode(declaration); t != nullptr) {
+    if (std::optional<std::string> name = tryGetNameFromType(t); name.has_value()) {
+      return name;
+    }
+  }
+  // We exclude binding elements because their initializers don't solely determine their types and resolving
+  // full types can cause circularities (see https://github.com/microsoft/TypeScript/issues/63192).
+  if (hasOnlyExpressionInitializer(declaration) && !ast::isBindingElement(declaration) &&
+      isBlockScopedNameDeclaredBeforeUse(declaration, node)) {
+    if (ast::Node* initializer = declaration->initializer(); initializer != nullptr) {
+      if (Type* initializerType = getTypeOfExpression(initializer); initializerType != nullptr) {
+        return tryGetNameFromType(initializerType);
+      }
+    } else if (ast::isEnumMember(declaration)) {
+      std::string text;
+      if (ast::tryGetTextOfPropertyName(declaration->name(), text)) {
+        return text;
+      }
+      return std::nullopt;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> Checker::getDestructuringPropertyName(ast::Node* node) {
+  ast::Node* parent = node->parent;
+  if (ast::isBindingElement(node) && ast::isObjectBindingPattern(parent)) {
+    return getLiteralPropertyNameText(getBindingElementPropertyName(node));
+  }
+  if (ast::isPropertyAssignment(node) || ast::isShorthandPropertyAssignment(node)) {
+    return getLiteralPropertyNameText(node->name());
+  }
+  if (ast::isArrayLiteralExpression(parent) || ast::isArrayBindingPattern(parent)) {
+    auto elements = parent->elements();
+    auto it = std::ranges::find(elements, node);
+    return std::to_string(it - elements.begin());
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> Checker::getLiteralPropertyNameText(ast::Node* name) {
+  Type* t = getLiteralTypeFromPropertyName(name);
+  if (core::hasFlag(t->flags, TypeFlags::StringLiteral)) {
+    return std::string(getStringLiteralValue(t));
+  }
+  if (core::hasFlag(t->flags, TypeFlags::NumberLiteral)) {
+    return getNumberLiteralValue(t).toString();
+  }
+  return std::nullopt;
+}
+
+bool Checker::isConstantReference(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ThisKeyword:
+      return true;
+    case ast::Kind::Identifier:
+      if (!ast::isThisInTypeQuery(node)) {
+        ast::Symbol* symbol = getResolvedSymbol(node);
+        return isConstantVariable(symbol) || (isParameterOrMutableLocalVariable(symbol) && !isSymbolAssigned(symbol)) ||
+               (symbol->valueDeclaration() != nullptr && ast::isFunctionExpression(symbol->valueDeclaration()));
+      }
+      return false;
+    case ast::Kind::PropertyAccessExpression:
+    case ast::Kind::ElementAccessExpression:
+      // The resolvedSymbol property is initialized by checkPropertyAccess or checkElementAccess before we get here.
+      if (isConstantReference(node->expression())) {
+        if (ast::Symbol* symbol = getResolvedSymbolOrNil(node); symbol != nullptr) {
+          return isReadonlySymbol(symbol);
+        }
+      }
+      return false;
+    case ast::Kind::ObjectBindingPattern:
+    case ast::Kind::ArrayBindingPattern: {
+      ast::Node* rootDeclaration = ast::getRootDeclaration(node->parent);
+      if (ast::isParameterDeclaration(rootDeclaration) ||
+          (ast::isVariableDeclaration(rootDeclaration) && ast::isCatchClause(rootDeclaration->parent))) {
+        return !isSomeSymbolAssigned(rootDeclaration);
+      }
+      return ast::isVariableDeclaration(rootDeclaration) && isVarConstLike(rootDeclaration);
     }
     default:
       return false;
@@ -531,6 +640,88 @@ bool Checker::containsMatchingReference(ast::Node* source, ast::Node* target) {
     }
   }
   return false;
+}
+
+bool Checker::optionalChainContainsReference(ast::Node* source, ast::Node* target) {
+  while (ast::isOptionalChain(source)) {
+    source = source->expression();
+    if (isMatchingReference(source, target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+ast::Node* Checker::getReferenceCandidate(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ParenthesizedExpression:
+      return getReferenceCandidate(node->expression());
+    case ast::Kind::BinaryExpression:
+      switch (node->asBinaryExpression()->operatorToken->kind) {
+        case ast::Kind::EqualsToken:
+        case ast::Kind::BarBarEqualsToken:
+        case ast::Kind::AmpersandAmpersandEqualsToken:
+        case ast::Kind::QuestionQuestionEqualsToken:
+          return getReferenceCandidate(node->asBinaryExpression()->left);
+        case ast::Kind::CommaToken:
+          return getReferenceCandidate(node->asBinaryExpression()->right);
+        default:
+          break;
+      }
+      break;
+    default:
+      break;
+  }
+  return node;
+}
+
+bool Checker::hasMatchingArgument(ast::Node* expression, ast::Node* reference) {
+  for (ast::Node* argument : expression->arguments()) {
+    if (isOrContainsMatchingReference(reference, argument) || optionalChainContainsReference(argument, reference)) {
+      return true;
+    }
+  }
+  return ast::isPropertyAccessExpression(expression->expression()) &&
+         isOrContainsMatchingReference(reference, expression->expression()->expression());
+}
+
+bool Checker::isOrContainsMatchingReference(ast::Node* source, ast::Node* target) {
+  return isMatchingReference(source, target) || containsMatchingReference(source, target);
+}
+
+// Return a new type in which occurrences of the string, number and bigint primitives and placeholder template
+// literal types in typeWithPrimitives have been replaced with occurrences of compatible and more specific types
+// from typeWithLiterals.
+Type* Checker::replacePrimitivesWithLiterals(Type* typeWithPrimitives, Type* typeWithLiterals) {
+  if (maybeTypeOfKind(typeWithPrimitives,
+                      TypeFlags::String | TypeFlags::TemplateLiteral | TypeFlags::Number | TypeFlags::BigInt) &&
+      maybeTypeOfKind(typeWithLiterals, TypeFlags::StringLiteral | TypeFlags::TemplateLiteral |
+                                            TypeFlags::StringMapping | TypeFlags::NumberLiteral |
+                                            TypeFlags::BigIntLiteral)) {
+    return mapType(typeWithPrimitives, [&](Type* t) -> Type* {
+      if (core::hasFlag(t->flags, TypeFlags::String)) {
+        return extractTypesOfKind(typeWithLiterals, TypeFlags::String | TypeFlags::StringLiteral |
+                                                        TypeFlags::TemplateLiteral | TypeFlags::StringMapping);
+      }
+      if (isPatternLiteralType(t) && !maybeTypeOfKind(typeWithLiterals, TypeFlags::String | TypeFlags::TemplateLiteral |
+                                                                            TypeFlags::StringMapping)) {
+        return extractTypesOfKind(typeWithLiterals, TypeFlags::StringLiteral);
+      }
+      if (core::hasFlag(t->flags, TypeFlags::Number)) {
+        return extractTypesOfKind(typeWithLiterals, TypeFlags::Number | TypeFlags::NumberLiteral);
+      }
+      if (core::hasFlag(t->flags, TypeFlags::BigInt)) {
+        return extractTypesOfKind(typeWithLiterals, TypeFlags::BigInt | TypeFlags::BigIntLiteral);
+      }
+      return t;
+    });
+  }
+  return typeWithPrimitives;
+}
+
+bool isCoercibleUnderDoubleEquals(Type* source, Type* target) {
+  return core::hasFlag(source->flags, TypeFlags::Number | TypeFlags::String | TypeFlags::BooleanLiteral) &&
+         core::hasFlag(target->flags, TypeFlags::Number | TypeFlags::String | TypeFlags::Boolean);
 }
 
 bool Checker::isReachableFlowNode(ast::FlowNode* flow) {
@@ -564,9 +755,14 @@ bool Checker::isReachableFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool 
       flow = flow->antecedent;
     } else if (core::hasFlag(flags, ast::FlowFlags::Call)) {
       if (Signature* signature = getEffectsSignature(flow->node); signature != nullptr) {
-        if (signature->declaration != nullptr && signature->declaration->type() != nullptr &&
-            ast::isTypePredicateNode(signature->declaration->type())) {
-          recordNotPorted("isReachableFlowNode.callPredicate");
+        if (TypePredicate* predicate = getTypePredicateOfSignature(signature);
+            predicate != nullptr && predicate->kind == TypePredicateKind::AssertsIdentifier &&
+            predicate->t == nullptr) {
+          if (auto arguments = flow->node->arguments();
+              predicate->parameterIndex >= 0 && static_cast<size_t>(predicate->parameterIndex) < arguments.size() &&
+              isFalseExpression(arguments[predicate->parameterIndex])) {
+            return false;
+          }
         }
         if (core::hasFlag(getReturnTypeOfSignature(signature)->flags, TypeFlags::Never)) {
           return false;
@@ -603,12 +799,26 @@ bool Checker::isReachableFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool 
   }
 }
 
-FlowType Checker::getTypeAtFlowCall(FlowState* /*f*/, ast::FlowNode* flow) {
-  Signature* signature = getEffectsSignature(flow->node);
-  if (signature != nullptr) {
-    if (signature->declaration != nullptr && signature->declaration->type() != nullptr &&
-        ast::isTypePredicateNode(signature->declaration->type())) {
-      recordNotPorted("getTypeAtFlowCall.predicate");
+FlowType Checker::getTypeAtFlowCall(FlowState* f, ast::FlowNode* flow) {
+  if (Signature* signature = getEffectsSignature(flow->node); signature != nullptr) {
+    TypePredicate* predicate = getTypePredicateOfSignature(signature);
+    if (predicate != nullptr && (predicate->kind == TypePredicateKind::AssertsThis ||
+                                 predicate->kind == TypePredicateKind::AssertsIdentifier)) {
+      FlowType flowType = getTypeAtFlowNode(f, flow->antecedent);
+      Type* t = finalizeEvolvingArrayType(flowType.t);
+      Type* narrowedType = nullptr;
+      if (predicate->t != nullptr) {
+        narrowedType = narrowTypeByTypePredicate(f, t, predicate, flow->node, true /*assumeTrue*/);
+      } else if (predicate->kind == TypePredicateKind::AssertsIdentifier && predicate->parameterIndex >= 0 &&
+                 static_cast<size_t>(predicate->parameterIndex) < flow->node->arguments().size()) {
+        narrowedType = narrowTypeByAssertion(f, t, flow->node->arguments()[predicate->parameterIndex]);
+      } else {
+        narrowedType = t;
+      }
+      if (narrowedType == t) {
+        return flowType;
+      }
+      return newFlowType(narrowedType, flowType.incomplete);
     }
     if (core::hasFlag(getReturnTypeOfSignature(signature)->flags, TypeFlags::Never)) {
       return FlowType{unreachableNeverType_, false};
@@ -617,14 +827,793 @@ FlowType Checker::getTypeAtFlowCall(FlowState* /*f*/, ast::FlowNode* flow) {
   return FlowType{};
 }
 
+Type* Checker::narrowTypeByTypePredicate(FlowState* f, Type* t, TypePredicate* predicate, ast::Node* callExpression,
+                                         bool assumeTrue) {
+  // Don't narrow from 'any' if the predicate type is exactly 'Object' or 'Function'
+  if (predicate->t != nullptr &&
+      !(isTypeAny(t) && (predicate->t == globalObjectType_ || predicate->t == globalFunctionType_))) {
+    if (ast::Node* predicateArgument = getTypePredicateArgument(predicate, callExpression);
+        predicateArgument != nullptr) {
+      if (isMatchingReference(f->reference, predicateArgument)) {
+        return getNarrowedType(t, predicate->t, assumeTrue, false /*checkDerived*/);
+      }
+      if (strictNullChecks_ && optionalChainContainsReference(predicateArgument, f->reference) &&
+          ((assumeTrue && !hasTypeFacts(predicate->t, TypeFacts::EQUndefined)) ||
+           (!assumeTrue && everyType(predicate->t, [this](Type* m) { return isNullableType(m); })))) {
+        t = getAdjustedTypeWithFacts(t, TypeFacts::NEUndefinedOrNull);
+      }
+      if (ast::Node* access = getDiscriminantPropertyAccess(f, predicateArgument, t); access != nullptr) {
+        return narrowTypeByDiscriminant(
+            t, access, [&](Type* m) { return getNarrowedType(m, predicate->t, assumeTrue, false /*checkDerived*/); });
+      }
+    }
+  }
+  return t;
+}
+
+Type* Checker::narrowTypeByAssertion(FlowState* f, Type* t, ast::Node* expr) {
+  ast::Node* node = ast::skipParentheses(expr);
+  if (node->kind == ast::Kind::FalseKeyword) {
+    return unreachableNeverType_;
+  }
+  if (node->kind == ast::Kind::BinaryExpression) {
+    ast::BinaryExpression* bin = node->asBinaryExpression();
+    if (bin->operatorToken->kind == ast::Kind::AmpersandAmpersandToken) {
+      return narrowTypeByAssertion(f, narrowTypeByAssertion(f, t, bin->left), bin->right);
+    }
+    if (bin->operatorToken->kind == ast::Kind::BarBarToken) {
+      std::array<Type*, 2> parts = {narrowTypeByAssertion(f, t, bin->left), narrowTypeByAssertion(f, t, bin->right)};
+      return getUnionType(parts);
+    }
+  }
+  return narrowType(f, t, node, true /*assumeTrue*/);
+}
+
+FlowType Checker::getTypeAtFlowCondition(FlowState* f, ast::FlowNode* flow) {
+  FlowType flowType = getTypeAtFlowNode(f, flow->antecedent);
+  if (core::hasFlag(flowType.t->flags, TypeFlags::Never)) {
+    return flowType;
+  }
+  // If we have an antecedent type (meaning we're reachable in some way), we first
+  // attempt to narrow the antecedent type. If that produces the never type, and if
+  // the antecedent type is incomplete (i.e. a transient type in a loop), then we
+  // take the type guard as an indication that control *could* reach here once we
+  // have the complete type. We proceed by switching to the silent never type which
+  // doesn't report errors when operators are applied to it. Note that this is the
+  // *only* place a silent never type is ever generated.
+  bool assumeTrue = core::hasFlag(flow->flags, ast::FlowFlags::TrueCondition);
+  Type* nonEvolvingType = finalizeEvolvingArrayType(flowType.t);
+  Type* narrowedType = narrowType(f, nonEvolvingType, flow->node, assumeTrue);
+  if (narrowedType == nonEvolvingType) {
+    return flowType;
+  }
+  return newFlowType(narrowedType, flowType.incomplete);
+}
+
+// Narrow the given type based on the given expression having the assumed boolean value. The returned type
+// will be a subtype or the same type as the argument.
+Type* Checker::narrowType(FlowState* f, Type* t, ast::Node* expr, bool assumeTrue) {
+  // for `a?.b`, we emulate a synthetic `a !== null && a !== undefined` condition for `a`
+  if (ast::isExpressionOfOptionalChainRoot(expr) ||
+      (ast::isBinaryExpression(expr->parent) &&
+       (expr->parent->asBinaryExpression()->operatorToken->kind == ast::Kind::QuestionQuestionToken ||
+        expr->parent->asBinaryExpression()->operatorToken->kind == ast::Kind::QuestionQuestionEqualsToken) &&
+       expr->parent->asBinaryExpression()->left == expr)) {
+    return narrowTypeByOptionality(f, t, expr, assumeTrue);
+  }
+  switch (expr->kind) {
+    case ast::Kind::Identifier:
+      // When narrowing a reference to a const variable, non-assigned parameter, or readonly property, we inline
+      // up to five levels of aliased conditional expressions that are themselves declared as const variables.
+      if (!isMatchingReference(f->reference, expr) && inlineLevel_ < 5) {
+        ast::Symbol* symbol = getResolvedSymbol(expr);
+        if (isConstantVariable(symbol)) {
+          ast::Node* declaration = symbol->valueDeclaration();
+          if (declaration != nullptr && ast::isVariableDeclaration(declaration) && declaration->type() == nullptr &&
+              declaration->initializer() != nullptr && isConstantReference(f->reference)) {
+            inlineLevel_++;
+            Type* result = narrowType(f, t, declaration->initializer(), assumeTrue);
+            inlineLevel_--;
+            return result;
+          }
+        }
+      }
+      [[fallthrough]];
+    case ast::Kind::ThisKeyword:
+    case ast::Kind::SuperKeyword:
+    case ast::Kind::PropertyAccessExpression:
+    case ast::Kind::ElementAccessExpression:
+      return narrowTypeByTruthiness(f, t, expr, assumeTrue);
+    case ast::Kind::CallExpression:
+      return narrowTypeByCallExpression(f, t, expr, assumeTrue);
+    case ast::Kind::ParenthesizedExpression:
+    case ast::Kind::NonNullExpression:
+    case ast::Kind::SatisfiesExpression:
+      return narrowType(f, t, expr->expression(), assumeTrue);
+    case ast::Kind::BinaryExpression:
+      return narrowTypeByBinaryExpression(f, t, expr, assumeTrue);
+    case ast::Kind::PrefixUnaryExpression:
+      if (expr->asPrefixUnaryExpression()->operator_ == ast::Kind::ExclamationToken) {
+        return narrowType(f, t, expr->asPrefixUnaryExpression()->operand, !assumeTrue);
+      }
+      break;
+    default:
+      break;
+  }
+  return t;
+}
+
+Type* Checker::narrowTypeByOptionality(FlowState* f, Type* t, ast::Node* expr, bool assumePresent) {
+  if (isMatchingReference(f->reference, expr)) {
+    return getAdjustedTypeWithFacts(t, assumePresent ? TypeFacts::NEUndefinedOrNull : TypeFacts::EQUndefinedOrNull);
+  }
+  if (ast::Node* access = getDiscriminantPropertyAccess(f, expr, t); access != nullptr) {
+    return narrowTypeByDiscriminant(t, access, [&](Type* m) {
+      return getTypeWithFacts(m, assumePresent ? TypeFacts::NEUndefinedOrNull : TypeFacts::EQUndefinedOrNull);
+    });
+  }
+  return t;
+}
+
+Type* Checker::narrowTypeByTruthiness(FlowState* f, Type* t, ast::Node* expr, bool assumeTrue) {
+  if (isMatchingReference(f->reference, expr)) {
+    return getAdjustedTypeWithFacts(t, assumeTrue ? TypeFacts::Truthy : TypeFacts::Falsy);
+  }
+  if (strictNullChecks_ && assumeTrue && optionalChainContainsReference(expr, f->reference)) {
+    t = getAdjustedTypeWithFacts(t, TypeFacts::NEUndefinedOrNull);
+  }
+  if (ast::Node* access = getDiscriminantPropertyAccess(f, expr, t); access != nullptr) {
+    return narrowTypeByDiscriminant(
+        t, access, [&](Type* m) { return getTypeWithFacts(m, assumeTrue ? TypeFacts::Truthy : TypeFacts::Falsy); });
+  }
+  return t;
+}
+
+Type* Checker::narrowTypeByCallExpression(FlowState* f, Type* t, ast::Node* callExpression, bool assumeTrue) {
+  if (hasMatchingArgument(callExpression, f->reference)) {
+    TypePredicate* predicate = nullptr;
+    if (assumeTrue || !isCallChain(callExpression)) {
+      if (Signature* signature = getEffectsSignature(callExpression); signature != nullptr) {
+        predicate = getTypePredicateOfSignature(signature);
+      }
+    }
+    if (predicate != nullptr &&
+        (predicate->kind == TypePredicateKind::This || predicate->kind == TypePredicateKind::Identifier)) {
+      return narrowTypeByTypePredicate(f, t, predicate, callExpression, assumeTrue);
+    }
+  }
+  if (containsMissingType(t) && ast::isAccessExpression(f->reference) &&
+      ast::isPropertyAccessExpression(callExpression->expression())) {
+    ast::Node* callAccess = callExpression->expression();
+    if (isMatchingReference(f->reference->expression(), getReferenceCandidate(callAccess->expression())) &&
+        ast::isIdentifier(callAccess->name()) && callAccess->name()->text() == "hasOwnProperty" &&
+        callExpression->arguments().size() == 1) {
+      ast::Node* argument = callExpression->arguments()[0];
+      if (std::optional<std::string> accessedName = getAccessedPropertyName(f->reference);
+          accessedName.has_value() && ast::isStringLiteralLike(argument) && *accessedName == argument->text()) {
+        return getTypeWithFacts(t, assumeTrue ? TypeFacts::NEUndefined : TypeFacts::EQUndefined);
+      }
+    }
+  }
+  return t;
+}
+
+Type* Checker::narrowTypeByBinaryExpression(FlowState* f, Type* t, ast::Node* node, bool assumeTrue) {
+  ast::BinaryExpression* expr = node->asBinaryExpression();
+  switch (expr->operatorToken->kind) {
+    case ast::Kind::EqualsToken:
+    case ast::Kind::BarBarEqualsToken:
+    case ast::Kind::AmpersandAmpersandEqualsToken:
+    case ast::Kind::QuestionQuestionEqualsToken:
+      return narrowTypeByTruthiness(f, narrowType(f, t, expr->right, assumeTrue), expr->left, assumeTrue);
+    case ast::Kind::EqualsEqualsToken:
+    case ast::Kind::ExclamationEqualsToken:
+    case ast::Kind::EqualsEqualsEqualsToken:
+    case ast::Kind::ExclamationEqualsEqualsToken: {
+      ast::Kind op = expr->operatorToken->kind;
+      ast::Node* left = getReferenceCandidate(expr->left);
+      ast::Node* right = getReferenceCandidate(expr->right);
+      if (left->kind == ast::Kind::TypeOfExpression && ast::isStringLiteralLike(right)) {
+        return narrowTypeByTypeof(f, t, left, op, right, assumeTrue);
+      }
+      if (right->kind == ast::Kind::TypeOfExpression && ast::isStringLiteralLike(left)) {
+        return narrowTypeByTypeof(f, t, right, op, left, assumeTrue);
+      }
+      if (isMatchingReference(f->reference, left)) {
+        return narrowTypeByEquality(t, op, right, assumeTrue);
+      }
+      if (isMatchingReference(f->reference, right)) {
+        return narrowTypeByEquality(t, op, left, assumeTrue);
+      }
+      if (strictNullChecks_) {
+        if (optionalChainContainsReference(left, f->reference)) {
+          t = narrowTypeByOptionalChainContainment(f, t, op, right, assumeTrue);
+        } else if (optionalChainContainsReference(right, f->reference)) {
+          t = narrowTypeByOptionalChainContainment(f, t, op, left, assumeTrue);
+        }
+      }
+      if (ast::Node* leftAccess = getDiscriminantPropertyAccess(f, left, t); leftAccess != nullptr) {
+        return narrowTypeByDiscriminantProperty(t, leftAccess, op, right, assumeTrue);
+      }
+      if (ast::Node* rightAccess = getDiscriminantPropertyAccess(f, right, t); rightAccess != nullptr) {
+        return narrowTypeByDiscriminantProperty(t, rightAccess, op, left, assumeTrue);
+      }
+      if (isMatchingConstructorReference(f, left)) {
+        return narrowTypeByConstructor(t, op, right, assumeTrue);
+      }
+      if (isMatchingConstructorReference(f, right)) {
+        return narrowTypeByConstructor(t, op, left, assumeTrue);
+      }
+      if (ast::isBooleanLiteral(right) && !ast::isAccessExpression(left)) {
+        return narrowTypeByBooleanComparison(f, t, left, right, op, assumeTrue);
+      }
+      if (ast::isBooleanLiteral(left) && !ast::isAccessExpression(right)) {
+        return narrowTypeByBooleanComparison(f, t, right, left, op, assumeTrue);
+      }
+      break;
+    }
+    case ast::Kind::InstanceOfKeyword:
+      return narrowTypeByInstanceof(f, t, node, assumeTrue);
+    case ast::Kind::InKeyword: {
+      if (ast::isPrivateIdentifier(expr->left)) {
+        recordNotPorted("narrowTypeByPrivateIdentifierInInExpression");
+        return t;
+      }
+      ast::Node* target = getReferenceCandidate(expr->right);
+      if (containsMissingType(t) && ast::isAccessExpression(f->reference) &&
+          isMatchingReference(f->reference->expression(), target)) {
+        Type* leftType = getTypeOfExpression(expr->left);
+        if (isTypeUsableAsPropertyName(leftType)) {
+          if (std::optional<std::string> accessedName = getAccessedPropertyName(f->reference);
+              accessedName.has_value() && *accessedName == getPropertyNameFromType(leftType)) {
+            return getTypeWithFacts(t, assumeTrue ? TypeFacts::NEUndefined : TypeFacts::EQUndefined);
+          }
+        }
+      }
+      if (isMatchingReference(f->reference, target)) {
+        Type* leftType = getTypeOfExpression(expr->left);
+        if (isTypeUsableAsPropertyName(leftType)) {
+          return narrowTypeByInKeyword(f, t, leftType, assumeTrue);
+        }
+      }
+      break;
+    }
+    case ast::Kind::CommaToken:
+      return narrowType(f, t, expr->right, assumeTrue);
+    case ast::Kind::AmpersandAmpersandToken:
+      // Ordinarily we won't see && and || expressions in control flow analysis because the Binder breaks those
+      // expressions down to individual conditional control flows. However, we may encounter them when analyzing
+      // aliased conditional expressions.
+      if (assumeTrue) {
+        return narrowType(f, narrowType(f, t, expr->left, true), expr->right, true);
+      } else {
+        std::array<Type*, 2> parts = {narrowType(f, t, expr->left, false), narrowType(f, t, expr->right, false)};
+        return getUnionType(parts);
+      }
+    case ast::Kind::BarBarToken:
+      if (assumeTrue) {
+        std::array<Type*, 2> parts = {narrowType(f, t, expr->left, true), narrowType(f, t, expr->right, true)};
+        return getUnionType(parts);
+      }
+      return narrowType(f, narrowType(f, t, expr->left, false), expr->right, false);
+    default:
+      break;
+  }
+  return t;
+}
+
+Type* Checker::narrowTypeByEquality(Type* t, ast::Kind op, ast::Node* value, bool assumeTrue) {
+  if (core::hasFlag(t->flags, TypeFlags::Any)) {
+    return t;
+  }
+  if (op == ast::Kind::ExclamationEqualsToken || op == ast::Kind::ExclamationEqualsEqualsToken) {
+    assumeTrue = !assumeTrue;
+  }
+  Type* valueType = getTypeOfExpression(value);
+  bool doubleEquals = op == ast::Kind::EqualsEqualsToken || op == ast::Kind::ExclamationEqualsToken;
+  if (core::hasFlag(valueType->flags, TypeFlags::Nullable)) {
+    if (!strictNullChecks_) {
+      return t;
+    }
+    TypeFacts facts = TypeFacts::None;
+    if (doubleEquals) {
+      facts = assumeTrue ? TypeFacts::EQUndefinedOrNull : TypeFacts::NEUndefinedOrNull;
+    } else if (core::hasFlag(valueType->flags, TypeFlags::Null)) {
+      facts = assumeTrue ? TypeFacts::EQNull : TypeFacts::NENull;
+    } else {
+      facts = assumeTrue ? TypeFacts::EQUndefined : TypeFacts::NEUndefined;
+    }
+    return getAdjustedTypeWithFacts(t, facts);
+  }
+  if (assumeTrue) {
+    if (!doubleEquals && (core::hasFlag(t->flags, TypeFlags::Unknown) ||
+                          someType(t, [this](Type* m) { return isEmptyAnonymousObjectType(m); }))) {
+      if (core::hasFlag(valueType->flags, TypeFlags::Primitive | TypeFlags::NonPrimitive) ||
+          isEmptyAnonymousObjectType(valueType)) {
+        return valueType;
+      }
+      if (core::hasFlag(valueType->flags, TypeFlags::Object)) {
+        return nonPrimitiveType_;
+      }
+    }
+    if (!doubleEquals && core::hasFlag(valueType->flags, TypeFlags::Primitive) && isUniformUnionType(t)) {
+      Type* regularType = getRegularTypeOfLiteralType(valueType);
+      if (unionContainsType(t, regularType, false /*matchSymbol*/)) {
+        return regularType;
+      }
+    }
+    Type* filteredType = filterType(t, [&](Type* m) {
+      return areTypesComparable(m, valueType) || (doubleEquals && isCoercibleUnderDoubleEquals(m, valueType));
+    });
+    return replacePrimitivesWithLiterals(filteredType, valueType);
+  }
+  if (isUnitType(valueType)) {
+    if (isUniformUnionType(t)) {
+      Type* filteredType = removeType(t, getRegularTypeOfLiteralType(valueType));
+      if (filteredType != t) {
+        return filteredType;
+      }
+    }
+    return filterType(t, [&](Type* m) { return !(isUnitLikeType(m) && areTypesComparable(m, valueType)); });
+  }
+  return t;
+}
+
+Type* Checker::narrowTypeByTypeof(FlowState* f, Type* t, ast::Node* typeOfExpr, ast::Kind op, ast::Node* literal,
+                                  bool assumeTrue) {
+  // We have '==', '!=', '===', or !==' operator with 'typeof xxx' and string literal operands
+  if (op == ast::Kind::ExclamationEqualsToken || op == ast::Kind::ExclamationEqualsEqualsToken) {
+    assumeTrue = !assumeTrue;
+  }
+  ast::Node* target = getReferenceCandidate(typeOfExpr->expression());
+  if (!isMatchingReference(f->reference, target)) {
+    if (strictNullChecks_ && optionalChainContainsReference(target, f->reference) &&
+        assumeTrue == (literal->text() != "undefined")) {
+      t = getAdjustedTypeWithFacts(t, TypeFacts::NEUndefinedOrNull);
+    }
+    if (ast::Node* propertyAccess = getDiscriminantPropertyAccess(f, target, t); propertyAccess != nullptr) {
+      return narrowTypeByDiscriminant(t, propertyAccess,
+                                      [&](Type* m) { return narrowTypeByLiteralExpression(m, literal, assumeTrue); });
+    }
+    return t;
+  }
+  return narrowTypeByLiteralExpression(t, literal, assumeTrue);
+}
+
+Type* Checker::narrowTypeByLiteralExpression(Type* t, ast::Node* literal, bool assumeTrue) {
+  std::string_view text = literal->text();
+  if (assumeTrue) {
+    return narrowTypeByTypeName(t, text);
+  }
+  TypeFacts facts = TypeFacts::TypeofNEHostObject;
+  if (text == "string") {
+    facts = TypeFacts::TypeofNEString;
+  } else if (text == "number") {
+    facts = TypeFacts::TypeofNENumber;
+  } else if (text == "bigint") {
+    facts = TypeFacts::TypeofNEBigInt;
+  } else if (text == "boolean") {
+    facts = TypeFacts::TypeofNEBoolean;
+  } else if (text == "symbol") {
+    facts = TypeFacts::TypeofNESymbol;
+  } else if (text == "undefined") {
+    facts = TypeFacts::NEUndefined;
+  } else if (text == "object") {
+    facts = TypeFacts::TypeofNEObject;
+  } else if (text == "function") {
+    facts = TypeFacts::TypeofNEFunction;
+  }
+  return getAdjustedTypeWithFacts(t, facts);
+}
+
+Type* Checker::narrowTypeByTypeName(Type* t, std::string_view typeName) {
+  if (typeName == "string") {
+    return narrowTypeByTypeFacts(t, stringType_, TypeFacts::TypeofEQString);
+  }
+  if (typeName == "number") {
+    return narrowTypeByTypeFacts(t, numberType_, TypeFacts::TypeofEQNumber);
+  }
+  if (typeName == "bigint") {
+    return narrowTypeByTypeFacts(t, bigintType_, TypeFacts::TypeofEQBigInt);
+  }
+  if (typeName == "boolean") {
+    return narrowTypeByTypeFacts(t, booleanType_, TypeFacts::TypeofEQBoolean);
+  }
+  if (typeName == "symbol") {
+    return narrowTypeByTypeFacts(t, esSymbolType_, TypeFacts::TypeofEQSymbol);
+  }
+  if (typeName == "object") {
+    if (core::hasFlag(t->flags, TypeFlags::Any)) {
+      return t;
+    }
+    std::array<Type*, 2> parts = {narrowTypeByTypeFacts(t, nonPrimitiveType_, TypeFacts::TypeofEQObject),
+                                  narrowTypeByTypeFacts(t, nullType_, TypeFacts::EQNull)};
+    return getUnionType(parts);
+  }
+  if (typeName == "function") {
+    if (core::hasFlag(t->flags, TypeFlags::Any)) {
+      return t;
+    }
+    return narrowTypeByTypeFacts(t, globalFunctionType_, TypeFacts::TypeofEQFunction);
+  }
+  if (typeName == "undefined") {
+    return narrowTypeByTypeFacts(t, undefinedType_, TypeFacts::EQUndefined);
+  }
+  return narrowTypeByTypeFacts(t, nonPrimitiveType_, TypeFacts::TypeofEQHostObject);
+}
+
+Type* Checker::narrowTypeByTypeFacts(Type* t, Type* impliedType, TypeFacts facts) {
+  return mapType(t, [&](Type* m) -> Type* {
+    if (isTypeRelatedTo(m, impliedType, &strictSubtypeRelation_)) {
+      return hasTypeFacts(m, facts) ? m : neverType_;
+    }
+    if (isTypeSubtypeOf(impliedType, m)) {
+      return impliedType;
+    }
+    if (hasTypeFacts(m, facts)) {
+      std::array<Type*, 2> parts = {m, impliedType};
+      return getIntersectionType(parts);
+    }
+    return neverType_;
+  });
+}
+
+Type* Checker::narrowTypeByDiscriminantProperty(Type* t, ast::Node* access, ast::Kind op, ast::Node* value,
+                                                bool assumeTrue) {
+  if ((op == ast::Kind::EqualsEqualsEqualsToken || op == ast::Kind::ExclamationEqualsEqualsToken) &&
+      core::hasFlag(t->flags, TypeFlags::Union)) {
+    std::string_view keyPropertyName = getKeyPropertyName(t);
+    if (!keyPropertyName.empty()) {
+      if (std::optional<std::string> accessedName = getAccessedPropertyName(access);
+          accessedName.has_value() && keyPropertyName == *accessedName) {
+        if (Type* candidate = getConstituentTypeForKeyType(t, getTypeOfExpression(value)); candidate != nullptr) {
+          if ((assumeTrue && op == ast::Kind::EqualsEqualsEqualsToken) ||
+              (!assumeTrue && op == ast::Kind::ExclamationEqualsEqualsToken)) {
+            return candidate;
+          }
+          if (Type* propType = getTypeOfPropertyOfType(candidate, keyPropertyName);
+              propType != nullptr && isUnitType(propType)) {
+            return removeType(t, candidate);
+          }
+          return t;
+        }
+      }
+    }
+  }
+  return narrowTypeByDiscriminant(t, access, [&](Type* m) { return narrowTypeByEquality(m, op, value, assumeTrue); });
+}
+
+Type* Checker::narrowTypeByDiscriminant(Type* t, ast::Node* access, const std::function<Type*(Type*)>& narrow) {
+  std::optional<std::string> propName = getAccessedPropertyName(access);
+  if (!propName.has_value()) {
+    return t;
+  }
+  bool optionalChain = ast::isOptionalChain(access);
+  bool removeNullable =
+      strictNullChecks_ && (optionalChain || isNonNullAccess(access)) && maybeTypeOfKind(t, TypeFlags::Nullable);
+  Type* nonNullType = removeNullable ? getTypeWithFacts(t, TypeFacts::NEUndefinedOrNull) : t;
+  Type* propType = getTypeOfPropertyOfType(nonNullType, *propName);
+  if (propType == nullptr) {
+    return t;
+  }
+  if (removeNullable && optionalChain) {
+    propType = getOptionalType(propType, false);
+  }
+  Type* narrowedPropType = narrow(propType);
+  return filterType(t, [&](Type* m) {
+    Type* discriminantType = getTypeOfPropertyOrIndexSignatureOfType(m, *propName);
+    if (discriminantType == nullptr) {
+      discriminantType = unknownType_;
+    }
+    return !core::hasFlag(discriminantType->flags, TypeFlags::Never) &&
+           !core::hasFlag(narrowedPropType->flags, TypeFlags::Never) &&
+           areTypesComparable(narrowedPropType, discriminantType);
+  });
+}
+
+bool Checker::isMatchingConstructorReference(FlowState* f, ast::Node* expr) {
+  ast::Node* name = nullptr;
+  if (ast::isPropertyAccessExpression(expr)) {
+    name = expr->name();
+  } else if (ast::isElementAccessExpression(expr) &&
+             ast::isStringLiteralLike(expr->asElementAccessExpression()->argumentExpression)) {
+    name = expr->asElementAccessExpression()->argumentExpression;
+  }
+  return name != nullptr && name->text() == "constructor" && isMatchingReference(f->reference, expr->expression());
+}
+
+Type* Checker::narrowTypeByConstructor(Type* t, ast::Kind op, ast::Node* identifier, bool assumeTrue) {
+  // Do not narrow when checking inequality.
+  if ((assumeTrue && op != ast::Kind::EqualsEqualsToken && op != ast::Kind::EqualsEqualsEqualsToken) ||
+      (!assumeTrue && op != ast::Kind::ExclamationEqualsToken && op != ast::Kind::ExclamationEqualsEqualsToken)) {
+    return t;
+  }
+  // Get the type of the constructor identifier expression, if it is not a function then do not narrow.
+  Type* identifierType = getTypeOfExpression(identifier);
+  if (!isFunctionType(identifierType) && !isConstructorType(identifierType)) {
+    return t;
+  }
+  // Get the prototype property of the type identifier so we can find out its type.
+  ast::Symbol* prototypeProperty = getPropertyOfType(identifierType, "prototype");
+  if (prototypeProperty == nullptr) {
+    return t;
+  }
+  // Get the type of the prototype, if it is undefined, or the global `Object` or `Function` types then do not narrow.
+  Type* prototypeType = getTypeOfSymbol(prototypeProperty);
+  Type* candidate = !isTypeAny(prototypeType) ? prototypeType : nullptr;
+  if (candidate == nullptr || candidate == globalObjectType_ || candidate == globalFunctionType_) {
+    return t;
+  }
+  // If the type that is being narrowed is `any` then just return the `candidate` type since every type is a subtype of
+  // `any`.
+  if (isTypeAny(t)) {
+    return candidate;
+  }
+  // Filter out types that are not considered to be "constructed by" the `candidate` type.
+  return filterType(t, [&](Type* m) { return isConstructedBy(m, candidate); });
+}
+
+bool Checker::isConstructedBy(Type* source, Type* target) {
+  // If either the source or target type are a class type then we need to check that they are the same exact type.
+  // This is because you may have a class `A` that defines some set of properties, and another class `B`
+  // that defines the same set of properties as class `A`, in that case they are structurally the same
+  // type, but when you do something like `instanceOfA.constructor === B` it will return false.
+  if ((core::hasFlag(source->flags, TypeFlags::Object) && core::hasFlag(source->objectFlags, ObjectFlags::Class)) ||
+      (core::hasFlag(target->flags, TypeFlags::Object) && core::hasFlag(target->objectFlags, ObjectFlags::Class))) {
+    return source->symbol == target->symbol;
+  }
+  // For all other types just check that the `source` type is a subtype of the `target` type.
+  return isTypeSubtypeOf(source, target);
+}
+
+Type* Checker::narrowTypeByBooleanComparison(FlowState* f, Type* t, ast::Node* expr, ast::Node* boolValue, ast::Kind op,
+                                             bool assumeTrue) {
+  assumeTrue = (assumeTrue != (boolValue->kind == ast::Kind::TrueKeyword)) !=
+               (op != ast::Kind::ExclamationEqualsEqualsToken && op != ast::Kind::ExclamationEqualsToken);
+  return narrowType(f, t, expr, assumeTrue);
+}
+
+Type* Checker::narrowTypeByInstanceof(FlowState* f, Type* t, ast::Node* node, bool assumeTrue) {
+  ast::BinaryExpression* expr = node->asBinaryExpression();
+  ast::Node* left = getReferenceCandidate(expr->left);
+  if (!isMatchingReference(f->reference, left)) {
+    if (assumeTrue && strictNullChecks_ && optionalChainContainsReference(left, f->reference)) {
+      return getAdjustedTypeWithFacts(t, TypeFacts::NEUndefinedOrNull);
+    }
+    return t;
+  }
+  ast::Node* right = expr->right;
+  Type* rightType = getTypeOfExpression(right);
+  if (!isTypeDerivedFrom(rightType, globalObjectType_)) {
+    return t;
+  }
+  // if the right-hand side has an object type with a custom `[Symbol.hasInstance]` method, and that method
+  // has a type predicate, use the type predicate to perform narrowing. This allows normal `object` types to
+  // participate in `instanceof`, as per Step 2 of https://tc39.es/ecma262/#sec-instanceofoperator.
+  TypePredicate* predicate = nullptr;
+  if (Signature* signature = getEffectsSignature(node); signature != nullptr) {
+    predicate = getTypePredicateOfSignature(signature);
+  }
+  if (predicate != nullptr && predicate->kind == TypePredicateKind::Identifier && predicate->parameterIndex == 0) {
+    return getNarrowedType(t, predicate->t, assumeTrue, true /*checkDerived*/);
+  }
+  if (!isTypeDerivedFrom(rightType, globalFunctionType_)) {
+    return t;
+  }
+  Type* instanceType = mapType(rightType, [this](Type* m) { return getInstanceType(m); });
+  // Don't narrow from `any` if the target type is exactly `Object` or `Function`, and narrow
+  // in the false branch only if the target is a non-empty object type.
+  if ((isTypeAny(t) && (instanceType == globalObjectType_ || instanceType == globalFunctionType_)) ||
+      (!assumeTrue &&
+       !(core::hasFlag(instanceType->flags, TypeFlags::Object) && !isEmptyAnonymousObjectType(instanceType)))) {
+    return t;
+  }
+  return getNarrowedType(t, instanceType, assumeTrue, true /*checkDerived*/);
+}
+
+Type* Checker::getNarrowedType(Type* t, Type* candidate, bool assumeTrue, bool checkDerived) {
+  if (!core::hasFlag(t->flags, TypeFlags::Union)) {
+    return getNarrowedTypeWorker(t, candidate, assumeTrue, checkDerived);
+  }
+  NarrowedTypeKey key{t->id, candidate->id, assumeTrue, checkDerived};
+  if (auto it = narrowedTypes_.find(key); it != narrowedTypes_.end()) {
+    return it->second;
+  }
+  Type* narrowedType = getNarrowedTypeWorker(t, candidate, assumeTrue, checkDerived);
+  narrowedTypes_[key] = narrowedType;
+  return narrowedType;
+}
+
+Type* Checker::getNarrowedTypeWorker(Type* t, Type* candidate, bool assumeTrue, bool checkDerived) {
+  if (!assumeTrue) {
+    if (t == candidate) {
+      return neverType_;
+    }
+    if (checkDerived) {
+      return filterType(t, [&](Type* m) { return !isTypeDerivedFrom(m, candidate); });
+    }
+    if (core::hasFlag(t->flags, TypeFlags::Unknown)) {
+      t = unknownUnionType_;
+    }
+    Type* trueType = getNarrowedType(t, candidate, true /*assumeTrue*/, false /*checkDerived*/);
+    return recombineUnknownType(filterType(t, [&](Type* m) { return !isTypeSubsetOf(m, trueType); }));
+  }
+  if (core::hasFlag(t->flags, TypeFlags::AnyOrUnknown)) {
+    return candidate;
+  }
+  if (t == candidate) {
+    return candidate;
+  }
+  // We first attempt to filter the current type, narrowing constituents as appropriate and removing
+  // constituents that are unrelated to the candidate.
+  std::string_view keyPropertyName;
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    keyPropertyName = getKeyPropertyName(t);
+  }
+  Type* narrowedType = mapType(candidate, [&](Type* n) -> Type* {
+    // If a discriminant property is available, use that to reduce the type.
+    Type* matching = t;
+    if (!keyPropertyName.empty()) {
+      if (Type* discriminant = getTypeOfPropertyOfType(n, keyPropertyName); discriminant != nullptr) {
+        if (Type* constituent = getConstituentTypeForKeyType(t, discriminant); constituent != nullptr) {
+          matching = constituent;
+        }
+      }
+    }
+    // For each constituent t in the current type, if t and c are directly related, pick the most
+    // specific of the two. When t and c are related in both directions, we prefer c for type predicates
+    // because that is the asserted type, but t for `instanceof` because generics aren't reflected in
+    // prototype object types.
+    Type* directlyRelated = nullptr;
+    if (checkDerived) {
+      directlyRelated = mapType(matching, [&](Type* m) -> Type* {
+        if (isTypeDerivedFrom(m, n)) {
+          return m;
+        }
+        if (isTypeDerivedFrom(n, m)) {
+          return n;
+        }
+        return neverType_;
+      });
+    } else {
+      directlyRelated = mapType(matching, [&](Type* m) -> Type* {
+        if (isTypeStrictSubtypeOf(m, n)) {
+          return m;
+        }
+        if (isTypeStrictSubtypeOf(n, m)) {
+          return n;
+        }
+        if (isTypeSubtypeOf(m, n)) {
+          return m;
+        }
+        if (isTypeSubtypeOf(n, m)) {
+          return n;
+        }
+        return neverType_;
+      });
+    }
+    if (!core::hasFlag(directlyRelated->flags, TypeFlags::Never)) {
+      return directlyRelated;
+    }
+    // If no constituents are directly related, create intersections for any generic constituents that
+    // are related by constraint.
+    return mapType(t, [&](Type* m) -> Type* {
+      if (maybeTypeOfKind(m, TypeFlags::Instantiable)) {
+        Type* constraint = getBaseConstraintOfType(m);
+        if (constraint == nullptr) {
+          constraint = unknownType_;
+        }
+        if (checkDerived ? isTypeDerivedFrom(n, constraint) : isTypeSubtypeOf(n, constraint)) {
+          std::array<Type*, 2> parts = {m, n};
+          return getIntersectionType(parts);
+        }
+      }
+      return neverType_;
+    });
+  });
+  // If filtering produced a non-empty type, return that. Otherwise, pick the most specific of the two
+  // based on assignability, or as a last resort produce an intersection.
+  if (!core::hasFlag(narrowedType->flags, TypeFlags::Never)) {
+    return narrowedType;
+  }
+  if (isTypeSubtypeOf(candidate, t)) {
+    return candidate;
+  }
+  if (isTypeAssignableTo(t, candidate)) {
+    return t;
+  }
+  if (isTypeAssignableTo(candidate, t)) {
+    return candidate;
+  }
+  std::array<Type*, 2> parts = {t, candidate};
+  return getIntersectionType(parts);
+}
+
+Type* Checker::getInstanceType(Type* constructorType) {
+  Type* prototypePropertyType = getTypeOfPropertyOfType(constructorType, "prototype");
+  if (prototypePropertyType != nullptr && !isTypeAny(prototypePropertyType)) {
+    return prototypePropertyType;
+  }
+  auto constructSignatures = getSignaturesOfType(constructorType, SignatureKind::Construct);
+  if (!constructSignatures.empty()) {
+    std::vector<Type*> types;
+    types.reserve(constructSignatures.size());
+    for (Signature* signature : constructSignatures) {
+      types.push_back(getReturnTypeOfSignature(getErasedSignature(signature)));
+    }
+    return getUnionType(types);
+  }
+  // We use the empty object type to indicate we don't know the type of objects created by
+  // this constructor function.
+  return emptyObjectType_;
+}
+
+Type* Checker::narrowTypeByInKeyword(FlowState* /*f*/, Type* t, Type* nameType, bool assumeTrue) {
+  std::string name = getPropertyNameFromType(nameType);
+  bool isKnownProperty = someType(t, [&](Type* m) { return isTypePresencePossible(m, name, true /*assumeTrue*/); });
+  if (isKnownProperty) {
+    // If the check is for a known property (i.e. a property declared in some constituent of
+    // the target type), we filter the target type by presence of absence of the property.
+    return filterType(t, [&](Type* m) { return isTypePresencePossible(m, name, assumeTrue); });
+  }
+  if (assumeTrue) {
+    // If the check is for an unknown property, we intersect the target type with `Record<X, unknown>`,
+    // where X is the name of the property.
+    if (ast::Symbol* recordSymbol = getGlobalRecordSymbol(); recordSymbol != nullptr) {
+      std::array<Type*, 2> typeArguments = {nameType, unknownType_};
+      std::array<Type*, 2> parts = {t, getTypeAliasInstantiation(recordSymbol, typeArguments, nullptr)};
+      return getIntersectionType(parts);
+    }
+  }
+  return t;
+}
+
+bool Checker::isTypePresencePossible(Type* t, std::string_view propName, bool assumeTrue) {
+  if (ast::Symbol* prop = getPropertyOfType(t, propName); prop != nullptr) {
+    return core::hasFlag(prop->flags(), ast::SymbolFlags::Optional) ||
+           core::hasFlag(prop->checkFlags(), ast::CheckFlags::Partial) || assumeTrue;
+  }
+  return getApplicableIndexInfoForName(t, propName) != nullptr || !assumeTrue;
+}
+
+Type* Checker::narrowTypeByOptionalChainContainment(FlowState* /*f*/, Type* t, ast::Kind op, ast::Node* value,
+                                                    bool assumeTrue) {
+  // We are in a branch of obj?.foo === value (or any one of the other equality operators). We narrow obj as follows:
+  // When operator is === and type of value excludes undefined, null and undefined is removed from type of obj in true
+  // branch. When operator is !== and type of value excludes undefined, null and undefined is removed from type of obj
+  // in false branch. When operator is == and type of value excludes null and undefined, null and undefined is removed
+  // from type of obj in true branch. When operator is != and type of value excludes null and undefined, null and
+  // undefined is removed from type of obj in false branch. When operator is === and type of value is undefined, null
+  // and undefined is removed from type of obj in false branch. When operator is !== and type of value is undefined,
+  // null and undefined is removed from type of obj in true branch. When operator is == and type of value is null or
+  // undefined, null and undefined is removed from type of obj in false branch. When operator is != and type of value
+  // is null or undefined, null and undefined is removed from type of obj in true branch.
+  bool equalsOperator = op == ast::Kind::EqualsEqualsToken || op == ast::Kind::EqualsEqualsEqualsToken;
+  TypeFlags nullableFlags = (op == ast::Kind::EqualsEqualsToken || op == ast::Kind::ExclamationEqualsToken)
+                                ? TypeFlags::Nullable
+                                : TypeFlags::Undefined;
+  Type* valueType = getTypeOfExpression(value);
+  // Note that we include any and unknown in the exclusion test because their domain includes null and undefined.
+  bool removeNullable = (equalsOperator != assumeTrue &&
+                         everyType(valueType, [&](Type* m) { return core::hasFlag(m->flags, nullableFlags); })) ||
+                        (equalsOperator == assumeTrue && everyType(valueType, [&](Type* m) {
+                           return !core::hasFlag(m->flags, TypeFlags::AnyOrUnknown | nullableFlags);
+                         }));
+  if (removeNullable) {
+    return getAdjustedTypeWithFacts(t, TypeFacts::NEUndefinedOrNull);
+  }
+  return t;
+}
+
 Signature* Checker::getEffectsSignature(ast::Node* node) {
   SignatureLinks* links = signatureLinks_.get(node);
   Signature* signature = links->effectsSignature;
   if (signature == nullptr) {
     Type* funcType = nullptr;
     if (ast::isBinaryExpression(node)) {
-      recordNotPorted("getSymbolHasInstanceMethodOfObjectType");
-    } else if (node->parent != nullptr && ast::isExpressionStatement(node->parent)) {
+      Type* rightType = checkNonNullExpression(node->asBinaryExpression()->right);
+      funcType = getSymbolHasInstanceMethodOfObjectType(rightType);
+    } else if (ast::isExpressionStatement(node->parent)) {
       funcType = getTypeOfDottedName(node->expression(), nullptr);
     } else if (node->expression()->kind != ast::Kind::SuperKeyword) {
       if (ast::isOptionalChain(node)) {
@@ -658,6 +1647,22 @@ Signature* Checker::getEffectsSignature(ast::Node* node) {
     return nullptr;
   }
   return signature;
+}
+
+// Get the type of the `[Symbol.hasInstance]` method of an object type.
+Type* Checker::getSymbolHasInstanceMethodOfObjectType(Type* t) {
+  std::string hasInstancePropertyName = getPropertyNameForKnownSymbolName("hasInstance");
+  if (allTypesAssignableToKind(t, TypeFlags::NonPrimitive)) {
+    if (ast::Symbol* hasInstanceProperty = getPropertyOfType(t, hasInstancePropertyName);
+        hasInstanceProperty != nullptr) {
+      Type* hasInstancePropertyType = getTypeOfSymbol(hasInstanceProperty);
+      if (hasInstancePropertyType != nullptr &&
+          !getSignaturesOfType(hasInstancePropertyType, SignatureKind::Call).empty()) {
+        return hasInstancePropertyType;
+      }
+    }
+  }
+  return nullptr;
 }
 
 Type* Checker::getTypeOfDottedName(ast::Node* node, ast::DiagnosticPtr diagnostic) {
@@ -745,18 +1750,14 @@ Type* Checker::getExplicitTypeOfSymbol(ast::Symbol* symbol, ast::DiagnosticPtr d
 }
 
 bool Checker::hasTypePredicateOrNeverReturnType(Signature* sig) {
-  if (sig->declaration != nullptr && sig->declaration->type() != nullptr &&
-      ast::isTypePredicateNode(sig->declaration->type())) {
-    recordNotPorted("getTypePredicateOfSignature");
+  if (getTypePredicateOfSignature(sig) != nullptr) {
     return true;
   }
-  if (sig->declaration != nullptr) {
-    Type* ret = getReturnTypeFromAnnotation(sig->declaration);
-    if (ret != nullptr && core::hasFlag(ret->flags, TypeFlags::Never)) {
-      return true;
-    }
+  if (sig->declaration == nullptr) {
+    return false;
   }
-  return false;
+  Type* returnType = getReturnTypeFromAnnotation(sig->declaration);
+  return core::hasFlag((returnType != nullptr ? returnType : unknownType_)->flags, TypeFlags::Never);
 }
 
 Type* Checker::getExplicitThisType(ast::Node* node) {
@@ -847,6 +1848,136 @@ bool Checker::isPostSuperFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool 
   }
 }
 
+// Check if a parameter, catch variable, or mutable local variable is definitely assigned anywhere
+bool Checker::isSymbolAssignedDefinitely(ast::Symbol* symbol) {
+  ensureAssignmentsMarked(symbol);
+  return markedAssignmentSymbolLinks_.get(symbol)->hasDefiniteAssignment;
+}
+
+// Check if a parameter, catch variable, or mutable local variable is assigned anywhere
+bool Checker::isSymbolAssigned(ast::Symbol* symbol) {
+  ensureAssignmentsMarked(symbol);
+  return markedAssignmentSymbolLinks_.get(symbol)->lastAssignmentPos != 0;
+}
+
+// Return true if there are no assignments to the given symbol or if the given location
+// is past the last assignment to the symbol.
+bool Checker::isPastLastAssignment(ast::Symbol* symbol, ast::Node* location) {
+  ensureAssignmentsMarked(symbol);
+  int32_t lastAssignmentPos = markedAssignmentSymbolLinks_.get(symbol)->lastAssignmentPos;
+  return lastAssignmentPos == 0 || (location != nullptr && lastAssignmentPos < location->pos());
+}
+
+void Checker::ensureAssignmentsMarked(ast::Symbol* symbol) {
+  ast::Node* parent =
+      ast::findAncestor(symbol->valueDeclaration(), [](ast::Node* n) { return ast::isFunctionOrSourceFile(n); });
+  if (parent == nullptr) {
+    return;
+  }
+  NodeLinks* links = nodeLinks_.get(parent);
+  if (!core::hasFlag(links->flags, NodeCheckFlags::AssignmentsMarked)) {
+    links->flags |= NodeCheckFlags::AssignmentsMarked;
+    if (!hasParentWithAssignmentsMarked(parent)) {
+      markNodeAssignmentsWorker(parent);
+    }
+  }
+}
+
+bool Checker::hasParentWithAssignmentsMarked(ast::Node* node) {
+  return ast::findAncestor(node->parent, [this](ast::Node* n) {
+           return ast::isFunctionOrSourceFile(n) &&
+                  core::hasFlag(nodeLinks_.get(n)->flags, NodeCheckFlags::AssignmentsMarked);
+         }) != nullptr;
+}
+
+// For all assignments within the given root node, record the last assignment source position for all
+// referenced parameters and mutable local variables. When assignments occur in nested functions  or
+// references occur in export specifiers, record math.MaxInt32 as the assignment position. When
+// assignments occur in compound statements, record the ending source position of the compound statement
+// as the assignment position (this is more conservative than full control flow analysis, but requires
+// only a single walk over the AST).
+bool Checker::markNodeAssignmentsWorker(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::Identifier: {
+      AssignmentKind assignmentKind = getAssignmentTargetKind(node);
+      if (assignmentKind != AssignmentKind::None) {
+        ast::Symbol* symbol = getResolvedSymbol(node);
+        if (isParameterOrMutableLocalVariable(symbol)) {
+          MarkedAssignmentSymbolLinks* links = markedAssignmentSymbolLinks_.get(symbol);
+          if (int32_t pos = links->lastAssignmentPos; pos == 0 || pos != std::numeric_limits<int32_t>::max()) {
+            ast::Node* referencingFunction =
+                ast::findAncestor(node, [](ast::Node* n) { return ast::isFunctionOrSourceFile(n); });
+            ast::Node* declaringFunction = ast::findAncestor(
+                symbol->valueDeclaration(), [](ast::Node* n) { return ast::isFunctionOrSourceFile(n); });
+            if (referencingFunction == declaringFunction) {
+              links->lastAssignmentPos = extendAssignmentPosition(node, symbol->valueDeclaration());
+            } else {
+              links->lastAssignmentPos = std::numeric_limits<int32_t>::max();
+            }
+          }
+          if (assignmentKind == AssignmentKind::Definite) {
+            links->hasDefiniteAssignment = true;
+          }
+        }
+      }
+      return false;
+    }
+    case ast::Kind::ExportSpecifier: {
+      ast::ExportDeclaration* exportDeclaration = node->parent->parent->asExportDeclaration();
+      ast::Node* name = node->propertyNameOrName();
+      if (!node->isTypeOnly() && !exportDeclaration->isTypeOnly && exportDeclaration->moduleSpecifier == nullptr &&
+          !ast::isStringLiteral(name)) {
+        ast::Symbol* symbol =
+            resolveEntityName(name, ast::SymbolFlags::Value, true /*ignoreErrors*/, true /*dontResolveAlias*/, nullptr);
+        if (symbol != nullptr && isParameterOrMutableLocalVariable(symbol)) {
+          markedAssignmentSymbolLinks_.get(symbol)->lastAssignmentPos = std::numeric_limits<int32_t>::max();
+        }
+      }
+      return false;
+    }
+    case ast::Kind::InterfaceDeclaration:
+    case ast::Kind::TypeAliasDeclaration:
+    case ast::Kind::JSTypeAliasDeclaration:
+    case ast::Kind::EnumDeclaration:
+      return false;
+    default:
+      break;
+  }
+  if (ast::isTypeNode(node)) {
+    return false;
+  }
+  return node->forEachChild([this](ast::Node* child) { return markNodeAssignmentsWorker(child); });
+}
+
+// Extend the position of the given assignment target node to the end of any intervening variable statement,
+// expression statement, compound statement, or class declaration occurring between the node and the given
+// declaration node.
+int32_t Checker::extendAssignmentPosition(ast::Node* node, ast::Node* declaration) {
+  int32_t pos = node->pos();
+  while (node != nullptr && node->pos() > declaration->pos()) {
+    switch (node->kind) {
+      case ast::Kind::VariableStatement:
+      case ast::Kind::ExpressionStatement:
+      case ast::Kind::IfStatement:
+      case ast::Kind::DoStatement:
+      case ast::Kind::WhileStatement:
+      case ast::Kind::ForStatement:
+      case ast::Kind::ForInStatement:
+      case ast::Kind::ForOfStatement:
+      case ast::Kind::WithStatement:
+      case ast::Kind::SwitchStatement:
+      case ast::Kind::TryStatement:
+      case ast::Kind::ClassDeclaration:
+        pos = node->end();
+        break;
+      default:
+        break;
+    }
+    node = node->parent;
+  }
+  return pos;
+}
+
 std::string Checker::getPropertyNameForKnownSymbolName(std::string_view symbolName) {
   ast::Symbol* ctorType = getGlobalESSymbolConstructorSymbolOrNil();
   if (ctorType != nullptr) {
@@ -872,6 +2003,21 @@ Type* Checker::includeUndefinedInIndexSignature(Type* t) {
 bool Checker::isDestructuringAssignmentTarget(ast::Node* parent) {
   return (ast::isBinaryExpression(parent->parent) && parent->parent->asBinaryExpression()->left == parent) ||
          (ast::isForOfStatement(parent->parent) && parent->parent->initializer() == parent);
+}
+
+ast::Node* Checker::getTypePredicateArgument(TypePredicate* predicate, ast::Node* callExpression) {
+  if (predicate->kind == TypePredicateKind::Identifier || predicate->kind == TypePredicateKind::AssertsIdentifier) {
+    auto arguments = callExpression->arguments();
+    if (predicate->parameterIndex >= 0 && static_cast<size_t>(predicate->parameterIndex) < arguments.size()) {
+      return arguments[predicate->parameterIndex];
+    }
+  } else {
+    ast::Node* invokedExpression = ast::skipParentheses(callExpression->expression());
+    if (ast::isAccessExpression(invokedExpression)) {
+      return ast::skipParentheses(invokedExpression->expression());
+    }
+  }
+  return nullptr;
 }
 
 }  // namespace tspp::checker

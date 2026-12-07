@@ -834,6 +834,20 @@ ast::ModifierFlags getDeclarationModifierFlagsFromSymbolEx(ast::Symbol* s, bool 
   return ast::ModifierFlags::None;
 }
 
+bool hasOnlyExpressionInitializer(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::VariableDeclaration:
+    case ast::Kind::Parameter:
+    case ast::Kind::BindingElement:
+    case ast::Kind::PropertyDeclaration:
+    case ast::Kind::PropertyAssignment:
+    case ast::Kind::EnumMember:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool hasDotDotDotToken(ast::Node* node) {
   switch (node->kind) {
     case ast::Kind::Parameter:
@@ -887,6 +901,12 @@ std::string getPropertyNameFromType(Type* t) {
 }
 
 bool isLateBoundName(std::string_view name) { return name.size() >= 2 && name[0] == '\xfe' && name[1] == '@'; }
+
+bool isNonNullAccess(ast::Node* node) {
+  return ast::isAccessExpression(node) && ast::isNonNullExpression(node->expression());
+}
+
+ast::Node* getBindingElementPropertyName(ast::Node* node) { return node->propertyNameOrName(); }
 
 bool isCallChain(const ast::Node* node) {
   return ast::isCallExpression(node) && core::hasFlag(node->flags, ast::NodeFlags::OptionalChain);

@@ -165,7 +165,8 @@ Checker::Checker(CheckerHost& program)
       arrayLiteralLinks_(arena_),
       computedNameLinks_(arena_),
       sourceFileLinks_(arena_),
-      varianceLinks_(arena_) {
+      varianceLinks_(arena_),
+      markedAssignmentSymbolLinks_(arena_) {
   evaluator_ =
       evaluator::newEvaluator([this](ast::Node* expr, ast::Node* location) { return evaluateEntity(expr, location); },
                               ast::OuterExpressionKinds::None);
@@ -389,6 +390,46 @@ Type* Checker::reportUnmeasurableWorker(Type* t) {
     reliabilityFlags_ |= RelationComparisonResult::ReportsUnmeasurable;
   }
   return t;
+}
+
+ast::Symbol* Checker::getGlobalTypeAliasSymbol(std::string_view name, size_t arity, bool reportErrors) {
+  ast::Symbol* symbol = getGlobalSymbol(name, ast::SymbolFlags::TypeAlias,
+                                        reportErrors ? &diagnostics::Cannot_find_global_type_0 : nullptr);
+  if (symbol == nullptr) {
+    return nullptr;
+  }
+  // Resolve the declared type of the symbol. This resolves type parameters for the type alias so that we can check
+  // arity.
+  getDeclaredTypeOfSymbol(symbol);
+  if (typeAliasLinks_.get(symbol)->typeParameters.size() != arity) {
+    if (reportErrors) {
+      auto decls = symbol->declarations();
+      auto decl = std::ranges::find_if(decls, [](ast::Node* d) { return ast::isTypeAliasDeclaration(d); });
+      error(decl != decls.end() ? *decl : nullptr, diagnostics::Global_type_0_must_have_1_type_parameter_s,
+            {std::string(ast::symbolName(symbol)), std::to_string(arity)});
+    }
+    return nullptr;
+  }
+  return symbol;
+}
+
+// Go memoizes each global type alias resolver (getGlobalTypeAliasResolver); the cache is keyed the same way here.
+ast::Symbol* Checker::getGlobalTypeAliasSymbolCached(std::string_view name, size_t arity, bool reportErrors) {
+  std::string key = std::string(name) + "/" + std::to_string(arity) + (reportErrors ? "!" : "");
+  if (auto it = globalTypeAliasCache_.find(key); it != globalTypeAliasCache_.end()) {
+    return it->second;
+  }
+  ast::Symbol* symbol = getGlobalTypeAliasSymbol(name, arity, reportErrors);
+  globalTypeAliasCache_[key] = symbol;
+  return symbol;
+}
+
+ast::Symbol* Checker::getGlobalNonNullableTypeAliasOrNil() {
+  return getGlobalTypeAliasSymbolCached("NonNullable", 1 /*arity*/, false /*reportErrors*/);
+}
+
+ast::Symbol* Checker::getGlobalRecordSymbol() {
+  return getGlobalTypeAliasSymbolCached("Record", 2 /*arity*/, true /*reportErrors*/);
 }
 
 Type* Checker::getGlobalType(std::string_view name, size_t arity, bool reportErrors) {
