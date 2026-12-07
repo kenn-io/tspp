@@ -170,7 +170,10 @@ Checker::Checker(CheckerHost& program)
       varianceLinks_(arena_),
       markedAssignmentSymbolLinks_(arena_),
       switchStatementLinks_(arena_),
-      jsxElementLinks_(arena_) {
+      jsxElementLinks_(arena_),
+      containingSymbolLinks_(arena_),
+      declarationLinks_(arena_),
+      declarationFileLinks_(arena_) {
   evaluator_ =
       evaluator::newEvaluator([this](ast::Node* expr, ast::Node* location) { return evaluateEntity(expr, location); },
                               ast::OuterExpressionKinds::None);

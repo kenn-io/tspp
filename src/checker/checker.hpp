@@ -36,6 +36,7 @@
 #include "jsnum/pseudobigint.hpp"
 #include "jsnum/string.hpp"
 #include "module/module.hpp"
+#include "printer/emitresolver.hpp"
 #include "scanner/scanner.hpp"
 #include "tsoptions/tsoptions.hpp"
 
@@ -259,6 +260,62 @@ struct InferenceContextInfo {
   InferenceContext* context = nullptr;
 };
 
+// symbolaccessibility.go
+// Go symbolTableID: a symbol table's source, as a kind in the top three bits and a node or symbol id.
+using SymbolTableID = uint64_t;
+using VisitedSymbolTablesMap = ankerl::unordered_dense::map<ast::Symbol*, ankerl::unordered_dense::set<SymbolTableID>>;
+
+struct AccessibleSymbolChainContext {
+  ast::Symbol* symbol = nullptr;
+  ast::Node* enclosingDeclaration = nullptr;
+  ast::SymbolFlags meaning = ast::SymbolFlags::None;
+  bool useOnlyExternalAliasing = false;
+  VisitedSymbolTablesMap* visitedSymbolTablesMap = nullptr;
+};
+
+struct AccessibleChainCacheKey {
+  bool useOnlyExternalAliasing = false;
+  ast::Node* location = nullptr;
+  ast::SymbolFlags meaning = ast::SymbolFlags::None;
+  bool operator==(const AccessibleChainCacheKey&) const = default;
+};
+
+struct AccessibleChainCacheKeyHash {
+  uint64_t operator()(const AccessibleChainCacheKey& k) const noexcept {
+    uint64_t h = ankerl::unordered_dense::hash<ast::Node*>{}(k.location);
+    h ^= (static_cast<uint64_t>(k.meaning) << 1) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    return h ^ static_cast<uint64_t>(k.useOnlyExternalAliasing);
+  }
+};
+
+// Go DeclarationLinks (emitResolverLinks.declarationLinks)
+struct DeclarationLinks {
+  core::Tristate isVisible = core::Tristate::Unknown;  // if declaration is visible
+};
+
+struct DeclarationFileLinks {
+  bool aliasesMarked = false;  // if file has had alias visibility marked
+};
+
+struct ContainingSymbolLinks {
+  // Symbols of nodes which which logically contain this one, cached by file the request is made within
+  ankerl::unordered_dense::map<ast::SourceFile*, std::vector<ast::Symbol*>> extendedContainersByFile;
+  // Containers (other than the parent) which this symbol is aliased in
+  std::optional<std::vector<ast::Symbol*>> extendedContainers;
+  ankerl::unordered_dense::map<AccessibleChainCacheKey, std::vector<ast::Symbol*>, AccessibleChainCacheKeyHash>
+      accessibleChainCache;
+};
+
+struct ExternalModuleContainerIndex {
+  bool complete = false;
+  ankerl::unordered_dense::map<ast::Symbol*, std::vector<ast::Symbol*>> containersByTarget;
+  ankerl::unordered_dense::map<ast::Symbol*, int32_t> moduleOrder;
+};
+
+using SymbolTableInScopeCallback =
+    std::function<bool(const ast::SymbolTable* symbolTable, SymbolTableID tableId, bool ignoreQualification,
+                       bool isLocalNameLookup, ast::Node* scopeNode)>;
+
 struct ContextualInfo {
   ast::Node* node = nullptr;
   Type* t = nullptr;
@@ -462,6 +519,8 @@ bool nodeHasDecorators(ast::Node* node);
 bool isInRightSideOfImportOrExportAssignment(ast::Node* node);
 bool isJsxIntrinsicTagName(ast::Node* tagName);
 bool nodeStartsNewLexicalEnvironment(ast::Node* node);
+ast::Node* getAnyImportSyntax(ast::Node* node);
+bool isLateVisibilityPaintedStatement(ast::Node* node);
 ast::Node* getContainingObjectLiteral(ast::Node* f);
 ast::Node* getSuperContainer(ast::Node* node, bool stopOnFunctions);
 bool isInstancePropertyWithInitializerOrPrivateIdentifierProperty(ast::Node* n);
@@ -644,6 +703,7 @@ class Checker {
   friend class TypeDiscriminator;
   friend struct TypePrinter;
   friend class TypeNodeWriter;
+  friend class EmitResolver;
   friend struct DeferredTypeMapper;
   friend struct InferenceTypeMapper;
   friend struct TupleNormalizer;
@@ -1385,6 +1445,7 @@ class Checker {
   ast::SymbolFlags getSymbolFlags(ast::Symbol* symbol);
   ast::SymbolFlags getSymbolFlagsEx(ast::Symbol* symbol, bool excludeTypeOnlyMeanings, bool excludeLocalMeanings);
   ast::Node* getDeclarationOfAliasSymbol(ast::Symbol* symbol);
+  ast::Symbol* getResolvedTarget(ast::Symbol* symbol);
   ast::Symbol* getSymbolIfSameReference(ast::Symbol* s1, ast::Symbol* s2);
   Type* getTypeOfEnumMember(ast::Symbol* symbol);
   Type* getTypeOfAccessors(ast::Symbol* symbol);
@@ -1733,6 +1794,7 @@ class Checker {
   Type* getThisType(ast::Node* node);
   Type* getTypeFromTypeOperatorNode(ast::Node* node);
   Type* getESSymbolLikeTypeForNode(ast::Node* node);
+  bool isGlobalSymbolConstructor(ast::Node* node);
   Type* newUniqueESSymbolType(ast::Symbol* symbol, std::string_view name);
   Type* getTypeFromTypeReference(ast::Node* node);
   ast::Symbol* getSymbolFromTypeReference(ast::Node* node);
@@ -2330,6 +2392,77 @@ class Checker {
   std::optional<std::string> getEffectivePropertyNameForPropertyNameNode(ast::Node* name);
   std::optional<std::string> tryGetNameFromType(Type* t);
 
+  // symbolaccessibility.cpp
+  bool isTypeSymbolAccessible(ast::Symbol* typeSymbol, ast::Node* enclosingDeclaration);
+  bool isValueSymbolAccessible(ast::Symbol* symbol, ast::Node* enclosingDeclaration);
+  std::optional<printer::SymbolAccessibilityResult> isAnySymbolAccessible(
+      std::span<ast::Symbol* const> symbols, ast::Node* enclosingDeclaration, ast::Symbol* initialSymbol,
+      ast::SymbolFlags meaning, bool shouldComputeAliasesToMakeVisible, bool allowModules);
+  std::vector<ast::Symbol*> getWithAlternativeContainers(ast::Symbol* container, ast::Symbol* symbol,
+                                                         ast::Node* enclosingDeclaration, ast::SymbolFlags meaning);
+  std::vector<ast::Symbol*> getAlternativeContainingModules(ast::Symbol* symbol, ast::Node* enclosingDeclaration);
+  std::vector<ast::Symbol*> getExternalModuleContainers(ast::Symbol* symbol);
+  void buildExternalModuleContainerIndex();
+  std::vector<ast::Symbol*> scanExternalModuleContainers(ast::Symbol* symbol);
+  ast::Symbol* getVariableDeclarationOfObjectLiteral(ast::Symbol* symbol, ast::SymbolFlags meaning);
+  ast::Symbol* getExternalModuleContainer(ast::Node* declaration);
+  ast::Symbol* getFileSymbolIfFileSymbolExportEqualsContainer(ast::Node* d, ast::Symbol* container);
+  std::vector<ast::Symbol*> getContainersOfSymbol(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
+                                                  ast::SymbolFlags meaning);
+  ast::Symbol* getAliasForSymbolInContainer(ast::Symbol* container, ast::Symbol* symbol);
+  std::vector<ast::Symbol*> getAccessibleSymbolChain(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
+                                                     ast::SymbolFlags meaning, bool useOnlyExternalAliasing);
+  std::vector<ast::Symbol*> getAccessibleSymbolChainEx(const AccessibleSymbolChainContext& ctx);
+  std::vector<ast::Symbol*> getAccessibleSymbolChainFromSymbolTable(const AccessibleSymbolChainContext& ctx,
+                                                                    const ast::SymbolTable* t, SymbolTableID tableId,
+                                                                    bool ignoreQualification, bool isLocalNameLookup);
+  std::vector<ast::Symbol*> getSymbolTableAliases(const ast::SymbolTable* symbols, SymbolTableID tableId);
+  std::vector<ast::Symbol*> trySymbolTable(const AccessibleSymbolChainContext& ctx, const ast::SymbolTable* symbols,
+                                           SymbolTableID tableId, bool ignoreQualification, bool isLocalNameLookup);
+  int compareSymbolChains(std::span<ast::Symbol* const> a, std::span<ast::Symbol* const> b);
+  std::vector<ast::Symbol*> getCandidateListForSymbol(const AccessibleSymbolChainContext& ctx,
+                                                      ast::Symbol* symbolFromSymbolTable,
+                                                      ast::Symbol* resolvedImportedSymbol, bool ignoreQualification);
+  bool isAccessible(const AccessibleSymbolChainContext& ctx, ast::Symbol* symbolFromSymbolTable,
+                    ast::Symbol* resolvedAliasSymbol, bool ignoreQualification);
+  bool canQualifySymbol(const AccessibleSymbolChainContext& ctx, ast::Symbol* symbolFromSymbolTable,
+                        ast::SymbolFlags meaning);
+  bool needsQualification(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning);
+  bool someSymbolTableInScope(ast::Node* enclosingDeclaration, const SymbolTableInScopeCallback& callback);
+  ast::SymbolTable* getClassExpressionNameTable(ast::Node* location);
+  printer::SymbolAccessibilityResult isSymbolAccessible(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
+                                                        ast::SymbolFlags meaning,
+                                                        bool shouldComputeAliasesToMakeVisible);
+  printer::SymbolAccessibilityResult isSymbolAccessibleWorker(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
+                                                              ast::SymbolFlags meaning,
+                                                              bool shouldComputeAliasesToMakeVisible,
+                                                              bool allowModules);
+  std::string symbolToStringForAccessibility(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
+                                             ast::SymbolFlags meaning);
+
+  // emitsupport.cpp
+  bool isDeclarationVisible(ast::Node* node);
+  bool determineIfDeclarationIsVisible(ast::Node* node);
+  printer::SymbolAccessibilityResult isEntityNameVisible(ast::Node* entityName, ast::Node* enclosingDeclaration,
+                                                         bool shouldComputeAliasToMakeVisible);
+  std::optional<printer::SymbolAccessibilityResult> hasVisibleDeclarations(ast::Symbol* symbol,
+                                                                           bool shouldComputeAliasToMakeVisible);
+  bool requiresAddingImplicitUndefined(ast::Node* declaration, ast::Symbol* symbol, ast::Node* enclosingDeclaration);
+  bool requiresAddingImplicitUndefinedWorker(ast::Node* parameter, ast::Node* enclosingDeclaration);
+  bool declaredParameterTypeContainsUndefined(ast::Node* parameter);
+  bool isOptionalUninitializedParameterProperty(ast::Node* parameter);
+  bool isRequiredInitializedParameter(ast::Node* parameter, ast::Node* enclosingDeclaration);
+
+  // emitresolver.cpp (the type serialization checks behind EmitResolver's node builder entry points)
+  bool symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning);
+  bool symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
+                                       int depth);
+  bool typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration, ankerl::unordered_dense::set<Type*>& visited);
+  bool signatureSerializesSilently(Signature* sig, ast::Node* enclosingDeclaration,
+                                   ankerl::unordered_dense::set<Type*>& visited);
+  bool typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration);
+  bool returnTypeOfSignatureSerializesSilently(ast::Node* signatureDeclaration, ast::Node* enclosingDeclaration);
+
   // jsdoc.cpp
   void checkUnmatchedJSDocParameters(ast::Node* node);
 
@@ -2805,6 +2938,14 @@ class Checker {
   core::LinkStore<ast::Symbol*, MarkedAssignmentSymbolLinks> markedAssignmentSymbolLinks_;
   core::LinkStore<ast::Node*, SwitchStatementLinks> switchStatementLinks_;
   core::LinkStore<ast::Node*, JsxElementLinks> jsxElementLinks_;
+  core::LinkStore<ast::Symbol*, ContainingSymbolLinks> containingSymbolLinks_;
+  core::LinkStore<ast::Node*, DeclarationLinks> declarationLinks_;
+  bool globalESSymbolConstructorTypeSymbolResolved_ = false;
+  ast::Symbol* globalESSymbolConstructorTypeSymbol_ = nullptr;
+  core::LinkStore<ast::SourceFile*, DeclarationFileLinks> declarationFileLinks_;
+  std::optional<ExternalModuleContainerIndex> externalModuleContainers_;
+  ankerl::unordered_dense::map<SymbolTableID, std::vector<ast::Symbol*>> symbolTableAliasCache_;
+  ankerl::unordered_dense::map<ast::Node*, ast::SymbolTable*> classExpressionNameTables_;
   ankerl::unordered_dense::map<ast::Node*, bool> cachedArgumentsReferenced_;
   // Go _jsxNamespace and _jsxFactoryEntity: the program-wide JSX namespace and factory, computed on first use.
   std::string jsxNamespace_;

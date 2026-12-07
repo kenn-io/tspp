@@ -1,0 +1,100 @@
+#pragma once
+
+// Port of tsc/internal/transformers/declarations/transform.go and tracker.go, for the diagnostics declaration emit
+// reports. tspp does not emit declaration files, so the transformer walks a source file as Go's does, making the same
+// checker queries in the same order, and keeps whether each node would be kept instead of the rewritten node.
+
+#include <optional>
+#include <vector>
+
+#include <ankerl/unordered_dense.h>
+
+#include "ast/diagnostic.hpp"
+#include "ast/node.hpp"
+#include "checker/emitresolver.hpp"
+#include "core/options.gen.hpp"
+#include "declarations/diagnostics.hpp"
+
+namespace tspp::declarations {
+
+// Go getDeclarationDiagnostics for one file: the declaration emit diagnostics of file, when it would be emitted.
+std::vector<ast::DiagnosticPtr> getDeclarationDiagnostics(checker::EmitResolver& resolver,
+                                                          const core::CompilerOptions& options, ast::SourceFile* file);
+
+class DeclarationTransformer {
+ public:
+  DeclarationTransformer(checker::EmitResolver& resolver, const core::CompilerOptions& options);
+
+  // Go TransformSourceFile.
+  void transformSourceFile(ast::SourceFile* file);
+  std::vector<ast::DiagnosticPtr>& getDiagnostics() { return diagnostics_; }
+
+ private:
+  struct SavedDiagnosticContext {
+    SymbolAccessibilityDiagnosticContext diagnosticContext;
+    ast::Node* errorNameNode = nullptr;
+    bool suppressNewDiagnosticContexts = false;
+  };
+
+  // tracker.go
+  bool handleSymbolAccessibilityError(const printer::SymbolAccessibilityResult& symbolAccessibilityResult);
+  void addDiagnostic(ast::DiagnosticPtr diagnostic) { diagnostics_.push_back(std::move(diagnostic)); }
+
+  // transform.go
+  bool shouldStripInternal(ast::Node* node);
+  bool visit(ast::Node* node);
+  void visitNodes(std::span<ast::Node* const> nodes);
+  void visitEachChild(ast::Node* node);
+  bool visitSourceFile(ast::SourceFile* node);
+  void transformSourceFileStatements(ast::SourceFile* node);
+  void transformAndReplaceLatePaintedStatements();
+  SavedDiagnosticContext setupDiagnosticContext(ast::Node* input, bool& canProduceDiagnostic);
+  void restoreDiagnosticContext(const SavedDiagnosticContext& saved);
+  bool visitDeclarationSubtree(ast::Node* input);
+  void checkName(ast::Node* node);
+  bool transformHeritageClause(ast::Node* clause);
+  bool transformConditionalTypeNode(ast::Node* input);
+  bool transformVariableDeclaration(ast::Node* input);
+  bool recreateBindingElements(std::span<ast::Node* const> elements);
+  bool recreateBindingElement(ast::Node* e);
+  bool transformPropertyOrSignature(ast::Node* input);
+  void updateAccessorParamList(ast::Node* input, bool isPrivate);
+  bool transformMethodLike(ast::Node* input);
+  bool visitDeclarationStatements(ast::Node* input);
+  bool transformExportAssignment(ast::Node* input, ast::Node* assignment, ast::Node* expression, bool isExportEquals);
+  void ensureType(ast::Node* node, bool ignorePrivate);
+  bool shouldPrintWithInitializer(ast::Node* node);
+  void checkEntityNameVisibility(ast::Node* entityName, ast::Node* enclosingDeclaration);
+  bool transformTopLevelDeclaration(ast::Node* input);
+  bool transformModuleDeclaration(ast::Node* input);
+  void buildClassMembers(ast::Node* classNode);
+  bool transformClassDeclaration(ast::Node* input);
+  void walkBindingPattern(ast::Node* pattern, ast::Node* param);
+  bool transformVariableStatement(ast::Node* input);
+  void ensureTypeParams(ast::Node* node, ast::NodeList* params);
+  void updateParamList(ast::Node* node, ast::NodeList* params);
+  void ensureParameter(ast::Node* p);
+  void ensureNoInitializer(ast::Node* node);
+  void visitBindingName(ast::Node* node);
+  bool transformImportEqualsDeclaration(ast::Node* decl);
+
+  checker::EmitResolver* resolver_;
+  const core::CompilerOptions* options_;
+  std::vector<ast::DiagnosticPtr> diagnostics_;
+
+  // SymbolTrackerSharedState
+  std::vector<ast::Node*> lateMarkedStatements_;
+  SymbolAccessibilityDiagnosticContext diagnosticContext_;
+  ast::Node* errorNameNode_ = nullptr;
+  ast::SourceFile* currentSourceFile_ = nullptr;
+  std::vector<ast::Node*> fallbackStack_;
+
+  ast::Node* enclosingDeclaration_ = nullptr;
+  bool suppressNewDiagnosticContexts_ = false;
+  bool needsDeclare_ = false;
+  // Go lateStatementReplacementMap: whether each late-painted statement was kept (Go stores the replacement, which is
+  // nil when the statement was dropped).
+  ankerl::unordered_dense::map<ast::Node*, bool> lateStatementReplacementMap_;
+};
+
+}  // namespace tspp::declarations

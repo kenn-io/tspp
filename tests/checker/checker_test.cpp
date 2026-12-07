@@ -2384,5 +2384,66 @@ TEST(Checker, JSDocLinksMarkImportsAsUsed) {
   EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
 }
 
+TEST(Checker, WidensSymbolPropertiesOfGlobalSymbolConstructor) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es6"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface SymbolConstructor {\n"
+                               "    readonly observer: symbol;\n"
+                               "}\n"
+                               "interface SymbolConstructor {\n"
+                               "    readonly observer: unique symbol;\n"
+                               "}\n"
+                               "const obj = {\n"
+                               "    [Symbol.observer]: 0\n"
+                               "};\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, ReportsDeclarationEmitPrivateNameErrors) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/c.ts",
+                               "{\n"
+                               "    var a = \"\";\n"
+                               "}\n"
+                               "if (a) {\n"
+                               "    var c = 1;\n"
+                               "}\n"
+                               "export let b: typeof a;\n"
+                               "export function f(x: typeof c): typeof a { return a; }\n"
+                               "export class K {\n"
+                               "    p: typeof a = \"\";\n"
+                               "    static s(q: typeof c) {}\n"
+                               "    get g(): typeof c { return c; }\n"
+                               "}\n"
+                               "export interface I {\n"
+                               "    m(r: typeof a): typeof c;\n"
+                               "}\n"
+                               "export type T = typeof a | number;\n"
+                               "interface Hidden { h: number }\n"
+                               "export const fine: Hidden = { h: 1 };\n"
+                               "export let inferred = { n: 1, s: \"\" };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/c.ts:4025:Exported variable 'b' has or is using private name 'a'.",
+          "/.src/c.ts:4078:Parameter 'x' of exported function has or is using private name 'c'.",
+          "/.src/c.ts:4060:Return type of exported function has or is using private name 'a'.",
+          "/.src/c.ts:4031:Public property 'p' of exported class has or is using private name 'a'.",
+          "/.src/c.ts:4070:Parameter 'q' of public static method from exported class has or is using private name 'c'.",
+          "/.src/c.ts:4043:Return type of public getter 'g' from exported class has or is using private name 'c'.",
+          "/.src/c.ts:4075:Parameter 'r' of method from exported interface has or is using private name 'a'.",
+          "/.src/c.ts:4057:Return type of method from exported interface has or is using private name 'c'.",
+          "/.src/c.ts:4081:Exported type alias 'T' has or is using private name 'a'.",
+      }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

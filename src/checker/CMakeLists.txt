@@ -1,4 +1,4 @@
 tspp_add_library(checker SOURCES checker_1.cpp checker_2.cpp checker_3.cpp checker_4.cpp checker_5.cpp flow.cpp grammarchecks.cpp inference.cpp
-                 mapper.cpp printer.cpp relater.cpp types.cpp utilities.cpp jsdoc.cpp jsx.cpp
+                 mapper.cpp printer.cpp relater.cpp types.cpp utilities.cpp jsdoc.cpp jsx.cpp symbolaccessibility.cpp emitsupport.cpp emitresolver.cpp
                  DEPS tspp_binder tspp_parser tspp_evaluator tspp_scanner tspp_ast tspp_diagnostics tspp_jsnum tspp_stringutil
                       tspp_module tspp_tsoptions tspp_tspath tspp_core)

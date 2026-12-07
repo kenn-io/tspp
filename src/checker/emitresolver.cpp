@@ -1,0 +1,514 @@
+// Port of tsc/internal/checker/emitresolver.go. The parts ported so far.
+
+#include "checker/emitresolver.hpp"
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <ankerl/unordered_dense.h>
+
+#include "ast/casts.gen.hpp"
+#include "ast/utilities.hpp"
+#include "checker/checker.hpp"
+
+namespace tspp::checker {
+
+namespace {
+
+bool isCommonJSModuleExports(ast::Node* node) {
+  if (ast::isBinaryExpression(node) && ast::isExpressionStatement(node->parent) &&
+      ast::isSourceFile(node->parent->parent) &&
+      node->parent->parent->asSourceFile()->commonJSModuleIndicator != nullptr) {
+    switch (ast::getAssignmentDeclarationKind(node)) {
+      case ast::JSDeclarationKind::ModuleExports:
+      case ast::JSDeclarationKind::ExportsProperty:
+        return true;
+      default:
+        break;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+bool EmitResolver::isOptionalParameter(ast::Node* node) { return checker_->isOptionalParameter(node); }
+
+bool EmitResolver::isLateBound(ast::Node* node) {
+  if (node == nullptr || core::hasFlag(node->flags, ast::NodeFlags::Synthesized)) {
+    return false;
+  }
+  ast::Symbol* symbol = checker_->getSymbolOfDeclaration(node);
+  if (symbol == nullptr) {
+    return false;
+  }
+  return core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Late);
+}
+
+bool EmitResolver::isDeclarationVisible(ast::Node* node) { return checker_->isDeclarationVisible(node); }
+
+void EmitResolver::precalculateDeclarationEmitVisibility(ast::SourceFile* file) {
+  DeclarationFileLinks* links = checker_->declarationFileLinks_.get(file);
+  if (links->aliasesMarked) {
+    return;
+  }
+  links->aliasesMarked = true;
+  file->forEachChild([this](ast::Node* n) { return aliasMarkingVisitor(n); });
+}
+
+bool EmitResolver::aliasMarkingVisitor(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::BinaryExpression:
+      if (isCommonJSModuleExports(node) && ast::isIdentifier(node->asBinaryExpression()->right)) {
+        markLinkedAliases(node->asBinaryExpression()->right);
+      }
+      break;
+    case ast::Kind::ExportAssignment:
+      if (node->expression()->kind == ast::Kind::Identifier) {
+        markLinkedAliases(node->expression());
+      }
+      break;
+    case ast::Kind::ExportSpecifier:
+      markLinkedAliases(node->propertyNameOrName());
+      break;
+    default:
+      break;
+  }
+  return node->forEachChild([this](ast::Node* n) { return aliasMarkingVisitor(n); });
+}
+
+// Sets the isVisible link on statements the Identifier or ExportName node points at
+// Follows chains of import d = a.b.c
+void EmitResolver::markLinkedAliases(ast::Node* node) {
+  constexpr ast::SymbolFlags all =
+      ast::SymbolFlags::Value | ast::SymbolFlags::Type | ast::SymbolFlags::Namespace | ast::SymbolFlags::Alias;
+  ast::Symbol* exportSymbol = nullptr;
+  if (node->kind != ast::Kind::StringLiteral && node->parent != nullptr &&
+      (ast::isExportAssignment(node->parent) || isCommonJSModuleExports(node->parent))) {
+    exportSymbol = checker_->resolveName(node, node->text(), all, nullptr, false /*isUse*/, false);
+  } else if (node->parent->kind == ast::Kind::ExportSpecifier) {
+    exportSymbol = checker_->getTargetOfExportSpecifier(node->parent, all, false);
+  }
+  ankerl::unordered_dense::set<ast::Symbol*> visited;  // guard against circular imports
+  while (exportSymbol != nullptr) {
+    if (!visited.insert(exportSymbol).second) {
+      break;
+    }
+    ast::Symbol* nextSymbol = nullptr;
+    for (ast::Node* declaration : exportSymbol->declarations()) {
+      checker_->declarationLinks_.get(declaration)->isVisible = core::Tristate::True;
+      if (ast::isInternalModuleImportEqualsDeclaration(declaration)) {
+        // Add the referenced top container visible
+        ast::Node* internalModuleReference = declaration->asImportEqualsDeclaration()->moduleReference;
+        ast::Node* firstIdentifier = ast::getFirstIdentifier(internalModuleReference);
+        nextSymbol = checker_->resolveName(declaration, firstIdentifier->text(), all, nullptr, false /*isUse*/, false);
+      }
+    }
+    exportSymbol = nextSymbol;
+  }
+}
+
+printer::SymbolAccessibilityResult EmitResolver::isEntityNameVisible(ast::Node* entityName,
+                                                                     ast::Node* enclosingDeclaration) {
+  return checker_->isEntityNameVisible(entityName, enclosingDeclaration, true);
+}
+
+bool EmitResolver::isImplementationOfOverload(ast::Node* node) {
+  if (core::hasFlag(node->flags, ast::NodeFlags::Synthesized)) {
+    return false;
+  }
+  if (ast::nodeIsPresent(node->body())) {
+    if (ast::isGetAccessorDeclaration(node) || ast::isSetAccessorDeclaration(node)) {
+      return false;  // Get or set accessors can never be overload implementations, but can have up to 2 signatures
+    }
+    ast::Symbol* symbol = checker_->getSymbolOfDeclaration(node);
+    std::span<Signature* const> signaturesOfSymbol = checker_->getSignaturesOfSymbol(symbol);
+    // If this function body corresponds to function with multiple signature, it is implementation of overload
+    // e.g.: function foo(a: string): string;
+    //       function foo(a: number): number;
+    //       function foo(a: any) { // This is implementation of the overloads
+    //           return a;
+    //       }
+    if (signaturesOfSymbol.size() > 1) {
+      return true;
+    }
+    // If there is single signature for the symbol, it is overload if that signature isn't coming from the node
+    // e.g.: function foo(a: string): string;
+    //       function foo(a: any) { // This is implementation of the overloads
+    //           return a;
+    //       }
+    if (signaturesOfSymbol.size() == 1) {
+      Signature* signature = signaturesOfSymbol[0];
+      if (signature == checker_->getSignatureOfFullSignatureType(node)) {
+        return false;
+      }
+      ast::Node* declaration = signature->declaration;
+      if (declaration != node && !core::hasFlag(declaration->flags, ast::NodeFlags::JSDoc)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool EmitResolver::isLiteralConstDeclaration(ast::Node* node) {
+  if (core::hasFlag(node->flags, ast::NodeFlags::Synthesized)) {
+    return false;
+  }
+  if (isDeclarationReadonly(node) ||
+      (ast::isVariableDeclaration(node) &&
+       (ast::getCombinedNodeFlags(node) & ast::NodeFlags::BlockScoped) == ast::NodeFlags::Const)) {
+    ast::Symbol* s = checker_->getSymbolOfDeclaration(node);
+    if (s == nullptr) {
+      return false;
+    }
+    return isFreshLiteralType(checker_->getTypeOfSymbol(s));
+  }
+  return false;
+}
+
+printer::SymbolAccessibilityResult EmitResolver::isSymbolAccessible(ast::Symbol* symbol,
+                                                                    ast::Node* enclosingDeclaration,
+                                                                    ast::SymbolFlags meaning,
+                                                                    bool shouldComputeAliasToMarkVisible) {
+  return checker_->isSymbolAccessible(symbol, enclosingDeclaration, meaning, shouldComputeAliasToMarkVisible);
+}
+
+ast::ModifierFlags EmitResolver::getEffectiveDeclarationFlags(ast::Node* node, ast::ModifierFlags flags) {
+  return checker_->getEffectiveDeclarationFlags(node, flags);
+}
+
+bool EmitResolver::requiresAddingImplicitUndefined(ast::Node* node, ast::Symbol* symbol,
+                                                   ast::Node* enclosingDeclaration) {
+  return checker_->requiresAddingImplicitUndefined(node, symbol, enclosingDeclaration);
+}
+
+void EmitResolver::recordNotPorted(std::string_view fn) { checker_->recordNotPorted(fn); }
+
+void EmitResolver::createTypeOfDeclaration(ast::Node* declaration, ast::Node* enclosingDeclaration) {
+  if (!checker_->typeOfDeclarationSerializesSilently(declaration, enclosingDeclaration)) {
+    recordNotPorted("createTypeOfDeclaration");
+  }
+}
+
+void EmitResolver::createReturnTypeOfSignatureDeclaration(ast::Node* signatureDeclaration,
+                                                          ast::Node* enclosingDeclaration) {
+  if (!checker_->returnTypeOfSignatureSerializesSilently(signatureDeclaration, enclosingDeclaration)) {
+    recordNotPorted("createReturnTypeOfSignatureDeclaration");
+  }
+}
+
+// The checks behind createTypeOfDeclaration and createReturnTypeOfSignatureDeclaration. Go serializes the type with
+// the node builder, which reports through the symbol tracker each symbol it names and each type it cannot write.
+// These walk every type and symbol the builder could reach and accept the type only when each symbol is accessible
+// from enclosingDeclaration without an alias whose late painting could itself report, and nothing the builder
+// reports on (this types, unique symbols, class expressions, cyclic or very large anonymous types, mapped and
+// conditional types, typeof queries it would copy) is involved. A type they cannot accept is recorded unported.
+namespace {
+
+constexpr size_t kMaxSerializationWalk = 400;
+
+bool containsUncheckedTypeSyntax(ast::Node* node) {
+  bool found = false;
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
+    if (n->kind == ast::Kind::TypeQuery || n->kind == ast::Kind::ImportType || n->kind == ast::Kind::ConditionalType ||
+        n->kind == ast::Kind::MappedType || n->kind == ast::Kind::TypePredicate || n->kind == ast::Kind::ThisType) {
+      found = true;
+      return true;
+    }
+    return n->forEachChild(visit);
+  };
+  visit(node);
+  return found;
+}
+
+}  // namespace
+
+bool Checker::symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning) {
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeParameter)) {
+    return true;
+  }
+  printer::SymbolAccessibilityResult result = isSymbolAccessible(symbol, enclosingDeclaration, meaning, true);
+  if (result.accessibility != printer::SymbolAccessibility::Accessible) {
+    return false;
+  }
+  // An import declaration painted late reports nothing; any other aliasing statement could.
+  if (!std::ranges::all_of(result.aliasesToMakeVisible, [](ast::Node* n) {
+        return n->kind == ast::Kind::ImportDeclaration || n->kind == ast::Kind::JSImportDeclaration;
+      })) {
+    return false;
+  }
+  // A symbol reached only through a module the file does not import is written as an import type, whose module
+  // specifier the builder may report as not portable.
+  return symbolNameableWithoutImportType(symbol, enclosingDeclaration, meaning, 0);
+}
+
+bool Checker::symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
+                                              ast::SymbolFlags meaning, int depth) {
+  if (depth > 8) {
+    return false;
+  }
+  if (!getAccessibleSymbolChain(symbol, enclosingDeclaration, meaning, false).empty()) {
+    return true;
+  }
+  ast::SymbolFlags leftMeaning =
+      meaning == ast::SymbolFlags::Value ? ast::SymbolFlags::Value : ast::SymbolFlags::Namespace;
+  for (ast::Symbol* container : getContainersOfSymbol(symbol, enclosingDeclaration, meaning)) {
+    bool isModule = std::ranges::any_of(container->declarations(), [](ast::Node* d) {
+      return ast::isModuleWithStringLiteralName(d) ||
+             (d->kind == ast::Kind::SourceFile && ast::isExternalOrCommonJSModule(d->asSourceFile()));
+    });
+    if (!isModule && symbolNameableWithoutImportType(container, enclosingDeclaration, leftMeaning, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
+                                     ankerl::unordered_dense::set<Type*>& visited) {
+  if (t == nullptr) {
+    return true;
+  }
+  if (visited.size() > kMaxSerializationWalk) {
+    return false;
+  }
+  if (!visited.insert(t).second) {
+    // A type met again may print as a reference to itself; an anonymous one is expanded, and so is cyclic.
+    return !(core::hasFlag(t->flags, TypeFlags::Object) && core::hasFlag(t->objectFlags, ObjectFlags::Anonymous));
+  }
+  if (t->alias != nullptr) {
+    if (!symbolNamesSilently(t->alias->symbol, enclosingDeclaration, ast::SymbolFlags::Type)) {
+      return false;
+    }
+    for (Type* arg : t->alias->typeArguments) {
+      if (!typeSerializesSilently(arg, enclosingDeclaration, visited)) {
+        return false;
+      }
+    }
+  }
+  TypeFlags flags = t->flags;
+  if (core::hasFlag(flags, TypeFlags::UniqueESSymbol)) {
+    return false;
+  }
+  if (core::hasFlag(flags, TypeFlags::EnumLiteral) || core::hasFlag(flags, TypeFlags::Enum)) {
+    if (t->symbol == nullptr) {
+      return false;
+    }
+    ast::Symbol* enumSymbol =
+        core::hasFlag(t->symbol->flags(), ast::SymbolFlags::EnumMember) ? t->symbol->parent() : t->symbol;
+    if (enumSymbol == nullptr || !symbolNamesSilently(enumSymbol, enclosingDeclaration, ast::SymbolFlags::Value) ||
+        !symbolNamesSilently(enumSymbol, enclosingDeclaration, ast::SymbolFlags::Type)) {
+      return false;
+    }
+    if (core::hasFlag(flags, TypeFlags::Union)) {
+      for (Type* member : t->types()) {
+        if (!typeSerializesSilently(member, enclosingDeclaration, visited)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+  if (core::hasFlag(flags, TypeFlags::Any | TypeFlags::Unknown | TypeFlags::String | TypeFlags::Number |
+                               TypeFlags::BigInt | TypeFlags::Boolean | TypeFlags::ESSymbol | TypeFlags::Void |
+                               TypeFlags::Undefined | TypeFlags::Null | TypeFlags::Never | TypeFlags::NonPrimitive |
+                               TypeFlags::StringLiteral | TypeFlags::NumberLiteral | TypeFlags::BigIntLiteral |
+                               TypeFlags::BooleanLiteral)) {
+    return true;
+  }
+  if (core::hasFlag(flags, TypeFlags::TypeParameter)) {
+    // The builder reports a `this` type it cannot name.
+    return !isThisTypeParameter(t);
+  }
+  if (core::hasFlag(flags, TypeFlags::UnionOrIntersection)) {
+    if (core::hasFlag(flags, TypeFlags::Union) && t->asUnionType()->origin != nullptr &&
+        !typeSerializesSilently(t->asUnionType()->origin, enclosingDeclaration, visited)) {
+      return false;
+    }
+    for (Type* member : t->types()) {
+      if (!typeSerializesSilently(member, enclosingDeclaration, visited)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (core::hasFlag(flags, TypeFlags::Index)) {
+    return typeSerializesSilently(t->asIndexType()->target, enclosingDeclaration, visited);
+  }
+  if (core::hasFlag(flags, TypeFlags::IndexedAccess)) {
+    return typeSerializesSilently(t->asIndexedAccessType()->objectType, enclosingDeclaration, visited) &&
+           typeSerializesSilently(t->asIndexedAccessType()->indexType, enclosingDeclaration, visited);
+  }
+  if (core::hasFlag(flags, TypeFlags::TemplateLiteral)) {
+    for (Type* part : t->asTemplateLiteralType()->types) {
+      if (!typeSerializesSilently(part, enclosingDeclaration, visited)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (core::hasFlag(flags, TypeFlags::StringMapping)) {
+    return t->symbol != nullptr && symbolNamesSilently(t->symbol, enclosingDeclaration, ast::SymbolFlags::Type) &&
+           typeSerializesSilently(t->asStringMappingType()->target, enclosingDeclaration, visited);
+  }
+  if (!core::hasFlag(flags, TypeFlags::Object)) {
+    // Conditional and substitution types, and anything else, are left to the node builder.
+    return false;
+  }
+  ObjectFlags objectFlags = t->objectFlags;
+  if (core::hasFlag(objectFlags, ObjectFlags::Reference)) {
+    Type* target = t->target();
+    if (!isArrayType(t) && !isTupleType(t)) {
+      if (target->symbol == nullptr ||
+          !symbolNamesSilently(target->symbol, enclosingDeclaration, ast::SymbolFlags::Type)) {
+        return false;
+      }
+    }
+    for (Type* arg : getTypeArguments(t)) {
+      if (!typeSerializesSilently(arg, enclosingDeclaration, visited)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (core::hasFlag(objectFlags, ObjectFlags::ClassOrInterface)) {
+    return t->symbol != nullptr && symbolNamesSilently(t->symbol, enclosingDeclaration, ast::SymbolFlags::Type);
+  }
+  if (!core::hasFlag(objectFlags, ObjectFlags::Anonymous) ||
+      core::hasFlag(objectFlags, ObjectFlags::InstantiationExpressionType)) {
+    // Mapped, reverse mapped and evolving array types.
+    return false;
+  }
+  ast::Symbol* symbol = t->symbol;
+  if (symbol != nullptr) {
+    if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class)) {
+      // The static side of a class prints as `typeof C`; a class expression is written out and reports on its
+      // private members.
+      if (symbol->valueDeclaration() == nullptr || ast::isClassExpression(symbol->valueDeclaration())) {
+        return false;
+      }
+    }
+    if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class | ast::SymbolFlags::Enum |
+                                           ast::SymbolFlags::ValueModule | ast::SymbolFlags::Function |
+                                           ast::SymbolFlags::Method) &&
+        !symbolNamesSilently(symbol, enclosingDeclaration, ast::SymbolFlags::Value)) {
+      return false;
+    }
+    if (ast::Symbol* variable = getVariableDeclarationOfObjectLiteral(symbol, ast::SymbolFlags::Value);
+        variable != nullptr && !symbolNamesSilently(variable, enclosingDeclaration, ast::SymbolFlags::Value)) {
+      return false;
+    }
+    if (core::hasFlag(symbol->flags(),
+                      ast::SymbolFlags::Class | ast::SymbolFlags::Enum | ast::SymbolFlags::ValueModule)) {
+      return true;
+    }
+  }
+  StructuredType* resolved = resolveStructuredTypeMembers(t);
+  for (ast::Symbol* prop : getPropertiesOfType(t)) {
+    if (isLateBoundName(prop->name()) || core::hasFlag(prop->checkFlags(), ast::CheckFlags::Late)) {
+      return false;
+    }
+    for (ast::Node* d : prop->declarations()) {
+      if (ast::Node* name = ast::getNameOfDeclaration(d); name != nullptr && ast::isComputedPropertyName(name)) {
+        return false;
+      }
+      if (ast::Node* typeNode = d->type(); typeNode != nullptr && containsUncheckedTypeSyntax(typeNode)) {
+        return false;
+      }
+      if (ast::hasSyntacticModifier(d, ast::ModifierFlags::Private | ast::ModifierFlags::Protected) ||
+          (d->name() != nullptr && ast::isPrivateIdentifier(d->name()))) {
+        return false;
+      }
+    }
+    if (!typeSerializesSilently(getTypeOfSymbol(prop), enclosingDeclaration, visited)) {
+      return false;
+    }
+  }
+  for (SignatureKind kind : {SignatureKind::Call, SignatureKind::Construct}) {
+    for (Signature* sig : getSignaturesOfType(t, kind)) {
+      if (!signatureSerializesSilently(sig, enclosingDeclaration, visited)) {
+        return false;
+      }
+    }
+  }
+  for (IndexInfo* info : resolved->getIndexInfos()) {
+    if (!typeSerializesSilently(info->keyType, enclosingDeclaration, visited) ||
+        !typeSerializesSilently(info->valueType, enclosingDeclaration, visited)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Checker::signatureSerializesSilently(Signature* sig, ast::Node* enclosingDeclaration,
+                                          ankerl::unordered_dense::set<Type*>& visited) {
+  if (sig->declaration != nullptr && containsUncheckedTypeSyntax(sig->declaration)) {
+    return false;
+  }
+  for (Type* tp : sig->typeParameters()) {
+    if (!typeSerializesSilently(getConstraintOfTypeParameter(tp), enclosingDeclaration, visited) ||
+        !typeSerializesSilently(getDefaultFromTypeParameter(tp), enclosingDeclaration, visited)) {
+      return false;
+    }
+  }
+  if (sig->thisParameter() != nullptr &&
+      !typeSerializesSilently(getTypeOfSymbol(sig->thisParameter()), enclosingDeclaration, visited)) {
+    return false;
+  }
+  for (ast::Symbol* param : sig->parameters) {
+    if (!typeSerializesSilently(getTypeOfSymbol(param), enclosingDeclaration, visited)) {
+      return false;
+    }
+  }
+  if (TypePredicate* predicate = getTypePredicateOfSignature(sig); predicate != nullptr) {
+    return false;
+  }
+  return typeSerializesSilently(getReturnTypeOfSignature(sig), enclosingDeclaration, visited);
+}
+
+bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration) {
+  ast::Symbol* symbol = getSymbolOfDeclaration(declaration);
+  if (symbol == nullptr) {
+    return false;
+  }
+  // The builder may copy type syntax from the initializer.
+  ast::Node* initializer = nullptr;
+  switch (declaration->kind) {
+    case ast::Kind::VariableDeclaration:
+    case ast::Kind::Parameter:
+    case ast::Kind::PropertyDeclaration:
+    case ast::Kind::PropertySignature:
+    case ast::Kind::BindingElement:
+    case ast::Kind::PropertyAssignment:
+      initializer = declaration->initializer();
+      break;
+    case ast::Kind::ExportAssignment:
+      initializer = declaration->expression();
+      break;
+    default:
+      return false;
+  }
+  if (initializer != nullptr && containsUncheckedTypeSyntax(initializer)) {
+    return false;
+  }
+  ankerl::unordered_dense::set<Type*> visited;
+  return typeSerializesSilently(getTypeOfSymbol(symbol), enclosingDeclaration, visited);
+}
+
+bool Checker::returnTypeOfSignatureSerializesSilently(ast::Node* signatureDeclaration,
+                                                      ast::Node* enclosingDeclaration) {
+  // The builder may copy type syntax from the returned expressions.
+  if (ast::Node* body = signatureDeclaration->body(); body != nullptr && containsUncheckedTypeSyntax(body)) {
+    return false;
+  }
+  Signature* signature = getSignatureFromDeclaration(signatureDeclaration);
+  if (getTypePredicateOfSignature(signature) != nullptr) {
+    return false;
+  }
+  ankerl::unordered_dense::set<Type*> visited;
+  return typeSerializesSilently(getReturnTypeOfSignature(signature), enclosingDeclaration, visited);
+}
+
+}  // namespace tspp::checker

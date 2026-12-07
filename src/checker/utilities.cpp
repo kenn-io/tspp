@@ -1343,6 +1343,41 @@ bool isJsxIntrinsicTagName(ast::Node* tagName) {
          ast::isJsxNamespacedName(tagName);
 }
 
+ast::Node* getAnyImportSyntax(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ImportEqualsDeclaration:
+      return node;
+    case ast::Kind::ImportClause:
+      return node->parent;
+    case ast::Kind::NamespaceImport:
+      return node->parent->parent;
+    case ast::Kind::ImportSpecifier:
+      return node->parent->parent->parent;
+    default:
+      return nullptr;
+  }
+}
+
+// Go ast.IsLateVisibilityPaintedStatement.
+bool isLateVisibilityPaintedStatement(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ImportDeclaration:
+    case ast::Kind::JSImportDeclaration:
+    case ast::Kind::ImportEqualsDeclaration:
+    case ast::Kind::VariableStatement:
+    case ast::Kind::ClassDeclaration:
+    case ast::Kind::FunctionDeclaration:
+    case ast::Kind::ModuleDeclaration:
+    case ast::Kind::TypeAliasDeclaration:
+    case ast::Kind::JSTypeAliasDeclaration:
+    case ast::Kind::InterfaceDeclaration:
+    case ast::Kind::EnumDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool nodeStartsNewLexicalEnvironment(ast::Node* node) {
   switch (node->kind) {
     case ast::Kind::Constructor:
