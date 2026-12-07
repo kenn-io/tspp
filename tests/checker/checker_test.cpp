@@ -3057,6 +3057,48 @@ TEST(Checker, DeclarationEmitWritesThisInCommonJSClassExpressionsSilently) {
   EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
 }
 
+TEST(Checker, IsolatedDeclarationsReportImportsKeptOnlyForAugmentationsAsTsgoDoes) {
+  // tsgo reports TS9026 for an import kept only for augmentations when its bindings are named imports, even if a
+  // later declaration uses them, and says nothing for default and namespace imports, which it drops before checking.
+  TestConfiguration cfg = {{"strict", "true"},      {"target", "es2022"},
+                           {"module", "esnext"},    {"moduleResolution", "bundler"},
+                           {"declaration", "true"}, {"isolatedDeclarations", "true"}};
+  std::string b =
+      "export const z = 1;\nexport default 1;\nexport interface B {}\n"
+      "declare module \"./a\" { interface A { y: string } }\n";
+  auto compile = [&](std::string a) {
+    return compileFiles({{"/.src/a.ts", std::move(a)}, {"/.src/b.ts", b}}, {}, &cfg, nullptr,
+                        tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  };
+  std::string ts9026 =
+      "/.src/a.ts:9026:Declaration emit for this file requires preserving this import for "
+      "augmentations. This is not supported with --isolatedDeclarations.";
+  for (std::string import : {"import b from \"./b\";\n", "import * as b from \"./b\";\n"}) {
+    auto result = compile(import + "export interface A { x: number }\n");
+    ASSERT_EQ(result->error, "");
+    EXPECT_EQ(result->unported, std::vector<std::string>{});
+    EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{}) << import;
+  }
+  auto named = compile("import { z } from \"./b\";\nexport interface A { x: number }\n");
+  EXPECT_EQ(formatDiagnosticsWithChains(*named), std::vector<std::string>{ts9026});
+  auto usedLater =
+      compile("import { B } from \"./b\";\nexport interface A { x: number }\nexport const v: B = null!;\n");
+  EXPECT_EQ(formatDiagnosticsWithChains(*usedLater), std::vector<std::string>{ts9026});
+}
+
+TEST(Checker, IsolatedDeclarationsLeaveDefaultExportedClassExpressionsExtendsUnreported) {
+  // tsgo reports no inference fallback for an extends expression of a class expression written as a default export.
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}, {"isolatedDeclarations", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare function base(): new () => {};\n"
+                               "export default (class extends base() {});\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
+}
+
 TEST(Checker, CollectsDeclarationDiagnosticsOfCommonJSModules) {
   TestConfiguration cfg = {{"strict", "true"},      {"target", "es2022"},   {"allowJs", "true"}, {"checkJs", "true"},
                            {"declaration", "true"}, {"module", "commonjs"}, {"outDir", "/out"}};
