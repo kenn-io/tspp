@@ -1191,8 +1191,17 @@ struct TypePrinter {
     if (isThisTypeParameter(ty)) {
       return {"this", PrintedKind::Atomic};
     }
-    if (!inTypeAlias && ty->alias != nullptr &&
-        core::hasFlag(flags, TypeFormatFlags::UseAliasDefinedOutsideCurrentScope)) {
+    // Go: UseAliasDefinedOutsideCurrentScope, or the alias is accessible from the enclosing declaration (always, when
+    // there is none).
+    bool aliasUsable = false;
+    if (!inTypeAlias && ty->alias != nullptr) {
+      aliasUsable =
+          core::hasFlag(flags, TypeFormatFlags::UseAliasDefinedOutsideCurrentScope) || enclosingDeclaration == nullptr;
+      if (!aliasUsable) {
+        c->recordNotPorted("typeToString:isTypeSymbolAccessible");
+      }
+    }
+    if (aliasUsable) {
       ast::Symbol* sym = ty->alias->symbol;
       if (isReservedMemberName(sym->name()) && !core::hasFlag(sym->flags(), ast::SymbolFlags::Class)) {
         c->recordNotPorted("typeToString.reservedAliasName");

@@ -1265,7 +1265,14 @@ struct SpreadLinks {
 };
 
 struct VarianceLinks {
+  // Go distinguishes a nil slice (not computed) from an empty one (circular); computed marks the latter.
   std::span<VarianceFlags const> variances;
+  bool computed = false;
+};
+
+struct VarianceStackEntry {
+  ast::Symbol* symbol = nullptr;
+  std::span<Type* const> typeParameters;
 };
 
 struct MarkedAssignmentSymbolLinks {

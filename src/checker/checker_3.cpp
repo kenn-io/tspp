@@ -4061,12 +4061,20 @@ std::span<Signature* const> Checker::getSignaturesOfStructuredType(Type* t, Sign
   return kind == SignatureKind::Call ? resolved->callSignatures() : resolved->constructSignatures();
 }
 
-Signature* Checker::getSingleCallSignature(Type* t) {
+Signature* Checker::getSingleCallSignature(Type* t) { return getSingleSignature(t, SignatureKind::Call, false); }
+
+Signature* Checker::getSingleSignature(Type* t, SignatureKind kind, bool allowMembers) {
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
     StructuredType* resolved = resolveStructuredTypeMembers(t);
-    if (!resolved->hasProperties() && resolved->getIndexInfos().empty() && resolved->callSignatures().size() == 1 &&
-        resolved->constructSignatures().empty()) {
-      return resolved->callSignatures()[0];
+    if (allowMembers || (!resolved->hasProperties() && resolved->getIndexInfos().empty())) {
+      if (kind == SignatureKind::Call && resolved->callSignatures().size() == 1 &&
+          resolved->constructSignatures().empty()) {
+        return resolved->callSignatures()[0];
+      }
+      if (kind == SignatureKind::Construct && resolved->constructSignatures().size() == 1 &&
+          resolved->callSignatures().empty()) {
+        return resolved->constructSignatures()[0];
+      }
     }
   }
   return nullptr;
@@ -5321,6 +5329,18 @@ Type* Checker::getElementTypeOfArrayType(Type* t) {
   return nullptr;
 }
 
+bool Checker::isEmptyArrayLiteralType(Type* t) {
+  Type* elementType = getElementTypeOfArrayType(t);
+  return elementType != nullptr && isEmptyLiteralType(elementType);
+}
+
+bool Checker::isEmptyLiteralType(Type* t) {
+  if (strictNullChecks_) {
+    return t == implicitNeverType_;
+  }
+  return t == undefinedWideningType_;
+}
+
 ast::DiagnosticPtr Checker::elaborateNeverIntersection(ast::DiagnosticPtr chain, ast::Node* /*node*/, Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Intersection) &&
       core::hasFlag(t->objectFlags, ObjectFlags::IsNeverIntersection)) {
@@ -5621,6 +5641,14 @@ Type* Checker::getGlobalBigIntType() {
     globalBigIntType_ = getGlobalType("BigInt", 0, false);
   }
   return globalBigIntType_;
+}
+
+ast::Symbol* Checker::getGlobalESSymbolConstructorSymbolOrNil() {
+  if (!globalESSymbolConstructorSymbolResolved_) {
+    globalESSymbolConstructorSymbol_ = getGlobalSymbol("Symbol", ast::SymbolFlags::Value, nullptr);
+    globalESSymbolConstructorSymbolResolved_ = true;
+  }
+  return globalESSymbolConstructorSymbol_;
 }
 
 Type* Checker::getGlobalESSymbolType() {

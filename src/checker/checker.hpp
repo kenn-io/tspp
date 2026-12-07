@@ -577,6 +577,7 @@ class Checker {
                                     bool reportError);
   bool checkPropertyAccessibilityAtLocation(ast::Node* location, bool isSuper, bool writing, Type* containingType,
                                             ast::Symbol* prop, ast::Node* errorNode);
+  Type* getConstraintOfType(Type* t);
   Type* getConstraintOfTypeParameter(Type* typeParameter);
   bool hasNonCircularBaseConstraint(Type* t);
   Type* getConstraintFromTypeParameter(Type* t);
@@ -787,6 +788,7 @@ class Checker {
   void checkExpressionStatement(ast::Node* node);
   Type* getTypeOfExpression(ast::Node* node);
   Type* getQuickTypeOfExpression(ast::Node* node);
+  Type* getReturnTypeOfSingleNonGenericSignature(Type* funcType, SignatureKind kind);
   Type* checkNonNullExpression(ast::Node* node);
   Type* checkNonNullType(Type* t, ast::Node* node);
   Type* checkNonNullTypeWithReporter(Type* t, ast::Node* node, void (Checker::*reportError)(ast::Node*, TypeFacts));
@@ -807,6 +809,7 @@ class Checker {
   Type* checkIndexedAccess(ast::Node* node, CheckMode checkMode);
   Type* checkElementAccessExpression(ast::Node* node, Type* exprType, CheckMode checkMode);
   Type* checkCallExpression(ast::Node* node, CheckMode checkMode);
+  bool isSymbolOrSymbolForCall(ast::Node* node);
   Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Signature* resolveSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Signature* resolveCallExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
@@ -1134,6 +1137,7 @@ class Checker {
   std::span<Signature* const> getSignaturesOfType(Type* t, SignatureKind kind);
   std::span<Signature* const> getSignaturesOfStructuredType(Type* t, SignatureKind kind);
   Signature* getSingleCallSignature(Type* t);
+  Signature* getSingleSignature(Type* t, SignatureKind kind, bool allowMembers);
   std::span<IndexInfo* const> getIndexInfosOfType(Type* t);
   std::span<IndexInfo* const> getIndexInfosOfStructuredType(Type* t);
   IndexInfo* getIndexInfoOfType(Type* t, Type* keyType);
@@ -1191,6 +1195,7 @@ class Checker {
   Type* getReducedTypeWorker(Type* t);
   Type* getReducedApparentType(Type* t);
   Type* getGlobalBigIntType();
+  ast::Symbol* getGlobalESSymbolConstructorSymbolOrNil();
   Type* getGlobalESSymbolType();
   bool typeHasCallOrConstructSignatures(Type* t);
   Type* getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, bool includeNonPublic);
@@ -1491,6 +1496,8 @@ class Checker {
   bool isWeakType(Type* t);
   bool hasCommonProperties(Type* source, Type* target, bool isComparingJsxAttributes);
   bool isKnownProperty(Type* targetType, std::string_view name, bool isComparingJsxAttributes);
+  bool isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth);
+  bool hasMatchingRecursionIdentity(Type* t, RecursionId identity);
   RecursionId getRecursionIdentity(Type* t);
   Type* getRecursionIdentityTarget(Type* t);
   RecursionId getRecursionIdentityFromTarget(Type* t);
@@ -1507,7 +1514,13 @@ class Checker {
   ast::Symbol* getUnmatchedPropertiesWorker(Type* source, Type* target, bool requireOptionalProperties,
                                             bool matchDiscriminantProperties, std::vector<ast::Symbol*>* propsOut);
   bool isObjectTypeWithInferableIndex(Type* t);
+  std::span<VarianceFlags const> getVariances(Type* t);
+  std::span<VarianceFlags const> getVariancesWorker(ast::Symbol* symbol, std::span<Type* const> typeParameters);
+  int getVarianceStackIndex(ast::Symbol* symbol);
+  Type* createMarkerType(ast::Symbol* symbol, Type* source, Type* target);
+  bool isMarkerType(Type* t);
   ast::ModifierFlags getTypeParameterModifiers(Type* tp);
+  bool hasCovariantVoidArgument(std::span<Type* const> typeArguments, std::span<VarianceFlags const> variances);
   bool isSignatureAssignableTo(Signature* source, Signature* target, bool ignoreReturnTypes);
   Ternary compareSignaturesRelated(Signature* source, Signature* target, SignatureCheckMode checkMode,
                                    bool reportErrors, const ErrorReporter& errorReporter,
@@ -1525,6 +1538,19 @@ class Checker {
   Type* getThisTypeOfSignature(Signature* signature);
   std::string getParameterNameAtPosition(Signature* signature, int32_t pos);
   bool isResolvingReturnTypeOfSignature(Signature* signature);
+  Type* getEffectiveConstraintOfIntersection(std::span<Type* const> types, bool targetIsUnion);
+  std::pair<CacheHashKey, bool> getRelationKey(Type* source, Type* target, IntersectionState intersectionState,
+                                               bool isIdentity, bool ignoreConstraints);
+  bool writeGenericTypeReferences(KeyBuilder& b, Type* source, Type* target, bool ignoreConstraints);
+  bool isTypeReferenceWithGenericArguments(Type* t);
+  bool isEmptyArrayLiteralType(Type* t);
+  bool isEmptyLiteralType(Type* t);
+  bool isReadonlyArrayType(Type* t) const {
+    return core::hasFlag(t->objectFlags, ObjectFlags::Reference) && t->target() == globalReadonlyArrayType_;
+  }
+  bool isArrayOrTupleType(Type* t) const { return isArrayType(t) || isTupleType(t); }
+  Type* reportUnreliableWorker(Type* t);
+  Type* reportUnmeasurableWorker(Type* t);
   Ternary compareTypesIdentical(Type* s, Type* t);
   Ternary compareTypesAssignable(Type* s, Type* t, bool reportErrors);
   bool containsMissingType(Type* t);
@@ -1661,6 +1687,7 @@ class Checker {
   core::LinkStore<ast::Node*, EnumMemberLinks> enumMemberLinks_;
   core::LinkStore<ast::Node*, AssertionLinks> assertionLinks_;
   core::LinkStore<ast::SourceFile*, SourceFileLinks> sourceFileLinks_;
+  core::LinkStore<ast::Symbol*, VarianceLinks> varianceLinks_;
 
   // Relations
   Relation identityRelation_;
@@ -1693,6 +1720,10 @@ class Checker {
   ankerl::unordered_dense::map<CachedTypeKey, Type*, CachedTypeKeyHash> cachedTypes_;
   ankerl::unordered_dense::map<std::string, ast::Symbol*> unresolvedSymbols_;
   ankerl::unordered_dense::map<ast::Node*, Type*> flowTypeCache_;
+  std::vector<VarianceStackEntry> varianceStack_;
+  ankerl::unordered_dense::set<Type*> markerTypes_;
+  TypeMapper* reportUnreliableMapper_ = nullptr;
+  TypeMapper* reportUnmeasurableMapper_ = nullptr;
   ankerl::unordered_dense::map<ast::FlowNode*, bool> flowNodeReachable_;
   ankerl::unordered_dense::map<ast::FlowNode*, bool> flowNodePostSuper_;
   ast::FlowNode* lastFlowNode_ = nullptr;
@@ -1789,6 +1820,8 @@ class Checker {
   Type* globalNumberType_ = nullptr;
   Type* globalBooleanType_ = nullptr;
   Type* globalBigIntType_ = nullptr;
+  ast::Symbol* globalESSymbolConstructorSymbol_ = nullptr;
+  bool globalESSymbolConstructorSymbolResolved_ = false;
   Type* globalESSymbolType_ = nullptr;
   Type* globalRegExpType_ = nullptr;
   Type* globalThisType_ = nullptr;

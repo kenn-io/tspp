@@ -161,7 +161,8 @@ Checker::Checker(CheckerHost& program)
       exportTypeLinks_(arena_),
       enumMemberLinks_(arena_),
       assertionLinks_(arena_),
-      sourceFileLinks_(arena_) {
+      sourceFileLinks_(arena_),
+      varianceLinks_(arena_) {
   evaluator_ =
       evaluator::newEvaluator([this](ast::Node* expr, ast::Node* location) { return evaluateEntity(expr, location); },
                               ast::OuterExpressionKinds::None);
@@ -283,6 +284,8 @@ Checker::Checker(CheckerHost& program)
   circularConstraintType_ = newAnonymousType(nullptr, nullptr, {}, {}, {});
   resolvingDefaultType_ = newAnonymousType(nullptr, nullptr, {}, {}, {});
 
+  reportUnreliableMapper_ = newFunctionTypeMapper(arena_, &Checker::reportUnreliableWorker);
+  reportUnmeasurableMapper_ = newFunctionTypeMapper(arena_, &Checker::reportUnmeasurableWorker);
   markerSuperType_ = newTypeParameter(nullptr);
   markerSubType_ = newTypeParameter(nullptr);
   markerSubType_->asTypeParameter()->constraint = markerSuperType_;
@@ -369,6 +372,20 @@ void Checker::setSignatureResolvedTypePredicate(Signature* s, TypePredicate* pre
   if (predicate != nullptr || s->extra != nullptr) {
     ensureSignatureExtra(s)->resolvedTypePredicate = predicate;
   }
+}
+
+Type* Checker::reportUnreliableWorker(Type* t) {
+  if (t == markerSuperType_ || t == markerSubType_ || t == markerOtherType_) {
+    reliabilityFlags_ |= RelationComparisonResult::ReportsUnreliable;
+  }
+  return t;
+}
+
+Type* Checker::reportUnmeasurableWorker(Type* t) {
+  if (t == markerSuperType_ || t == markerSubType_ || t == markerOtherType_) {
+    reliabilityFlags_ |= RelationComparisonResult::ReportsUnmeasurable;
+  }
+  return t;
 }
 
 Type* Checker::getGlobalType(std::string_view name, size_t arity, bool reportErrors) {

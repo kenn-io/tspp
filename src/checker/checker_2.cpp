@@ -519,11 +519,41 @@ Type* Checker::getTypeOfExpression(ast::Node* node) {
 
 Type* Checker::getQuickTypeOfExpression(ast::Node* node) {
   ast::Node* expr = ast::skipParentheses(node);
+  if (ast::isAwaitExpression(expr)) {
+    Type* t = getQuickTypeOfExpression(expr->expression());
+    if (t != nullptr) {
+      recordNotPorted("getAwaitedType");
+    }
+    return nullptr;
+  }
+  // Optimize for the common case of a call to a function with a single non-generic call
+  // signature where we can just fetch the return type without checking the arguments.
+  if (ast::isCallExpression(expr) && expr->expression()->kind != ast::Kind::SuperKeyword &&
+      !ast::isRequireCall(expr, true /*requireStringLiteralLikeArgument*/) && !isSymbolOrSymbolForCall(expr) &&
+      !ast::isImportCall(expr)) {
+    if (isCallChain(expr)) {
+      recordNotPorted("getReturnTypeOfSingleNonGenericSignatureOfCallChain");
+      return nullptr;
+    }
+    return getReturnTypeOfSingleNonGenericSignature(checkNonNullExpression(expr->expression()), SignatureKind::Call);
+  }
+  if (ast::isNewExpression(expr)) {
+    return getReturnTypeOfSingleNonGenericSignature(checkNonNullExpression(expr->expression()),
+                                                    SignatureKind::Construct);
+  }
   if (ast::isAssertionExpression(expr) && !ast::isConstTypeReference(expr->type())) {
     return getTypeFromTypeNode(expr->type());
   }
   if (ast::isLiteralExpression(node) || ast::isBooleanLiteral(node)) {
     return checkExpression(node);
+  }
+  return nullptr;
+}
+
+Type* Checker::getReturnTypeOfSingleNonGenericSignature(Type* funcType, SignatureKind kind) {
+  Signature* signature = getSingleSignature(funcType, kind, true /*allowMembers*/);
+  if (signature != nullptr && signature->typeParameters().empty()) {
+    return getReturnTypeOfSignature(signature);
   }
   return nullptr;
 }
@@ -1098,6 +1128,26 @@ Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {
     }
   }
   return returnType;
+}
+
+bool Checker::isSymbolOrSymbolForCall(ast::Node* node) {
+  if (!ast::isCallExpression(node)) {
+    return false;
+  }
+  ast::Node* left = node->expression();
+  if (ast::isPropertyAccessExpression(left) && left->name()->text() == "for") {
+    left = left->expression();
+  }
+  if (!ast::isIdentifier(left) || left->text() != "Symbol") {
+    return false;
+  }
+  // make sure `Symbol` is the global symbol
+  ast::Symbol* globalESSymbol = getGlobalESSymbolConstructorSymbolOrNil();
+  if (globalESSymbol == nullptr) {
+    return false;
+  }
+  return globalESSymbol ==
+         resolveName(left, "Symbol", ast::SymbolFlags::Value, nullptr /*nameNotFoundMessage*/, false /*isUse*/, false);
 }
 
 Signature* Checker::getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
@@ -2506,6 +2556,17 @@ bool Checker::checkPropertyAccessibilityAtLocation(ast::Node* location, bool isS
     return false;
   }
   return true;
+}
+
+Type* Checker::getConstraintOfType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+    return getConstraintOfTypeParameter(t);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess | TypeFlags::Conditional)) {
+    recordNotPorted("getConstraintOfType");
+    return nullptr;
+  }
+  return getBaseConstraintOfType(t);
 }
 
 Type* Checker::getConstraintOfTypeParameter(Type* typeParameter) {
