@@ -887,7 +887,8 @@ bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclarat
       if (ast::Node* name = ast::getNameOfDeclaration(d); name != nullptr && ast::isComputedPropertyName(name)) {
         return false;
       }
-      if (ast::Node* typeNode = d->type(); typeNode != nullptr) {
+      // An accessor's annotation is its getter's return type or its setter's parameter type.
+      if (ast::Node* typeNode = ast::isAccessor(d) ? getAnnotatedAccessorTypeNode(d) : d->type(); typeNode != nullptr) {
         // An instantiated member's annotation may no longer describe its type (see functionSyntaxSerializesSilently).
         if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated | ast::CheckFlags::Mapped)
                 ? typeSyntaxNamesAnything(d)
@@ -912,6 +913,11 @@ bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclarat
       }
     }
     if (!typeSerializesSilently(getTypeOfSymbol(prop), enclosingDeclaration, visited)) {
+      return false;
+    }
+    // A setter whose type differs from its getter's is written separately.
+    if (Type* writeType = getWriteTypeOfSymbol(prop);
+        writeType != getTypeOfSymbol(prop) && !typeSerializesSilently(writeType, enclosingDeclaration, visited)) {
       return false;
     }
   }

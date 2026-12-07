@@ -2750,5 +2750,20 @@ TEST(Checker, DeclarationEmitPaintsAssertionTypesOfUnchangedInstantiatedMembers)
                 "/.src/a.ts:4025:Exported variable 'internal' has or is using private name 'hidden'."}));
 }
 
+TEST(Checker, DeclarationEmitPaintsSetterParameterTypes) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "{ var hidden = \"\"; }\n"
+                               "let internal: typeof hidden = \"\";\n"
+                               "const obj = { get p(): number { return 1; }, set p(v: typeof internal) {} };\n"
+                               "export let value = obj;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:4025:Exported variable 'internal' has or is using private name 'hidden'."}));
+}
+
 }  // namespace
 }  // namespace tspp::checker
