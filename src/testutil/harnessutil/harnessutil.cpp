@@ -1,6 +1,7 @@
 #include "testutil/harnessutil/harnessutil.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
@@ -705,20 +706,34 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
                     std::back_inserter(diagnostics));
   if (result->harnessOptions.captureSuggestions) {
     std::ranges::move(result->program->getSuggestionDiagnostics(nullptr), std::back_inserter(diagnostics));
+    // tsgo suggests against uses of @deprecated declarations; tspp does not report those suggestions yet.
+    if (std::ranges::any_of(result->program->getSourceFiles(), [&](ast::SourceFile* f) {
+          return !result->program->isSourceFileDefaultLibrary(f->parseOptions.pathKey) &&
+                 f->text.find("@deprecated") != std::string_view::npos;
+        })) {
+      result->unported.emplace_back("suggestions:deprecated");
+    }
+  }
+  if (core::getEmitDeclarations(*config->compilerOptions())) {
+    // Go's baseline comes from a program that emits before it is checked. Declaration emit resolves the types it
+    // serializes first, so an error that depends on resolution order (a circularity, an excessively deep
+    // instantiation) can land on another node. tspp checks first and builds no type nodes, so it records those
+    // unported.
+    constexpr std::array<int32_t, 14> orderDependentCodes = {2313, 2456, 2502, 2506, 2577, 2589, 2615,
+                                                             2716, 2751, 4109, 4110, 7022, 7023, 7024};
+    if (config->compilerOptions()->noEmit != core::Tristate::True &&
+        std::ranges::any_of(diagnostics, [&](const ast::DiagnosticPtr& d) {
+          return std::ranges::find(orderDependentCodes, d->code()) != orderDependentCodes.end();
+        })) {
+      result->unported.emplace_back("declarations:emitBeforeCheck");
+    }
+    std::ranges::move(result->program->getDeclarationDiagnostics(nullptr), std::back_inserter(diagnostics));
   }
   for (std::string_view fn : result->program->checkerUnportedFunctions()) {
     result->unported.emplace_back(fn);
   }
   if (result->harnessOptions.checkOrder == "typesfirst" || result->harnessOptions.checkOrder == "editorfirst") {
     result->unported.emplace_back("checkOrder:" + result->harnessOptions.checkOrder);
-  }
-  if (core::getEmitDeclarations(*config->compilerOptions())) {
-    bool hasDeclarationEmitTarget = std::ranges::any_of(result->program->getSourceFiles(), [](ast::SourceFile* f) {
-      return !f->isDeclarationFile && !ast::isJsonSourceFile(f);
-    });
-    if (hasDeclarationEmitTarget) {
-      result->unported.emplace_back("getDeclarationDiagnostics");
-    }
   }
   result->diagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(diagnostics));
   result->options = config->compilerOptions();

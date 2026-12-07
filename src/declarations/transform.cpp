@@ -1,0 +1,1017 @@
+// Port of tsc/internal/transformers/declarations/transform.go, tracker.go and util.go: the declaration transformer's
+// walk and the diagnostics it reports. See transform.hpp.
+
+#include "declarations/transform.hpp"
+
+#include <algorithm>
+#include <functional>
+#include <string>
+
+#include "ast/casts.gen.hpp"
+#include "ast/utilities.hpp"
+#include "checker/checker.hpp"
+#include "diagnostics/messages.gen.hpp"
+#include "scanner/utilities.hpp"
+
+namespace tspp::declarations {
+
+namespace {
+
+// util.go
+
+bool canHaveLiteralInitializer(checker::EmitResolver& resolver, ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::PropertyDeclaration:
+    case ast::Kind::PropertySignature:
+      return resolver.getEffectiveDeclarationFlags(node, ast::ModifierFlags::Private) == ast::ModifierFlags::None;
+    case ast::Kind::Parameter:
+    case ast::Kind::VariableDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool canProduceDiagnostics(ast::Node* node) {
+  return ast::isVariableDeclaration(node) || ast::isPropertyDeclaration(node) ||
+         ast::isPropertySignatureDeclaration(node) || ast::isBindingElement(node) ||
+         ast::isSetAccessorDeclaration(node) || ast::isGetAccessorDeclaration(node) ||
+         ast::isConstructSignatureDeclaration(node) || ast::isCallSignatureDeclaration(node) ||
+         ast::isMethodDeclaration(node) || ast::isMethodSignatureDeclaration(node) ||
+         ast::isFunctionDeclaration(node) || ast::isParameterDeclaration(node) ||
+         ast::isTypeParameterDeclaration(node) || ast::isExpressionWithTypeArguments(node) ||
+         (ast::isTypeReferenceNode(node) && ast::isHeritageClause(node->parent) &&
+          !ast::isClassExpression(node->parent->parent)) ||
+         ast::isImportEqualsDeclaration(node) || ast::isTypeAliasDeclaration(node) ||
+         ast::isJSTypeAliasDeclaration(node) || ast::isConstructorDeclaration(node) ||
+         ast::isIndexSignatureDeclaration(node) || ast::isPropertyAccessExpression(node) ||
+         ast::isElementAccessExpression(node) || ast::isBinaryExpression(node) || ast::isCallExpression(node);
+}
+
+bool getBindingNameVisible(checker::EmitResolver& resolver, ast::Node* elem) {
+  if (ast::isOmittedExpression(elem)) {
+    return false;
+  }
+  if (elem->name() == nullptr) {
+    return false;
+  }
+  if (ast::isBindingPattern(elem->name())) {
+    return std::ranges::any_of(elem->name()->elements(),
+                               [&](ast::Node* e) { return getBindingNameVisible(resolver, e); });
+  }
+  return resolver.isDeclarationVisible(elem);
+}
+
+bool isDeclarationAndNotVisible(checker::EmitResolver& resolver, ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::FunctionDeclaration:
+    case ast::Kind::ModuleDeclaration:
+    case ast::Kind::InterfaceDeclaration:
+    case ast::Kind::ClassDeclaration:
+    case ast::Kind::TypeAliasDeclaration:
+    case ast::Kind::JSTypeAliasDeclaration:
+    case ast::Kind::EnumDeclaration:
+      return !resolver.isDeclarationVisible(node);
+    case ast::Kind::VariableDeclaration:
+      return !getBindingNameVisible(resolver, node);
+    case ast::Kind::ImportEqualsDeclaration:
+    case ast::Kind::ImportDeclaration:
+    case ast::Kind::JSImportDeclaration:
+    case ast::Kind::ExportDeclaration:
+    case ast::Kind::ExportAssignment:
+      return false;
+    case ast::Kind::ClassStaticBlockDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isEnclosingDeclaration(ast::Node* node) {
+  return ast::isSourceFile(node) || ast::isTypeAliasDeclaration(node) || ast::isJSTypeAliasDeclaration(node) ||
+         ast::isModuleDeclaration(node) || ast::isClassDeclaration(node) || ast::isInterfaceDeclaration(node) ||
+         ast::isFunctionLike(node) || ast::isIndexSignatureDeclaration(node) || ast::isMappedTypeNode(node) ||
+         ast::isVariableDeclaration(node);
+}
+
+ast::Node* unwrapParenthesizedExpression(ast::Node* o) {
+  while (o->kind == ast::Kind::ParenthesizedExpression) {
+    o = o->expression();
+  }
+  return o;
+}
+
+bool isPrivateMethodTypeParameter(checker::EmitResolver& resolver, ast::Node* node) {
+  return node->parent->kind == ast::Kind::MethodDeclaration &&
+         resolver.getEffectiveDeclarationFlags(node->parent, ast::ModifierFlags::Private) != ast::ModifierFlags::None;
+}
+
+// Go ast.IsDeclaration.
+bool isDeclaration(ast::Node* node) {
+  if (node->kind == ast::Kind::TypeParameter) {
+    return node->parent != nullptr;
+  }
+  return ast::isDeclarationNode(node);
+}
+
+// Go ast.IsPrimitiveLiteralValue.
+bool isPrimitiveLiteralValue(ast::Node* node, bool includeBigInt) {
+  switch (node->kind) {
+    case ast::Kind::TrueKeyword:
+    case ast::Kind::FalseKeyword:
+    case ast::Kind::NumericLiteral:
+    case ast::Kind::StringLiteral:
+    case ast::Kind::NoSubstitutionTemplateLiteral:
+      return true;
+    case ast::Kind::BigIntLiteral:
+      return includeBigInt;
+    case ast::Kind::PrefixUnaryExpression: {
+      auto* unary = node->asPrefixUnaryExpression();
+      if (unary->operator_ == ast::Kind::MinusToken) {
+        return ast::isNumericLiteral(unary->operand) || (includeBigInt && ast::isBigIntLiteral(unary->operand));
+      }
+      if (unary->operator_ == ast::Kind::PlusToken) {
+        return ast::isNumericLiteral(unary->operand);
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+}  // namespace
+
+std::vector<ast::DiagnosticPtr> getDeclarationDiagnostics(checker::EmitResolver& resolver,
+                                                          const core::CompilerOptions& options, ast::SourceFile* file) {
+  DeclarationTransformer transform(resolver, options);
+  transform.transformSourceFile(file);
+  return std::move(transform.getDiagnostics());
+}
+
+DeclarationTransformer::DeclarationTransformer(checker::EmitResolver& resolver, const core::CompilerOptions& options)
+    : resolver_(&resolver), options_(&options) {}
+
+// tracker.go
+
+bool DeclarationTransformer::handleSymbolAccessibilityError(
+    const printer::SymbolAccessibilityResult& symbolAccessibilityResult) {
+  if (symbolAccessibilityResult.accessibility == printer::SymbolAccessibility::Accessible) {
+    // Add aliases back onto the possible imports list if they're not there so we can try them again with updated
+    // visibility info
+    for (ast::Node* ref : symbolAccessibilityResult.aliasesToMakeVisible) {
+      if (std::ranges::find(lateMarkedStatements_, ref) == lateMarkedStatements_.end()) {
+        lateMarkedStatements_.push_back(ref);
+      }
+    }
+    // The checker should issue errors on unresolvable names, skip the declaration emit error for using a
+    // private/unreachable name for those
+  } else if (symbolAccessibilityResult.accessibility != printer::SymbolAccessibility::NotResolved) {
+    // Report error
+    std::optional<SymbolAccessibilityDiagnostic> errorInfo =
+        diagnosticContext_.getDiagnostic(symbolAccessibilityResult);
+    if (errorInfo.has_value()) {
+      ast::Node* diagNode =
+          symbolAccessibilityResult.errorNode != nullptr ? symbolAccessibilityResult.errorNode : errorInfo->errorNode;
+      if (errorInfo->typeName != nullptr) {
+        addDiagnostic(checker::newDiagnosticForNode(
+            diagNode, *errorInfo->diagnosticMessage,
+            {scanner::getTextOfNode(errorInfo->typeName), symbolAccessibilityResult.errorSymbolName,
+             symbolAccessibilityResult.errorModuleName}));
+      } else {
+        addDiagnostic(checker::newDiagnosticForNode(
+            diagNode, *errorInfo->diagnosticMessage,
+            {symbolAccessibilityResult.errorSymbolName, symbolAccessibilityResult.errorModuleName}));
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+// transform.go
+
+bool DeclarationTransformer::shouldStripInternal(ast::Node* node) {
+  if (options_->stripInternal == core::Tristate::True && node != nullptr) {
+    resolver_->recordNotPorted("declarations:stripInternal");
+  }
+  return false;
+}
+
+bool DeclarationTransformer::visit(ast::Node* node) {
+  if (node == nullptr) {
+    return false;
+  }
+  switch (node->kind) {
+    case ast::Kind::SourceFile:
+      return visitSourceFile(node->asSourceFile());
+    // statements we keep but do something to
+    case ast::Kind::FunctionDeclaration:
+    case ast::Kind::ModuleDeclaration:
+    case ast::Kind::ImportEqualsDeclaration:
+    case ast::Kind::InterfaceDeclaration:
+    case ast::Kind::ClassDeclaration:
+    case ast::Kind::JSTypeAliasDeclaration:
+    case ast::Kind::TypeAliasDeclaration:
+    case ast::Kind::EnumDeclaration:
+    case ast::Kind::VariableStatement:
+    case ast::Kind::ImportDeclaration:
+    case ast::Kind::JSImportDeclaration:
+    case ast::Kind::ExportDeclaration:
+    case ast::Kind::ExportAssignment:
+      return visitDeclarationStatements(node);
+    // statements we elide
+    case ast::Kind::BreakStatement:
+    case ast::Kind::ContinueStatement:
+    case ast::Kind::DebuggerStatement:
+    case ast::Kind::DoStatement:
+    case ast::Kind::EmptyStatement:
+    case ast::Kind::ForInStatement:
+    case ast::Kind::ForOfStatement:
+    case ast::Kind::ForStatement:
+    case ast::Kind::IfStatement:
+    case ast::Kind::LabeledStatement:
+    case ast::Kind::ReturnStatement:
+    case ast::Kind::SwitchStatement:
+    case ast::Kind::ThrowStatement:
+    case ast::Kind::TryStatement:
+    case ast::Kind::WhileStatement:
+    case ast::Kind::WithStatement:
+    case ast::Kind::NotEmittedStatement:
+    case ast::Kind::Block:
+    case ast::Kind::MissingDeclaration:
+    case ast::Kind::ExpressionStatement:
+      return false;
+    // parts of things, things we just visit children of
+    default:
+      return visitDeclarationSubtree(node);
+  }
+}
+
+void DeclarationTransformer::visitNodes(std::span<ast::Node* const> nodes) {
+  for (ast::Node* n : nodes) {
+    visit(n);
+  }
+}
+
+void DeclarationTransformer::visitEachChild(ast::Node* node) {
+  node->forEachChild([this](ast::Node* child) {
+    visit(child);
+    return false;
+  });
+}
+
+void DeclarationTransformer::transformSourceFile(ast::SourceFile* file) {
+  if (file->isDeclarationFile) {
+    return;
+  }
+  if (options_->isolatedDeclarations == core::Tristate::True) {
+    resolver_->recordNotPorted("declarations:isolatedDeclarations");
+    return;
+  }
+  if (ast::isInJSFile(file)) {
+    resolver_->recordNotPorted("declarations:javascript");
+    return;
+  }
+  visit(file);
+}
+
+bool DeclarationTransformer::visitSourceFile(ast::SourceFile* node) {
+  if (node->isDeclarationFile) {
+    return true;
+  }
+  needsDeclare_ = true;
+  enclosingDeclaration_ = node;
+  diagnosticContext_ = SymbolAccessibilityDiagnosticContext{};
+  suppressNewDiagnosticContexts_ = false;
+  lateMarkedStatements_.clear();
+  lateStatementReplacementMap_.clear();
+  currentSourceFile_ = node;
+  resolver_->precalculateDeclarationEmitVisibility(node);
+  transformSourceFileStatements(node);
+  currentSourceFile_ = nullptr;
+  return true;
+}
+
+void DeclarationTransformer::transformSourceFileStatements(ast::SourceFile* node) {
+  // Go collects expando members first; property assignments to a function declare its members, which Go serializes.
+  bool hasExpando = false;
+  std::function<bool(ast::Node*)> findExpando = [&](ast::Node* n) -> bool {
+    if (ast::isBinaryExpression(n) && ast::getAssignmentDeclarationKind(n) == ast::JSDeclarationKind::Property &&
+        ast::nodeSymbol(n) != nullptr && core::hasFlag(ast::nodeSymbol(n)->flags(), ast::SymbolFlags::Assignment)) {
+      hasExpando = true;
+      return true;
+    }
+    return n->forEachChild(findExpando);
+  };
+  node->forEachChild(findExpando);
+  if (hasExpando) {
+    resolver_->recordNotPorted("declarations:expando");
+    return;
+  }
+  visitNodes(node->statements->nodes);
+  transformAndReplaceLatePaintedStatements();
+}
+
+void DeclarationTransformer::transformAndReplaceLatePaintedStatements() {
+  // This is a `while` loop because `handleSymbolAccessibilityError` can see additional import aliases marked as
+  // visible during error handling which must now be included in the output and themselves checked for errors.
+  while (!lateMarkedStatements_.empty()) {
+    ast::Node* next = lateMarkedStatements_.front();
+    lateMarkedStatements_.erase(lateMarkedStatements_.begin());
+    bool saveNeedsDeclare = needsDeclare_;
+    needsDeclare_ = next->parent != nullptr && ast::isSourceFile(next->parent);
+    bool result = transformTopLevelDeclaration(next);
+    needsDeclare_ = saveNeedsDeclare;
+    lateStatementReplacementMap_[next] = result;
+  }
+}
+
+DeclarationTransformer::SavedDiagnosticContext DeclarationTransformer::setupDiagnosticContext(
+    ast::Node* input, bool& canProduceDiagnostic) {
+  canProduceDiagnostic = canProduceDiagnostics(input);
+  SavedDiagnosticContext saved{diagnosticContext_, errorNameNode_, suppressNewDiagnosticContexts_};
+  bool shouldEnterSuppressNewDiagnosticsContextContext =
+      (input->kind == ast::Kind::TypeLiteral || input->kind == ast::Kind::MappedType) &&
+      !(input->parent->kind == ast::Kind::TypeAliasDeclaration ||
+        input->parent->kind == ast::Kind::JSTypeAliasDeclaration);
+  if (canProduceDiagnostic && !suppressNewDiagnosticContexts_) {
+    diagnosticContext_ = diagnosticContextForNode(input);
+  }
+  if (shouldEnterSuppressNewDiagnosticsContextContext) {
+    suppressNewDiagnosticContexts_ = true;
+  }
+  return saved;
+}
+
+void DeclarationTransformer::restoreDiagnosticContext(const SavedDiagnosticContext& saved) {
+  diagnosticContext_ = saved.diagnosticContext;
+  errorNameNode_ = saved.errorNameNode;
+  suppressNewDiagnosticContexts_ = saved.suppressNewDiagnosticContexts;
+}
+
+bool DeclarationTransformer::visitDeclarationSubtree(ast::Node* input) {
+  if (shouldStripInternal(input)) {
+    return false;
+  }
+  if (isDeclaration(input)) {
+    if (isDeclarationAndNotVisible(*resolver_, input)) {
+      return false;
+    }
+    if (ast::hasDynamicName(input)) {
+      if (!resolver_->isLateBound(input) || !ast::isEntityNameExpression(input->name()->expression())) {
+        return false;
+      }
+    }
+  }
+  // Elide implementation signatures from overload sets
+  if (ast::isFunctionLike(input) && resolver_->isImplementationOfOverload(input)) {
+    return false;
+  }
+  if (input->kind == ast::Kind::SemicolonClassElement) {
+    return false;
+  }
+  if (ast::isHeritageClause(input)) {
+    std::span<ast::Node* const> types = input->asHeritageClause()->types->nodes;
+    if (types.empty() || (types.size() == 1 && ast::nodeIsMissing(types[0]))) {
+      return false;
+    }
+  }
+  ast::Node* previousEnclosingDeclaration = enclosingDeclaration_;
+  if (isEnclosingDeclaration(input)) {
+    enclosingDeclaration_ = input;
+  }
+  bool canProduceDiagnostic = false;
+  SavedDiagnosticContext savedDiag = setupDiagnosticContext(input, canProduceDiagnostic);
+  bool result = true;
+  switch (input->kind) {
+    case ast::Kind::MappedType: {
+      auto* mapped = input->asMappedTypeNode();
+      visit(mapped->typeParameter);
+      visit(mapped->nameType);
+      visit(mapped->type);
+      break;
+    }
+    case ast::Kind::HeritageClause:
+      result = transformHeritageClause(input);
+      break;
+    case ast::Kind::MethodSignature:
+    case ast::Kind::MethodDeclaration:
+      result = transformMethodLike(input);
+      break;
+    case ast::Kind::ConstructSignature:
+      ensureTypeParams(input, input->typeParameterList());
+      updateParamList(input, input->parameterList());
+      ensureType(input, false);
+      break;
+    case ast::Kind::Constructor:
+      updateParamList(input, input->parameterList());
+      break;
+    case ast::Kind::GetAccessor:
+      if (ast::isPrivateIdentifier(input->name())) {
+        result = false;
+        break;
+      }
+      updateAccessorParamList(input, resolver_->getEffectiveDeclarationFlags(input, ast::ModifierFlags::Private) !=
+                                         ast::ModifierFlags::None);
+      ensureType(input, false);
+      break;
+    case ast::Kind::SetAccessor:
+      if (ast::isPrivateIdentifier(input->name())) {
+        result = false;
+        break;
+      }
+      updateAccessorParamList(input, resolver_->getEffectiveDeclarationFlags(input, ast::ModifierFlags::Private) !=
+                                         ast::ModifierFlags::None);
+      break;
+    case ast::Kind::PropertyDeclaration:
+    case ast::Kind::PropertySignature:
+      result = transformPropertyOrSignature(input);
+      break;
+    case ast::Kind::CallSignature:
+      ensureTypeParams(input, input->typeParameterList());
+      updateParamList(input, input->parameterList());
+      ensureType(input, false);
+      break;
+    case ast::Kind::IndexSignature:
+      visit(input->type());
+      updateParamList(input, input->parameterList());
+      break;
+    case ast::Kind::VariableDeclaration:
+      result = transformVariableDeclaration(input);
+      break;
+    case ast::Kind::TypeParameter:
+      if (isPrivateMethodTypeParameter(*resolver_, input) &&
+          (input->asTypeParameterDeclaration()->defaultType != nullptr ||
+           input->asTypeParameterDeclaration()->constraint != nullptr)) {
+        break;
+      }
+      visitEachChild(input);
+      break;
+    case ast::Kind::ExpressionWithTypeArguments:
+      if (ast::isEntityName(input->expression()) || ast::isEntityNameExpression(input->expression())) {
+        checkEntityNameVisibility(input->expression(), enclosingDeclaration_);
+      }
+      visitEachChild(input);
+      break;
+    case ast::Kind::TypeReference:
+      checkEntityNameVisibility(input->asTypeReferenceNode()->typeName, enclosingDeclaration_);
+      visitEachChild(input);
+      break;
+    case ast::Kind::ConditionalType:
+      result = transformConditionalTypeNode(input);
+      break;
+    case ast::Kind::FunctionType:
+    case ast::Kind::ConstructorType:
+      visitNodes(input->typeParameters());
+      updateParamList(input, input->parameterList());
+      visit(input->type());
+      break;
+    case ast::Kind::ImportType:
+      if (ast::isLiteralImportTypeNode(input)) {
+        visitNodes(input->typeArguments());
+      }
+      break;
+    case ast::Kind::TypeQuery:
+      checkEntityNameVisibility(input->asTypeQueryNode()->exprName, enclosingDeclaration_);
+      visitEachChild(input);
+      break;
+    case ast::Kind::QualifiedName:
+      if (input->asQualifiedName()->right->kind == ast::Kind::PrivateIdentifier) {
+        addDiagnostic(checker::newDiagnosticForNode(
+            input,
+            diagnostics::
+                Declaration_emit_elides_private_members_but_0_refers_to_a_private_member_Write_an_explicit_type_here,
+            {std::string(input->asQualifiedName()->right->text())}));
+      }
+      visitEachChild(input);
+      break;
+    case ast::Kind::JSDocTypeExpression:
+    case ast::Kind::JSDocTypeLiteral:
+    case ast::Kind::JSDocPropertyTag:
+    case ast::Kind::JSDocAllType:
+    case ast::Kind::JSDocNullableType:
+    case ast::Kind::JSDocNonNullableType:
+    case ast::Kind::JSDocOptionalType:
+    case ast::Kind::JSDocVariadicType:
+      resolver_->recordNotPorted("declarations:jsdocTypes");
+      break;
+    default:
+      visitEachChild(input);
+      break;
+  }
+  if (result && canProduceDiagnostic && ast::hasDynamicName(input)) {
+    checkName(input);
+  }
+  enclosingDeclaration_ = previousEnclosingDeclaration;
+  restoreDiagnosticContext(savedDiag);
+  return result;
+}
+
+void DeclarationTransformer::checkName(ast::Node* node) {
+  SymbolAccessibilityDiagnosticContext oldDiag = diagnosticContext_;
+  if (!suppressNewDiagnosticContexts_) {
+    diagnosticContext_ = diagnosticContextForNodeName(node);
+  }
+  errorNameNode_ = node->name();
+  ast::Node* entityName = node->name()->expression();
+  checkEntityNameVisibility(entityName, enclosingDeclaration_);
+  if (!suppressNewDiagnosticContexts_) {
+    diagnosticContext_ = oldDiag;
+  }
+  errorNameNode_ = nullptr;
+}
+
+bool DeclarationTransformer::transformHeritageClause(ast::Node* clause) {
+  auto* heritage = clause->asHeritageClause();
+  std::vector<ast::Node*> retainedClauses;
+  for (ast::Node* t : heritage->types->nodes) {
+    ast::Node* name = ast::getHeritageClauseElementName(t);
+    if (ast::isEntityName(name) || ast::isEntityNameExpression(name) ||
+        (heritage->token == ast::Kind::ExtendsKeyword && ast::isExpressionWithTypeArguments(t) &&
+         t->expression()->kind == ast::Kind::NullKeyword)) {
+      retainedClauses.push_back(t);
+    }
+  }
+  if (retainedClauses.empty()) {
+    return false;  // elide empty clause
+  }
+  visitNodes(retainedClauses);
+  return true;
+}
+
+bool DeclarationTransformer::transformConditionalTypeNode(ast::Node* input) {
+  auto* conditional = input->asConditionalTypeNode();
+  visit(conditional->checkType);
+  visit(conditional->extendsType);
+  ast::Node* oldEnclosingDecl = enclosingDeclaration_;
+  enclosingDeclaration_ = conditional->trueType;
+  visit(conditional->trueType);
+  enclosingDeclaration_ = oldEnclosingDecl;
+  visit(conditional->falseType);
+  return true;
+}
+
+bool DeclarationTransformer::transformVariableDeclaration(ast::Node* input) {
+  if (ast::isBindingPattern(input->name())) {
+    bool hasAnyBindingInitializers = false;
+    std::function<bool(ast::Node*)> anyInitializer = [&](ast::Node* pattern) {
+      for (ast::Node* elem : pattern->elements()) {
+        if (!ast::isBindingElement(elem)) {
+          continue;
+        }
+        if (elem->initializer() != nullptr ||
+            (elem->name() != nullptr && ast::isBindingPattern(elem->name()) && anyInitializer(elem->name()))) {
+          return true;
+        }
+      }
+      return false;
+    };
+    hasAnyBindingInitializers = anyInitializer(input->name());
+    if (hasAnyBindingInitializers) {
+      return recreateBindingElements(input->name()->elements());
+    }
+  }
+  // Variable declaration types also suppress new diagnostic contexts, provided the contexts wouldn't be made for
+  // binding pattern types
+  suppressNewDiagnosticContexts_ = true;
+  visitBindingName(input->name());
+  ensureType(input, false);
+  ensureNoInitializer(input);
+  return true;
+}
+
+bool DeclarationTransformer::recreateBindingElements(std::span<ast::Node* const> elements) {
+  bool any = false;
+  for (ast::Node* elem : elements) {
+    any = recreateBindingElement(elem) || any;
+  }
+  return any;
+}
+
+bool DeclarationTransformer::recreateBindingElement(ast::Node* e) {
+  if (e->name() == nullptr) {
+    return false;
+  }
+  if (!getBindingNameVisible(*resolver_, e)) {
+    return false;
+  }
+  if (ast::isBindingPattern(e->name())) {
+    return recreateBindingElements(e->name()->elements());
+  }
+  ensureType(e, false);
+  return true;
+}
+
+bool DeclarationTransformer::transformPropertyOrSignature(ast::Node* input) {
+  if (ast::isPrivateIdentifier(input->name())) {
+    return false;
+  }
+  ensureType(input, false);
+  ensureNoInitializer(input);
+  return true;
+}
+
+void DeclarationTransformer::updateAccessorParamList(ast::Node* input, bool isPrivate) {
+  bool hasThis = false;
+  if (!isPrivate) {
+    if (ast::Node* thisParam = ast::getThisParameter(input); thisParam != nullptr) {
+      ensureParameter(thisParam);
+      hasThis = true;
+    }
+  }
+  if (ast::isSetAccessorDeclaration(input) && !isPrivate) {
+    std::span<ast::Node* const> params = input->parameters();
+    if (hasThis && params.size() >= 2) {
+      ensureParameter(params[1]);
+    } else if (!hasThis && !params.empty()) {
+      ensureParameter(params[0]);
+    }
+  }
+}
+
+bool DeclarationTransformer::transformMethodLike(ast::Node* input) {
+  if (resolver_->getEffectiveDeclarationFlags(input, ast::ModifierFlags::Private) != ast::ModifierFlags::None) {
+    // Go omitPrivateMethodType: a private method becomes a property with no type.
+    ast::Symbol* symbol = ast::nodeSymbol(input);
+    return !(symbol != nullptr && !symbol->declarations().empty() && symbol->declarations()[0] != input);
+  }
+  if (ast::isPrivateIdentifier(input->name())) {
+    return false;
+  }
+  ensureTypeParams(input, input->typeParameterList());
+  updateParamList(input, input->parameterList());
+  ensureType(input, false);
+  return true;
+}
+
+bool DeclarationTransformer::visitDeclarationStatements(ast::Node* input) {
+  if (shouldStripInternal(input)) {
+    return false;
+  }
+  switch (input->kind) {
+    case ast::Kind::ExportDeclaration:
+      return true;
+    case ast::Kind::ExportAssignment:
+      return transformExportAssignment(input, input, input->expression(), input->asExportAssignment()->isExportEquals);
+    default: {
+      // Go stores the replacement and transforms again when the stored replacement is nil.
+      auto it = lateStatementReplacementMap_.find(input);
+      if (it == lateStatementReplacementMap_.end() || !it->second) {
+        lateStatementReplacementMap_[input] = transformTopLevelDeclaration(input);
+      }
+      return true;
+    }
+  }
+}
+
+bool DeclarationTransformer::transformExportAssignment(ast::Node* input, ast::Node* assignment, ast::Node* expression,
+                                                       bool /*isExportEquals*/) {
+  if (ast::isIdentifier(expression) && (ast::isSourceFile(input->parent) || ast::isModuleBlock(input->parent))) {
+    return true;
+  }
+  diagnosticContext_ = customDiagnosticContext(
+      [input](const printer::SymbolAccessibilityResult&) -> std::optional<SymbolAccessibilityDiagnostic> {
+        return SymbolAccessibilityDiagnostic{
+            input, &diagnostics::Default_export_of_the_module_has_or_is_using_private_name_0, nullptr};
+      });
+  fallbackStack_.push_back(assignment);
+  ast::Node* unwrapped = ast::skipOuterExpressions(expression, ast::OuterExpressionKinds::ExpressionTypePassthrough);
+  if (ast::isClassExpression(unwrapped)) {
+    resolver_->recordNotPorted("declarations:transformClassExpressionToDeclaration");
+    fallbackStack_.pop_back();
+    return true;
+  }
+  if (ast::isFunctionLike(unwrapped)) {
+    ast::Node* sig = unwrapped->functionLikeData()->fullSignature;
+    if (sig == nullptr) {
+      sig = assignment->type();
+    }
+    if (sig == nullptr) {
+      ensureTypeParams(unwrapped, unwrapped->typeParameterList());
+      updateParamList(unwrapped, unwrapped->parameterList());
+      ensureType(unwrapped, false);
+    } else {
+      visit(sig);
+    }
+    fallbackStack_.pop_back();
+    return true;
+  }
+  bool hasInitializer = false;
+  if (isPrimitiveLiteralValue(unwrapParenthesizedExpression(expression), true)) {
+    // Go CreateLiteralConstValue writes the literal.
+    hasInitializer = true;
+  }
+  if (!hasInitializer) {
+    ensureType(assignment, false);
+  }
+  fallbackStack_.pop_back();
+  return true;
+}
+
+void DeclarationTransformer::ensureType(ast::Node* node, bool ignorePrivate) {
+  if (!ignorePrivate &&
+      resolver_->getEffectiveDeclarationFlags(node, ast::ModifierFlags::Private) != ast::ModifierFlags::None) {
+    // Private nodes emit no types (except private parameter properties, whose parameter types are actually visible)
+    return;
+  }
+  if (shouldPrintWithInitializer(node)) {
+    // Literal const declarations will have an initializer ensured rather than a type
+    return;
+  }
+  if (!ast::isExportAssignment(node) && !ast::isBindingElement(node) && node->type() != nullptr &&
+      (!ast::isParameterDeclaration(node) ||
+       !resolver_->requiresAddingImplicitUndefined(node, nullptr, enclosingDeclaration_))) {
+    visit(node->type());
+    return;
+  }
+  ast::Node* oldErrorNameNode = errorNameNode_;
+  errorNameNode_ = node->name();
+  SymbolAccessibilityDiagnosticContext oldDiag;
+  if (!suppressNewDiagnosticContexts_) {
+    oldDiag = diagnosticContext_;
+    if (canProduceDiagnostics(node)) {
+      diagnosticContext_ = diagnosticContextForNode(node);
+    }
+  }
+  std::vector<ast::Node*> aliases;
+  if (ast::hasInferredType(node)) {
+    aliases = resolver_->createTypeOfDeclaration(node, enclosingDeclaration_);
+  } else if (ast::isFunctionLike(node)) {
+    aliases = resolver_->createReturnTypeOfSignatureDeclaration(node, enclosingDeclaration_);
+  } else {
+    core::fatal("ensureType: unexpected node");
+  }
+  // Go's tracker adds the aliases each tracked symbol makes visible to the late-painted statements.
+  printer::SymbolAccessibilityResult accessible;
+  accessible.aliasesToMakeVisible = std::move(aliases);
+  handleSymbolAccessibilityError(accessible);
+  errorNameNode_ = oldErrorNameNode;
+  if (!suppressNewDiagnosticContexts_) {
+    diagnosticContext_ = oldDiag;
+  }
+}
+
+bool DeclarationTransformer::shouldPrintWithInitializer(ast::Node* node) {
+  return canHaveLiteralInitializer(*resolver_, node) && node->initializer() != nullptr &&
+         resolver_->isLiteralConstDeclaration(node);
+}
+
+void DeclarationTransformer::checkEntityNameVisibility(ast::Node* entityName, ast::Node* enclosingDeclaration) {
+  printer::SymbolAccessibilityResult visibilityResult =
+      resolver_->isEntityNameVisible(entityName, enclosingDeclaration);
+  handleSymbolAccessibilityError(visibilityResult);
+}
+
+// Transforms the direct child of a source file into zero or more replacement statements
+bool DeclarationTransformer::transformTopLevelDeclaration(ast::Node* input) {
+  if (!lateMarkedStatements_.empty()) {
+    std::erase(lateMarkedStatements_, input);
+  }
+  if (shouldStripInternal(input)) {
+    return false;
+  }
+  if (input->kind == ast::Kind::ImportEqualsDeclaration) {
+    return transformImportEqualsDeclaration(input);
+  }
+  if (input->kind == ast::Kind::ImportDeclaration || input->kind == ast::Kind::JSImportDeclaration) {
+    // Go transformImportDeclaration keeps the visible bindings; it reports nothing.
+    return true;
+  }
+  if (isDeclaration(input) && isDeclarationAndNotVisible(*resolver_, input)) {
+    return false;
+  }
+  if (ast::isFunctionLike(input) && resolver_->isImplementationOfOverload(input)) {
+    return false;
+  }
+  ast::Node* previousEnclosingDeclaration = enclosingDeclaration_;
+  if (isEnclosingDeclaration(input)) {
+    enclosingDeclaration_ = input;
+  }
+  bool canProduceDiagnostic = canProduceDiagnostics(input);
+  SymbolAccessibilityDiagnosticContext oldDiag = diagnosticContext_;
+  ast::Node* oldName = errorNameNode_;
+  if (canProduceDiagnostic) {
+    diagnosticContext_ = diagnosticContextForNode(input);
+  }
+  bool saveNeedsDeclare = needsDeclare_;
+  bool result = true;
+  switch (input->kind) {
+    case ast::Kind::TypeAliasDeclaration:
+    case ast::Kind::JSTypeAliasDeclaration:
+      needsDeclare_ = false;
+      visit(input->type());
+      visitNodes(input->typeParameters());
+      break;
+    case ast::Kind::InterfaceDeclaration:
+      visitNodes(input->typeParameters());
+      if (ast::NodeList* heritage = input->asInterfaceDeclaration()->heritageClauses; heritage != nullptr) {
+        visitNodes(heritage->nodes);
+      }
+      visitNodes(input->members());
+      break;
+    case ast::Kind::FunctionDeclaration:
+      ensureTypeParams(input, input->typeParameterList());
+      updateParamList(input, input->parameterList());
+      ensureType(input, false);
+      break;
+    case ast::Kind::ModuleDeclaration:
+      result = transformModuleDeclaration(input);
+      break;
+    case ast::Kind::ClassDeclaration:
+      result = transformClassDeclaration(input);
+      break;
+    case ast::Kind::VariableStatement:
+      result = transformVariableStatement(input);
+      break;
+    case ast::Kind::EnumDeclaration:
+      // Go writes each member's value; it reports nothing outside isolatedDeclarations.
+      break;
+    default:
+      core::fatal("Unhandled top-level node in declaration emit");
+  }
+  enclosingDeclaration_ = previousEnclosingDeclaration;
+  diagnosticContext_ = oldDiag;
+  needsDeclare_ = saveNeedsDeclare;
+  errorNameNode_ = oldName;
+  return result;
+}
+
+bool DeclarationTransformer::transformModuleDeclaration(ast::Node* input) {
+  bool saveNeedsDeclare = needsDeclare_;
+  needsDeclare_ = false;
+  ast::Node* inner = input->body();
+  visit(input->asModuleDeclaration()->attributes);
+  if (inner != nullptr && inner->kind == ast::Kind::ModuleBlock) {
+    visitNodes(inner->statements());
+    transformAndReplaceLatePaintedStatements();
+    needsDeclare_ = saveNeedsDeclare;
+    return true;
+  }
+  if (inner != nullptr) {
+    visit(inner);
+    lateStatementReplacementMap_.erase(inner);
+  }
+  return true;
+}
+
+void DeclarationTransformer::buildClassMembers(ast::Node* classNode) {
+  if (ast::Node* ctor = ast::getFirstConstructorWithBody(classNode); ctor != nullptr) {
+    SymbolAccessibilityDiagnosticContext oldDiag = diagnosticContext_;
+    for (ast::Node* param : ctor->parameters()) {
+      if (!ast::hasSyntacticModifier(param, ast::ModifierFlags::ParameterPropertyModifier) ||
+          shouldStripInternal(param)) {
+        continue;
+      }
+      diagnosticContext_ = diagnosticContextForNode(param);
+      if (param->name()->kind == ast::Kind::Identifier) {
+        ensureType(param, false);
+        ensureNoInitializer(param);
+      } else {
+        walkBindingPattern(param->name(), param);
+      }
+    }
+    diagnosticContext_ = oldDiag;
+  }
+  // Go CreateLateBoundIndexSignatures serializes index signatures for late-bound computed members.
+  for (ast::Node* member : classNode->members()) {
+    if (ast::hasDynamicName(member) && resolver_->isLateBound(member)) {
+      resolver_->recordNotPorted("declarations:createLateBoundIndexSignatures");
+      break;
+    }
+  }
+  visitNodes(classNode->members());
+}
+
+bool DeclarationTransformer::transformClassDeclaration(ast::Node* input) {
+  ast::Node* previousEnclosingDeclaration = enclosingDeclaration_;
+  enclosingDeclaration_ = input;
+  errorNameNode_ = input->name();
+  fallbackStack_.push_back(input);
+  ensureTypeParams(input, input->typeParameterList());
+  buildClassMembers(input);
+  ast::Node* extendsClause = ast::getClassExtendsHeritageElement(input);
+  if (extendsClause != nullptr && !ast::isEntityNameExpression(extendsClause->expression()) &&
+      extendsClause->expression()->kind != ast::Kind::NullKeyword) {
+    resolver_->recordNotPorted("declarations:classExtendsExpression");
+  } else if (ast::NodeList* heritage = input->asClassDeclaration()->heritageClauses; heritage != nullptr) {
+    visitNodes(heritage->nodes);
+  }
+  fallbackStack_.pop_back();
+  enclosingDeclaration_ = previousEnclosingDeclaration;
+  return true;
+}
+
+void DeclarationTransformer::walkBindingPattern(ast::Node* pattern, ast::Node* param) {
+  for (ast::Node* elem : pattern->elements()) {
+    if (ast::isOmittedExpression(elem)) {
+      continue;
+    }
+    if (ast::isBindingPattern(elem->name())) {
+      walkBindingPattern(elem->name(), param);
+      continue;
+    }
+    ensureType(elem, false);
+  }
+}
+
+bool DeclarationTransformer::transformVariableStatement(ast::Node* input) {
+  std::span<ast::Node* const> declarations =
+      input->asVariableStatement()->declarationList->asVariableDeclarationList()->declarations->nodes;
+  bool visible =
+      std::ranges::any_of(declarations, [&](ast::Node* decl) { return getBindingNameVisible(*resolver_, decl); });
+  if (!visible) {
+    return false;
+  }
+  bool any = false;
+  for (ast::Node* decl : declarations) {
+    any = visit(decl) || any;
+  }
+  return any;
+}
+
+void DeclarationTransformer::ensureTypeParams(ast::Node* node, ast::NodeList* params) {
+  if (resolver_->getEffectiveDeclarationFlags(node, ast::ModifierFlags::Private) != ast::ModifierFlags::None) {
+    return;
+  }
+  if (params != nullptr) {
+    visitNodes(params->nodes);
+    // Go uses the visited list when it is non-nil.
+    return;
+  }
+  if (node->functionLikeData() != nullptr && node->functionLikeData()->fullSignature != nullptr) {
+    resolver_->recordNotPorted("declarations:createTypeParametersOfSignatureDeclaration");
+  }
+}
+
+void DeclarationTransformer::updateParamList(ast::Node* node, ast::NodeList* params) {
+  if (resolver_->getEffectiveDeclarationFlags(node, ast::ModifierFlags::Private) != ast::ModifierFlags::None ||
+      params == nullptr || params->nodes.empty()) {
+    return;
+  }
+  for (ast::Node* p : params->nodes) {
+    ensureParameter(p);
+  }
+}
+
+void DeclarationTransformer::ensureParameter(ast::Node* p) {
+  SymbolAccessibilityDiagnosticContext oldDiag = diagnosticContext_;
+  if (!suppressNewDiagnosticContexts_) {
+    diagnosticContext_ = diagnosticContextForNode(p);
+  }
+  resolver_->isOptionalParameter(p);
+  visitBindingName(p->name());
+  ensureType(p, true);
+  ensureNoInitializer(p);
+  diagnosticContext_ = oldDiag;
+}
+
+void DeclarationTransformer::ensureNoInitializer(ast::Node* node) {
+  if (shouldPrintWithInitializer(node)) {
+    ast::Node* unwrappedInitializer = unwrapParenthesizedExpression(node->initializer());
+    if (!isPrimitiveLiteralValue(unwrappedInitializer, true)) {
+      // Go CreateLiteralConstValue writes an enum member or other literal expression and tracks its names.
+      resolver_->recordNotPorted("declarations:createLiteralConstValue");
+    }
+  }
+}
+
+void DeclarationTransformer::visitBindingName(ast::Node* node) {
+  if (node == nullptr) {
+    return;
+  }
+  switch (node->kind) {
+    case ast::Kind::ArrayBindingPattern:
+    case ast::Kind::ObjectBindingPattern:
+      for (ast::Node* e : node->elements()) {
+        visitBindingName(e);
+      }
+      break;
+    case ast::Kind::BindingElement:
+      if (ast::Node* propertyName = node->asBindingElement()->propertyName;
+          propertyName != nullptr && ast::isComputedPropertyName(propertyName) &&
+          ast::isEntityNameExpression(propertyName->expression())) {
+        checkEntityNameVisibility(propertyName->expression(), enclosingDeclaration_);
+      }
+      visitBindingName(node->name());
+      break;
+    default:
+      break;
+  }
+}
+
+bool DeclarationTransformer::transformImportEqualsDeclaration(ast::Node* decl) {
+  if (!resolver_->isDeclarationVisible(decl)) {
+    return false;
+  }
+  ast::Node* moduleReference = decl->asImportEqualsDeclaration()->moduleReference;
+  if (moduleReference->kind != ast::Kind::ExternalModuleReference) {
+    SymbolAccessibilityDiagnosticContext oldDiag = diagnosticContext_;
+    diagnosticContext_ = diagnosticContextForNode(decl);
+    checkEntityNameVisibility(moduleReference, enclosingDeclaration_);
+    diagnosticContext_ = oldDiag;
+  }
+  return true;
+}
+
+}  // namespace tspp::declarations

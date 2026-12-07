@@ -1040,8 +1040,11 @@ ast::Symbol* Checker::resolveSymbolEx(ast::Symbol* symbol, bool dontResolveAlias
   return symbol;
 }
 
+ast::Symbol* Checker::getResolvedTarget(ast::Symbol* symbol) {
+  return getMergedSymbol(resolveSymbol(getMergedSymbol(symbol)));
+}
+
 ast::Symbol* Checker::getSymbolIfSameReference(ast::Symbol* s1, ast::Symbol* s2) {
-  auto getResolvedTarget = [this](ast::Symbol* s) { return getMergedSymbol(resolveSymbol(getMergedSymbol(s))); };
   if (getResolvedTarget(s1) == getResolvedTarget(s2)) {
     return s1;
   }
@@ -4336,8 +4339,22 @@ Type* Checker::getTypeOfPrototypeProperty(ast::Symbol* prototype) {
   return classType;
 }
 
+bool Checker::isGlobalSymbolConstructor(ast::Node* node) {
+  ast::Symbol* symbol = getSymbolOfDeclaration(node);
+  if (!globalESSymbolConstructorTypeSymbolResolved_) {
+    globalESSymbolConstructorTypeSymbolResolved_ = true;
+    globalESSymbolConstructorTypeSymbol_ = getGlobalSymbol("SymbolConstructor", ast::SymbolFlags::Type, nullptr);
+  }
+  return globalESSymbolConstructorTypeSymbol_ != nullptr && symbol == globalESSymbolConstructorTypeSymbol_;
+}
+
 Type* Checker::widenTypeForVariableLikeDeclaration(Type* t, ast::Node* declaration, bool reportErrors) {
   if (t != nullptr) {
+    // This special case is required for backwards compatibility with libraries that merge a `symbol` property into
+    // `SymbolConstructor`.
+    if (core::hasFlag(t->flags, TypeFlags::ESSymbol) && isGlobalSymbolConstructor(declaration->parent)) {
+      t = getESSymbolLikeTypeForNode(declaration);
+    }
     if (reportErrors) {
       reportErrorsFromWidening(declaration, t, WideningKind::Normal);
     }

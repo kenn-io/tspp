@@ -3,10 +3,12 @@
 #include <algorithm>
 
 #include "binder/binder.hpp"
+#include "checker/emitresolver.hpp"
 #include "compiler/loader.hpp"
 #include "core/assert.hpp"
 #include "core/compileroptions.hpp"
 #include "core/tristate.hpp"
+#include "declarations/transform.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "gostd/json.hpp"
 #include "parser/parser.hpp"
@@ -266,6 +268,26 @@ std::vector<ast::DiagnosticPtr> compactAndMergeRelatedInfos(std::vector<ast::Dia
 std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile* sourceFile) {
   return collectCheckerDiagnostics(sourceFile,
                                    [this](ast::SourceFile* file) { return getSemanticDiagnosticsWithChecker(file); });
+}
+
+std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnostics(ast::SourceFile* sourceFile) {
+  // Go collectDiagnostics: every file, whether or not it is type checked.
+  return collectDiagnostics(sourceFile,
+                            [this](ast::SourceFile* file) { return getDeclarationDiagnosticsForFile(file); });
+}
+
+std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnosticsForFile(ast::SourceFile* sourceFile) {
+  if (sourceFile->isDeclarationFile) {
+    return {};
+  }
+  // Go getDeclarationDiagnostics: only a file declaration emit would write has declaration diagnostics.
+  if (!sourceFileMayBeEmitted(*sourceFile, *this, false /*forceDtsEmit*/, false /*forceJsEmit*/) ||
+      ast::isJsonSourceFile(sourceFile)) {
+    return {};
+  }
+  std::lock_guard<std::mutex> lock(checkerMu_);
+  checker::EmitResolver resolver(getTypeChecker());
+  return declarations::getDeclarationDiagnostics(resolver, options(), sourceFile);
 }
 
 std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnostics(ast::SourceFile* sourceFile) {

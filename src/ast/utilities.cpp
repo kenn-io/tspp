@@ -2915,6 +2915,28 @@ bool isUnterminatedLiteral(Node* node) {
 
 bool hasDecorators(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Decorator); }
 
+bool hasInferredType(Node* node) {
+  switch (node->kind) {
+    case Kind::Parameter:
+    case Kind::PropertySignature:
+    case Kind::PropertyDeclaration:
+    case Kind::BindingElement:
+    case Kind::PropertyAccessExpression:
+    case Kind::ElementAccessExpression:
+    case Kind::BinaryExpression:
+    case Kind::CallExpression:
+    case Kind::VariableDeclaration:
+    case Kind::ExportAssignment:
+    case Kind::PropertyAssignment:
+    case Kind::ShorthandPropertyAssignment:
+    case Kind::JSDocParameterTag:
+    case Kind::JSDocPropertyTag:
+      return true;
+    default:
+      return false;
+  }
+}
+
 Node* getJSDocRoot(Node* node) {
   return findAncestor(node->parent, [](Node* n) { return n->kind == Kind::JSDoc; });
 }

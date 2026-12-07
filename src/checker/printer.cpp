@@ -41,13 +41,23 @@ void escapeQuotedString(std::string_view s, char quoteChar, std::string& out) {
       escape = true;
     }
     switch (ch) {
+      case '$':
+        if (quoteChar == '`' && i + 1 < s.size() && s[i + 1] == '{') {
+          escape = true;
+        }
+        break;
       case '\\':
       case 0x2028:
       case 0x2029:
       case 0x0085:
       case '\r':
-      case '\n':
         escape = true;
+        break;
+      case '\n':
+        // Template strings preserve simple LF newlines, still encode CRLF (or CR).
+        if (quoteChar != '`') {
+          escape = true;
+        }
         break;
       default:
         if (ch <= 0x001F) {
@@ -59,7 +69,11 @@ void escapeQuotedString(std::string_view s, char quoteChar, std::string& out) {
       if (pos < i) {
         out.append(s.substr(pos, i - pos));
       }
-      if (ch > 0xFFFF) {
+      if (ch == '\r' && quoteChar == '`' && i + 1 < s.size() && s[i + 1] == '\n') {
+        // Template strings preserve simple LF newlines, but still must escape CRLF.
+        size++;
+        out.append("\\r\\n");
+      } else if (ch > 0xFFFF) {
         uint32_t cp = static_cast<uint32_t>(ch - 0x10000);
         appendUtf16EscapeSequence(out, ((cp >> 10) & 0x3FF) + 0xD800);
         appendUtf16EscapeSequence(out, (cp & 0x3FF) + 0xDC00);
@@ -99,6 +113,12 @@ void escapeQuotedString(std::string_view s, char quoteChar, std::string& out) {
             break;
           case '\'':
             out.append("\\'");
+            break;
+          case '`':
+            out.append("\\`");
+            break;
+          case '$':
+            out.append("\\$");
             break;
           case 0x2028:
             out.append("\\u2028");
@@ -1756,16 +1776,16 @@ struct TypePrinter {
       return {"keyof " + (wrap ? "(" + operand.text + ")" : operand.text), PrintedKind::TypeOperator};
     }
     if (core::hasFlag(ty->flags, TypeFlags::TemplateLiteral)) {
-      // Go builds template head, middle, and tail nodes whose raw text is the type's text, which the emitter writes
-      // verbatim.
+      // Go builds template head, middle, and tail nodes with no raw text, so the emitter escapes each text for a
+      // template literal.
       TemplateLiteralType* tl = ty->asTemplateLiteralType();
       std::string out = "`";
-      out.append(tl->texts[0]);
+      escapeQuotedString(tl->texts[0], '`', out);
       for (size_t i = 0; i < tl->types.size(); ++i) {
         out.append("${");
         out.append(formatType(tl->types[i], false /*inTypeAlias*/).text);
         out.push_back('}');
-        out.append(tl->texts[i + 1]);
+        escapeQuotedString(tl->texts[i + 1], '`', out);
       }
       out.push_back('`');
       return {std::move(out), PrintedKind::Atomic};

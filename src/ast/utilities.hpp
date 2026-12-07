@@ -349,6 +349,7 @@ bool hasModifier(Node* node, ModifierFlags flags);
 bool hasAbstractModifier(Node* node);
 bool isUnterminatedLiteral(Node* node);
 bool hasDecorators(Node* node);
+bool hasInferredType(Node* node);
 Node* getJSDocRoot(Node* node);
 Node* getJSDocHost(Node* node);
 // Go GetHostSignatureFromJSDoc: the function-like declaration hosting the JSDoc comment that contains node.
