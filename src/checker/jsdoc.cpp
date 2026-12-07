@@ -9,6 +9,7 @@
 #include "ast/utilities.hpp"
 #include "checker/checker.hpp"
 #include "diagnostics/messages.gen.hpp"
+#include "scanner/utilities.hpp"
 
 namespace tspp::checker {
 
@@ -104,6 +105,41 @@ void Checker::checkUnmatchedJSDocParameters(ast::Node* node) {
       } else if (!isNameFirst) {
         errorOrSuggestion(isJs, name, diagnostics::JSDoc_param_tag_has_name_0_but_there_is_no_parameter_with_that_name,
                           {std::string(name->text())});
+      }
+    }
+  }
+}
+
+void Checker::checkJSDocAugmentsTagMatchesExtends(ast::Node* node, ast::Node* baseTypeNode, Type* baseType) {
+  if (!ast::isInJSFile(node)) {
+    return;
+  }
+  ast::SourceFile* file = ast::getSourceFileOfNode(node);
+  for (ast::Node* j : node->eagerJSDoc(file)) {
+    if (j->asJSDoc()->tags == nullptr) {
+      continue;
+    }
+    for (ast::Node* tag : j->asJSDoc()->tags->nodes) {
+      if (tag->kind != ast::Kind::JSDocAugmentsTag) {
+        continue;
+      }
+      ast::Node* sourceTypeNode = tag->className();
+      Type* sourceType = getTypeFromTypeNode(sourceTypeNode);
+      ast::Node* sourceName = getLastIdentifierOfEntityName(sourceTypeNode->asTypeReferenceNode()->typeName);
+      if (ast::isEntityNameExpression(baseTypeNode->expression())) {
+        if (isTypeIdenticalTo(sourceType, baseType)) {
+          continue;
+        }
+        ast::Node* targetName = getIdentifierFromEntityNameExpression(baseTypeNode->expression());
+        if (targetName != nullptr && sourceName != nullptr) {
+          error(
+              sourceName, diagnostics::JSDoc_0_1_does_not_match_the_extends_2_clause,
+              {std::string(tag->tagName()->text()), std::string(sourceName->text()), std::string(targetName->text())});
+        }
+      } else if (sourceName != nullptr && !isTypeAssignableTo(baseType, sourceType)) {
+        error(sourceName, diagnostics::JSDoc_0_1_does_not_match_the_extends_2_clause,
+              {std::string(tag->tagName()->text()), std::string(sourceName->text()),
+               std::string(scanner::getTextOfNode(baseTypeNode->expression()))});
       }
     }
   }

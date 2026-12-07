@@ -187,6 +187,38 @@ bool EmitResolver::requiresAddingImplicitUndefined(ast::Node* node, ast::Symbol*
 
 void EmitResolver::recordNotPorted(std::string_view fn) { checker_->recordNotPorted(fn); }
 
+std::string EmitResolver::getElementAccessExpressionName(ast::Node* expression) {
+  return checker_->tryGetElementAccessExpressionName(expression).value_or(std::string());
+}
+
+// Go referenceResolver.GetReferencedValueDeclaration. A name written as a string literal resolves where the literal
+// is, as Go resolves the identifier it makes from it.
+ast::Node* EmitResolver::getReferencedValueDeclaration(ast::Node* node) {
+  ast::Symbol* symbol = ast::isIdentifier(node) ? checker_->getResolvedSymbolOrNil(node) : nullptr;
+  if (symbol == nullptr) {
+    symbol = checker_->resolveName(node, node->text(),
+                                   ast::SymbolFlags::ExportValue | ast::SymbolFlags::Value | ast::SymbolFlags::Alias,
+                                   nullptr /*nameNotFoundMessage*/, false /*isUse*/, false /*excludeGlobals*/);
+  }
+  if (symbol == nullptr) {
+    return nullptr;
+  }
+  return checker_->getExportSymbolOfValueSymbolIfExported(symbol)->valueDeclaration();
+}
+
+ast::Node* EmitResolver::getReferencedMemberValueDeclaration(ast::Node* node) {
+  // member references are `this.something` or `this[something]`, so should always simply have a resolved symbol
+  ast::Symbol* s = checker_->getResolvedSymbolOrNil(node);
+  if (s == nullptr && ast::nodeSymbol(node) != nullptr) {
+    // might be a declaration instead of a ref, get the merged declaration symbol
+    s = checker_->getMergedSymbol(ast::nodeSymbol(node));
+  }
+  if (s == nullptr) {
+    return nullptr;
+  }
+  return checker_->getExportSymbolOfValueSymbolIfExported(s)->valueDeclaration();
+}
+
 std::vector<ast::Node*> EmitResolver::createTypeOfDeclaration(ast::Node* declaration, ast::Node* enclosingDeclaration) {
   checker_->serializationAliasesToMakeVisible_.clear();
   checker_->serializationLengthEstimate_ = 0;
@@ -208,6 +240,140 @@ std::vector<ast::Node*> EmitResolver::createReturnTypeOfSignatureDeclaration(ast
     recordNotPorted("createReturnTypeOfSignatureDeclaration");
   }
   return std::move(checker_->serializationAliasesToMakeVisible_);
+}
+
+// Go CreateTypeOfExpression: the builder writes the widened type of an expression, such as a class's extends
+// expression.
+std::vector<ast::Node*> EmitResolver::createTypeOfExpression(ast::Node* expression, ast::Node* enclosingDeclaration) {
+  Checker& c = *checker_;
+  c.serializationAliasesToMakeVisible_.clear();
+  c.serializationLengthEstimate_ = 0;
+  c.serializationCosts_.clear();
+  c.serializationActive_.clear();
+  ankerl::unordered_dense::set<Type*> visited;
+  if (!c.typeSerializesSilently(c.getWidenedType(c.getRegularTypeOfExpression(expression)), enclosingDeclaration,
+                                visited)) {
+    recordNotPorted("createTypeOfExpression");
+  }
+  return std::move(c.serializationAliasesToMakeVisible_);
+}
+
+// Go CreateLateBoundIndexSignatures: the index signatures a class's late-bound members imply, which the builder
+// writes. A component member whose computed name is an accessible entity name is written as a property instead.
+std::vector<ast::Node*> EmitResolver::createLateBoundIndexSignatures(ast::Node* container,
+                                                                     ast::Node* enclosingDeclaration) {
+  Checker& c = *checker_;
+  c.serializationAliasesToMakeVisible_.clear();
+  c.serializationLengthEstimate_ = 0;
+  c.serializationCosts_.clear();
+  ast::Symbol* sym = ast::nodeSymbol(container);
+  std::vector<IndexInfo*> staticInfos;
+  for (IndexInfo* info : c.getIndexInfosOfType(c.getTypeOfSymbol(sym))) {
+    staticInfos.push_back(info);
+  }
+  std::vector<IndexInfo*> instanceInfos;
+  if (ast::Symbol* instanceIndexSymbol = c.getIndexSymbol(sym); instanceIndexSymbol != nullptr) {
+    std::vector<ast::Symbol*> siblingSymbols;
+    if (ast::SymbolTable* members = c.getMembersOfSymbol(sym); members != nullptr) {
+      for (size_t i = 0; i < members->size(); ++i) {
+        siblingSymbols.push_back(members->symbolAt(i));
+      }
+    }
+    for (IndexInfo* info : c.getIndexInfosOfIndexSymbol(instanceIndexSymbol, siblingSymbols)) {
+      instanceInfos.push_back(info);
+    }
+  }
+  bool silent = true;
+  for (const std::vector<IndexInfo*>* infoList : {&staticInfos, &instanceInfos}) {
+    for (IndexInfo* info : *infoList) {
+      if (info->declaration != nullptr || info == c.anyBaseTypeIndexInfo_) {
+        continue;
+      }
+      if (!info->components.empty()) {
+        bool allComponentComputedNamesSerializable =
+            enclosingDeclaration != nullptr && std::ranges::all_of(info->components, [&](ast::Node* comp) {
+              return comp->name() != nullptr && ast::isComputedPropertyName(comp->name()) &&
+                     ast::isEntityNameExpression(comp->name()->expression()) &&
+                     c.isEntityNameVisible(comp->name()->expression(), enclosingDeclaration, false).accessibility ==
+                         printer::SymbolAccessibility::Accessible;
+            });
+        if (allComponentComputedNamesSerializable) {
+          for (ast::Node* comp : info->components) {
+            if (c.hasLateBindableName(comp)) {
+              continue;  // preserved via other means
+            }
+            ast::Node* firstIdentifier = ast::getFirstIdentifier(comp->name()->expression());
+            ast::Symbol* name = c.resolveName(
+                firstIdentifier, firstIdentifier->text(), ast::SymbolFlags::Value | ast::SymbolFlags::ExportValue,
+                nullptr /*nameNotFoundMessage*/, true /*isUse*/, false /*excludeGlobals*/);
+            if (name != nullptr && !c.symbolNamesSilently(name, enclosingDeclaration, ast::SymbolFlags::Value)) {
+              silent = false;
+            }
+            ankerl::unordered_dense::set<Type*> visited;
+            if (!c.typeSerializesSilently(c.getTypeOfSymbol(ast::nodeSymbol(comp)), enclosingDeclaration, visited)) {
+              silent = false;
+            }
+          }
+          continue;
+        }
+      }
+      ankerl::unordered_dense::set<Type*> visited;
+      if (!c.typeSerializesSilently(info->keyType, enclosingDeclaration, visited) ||
+          !c.typeSerializesSilently(info->valueType, enclosingDeclaration, visited)) {
+        silent = false;
+      }
+    }
+  }
+  if (!silent) {
+    recordNotPorted("declarations:createLateBoundIndexSignatures");
+  }
+  return std::move(c.serializationAliasesToMakeVisible_);
+}
+
+// Go CreateLiteralConstValue: a literal const declaration is written with its value; an enum member value is
+// written by name, which the tracker checks.
+std::vector<ast::Node*> EmitResolver::createLiteralConstValue(ast::Node* node) {
+  Checker& c = *checker_;
+  c.serializationAliasesToMakeVisible_.clear();
+  Type* t = c.getTypeOfSymbol(c.getSymbolOfDeclaration(node));
+  if (t != nullptr && core::hasFlag(t->flags, TypeFlags::EnumLike) &&
+      (t->symbol == nullptr || !c.symbolNamesSilently(t->symbol, node, ast::SymbolFlags::Value))) {
+    recordNotPorted("declarations:createLiteralConstValue");
+  }
+  return std::move(c.serializationAliasesToMakeVisible_);
+}
+
+// IsThisPropertyAssignmentDeclarationRedundant reports whether a JS `this.<name> = ...` expando assignment should be
+// omitted from declaration emit because the member it would synthesize is already provided by an `extends` base type.
+bool EmitResolver::isThisPropertyAssignmentDeclarationRedundant(ast::Node* node) {
+  if (node == nullptr) {
+    return false;
+  }
+  ast::Symbol* s = checker_->getSymbolOfDeclaration(node);
+  if (s == nullptr || s->parent() == nullptr) {
+    return false;
+  }
+  Type* parentType = checker_->getDeclaredTypeOfSymbol(s->parent());
+  if (parentType == nullptr) {
+    return false;
+  }
+  for (Type* base : checker_->getBaseTypes(parentType)) {
+    ast::Symbol* baseProp = checker_->getPropertyOfType(base, s->name());
+    if (baseProp == nullptr) {
+      continue;
+    }
+    if (core::hasFlag(baseProp->flags(),
+                      ast::SymbolFlags::Accessor | ast::SymbolFlags::Method | ast::SymbolFlags::Function)) {
+      return true;
+    }
+    if (checker_->isReadonlySymbol(baseProp) == checker_->isReadonlySymbol(s) &&
+        core::hasFlag(s->flags(), ast::SymbolFlags::Optional) ==
+            core::hasFlag(baseProp->flags(), ast::SymbolFlags::Optional) &&
+        checker_->isTypeIdenticalTo(checker_->getTypeOfSymbol(s), checker_->getTypeOfSymbol(baseProp))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // The checks behind createTypeOfDeclaration and createReturnTypeOfSignatureDeclaration. Go serializes the type with
@@ -708,7 +874,13 @@ bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclarat
   }
   TypeFlags flags = t->flags;
   if (core::hasFlag(flags, TypeFlags::UniqueESSymbol)) {
-    return false;
+    // Go typeToTypeNode: `unique symbol` for the declaration's own symbol, otherwise `typeof s` when s is
+    // accessible; an inaccessible unique symbol is reported.
+    if (allowUniqueESSymbolType_) {
+      return true;
+    }
+    return t->symbol != nullptr && isValueSymbolAccessible(t->symbol, enclosingDeclaration) &&
+           symbolNamesSilently(t->symbol, enclosingDeclaration, ast::SymbolFlags::Value);
   }
   if (core::hasFlag(flags, TypeFlags::EnumLiteral) || core::hasFlag(flags, TypeFlags::Enum)) {
     if (t->symbol == nullptr) {
@@ -880,13 +1052,10 @@ bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclarat
   StructuredType* resolved = resolveStructuredTypeMembers(t);
   for (ast::Symbol* prop : getPropertiesOfType(t)) {
     serializationLengthEstimate_ += prop->name().size() + 4;
-    if (isLateBoundName(prop->name()) || core::hasFlag(prop->checkFlags(), ast::CheckFlags::Late)) {
+    if (isLateBoundName(prop->name()) && !lateBoundNameSerializesSilently(prop, enclosingDeclaration)) {
       return false;
     }
     for (ast::Node* d : prop->declarations()) {
-      if (ast::Node* name = ast::getNameOfDeclaration(d); name != nullptr && ast::isComputedPropertyName(name)) {
-        return false;
-      }
       // An accessor's annotation is its getter's return type or its setter's parameter type.
       if (ast::Node* typeNode = ast::isAccessor(d) ? getAnnotatedAccessorTypeNode(d) : d->type(); typeNode != nullptr) {
         // An instantiated member's annotation may no longer describe its type (see functionSyntaxSerializesSilently).
@@ -937,6 +1106,42 @@ bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclarat
   return true;
 }
 
+// Go addPropertyToElementList: a late-bound property is written `[s]`, after the builder tracks the first name of its
+// computed key where the type is written. A late-bound property without a declaration cannot be written.
+bool Checker::lateBoundNameSerializesSilently(ast::Symbol* prop, ast::Node* enclosingDeclaration) {
+  if (prop->declarations().empty()) {
+    return false;
+  }
+  ast::Node* decl = prop->declarations()[0];
+  if (!hasLateBindableName(decl)) {
+    return true;
+  }
+  ast::Node* accessExpression = nullptr;
+  if (ast::isBinaryExpression(decl)) {
+    ast::Node* name = ast::getNameOfDeclaration(decl);
+    if (name != nullptr && ast::isElementAccessExpression(name) &&
+        ast::isPropertyAccessEntityNameExpression(name->asElementAccessExpression()->argumentExpression,
+                                                  false /*allowJS*/)) {
+      accessExpression = name->asElementAccessExpression()->argumentExpression;
+    }
+  } else {
+    accessExpression = decl->name()->expression();
+  }
+  if (accessExpression == nullptr) {
+    return true;
+  }
+  ast::Node* firstIdentifier = ast::getFirstIdentifier(accessExpression);
+  ast::SymbolFlags meaning = ast::SymbolFlags::Value | ast::SymbolFlags::ExportValue;
+  ast::Symbol* name = resolveName(enclosingDeclaration, firstIdentifier->text(), meaning,
+                                  nullptr /*nameNotFoundMessage*/, true /*isUse*/, false /*excludeGlobals*/);
+  if (name == nullptr) {
+    // Name does not resolve at target location, track symbol at dest location (should be inaccessible)
+    name = resolveName(firstIdentifier, firstIdentifier->text(), meaning, nullptr /*nameNotFoundMessage*/,
+                       true /*isUse*/, false /*excludeGlobals*/);
+  }
+  return name == nullptr || symbolNamesSilently(name, enclosingDeclaration, ast::SymbolFlags::Value);
+}
+
 bool Checker::signatureSerializesSilently(Signature* sig, ast::Node* enclosingDeclaration,
                                           ankerl::unordered_dense::set<Type*>& visited) {
   if (sig->declaration != nullptr && ast::isFunctionLike(sig->declaration) &&
@@ -965,8 +1170,16 @@ bool Checker::signatureSerializesSilently(Signature* sig, ast::Node* enclosingDe
 }
 
 bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration) {
+  // Go serializeTypeForDeclaration: a declaration without a symbol, such as a variable named by a binding pattern,
+  // has the type its declaration implies.
   ast::Symbol* symbol = getSymbolOfDeclaration(declaration);
-  if (symbol == nullptr) {
+  Type* t = nullptr;
+  if (symbol != nullptr) {
+    t = getTypeOfSymbol(symbol);
+  } else if (ast::isVariableLike(declaration)) {
+    t = getTypeForVariableLikeDeclaration(declaration, false /*includeOptionality*/, CheckMode::Normal);
+  }
+  if (t == nullptr) {
     return false;
   }
   // The builder may copy type syntax from the initializer.
@@ -983,6 +1196,11 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
     case ast::Kind::ExportAssignment:
       initializer = declaration->expression();
       break;
+    case ast::Kind::PropertyAccessExpression:
+    case ast::Kind::ElementAccessExpression:
+    case ast::Kind::BinaryExpression:
+      // Go pseudochecker typeFromExpandoProperty: only a declared type is copied.
+      break;
     default:
       return false;
   }
@@ -996,8 +1214,20 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
   } else if (initializer != nullptr && !expressionSyntaxSerializesSilently(initializer, enclosingDeclaration)) {
     return false;
   }
+  // Go serializeTypeForDeclaration allows `unique symbol` for the declaration's own symbol declared in this file.
+  bool saveAllowUniqueESSymbolType = allowUniqueESSymbolType_;
+  ast::SourceFile* enclosingFile =
+      enclosingDeclaration != nullptr ? ast::getSourceFileOfNode(enclosingDeclaration) : nullptr;
+  if (core::hasFlag(t->flags, TypeFlags::UniqueESSymbol) && symbol != nullptr && t->symbol == symbol &&
+      (enclosingDeclaration == nullptr || std::ranges::any_of(symbol->declarations(), [&](ast::Node* d) {
+         return ast::getSourceFileOfNode(d) == enclosingFile;
+       }))) {
+    allowUniqueESSymbolType_ = true;
+  }
   ankerl::unordered_dense::set<Type*> visited;
-  return typeSerializesSilently(getTypeOfSymbol(symbol), enclosingDeclaration, visited);
+  bool result = typeSerializesSilently(t, enclosingDeclaration, visited);
+  allowUniqueESSymbolType_ = saveAllowUniqueESSymbolType;
+  return result;
 }
 
 bool Checker::returnTypeOfSignatureSerializesSilently(ast::Node* signatureDeclaration,
