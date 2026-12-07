@@ -271,8 +271,9 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile*
 }
 
 std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnostics(ast::SourceFile* sourceFile) {
-  return collectCheckerDiagnostics(sourceFile,
-                                   [this](ast::SourceFile* file) { return getDeclarationDiagnosticsForFile(file); });
+  // Go collectDiagnostics: every file, whether or not it is type checked.
+  return collectDiagnostics(sourceFile,
+                            [this](ast::SourceFile* file) { return getDeclarationDiagnosticsForFile(file); });
 }
 
 std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnosticsForFile(ast::SourceFile* sourceFile) {

@@ -1618,6 +1618,7 @@ compiler/declarationEmitPrivateAsyncMethod.ts
 compiler/declarationEmitPrivateMethodSignatures.ts
 compiler/declarationEmitPrivateNameInTypeQuery.ts
 compiler/declarationEmitPrivateReadonlyLiterals.ts
+compiler/declarationEmitPromise.ts
 compiler/declarationEmitProtectedMembers.ts target=es2015
 compiler/declarationEmitQualifiedAliasTypeArgument.ts
 compiler/declarationEmitQualifiedName.ts
@@ -3727,7 +3728,6 @@ compiler/jsdocInTypeScript.ts
 compiler/jsdocLinkImportElisionQueryOrder.ts checkorder=default
 compiler/jsdocLinkToTypeCheckOrder.ts checkorder=default
 compiler/jsdocModifiersInClass.ts checkjs=false
-compiler/jsdocModifiersInObjectLiteral.ts checkjs=false
 compiler/jsdocParamTagInvalid.ts
 compiler/jsdocParameterParsingInvalidName.ts
 compiler/jsdocRestParameter.ts
@@ -9297,7 +9297,6 @@ conformance/iteratorSpreadInCall7.ts
 conformance/iteratorSpreadInCall8.ts
 conformance/iteratorSpreadInCall9.ts
 conformance/jsContainerMergeTsDeclaration2.ts
-conformance/jsDeclarationsExportDoubleAssignmentInClosure.ts
 conformance/jsdocClassNoTags.ts
 conformance/jsdocImportTypeReferenceToCommonjsModule.ts
 conformance/jsdocImportTypeReferenceToESModule.ts

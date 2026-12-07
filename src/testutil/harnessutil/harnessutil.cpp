@@ -707,8 +707,9 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   if (result->harnessOptions.captureSuggestions) {
     std::ranges::move(result->program->getSuggestionDiagnostics(nullptr), std::back_inserter(diagnostics));
     // tsgo suggests against uses of @deprecated declarations; tspp does not report those suggestions yet.
-    if (std::ranges::any_of(result->program->getSourceFiles(), [](ast::SourceFile* f) {
-          return !f->isDeclarationFile && f->text.find("@deprecated") != std::string_view::npos;
+    if (std::ranges::any_of(result->program->getSourceFiles(), [&](ast::SourceFile* f) {
+          return !result->program->isSourceFileDefaultLibrary(f->parseOptions.pathKey) &&
+                 f->text.find("@deprecated") != std::string_view::npos;
         })) {
       result->unported.emplace_back("suggestions:deprecated");
     }

@@ -218,6 +218,8 @@ constexpr size_t kMaxSerializationWalk = 400;
 // Type syntax the builder may copy into the declaration: a typeof query is accepted when its name is visible as
 // the builder checks it, and import types, conditional and mapped types, type predicates and this types are not.
 // A name in type syntax the builder copies: the tracker checks it as the declaration transformer does.
+// A name in type syntax the builder copies: the tracker checks it as the declaration transformer does, and paints
+// the aliases it needs late.
 bool Checker::entityNameVisibleSilently(ast::Node* entityName, ast::Node* enclosingDeclaration) {
   printer::SymbolAccessibilityResult result = isEntityNameVisible(entityName, enclosingDeclaration, true);
   if (result.accessibility == printer::SymbolAccessibility::NotResolved) {
@@ -261,11 +263,11 @@ bool Checker::symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDecla
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeParameter)) {
     return true;
   }
+  // The builder names the symbols of the type it writes, so the tracker paints their aliases late, as Go's does.
   printer::SymbolAccessibilityResult result = isSymbolAccessible(symbol, enclosingDeclaration, meaning, true);
   if (result.accessibility != printer::SymbolAccessibility::Accessible) {
     return false;
   }
-  // The tracker paints the aliasing statements late, as Go's does.
   for (ast::Node* alias : result.aliasesToMakeVisible) {
     if (std::ranges::find(serializationAliasesToMakeVisible_, alias) == serializationAliasesToMakeVisible_.end()) {
       serializationAliasesToMakeVisible_.push_back(alias);
@@ -596,10 +598,32 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
 
 bool Checker::returnTypeOfSignatureSerializesSilently(ast::Node* signatureDeclaration,
                                                       ast::Node* enclosingDeclaration) {
-  // The builder may copy type syntax from the returned expressions.
-  if (ast::Node* body = signatureDeclaration->body();
-      body != nullptr && !typeSyntaxSerializesSilently(body, enclosingDeclaration)) {
-    return false;
+  // The builder may copy type syntax from the returned expressions, never from the rest of the body.
+  if (ast::Node* body = signatureDeclaration->body(); body != nullptr) {
+    if (!ast::isBlock(body)) {
+      if (!typeSyntaxSerializesSilently(body, enclosingDeclaration)) {
+        return false;
+      }
+    } else {
+      bool silent = true;
+      std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
+        if (ast::isFunctionLike(n) || ast::isClassLike(n)) {
+          return false;
+        }
+        if (ast::isReturnStatement(n)) {
+          if (n->expression() != nullptr && !typeSyntaxSerializesSilently(n->expression(), enclosingDeclaration)) {
+            silent = false;
+            return true;
+          }
+          return false;
+        }
+        return n->forEachChild(visit);
+      };
+      body->forEachChild(visit);
+      if (!silent) {
+        return false;
+      }
+    }
   }
   Signature* signature = getSignatureFromDeclaration(signatureDeclaration);
   if (getTypePredicateOfSignature(signature) != nullptr) {
