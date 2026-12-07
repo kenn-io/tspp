@@ -1500,7 +1500,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkTypeReferenceNode(node);
       break;
     case ast::Kind::TypePredicate:
-      recordNotPorted("checkTypePredicate");
+      checkTypePredicate(node);
       break;
     case ast::Kind::TypeQuery:
       checkTypeQuery(node);
@@ -1752,6 +1752,14 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
         break;
       case ast::Kind::TypeParameter:
         checkTypeParameterDeferred(node);
+        break;
+      case ast::Kind::ClassExpression:
+        checkClassExpressionDeferred(node);
+        break;
+      case ast::Kind::BinaryExpression:
+        if (ast::isInstanceOfExpression(node)) {
+          resolveUntypedCall(node);
+        }
         break;
       default:
         recordNotPorted("checkDeferredNode");
@@ -2153,6 +2161,95 @@ void Checker::checkAccessorDeclaration(ast::Node* node) {
   }
   checkSourceElement(node->body());
   setNodeLinksForPrivateIdentifierScope(node);
+}
+
+void Checker::checkTypePredicate(ast::Node* node) {
+  // Always check the predicate's type so nested type errors are reported even when the
+  // predicate is in an invalid position, keeping diagnostics stable.
+  checkSourceElement(node->type());
+  ast::Node* parent = getTypePredicateParent(node);
+  if (parent == nullptr) {
+    // The parent must not be valid.
+    error(node, diagnostics::A_type_predicate_is_only_allowed_in_return_type_position_for_functions_and_methods);
+    return;
+  }
+  Signature* signature = getSignatureFromDeclaration(parent);
+  TypePredicate* typePredicate = getTypePredicateOfSignature(signature);
+  if (typePredicate == nullptr) {
+    return;
+  }
+  ast::Node* parameterName = node->asTypePredicateNode()->parameterName;
+  if (typePredicate->kind != TypePredicateKind::This && typePredicate->kind != TypePredicateKind::AssertsThis) {
+    if (typePredicate->parameterIndex >= 0) {
+      if (signatureHasRestParameter(signature) &&
+          static_cast<size_t>(typePredicate->parameterIndex) == signature->parameters.size() - 1) {
+        error(parameterName, diagnostics::A_type_predicate_cannot_reference_a_rest_parameter);
+      } else if (typePredicate->t != nullptr) {
+        std::vector<ast::DiagnosticPtr> diags;
+        if (!checkTypeAssignableToEx(typePredicate->t,
+                                     getTypeOfSymbol(signature->parameters[typePredicate->parameterIndex]),
+                                     node->type(), nullptr /*headMessage*/, &diags)) {
+          addDiagnostic(ast::newDiagnosticChain(
+              diags[0], diagnostics::A_type_predicate_s_type_must_be_assignable_to_its_parameter_s_type));
+        }
+      }
+    } else if (parameterName != nullptr) {
+      bool hasReportedError = false;
+      for (ast::Node* param : parent->parameters()) {
+        ast::Node* name = param->name();
+        if (ast::isBindingPattern(name) &&
+            checkIfTypePredicateVariableIsDeclaredInBindingPattern(name, parameterName, typePredicate->parameterName)) {
+          hasReportedError = true;
+          break;
+        }
+      }
+      if (!hasReportedError) {
+        error(parameterName, diagnostics::Cannot_find_parameter_0, {std::string(typePredicate->parameterName)});
+      }
+    }
+  }
+}
+
+ast::Node* Checker::getTypePredicateParent(ast::Node* node) {
+  ast::Node* parent = node->parent;
+  switch (parent->kind) {
+    case ast::Kind::ArrowFunction:
+    case ast::Kind::CallSignature:
+    case ast::Kind::FunctionDeclaration:
+    case ast::Kind::FunctionExpression:
+    case ast::Kind::FunctionType:
+    case ast::Kind::MethodDeclaration:
+    case ast::Kind::MethodSignature:
+      if (node == parent->type()) {
+        return parent;
+      }
+      break;
+    default:
+      break;
+  }
+  return nullptr;
+}
+
+bool Checker::checkIfTypePredicateVariableIsDeclaredInBindingPattern(ast::Node* pattern,
+                                                                     ast::Node* predicateVariableNode,
+                                                                     std::string_view predicateVariableName) {
+  for (ast::Node* element : pattern->elements()) {
+    ast::Node* name = element->name();
+    if (name == nullptr) {
+      continue;
+    }
+    if (ast::isIdentifier(name) && name->text() == predicateVariableName) {
+      error(predicateVariableNode, diagnostics::A_type_predicate_cannot_reference_element_0_in_a_binding_pattern,
+            {std::string(predicateVariableName)});
+      return true;
+    }
+    if (ast::isArrayBindingPattern(name) || ast::isObjectBindingPattern(name)) {
+      if (checkIfTypePredicateVariableIsDeclaredInBindingPattern(name, predicateVariableNode, predicateVariableName)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 void Checker::checkTypeQuery(ast::Node* node) { getTypeFromTypeQueryNode(node); }

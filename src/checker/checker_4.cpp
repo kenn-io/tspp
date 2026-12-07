@@ -3176,8 +3176,7 @@ void Checker::insertType(std::vector<Type*>& types, Type* t) {
 
 void Checker::errorIfWritingToReadonlyIndex(IndexInfo* indexInfo, Type* objectType, ast::Node* accessExpression) {
   if (indexInfo != nullptr && indexInfo->isReadonly && accessExpression != nullptr &&
-      (ast::isAssignmentTarget(accessExpression) ||
-       (accessExpression->parent != nullptr && accessExpression->parent->kind == ast::Kind::DeleteExpression))) {
+      (ast::isAssignmentTarget(accessExpression) || isDeleteTarget(accessExpression))) {
     error(accessExpression, diagnostics::Index_signature_in_type_0_only_permits_reading, {typeToString(objectType)});
   }
 }
@@ -3322,11 +3321,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
           }
           return indexInfo->valueType;
         }
-        if (accessExpression != nullptr && getAssignmentTargetKind(accessExpression) != AssignmentKind::None &&
-            indexInfo->isReadonly) {
-          error(accessExpression, diagnostics::Index_signature_in_type_0_only_permits_reading,
-                {typeToString(apparentObjectType)});
-        }
+        errorIfWritingToReadonlyIndex(indexInfo, apparentObjectType, accessExpression);
         if (core::hasFlag(flags, AccessFlags::IncludeUndefined) &&
             !(apparentObjectType->symbol != nullptr &&
               core::hasFlag(apparentObjectType->symbol->flags(),
@@ -3811,7 +3806,7 @@ Type* Checker::getContextualTypeForInitializerExpression(ast::Node* node, Contex
   return nullptr;
 }
 
-Type* Checker::getContextualTypeForVariableLikeDeclaration(ast::Node* declaration, ContextFlags /*contextFlags*/) {
+Type* Checker::getContextualTypeForVariableLikeDeclaration(ast::Node* declaration, ContextFlags contextFlags) {
   ast::Node* typeNode = declaration->type();
   if (typeNode != nullptr) {
     return getTypeFromTypeNode(typeNode);
@@ -3822,6 +3817,10 @@ Type* Checker::getContextualTypeForVariableLikeDeclaration(ast::Node* declaratio
   if (declaration->kind == ast::Kind::BindingElement) {
     recordNotPorted("getContextualTypeForBindingElement");
   }
+  if (declaration->kind == ast::Kind::PropertyDeclaration && ast::isStatic(declaration)) {
+    return getContextualTypeForStaticPropertyDeclaration(declaration, contextFlags);
+  }
+  // By default, do nothing and return nil - only the above cases have context implied by a parent
   return nullptr;
 }
 
@@ -3865,6 +3864,18 @@ Type* Checker::getContextuallyTypedParameterType(ast::Node* parameter) {
       return anyArrayType_;
     }
     return tryGetTypeAtPosition(contextualSignature, index);
+  }
+  return nullptr;
+}
+
+Type* Checker::getContextualTypeForStaticPropertyDeclaration(ast::Node* declaration, ContextFlags contextFlags) {
+  if (ast::isExpression(declaration->parent)) {
+    // Don't contextually type a static property by its own class, its type might still be in-progress and that would
+    // cause spurious circularities
+    if (Type* parentType = getContextualType(declaration->parent, contextFlags);
+        parentType != nullptr && parentType->symbol != getSymbolOfDeclaration(declaration->parent)) {
+      return getTypeOfPropertyOfContextualType(parentType, getSymbolOfDeclaration(declaration)->name());
+    }
   }
   return nullptr;
 }

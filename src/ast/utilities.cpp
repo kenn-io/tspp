@@ -120,6 +120,44 @@ bool isLeftHandSideExpression(Node* node) {
   return isLeftHandSideExpressionKind(skipPartiallyEmittedExpressions(node)->kind);
 }
 
+namespace {
+
+bool isUnaryExpressionKind(Kind kind) {
+  switch (kind) {
+    case Kind::PrefixUnaryExpression:
+    case Kind::PostfixUnaryExpression:
+    case Kind::DeleteExpression:
+    case Kind::TypeOfExpression:
+    case Kind::VoidExpression:
+    case Kind::AwaitExpression:
+    case Kind::TypeAssertionExpression:
+      return true;
+    default:
+      return isLeftHandSideExpressionKind(kind);
+  }
+}
+
+bool isExpressionKind(Kind kind) {
+  switch (kind) {
+    case Kind::ConditionalExpression:
+    case Kind::YieldExpression:
+    case Kind::ArrowFunction:
+    case Kind::BinaryExpression:
+    case Kind::SpreadElement:
+    case Kind::AsExpression:
+    case Kind::OmittedExpression:
+    case Kind::PartiallyEmittedExpression:
+    case Kind::SatisfiesExpression:
+      return true;
+    default:
+      return isUnaryExpressionKind(kind);
+  }
+}
+
+}  // namespace
+
+bool isExpression(Node* node) { return isExpressionKind(skipPartiallyEmittedExpressions(node)->kind); }
+
 // Determines if a node is a property or element access expression
 bool isAccessExpression(const Node* node) {
   return node->kind == Kind::PropertyAccessExpression || node->kind == Kind::ElementAccessExpression;
@@ -1667,6 +1705,10 @@ Node* getImmediatelyInvokedFunctionExpression(Node* fn) {
 bool isEnumConst(Node* node) { return core::hasFlag(getCombinedModifierFlags(node), ModifierFlags::Const); }
 
 bool expressionIsAlias(Node* node) { return isEntityNameExpression(node) || isClassExpression(node); }
+
+bool isInstanceOfExpression(Node* node) {
+  return isBinaryExpression(node) && node->asBinaryExpression()->operatorToken->kind == Kind::InstanceOfKeyword;
+}
 
 bool isJsonSourceFile(const SourceFile* file) { return file->scriptKind == core::ScriptKind::JSON; }
 

@@ -70,10 +70,6 @@ bool callLikeExpressionMayHaveTypeArguments(const ast::Node* node) {
          node->kind == ast::Kind::JsxSelfClosingElement;
 }
 
-bool isDeleteTarget(const ast::Node* node) {
-  return node->parent != nullptr && node->parent->kind == ast::Kind::DeleteExpression;
-}
-
 std::string_view lookupFeatureLibForProperty(std::string_view typeName, std::string_view prop) {
   struct Entry {
     std::string_view typeName;
@@ -877,8 +873,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
       recordNotPorted("checkTaggedTemplateExpression");
       return anyType_;
     case ast::Kind::ClassExpression:
-      recordNotPorted("checkClassExpression");
-      return anyType_;
+      return checkClassExpression(node);
     case ast::Kind::FunctionExpression:
     case ast::Kind::ArrowFunction:
       return checkFunctionExpressionOrObjectLiteralMethod(node, checkMode);
@@ -893,8 +888,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
       recordNotPorted("checkMetaProperty");
       return anyType_;
     case ast::Kind::DeleteExpression:
-      recordNotPorted("checkDeleteExpression");
-      return booleanType_;
+      return checkDeleteExpression(node);
     case ast::Kind::AwaitExpression:
       recordNotPorted("checkAwaitExpression");
       return anyType_;
@@ -1381,6 +1375,8 @@ Signature* Checker::resolveSignature(ast::Node* node, std::vector<Signature*>* c
       return resolveCallExpression(node, candidatesOutArray, checkMode);
     case ast::Kind::NewExpression:
       return resolveNewExpression(node, candidatesOutArray, checkMode);
+    case ast::Kind::BinaryExpression:
+      return resolveInstanceofExpression(node, candidatesOutArray, checkMode);
     default:
       recordNotPorted("resolveSignature");
       return unknownSignature_;
@@ -1522,11 +1518,48 @@ Signature* Checker::resolveNewExpression(ast::Node* node, std::vector<Signature*
   return resolveErrorCall(node);
 }
 
+Signature* Checker::resolveInstanceofExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
+                                                CheckMode checkMode) {
+  // if rightType is an object type with a custom `[Symbol.hasInstance]` method, then it is potentially
+  // valid on the right-hand side of the `instanceof` operator. This allows normal `object` types to
+  // participate in `instanceof`, as per Step 2 of https://tc39.es/ecma262/#sec-instanceofoperator.
+  ast::Node* right = node->asBinaryExpression()->right;
+  Type* rightType = checkExpression(right);
+  if (!isTypeAny(rightType)) {
+    if (Type* hasInstanceMethodType = getSymbolHasInstanceMethodOfObjectType(rightType);
+        hasInstanceMethodType != nullptr) {
+      Type* apparentType = getApparentType(hasInstanceMethodType);
+      if (isErrorType(apparentType)) {
+        return resolveErrorCall(node);
+      }
+      auto callSignatures = getSignaturesOfType(apparentType, SignatureKind::Call);
+      auto constructSignatures = getSignaturesOfType(apparentType, SignatureKind::Construct);
+      if (isUntypedFunctionCall(hasInstanceMethodType, apparentType, callSignatures.size(),
+                                constructSignatures.size())) {
+        return resolveUntypedCall(node);
+      }
+      if (!callSignatures.empty()) {
+        return resolveCall(node, callSignatures, candidatesOutArray, checkMode, SignatureFlags::None, nullptr);
+      }
+    } else if (!(typeHasCallOrConstructSignatures(rightType) || isTypeSubtypeOf(rightType, globalFunctionType_))) {
+      error(
+          right,
+          diagnostics::
+              The_right_hand_side_of_an_instanceof_expression_must_be_either_of_type_any_a_class_function_or_other_type_assignable_to_the_Function_interface_type_or_an_object_type_with_a_Symbol_hasInstance_method);
+      return resolveErrorCall(node);
+    }
+  }
+  // fall back to a default signature
+  return anySignature_;
+}
+
 Signature* Checker::resolveUntypedCall(ast::Node* node) {
   if (callLikeExpressionMayHaveTypeArguments(node)) {
     checkSourceElements(node->typeArguments());
   }
-  if (node->kind == ast::Kind::CallExpression || node->kind == ast::Kind::NewExpression) {
+  if (node->kind == ast::Kind::BinaryExpression) {
+    checkExpression(node->asBinaryExpression()->left);
+  } else if (node->kind == ast::Kind::CallExpression || node->kind == ast::Kind::NewExpression) {
     for (ast::Node* argument : node->arguments()) {
       checkExpression(argument);
     }
@@ -1643,6 +1676,20 @@ void Checker::invocationErrorRecovery(Type* apparentType, SignatureKind kind, co
   }
 }
 
+std::vector<ast::Node*> Checker::getEffectiveCallArguments(ast::Node* node) {
+  if (ast::isBinaryExpression(node)) {
+    // Handles instanceof operator
+    return {node->asBinaryExpression()->left};
+  }
+  if (ast::isTaggedTemplateExpression(node) || ast::isDecorator(node) || ast::isJsxOpeningLikeElement(node) ||
+      ast::isJsxOpeningFragment(node)) {
+    recordNotPorted("getEffectiveCallArguments");
+    return {};
+  }
+  auto args = node->arguments();
+  return std::vector<ast::Node*>(args.begin(), args.end());
+}
+
 Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> signatures,
                                 std::vector<Signature*>* candidatesOutArray, CheckMode checkMode,
                                 SignatureFlags callChainFlags, const diagnostics::Message* headMessage) {
@@ -1662,8 +1709,7 @@ Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> sig
   if (s.candidates.empty()) {
     return unknownSignature_;
   }
-  auto rawArgs = node->arguments();
-  s.args.assign(rawArgs.begin(), rawArgs.end());
+  s.args = getEffectiveCallArguments(node);
   s.isSingleNonGenericCandidate = s.candidates.size() == 1 && s.candidates[0]->typeParameters().empty();
   if (!s.isSingleNonGenericCandidate &&
       std::ranges::any_of(s.args, [this](ast::Node* a) { return isContextSensitive(a); })) {
@@ -1691,6 +1737,14 @@ Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> sig
   result = getCandidateForOverloadFailure(s.node, s.candidates, s.args, candidatesOutArray != nullptr, checkMode);
   signatureLinks_.get(node)->resolvedSignature = result;
   if (reportErrors) {
+    // If the call expression is a synthetic call to a `[Symbol.hasInstance]` method then we will produce a head
+    // message when reporting diagnostics that explains how we got to `right[Symbol.hasInstance](left)` from
+    // `left instanceof right`, as it pertains to "Argument" related messages reported for the call.
+    if (headMessage == nullptr && ast::isBinaryExpression(node)) {
+      headMessage =
+          &diagnostics::
+              The_left_hand_side_of_an_instanceof_expression_must_be_assignable_to_the_first_argument_of_the_right_hand_side_s_Symbol_hasInstance_method;
+    }
     reportCallResolutionErrors(node, s, signatures, headMessage);
   }
   return result;
@@ -1896,11 +1950,18 @@ bool Checker::hasCorrectArity(ast::Node* node, std::span<ast::Node* const> args,
                               bool signatureHelpTrailingComma) {
   int32_t effectiveParameterCount = getParameterCount(signature);
   int32_t effectiveMinimumArguments = getMinArgumentCount(signature);
-  if (ast::isNewExpression(node) && node->argumentList() == nullptr) {
+  int32_t argCount = 0;
+  bool callIsIncomplete = false;
+  if (ast::isBinaryExpression(node)) {
+    argCount = 1;
+  } else if (ast::isNewExpression(node) && node->argumentList() == nullptr) {
+    // This only happens when we have something of the form: 'new C'
     return effectiveMinimumArguments == 0;
+  } else {
+    argCount = static_cast<int32_t>(args.size()) + (signatureHelpTrailingComma ? 1 : 0);
+    // If we are missing the close parenthesis, the call is incomplete.
+    callIsIncomplete = node->argumentList() != nullptr && node->argumentList()->end() == node->end();
   }
-  int32_t argCount = static_cast<int32_t>(args.size()) + (signatureHelpTrailingComma ? 1 : 0);
-  bool callIsIncomplete = node->argumentList() != nullptr && node->argumentList()->end() == node->end();
   for (ast::Node* arg : args) {
     if (isSpreadArgument(arg)) {
       recordNotPorted("hasCorrectArity:spread");
@@ -2200,18 +2261,11 @@ void Checker::reportCallResolutionErrors(ast::Node* /*node*/, CallState& s, std:
     isSignatureApplicable(s.node, s.args, last, &assignableRelation_, CheckMode::Normal, true /*reportErrors*/, &diags);
     for (ast::DiagnosticPtr& diagnostic : diags) {
       if (s.candidatesForArgumentError.size() > 1) {
-        ast::DiagnosticPtr mid = ast::newDiagnostic(diagnostic->file(), diagnostic->loc(),
-                                                    diagnostics::The_last_overload_gave_the_following_error);
-        mid->addMessageChain(std::move(diagnostic));
-        ast::DiagnosticPtr top =
-            ast::newDiagnostic(mid->file(), mid->loc(), diagnostics::No_overload_matches_this_call);
-        top->addMessageChain(std::move(mid));
-        diagnostic = std::move(top);
+        diagnostic = ast::newDiagnosticChain(diagnostic, diagnostics::The_last_overload_gave_the_following_error);
+        diagnostic = ast::newDiagnosticChain(diagnostic, diagnostics::No_overload_matches_this_call);
       }
       if (headMessage != nullptr) {
-        ast::DiagnosticPtr wrapped = ast::newDiagnostic(diagnostic->file(), diagnostic->loc(), *headMessage);
-        wrapped->addMessageChain(std::move(diagnostic));
-        diagnostic = std::move(wrapped);
+        diagnostic = ast::newDiagnosticChain(diagnostic, *headMessage);
       }
       if (last->declaration != nullptr && s.candidatesForArgumentError.size() > 1) {
         diagnostic->addRelatedInfo(
@@ -2460,6 +2514,28 @@ ast::DiagnosticPtr Checker::getTypeArgumentArityError(ast::Node* node, std::span
     return wrapped;
   }
   return diagnostic;
+}
+
+Type* Checker::checkClassExpression(ast::Node* node) {
+  checkClassLikeDeclaration(node);
+  checkNodeDeferred(node);
+  checkClassExpressionExternalHelpers(node);
+  return getTypeOfSymbol(getSymbolOfDeclaration(node));
+}
+
+void Checker::checkClassExpressionExternalHelpers(ast::Node* node) {
+  // Every helper this function requests goes through checkExternalEmitHelpers, which does nothing without
+  // importHelpers.
+  if (node->name() != nullptr || !core::isTrue(compilerOptions_.importHelpers)) {
+    return;
+  }
+  recordNotPorted("checkExternalEmitHelpers");
+}
+
+void Checker::checkClassExpressionDeferred(ast::Node* node) {
+  checkSourceElements(node->members());
+  checkConstructorDeclaredProperties(node);
+  registerForUnusedIdentifiersCheck(node);
 }
 
 Type* Checker::checkFunctionExpressionOrObjectLiteralMethod(ast::Node* node, CheckMode checkMode) {
@@ -4217,6 +4293,37 @@ Type* Checker::checkNonNullAssertion(ast::Node* node) {
   return getNonNullableType(checkExpression(node->expression()));
 }
 
+Type* Checker::checkDeleteExpression(ast::Node* node) {
+  checkExpression(node->expression());
+  ast::Node* expr = ast::skipParentheses(node->expression());
+  if (!ast::isAccessExpression(expr)) {
+    error(expr, diagnostics::The_operand_of_a_delete_operator_must_be_a_property_reference);
+    return booleanType_;
+  }
+  if (ast::isPropertyAccessExpression(expr) && ast::isPrivateIdentifier(expr->name())) {
+    error(expr, diagnostics::The_operand_of_a_delete_operator_cannot_be_a_private_identifier);
+  }
+  if (ast::Symbol* symbol = getExportSymbolOfValueSymbolIfExported(getResolvedSymbolOrNil(expr)); symbol != nullptr) {
+    if (isReadonlySymbol(symbol)) {
+      error(expr, diagnostics::The_operand_of_a_delete_operator_cannot_be_a_read_only_property);
+    } else {
+      checkDeleteExpressionMustBeOptional(expr, symbol);
+    }
+  }
+  return booleanType_;
+}
+
+void Checker::checkDeleteExpressionMustBeOptional(ast::Node* expr, ast::Symbol* symbol) {
+  Type* t = getTypeOfSymbol(symbol);
+  if (strictNullChecks_ && !core::hasFlag(t->flags, TypeFlags::AnyOrUnknown | TypeFlags::Never)) {
+    bool isOptional = exactOptionalPropertyTypes_ ? core::hasFlag(symbol->flags(), ast::SymbolFlags::Optional)
+                                                  : hasTypeFacts(t, TypeFacts::IsUndefined);
+    if (!isOptional) {
+      error(expr, diagnostics::The_operand_of_a_delete_operator_must_be_optional);
+    }
+  }
+}
+
 Type* Checker::checkVoidExpression(ast::Node* node) {
   checkNodeDeferred(node);
   return undefinedWideningType_;
@@ -5091,11 +5198,9 @@ Type* Checker::checkBinaryLikeExpression(ast::Node* left, ast::Node* operatorTok
       return booleanType_;
     }
     case ast::Kind::InstanceOfKeyword:
-      recordNotPorted("checkInstanceOfExpression");
-      return booleanType_;
+      return checkInstanceOfExpression(left, right, leftType, rightType, checkMode);
     case ast::Kind::InKeyword:
-      recordNotPorted("checkInExpression");
-      return booleanType_;
+      return checkInExpression(left, right, leftType, rightType);
     case ast::Kind::AmpersandAmpersandToken:
     case ast::Kind::AmpersandAmpersandEqualsToken: {
       Type* resultType = leftType;
@@ -5330,6 +5435,76 @@ void Checker::checkAssignmentOperator(ast::Node* left, ast::Kind op, ast::Node* 
 
 bool Checker::bothAreBigIntLike(Type* left, Type* right) {
   return isTypeAssignableToKind(left, TypeFlags::BigIntLike) && isTypeAssignableToKind(right, TypeFlags::BigIntLike);
+}
+
+Type* Checker::checkInstanceOfExpression(ast::Node* left, ast::Node* right, Type* leftType, Type* rightType,
+                                         CheckMode checkMode) {
+  if (leftType == silentNeverType_ || rightType == silentNeverType_) {
+    return silentNeverType_;
+  }
+  // TypeScript 1.0 spec (April 2014): 4.15.4
+  // The instanceof operator requires the left operand to be of type Any, an object type, or a type parameter type,
+  // and the right operand to be of type Any, a subtype of the 'Function' interface type, or have a call or construct
+  // signature. The result is always of the Boolean primitive type.
+  // NOTE: do not raise error if leftType is unknown as related error was already reported
+  if (!isTypeAny(leftType) && allTypesAssignableToKind(leftType, TypeFlags::Primitive)) {
+    error(left,
+          diagnostics::
+              The_left_hand_side_of_an_instanceof_expression_must_be_of_type_any_an_object_type_or_a_type_parameter);
+  }
+  Signature* signature = getResolvedSignature(left->parent, nullptr /*candidatesOutArray*/, checkMode);
+  if (signature == resolvingSignature_) {
+    // CheckMode.SkipGenericFunctions is enabled and this is a call to a generic function that
+    // returns a function type. We defer checking and return silentNeverType.
+    return silentNeverType_;
+  }
+  // If rightType has a `[Symbol.hasInstance]` method that is not `(value: unknown) => boolean`, we
+  // must check the expression as if it were a call to `right[Symbol.hasInstance](left)`. The call to
+  // `getResolvedSignature`, below, will check that leftType is assignable to the type of the first
+  // parameter.
+  Type* returnType = getReturnTypeOfSignature(signature);
+  // We also verify that the return type of the `[Symbol.hasInstance]` method is assignable to
+  // `boolean`. According to the spec, the runtime will actually perform `ToBoolean` on the result,
+  // but this is more type-safe.
+  checkTypeAssignableTo(
+      returnType, booleanType_, right,
+      &diagnostics::
+          An_object_s_Symbol_hasInstance_method_must_return_a_boolean_value_for_it_to_be_used_on_the_right_hand_side_of_an_instanceof_expression);
+  return booleanType_;
+}
+
+Type* Checker::checkInExpression(ast::Node* left, ast::Node* right, Type* leftType, Type* rightType) {
+  if (leftType == silentNeverType_ || rightType == silentNeverType_) {
+    return silentNeverType_;
+  }
+  if (ast::isPrivateIdentifier(left)) {
+    recordNotPorted("checkInExpression:privateIdentifier");
+  } else {
+    // The type of the left operand must be assignable to string, number, or symbol.
+    checkTypeAssignableTo(checkNonNullType(leftType, left), stringNumberSymbolType_, left, nullptr);
+  }
+  // The type of the right operand must be assignable to 'object'.
+  if (checkTypeAssignableTo(checkNonNullType(rightType, right), nonPrimitiveType_, right, nullptr)) {
+    // The {} type is assignable to the object type, yet {} might represent a primitive type. Here we
+    // detect and error on {} that results from narrowing the unknown type, as well as intersections
+    // that include {} (we know that the other types in such intersections are assignable to object
+    // since we already checked for that).
+    if (hasEmptyObjectIntersection(rightType)) {
+      error(right,
+            diagnostics::
+                Type_0_may_represent_a_primitive_value_which_is_not_permitted_as_the_right_operand_of_the_in_operator,
+            {typeToString(rightType)});
+    }
+  }
+  // The result is always of the Boolean primitive type.
+  return booleanType_;
+}
+
+bool Checker::hasEmptyObjectIntersection(Type* t) {
+  return someType(t, [this](Type* m) {
+    return m == unknownEmptyObjectType_ ||
+           (core::hasFlag(m->flags, TypeFlags::Intersection) && isEmptyAnonymousObjectType(getBaseConstraintOrType(m)));
+  });
 }
 
 ast::Kind Checker::getSuggestedBooleanOperator(ast::Kind op) {

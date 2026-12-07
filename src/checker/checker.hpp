@@ -394,6 +394,7 @@ std::string getPropertyNameFromType(Type* t);
 bool isLateBoundName(std::string_view name);
 void setValueSymbolNameType(core::Arena& arena, ValueSymbolLinks* links, Type* t);
 bool isNonNullAccess(ast::Node* node);
+bool isDeleteTarget(ast::Node* node);
 ast::Node* getBindingElementPropertyName(ast::Node* node);
 bool isCallChain(const ast::Node* node);
 bool isSuperCall(ast::Node* n);
@@ -1736,6 +1737,23 @@ class Checker {
   std::span<Type* const> getSwitchClauseTypes(ast::Node* node);
   Type* getTypeOfSwitchClause(ast::Node* clause);
   Type* extractUnitType(Type* t);
+  void checkTypePredicate(ast::Node* node);
+  ast::Node* getTypePredicateParent(ast::Node* node);
+  bool checkIfTypePredicateVariableIsDeclaredInBindingPattern(ast::Node* pattern, ast::Node* predicateVariableNode,
+                                                              std::string_view predicateVariableName);
+  Signature* resolveInstanceofExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
+                                         CheckMode checkMode);
+  Type* checkClassExpression(ast::Node* node);
+  void checkClassExpressionExternalHelpers(ast::Node* node);
+  void checkClassExpressionDeferred(ast::Node* node);
+  Type* checkDeleteExpression(ast::Node* node);
+  void checkDeleteExpressionMustBeOptional(ast::Node* expr, ast::Symbol* symbol);
+  Type* checkInstanceOfExpression(ast::Node* left, ast::Node* right, Type* leftType, Type* rightType,
+                                  CheckMode checkMode);
+  Type* checkInExpression(ast::Node* left, ast::Node* right, Type* leftType, Type* rightType);
+  bool hasEmptyObjectIntersection(Type* t);
+  std::vector<ast::Node*> getEffectiveCallArguments(ast::Node* node);
+  Type* getContextualTypeForStaticPropertyDeclaration(ast::Node* declaration, ContextFlags contextFlags);
   Type* getInitialOrAssignedType(FlowState* f, ast::FlowNode* flow);
   bool isEmptyArrayAssignment(ast::Node* node);
   Type* getInitialType(ast::Node* node);

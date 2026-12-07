@@ -37,6 +37,8 @@ bool isStringLiteralLike(const Node* node);
 bool isStringOrNumericLiteralLike(const Node* node);
 bool isOptionalChain(const Node* node);
 bool isLeftHandSideExpression(Node* node);
+bool isExpression(Node* node);
+bool isInstanceOfExpression(Node* node);
 bool isAccessExpression(const Node* node);
 bool isFunctionLikeKind(Kind kind);
 bool isFunctionLike(const Node* node);
