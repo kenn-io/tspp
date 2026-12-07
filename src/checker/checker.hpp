@@ -329,7 +329,28 @@ bool isTypeAlias(const ast::Node* node);
 bool isReservedMemberName(std::string_view name);
 bool isThisTypeParameter(const Type* t);
 Type* getNonDistributedTypeParameter(Type* t);
+enum class MappedTypeModifiers : uint32_t {
+  None = 0,
+  IncludeReadonly = 1U << 0,
+  ExcludeReadonly = 1U << 1,
+  IncludeOptional = 1U << 2,
+  ExcludeOptional = 1U << 3,
+};
+TSPP_BITMASK(MappedTypeModifiers)
+
+enum class MappedTypeNameTypeKind : uint8_t {
+  None = 0,
+  Filtering,
+  Remapping,
+};
+
 Type* getMappedType(Checker& c, Type* t, TypeMapper* mapper);
+MappedTypeModifiers getMappedTypeModifiers(Type* t);
+int32_t getMappedTypeOptionality(Type* t);
+bool isPartialMappedType(Type* t);
+bool getModifiedReadonlyState(bool state, MappedTypeModifiers modifiers);
+TypeMapper* prependTypeMapping(core::Arena& arena, Type* source, Type* target, TypeMapper* mapper);
+TypeMapper* appendTypeMapping(core::Arena& arena, TypeMapper* mapper, Type* source, Type* target);
 CacheHashKey getActiveMapperCacheKey(Type* t, TypeAlias* alias);
 CacheHashKey getTypeInstantiationKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool singleSignature);
 bool isSimpleIdentifierTypeReference(ast::Node* node);
@@ -1354,6 +1375,39 @@ class Checker {
   bool isGenericIndexType(Type* t);
   ObjectFlags getGenericObjectFlags(Type* t);
   bool isGenericMappedType(Type* t);
+  // Mapped types.
+  void resolveMappedTypeMembers(Type* t);
+  Type* getTypeOfMappedSymbol(ast::Symbol* symbol);
+  Type* getLowerBoundOfKeyType(Type* t);
+  Type* getApparentTypeOfMappedType(Type* t);
+  Type* getResolvedApparentTypeOfMappedType(Type* t);
+  MappedTypeNameTypeKind getMappedTypeNameTypeKind(Type* t);
+  Type* getIndexTypeForMappedType(Type* t, IndexFlags indexFlags);
+  Type* getTypeFromMappedTypeNode(ast::Node* node);
+  int32_t getCombinedMappedTypeOptionality(Type* t);
+  Type* substituteIndexedMappedType(Type* objectType, Type* index);
+  bool couldAccessOptionalProperty(Type* objectType, Type* indexType);
+  Type* getModifiersTypeFromMappedType(Type* t);
+  Type* getIndexedMappedTypeSubstitutedTypeOfContextualType(Type* t, std::string_view name, Type* nameType);
+  bool isExcludedMappedPropertyName(Type* t, Type* propertyNameType);
+  bool isCircularMappedProperty(ast::Symbol* symbol);
+  Type* getHomomorphicTypeVariable(Type* t);
+  Type* instantiateMappedType(Type* t, std::span<Type* const> typeParameters, TypeMapper* m, TypeAlias* alias);
+  Type* getMappedTypeConstituentInstantiation(Type* t, std::span<Type* const> typeParameters, Type* typeVariable,
+                                              Type* s, TypeMapper* m);
+  bool hasArrayOrTypeTypeConstraint(Type* typeVariable);
+  Type* instantiateMappedArrayType(Type* arrayType, Type* mappedType, TypeMapper* m);
+  Type* instantiateMappedTupleType(Type* tupleType, Type* mappedType, Type* typeVariable, TypeMapper* m);
+  Type* instantiateMappedTypeTemplate(Type* t, Type* key, bool isOptional, TypeMapper* m);
+  Type* getTypeParameterFromMappedType(Type* t);
+  Type* getConstraintTypeFromMappedType(Type* t);
+  Type* getNameTypeFromMappedType(Type* t);
+  Type* getTemplateTypeFromMappedType(Type* t);
+  bool isMappedTypeWithKeyofConstraintDeclaration(Type* t);
+  ast::Node* getConstraintDeclarationForMappedType(Type* t);
+  Type* getApparentMappedTypeKeys(Type* nameType, Type* targetType);
+  void forEachMappedTypePropertyKeyTypeAndIndexSignatureKeyType(Type* t, TypeFlags include, bool stringsOnly,
+                                                                const std::function<void(Type*)>& cb);
   Type* getTypeOfPrototypeProperty(ast::Symbol* prototype);
   Type* widenTypeForVariableLikeDeclaration(Type* t, ast::Node* declaration, bool reportErrors);
   void reportImplicitAny(ast::Node* declaration, Type* t, WideningKind wideningKind);
@@ -1576,6 +1630,7 @@ class Checker {
   std::pair<std::vector<Type*>, TypeFlags> addTypesToUnion(std::span<Type* const> sourceTypes);
   std::vector<Type*> addNamedUnions(std::vector<Type*> namedUnions, std::span<Type* const> types);
   void removeRedundantLiteralTypes(std::vector<Type*>& types, TypeFlags includes, bool reduceVoidUndefined);
+  Type* intersectTypes(Type* type1, Type* type2);
   Type* getIntersectionType(std::span<Type* const> types);
   Type* getIntersectionTypeEx(std::span<Type* const> types, IntersectionFlags flags, TypeAlias* alias);
   TypeFlags addTypesToIntersection(std::vector<Type*>& typeSet, TypeFlags includes, std::span<Type* const> types);
@@ -1603,6 +1658,7 @@ class Checker {
   ast::Node* getConstraintDeclaration(Type* t);
   Type* getTemplateLiteralType(std::span<std::string_view const> texts, std::span<Type* const> types);
   std::string getTemplateStringForType(Type* t);
+  Type* mapTypeWithAlias(Type* t, const std::function<Type*(Type*)>& f, TypeAlias* alias);
   Type* mapType(Type* t, const std::function<Type*(Type*)>& mapper);
   Type* mapTypeEx(Type* t, const std::function<Type*(Type*)>& mapper, bool noReductions);
   Type* filterType(Type* t, const std::function<bool(Type*)>& predicate);
@@ -1822,6 +1878,7 @@ class Checker {
   Type* checkIndexedAccessIndexType(Type* t, ast::Node* accessNode);
   ast::Symbol* getConstituentProperty(Type* objectType, std::string_view propertyName);
   void checkIndexedAccessType(ast::Node* node);
+  void checkMappedType(ast::Node* node);
   Type* getTypeFromIndexedAccessTypeNode(ast::Node* node);
   ast::Symbol* getGlobalExtractSymbol();
   void checkForInStatement(ast::Node* node);
@@ -1851,6 +1908,7 @@ class Checker {
   Type* getAssignmentReducedType(Type* declaredType, Type* assignedType);
   Type* getAssignmentReducedTypeWorker(Type* declaredType, Type* assignedType);
   bool typeMaybeAssignableTo(Type* source, Type* target);
+  bool isArrayOrTupleOrIntersection(Type* t);
   Type* getTupleElementType(Type* t, int32_t index);
   Type* getNonNullableTypeIfNeeded(Type* t);
   Type* getNonUndefinedType(Type* t);
@@ -1939,6 +1997,7 @@ class Checker {
   bool checkGrammarImportAttributeValues(ast::ImportAttributes* node);
   bool checkGrammarTypeOnlyNamedImportsOrExports(ast::Node* namedBindings);
   bool checkGrammarImportAttributesType(ast::TypeLiteralNode* attributes);
+  bool checkGrammarMappedType(ast::MappedTypeNode* node);
   bool checkGrammarModifiers(ast::Node* node);
   bool reportObviousModifierErrors(ast::Node* node);
   ast::Node* findFirstModifierExcept(ast::Node* node, ast::Kind allowedModifier);
@@ -2217,7 +2276,20 @@ class Checker {
   Type* getCommonSubtype(std::span<Type* const> types);
   TypeFlags getCombinedTypeFlags(std::span<Type* const> types);
   bool literalTypesWithSameBaseType(std::span<Type* const> types);
+  bool isFromInferenceBlockedSource(Type* t);
   InferenceInfo* newInferenceInfo(Type* typeParameter);
+  void inferFromGenericMappedTypes(InferenceState& n, Type* source, Type* target);
+  bool inferToMappedType(InferenceState& n, Type* source, Type* target, Type* constraintType);
+  Type* inferTypeForHomomorphicMappedType(Type* source, Type* target, Type* constraint);
+  Type* createReverseMappedType(Type* source, Type* target, Type* constraint);
+  bool isPartiallyInferableType(Type* t);
+  Type* inferReverseMappedType(Type* source, Type* target, Type* constraint);
+  Type* inferReverseMappedTypeWorker(Type* source, Type* target, Type* constraint);
+  void resolveReverseMappedTypeMembers(Type* t);
+  Type* getTypeOfReverseMappedSymbol(ast::Symbol* symbol);
+  Type* getLimitedConstraint(Type* t);
+  Type* replaceIndexedAccess(Type* instantiable, Type* t, Type* replacement);
+  Type* instantiateReverseMappedType(Type* t, TypeMapper* m);
   InferenceInfo* cloneInferenceInfo(InferenceInfo* info);
   TypeMapper* newBackreferenceMapper(InferenceContext* context, size_t index);
   Type* getRestTypeAtPosition(Signature* source, int32_t pos, bool readonly);
@@ -2311,6 +2383,8 @@ class Checker {
   core::LinkStore<ast::Symbol*, DeclaredTypeLinks> declaredTypeLinks_;
   SymbolLinkStore<MembersAndExportsLinks> membersAndExportsLinks_;
   SymbolLinkStore<DeferredSymbolLinks> deferredSymbolLinks_;
+  SymbolLinkStore<MappedSymbolLinks> mappedSymbolLinks_;
+  SymbolLinkStore<ReverseMappedSymbolLinks> reverseMappedSymbolLinks_;
   core::LinkStore<ast::Symbol*, ModuleSymbolLinks> moduleSymbolLinks_;
   core::LinkStore<ast::Symbol*, ExportTypeLinks> exportTypeLinks_;
   core::LinkStore<ast::Node*, EnumMemberLinks> enumMemberLinks_;
@@ -2365,6 +2439,11 @@ class Checker {
   // Go keeps the typeof witnesses in SwitchStatementLinks; a nil slice there is std::nullopt here.
   ankerl::unordered_dense::map<ast::Node*, std::optional<std::vector<std::string_view>>> switchClauseTypeOfWitnesses_;
   ankerl::unordered_dense::map<NarrowedTypeKey, Type*, NarrowedTypeKeyHash> narrowedTypes_;
+  ankerl::unordered_dense::map<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseMappedCache_;
+  ankerl::unordered_dense::map<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseHomomorphicMappedCache_;
+  std::vector<Type*> reverseMappedSourceStack_;
+  std::vector<Type*> reverseMappedTargetStack_;
+  ExpandingFlags reverseExpandingFlags_ = ExpandingFlags::None;
   ankerl::unordered_dense::map<IterationTypesKey, IterationTypes, IterationTypesKeyHash> iterationTypesCache_;
   ankerl::unordered_dense::map<UnionOfUnionKey, Type*, UnionOfUnionKeyHash> unionOfUnionTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> intersectionTypes_;

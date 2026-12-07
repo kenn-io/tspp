@@ -158,6 +158,8 @@ Checker::Checker(CheckerHost& program)
       declaredTypeLinks_(arena_),
       membersAndExportsLinks_(arena_),
       deferredSymbolLinks_(arena_),
+      mappedSymbolLinks_(arena_),
+      reverseMappedSymbolLinks_(arena_),
       moduleSymbolLinks_(arena_),
       exportTypeLinks_(arena_),
       enumMemberLinks_(arena_),
@@ -1561,7 +1563,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkIndexedAccessType(node);
       break;
     case ast::Kind::MappedType:
-      recordNotPorted("checkMappedType");
+      checkMappedType(node);
       break;
     case ast::Kind::FunctionDeclaration:
       checkFunctionDeclaration(node);
@@ -2383,6 +2385,25 @@ void Checker::reportDuplicateMemberErrors(ast::Node* node, std::string_view name
                symbol != nullptr && symbol->name() == name && (!checkStatic || isStatic == ast::isStatic(member))) {
       error(member->name(), message, {symbolToString(symbol)});
     }
+  }
+}
+
+void Checker::checkMappedType(ast::Node* node) {
+  ast::MappedTypeNode* mappedTypeNode = node->asMappedTypeNode();
+  checkGrammarMappedType(mappedTypeNode);
+  checkSourceElement(mappedTypeNode->typeParameter);
+  checkSourceElement(mappedTypeNode->nameType);
+  checkSourceElement(mappedTypeNode->type);
+  if (mappedTypeNode->type == nullptr) {
+    reportImplicitAny(node, anyType_, WideningKind::Normal);
+  }
+  Type* t = getTypeFromMappedTypeNode(node);
+  if (Type* nameType = getNameTypeFromMappedType(t); nameType != nullptr) {
+    checkTypeAssignableTo(nameType, stringNumberSymbolType_, mappedTypeNode->nameType, nullptr);
+  } else {
+    Type* constraintType = getConstraintTypeFromMappedType(t);
+    checkTypeAssignableTo(constraintType, stringNumberSymbolType_,
+                          mappedTypeNode->typeParameter->asTypeParameterDeclaration()->constraint, nullptr);
   }
 }
 

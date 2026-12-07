@@ -112,6 +112,14 @@ bool Checker::checkGrammarRegularExpressionLiteral(ast::RegularExpressionLiteral
   return false;
 }
 
+bool Checker::checkGrammarMappedType(ast::MappedTypeNode* node) {
+  if (node->members != nullptr && !node->members->nodes.empty()) {
+    return grammarErrorOnNode(node->members->nodes[0],
+                              diagnostics::A_mapped_type_may_not_declare_properties_or_methods);
+  }
+  return false;
+}
+
 bool Checker::checkGrammarModifiers(ast::Node* node) {
   if (node->modifiers() == nullptr) {
     return false;

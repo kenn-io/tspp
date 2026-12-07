@@ -15,6 +15,7 @@ namespace {
 
 constexpr int32_t kMaxSerializationLevel = 2;
 constexpr size_t kDefaultMaximumTruncationLength = 160;
+constexpr size_t kMaxReverseMappedNestingInspectionDepth = 3;
 constexpr size_t kNoTruncationMaximumTruncationLength = 1'000'000;
 
 void appendUtf16EscapeSequence(std::string& out, uint32_t charCode) {
@@ -619,6 +620,7 @@ struct TypePrinter {
   TypeFormatFlags flags = TypeFormatFlags::None;
   bool noTruncation = false;
   ankerl::unordered_dense::set<TypeId> visitedTypes;
+  std::vector<ast::Symbol*> reverseMappedStack;
 
   std::string formatImportAttributesSuffix(ast::Symbol* sym) {
     Type* attrsType = c->getTypeOfModuleImportAttributes(sym);
@@ -935,11 +937,64 @@ struct TypePrinter {
     return out;
   }
 
+  // Go shouldUsePlaceholderForProperty.
+  bool shouldUsePlaceholderForProperty(ast::Symbol* propertySymbol) {
+    // Use placeholders for reverse mapped types we've either
+    // (1) already descended into, or
+    // (2) are nested reverse mappings within a mapping over a non-anonymous type, or
+    // (3) are deeply nested properties that originate from the same mapped type.
+    if (!core::hasFlag(propertySymbol->checkFlags(), ast::CheckFlags::ReverseMapped)) {
+      return false;
+    }
+    // (1)
+    if (std::ranges::find(reverseMappedStack, propertySymbol) != reverseMappedStack.end()) {
+      return true;
+    }
+    // (2)
+    if (!reverseMappedStack.empty()) {
+      ast::Symbol* last = reverseMappedStack.back();
+      if (ReverseMappedSymbolLinks* links = c->reverseMappedSymbolLinks_.tryGet(last); links != nullptr) {
+        Type* propertyType = links->propertyType;
+        if (propertyType != nullptr && !core::hasFlag(propertyType->objectFlags, ObjectFlags::Anonymous)) {
+          return true;
+        }
+      }
+    }
+    // (3) - we only inspect the last kMaxReverseMappedNestingInspectionDepth elements of the
+    // stack for approximate matches to catch tight infinite loops
+    if (reverseMappedStack.size() < kMaxReverseMappedNestingInspectionDepth) {
+      return false;
+    }
+    ReverseMappedSymbolLinks* propertyLinks = c->reverseMappedSymbolLinks_.tryGet(propertySymbol);
+    if (propertyLinks == nullptr) {
+      return false;
+    }
+    Type* propMappedType = propertyLinks->mappedType;
+    if (propMappedType == nullptr || propMappedType->symbol == nullptr) {
+      return false;
+    }
+    for (size_t i = 0; i < reverseMappedStack.size(); ++i) {
+      if (i > kMaxReverseMappedNestingInspectionDepth) {
+        break;
+      }
+      ast::Symbol* prop = reverseMappedStack[reverseMappedStack.size() - 1 - i];
+      if (ReverseMappedSymbolLinks* links = c->reverseMappedSymbolLinks_.tryGet(prop); links != nullptr) {
+        Type* mappedType = links->mappedType;
+        if (mappedType != nullptr && mappedType->symbol == propMappedType->symbol) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   void appendPropertyElements(ast::Symbol* prop, std::vector<std::string>& elements) {
     if (core::hasFlag(prop->flags(), ast::SymbolFlags::Accessor)) {
       c->recordNotPorted("typeToString.accessor");
     }
-    Type* propType = c->getNonMissingTypeOfSymbol(prop);
+    bool propertyIsReverseMapped = core::hasFlag(prop->checkFlags(), ast::CheckFlags::ReverseMapped);
+    bool usePlaceholder = shouldUsePlaceholderForProperty(prop);
+    Type* propType = usePlaceholder ? c->anyType_ : c->getNonMissingTypeOfSymbol(prop);
     bool isOptional = core::hasFlag(prop->flags(), ast::SymbolFlags::Optional);
     bool isMethod = core::hasFlag(prop->flags(), ast::SymbolFlags::Method);
     std::string propName = formatPropertyName(prop, isMethod);
@@ -966,7 +1021,17 @@ struct TypePrinter {
       elem.push_back('?');
     }
     elem.append(": ");
-    elem.append(formatType(propType, false /*inTypeAlias*/).text);
+    if (usePlaceholder) {
+      elem.append(noTruncation ? "/*elided*/ any" : "...");
+    } else {
+      if (propertyIsReverseMapped) {
+        reverseMappedStack.push_back(prop);
+      }
+      elem.append(formatType(propType, false /*inTypeAlias*/).text);
+      if (propertyIsReverseMapped) {
+        reverseMappedStack.pop_back();
+      }
+    }
     elem.push_back(';');
     elements.push_back(std::move(elem));
   }
@@ -998,6 +1063,56 @@ struct TypePrinter {
     return false;
   }
 
+  // Go createMappedTypeNodeFromType as typeToString emits it (single line, without
+  // GenerateNamesForShadowedTypeParams).
+  PrintedType formatMappedType(Type* ty) {
+    ast::MappedTypeNode* declaration = ty->asMappedType()->declaration->asMappedTypeNode();
+    auto modifierToken = [](ast::Node* token, std::string_view text) -> std::string {
+      if (token == nullptr) {
+        return "";
+      }
+      if (token->kind == ast::Kind::PlusToken) {
+        return "+" + std::string(text);
+      }
+      if (token->kind == ast::Kind::MinusToken) {
+        return "-" + std::string(text);
+      }
+      return std::string(text);
+    };
+    std::string constraint;
+    if (c->isMappedTypeWithKeyofConstraintDeclaration(ty)) {
+      PrintedType target = formatType(c->getModifiersTypeFromMappedType(ty), false /*inTypeAlias*/);
+      bool wrap = target.kind == PrintedKind::Union || target.kind == PrintedKind::Intersection ||
+                  target.kind == PrintedKind::Function || target.kind == PrintedKind::Constructor;
+      constraint = "keyof " + (wrap ? "(" + target.text + ")" : target.text);
+    } else {
+      constraint = formatType(c->getConstraintTypeFromMappedType(ty), false /*inTypeAlias*/).text;
+    }
+    Type* typeParameter = c->getTypeParameterFromMappedType(ty);
+    std::string text = "{ ";
+    if (declaration->readonlyToken != nullptr) {
+      text.append(modifierToken(declaration->readonlyToken, "readonly"));
+      text.push_back(' ');
+    }
+    text.push_back('[');
+    text.append(typeParameter->symbol->name());
+    text.append(" in ");
+    text.append(constraint);
+    if (declaration->nameType != nullptr) {
+      text.append(" as ");
+      text.append(formatType(c->getNameTypeFromMappedType(ty), false /*inTypeAlias*/).text);
+    }
+    text.push_back(']');
+    text.append(modifierToken(declaration->questionToken, "?"));
+    text.append(": ");
+    Type* templateType =
+        c->removeMissingType(c->getTemplateTypeFromMappedType(ty),
+                             core::hasFlag(getMappedTypeModifiers(ty), MappedTypeModifiers::IncludeOptional));
+    text.append(formatType(templateType, false /*inTypeAlias*/).text);
+    text.append("; }");
+    return {std::move(text), PrintedKind::Atomic};
+  }
+
   PrintedType formatAnonymousObject(Type* ty) {
     // Go shouldEmitTypeOfSymbol (non-function case): the static side of a class without a base type variable, an
     // enum, or a namespace prints as `typeof Name`. typeToString never sets WriteClassExpressionAsTypeLiteral.
@@ -1027,6 +1142,12 @@ struct TypePrinter {
       }
     };
 
+    if (c->isGenericMappedType(ty) ||
+        (core::hasFlag(ty->objectFlags, ObjectFlags::Mapped) && ty->asMappedType()->containsError)) {
+      PrintedType mapped = formatMappedType(ty);
+      cleanup();
+      return mapped;
+    }
     StructuredType* resolved = c->resolveStructuredTypeMembers(ty);
     auto callSigs = resolved->callSignatures();
     auto ctorSigs = resolved->constructSignatures();
@@ -1376,7 +1497,9 @@ struct TypePrinter {
           out.append(" | ");
         }
         PrintedType member = formatType(formatted[i], false /*inTypeAlias*/);
-        if (member.kind == PrintedKind::Function || member.kind == PrintedKind::Constructor) {
+        // Go emitUnionTypeConstituent: constituents print at TypeOperator precedence.
+        if (member.kind == PrintedKind::Function || member.kind == PrintedKind::Constructor ||
+            member.kind == PrintedKind::Union || member.kind == PrintedKind::Intersection) {
           out.push_back('(');
           out.append(member.text);
           out.push_back(')');
@@ -1427,7 +1550,7 @@ struct TypePrinter {
     if (ty == c->emptyObjectType_ || ty == c->emptyTypeLiteralType_ || ty == c->unknownEmptyObjectType_) {
       return {"{}", PrintedKind::Atomic};
     }
-    if (core::hasFlag(ty->objectFlags, ObjectFlags::Anonymous)) {
+    if (core::hasFlag(ty->objectFlags, ObjectFlags::Anonymous | ObjectFlags::Mapped)) {
       return formatAnonymousObject(ty);
     }
 
@@ -1512,7 +1635,7 @@ std::string Checker::typeToStringEx(Type* t, ast::Node* enclosingDeclaration, Ty
       compilerOptions_.noErrorTruncation == core::Tristate::True || core::hasFlag(flags, TypeFormatFlags::NoTruncation);
   ++serializationLevel_;
 
-  TypePrinter printer{this, enclosingDeclaration, flags, noTruncation, {}};
+  TypePrinter printer{this, enclosingDeclaration, flags, noTruncation, {}, {}};
   std::string result = printer.formatType(t, core::hasFlag(flags, TypeFormatFlags::InTypeAlias)).text;
 
   --serializationLevel_;
@@ -1533,7 +1656,7 @@ std::string Checker::signatureToString(Signature* s) {
   }
   bool noTruncation = compilerOptions_.noErrorTruncation == core::Tristate::True;
   ++serializationLevel_;
-  TypePrinter printer{this, nullptr /*enclosingDeclaration*/, TypeFormatFlags::None, noTruncation, {}};
+  TypePrinter printer{this, nullptr /*enclosingDeclaration*/, TypeFormatFlags::None, noTruncation, {}, {}};
   bool isConstructor = core::hasFlag(s->flags, SignatureFlags::Construct);
   std::string result = printer.formatSignature(s, false /*arrowStyle*/, isConstructor);
   --serializationLevel_;
