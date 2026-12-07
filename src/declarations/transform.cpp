@@ -547,10 +547,13 @@ void DeclarationTransformer::transformCommonJSExport(ast::Node* input, ast::Node
         resolver_->isEntityNameVisible(input->asBinaryExpression()->right, enclosingDeclaration_));
     return;
   }
-  if (ast::isBinaryExpression(input) &&
-      ast::isClassExpression(unwrapParenthesizedExpression(input->asBinaryExpression()->right))) {
-    resolver_->recordNotPorted("declarations:transformClassExpressionToDeclaration");
-    return;
+  if (ast::isBinaryExpression(input)) {
+    if (ast::Node* rhs = unwrapParenthesizedExpression(input->asBinaryExpression()->right);
+        ast::isClassExpression(rhs)) {
+      // Emitted as a class declaration instead of a typed variable.
+      transformClassExpressionToDeclaration(rhs);
+      return;
+    }
   }
   auto defaultExportContext = [input](const printer::SymbolAccessibilityResult&) {
     return std::optional<SymbolAccessibilityDiagnostic>(SymbolAccessibilityDiagnostic{
@@ -956,7 +959,7 @@ bool DeclarationTransformer::transformExportAssignment(ast::Node* input, ast::No
   fallbackStack_.push_back(assignment);
   ast::Node* unwrapped = ast::skipOuterExpressions(expression, ast::OuterExpressionKinds::ExpressionTypePassthrough);
   if (ast::isClassExpression(unwrapped)) {
-    resolver_->recordNotPorted("declarations:transformClassExpressionToDeclaration");
+    transformClassExpressionToDeclaration(unwrapped);
     fallbackStack_.pop_back();
     return true;
   }
@@ -1256,6 +1259,22 @@ void DeclarationTransformer::collectThisPropertyAssignments(ast::Node* classNode
     member->forEachChild([this](ast::Node* child) { return visitThisPropertyAssignments(child); });
   }
   seenProperties_.clear();
+}
+
+// Go transformClassExpressionToDeclaration: a class expression exported by assignment is written as a class
+// declaration.
+void DeclarationTransformer::transformClassExpressionToDeclaration(ast::Node* classExpr) {
+  ast::Node* previousEnclosingDeclaration = enclosingDeclaration_;
+  enclosingDeclaration_ = classExpr;
+  if (ast::isInJSFile(classExpr)) {
+    collectThisPropertyAssignments(classExpr);
+  }
+  buildClassMembers(classExpr);
+  ensureTypeParams(classExpr, classExpr->typeParameterList());
+  if (ast::NodeList* heritage = classExpr->classLikeData()->heritageClauses; heritage != nullptr) {
+    visitNodes(heritage->nodes);
+  }
+  enclosingDeclaration_ = previousEnclosingDeclaration;
 }
 
 bool DeclarationTransformer::transformClassDeclaration(ast::Node* input) {

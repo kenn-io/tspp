@@ -85,6 +85,7 @@ class DeclarationTransformer {
   static ThisPropertyAssignmentKey getThisPropertyAssignmentKey(ast::Node* name, ast::Node* node, bool isStatic);
   bool visitThisPropertyAssignments(ast::Node* node);
   void collectThisPropertyAssignments(ast::Node* classNode);
+  void transformClassExpressionToDeclaration(ast::Node* classExpr);
   bool transformClassDeclaration(ast::Node* input);
   void walkBindingPattern(ast::Node* pattern, ast::Node* param);
   bool transformVariableStatement(ast::Node* input);

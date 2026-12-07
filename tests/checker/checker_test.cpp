@@ -3437,5 +3437,20 @@ TEST(Checker, SerializesClassExtendsExpressions) {
                                                   }));
 }
 
+TEST(Checker, DeclaresExportedClassExpressions) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "{ var hidden = 1; }\n"
+                               "const K = class { p: typeof hidden = 1; };\n"
+                               "export default (class { q: typeof hidden = 1; });\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/b.ts:4033:Property 'q' of exported interface has or is using private name 'hidden'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
