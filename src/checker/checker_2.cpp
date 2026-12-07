@@ -519,11 +519,41 @@ Type* Checker::getTypeOfExpression(ast::Node* node) {
 
 Type* Checker::getQuickTypeOfExpression(ast::Node* node) {
   ast::Node* expr = ast::skipParentheses(node);
+  if (ast::isAwaitExpression(expr)) {
+    Type* t = getQuickTypeOfExpression(expr->expression());
+    if (t != nullptr) {
+      recordNotPorted("getAwaitedType");
+    }
+    return nullptr;
+  }
+  // Optimize for the common case of a call to a function with a single non-generic call
+  // signature where we can just fetch the return type without checking the arguments.
+  if (ast::isCallExpression(expr) && expr->expression()->kind != ast::Kind::SuperKeyword &&
+      !ast::isRequireCall(expr, true /*requireStringLiteralLikeArgument*/) && !isSymbolOrSymbolForCall(expr) &&
+      !ast::isImportCall(expr)) {
+    if (isCallChain(expr)) {
+      recordNotPorted("getReturnTypeOfSingleNonGenericSignatureOfCallChain");
+      return nullptr;
+    }
+    return getReturnTypeOfSingleNonGenericSignature(checkNonNullExpression(expr->expression()), SignatureKind::Call);
+  }
+  if (ast::isNewExpression(expr)) {
+    return getReturnTypeOfSingleNonGenericSignature(checkNonNullExpression(expr->expression()),
+                                                    SignatureKind::Construct);
+  }
   if (ast::isAssertionExpression(expr) && !ast::isConstTypeReference(expr->type())) {
     return getTypeFromTypeNode(expr->type());
   }
   if (ast::isLiteralExpression(node) || ast::isBooleanLiteral(node)) {
     return checkExpression(node);
+  }
+  return nullptr;
+}
+
+Type* Checker::getReturnTypeOfSingleNonGenericSignature(Type* funcType, SignatureKind kind) {
+  Signature* signature = getSingleSignature(funcType, kind, true /*allowMembers*/);
+  if (signature != nullptr && signature->typeParameters().empty()) {
+    return getReturnTypeOfSignature(signature);
   }
   return nullptr;
 }
@@ -1100,6 +1130,26 @@ Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {
   return returnType;
 }
 
+bool Checker::isSymbolOrSymbolForCall(ast::Node* node) {
+  if (!ast::isCallExpression(node)) {
+    return false;
+  }
+  ast::Node* left = node->expression();
+  if (ast::isPropertyAccessExpression(left) && left->name()->text() == "for") {
+    left = left->expression();
+  }
+  if (!ast::isIdentifier(left) || left->text() != "Symbol") {
+    return false;
+  }
+  // make sure `Symbol` is the global symbol
+  ast::Symbol* globalESSymbol = getGlobalESSymbolConstructorSymbolOrNil();
+  if (globalESSymbol == nullptr) {
+    return false;
+  }
+  return globalESSymbol ==
+         resolveName(left, "Symbol", ast::SymbolFlags::Value, nullptr /*nameNotFoundMessage*/, false /*isUse*/, false);
+}
+
 Signature* Checker::getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
                                          CheckMode checkMode) {
   SignatureLinks* links = signatureLinks_.get(node);
@@ -1514,8 +1564,25 @@ Signature* Checker::chooseOverload(CallState& s, Relation* relation) {
     }
     Signature* checkCandidate = candidate;
     if (!candidate->typeParameters().empty()) {
-      recordNotPorted("chooseOverload:generic");
-      return candidate;
+      if (s.typeArguments.empty()) {
+        recordNotPorted("chooseOverload:inference");
+        return candidate;
+      }
+      std::optional<std::vector<Type*>> typeArgumentTypes =
+          checkTypeArguments(candidate, s.typeArguments, false /*reportErrors*/, nullptr);
+      if (!typeArgumentTypes.has_value()) {
+        s.candidateForTypeArgumentError = candidate;
+        continue;
+      }
+      checkCandidate =
+          getSignatureInstantiation(candidate, *typeArgumentTypes, ast::isInJSFile(candidate->declaration), {});
+      // If the original signature has a generic rest type, instantiation may produce a
+      // signature with different arity and we need to perform another arity check.
+      if (getNonArrayRestType(candidate) != nullptr &&
+          !hasCorrectArity(s.node, s.args, checkCandidate, s.signatureHelpTrailingComma)) {
+        s.candidateForArgumentArityError = checkCandidate;
+        continue;
+      }
     }
     if (!isSignatureApplicable(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/,
                                nullptr)) {
@@ -1536,12 +1603,55 @@ Signature* Checker::chooseOverload(CallState& s, Relation* relation) {
   return nullptr;
 }
 
-bool Checker::hasCorrectTypeArgumentArity(Signature* candidate, std::span<ast::Node* const> typeArguments) {
-  size_t numTypeParameters = candidate->typeParameters().size();
-  if (numTypeParameters != 0) {
-    recordNotPorted("getMinTypeArgumentCount");
+bool Checker::hasCorrectTypeArgumentArity(Signature* signature, std::span<ast::Node* const> typeArguments) {
+  // If the user supplied type arguments, but the number of type arguments does not match
+  // the declared number of type parameters, the call has an incorrect arity.
+  size_t numTypeParameters = signature->typeParameters().size();
+  size_t minTypeArgumentCount = static_cast<size_t>(getMinTypeArgumentCount(signature->typeParameters()));
+  return typeArguments.empty() ||
+         (typeArguments.size() >= minTypeArgumentCount && typeArguments.size() <= numTypeParameters);
+}
+
+std::optional<std::vector<Type*>> Checker::checkTypeArguments(Signature* signature,
+                                                              std::span<ast::Node* const> typeArgumentNodes,
+                                                              bool reportErrors,
+                                                              const diagnostics::Message* headMessage) {
+  bool isJavaScript = ast::isInJSFile(signature->declaration);
+  std::span<Type* const> typeParameters = signature->typeParameters();
+  std::vector<Type*> typeArgumentNodesTypes;
+  for (ast::Node* n : typeArgumentNodes) {
+    typeArgumentNodesTypes.push_back(getTypeFromTypeNode(n));
   }
-  return typeArguments.empty() || typeArguments.size() == numTypeParameters;
+  std::vector<Type*> typeArgumentTypes = fillMissingTypeArguments(
+      typeArgumentNodesTypes, typeParameters, getMinTypeArgumentCount(typeParameters), isJavaScript);
+  TypeMapper* mapper = nullptr;
+  for (size_t i = 0; i < typeArgumentNodes.size(); ++i) {
+    TSPP_ASSERT(i < typeParameters.size(), "Should not call checkTypeArguments with too many type arguments");
+    Type* constraint = getConstraintOfTypeParameter(typeParameters[i]);
+    if (constraint != nullptr) {
+      const diagnostics::Message* typeArgumentHeadMessage =
+          headMessage != nullptr ? headMessage : &diagnostics::Type_0_does_not_satisfy_the_constraint_1;
+      if (mapper == nullptr) {
+        mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(typeArgumentTypes));
+      }
+      Type* typeArgument = typeArgumentTypes[i];
+      ast::Node* errorNode = reportErrors ? typeArgumentNodes[i] : nullptr;
+      std::vector<ast::DiagnosticPtr> diags;
+      Type* instantiatedConstraint = getTypeWithThisArgument(instantiateType(constraint, mapper), typeArgument, false);
+      if (!checkTypeAssignableToEx(typeArgument, instantiatedConstraint, errorNode, typeArgumentHeadMessage, &diags)) {
+        if (!diags.empty()) {
+          ast::DiagnosticPtr diagnostic = diags[0];
+          if (headMessage != nullptr) {
+            diagnostic = ast::newDiagnosticChain(diagnostic, diagnostics::Type_0_does_not_satisfy_the_constraint_1,
+                                                 {typeToString(typeArgument), typeToString(instantiatedConstraint)});
+          }
+          addDiagnostic(diagnostic);
+        }
+        return std::nullopt;
+      }
+    }
+  }
+  return typeArgumentTypes;
 }
 
 bool Checker::hasCorrectArity(ast::Node* node, std::span<ast::Node* const> args, Signature* signature,
@@ -1590,11 +1700,8 @@ bool Checker::isSignatureApplicable(ast::Node* node, std::span<ast::Node* const>
       return false;
     }
   }
-  if (signatureHasRestParameter(signature)) {
-    Type* restType = getTypeOfSymbol(signature->parameters.back());
-    if (!isArrayType(restType) && !isTypeAny(restType)) {
-      recordNotPorted("getNonArrayRestType");
-    }
+  if (getNonArrayRestType(signature) != nullptr) {
+    recordNotPorted("isSignatureApplicable:nonArrayRest");
   }
   const diagnostics::Message* headMessage = &diagnostics::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1;
   for (size_t i = 0; i < args.size(); ++i) {
@@ -1652,27 +1759,17 @@ ast::Node* Checker::getEffectiveCheckNode(ast::Node* argument) {
   return ast::skipOuterExpressions(argument, flags);
 }
 
-Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Signature* const> candidates,
+Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Signature*> candidates,
                                                    std::span<ast::Node* const> args, bool hasCandidatesOutArray,
-                                                   CheckMode /*checkMode*/) {
+                                                   CheckMode checkMode) {
+  // Else should not have called this.
   checkNodeDeferred(node);
+  // Normally we will combine overloads. Skip this if they have type parameters since that's hard to combine.
+  // Don't do this if there is a `candidatesOutArray`,
+  // because then we want the chosen best candidate to be one of the overloads, not a combination.
   if (hasCandidatesOutArray || candidates.size() == 1 ||
       std::ranges::any_of(candidates, [](Signature* s) { return !s->typeParameters().empty(); })) {
-    int32_t maxParamsIndex = 0;
-    int32_t maxParams = -1;
-    int32_t argsCount = static_cast<int32_t>(args.size());
-    for (size_t i = 0; i < candidates.size(); ++i) {
-      int32_t paramCount = getParameterCount(candidates[i]);
-      if (hasEffectiveRestParameter(candidates[i]) || paramCount >= argsCount) {
-        maxParamsIndex = static_cast<int32_t>(i);
-        break;
-      }
-      if (paramCount > maxParams) {
-        maxParams = paramCount;
-        maxParamsIndex = static_cast<int32_t>(i);
-      }
-    }
-    return candidates[static_cast<size_t>(maxParamsIndex)];
+    return pickLongestCandidateSignature(node, candidates, args, checkMode);
   }
   Type* firstRet = getReturnTypeOfSignature(candidates[0]);
   bool allSameRet =
@@ -1681,6 +1778,76 @@ Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Si
     recordNotPorted("createUnionOfSignaturesForOverloadFailure:intersectionReturn");
   }
   return candidates[0];
+}
+
+Signature* Checker::pickLongestCandidateSignature(ast::Node* node, std::span<Signature*> candidates,
+                                                  std::span<ast::Node* const> args, CheckMode /*checkMode*/) {
+  // Pick the longest signature. This way we can get a contextual type for cases like:
+  //     declare function f(a: { xa: number; xb: number; }, b: number);
+  //     f({ |
+  // Also, use explicitly-supplied type arguments if they are provided, so we can get a contextual signature in cases
+  // like:
+  //     declare function f<T>(k: keyof T);
+  //     f<Foo>("
+  int32_t argCount = static_cast<int32_t>(args.size());
+  size_t bestIndex = static_cast<size_t>(getLongestCandidateIndex(candidates, argCount));
+  Signature* candidate = candidates[bestIndex];
+  std::span<Type* const> typeParameters = candidate->typeParameters();
+  if (typeParameters.empty()) {
+    return candidate;
+  }
+  std::span<ast::Node* const> typeArgumentNodes;
+  if (callLikeExpressionMayHaveTypeArguments(node)) {
+    typeArgumentNodes = node->typeArguments();
+  }
+  Signature* instantiated = nullptr;
+  if (!typeArgumentNodes.empty()) {
+    instantiated =
+        createSignatureInstantiation(candidate, getTypeArgumentsFromNodes(typeArgumentNodes, typeParameters));
+  } else {
+    recordNotPorted("inferSignatureInstantiationForOverloadFailure");
+    return candidate;
+  }
+  candidates[bestIndex] = instantiated;
+  return instantiated;
+}
+
+int32_t Checker::getLongestCandidateIndex(std::span<Signature* const> candidates, int32_t argsCount) {
+  int32_t maxParamsIndex = -1;
+  int32_t maxParams = -1;
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    int32_t paramCount = getParameterCount(candidates[i]);
+    if (hasEffectiveRestParameter(candidates[i]) || paramCount >= argsCount) {
+      return static_cast<int32_t>(i);
+    }
+    if (paramCount > maxParams) {
+      maxParams = paramCount;
+      maxParamsIndex = static_cast<int32_t>(i);
+    }
+  }
+  return maxParamsIndex;
+}
+
+std::vector<Type*> Checker::getTypeArgumentsFromNodes(std::span<ast::Node* const> typeArgumentNodes,
+                                                      std::span<Type* const> typeParameters) {
+  if (typeArgumentNodes.size() > typeParameters.size()) {
+    typeArgumentNodes = typeArgumentNodes.subspan(0, typeParameters.size());
+  }
+  std::vector<Type*> typeArguments;
+  for (ast::Node* n : typeArgumentNodes) {
+    typeArguments.push_back(getTypeFromTypeNode(n));
+  }
+  while (typeArguments.size() < typeParameters.size()) {
+    Type* t = getDefaultFromTypeParameter(typeParameters[typeArguments.size()]);
+    if (t == nullptr) {
+      t = getConstraintOfTypeParameter(typeParameters[typeArguments.size()]);
+      if (t == nullptr) {
+        t = unknownType_;
+      }
+    }
+    typeArguments.push_back(t);
+  }
+  return typeArguments;
 }
 
 void Checker::reportCallResolutionErrors(ast::Node* /*node*/, CallState& s, std::span<Signature* const> signatures,
@@ -1715,7 +1882,7 @@ void Checker::reportCallResolutionErrors(ast::Node* /*node*/, CallState& s, std:
     std::array<Signature*, 1> one = {s.candidateForArgumentArityError};
     addDiagnostic(getArgumentArityError(s.node, one, s.args, headMessage));
   } else if (s.candidateForTypeArgumentError != nullptr) {
-    recordNotPorted("checkTypeArguments");
+    checkTypeArguments(s.candidateForTypeArgumentError, s.node->typeArguments(), true /*reportErrors*/, headMessage);
   } else {
     std::vector<Signature*> matchingTypeArgArity;
     for (Signature* sig : signatures) {
@@ -1869,18 +2036,27 @@ ast::DiagnosticPtr Checker::getTypeArgumentArityError(ast::Node* node, std::span
   core::TextRange loc(scanner::skipTrivia(sourceFile->text, typeArgumentList->loc.pos()), typeArgumentList->loc.end());
   ast::DiagnosticPtr diagnostic;
   if (signatures.size() == 1) {
-    int32_t maxCount = static_cast<int32_t>(signatures[0]->typeParameters().size());
+    // No overloads exist
+    Signature* sig = signatures[0];
+    int32_t minCount = getMinTypeArgumentCount(sig->typeParameters());
+    int32_t maxCount = static_cast<int32_t>(sig->typeParameters().size());
+    std::string expected = std::to_string(minCount);
+    if (minCount < maxCount) {
+      expected += "-" + std::to_string(maxCount);
+    }
     diagnostic = ast::newDiagnostic(sourceFile, loc, diagnostics::Expected_0_type_arguments_but_got_1,
-                                    {std::to_string(maxCount), std::to_string(argCount)});
+                                    {std::move(expected), std::to_string(argCount)});
   } else {
+    // Overloads exist
     int32_t belowArgCount = std::numeric_limits<int32_t>::min();
     int32_t aboveArgCount = std::numeric_limits<int32_t>::max();
     for (Signature* sig : signatures) {
-      int32_t count = static_cast<int32_t>(sig->typeParameters().size());
-      if (count > argCount) {
-        aboveArgCount = std::min(aboveArgCount, count);
-      } else if (count < argCount) {
-        belowArgCount = std::max(belowArgCount, count);
+      int32_t minCount = getMinTypeArgumentCount(sig->typeParameters());
+      int32_t maxCount = static_cast<int32_t>(sig->typeParameters().size());
+      if (minCount > argCount) {
+        aboveArgCount = std::min(aboveArgCount, minCount);
+      } else if (maxCount < argCount) {
+        belowArgCount = std::max(belowArgCount, maxCount);
       }
     }
     if (belowArgCount != std::numeric_limits<int32_t>::min() && aboveArgCount != std::numeric_limits<int32_t>::max()) {
@@ -2508,6 +2684,17 @@ bool Checker::checkPropertyAccessibilityAtLocation(ast::Node* location, bool isS
   return true;
 }
 
+Type* Checker::getConstraintOfType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+    return getConstraintOfTypeParameter(t);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess | TypeFlags::Conditional)) {
+    recordNotPorted("getConstraintOfType");
+    return nullptr;
+  }
+  return getBaseConstraintOfType(t);
+}
+
 Type* Checker::getConstraintOfTypeParameter(Type* typeParameter) {
   if (hasNonCircularBaseConstraint(typeParameter)) {
     return getConstraintFromTypeParameter(typeParameter);
@@ -2568,6 +2755,31 @@ Type* Checker::getInferredTypeParameterConstraint(Type* t, bool /*omitTypeRefere
     }
   }
   return nullptr;
+}
+
+std::span<Type* const> Checker::getTypeParametersForTypeReferenceOrImport(ast::Node* node) {
+  Type* t = getTypeFromTypeNode(node);
+  if (!isErrorType(t)) {
+    ast::Symbol* symbol = getResolvedSymbolOrNil(node);
+    if (symbol != nullptr) {
+      return getTypeParametersForTypeAndSymbol(t, symbol);
+    }
+  }
+  return {};
+}
+
+std::span<Type* const> Checker::getTypeParametersForTypeAndSymbol(Type* t, ast::Symbol* symbol) {
+  if (!isErrorType(t)) {
+    if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias)) {
+      if (auto typeParameters = typeAliasLinks_.get(symbol)->typeParameters; !typeParameters.empty()) {
+        return typeParameters;
+      }
+    }
+    if (core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
+      return t->target()->asInterfaceType()->localTypeParameters();
+    }
+  }
+  return {};
 }
 
 bool Checker::symbolHasNonMethodDeclaration(ast::Symbol* symbol) {
@@ -2732,7 +2944,7 @@ bool Checker::isSelfTypeAccess(ast::Node* name, ast::Symbol* parent) {
 }
 
 Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop, Type* propType,
-                                             ast::Node* /*errorNode*/, CheckMode /*checkMode*/) {
+                                             ast::Node* /*errorNode*/, CheckMode checkMode) {
   AssignmentKind assignmentKind = getAssignmentTargetKind(node);
   if (assignmentKind == AssignmentKind::Definite) {
     return removeMissingType(propType, prop != nullptr && core::hasFlag(prop->flags(), ast::SymbolFlags::Optional));
@@ -2747,6 +2959,7 @@ Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop,
     recordNotPorted("getFlowTypeOfProperty");
     return anyType_;
   }
+  propType = getNarrowableTypeForReference(propType, node, checkMode);
   Type* flowType = getFlowTypeOfReferenceEx(node, propType, propType, nullptr, nullptr);
   if (assignmentKind != AssignmentKind::None) {
     return getBaseTypeOfLiteralType(flowType);
@@ -3669,7 +3882,7 @@ bool Checker::isValidConstAssertionArgument(ast::Node* node) {
   }
 }
 
-Type* Checker::checkIdentifier(ast::Node* node, CheckMode /*checkMode*/) {
+Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   if (ast::isThisInTypeQuery(node)) {
     return checkThisExpression(node);
   }
@@ -3743,9 +3956,7 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode /*checkMode*/) {
   if (declaration == nullptr) {
     return t;
   }
-  if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
-    recordNotPorted("getNarrowableTypeForReference");
-  }
+  t = getNarrowableTypeForReference(t, node, checkMode);
   ast::Node* rootDecl = ast::getRootDeclaration(declaration);
   bool isParameter = rootDecl != nullptr && rootDecl->kind == ast::Kind::Parameter;
   ast::Node* declarationContainer = getControlFlowContainer(declaration);
@@ -4228,11 +4439,15 @@ Type* Checker::checkBinaryLikeExpression(ast::Node* left, ast::Node* operatorTok
 
 void Checker::reportOperatorError(Type* leftType, ast::Kind op, Type* rightType, ast::Node* errorNode,
                                   const std::function<bool(Type*, Type*)>& isRelated) {
-  if (isRelated &&
-      ((core::hasFlag(leftType->flags, TypeFlags::Instantiable) ||
-        (core::hasFlag(leftType->flags, TypeFlags::Object) && getPropertyOfType(leftType, "then") != nullptr)) ||
-       (core::hasFlag(rightType->flags, TypeFlags::Instantiable) ||
-        (core::hasFlag(rightType->flags, TypeFlags::Object) && getPropertyOfType(rightType, "then") != nullptr)))) {
+  // getAwaitedTypeNoAlias maps over union constituents; an instantiable or thenable constituent needs the unported
+  // promise machinery.
+  auto mayHaveDifferentAwaitedType = [this](Type* t) {
+    return someType(t, [this](Type* u) {
+      return core::hasFlag(u->flags, TypeFlags::Instantiable) ||
+             (core::hasFlag(u->flags, TypeFlags::Object) && getPropertyOfType(u, "then") != nullptr);
+    });
+  };
+  if (isRelated && (mayHaveDifferentAwaitedType(leftType) || mayHaveDifferentAwaitedType(rightType))) {
     recordNotPorted("getAwaitedTypeNoAlias");
   }
   Type* effectiveLeft = leftType;
@@ -4526,6 +4741,74 @@ const diagnostics::Message* Checker::getCannotFindNameDiagnosticForName(ast::Nod
         No_value_exists_in_scope_for_the_shorthand_property_0_Either_declare_one_or_provide_an_initializer;
   }
   return &diagnostics::Cannot_find_name_0;
+}
+
+Type* Checker::getNarrowableTypeForReference(Type* t, ast::Node* reference, CheckMode checkMode) {
+  if (core::hasFlag(t->flags, TypeFlags::Substitution) &&
+      core::hasFlag(t->asSubstitutionType()->constraint->flags, TypeFlags::Unknown)) {
+    // Go isNoInferType: a NoInfer<T> type is a substitution type with an unknown constraint.
+    t = t->asSubstitutionType()->baseType;
+  }
+  // When the type of a reference is or contains an instantiable type with a union type constraint, and
+  // when the reference is in a constraint position (where it is known we'll obtain the apparent type) or
+  // has a contextual type containing no top-level instantiables (meaning constraints will determine
+  // assignability), we substitute constraints for all instantiables in the type of the reference to give
+  // control flow analysis an opportunity to narrow it further. For example, for a reference of a type
+  // parameter type 'T extends string | undefined' with a contextual type 'string', we substitute
+  // 'string | undefined' to give control flow analysis the opportunity to narrow to type 'string'.
+  bool substituteConstraints = !core::hasFlag(checkMode, CheckMode::Inferential) && someType(t, [this](Type* u) {
+    return isGenericTypeWithUnionConstraint(u);
+  }) && (isConstraintPosition(t, reference) || hasContextualTypeWithNoGenericTypes(reference, checkMode));
+  if (substituteConstraints) {
+    return mapType(t, [this](Type* u) { return getBaseConstraintOrType(u); });
+  }
+  return t;
+}
+
+bool Checker::isConstraintPosition(Type* t, ast::Node* node) {
+  ast::Node* parent = node->parent;
+  // In an element access obj[x], we consider obj to be in a constraint position, except when obj is of
+  // a generic type without a nullable constraint and x is a generic type. This is because when both obj
+  // and x are of generic types T and K, we want the resulting type to be T[K].
+  return ast::isPropertyAccessExpression(parent) || ast::isQualifiedName(parent) ||
+         ((ast::isCallExpression(parent) || ast::isNewExpression(parent)) && parent->expression() == node) ||
+         (ast::isElementAccessExpression(parent) && parent->expression() == node &&
+          !(someType(t, [this](Type* u) { return isGenericTypeWithoutNullableConstraint(u); }) &&
+            isGenericIndexType(getTypeOfExpression(parent->asElementAccessExpression()->argumentExpression))));
+}
+
+bool Checker::isGenericTypeWithUnionConstraint(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    return std::ranges::any_of(t->types(), [this](Type* u) { return isGenericTypeWithUnionConstraint(u); });
+  }
+  return core::hasFlag(t->flags, TypeFlags::Instantiable) &&
+         core::hasFlag(getBaseConstraintOrType(t)->flags, TypeFlags::Nullable | TypeFlags::Union);
+}
+
+bool Checker::isGenericTypeWithoutNullableConstraint(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    return std::ranges::any_of(t->types(), [this](Type* u) { return isGenericTypeWithoutNullableConstraint(u); });
+  }
+  return core::hasFlag(t->flags, TypeFlags::Instantiable) &&
+         !maybeTypeOfKind(getBaseConstraintOrType(t), TypeFlags::Nullable);
+}
+
+bool Checker::hasContextualTypeWithNoGenericTypes(ast::Node* node, CheckMode checkMode) {
+  // Computing the contextual type for a child of a JSX element involves resolving the type of the
+  // element's tag name, so we exclude that here to avoid circularities.
+  // If check mode has `CheckMode.RestBindingElement`, we skip binding pattern contextual types,
+  // as we want the type of a rest element to be generic when possible.
+  if ((ast::isIdentifier(node) || ast::isPropertyAccessExpression(node) || ast::isElementAccessExpression(node)) &&
+      !((ast::isJsxOpeningElement(node->parent) || ast::isJsxSelfClosingElement(node->parent)) &&
+        node->parent->tagName() == node)) {
+    Type* contextualType = getContextualType(node, core::hasFlag(checkMode, CheckMode::RestBindingElement)
+                                                       ? ContextFlags::SkipBindingPatterns
+                                                       : ContextFlags::None);
+    if (contextualType != nullptr) {
+      return !isGenericType(contextualType);
+    }
+  }
+  return false;
 }
 
 }  // namespace tspp::checker

@@ -911,6 +911,10 @@ bool isConstEnumObjectType(const Type* t) {
          core::hasFlag(t->symbol->flags(), ast::SymbolFlags::ConstEnum);
 }
 
+bool isVariableDeclarationInVariableStatement(ast::Node* node) {
+  return ast::isVariableDeclarationList(node->parent) && ast::isVariableStatement(node->parent->parent);
+}
+
 bool hasReadonlyModifier(ast::Node* node) { return ast::hasModifier(node, ast::ModifierFlags::Readonly); }
 
 bool isStaticPrivateIdentifierProperty(const ast::Symbol* s) {

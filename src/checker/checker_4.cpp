@@ -77,8 +77,7 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
       return intrinsicMarkerType_;
     case ast::Kind::ThisType:
     case ast::Kind::ThisKeyword:
-      recordNotPorted("getTypeFromThisTypeNode");
-      return errorType_;
+      return getTypeFromThisTypeNode(node);
     case ast::Kind::LiteralType:
       return getTypeFromLiteralTypeNode(node);
     case ast::Kind::TypeReference:
@@ -90,8 +89,7 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
       return getTypeFromTypeQueryNode(node);
     case ast::Kind::ArrayType:
     case ast::Kind::TupleType:
-      recordNotPorted("getTypeFromArrayOrTupleTypeNode");
-      return errorType_;
+      return getTypeFromArrayOrTupleTypeNode(node);
     case ast::Kind::OptionalType:
       recordNotPorted("getTypeFromOptionalTypeNode");
       return errorType_;
@@ -167,6 +165,31 @@ Type* Checker::getTypeFromTypeLiteralOrFunctionOrConstructorTypeNode(ast::Node* 
     }
   }
   return links->resolvedType;
+}
+
+Type* Checker::getTypeFromThisTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    links->resolvedType = getThisType(node);
+  }
+  return links->resolvedType;
+}
+
+Type* Checker::getThisType(ast::Node* node) {
+  ast::Node* container =
+      ast::getThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
+  if (container != nullptr) {
+    ast::Node* parent = container->parent;
+    if (parent != nullptr && (ast::isClassLike(parent) || ast::isInterfaceDeclaration(parent))) {
+      if (!ast::isStatic(container) &&
+          (!ast::isConstructorDeclaration(container) || ast::isNodeDescendantOf(node, container->body()))) {
+        Type* thisType = getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(parent))->asInterfaceType()->thisType;
+        return thisType != nullptr ? thisType : errorType_;
+      }
+    }
+  }
+  error(node, diagnostics::A_this_type_is_available_only_in_a_non_static_member_of_a_class_or_interface);
+  return errorType_;
 }
 
 Type* Checker::getTypeFromTypeOperatorNode(ast::Node* node) {
@@ -339,8 +362,47 @@ Type* Checker::getTypeFromClassOrInterfaceReference(ast::Node* node, ast::Symbol
   InterfaceType* d = t->asInterfaceType();
   auto typeParameters = d->localTypeParameters();
   if (!typeParameters.empty()) {
-    recordNotPorted("getTypeFromClassOrInterfaceReference:generic");
-    return errorType_;
+    size_t numTypeArguments = node->typeArguments().size();
+    int32_t minTypeArgumentCount = getMinTypeArgumentCount(typeParameters);
+    bool isJs = ast::isInJSFile(node);
+    bool isJsImplicitAny = !noImplicitAny_ && isJs;
+    if (!isJsImplicitAny &&
+        (static_cast<int32_t>(numTypeArguments) < minTypeArgumentCount || numTypeArguments > typeParameters.size())) {
+      const diagnostics::Message* message = nullptr;
+      bool missingAugmentsTag = isJs && ast::isExpressionWithTypeArguments(node);
+      if (missingAugmentsTag) {
+        message = &diagnostics::Expected_0_type_arguments_provide_these_with_an_extends_tag;
+        if (static_cast<size_t>(minTypeArgumentCount) < typeParameters.size()) {
+          message = &diagnostics::Expected_0_1_type_arguments_provide_these_with_an_extends_tag;
+        }
+      } else {
+        message = &diagnostics::Generic_type_0_requires_1_type_argument_s;
+        if (static_cast<size_t>(minTypeArgumentCount) < typeParameters.size()) {
+          message = &diagnostics::Generic_type_0_requires_between_1_and_2_type_arguments;
+        }
+      }
+      std::string typeStr =
+          typeToStringEx(t, nullptr /*enclosingDeclaration*/, TypeFormatFlags::WriteArrayAsGenericType);
+      error(node, *message,
+            {std::move(typeStr), std::to_string(minTypeArgumentCount), std::to_string(typeParameters.size())});
+      if (!isJs) {
+        // TODO: Adopt same permissive behavior in TS as in JS to reduce follow-on editing experience failures
+        // (requires editing fillMissingTypeArguments)
+        return errorType_;
+      }
+    }
+    if (node->kind == ast::Kind::TypeReference &&
+        isDeferredTypeReferenceNode(node, numTypeArguments != typeParameters.size())) {
+      return createDeferredTypeReference(t, node, nullptr /*mapper*/, nullptr /*alias*/);
+    }
+    // In a type reference, the outer type parameters of the referenced class or interface are automatically
+    // supplied as type arguments and the type reference only specifies arguments for the local type parameters
+    // of the class or interface.
+    std::vector<Type*> localTypeArguments =
+        fillMissingTypeArguments(getTypeArgumentsFromNode(node), typeParameters, minTypeArgumentCount, isJs);
+    std::vector<Type*> typeArguments(d->outerTypeParameters().begin(), d->outerTypeParameters().end());
+    typeArguments.insert(typeArguments.end(), localTypeArguments.begin(), localTypeArguments.end());
+    return createTypeReferenceEx(t, arena_.copyArray<Type*>(typeArguments), ObjectFlags::FromTypeNode);
   }
   if (checkNoTypeArguments(node, symbol)) {
     return t;
@@ -349,19 +411,99 @@ Type* Checker::getTypeFromClassOrInterfaceReference(ast::Node* node, ast::Symbol
 }
 
 Type* Checker::getTypeFromTypeAliasReference(ast::Node* node, ast::Symbol* symbol) {
+  std::span<ast::Node* const> typeArguments = node->typeArguments();
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Unresolved)) {
+    if (!typeArguments.empty()) {
+      // Go keys an error type with this alias and type arguments.
+      recordNotPorted("getTypeFromTypeAliasReference:unresolvedWithTypeArguments");
+    }
     return unresolvedType_;
   }
   Type* t = getDeclaredTypeOfSymbol(symbol);
-  auto typeParameters = typeAliasLinks_.get(symbol)->typeParameters;
+  std::span<Type* const> typeParameters = typeAliasLinks_.get(symbol)->typeParameters;
   if (!typeParameters.empty()) {
-    recordNotPorted("getTypeFromTypeAliasReference:generic");
-    return errorType_;
+    size_t numTypeArguments = typeArguments.size();
+    int32_t minTypeArgumentCount = getMinTypeArgumentCount(typeParameters);
+    if (static_cast<int32_t>(numTypeArguments) < minTypeArgumentCount || numTypeArguments > typeParameters.size()) {
+      const diagnostics::Message& message = static_cast<size_t>(minTypeArgumentCount) == typeParameters.size()
+                                                ? diagnostics::Generic_type_0_requires_1_type_argument_s
+                                                : diagnostics::Generic_type_0_requires_between_1_and_2_type_arguments;
+      error(node, message,
+            {symbolToString(symbol), std::to_string(minTypeArgumentCount), std::to_string(typeParameters.size())});
+      return errorType_;
+    }
+    // We refrain from associating a local type alias with an instantiation of a top-level type alias
+    // because the local alias may end up being referenced in an inferred return type where it is not
+    // accessible--which in turn may lead to a large structural expansion of the type when generating
+    // a .d.ts file. See #43622 for an example.
+    ast::Symbol* aliasSymbol = getAliasSymbolForTypeNode(node);
+    ast::Symbol* newAliasSymbol = nullptr;
+    if (aliasSymbol != nullptr && (isLocalTypeAlias(symbol) || !isLocalTypeAlias(aliasSymbol))) {
+      newAliasSymbol = aliasSymbol;
+    }
+    std::vector<Type*> aliasTypeArguments;
+    if (newAliasSymbol != nullptr) {
+      aliasTypeArguments = getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(newAliasSymbol);
+    } else if (ast::isTypeReferenceType(node)) {
+      ast::Symbol* importAlias = resolveTypeReferenceName(node, ast::SymbolFlags::Alias, true /*ignoreErrors*/);
+      // refers to an alias import/export/reexport - by making sure we use the target as an aliasSymbol,
+      // we ensure the exported symbol is used to refer to the type when it is reserialized later
+      if (importAlias != nullptr && importAlias != unknownSymbol_) {
+        ast::Symbol* resolved = resolveAlias(importAlias);
+        if (resolved != nullptr && core::hasFlag(resolved->flags(), ast::SymbolFlags::TypeAlias)) {
+          newAliasSymbol = resolved;
+          aliasTypeArguments = getTypeArgumentsFromNode(node);
+        }
+      }
+    }
+    TypeAlias* newAlias = nullptr;
+    if (newAliasSymbol != nullptr) {
+      newAlias = arena_.make<TypeAlias>();
+      newAlias->symbol = newAliasSymbol;
+      newAlias->typeArguments = arena_.copyArray<Type*>(aliasTypeArguments);
+    }
+    return getTypeAliasInstantiation(symbol, getTypeArgumentsFromNode(node), newAlias);
   }
   if (checkNoTypeArguments(node, symbol)) {
     return t;
   }
   return errorType_;
+}
+
+Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* const> typeArguments, TypeAlias* alias) {
+  Type* t = getDeclaredTypeOfSymbol(symbol);
+  if (t == intrinsicMarkerType_) {
+    std::string_view name = symbol->name();
+    if ((name == "Uppercase" || name == "Lowercase" || name == "Capitalize" || name == "Uncapitalize" ||
+         name == "NoInfer") &&
+        typeArguments.size() == 1) {
+      recordNotPorted(name == "NoInfer" ? "getNoInferType" : "getStringMappingType");
+      return errorType_;
+    }
+  }
+  TypeAliasLinks* links = typeAliasLinks_.get(symbol);
+  std::span<Type* const> typeParameters = links->typeParameters;
+  CacheHashKey key = getTypeInstantiationKey(typeArguments, alias, false);
+  auto it = links->instantiations->find(key);
+  if (it != links->instantiations->end()) {
+    return it->second;
+  }
+  std::vector<Type*> filled =
+      fillMissingTypeArguments(typeArguments, typeParameters, getMinTypeArgumentCount(typeParameters),
+                               ast::isInJSFile(symbol->valueDeclaration()));
+  TypeMapper* mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(filled));
+  Type* instantiation = instantiateTypeWithAlias(t, mapper, alias);
+  (*links->instantiations)[key] = instantiation;
+  return instantiation;
+}
+
+bool isLocalTypeAlias(ast::Symbol* symbol) {
+  for (ast::Node* declaration : symbol->declarations()) {
+    if (isTypeAlias(declaration)) {
+      return ast::getContainingFunction(declaration) != nullptr;
+    }
+  }
+  return false;
 }
 
 TypeAlias* Checker::getAliasForTypeNode(ast::Node* node) {
@@ -391,6 +533,84 @@ ast::Symbol* Checker::getAliasSymbolForTypeNode(ast::Node* node) {
 
 std::vector<Type*> Checker::getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(ast::Symbol* symbol) {
   return appendLocalTypeParametersOfClassOrInterfaceOrTypeAlias({}, symbol);
+}
+
+bool Checker::isDeferredTypeReferenceNode(ast::Node* node, bool hasDefaultTypeArguments) {
+  if (getAliasSymbolForTypeNode(node) != nullptr) {
+    return true;
+  }
+  if (isResolvedByTypeAlias(node)) {
+    switch (node->kind) {
+      case ast::Kind::ArrayType:
+        return mayResolveTypeAlias(node->asArrayTypeNode()->elementType);
+      case ast::Kind::TupleType:
+        return std::ranges::any_of(node->elements(), [this](ast::Node* e) { return mayResolveTypeAlias(e); });
+      case ast::Kind::TypeReference:
+        return hasDefaultTypeArguments ||
+               std::ranges::any_of(node->typeArguments(), [this](ast::Node* a) { return mayResolveTypeAlias(a); });
+      default:
+        break;
+    }
+    core::fatal("Unhandled case in isDeferredTypeReferenceNode");
+  }
+  return false;
+}
+
+bool Checker::isResolvedByTypeAlias(ast::Node* node) {
+  ast::Node* parent = node->parent;
+  switch (parent->kind) {
+    case ast::Kind::ParenthesizedType:
+    case ast::Kind::NamedTupleMember:
+    case ast::Kind::TypeReference:
+    case ast::Kind::UnionType:
+    case ast::Kind::IntersectionType:
+    case ast::Kind::IndexedAccessType:
+    case ast::Kind::ConditionalType:
+    case ast::Kind::TypeOperator:
+    case ast::Kind::ArrayType:
+    case ast::Kind::TupleType:
+      return isResolvedByTypeAlias(parent);
+    case ast::Kind::TypeAliasDeclaration:
+    case ast::Kind::JSTypeAliasDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool Checker::mayResolveTypeAlias(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::TypeReference:
+      return core::hasFlag(resolveTypeReferenceName(node, ast::SymbolFlags::Type, false)->flags(),
+                           ast::SymbolFlags::TypeAlias);
+    case ast::Kind::TypeQuery:
+      return true;
+    case ast::Kind::TypeOperator:
+      return node->asTypeOperatorNode()->operator_ != ast::Kind::UniqueKeyword && mayResolveTypeAlias(node->type());
+    case ast::Kind::ParenthesizedType:
+    case ast::Kind::OptionalType:
+    case ast::Kind::NamedTupleMember:
+      return mayResolveTypeAlias(node->type());
+    case ast::Kind::RestType:
+      return node->type()->kind != ast::Kind::ArrayType ||
+             mayResolveTypeAlias(node->type()->asArrayTypeNode()->elementType);
+    case ast::Kind::UnionType:
+      return std::ranges::any_of(node->asUnionTypeNode()->types->nodes,
+                                 [this](ast::Node* t) { return mayResolveTypeAlias(t); });
+    case ast::Kind::IntersectionType:
+      return std::ranges::any_of(node->asIntersectionTypeNode()->types->nodes,
+                                 [this](ast::Node* t) { return mayResolveTypeAlias(t); });
+    case ast::Kind::IndexedAccessType:
+      return mayResolveTypeAlias(node->asIndexedAccessTypeNode()->objectType) ||
+             mayResolveTypeAlias(node->asIndexedAccessTypeNode()->indexType);
+    case ast::Kind::ConditionalType:
+      return mayResolveTypeAlias(node->asConditionalTypeNode()->checkType) ||
+             mayResolveTypeAlias(node->asConditionalTypeNode()->extendsType) ||
+             mayResolveTypeAlias(node->asConditionalTypeNode()->trueType) ||
+             mayResolveTypeAlias(node->asConditionalTypeNode()->falseType);
+    default:
+      return false;
+  }
 }
 
 bool Checker::checkNoTypeArguments(ast::Node* node, ast::Symbol* symbol) {
@@ -673,6 +893,64 @@ Type* Checker::getTypeFromTypeQueryNode(ast::Node* node) {
     links->resolvedType = getRegularTypeOfLiteralType(getWidenedType(t));
   }
   return links->resolvedType;
+}
+
+Type* Checker::getTypeFromArrayOrTupleTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    if (node->kind == ast::Kind::TupleType) {
+      recordNotPorted("getTypeFromArrayOrTupleTypeNode:tuple");
+      return errorType_;
+    }
+    Type* target = getArrayOrTupleTargetType(node);
+    if (target == emptyGenericType_) {
+      links->resolvedType = emptyObjectType_;
+    } else if (isDeferredTypeReferenceNode(node, false)) {
+      links->resolvedType = createDeferredTypeReference(target, node, nullptr /*mapper*/, nullptr /*alias*/);
+    } else {
+      std::array<Type*, 1> elementTypes = {getTypeFromTypeNode(node->asArrayTypeNode()->elementType)};
+      links->resolvedType =
+          createTypeReferenceEx(target, arena_.copyArray<Type*>(elementTypes), ObjectFlags::FromTypeNode);
+    }
+  }
+  return links->resolvedType;
+}
+
+Type* Checker::getArrayOrTupleTargetType(ast::Node* node) {
+  bool readonly = isReadonlyTypeOperator(node->parent);
+  ast::Node* elementType = getArrayElementTypeNode(node);
+  if (elementType != nullptr) {
+    return readonly ? globalReadonlyArrayType_ : globalArrayType_;
+  }
+  recordNotPorted("getTupleTargetType");
+  return emptyGenericType_;
+}
+
+bool Checker::isReadonlyTypeOperator(ast::Node* node) {
+  return ast::isTypeOperatorNode(node) && node->asTypeOperatorNode()->operator_ == ast::Kind::ReadonlyKeyword;
+}
+
+ast::Node* Checker::getArrayElementTypeNode(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ParenthesizedType:
+      return getArrayElementTypeNode(node->type());
+    case ast::Kind::TupleType:
+      if (node->elements().size() == 1) {
+        node = node->elements()[0];
+        if (node->kind == ast::Kind::RestType) {
+          return getArrayElementTypeNode(node->type());
+        }
+        if (node->kind == ast::Kind::NamedTupleMember && node->asNamedTupleMember()->dotDotDotToken != nullptr) {
+          return getArrayElementTypeNode(node->type());
+        }
+      }
+      break;
+    case ast::Kind::ArrayType:
+      return node->asArrayTypeNode()->elementType;
+    default:
+      break;
+  }
+  return nullptr;
 }
 
 IndexInfo* Checker::newIndexInfo(Type* keyType, Type* valueType, bool isReadonly, ast::Node* declaration,
@@ -1484,6 +1762,27 @@ bool repeatsInBaseConstraintWalk(RecursionId identity, TypeId id, const std::vec
 
 }  // namespace
 
+namespace {
+
+// Whether a declaration that owns type parameters has a body or class members with code.
+bool declarationHasCode(ast::Node* owner) {
+  if (owner == nullptr) {
+    return false;
+  }
+  if (ast::isClassLike(owner)) {
+    return std::ranges::any_of(owner->members(), [](ast::Node* m) {
+      return (m->body() != nullptr && !m->body()->statements().empty()) || m->initializer() != nullptr;
+    });
+  }
+  if (ast::isFunctionLike(owner)) {
+    ast::Node* body = owner->body();
+    return body != nullptr && (!ast::isBlock(body) || !body->statements().empty());
+  }
+  return false;
+}
+
+}  // namespace
+
 Type* Checker::getResolvedBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& stack) {
   ConstrainedType* constrained = t->asConstrainedType();
   if (constrained == nullptr) {
@@ -1513,6 +1812,12 @@ Type* Checker::getResolvedBaseConstraint(Type* t, std::vector<BaseConstraintFram
     if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
       ast::Node* errorNode = getConstraintDeclaration(t);
       if (errorNode != nullptr) {
+        // tsgo reports where the cycle originates at the first use that resolves the constraint, for example
+        // `x` in `x.foo()` inside a method body, even when the declaration is checked first. That ordering is not
+        // reproduced, so a circular constraint on a declaration whose body or members contain code is unported.
+        if (declarationHasCode(errorNode->parent->parent)) {
+          recordNotPorted("getResolvedBaseConstraint:circularityOrigin");
+        }
         ast::DiagnosticPtr diagnostic =
             error(errorNode, diagnostics::Type_parameter_0_has_a_circular_constraint, {typeToString(t)});
         if (currentNode_ != nullptr && !ast::isNodeDescendantOf(errorNode, currentNode_) &&

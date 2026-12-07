@@ -81,6 +81,14 @@ class Relater {
   Ternary structuredTypeRelatedTo(Type* source, Type* target, bool reportErrors, IntersectionState intersectionState);
   Ternary structuredTypeRelatedToWorker(Type* source, Type* target, bool reportErrors,
                                         IntersectionState intersectionState);
+  std::pair<Ternary, bool> relateVariances(std::span<Type* const> sourceTypeArguments,
+                                           std::span<Type* const> targetTypeArguments,
+                                           std::span<VarianceFlags const> variances, bool reportErrors,
+                                           IntersectionState intersectionState, RelaterErrorState saveErrorState,
+                                           bool& varianceCheckFailed, ErrorChain*& originalErrorChain);
+  Ternary typeArgumentsRelatedTo(std::span<Type* const> sources, std::span<Type* const> targets,
+                                 std::span<VarianceFlags const> variances, bool reportErrors,
+                                 IntersectionState intersectionState);
   Ternary propertiesRelatedTo(Type* source, Type* target, bool reportErrors, bool optionalsOnly,
                               IntersectionState intersectionState);
   Ternary propertyRelatedTo(Type* source, Type* target, ast::Symbol* sourceProp, ast::Symbol* targetProp,
@@ -163,17 +171,72 @@ ast::DiagnosticPtr createDiagnosticChainFromErrorChain(const ErrorChain* chain, 
   return diag;
 }
 
-CacheHashKey getSimpleRelationKey(Type* source, Type* target, IntersectionState intersectionState, bool isIdentity) {
+}  // namespace
+
+std::pair<CacheHashKey, bool> Checker::getRelationKey(Type* source, Type* target, IntersectionState intersectionState,
+                                                      bool isIdentity, bool ignoreConstraints) {
   if (isIdentity && source->id > target->id) {
     std::swap(source, target);
   }
   KeyBuilder b;
-  b.writeByte('s');
-  b.writeType(source);
-  b.writeType(target);
+  bool constrained = false;
+  if (isTypeReferenceWithGenericArguments(source) && isTypeReferenceWithGenericArguments(target)) {
+    b.writeByte('g');
+    constrained = writeGenericTypeReferences(b, source, target, ignoreConstraints);
+  } else {
+    b.writeByte('s');
+    b.writeType(source);
+    b.writeType(target);
+  }
   b.writeUint32(static_cast<uint32_t>(intersectionState));
-  return b.hash();
+  return {b.hash(), constrained};
 }
+
+bool Checker::writeGenericTypeReferences(KeyBuilder& b, Type* source, Type* target, bool ignoreConstraints) {
+  bool constrained = false;
+  std::vector<Type*> typeParameters;
+  std::function<void(Type*, int)> writeTypeReference = [&](Type* ref, int depth) {
+    b.writeType(ref->target());
+    for (Type* t : resolvedTypeArguments(ref->asTypeReference())) {
+      if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+        if (ignoreConstraints || getConstraintOfTypeParameter(t) == nullptr) {
+          auto it = std::ranges::find(typeParameters, t);
+          size_t index = static_cast<size_t>(it - typeParameters.begin());
+          if (it == typeParameters.end()) {
+            typeParameters.push_back(t);
+          }
+          b.writeByte('=');
+          b.writeInt(static_cast<int64_t>(index));
+          continue;
+        }
+        constrained = true;
+      } else if (depth < 4 && isTypeReferenceWithGenericArguments(t)) {
+        b.writeByte('<');
+        writeTypeReference(t, depth + 1);
+        b.writeByte('>');
+        continue;
+      }
+      b.writeByte('-');
+      b.writeType(t);
+    }
+  };
+  writeTypeReference(source, 0);
+  b.writeByte(',');
+  writeTypeReference(target, 0);
+  return constrained;
+}
+
+bool Checker::isTypeReferenceWithGenericArguments(Type* t) {
+  // Go isNonDeferredTypeReference: a reference without a node.
+  if (!core::hasFlag(t->objectFlags, ObjectFlags::Reference) || t->asTypeReference()->node != nullptr) {
+    return false;
+  }
+  return std::ranges::any_of(getTypeArguments(t), [this](Type* a) {
+    return core::hasFlag(a->flags, TypeFlags::TypeParameter) || isTypeReferenceWithGenericArguments(a);
+  });
+}
+
+namespace {
 
 bool shouldCheckAsExcessProperty(ast::Symbol* prop, ast::Symbol* container) {
   return prop != nullptr && container != nullptr && prop->valueDeclaration() != nullptr &&
@@ -254,6 +317,36 @@ bool Checker::isTypeIdenticalTo(Type* source, Type* target) {
   return isTypeRelatedTo(source, target, &identityRelation_);
 }
 
+Type* Checker::getEffectiveConstraintOfIntersection(std::span<Type* const> types, bool targetIsUnion) {
+  std::vector<Type*> constraints;
+  bool hasDisjointDomainType = false;
+  for (Type* t : types) {
+    if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
+      // We keep following constraints as long as we have an instantiable type that is known
+      // not to be circular or infinite (hence we stop on index access types).
+      Type* constraint = getConstraintOfType(t);
+      while (constraint != nullptr &&
+             core::hasFlag(constraint->flags, TypeFlags::TypeParameter | TypeFlags::Index | TypeFlags::Conditional)) {
+        constraint = getConstraintOfType(constraint);
+      }
+      if (constraint != nullptr) {
+        constraints.push_back(constraint);
+        if (targetIsUnion) {
+          constraints.push_back(t);
+        }
+      }
+    } else if (core::hasFlag(t->flags, TypeFlags::DisjointDomains) || isEmptyAnonymousObjectType(t)) {
+      hasDisjointDomainType = true;
+    }
+  }
+  // If the target is a union type or if we are intersecting with types belonging to one of the
+  // disjoint domains, we may end up producing a constraint that hasn't been examined before.
+  if (!constraints.empty() && (targetIsUnion || hasDisjointDomainType)) {
+    recordNotPorted("getEffectiveConstraintOfIntersection:getIntersectionType");
+  }
+  return nullptr;
+}
+
 Ternary Checker::compareTypesIdentical(Type* source, Type* target) {
   return isTypeRelatedTo(source, target, &identityRelation_) ? Ternary::True : Ternary::False;
 }
@@ -306,7 +399,8 @@ bool Checker::isTypeRelatedTo(Type* source, Type* target, Relation* relation) {
     }
   }
   if (core::hasFlag(source->flags, TypeFlags::Object) && core::hasFlag(target->flags, TypeFlags::Object)) {
-    CacheHashKey id = getSimpleRelationKey(source, target, IntersectionState::None, relation == &identityRelation_);
+    CacheHashKey id =
+        getRelationKey(source, target, IntersectionState::None, relation == &identityRelation_, false).first;
     RelationComparisonResult related = relation->get(id);
     if (related != RelationComparisonResult::None) {
       reliabilityFlags_ |=
@@ -527,7 +621,8 @@ bool Checker::checkTypeRelatedToEx(Type* source, Type* target, Relation* relatio
   Ternary result = r->isRelatedToEx(source, target, RecursionFlags::Both, errorNode != nullptr /*reportErrors*/,
                                     headMessage, IntersectionState::None);
   if (r->overflow_) {
-    CacheHashKey id = getSimpleRelationKey(source, target, IntersectionState::None, relation == &identityRelation_);
+    CacheHashKey id =
+        getRelationKey(source, target, IntersectionState::None, relation == &identityRelation_, false).first;
     relation->set(id, RelationComparisonResult::Failed | RelationComparisonResult::ComplexityOverflow);
     ast::Node* node = errorNode != nullptr ? errorNode : currentNode_;
     reportDiagnostic(newDiagnosticForNode(node, diagnostics::Excessive_complexity_comparing_types_0_and_1,
@@ -922,6 +1017,50 @@ bool Checker::isKnownProperty(Type* targetType, std::string_view name, bool isCo
   return false;
 }
 
+bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth) {
+  if (stack.size() >= maxDepth) {
+    Type* target = getRecursionIdentityTarget(t);
+    if (core::hasFlag(target->flags, TypeFlags::Intersection)) {
+      for (Type* member : target->types()) {
+        if (isDeeplyNestedType(member, stack, maxDepth)) {
+          return true;
+        }
+      }
+    } else {
+      RecursionId identity = getRecursionIdentityFromTarget(target);
+      size_t count = 0;
+      TypeId lastTypeId = 0;
+      for (Type* s : stack) {
+        if (hasMatchingRecursionIdentity(s, identity)) {
+          // We only count occurrences with a higher type id than the previous occurrence, since higher
+          // type ids are an indicator of newer instantiations caused by recursion.
+          if (s->id >= lastTypeId) {
+            ++count;
+            if (count >= maxDepth) {
+              return true;
+            }
+          }
+          lastTypeId = s->id;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+bool Checker::hasMatchingRecursionIdentity(Type* t, RecursionId identity) {
+  Type* target = getRecursionIdentityTarget(t);
+  if (core::hasFlag(target->flags, TypeFlags::Intersection)) {
+    for (Type* member : target->types()) {
+      if (hasMatchingRecursionIdentity(member, identity)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return getRecursionIdentityFromTarget(target) == identity;
+}
+
 RecursionId Checker::getRecursionIdentity(Type* t) {
   return getRecursionIdentityFromTarget(getRecursionIdentityTarget(t));
 }
@@ -1069,6 +1208,188 @@ std::string Checker::getTypeNameForErrorDisplay(Type* t) {
   return typeToStringEx(t, nullptr /*enclosingDeclaration*/, TypeFormatFlags::UseFullyQualifiedType);
 }
 
+std::span<VarianceFlags const> Checker::getVariances(Type* t) {
+  // Arrays and tuples are known to be covariant, no need to spend time computing this.
+  static constexpr std::array<VarianceFlags, 1> arrayVariances = {VarianceFlags::Covariant};
+  if (t == globalArrayType_ || t == globalReadonlyArrayType_ || core::hasFlag(t->objectFlags, ObjectFlags::Tuple)) {
+    return arrayVariances;
+  }
+  return getVariancesWorker(t->symbol, t->asInterfaceType()->typeParameters());
+}
+
+std::span<VarianceFlags const> Checker::getAliasVariances(ast::Symbol* symbol) {
+  return getVariancesWorker(symbol, typeAliasLinks_.get(symbol)->typeParameters);
+}
+
+// Return an array containing the variance of each type parameter. The variance is effectively
+// a digest of the type comparisons that occur for each type argument when instantiations of the
+// generic type are structurally compared. We infer the variance information by comparing
+// instantiations of the generic type for type arguments with known relations. The function
+// returns an empty slice when invoked recursively for the given generic type.
+std::span<VarianceFlags const> Checker::getVariancesWorker(ast::Symbol* symbol, std::span<Type* const> typeParameters) {
+  VarianceLinks* links = varianceLinks_.get(symbol);
+  if (!links->computed) {
+    int stackIndex = getVarianceStackIndex(symbol);
+    if (stackIndex < 0) {
+      size_t saveResolutionStart = resolutionStart_;
+      if (varianceStack_.empty()) {
+        resolutionStart_ = typeResolutions_.size();
+      }
+      varianceStack_.push_back(VarianceStackEntry{symbol, typeParameters});
+      std::span<VarianceFlags> variances = arena_.makeArray<VarianceFlags>(typeParameters.size());
+      for (size_t i = 0; i < typeParameters.size(); ++i) {
+        Type* tp = typeParameters[i];
+        ast::ModifierFlags modifiers = getTypeParameterModifiers(tp);
+        VarianceFlags variance = VarianceFlags::Invariant;
+        if (core::hasFlag(modifiers, ast::ModifierFlags::Out)) {
+          variance =
+              core::hasFlag(modifiers, ast::ModifierFlags::In) ? VarianceFlags::Invariant : VarianceFlags::Covariant;
+        } else if (core::hasFlag(modifiers, ast::ModifierFlags::In)) {
+          variance = VarianceFlags::Contravariant;
+        } else {
+          RelationComparisonResult saveReliabilityFlags = reliabilityFlags_;
+          reliabilityFlags_ = RelationComparisonResult::None;
+          // We first compare instantiations where the type parameter is replaced with
+          // marker types that have a known subtype relationship. From this we can infer
+          // invariance, covariance, contravariance or bivariance.
+          Type* typeWithSuper = createMarkerType(symbol, tp, markerSuperType_);
+          Type* typeWithSub = createMarkerType(symbol, tp, markerSubType_);
+          variance =
+              (isTypeAssignableTo(typeWithSub, typeWithSuper) ? VarianceFlags::Covariant : VarianceFlags::Invariant) |
+              (isTypeAssignableTo(typeWithSuper, typeWithSub) ? VarianceFlags::Contravariant
+                                                              : VarianceFlags::Invariant);
+          // If the instantiations appear to be related bivariantly it may be because the
+          // type parameter is independent (i.e. it isn't witnessed anywhere in the generic
+          // type). To determine this we compare instantiations where the type parameter is
+          // replaced with marker types that are known to be unrelated.
+          if (variance == VarianceFlags::Bivariant &&
+              isTypeAssignableTo(createMarkerType(symbol, tp, markerOtherType_), typeWithSuper)) {
+            variance = VarianceFlags::Independent;
+          }
+          if (core::hasFlag(reliabilityFlags_, RelationComparisonResult::ReportsUnmeasurable)) {
+            variance |= VarianceFlags::Unmeasurable;
+          }
+          if (core::hasFlag(reliabilityFlags_, RelationComparisonResult::ReportsUnreliable)) {
+            variance |= VarianceFlags::Unreliable;
+          }
+          reliabilityFlags_ = saveReliabilityFlags;
+        }
+        // If variance computation was restarted due to a circularity we may have already
+        // computed variances for this generic type. If so, we exit early.
+        if (links->computed && !links->variances.empty()) {
+          break;
+        }
+        variances[i] = variance;
+      }
+      // Store the results unless a restarted computation has already stored them.
+      if (!links->computed || links->variances.empty()) {
+        links->variances = variances;
+        links->computed = true;
+      }
+      varianceStack_.pop_back();
+      if (varianceStack_.empty()) {
+        resolutionStart_ = saveResolutionStart;
+      }
+    } else {
+      // We've detected a circularity. Since we may compute different variances depending on where
+      // we enter a circularity, we find the generic type with the "smallest" symbol in the circular
+      // region of the variance stack and restart the computation from there if necessary. This
+      // ensures stable results for circular generic types.
+      size_t minIndex = static_cast<size_t>(stackIndex);
+      for (size_t i = minIndex + 1; i < varianceStack_.size(); ++i) {
+        if (compareSymbols(varianceStack_[i].symbol, varianceStack_[minIndex].symbol) < 0) {
+          minIndex = i;
+        }
+      }
+      if (minIndex > static_cast<size_t>(stackIndex)) {
+        std::vector<VarianceStackEntry> saveVarianceStack = std::move(varianceStack_);
+        varianceStack_.clear();
+        getVariancesWorker(saveVarianceStack[minIndex].symbol, saveVarianceStack[minIndex].typeParameters);
+        varianceStack_ = std::move(saveVarianceStack);
+      }
+      // Store an empty slice to mark that we can't compute variances for this type. We treat type
+      // parameters as co-variant in this case.
+      if (!links->computed) {
+        links->variances = {};
+        links->computed = true;
+      }
+    }
+  }
+  return links->variances;
+}
+
+int Checker::getVarianceStackIndex(ast::Symbol* symbol) {
+  for (size_t i = 0; i < varianceStack_.size(); ++i) {
+    if (varianceStack_[i].symbol == symbol) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+Type* Checker::createMarkerType(ast::Symbol* symbol, Type* source, Type* target) {
+  TypeMapper* mapper = newSimpleTypeMapper(arena_, source, target);
+  Type* t = getDeclaredTypeOfSymbol(symbol);
+  if (isErrorType(t)) {
+    return t;
+  }
+  Type* result = nullptr;
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias)) {
+    result = getTypeAliasInstantiation(symbol, instantiateTypes(typeAliasLinks_.get(symbol)->typeParameters, mapper),
+                                       nullptr);
+  } else {
+    result = createTypeReference(t, instantiateTypes(t->asInterfaceType()->typeParameters(), mapper));
+  }
+  markerTypes_.insert(result);
+  return result;
+}
+
+bool Checker::isMarkerType(Type* t) { return markerTypes_.contains(t); }
+
+ast::ModifierFlags Checker::getTypeParameterModifiers(Type* tp) {
+  ast::ModifierFlags flags = ast::ModifierFlags::None;
+  if (tp->symbol != nullptr) {
+    for (ast::Node* d : tp->symbol->declarations()) {
+      flags |= d->modifierFlags();
+    }
+  }
+  return flags & (ast::ModifierFlags::In | ast::ModifierFlags::Out | ast::ModifierFlags::Const);
+}
+
+Type* Checker::getNonArrayRestType(Signature* signature) {
+  Type* restType = getEffectiveRestType(signature);
+  if (restType != nullptr && !isArrayType(restType) && !isTypeAny(restType)) {
+    return restType;
+  }
+  return nullptr;
+}
+
+Type* Checker::getEffectiveRestType(Signature* signature) {
+  if (signatureHasRestParameter(signature)) {
+    Type* restType = getTypeOfSymbol(signature->parameters.back());
+    if (!isTupleType(restType)) {
+      if (isTypeAny(restType)) {
+        return anyArrayType_;
+      }
+      return restType;
+    }
+    recordNotPorted("getEffectiveRestType:tuple");
+  }
+  return nullptr;
+}
+
+// Return true if the given type reference has a 'void' type argument for a covariant type parameter.
+// See comment at call in recursiveTypeRelatedTo for when this case matters.
+bool Checker::hasCovariantVoidArgument(std::span<Type* const> typeArguments, std::span<VarianceFlags const> variances) {
+  for (size_t i = 0; i < variances.size(); ++i) {
+    if ((variances[i] & VarianceFlags::VarianceMask) == VarianceFlags::Covariant &&
+        core::hasFlag(typeArguments[i]->flags, TypeFlags::Void)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool Checker::isSignatureAssignableTo(Signature* source, Signature* target, bool ignoreReturnTypes) {
   return compareSignaturesRelated(
              source, target, ignoreReturnTypes ? SignatureCheckMode::IgnoreReturnTypes : SignatureCheckMode::None,
@@ -1110,15 +1431,8 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
     recordNotPorted("instantiateSignatureInContextOf");
   }
   int32_t sourceCount = getParameterCount(source);
-  auto hasNonArrayRest = [this](Signature* sig) -> bool {
-    if (!signatureHasRestParameter(sig)) {
-      return false;
-    }
-    Type* restType = getTypeOfSymbol(sig->parameters.back());
-    return !isArrayType(restType) && !isTypeAny(restType);
-  };
-  if (hasNonArrayRest(source) || hasNonArrayRest(target)) {
-    recordNotPorted("getNonArrayRestType");
+  if (getNonArrayRestType(source) != nullptr || getNonArrayRestType(target) != nullptr) {
+    recordNotPorted("compareSignaturesRelated:nonArrayRest");
   }
   ast::Kind kind = target->declaration != nullptr ? target->declaration->kind : ast::Kind::Unknown;
   bool strictVariance = !core::hasFlag(checkMode, SignatureCheckMode::Callback) && strictFunctionTypes_ &&
@@ -1636,8 +1950,13 @@ Ternary Relater::isRelatedToEx(Type* originalSource, Type* originalTarget, Recur
     }
     return recursiveTypeRelatedTo(source, target, false /*reportErrors*/, IntersectionState::None, recursionFlags);
   }
-  if (core::hasFlag(source->flags, TypeFlags::TypeParameter)) {
-    c_->recordNotPorted("relater.typeParameter");
+  // We fastpath comparing a type parameter to exactly its constraint, as this is _super_ common,
+  // and otherwise, for type parameters in large unions, causes us to need to compare the union to itself,
+  // as we break down the _target_ union first, _then_ get the source constraint - so for every
+  // member of the target, we attempt to find a match in the source. This avoids that in cases where
+  // the target is exactly the constraint.
+  if (core::hasFlag(source->flags, TypeFlags::TypeParameter) && c_->getConstraintOfType(source) == target) {
+    return Ternary::True;
   }
   if (core::hasFlag(source->flags, TypeFlags::DefinitelyNonNullable) &&
       core::hasFlag(target->flags, TypeFlags::Union)) {
@@ -2025,13 +2344,17 @@ Ternary Relater::eachTypeRelatedToSomeType(Type* source, Type* target) {
 Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportErrors,
                                         IntersectionState intersectionState, RecursionFlags recursionFlags) {
   if (overflow_) {
+    // Note that stack depth overflows can cause _any_ relation involving structured types to become false, so it is
+    // important to have well-defined behavior even in cases that shouldn't normally occur.
     return Ternary::False;
   }
-  CacheHashKey id = getSimpleRelationKey(source, target, intersectionState, relation_ == &c_->identityRelation_);
+  auto [id, constrained] = c_->getRelationKey(source, target, intersectionState, relation_ == &c_->identityRelation_,
+                                              false /*ignoreConstraints*/);
   if (RelationComparisonResult entry = relation_->get(id); entry != RelationComparisonResult::None) {
     if (reportErrors && core::hasFlag(entry, RelationComparisonResult::Failed) &&
         !core::hasFlag(entry, RelationComparisonResult::Overflow)) {
-      // Re-run to produce error chain.
+      // We are elaborating errors and the cached result is a failure not due to a comparison overflow,
+      // so we will do the comparison again to generate an error message.
     } else {
       c_->reliabilityFlags_ |=
           entry & (RelationComparisonResult::ReportsUnmeasurable | RelationComparisonResult::ReportsUnreliable);
@@ -2046,10 +2369,26 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
     overflow_ = true;
     return Ternary::False;
   }
+  // If source and target are already being compared, consider them related with assumptions
   if (maybeKeysSet_.contains(id)) {
     return Ternary::Maybe;
   }
+  // A constrained key indicates that we have type references that reference constrained
+  // type parameters. For such keys we also check against the key we would have gotten if all type parameters
+  // were unconstrained.
+  if (constrained) {
+    CacheHashKey broadestEquivalentId =
+        c_->getRelationKey(source, target, intersectionState, relation_ == &c_->identityRelation_,
+                           true /*ignoreConstraints*/)
+            .first;
+    if (maybeKeysSet_.contains(broadestEquivalentId)) {
+      return Ternary::Maybe;
+    }
+  }
   if (sourceStack_.size() == 100 || targetStack_.size() == 100) {
+    // We stop relating if we reach 100 levels of nesting. This is a backstop to catch infinite recursion
+    // that wasn't caught by isDeeplyNestedType. It will also stop relating types that truly are over 100
+    // levels deep, but those are exceedingly rare.
     return Ternary::Maybe;
   }
   size_t maybeStart = maybeKeys_.size();
@@ -2058,13 +2397,24 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
   ExpandingFlags saveExpandingFlags = expandingFlags_;
   if (core::hasFlag(recursionFlags, RecursionFlags::Source)) {
     sourceStack_.push_back(source);
+    if (!core::hasFlag(expandingFlags_, ExpandingFlags::Source) && c_->isDeeplyNestedType(source, sourceStack_, 3)) {
+      expandingFlags_ |= ExpandingFlags::Source;
+    }
   }
   if (core::hasFlag(recursionFlags, RecursionFlags::Target)) {
     targetStack_.push_back(target);
+    if (!core::hasFlag(expandingFlags_, ExpandingFlags::Target) && c_->isDeeplyNestedType(target, targetStack_, 3)) {
+      expandingFlags_ |= ExpandingFlags::Target;
+    }
   }
   RelationComparisonResult saveReliabilityFlags = c_->reliabilityFlags_;
   c_->reliabilityFlags_ = RelationComparisonResult::None;
-  Ternary result = structuredTypeRelatedTo(source, target, reportErrors, intersectionState);
+  Ternary result = Ternary::False;
+  if (expandingFlags_ == ExpandingFlags::Both) {
+    result = Ternary::Maybe;
+  } else {
+    result = structuredTypeRelatedTo(source, target, reportErrors, intersectionState);
+  }
   RelationComparisonResult propagatingVarianceFlags = c_->reliabilityFlags_;
   c_->reliabilityFlags_ |= saveReliabilityFlags;
   if (core::hasFlag(recursionFlags, RecursionFlags::Source)) {
@@ -2088,9 +2438,16 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
 
   if (result != Ternary::False) {
     if (result == Ternary::True || (sourceStack_.empty() && targetStack_.empty())) {
+      // If result is definitely true, record all maybe keys as having succeeded. Also, record Ternary.Maybe
+      // results as having succeeded once we reach depth 0, but never record Ternary.Unknown results.
       resetMaybeStack(result == Ternary::True || result == Ternary::Maybe);
     }
+    // Note: it's intentional that we don't reset in the else case;
+    // we leave them on the stack such that when we hit depth zero
+    // above, we can report all of them as successful.
   } else {
+    // A false result goes straight into global cache (when something is false under
+    // assumptions it will also be false without assumptions)
     relation_->set(id, RelationComparisonResult::Failed | propagatingVarianceFlags);
     --relationCount_;
     resetMaybeStack(false);
@@ -2106,7 +2463,15 @@ Ternary Relater::structuredTypeRelatedTo(Type* source, Type* target, bool report
     if (result == Ternary::False &&
         (core::hasFlag(source->flags, TypeFlags::Intersection) ||
          (core::hasFlag(source->flags, TypeFlags::TypeParameter) && core::hasFlag(target->flags, TypeFlags::Union)))) {
-      c_->recordNotPorted("getEffectiveConstraintOfIntersection");
+      std::span<Type* const> sourceTypes =
+          core::hasFlag(source->flags, TypeFlags::Intersection) ? source->types() : std::span<Type* const>(&source, 1);
+      Type* constraint =
+          c_->getEffectiveConstraintOfIntersection(sourceTypes, core::hasFlag(target->flags, TypeFlags::Union));
+      if (constraint != nullptr && everyType(constraint, [source](Type* t) { return t != source; })) {
+        // TODO: Stack errors so we get a pyramid for the "normal" comparison above, _and_ a second for this
+        result = isRelatedToEx(constraint, target, RecursionFlags::Source, false /*reportErrors*/,
+                               nullptr /*headMessage*/, intersectionState);
+      }
     }
     if (result != Ternary::False && !core::hasFlag(intersectionState, IntersectionState::Target) &&
         core::hasFlag(target->flags, TypeFlags::Intersection) &&
@@ -2125,43 +2490,52 @@ Ternary Relater::structuredTypeRelatedTo(Type* source, Type* target, bool report
 
 Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool reportErrors,
                                                IntersectionState intersectionState) {
+  Ternary result = Ternary::False;
+  bool varianceCheckFailed = false;
+  ErrorChain* originalErrorChain = nullptr;
   RelaterErrorState saveErrorState = getErrorState();
   if (relation_ == &c_->identityRelation_) {
+    // We've already checked that source.flags and target.flags are identical
     if (core::hasFlag(source->flags, TypeFlags::UnionOrIntersection)) {
-      Ternary result = eachTypeRelatedToSomeType(source, target);
-      if (result != Ternary::False) {
-        result &= eachTypeRelatedToSomeType(target, source);
+      Ternary r = eachTypeRelatedToSomeType(source, target);
+      if (r != Ternary::False) {
+        r &= eachTypeRelatedToSomeType(target, source);
       }
-      return result;
+      return r;
     }
     if (core::hasFlag(source->flags, TypeFlags::TemplateLiteral)) {
       auto* s = source->asTemplateLiteralType();
       auto* t = target->asTemplateLiteralType();
       if (s->texts.size() == t->texts.size() && std::equal(s->texts.begin(), s->texts.end(), t->texts.begin())) {
-        Ternary result = Ternary::True;
+        Ternary r = Ternary::True;
         for (size_t i = 0; i < s->types.size(); ++i) {
-          result &= isRelatedTo(s->types[i], t->types[i], RecursionFlags::Both, false /*reportErrors*/);
-          if (result == Ternary::False) {
-            return Ternary::False;
+          r &= isRelatedTo(s->types[i], t->types[i], RecursionFlags::Both, false /*reportErrors*/);
+          if (r == Ternary::False) {
+            return r;
           }
         }
-        return result;
+        return r;
       }
-      return Ternary::False;
+    } else if (core::hasFlag(source->flags, TypeFlags::Index | TypeFlags::IndexedAccess | TypeFlags::Conditional |
+                                                TypeFlags::Substitution | TypeFlags::StringMapping)) {
+      c_->recordNotPorted("structuredTypeRelatedTo.identity");
     }
     if (!core::hasFlag(source->flags, TypeFlags::Object)) {
-      if (core::hasFlag(source->flags, TypeFlags::Index | TypeFlags::IndexedAccess | TypeFlags::Conditional |
-                                           TypeFlags::Substitution | TypeFlags::StringMapping)) {
-        c_->recordNotPorted("structuredTypeRelatedTo.identity");
-      }
       return Ternary::False;
     }
   } else if (core::hasFlag(source->flags, TypeFlags::UnionOrIntersection) ||
              core::hasFlag(target->flags, TypeFlags::UnionOrIntersection)) {
-    Ternary result = unionOrIntersectionRelatedTo(source, target, reportErrors, intersectionState);
+    result = unionOrIntersectionRelatedTo(source, target, reportErrors, intersectionState);
     if (result != Ternary::False) {
       return result;
     }
+    // The ordered decomposition above doesn't handle all cases. Specifically, we also need to handle:
+    // Source is instantiable (e.g. source has union or intersection constraint).
+    // Source is an object, target is a union (e.g. { a, b: boolean } <=> { a, b: true } | { a, b: false }).
+    // Source is an intersection, target is an object (e.g. { a } & { b } <=> { a, b }).
+    // Source is an intersection, target is a union (e.g. { a } & { b: boolean } <=> { a, b: true } | { a, b: false }).
+    // Source is an intersection, target instantiable (e.g. string & { tag } <=> T["a"] constrained to string & { tag
+    // }).
     if (!(core::hasFlag(source->flags, TypeFlags::Instantiable) ||
           (core::hasFlag(source->flags, TypeFlags::Object) && core::hasFlag(target->flags, TypeFlags::Union)) ||
           (core::hasFlag(source->flags, TypeFlags::Intersection) &&
@@ -2169,79 +2543,296 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       return Ternary::False;
     }
   }
-
+  // We limit alias variance probing to only object and conditional types since their alias behavior
+  // is more predictable than other, interned types, which may or may not have an alias depending on
+  // the order in which things were checked.
   if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Conditional) && source->alias != nullptr &&
       !source->alias->typeArguments.empty() && target->alias != nullptr &&
-      source->alias->symbol == target->alias->symbol) {
-    c_->recordNotPorted("structuredTypeRelatedTo.aliasVariance");
-  }
-  if (core::hasFlag(target->flags, TypeFlags::Instantiable) || core::hasFlag(source->flags, TypeFlags::Instantiable) ||
-      core::hasFlag(target->objectFlags, ObjectFlags::Mapped) ||
-      core::hasFlag(source->objectFlags, ObjectFlags::Mapped) || isTupleType(source) || isTupleType(target)) {
-    c_->recordNotPorted("structuredTypeRelatedTo.genericOrTuple");
-    return Ternary::False;
-  }
-
-  bool sourceIsPrimitive = core::hasFlag(source->flags, TypeFlags::Primitive);
-  if (relation_ != &c_->identityRelation_) {
-    source = c_->getApparentType(source);
-  }
-
-  if (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
-      core::hasFlag(target->objectFlags, ObjectFlags::Reference) && source->target() == target->target() &&
-      !c_->getTypeArguments(source).empty()) {
-    c_->recordNotPorted("structuredTypeRelatedTo.genericReference");
-  }
-  if (c_->isArrayType(target) && c_->isArrayType(source)) {
-    if (relation_ != &c_->identityRelation_) {
-      auto sArgs = c_->getTypeArguments(source);
-      auto tArgs = c_->getTypeArguments(target);
-      Type* sElem = !sArgs.empty() ? sArgs[0] : c_->anyType_;
-      Type* tElem = !tArgs.empty() ? tArgs[0] : c_->anyType_;
-      return isRelatedTo(sElem, tElem, RecursionFlags::Both, reportErrors);
+      source->alias->symbol == target->alias->symbol && !(c_->isMarkerType(source) || c_->isMarkerType(target))) {
+    std::span<VarianceFlags const> variances = c_->getAliasVariances(source->alias->symbol);
+    if (variances.empty()) {
+      return Ternary::Unknown;
     }
+    std::span<Type* const> params = c_->typeAliasLinks_.get(source->alias->symbol)->typeParameters;
+    int32_t minParams = c_->getMinTypeArgumentCount(params);
+    bool nodeIsInJsFile = ast::isInJSFile(source->alias->symbol->valueDeclaration());
+    std::vector<Type*> sourceTypes =
+        c_->fillMissingTypeArguments(source->alias->typeArguments, params, minParams, nodeIsInJsFile);
+    std::vector<Type*> targetTypes =
+        c_->fillMissingTypeArguments(target->alias->typeArguments, params, minParams, nodeIsInJsFile);
+    auto [varianceResult, ok] = relateVariances(sourceTypes, targetTypes, variances, reportErrors, intersectionState,
+                                                saveErrorState, varianceCheckFailed, originalErrorChain);
+    if (ok) {
+      return varianceResult;
+    }
+  }
+  // Mapped types and tuples (including single-element generic tuples) are not ported.
+  if (core::hasFlag(target->objectFlags, ObjectFlags::Mapped) ||
+      core::hasFlag(source->objectFlags, ObjectFlags::Mapped) || isTupleType(source) || isTupleType(target)) {
+    c_->recordNotPorted("structuredTypeRelatedTo.mappedOrTuple");
     return Ternary::False;
   }
-  if ((relation_ == &c_->subtypeRelation_ || relation_ == &c_->strictSubtypeRelation_) &&
-      c_->isEmptyObjectType(target) && core::hasFlag(target->objectFlags, ObjectFlags::FreshLiteral) &&
-      !c_->isEmptyObjectType(source)) {
-    return Ternary::False;
-  }
-
-  if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection) &&
-      core::hasFlag(target->flags, TypeFlags::Object)) {
-    if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
-      c_->recordNotPorted("structuredTypeRelatedTo.intersectionSource");
+  if (core::hasFlag(target->flags, TypeFlags::TypeParameter)) {
+    if (relation_ == &c_->comparableRelation_ && core::hasFlag(source->flags, TypeFlags::TypeParameter)) {
+      // This is a carve-out in comparability to essentially forbid comparing a type parameter with another type
+      // parameter unless one extends the other. (Remember: comparability is mostly bidirectional!)
+      if (Type* constraint = c_->getConstraintOfTypeParameter(source);
+          constraint != nullptr &&
+          someType(constraint, [](Type* t) { return core::hasFlag(t->flags, TypeFlags::TypeParameter); })) {
+        return isRelatedTo(constraint, target, RecursionFlags::Source, false /*reportErrors*/);
+      }
       return Ternary::False;
     }
-    bool reportStructuralErrors = reportErrors && errorChain_ == saveErrorState.errorChain && !sourceIsPrimitive;
-    Ternary result =
-        propertiesRelatedTo(source, target, reportStructuralErrors, false /*optionalsOnly*/, intersectionState);
-    if (result != Ternary::False) {
-      result &= signaturesRelatedTo(source, target, SignatureKind::Call, reportStructuralErrors, intersectionState);
-      if (result != Ternary::False) {
-        result &=
-            signaturesRelatedTo(source, target, SignatureKind::Construct, reportStructuralErrors, intersectionState);
-        if (result != Ternary::False) {
-          result &=
-              indexSignaturesRelatedTo(source, target, sourceIsPrimitive, reportStructuralErrors, intersectionState);
-        }
-      }
+  } else if (core::hasFlag(target->flags, TypeFlags::IndexedAccess | TypeFlags::Index | TypeFlags::Conditional |
+                                              TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
+    c_->recordNotPorted("structuredTypeRelatedTo.genericTarget");
+    return Ternary::False;
+  }
+  if (core::hasFlag(source->flags, TypeFlags::TypeVariable)) {
+    // IndexedAccess comparisons are handled above in the `target.flags&TypeFlagsIndexedAccess` branch
+    if (core::hasFlag(source->flags, TypeFlags::IndexedAccess)) {
+      c_->recordNotPorted("structuredTypeRelatedTo.indexedAccessSource");
+      return Ternary::False;
     }
+    Type* constraint = c_->getConstraintOfType(source);
+    if (constraint == nullptr) {
+      constraint = c_->unknownType_;
+    }
+    // hi-speed no-this-instantiation check (less accurate, but avoids costly `this`-instantiation when the
+    // constraint will suffice), see #28231 for report on why this is needed
+    result = isRelatedToEx(constraint, target, RecursionFlags::Source, false /*reportErrors*/, nullptr /*headMessage*/,
+                           intersectionState);
     if (result != Ternary::False) {
       return result;
     }
-  }
-
-  if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection) &&
-      core::hasFlag(target->flags, TypeFlags::Union)) {
-    Type* objectOnlyTarget =
-        c_->extractTypesOfKind(target, TypeFlags::Object | TypeFlags::Intersection | TypeFlags::Substitution);
-    if (core::hasFlag(objectOnlyTarget->flags, TypeFlags::Union)) {
-      c_->recordNotPorted("typeRelatedToDiscriminatedType");
+    Type* constraintWithThis = c_->getTypeWithThisArgument(constraint, source, false /*needApparentType*/);
+    result = isRelatedToEx(constraintWithThis, target, RecursionFlags::Source,
+                           reportErrors && constraint != c_->unknownType_ &&
+                               !core::hasFlag(target->flags & source->flags, TypeFlags::TypeParameter),
+                           nullptr /*headMessage*/, intersectionState);
+    if (result != Ternary::False) {
+      return result;
+    }
+  } else if (core::hasFlag(source->flags, TypeFlags::Index | TypeFlags::Conditional | TypeFlags::StringMapping) ||
+             (core::hasFlag(source->flags, TypeFlags::TemplateLiteral) &&
+              !core::hasFlag(target->flags, TypeFlags::Object))) {
+    c_->recordNotPorted("structuredTypeRelatedTo.genericSource");
+    return Ternary::False;
+  } else {
+    bool sourceIsPrimitive = core::hasFlag(source->flags, TypeFlags::Primitive);
+    if (relation_ != &c_->identityRelation_) {
+      source = c_->getApparentType(source);
+    }
+    if (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
+        core::hasFlag(target->objectFlags, ObjectFlags::Reference) && source->target() == target->target() &&
+        !isTupleType(source) && !c_->isMarkerType(source) && !c_->isMarkerType(target)) {
+      // When strictNullChecks is disabled, the element type of the empty array literal is undefinedWideningType,
+      // and an empty array literal wouldn't be assignable to a `never[]` without this check.
+      if (c_->isEmptyArrayLiteralType(source)) {
+        return Ternary::True;
+      }
+      // We have type references to the same generic type, and the type references are not marker
+      // type references (which are intended by be compared structurally). Obtain the variance
+      // information for the type parameters and relate the type arguments accordingly.
+      std::span<VarianceFlags const> variances = c_->getVariances(source->target());
+      // We return Ternary.Maybe for a recursive invocation of getVariances (signaled by emptyArray). This
+      // effectively means we measure variance only from type parameter occurrences that aren't nested in
+      // recursive instantiations of the generic type.
+      if (variances.empty()) {
+        return Ternary::Unknown;
+      }
+      auto [varianceResult, ok] =
+          relateVariances(c_->getTypeArguments(source), c_->getTypeArguments(target), variances, reportErrors,
+                          intersectionState, saveErrorState, varianceCheckFailed, originalErrorChain);
+      if (ok) {
+        return varianceResult;
+      }
+    } else if (c_->isArrayType(target) && c_->isReadonlyArrayType(target) &&
+               everyType(source, [this](Type* t) { return c_->isArrayOrTupleType(t); })) {
+      if (relation_ != &c_->identityRelation_) {
+        return isRelatedTo(c_->getIndexTypeOfTypeEx(source, c_->numberType_, c_->anyType_),
+                           c_->getIndexTypeOfTypeEx(target, c_->numberType_, c_->anyType_), RecursionFlags::Both,
+                           reportErrors);
+      }
+      // By flags alone, we know that the `target` is a readonly array while the source is a normal array or tuple
+      // or `target` is an array and source is a tuple - in both cases the types cannot be identical, by construction
+      return Ternary::False;
+    } else if ((relation_ == &c_->subtypeRelation_ || relation_ == &c_->strictSubtypeRelation_) &&
+               c_->isEmptyObjectType(target) && core::hasFlag(target->objectFlags, ObjectFlags::FreshLiteral) &&
+               !c_->isEmptyObjectType(source)) {
+      return Ternary::False;
+    }
+    // Even if relationship doesn't hold for unions, intersections, or generic type references,
+    // it may hold in a structural comparison.
+    // In a check of the form X = A & B, we will have previously checked if A relates to X or B relates
+    // to X. Failing both of those we want to check if the aggregation of A and B's members structurally
+    // relates to X. Thus, we include intersection types on the source side here.
+    if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection) &&
+        core::hasFlag(target->flags, TypeFlags::Object)) {
+      if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
+        c_->recordNotPorted("structuredTypeRelatedTo.intersectionSource");
+        return Ternary::False;
+      }
+      // Report structural errors only if we haven't reported any errors yet
+      bool reportStructuralErrors = reportErrors && errorChain_ == saveErrorState.errorChain && !sourceIsPrimitive;
+      result = propertiesRelatedTo(source, target, reportStructuralErrors, false /*optionalsOnly*/, intersectionState);
+      if (result != Ternary::False) {
+        result &= signaturesRelatedTo(source, target, SignatureKind::Call, reportStructuralErrors, intersectionState);
+        if (result != Ternary::False) {
+          result &=
+              signaturesRelatedTo(source, target, SignatureKind::Construct, reportStructuralErrors, intersectionState);
+          if (result != Ternary::False) {
+            result &=
+                indexSignaturesRelatedTo(source, target, sourceIsPrimitive, reportStructuralErrors, intersectionState);
+          }
+        }
+      }
+      if (result != Ternary::False) {
+        if (!varianceCheckFailed) {
+          return result;
+        }
+        if (originalErrorChain != nullptr) {
+          errorChain_ = originalErrorChain;
+        } else if (errorChain_ == nullptr) {
+          errorChain_ = saveErrorState.errorChain;
+        }
+        // Use variance error (there is no structural one) and return false
+      }
+    }
+    // If S is an object type and T is a discriminated union, S may be related to T if
+    // there exists a constituent of T for every combination of the discriminants of S
+    // with respect to T. We do not report errors here, as we will use the existing
+    // error result from checking each constituent of the union.
+    if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection) &&
+        core::hasFlag(target->flags, TypeFlags::Union)) {
+      Type* objectOnlyTarget =
+          c_->extractTypesOfKind(target, TypeFlags::Object | TypeFlags::Intersection | TypeFlags::Substitution);
+      if (core::hasFlag(objectOnlyTarget->flags, TypeFlags::Union)) {
+        c_->recordNotPorted("typeRelatedToDiscriminatedType");
+      }
     }
   }
   return Ternary::False;
+}
+
+std::pair<Ternary, bool> Relater::relateVariances(std::span<Type* const> sourceTypeArguments,
+                                                  std::span<Type* const> targetTypeArguments,
+                                                  std::span<VarianceFlags const> variances, bool reportErrors,
+                                                  IntersectionState intersectionState, RelaterErrorState saveErrorState,
+                                                  bool& varianceCheckFailed, ErrorChain*& originalErrorChain) {
+  if (Ternary result =
+          typeArgumentsRelatedTo(sourceTypeArguments, targetTypeArguments, variances, reportErrors, intersectionState);
+      result != Ternary::False) {
+    return {result, true};
+  }
+  if (std::ranges::any_of(variances,
+                          [](VarianceFlags v) { return core::hasFlag(v, VarianceFlags::AllowsStructuralFallback); })) {
+    // If some type parameter was `Unmeasurable` or `Unreliable`, and we couldn't pass by assuming it was identical,
+    // then we have to allow a structural fallback check
+    // We elide the variance-based error elaborations, since those might not be too helpful, since we'll potentially
+    // be assuming identity of the type parameter.
+    originalErrorChain = nullptr;
+    restoreErrorState(saveErrorState);
+    return {Ternary::False, false};
+  }
+  bool allowStructuralFallback = c_->hasCovariantVoidArgument(targetTypeArguments, variances);
+  varianceCheckFailed = !allowStructuralFallback;
+  // The type arguments did not relate appropriately, but it may be because we have no variance
+  // information (in which case typeArgumentsRelatedTo defaulted to covariance for all type
+  // arguments). It might also be the case that the target type has a 'void' type argument for
+  // a covariant type parameter that is only used in return positions within the generic type
+  // (in which case any type argument is permitted on the source side). In those cases we proceed
+  // with a structural comparison. Otherwise, we know for certain the instantiations aren't
+  // related and we can return here.
+  if (!variances.empty() && !allowStructuralFallback) {
+    // In some cases generic types that are covariant in regular type checking mode become
+    // invariant in --strictFunctionTypes mode because one or more type parameters are used in
+    // both co- and contravariant positions. In order to make it easier to diagnose *why* such
+    // types are invariant, if any of the type parameters are invariant we reset the reported
+    // errors and instead force a structural comparison (which will include elaborations that
+    // reveal the reason).
+    // We can switch on `reportErrors` here, since varianceCheckFailed guarantees we return `False`,
+    // we can return `False` early here to skip calculating the structural error message we don't need.
+    if (varianceCheckFailed && !(reportErrors && std::ranges::any_of(variances, [](VarianceFlags v) {
+                                   return (v & VarianceFlags::VarianceMask) == VarianceFlags::Invariant;
+                                 }))) {
+      return {Ternary::False, true};
+    }
+    // We remember the original error information so we can restore it in case the structural
+    // comparison unexpectedly succeeds. This can happen when the structural comparison result
+    // is a Ternary.Maybe for example caused by the recursion depth limiter.
+    originalErrorChain = errorChain_;
+    restoreErrorState(saveErrorState);
+  }
+  return {Ternary::False, false};
+}
+
+Ternary Relater::typeArgumentsRelatedTo(std::span<Type* const> sources, std::span<Type* const> targets,
+                                        std::span<VarianceFlags const> variances, bool reportErrors,
+                                        IntersectionState intersectionState) {
+  if (sources.size() != targets.size() && relation_ == &c_->identityRelation_) {
+    return Ternary::False;
+  }
+  size_t length = std::min(sources.size(), targets.size());
+  Ternary result = Ternary::True;
+  for (size_t i = 0; i < length; ++i) {
+    // When variance information isn't available we default to covariance. This happens
+    // in the process of computing variance information for recursive types and when
+    // comparing 'this' type arguments.
+    VarianceFlags varianceFlags = i < variances.size() ? variances[i] : VarianceFlags::Covariant;
+    VarianceFlags variance = varianceFlags & VarianceFlags::VarianceMask;
+    // We ignore arguments for independent type parameters (because they're never witnessed).
+    if (variance != VarianceFlags::Independent) {
+      Type* s = sources[i];
+      Type* t = targets[i];
+      Ternary related = Ternary::True;
+      if (core::hasFlag(varianceFlags, VarianceFlags::Unmeasurable)) {
+        // Even an `Unmeasurable` variance works out without a structural check if the source and target are
+        // _identical_. We can't simply assume invariance, because `Unmeasurable` marks nonlinear relations, for
+        // example, a relation tainted by the `-?` modifier in a mapped type (where, no matter how the inputs are
+        // related, the outputs still might not be)
+        if (relation_ == &c_->identityRelation_) {
+          related = isRelatedTo(s, t, RecursionFlags::Both, false /*reportErrors*/);
+        } else {
+          related = c_->compareTypesIdentical(s, t);
+        }
+      } else {
+        // Propagate unreliable variance flag in variance computations
+        if (!c_->varianceStack_.empty() && core::hasFlag(varianceFlags, VarianceFlags::Unreliable)) {
+          c_->instantiateType(s, c_->reportUnreliableMapper_);
+        }
+        if (variance == VarianceFlags::Covariant) {
+          related = isRelatedToEx(s, t, RecursionFlags::Both, reportErrors, nullptr /*headMessage*/, intersectionState);
+        } else if (variance == VarianceFlags::Contravariant) {
+          related = isRelatedToEx(t, s, RecursionFlags::Both, reportErrors, nullptr /*headMessage*/, intersectionState);
+        } else if (variance == VarianceFlags::Bivariant) {
+          // In the bivariant case we first compare contravariantly without reporting
+          // errors. Then, if that doesn't succeed, we compare covariantly with error
+          // reporting. Thus, error elaboration will be based on the covariant check,
+          // which is generally easier to reason about.
+          related = isRelatedTo(t, s, RecursionFlags::Both, false /*reportErrors*/);
+          if (related == Ternary::False) {
+            related =
+                isRelatedToEx(s, t, RecursionFlags::Both, reportErrors, nullptr /*headMessage*/, intersectionState);
+          }
+        } else {
+          // In the invariant case we first compare covariantly, and only when that
+          // succeeds do we proceed to compare contravariantly. Thus, error elaboration
+          // will typically be based on the covariant check.
+          related = isRelatedToEx(s, t, RecursionFlags::Both, reportErrors, nullptr /*headMessage*/, intersectionState);
+          if (related != Ternary::False) {
+            related &=
+                isRelatedToEx(t, s, RecursionFlags::Both, reportErrors, nullptr /*headMessage*/, intersectionState);
+          }
+        }
+      }
+      if (related == Ternary::False) {
+        return Ternary::False;
+      }
+      result &= related;
+    }
+  }
+  return result;
 }
 
 Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErrors, bool optionalsOnly,
@@ -2731,6 +3322,18 @@ void Relater::reportErrorResults(Type* originalSource, Type* originalTarget, Typ
         &diagnostics::The_Object_type_is_assignable_to_very_few_other_types_Did_you_mean_to_use_the_any_type_instead);
   }
   reportRelationError(headMessage, source, target);
+  if (core::hasFlag(source->flags, TypeFlags::TypeParameter) && source->symbol != nullptr &&
+      !source->symbol->declarations().empty() && c_->getConstraintOfType(source) == nullptr) {
+    Type* syntheticParam = c_->cloneTypeParameter(source);
+    syntheticParam->asTypeParameter()->constraint =
+        c_->instantiateType(target, newSimpleTypeMapper(c_->arena_, source, syntheticParam));
+    if (c_->hasNonCircularBaseConstraint(syntheticParam)) {
+      std::string targetConstraintString = c_->typeToString(target);
+      relatedInfo_.push_back(newDiagnosticForNode(source->symbol->declarations()[0],
+                                                  diagnostics::This_type_parameter_might_need_an_extends_0_constraint,
+                                                  {std::move(targetConstraintString)}));
+    }
+  }
 }
 
 void Relater::tryElaborateErrorsForPrimitivesAndObjects(Type* source, Type* target) {
@@ -2751,6 +3354,35 @@ void Relater::reportRelationError(const diagnostics::Message* message, Type* sou
       !c_->typeCouldHaveTopLevelSingletonTypes(target)) {
     generalizedSource = c_->getBaseTypeOfLiteralType(source);
     generalizedSourceType = c_->getTypeNameForErrorDisplay(generalizedSource);
+  }
+  // If `target` is of indexed access type (and `source` it is not), we use the object type of `target` for better error
+  // reporting
+  TypeFlags targetFlags =
+      core::hasFlag(target->flags, TypeFlags::IndexedAccess) && !core::hasFlag(source->flags, TypeFlags::IndexedAccess)
+          ? target->asIndexedAccessType()->objectType->flags
+          : target->flags;
+  if (core::hasFlag(targetFlags, TypeFlags::TypeParameter) && target != c_->markerSuperTypeForCheck_ &&
+      target != c_->markerSubTypeForCheck_) {
+    Type* constraint = c_->getBaseConstraintOfType(target);
+    if (core::hasFlag(target->flags, TypeFlags::TypeParameter) && target->asTypeParameter()->isDistributed &&
+        c_->isTypeAssignableTo(generalizedSource, target->asTypeParameter()->constraint)) {
+      reportError(&diagnostics::X_0_is_only_assignable_to_the_non_distributed_1_but_1_has_been_distributed_here,
+                  {generalizedSourceType, targetType});
+    } else if (constraint != nullptr && c_->isTypeAssignableTo(generalizedSource, constraint)) {
+      reportError(
+          &diagnostics::
+              X_0_is_assignable_to_the_constraint_of_type_1_but_1_could_be_instantiated_with_a_different_subtype_of_constraint_2,
+          {generalizedSourceType, targetType, c_->typeToString(constraint)});
+    } else if (constraint != nullptr && c_->isTypeAssignableTo(source, constraint)) {
+      reportError(
+          &diagnostics::
+              X_0_is_assignable_to_the_constraint_of_type_1_but_1_could_be_instantiated_with_a_different_subtype_of_constraint_2,
+          {sourceType, targetType, c_->typeToString(constraint)});
+    } else {
+      errorChain_ = nullptr;  // Only report this error once
+      reportError(&diagnostics::X_0_could_be_instantiated_with_an_arbitrary_type_which_could_be_unrelated_to_1,
+                  {targetType, generalizedSourceType});
+    }
   }
   if (message == nullptr) {
     if (relation_ == &c_->comparableRelation_) {

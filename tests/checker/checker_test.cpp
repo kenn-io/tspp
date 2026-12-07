@@ -985,5 +985,76 @@ TEST(Checker, ChecksThisInUnreachableConstructorParameterInitializer) {
   EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
 }
 
+TEST(Checker, ChecksGenericDeclarationsReferencesAndRelations) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface Box<T> { value: T; }\n"
+                               "interface Pair<A, B = string> { first: A; second: B; }\n"
+                               "type Maybe<T> = T | undefined;\n"
+                               "class Container<T extends { id: number }> {\n"
+                               "  constructor(public item: T) {}\n"
+                               "  get(): this { return this; }\n"
+                               "}\n"
+                               "declare let nums: Box<number>;\n"
+                               "declare let strs: Box<string>;\n"
+                               "nums = strs;\n"
+                               "let p: Pair<number> = { first: 1, second: 2 };\n"
+                               "let m: Maybe<string> = 5;\n"
+                               "declare let arr: readonly number[];\n"
+                               "let mutable: number[] = arr;\n"
+                               "let bad: Box = nums;\n"
+                               "let c = new Container<{ id: string }>({ id: \"x\" });\n"
+                               "declare function first<T>(xs: T[]): T;\n"
+                               "declare let xs: number[];\n"
+                               "let n: string = first<number>(xs);\n"
+                               "function f<T, U extends T>(t: T, u: U) { t = u; u = t; }\n"
+                               "let g = (x: Array<number>, y?: 'a' | \"b\") => 1;\n"
+                               "let h: number = g;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'Box<string>' is not assignable to type 'Box<number>'.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type '5' is not assignable to type 'Maybe<string>'.",
+                "/.src/a.ts:4104:The type 'readonly number[]' is 'readonly' and cannot be assigned to the mutable type "
+                "'number[]'.",
+                "/.src/a.ts:2314:Generic type 'Box<T>' requires 1 type argument(s).",
+                "/.src/a.ts:2344:Type '{ id: string; }' does not satisfy the constraint '{ id: number; }'.\n"
+                "  Types of property 'id' are incompatible.\n"
+                "    Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'T' is not assignable to type 'U'.\n"
+                "  'U' could be instantiated with an arbitrary type which could be unrelated to 'T'.",
+                "/.src/a.ts:2322:Type '(x: Array<number>, y?: 'a' | \"b\") => number' is not assignable to type "
+                "'number'.",
+            }));
+}
+
+TEST(Checker, RelatesGenericObjectAliasesByVariance) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2015"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type Box<T> = { value: T };\n"
+                               "declare let a: Box<string>;\n"
+                               "let b: Box<string | number> = a;\n"
+                               "let c: Box<number> = a;\n"
+                               "type Opt<T, U = string> = { t: T; u: U };\n"
+                               "declare let o: Opt<number>;\n"
+                               "let o2: Opt<number, string | boolean> = o;\n"
+                               "let o3: Opt<number, number> = o;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'Box<string>' is not assignable to type 'Box<number>'.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'Opt<number, string>' is not assignable to type 'Opt<number, number>'.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

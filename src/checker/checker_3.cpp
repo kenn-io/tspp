@@ -2263,7 +2263,8 @@ Type* Checker::getTypeWithSyntheticDefaultImportType(Type* t, ast::Symbol* symbo
           mergedMembers->set(arena_, prop->name(), prop);
         }
         StructuredType* defResolved = resolveStructuredTypeMembers(defaultContainingObject);
-        if (ast::Symbol* defSym = ast::symbolTableGet(structuredMembers(defResolved), ast::internalSymbolNameDefault);
+        if (ast::Symbol* defSym =
+                ast::symbolTableGet(structuredGetMembers(defResolved), ast::internalSymbolNameDefault);
             defSym != nullptr) {
           mergedMembers->set(arena_, ast::internalSymbolNameDefault, defSym);
         }
@@ -2339,7 +2340,7 @@ ast::Symbol* Checker::cloneTypeAsModuleType(ast::Symbol* symbol, Type* moduleTyp
   links->originatingImport = referenceParent;
   StructuredType* resolvedModuleType = resolveStructuredTypeMembers(moduleType);
   valueSymbolLinks_.get(result)->resolvedType =
-      newAnonymousType(result, structuredMembers(resolvedModuleType), {}, {}, resolvedModuleType->getIndexInfos());
+      newAnonymousType(result, structuredGetMembers(resolvedModuleType), {}, {}, resolvedModuleType->getIndexInfos());
   return result;
 }
 
@@ -2850,6 +2851,9 @@ Type* Checker::getWriteTypeOfSymbol(ast::Symbol* symbol) {
     return removeMissingType(getTypeOfSymbol(symbol), core::hasFlag(symbol->flags(), ast::SymbolFlags::Optional));
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Accessor)) {
+    if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Instantiated)) {
+      return getWriteTypeOfInstantiatedSymbol(symbol);
+    }
     return getWriteTypeOfAccessors(symbol);
   }
   return getTypeOfSymbol(symbol);
@@ -2988,6 +2992,14 @@ bool Checker::isMixinConstructorType(Type* t) {
     }
   }
   return false;
+}
+
+Type* Checker::getWriteTypeOfInstantiatedSymbol(ast::Symbol* symbol) {
+  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+  if (links->getWriteType() == nullptr) {
+    setValueSymbolWriteType(arena_, links, instantiateType(getWriteTypeOfSymbol(links->target), links->mapper));
+  }
+  return links->getWriteType();
 }
 
 Type* Checker::getTypeOfVariableOrParameterOrProperty(ast::Symbol* symbol) {
@@ -3458,6 +3470,12 @@ Type* Checker::createArrayTypeEx(Type* elementType, bool readonly) {
   return createTypeFromGenericGlobalType(readonly ? globalReadonlyArrayType_ : globalArrayType_, args);
 }
 
+bool Checker::isGenericType(Type* t) { return getGenericObjectFlags(t) != ObjectFlags::None; }
+
+bool Checker::isGenericObjectType(Type* t) {
+  return core::hasFlag(getGenericObjectFlags(t), ObjectFlags::IsGenericObjectType);
+}
+
 bool Checker::isGenericIndexType(Type* t) {
   return core::hasFlag(getGenericObjectFlags(t), ObjectFlags::IsGenericIndexType);
 }
@@ -3478,15 +3496,22 @@ ObjectFlags Checker::getGenericObjectFlags(Type* t) {
     }
     return t->objectFlags & ObjectFlags::IsGenericType;
   }
-  if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive) ||
-      (core::hasFlag(t->flags, TypeFlags::Index) &&
-       !core::hasFlag(t->asIndexType()->indexFlags, IndexFlags::StringsOnly))) {
-    return ObjectFlags::IsGenericIndexType | ObjectFlags::IsGenericObjectType;
+  if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive) || isGenericMappedType(t) ||
+      (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic))) {
+    combinedFlags |= ObjectFlags::IsGenericObjectType;
   }
-  if (core::hasFlag(t->flags, TypeFlags::InstantiablePrimitive)) {
-    return isPatternLiteralType(t) ? ObjectFlags::None : ObjectFlags::IsGenericIndexType;
+  if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive | TypeFlags::Index) ||
+      (core::hasFlag(t->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping) && !isPatternLiteralType(t))) {
+    combinedFlags |= ObjectFlags::IsGenericIndexType;
   }
-  return ObjectFlags::None;
+  return combinedFlags;
+}
+
+bool Checker::isGenericMappedType(Type* t) {
+  if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
+    recordNotPorted("isGenericMappedType");
+  }
+  return false;
 }
 
 Type* Checker::getTypeOfPrototypeProperty(ast::Symbol* prototype) {
@@ -3804,15 +3829,16 @@ Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
       }
     }
     TSPP_ASSERT(declaration != nullptr, "TypeAlias symbol missing declaration");
-    auto typeParameters = getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(symbol);
-    if (!typeParameters.empty()) {
-      popTypeResolution();
-      recordNotPorted("getDeclaredTypeOfTypeAlias:generic");
-      links->declaredType = errorType_;
-      return links->declaredType;
-    }
     Type* t = getTypeFromTypeNode(declaration->type());
     if (popTypeResolution()) {
+      std::vector<Type*> typeParameters = getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(symbol);
+      if (!typeParameters.empty()) {
+        // Initialize the instantiation cache for generic type aliases. The declared type corresponds to
+        // an instantiation of the type alias with the type parameters supplied as type arguments.
+        links->typeParameters = arena_.copyArray<Type*>(typeParameters);
+        links->instantiations = &instantiationMaps_.emplace_back();
+        (*links->instantiations)[getTypeListKey(links->typeParameters)] = t;
+      }
       if (t == intrinsicMarkerType_ && symbol->name() == "BuiltinIteratorReturn") {
         t = strictBuiltinIteratorReturn_ ? undefinedType_ : anyType_;
       }
@@ -4060,12 +4086,20 @@ std::span<Signature* const> Checker::getSignaturesOfStructuredType(Type* t, Sign
   return kind == SignatureKind::Call ? resolved->callSignatures() : resolved->constructSignatures();
 }
 
-Signature* Checker::getSingleCallSignature(Type* t) {
+Signature* Checker::getSingleCallSignature(Type* t) { return getSingleSignature(t, SignatureKind::Call, false); }
+
+Signature* Checker::getSingleSignature(Type* t, SignatureKind kind, bool allowMembers) {
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
     StructuredType* resolved = resolveStructuredTypeMembers(t);
-    if (!resolved->hasProperties() && resolved->getIndexInfos().empty() && resolved->callSignatures().size() == 1 &&
-        resolved->constructSignatures().empty()) {
-      return resolved->callSignatures()[0];
+    if (allowMembers || (!resolved->hasProperties() && resolved->getIndexInfos().empty())) {
+      if (kind == SignatureKind::Call && resolved->callSignatures().size() == 1 &&
+          resolved->constructSignatures().empty()) {
+        return resolved->callSignatures()[0];
+      }
+      if (kind == SignatureKind::Construct && resolved->constructSignatures().size() == 1 &&
+          resolved->callSignatures().empty()) {
+        return resolved->constructSignatures()[0];
+      }
     }
   }
   return nullptr;
@@ -4591,11 +4625,13 @@ ast::Node* getBaseTypeNodeOfClass(Type* t) {
 std::vector<Signature*> Checker::getInstantiatedConstructorsForTypeArguments(
     Type* t, std::span<ast::Node* const> typeArgumentNodes, ast::Node* location) {
   std::vector<Signature*> signatures = getConstructorsForTypeArguments(t, typeArgumentNodes, location);
-  for (Signature* sig : signatures) {
+  std::vector<Type*> typeArguments;
+  for (ast::Node* typeArgumentNode : typeArgumentNodes) {
+    typeArguments.push_back(getTypeFromTypeNode(typeArgumentNode));
+  }
+  for (Signature*& sig : signatures) {
     if (!sig->typeParameters().empty()) {
-      // The uninstantiated signatures would leak their type parameters into the class's base type.
-      recordNotPorted("getSignatureInstantiation");
-      return {};
+      sig = getSignatureInstantiation(sig, typeArguments, ast::isInJSFile(location), {});
     }
   }
   return signatures;
@@ -4612,6 +4648,50 @@ std::vector<Signature*> Checker::getConstructorsForTypeArguments(Type* t, std::s
     }
   }
   return result;
+}
+
+Signature* Checker::getSignatureInstantiation(Signature* sig, std::span<Type* const> typeArguments, bool isJavaScript,
+                                              std::span<Type* const> inferredTypeParameters) {
+  Signature* instantiatedSignature = getSignatureInstantiationWithoutFillingInTypeArguments(
+      sig, fillMissingTypeArguments(typeArguments, sig->typeParameters(),
+                                    getMinTypeArgumentCount(sig->typeParameters()), isJavaScript));
+  if (!inferredTypeParameters.empty()) {
+    recordNotPorted("getSignatureInstantiation:inferredTypeParameters");
+  }
+  return instantiatedSignature;
+}
+
+Signature* Checker::getSignatureInstantiationWithoutFillingInTypeArguments(Signature* sig,
+                                                                           std::span<Type* const> typeArguments) {
+  SignatureInstantiationKey key{sig, getTypeListKey(typeArguments)};
+  auto it = signatureInstantiations_.find(key);
+  if (it != signatureInstantiations_.end()) {
+    return it->second;
+  }
+  Signature* instantiation = createSignatureInstantiation(sig, typeArguments);
+  signatureInstantiations_[key] = instantiation;
+  return instantiation;
+}
+
+Signature* Checker::createSignatureInstantiation(Signature* sig, std::span<Type* const> typeArguments) {
+  return instantiateSignatureEx(sig, createSignatureTypeMapper(sig, typeArguments), true /*eraseTypeParameters*/);
+}
+
+TypeMapper* Checker::createSignatureTypeMapper(Signature* sig, std::span<Type* const> typeArguments) {
+  return newTypeMapper(arena_, getTypeParametersForMapper(sig), arena_.copyArray<Type*>(typeArguments));
+}
+
+std::span<Type* const> Checker::getTypeParametersForMapper(Signature* sig) {
+  std::span<Type* const> typeParameters = sig->typeParameters();
+  std::vector<Type*> mapped;
+  bool changed = false;
+  for (Type* tp : typeParameters) {
+    Type* m = instantiateType(tp, tp->asTypeParameter()->mapper);
+    changed = changed || m != tp;
+    mapped.push_back(m);
+  }
+  // Go core.SameMap: the input slice when nothing changed.
+  return changed ? std::span<Type* const>(arena_.copyArray<Type*>(mapped)) : typeParameters;
 }
 
 void Checker::resolveBaseTypesOfInterface(Type* t) {
@@ -5246,7 +5326,7 @@ void Checker::resolveAnonymousTypeMembers(Type* t) {
     if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Enum)) {
       bool hasNumeric = core::hasFlag(getDeclaredTypeOfSymbol(symbol)->flags, TypeFlags::Enum);
       if (!hasNumeric) {
-        for (ast::Symbol* prop : structuredProperties(d)) {
+        for (ast::Symbol* prop : structuredGetProperties(d)) {
           if (core::hasFlag(getTypeOfSymbol(prop)->flags, TypeFlags::NumberLike)) {
             hasNumeric = true;
             break;
@@ -5320,6 +5400,18 @@ Type* Checker::getElementTypeOfArrayType(Type* t) {
   return nullptr;
 }
 
+bool Checker::isEmptyArrayLiteralType(Type* t) {
+  Type* elementType = getElementTypeOfArrayType(t);
+  return elementType != nullptr && isEmptyLiteralType(elementType);
+}
+
+bool Checker::isEmptyLiteralType(Type* t) {
+  if (strictNullChecks_) {
+    return t == implicitNeverType_;
+  }
+  return t == undefinedWideningType_;
+}
+
 ast::DiagnosticPtr Checker::elaborateNeverIntersection(ast::DiagnosticPtr chain, ast::Node* /*node*/, Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Intersection) &&
       core::hasFlag(t->objectFlags, ObjectFlags::IsNeverIntersection)) {
@@ -5342,6 +5434,96 @@ bool Checker::hasTypeParameterDefault(Type* t) {
   return t->symbol != nullptr && std::ranges::any_of(t->symbol->declarations(), [](ast::Node* d) {
            return ast::isTypeParameterDeclaration(d) && d->asTypeParameterDeclaration()->defaultType != nullptr;
          });
+}
+
+std::vector<Type*> Checker::fillMissingTypeArguments(std::span<Type* const> typeArguments,
+                                                     std::span<Type* const> typeParameters,
+                                                     int32_t /*minTypeArgumentCount*/, bool isJavaScriptImplicitAny) {
+  size_t numTypeParameters = typeParameters.size();
+  if (numTypeParameters == 0) {
+    return {};
+  }
+  size_t numTypeArguments = typeArguments.size();
+  if (isJavaScriptImplicitAny || numTypeArguments < numTypeParameters) {
+    // Go's mapper shares the result slice, so defaults instantiated later see the arguments filled in before them.
+    std::span<Type*> result = arena_.makeArray<Type*>(numTypeParameters);
+    std::copy_n(typeArguments.begin(), std::min(numTypeArguments, numTypeParameters), result.begin());
+    // Map invalid forward references in default types to the error type
+    for (size_t i = numTypeArguments; i < numTypeParameters; ++i) {
+      result[i] = errorType_;
+    }
+    Type* baseDefaultType = getDefaultTypeArgumentType(isJavaScriptImplicitAny);
+    for (size_t i = numTypeArguments; i < numTypeParameters; ++i) {
+      Type* defaultType = getDefaultFromTypeParameter(typeParameters[i]);
+      if (isJavaScriptImplicitAny && defaultType != nullptr &&
+          (isTypeIdenticalTo(defaultType, unknownType_) || isTypeIdenticalTo(defaultType, emptyObjectType_))) {
+        defaultType = anyType_;
+      }
+      if (defaultType != nullptr) {
+        result[i] = instantiateType(defaultType, newTypeMapper(arena_, typeParameters, result));
+      } else {
+        result[i] = baseDefaultType;
+      }
+    }
+    return {result.begin(), result.end()};
+  }
+  return {typeArguments.begin(), typeArguments.end()};
+}
+
+Type* Checker::getDefaultTypeArgumentType(bool isInJavaScriptFile) {
+  if (isInJavaScriptFile) {
+    return anyType_;
+  }
+  return unknownType_;
+}
+
+Type* Checker::getDefaultFromTypeParameter(Type* t) {
+  if (!core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+    return nullptr;
+  }
+  Type* defaultType = getResolvedTypeParameterDefault(t);
+  if (defaultType != noConstraintType_ && defaultType != circularConstraintType_) {
+    return defaultType;
+  }
+  return nullptr;
+}
+
+Type* Checker::getResolvedTypeParameterDefault(Type* t) {
+  TypeParameter* d = t->asTypeParameter();
+  if (d->resolvedDefaultType == nullptr) {
+    if (d->target != nullptr) {
+      Type* targetDefault = getResolvedTypeParameterDefault(d->target);
+      if (targetDefault != nullptr) {
+        d->resolvedDefaultType = instantiateType(targetDefault, d->mapper);
+      } else {
+        d->resolvedDefaultType = noConstraintType_;
+      }
+    } else {
+      // To block recursion, set the initial value to the resolvingDefaultType.
+      d->resolvedDefaultType = resolvingDefaultType_;
+      Type* defaultType = noConstraintType_;
+      if (t->symbol != nullptr) {
+        ast::Node* defaultDeclaration = nullptr;
+        for (ast::Node* decl : t->symbol->declarations()) {
+          if (ast::isTypeParameterDeclaration(decl) && decl->asTypeParameterDeclaration()->defaultType != nullptr) {
+            defaultDeclaration = decl->asTypeParameterDeclaration()->defaultType;
+            break;
+          }
+        }
+        if (defaultDeclaration != nullptr) {
+          defaultType = getTypeFromTypeNode(defaultDeclaration);
+        }
+      }
+      if (d->resolvedDefaultType == resolvingDefaultType_) {
+        // If we have not been called recursively, set the correct default type.
+        d->resolvedDefaultType = defaultType;
+      }
+    }
+  } else if (d->resolvedDefaultType == resolvingDefaultType_) {
+    // If we are called recursively for this type parameter, mark the default as circular.
+    d->resolvedDefaultType = circularConstraintType_;
+  }
+  return d->resolvedDefaultType;
 }
 
 std::vector<Type*> Checker::getTypeArgumentsFromNode(ast::Node* node) {
@@ -5374,8 +5556,9 @@ std::vector<Signature*> Checker::getDefaultConstructSignatures(Type* classType) 
     if (isJavaScript || (typeArgCount >= minTypeArgumentCount && typeArgCount <= typeParamCount)) {
       Signature* sig = nullptr;
       if (typeParamCount != 0) {
-        recordNotPorted("createSignatureInstantiation");
-        sig = cloneSignature(baseSig);
+        sig = createSignatureInstantiation(
+            baseSig, fillMissingTypeArguments(typeArguments, baseSig->typeParameters(),
+                                              static_cast<int32_t>(minTypeArgumentCount), isJavaScript));
       } else {
         sig = cloneSignature(baseSig);
       }
@@ -5532,6 +5715,14 @@ Type* Checker::getGlobalBigIntType() {
   return globalBigIntType_;
 }
 
+ast::Symbol* Checker::getGlobalESSymbolConstructorSymbolOrNil() {
+  if (!globalESSymbolConstructorSymbolResolved_) {
+    globalESSymbolConstructorSymbol_ = getGlobalSymbol("Symbol", ast::SymbolFlags::Value, nullptr);
+    globalESSymbolConstructorSymbolResolved_ = true;
+  }
+  return globalESSymbolConstructorSymbol_;
+}
+
 Type* Checker::getGlobalESSymbolType() {
   if (globalESSymbolType_ == nullptr) {
     globalESSymbolType_ = getGlobalType("Symbol", 0, false);
@@ -5586,11 +5777,65 @@ Type* Checker::getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, 
 
 std::span<Type* const> Checker::getTypeArguments(Type* t) {
   TypeReference* d = t->asTypeReference();
-  auto args = resolvedTypeArguments(d);
-  if (args.empty() && d->node != nullptr) {
-    recordNotPorted("getTypeArguments:deferred");
+  if (resolvedTypeArguments(d).empty() && d->node != nullptr) {
+    // Only deferred type references (which have a node) resolve their arguments lazily; the others were created with
+    // their arguments, so an empty list is their resolved value.
+    InterfaceType* n = d->target->asInterfaceType();
+    auto errorArguments = [&]() {
+      std::span<Type*> errors = arena_.makeArray<Type*>(n->typeParameters().size());
+      std::ranges::fill(errors, errorType_);
+      return std::span<Type* const>(errors);
+    };
+    if (!pushTypeResolution(t, TypeSystemPropertyName::ResolvedTypeArguments)) {
+      return errorArguments();
+    }
+    std::vector<Type*> typeArguments;
+    ast::Node* node = d->node;
+    switch (node->kind) {
+      case ast::Kind::TypeReference: {
+        typeArguments.assign(n->outerTypeParameters().begin(), n->outerTypeParameters().end());
+        std::vector<Type*> effective = getEffectiveTypeArguments(node, n->localTypeParameters());
+        typeArguments.insert(typeArguments.end(), effective.begin(), effective.end());
+        break;
+      }
+      case ast::Kind::ArrayType:
+        typeArguments.push_back(getTypeFromTypeNode(node->asArrayTypeNode()->elementType));
+        break;
+      case ast::Kind::TupleType:
+        for (ast::Node* element : node->elements()) {
+          typeArguments.push_back(getTypeFromTypeNode(element));
+        }
+        break;
+      default:
+        core::fatal("Unhandled case in getTypeArguments");
+    }
+    if (popTypeResolution()) {
+      if (resolvedTypeArguments(d).empty()) {
+        setResolvedTypeArguments(d, instantiateTypes(arena_.copyArray<Type*>(typeArguments), d->mapper));
+      }
+    } else {
+      if (resolvedTypeArguments(d).empty()) {
+        setResolvedTypeArguments(d, errorArguments());
+      }
+      ast::Node* errorNode = node != nullptr ? node : currentNode_;
+      if (d->target->symbol != nullptr) {
+        error(errorNode, diagnostics::Type_arguments_for_0_circularly_reference_themselves,
+              {symbolToString(d->target->symbol)});
+      } else {
+        error(errorNode, diagnostics::Tuple_type_arguments_circularly_reference_themselves);
+      }
+    }
   }
-  return args;
+  return resolvedTypeArguments(d);
+}
+
+std::vector<Type*> Checker::getEffectiveTypeArguments(ast::Node* node, std::span<Type* const> typeParameters) {
+  std::vector<Type*> typeArguments;
+  for (ast::Node* typeArgument : node->typeArguments()) {
+    typeArguments.push_back(getTypeFromTypeNode(typeArgument));
+  }
+  return fillMissingTypeArguments(typeArguments, typeParameters, getMinTypeArgumentCount(typeParameters),
+                                  ast::isInJSFile(node));
 }
 
 Type* Checker::getNonNullableType(Type* t) {
