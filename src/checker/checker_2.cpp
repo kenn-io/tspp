@@ -843,7 +843,7 @@ Type* Checker::checkExpressionEx(ast::Node* node, CheckMode checkMode) {
   currentNode_ = node;
   instantiationCount_ = 0;
   Type* uninstantiatedType = checkExpressionWorker(node, checkMode);
-  Type* t = uninstantiatedType;
+  Type* t = instantiateTypeWithSingleGenericCallSignature(node, uninstantiatedType, checkMode);
   if (isConstEnumObjectType(t)) {
     checkConstEnumAccess(node, t);
   }
@@ -881,6 +881,130 @@ void Checker::checkConstEnumAccess(ast::Node* node, Type* t) {
         (redirect == nullptr || !core::shouldPreserveConstEnums(*redirect->resolved->compilerOptions()))) {
       error(node, diagnostics::Cannot_access_ambient_const_enums_when_0_is_enabled,
             {std::string(getIsolatedModulesLikeFlagName())});
+    }
+  }
+}
+
+Type* Checker::instantiateTypeWithSingleGenericCallSignature(ast::Node* node, Type* t, CheckMode checkMode) {
+  if (!core::hasFlag(checkMode, CheckMode::Inferential | CheckMode::SkipGenericFunctions)) {
+    return t;
+  }
+  Signature* callSignature = getSingleSignature(t, SignatureKind::Call, true /*allowMembers*/);
+  Signature* constructSignature = getSingleSignature(t, SignatureKind::Construct, true /*allowMembers*/);
+  Signature* signature = callSignature != nullptr ? callSignature : constructSignature;
+  if (signature == nullptr || signature->typeParameters().empty()) {
+    return t;
+  }
+  Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::NoConstraints);
+  if (contextualType == nullptr) {
+    return t;
+  }
+  Signature* contextualSignature = getSingleSignature(
+      getNonNullableType(contextualType), callSignature != nullptr ? SignatureKind::Call : SignatureKind::Construct,
+      false /*allowMembers*/);
+  if (contextualSignature == nullptr || !contextualSignature->typeParameters().empty()) {
+    return t;
+  }
+  if (core::hasFlag(checkMode, CheckMode::SkipGenericFunctions)) {
+    skippedGenericFunction(node, checkMode);
+    return anyFunctionType_;
+  }
+  InferenceContext* context = getInferenceContext(node);
+  // We have an expression that is an argument of a generic function for which we are performing
+  // type argument inference. The expression is of a function type with a single generic call
+  // signature and a contextual function type with a single non-generic call signature. Now check
+  // if the outer function returns a function type with a single non-generic call signature and
+  // if some of the outer function type parameters have no inferences so far. If so, we can
+  // potentially add inferred type parameters to the outer function return type.
+  Signature* returnSignature = nullptr;
+  if (context->signature != nullptr) {
+    if (Type* returnType = getReturnTypeOfSignature(context->signature); returnType != nullptr) {
+      returnSignature = getSingleCallOrConstructSignature(returnType);
+    }
+  }
+  if (returnSignature != nullptr && returnSignature->typeParameters().empty() &&
+      !std::ranges::all_of(context->inferences, [](InferenceInfo* info) { return hasInferenceCandidates(info); })) {
+    // Instantiate the signature with its own type parameters as type arguments, possibly
+    // renaming the type parameters to ensure they have unique names.
+    std::vector<Type*> uniqueTypeParameters = getUniqueTypeParameters(context, signature->typeParameters());
+    Signature* instantiatedSignature = getSignatureInstantiationWithoutFillingInTypeArguments(
+        signature, arena_.copyArray<Type*>(uniqueTypeParameters));
+    // Infer from the parameters of the instantiated signature to the parameters of the
+    // contextual signature starting with an empty set of inference candidates.
+    std::vector<InferenceInfo*> inferences;
+    for (InferenceInfo* info : context->inferences) {
+      inferences.push_back(newInferenceInfo(info->typeParameter));
+    }
+    applyToParameterTypes(instantiatedSignature, contextualSignature, [&](Type* source, Type* target) {
+      inferTypes(inferences, source, target, InferencePriorityNone, true /*contravariant*/);
+    });
+    if (std::ranges::any_of(inferences, [](InferenceInfo* info) { return hasInferenceCandidates(info); })) {
+      // We have inference candidates, indicating that one or more type parameters are referenced
+      // in the parameter types of the contextual signature. Now also infer from the return type.
+      applyToReturnTypes(instantiatedSignature, contextualSignature, [&](Type* source, Type* target) {
+        inferTypes(inferences, source, target, InferencePriorityNone, false);
+      });
+      // If the type parameters for which we produced candidates do not have any inferences yet,
+      // we adopt the new inference candidates and add the type parameters of the expression type
+      // to the set of inferred type parameters for the outer function return type.
+      if (!hasOverlappingInferences(context->inferences, inferences)) {
+        mergeInferences(context->inferences, inferences);
+        context->inferredTypeParameters.insert(context->inferredTypeParameters.end(), uniqueTypeParameters.begin(),
+                                               uniqueTypeParameters.end());
+        return getOrCreateTypeFromSignature(instantiatedSignature);
+      }
+    }
+  }
+  // The signature may reference any outer inference contexts, but we map pop off and then apply new inference
+  // contexts, and thus get different inferred types. That this is cached on the *first* such attempt is not
+  // currently an issue, since expression types *also* get cached on the first pass.
+  return getOrCreateTypeFromSignature(
+      instantiateSignatureInContextOf(signature, contextualSignature, context, nullptr));
+}
+
+std::vector<Type*> Checker::getUniqueTypeParameters(InferenceContext* context, std::span<Type* const> typeParameters) {
+  std::vector<Type*> oldTypeParameters;
+  std::vector<Type*> newTypeParameters;
+  std::vector<Type*> result;
+  result.reserve(typeParameters.size());
+  for (Type* tp : typeParameters) {
+    std::string_view name = tp->symbol->name();
+    if (hasTypeParameterByName(context->inferredTypeParameters, name) || hasTypeParameterByName(result, name)) {
+      std::vector<Type*> existing = context->inferredTypeParameters;
+      existing.insert(existing.end(), result.begin(), result.end());
+      std::string newName = getUniqueTypeParameterName(existing, name);
+      ast::Symbol* symbol = newSymbol(ast::SymbolFlags::TypeParameter, newName);
+      Type* fresh = newTypeParameter(symbol);
+      fresh->asTypeParameter()->target = tp;
+      oldTypeParameters.push_back(tp);
+      newTypeParameters.push_back(fresh);
+      result.push_back(fresh);
+    } else {
+      result.push_back(tp);
+    }
+  }
+  if (!newTypeParameters.empty()) {
+    TypeMapper* mapper =
+        newTypeMapper(arena_, arena_.copyArray<Type*>(oldTypeParameters), arena_.copyArray<Type*>(newTypeParameters));
+    for (Type* tp : newTypeParameters) {
+      tp->asTypeParameter()->mapper = mapper;
+    }
+  }
+  return result;
+}
+
+bool hasTypeParameterByName(std::span<Type* const> typeParameters, std::string_view name) {
+  return std::ranges::any_of(typeParameters, [&](Type* tp) { return tp->symbol->name() == name; });
+}
+
+std::string getUniqueTypeParameterName(std::span<Type* const> typeParameters, std::string_view baseName) {
+  while (baseName.size() > 1 && baseName.back() >= '0' && baseName.back() <= '9') {
+    baseName.remove_suffix(1);
+  }
+  for (int index = 1;; ++index) {
+    std::string augmentedName = std::string(baseName) + std::to_string(index);
+    if (!hasTypeParameterByName(typeParameters, augmentedName)) {
+      return augmentedName;
     }
   }
 }
@@ -1628,6 +1752,19 @@ Signature* Checker::resolveCallExpression(ast::Node* node, std::vector<Signature
       invocationError(node->expression(), apparentType, SignatureKind::Call, std::move(relatedInfo));
     }
     return resolveErrorCall(node);
+  }
+  // When a call to a generic function is an argument to an outer call to a generic function for which
+  // inference is in process, we have a choice to make. If the inner call relies on inferences made from
+  // its contextual type to its return type, deferring the inner call processing might be best. Otherwise,
+  // processing the inner call immediately might be best. Thus, when CheckMode.SkipGenericFunctions is set
+  // and the inner call is a generic function that returns a function type, we choose to defer processing.
+  // We use the resolvingSignature singleton to indicate that we deferred processing. This result will be
+  // propagated out and eventually turned into silentNeverType (a type that is assignable to anything and
+  // from which we never make inferences).
+  if (core::hasFlag(checkMode, CheckMode::SkipGenericFunctions) && node->typeArguments().empty() &&
+      std::ranges::any_of(callSignatures, [this](Signature* s) { return isGenericFunctionReturningFunction(s); })) {
+    skippedGenericFunction(node, checkMode);
+    return resolvingSignature_;
   }
   return resolveCall(node, callSignatures, candidatesOutArray, checkMode, callChainFlags, nullptr);
 }
@@ -3911,6 +4048,76 @@ Type* Checker::computeConstraintFromIndexedAccess(Type* t) {
   return nullptr;
 }
 
+Type* Checker::getConstraintOfConditionalType(Type* t) {
+  if (hasNonCircularBaseConstraint(t)) {
+    return getConstraintFromConditionalType(t);
+  }
+  return nullptr;
+}
+
+Type* Checker::getConstraintFromConditionalType(Type* t) {
+  if (Type* constraint = getConstraintOfDistributiveConditionalType(t); constraint != nullptr) {
+    return constraint;
+  }
+  return getDefaultConstraintOfConditionalType(t);
+}
+
+Type* Checker::getDefaultConstraintOfConditionalType(Type* t) {
+  ConditionalType* d = t->asConditionalType();
+  if (d->resolvedDefaultConstraint == nullptr) {
+    // An `any` branch of a conditional type would normally be viral - specifically, without special handling here,
+    // a conditional type with a single branch of type `any` would be assignable to anything, since it's constraint
+    // would simplify to just `any`. This result is _usually_ unwanted - so instead here we elide an `any` branch
+    // from the constraint type, in effect treating `any` like `never` rather than `unknown` in this location.
+    Type* trueConstraint = getInferredTrueTypeFromConditionalType(t);
+    Type* falseConstraint = getFalseTypeFromConditionalType(t);
+    if (isTypeAny(trueConstraint)) {
+      d->resolvedDefaultConstraint = falseConstraint;
+    } else if (isTypeAny(falseConstraint)) {
+      d->resolvedDefaultConstraint = trueConstraint;
+    } else {
+      Type* types[] = {trueConstraint, falseConstraint};
+      d->resolvedDefaultConstraint = getUnionType(types);
+    }
+  }
+  return d->resolvedDefaultConstraint;
+}
+
+Type* Checker::getConstraintOfDistributiveConditionalType(Type* t) {
+  ConditionalType* d = t->asConditionalType();
+  if (d->resolvedConstraintOfDistributive == nullptr) {
+    // Check if we have a conditional type of the form 'T extends U ? X : Y', where T is a constrained
+    // type parameter. If so, create an instantiation of the conditional type where T is replaced
+    // with its constraint. We do this because if the constraint is a union type it will be distributed
+    // over the conditional type and possibly reduced. For example, 'T extends undefined ? never : T'
+    // removes 'undefined' from T.
+    // We skip returning a distributive constraint for a restrictive instantiation of a conditional type
+    // as the constraint for all type params (check type included) have been replace with `unknown`, which
+    // is going to produce even more false positive/negative results than the distribute constraint already does.
+    auto restrictive = cachedTypes_.find(CachedTypeKey{CachedTypeKind::RestrictiveInstantiation, t->id});
+    Type* restrictiveType = restrictive != cachedTypes_.end() ? restrictive->second : nullptr;
+    if (d->root->isDistributive && restrictiveType != t) {
+      Type* constraint = getSimplifiedType(d->checkType, false /*writing*/);
+      if (constraint == d->checkType) {
+        constraint = getConstraintOfType(constraint);
+      }
+      if (constraint != nullptr && constraint != d->checkType) {
+        Type* instantiated = getConditionalTypeInstantiation(
+            t, prependTypeMapping(arena_, d->root->checkType, constraint, d->mapper), true /*forConstraint*/, nullptr);
+        if (!core::hasFlag(instantiated->flags, TypeFlags::Never)) {
+          d->resolvedConstraintOfDistributive = instantiated;
+          return instantiated;
+        }
+      }
+    }
+    d->resolvedConstraintOfDistributive = noConstraintType_;
+  }
+  if (d->resolvedConstraintOfDistributive != noConstraintType_) {
+    return d->resolvedConstraintOfDistributive;
+  }
+  return nullptr;
+}
+
 bool Checker::isMappedTypeGenericIndexedAccess(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
     Type* objectType = t->asIndexedAccessType()->objectType;
@@ -3930,8 +4137,7 @@ Type* Checker::getConstraintOfType(Type* t) {
     return getConstraintOfIndexedAccess(t);
   }
   if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
-    recordNotPorted("getConstraintOfType");
-    return nullptr;
+    return getConstraintOfConditionalType(t);
   }
   return getBaseConstraintOfType(t);
 }
@@ -3986,16 +4192,83 @@ Type* Checker::getConstraintFromTypeParameter(Type* t) {
   return nullptr;
 }
 
-Type* Checker::getInferredTypeParameterConstraint(Type* t, bool /*omitTypeReferences*/) {
+Type* Checker::getInferredTypeParameterConstraint(Type* t, bool omitTypeReferences) {
+  std::vector<Type*> inferences;
   if (t->symbol != nullptr) {
     for (ast::Node* declaration : t->symbol->declarations()) {
-      if (ast::isInferTypeNode(declaration->parent)) {
-        recordNotPorted("getInferredTypeParameterConstraint");
-        break;
+      if (!ast::isInferTypeNode(declaration->parent)) {
+        continue;
+      }
+      // When an 'infer T' declaration is immediately contained in a type reference node
+      // (such as 'Foo<infer T>'), T's constraint is inferred from the constraint of the
+      // corresponding type parameter in 'Foo'. When multiple 'infer T' declarations are
+      // present, we form an intersection of the inferred constraint types.
+      ast::Node* child = declaration->parent;
+      ast::Node* parent = child->parent;
+      while (parent != nullptr && ast::isParenthesizedTypeNode(parent)) {
+        child = parent;
+        parent = child->parent;
+      }
+      if (ast::isTypeReferenceNode(parent) && !omitTypeReferences) {
+        std::span<Type* const> typeParameters = getTypeParametersForTypeReferenceOrImport(parent);
+        if (!typeParameters.empty()) {
+          auto typeArguments = parent->typeArguments();
+          auto it = std::ranges::find(typeArguments, child);
+          size_t index = static_cast<size_t>(it - typeArguments.begin());
+          if (it != typeArguments.end() && index < typeParameters.size()) {
+            if (Type* declaredConstraint = getConstraintOfTypeParameter(typeParameters[index]);
+                declaredConstraint != nullptr) {
+              // Type parameter constraints can reference other type parameters so
+              // constraints need to be instantiated. If instantiation produces the
+              // type parameter itself, we discard that inference. For example, in
+              //   type Foo<T extends string, U extends T> = [T, U];
+              //   type Bar<T> = T extends Foo<infer X, infer X> ? Foo<X, X> : T;
+              // the instantiated constraint for U is X, so we discard that inference.
+              TypeMapper* mapper = newDeferredTypeMapper(arena_, typeParameters, parent);
+              Type* constraint = instantiateType(declaredConstraint, mapper);
+              if (constraint != t) {
+                inferences.push_back(constraint);
+              }
+            }
+          }
+        }
+      } else if ((ast::isParameterDeclaration(parent) && parent->asParameterDeclaration()->dotDotDotToken != nullptr) ||
+                 ast::isRestTypeNode(parent) ||
+                 (ast::isNamedTupleMember(parent) && parent->asNamedTupleMember()->dotDotDotToken != nullptr)) {
+        inferences.push_back(createArrayType(unknownType_));
+      } else if (ast::isTemplateLiteralTypeSpan(parent)) {
+        inferences.push_back(stringType_);
+      } else if (ast::isTypeParameterDeclaration(parent) && ast::isMappedTypeNode(parent->parent)) {
+        inferences.push_back(stringNumberSymbolType_);
+      } else if (ast::isMappedTypeNode(parent) && parent->asMappedTypeNode()->type != nullptr &&
+                 ast::skipParentheses(parent->asMappedTypeNode()->type) == declaration->parent &&
+                 ast::isConditionalTypeNode(parent->parent) &&
+                 parent->parent->asConditionalTypeNode()->extendsType == parent &&
+                 ast::isMappedTypeNode(parent->parent->asConditionalTypeNode()->checkType) &&
+                 parent->parent->asConditionalTypeNode()->checkType->asMappedTypeNode()->type != nullptr) {
+        ast::Node* checkMappedType = parent->parent->asConditionalTypeNode()->checkType;
+        Type* nodeType = getTypeFromTypeNode(checkMappedType->asMappedTypeNode()->type);
+        ast::Node* checkMappedTypeParameter = checkMappedType->asMappedTypeNode()->typeParameter;
+        ast::Node* constraintNode = checkMappedTypeParameter->asTypeParameterDeclaration()->constraint;
+        TypeMapper* mapper = newSimpleTypeMapper(
+            arena_, getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(checkMappedTypeParameter)),
+            constraintNode != nullptr ? getTypeFromTypeNode(constraintNode) : stringNumberSymbolType_);
+        inferences.push_back(instantiateType(nodeType, mapper));
       }
     }
   }
+  if (!inferences.empty()) {
+    return getIntersectionType(inferences);
+  }
   return nullptr;
+}
+
+Type* Checker::getEffectiveTypeArgumentAtIndex(ast::Node* node, std::span<Type* const> typeParameters, int32_t index) {
+  auto typeArguments = node->typeArguments();
+  if (static_cast<size_t>(index) < typeArguments.size()) {
+    return getTypeFromTypeNode(typeArguments[static_cast<size_t>(index)]);
+  }
+  return getEffectiveTypeArguments(node, typeParameters)[static_cast<size_t>(index)];
 }
 
 std::span<Type* const> Checker::getTypeParametersForTypeReferenceOrImport(ast::Node* node) {
@@ -4911,7 +5184,8 @@ Type* Checker::checkObjectLiteralMethod(ast::Node* node, CheckMode checkMode) {
   if (ast::isComputedPropertyName(node->name())) {
     checkComputedPropertyName(node->name());
   }
-  return checkFunctionExpressionOrObjectLiteralMethod(node, checkMode);
+  Type* uninstantiatedType = checkFunctionExpressionOrObjectLiteralMethod(node, checkMode);
+  return instantiateTypeWithSingleGenericCallSignature(node, uninstantiatedType, checkMode);
 }
 
 Type* Checker::checkExpressionForMutableLocation(ast::Node* node, CheckMode checkMode) {
@@ -4924,6 +5198,19 @@ Type* Checker::checkExpressionForMutableLocation(ast::Node* node, CheckMode chec
   }
   return getWidenedLiteralLikeTypeForContextualType(
       t, instantiateContextualType(getContextualType(node, ContextFlags::None), node, ContextFlags::None));
+}
+
+bool Checker::isGenericFunctionReturningFunction(Signature* signature) {
+  return !signature->typeParameters().empty() && isFunctionType(getReturnTypeOfSignature(signature));
+}
+
+void Checker::skippedGenericFunction(ast::Node* node, CheckMode checkMode) {
+  if (core::hasFlag(checkMode, CheckMode::Inferential)) {
+    // We have skipped a generic function during inferential typing. Obtain the inference context and
+    // indicate this has occurred such that we know a second pass of inference is be needed.
+    InferenceContext* context = getInferenceContext(node);
+    context->flags |= InferenceFlags::SkippedGenericFunction;
+  }
 }
 
 Type* Checker::checkParenthesizedExpression(ast::Node* node, CheckMode checkMode) {

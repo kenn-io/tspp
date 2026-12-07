@@ -23,6 +23,7 @@ enum class TypeMapperKind : uint8_t {
   Merged,
   Composite,
   Inference,
+  Deferred,
 };
 
 struct TypeMapper {
@@ -90,6 +91,18 @@ struct InferenceTypeMapper : TypeMapperBase {
   Type* map(Checker& c, Type* t) const;
 };
 
+// Go DeferredTypeMapper. Its only checker use maps the type parameters of a type reference to that reference's
+// effective type arguments, computed on demand (getEffectiveTypeArgumentAtIndex), so the lazy targets are
+// represented by the reference node rather than by closures.
+struct DeferredTypeMapper : TypeMapperBase {
+  std::span<Type* const> sources;
+  ast::Node* reference = nullptr;
+
+  Type* map(Checker& c, Type* t) const;
+  bool mapsThisOnly() const;
+};
+
+static_assert(std::is_trivially_destructible_v<DeferredTypeMapper>);
 static_assert(std::is_trivially_destructible_v<InferenceTypeMapper>);
 static_assert(std::is_trivially_destructible_v<SimpleTypeMapper>);
 static_assert(std::is_trivially_destructible_v<ArrayTypeMapper>);
@@ -120,5 +133,6 @@ TypeMapper* newMergedTypeMapper(core::Arena& arena, TypeMapper* m1, TypeMapper* 
 TypeMapper* newCompositeTypeMapper(core::Arena& arena, TypeMapper* m1, TypeMapper* m2);
 TypeMapper* mergeTypeMappers(core::Arena& arena, TypeMapper* m1, TypeMapper* m2);
 TypeMapper* newInferenceTypeMapper(core::Arena& arena, InferenceContext* n, bool fixing);
+TypeMapper* newDeferredTypeMapper(core::Arena& arena, std::span<Type* const> sources, ast::Node* reference);
 
 }  // namespace tspp::checker

@@ -254,7 +254,7 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
     // Make substitute inference at a lower priority
     inferWithPriority(n, getSubstitutionIntersection(source), target, InferencePrioritySubstituteSource);
   } else if (core::hasFlag(target->flags, TypeFlags::Conditional)) {
-    recordNotPorted("inferToConditionalType");
+    invokeOnce(n, source, target, &Checker::inferToConditionalType);
   } else if (core::hasFlag(target->flags, TypeFlags::UnionOrIntersection)) {
     inferToMultipleTypes(n, source, target->types(), target->flags);
   } else if (core::hasFlag(source->flags, TypeFlags::Union)) {
@@ -557,6 +557,28 @@ void Checker::inferToMultipleTypes(InferenceState& n, Type* source, std::span<Ty
         inferWithPriority(n, source, t, InferencePriorityNakedTypeVariable);
       }
     }
+  }
+}
+
+void Checker::inferToMultipleTypesWithPriority(InferenceState& n, Type* source, std::span<Type* const> targets,
+                                               TypeFlags targetFlags, InferencePriority newPriority) {
+  InferencePriority savePriority = n.priority;
+  n.priority |= newPriority;
+  inferToMultipleTypes(n, source, targets, targetFlags);
+  n.priority = savePriority;
+}
+
+void Checker::inferToConditionalType(InferenceState& n, Type* source, Type* target) {
+  if (core::hasFlag(source->flags, TypeFlags::Conditional)) {
+    Type* s = getNonDistributedConditionalType(source);
+    inferFromTypes(n, s->asConditionalType()->checkType, target->asConditionalType()->checkType);
+    inferFromTypes(n, s->asConditionalType()->extendsType, target->asConditionalType()->extendsType);
+    inferFromTypes(n, getTrueTypeFromConditionalType(s), getTrueTypeFromConditionalType(target));
+    inferFromTypes(n, getFalseTypeFromConditionalType(s), getFalseTypeFromConditionalType(target));
+  } else {
+    Type* targetTypes[] = {getTrueTypeFromConditionalType(target), getFalseTypeFromConditionalType(target)};
+    inferToMultipleTypesWithPriority(n, source, targetTypes, target->flags,
+                                     n.contravariant ? InferencePriorityContravariantConditional : 0);
   }
 }
 
@@ -1454,7 +1476,7 @@ bool Checker::hasPrimitiveConstraint(Type* t) {
   Type* constraint = getConstraintOfTypeParameter(t);
   if (constraint != nullptr) {
     if (core::hasFlag(constraint->flags, TypeFlags::Conditional)) {
-      recordNotPorted("getDefaultConstraintOfConditionalType");
+      constraint = getDefaultConstraintOfConditionalType(constraint);
     }
     return maybeTypeOfKind(
         constraint, TypeFlags::Primitive | TypeFlags::Index | TypeFlags::TemplateLiteral | TypeFlags::StringMapping);
@@ -1469,10 +1491,9 @@ bool Checker::isTypeParameterAtTopLevel(Type* t, Type* tp, int depth) {
   if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
     return std::ranges::any_of(t->types(), [&](Type* u) { return isTypeParameterAtTopLevel(u, tp, depth); });
   }
-  if (depth < 3 && core::hasFlag(t->flags, TypeFlags::Conditional)) {
-    recordNotPorted("isTypeParameterAtTopLevel:conditional");
-  }
-  return false;
+  return depth < 3 && core::hasFlag(t->flags, TypeFlags::Conditional) &&
+         (isTypeParameterAtTopLevel(getTrueTypeFromConditionalType(t), tp, depth + 1) ||
+          isTypeParameterAtTopLevel(getFalseTypeFromConditionalType(t), tp, depth + 1));
 }
 
 bool Checker::isTypeParameterAtTopLevelInReturnType(Signature* signature, Type* typeParameter) {

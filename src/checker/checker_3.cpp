@@ -3968,7 +3968,8 @@ std::vector<Type*> Checker::getOuterTypeParameters(ast::Node* node, bool include
           return outerTypeParameters;
         }
         if (kind == ast::Kind::ConditionalType) {
-          recordNotPorted("getInferTypeParameters");
+          std::vector<Type*> inferTypeParameters = getInferTypeParameters(node);
+          outerTypeParameters.insert(outerTypeParameters.end(), inferTypeParameters.begin(), inferTypeParameters.end());
           return outerTypeParameters;
         }
         std::vector<Type*> outerAndOwn = appendTypeParameters(std::move(outerTypeParameters), node->typeParameters());
@@ -3985,6 +3986,19 @@ std::vector<Type*> Checker::getOuterTypeParameters(ast::Node* node, bool include
         break;
     }
   }
+}
+
+std::vector<Type*> Checker::getInferTypeParameters(ast::Node* node) {
+  std::vector<Type*> result;
+  ast::SymbolTable* locals = node->asConditionalTypeNode()->locals;
+  for (size_t i = 0; i < ast::symbolTableSize(locals); ++i) {
+    ast::Symbol* symbol = locals->symbolAt(i);
+    if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeParameter)) {
+      result.push_back(getDeclaredTypeOfSymbol(symbol));
+    }
+  }
+  std::ranges::sort(result, [this](Type* a, Type* b) { return compareTypes(a, b) < 0; });
+  return result;
 }
 
 std::vector<Type*> Checker::appendLocalTypeParametersOfClassOrInterfaceOrTypeAlias(std::vector<Type*> types,
@@ -5278,6 +5292,13 @@ std::span<Signature* const> Checker::getSignaturesOfStructuredType(Type* t, Sign
 
 Signature* Checker::getSingleCallSignature(Type* t) { return getSingleSignature(t, SignatureKind::Call, false); }
 
+Signature* Checker::getSingleCallOrConstructSignature(Type* t) {
+  if (Signature* callSig = getSingleSignature(t, SignatureKind::Call, false /*allowMembers*/); callSig != nullptr) {
+    return callSig;
+  }
+  return getSingleSignature(t, SignatureKind::Construct, false /*allowMembers*/);
+}
+
 Signature* Checker::getSingleSignature(Type* t, SignatureKind kind, bool allowMembers) {
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
     StructuredType* resolved = resolveStructuredTypeMembers(t);
@@ -5975,7 +5996,16 @@ Signature* Checker::getSignatureInstantiation(Signature* sig, std::span<Type* co
       sig, fillMissingTypeArguments(typeArguments, sig->typeParameters(),
                                     getMinTypeArgumentCount(sig->typeParameters()), isJavaScript));
   if (!inferredTypeParameters.empty()) {
-    recordNotPorted("getSignatureInstantiation:inferredTypeParameters");
+    Signature* returnSignature = getSingleCallOrConstructSignature(getReturnTypeOfSignature(instantiatedSignature));
+    if (returnSignature != nullptr) {
+      Signature* newReturnSignature = cloneSignature(returnSignature);
+      ensureSignatureExtra(newReturnSignature)->typeParameters = arena_.copyArray<Type*>(inferredTypeParameters);
+      Type* newReturnType = getOrCreateTypeFromSignature(newReturnSignature);
+      newReturnType->asObjectType()->mapper = instantiatedSignature->mapper;
+      Signature* newInstantiatedSignature = cloneSignature(instantiatedSignature);
+      newInstantiatedSignature->resolvedReturnType = newReturnType;
+      return newInstantiatedSignature;
+    }
   }
   return instantiatedSignature;
 }
@@ -6991,7 +7021,16 @@ Type* Checker::getLowerBoundOfKeyType(Type* t) {
     return getIndexType(apparent);
   }
   if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
-    recordNotPorted("getLowerBoundOfKeyType:conditional");
+    if (t->asConditionalType()->root->isDistributive) {
+      Type* checkType = t->asConditionalType()->checkType;
+      Type* constraint = getLowerBoundOfKeyType(checkType);
+      if (constraint != checkType) {
+        return getConditionalTypeInstantiation(t,
+                                               prependTypeMapping(arena_, t->asConditionalType()->root->checkType,
+                                                                  constraint, t->asConditionalType()->mapper),
+                                               false /*forConstraint*/, nullptr);
+      }
+    }
     return t;
   }
   if (core::hasFlag(t->flags, TypeFlags::Union)) {
@@ -7294,8 +7333,7 @@ bool Checker::isConstTypeVariable(Type* t, int depth) {
     return isConstTypeVariable(t->asIndexedAccessType()->objectType, depth + 1);
   }
   if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
-    recordNotPorted("isConstTypeVariable:conditional");
-    return false;
+    return isConstTypeVariable(getConstraintOfConditionalType(t), depth + 1);
   }
   if (core::hasFlag(t->flags, TypeFlags::Substitution)) {
     return isConstTypeVariable(t->asSubstitutionType()->baseType, depth);
@@ -7573,6 +7611,35 @@ Signature* Checker::getErasedSignature(Signature* signature) {
   return erased;
 }
 
+Signature* Checker::getCanonicalSignature(Signature* signature) {
+  if (signature->typeParameters().empty()) {
+    return signature;
+  }
+  CachedSignatureKey key{signature, SignatureKeyKind::Canonical};
+  if (auto it = cachedSignatures_.find(key); it != cachedSignatures_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  Signature* canonical = createCanonicalSignature(signature);
+  cachedSignatures_[key] = canonical;
+  return canonical;
+}
+
+Signature* Checker::createCanonicalSignature(Signature* signature) {
+  // Create an instantiation of the signature where each unconstrained type parameter is replaced with
+  // its original. When a generic class or interface is instantiated, each generic method in the class or
+  // interface is instantiated with a fresh set of cloned type parameters (which we need to handle scenarios
+  // where different generations of the same type parameter are in scope). This leads to a lot of new type
+  // identities, and potentially a lot of work comparing those identities, so here we create an instantiation
+  // that uses the original type identities for all unconstrained type parameters.
+  std::vector<Type*> typeArguments;
+  for (Type* tp : signature->typeParameters()) {
+    Type* target = tp->target();
+    typeArguments.push_back(target != nullptr && getConstraintOfTypeParameter(target) == nullptr ? target : tp);
+  }
+  return getSignatureInstantiation(signature, typeArguments, ast::isInJSFile(signature->declaration),
+                                   {} /*inferredTypeParameters*/);
+}
+
 Signature* Checker::getBaseSignature(Signature* signature) {
   std::span<Type* const> typeParameters = signature->typeParameters();
   if (typeParameters.empty()) {
@@ -7604,6 +7671,35 @@ Signature* Checker::getBaseSignature(Signature* signature) {
                                              true /*eraseTypeParameters*/);
   cachedSignatures_[key] = result;
   return result;
+}
+
+Signature* Checker::instantiateSignatureInContextOf(Signature* signature, Signature* contextualSignature,
+                                                    InferenceContext* inferenceContext, TypeComparer compareTypes) {
+  InferenceContext* context = newInferenceContext(getTypeParametersForMapper(signature), signature,
+                                                  InferenceFlags::None, std::move(compareTypes));
+  // We clone the inferenceContext to avoid fixing. For example, when the source signature is <T>(x: T) => T[] and
+  // the contextual signature is (...args: A) => B, we want to infer the element type of A's constraint (say 'any')
+  // for T but leave it possible to later infer '[any]' back to A.
+  Type* restType = getEffectiveRestType(contextualSignature);
+  TypeMapper* mapper = nullptr;
+  if (inferenceContext != nullptr) {
+    mapper = restType != nullptr && core::hasFlag(restType->flags, TypeFlags::TypeParameter)
+                 ? inferenceContext->nonFixingMapper
+                 : inferenceContext->mapper;
+  }
+  Signature* sourceSignature =
+      mapper != nullptr ? instantiateSignature(contextualSignature, mapper) : contextualSignature;
+  applyToParameterTypes(sourceSignature, signature, [&](Type* source, Type* target) {
+    // Type parameters from outer context referenced by source type are fixed by instantiation of the source type
+    inferTypes(context->inferences, source, target, InferencePriorityNone, false);
+  });
+  if (inferenceContext == nullptr) {
+    applyToReturnTypes(contextualSignature, signature, [&](Type* source, Type* target) {
+      inferTypes(context->inferences, source, target, InferencePriorityReturnType, false);
+    });
+  }
+  return getSignatureInstantiation(signature, getInferredTypes(context),
+                                   ast::isInJSFile(contextualSignature->declaration), {} /*inferredTypeParameters*/);
 }
 
 Signature* Checker::cloneSignature(Signature* sig) {

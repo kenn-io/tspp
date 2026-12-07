@@ -1175,7 +1175,7 @@ RecursionId Checker::getRecursionIdentityFromTarget(Type* t) {
   }
   if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
     // The root object represents the origin of the conditional type
-    recordNotPorted("getRecursionIdentityFromTarget:conditional");
+    return t->asConditionalType()->root;
   }
   return t;
 }
@@ -1671,13 +1671,13 @@ bool Checker::hasCovariantVoidArgument(std::span<Type* const> typeArguments, std
 bool Checker::isSignatureAssignableTo(Signature* source, Signature* target, bool ignoreReturnTypes) {
   return compareSignaturesRelated(
              source, target, ignoreReturnTypes ? SignatureCheckMode::IgnoreReturnTypes : SignatureCheckMode::None,
-             false /*reportErrors*/, {},
-             [this](Type* s, Type* t, bool r) { return compareTypesAssignable(s, t, r); }) != Ternary::False;
+             false /*reportErrors*/, {}, [this](Type* s, Type* t, bool r) { return compareTypesAssignable(s, t, r); },
+             nullptr /*reportUnreliableMarkers*/) != Ternary::False;
 }
 
 Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, SignatureCheckMode checkMode,
                                           bool reportErrors, const ErrorReporter& errorReporter,
-                                          const TypeComparer& compareTypes) {
+                                          const TypeComparer& compareTypes, TypeMapper* reportUnreliableMarkers) {
   if (source == target) {
     return Ternary::True;
   }
@@ -1706,11 +1706,14 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
     return Ternary::False;
   }
   if (!source->typeParameters().empty() && !std::ranges::equal(source->typeParameters(), target->typeParameters())) {
-    recordNotPorted("instantiateSignatureInContextOf");
+    target = getCanonicalSignature(target);
+    source = instantiateSignatureInContextOf(source, target, nullptr /*inferenceContext*/, compareTypes);
   }
   int32_t sourceCount = getParameterCount(source);
-  if (getNonArrayRestType(source) != nullptr || getNonArrayRestType(target) != nullptr) {
-    recordNotPorted("compareSignaturesRelated:nonArrayRest");
+  Type* sourceRestType = getNonArrayRestType(source);
+  Type* targetRestType = getNonArrayRestType(target);
+  if (sourceRestType != nullptr || targetRestType != nullptr) {
+    instantiateType(sourceRestType != nullptr ? sourceRestType : targetRestType, reportUnreliableMarkers);
   }
   ast::Kind kind = target->declaration != nullptr ? target->declaration->kind : ast::Kind::Unknown;
   bool strictVariance = !core::hasFlag(checkMode, SignatureCheckMode::Callback) && strictFunctionTypes_ &&
@@ -1737,10 +1740,12 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
       result &= related;
     }
   }
-  int32_t paramCount = std::max(sourceCount, targetCount);
+  bool hasNonArrayRest = sourceRestType != nullptr || targetRestType != nullptr;
+  int32_t paramCount = hasNonArrayRest ? std::min(sourceCount, targetCount) : std::max(sourceCount, targetCount);
+  int32_t restIndex = hasNonArrayRest ? paramCount - 1 : -1;
   for (int32_t i = 0; i < paramCount; ++i) {
-    Type* sourceType = tryGetTypeAtPosition(source, i);
-    Type* targetType = tryGetTypeAtPosition(target, i);
+    Type* sourceType = i == restIndex ? getRestOrAnyTypeAtPosition(source, i) : tryGetTypeAtPosition(source, i);
+    Type* targetType = i == restIndex ? getRestOrAnyTypeAtPosition(target, i) : tryGetTypeAtPosition(target, i);
     if (sourceType != nullptr && targetType != nullptr &&
         (sourceType != targetType || core::hasFlag(checkMode, SignatureCheckMode::StrictArity))) {
       Signature* sourceSig = nullptr;
@@ -1759,7 +1764,8 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
         SignatureCheckMode cbMode =
             (checkMode & SignatureCheckMode::StrictArity) |
             (strictVariance ? SignatureCheckMode::StrictCallback : SignatureCheckMode::BivariantCallback);
-        related = compareSignaturesRelated(targetSig, sourceSig, cbMode, reportErrors, errorReporter, compareTypes);
+        related = compareSignaturesRelated(targetSig, sourceSig, cbMode, reportErrors, errorReporter, compareTypes,
+                                           reportUnreliableMarkers);
       } else {
         if (!core::hasFlag(checkMode, SignatureCheckMode::Callback) && !strictVariance) {
           related = compareTypes(sourceType, targetType, false /*reportErrors*/);
@@ -1976,6 +1982,16 @@ Type* Checker::tryGetTypeAtPosition(Signature* signature, int32_t pos) {
     }
   }
   return nullptr;
+}
+
+Type* Checker::getRestOrAnyTypeAtPosition(Signature* source, int32_t pos) {
+  Type* restType = getRestTypeAtPosition(source, pos, false);
+  if (restType != nullptr) {
+    if (Type* elementType = getElementTypeOfArrayType(restType); elementType != nullptr && isTypeAny(elementType)) {
+      return anyType_;
+    }
+  }
+  return restType;
 }
 
 Type* Checker::getThisTypeOfSignature(Signature* signature) {
@@ -3092,8 +3108,39 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
           return result;
         }
       }
-    } else if (core::hasFlag(source->flags,
-                             TypeFlags::Conditional | TypeFlags::Substitution | TypeFlags::StringMapping)) {
+    } else if (core::hasFlag(source->flags, TypeFlags::Conditional)) {
+      if (source->asConditionalType()->root->isDistributive == target->asConditionalType()->root->isDistributive) {
+        Type* s = c_->getNonDistributedConditionalType(source);
+        Type* t = c_->getNonDistributedConditionalType(target);
+        result = isRelatedTo(s->asConditionalType()->checkType, t->asConditionalType()->checkType, RecursionFlags::Both,
+                             false /*reportErrors*/);
+        if (result != Ternary::False) {
+          result &= isRelatedTo(s->asConditionalType()->extendsType, t->asConditionalType()->extendsType,
+                                RecursionFlags::Both, false /*reportErrors*/);
+          if (result != Ternary::False) {
+            result &= isRelatedTo(c_->getTrueTypeFromConditionalType(s), c_->getTrueTypeFromConditionalType(t),
+                                  RecursionFlags::Both, false /*reportErrors*/);
+            if (result != Ternary::False) {
+              result &= isRelatedTo(c_->getFalseTypeFromConditionalType(s), c_->getFalseTypeFromConditionalType(t),
+                                    RecursionFlags::Both, false /*reportErrors*/);
+              if (result != Ternary::False) {
+                return result;
+              }
+            }
+          }
+        }
+      }
+    } else if (core::hasFlag(source->flags, TypeFlags::Substitution)) {
+      result = isRelatedTo(source->asSubstitutionType()->baseType, target->asSubstitutionType()->baseType,
+                           RecursionFlags::Both, false /*reportErrors*/);
+      if (result != Ternary::False) {
+        result &= isRelatedTo(source->asSubstitutionType()->constraint, target->asSubstitutionType()->constraint,
+                              RecursionFlags::Both, false /*reportErrors*/);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    } else if (core::hasFlag(source->flags, TypeFlags::StringMapping)) {
       c_->recordNotPorted("structuredTypeRelatedTo.identity");
     }
     if (!core::hasFlag(source->flags, TypeFlags::Object)) {
@@ -3288,8 +3335,43 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
         }
       }
     }
-  } else if (core::hasFlag(target->flags,
-                           TypeFlags::Conditional | TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
+  } else if (core::hasFlag(target->flags, TypeFlags::Conditional)) {
+    // If we reach 10 levels of nesting for the same conditional type, assume it is an infinitely expanding recursive
+    // conditional type and bail out with a Ternary.Maybe result.
+    if (c_->isDeeplyNestedType(target, targetStack_, 10)) {
+      return Ternary::Maybe;
+    }
+    ConditionalType* c = target->asConditionalType();
+    // We check for a relationship to a conditional type target only when the conditional type has no
+    // 'infer' positions, is not distributive or is distributive but doesn't reference the check type
+    // parameter in either of the result types, and the source isn't an instantiation of the same
+    // conditional type (as happens when computing variance).
+    if (c->root->inferTypeParameters.empty() && !c_->isDistributionDependent(c->root) &&
+        !(core::hasFlag(source->flags, TypeFlags::Conditional) && source->asConditionalType()->root == c->root)) {
+      // Check if the conditional is always true or always false but still deferred for distribution purposes.
+      bool skipTrue = !c_->isTypeAssignableTo(c_->getPermissiveInstantiation(c->checkType),
+                                              c_->getPermissiveInstantiation(c->extendsType));
+      bool skipFalse = !skipTrue && c_->isTypeAssignableTo(c_->getRestrictiveInstantiation(c->checkType),
+                                                           c_->getRestrictiveInstantiation(c->extendsType));
+      if (skipTrue) {
+        result = Ternary::True;
+      } else {
+        result = isRelatedToEx(source, c_->getTrueTypeFromConditionalType(target), RecursionFlags::Target,
+                               false /*reportErrors*/, nullptr /*headMessage*/, intersectionState);
+      }
+      if (result != Ternary::False) {
+        if (skipFalse) {
+          result &= Ternary::True;
+        } else {
+          result &= isRelatedToEx(source, c_->getFalseTypeFromConditionalType(target), RecursionFlags::Target,
+                                  false /*reportErrors*/, nullptr /*headMessage*/, intersectionState);
+        }
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    }
+  } else if (core::hasFlag(target->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
     c_->recordNotPorted("structuredTypeRelatedTo.genericTarget");
     return Ternary::False;
   } else if (c_->isGenericMappedType(target) && relation_ != &c_->identityRelation_) {
@@ -3426,7 +3508,72 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
         return result;
       }
     }
-  } else if (core::hasFlag(source->flags, TypeFlags::Conditional | TypeFlags::StringMapping) ||
+  } else if (core::hasFlag(source->flags, TypeFlags::Conditional)) {
+    // If we reach 10 levels of nesting for the same conditional type, assume it is an infinitely expanding recursive
+    // conditional type and bail out with a Ternary.Maybe result.
+    if (c_->isDeeplyNestedType(source, sourceStack_, 10)) {
+      return Ternary::Maybe;
+    }
+    if (core::hasFlag(target->flags, TypeFlags::Conditional)) {
+      // The constituent types of an uninstantiated distributive conditional type reference the distributed
+      // form of the check type parameter. Normalize both sides to their non-distributed form such that the
+      // comparison doesn't depend on whether either side has been instantiated.
+      Type* s = c_->getNonDistributedConditionalType(source);
+      Type* t = c_->getNonDistributedConditionalType(target);
+      // Two conditional types 'T1 extends U1 ? X1 : Y1' and 'T2 extends U2 ? X2 : Y2' are related if
+      // one of T1 and T2 is related to the other, U1 and U2 are identical types, X1 is related to X2,
+      // and Y1 is related to Y2.
+      std::span<Type* const> sourceParams = s->asConditionalType()->root->inferTypeParameters;
+      Type* sourceExtends = s->asConditionalType()->extendsType;
+      TypeMapper* mapper = nullptr;
+      if (!sourceParams.empty()) {
+        // If the source has infer type parameters, we instantiate them in the context of the target
+        InferenceContext* ctx = c_->newInferenceContext(
+            sourceParams, nullptr /*signature*/, InferenceFlags::None,
+            [this](Type* a, Type* b, bool reportErrors) { return isRelatedToWorker(a, b, reportErrors); });
+        c_->inferTypes(ctx->inferences, t->asConditionalType()->extendsType, sourceExtends,
+                       InferencePriorityNoConstraints | InferencePriorityAlwaysStrict, false);
+        sourceExtends = c_->instantiateType(sourceExtends, ctx->mapper);
+        mapper = ctx->mapper;
+      }
+      if (c_->isTypeIdenticalTo(sourceExtends, t->asConditionalType()->extendsType) &&
+          (isRelatedTo(s->asConditionalType()->checkType, t->asConditionalType()->checkType, RecursionFlags::Both,
+                       false) != Ternary::False ||
+           isRelatedTo(t->asConditionalType()->checkType, s->asConditionalType()->checkType, RecursionFlags::Both,
+                       false) != Ternary::False)) {
+        result = isRelatedTo(c_->instantiateType(c_->getTrueTypeFromConditionalType(s), mapper),
+                             c_->getTrueTypeFromConditionalType(t), RecursionFlags::Both, reportErrors);
+        if (result != Ternary::False) {
+          result &= isRelatedTo(c_->getFalseTypeFromConditionalType(s), c_->getFalseTypeFromConditionalType(t),
+                                RecursionFlags::Both, reportErrors);
+        }
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    }
+    // conditionals can be related to one another via normal constraint, as, eg, `A extends B ? O : never` should be
+    // assignable to `O` when `O` is a conditional (`never` is trivially assignable to `O`, as is `O`!).
+    if (Type* defaultConstraint = c_->getDefaultConstraintOfConditionalType(source); defaultConstraint != nullptr) {
+      result = isRelatedTo(defaultConstraint, target, RecursionFlags::Source, reportErrors);
+      if (result != Ternary::False) {
+        return result;
+      }
+    }
+    // conditionals aren't related to one another via distributive constraint as it is much too inaccurate and allows
+    // way more assignments than are desirable (since it maps the source check type to its constraint, it loses
+    // information).
+    if (!core::hasFlag(target->flags, TypeFlags::Conditional) && c_->hasNonCircularBaseConstraint(source)) {
+      if (Type* distributiveConstraint = c_->getConstraintOfDistributiveConditionalType(source);
+          distributiveConstraint != nullptr) {
+        restoreErrorState(saveErrorState);
+        result = isRelatedTo(distributiveConstraint, target, RecursionFlags::Source, reportErrors);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    }
+  } else if (core::hasFlag(source->flags, TypeFlags::StringMapping) ||
              (core::hasFlag(source->flags, TypeFlags::TemplateLiteral) &&
               !core::hasFlag(target->flags, TypeFlags::Object))) {
     c_->recordNotPorted("structuredTypeRelatedTo.genericSource");
@@ -4143,7 +4290,8 @@ Ternary Relater::signatureRelatedTo(Signature* source, Signature* target, bool e
   auto comparer = [this, intersectionState](Type* s, Type* t, bool rep) {
     return isRelatedToEx(s, t, RecursionFlags::Both, rep, nullptr /*headMessage*/, intersectionState);
   };
-  return c_->compareSignaturesRelated(source, target, checkMode, reportErrors, reporter, comparer);
+  return c_->compareSignaturesRelated(source, target, checkMode, reportErrors, reporter, comparer,
+                                      c_->reportUnreliableMapper_);
 }
 
 Ternary Relater::signaturesIdenticalTo(Type* source, Type* target, SignatureKind kind) {
@@ -4536,6 +4684,12 @@ bool Checker::isTypeDerivedFrom(Type* source, Type* target) {
   }
   return hasBaseType(source, getTargetType(target)) ||
          (isArrayType(target) && !isReadonlyArrayType(target) && isTypeDerivedFrom(source, globalReadonlyArrayType_));
+}
+
+bool Checker::isDistributionDependent(ConditionalRoot* root) {
+  return root->isDistributive &&
+         (isTypeParameterPossiblyReferenced(root->checkType, root->node->asConditionalTypeNode()->trueType) ||
+          isTypeParameterPossiblyReferenced(root->checkType, root->node->asConditionalTypeNode()->falseType));
 }
 
 }  // namespace tspp::checker

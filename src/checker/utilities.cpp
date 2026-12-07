@@ -464,8 +464,8 @@ bool isThisTypeParameter(const Type* t) {
 Type* getNonDistributedTypeParameter(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
     TypeParameter* tp = t->asTypeParameter();
-    if (tp->isDistributed && tp->target != nullptr) {
-      return tp->target;
+    if (tp->isDistributed) {
+      return tp->constraint;
     }
   }
   return t;

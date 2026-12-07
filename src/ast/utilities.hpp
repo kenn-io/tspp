@@ -342,6 +342,7 @@ bool isCallOrNewExpression(const Node* node);
 bool hasModifier(Node* node, ModifierFlags flags);
 bool hasAbstractModifier(Node* node);
 bool hasDecorators(Node* node);
+Node* skipTypeParentheses(Node* node);
 Node* getFirstConstructorWithBody(Node* node);
 bool hasAmbientModifier(Node* node);
 bool nodeCanBeDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent);

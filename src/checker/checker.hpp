@@ -326,6 +326,10 @@ bool hasOverlappingInferences(std::span<InferenceInfo* const> a, std::span<Infer
 void mergeInferences(std::span<InferenceInfo*> target, std::span<InferenceInfo* const> source);
 bool isLocalTypeAlias(ast::Symbol* symbol);
 bool isTypeAlias(const ast::Node* node);
+bool isUnaryTupleTypeNode(ast::Node* node);
+bool hasTypeParameterByName(std::span<Type* const> typeParameters, std::string_view name);
+std::string getUniqueTypeParameterName(std::span<Type* const> typeParameters, std::string_view baseName);
+CacheHashKey getConditionalTypeKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool forConstraint);
 bool isReservedMemberName(std::string_view name);
 bool isThisTypeParameter(const Type* t);
 Type* getNonDistributedTypeParameter(Type* t);
@@ -615,6 +619,7 @@ class Checker {
   friend class Relater;
   friend struct TypePrinter;
   friend class TypeNodeWriter;
+  friend struct DeferredTypeMapper;
   friend struct InferenceTypeMapper;
   friend struct TupleNormalizer;
 
@@ -799,7 +804,9 @@ class Checker {
   std::span<ast::Symbol* const> instantiateSymbols(std::span<ast::Symbol* const> symbols, TypeMapper* m);
   std::span<Signature* const> instantiateSignatures(std::span<Signature* const> signatures, TypeMapper* m);
   std::span<IndexInfo* const> instantiateIndexInfos(std::span<IndexInfo* const> indexInfos, TypeMapper* m);
+  Type* getDistributedTypeParameter(ast::Node* node, Type* t);
   bool isInDistributiveContext(ast::Node* node, ast::Symbol* symbol);
+  Type* getDistributedTypeFromTypeParameter(Type* t);
   Type* createDeferredTypeReference(Type* target, ast::Node* node, TypeMapper* mapper, TypeAlias* alias);
 
   // checker_1.cpp (checker.go lines 1..~5900: init, NameResolver, getSymbol, checkSourceFile, type node checks)
@@ -1389,6 +1396,46 @@ class Checker {
   MappedTypeNameTypeKind getMappedTypeNameTypeKind(Type* t);
   Type* getIndexTypeForMappedType(Type* t, IndexFlags indexFlags);
   Type* getTypeFromMappedTypeNode(ast::Node* node);
+  // Conditional types.
+  Type* getTypeFromConditionalTypeNode(ast::Node* node);
+  Type* getConditionalType(ConditionalRoot* root, TypeMapper* mapper, bool forConstraint, TypeAlias* alias);
+  std::pair<ConditionalRoot*, TypeMapper*> getTailRecursionRoot(Type* newType, TypeMapper* newMapper);
+  bool isSimpleTupleType(ast::Node* node);
+  bool isDeferredType(Type* t, bool checkTuples);
+  Type* getPermissiveInstantiation(Type* t);
+  Type* getRestrictiveInstantiation(Type* t);
+  Type* getRestrictiveTypeParameter(Type* t);
+  Type* restrictiveMapperWorker(Type* t);
+  Type* permissiveMapperWorker(Type* t);
+  Type* getTrueTypeFromConditionalType(Type* t);
+  Type* getFalseTypeFromConditionalType(Type* t);
+  Type* getInferredTrueTypeFromConditionalType(Type* t);
+  Type* getTypeFromInferTypeNode(ast::Node* node);
+  Type* newConditionalType(ConditionalRoot* root, TypeMapper* mapper, TypeMapper* combinedMapper);
+  Type* newSubstitutionType(Type* baseType, Type* constraint);
+  Type* getConditionalFlowTypeOfType(Type* t, ast::Node* node);
+  Type* getImpliedConstraint(Type* t, ast::Node* checkNode, ast::Node* extendsNode);
+  Type* getNoInferType(Type* t);
+  bool isNoInferTargetType(Type* t);
+  Type* getSubstitutionType(Type* baseType, Type* constraint);
+  Type* getOrCreateSubstitutionType(Type* baseType, Type* constraint);
+  Type* getSimplifiedConditionalType(Type* t, bool writing);
+  Type* getSimplifiedConditionalTypeWorker(Type* t, bool writing);
+  bool isIntersectionEmpty(Type* type1, Type* type2);
+  Type* getConstraintOfConditionalType(Type* t);
+  Type* getConstraintFromConditionalType(Type* t);
+  Type* getDefaultConstraintOfConditionalType(Type* t);
+  Type* getConstraintOfDistributiveConditionalType(Type* t);
+  Type* getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool forConstraint, TypeAlias* alias);
+  Type* getNonDistributedConditionalType(Type* t);
+  bool isDistributionDependent(ConditionalRoot* root);
+  std::vector<Type*> getInferTypeParameters(ast::Node* node);
+  void checkConditionalType(ast::Node* node);
+  void checkInferType(ast::Node* node);
+  std::vector<ast::Node*> getClassOrInterfaceDeclarationsOfSymbol(ast::Symbol* symbol);
+  bool areTypeParametersIdentical(
+      std::span<ast::Node* const> declarations, std::span<Type* const> targetParameters,
+      const std::function<std::vector<ast::Node*>(ast::Node*)>& getTypeParameterDeclarations);
   int32_t getCombinedMappedTypeOptionality(Type* t);
   Type* substituteIndexedMappedType(Type* objectType, Type* index);
   bool couldAccessOptionalProperty(Type* objectType, Type* indexType);
@@ -1454,7 +1501,12 @@ class Checker {
   std::span<Signature* const> getSignaturesOfType(Type* t, SignatureKind kind);
   std::span<Signature* const> getSignaturesOfStructuredType(Type* t, SignatureKind kind);
   Signature* getSingleCallSignature(Type* t);
+  Signature* getSingleCallOrConstructSignature(Type* t);
   Signature* getSingleSignature(Type* t, SignatureKind kind, bool allowMembers);
+  Type* instantiateTypeWithSingleGenericCallSignature(ast::Node* node, Type* t, CheckMode checkMode);
+  std::vector<Type*> getUniqueTypeParameters(InferenceContext* context, std::span<Type* const> typeParameters);
+  bool isGenericFunctionReturningFunction(Signature* signature);
+  void skippedGenericFunction(ast::Node* node, CheckMode checkMode);
   std::span<IndexInfo* const> getIndexInfosOfType(Type* t);
   std::span<IndexInfo* const> getIndexInfosOfStructuredType(Type* t);
   IndexInfo* getIndexInfoOfType(Type* t, Type* keyType);
@@ -1531,6 +1583,7 @@ class Checker {
   Type* getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, bool includeNonPublic);
   std::span<Type* const> getTypeArguments(Type* t);
   std::vector<Type*> getEffectiveTypeArguments(ast::Node* node, std::span<Type* const> typeParameters);
+  Type* getEffectiveTypeArgumentAtIndex(ast::Node* node, std::span<Type* const> typeParameters, int32_t index);
   Type* getNonNullableType(Type* t);
   Type* getOptionalType(Type* t, bool isProperty);
   Type* addOptionality(Type* t);
@@ -2169,7 +2222,7 @@ class Checker {
   bool isSignatureAssignableTo(Signature* source, Signature* target, bool ignoreReturnTypes);
   Ternary compareSignaturesRelated(Signature* source, Signature* target, SignatureCheckMode checkMode,
                                    bool reportErrors, const ErrorReporter& errorReporter,
-                                   const TypeComparer& compareTypes);
+                                   const TypeComparer& compareTypes, TypeMapper* reportUnreliableMarkers);
   Ternary compareSignaturesIdentical(Signature* source, Signature* target, bool partialMatch, bool ignoreThisTypes,
                                      bool ignoreReturnTypes, const SimpleTypeComparer& compareTypes);
   bool isMatchingSignature(Signature* source, Signature* target, bool partialMatch);
@@ -2322,6 +2375,9 @@ class Checker {
   bool literalTypesWithSameBaseType(std::span<Type* const> types);
   bool isFromInferenceBlockedSource(Type* t);
   InferenceInfo* newInferenceInfo(Type* typeParameter);
+  void inferToMultipleTypesWithPriority(InferenceState& n, Type* source, std::span<Type* const> targets,
+                                        TypeFlags targetFlags, InferencePriority newPriority);
+  void inferToConditionalType(InferenceState& n, Type* source, Type* target);
   void inferFromGenericMappedTypes(InferenceState& n, Type* source, Type* target);
   bool inferToMappedType(InferenceState& n, Type* source, Type* target, Type* constraintType);
   Type* inferTypeForHomomorphicMappedType(Type* source, Type* target, Type* constraint);
@@ -2337,8 +2393,13 @@ class Checker {
   InferenceInfo* cloneInferenceInfo(InferenceInfo* info);
   TypeMapper* newBackreferenceMapper(InferenceContext* context, size_t index);
   Type* getRestTypeAtPosition(Signature* source, int32_t pos, bool readonly);
+  Type* getRestOrAnyTypeAtPosition(Signature* source, int32_t pos);
   Type* getOrCreateTypeFromSignature(Signature* sig);
+  Signature* getCanonicalSignature(Signature* signature);
+  Signature* createCanonicalSignature(Signature* signature);
   Signature* getBaseSignature(Signature* signature);
+  Signature* instantiateSignatureInContextOf(Signature* signature, Signature* contextualSignature,
+                                             InferenceContext* inferenceContext, TypeComparer compareTypes);
   Type* removeMissingOrUndefinedType(Type* t);
   bool isMutableArrayOrTuple(Type* t);
   bool isMutableArrayLikeType(Type* t);
@@ -2483,6 +2544,10 @@ class Checker {
   // Go keeps the typeof witnesses in SwitchStatementLinks; a nil slice there is std::nullopt here.
   ankerl::unordered_dense::map<ast::Node*, std::optional<std::vector<std::string_view>>> switchClauseTypeOfWitnesses_;
   ankerl::unordered_dense::map<NarrowedTypeKey, Type*, NarrowedTypeKeyHash> narrowedTypes_;
+  ankerl::unordered_dense::map<SubstitutionTypeKey, Type*, SubstitutionTypeKeyHash> substitutionTypes_;
+  TypeMapper* permissiveMapper_ = nullptr;
+  TypeMapper* restrictiveMapper_ = nullptr;
+  int32_t conditionalConstraintDepth_ = 0;
   ankerl::unordered_dense::map<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseMappedCache_;
   ankerl::unordered_dense::map<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseHomomorphicMappedCache_;
   std::vector<Type*> reverseMappedSourceStack_;
