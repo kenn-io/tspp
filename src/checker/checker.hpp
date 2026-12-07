@@ -1196,6 +1196,7 @@ class Checker {
   Type* checkConditionalExpression(ast::Node* node, CheckMode checkMode);
   Type* checkTruthinessExpression(ast::Node* node, CheckMode checkMode);
   Type* checkExpressionWithTypeArguments(ast::Node* node);
+  Type* getInstantiationExpressionType(Type* exprType, ast::Node* node);
   Type* checkSatisfiesExpression(ast::Node* node);
   Type* checkPrivateIdentifierExpression(ast::Node* node);
   ast::Symbol* getSymbolForPrivateIdentifierExpression(ast::Node* node);
@@ -2753,6 +2754,8 @@ class Checker {
   ankerl::unordered_dense::map<ast::Node*, std::optional<std::vector<std::string_view>>> switchClauseTypeOfWitnesses_;
   ankerl::unordered_dense::map<NarrowedTypeKey, Type*, NarrowedTypeKeyHash> narrowedTypes_;
   ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
+      instantiationExpressionTypes_;
+  ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
       discriminatedContextualTypes_;
   ankerl::unordered_dense::map<SubstitutionTypeKey, Type*, SubstitutionTypeKeyHash> substitutionTypes_;
   TypeMapper* permissiveMapper_ = nullptr;
@@ -2848,6 +2851,7 @@ class Checker {
   Type* markerSubType_ = nullptr;
   Type* markerOtherType_ = nullptr;
   Type* markerSuperTypeForCheck_ = nullptr;
+  Type* varianceTypeParameter_ = nullptr;
   Type* markerSubTypeForCheck_ = nullptr;
   TypePredicate* noTypePredicate_ = nullptr;
   Signature* anySignature_ = nullptr;

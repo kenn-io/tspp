@@ -2149,5 +2149,46 @@ TEST(Checker, ChecksTemplateLiteralTypes) {
             }));
 }
 
+TEST(Checker, ChecksOverridesMetaPropertiesInstantiationExpressionsAndVariance) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"module", "esnext"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class A { protected x = 1; }\n"
+                               "class B { protected x = 1; }\n"
+                               "const b: A = new B();\n"
+                               "function F() { const t: number = new.target; }\n"
+                               "const meta: number = import.meta;\n"
+                               "declare function id<T>(x: T): T;\n"
+                               "const idNum = id<number>;\n"
+                               "const s: string = idNum(1);\n"
+                               "const bad = id<number, string>;\n"
+                               "interface Covariant<out T> { f(x: T): void }\n"
+                               "type Contra<in T> = { get(): T };\n"
+                               "abstract class Abs { abstract m(): void }\n"
+                               "class Conc { m() {} }\n"
+                               "declare const ctor: typeof Abs | typeof Conc;\n"
+                               "new ctor();\n"
+                               "function g<T extends string | number>(x: T, y: string | number) { const u = [x, y]; "
+                               "const n: boolean = u; }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:2322:Type 'B' is not assignable to type 'A'.\n"
+          "  Property 'x' is protected but type 'B' is not a class derived from 'A'.",
+          "/.src/a.ts:2322:Type '() => void' is not assignable to type 'number'.",
+          "/.src/a.ts:2322:Type 'ImportMeta' is not assignable to type 'number'.",
+          "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2635:Type '<T>(x: T) => T' has no signatures for which the type argument list is applicable.",
+          "/.src/a.ts:2636:Type 'Contra<super-T>' is not assignable to type 'Contra<sub-T>' as implied by variance "
+          "annotation.\n"
+          "  The types returned by 'get()' are incompatible between these types.\n"
+          "    Type 'super-T' is not assignable to type 'sub-T'.",
+          "/.src/a.ts:2511:Cannot create an instance of an abstract class.",
+          "/.src/a.ts:2322:Type '(string | number)[]' is not assignable to type 'boolean'.",
+      }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

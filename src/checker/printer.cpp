@@ -1190,6 +1190,10 @@ struct TypePrinter {
   }
 
   PrintedType formatAnonymousObject(Type* ty) {
+    if (core::hasFlag(ty->objectFlags, ObjectFlags::InstantiationExpressionType)) {
+      // Go reuses the instantiation expression's `typeof f<T>` node when it still describes the type.
+      c->recordNotPorted("typeToString.instantiationExpression");
+    }
     // Go shouldEmitTypeOfSymbol (non-function case): the static side of a class without a base type variable, an
     // enum, or a namespace prints as `typeof Name`. typeToString never sets WriteClassExpressionAsTypeLiteral.
     if (ty->symbol != nullptr &&
@@ -1678,7 +1682,12 @@ struct TypePrinter {
         }
         return {formatSymbolTypeName(ty->symbol), PrintedKind::Atomic};
       }
-      c->recordNotPorted("typeToString.anonymousTypeParameter");
+      if ((ty == c->markerSuperTypeForCheck_ || ty == c->markerSubTypeForCheck_) &&
+          c->varianceTypeParameter_ != nullptr && c->varianceTypeParameter_->symbol != nullptr) {
+        return {std::string(ty == c->markerSubTypeForCheck_ ? "sub-" : "super-") +
+                    std::string(ast::symbolName(c->varianceTypeParameter_->symbol)),
+                PrintedKind::Atomic};
+      }
       return {"?", PrintedKind::Atomic};
     }
 

@@ -669,11 +669,7 @@ Type* Checker::resolveImportSymbolType(ast::Node* node, ast::Symbol* symbol, ast
   symbolNodeLinks_.get(node)->resolvedSymbol = resolvedSymbol;
   if (meaning == ast::SymbolFlags::Value) {
     // intentionally doesn't use resolved symbol so type is cached as expected on the alias
-    Type* t = getTypeOfSymbol(symbol);
-    if (node->typeArgumentList() != nullptr && !isErrorType(t)) {
-      recordNotPorted("getInstantiationExpressionType");
-    }
-    return t;
+    return getInstantiationExpressionType(getTypeOfSymbol(symbol), node);
   }
   // getTypeReferenceType doesn't handle aliases - it must get the resolved symbol
   return getTypeReferenceType(node, resolvedSymbol);

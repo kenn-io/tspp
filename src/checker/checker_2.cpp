@@ -6612,11 +6612,99 @@ Type* Checker::checkExpressionWithTypeArguments(ast::Node* node) {
       exprType = checkExpression(exprName);
     }
   }
-  if (exprType == silentNeverType_ || isErrorType(exprType) || node->typeArgumentList() == nullptr) {
+  return getInstantiationExpressionType(exprType, node);
+}
+
+Type* Checker::getInstantiationExpressionType(Type* exprType, ast::Node* node) {
+  ast::NodeList* typeArguments = node->typeArgumentList();
+  if (exprType == silentNeverType_ || isErrorType(exprType) || typeArguments == nullptr) {
     return exprType;
   }
-  recordNotPorted("getInstantiationExpressionType");
-  return errorType_;
+  DiscriminatedContextualTypeKey key{node, exprType->id};
+  if (auto it = instantiationExpressionTypes_.find(key); it != instantiationExpressionTypes_.end()) {
+    return it->second;
+  }
+  bool hasSomeApplicableSignature = false;
+  Type* nonApplicableType = nullptr;
+  auto getInstantiatedSignatures = [&](std::span<Signature* const> signatures) -> std::vector<Signature*> {
+    std::vector<Signature*> result;
+    for (Signature* sig : signatures) {
+      if (!sig->typeParameters().empty() && hasCorrectTypeArgumentArity(sig, typeArguments->nodes)) {
+        std::optional<std::vector<Type*>> typeArgumentTypes =
+            checkTypeArguments(sig, typeArguments->nodes, true /*reportErrors*/, nullptr);
+        if (typeArgumentTypes.has_value()) {
+          result.push_back(getSignatureInstantiation(sig, *typeArgumentTypes, ast::isInJSFile(sig->declaration), {}));
+        } else {
+          result.push_back(sig);
+        }
+      }
+    }
+    return result;
+  };
+  std::function<Type*(Type*)> getInstantiatedType = [&](Type* t) -> Type* {
+    bool hasSignatures = false;
+    bool hasApplicableSignature = false;
+    std::function<Type*(Type*)> getInstantiatedTypePart = [&](Type* part) -> Type* {
+      if (core::hasFlag(part->flags, TypeFlags::Object)) {
+        StructuredType* resolved = resolveStructuredTypeMembers(part);
+        std::vector<Signature*> callSignatures = getInstantiatedSignatures(resolved->callSignatures());
+        std::vector<Signature*> constructSignatures = getInstantiatedSignatures(resolved->constructSignatures());
+        hasSignatures =
+            hasSignatures || !resolved->callSignatures().empty() || !resolved->constructSignatures().empty();
+        hasApplicableSignature = hasApplicableSignature || !callSignatures.empty() || !constructSignatures.empty();
+        if (!std::ranges::equal(callSignatures, resolved->callSignatures()) ||
+            !std::ranges::equal(constructSignatures, resolved->constructSignatures())) {
+          ast::Symbol* symbol = newSymbol(ast::SymbolFlags::None, ast::internalSymbolNameInstantiationExpression);
+          TSPP_ASSERT(part->symbol != nullptr, "Instantiation expression source type must have a symbol");
+          symbol->setDeclarations(arena_, part->symbol->declarations());
+          Type* result = newObjectType(ObjectFlags::Anonymous | ObjectFlags::InstantiationExpressionType, symbol);
+          setStructuredTypeMembers(result, resolved->members, callSignatures, constructSignatures,
+                                   resolved->getIndexInfos());
+          result->asInstantiationExpressionType()->node = node;
+          return result;
+        }
+      } else if (core::hasFlag(part->flags, TypeFlags::InstantiableNonPrimitive)) {
+        Type* constraint = getBaseConstraintOfType(part);
+        if (constraint != nullptr) {
+          Type* instantiated = getInstantiatedTypePart(constraint);
+          if (instantiated != constraint) {
+            return instantiated;
+          }
+        }
+      } else if (core::hasFlag(part->flags, TypeFlags::Union)) {
+        return mapType(part, getInstantiatedType);
+      } else if (core::hasFlag(part->flags, TypeFlags::Intersection)) {
+        std::vector<Type*> members;
+        bool changed = false;
+        for (Type* m : part->types()) {
+          Type* mapped = getInstantiatedTypePart(m);
+          changed = changed || mapped != m;
+          members.push_back(mapped);
+        }
+        return changed ? getIntersectionType(members) : getIntersectionType(part->types());
+      }
+      return part;
+    };
+    Type* result = getInstantiatedTypePart(t);
+    hasSomeApplicableSignature = hasSomeApplicableSignature || hasApplicableSignature;
+    if (hasSignatures && !hasApplicableSignature) {
+      if (nonApplicableType == nullptr) {
+        nonApplicableType = t;
+      }
+    }
+    return result;
+  };
+  Type* result = getInstantiatedType(exprType);
+  instantiationExpressionTypes_[key] = result;
+  Type* errorType = hasSomeApplicableSignature ? nonApplicableType : exprType;
+  if (errorType != nullptr) {
+    ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
+    core::TextRange loc(scanner::skipTrivia(sourceFile->text, typeArguments->pos()), typeArguments->end());
+    addDiagnostic(ast::newDiagnostic(
+        sourceFile, loc, diagnostics::Type_0_has_no_signatures_for_which_the_type_argument_list_is_applicable,
+        {typeToString(errorType)}));
+  }
+  return result;
 }
 
 Type* Checker::checkSatisfiesExpression(ast::Node* node) {

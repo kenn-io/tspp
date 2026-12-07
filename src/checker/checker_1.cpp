@@ -1839,7 +1839,26 @@ void Checker::checkTypeParameterDeferred(ast::Node* node) {
     ast::ModifierFlags modifiers =
         getTypeParameterModifiers(typeParameter) & (ast::ModifierFlags::In | ast::ModifierFlags::Out);
     if (modifiers != ast::ModifierFlags::None) {
-      recordNotPorted("checkTypeParameterDeferred:variance");
+      ast::Symbol* symbol = getSymbolOfDeclaration(node->parent);
+      if (ast::isTypeOrJSTypeAliasDeclaration(node->parent) &&
+          !core::hasFlag(getDeclaredTypeOfSymbol(symbol)->objectFlags, ObjectFlags::Anonymous | ObjectFlags::Mapped)) {
+        error(
+            node,
+            diagnostics::
+                Variance_annotations_are_only_supported_in_type_aliases_for_object_function_constructor_and_mapped_types);
+      } else if (modifiers == ast::ModifierFlags::In || modifiers == ast::ModifierFlags::Out) {
+        Type* source =
+            createMarkerType(symbol, typeParameter,
+                             modifiers == ast::ModifierFlags::Out ? markerSubTypeForCheck_ : markerSuperTypeForCheck_);
+        Type* target =
+            createMarkerType(symbol, typeParameter,
+                             modifiers == ast::ModifierFlags::Out ? markerSuperTypeForCheck_ : markerSubTypeForCheck_);
+        Type* saveVarianceTypeParameter = varianceTypeParameter_;
+        varianceTypeParameter_ = typeParameter;
+        checkTypeAssignableTo(source, target, node,
+                              &diagnostics::Type_0_is_not_assignable_to_type_1_as_implied_by_variance_annotation);
+        varianceTypeParameter_ = saveVarianceTypeParameter;
+      }
     }
   }
 }
