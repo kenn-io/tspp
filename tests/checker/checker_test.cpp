@@ -2210,8 +2210,10 @@ TEST(Checker, ProtectedPropertyOfIntersectionChecksEachConstituent) {
   EXPECT_EQ(result->unported, std::vector<std::string>{});
   EXPECT_EQ(formatDiagnosticsWithChains(*result),
             (std::vector<std::string>{
-                "/.src/a.ts:2612:Property 'x' will overwrite the base property in 'A'. If this is intentional, add an initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.",
-                "/.src/a.ts:2612:Property 'x' will overwrite the base property in 'A'. If this is intentional, add an initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.",
+                "/.src/a.ts:2612:Property 'x' will overwrite the base property in 'A'. If this is intentional, add an "
+                "initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.",
+                "/.src/a.ts:2612:Property 'x' will overwrite the base property in 'A'. If this is intentional, add an "
+                "initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.",
                 "/.src/a.ts:2322:Type 'D & { y: number; }' is not assignable to type 'T'.\n"
                 "  Property 'x' is protected but type 'D' is not a class derived from 'A'.",
             }));
