@@ -2,6 +2,8 @@
 
 #include "ast/precedence.hpp"
 
+#include "ast/casts.gen.hpp"
+
 namespace tspp::ast {
 
 OperatorPrecedence getBinaryOperatorPrecedence(Kind operatorKind) {
@@ -48,6 +50,40 @@ OperatorPrecedence getBinaryOperatorPrecedence(Kind operatorKind) {
     default:
       // -1 is lower than all other precedences. Returning it will cause binary expression parsing to stop.
       return OperatorPrecedence::Invalid;
+  }
+}
+
+Node* getLeftmostExpression(Node* node, bool stopAtCallExpressions) {
+  for (;;) {
+    switch (node->kind) {
+      case Kind::PostfixUnaryExpression:
+        node = node->asPostfixUnaryExpression()->operand;
+        continue;
+      case Kind::BinaryExpression:
+        node = node->asBinaryExpression()->left;
+        continue;
+      case Kind::ConditionalExpression:
+        node = node->asConditionalExpression()->condition;
+        continue;
+      case Kind::TaggedTemplateExpression:
+        node = node->asTaggedTemplateExpression()->tag;
+        continue;
+      case Kind::CallExpression:
+        if (stopAtCallExpressions) {
+          return node;
+        }
+        [[fallthrough]];
+      case Kind::AsExpression:
+      case Kind::ElementAccessExpression:
+      case Kind::PropertyAccessExpression:
+      case Kind::NonNullExpression:
+      case Kind::PartiallyEmittedExpression:
+      case Kind::SatisfiesExpression:
+        node = node->expression();
+        continue;
+      default:
+        return node;
+    }
   }
 }
 

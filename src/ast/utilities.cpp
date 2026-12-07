@@ -2915,6 +2915,56 @@ bool isUnterminatedLiteral(Node* node) {
 
 bool hasDecorators(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Decorator); }
 
+Node* getJSDocRoot(Node* node) {
+  return findAncestor(node->parent, [](Node* n) { return n->kind == Kind::JSDoc; });
+}
+
+Node* getJSDocHost(Node* node) {
+  Node* jsDoc = getJSDocRoot(node);
+  if (jsDoc == nullptr) {
+    return nullptr;
+  }
+  return jsDoc->parent;
+}
+
+Node* getNextJSDocCommentLocation(Node* node) {
+  if (Node* parent = node->parent; parent != nullptr) {
+    switch (parent->kind) {
+      case Kind::PropertyAssignment:
+      case Kind::ExportAssignment:
+      case Kind::PropertyDeclaration:
+      case Kind::VariableDeclaration:
+      case Kind::SatisfiesExpression:
+      case Kind::ReturnStatement:
+      case Kind::VariableStatement:
+      case Kind::ExpressionStatement:
+        return parent;
+      case Kind::VariableDeclarationList:
+        if (parent->asVariableDeclarationList()->declarations->nodes[0] == node) {
+          return parent;
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  return nullptr;
+}
+
+Node* getHostSignatureFromJSDoc(Node* node) {
+  Node* host = getJSDocHost(node);
+  if (host == nullptr) {
+    return nullptr;
+  }
+  if (isPropertySignatureDeclaration(host) && host->type() != nullptr && isFunctionLike(host->type())) {
+    return host->type();
+  }
+  if (isFunctionLike(host)) {
+    return host;
+  }
+  return nullptr;
+}
+
 std::vector<Node*> getSemanticJsxChildren(std::span<Node* const> children) {
   std::vector<Node*> result;
   for (Node* child : children) {

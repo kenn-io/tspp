@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "ast/kind.gen.hpp"
+#include "ast/node.hpp"
 
 namespace tspp::ast {
 
@@ -51,5 +52,6 @@ enum class OperatorPrecedence : int32_t {
 };
 
 OperatorPrecedence getBinaryOperatorPrecedence(Kind operatorKind);
+Node* getLeftmostExpression(Node* node, bool stopAtCallExpressions);
 
 }  // namespace tspp::ast

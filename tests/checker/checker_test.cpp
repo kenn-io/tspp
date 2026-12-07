@@ -198,8 +198,8 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
 
   // A file containing an unported construct records it so the conformance runner never treats it as passing.
   TestConfiguration jsCfg = {{"allowJs", "true"}, {"checkJs", "true"}};
-  auto unported = compileFiles({{"/.src/v.js", "/** @type {number} */\nvar x = 1;\n"}}, {}, &jsCfg, nullptr,
-                               tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  auto unported = compileFiles({{"/.src/v.js", "class C {\n  constructor() {\n    this.x = 1;\n  }\n}\n"}}, {}, &jsCfg,
+                               nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
   EXPECT_FALSE(unported->unported.empty());
 }
@@ -2331,6 +2331,57 @@ TEST(Checker, ChecksJsxElementsAttributesChildrenAndIntrinsics) {
                 "/.src/a.tsx:2695:Left side of comma operator is unused and has no side effects.",
                 "/.src/a.tsx:18007:JSX expressions may not use the comma operator. Did you mean to write an array?",
             }));
+}
+
+TEST(Checker, ChecksJSDocParamTagsAndThisAssignmentContext) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "/**\n"
+                               " * @param {number} xyz.p\n"
+                               " * @param {string} missing\n"
+                               " */\n"
+                               "function g(xyz) {\n"
+                               "    return xyz.p;\n"
+                               "}\n"
+                               "/**\n"
+                               " * @param {number} a\n"
+                               " * @param {number} rest\n"
+                               " */\n"
+                               "function h(a) {\n"
+                               "    return arguments.length + a;\n"
+                               "}\n"
+                               "/** @type {{ a(): void; b?(n: number): number; }} */\n"
+                               "const o1 = {\n"
+                               "    a() {\n"
+                               "        this.b = n => n;\n"
+                               "    }\n"
+                               "};\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:8032:Qualified name 'xyz.p' is not allowed without a leading '@param {object} xyz'.",
+                "/.src/a.js:8024:JSDoc '@param' tag has name 'missing', but there is no parameter with that name.",
+                "/.src/a.js:7006:Parameter 'xyz' implicitly has an 'any' type.",
+                "/.src/a.js:8029:JSDoc '@param' tag has name 'rest', but there is no parameter with that name. It "
+                "would match 'arguments' if it had an array type.",
+                "/.src/a.js:7006:Parameter 'n' implicitly has an 'any' type.",
+            }));
+}
+
+TEST(Checker, JSDocLinksMarkImportsAsUsed) {
+  TestConfiguration cfg = {{"strict", "true"}, {"noUnusedLocals", "true"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "import { unusedButLinked } from \"./c\";\n"
+                               "/** See {@link unusedButLinked} and {@link Missing.member}. */\n"
+                               "export function f(x: number) { return x; }\n"},
+                              {"/.src/c.ts", "export const unusedButLinked = 1;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
 }
 
 }  // namespace

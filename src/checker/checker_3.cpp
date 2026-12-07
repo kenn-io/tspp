@@ -5462,6 +5462,46 @@ ast::Symbol* Checker::getApplicableIndexSymbol(Type* t, Type* keyType) {
   return info->indexSymbol;
 }
 
+bool Checker::containsArgumentsReference(ast::Node* node) {
+  if (node->body() == nullptr) {
+    return false;
+  }
+  if (auto it = cachedArgumentsReferenced_.find(node); it != cachedArgumentsReferenced_.end()) {
+    return it->second;
+  }
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
+    if (n == nullptr) {
+      return false;
+    }
+    switch (n->kind) {
+      case ast::Kind::Identifier:
+        return n->text() == argumentsSymbol_->name() && getResolvedSymbol(n) == argumentsSymbol_;
+      case ast::Kind::PropertyDeclaration:
+      case ast::Kind::MethodDeclaration:
+      case ast::Kind::GetAccessor:
+      case ast::Kind::SetAccessor:
+        if (ast::isComputedPropertyName(n->name())) {
+          return visit(n->name());
+        }
+        break;
+      case ast::Kind::PropertyAccessExpression:
+      case ast::Kind::ElementAccessExpression:
+        return visit(n->expression());
+      case ast::Kind::PropertyAssignment:
+        return visit(n->initializer());
+      default:
+        break;
+    }
+    if (nodeStartsNewLexicalEnvironment(n) || ast::isPartOfTypeNode(n)) {
+      return false;
+    }
+    return n->forEachChild(visit);
+  };
+  bool containsArguments = visit(node->body());
+  cachedArgumentsReferenced_[node] = containsArguments;
+  return containsArguments;
+}
+
 IndexInfo* Checker::findApplicableIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType) {
   IndexInfo* stringIndexInfo = nullptr;
   IndexInfo* applicableInfo = nullptr;

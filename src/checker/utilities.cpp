@@ -1343,6 +1343,23 @@ bool isJsxIntrinsicTagName(ast::Node* tagName) {
          ast::isJsxNamespacedName(tagName);
 }
 
+bool nodeStartsNewLexicalEnvironment(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::Constructor:
+    case ast::Kind::FunctionExpression:
+    case ast::Kind::FunctionDeclaration:
+    case ast::Kind::ArrowFunction:
+    case ast::Kind::MethodDeclaration:
+    case ast::Kind::GetAccessor:
+    case ast::Kind::SetAccessor:
+    case ast::Kind::ModuleDeclaration:
+    case ast::Kind::SourceFile:
+      return true;
+    default:
+      return false;
+  }
+}
+
 ast::Node* getContainingObjectLiteral(ast::Node* f) {
   if ((f->kind == ast::Kind::MethodDeclaration || f->kind == ast::Kind::GetAccessor ||
        f->kind == ast::Kind::SetAccessor) &&

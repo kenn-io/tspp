@@ -349,6 +349,12 @@ bool hasModifier(Node* node, ModifierFlags flags);
 bool hasAbstractModifier(Node* node);
 bool isUnterminatedLiteral(Node* node);
 bool hasDecorators(Node* node);
+Node* getJSDocRoot(Node* node);
+Node* getJSDocHost(Node* node);
+// Go GetHostSignatureFromJSDoc: the function-like declaration hosting the JSDoc comment that contains node.
+Node* getHostSignatureFromJSDoc(Node* node);
+// Go GetNextJSDocCommentLocation: the declaration that owns the JSDoc for a function-like node, or nullptr.
+Node* getNextJSDocCommentLocation(Node* node);
 // Go GetSemanticJsxChildren: the children that are not empty expressions or whitespace-only text.
 std::vector<Node*> getSemanticJsxChildren(std::span<Node* const> children);
 Node* skipTypeParentheses(Node* node);
