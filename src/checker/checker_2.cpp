@@ -3400,6 +3400,15 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
     links->resolvedType = t;
     links->target = member;
     propertiesTable->set(arena_, prop->name(), prop);
+    if (contextualType != nullptr && core::hasFlag(checkMode, CheckMode::Inferential) &&
+        !core::hasFlag(checkMode, CheckMode::SkipContextSensitive) &&
+        (ast::isPropertyAssignment(memberDecl) || ast::isMethodDeclaration(memberDecl)) &&
+        isContextSensitive(memberDecl)) {
+      InferenceContext* inferenceContext = getInferenceContext(node);
+      // In CheckMode.Inferential we should always have an inference context
+      ast::Node* inferenceNode = ast::isPropertyAssignment(memberDecl) ? memberDecl->initializer() : memberDecl;
+      addIntraExpressionInferenceSite(inferenceContext, inferenceNode, t);
+    }
   }
   popContextualType();
   Type* result = newAnonymousType(nodeSym, propertiesTable, {}, {}, {});
@@ -3456,7 +3465,8 @@ Type* Checker::checkExpressionForMutableLocation(ast::Node* node, CheckMode chec
   if (isTypeAssertion(node)) {
     return t;
   }
-  return getWidenedLiteralLikeTypeForContextualType(t, getContextualType(node, ContextFlags::None));
+  return getWidenedLiteralLikeTypeForContextualType(
+      t, instantiateContextualType(getContextualType(node, ContextFlags::None), node, ContextFlags::None));
 }
 
 Type* Checker::checkParenthesizedExpression(ast::Node* node, CheckMode checkMode) {

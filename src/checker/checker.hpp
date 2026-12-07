@@ -960,6 +960,7 @@ class Checker {
   Type* checkAssertion(ast::Node* node, CheckMode checkMode);
   void checkAssertionDeferred(ast::Node* node);
   bool isValidConstAssertionArgument(ast::Node* node);
+  bool isInlineImportAttributes(ast::Node* node);
   Type* checkIdentifier(ast::Node* node, CheckMode checkMode);
   bool checkAndReportErrorForExtendingInterface(ast::Node* errorLocation);
   ast::Node* getEntityNameForExtendingInterface(ast::Node* node);
@@ -1430,6 +1431,7 @@ class Checker {
   Type* getContextualTypeForReturnExpression(ast::Node* node, ContextFlags contextFlags);
   Signature* getContextualSignatureForFunctionLikeDeclaration(ast::Node* node);
   Type* getContextualTypeForArgument(ast::Node* callTarget, ast::Node* arg);
+  Type* getContextualTypeForObjectLiteralMethod(ast::Node* node, ContextFlags contextFlags);
   Type* getContextualTypeForObjectLiteralElement(ast::Node* element, ContextFlags contextFlags);
   Type* getWidenedLiteralLikeTypeForContextualType(Type* t, Type* contextualType);
   Type* getWidenedLiteralLikeTypeForContextualReturnTypeIfNeeded(Type* t, Type* contextualType, bool isAsync);

@@ -1091,5 +1091,27 @@ TEST(Checker, InfersTypeArgumentsInCalls) {
             }));
 }
 
+TEST(Checker, InfersFromConstTypeParametersAndObjectLiteralElements) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result =
+      compileFiles({{"/.src/a.ts",
+                     "declare function id<const T>(x: T): T;\n"
+                     "const v = id({ tag: \"ok\" });\n"
+                     "const t: \"ok\" = v.tag;\n"
+                     "v.tag = \"bad\";\n"
+                     "declare function f<T>(o: { produce: (n: number) => T; consume: (x: T) => void }): void;\n"
+                     "f({ produce: n => 0, consume: x => { const y: number = x; } });\n"
+                     "f({ produce: n => \"s\", consume: x => x.toUpperCase() });\n"
+                     "declare function box<T>(v: { x: T }): { x: T };\n"
+                     "const r: { x: \"ok\" } = box({ x: \"ok\" });\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2540:Cannot assign to 'tag' because it is a read-only property.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

@@ -3111,6 +3111,14 @@ Type* Checker::getContextualTypeForArgument(ast::Node* callTarget, ast::Node* ar
   return getTypeAtPosition(signature, argIndex);
 }
 
+Type* Checker::getContextualTypeForObjectLiteralMethod(ast::Node* node, ContextFlags contextFlags) {
+  if (core::hasFlag(node->flags, ast::NodeFlags::InWithStatement)) {
+    // We cannot answer semantic questions within a with block, do not proceed any further
+    return nullptr;
+  }
+  return getContextualTypeForObjectLiteralElement(node, contextFlags);
+}
+
 Type* Checker::getContextualTypeForObjectLiteralElement(ast::Node* element, ContextFlags contextFlags) {
   if (element->type() != nullptr && !ast::isObjectLiteralMethod(element)) {
     return getTypeFromTypeNode(element->type());
@@ -3226,7 +3234,8 @@ bool Checker::isConstContext(ast::Node* node) {
   if (parent == nullptr) {
     return false;
   }
-  if (ast::isConstAssertion(parent)) {
+  if (ast::isConstAssertion(parent) || isInlineImportAttributes(node) ||
+      (isValidConstAssertionArgument(node) && isConstTypeVariable(getContextualType(node, ContextFlags::None), 0))) {
     return true;
   }
   if (ast::isParenthesizedExpression(parent) || parent->kind == ast::Kind::ArrayLiteralExpression ||
@@ -3238,6 +3247,25 @@ bool Checker::isConstContext(ast::Node* node) {
     return isConstContext(parent->parent);
   }
   return false;
+}
+
+bool Checker::isInlineImportAttributes(ast::Node* node) {
+  if (!ast::isObjectLiteralExpression(node) || !ast::isPropertyAssignment(node->parent) ||
+      node->parent->initializer() != node) {
+    return false;
+  }
+  ast::Node* property = node->parent;
+  if ((!ast::isIdentifier(property->name()) && !ast::isStringLiteralLike(property->name())) ||
+      property->name()->text() != "with") {
+    return false;
+  }
+  ast::Node* options = property->parent;
+  if (!ast::isObjectLiteralExpression(options)) {
+    return false;
+  }
+  ast::Node* importCall = ast::findAncestor(options, [](ast::Node* n) { return ast::isImportCall(n); });
+  return importCall != nullptr && importCall->arguments().size() > 1 &&
+         ast::skipParentheses(importCall->arguments()[1]) == options;
 }
 
 namespace {

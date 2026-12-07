@@ -748,8 +748,16 @@ void Checker::addIntraExpressionInferenceSite(InferenceContext* n, ast::Node* no
 // We collect intra-expression inference sites within object and array literals to handle cases where
 // inferred types flow between context sensitive element expressions.
 void Checker::inferFromIntraExpressionSites(InferenceContext* n) {
-  if (!n->intraExpressionInferenceSites.empty()) {
-    recordNotPorted("inferFromIntraExpressionSites");
+  // Go ranges over the slice as it was when the loop started, then drops every site, including any added while
+  // inferring.
+  std::vector<IntraExpressionInferenceSite> sites = n->intraExpressionInferenceSites;
+  for (const IntraExpressionInferenceSite& site : sites) {
+    Type* contextualType = ast::isMethodDeclaration(site.node)
+                               ? getContextualTypeForObjectLiteralMethod(site.node, ContextFlags::NoConstraints)
+                               : getContextualType(site.node, ContextFlags::NoConstraints);
+    if (contextualType != nullptr) {
+      inferTypes(n->inferences, site.t, contextualType, InferencePriorityNone, false);
+    }
   }
   n->intraExpressionInferenceSites.clear();
 }
