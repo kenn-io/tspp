@@ -690,6 +690,10 @@ enum class CachedTypeKind : uint8_t {
   EquivalentBaseType,
   ArrayLiteralType,
   EvolvingArrayType,
+  IndexType,
+  StringIndexType,
+  IndexedAccessForReading,
+  IndexedAccessForWriting,
 };
 
 struct CachedTypeKey {
@@ -1328,6 +1332,23 @@ struct SwitchStatementLinks {
   std::span<Type* const> switchTypes;
 };
 
+struct PropertiesTypesKey {
+  TypeId typeId = 0;
+  TypeFlags include = TypeFlags::None;
+  bool includeOrigin = false;
+
+  friend bool operator==(PropertiesTypesKey, PropertiesTypesKey) = default;
+};
+
+struct PropertiesTypesKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(PropertiesTypesKey k) const noexcept {
+    uint64_t bits =
+        (uint64_t{k.typeId} << 33) ^ (uint64_t{static_cast<uint32_t>(k.include)} << 1) ^ uint64_t { k.includeOrigin };
+    return ankerl::unordered_dense::hash<uint64_t>{}(bits);
+  }
+};
+
 struct NarrowedTypeKey {
   TypeId t = 0;
   TypeId candidate = 0;
@@ -1531,6 +1552,7 @@ CacheHashKey getAliasKey(const TypeAlias* alias);
 CacheHashKey getTupleKey(std::span<TupleElementInfo const> elementInfos, bool readonly);
 CacheHashKey getUnionKey(std::span<Type* const> types, Type* origin, const TypeAlias* alias);
 CacheHashKey getIntersectionKey(std::span<Type* const> types, IntersectionFlags flags, const TypeAlias* alias);
+CacheHashKey getIndexedAccessKey(Type* objectType, Type* indexType, AccessFlags accessFlags, const TypeAlias* alias);
 CacheHashKey getTemplateTypeKey(std::span<std::string_view const> texts, std::span<Type* const> types);
 
 // Inline checked casts for Type (matching types.go).

@@ -1361,6 +1361,10 @@ Type* Checker::checkElementAccessExpression(ast::Node* node, Type* exprType, Che
     error(indexExpression, diagnostics::A_const_enum_member_can_only_be_accessed_using_a_string_literal);
     return errorType_;
   }
+  Type* effectiveIndexType = indexType;
+  if (isForInVariableForNumericPropertyNames(indexExpression)) {
+    effectiveIndexType = numberType_;
+  }
   AssignmentKind assignmentTargetKind = getAssignmentTargetKind(node);
   AccessFlags accessFlags = AccessFlags::None;
   if (assignmentTargetKind == AssignmentKind::None) {
@@ -1374,12 +1378,101 @@ Type* Checker::checkElementAccessExpression(ast::Node* node, Type* exprType, Che
              ? AccessFlags::NoIndexSignatures
              : AccessFlags::None);
   }
-  Type* indexedAccessType = getIndexedAccessTypeOrUndefined(objectType, indexType, accessFlags, node, nullptr);
+  Type* indexedAccessType = getIndexedAccessTypeOrUndefined(objectType, effectiveIndexType, accessFlags, node, nullptr);
   if (indexedAccessType == nullptr) {
     indexedAccessType = errorType_;
   }
-  return getFlowTypeOfAccessExpression(node, getResolvedSymbolOrNil(node), indexedAccessType, indexExpression,
-                                       checkMode);
+  return checkIndexedAccessIndexType(
+      getFlowTypeOfAccessExpression(node, getResolvedSymbolOrNil(node), indexedAccessType, indexExpression, checkMode),
+      node);
+}
+
+bool Checker::isForInVariableForNumericPropertyNames(ast::Node* expr) {
+  ast::Node* e = ast::skipParentheses(expr);
+  if (ast::isIdentifier(e)) {
+    ast::Symbol* symbol = getResolvedSymbol(e);
+    if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Variable)) {
+      ast::Node* child = expr;
+      ast::Node* node = expr->parent;
+      while (node != nullptr) {
+        if (ast::isForInStatement(node) && child == node->asForInOrOfStatement()->statement &&
+            getForInVariableSymbol(node) == symbol &&
+            hasNumericPropertyNames(getTypeOfExpression(node->expression()))) {
+          return true;
+        }
+        child = node;
+        node = node->parent;
+      }
+    }
+  }
+  return false;
+}
+
+// Return the symbol of the for-in variable declared or referenced by the given for-in statement.
+ast::Symbol* Checker::getForInVariableSymbol(ast::Node* node) {
+  ast::Node* initializer = node->initializer();
+  if (ast::isVariableDeclarationList(initializer)) {
+    auto declarations = initializer->asVariableDeclarationList()->declarations->nodes;
+    if (!declarations.empty()) {
+      ast::Node* variable = declarations[0];
+      if (variable != nullptr && !ast::isBindingPattern(variable->name())) {
+        return getSymbolOfDeclaration(variable);
+      }
+    }
+  } else if (ast::isIdentifier(initializer)) {
+    return getResolvedSymbol(initializer);
+  }
+  return nullptr;
+}
+
+// Return true if the given type is considered to have numeric property names.
+bool Checker::hasNumericPropertyNames(Type* t) {
+  return getIndexInfosOfType(t).size() == 1 && getIndexInfoOfType(t, numberType_) != nullptr;
+}
+
+Type* Checker::checkIndexedAccessIndexType(Type* t, ast::Node* accessNode) {
+  if (!core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
+    return t;
+  }
+  // Check if the index type is assignable to 'keyof T' for the object type.
+  Type* objectType = t->asIndexedAccessType()->objectType;
+  Type* indexType = t->asIndexedAccessType()->indexType;
+  bool hasNumberIndexInfo = getIndexInfoOfType(objectType, numberType_) != nullptr;
+  if (everyType(indexType, [&](Type* m) {
+        return isTypeAssignableTo(m, getIndexTypeEx(objectType, IndexFlags::None)) ||
+               (hasNumberIndexInfo && isApplicableIndexType(m, numberType_));
+      })) {
+    if (accessNode->kind == ast::Kind::ElementAccessExpression && ast::isAssignmentTarget(accessNode) &&
+        core::hasFlag(objectType->objectFlags, ObjectFlags::Mapped)) {
+      recordNotPorted("getMappedTypeModifiers");
+    }
+    return t;
+  }
+  if (isGenericObjectType(objectType)) {
+    std::string propertyName = getPropertyNameFromIndex(indexType, accessNode);
+    if (propertyName != ast::internalSymbolNameMissing) {
+      ast::Symbol* propertySymbol = getConstituentProperty(objectType, propertyName);
+      if (propertySymbol != nullptr && core::hasFlag(getDeclarationModifierFlagsFromSymbol(propertySymbol),
+                                                     ast::ModifierFlags::NonPublicAccessibilityModifier)) {
+        error(accessNode, diagnostics::Private_or_protected_member_0_cannot_be_accessed_on_a_type_parameter,
+              {propertyName});
+        return errorType_;
+      }
+    }
+  }
+  error(accessNode, diagnostics::Type_0_cannot_be_used_to_index_type_1,
+        {typeToString(indexType), typeToString(objectType)});
+  return errorType_;
+}
+
+ast::Symbol* Checker::getConstituentProperty(Type* objectType, std::string_view propertyName) {
+  Type* slot = nullptr;
+  for (Type* t : getApparentType(objectType)->distributed(slot)) {
+    if (ast::Symbol* prop = getPropertyOfType(t, propertyName); prop != nullptr) {
+      return prop;
+    }
+  }
+  return nullptr;
 }
 
 Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {
@@ -3324,11 +3417,69 @@ bool Checker::checkPropertyAccessibilityAtLocation(ast::Node* location, bool isS
   return true;
 }
 
+Type* Checker::getConstraintOfIndexedAccess(Type* t) {
+  if (hasNonCircularBaseConstraint(t)) {
+    return getConstraintFromIndexedAccess(t);
+  }
+  return nullptr;
+}
+
+Type* Checker::getConstraintFromIndexedAccess(Type* t) {
+  IndexedAccessType* d = t->asIndexedAccessType();
+  if (d->resolvedConstraint == nullptr) {
+    // The constraint is cached because it can be expensive to compute (e.g. when the index type is constrained
+    // to a large union) and type relations may request it many times, such as once per constituent of a target union.
+    Type* constraint = computeConstraintFromIndexedAccess(t);
+    d = t->asIndexedAccessType();
+    d->resolvedConstraint = constraint != nullptr ? constraint : noConstraintType_;
+  }
+  if (d->resolvedConstraint != noConstraintType_) {
+    return d->resolvedConstraint;
+  }
+  return nullptr;
+}
+
+Type* Checker::computeConstraintFromIndexedAccess(Type* t) {
+  IndexedAccessType* d = t->asIndexedAccessType();
+  if (isMappedTypeGenericIndexedAccess(t)) {
+    // For indexed access types of the form { [P in K]: E }[X], where K is non-generic and X is generic,
+    // we substitute an instantiation of E where P is replaced with X.
+    recordNotPorted("substituteIndexedMappedType");
+    return nullptr;
+  }
+  Type* indexConstraint = getSimplifiedTypeOrConstraint(d->indexType);
+  if (indexConstraint != nullptr && indexConstraint != d->indexType) {
+    if (Type* indexedAccess =
+            getIndexedAccessTypeOrUndefined(d->objectType, indexConstraint, d->accessFlags, nullptr, nullptr);
+        indexedAccess != nullptr) {
+      return indexedAccess;
+    }
+  }
+  Type* objectConstraint = getSimplifiedTypeOrConstraint(d->objectType);
+  if (objectConstraint != nullptr && objectConstraint != d->objectType) {
+    return getIndexedAccessTypeOrUndefined(objectConstraint, d->indexType, d->accessFlags, nullptr, nullptr);
+  }
+  return nullptr;
+}
+
+bool Checker::isMappedTypeGenericIndexedAccess(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
+    Type* objectType = t->asIndexedAccessType()->objectType;
+    if (core::hasFlag(objectType->objectFlags, ObjectFlags::Mapped)) {
+      recordNotPorted("isMappedTypeGenericIndexedAccess");
+    }
+  }
+  return false;
+}
+
 Type* Checker::getConstraintOfType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
     return getConstraintOfTypeParameter(t);
   }
-  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess | TypeFlags::Conditional)) {
+  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
+    return getConstraintOfIndexedAccess(t);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
     recordNotPorted("getConstraintOfType");
     return nullptr;
   }

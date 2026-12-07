@@ -290,6 +290,7 @@ Checker::Checker(CheckerHost& program)
   resolvingDefaultType_ = newAnonymousType(nullptr, nullptr, {}, {}, {});
 
   reportUnreliableMapper_ = newFunctionTypeMapper(arena_, &Checker::reportUnreliableWorker);
+  uniqueLiteralMapper_ = newFunctionTypeMapper(arena_, &Checker::getUniqueLiteralTypeForTypeParameter);
   reportUnmeasurableMapper_ = newFunctionTypeMapper(arena_, &Checker::reportUnmeasurableWorker);
   markerSuperType_ = newTypeParameter(nullptr);
   markerSubType_ = newTypeParameter(nullptr);
@@ -435,6 +436,10 @@ ast::Symbol* Checker::getGlobalRecordSymbol() {
 
 ast::Symbol* Checker::getGlobalOmitSymbol() {
   return getGlobalTypeAliasSymbolCached("Omit", 2 /*arity*/, true /*reportErrors*/);
+}
+
+ast::Symbol* Checker::getGlobalExtractSymbol() {
+  return getGlobalTypeAliasSymbolCached("Extract", 2 /*arity*/, true /*reportErrors*/);
 }
 
 Type* Checker::getGlobalType(std::string_view name, size_t arity, bool reportErrors) {
@@ -1553,7 +1558,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkNamedTupleMember(node);
       break;
     case ast::Kind::IndexedAccessType:
-      recordNotPorted("checkIndexedAccessType");
+      checkIndexedAccessType(node);
       break;
     case ast::Kind::MappedType:
       recordNotPorted("checkMappedType");
@@ -1584,7 +1589,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkForStatement(node);
       break;
     case ast::Kind::ForInStatement:
-      recordNotPorted("checkForInStatement");
+      checkForInStatement(node);
       break;
     case ast::Kind::ForOfStatement:
       checkForOfStatement(node);
@@ -2258,6 +2263,14 @@ bool Checker::checkIfTypePredicateVariableIsDeclaredInBindingPattern(ast::Node* 
     }
   }
   return false;
+}
+
+void Checker::checkIndexedAccessType(ast::Node* node) {
+  node->forEachChild([this](ast::Node* child) {
+    checkSourceElement(child);
+    return false;
+  });
+  checkIndexedAccessIndexType(getTypeFromIndexedAccessTypeNode(node), node);
 }
 
 void Checker::checkTypeQuery(ast::Node* node) { getTypeFromTypeQueryNode(node); }
@@ -2948,6 +2961,61 @@ void Checker::checkForStatement(ast::Node* node) {
     checkExpression(data->incrementor);
   }
   checkSourceElement(data->statement);
+}
+
+void Checker::checkForInStatement(ast::Node* node) {
+  ast::ForInOrOfStatement* data = node->asForInOrOfStatement();
+  checkGrammarForInOrForOfStatement(data);
+  Type* rightType = getNonNullableTypeIfNeeded(checkExpression(data->expression));
+  // TypeScript 1.0 spec (April 2014): 5.4
+  // In a 'for-in' statement of the form
+  // for (let VarDecl in Expr) Statement
+  //   VarDecl must be a variable declaration without a type annotation that declares a variable of type Any,
+  //   and Expr must be an expression of type Any, an object type, or a type parameter type.
+  if (ast::isVariableDeclarationList(data->initializer)) {
+    auto declarations = data->initializer->asVariableDeclarationList()->declarations->nodes;
+    if (!declarations.empty() && ast::isBindingPattern(declarations[0]->name())) {
+      error(declarations[0]->name(),
+            diagnostics::The_left_hand_side_of_a_for_in_statement_cannot_be_a_destructuring_pattern);
+    }
+    checkVariableDeclarationList(data->initializer);
+  } else {
+    // In a 'for-in' statement of the form
+    // for (Var in Expr) Statement
+    //   Var must be an expression classified as a reference of type Any or the String primitive type,
+    //   and Expr must be an expression of type Any, an object type, or a type parameter type.
+    ast::Node* varExpr = data->initializer;
+    Type* leftType = checkExpression(varExpr);
+    if (ast::isArrayLiteralExpression(varExpr) || ast::isObjectLiteralExpression(varExpr)) {
+      error(varExpr, diagnostics::The_left_hand_side_of_a_for_in_statement_cannot_be_a_destructuring_pattern);
+    } else if (!isTypeAssignableTo(getIndexTypeOrString(rightType), leftType)) {
+      error(varExpr, diagnostics::The_left_hand_side_of_a_for_in_statement_must_be_of_type_string_or_any);
+    } else {
+      // run check only former check succeeded to avoid cascading errors
+      checkReferenceExpression(
+          varExpr, diagnostics::The_left_hand_side_of_a_for_in_statement_must_be_a_variable_or_a_property_access,
+          diagnostics::The_left_hand_side_of_a_for_in_statement_may_not_be_an_optional_property_access);
+    }
+  }
+  // unknownType is returned i.e. if node.expression is identifier whose name cannot be resolved
+  // in this case error about missing name is already reported - do not report extra one
+  if (rightType == neverType_ ||
+      !isTypeAssignableToKind(rightType, TypeFlags::NonPrimitive | TypeFlags::InstantiableNonPrimitive)) {
+    error(
+        data->expression,
+        diagnostics::
+            The_right_hand_side_of_a_for_in_statement_must_be_of_type_any_an_object_type_or_a_type_parameter_but_here_has_type_0,
+        {typeToString(rightType)});
+  }
+  checkSourceElement(data->statement);
+  if (ast::symbolTableSize(ast::nodeLocals(node)) != 0) {
+    registerForUnusedIdentifiersCheck(node);
+  }
+}
+
+Type* Checker::getIndexTypeOrString(Type* t) {
+  Type* indexType = getExtractStringType(getIndexType(t));
+  return core::hasFlag(indexType->flags, TypeFlags::Never) ? stringType_ : indexType;
 }
 
 void Checker::checkForOfStatement(ast::Node* node) {

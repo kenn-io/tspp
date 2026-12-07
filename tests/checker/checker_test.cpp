@@ -196,11 +196,11 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
   EXPECT_EQ(formatDiagnostics(*amb),
             (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
 
-  // A file containing an unported statement records it so the conformance runner never treats it as passing.
-  auto unported = compileFiles({{"/.src/v.ts", "for (const x in {}) {}\n"}}, {}, nullptr, nullptr,
+  // A file containing an unported construct records it so the conformance runner never treats it as passing.
+  auto unported = compileFiles({{"/.src/v.ts", "type T = `a${string}`;\n"}}, {}, nullptr, nullptr,
                                tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
-  EXPECT_EQ(unported->unported, (std::vector<std::string>{"checkForInStatement"}));
+  EXPECT_FALSE(unported->unported.empty());
 }
 
 TEST(Checker, ResolvesNamesWithSpellingSuggestionsLibHintsAndBlockScopeTDZ) {
@@ -1522,6 +1522,38 @@ TEST(Checker, ChecksBindingPatternsAndDestructuringAssignments) {
                 "/.src/a.ts:2353:Object literal may only specify known properties, and 'a' does not exist in type '{ "
                 "missing: any; }'.",
                 "/.src/a.ts:7031:Binding element 'y' implicitly has an 'any' type.",
+            }));
+}
+
+TEST(Checker, ChecksKeyofIndexedAccessTypesAndForIn) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface P { name: string; age: number }\n"
+                               "type K = keyof P;\n"
+                               "const k: K = \"nme\";\n"
+                               "type N = P[\"age\"];\n"
+                               "const n: N = \"x\";\n"
+                               "function get<T, Key extends keyof T>(o: T, key: Key): T[Key] { return o[key]; }\n"
+                               "const a: string = get({ x: 1 }, \"x\");\n"
+                               "function bad<T>(o: T, key: string) { return o[key]; }\n"
+                               "type Bad = P[\"zzz\"];\n"
+                               "for (const prop in { a: 1 }) { const z: number = prop; }\n"
+                               "const arr = [1, 2];\n"
+                               "for (const i in arr) { const v: string = arr[i]; }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2820:Type '\"nme\"' is not assignable to type 'keyof P'. Did you mean '\"name\"'?",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:7053:Element implicitly has an 'any' type because expression of type 'string' can't be "
+                "used to index type 'unknown'.\n"
+                "  No index signature with a parameter of type 'string' was found on type 'unknown'.",
+                "/.src/a.ts:2339:Property 'zzz' does not exist on type 'P'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
             }));
 }
 

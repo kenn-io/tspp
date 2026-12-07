@@ -428,6 +428,15 @@ CacheHashKey getTupleKey(std::span<TupleElementInfo const> elementInfos, bool re
   return b.hash();
 }
 
+CacheHashKey getIndexedAccessKey(Type* objectType, Type* indexType, AccessFlags accessFlags, const TypeAlias* alias) {
+  KeyBuilder b;
+  b.writeType(objectType);
+  b.writeType(indexType);
+  b.writeUint32(static_cast<uint32_t>(accessFlags));
+  b.writeAlias(alias);
+  return b.hash();
+}
+
 CacheHashKey getTemplateTypeKey(std::span<std::string_view const> texts, std::span<Type* const> types) {
   KeyBuilder b;
   b.writeTypes(types);

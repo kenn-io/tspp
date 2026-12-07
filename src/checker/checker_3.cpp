@@ -3560,8 +3560,12 @@ Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool in
   if (ast::isVariableDeclaration(declaration)) {
     ast::Node* grandParent = declaration->parent->parent;
     if (grandParent->kind == ast::Kind::ForInStatement) {
-      recordNotPorted("getTypeForForInOrOfVariable:forIn");
-      return errorType_;
+      Type* indexType =
+          getIndexType(getNonNullableTypeIfNeeded(checkExpressionEx(grandParent->expression(), checkMode)));
+      if (core::hasFlag(indexType->flags, TypeFlags::TypeParameter | TypeFlags::Index)) {
+        return getExtractStringType(indexType);
+      }
+      return stringType_;
     }
     if (grandParent->kind == ast::Kind::ForOfStatement) {
       // checkRightHandSideOfForOf will return undefined if the for-of expression type was
@@ -4209,6 +4213,30 @@ bool Checker::isGenericType(Type* t) { return getGenericObjectFlags(t) != Object
 
 bool Checker::isGenericObjectType(Type* t) {
   return core::hasFlag(getGenericObjectFlags(t), ObjectFlags::IsGenericObjectType);
+}
+
+bool Checker::isGenericReducibleType(Type* t) {
+  return (core::hasFlag(t->flags, TypeFlags::Union) &&
+          core::hasFlag(t->objectFlags, ObjectFlags::ContainsIntersections) &&
+          std::ranges::any_of(t->types(), [this](Type* m) { return isGenericReducibleType(m); })) ||
+         (core::hasFlag(t->flags, TypeFlags::Intersection) && isReducibleIntersection(t));
+}
+
+bool Checker::isReducibleIntersection(Type* t) {
+  IntersectionType* d = t->asIntersectionType();
+  if (d->uniqueLiteralFilledInstantiation == nullptr) {
+    Type* instantiated = instantiateType(t, uniqueLiteralMapper_);
+    d = t->asIntersectionType();
+    d->uniqueLiteralFilledInstantiation = instantiated;
+  }
+  return getReducedType(d->uniqueLiteralFilledInstantiation) != d->uniqueLiteralFilledInstantiation;
+}
+
+Type* Checker::getUniqueLiteralTypeForTypeParameter(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+    return uniqueLiteralType_;
+  }
+  return t;
 }
 
 bool Checker::isGenericIndexType(Type* t) {
@@ -7598,6 +7626,130 @@ Type* Checker::getLiteralTypeFromPropertyName(ast::Node* name) {
     return getRegularTypeOfLiteralType(checkExpression(name));
   }
   return neverType_;
+}
+
+bool Checker::isKeyTypeIncluded(Type* keyType, TypeFlags include) {
+  return core::hasFlag(keyType->flags, include) ||
+         (core::hasFlag(keyType->flags, TypeFlags::Intersection) &&
+          std::ranges::any_of(keyType->types(), [&](Type* t) { return isKeyTypeIncluded(t, include); }));
+}
+
+Type* Checker::getSubstitutionIntersection(Type* t) {
+  if (isNoInferType(t)) {
+    return t->asSubstitutionType()->baseType;
+  }
+  std::array<Type*, 2> parts = {t->asSubstitutionType()->constraint, t->asSubstitutionType()->baseType};
+  return getIntersectionType(parts);
+}
+
+bool Checker::shouldDeferIndexType(Type* t, IndexFlags indexFlags) {
+  if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive) || isGenericTupleType(t)) {
+    return true;
+  }
+  if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
+    recordNotPorted("shouldDeferIndexType:mapped");
+    return false;
+  }
+  return (core::hasFlag(t->flags, TypeFlags::Union) && !core::hasFlag(indexFlags, IndexFlags::NoReducibleCheck) &&
+          isGenericReducibleType(t)) ||
+         (core::hasFlag(t->flags, TypeFlags::Intersection) && maybeTypeOfKind(t, TypeFlags::Instantiable) &&
+          std::ranges::any_of(t->types(), [this](Type* m) { return isEmptyAnonymousObjectType(m); }));
+}
+
+Type* Checker::getIndexTypeForGenericType(Type* t, IndexFlags indexFlags) {
+  CachedTypeKey key{
+      core::hasFlag(indexFlags, IndexFlags::StringsOnly) ? CachedTypeKind::StringIndexType : CachedTypeKind::IndexType,
+      t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end()) {
+    return it->second;
+  }
+  Type* indexType = newIndexType(t, indexFlags & IndexFlags::StringsOnly);
+  cachedTypes_[key] = indexType;
+  return indexType;
+}
+
+Type* Checker::getIndexType(Type* t) { return getIndexTypeEx(t, IndexFlags::None); }
+
+Type* Checker::getIndexTypeEx(Type* t, IndexFlags indexFlags) {
+  t = getReducedType(t);
+  if (isNoInferType(t)) {
+    recordNotPorted("getIndexType:noInfer");
+    return errorType_;
+  }
+  if (shouldDeferIndexType(t, indexFlags)) {
+    return getIndexTypeForGenericType(t, indexFlags);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    std::vector<Type*> types;
+    for (Type* m : t->types()) {
+      types.push_back(getIndexTypeEx(m, indexFlags));
+    }
+    return getIntersectionType(types);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    std::vector<Type*> types;
+    for (Type* m : t->types()) {
+      types.push_back(getIndexTypeEx(m, indexFlags));
+    }
+    return getUnionType(types);
+  }
+  if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
+    recordNotPorted("getIndexTypeForMappedType");
+    return errorType_;
+  }
+  if (t == wildcardType_) {
+    return wildcardType_;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Unknown)) {
+    return neverType_;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Any | TypeFlags::Never)) {
+    return stringNumberSymbolType_;
+  }
+  TypeFlags include =
+      (core::hasFlag(indexFlags, IndexFlags::NoIndexSignatures) ? TypeFlags::StringLiteral : TypeFlags::StringLike) |
+      (core::hasFlag(indexFlags, IndexFlags::StringsOnly) ? TypeFlags::None
+                                                          : TypeFlags::NumberLike | TypeFlags::ESSymbolLike);
+  return getLiteralTypeFromProperties(t, include, indexFlags == IndexFlags::None);
+}
+
+Type* Checker::getExtractStringType(Type* t) {
+  if (ast::Symbol* extractTypeAlias = getGlobalExtractSymbol(); extractTypeAlias != nullptr) {
+    std::array<Type*, 2> typeArguments = {t, stringType_};
+    return getTypeAliasInstantiation(extractTypeAlias, typeArguments, nullptr);
+  }
+  return stringType_;
+}
+
+Type* Checker::getLiteralTypeFromProperties(Type* t, TypeFlags include, bool includeOrigin) {
+  PropertiesTypesKey key{t->id, include, includeOrigin};
+  if (auto it = propertiesTypes_.find(key); it != propertiesTypes_.end()) {
+    return it->second;
+  }
+  Type* origin = nullptr;
+  if ((includeOrigin && core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) ||
+      t->alias != nullptr) {
+    origin = newIndexType(t, IndexFlags::None);
+  }
+  auto props = getLayoutPropertiesOfType(t);
+  auto indexInfos = getIndexInfosOfType(t);
+  std::vector<Type*> types;
+  types.reserve(props.size() + indexInfos.size());
+  for (ast::Symbol* prop : props) {
+    types.push_back(getLiteralTypeFromProperty(prop, include, false));
+  }
+  for (IndexInfo* info : indexInfos) {
+    if (info != enumNumberIndexInfo_ && isKeyTypeIncluded(info->keyType, include)) {
+      if (info->keyType == stringType_ && core::hasFlag(include, TypeFlags::Number)) {
+        types.push_back(stringOrNumberType_);
+      } else {
+        types.push_back(info->keyType);
+      }
+    }
+  }
+  Type* result = getUnionTypeEx(types, UnionReduction::Literal, nullptr, origin);
+  propertiesTypes_[key] = result;
+  return result;
 }
 
 Type* Checker::getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, bool includeNonPublic) {

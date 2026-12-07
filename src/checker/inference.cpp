@@ -163,8 +163,7 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
     if (isNoInferType(target)) {
       return;
     }
-    recordNotPorted("getActualTypeVariable");
-    return;
+    target = getActualTypeVariable(target);
   }
   if (core::hasFlag(target->flags, TypeFlags::TypeVariable)) {
     // Skip inference if the source is "blocked", which is used by the language service to
@@ -211,9 +210,23 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
     }
     // Infer to the simplified version of an indexed access, if possible, to (hopefully) expose more bare type
     // parameters to the inference engine
-    if (core::hasFlag(target->flags, TypeFlags::IndexedAccess)) {
-      recordNotPorted("inferFromTypes:indexedAccessTarget");
-      return;
+    // Infer to the simplified version of an indexed access, if possible, to (hopefully) expose more bare type
+    // parameters to the inference engine
+    if (Type* simplified = getSimplifiedType(target, false /*writing*/); simplified != target) {
+      inferFromTypes(n, source, simplified);
+    } else if (core::hasFlag(target->flags, TypeFlags::IndexedAccess)) {
+      Type* indexType = getSimplifiedType(target->asIndexedAccessType()->indexType, false /*writing*/);
+      // Generally simplifications of instantiable indexes are avoided to keep relationship checking correct, however
+      // if our target is an access, we can consider that key of that access to be "instantiated", since we're looking
+      // to find the infernce goal in any way we can.
+      if (core::hasFlag(indexType->flags, TypeFlags::Instantiable)) {
+        Type* distributed = distributeIndexOverObjectType(
+            getSimplifiedType(target->asIndexedAccessType()->objectType, false /*writing*/), indexType,
+            false /*writing*/);
+        if (distributed != nullptr && distributed != target) {
+          inferFromTypes(n, source, distributed);
+        }
+      }
     }
   }
   if (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
@@ -223,11 +236,25 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
       !(source->asTypeReference()->node != nullptr && target->asTypeReference()->node != nullptr)) {
     // If source and target are references to the same generic type, infer from type arguments
     invokeOnce(n, source, target, &Checker::inferFromReferenceTypeArguments);
-  } else if (core::hasFlag(source->flags, TypeFlags::Index | TypeFlags::IndexedAccess | TypeFlags::StringMapping) ||
-             core::hasFlag(target->flags, TypeFlags::Index | TypeFlags::Conditional | TypeFlags::TemplateLiteral)) {
-    recordNotPorted("inferFromTypes:genericTypes");
+  } else if (core::hasFlag(source->flags, TypeFlags::Index) && core::hasFlag(target->flags, TypeFlags::Index)) {
+    inferFromContravariantTypes(n, source->asIndexType()->target, target->asIndexType()->target);
+  } else if ((isLiteralType(source) || core::hasFlag(source->flags, TypeFlags::String)) &&
+             core::hasFlag(target->flags, TypeFlags::Index)) {
+    Type* empty = createEmptyObjectTypeFromStringLiteral(source);
+    inferFromContravariantTypesWithPriority(n, empty, target->asIndexType()->target, InferencePriorityLiteralKeyof);
+  } else if (core::hasFlag(source->flags, TypeFlags::IndexedAccess) &&
+             core::hasFlag(target->flags, TypeFlags::IndexedAccess)) {
+    inferFromTypes(n, source->asIndexedAccessType()->objectType, target->asIndexedAccessType()->objectType);
+    inferFromTypes(n, source->asIndexedAccessType()->indexType, target->asIndexedAccessType()->indexType);
+  } else if (core::hasFlag(source->flags, TypeFlags::StringMapping) &&
+             core::hasFlag(target->flags, TypeFlags::StringMapping)) {
+    recordNotPorted("inferFromTypes:stringMapping");
   } else if (core::hasFlag(source->flags, TypeFlags::Substitution)) {
-    recordNotPorted("inferFromTypes:substitutionSource");
+    inferFromTypes(n, source->asSubstitutionType()->baseType, target);
+    // Make substitute inference at a lower priority
+    inferWithPriority(n, getSubstitutionIntersection(source), target, InferencePrioritySubstituteSource);
+  } else if (core::hasFlag(target->flags, TypeFlags::Conditional)) {
+    recordNotPorted("inferToConditionalType");
   } else if (core::hasFlag(target->flags, TypeFlags::UnionOrIntersection)) {
     inferToMultipleTypes(n, source, target->types(), target->flags);
   } else if (core::hasFlag(source->flags, TypeFlags::Union)) {
@@ -235,6 +262,8 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
     for (Type* sourceType : source->types()) {
       inferFromTypes(n, sourceType, target);
     }
+  } else if (core::hasFlag(target->flags, TypeFlags::TemplateLiteral)) {
+    recordNotPorted("inferToTemplateLiteralType");
   } else {
     source = getReducedType(source);
     if (isGenericMappedType(source) && isGenericMappedType(target)) {
@@ -308,6 +337,14 @@ void Checker::inferFromContravariantTypesIfStrictFunctionTypes(InferenceState& n
   } else {
     inferFromTypes(n, source, target);
   }
+}
+
+void Checker::inferFromContravariantTypesWithPriority(InferenceState& n, Type* source, Type* target,
+                                                      InferencePriority newPriority) {
+  InferencePriority savePriority = n.priority;
+  n.priority |= newPriority;
+  inferFromContravariantTypes(n, source, target);
+  n.priority = savePriority;
 }
 
 // Ensure an inference action is performed only once for the given source and target types.
@@ -1295,6 +1332,29 @@ void mergeInferences(std::span<InferenceInfo*> target, std::span<InferenceInfo* 
       target[i] = source[i];
     }
   }
+}
+
+Type* Checker::createEmptyObjectTypeFromStringLiteral(Type* t) {
+  ast::SymbolTable* members = ast::newSymbolTable(arena_);
+  Type* slot = nullptr;
+  for (Type* m : t->distributed(slot)) {
+    if (!core::hasFlag(m->flags, TypeFlags::StringLiteral)) {
+      continue;
+    }
+    std::string_view name = getStringLiteralValue(m);
+    ast::Symbol* literalProp = newSymbol(ast::SymbolFlags::Property, name);
+    valueSymbolLinks_.get(literalProp)->resolvedType = anyType_;
+    if (m->symbol != nullptr) {
+      literalProp->setDeclarations(arena_, m->symbol->declarations());
+      literalProp->setValueDeclaration(m->symbol->valueDeclaration());
+    }
+    members->set(arena_, literalProp->name(), literalProp);
+  }
+  std::vector<IndexInfo*> indexInfos;
+  if (core::hasFlag(t->flags, TypeFlags::String)) {
+    indexInfos.push_back(newIndexInfo(stringType_, emptyObjectType_, false /*isReadonly*/, nullptr, {}));
+  }
+  return newAnonymousType(nullptr, members, {}, {}, arena_.copyArray<IndexInfo*>(indexInfos));
 }
 
 }  // namespace tspp::checker
