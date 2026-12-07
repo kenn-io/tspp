@@ -58,6 +58,9 @@ class DeclarationTransformer {
   bool visitCJSExportAssignments(ast::Node* expression);
   bool visitNestedExpressions(ast::Node* expression);
   void transformCommonJSExport(ast::Node* input, ast::Node* nameExpr);
+  void transformExpandoAssignment(ast::Node* node);
+  void transformExpandoHost(ast::Node* declaration);
+  void createFullExpandoBlock(ast::Node* root);
   bool recreateBindingElements(std::span<ast::Node* const> elements);
   bool recreateBindingElement(ast::Node* e);
   bool transformPropertyOrSignature(ast::Node* input);
@@ -110,6 +113,8 @@ class DeclarationTransformer {
   ankerl::unordered_dense::map<ast::Node*, bool> lateStatementReplacementMap_;
   std::vector<ThisPropertyAssignmentKey> seenProperties_;
   ankerl::unordered_dense::set<std::string> witnessedCjsExports_;
+  ankerl::unordered_dense::set<ast::Node*> expandoHosts_;
+  ankerl::unordered_dense::map<ast::Node*, std::vector<ast::Node*>> deferredExpandoAssignments_;
 };
 
 }  // namespace tspp::declarations

@@ -3043,5 +3043,22 @@ TEST(Checker, CollectsDeclarationDiagnosticsOfCommonJSModules) {
             }));
 }
 
+TEST(Checker, CollectsDeclarationDiagnosticsOfExpandoMembers) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/c.ts",
+                               "{ var hidden = 1; }\n"
+                               "type T = { v: typeof hidden };\n"
+                               "declare function make(): T[];\n"
+                               "export function f() {}\n"
+                               "f.x = make();\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/c.ts:4033:Property 'v' of exported interface has or is using private name 'hidden'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

@@ -187,6 +187,10 @@ bool EmitResolver::requiresAddingImplicitUndefined(ast::Node* node, ast::Symbol*
 
 void EmitResolver::recordNotPorted(std::string_view fn) { checker_->recordNotPorted(fn); }
 
+std::string EmitResolver::getElementAccessExpressionName(ast::Node* expression) {
+  return checker_->tryGetElementAccessExpressionName(expression).value_or(std::string());
+}
+
 // Go referenceResolver.GetReferencedValueDeclaration. A name written as a string literal resolves where the literal
 // is, as Go resolves the identifier it makes from it.
 ast::Node* EmitResolver::getReferencedValueDeclaration(ast::Node* node) {

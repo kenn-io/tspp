@@ -291,26 +291,13 @@ bool DeclarationTransformer::visitSourceFile(ast::SourceFile* node) {
 }
 
 void DeclarationTransformer::transformSourceFileStatements(ast::SourceFile* node) {
-  // Go collects expando members first; property assignments to a function declare its members, which Go serializes.
-  bool hasExpando = false;
-  std::function<bool(ast::Node*)> findExpando = [&](ast::Node* n) -> bool {
-    if (ast::isBinaryExpression(n) && ast::getAssignmentDeclarationKind(n) == ast::JSDeclarationKind::Property &&
-        ast::nodeSymbol(n) != nullptr && core::hasFlag(ast::nodeSymbol(n)->flags(), ast::SymbolFlags::Assignment)) {
-      hasExpando = true;
-      return true;
-    }
-    return n->forEachChild(findExpando);
-  };
-  node->forEachChild(findExpando);
-  if (hasExpando) {
-    resolver_->recordNotPorted("declarations:expando");
-    return;
-  }
   witnessedCjsExports_.clear();
+  expandoHosts_.clear();
+  deferredExpandoAssignments_.clear();
   if (node->commonJSModuleIndicator != nullptr) {
     visitCJSExportAssignments(node);  // collect nested module.exports= assignments
-    visitNestedExpressions(node);     // collect CommonJS export members
   }
+  visitNestedExpressions(node);  // collect expando members (requires any export assignment be located in advance)
   visitNodes(node->statements->nodes);
   transformAndReplaceLatePaintedStatements();
   if (ast::isExternalOrCommonJSModule(node) && ast::isInJSFile(node)) {
@@ -342,17 +329,24 @@ bool DeclarationTransformer::visitCJSExportAssignments(ast::Node* expression) {
   return false;
 }
 
-// Go visitNestedExpression, for the CommonJS export assignments; property assignments to functions (expandos) are
-// recorded unported before the walk.
+// Go visitNestedExpression: property assignments to functions (expandos) and CommonJS exports.
 bool DeclarationTransformer::visitNestedExpressions(ast::Node* expression) {
   bool canProduceDiagnostic = false;
   SavedDiagnosticContext saved = setupDiagnosticContext(expression, canProduceDiagnostic);
   switch (ast::getAssignmentDeclarationKind(expression)) {
+    case ast::JSDeclarationKind::Property:
+      transformExpandoAssignment(expression);
+      break;
     case ast::JSDeclarationKind::ExportsProperty:
-      transformCommonJSExport(expression, ast::getElementOrPropertyAccessName(expression->asBinaryExpression()->left));
+      if (currentSourceFile_->commonJSModuleIndicator != nullptr) {
+        transformCommonJSExport(expression,
+                                ast::getElementOrPropertyAccessName(expression->asBinaryExpression()->left));
+      }
       break;
     case ast::JSDeclarationKind::ObjectDefinePropertyExports:
-      transformCommonJSExport(expression, expression->arguments()[1]);
+      if (currentSourceFile_->commonJSModuleIndicator != nullptr) {
+        transformCommonJSExport(expression, expression->arguments()[1]);
+      }
       break;
     default:
       break;
@@ -363,6 +357,129 @@ bool DeclarationTransformer::visitNestedExpressions(ast::Node* expression) {
     return false;
   });
   return false;
+}
+
+namespace {
+
+// Go shouldEmitFunctionProperties.
+bool shouldEmitFunctionProperties(ast::Node* input) {
+  if (input->body() != nullptr) {
+    return true;
+  }
+  return !std::ranges::all_of(ast::nodeSymbol(input)->declarations(), [](ast::Node* decl) {
+    return !ast::isFunctionDeclaration(decl) || decl->body() == nullptr;
+  });
+}
+
+// Go getExpandoHostId: the statement that declares the host.
+ast::Node* getExpandoHostRoot(ast::Node* declaration) {
+  return ast::isVariableDeclaration(declaration) ? declaration->parent->parent : declaration;
+}
+
+}  // namespace
+
+// Go transformExpandoAssignment: a property assigned to a function declares a member of a namespace merged with it.
+void DeclarationTransformer::transformExpandoAssignment(ast::Node* node) {
+  ast::Node* left = node->asBinaryExpression()->left;
+  ast::Symbol* symbol = ast::nodeSymbol(node);
+  if (symbol == nullptr || !core::hasFlag(symbol->flags(), ast::SymbolFlags::Assignment)) {
+    return;
+  }
+  ast::Node* ns = ast::getLeftmostAccessExpression(left);
+  if (ns == nullptr || ns->kind != ast::Kind::Identifier) {
+    return;
+  }
+  ast::Node* declaration = resolver_->getReferencedValueDeclaration(ns);
+  if (declaration == nullptr || shouldStripInternal(declaration)) {
+    return;
+  }
+  if (ast::isVariableDeclaration(declaration) && declaration->type() != nullptr) {
+    return;
+  }
+  if (ast::isFunctionDeclaration(declaration) && declaration->functionLikeData()->fullSignature != nullptr) {
+    return;
+  }
+  if (ast::isVariableDeclaration(declaration) &&
+      (declaration->initializer() == nullptr || !ast::isFunctionLike(declaration->initializer()))) {
+    return;  // We're going to add a type, no need to dupe members with a namespace
+  }
+  if (ast::nodeSymbol(declaration) == nullptr) {
+    return;
+  }
+  std::string property;
+  if (ast::isElementAccessExpression(left)) {
+    property = resolver_->getElementAccessExpressionName(left);
+  } else if (ast::isPropertyAccessExpression(left)) {
+    property = std::string(left->name()->text());
+  }
+  if (property.empty() || !scanner::isIdentifierText(property, core::LanguageVariant::Standard)) {
+    return;
+  }
+  ast::Node* hostRoot = getExpandoHostRoot(declaration);
+  if (isDeclaration(declaration) && isDeclarationAndNotVisible(*resolver_, declaration)) {
+    // The host isn't visible (yet); printing a visible declaration may still late-mark it as visible.
+    deferredExpandoAssignments_[hostRoot].push_back(node);
+    return;
+  }
+  if (ast::isFunctionDeclaration(declaration) && !shouldEmitFunctionProperties(declaration)) {
+    return;
+  }
+  transformExpandoHost(declaration);
+  bool canProduceDiagnostic = false;
+  SavedDiagnosticContext saved = setupDiagnosticContext(node, canProduceDiagnostic);
+  if (ast::isIdentifier(node->asBinaryExpression()->right)) {
+    // alias-like, emit an `export {name}` or `export {name as alias}`
+    handleSymbolAccessibilityError(
+        resolver_->isEntityNameVisible(node->asBinaryExpression()->right, enclosingDeclaration_));
+  } else {
+    // Go types the member inside a namespace it synthesizes beside the host; names resolve as from its parent.
+    ensureType(node, false);
+  }
+  restoreDiagnosticContext(saved);
+}
+
+// Go transformExpandoHost: the host function is written as a declaration, which reports on its signature.
+void DeclarationTransformer::transformExpandoHost(ast::Node* declaration) {
+  ast::Node* root = getExpandoHostRoot(declaration);
+  if (expandoHosts_.contains(root)) {
+    return;
+  }
+  bool canProduceDiagnostic = false;
+  SavedDiagnosticContext saved = setupDiagnosticContext(declaration, canProduceDiagnostic);
+  if (ast::isFunctionDeclaration(declaration)) {
+    ensureTypeParams(declaration, declaration->typeParameterList());
+    updateParamList(declaration, declaration->parameterList());
+    ensureType(declaration, false);
+  } else if (ast::isVariableDeclaration(declaration) &&
+             ast::isFunctionExpressionOrArrowFunction(declaration->initializer())) {
+    ast::Node* fn = declaration->initializer();
+    ensureTypeParams(fn, fn->typeParameterList());
+    updateParamList(fn, fn->parameterList());
+    ensureType(fn, false);
+  } else {
+    transformTopLevelDeclaration(declaration);
+    expandoHosts_.insert(root);
+    restoreDiagnosticContext(saved);
+    return;
+  }
+  expandoHosts_.insert(root);
+  if (lateStatementReplacementMap_.contains(root)) {
+    createFullExpandoBlock(root);
+  }
+  restoreDiagnosticContext(saved);
+}
+
+// Go createFullExpandoBlock: expando assignments deferred until the host became visible are processed now.
+void DeclarationTransformer::createFullExpandoBlock(ast::Node* root) {
+  auto it = deferredExpandoAssignments_.find(root);
+  if (it == deferredExpandoAssignments_.end()) {
+    return;
+  }
+  std::vector<ast::Node*> deferred = std::move(it->second);
+  deferredExpandoAssignments_.erase(it);
+  for (ast::Node* assignment : deferred) {
+    transformExpandoAssignment(assignment);
+  }
 }
 
 // Go transformCommonJSExportWorker. nameExpr is the property name as written; Go prefers an identifier for a string
@@ -908,6 +1025,10 @@ bool DeclarationTransformer::transformTopLevelDeclaration(ast::Node* input) {
   }
   if (ast::isFunctionLike(input) && resolver_->isImplementationOfOverload(input)) {
     return false;
+  }
+  if (expandoHosts_.contains(input) || deferredExpandoAssignments_.contains(input)) {
+    createFullExpandoBlock(input);
+    return true;
   }
   ast::Node* previousEnclosingDeclaration = enclosingDeclaration_;
   if (isEnclosingDeclaration(input)) {
