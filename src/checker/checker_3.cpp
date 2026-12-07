@@ -2304,19 +2304,9 @@ Type* Checker::getTypeWithSyntheticDefaultImportType(Type* t, ast::Symbol* symbo
       anonymousSymbol->setDeclarations(arena_, originalSymbol->declarations());
       Type* defaultContainingObject = createDefaultPropertyWrapperForModule(symbol, originalSymbol, anonymousSymbol);
       valueSymbolLinks_.get(anonymousSymbol)->resolvedType = defaultContainingObject;
-      if (core::hasFlag(t->flags, TypeFlags::Object)) {
-        // Combine properties of t with synthetic default wrapper (matching getSpreadType for non-generic objects).
-        ast::SymbolTable* mergedMembers = ast::newSymbolTable(arena_);
-        for (ast::Symbol* prop : getPropertiesOfType(t)) {
-          mergedMembers->set(arena_, prop->name(), prop);
-        }
-        StructuredType* defResolved = resolveStructuredTypeMembers(defaultContainingObject);
-        if (ast::Symbol* defSym =
-                ast::symbolTableGet(structuredGetMembers(defResolved), ast::internalSymbolNameDefault);
-            defSym != nullptr) {
-          mergedMembers->set(arena_, ast::internalSymbolNameDefault, defSym);
-        }
-        syntheticType = newAnonymousType(anonymousSymbol, mergedMembers, {}, {}, getIndexInfosOfType(t));
+      if (isValidSpreadType(t)) {
+        syntheticType =
+            getSpreadType(t, defaultContainingObject, anonymousSymbol, ObjectFlags::None, false /*readonly*/);
       } else {
         syntheticType = defaultContainingObject;
       }
@@ -3967,8 +3957,13 @@ Type* Checker::getWidenedTypeWithContext(Type* t, WideningContext* context) {
       result = getUnionTypeEx(widenedTypes, hasEmptyObj ? UnionReduction::Subtype : UnionReduction::Literal, nullptr,
                               nullptr);
     } else if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-      recordNotPorted("getWidenedType:intersection");
-      result = t;
+      std::span<Type* const> types = t->types();
+      std::vector<Type*> widened;
+      widened.reserve(types.size());
+      for (Type* m : types) {
+        widened.push_back(getWidenedType(m));
+      }
+      result = getIntersectionType(widened);
     } else if (isArrayOrTupleType(t)) {
       std::span<Type* const> typeArguments = getTypeArguments(t);
       std::vector<Type*> widened;
@@ -5569,8 +5564,19 @@ Type* Checker::getTypeWithThisArgument(Type* t, Type* thisArgument, bool needApp
     return t;
   }
   if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-    recordNotPorted("getTypeWithThisArgument:intersection");
-    return t;
+    std::span<Type* const> types = t->types();
+    std::vector<Type*> newTypes;
+    newTypes.reserve(types.size());
+    bool changed = false;
+    for (Type* m : types) {
+      Type* n = getTypeWithThisArgument(m, thisArgument, needApparentType);
+      changed = changed || n != m;
+      newTypes.push_back(n);
+    }
+    if (!changed) {
+      return t;
+    }
+    return getIntersectionType(newTypes);
   }
   if (needApparentType) {
     return getApparentType(t);
@@ -6578,10 +6584,26 @@ bool Checker::isNoInferType(Type* t) {
          core::hasFlag(t->asSubstitutionType()->constraint->flags, TypeFlags::Unknown);
 }
 
-ast::DiagnosticPtr Checker::elaborateNeverIntersection(ast::DiagnosticPtr chain, ast::Node* /*node*/, Type* t) {
+ast::DiagnosticPtr Checker::elaborateNeverIntersection(ast::DiagnosticPtr chain, ast::Node* node, Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Intersection) &&
       core::hasFlag(t->objectFlags, ObjectFlags::IsNeverIntersection)) {
-    recordNotPorted("elaborateNeverIntersection");
+    std::span<ast::Symbol* const> props = getPropertiesOfUnionOrIntersectionType(t);
+    auto neverProp = std::ranges::find_if(props, [this](ast::Symbol* p) { return isDiscriminantWithNeverType(p); });
+    if (neverProp != props.end()) {
+      return newDiagnosticChainForNode(
+          std::move(chain), node,
+          diagnostics::
+              The_intersection_0_was_reduced_to_never_because_property_1_has_conflicting_types_in_some_constituents,
+          {typeToStringEx(t, nullptr, TypeFormatFlags::NoTypeReduction), symbolToString(*neverProp)});
+    }
+    auto privateProp = std::ranges::find_if(props, [](ast::Symbol* p) { return isConflictingPrivateProperty(p); });
+    if (privateProp != props.end()) {
+      return newDiagnosticChainForNode(
+          std::move(chain), node,
+          diagnostics::
+              The_intersection_0_was_reduced_to_never_because_property_1_exists_in_multiple_constituents_and_is_private_in_some,
+          {typeToStringEx(t, nullptr, TypeFormatFlags::NoTypeReduction), symbolToString(*privateProp)});
+    }
   }
   return chain;
 }
@@ -6858,6 +6880,23 @@ Signature* Checker::cloneSignature(Signature* sig) {
   return result;
 }
 
+Type* Checker::getApparentTypeOfIntersectionType(Type* t, Type* thisArgument) {
+  if (t == thisArgument) {
+    IntersectionType* d = t->asIntersectionType();
+    if (d->resolvedApparentType == nullptr) {
+      d->resolvedApparentType = getTypeWithThisArgument(t, thisArgument, true /*needApparentType*/);
+    }
+    return d->resolvedApparentType;
+  }
+  CachedTypeKey key{CachedTypeKind::ApparentType, thisArgument->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end()) {
+    return it->second;
+  }
+  Type* result = getTypeWithThisArgument(t, thisArgument, true /*needApparentType*/);
+  cachedTypes_[key] = result;
+  return result;
+}
+
 Type* Checker::getApparentType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Object) && !core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
     return t;
@@ -6881,8 +6920,7 @@ Type* Checker::getApparentTypeWorker(Type* t) {
     return getTypeWithThisArgument(t, originalType, false /*needApparentType*/);
   }
   if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-    recordNotPorted("getApparentTypeOfIntersectionType");
-    return t;
+    return getApparentTypeOfIntersectionType(t, originalType);
   }
   if (core::hasFlag(t->flags, TypeFlags::StringLike)) {
     return globalStringType_;
@@ -6921,14 +6959,101 @@ Type* Checker::getReducedType(Type* t) {
 Type* Checker::getReducedTypeWorker(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Union)) {
     if (core::hasFlag(t->objectFlags, ObjectFlags::ContainsIntersections)) {
-      recordNotPorted("getReducedUnionType");
+      if (Type* reducedType = t->asUnionType()->resolvedReducedType; reducedType != nullptr) {
+        return reducedType;
+      }
+      Type* reducedType = getReducedUnionType(t);
+      t->asUnionType()->resolvedReducedType = reducedType;
+      return reducedType;
     }
-    return t;
-  }
-  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-    recordNotPorted("getReducedIntersectionType");
+  } else if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    if (!core::hasFlag(t->objectFlags, ObjectFlags::IsNeverIntersectionComputed)) {
+      t->objectFlags |= ObjectFlags::IsNeverIntersectionComputed;
+      if (!isMappingOfSameObjectType(t->types()) && somePropertyReducesToNever(t)) {
+        t->objectFlags |= ObjectFlags::IsNeverIntersection;
+      }
+    }
+    if (core::hasFlag(t->objectFlags, ObjectFlags::IsNeverIntersection)) {
+      return neverType_;
+    }
   }
   return t;
+}
+
+bool Checker::isMappingOfSameObjectType(std::span<Type* const> types) {
+  if (!types.empty() && core::hasFlag(types[0]->objectFlags, ObjectFlags::Mapped)) {
+    recordNotPorted("getModifiersTypeFromMappedType");
+  }
+  return false;
+}
+
+bool Checker::somePropertyReducesToNever(Type* t) {
+  // Collect declaration counts for each property across all constituent types of the intersection.
+  std::vector<std::pair<std::string_view, int32_t>> counts;
+  ankerl::unordered_dense::map<std::string_view, size_t> indexByName;
+  auto add = [&](std::string_view name) {
+    auto [it, inserted] = indexByName.try_emplace(name, counts.size());
+    if (inserted) {
+      counts.emplace_back(name, 1);
+    } else {
+      counts[it->second].second++;
+    }
+  };
+  std::span<Type* const> types = t->types();
+  for (Type* m : types) {
+    for (ast::Symbol* prop : getLayoutPropertiesOfType(m)) {
+      add(prop->name());
+    }
+  }
+  // Check if any property appears in more than one constituent type and reduces to 'never'.
+  // Go in the order the properties were found so the combined properties are created in the same order every time.
+  for (const auto& [name, count] : counts) {
+    if (count > 1) {
+      if (ast::Symbol* prop = getPropertyOfUnionOrIntersectionType(t, name, true /*skipObjectFunctionPropertyAugment*/);
+          prop != nullptr && isNeverReducedProperty(prop)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+Type* Checker::getReducedUnionType(Type* unionType) {
+  std::span<Type* const> types = unionType->types();
+  std::vector<Type*> reducedTypes;
+  reducedTypes.reserve(types.size());
+  bool changed = false;
+  for (Type* m : types) {
+    Type* r = getReducedType(m);
+    changed = changed || r != m;
+    reducedTypes.push_back(r);
+  }
+  if (!changed) {
+    return unionType;
+  }
+  Type* reduced = getUnionType(reducedTypes);
+  if (core::hasFlag(reduced->flags, TypeFlags::Union)) {
+    reduced->asUnionType()->resolvedReducedType = reduced;
+  }
+  return reduced;
+}
+
+bool Checker::isNeverReducedProperty(ast::Symbol* prop) {
+  return isDiscriminantWithNeverType(prop) || isConflictingPrivateProperty(prop);
+}
+
+bool Checker::isDiscriminantWithNeverType(ast::Symbol* prop) {
+  // Return true for a synthetic non-optional property with non-uniform types, where at least one is
+  // a literal type and none is never, that reduces to never.
+  return !core::hasFlag(prop->flags(), ast::SymbolFlags::Optional) &&
+         (prop->checkFlags() & (ast::CheckFlags::NonUniformAndLiteral | ast::CheckFlags::HasNeverType)) ==
+             ast::CheckFlags::NonUniformAndLiteral &&
+         core::hasFlag(getTypeOfSymbol(prop)->flags, TypeFlags::Never);
+}
+
+bool isConflictingPrivateProperty(ast::Symbol* prop) {
+  // Return true for a synthetic property with multiple declarations, at least one of which is private.
+  return prop->valueDeclaration() == nullptr && core::hasFlag(prop->checkFlags(), ast::CheckFlags::ContainsPrivate);
 }
 
 Type* Checker::getReducedApparentType(Type* t) {
