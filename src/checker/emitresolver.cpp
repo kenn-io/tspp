@@ -568,8 +568,11 @@ bool Checker::returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosing
 }
 
 bool Checker::symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning) {
-  // The written name counts toward the length estimate at every occurrence.
-  serializationLengthEstimate_ += symbol->name().size();
+  // The written name counts toward the length estimate at every occurrence, with every container that may qualify
+  // it (an over-estimate when the name is written unqualified).
+  for (ast::Symbol* s = symbol; s != nullptr; s = s->parent()) {
+    serializationLengthEstimate_ += s->name().size() + 1;
+  }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeParameter)) {
     return true;
   }
