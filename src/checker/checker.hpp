@@ -2487,6 +2487,7 @@ class Checker {
   bool functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration, Signature* signature = nullptr);
   bool returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration);
   bool typeSyntaxNamesAnything(ast::Node* declaration);
+  bool lateBoundNameSerializesSilently(ast::Symbol* prop, ast::Node* enclosingDeclaration);
   bool symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning);
   bool symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
                                        int depth);

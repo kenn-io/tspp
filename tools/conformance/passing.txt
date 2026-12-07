@@ -1622,7 +1622,10 @@ compiler/declarationEmitCommonjsRequireComputedKey.ts
 compiler/declarationEmitCommonjsRequireNestedBinding.ts
 compiler/declarationEmitCommonjsRequireNumericKey.ts
 compiler/declarationEmitComputedNameCausesImportToBePainted.ts
+compiler/declarationEmitComputedNameConstEnumAlias.ts
 compiler/declarationEmitComputedNameWithQuestionToken.ts
+compiler/declarationEmitComputedPropertyName1.ts
+compiler/declarationEmitComputedPropertyNameEnum1.ts
 compiler/declarationEmitComputedPropertyNameEnum2.ts
 compiler/declarationEmitComputedPropertyNameEnum3.ts
 compiler/declarationEmitConstObjectLiteralGenericMethod1.ts
@@ -1713,6 +1716,7 @@ compiler/declarationEmitKeywordDestructuring.ts
 compiler/declarationEmitKeywordPropertyNames.ts
 compiler/declarationEmitLambdaWithMissingTypeParameterNoCrash.ts
 compiler/declarationEmitLateBoundAssignments.ts
+compiler/declarationEmitLateBoundAssignments2.ts
 compiler/declarationEmitLateBoundJSAssignments.ts
 compiler/declarationEmitLateExpandoAliasAddsExports.ts
 compiler/declarationEmitLateVisibleExpandoFunction.ts
@@ -1753,6 +1757,7 @@ compiler/declarationEmitOverloadedPrivateInference.ts
 compiler/declarationEmitParameterProperty.ts
 compiler/declarationEmitPartialNodeReuseTypeOf.ts
 compiler/declarationEmitPartialNodeReuseTypeReferences.ts
+compiler/declarationEmitPartialReuseComputedProperty.ts
 compiler/declarationEmitPreserveReferencedImports.ts
 compiler/declarationEmitPrivateAsync.ts
 compiler/declarationEmitPrivateAsyncMethod.ts
@@ -1760,6 +1765,7 @@ compiler/declarationEmitPrivateMethodSignatures.ts
 compiler/declarationEmitPrivateNameInTypeQuery.ts
 compiler/declarationEmitPrivateReadonlyLiterals.ts
 compiler/declarationEmitPromise.ts
+compiler/declarationEmitPropertyNumericStringKey.ts
 compiler/declarationEmitProtectedMembers.ts target=es2015
 compiler/declarationEmitQualifiedName.ts
 compiler/declarationEmitReadonlyAsConst.ts
@@ -1773,6 +1779,7 @@ compiler/declarationEmitSetAccessorNoParameter.ts
 compiler/declarationEmitShadowing.ts
 compiler/declarationEmitSimpleComputedNames1.ts
 compiler/declarationEmitSpreadStringlyKeyedEnum.ts
+compiler/declarationEmitStringEnumUsedInNonlocalSpread.ts
 compiler/declarationEmitStringNamedPropertyConsistency.ts
 compiler/declarationEmitSymlinkPaths.ts target=es2015
 compiler/declarationEmitToDeclarationDirWithCompositeOption.ts
@@ -1806,6 +1813,8 @@ compiler/declarationEmitUnnessesaryTypeReferenceNotAdded.ts target=es2015
 compiler/declarationEmitVarInElidedBlock.ts
 compiler/declarationEmitVariableBindingPatternsRetained.ts
 compiler/declarationEmitWithComposite.ts
+compiler/declarationEmitWithDefaultAsComputedName.ts target=es2015
+compiler/declarationEmitWithDefaultAsComputedName2.ts target=es2015
 compiler/declarationFileNoCrashOnExtraExportModifier.ts
 compiler/declarationFileOverwriteError.ts
 compiler/declarationFilesWithTypeReferences1.ts
@@ -2222,6 +2231,7 @@ compiler/emitHelpersWithLocalCollisions.ts module=nodenext
 compiler/emitHelpersWithLocalCollisions.ts module=preserve
 compiler/emitIncompleteDoStatement.ts
 compiler/emitMemberAccessExpression.ts
+compiler/emitMethodCalledNew.ts
 compiler/emitOneLineVariableDeclarationRemoveCommentsFalse.ts
 compiler/emitOutputPathWithCaseFoldingRootDir.ts
 compiler/emitOutputPathWithSourceEqualToRootDir.ts
@@ -2275,6 +2285,7 @@ compiler/enumBasics1.ts
 compiler/enumBasics2.ts
 compiler/enumBasics3.ts
 compiler/enumCodeGenNewLines1.ts
+compiler/enumComputedPropertyDeclarationEmit.ts
 compiler/enumConflictsWithGlobalIdentifier.ts
 compiler/enumDecl1.ts
 compiler/enumExponentiationInt64Boundary.ts
@@ -3561,6 +3572,7 @@ compiler/inferentialTypingWithObjectLiteralProperties.ts
 compiler/inferentiallyTypingAnEmptyArray.ts
 compiler/inferredFunctionReturnTypeIsEmptyType.ts
 compiler/inferredIndexerOnNamespaceImport.ts
+compiler/inferredNonidentifierTypesGetQuotes.ts
 compiler/inferredRestTypeFixedOnce.ts
 compiler/inferredReturnTypeIncorrectReuse1.ts
 compiler/inferrenceInfiniteLoopWithSubtyping.ts
@@ -4860,6 +4872,7 @@ compiler/noFlakyDeclarationEmitLateBoundIndexSignatureSiblingsOrder.ts
 compiler/noFlakyDeclarationEmitRenamedExportOrder.ts
 compiler/noFlakyDeclarationEmitSharedCheckerOrder.ts
 compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts
+compiler/noFlakyDeclarationEmitVariableMatchesInScopeOrder.ts
 compiler/noFlakyDiagnosticsBindingPatternInFunctionType1.ts
 compiler/noFlakyDiagnosticsBindingPatternInFunctionType2.ts
 compiler/noFlakyDiagnosticsExportStarCollisionOrder.ts
@@ -5079,6 +5092,7 @@ compiler/objectLitTargetTypeCallSite.ts
 compiler/objectLiteral1.ts
 compiler/objectLiteral2.ts
 compiler/objectLiteralArraySpecialization.ts
+compiler/objectLiteralComputedNameNoDeclarationError.ts
 compiler/objectLiteralDeclarationGeneration1.ts
 compiler/objectLiteralEnumPropertyNames.ts
 compiler/objectLiteralExcessProperties.ts
@@ -6226,6 +6240,7 @@ compiler/symbolLinkDeclarationEmitModuleNames.ts
 compiler/symbolLinkDeclarationEmitModuleNamesRootDir.ts
 compiler/symbolLinkDeclarationEmitModuleNamesRootDir_promoted.ts
 compiler/symbolMergeValueAndImportedType.ts
+compiler/symbolObserverMismatchingPolyfillsWorkTogether.ts
 compiler/symlinkedPackageReachedRelativelyIsNotExternalLibrary.ts
 compiler/symlinkedWorkspaceDependenciesNoDirectLinkGeneratesDeepNonrelativeName.ts
 compiler/symlinkedWorkspaceDependenciesNoDirectLinkGeneratesNonrelativeName.ts
@@ -6701,6 +6716,7 @@ compiler/unionWithIndexSignature.ts
 compiler/uniqueSymbolAllowsIndexInObjectWithIndexSignature.ts
 compiler/uniqueSymbolAssignmentOnGlobalAugmentationSuceeds.ts
 compiler/uniqueSymbolJs.ts
+compiler/uniqueSymbolPropertyDeclarationEmit.ts
 compiler/unknownAfterTypeofEarlyReturn.ts
 compiler/unknownLikeUnionObjectFlagsNotPropagated.ts
 compiler/unknownPropertiesAreAssignableToObjectUnion.ts
@@ -12270,9 +12286,12 @@ conformance/switchCaseWithIntersectionTypes01.ts
 conformance/switchCaseWithUnionTypes01.ts
 conformance/switchStatements.ts
 conformance/switchWithConstrainedTypeVariable.ts
+conformance/symbolDeclarationEmit10.ts
 conformance/symbolDeclarationEmit5.ts
 conformance/symbolDeclarationEmit6.ts
 conformance/symbolDeclarationEmit7.ts
+conformance/symbolDeclarationEmit8.ts
+conformance/symbolDeclarationEmit9.ts
 conformance/symbolProperty1.ts
 conformance/symbolProperty10.ts
 conformance/symbolProperty11.ts
@@ -13264,6 +13283,8 @@ conformance/usingDeclarations.6.ts
 conformance/usingDeclarations.7.ts
 conformance/usingDeclarations.8.ts
 conformance/usingDeclarations.9.ts
+conformance/usingDeclarationsDeclarationEmit.1.ts
+conformance/usingDeclarationsDeclarationEmit.2.ts
 conformance/usingDeclarationsInFor.ts target=es2015
 conformance/usingDeclarationsInFor.ts target=es2017
 conformance/usingDeclarationsInFor.ts target=es2022

@@ -900,13 +900,10 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
   StructuredType* resolved = resolveStructuredTypeMembers(t);
   for (ast::Symbol* prop : getPropertiesOfType(t)) {
     serializationLengthEstimate_ += prop->name().size() + 4;
-    if (isLateBoundName(prop->name()) || core::hasFlag(prop->checkFlags(), ast::CheckFlags::Late)) {
+    if (isLateBoundName(prop->name()) && !lateBoundNameSerializesSilently(prop, enclosingDeclaration)) {
       return false;
     }
     for (ast::Node* d : prop->declarations()) {
-      if (ast::Node* name = ast::getNameOfDeclaration(d); name != nullptr && ast::isComputedPropertyName(name)) {
-        return false;
-      }
       if (ast::Node* typeNode = d->type(); typeNode != nullptr) {
         // An instantiated member's annotation may no longer describe its type (see functionSyntaxSerializesSilently).
         if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated)
@@ -938,6 +935,42 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
     }
   }
   return true;
+}
+
+// Go addPropertyToElementList: a late-bound property is written `[s]`, after the builder tracks the first name of its
+// computed key where the type is written. A late-bound property without a declaration cannot be written.
+bool Checker::lateBoundNameSerializesSilently(ast::Symbol* prop, ast::Node* enclosingDeclaration) {
+  if (prop->declarations().empty()) {
+    return false;
+  }
+  ast::Node* decl = prop->declarations()[0];
+  if (!hasLateBindableName(decl)) {
+    return true;
+  }
+  ast::Node* accessExpression = nullptr;
+  if (ast::isBinaryExpression(decl)) {
+    ast::Node* name = ast::getNameOfDeclaration(decl);
+    if (name != nullptr && ast::isElementAccessExpression(name) &&
+        ast::isPropertyAccessEntityNameExpression(name->asElementAccessExpression()->argumentExpression,
+                                                  false /*allowJS*/)) {
+      accessExpression = name->asElementAccessExpression()->argumentExpression;
+    }
+  } else {
+    accessExpression = decl->name()->expression();
+  }
+  if (accessExpression == nullptr) {
+    return true;
+  }
+  ast::Node* firstIdentifier = ast::getFirstIdentifier(accessExpression);
+  ast::SymbolFlags meaning = ast::SymbolFlags::Value | ast::SymbolFlags::ExportValue;
+  ast::Symbol* name = resolveName(enclosingDeclaration, firstIdentifier->text(), meaning,
+                                  nullptr /*nameNotFoundMessage*/, true /*isUse*/, false /*excludeGlobals*/);
+  if (name == nullptr) {
+    // Name does not resolve at target location, track symbol at dest location (should be inaccessible)
+    name = resolveName(firstIdentifier, firstIdentifier->text(), meaning, nullptr /*nameNotFoundMessage*/,
+                       true /*isUse*/, false /*excludeGlobals*/);
+  }
+  return name == nullptr || symbolNamesSilently(name, enclosingDeclaration, ast::SymbolFlags::Value);
 }
 
 bool Checker::signatureSerializesSilently(Signature* sig, ast::Node* enclosingDeclaration,

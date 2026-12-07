@@ -3079,5 +3079,20 @@ TEST(Checker, TypesExpandoMembersOfJavaScriptObjectLiterals) {
             }));
 }
 
+TEST(Checker, SerializesLateBoundPropertyNames) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "export const s = Symbol();\n"
+                               "const t = Symbol();\n"
+                               "export const o = { [s]: 1 };\n"
+                               "export const p = { [t]: \"x\" };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
