@@ -2456,6 +2456,9 @@ class Checker {
   // emitresolver.cpp (the type serialization checks behind EmitResolver's node builder entry points)
   bool entityNameVisibleSilently(ast::Node* entityName, ast::Node* enclosingDeclaration);
   bool typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
+  bool expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
+  bool functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration);
+  bool returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration);
   bool symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning);
   bool symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
                                        int depth);

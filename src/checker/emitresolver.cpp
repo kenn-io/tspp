@@ -213,6 +213,71 @@ namespace {
 
 constexpr size_t kMaxSerializationWalk = 400;
 
+bool isPrimitiveLiteralValue(ast::Node* node, bool includeBigInt) {
+  switch (node->kind) {
+    case ast::Kind::TrueKeyword:
+    case ast::Kind::FalseKeyword:
+    case ast::Kind::NumericLiteral:
+    case ast::Kind::StringLiteral:
+    case ast::Kind::NoSubstitutionTemplateLiteral:
+      return true;
+    case ast::Kind::BigIntLiteral:
+      return includeBigInt;
+    case ast::Kind::PrefixUnaryExpression: {
+      auto* prefix = node->asPrefixUnaryExpression();
+      if (prefix->operator_ == ast::Kind::MinusToken) {
+        return ast::isNumericLiteral(prefix->operand) || (includeBigInt && ast::isBigIntLiteral(prefix->operand));
+      }
+      if (prefix->operator_ == ast::Kind::PlusToken) {
+        return ast::isNumericLiteral(prefix->operand);
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+// Go pseudochecker isConstContextPropagatingKind and IsInConstContext.
+bool isConstContextPropagatingKind(ast::Kind kind) {
+  switch (kind) {
+    case ast::Kind::ArrayLiteralExpression:
+    case ast::Kind::ObjectLiteralExpression:
+    case ast::Kind::ParenthesizedExpression:
+    case ast::Kind::SpreadElement:
+    case ast::Kind::PropertyAssignment:
+    case ast::Kind::ShorthandPropertyAssignment:
+    case ast::Kind::TemplateSpan:
+    case ast::Kind::PrefixUnaryExpression:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isInPseudoConstContext(ast::Node* node) {
+  ast::Node* maybeAssertion = ast::findAncestor(node->parent, [](ast::Node* n) {
+    return ast::isAssertionExpression(n) || !isConstContextPropagatingKind(n->kind);
+  });
+  return maybeAssertion != nullptr && ast::isConstAssertion(maybeAssertion);
+}
+
+// Go pseudochecker isContextuallyTyped: calls and annotated ancestors make local inference unreliable.
+bool isPseudoContextuallyTyped(ast::Node* node) {
+  return ast::findAncestor(node->parent, [](ast::Node* n) {
+           if (ast::isCallExpression(n) || ast::isSatisfiesExpression(n)) {
+             return true;
+           }
+           bool isVariableParameterOrProperty = ast::isVariableDeclaration(n) || ast::isParameterDeclaration(n) ||
+                                                ast::isPropertySignatureDeclaration(n) || ast::isPropertyDeclaration(n);
+           if ((isVariableParameterOrProperty || ast::isAssertionExpression(n)) && n->type() != nullptr &&
+               !ast::isConstAssertion(n)) {
+             return true;
+           }
+           return ast::isJsxElement(n) || ast::isJsxExpression(n);
+         }) != nullptr;
+}
+
 }  // namespace
 
 // Type syntax the builder may copy into the declaration: a typeof query is accepted when its name is visible as
@@ -252,29 +317,148 @@ bool Checker::typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosing
         silent = false;
         return true;
       default:
-        break;
+        return n->forEachChild(visit);
     }
-    // A function's body is implementation: the builder may copy syntax from its returned expressions only.
-    ast::Node* body = ast::isFunctionLike(n) ? n->body() : nullptr;
-    if (body == nullptr || !ast::isBlock(body)) {
-      return n->forEachChild(visit);
-    }
-    if (n->forEachChild([&](ast::Node* child) { return child != body && visit(child); })) {
-      return true;
-    }
-    std::function<bool(ast::Node*)> visitReturns = [&](ast::Node* m) -> bool {
-      if (ast::isFunctionLike(m) || ast::isClassLike(m)) {
-        return false;
-      }
-      if (ast::isReturnStatement(m)) {
-        return m->expression() != nullptr && visit(m->expression());
-      }
-      return m->forEachChild(visitReturns);
-    };
-    return body->forEachChild(visitReturns);
   };
   visit(node);
   return silent;
+}
+
+// The functions below follow Go's pseudochecker, which decides the syntax the declaration builder copies into an
+// inferred type: assertion types, function expression signatures, and the members of object and const array
+// literals. The rest of an expression is implementation, and its syntax never reaches the declaration file.
+
+bool Checker::expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration) {
+  switch (node->kind) {
+    case ast::Kind::ParenthesizedExpression:
+      return expressionSyntaxSerializesSilently(node->expression(), enclosingDeclaration);
+    case ast::Kind::ArrowFunction:
+    case ast::Kind::FunctionExpression:
+      return functionSyntaxSerializesSilently(node, enclosingDeclaration);
+    case ast::Kind::TypeAssertionExpression:
+    case ast::Kind::AsExpression:
+      if (ast::isConstTypeReference(node->type())) {
+        return expressionSyntaxSerializesSilently(node->expression(), enclosingDeclaration);
+      }
+      return typeSyntaxSerializesSilently(node->type(), enclosingDeclaration);
+    case ast::Kind::ArrayLiteralExpression: {
+      if (!isInPseudoConstContext(node)) {
+        return true;
+      }
+      std::span<ast::Node* const> elements = node->elements();
+      if (std::ranges::any_of(elements, [](ast::Node* e) { return ast::isSpreadElement(e); })) {
+        return true;
+      }
+      return std::ranges::all_of(
+          elements, [&](ast::Node* e) { return expressionSyntaxSerializesSilently(e, enclosingDeclaration); });
+    }
+    case ast::Kind::ObjectLiteralExpression: {
+      std::span<ast::Node* const> properties = node->properties();
+      bool inferred = std::ranges::any_of(properties, [](ast::Node* e) {
+        if (core::hasFlag(e->flags, ast::NodeFlags::ThisNodeHasError) || ast::isShorthandPropertyAssignment(e) ||
+            ast::isSpreadAssignment(e)) {
+          return true;
+        }
+        ast::Node* name = e->name();
+        return core::hasFlag(name->flags, ast::NodeFlags::ThisNodeHasError) || ast::isPrivateIdentifier(name) ||
+               (ast::isComputedPropertyName(name) && !isPrimitiveLiteralValue(name->expression(), false));
+      });
+      if (inferred) {
+        return true;
+      }
+      for (ast::Node* e : properties) {
+        switch (e->kind) {
+          case ast::Kind::MethodDeclaration:
+            if (!functionSyntaxSerializesSilently(e, enclosingDeclaration)) {
+              return false;
+            }
+            break;
+          case ast::Kind::PropertyAssignment:
+            if (!expressionSyntaxSerializesSilently(e->initializer(), enclosingDeclaration)) {
+              return false;
+            }
+            break;
+          case ast::Kind::GetAccessor:
+          case ast::Kind::SetAccessor: {
+            ast::Node* typeNode = ast::isGetAccessorDeclaration(e) ? e->type()
+                                  : e->parameters().empty()        ? nullptr
+                                                                   : e->parameters()[0]->type();
+            if (typeNode != nullptr && !typeSyntaxSerializesSilently(typeNode, enclosingDeclaration)) {
+              return false;
+            }
+            break;
+          }
+          default:
+            break;
+        }
+      }
+      return true;
+    }
+    default:
+      return true;
+  }
+}
+
+bool Checker::functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration) {
+  if (ast::Node* fullSignature = fn->functionLikeData()->fullSignature; fullSignature != nullptr) {
+    return typeSyntaxSerializesSilently(fullSignature, enclosingDeclaration);
+  }
+  for (ast::Node* tp : fn->typeParameters()) {
+    if (!typeSyntaxSerializesSilently(tp, enclosingDeclaration)) {
+      return false;
+    }
+  }
+  for (ast::Node* param : fn->parameters()) {
+    if (param->type() != nullptr) {
+      if (!typeSyntaxSerializesSilently(param->type(), enclosingDeclaration)) {
+        return false;
+      }
+    } else if (param->initializer() != nullptr && ast::isIdentifier(param->name()) &&
+               !isPseudoContextuallyTyped(param) &&
+               !expressionSyntaxSerializesSilently(param->initializer(), enclosingDeclaration)) {
+      return false;
+    }
+  }
+  return returnSyntaxSerializesSilently(fn, enclosingDeclaration);
+}
+
+bool Checker::returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration) {
+  if (fn->type() != nullptr) {
+    return typeSyntaxSerializesSilently(fn->type(), enclosingDeclaration);
+  }
+  bool isValueSignatureDeclaration = ast::isFunctionExpression(fn) || ast::isArrowFunction(fn) ||
+                                     ast::isMethodDeclaration(fn) || ast::isAccessor(fn) ||
+                                     ast::isFunctionDeclaration(fn) || ast::isConstructorDeclaration(fn);
+  ast::Node* body = fn->body();
+  if (!isValueSignatureDeclaration || body == nullptr ||
+      core::hasFlag(ast::getFunctionFlags(fn), ast::FunctionFlags::AsyncGenerator)) {
+    return true;
+  }
+  // Only a function with a single top-level return statement has its returned expression's syntax copied.
+  ast::Node* candidate = nullptr;
+  if (ast::isBlock(body)) {
+    ast::forEachReturnStatement(body, [&](ast::Node* stmt) {
+      if (stmt->parent != body || candidate != nullptr) {
+        candidate = nullptr;
+        return true;
+      }
+      candidate = stmt->expression();
+      return candidate == nullptr;
+    });
+  } else {
+    candidate = body;
+  }
+  if (candidate == nullptr) {
+    return true;
+  }
+  if (isPseudoContextuallyTyped(candidate)) {
+    if (ast::isAssertionExpression(candidate) && !ast::isSatisfiesExpression(candidate) &&
+        !ast::isConstTypeReference(candidate->type())) {
+      return typeSyntaxSerializesSilently(candidate->type(), enclosingDeclaration);
+    }
+    return true;
+  }
+  return expressionSyntaxSerializesSilently(candidate, enclosingDeclaration);
 }
 
 bool Checker::symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning) {
@@ -563,7 +747,8 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
 
 bool Checker::signatureSerializesSilently(Signature* sig, ast::Node* enclosingDeclaration,
                                           ankerl::unordered_dense::set<Type*>& visited) {
-  if (sig->declaration != nullptr && !typeSyntaxSerializesSilently(sig->declaration, enclosingDeclaration)) {
+  if (sig->declaration != nullptr && ast::isFunctionLike(sig->declaration) &&
+      !functionSyntaxSerializesSilently(sig->declaration, enclosingDeclaration)) {
     return false;
   }
   for (Type* tp : sig->typeParameters()) {
@@ -609,7 +794,7 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
     default:
       return false;
   }
-  if (initializer != nullptr && !typeSyntaxSerializesSilently(initializer, enclosingDeclaration)) {
+  if (initializer != nullptr && !expressionSyntaxSerializesSilently(initializer, enclosingDeclaration)) {
     return false;
   }
   ankerl::unordered_dense::set<Type*> visited;
@@ -618,32 +803,8 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
 
 bool Checker::returnTypeOfSignatureSerializesSilently(ast::Node* signatureDeclaration,
                                                       ast::Node* enclosingDeclaration) {
-  // The builder may copy type syntax from the returned expressions, never from the rest of the body.
-  if (ast::Node* body = signatureDeclaration->body(); body != nullptr) {
-    if (!ast::isBlock(body)) {
-      if (!typeSyntaxSerializesSilently(body, enclosingDeclaration)) {
-        return false;
-      }
-    } else {
-      bool silent = true;
-      std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
-        if (ast::isFunctionLike(n) || ast::isClassLike(n)) {
-          return false;
-        }
-        if (ast::isReturnStatement(n)) {
-          if (n->expression() != nullptr && !typeSyntaxSerializesSilently(n->expression(), enclosingDeclaration)) {
-            silent = false;
-            return true;
-          }
-          return false;
-        }
-        return n->forEachChild(visit);
-      };
-      body->forEachChild(visit);
-      if (!silent) {
-        return false;
-      }
-    }
+  if (!returnSyntaxSerializesSilently(signatureDeclaration, enclosingDeclaration)) {
+    return false;
   }
   Signature* signature = getSignatureFromDeclaration(signatureDeclaration);
   if (getTypePredicateOfSignature(signature) != nullptr) {
