@@ -187,6 +187,21 @@ bool EmitResolver::requiresAddingImplicitUndefined(ast::Node* node, ast::Symbol*
 
 void EmitResolver::recordNotPorted(std::string_view fn) { checker_->recordNotPorted(fn); }
 
+// Go referenceResolver.GetReferencedValueDeclaration. A name written as a string literal resolves where the literal
+// is, as Go resolves the identifier it makes from it.
+ast::Node* EmitResolver::getReferencedValueDeclaration(ast::Node* node) {
+  ast::Symbol* symbol = ast::isIdentifier(node) ? checker_->getResolvedSymbolOrNil(node) : nullptr;
+  if (symbol == nullptr) {
+    symbol = checker_->resolveName(node, node->text(),
+                                   ast::SymbolFlags::ExportValue | ast::SymbolFlags::Value | ast::SymbolFlags::Alias,
+                                   nullptr /*nameNotFoundMessage*/, false /*isUse*/, false /*excludeGlobals*/);
+  }
+  if (symbol == nullptr) {
+    return nullptr;
+  }
+  return checker_->getExportSymbolOfValueSymbolIfExported(symbol)->valueDeclaration();
+}
+
 ast::Node* EmitResolver::getReferencedMemberValueDeclaration(ast::Node* node) {
   // member references are `this.something` or `this[something]`, so should always simply have a resolved symbol
   ast::Symbol* s = checker_->getResolvedSymbolOrNil(node);

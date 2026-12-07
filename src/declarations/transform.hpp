@@ -55,6 +55,9 @@ class DeclarationTransformer {
   bool transformHeritageClause(ast::Node* clause);
   bool transformConditionalTypeNode(ast::Node* input);
   bool transformVariableDeclaration(ast::Node* input);
+  bool visitCJSExportAssignments(ast::Node* expression);
+  bool visitNestedExpressions(ast::Node* expression);
+  void transformCommonJSExport(ast::Node* input, ast::Node* nameExpr);
   bool recreateBindingElements(std::span<ast::Node* const> elements);
   bool recreateBindingElement(ast::Node* e);
   bool transformPropertyOrSignature(ast::Node* input);
@@ -106,6 +109,7 @@ class DeclarationTransformer {
   // nil when the statement was dropped).
   ankerl::unordered_dense::map<ast::Node*, bool> lateStatementReplacementMap_;
   std::vector<ThisPropertyAssignmentKey> seenProperties_;
+  ankerl::unordered_dense::set<std::string> witnessedCjsExports_;
 };
 
 }  // namespace tspp::declarations

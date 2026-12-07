@@ -3020,5 +3020,28 @@ TEST(Checker, DeclarationEmitIgnoresAnnotationsOfInstantiatedSignatures) {
                                                   }));
 }
 
+TEST(Checker, CollectsDeclarationDiagnosticsOfCommonJSModules) {
+  TestConfiguration cfg = {{"strict", "true"},      {"target", "es2022"},   {"allowJs", "true"}, {"checkJs", "true"},
+                           {"declaration", "true"}, {"module", "commonjs"}, {"outDir", "/out"}};
+  auto result = compileFiles(
+      {{"/.src/m.js",
+        "const { a } = require(\"./n\");\n"
+        "function f() { return 1; }\n"
+        "exports.f = f;\n"
+        "exports.g = () => a;\n"
+        "exports[\"h\"] = 1;\n"
+        "exports.default = a;\n"},
+       {"/.src/n.js", "exports.a = 1;\nexports.b = 2;\n"},
+       {"/.src/p.js", "if (Math.random()) { module.exports = { x: 1 }; } else { module.exports = { x: 2 }; }\n"}},
+      {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/p.js:6424:Multiple 'module.exports' assignments cannot be serialized for declaration emit.",
+                "/.src/p.js:6424:Multiple 'module.exports' assignments cannot be serialized for declaration emit.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

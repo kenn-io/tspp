@@ -11,6 +11,7 @@
 #include "ast/utilities.hpp"
 #include "checker/checker.hpp"
 #include "diagnostics/messages.gen.hpp"
+#include "scanner/scanner.hpp"
 #include "scanner/utilities.hpp"
 
 namespace tspp::declarations {
@@ -269,10 +270,6 @@ void DeclarationTransformer::transformSourceFile(ast::SourceFile* file) {
     resolver_->recordNotPorted("declarations:isolatedDeclarations");
     return;
   }
-  if (ast::isInJSFile(file) && file->commonJSModuleIndicator != nullptr) {
-    resolver_->recordNotPorted("declarations:commonjs");
-    return;
-  }
   visit(file);
 }
 
@@ -309,8 +306,117 @@ void DeclarationTransformer::transformSourceFileStatements(ast::SourceFile* node
     resolver_->recordNotPorted("declarations:expando");
     return;
   }
+  witnessedCjsExports_.clear();
+  if (node->commonJSModuleIndicator != nullptr) {
+    visitCJSExportAssignments(node);  // collect nested module.exports= assignments
+    visitNestedExpressions(node);     // collect CommonJS export members
+  }
   visitNodes(node->statements->nodes);
   transformAndReplaceLatePaintedStatements();
+  if (ast::isExternalOrCommonJSModule(node) && ast::isInJSFile(node)) {
+    if (ast::SymbolTable* exports = ast::nodeSymbol(node)->exports(); exports != nullptr) {
+      if (ast::Symbol* exportEquals = ast::symbolTableGet(exports, ast::internalSymbolNameExportEquals);
+          exportEquals != nullptr && exportEquals->declarations().size() > 1) {
+        for (ast::Node* d : exportEquals->declarations()) {
+          addDiagnostic(checker::newDiagnosticForNode(
+              d, diagnostics::Multiple_module_exports_assignments_cannot_be_serialized_for_declaration_emit, {}));
+        }
+      }
+    }
+  }
+}
+
+// Go visitCJSExportAssignments.
+bool DeclarationTransformer::visitCJSExportAssignments(ast::Node* expression) {
+  bool canProduceDiagnostic = false;
+  SavedDiagnosticContext saved = setupDiagnosticContext(expression, canProduceDiagnostic);
+  if (ast::getAssignmentDeclarationKind(expression) == ast::JSDeclarationKind::ModuleExports) {
+    transformExportAssignment(expression->parent, expression, expression->asBinaryExpression()->right,
+                              true /*isExportEquals*/);
+  }
+  restoreDiagnosticContext(saved);
+  expression->forEachChild([this](ast::Node* child) {
+    visitCJSExportAssignments(child);
+    return false;
+  });
+  return false;
+}
+
+// Go visitNestedExpression, for the CommonJS export assignments; property assignments to functions (expandos) are
+// recorded unported before the walk.
+bool DeclarationTransformer::visitNestedExpressions(ast::Node* expression) {
+  bool canProduceDiagnostic = false;
+  SavedDiagnosticContext saved = setupDiagnosticContext(expression, canProduceDiagnostic);
+  switch (ast::getAssignmentDeclarationKind(expression)) {
+    case ast::JSDeclarationKind::ExportsProperty:
+      transformCommonJSExport(expression, ast::getElementOrPropertyAccessName(expression->asBinaryExpression()->left));
+      break;
+    case ast::JSDeclarationKind::ObjectDefinePropertyExports:
+      transformCommonJSExport(expression, expression->arguments()[1]);
+      break;
+    default:
+      break;
+  }
+  restoreDiagnosticContext(saved);
+  expression->forEachChild([this](ast::Node* child) {
+    visitNestedExpressions(child);
+    return false;
+  });
+  return false;
+}
+
+// Go transformCommonJSExportWorker. nameExpr is the property name as written; Go prefers an identifier for a string
+// that is identifier text (getNameExpressionPreferringIdentifier) and keeps other keywords as strings.
+void DeclarationTransformer::transformCommonJSExport(ast::Node* input, ast::Node* nameExpr) {
+  std::string nameText;
+  bool isIdentifierName = ast::isIdentifier(nameExpr);
+  if (isIdentifierName || ast::isStringLiteral(nameExpr) || ast::isNumericLiteral(nameExpr)) {
+    nameText = std::string(nameExpr->text());
+  }
+  if (!isIdentifierName && ast::isStringLiteralLike(nameExpr) &&
+      scanner::isIdentifierText(nameText, core::LanguageVariant::Standard)) {
+    ast::Kind keyword = scanner::stringToToken(nameText);
+    isIdentifierName = !ast::isKeyword(keyword) || keyword == ast::Kind::DefaultKeyword;
+  }
+  if (ast::isNumericLiteral(nameExpr)) {
+    nameText.clear();  // Go's string literal made from a number is neither an identifier nor a string literal name
+  }
+  if (!nameText.empty() && witnessedCjsExports_.contains(nameText)) {
+    return;  // Already emitted this export name
+  }
+  witnessedCjsExports_.insert(nameText);
+  // only transform cjs exports to shorthand at the top-level of a source file
+  if (ast::isBinaryExpression(input) && ast::isIdentifier(input->asBinaryExpression()->right) &&
+      ast::nodeSymbol(input) != nullptr && ast::nodeSymbol(input)->declarations().size() == 1 &&
+      ast::isExpressionStatement(input->parent) && ast::isSourceFile(input->parent->parent)) {
+    // export { name }: track the alias target so referenced declarations are included in the output
+    handleSymbolAccessibilityError(
+        resolver_->isEntityNameVisible(input->asBinaryExpression()->right, enclosingDeclaration_));
+    return;
+  }
+  if (ast::isBinaryExpression(input) &&
+      ast::isClassExpression(unwrapParenthesizedExpression(input->asBinaryExpression()->right))) {
+    resolver_->recordNotPorted("declarations:transformClassExpressionToDeclaration");
+    return;
+  }
+  auto defaultExportContext = [input](const printer::SymbolAccessibilityResult&) {
+    return std::optional<SymbolAccessibilityDiagnostic>(SymbolAccessibilityDiagnostic{
+        input, &diagnostics::Default_export_of_the_module_has_or_is_using_private_name_0, nullptr});
+  };
+  if (isIdentifierName && nameText != "default") {
+    if (ast::Node* referenced = resolver_->getReferencedValueDeclaration(nameExpr);
+        referenced == input || referenced == nullptr) {
+      fallbackStack_.push_back(input);
+      ensureType(input, false);
+      fallbackStack_.pop_back();
+      return;
+    }
+  }
+  // `default`, or a name that resolves elsewhere: const _exported: Type; export {_exported as "name"};
+  diagnosticContext_ = customDiagnosticContext(defaultExportContext);
+  fallbackStack_.push_back(input);
+  ensureType(input, false);
+  fallbackStack_.pop_back();
 }
 
 void DeclarationTransformer::transformAndReplaceLatePaintedStatements() {
@@ -553,6 +659,25 @@ bool DeclarationTransformer::transformConditionalTypeNode(ast::Node* input) {
 }
 
 bool DeclarationTransformer::transformVariableDeclaration(ast::Node* input) {
+  if (currentSourceFile_->commonJSModuleIndicator != nullptr && ast::isVariableDeclarationInitializedToRequire(input)) {
+    // A require becomes an import. Dynamic, nested and rest bindings are declared with their types.
+    auto isCjsRequireImportableBinding = [](ast::Node* elem) {
+      ast::Node* propertyName = elem->propertyName();
+      return ast::isIdentifier(elem->name()) && elem->asBindingElement()->dotDotDotToken == nullptr &&
+             (propertyName == nullptr || !ast::isDynamicName(propertyName));
+    };
+    if (!ast::isObjectBindingPattern(input->name()) ||
+        std::ranges::all_of(input->name()->elements(), isCjsRequireImportableBinding)) {
+      return true;
+    }
+    std::vector<ast::Node*> declared;
+    for (ast::Node* elem : input->name()->elements()) {
+      if (!isCjsRequireImportableBinding(elem)) {
+        declared.push_back(elem);
+      }
+    }
+    return recreateBindingElements(declared);
+  }
   if (ast::isBindingPattern(input->name())) {
     bool hasAnyBindingInitializers = false;
     std::function<bool(ast::Node*)> anyInitializer = [&](ast::Node* pattern) {
