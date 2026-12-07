@@ -681,6 +681,7 @@ compiler/checkSuperCallBeforeThisAccessing9.ts
 compiler/checkSwitchStatementIfCaseTypeIsString.ts
 compiler/checkTypePredicateForRedundantProperties.ts
 compiler/checkerInitializationCrash.ts
+compiler/checkingObjectDefinePropertyOnFunctionNonexistentPropertyNoCrash1.ts
 compiler/checkingObjectWithThisInNamePositionNoCrash.ts
 compiler/circularBaseConstraint.ts
 compiler/circularBaseTypesCheckOrder.ts checkorder=default
@@ -2318,6 +2319,7 @@ compiler/emptyThenWarning.ts
 compiler/emptyThenWithoutWarning.ts
 compiler/emptyTypeArgumentList.ts
 compiler/emptyTypeArgumentListWithNew.ts
+compiler/ensureNoCrashExportAssignmentDefineProperrtyPotentialMerge.ts
 compiler/enumAssignmentCompat.ts
 compiler/enumAssignmentCompat2.ts
 compiler/enumAssignmentCompat3.ts
@@ -7946,6 +7948,7 @@ conformance/catchClauseWithTypeAnnotation.ts
 conformance/chained.ts
 conformance/chained2.ts
 conformance/chainedPrototypeAssignment.ts
+conformance/checkExportsObjectAssignProperty.ts
 conformance/checkExportsObjectAssignPrototypeProperty.ts
 conformance/checkJsdocOnEndOfFile.ts
 conformance/checkJsdocOptionalParamOrder.ts
@@ -7997,6 +8000,8 @@ conformance/checkJsxIntersectionElementPropsType.tsx
 conformance/checkJsxNamespaceNamesQuestionableForms.tsx
 conformance/checkJsxSubtleSkipContextSensitiveBug.tsx
 conformance/checkJsxUnionSFXContextualTypeInferredCorrectly.tsx
+conformance/checkObjectDefineProperty.ts
+conformance/checkOtherObjectAssignProperty.ts
 conformance/checkSpecialPropertyAssignments.ts
 conformance/circular1.ts
 conformance/circular2.ts

@@ -2788,6 +2788,7 @@ class Checker {
   bool isInAmbientOrTypeNode(ast::Node* node);
   bool isVarConstLike(ast::Node* node);
   bool isConstantVariable(ast::Symbol* symbol);
+  bool isReadonlyAssignmentDeclaration(ast::Node* node);
   bool isReadonlySymbol(ast::Symbol* symbol);
   bool isAssignmentToReadonlyEntity(ast::Node* expr, ast::Symbol* symbol, AssignmentKind assignmentKind);
   bool isNullOrUndefined(ast::Node* node);

@@ -1148,6 +1148,28 @@ bool Checker::isConstantVariable(ast::Symbol* symbol) {
          core::hasFlag(declFlags, ast::NodeFlags::Constant);
 }
 
+// An Object.defineProperty declaration is readonly when its descriptor has a value and no `writable: true`, or
+// neither a value nor a setter.
+bool Checker::isReadonlyAssignmentDeclaration(ast::Node* node) {
+  if (!ast::isCallExpression(node)) {
+    return false;
+  }
+  Type* propertyDescriptorType = checkExpressionCached(node->arguments()[2]);
+  if (Type* valueType = getTypeOfPropertyOfType(propertyDescriptorType, "value"); valueType != nullptr) {
+    if (ast::Symbol* writableProp = getPropertyOfType(propertyDescriptorType, "writable"); writableProp != nullptr) {
+      Type* writableType = nullptr;
+      if (writableProp->valueDeclaration() != nullptr && ast::isPropertyAssignment(writableProp->valueDeclaration())) {
+        writableType = checkExpression(writableProp->valueDeclaration()->initializer());
+      } else {
+        writableType = getTypeOfSymbol(writableProp);
+      }
+      return core::hasFlag(writableType->flags, TypeFlags::BooleanLiteral) && !getBooleanLiteralValue(writableType);
+    }
+    return true;
+  }
+  return getTypeOfPropertyOfType(propertyDescriptorType, "set") == nullptr;
+}
+
 bool Checker::isReadonlySymbol(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Readonly)) {
     return true;
@@ -1171,13 +1193,8 @@ bool Checker::isReadonlySymbol(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::EnumMember)) {
     return true;
   }
-  for (ast::Node* decl : symbol->declarations()) {
-    if (ast::isCallExpression(decl)) {
-      recordNotPorted("isReadonlyAssignmentDeclaration");
-      return false;
-    }
-  }
-  return false;
+  return std::ranges::any_of(symbol->declarations(),
+                             [this](ast::Node* decl) { return isReadonlyAssignmentDeclaration(decl); });
 }
 
 bool Checker::isAssignmentToReadonlyEntity(ast::Node* expr, ast::Symbol* symbol, AssignmentKind assignmentKind) {

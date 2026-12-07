@@ -3359,5 +3359,26 @@ TEST(Checker, InstantiatesContextualThisTypesOfObjectLiterals) {
             }));
 }
 
+TEST(Checker, ReadsReadonlinessOfDefinePropertyDeclarations) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "const o = {};\n"
+                               "Object.defineProperty(o, \"a\", { value: 1 });\n"
+                               "Object.defineProperty(o, \"b\", { value: 1, writable: true });\n"
+                               "Object.defineProperty(o, \"c\", { get() { return 1; } });\n"
+                               "o.a = 2;\n"
+                               "o.b = 2;\n"
+                               "o.c = 2;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:2540:Cannot assign to 'a' because it is a read-only property.",
+                "/.src/a.js:2540:Cannot assign to 'c' because it is a read-only property.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
