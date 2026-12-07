@@ -940,10 +940,143 @@ bool Checker::checkGrammarVariableDeclarationList(ast::VariableDeclarationList* 
   }
 
   if (blockScopeFlags == ast::NodeFlags::AwaitUsing) {
-    recordNotPorted("checkGrammarAwaitOrAwaitUsing");
+    return checkGrammarAwaitOrAwaitUsing(declarationList);
   }
 
   return false;
+}
+
+// The module/target part of Go checkGrammarAwaitOrAwaitUsing and checkGrammarForInOrForOfStatement: a top-level
+// await needs a module kind that supports it and ES2017 or later. CommonJS files under the node module kinds get
+// their own error.
+void Checker::reportTopLevelAwaitModuleOrTarget(ast::SourceFile* sourceFile,
+                                                const std::function<core::TextRange()>& getSpan,
+                                                const diagnostics::Message& message, bool useNodeRange,
+                                                ast::Node* node) {
+  auto report = [&](const diagnostics::Message& m) {
+    if (useNodeRange) {
+      addDiagnostic(newDiagnosticForNode(node, m));
+    } else {
+      addDiagnostic(ast::newDiagnostic(sourceFile, getSpan(), m));
+    }
+  };
+  switch (moduleKind_) {
+    case core::ModuleKind::Node16:
+    case core::ModuleKind::Node18:
+    case core::ModuleKind::Node20:
+    case core::ModuleKind::NodeNext: {
+      ast::SourceFileMetaData meta = program_.getSourceFileMetaData(sourceFile->parseOptions.pathKey);
+      if (meta.impliedNodeFormat == core::ModuleKind::CommonJS) {
+        report(diagnostics::The_current_file_is_a_CommonJS_module_and_cannot_use_await_at_the_top_level);
+        return;
+      }
+      [[fallthrough]];
+    }
+    case core::ModuleKind::ES2022:
+    case core::ModuleKind::ESNext:
+    case core::ModuleKind::Preserve:
+    case core::ModuleKind::System:
+      if (languageVersion_ >= core::ScriptTarget::ES2017) {
+        return;
+      }
+      [[fallthrough]];
+    default:
+      report(message);
+  }
+}
+
+bool Checker::checkGrammarAwaitOrAwaitUsing(ast::Node* node) {
+  // Grammar checking
+  bool hasError = false;
+  ast::Node* container = getContainingFunctionOrClassStaticBlock(node);
+  if (container != nullptr && ast::isClassStaticBlockDeclaration(container)) {
+    // NOTE: We report this regardless as to whether there are parse diagnostics.
+    error(node, ast::isAwaitExpression(node)
+                    ? diagnostics::X_await_expression_cannot_be_used_inside_a_class_static_block
+                    : diagnostics::X_await_using_statements_cannot_be_used_inside_a_class_static_block);
+    hasError = true;
+  } else if (!core::hasFlag(node->flags, ast::NodeFlags::AwaitContext)) {
+    if (ast::isInTopLevelContext(node)) {
+      ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
+      if (!hasParseDiagnostics(sourceFile)) {
+        auto span = [&]() { return scanner::getRangeOfTokenAtPosition(sourceFile, node->pos()); };
+        if (!ast::isEffectiveExternalModule(sourceFile, compilerOptions_)) {
+          addDiagnostic(ast::newDiagnostic(
+              sourceFile, span(),
+              ast::isAwaitExpression(node)
+                  ? diagnostics::
+                        X_await_expressions_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module
+                  : diagnostics::
+                        X_await_using_statements_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module));
+          hasError = true;
+        }
+        ast::SourceFileMetaData meta = program_.getSourceFileMetaData(sourceFile->parseOptions.pathKey);
+        bool commonJS = (moduleKind_ == core::ModuleKind::Node16 || moduleKind_ == core::ModuleKind::Node18 ||
+                         moduleKind_ == core::ModuleKind::Node20 || moduleKind_ == core::ModuleKind::NodeNext) &&
+                        meta.impliedNodeFormat == core::ModuleKind::CommonJS;
+        bool supported = !commonJS &&
+                         (moduleKind_ == core::ModuleKind::Node16 || moduleKind_ == core::ModuleKind::Node18 ||
+                          moduleKind_ == core::ModuleKind::Node20 || moduleKind_ == core::ModuleKind::NodeNext ||
+                          moduleKind_ == core::ModuleKind::ES2022 || moduleKind_ == core::ModuleKind::ESNext ||
+                          moduleKind_ == core::ModuleKind::Preserve || moduleKind_ == core::ModuleKind::System) &&
+                         languageVersion_ >= core::ScriptTarget::ES2017;
+        if (commonJS) {
+          addDiagnostic(ast::newDiagnostic(
+              sourceFile, span(),
+              diagnostics::The_current_file_is_a_CommonJS_module_and_cannot_use_await_at_the_top_level));
+          hasError = true;
+        } else if (!supported) {
+          addDiagnostic(ast::newDiagnostic(
+              sourceFile, span(),
+              ast::isAwaitExpression(node)
+                  ? diagnostics::
+                        Top_level_await_expressions_are_only_allowed_when_the_module_option_is_set_to_es2022_esnext_system_node16_node18_node20_nodenext_or_preserve_and_the_target_option_is_set_to_es2017_or_higher
+                  : diagnostics::
+                        Top_level_await_using_statements_are_only_allowed_when_the_module_option_is_set_to_es2022_esnext_system_node16_node18_node20_nodenext_or_preserve_and_the_target_option_is_set_to_es2017_or_higher));
+          hasError = true;
+        }
+      }
+    } else {
+      // use of 'await' in non-async function
+      ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
+      if (!hasParseDiagnostics(sourceFile)) {
+        core::TextRange span = scanner::getRangeOfTokenAtPosition(sourceFile, node->pos());
+        ast::DiagnosticPtr diagnostic = ast::newDiagnostic(
+            sourceFile, span,
+            ast::isAwaitExpression(node)
+                ? diagnostics::
+                      X_await_expressions_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules
+                : diagnostics::
+                      X_await_using_statements_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules);
+        if (container != nullptr && container->kind != ast::Kind::Constructor &&
+            !ast::hasSyntacticModifier(container, ast::ModifierFlags::Async)) {
+          diagnostic->addRelatedInfo(
+              newDiagnosticForNode(container, diagnostics::Did_you_mean_to_mark_this_function_as_async));
+        }
+        addDiagnostic(std::move(diagnostic));
+        hasError = true;
+      }
+    }
+  }
+  if (ast::isAwaitExpression(node) && isInParameterInitializerBeforeContainingFunction(node)) {
+    // NOTE: We report this regardless as to whether there are parse diagnostics.
+    error(node, diagnostics::X_await_expressions_cannot_be_used_in_a_parameter_initializer);
+    hasError = true;
+  }
+  return hasError;
+}
+
+bool Checker::checkGrammarYieldExpression(ast::Node* node) {
+  bool hasError = false;
+  if (!core::hasFlag(node->flags, ast::NodeFlags::YieldContext)) {
+    grammarErrorOnFirstToken(node, diagnostics::A_yield_expression_is_only_allowed_in_a_generator_body);
+    hasError = true;
+  }
+  if (isInParameterInitializerBeforeContainingFunction(node)) {
+    error(node, diagnostics::X_yield_expressions_cannot_be_used_in_a_parameter_initializer);
+    hasError = true;
+  }
+  return hasError;
 }
 
 bool Checker::checkGrammarForDisallowedBlockScopedVariableStatement(ast::VariableStatement* node) {
@@ -1562,7 +1695,39 @@ bool Checker::checkGrammarForInOrForOfStatement(ast::ForInOrOfStatement* forInOr
   }
   if (asNode->kind == ast::Kind::ForOfStatement && forInOrOfStatement->awaitModifier != nullptr) {
     if (!core::hasFlag(asNode->flags, ast::NodeFlags::AwaitContext)) {
-      recordNotPorted("checkGrammarForInOrForOfStatement:await");
+      ast::SourceFile* sourceFile = ast::getSourceFileOfNode(asNode);
+      ast::Node* awaitModifier = forInOrOfStatement->awaitModifier;
+      if (ast::isInTopLevelContext(asNode)) {
+        if (!hasParseDiagnostics(sourceFile)) {
+          if (!ast::isEffectiveExternalModule(sourceFile, compilerOptions_)) {
+            addDiagnostic(newDiagnosticForNode(
+                awaitModifier,
+                diagnostics::
+                    X_for_await_loops_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module));
+          }
+          reportTopLevelAwaitModuleOrTarget(
+              sourceFile, [&]() { return awaitModifier->loc; },
+              diagnostics::
+                  Top_level_for_await_loops_are_only_allowed_when_the_module_option_is_set_to_es2022_esnext_system_node16_node18_node20_nodenext_or_preserve_and_the_target_option_is_set_to_es2017_or_higher,
+              true /*useNodeRange*/, awaitModifier);
+        }
+      } else {
+        // use of 'for-await-of' in non-async function
+        if (!hasParseDiagnostics(sourceFile)) {
+          ast::DiagnosticPtr diagnostic = newDiagnosticForNode(
+              awaitModifier,
+              diagnostics::X_for_await_loops_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules);
+          ast::Node* containingFunc = ast::getContainingFunction(asNode);
+          if (containingFunc != nullptr && containingFunc->kind != ast::Kind::Constructor) {
+            TSPP_ASSERT(!core::hasFlag(ast::getFunctionFlags(containingFunc), ast::FunctionFlags::Async),
+                        "Enclosing function should never be an async function.");
+            diagnostic->addRelatedInfo(
+                newDiagnosticForNode(containingFunc, diagnostics::Did_you_mean_to_mark_this_function_as_async));
+          }
+          addDiagnostic(std::move(diagnostic));
+          return true;
+        }
+      }
     }
   }
   if (ast::isForOfStatement(asNode) && !core::hasFlag(asNode->flags, ast::NodeFlags::AwaitContext) &&

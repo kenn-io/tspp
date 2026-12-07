@@ -1484,4 +1484,69 @@ bool isThisInitializedDeclaration(ast::Node* node) {
          node->initializer()->kind == ast::Kind::ThisKeyword;
 }
 
+bool expressionResultIsUnused(ast::Node* node) {
+  while (true) {
+    ast::Node* parent = node->parent;
+    // walk up parenthesized expressions, but keep a pointer to the top-most parenthesized expression
+    if (ast::isParenthesizedExpression(parent)) {
+      node = parent;
+      continue;
+    }
+    // result is unused in an expression statement, `void` expression, or the initializer or incrementer of a `for`
+    // loop
+    if (ast::isExpressionStatement(parent) || ast::isVoidExpression(parent) ||
+        (ast::isForStatement(parent) &&
+         (parent->initializer() == node || parent->asForStatement()->incrementor == node))) {
+      return true;
+    }
+    if (ast::isBinaryExpression(parent) && parent->asBinaryExpression()->operatorToken->kind == ast::Kind::CommaToken) {
+      // left side of comma is always unused
+      if (node == parent->asBinaryExpression()->left) {
+        return true;
+      }
+      // right side of comma is unused if parent is unused
+      node = parent;
+      continue;
+    }
+    return false;
+  }
+}
+
+bool forEachYieldExpression(ast::Node* body, const std::function<bool(ast::Node*)>& visitor) {
+  std::function<bool(ast::Node*)> traverse = [&](ast::Node* node) -> bool {
+    switch (node->kind) {
+      case ast::Kind::YieldExpression: {
+        if (visitor(node)) {
+          return true;
+        }
+        ast::Node* operand = node->expression();
+        if (operand == nullptr) {
+          return false;
+        }
+        return traverse(operand);
+      }
+      case ast::Kind::EnumDeclaration:
+      case ast::Kind::InterfaceDeclaration:
+      case ast::Kind::ModuleDeclaration:
+      case ast::Kind::TypeAliasDeclaration:
+        // These are not allowed inside a generator now, but eventually they may be allowed
+        // as local types. Regardless, skip them to avoid the work.
+        return false;
+      default:
+        if (ast::isFunctionLike(node)) {
+          if (node->name() != nullptr && ast::isComputedPropertyName(node->name())) {
+            // Note that we will not include methods/accessors of a class because they would require
+            // first descending into the class. This is by design.
+            return traverse(node->name()->expression());
+          }
+        } else if (!ast::isPartOfTypeNode(node)) {
+          // This is the general case, which should include mostly expressions and statements.
+          return node->forEachChild([&](ast::Node* child) { return traverse(child); });
+        }
+        return false;
+    }
+  };
+  return traverse(body);
+}
+
 }  // namespace tspp::checker

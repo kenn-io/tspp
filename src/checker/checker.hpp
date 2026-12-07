@@ -327,6 +327,8 @@ void mergeInferences(std::span<InferenceInfo*> target, std::span<InferenceInfo* 
 bool isLocalTypeAlias(ast::Symbol* symbol);
 bool isTypeAlias(const ast::Node* node);
 bool isUnaryTupleTypeNode(ast::Node* node);
+bool expressionResultIsUnused(ast::Node* node);
+bool forEachYieldExpression(ast::Node* body, const std::function<bool(ast::Node*)>& visitor);
 bool hasTypeParameterByName(std::span<Type* const> typeParameters, std::string_view name);
 std::string getUniqueTypeParameterName(std::span<Type* const> typeParameters, std::string_view baseName);
 CacheHashKey getConditionalTypeKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool forConstraint);
@@ -692,6 +694,9 @@ class Checker {
   Type* checkIteratedTypeOrElementType(IterationUse use, Type* inputType, Type* sentType, ast::Node* errorNode);
   Type* getIteratedTypeOrElementType(IterationUse use, Type* inputType, Type* sentType, ast::Node* errorNode,
                                      bool checkAssignability);
+  Type* getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind typeKind, Type* returnType,
+                                                      bool isAsyncGenerator);
+  IterationTypes getIterationTypesOfGeneratorFunctionReturnType(Type* t, bool isAsyncGenerator);
   Type* getIterationTypeOfIterable(IterationUse use, IterationTypeKind typeKind, Type* inputType, ast::Node* errorNode);
   IterationTypes getIterationTypesOfIterable(Type* t, IterationUse use, ast::Node* errorNode);
   IterationTypes getIterationTypesOfIterableWorker(Type* t, IterationUse use, ast::Node* errorNode);
@@ -723,7 +728,6 @@ class Checker {
                                                                              bool allowsStrings);
   ast::DiagnosticPtr errorAndMaybeSuggestAwait(ast::Node* location, bool maybeMissingAwait,
                                                const diagnostics::Message& message, std::vector<std::string> args);
-  bool hasAwaitedTypeOfPromise(Type* t);
   std::string getPropertyNameForKnownSymbolName(std::string_view symbolName);
   Type* includeUndefinedInIndexSignature(Type* t);
   bool checkGrammarClassLikeDeclaration(ast::Node* node);
@@ -978,6 +982,31 @@ class Checker {
   void checkExportsOnMergedDeclarations(ast::Node* node);
   void checkExpressionStatement(ast::Node* node);
   Type* getTypeOfExpression(ast::Node* node);
+  // Promises and awaited types.
+  Type* getPromisedTypeOfPromise(Type* t);
+  Type* getPromisedTypeOfPromiseEx(Type* t, ast::Node* errorNode, Type** thisTypeForErrorOut);
+  Type* getTypeOfFirstParameterOfSignature(Signature* signature);
+  Type* getTypeOfFirstParameterOfSignatureWithFallback(Signature* signature, Type* fallbackType);
+  Type* checkAwaitedType(Type* t, bool withAlias, ast::Node* errorNode, const diagnostics::Message* diagnosticMessage);
+  Type* getAwaitedType(Type* t);
+  Type* getAwaitedTypeEx(Type* t, ast::Node* errorNode, const diagnostics::Message* diagnosticMessage,
+                         const std::vector<std::string>& args);
+  Type* getAwaitedTypeNoAlias(Type* t);
+  Type* getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diagnostics::Message* diagnosticMessage,
+                                const std::vector<std::string>& args);
+  bool isAwaitedTypeInstantiation(Type* t);
+  bool isAwaitedTypeNeeded(Type* t);
+  Type* createAwaitedTypeIfNeeded(Type* t);
+  Type* tryCreateAwaitedType(Type* t);
+  Type* unwrapAwaitedType(Type* t);
+  bool isThenableType(Type* t);
+  Type* getAwaitedTypeOfPromise(Type* t);
+  Type* getAwaitedTypeOfPromiseEx(Type* t, ast::Node* errorNode, const diagnostics::Message* diagnosticMessage,
+                                  const std::vector<std::string>& args);
+  Type* createPromiseType(Type* promisedType);
+  Type* createPromiseLikeType(Type* promisedType);
+  Type* createPromiseReturnType(ast::Node* fn, Type* promisedType);
+  ast::Symbol* getGlobalPromiseConstructorSymbol();
   Type* getNarrowableTypeForReference(Type* t, ast::Node* reference, CheckMode checkMode);
   bool isConstraintPosition(Type* t, ast::Node* node);
   bool isGenericTypeWithUnionConstraint(Type* t);
@@ -1034,6 +1063,8 @@ class Checker {
   bool isSignatureApplicable(ast::Node* node, std::span<ast::Node* const> args, Signature* signature,
                              Relation* relation, CheckMode checkMode, bool reportErrors,
                              std::vector<ast::DiagnosticPtr>* diagnosticOutput);
+  void maybeAddMissingAwaitInfo(ast::Node* errorNode, Type* source, Type* target, Relation* relation, bool reportErrors,
+                                std::vector<ast::DiagnosticPtr>* diagnosticOutput);
   ast::Node* getThisArgumentOfCall(ast::Node* node);
   Type* getThisArgumentType(ast::Node* node);
   ast::Node* getEffectiveCheckNode(ast::Node* argument);
@@ -1558,6 +1589,8 @@ class Checker {
   Type* getAnnotatedAccessorType(ast::Node* accessor);
   ast::Node* getAnnotatedAccessorTypeNode(ast::Node* accessor);
   Type* getReturnTypeFromBody(ast::Node* fn, CheckMode checkMode);
+  std::pair<std::vector<Type*>, std::vector<Type*>> checkAndAggregateYieldOperandTypes(ast::Node* fn,
+                                                                                       CheckMode checkMode);
   std::pair<std::vector<Type*>, bool> checkAndAggregateReturnExpressionTypes(ast::Node* fn, CheckMode checkMode);
   bool functionHasImplicitReturn(ast::Node* fn);
   Type* unwrapReturnType(Type* returnType, ast::FunctionFlags functionFlags);
@@ -1596,6 +1629,7 @@ class Checker {
   bool typeResolutionHasProperty(const TypeResolution& r);
   Type* reportCircularityError(ast::Symbol* symbol);
   void reportErrorsFromWidening(ast::Node* declaration, Type* t, WideningKind wideningKind);
+  bool shouldReportErrorsFromWideningWithContextualSignature(ast::Node* declaration, WideningKind wideningKind);
 
   // checker_4.cpp (checker.go lines ~23700..33343: getTypeFromTypeNode, type ctors, literals, unions, TypeFacts)
   Type* getDeclaredTypeOfEnum(ast::Symbol* symbol);
@@ -1767,7 +1801,24 @@ class Checker {
   Type* getContextualTypeForObjectLiteralMethod(ast::Node* node, ContextFlags contextFlags);
   Type* getContextualTypeForObjectLiteralElement(ast::Node* element, ContextFlags contextFlags);
   Type* getWidenedLiteralLikeTypeForContextualType(Type* t, Type* contextualType);
-  Type* getWidenedLiteralLikeTypeForContextualReturnTypeIfNeeded(Type* t, Type* contextualType, bool isAsync);
+  Type* getWidenedLiteralLikeTypeForContextualReturnTypeIfNeeded(Type* t, Type* contextualSignatureReturnType,
+                                                                 bool isAsync);
+  Type* getWidenedLiteralLikeTypeForContextualIterationTypeIfNeeded(Type* t, Type* contextualSignatureReturnType,
+                                                                    IterationTypeKind kind, bool isAsyncGenerator);
+  Type* createGeneratorType(Type* yieldType, Type* returnType, Type* nextType, bool isAsyncGenerator);
+  const IterationTypesResolver& syncIterationTypesResolver();
+  const IterationTypesResolver& asyncIterationTypesResolver();
+  Type* getContextualIterationType(IterationTypeKind kind, ast::Node* functionDecl);
+  Type* getContextualReturnType(ast::Node* functionDecl, ContextFlags contextFlags);
+  bool checkGeneratorInstantiationAssignabilityToReturnType(Type* returnType, ast::FunctionFlags functionFlags,
+                                                            ast::Node* errorNode);
+  Type* getContextualTypeForYieldOperand(ast::Node* node, ContextFlags contextFlags);
+  Type* getContextualTypeForAwaitOperand(ast::Node* node, ContextFlags contextFlags);
+  Type* checkAwaitExpression(ast::Node* node);
+  void checkAsyncFunctionReturnType(ast::Node* node, ast::Node* returnTypeNode);
+  Type* checkSpreadExpression(ast::Node* node, CheckMode checkMode);
+  Type* checkYieldExpression(ast::Node* node);
+  Type* getYieldedTypeOfYieldExpression(ast::Node* node, Type* expressionType, Type* sentType, bool isAsync);
   bool isLiteralOfContextualType(Type* candidateType, Type* contextualType);
   bool isConstContext(ast::Node* node);
 
@@ -2088,6 +2139,10 @@ class Checker {
   bool checkGrammarTypeOnlyNamedImportsOrExports(ast::Node* namedBindings);
   bool checkGrammarImportAttributesType(ast::TypeLiteralNode* attributes);
   bool checkGrammarMappedType(ast::MappedTypeNode* node);
+  void reportTopLevelAwaitModuleOrTarget(ast::SourceFile* sourceFile, const std::function<core::TextRange()>& getSpan,
+                                         const diagnostics::Message& message, bool useNodeRange, ast::Node* node);
+  bool checkGrammarAwaitOrAwaitUsing(ast::Node* node);
+  bool checkGrammarYieldExpression(ast::Node* node);
   bool checkGrammarDecorator(ast::Decorator* decorator);
   bool checkGrammarModifiers(ast::Node* node);
   bool reportObviousModifierErrors(ast::Node* node);
@@ -2550,6 +2605,7 @@ class Checker {
   int32_t conditionalConstraintDepth_ = 0;
   ankerl::unordered_dense::map<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseMappedCache_;
   ankerl::unordered_dense::map<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseHomomorphicMappedCache_;
+  std::vector<Type*> awaitedTypeStack_;
   std::vector<Type*> reverseMappedSourceStack_;
   std::vector<Type*> reverseMappedTargetStack_;
   ExpandingFlags reverseExpandingFlags_ = ExpandingFlags::None;
@@ -2666,6 +2722,8 @@ class Checker {
   bool globalESSymbolConstructorSymbolResolved_ = false;
   ast::Symbol* globalPromiseConstructorSymbol_ = nullptr;
   bool globalPromiseConstructorSymbolResolved_ = false;
+  ast::Symbol* globalPromiseConstructorSymbolChecked_ = nullptr;
+  bool globalPromiseConstructorSymbolCheckedResolved_ = false;
   Type* globalESSymbolType_ = nullptr;
   Type* globalRegExpType_ = nullptr;
   Type* globalThisType_ = nullptr;

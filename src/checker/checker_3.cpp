@@ -6623,63 +6623,141 @@ Type* Checker::getReturnTypeFromBody(ast::Node* fn, CheckMode checkMode) {
   ast::FunctionFlags functionFlags = ast::getFunctionFlags(fn);
   bool isAsync = core::hasFlag(functionFlags, ast::FunctionFlags::Async);
   bool isGenerator = core::hasFlag(functionFlags, ast::FunctionFlags::Generator);
-  if (isAsync || isGenerator) {
-    recordNotPorted(isGenerator ? "getReturnTypeFromBody:generator" : "getReturnTypeFromBody:async");
-    return errorType_;
-  }
   Type* returnType = nullptr;
+  Type* yieldType = nullptr;
+  Type* nextType = nullptr;
+  Type* fallbackReturnType = voidType_;
   if (!ast::isBlock(body)) {
     returnType = checkExpressionCachedEx(body, checkMode & ~CheckMode::SkipGenericFunctions);
     if (isConstContext(body)) {
       returnType = getRegularTypeOfLiteralType(returnType);
     }
+    if (isAsync) {
+      // From within an async function you can return either a non-promise value or a promise. Any
+      // Promise/A+ compatible implementation will always assimilate any foreign promise, so the
+      // return type of the body should be unwrapped to its awaited type, which we will wrap in
+      // the native Promise<T> type later in this function.
+      returnType = unwrapAwaitedType(checkAwaitedType(
+          returnType, false /*withAlias*/, fn /*errorNode*/,
+          &diagnostics::
+              The_return_type_of_an_async_function_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member));
+    }
+  } else if (isGenerator) {
+    auto [returnTypes, isNeverReturning] = checkAndAggregateReturnExpressionTypes(fn, checkMode);
+    if (isNeverReturning) {
+      fallbackReturnType = neverType_;
+    } else if (!returnTypes.empty()) {
+      returnType = getUnionTypeEx(returnTypes, UnionReduction::Subtype, nullptr, nullptr);
+    }
+    auto [yieldTypes, nextTypes] = checkAndAggregateYieldOperandTypes(fn, checkMode);
+    if (!yieldTypes.empty()) {
+      yieldType = getUnionTypeEx(yieldTypes, UnionReduction::Subtype, nullptr, nullptr);
+    }
+    if (!nextTypes.empty()) {
+      nextType = getIntersectionType(nextTypes);
+    }
   } else {
     auto [types, isNeverReturning] = checkAndAggregateReturnExpressionTypes(fn, checkMode);
     if (isNeverReturning) {
+      // For an async function, the return type will not be never, but rather a Promise for never.
+      if (isAsync) {
+        return createPromiseReturnType(fn, neverType_);
+      }
+      // Normal function
       return neverType_;
     }
     if (types.empty()) {
-      Signature* contextualSig = getContextualSignatureForFunctionLikeDeclaration(fn);
-      Type* contextualReturnType = contextualSig != nullptr && contextualSig != getSignatureFromDeclaration(fn)
-                                       ? getReturnTypeOfSignature(contextualSig)
-                                       : nullptr;
-      bool wantsUndefined = false;
+      // For an async function, the return type will not be void/undefined, but rather a Promise for void/undefined.
+      Type* contextualReturnType = getContextualReturnType(fn, ContextFlags::None);
+      Type* emptyReturnType = voidType_;
       if (contextualReturnType != nullptr) {
         Type* unwrapped = unwrapReturnType(contextualReturnType, functionFlags);
-        if (unwrapped == nullptr) {
-          unwrapped = voidType_;
-        }
-        Type* slot = nullptr;
-        for (Type* u : unwrapped->distributed(slot)) {
-          if (core::hasFlag(u->flags, TypeFlags::Undefined)) {
-            wantsUndefined = true;
-            break;
-          }
+        if (someType(unwrapped != nullptr ? unwrapped : voidType_,
+                     [](Type* t) { return core::hasFlag(t->flags, TypeFlags::Undefined); })) {
+          emptyReturnType = undefinedType_;
         }
       }
-      return wantsUndefined ? undefinedType_ : voidType_;
+      if (isAsync) {
+        return createPromiseReturnType(fn, emptyReturnType);
+      }
+      // Normal function
+      return emptyReturnType;
     }
+    // Return a union of the return expression types.
     returnType = getUnionTypeEx(types, UnionReduction::Subtype, nullptr, nullptr);
   }
-  if (returnType != nullptr) {
-    reportErrorsFromWidening(fn, returnType, WideningKind::FunctionReturn);
-    if (isUnitType(returnType)) {
+  if (returnType != nullptr || yieldType != nullptr || nextType != nullptr) {
+    if (yieldType != nullptr) {
+      reportErrorsFromWidening(fn, yieldType, WideningKind::GeneratorYield);
+    }
+    if (returnType != nullptr) {
+      reportErrorsFromWidening(fn, returnType, WideningKind::FunctionReturn);
+    }
+    if (nextType != nullptr) {
+      reportErrorsFromWidening(fn, nextType, WideningKind::GeneratorNext);
+    }
+    if ((returnType != nullptr && isUnitType(returnType)) || (yieldType != nullptr && isUnitType(yieldType)) ||
+        (nextType != nullptr && isUnitType(nextType))) {
       Signature* contextualSignature = getContextualSignatureForFunctionLikeDeclaration(fn);
       Type* contextualType = nullptr;
-      if (contextualSignature == getSignatureFromDeclaration(fn)) {
-        contextualType = returnType;
-      } else if (contextualSignature != nullptr) {
-        contextualType = getReturnTypeOfSignature(contextualSignature);
+      if (contextualSignature == nullptr) {
+        // No contextual type
+      } else if (contextualSignature == getSignatureFromDeclaration(fn)) {
+        if (!isGenerator) {
+          contextualType = returnType;
+        }
+      } else {
+        contextualType =
+            instantiateContextualType(getReturnTypeOfSignature(contextualSignature), fn, ContextFlags::None);
       }
-      returnType = getWidenedLiteralLikeTypeForContextualReturnTypeIfNeeded(returnType, contextualType, false);
+      if (isGenerator) {
+        yieldType = getWidenedLiteralLikeTypeForContextualIterationTypeIfNeeded(yieldType, contextualType,
+                                                                                IterationTypeKind::Yield, isAsync);
+        returnType = getWidenedLiteralLikeTypeForContextualIterationTypeIfNeeded(returnType, contextualType,
+                                                                                 IterationTypeKind::Return, isAsync);
+        nextType = getWidenedLiteralLikeTypeForContextualIterationTypeIfNeeded(nextType, contextualType,
+                                                                               IterationTypeKind::Next, isAsync);
+      } else {
+        returnType = getWidenedLiteralLikeTypeForContextualReturnTypeIfNeeded(returnType, contextualType, isAsync);
+      }
     }
-    returnType = getWidenedType(returnType);
+    if (yieldType != nullptr) {
+      yieldType = getWidenedType(yieldType);
+    }
+    if (returnType != nullptr) {
+      returnType = getWidenedType(returnType);
+    }
+    if (nextType != nullptr) {
+      nextType = getWidenedType(nextType);
+    }
   }
-  return returnType != nullptr ? returnType : voidType_;
+  if (returnType == nullptr) {
+    returnType = fallbackReturnType;
+  }
+  if (isGenerator) {
+    if (yieldType == nullptr) {
+      yieldType = neverType_;
+    }
+    if (nextType == nullptr) {
+      nextType = getContextualIterationType(IterationTypeKind::Next, fn);
+      if (nextType == nullptr) {
+        nextType = unknownType_;
+      }
+    }
+    return createGeneratorType(yieldType, returnType, nextType, isAsync);
+  }
+  // From within an async function you can return either a non-promise value or a promise. Any
+  // Promise/A+ compatible implementation will always assimilate any foreign promise, so the
+  // return type of the body is awaited type of the body, wrapped in a native Promise<T> type.
+  if (isAsync) {
+    return createPromiseType(returnType);
+  }
+  return returnType;
 }
 
 std::pair<std::vector<Type*>, bool> Checker::checkAndAggregateReturnExpressionTypes(ast::Node* fn,
                                                                                     CheckMode checkMode) {
+  ast::FunctionFlags functionFlags = ast::getFunctionFlags(fn);
   std::vector<Type*> aggregatedTypes;
   bool hasReturnWithNoExpression = functionHasImplicitReturn(fn);
   bool hasReturnOfTypeNever = false;
@@ -6690,6 +6768,11 @@ std::pair<std::vector<Type*>, bool> Checker::checkAndAggregateReturnExpressionTy
       return false;
     }
     expr = ast::skipParentheses(expr);
+    // Bare calls to this same function don't contribute to inference
+    // and `return await` is also safe to unwrap here
+    if (core::hasFlag(functionFlags, ast::FunctionFlags::Async) && ast::isAwaitExpression(expr)) {
+      expr = ast::skipParentheses(expr->expression());
+    }
     ast::Symbol* fnSym = fn->declarationData() == nullptr ? nullptr : fn->declarationData()->symbol;
     if (ast::isCallExpression(expr) && ast::isIdentifier(expr->expression()) && fnSym != nullptr &&
         checkExpressionCached(expr->expression())->symbol == getMergedSymbol(fnSym)) {
@@ -6701,6 +6784,16 @@ std::pair<std::vector<Type*>, bool> Checker::checkAndAggregateReturnExpressionTy
       }
     }
     Type* t = checkExpressionCachedEx(expr, checkMode & ~CheckMode::SkipGenericFunctions);
+    if (core::hasFlag(functionFlags, ast::FunctionFlags::Async)) {
+      // From within an async function you can return either a non-promise value or a promise. Any
+      // Promise/A+ compatible implementation will always assimilate any foreign promise, so the
+      // return type of the body should be unwrapped to its awaited type, which should be wrapped in
+      // the native Promise<T> type by the caller.
+      t = unwrapAwaitedType(checkAwaitedType(
+          t, false /*withAlias*/, fn,
+          &diagnostics::
+              The_return_type_of_an_async_function_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member));
+    }
     if (core::hasFlag(t->flags, TypeFlags::Never)) {
       hasReturnOfTypeNever = true;
     }
@@ -6729,10 +6822,106 @@ bool Checker::functionHasImplicitReturn(ast::Node* fn) {
   return endFlowNode != nullptr && isReachableFlowNode(endFlowNode);
 }
 
-Type* Checker::unwrapReturnType(Type* returnType, ast::FunctionFlags functionFlags) {
-  if (core::hasFlag(functionFlags, ast::FunctionFlags::Generator | ast::FunctionFlags::Async)) {
-    recordNotPorted("unwrapReturnType:asyncOrGenerator");
+std::pair<std::vector<Type*>, std::vector<Type*>> Checker::checkAndAggregateYieldOperandTypes(ast::Node* fn,
+                                                                                              CheckMode checkMode) {
+  std::vector<Type*> yieldTypes;
+  std::vector<Type*> nextTypes;
+  bool isAsync = core::hasFlag(ast::getFunctionFlags(fn), ast::FunctionFlags::Async);
+  forEachYieldExpression(fn->body(), [&](ast::Node* yieldExpr) {
+    Type* yieldExprType = undefinedWideningType_;
+    if (yieldExpr->expression() != nullptr) {
+      yieldExprType = checkExpressionEx(yieldExpr->expression(), checkMode & ~CheckMode::SkipGenericFunctions);
+    }
+    if (yieldExpr->expression() != nullptr && isConstContext(yieldExpr->expression())) {
+      yieldExprType = getRegularTypeOfLiteralType(yieldExprType);
+    }
+    if (Type* yieldedType = getYieldedTypeOfYieldExpression(yieldExpr, yieldExprType, anyType_, isAsync);
+        yieldedType != nullptr && std::ranges::find(yieldTypes, yieldedType) == yieldTypes.end()) {
+      yieldTypes.push_back(yieldedType);
+    }
+    Type* nextType = nullptr;
+    if (yieldExpr->asYieldExpression()->asteriskToken != nullptr) {
+      IterationTypes iterationTypes = getIterationTypesOfIterable(
+          yieldExprType, isAsync ? IterationUse::AsyncYieldStar : IterationUse::YieldStar, yieldExpr->expression());
+      nextType = iterationTypes.nextType;
+    } else {
+      nextType = getContextualType(yieldExpr, ContextFlags::None);
+    }
+    if (nextType != nullptr && std::ranges::find(nextTypes, nextType) == nextTypes.end()) {
+      nextTypes.push_back(nextType);
+    }
+    return false;
+  });
+  return {std::move(yieldTypes), std::move(nextTypes)};
+}
+
+Type* Checker::createPromiseType(Type* promisedType) {
+  // creates a `Promise<T>` type where `T` is the promisedType argument
+  Type* globalPromiseType = getGlobalTypeCached("Promise", 1, true);
+  if (globalPromiseType != emptyGenericType_) {
+    // if the promised type is itself a promise, get the underlying type; otherwise, fallback to the promised type
+    // Unwrap an `Awaited<T>` to `T` to improve inference.
+    Type* awaited = getAwaitedTypeNoAlias(unwrapAwaitedType(promisedType));
+    Type* args[] = {awaited != nullptr ? awaited : unknownType_};
+    return createTypeReference(globalPromiseType, args);
+  }
+  return unknownType_;
+}
+
+Type* Checker::createPromiseLikeType(Type* promisedType) {
+  // creates a `PromiseLike<T>` type where `T` is the promisedType argument
+  Type* globalPromiseLikeType = getGlobalTypeCached("PromiseLike", 1, true);
+  if (globalPromiseLikeType != emptyGenericType_) {
+    // if the promised type is itself a promise, get the underlying type; otherwise, fallback to the promised type
+    // Unwrap an `Awaited<T>` to `T` to improve inference.
+    Type* awaited = getAwaitedTypeNoAlias(unwrapAwaitedType(promisedType));
+    Type* args[] = {awaited != nullptr ? awaited : unknownType_};
+    return createTypeReference(globalPromiseLikeType, args);
+  }
+  return unknownType_;
+}
+
+Type* Checker::createPromiseReturnType(ast::Node* fn, Type* promisedType) {
+  Type* promiseType = createPromiseType(promisedType);
+  if (promiseType == unknownType_) {
+    error(
+        fn,
+        ast::isImportCall(fn)
+            ? diagnostics::
+                  A_dynamic_import_call_returns_a_Promise_Make_sure_you_have_a_declaration_for_Promise_or_include_ES2015_in_your_lib_option
+            : diagnostics::
+                  An_async_function_or_method_must_return_a_Promise_Make_sure_you_have_a_declaration_for_Promise_or_include_ES2015_in_your_lib_option);
     return errorType_;
+  }
+  if (getGlobalPromiseConstructorSymbol() == nullptr) {
+    error(
+        fn,
+        ast::isImportCall(fn)
+            ? diagnostics::
+                  A_dynamic_import_call_in_ES5_requires_the_Promise_constructor_Make_sure_you_have_a_declaration_for_the_Promise_constructor_or_include_ES2015_in_your_lib_option
+            : diagnostics::
+                  An_async_function_or_method_in_ES5_requires_the_Promise_constructor_Make_sure_you_have_a_declaration_for_the_Promise_constructor_or_include_ES2015_in_your_lib_option);
+  }
+  return promiseType;
+}
+
+Type* Checker::unwrapReturnType(Type* returnType, ast::FunctionFlags functionFlags) {
+  bool isGenerator = core::hasFlag(functionFlags, ast::FunctionFlags::Generator);
+  bool isAsync = core::hasFlag(functionFlags, ast::FunctionFlags::Async);
+  if (isGenerator) {
+    Type* returnIterationType =
+        getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind::Return, returnType, isAsync);
+    if (returnIterationType == nullptr) {
+      return errorType_;
+    }
+    if (isAsync) {
+      return getAwaitedTypeNoAlias(unwrapAwaitedType(returnIterationType));
+    }
+    return returnIterationType;
+  }
+  if (isAsync) {
+    Type* awaited = getAwaitedTypeNoAlias(returnType);
+    return awaited != nullptr ? awaited : errorType_;
   }
   return returnType;
 }
@@ -8403,20 +8592,9 @@ Type* Checker::reportCircularityError(ast::Symbol* symbol) {
 
 void Checker::reportErrorsFromWidening(ast::Node* declaration, Type* t, WideningKind wideningKind) {
   if (noImplicitAny_ && core::hasFlag(t->objectFlags, ObjectFlags::ContainsWideningType)) {
-    bool shouldReport = wideningKind == WideningKind::Normal;
-    if (!shouldReport && ast::isFunctionLikeDeclaration(declaration)) {
-      Signature* signature = getContextualSignatureForFunctionLikeDeclaration(declaration);
-      if (signature == nullptr) {
-        shouldReport = true;
-      } else if (wideningKind == WideningKind::FunctionReturn) {
-        Type* returnType = getReturnTypeOfSignature(signature);
-        ast::FunctionFlags fnFlags = ast::getFunctionFlags(declaration);
-        if (core::hasFlag(fnFlags, ast::FunctionFlags::Generator | ast::FunctionFlags::Async)) {
-          recordNotPorted("shouldReportErrorsFromWideningWithContextualSignature:asyncOrGenerator");
-        }
-        shouldReport = getGenericObjectFlags(returnType) != ObjectFlags::None;
-      }
-    }
+    bool shouldReport = wideningKind == WideningKind::Normal ||
+                        (ast::isFunctionLikeDeclaration(declaration) &&
+                         shouldReportErrorsFromWideningWithContextualSignature(declaration, wideningKind));
     if (shouldReport) {
       std::function<bool(Type*)> reportInType = [&](Type* cur) -> bool {
         bool errorReported = false;
@@ -8460,6 +8638,40 @@ void Checker::reportErrorsFromWidening(ast::Node* declaration, Type* t, Widening
         reportImplicitAny(declaration, t, wideningKind);
       }
     }
+  }
+}
+
+bool Checker::shouldReportErrorsFromWideningWithContextualSignature(ast::Node* declaration, WideningKind wideningKind) {
+  Signature* signature = getContextualSignatureForFunctionLikeDeclaration(declaration);
+  if (signature == nullptr) {
+    return true;
+  }
+  Type* returnType = getReturnTypeOfSignature(signature);
+  ast::FunctionFlags flags = ast::getFunctionFlags(declaration);
+  bool isAsync = core::hasFlag(flags, ast::FunctionFlags::Async);
+  switch (wideningKind) {
+    case WideningKind::FunctionReturn:
+      if (core::hasFlag(flags, ast::FunctionFlags::Generator)) {
+        if (Type* t = getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind::Return, returnType, isAsync);
+            t != nullptr) {
+          returnType = t;
+        }
+      } else if (isAsync) {
+        if (Type* t = getAwaitedTypeNoAlias(returnType); t != nullptr) {
+          returnType = t;
+        }
+      }
+      return isGenericType(returnType);
+    case WideningKind::GeneratorYield: {
+      Type* yieldType = getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind::Yield, returnType, isAsync);
+      return yieldType != nullptr && isGenericType(yieldType);
+    }
+    case WideningKind::GeneratorNext: {
+      Type* nextType = getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind::Next, returnType, isAsync);
+      return nextType != nullptr && isGenericType(nextType);
+    }
+    default:
+      return false;
   }
 }
 

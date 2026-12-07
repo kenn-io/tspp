@@ -542,10 +542,29 @@ class CachedCompilerHost final : public compiler::CompilerHost {
   std::unique_ptr<compiler::CompilerHost> host_;
 };
 
-// getCheckerDiagnostics returns the semantic and global diagnostics of program, querying it in the given order.
-std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(compiler::Program& program, std::string_view order) {
+// getCheckerDiagnostics returns the semantic and global diagnostics of the program, querying the checker in the
+// given order. Under isolated, each file is checked in a program of its own, kept in compilation.
+std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compilation,
+                                                      const tsoptions::ParsedCommandLinePtr& config,
+                                                      std::string_view order) {
+  compiler::Program& program = *compilation.program;
   std::vector<ast::DiagnosticPtr> result;
-  if (order == "reverse") {
+  if (order == "isolated") {
+    for (ast::SourceFile* file : program.getSourceFiles()) {
+      if (program.skipTypeChecking(file, false)) {
+        continue;
+      }
+      std::unique_ptr<compiler::Program> isolated =
+          compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*compilation.host});
+      ast::SourceFile* isolatedFile = isolated->getSourceFileByPath(isolated->pathKeyForFileName(file->fileName()));
+      std::ranges::move(isolated->getSemanticDiagnostics(isolatedFile), std::back_inserter(result));
+      std::ranges::move(isolated->getGlobalDiagnostics(), std::back_inserter(result));
+      for (std::string_view fn : isolated->checkerUnportedFunctions()) {
+        compilation.unported.emplace_back(fn);
+      }
+      compilation.isolatedPrograms.push_back(std::move(isolated));
+    }
+  } else if (order == "reverse") {
     std::span<ast::SourceFile* const> files = program.getSourceFiles();
     for (auto it = files.rbegin(); it != files.rend(); ++it) {
       if (!program.skipTypeChecking(*it, false)) {
@@ -553,8 +572,7 @@ std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(compiler::Program& program
       }
     }
     std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
-  } else if (order.empty() || order == "default" || order == "isolated" || order == "typesfirst" ||
-             order == "editorfirst") {
+  } else if (order.empty() || order == "default" || order == "typesfirst" || order == "editorfirst") {
     result = program.getSemanticDiagnostics(nullptr);
     std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
   } else {
@@ -683,7 +701,7 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   std::vector<ast::DiagnosticPtr> diagnostics = result->program->getConfigFileParsingDiagnostics();
   std::ranges::move(result->program->getProgramDiagnostics(), std::back_inserter(diagnostics));
   std::ranges::move(result->program->getSyntacticDiagnostics(nullptr), std::back_inserter(diagnostics));
-  std::ranges::move(getCheckerDiagnostics(*result->program, result->harnessOptions.checkOrder),
+  std::ranges::move(getCheckerDiagnostics(*result, config, result->harnessOptions.checkOrder),
                     std::back_inserter(diagnostics));
   if (result->harnessOptions.captureSuggestions) {
     std::ranges::move(result->program->getSuggestionDiagnostics(nullptr), std::back_inserter(diagnostics));

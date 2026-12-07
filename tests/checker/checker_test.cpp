@@ -1735,5 +1735,56 @@ TEST(Checker, ChecksNoInferTypes) {
             }));
 }
 
+TEST(Checker, ChecksAsyncFunctionsAndGenerators) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "async function f(): Promise<number> { return \"s\"; }\n"
+                               "async function g() { const x = await f(); const y: string = x; return x; }\n"
+                               "const pg: Promise<string> = g();\n"
+                               "function* gen() { const r: string = yield 1; yield \"a\"; return true; }\n"
+                               "const n: number = gen();\n"
+                               "async function* ag() { yield 1; yield* [2, 3]; }\n"
+                               "const a: string = ag();\n"
+                               "async function h(p: Promise<string>, q: Promise<() => void>) {\n"
+                               "  p.length;\n"
+                               "  const s: number = await p;\n"
+                               "  q();\n"
+                               "  if (p) {}\n"
+                               "  for await (const c of [p]) { const k: number = c; }\n"
+                               "}\n"
+                               "function notAsync() { await 1; }\n"
+                               "function* typed(): Generator<number, string, boolean> {\n"
+                               "  const b: boolean = yield 1;\n"
+                               "  yield \"x\";\n"
+                               "  return 1;\n"
+                               "}\n"
+                               "declare function take(n: number): void;\n"
+                               "async function arg(p: Promise<number>) { take(p); }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+          "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2322:Type 'Promise<number>' is not assignable to type 'Promise<string>'.\n"
+          "  Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2322:Type 'Generator<\"a\" | 1, boolean, string>' is not assignable to type 'number'.",
+          "/.src/a.ts:2322:Type 'AsyncGenerator<number, void, unknown>' is not assignable to type 'string'.",
+          "/.src/a.ts:2339:Property 'length' does not exist on type 'Promise<string>'.",
+          "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+          "/.src/a.ts:2349:This expression is not callable.\n"
+          "  Type 'Promise<() => void>' has no call signatures.",
+          "/.src/a.ts:2801:This condition will always return true since this 'Promise<string>' is always defined.",
+          "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+          "/.src/a.ts:1308:'await' expressions are only allowed within async functions and at the top levels of "
+          "modules.",
+          "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+          "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2345:Argument of type 'Promise<number>' is not assignable to parameter of type 'number'.",
+      }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
