@@ -687,6 +687,7 @@ enum class CachedTypeKind : uint8_t {
   DefaultOnlyType,
   SyntheticType,
   EquivalentBaseType,
+  ArrayLiteralType,
 };
 
 struct CachedTypeKey {
@@ -1419,6 +1420,7 @@ class KeyBuilder {
   void writeType(const Type* t) { writeUint32(t->id); }
   void writeTypes(std::span<Type* const> types);
   void writeAlias(const TypeAlias* alias);
+  void writeNode(ast::Node* node);
   CacheHashKey hash() const;
 
  private:
@@ -1431,6 +1433,7 @@ class KeyBuilder {
 
 CacheHashKey getTypeListKey(std::span<Type* const> types);
 CacheHashKey getAliasKey(const TypeAlias* alias);
+CacheHashKey getTupleKey(std::span<TupleElementInfo const> elementInfos, bool readonly);
 CacheHashKey getUnionKey(std::span<Type* const> types, Type* origin, const TypeAlias* alias);
 CacheHashKey getTemplateTypeKey(std::span<std::string_view const> texts, std::span<Type* const> types);
 

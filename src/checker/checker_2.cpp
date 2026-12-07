@@ -797,8 +797,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::SuperKeyword:
       return checkSuperExpression(node);
     case ast::Kind::ArrayLiteralExpression:
-      recordNotPorted("checkArrayLiteral");
-      return anyArrayType_;
+      return checkArrayLiteral(node, checkMode);
     case ast::Kind::ObjectLiteralExpression:
       return checkObjectLiteral(node, checkMode);
     case ast::Kind::PropertyAccessExpression:
@@ -1064,6 +1063,103 @@ Type* Checker::checkRegularExpressionLiteral(ast::Node* node) {
     checkGrammarRegularExpressionLiteral(node->asRegularExpressionLiteral());
   }
   return globalRegExpType_;
+}
+
+Type* Checker::checkArrayLiteral(ast::Node* node, CheckMode checkMode) {
+  std::span<ast::Node* const> elements = node->elements();
+  std::vector<Type*> elementTypes(elements.size());
+  std::vector<TupleElementInfo> elementInfos(elements.size());
+  pushCachedContextualType(node);
+  bool inDestructuringPattern = ast::isAssignmentTarget(node);
+  bool inConstContext = isConstContext(node);
+  Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::None);
+  bool inTupleContext =
+      isSpreadIntoCallOrNew(node) || (contextualType != nullptr && someType(contextualType, [&](Type* t) {
+                                        if (isTupleLikeType(t)) {
+                                          return true;
+                                        }
+                                        if (isGenericMappedType(t)) {
+                                          recordNotPorted("getHomomorphicTypeVariable");
+                                        }
+                                        return false;
+                                      }));
+  bool hasOmittedExpression = false;
+  for (size_t i = 0; i < elements.size(); ++i) {
+    ast::Node* e = elements[i];
+    if (ast::isSpreadElement(e)) {
+      Type* spreadType = checkExpressionEx(e->expression(), checkMode);
+      if (isArrayLikeType(spreadType)) {
+        elementTypes[i] = spreadType;
+        elementInfos[i] = TupleElementInfo{ElementFlags::Variadic, nullptr};
+      } else if (inDestructuringPattern) {
+        recordNotPorted("getIteratedTypeOrElementType");
+        elementTypes[i] = unknownType_;
+        elementInfos[i] = TupleElementInfo{ElementFlags::Rest, nullptr};
+      } else {
+        recordNotPorted("checkIteratedTypeOrElementType");
+        elementTypes[i] = anyType_;
+        elementInfos[i] = TupleElementInfo{ElementFlags::Rest, nullptr};
+      }
+    } else if (exactOptionalPropertyTypes_ && ast::isOmittedExpression(e)) {
+      hasOmittedExpression = true;
+      elementTypes[i] = undefinedOrMissingType_;
+      elementInfos[i] = TupleElementInfo{ElementFlags::Optional, nullptr};
+    } else {
+      Type* t = checkExpressionForMutableLocation(e, checkMode);
+      elementTypes[i] = addOptionalityEx(t, true /*isProperty*/, hasOmittedExpression);
+      elementInfos[i] =
+          TupleElementInfo{hasOmittedExpression ? ElementFlags::Optional : ElementFlags::Required, nullptr};
+      if (inTupleContext && core::hasFlag(checkMode, CheckMode::Inferential) &&
+          !core::hasFlag(checkMode, CheckMode::SkipContextSensitive) && isContextSensitive(e)) {
+        InferenceContext* inferenceContext = getInferenceContext(node);
+        // In CheckMode.Inferential we should always have an inference context
+        addIntraExpressionInferenceSite(inferenceContext, e, t);
+      }
+    }
+  }
+  popContextualType();
+  if (inDestructuringPattern) {
+    return createTupleTypeEx(elementTypes, elementInfos, false);
+  }
+  if (core::hasFlag(checkMode, CheckMode::ForceTuple) || inConstContext || inTupleContext) {
+    bool readonly =
+        inConstContext &&
+        !(contextualType != nullptr && someType(contextualType, [this](Type* t) { return isMutableArrayLikeType(t); }));
+    return createArrayLiteralType(createTupleTypeEx(elementTypes, elementInfos, readonly));
+  }
+  Type* elementType = nullptr;
+  if (!elementTypes.empty()) {
+    for (size_t i = 0; i < elementTypes.size(); ++i) {
+      if (core::hasFlag(elementInfos[i].flags, ElementFlags::Variadic)) {
+        Type* indexed =
+            getIndexedAccessTypeOrUndefined(elementTypes[i], numberType_, AccessFlags::None, nullptr, nullptr);
+        elementTypes[i] = indexed != nullptr ? indexed : anyType_;
+      }
+    }
+    elementType = getUnionTypeEx(elementTypes, UnionReduction::Subtype, nullptr, nullptr);
+  } else {
+    elementType = strictNullChecks_ ? implicitNeverType_ : undefinedWideningType_;
+  }
+  return createArrayLiteralType(createArrayTypeEx(elementType, inConstContext));
+}
+
+Type* Checker::createArrayLiteralType(Type* t) {
+  if (!core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
+    return t;
+  }
+  CachedTypeKey key{CachedTypeKind::ArrayLiteralType, t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end()) {
+    return it->second;
+  }
+  Type* literalType = cloneTypeReference(t);
+  literalType->objectFlags |= ObjectFlags::ArrayLiteral | ObjectFlags::ContainsObjectOrArrayLiteral;
+  cachedTypes_[key] = literalType;
+  return literalType;
+}
+
+bool isSpreadIntoCallOrNew(ast::Node* node) {
+  ast::Node* parent = ast::walkUpParenthesizedExpressions(node->parent);
+  return ast::isSpreadElement(parent) && ast::isCallOrNewExpression(parent->parent);
 }
 
 Type* Checker::checkQualifiedName(ast::Node* node, CheckMode checkMode) {

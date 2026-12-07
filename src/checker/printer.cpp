@@ -914,7 +914,7 @@ struct TypePrinter {
       out.append(formatType(c->getTypeOfSymbol(sig->thisParameter()), false /*inTypeAlias*/).text);
       first = false;
     }
-    for (ast::Symbol* param : sig->parameters) {
+    for (ast::Symbol* param : c->getExpandedParameters(sig)) {
       if (!first) {
         out.append(", ");
       }
@@ -1254,8 +1254,54 @@ struct TypePrinter {
         return {std::move(arr), PrintedKind::Atomic};
       }
       if (isTupleType(ty)) {
-        c->recordNotPorted("typeToString.tuple");
-        return {"?", PrintedKind::Atomic};
+        // Go arrayOrTupleTypeToNode.
+        TupleType* target = ty->target()->asTupleType();
+        auto typeArguments = c->getTypeArguments(ty);
+        size_t arity = static_cast<size_t>(c->getTypeReferenceArity(ty));
+        std::string text = "[";
+        for (size_t k = 0; k < arity && k < typeArguments.size(); ++k) {
+          ElementFlags elementFlags = target->elementInfos[k].flags;
+          Type* arg = c->removeMissingType(typeArguments[k], core::hasFlag(elementFlags, ElementFlags::Optional));
+          PrintedType element = formatType(arg, false /*inTypeAlias*/);
+          if (core::hasFlag(elementFlags, ElementFlags::Rest) ||
+              (target->elementInfos[k].labeledDeclaration == nullptr &&
+               core::hasFlag(elementFlags, ElementFlags::Optional))) {
+            // Array element types and optional types are postfix operands.
+            if (element.kind != PrintedKind::Atomic) {
+              element.text = "(" + element.text + ")";
+            }
+            if (core::hasFlag(elementFlags, ElementFlags::Rest)) {
+              element.text += "[]";
+            }
+          }
+          if (k > 0) {
+            text.append(", ");
+          }
+          if (ast::Node* labeled = target->elementInfos[k].labeledDeclaration; labeled != nullptr) {
+            if (core::hasFlag(elementFlags, ElementFlags::Variable)) {
+              text.append("...");
+            }
+            text.append(c->getTupleElementLabel(target->elementInfos[k], nullptr, static_cast<int32_t>(k)));
+            if (core::hasFlag(elementFlags, ElementFlags::Optional)) {
+              text.push_back('?');
+            }
+            text.append(": ");
+            text.append(element.text);
+          } else if (core::hasFlag(elementFlags, ElementFlags::Variable)) {
+            text.append("...");
+            text.append(element.text);
+          } else if (core::hasFlag(elementFlags, ElementFlags::Optional)) {
+            text.append(element.text);
+            text.push_back('?');
+          } else {
+            text.append(element.text);
+          }
+        }
+        text.push_back(']');
+        if (target->readonly) {
+          return {"readonly " + text, PrintedKind::TypeOperator};
+        }
+        return {std::move(text), PrintedKind::Atomic};
       }
       // Go typeReferenceToTypeNode. A reference's `this` type argument is never printed.
       if (ty->symbol != nullptr) {
@@ -1374,6 +1420,69 @@ struct TypePrinter {
     return {ty->symbol != nullptr ? std::string(ty->symbol->name()) : "?", PrintedKind::Atomic};
   }
 };
+
+// Go getExpandedParameters with skipUnionExpanding: a rest parameter of a tuple type prints as one parameter per
+// tuple element.
+std::vector<ast::Symbol*> Checker::getExpandedParameters(Signature* sig) {
+  std::vector<ast::Symbol*> result(sig->parameters.begin(), sig->parameters.end());
+  if (!signatureHasRestParameter(sig)) {
+    return result;
+  }
+  size_t restIndex = sig->parameters.size() - 1;
+  ast::Symbol* restSymbol = sig->parameters[restIndex];
+  Type* restType = getTypeOfSymbol(restSymbol);
+  if (!isTupleType(restType)) {
+    return result;
+  }
+  std::span<TupleElementInfo const> elementInfos = restType->target()->asTupleType()->elementInfos;
+  std::vector<std::string> names;
+  names.reserve(elementInfos.size());
+  for (size_t i = 0; i < elementInfos.size(); ++i) {
+    names.push_back(getTupleElementLabel(elementInfos[i], restSymbol, static_cast<int32_t>(i)));
+  }
+  if (!names.empty()) {
+    std::vector<size_t> duplicates;
+    ankerl::unordered_dense::set<std::string> uniqueNames;
+    for (size_t i = 0; i < names.size(); ++i) {
+      if (!uniqueNames.insert(names[i]).second) {
+        duplicates.push_back(i);
+      }
+    }
+    ankerl::unordered_dense::map<std::string, int> counters;
+    for (size_t i : duplicates) {
+      auto it = counters.find(names[i]);
+      int counter = it == counters.end() ? 1 : it->second;
+      std::string name;
+      for (;;) {
+        name = names[i] + "_" + std::to_string(counter);
+        if (uniqueNames.contains(name)) {
+          counter++;
+          continue;
+        }
+        uniqueNames.insert(name);
+        break;
+      }
+      names[i] = name;
+      counters[names[i]] = counter + 1;
+    }
+  }
+  std::span<Type* const> elementTypes = getTypeArguments(restType);
+  result.resize(restIndex);
+  for (size_t i = 0; i < elementTypes.size(); ++i) {
+    ElementFlags flags = elementInfos[i].flags;
+    ast::CheckFlags checkFlags = ast::CheckFlags::None;
+    if (core::hasFlag(flags, ElementFlags::Variable)) {
+      checkFlags = ast::CheckFlags::RestParameter;
+    } else if (core::hasFlag(flags, ElementFlags::Optional)) {
+      checkFlags = ast::CheckFlags::OptionalParameter;
+    }
+    ast::Symbol* symbol = newSymbolEx(ast::SymbolFlags::FunctionScopedVariable, names[i], checkFlags);
+    valueSymbolLinks_.get(symbol)->resolvedType =
+        core::hasFlag(flags, ElementFlags::Rest) ? createArrayType(elementTypes[i]) : elementTypes[i];
+    result.push_back(symbol);
+  }
+  return result;
+}
 
 std::string Checker::typeToString(Type* t, ast::Node* enclosingDeclaration) {
   return typeToStringEx(t, enclosingDeclaration,

@@ -9,6 +9,7 @@
 #include "checker/checker.hpp"
 #include "core/core.hpp"
 #include "diagnostics/messages.gen.hpp"
+#include "jsnum/string.hpp"
 
 namespace tspp::checker {
 
@@ -1356,18 +1357,68 @@ ast::ModifierFlags Checker::getTypeParameterModifiers(Type* tp) {
   return flags & (ast::ModifierFlags::In | ast::ModifierFlags::Out | ast::ModifierFlags::Const);
 }
 
-Type* Checker::getRestTypeAtPosition(Signature* source, int32_t pos, bool /*readonly*/) {
+Type* Checker::getRestTypeAtPosition(Signature* source, int32_t pos, bool readonly) {
   int32_t parameterCount = getParameterCount(source);
+  int32_t minArgumentCount = getMinArgumentCount(source);
   Type* restType = getEffectiveRestType(source);
   if (restType != nullptr && pos >= parameterCount - 1) {
     if (pos == parameterCount - 1) {
       return restType;
     }
-    recordNotPorted("getRestTypeAtPosition:indexedAccess");
-    return anyArrayType_;
+    return createArrayType(getIndexedAccessType(restType, numberType_));
   }
-  recordNotPorted("getRestTypeAtPosition:tuple");
-  return anyArrayType_;
+  int32_t length = parameterCount - pos;
+  if (length <= 0) {
+    return createTupleTypeEx({}, {}, readonly);
+  }
+  std::vector<Type*> types(static_cast<size_t>(length));
+  std::vector<TupleElementInfo> infos(static_cast<size_t>(length));
+  for (int32_t i = 0; i < length; ++i) {
+    ElementFlags flags = ElementFlags::None;
+    if (restType == nullptr || i < length - 1) {
+      types[static_cast<size_t>(i)] = getTypeAtPosition(source, i + pos);
+      flags = i + pos < minArgumentCount ? ElementFlags::Required : ElementFlags::Optional;
+    } else {
+      types[static_cast<size_t>(i)] = restType;
+      flags = ElementFlags::Variadic;
+    }
+    infos[static_cast<size_t>(i)] = TupleElementInfo{flags, getNameableDeclarationAtPosition(source, i + pos)};
+  }
+  return createTupleTypeEx(types, infos, readonly);
+}
+
+ast::Node* Checker::getNameableDeclarationAtPosition(Signature* signature, int32_t pos) {
+  int32_t paramCount =
+      static_cast<int32_t>(signature->parameters.size()) - (signatureHasRestParameter(signature) ? 1 : 0);
+  if (pos < paramCount) {
+    ast::Node* decl = signature->parameters[static_cast<size_t>(pos)]->valueDeclaration();
+    if (decl != nullptr && isValidDeclarationForTupleLabel(decl)) {
+      return decl;
+    }
+    return nullptr;
+  }
+  if (signatureHasRestParameter(signature)) {
+    ast::Symbol* restParameter = signature->parameters[static_cast<size_t>(paramCount)];
+    Type* restType = getTypeOfSymbol(restParameter);
+    if (isTupleType(restType)) {
+      std::span<TupleElementInfo const> elementInfos = restType->target()->asTupleType()->elementInfos;
+      size_t index = static_cast<size_t>(pos - paramCount);
+      if (index < elementInfos.size()) {
+        return elementInfos[index].labeledDeclaration;
+      }
+      return nullptr;
+    }
+    if (restParameter->valueDeclaration() != nullptr &&
+        isValidDeclarationForTupleLabel(restParameter->valueDeclaration())) {
+      return restParameter->valueDeclaration();
+    }
+  }
+  return nullptr;
+}
+
+bool Checker::isValidDeclarationForTupleLabel(ast::Node* d) {
+  return ast::isNamedTupleMember(d) ||
+         (ast::isParameterDeclaration(d) && d->name() != nullptr && ast::isIdentifier(d->name()));
 }
 
 Type* Checker::getNonArrayRestType(Signature* signature) {
@@ -1387,7 +1438,34 @@ Type* Checker::getEffectiveRestType(Signature* signature) {
       }
       return restType;
     }
-    recordNotPorted("getEffectiveRestType:tuple");
+    if (core::hasFlag(restType->target()->asTupleType()->combinedFlags, ElementFlags::Variable)) {
+      return sliceTupleType(restType, restType->target()->asTupleType()->fixedLength, 0);
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::sliceTupleType(Type* t, int32_t index, int32_t endSkipCount) {
+  TupleType* target = t->target()->asTupleType();
+  int32_t endIndex = getTypeReferenceArity(t) - std::max(endSkipCount, 0);
+  if (index > target->fixedLength) {
+    if (Type* restArrayType = getRestArrayTypeOfTupleType(t); restArrayType != nullptr) {
+      return restArrayType;
+    }
+    return createTupleType({});
+  }
+  if (index >= endIndex) {
+    return createTupleType({});
+  }
+  auto begin = static_cast<size_t>(index);
+  auto count = static_cast<size_t>(endIndex - index);
+  return createTupleTypeEx(getTypeArguments(t).subspan(begin, count), target->elementInfos.subspan(begin, count),
+                           false /*readonly*/);
+}
+
+Type* Checker::getRestArrayTypeOfTupleType(Type* t) {
+  if (Type* restType = getRestTypeOfTupleType(t); restType != nullptr) {
+    return createArrayType(restType);
   }
   return nullptr;
 }
@@ -1579,7 +1657,8 @@ int32_t Checker::getParameterCount(Signature* signature) {
   if (signatureHasRestParameter(signature)) {
     Type* restType = getTypeOfSymbol(signature->parameters.back());
     if (isTupleType(restType)) {
-      recordNotPorted("getParameterCount.tuple");
+      TupleType* tuple = restType->target()->asTupleType();
+      return length + tuple->fixedLength - (core::hasFlag(tuple->combinedFlags, ElementFlags::Variable) ? 0 : 1);
     }
   }
   return length;
@@ -1597,7 +1676,16 @@ int32_t Checker::getMinArgumentCountEx(Signature* signature, MinArgumentCountFla
     if (signatureHasRestParameter(signature)) {
       Type* restType = getTypeOfSymbol(signature->parameters.back());
       if (isTupleType(restType)) {
-        recordNotPorted("getMinArgumentCountEx.tuple");
+        TupleType* tuple = restType->target()->asTupleType();
+        auto it = std::ranges::find_if(tuple->elementInfos, [](const TupleElementInfo& info) {
+          return !core::hasFlag(info.flags, ElementFlags::Required);
+        });
+        int32_t requiredCount = it == tuple->elementInfos.end()
+                                    ? tuple->fixedLength
+                                    : static_cast<int32_t>(it - tuple->elementInfos.begin());
+        if (requiredCount > 0) {
+          minArgumentCount = static_cast<int32_t>(signature->parameters.size()) - 1 + requiredCount;
+        }
       }
     }
     if (minArgumentCount == -1) {
@@ -1624,10 +1712,8 @@ int32_t Checker::getMinArgumentCountEx(Signature* signature, MinArgumentCountFla
 bool Checker::hasEffectiveRestParameter(Signature* signature) {
   if (signatureHasRestParameter(signature)) {
     Type* restType = getTypeOfSymbol(signature->parameters.back());
-    if (isTupleType(restType)) {
-      recordNotPorted("hasEffectiveRestParameter.tuple");
-    }
-    return true;
+    return !isTupleType(restType) ||
+           core::hasFlag(restType->target()->asTupleType()->combinedFlags, ElementFlags::Variable);
   }
   return false;
 }
@@ -1644,19 +1730,16 @@ Type* Checker::tryGetTypeAtPosition(Signature* signature, int32_t pos) {
     return getTypeOfParameter(signature->parameters[static_cast<size_t>(pos)]);
   }
   if (signatureHasRestParameter(signature)) {
+    // We want to return the value undefined for an out of bounds parameter position,
+    // so we need to check bounds here before calling getIndexedAccessType (which
+    // otherwise would return the type 'undefined').
     Type* restType = getTypeOfSymbol(signature->parameters[static_cast<size_t>(paramCount)]);
-    if (isTupleType(restType)) {
-      recordNotPorted("tryGetTypeAtPosition.tuple");
-      return anyType_;
-    }
-    if (isArrayType(restType)) {
-      auto args = getTypeArguments(restType);
-      return !args.empty() ? args[0] : anyType_;
-    }
     int32_t index = pos - paramCount;
-    Type* res = getIndexedAccessTypeOrUndefined(
-        restType, getNumberLiteralType(jsnum::Number(static_cast<double>(index))), AccessFlags::None, nullptr, nullptr);
-    return res != nullptr ? res : errorType_;
+    if (!isTupleType(restType) ||
+        core::hasFlag(restType->target()->asTupleType()->combinedFlags, ElementFlags::Variable) ||
+        index < restType->target()->asTupleType()->fixedLength) {
+      return getIndexedAccessType(restType, getNumberLiteralType(jsnum::Number(static_cast<double>(index))));
+    }
   }
   return nullptr;
 }
@@ -1685,9 +1768,85 @@ std::string Checker::getParameterNameAtPosition(Signature* signature, int32_t po
   ast::Symbol* restParameter = signature->parameters[static_cast<size_t>(paramCount)];
   Type* restType = getTypeOfSymbol(restParameter);
   if (isTupleType(restType)) {
-    recordNotPorted("getParameterNameAtPosition.tuple");
+    int32_t index = pos - paramCount;
+    return getTupleElementLabel(restType->target()->asTupleType()->elementInfos[static_cast<size_t>(index)],
+                                restParameter, index);
   }
   return std::string(restParameter->name());
+}
+
+std::string Checker::getTupleElementLabel(const TupleElementInfo& elementInfo, ast::Symbol* restSymbol, int32_t index) {
+  if (elementInfo.labeledDeclaration != nullptr) {
+    return std::string(elementInfo.labeledDeclaration->name()->text());
+  }
+  if (restSymbol != nullptr && restSymbol->valueDeclaration() != nullptr &&
+      ast::isParameterDeclaration(restSymbol->valueDeclaration())) {
+    return getTupleElementLabelFromBindingElement(restSymbol->valueDeclaration(), index, elementInfo.flags);
+  }
+  std::string rootName = restSymbol != nullptr ? std::string(restSymbol->name()) : "arg";
+  return rootName + "_" + std::to_string(index);
+}
+
+std::string Checker::getTupleElementLabelFromBindingElement(ast::Node* node, int32_t index, ElementFlags elementFlags) {
+  if (node->name() != nullptr) {
+    switch (node->name()->kind) {
+      case ast::Kind::Identifier: {
+        std::string name(node->name()->text());
+        if (hasDotDotDotToken(node)) {
+          // given
+          //   (...[x, y, ...z]: [number, number, ...number[]]) => ...
+          // this produces
+          //   (x: number, y: number, ...z: number[]) => ...
+          // which preserves rest elements of 'z'
+
+          // given
+          //   (...[x, y, ...z]: [number, number, ...[...number[], number]]) => ...
+          // this produces
+          //   (x: number, y: number, ...z: number[], z_1: number) => ...
+          // which preserves rest elements of z but gives distinct numbers to fixed elements of 'z'
+          if (core::hasFlag(elementFlags, ElementFlags::Variable)) {
+            return name;
+          }
+          return name + "_" + std::to_string(index);
+        }
+        // given
+        //   (...[x]: [number]) => ...
+        // this produces
+        //   (x: number) => ...
+        // which preserves fixed elements of 'x'
+
+        // given
+        //   (...[x]: ...number[]) => ...
+        // this produces
+        //   (x_0: number) => ...
+        // which which numbers fixed elements of 'x' whose tuple element type is variable
+        if (core::hasFlag(elementFlags, ElementFlags::Fixed)) {
+          return name;
+        }
+        return name + "_n";
+      }
+      case ast::Kind::ArrayBindingPattern:
+        if (hasDotDotDotToken(node)) {
+          std::span<ast::Node* const> elements = node->name()->elements();
+          ast::Node* lastElement = elements.empty() ? nullptr : elements.back();
+          bool lastElementIsBindingElementRest =
+              lastElement != nullptr && ast::isBindingElement(lastElement) && hasDotDotDotToken(lastElement);
+          int32_t elementCount = static_cast<int32_t>(elements.size()) - (lastElementIsBindingElementRest ? 1 : 0);
+          if (index < elementCount) {
+            ast::Node* element = elements[static_cast<size_t>(index)];
+            if (ast::isBindingElement(element)) {
+              return getTupleElementLabelFromBindingElement(element, index, elementFlags);
+            }
+          } else if (lastElementIsBindingElementRest) {
+            return getTupleElementLabelFromBindingElement(lastElement, index - elementCount, elementFlags);
+          }
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  return "arg_" + std::to_string(index);
 }
 
 bool Checker::isResolvingReturnTypeOfSignature(Signature* signature) {
@@ -2590,10 +2749,25 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       return varianceResult;
     }
   }
-  // Mapped types and tuples (including single-element generic tuples) are not ported.
+  // For a generic type T and a type U that is assignable to T, [...U] is assignable to T, U is assignable to readonly
+  // [...T], and U is assignable to [...T] when U is constrained to a mutable array or tuple type.
+  if (isSingleElementGenericTupleType(source) && !source->target()->asTupleType()->readonly) {
+    result = isRelatedTo(c_->getTypeArguments(source)[0], target, RecursionFlags::Source, false /*reportErrors*/);
+    if (result != Ternary::False) {
+      return result;
+    }
+  }
+  if (isSingleElementGenericTupleType(target) &&
+      (target->target()->asTupleType()->readonly || c_->isMutableArrayOrTuple(c_->getBaseConstraintOrType(source)))) {
+    result = isRelatedTo(source, c_->getTypeArguments(target)[0], RecursionFlags::Target, false /*reportErrors*/);
+    if (result != Ternary::False) {
+      return result;
+    }
+  }
+  // Mapped types are not ported.
   if (core::hasFlag(target->objectFlags, ObjectFlags::Mapped) ||
-      core::hasFlag(source->objectFlags, ObjectFlags::Mapped) || isTupleType(source) || isTupleType(target)) {
-    c_->recordNotPorted("structuredTypeRelatedTo.mappedOrTuple");
+      core::hasFlag(source->objectFlags, ObjectFlags::Mapped)) {
+    c_->recordNotPorted("structuredTypeRelatedTo.mapped");
     return Ternary::False;
   }
   if (core::hasFlag(target->flags, TypeFlags::TypeParameter)) {
@@ -2671,8 +2845,9 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       if (ok) {
         return varianceResult;
       }
-    } else if (c_->isArrayType(target) && c_->isReadonlyArrayType(target) &&
-               everyType(source, [this](Type* t) { return c_->isArrayOrTupleType(t); })) {
+    } else if (c_->isArrayType(target) && ((c_->isReadonlyArrayType(target) &&
+                                            everyType(source, [this](Type* t) { return c_->isArrayOrTupleType(t); })) ||
+                                           everyType(source, [](Type* t) { return isMutableTupleType(t); }))) {
       if (relation_ != &c_->identityRelation_) {
         return isRelatedTo(c_->getIndexTypeOfTypeEx(source, c_->numberType_, c_->anyType_),
                            c_->getIndexTypeOfTypeEx(target, c_->numberType_, c_->anyType_), RecursionFlags::Both,
@@ -2681,6 +2856,10 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       // By flags alone, we know that the `target` is a readonly array while the source is a normal array or tuple
       // or `target` is an array and source is a tuple - in both cases the types cannot be identical, by construction
       return Ternary::False;
+    } else if (isGenericTupleType(source) && isTupleType(target) && !isGenericTupleType(target)) {
+      if (Type* constraint = c_->getBaseConstraintOrType(source); constraint != source) {
+        return isRelatedTo(constraint, target, RecursionFlags::Source, reportErrors);
+      }
     } else if ((relation_ == &c_->subtypeRelation_ || relation_ == &c_->strictSubtypeRelation_) &&
                c_->isEmptyObjectType(target) && core::hasFlag(target->objectFlags, ObjectFlags::FreshLiteral) &&
                !c_->isEmptyObjectType(source)) {
@@ -2864,13 +3043,133 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
   if (relation_ == &c_->identityRelation_) {
     return propertiesIdenticalTo(source, target);
   }
-  if (isTupleType(target)) {
-    c_->recordNotPorted("propertiesRelatedTo.tuple");
-    return Ternary::False;
-  }
   Ternary result = Ternary::True;
+  if (isTupleType(target)) {
+    if (c_->isArrayOrTupleType(source)) {
+      TupleType* targetTuple = target->target()->asTupleType();
+      TupleType* sourceTuple = isTupleType(source) ? source->target()->asTupleType() : nullptr;
+      if (!targetTuple->readonly &&
+          (c_->isReadonlyArrayType(source) || (sourceTuple != nullptr && sourceTuple->readonly))) {
+        return Ternary::False;
+      }
+      int32_t sourceArity = c_->getTypeReferenceArity(source);
+      int32_t targetArity = c_->getTypeReferenceArity(target);
+      bool sourceRest = sourceTuple != nullptr ? core::hasFlag(sourceTuple->combinedFlags, ElementFlags::Rest) : true;
+      bool targetHasRestElement = core::hasFlag(targetTuple->combinedFlags, ElementFlags::Rest);
+      bool targetHasVariableElement = core::hasFlag(targetTuple->combinedFlags, ElementFlags::Variable);
+      int32_t sourceMinLength = sourceTuple != nullptr ? sourceTuple->minLength : 0;
+      int32_t targetMinLength = targetTuple->minLength;
+      if (!sourceRest && sourceArity < targetMinLength) {
+        if (reportErrors) {
+          reportError(&diagnostics::Source_has_0_element_s_but_target_requires_1,
+                      {std::to_string(sourceArity), std::to_string(targetMinLength)});
+        }
+        return Ternary::False;
+      }
+      if (!targetHasVariableElement && targetArity < sourceMinLength) {
+        if (reportErrors) {
+          reportError(&diagnostics::Source_has_0_element_s_but_target_allows_only_1,
+                      {std::to_string(sourceMinLength), std::to_string(targetArity)});
+        }
+        return Ternary::False;
+      }
+      if (!targetHasVariableElement && (sourceRest || targetArity < sourceArity)) {
+        if (reportErrors) {
+          if (sourceMinLength < targetMinLength) {
+            reportError(&diagnostics::Target_requires_0_element_s_but_source_may_have_fewer,
+                        {std::to_string(targetMinLength)});
+          } else {
+            reportError(&diagnostics::Target_allows_only_0_element_s_but_source_may_have_more,
+                        {std::to_string(targetArity)});
+          }
+        }
+        return Ternary::False;
+      }
+      std::span<Type* const> sourceTypeArguments = c_->getTypeArguments(source);
+      std::span<Type* const> targetTypeArguments = c_->getTypeArguments(target);
+      int32_t targetStartCount = getStartElementCount(targetTuple, ElementFlags::NonRest);
+      int32_t targetEndCount = getEndElementCount(targetTuple, ElementFlags::NonRest);
+      for (int32_t sourcePosition = 0; sourcePosition < sourceArity; ++sourcePosition) {
+        ElementFlags sourceFlags = sourceTuple != nullptr
+                                       ? sourceTuple->elementInfos[static_cast<size_t>(sourcePosition)].flags
+                                       : ElementFlags::Rest;
+        int32_t sourcePositionFromEnd = sourceArity - 1 - sourcePosition;
+        int32_t targetPosition = 0;
+        if (targetHasRestElement && sourcePosition >= targetStartCount) {
+          targetPosition = targetArity - 1 - std::min(sourcePositionFromEnd, targetEndCount);
+        } else {
+          if (sourcePosition >= targetArity) {
+            if (reportErrors) {
+              reportError(&diagnostics::Target_allows_only_0_element_s_but_source_may_have_more,
+                          {std::to_string(targetArity)});
+            }
+            return Ternary::False;
+          }
+          targetPosition = sourcePosition;
+        }
+        ElementFlags targetFlags = ElementFlags::None;
+        if (targetPosition >= 0) {
+          targetFlags = targetTuple->elementInfos[static_cast<size_t>(targetPosition)].flags;
+        }
+        if (core::hasFlag(targetFlags, ElementFlags::Variadic) && !core::hasFlag(sourceFlags, ElementFlags::Variadic)) {
+          if (reportErrors) {
+            reportError(&diagnostics::Source_provides_no_match_for_variadic_element_at_position_0_in_target,
+                        {std::to_string(targetPosition)});
+          }
+          return Ternary::False;
+        }
+        if (core::hasFlag(sourceFlags, ElementFlags::Variadic) && !core::hasFlag(targetFlags, ElementFlags::Variable)) {
+          if (reportErrors) {
+            reportError(
+                &diagnostics::Variadic_element_at_position_0_in_source_does_not_match_element_at_position_1_in_target,
+                {std::to_string(sourcePosition), std::to_string(targetPosition)});
+          }
+          return Ternary::False;
+        }
+        if (core::hasFlag(targetFlags, ElementFlags::Required) && !core::hasFlag(sourceFlags, ElementFlags::Required)) {
+          if (reportErrors) {
+            reportError(&diagnostics::Source_provides_no_match_for_required_element_at_position_0_in_target,
+                        {std::to_string(targetPosition)});
+          }
+          return Ternary::False;
+        }
+        Type* sourceType = c_->removeMissingType(sourceTypeArguments[static_cast<size_t>(sourcePosition)],
+                                                 core::hasFlag(sourceFlags & targetFlags, ElementFlags::Optional));
+        Type* targetType = targetTypeArguments[static_cast<size_t>(targetPosition)];
+        Type* targetCheckType =
+            core::hasFlag(sourceFlags, ElementFlags::Variadic) && core::hasFlag(targetFlags, ElementFlags::Rest)
+                ? c_->createArrayType(targetType)
+                : c_->removeMissingType(targetType, core::hasFlag(targetFlags, ElementFlags::Optional));
+        Ternary related = isRelatedToEx(sourceType, targetCheckType, RecursionFlags::Both, reportErrors,
+                                        nullptr /*headMessage*/, intersectionState);
+        if (related == Ternary::False) {
+          if (reportErrors && (targetArity > 1 || sourceArity > 1)) {
+            if (targetHasRestElement && sourcePosition >= targetStartCount && sourcePositionFromEnd >= targetEndCount &&
+                targetStartCount != sourceArity - targetEndCount - 1) {
+              reportError(
+                  &diagnostics::
+                      Type_at_positions_0_through_1_in_source_is_not_compatible_with_type_at_position_2_in_target,
+                  {std::to_string(targetStartCount), std::to_string(sourceArity - targetEndCount - 1),
+                   std::to_string(targetPosition)});
+            } else {
+              reportError(
+                  &diagnostics::Type_at_position_0_in_source_is_not_compatible_with_type_at_position_1_in_target,
+                  {std::to_string(sourcePosition), std::to_string(targetPosition)});
+            }
+          }
+          return Ternary::False;
+        }
+        result &= related;
+      }
+      return result;
+    }
+    if (core::hasFlag(target->target()->asTupleType()->combinedFlags, ElementFlags::Variable)) {
+      return Ternary::False;
+    }
+  }
   bool requireOptionalProperties = (relation_ == &c_->subtypeRelation_ || relation_ == &c_->strictSubtypeRelation_) &&
-                                   !isObjectLiteralType(source) && !isTupleType(source);
+                                   !isObjectLiteralType(source) && !c_->isEmptyArrayLiteralType(source) &&
+                                   !isTupleType(source);
   ast::Symbol* unmatchedProperty =
       c_->getUnmatchedProperty(source, target, requireOptionalProperties, false /*matchDiscriminantProperties*/);
   if (unmatchedProperty != nullptr) {
@@ -2892,9 +3191,11 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
   }
   auto properties = c_->getPropertiesOfType(target);
   auto getSourcePropType = [this](ast::Symbol* sym) { return c_->getNonMissingTypeOfSymbol(sym); };
+  bool numericNamesOnly = isTupleType(source) && isTupleType(target);
   for (ast::Symbol* targetProp : properties) {
     std::string_view name = targetProp->name();
     if (!core::hasFlag(targetProp->flags(), ast::SymbolFlags::Prototype) &&
+        (!numericNamesOnly || jsnum::isNumericLiteralName(name) || name == "length") &&
         (!optionalsOnly || core::hasFlag(targetProp->flags(), ast::SymbolFlags::Optional))) {
       ast::Symbol* sourceProp = c_->getPropertyOfType(source, name);
       if (sourceProp != nullptr && sourceProp != targetProp) {
@@ -2992,20 +3293,25 @@ bool Relater::tryElaborateArrayLikeErrors(Type* source, Type* target, bool repor
    * property elaborations.
    * - If the source an array then skip property elaborations if the target is a tuple.
    */
-  if (isTupleType(source) || isTupleType(target)) {
-    c_->recordNotPorted("tryElaborateArrayLikeErrors:tuple");
-    return true;
+  if (isTupleType(source)) {
+    if (source->target()->asTupleType()->readonly && c_->isMutableArrayOrTuple(target)) {
+      if (reportErrors) {
+        reportError(&diagnostics::The_type_0_is_readonly_and_cannot_be_assigned_to_the_mutable_type_1,
+                    {c_->typeToString(source), c_->typeToString(target)});
+      }
+      return false;
+    }
+    return c_->isArrayOrTupleType(target);
   }
-  bool sourceIsReadonlyArray =
-      core::hasFlag(source->objectFlags, ObjectFlags::Reference) && source->target() == c_->globalReadonlyArrayType_;
-  bool targetIsMutableArray = c_->isArrayType(target) && !(core::hasFlag(target->objectFlags, ObjectFlags::Reference) &&
-                                                           target->target() == c_->globalReadonlyArrayType_);
-  if (sourceIsReadonlyArray && targetIsMutableArray) {
+  if (c_->isReadonlyArrayType(source) && c_->isMutableArrayOrTuple(target)) {
     if (reportErrors) {
       reportError(&diagnostics::The_type_0_is_readonly_and_cannot_be_assigned_to_the_mutable_type_1,
                   {c_->typeToString(source), c_->typeToString(target)});
     }
     return false;
+  }
+  if (isTupleType(target)) {
+    return c_->isArrayType(source);
   }
   return true;
 }

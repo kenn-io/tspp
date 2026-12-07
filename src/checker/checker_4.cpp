@@ -91,21 +91,18 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
     case ast::Kind::TupleType:
       return getTypeFromArrayOrTupleTypeNode(node);
     case ast::Kind::OptionalType:
-      recordNotPorted("getTypeFromOptionalTypeNode");
-      return errorType_;
+      return getTypeFromOptionalTypeNode(node);
     case ast::Kind::UnionType:
       return getTypeFromUnionTypeNode(node);
     case ast::Kind::IntersectionType:
       recordNotPorted("getTypeFromIntersectionTypeNode");
       return errorType_;
     case ast::Kind::NamedTupleMember:
-      recordNotPorted("getTypeFromNamedTupleTypeNode");
-      return errorType_;
+      return getTypeFromNamedTupleTypeNode(node);
     case ast::Kind::ParenthesizedType:
       return getTypeFromTypeNode(node->type());
     case ast::Kind::RestType:
-      recordNotPorted("getTypeFromRestTypeNode");
-      return errorType_;
+      return getTypeFromRestTypeNode(node);
     case ast::Kind::FunctionType:
     case ast::Kind::ConstructorType:
     case ast::Kind::TypeLiteral:
@@ -898,22 +895,38 @@ Type* Checker::getTypeFromTypeQueryNode(ast::Node* node) {
 Type* Checker::getTypeFromArrayOrTupleTypeNode(ast::Node* node) {
   TypeNodeLinks* links = typeNodeLinks_.get(node);
   if (links->resolvedType == nullptr) {
-    if (node->kind == ast::Kind::TupleType) {
-      recordNotPorted("getTypeFromArrayOrTupleTypeNode:tuple");
-      return errorType_;
-    }
     Type* target = getArrayOrTupleTargetType(node);
     if (target == emptyGenericType_) {
       links->resolvedType = emptyObjectType_;
-    } else if (isDeferredTypeReferenceNode(node, false)) {
-      links->resolvedType = createDeferredTypeReference(target, node, nullptr /*mapper*/, nullptr /*alias*/);
+    } else if (!(node->kind == ast::Kind::TupleType &&
+                 std::ranges::any_of(node->elements(), [this](ast::Node* e) { return isVariadicTupleElement(e); })) &&
+               isDeferredTypeReferenceNode(node, false)) {
+      if (node->kind == ast::Kind::TupleType && node->elements().empty()) {
+        links->resolvedType = target;
+      } else {
+        links->resolvedType = createDeferredTypeReference(target, node, nullptr /*mapper*/, nullptr /*alias*/);
+      }
     } else {
-      std::array<Type*, 1> elementTypes = {getTypeFromTypeNode(node->asArrayTypeNode()->elementType)};
-      links->resolvedType =
-          createTypeReferenceEx(target, arena_.copyArray<Type*>(elementTypes), ObjectFlags::FromTypeNode);
+      std::vector<Type*> elementTypes;
+      if (node->kind == ast::Kind::ArrayType) {
+        elementTypes.push_back(getTypeFromTypeNode(node->asArrayTypeNode()->elementType));
+      } else {
+        for (ast::Node* e : node->elements()) {
+          elementTypes.push_back(getTypeFromTypeNode(e));
+        }
+      }
+      if (core::hasFlag(target->objectFlags, ObjectFlags::Tuple)) {
+        links->resolvedType = createNormalizedTupleTypeEx(target, elementTypes, ObjectFlags::FromTypeNode);
+      } else {
+        links->resolvedType = createTypeReferenceEx(target, elementTypes, ObjectFlags::FromTypeNode);
+      }
     }
   }
   return links->resolvedType;
+}
+
+bool Checker::isVariadicTupleElement(ast::Node* node) {
+  return core::hasFlag(getTupleElementFlags(node), ElementFlags::Variadic);
 }
 
 Type* Checker::getArrayOrTupleTargetType(ast::Node* node) {
@@ -922,12 +935,36 @@ Type* Checker::getArrayOrTupleTargetType(ast::Node* node) {
   if (elementType != nullptr) {
     return readonly ? globalReadonlyArrayType_ : globalArrayType_;
   }
-  recordNotPorted("getTupleTargetType");
-  return emptyGenericType_;
+  std::vector<TupleElementInfo> elementInfos;
+  for (ast::Node* e : node->elements()) {
+    elementInfos.push_back(getTupleElementInfo(e));
+  }
+  return getTupleTargetType(elementInfos, readonly);
 }
 
 bool Checker::isReadonlyTypeOperator(ast::Node* node) {
   return ast::isTypeOperatorNode(node) && node->asTypeOperatorNode()->operator_ == ast::Kind::ReadonlyKeyword;
+}
+
+Type* Checker::getTypeFromNamedTupleTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    if (node->asNamedTupleMember()->dotDotDotToken != nullptr) {
+      links->resolvedType = getTypeFromRestTypeNode(node);
+    } else {
+      links->resolvedType = addOptionalityEx(getTypeFromTypeNode(node->type()), true /*isProperty*/,
+                                             node->asNamedTupleMember()->questionToken != nullptr);
+    }
+  }
+  return links->resolvedType;
+}
+
+Type* Checker::getTypeFromRestTypeNode(ast::Node* node) {
+  ast::Node* typeNode = node->type();
+  if (ast::Node* elementTypeNode = getArrayElementTypeNode(typeNode); elementTypeNode != nullptr) {
+    typeNode = elementTypeNode;
+  }
+  return getTypeFromTypeNode(typeNode);
 }
 
 ast::Node* Checker::getArrayElementTypeNode(ast::Node* node) {
@@ -951,6 +988,10 @@ ast::Node* Checker::getArrayElementTypeNode(ast::Node* node) {
       break;
   }
   return nullptr;
+}
+
+Type* Checker::getTypeFromOptionalTypeNode(ast::Node* node) {
+  return addOptionalityEx(getTypeFromTypeNode(node->type()), true /*isProperty*/, true /*isOptional*/);
 }
 
 IndexInfo* Checker::newIndexInfo(Type* keyType, Type* valueType, bool isReadonly, ast::Node* declaration,
@@ -2093,6 +2134,32 @@ Type* Checker::mapTypeEx(Type* t, const std::function<Type*(Type*)>& mapper, boo
   return t;
 }
 
+bool Checker::checkCrossProductUnion(std::span<Type* const> types) {
+  int64_t size = getCrossProductUnionSize(types);
+  if (size >= 100'000) {
+    error(currentNode_, diagnostics::Expression_produces_a_union_type_that_is_too_complex_to_represent);
+    return false;
+  }
+  return true;
+}
+
+int64_t Checker::getCrossProductUnionSize(std::span<Type* const> types) {
+  int64_t size = 1;
+  for (Type* t : types) {
+    if (core::hasFlag(t->flags, TypeFlags::Union)) {
+      auto n = static_cast<int64_t>(t->types().size());
+      // Cap the result to avoid integer overflow when computing the cross product of many large unions.
+      if (n > 0 && size > std::numeric_limits<int64_t>::max() / n) {
+        return std::numeric_limits<int64_t>::max();
+      }
+      size *= n;
+    } else if (core::hasFlag(t->flags, TypeFlags::Never)) {
+      return 0;
+    }
+  }
+  return size;
+}
+
 Type* Checker::filterType(Type* t, const std::function<bool(Type*)>& predicate) {
   if (core::hasFlag(t->flags, TypeFlags::Union)) {
     auto members = t->types();
@@ -2130,11 +2197,8 @@ Type* Checker::getNormalizedType(Type* t, bool writing) {
     Type* n = nullptr;
     if (isFreshLiteralType(t)) {
       n = t->asLiteralType()->regularType;
-    } else if (core::hasFlag(t->objectFlags, ObjectFlags::Reference) &&
-               core::hasFlag(t->target()->objectFlags, ObjectFlags::Tuple)) {
-      // Go isGenericTupleType / getNormalizedTupleType come first; tuples are not ported.
-      recordNotPorted("getNormalizedTupleType");
-      return t;
+    } else if (isGenericTupleType(t)) {
+      n = getNormalizedTupleType(t, writing);
     } else if (core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
       if (t->asTypeReference()->node != nullptr) {
         n = createTypeReference(t->target(), getTypeArguments(t));
@@ -2172,6 +2236,23 @@ Type* Checker::getNormalizedUnionOrIntersectionType(Type* t, bool /*writing*/) {
   }
   if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
     recordNotPorted("shouldNormalizeIntersection");
+  }
+  return t;
+}
+
+Type* Checker::getNormalizedTupleType(Type* t, bool writing) {
+  std::span<Type* const> elements = getElementTypes(t);
+  std::vector<Type*> normalizedElements(elements.begin(), elements.end());
+  bool changed = false;
+  for (Type*& e : normalizedElements) {
+    if (core::hasFlag(e->flags, TypeFlags::Simplifiable)) {
+      Type* simplified = getSimplifiedType(e, writing);
+      changed = changed || simplified != e;
+      e = simplified;
+    }
+  }
+  if (changed) {
+    return createNormalizedTupleType(t->target(), normalizedElements);
   }
   return t;
 }
@@ -2402,6 +2483,19 @@ void Checker::insertType(std::vector<Type*>& types, Type* t) {
   }
 }
 
+void Checker::errorIfWritingToReadonlyIndex(IndexInfo* indexInfo, Type* objectType, ast::Node* accessExpression) {
+  if (indexInfo != nullptr && indexInfo->isReadonly && accessExpression != nullptr &&
+      (ast::isAssignmentTarget(accessExpression) ||
+       (accessExpression->parent != nullptr && accessExpression->parent->kind == ast::Kind::DeleteExpression))) {
+    error(accessExpression, diagnostics::Index_signature_in_type_0_only_permits_reading, {typeToString(objectType)});
+  }
+}
+
+Type* Checker::getIndexedAccessType(Type* objectType, Type* indexType) {
+  Type* result = getIndexedAccessTypeOrUndefined(objectType, indexType, AccessFlags::None, nullptr, nullptr);
+  return result != nullptr ? result : unknownType_;
+}
+
 Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType, AccessFlags accessFlags,
                                                ast::Node* accessNode, TypeAlias* alias) {
   if (objectType == wildcardType_ || indexType == wildcardType_) {
@@ -2483,9 +2577,35 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
         }
         return propType;
       }
-      if (core::hasFlag(apparentObjectType->objectFlags, ObjectFlags::Tuple)) {
-        recordNotPorted("getIndexedAccessType:tuple");
-        return errorType_;
+      if (everyType(apparentObjectType, [](Type* t) { return isTupleType(t); }) &&
+          jsnum::isNumericLiteralName(propName)) {
+        jsnum::Number index = jsnum::fromString(propName);
+        if (accessNode != nullptr &&
+            everyType(apparentObjectType,
+                      [](Type* t) {
+                        return !core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variable);
+                      }) &&
+            !core::hasFlag(flags, AccessFlags::AllowMissing)) {
+          ast::Node* indexNode = getIndexNode(accessNode);
+          if (isTupleType(apparentObjectType)) {
+            if (index.value < 0) {
+              error(indexNode, diagnostics::A_tuple_type_cannot_be_indexed_with_a_negative_value);
+              return undefinedType_;
+            }
+            error(indexNode, diagnostics::Tuple_type_0_of_length_1_has_no_element_at_index_2,
+                  {typeToString(apparentObjectType), std::to_string(getTypeReferenceArity(apparentObjectType)),
+                   propName});
+          } else {
+            error(indexNode, diagnostics::Property_0_does_not_exist_on_type_1,
+                  {propName, typeToString(apparentObjectType)});
+          }
+        }
+        if (index.value >= 0) {
+          errorIfWritingToReadonlyIndex(getIndexInfoOfType(apparentObjectType, numberType_), apparentObjectType,
+                                        accessExpression);
+          return getTupleElementTypeOutOfStartCount(
+              apparentObjectType, index, core::hasFlag(flags, AccessFlags::IncludeUndefined) ? missingType_ : nullptr);
+        }
       }
     }
     if (!core::hasFlag(singleIndexType->flags, TypeFlags::Nullable) &&
@@ -2961,6 +3081,18 @@ Type* Checker::getContextualType(ast::Node* node, ContextFlags contextFlags) {
       return getContextualTypeForObjectLiteralElement(parent, contextFlags);
     case ast::Kind::SpreadAssignment:
       return getContextualType(parent->parent, contextFlags);
+    case ast::Kind::ArrayLiteralExpression: {
+      Type* t = getApparentTypeOfContextualType(parent, contextFlags);
+      std::span<ast::Node* const> elements = parent->elements();
+      auto it = std::ranges::find(elements, node);
+      if (it == elements.end()) {
+        return nullptr;
+      }
+      auto [firstSpreadIndex, lastSpreadIndex] = getSpreadIndices(parent);
+      return getContextualTypeForElementExpression(t, static_cast<int32_t>(it - elements.begin()),
+                                                   static_cast<int32_t>(elements.size()), firstSpreadIndex,
+                                                   lastSpreadIndex);
+    }
     case ast::Kind::ConditionalExpression: {
       auto* cond = parent->asConditionalExpression();
       if (node == cond->whenTrue || node == cond->whenFalse) {
@@ -3168,6 +3300,136 @@ Type* Checker::getContextualTypeForObjectLiteralElement(ast::Node* element, Cont
     return nullptr;
   }
   return getUnionTypeEx(parts, UnionReduction::None, nullptr, nullptr);
+}
+
+Type* Checker::getContextualTypeForElementExpression(Type* t, int32_t index, int32_t length, int32_t firstSpreadIndex,
+                                                     int32_t lastSpreadIndex) {
+  if (t == nullptr) {
+    return nullptr;
+  }
+  return mapTypeEx(
+      t,
+      [&](Type* m) -> Type* {
+        if (isTupleType(m)) {
+          TupleType* tuple = m->target()->asTupleType();
+          // If index is before any spread element and within the fixed part of the contextual tuple type, return
+          // the type of the contextual tuple element.
+          if ((firstSpreadIndex < 0 || index < firstSpreadIndex) && index < tuple->fixedLength) {
+            return removeMissingType(
+                getTypeArguments(m)[static_cast<size_t>(index)],
+                core::hasFlag(tuple->elementInfos[static_cast<size_t>(index)].flags, ElementFlags::Optional));
+          }
+          // When the length is known and the index is after all spread elements we compute the offset from the
+          // element to the end and the number of ending fixed elements in the contextual tuple type.
+          int32_t offset = 0;
+          if (length >= 0 && (lastSpreadIndex < 0 || index > lastSpreadIndex)) {
+            offset = length - index;
+          }
+          int32_t fixedEndLength = 0;
+          if (offset > 0 && core::hasFlag(tuple->combinedFlags, ElementFlags::Variable)) {
+            fixedEndLength = getEndElementCount(tuple, ElementFlags::Fixed);
+          }
+          // If the offset is within the ending fixed part of the contextual tuple type, return the type of the
+          // contextual tuple element.
+          if (offset > 0 && offset <= fixedEndLength) {
+            return getTypeArguments(m)[static_cast<size_t>(getTypeReferenceArity(m) - offset)];
+          }
+          // Return a union of the possible contextual element types with no subtype reduction.
+          int32_t tupleIndex = tuple->fixedLength;
+          if (firstSpreadIndex >= 0) {
+            tupleIndex = std::min(tupleIndex, firstSpreadIndex);
+          }
+          int32_t endSkipCount = fixedEndLength;
+          if (length >= 0 && lastSpreadIndex >= 0) {
+            endSkipCount = std::min(fixedEndLength, length - lastSpreadIndex);
+          }
+          return getElementTypeOfSliceOfTupleType(m, tupleIndex, endSkipCount, false /*writing*/,
+                                                  true /*noReductions*/);
+        }
+        // If element index is known and a contextual property with that name exists, return it. Otherwise return
+        // the iterated or element type of the contextual type.
+        if (firstSpreadIndex < 0 || index < firstSpreadIndex) {
+          if (Type* propType = getTypeOfPropertyOfContextualType(m, std::to_string(index)); propType != nullptr) {
+            return propType;
+          }
+        }
+        if (isTypeAny(m)) {
+          return m;
+        }
+        recordNotPorted("getIteratedTypeOrElementType");
+        return nullptr;
+      },
+      true /*noReductions*/);
+}
+
+std::pair<int32_t, int32_t> Checker::getSpreadIndices(ast::Node* node) {
+  ArrayLiteralLinks* links = arrayLiteralLinks_.get(node);
+  if (!links->indicesComputed) {
+    int32_t first = -1;
+    int32_t last = -1;
+    std::span<ast::Node* const> elements = node->elements();
+    for (size_t i = 0; i < elements.size(); ++i) {
+      if (ast::isSpreadElement(elements[i])) {
+        if (first < 0) {
+          first = static_cast<int32_t>(i);
+        }
+        last = static_cast<int32_t>(i);
+      }
+    }
+    links->firstSpreadIndex = first;
+    links->lastSpreadIndex = last;
+    links->indicesComputed = true;
+  }
+  return {links->firstSpreadIndex, links->lastSpreadIndex};
+}
+
+Type* Checker::getTypeOfPropertyOfContextualType(Type* t, std::string_view name) {
+  if (!core::hasFlag(t->flags, TypeFlags::Union)) {
+    // Handle non-union types directly to avoid allocating a closure for mapTypeEx.
+    if (core::hasFlag(t->flags, TypeFlags::Never)) {
+      return t;
+    }
+    return getTypeOfPropertyOfContextualTypeWorker(t, name);
+  }
+  return mapTypeEx(t, [&](Type* m) { return getTypeOfPropertyOfContextualTypeWorker(m, name); }, true /*noReductions*/);
+}
+
+Type* Checker::getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view name) {
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    recordNotPorted("getTypeOfPropertyOfContextualType:intersection");
+    return nullptr;
+  }
+  if (!core::hasFlag(t->flags, TypeFlags::Object)) {
+    return nullptr;
+  }
+  if (isGenericMappedType(t)) {
+    recordNotPorted("getTypeOfPropertyOfContextualType:mapped");
+    return nullptr;
+  }
+  // Go getTypeOfConcretePropertyOfContextualType.
+  if (ast::Symbol* prop = getPropertyOfType(t, name); prop != nullptr) {
+    if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Mapped)) {
+      recordNotPorted("isCircularMappedProperty");
+    }
+    return removeMissingType(getTypeOfSymbol(prop), core::hasFlag(prop->flags(), ast::SymbolFlags::Optional));
+  }
+  // Go getTypeFromIndexInfosOfContextualType.
+  if (isTupleType(t) && jsnum::isNumericLiteralName(name) && jsnum::fromString(name).value >= 0) {
+    Type* restType = getElementTypeOfSliceOfTupleType(t, t->target()->asTupleType()->fixedLength, 0 /*endSkipCount*/,
+                                                      false /*writing*/, true /*noReductions*/);
+    if (restType != nullptr) {
+      return restType;
+    }
+  }
+  std::span<IndexInfo* const> indexInfos = getIndexInfosOfType(t);
+  if (indexInfos.empty()) {
+    return nullptr;
+  }
+  IndexInfo* indexInfo = findApplicableIndexInfo(indexInfos, getStringLiteralType(name));
+  if (indexInfo == nullptr) {
+    return nullptr;
+  }
+  return indexInfo->valueType;
 }
 
 Type* Checker::getWidenedLiteralLikeTypeForContextualType(Type* t, Type* contextualType) {
