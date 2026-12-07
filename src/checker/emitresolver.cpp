@@ -60,6 +60,14 @@ bool EmitResolver::isLateBound(ast::Node* node) {
   return core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Late);
 }
 
+evaluator::Result EmitResolver::getEnumMemberValue(ast::Node* node) {
+  checker_->computeEnumMemberValues(node->parent);
+  if (!checker_->enumMemberLinks_.has(node)) {
+    return evaluator::newResult({}, false, false, false);
+  }
+  return checker_->enumMemberLinks_.get(node)->value;
+}
+
 bool EmitResolver::isDeclarationVisible(ast::Node* node) { return checker_->isDeclarationVisible(node); }
 
 void EmitResolver::precalculateDeclarationEmitVisibility(ast::SourceFile* file) {
@@ -166,6 +174,56 @@ bool EmitResolver::isImplementationOfOverload(ast::Node* node) {
   return false;
 }
 
+bool EmitResolver::isImportRequiredByAugmentation(ast::Node* decl) {
+  ast::SourceFile* file = ast::getSourceFileOfNode(decl);
+  if (ast::nodeSymbol(file) == nullptr) {
+    // script file
+    return false;
+  }
+  ast::SourceFile* importTarget = checker_->getExternalModuleFileFromDeclaration(decl);
+  if (importTarget == nullptr) {
+    return false;
+  }
+  if (importTarget == file) {
+    return false;
+  }
+  ast::SymbolTable* exports = checker_->getExportsOfModule(ast::nodeSymbol(file));
+  for (size_t i = 0; exports != nullptr && i < exports->size(); ++i) {
+    ast::Symbol* s = exports->symbolAt(i);
+    ast::Symbol* merged = checker_->getMergedSymbol(s);
+    if (merged != s) {
+      for (ast::Node* d : merged->declarations()) {
+        if (ast::getSourceFileOfNode(d) == importTarget) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+bool EmitResolver::isDefinitelyReferenceToGlobalSymbolObject(ast::Node* node) {
+  if (!ast::isPropertyAccessExpression(node) || !ast::isIdentifier(node->name()) ||
+      (!ast::isPropertyAccessExpression(node->expression()) && !ast::isIdentifier(node->expression()))) {
+    return false;
+  }
+  if (node->expression()->kind == ast::Kind::Identifier) {
+    if (node->expression()->text() != "Symbol") {
+      return false;
+    }
+    // Exactly `Symbol.something` and `Symbol` either does not resolve or definitely resolves to the global Symbol
+    return checker_->getResolvedSymbol(node->expression()) ==
+           checker_->getGlobalSymbol("Symbol", ast::SymbolFlags::Value | ast::SymbolFlags::ExportValue,
+                                     nullptr /*diagnostic*/);
+  }
+  if (node->expression()->expression()->kind != ast::Kind::Identifier ||
+      node->expression()->expression()->text() != "globalThis" || node->expression()->name()->text() != "Symbol") {
+    return false;
+  }
+  // Exactly `globalThis.Symbol.something` and `globalThis` resolves to the global `globalThis`
+  return checker_->getResolvedSymbol(node->expression()->expression()) == checker_->globalThisSymbol_;
+}
+
 bool EmitResolver::isLiteralConstDeclaration(ast::Node* node) {
   if (core::hasFlag(node->flags, ast::NodeFlags::Synthesized)) {
     return false;
@@ -178,6 +236,16 @@ bool EmitResolver::isLiteralConstDeclaration(ast::Node* node) {
       return false;
     }
     return isFreshLiteralType(checker_->getTypeOfSymbol(s));
+  }
+  return false;
+}
+
+bool EmitResolver::isExpandoFunctionDeclaration(ast::Node* node) {
+  // this is substantially different from strada, but so is expando property checking
+  for (ast::Symbol* p : getPropertiesOfContainerFunction(node)) {
+    if (ast::isExpandoPropertyDeclaration(p->valueDeclaration())) {
+      return true;
+    }
   }
   return false;
 }
@@ -410,6 +478,17 @@ std::vector<ast::Node*> EmitResolver::createLateBoundIndexSignatures(ast::Node* 
     isStatic = false;
   }
   return result;
+}
+
+std::span<ast::Symbol* const> EmitResolver::getPropertiesOfContainerFunction(ast::Node* node) {
+  if (node == nullptr) {
+    return {};
+  }
+  ast::Symbol* s = checker_->getSymbolOfDeclaration(node);
+  if (s == nullptr) {
+    return {};
+  }
+  return checker_->getPropertiesOfType(checker_->getTypeOfSymbol(s));
 }
 
 ast::Node* EmitResolver::tryJSTypeNodeToTypeNode(ast::Node* typeNode, ast::Node* enclosingDeclaration,
