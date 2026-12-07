@@ -255,8 +255,7 @@ void Checker::inferFromAliasTypeArguments(InferenceState& n, Type* source, Type*
       fillMissingTypeArguments(source->alias->typeArguments, params, minParams, nodeIsInJsFile);
   std::vector<Type*> targetTypes =
       fillMissingTypeArguments(target->alias->typeArguments, params, minParams, nodeIsInJsFile);
-  recordNotPorted("getAliasVariances");
-  inferFromTypeArguments(n, sourceTypes, targetTypes, {});
+  inferFromTypeArguments(n, sourceTypes, targetTypes, getAliasVariances(source->alias->symbol));
 }
 
 void Checker::inferFromReferenceTypeArguments(InferenceState& n, Type* source, Type* target) {

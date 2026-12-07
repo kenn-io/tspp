@@ -757,6 +757,7 @@ compiler/continueTarget4.ts
 compiler/continueTarget5.ts
 compiler/continueTarget6.ts
 compiler/contravariantOnlyInferenceWithAnnotatedOptionalParameter.ts
+compiler/contravariantTypeAliasInference.ts
 compiler/controlFlowFinallyNoCatchAssignments.ts
 compiler/controlFlowManyCallExpressionStatementsPerf.ts
 compiler/controlFlowOuterVariable.ts
