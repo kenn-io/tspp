@@ -3575,5 +3575,31 @@ TEST(Checker, DeclarationEmitPaintsSetterParameterTypes) {
                 "/.src/a.ts:4025:Exported variable 'internal' has or is using private name 'hidden'."}));
 }
 
+TEST(Checker, DeclarationEmitChecksExpandoHostsAsTsgoDoes) {
+  // tsgo resolves an expando host's annotations from the file scope, and checks only the expando declarator of its
+  // variable statement; both verified at the pin.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"module", "esnext"}, {"declaration", "true"}};
+  auto check = [&](std::string text) {
+    auto result = compileFiles({{"/.src/a.ts", std::move(text)}}, {}, &cfg, nullptr,
+                               tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+    EXPECT_EQ(result->error, "");
+    EXPECT_EQ(result->unported, std::vector<std::string>{});
+    return formatDiagnosticsWithChains(*result);
+  };
+  EXPECT_EQ(
+      check("{ var hidden = 1; }\ntype T = typeof hidden;\nexport function f<T>(x: T): T { return x; }\nf.p = 1;\n"),
+      (std::vector<std::string>{"/.src/a.ts:4081:Exported type alias 'T' has or is using private name 'hidden'."}));
+  EXPECT_EQ(check("{ var a = 1; }\nexport function f(a: number, b: typeof a) {}\nf.x = 1;\n"),
+            (std::vector<std::string>{
+                "/.src/a.ts:4078:Parameter 'b' of exported function has or is using private name 'a'."}));
+  EXPECT_EQ(check("{ var hidden = 1; }\nexport const f = () => {}, v: typeof hidden = 1;\nf.x = 1;\n"),
+            (std::vector<std::string>{}));
+  EXPECT_EQ(check("{ var hidden = 1; }\nclass B { p: typeof hidden = 1; }\nfunction make() { return B; }\n"
+                  "export default (class extends make() {});\n"),
+            (std::vector<std::string>{}));
+  EXPECT_EQ(check("function make() { return class { private p = 1; }; }\nexport default (class extends make() {});\n"),
+            (std::vector<std::string>{}));
+}
+
 }  // namespace
 }  // namespace tspp::checker
