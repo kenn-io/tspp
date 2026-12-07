@@ -349,9 +349,16 @@ bool Checker::typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosing
     switch (n->kind) {
       case ast::Kind::TypeQuery:
       case ast::Kind::TypeReference:
-        outcome = copyEntityName(n, enclosingDeclaration, aliases);
-        if (outcome != CopiedName::Reused) {
-          return true;
+        switch (copyEntityName(n, enclosingDeclaration, aliases)) {
+          case CopiedName::Reused:
+            break;
+          case CopiedName::Fallback:
+            // Go's copier recovers at the type node that failed: it serializes that node's type, which the type
+            // walk checks, and keeps what its siblings tracked.
+            return false;
+          case CopiedName::Unknown:
+            outcome = CopiedName::Unknown;
+            return true;
         }
         break;
       case ast::Kind::ImportType:
@@ -367,12 +374,9 @@ bool Checker::typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosing
   if (outcome == CopiedName::Unknown) {
     return false;
   }
-  // A node the builder gives up copying is serialized from its type, and paints nothing it names.
-  if (outcome == CopiedName::Reused) {
-    for (ast::Node* alias : aliases) {
-      if (std::ranges::find(serializationAliasesToMakeVisible_, alias) == serializationAliasesToMakeVisible_.end()) {
-        serializationAliasesToMakeVisible_.push_back(alias);
-      }
+  for (ast::Node* alias : aliases) {
+    if (std::ranges::find(serializationAliasesToMakeVisible_, alias) == serializationAliasesToMakeVisible_.end()) {
+      serializationAliasesToMakeVisible_.push_back(alias);
     }
   }
   return true;
@@ -763,10 +767,6 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
         return symbolNamesSilently(typeofSymbol, enclosingDeclaration, ast::SymbolFlags::Value);
       }
     }
-    if (ast::Symbol* variable = getVariableDeclarationOfObjectLiteral(symbol, ast::SymbolFlags::Value);
-        variable != nullptr && !symbolNamesSilently(variable, enclosingDeclaration, ast::SymbolFlags::Value)) {
-      return false;
-    }
   }
   StructuredType* resolved = resolveStructuredTypeMembers(t);
   for (ast::Symbol* prop : getPropertiesOfType(t)) {
@@ -863,7 +863,14 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
     default:
       return false;
   }
-  if (initializer != nullptr && !expressionSyntaxSerializesSilently(initializer, enclosingDeclaration)) {
+  // An annotated declaration (a parameter that needs `| undefined` added, say) reuses its annotation, never its
+  // initializer.
+  if (ast::Node* typeNode = declaration->kind == ast::Kind::ExportAssignment ? nullptr : declaration->type();
+      typeNode != nullptr) {
+    if (!typeSyntaxSerializesSilently(typeNode, enclosingDeclaration)) {
+      return false;
+    }
+  } else if (initializer != nullptr && !expressionSyntaxSerializesSilently(initializer, enclosingDeclaration)) {
     return false;
   }
   // Go serializeTypeForDeclaration allows `unique symbol` for the declaration's own symbol declared in this file.

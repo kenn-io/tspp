@@ -5465,6 +5465,7 @@ compiler/reactTagNameComponentWithPropsNoOOM2.tsx
 compiler/readonlyAssignmentInSubclassOfClassExpression.ts
 compiler/readonlyDefaultExport.ts
 compiler/readonlyFloat32ArrayAssignableWithFloat32Array.ts
+compiler/readonlyInDeclarationFile.ts target=es2015
 compiler/readonlyInNonPropertyParameters.ts target=es2015
 compiler/readonlyMembers.ts target=es2015
 compiler/readonlyPropertySubtypeRelationDirected.ts
