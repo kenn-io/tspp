@@ -2502,13 +2502,30 @@ TEST(Checker, DeclarationEmitIgnoresTypeofInImplementationOnlyAnnotations) {
                                "{ var hidden = 1; }\n"
                                "let internal: typeof hidden = 1;\n"
                                "export let value = (() => { let local: typeof internal; return 1; })();\n"
-                               "export const g = () => { let local: typeof internal; return 1; };\n"}},
+                               "export const g = () => { let local: typeof internal; return 1; };\n"
+                               "export function h() { return (1 as typeof internal) + 1; }\n"
+                               "export let invoked = ((p: typeof internal) => { return 1; })(1);\n"}},
                              {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(result->error, "");
   EXPECT_EQ(result->unported, std::vector<std::string>{});
   EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
 
                                                   }));
+}
+
+TEST(Checker, DeclarationEmitPaintsAssertionTypesOfReturnedExpressions) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/e.ts",
+                               "{ var hidden = 1; }\n"
+                               "let internal: typeof hidden = 1;\n"
+                               "export const g = () => 1 as typeof internal;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/e.ts:4025:Exported variable 'internal' has or is using private name 'hidden'.",
+            }));
 }
 
 TEST(Checker, DeclarationEmitDoesNotExpandAccessibleAliases) {
