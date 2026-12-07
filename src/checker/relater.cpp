@@ -3528,9 +3528,9 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       TypeMapper* mapper = nullptr;
       if (!sourceParams.empty()) {
         // If the source has infer type parameters, we instantiate them in the context of the target
-        InferenceContext* ctx = c_->newInferenceContext(
-            sourceParams, nullptr /*signature*/, InferenceFlags::None,
-            [this](Type* a, Type* b, bool reportErrors) { return isRelatedToWorker(a, b, reportErrors); });
+        InferenceContext* ctx =
+            c_->newInferenceContext(sourceParams, nullptr /*signature*/, InferenceFlags::None,
+                                    [this](Type* a, Type* b, bool report) { return isRelatedToWorker(a, b, report); });
         c_->inferTypes(ctx->inferences, t->asConditionalType()->extendsType, sourceExtends,
                        InferencePriorityNoConstraints | InferencePriorityAlwaysStrict, false);
         sourceExtends = c_->instantiateType(sourceExtends, ctx->mapper);
