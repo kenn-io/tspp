@@ -157,6 +157,7 @@ Checker::Checker(CheckerHost& program)
       typeAliasLinks_(arena_),
       declaredTypeLinks_(arena_),
       membersAndExportsLinks_(arena_),
+      deferredSymbolLinks_(arena_),
       moduleSymbolLinks_(arena_),
       exportTypeLinks_(arena_),
       enumMemberLinks_(arena_),

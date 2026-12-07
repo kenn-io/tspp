@@ -147,6 +147,16 @@ bool isShorthandAmbientModuleSymbol(ast::Symbol* symbol) {
          ast::isStringLiteral(decl->asModuleDeclaration()->name());
 }
 
+void setValueSymbolContainingType(core::Arena& arena, ValueSymbolLinks* links, Type* t) {
+  if (links->extra == nullptr) {
+    if (t == nullptr) {
+      return;
+    }
+    links->extra = arena.make<ValueSymbolExtra>();
+  }
+  links->extra->containingType = t;
+}
+
 void setValueSymbolWriteType(core::Arena& arena, ValueSymbolLinks* links, Type* t) {
   if (links->extra == nullptr) {
     if (t == nullptr) {
@@ -2823,8 +2833,7 @@ Type* Checker::getTypeOfAlias(ast::Symbol* symbol) {
 
 Type* Checker::getTypeOfSymbol(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::DeferredType)) {
-    recordNotPorted("getTypeOfSymbolWithDeferredType");
-    return errorType_;
+    return getTypeOfSymbolWithDeferredType(symbol);
   }
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Instantiated)) {
     ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
@@ -2876,11 +2885,43 @@ Type* Checker::getNonMissingTypeOfSymbol(ast::Symbol* symbol) {
   return removeMissingType(getTypeOfSymbol(symbol), core::hasFlag(symbol->flags(), ast::SymbolFlags::Optional));
 }
 
+Type* Checker::getTypeOfSymbolWithDeferredType(ast::Symbol* symbol) {
+  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+  if (links->resolvedType == nullptr) {
+    DeferredSymbolLinks* deferred = deferredSymbolLinks_.get(symbol);
+    if (core::hasFlag(deferred->parent->flags, TypeFlags::Union)) {
+      links->resolvedType = getUnionType(deferred->constituents);
+    } else {
+      links->resolvedType = getIntersectionType(deferred->constituents);
+    }
+  }
+  return links->resolvedType;
+}
+
+Type* Checker::getWriteTypeOfSymbolWithDeferredType(ast::Symbol* symbol) {
+  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+  if (links->getWriteType() == nullptr) {
+    DeferredSymbolLinks* deferred = deferredSymbolLinks_.get(symbol);
+    if (!deferred->writeConstituents.empty()) {
+      if (core::hasFlag(deferred->parent->flags, TypeFlags::Union)) {
+        setValueSymbolWriteType(arena_, links, getUnionType(deferred->writeConstituents));
+      } else {
+        setValueSymbolWriteType(arena_, links, getIntersectionType(deferred->writeConstituents));
+      }
+    } else {
+      setValueSymbolWriteType(arena_, links, getTypeOfSymbolWithDeferredType(symbol));
+    }
+  }
+  return links->getWriteType();
+}
+
+// Distinct write types come only from set accessors, but synthetic union and intersection
+// properties deriving from set accessors will either pre-compute or defer the union or
+// intersection of the writeTypes of their constituents.
 Type* Checker::getWriteTypeOfSymbol(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::SyntheticProperty)) {
     if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::DeferredType)) {
-      recordNotPorted("getWriteTypeOfSymbolWithDeferredType");
-      return errorType_;
+      return getWriteTypeOfSymbolWithDeferredType(symbol);
     }
     ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
     return links->getWriteType() != nullptr ? links->getWriteType() : links->resolvedType;
@@ -4151,10 +4192,60 @@ std::span<ast::Symbol* const> Checker::structuredGetProperties(StructuredType* t
 std::span<ast::Symbol* const> Checker::getPropertiesOfType(Type* t) {
   t = getReducedApparentType(t);
   if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
-    recordNotPorted("getPropertiesOfUnionOrIntersectionType");
-    return {};
+    return getPropertiesOfUnionOrIntersectionType(t);
   }
   return getPropertiesOfObjectType(t);
+}
+
+std::span<ast::Symbol* const> Checker::getPropertiesOfUnionOrIntersectionType(Type* t) {
+  UnionOrIntersectionType* d = t->asUnionOrIntersectionType();
+  if (d->resolvedProperties.data() == nullptr) {
+    ankerl::unordered_dense::set<std::string_view> checked;
+    std::vector<ast::Symbol*> props;
+    std::span<Type* const> types = d->types;
+    Type* smallestTypeStorage = nullptr;
+    if (core::hasFlag(t->flags, TypeFlags::Union)) {
+      // Find the constituent type of the union with the fewest properties and no index signature. This type will be
+      // used as the representative for checking properties of the union, as all properties must be present in all
+      // constituent types.
+      Type* smallestType = nullptr;
+      size_t smallestPropertyCount = 0;
+      for (Type* current : d->types) {
+        if (getIndexInfosOfType(current).empty()) {
+          if (size_t count = getPropertyCountOfType(current);
+              smallestType == nullptr || count < smallestPropertyCount) {
+            smallestType = current;
+            smallestPropertyCount = count;
+            if (count == 0) {
+              break;
+            }
+          }
+        }
+      }
+      if (smallestType != nullptr) {
+        smallestTypeStorage = smallestType;
+        types = std::span<Type* const>(&smallestTypeStorage, 1);
+      }
+    }
+    for (Type* current : types) {
+      for (ast::Symbol* prop : getPropertiesOfType(current)) {
+        if (checked.insert(prop->name()).second) {
+          ast::Symbol* combinedProp = getPropertyOfUnionOrIntersectionType(
+              t, prop->name(), core::hasFlag(t->flags, TypeFlags::Intersection) /*skipObjectFunctionPropertyAugment*/);
+          if (combinedProp != nullptr) {
+            props.push_back(combinedProp);
+          }
+        }
+      }
+    }
+    std::span<ast::Symbol*> copied = arena_.makeArray<ast::Symbol*>(props.size());
+    std::ranges::copy(props, copied.begin());
+    // A non-null data pointer marks the properties as resolved, even when empty.
+    static ast::Symbol* const kEmptyMarker = nullptr;
+    d->resolvedProperties = props.empty() ? std::span<ast::Symbol* const>(&kEmptyMarker, 0)
+                                          : std::span<ast::Symbol* const>(copied.data(), copied.size());
+  }
+  return d->resolvedProperties;
 }
 
 std::span<ast::Symbol* const> Checker::getPropertiesOfObjectType(Type* t) {
@@ -4244,10 +4335,340 @@ ast::Symbol* Checker::getPropertyOfTypeEx(Type* t, std::string_view name, bool s
     return getPropertyOfObjectType(globalObjectType_, name);
   }
   if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
-    recordNotPorted("getPropertyOfUnionOrIntersectionType");
-    return nullptr;
+    return getPropertyOfUnionOrIntersectionType(t, name, skipObjectFunctionPropertyAugment);
   }
   return nullptr;
+}
+
+ast::Symbol* Checker::getPropertyOfUnionOrIntersectionType(Type* t, std::string_view name,
+                                                           bool skipObjectFunctionPropertyAugment) {
+  ast::Symbol* prop = getUnionOrIntersectionProperty(t, name, skipObjectFunctionPropertyAugment);
+  // We need to filter out partial properties in union types
+  if (prop != nullptr && core::hasFlag(prop->checkFlags(), ast::CheckFlags::ReadPartial)) {
+    return nullptr;
+  }
+  return prop;
+}
+
+// Return the symbol for a given property in a union or intersection type, or undefined if the property
+// does not exist in any constituent type. Note that the returned property may only be present in some
+// constituents, in which case the isPartial flag is set when the containing type is union type. We need
+// these partial properties when identifying discriminant properties, but otherwise they are filtered out
+// and do not appear to be present in the union type.
+ast::Symbol* Checker::getUnionOrIntersectionProperty(Type* t, std::string_view name,
+                                                     bool skipObjectFunctionPropertyAugment) {
+  UnionOrIntersectionType* data = t->asUnionOrIntersectionType();
+  if (skipObjectFunctionPropertyAugment) {
+    if (ast::Symbol* prop = ast::symbolTableGet(data->propertyCacheWithoutFunctionPropertyAugment, name);
+        prop != nullptr) {
+      return prop;
+    }
+  } else {
+    if (ast::Symbol* prop = ast::symbolTableGet(data->propertyCache, name); prop != nullptr) {
+      return prop;
+    }
+    // Complete non-augmented properties are also valid for augmented
+    // lookup. Share the entry instead of retaining it in both tables.
+    if (ast::Symbol* prop = ast::symbolTableGet(data->propertyCacheWithoutFunctionPropertyAugment, name);
+        prop != nullptr && !core::hasFlag(prop->checkFlags(), ast::CheckFlags::Partial)) {
+      return prop;
+    }
+  }
+  ast::Symbol* prop = createUnionOrIntersectionProperty(t, name, skipObjectFunctionPropertyAugment);
+  if (prop != nullptr) {
+    ast::SymbolTable*& table =
+        skipObjectFunctionPropertyAugment ? data->propertyCacheWithoutFunctionPropertyAugment : data->propertyCache;
+    if (table == nullptr) {
+      table = ast::newSymbolTable(arena_);
+    }
+    table->set(arena_, name, prop);
+  }
+  return prop;
+}
+
+std::pair<ast::Symbol*, bool> Checker::getValueMemberOfResolvedObjectType(Type* t, std::string_view name,
+                                                                          bool skipObjectFunctionPropertyAugment) {
+  if (t->flags != TypeFlags::Object ||
+      (t->objectFlags & (ObjectFlags::Mapped | ObjectFlags::MembersResolved)) != ObjectFlags::MembersResolved ||
+      (t->symbol != nullptr && core::hasFlag(t->symbol->flags(), ast::SymbolFlags::ValueModule))) {
+    return {nullptr, false};
+  }
+  ast::Symbol* prop = structuredGetMember(t->asStructuredType(), name);
+  if (prop == nullptr) {
+    return {nullptr, skipObjectFunctionPropertyAugment};
+  }
+  return {prop, core::hasFlag(prop->flags(), ast::SymbolFlags::Value)};
+}
+
+ast::Symbol* Checker::createUnionOrIntersectionProperty(Type* containingType, std::string_view name,
+                                                        bool skipObjectFunctionPropertyAugment) {
+  ast::SymbolFlags propFlags = ast::SymbolFlags::None;
+  ast::Symbol* singleProp = nullptr;
+  std::vector<ast::Symbol*> propSet;
+  std::vector<Type*> indexTypes;
+  bool isUnion = core::hasFlag(containingType->flags, TypeFlags::Union);
+  // Flags we want to propagate to the result if they exist in all source symbols
+  ast::CheckFlags checkFlags = isUnion ? ast::CheckFlags::None : ast::CheckFlags::Readonly;
+  ast::SymbolFlags optionalFlag = isUnion ? ast::SymbolFlags::None : ast::SymbolFlags::Optional;
+  ast::CheckFlags syntheticFlag = ast::CheckFlags::SyntheticMethod;
+  bool mergedInstantiations = false;
+  auto addToPropSet = [&](ast::Symbol* s) {
+    if (std::ranges::find(propSet, s) == propSet.end()) {
+      propSet.push_back(s);
+    }
+  };
+  for (Type* current : containingType->types()) {
+    Type* t = current;
+    ast::Symbol* prop = nullptr;
+    if (auto [member, ok] = getValueMemberOfResolvedObjectType(current, name, skipObjectFunctionPropertyAugment); ok) {
+      prop = member;
+    } else {
+      t = getApparentType(current);
+      if (isErrorType(t) || core::hasFlag(t->flags, TypeFlags::Never)) {
+        continue;
+      }
+      prop = getPropertyOfTypeEx(t, name, skipObjectFunctionPropertyAugment, false);
+    }
+    if (prop != nullptr) {
+      ast::ModifierFlags modifiers = getDeclarationModifierFlagsFromSymbol(prop);
+      ast::ModifierFlags writeModifiers = getDeclarationModifierFlagsFromSymbolEx(prop, true /*isWrite*/);
+      if (core::hasFlag(prop->flags(), ast::SymbolFlags::ClassMember)) {
+        if (isUnion) {
+          optionalFlag |= prop->flags() & ast::SymbolFlags::Optional;
+        } else {
+          optionalFlag &= prop->flags();
+        }
+      }
+      if (singleProp == nullptr) {
+        singleProp = prop;
+        propFlags = core::hasFlag(prop->flags(), ast::SymbolFlags::Accessor)
+                        ? prop->flags() & ast::SymbolFlags::Accessor
+                        : ast::SymbolFlags::Property;
+      } else if (prop != singleProp) {
+        bool isInstantiation = getTargetSymbol(prop) == getTargetSymbol(singleProp);
+        // If the symbols are instances of one another with identical types - consider the symbols
+        // equivalent and just use the first one, which thus allows us to avoid eliding private
+        // members when intersecting a (this-)instantiations of a class with its raw base or another instance
+        if (isInstantiation && compareProperties(singleProp, prop, [](Type* s, Type* tt) {
+                                 return s == tt ? Ternary::True : Ternary::False;
+                               }) == Ternary::True) {
+          // If we merged instantiations of a generic type, we replicate the symbol parent resetting behavior we
+          // used to do when we recorded multiple distinct symbols so that we still get, eg, `Array<T>.length`
+          // printed back and not `Array<string>.length` when we're looking at a `.length` access on a
+          // `string[] | number[]`
+          mergedInstantiations = singleProp->parent() != nullptr &&
+                                 !getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(singleProp->parent()).empty();
+        } else {
+          if (propSet.empty()) {
+            addToPropSet(singleProp);
+          }
+          addToPropSet(prop);
+        }
+        // classes created by mixins are represented as intersections
+        // and overriding a property in a derived class redefines it completely at runtime
+        // so a get accessor can't be merged with a set accessor in a base class,
+        // for that reason the accessor flags are only used when they are the same in all constituents
+        if (core::hasFlag(propFlags, ast::SymbolFlags::Accessor) &&
+            (prop->flags() & ast::SymbolFlags::Accessor) != (propFlags & ast::SymbolFlags::Accessor)) {
+          propFlags = (propFlags & ~ast::SymbolFlags::Accessor) | ast::SymbolFlags::Property;
+        }
+      }
+      if (isUnion && isReadonlySymbol(prop)) {
+        checkFlags |= ast::CheckFlags::Readonly;
+      } else if (!isUnion && !isReadonlySymbol(prop)) {
+        checkFlags &= ~ast::CheckFlags::Readonly;
+      }
+      if (core::hasFlag(modifiers, ast::ModifierFlags::Protected) &&
+          !core::hasFlag(modifiers, ast::ModifierFlags::Public)) {
+        checkFlags |= ast::CheckFlags::ContainsProtected;
+      } else if (core::hasFlag(modifiers, ast::ModifierFlags::Private) &&
+                 !core::hasFlag(modifiers, ast::ModifierFlags::Public)) {
+        checkFlags |= ast::CheckFlags::ContainsPrivate;
+      } else {
+        checkFlags |= ast::CheckFlags::ContainsPublic;
+      }
+      if (core::hasFlag(writeModifiers, ast::ModifierFlags::Protected) &&
+          !core::hasFlag(writeModifiers, ast::ModifierFlags::Public)) {
+        checkFlags |= ast::CheckFlags::ContainsWriteProtected;
+      } else if (core::hasFlag(writeModifiers, ast::ModifierFlags::Private) &&
+                 !core::hasFlag(writeModifiers, ast::ModifierFlags::Public)) {
+        checkFlags |= ast::CheckFlags::ContainsWritePrivate;
+      } else {
+        checkFlags |= ast::CheckFlags::ContainsWritePublic;
+      }
+      if (core::hasFlag(modifiers, ast::ModifierFlags::Static)) {
+        checkFlags |= ast::CheckFlags::ContainsStatic;
+      }
+      if (!isPrototypeProperty(prop)) {
+        syntheticFlag = ast::CheckFlags::SyntheticProperty;
+      }
+    } else if (isUnion) {
+      IndexInfo* indexInfo = !isLateBoundName(name) ? getApplicableIndexInfoForName(t, name) : nullptr;
+      if (indexInfo != nullptr) {
+        propFlags = (propFlags & ~ast::SymbolFlags::Accessor) | ast::SymbolFlags::Property;
+        checkFlags |=
+            ast::CheckFlags::WritePartial | (indexInfo->isReadonly ? ast::CheckFlags::Readonly : ast::CheckFlags::None);
+        if (isTupleType(t)) {
+          Type* indexType = getRestTypeOfTupleType(t);
+          indexTypes.push_back(indexType != nullptr ? indexType : undefinedType_);
+        } else {
+          indexTypes.push_back(indexInfo->valueType);
+        }
+      } else if (isObjectLiteralType(t) && !core::hasFlag(t->objectFlags, ObjectFlags::ContainsSpread)) {
+        checkFlags |= ast::CheckFlags::WritePartial;
+        indexTypes.push_back(undefinedType_);
+      } else {
+        checkFlags |= ast::CheckFlags::ReadPartial;
+      }
+    }
+  }
+  if (singleProp == nullptr) {
+    // No property was found
+    return nullptr;
+  }
+  if (isUnion && (!propSet.empty() || core::hasFlag(checkFlags, ast::CheckFlags::Partial)) &&
+      core::hasFlag(checkFlags, ast::CheckFlags::ContainsPrivate | ast::CheckFlags::ContainsProtected |
+                                    ast::CheckFlags::ContainsWritePrivate | ast::CheckFlags::ContainsWriteProtected) &&
+      !(!propSet.empty() && hasCommonDeclaration(propSet))) {
+    // A property in a union has a private or protected declaration in one constituent, but is missing
+    // or has a different declaration in another constituent. If the private or protected declaration is
+    // for reading, we don't create a property.
+    if (core::hasFlag(checkFlags, ast::CheckFlags::ContainsPrivate | ast::CheckFlags::ContainsProtected)) {
+      return nullptr;
+    }
+    // Otherwise, if the private or protected declaration is for writing, reduce accessibility to that of
+    // the most restricted constituent.
+    if (core::hasFlag(checkFlags, ast::CheckFlags::ContainsWritePrivate)) {
+      checkFlags &= ~(ast::CheckFlags::ContainsWritePublic | ast::CheckFlags::ContainsWriteProtected);
+    } else if (core::hasFlag(checkFlags, ast::CheckFlags::ContainsWriteProtected)) {
+      checkFlags &= ~ast::CheckFlags::ContainsWritePublic;
+    }
+  }
+  if (propSet.empty() && !core::hasFlag(checkFlags, ast::CheckFlags::ReadPartial) && indexTypes.empty()) {
+    if (!mergedInstantiations) {
+      return singleProp;
+    }
+    // No symbol from a union/intersection should have a `.parent` set (since unions/intersections don't act as
+    // symbol parents) Unless that parent is "reconstituted" from the "first value declaration" on the symbol (which
+    // is likely different than its instantiated parent!) They also have a `.containingType` set, which affects some
+    // services endpoints behavior, like `getRootSymbol`
+    Type* singlePropType = nullptr;
+    TypeMapper* singlePropMapper = nullptr;
+    if (core::hasFlag(singleProp->flags(), ast::SymbolFlags::Transient)) {
+      ValueSymbolLinks* links = valueSymbolLinks_.get(singleProp);
+      singlePropType = links->resolvedType;
+      singlePropMapper = links->mapper;
+    }
+    ast::Symbol* clone = createSymbolWithType(singleProp, singlePropType);
+    if (singleProp->valueDeclaration() != nullptr) {
+      clone->setParent(singleProp->valueDeclaration()->declarationData()->symbol->parent());
+    }
+    ValueSymbolLinks* links = valueSymbolLinks_.get(clone);
+    setValueSymbolContainingType(arena_, links, containingType);
+    links->mapper = singlePropMapper;
+    setValueSymbolWriteType(arena_, links, getWriteTypeOfSymbol(singleProp));
+    return clone;
+  }
+  if (propSet.empty()) {
+    addToPropSet(singleProp);
+  }
+  std::vector<ast::Node*> declarations;
+  Type* firstType = nullptr;
+  Type* nameType = nullptr;
+  std::vector<Type*> propTypes;
+  std::vector<Type*> writeTypes;
+  bool hasWriteTypes = false;
+  ast::Node* firstValueDeclaration = nullptr;
+  bool hasNonUniformValueDeclaration = false;
+  for (ast::Symbol* prop : propSet) {
+    if (firstValueDeclaration == nullptr) {
+      firstValueDeclaration = prop->valueDeclaration();
+    } else if (prop->valueDeclaration() != nullptr && prop->valueDeclaration() != firstValueDeclaration) {
+      hasNonUniformValueDeclaration = true;
+    }
+    for (ast::Node* declaration : prop->declarations()) {
+      if (std::ranges::find(declarations, declaration) == declarations.end()) {
+        declarations.push_back(declaration);
+      }
+    }
+    Type* t = getTypeOfSymbol(prop);
+    if (firstType == nullptr) {
+      firstType = t;
+      nameType = valueSymbolLinks_.get(prop)->getNameType();
+    }
+    Type* writeType = getWriteTypeOfSymbol(prop);
+    if (hasWriteTypes || writeType != t) {
+      if (!hasWriteTypes) {
+        writeTypes = propTypes;
+        hasWriteTypes = true;
+      }
+      writeTypes.push_back(writeType);
+    }
+    if (t != firstType) {
+      checkFlags |= ast::CheckFlags::HasNonUniformType;
+    }
+    if (isLiteralType(t) || isPatternLiteralType(t)) {
+      checkFlags |= ast::CheckFlags::HasLiteralType;
+    }
+    if (core::hasFlag(t->flags, TypeFlags::Never) && t != uniqueLiteralType_) {
+      checkFlags |= ast::CheckFlags::HasNeverType;
+    }
+    propTypes.push_back(t);
+  }
+  propTypes.insert(propTypes.end(), indexTypes.begin(), indexTypes.end());
+  ast::Symbol* result = newSymbolEx(propFlags | optionalFlag, name, checkFlags | syntheticFlag);
+  result->setDeclarations(arena_, declarations);
+  if (!hasNonUniformValueDeclaration && firstValueDeclaration != nullptr) {
+    result->setValueDeclaration(firstValueDeclaration);
+    // Inherit information about parent type.
+    result->setParent(firstValueDeclaration->declarationData()->symbol->parent());
+  }
+  ValueSymbolLinks* links = valueSymbolLinks_.get(result);
+  setValueSymbolContainingType(arena_, links, containingType);
+  setValueSymbolNameType(arena_, links, nameType);
+  if (propTypes.size() > 2) {
+    // When `propTypes` has the potential to explode in size when normalized, defer normalization until absolutely
+    // needed
+    result->setCheckFlags(result->checkFlags() | ast::CheckFlags::DeferredType);
+    DeferredSymbolLinks* deferred = deferredSymbolLinks_.get(result);
+    deferred->parent = containingType;
+    deferred->constituents = arena_.copyArray<Type*>(propTypes);
+    if (hasWriteTypes) {
+      deferred->writeConstituents = arena_.copyArray<Type*>(writeTypes);
+    }
+    return result;
+  }
+  if (isUnion) {
+    links->resolvedType = getUnionType(propTypes);
+  } else {
+    links->resolvedType = getIntersectionType(propTypes);
+  }
+  if (hasWriteTypes) {
+    setValueSymbolWriteType(arena_, links, isUnion ? getUnionType(writeTypes) : getIntersectionType(writeTypes));
+  }
+  return result;
+}
+
+bool Checker::hasCommonDeclaration(std::span<ast::Symbol* const> symbols) {
+  std::vector<ast::Node*> commonDeclarations;
+  bool initialized = false;
+  for (ast::Symbol* symbol : symbols) {
+    if (symbol->declarations().empty()) {
+      return false;
+    }
+    if (!initialized) {
+      commonDeclarations.assign(symbol->declarations().begin(), symbol->declarations().end());
+      initialized = true;
+      continue;
+    }
+    std::erase_if(commonDeclarations, [&](ast::Node* d) {
+      return std::ranges::find(symbol->declarations(), d) == symbol->declarations().end();
+    });
+    if (commonDeclarations.empty()) {
+      return false;
+    }
+  }
+  return !commonDeclarations.empty();
 }
 
 ast::Symbol* Checker::getPropertyOfObjectType(Type* t, std::string_view name) {

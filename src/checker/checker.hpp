@@ -1332,6 +1332,17 @@ class Checker {
   std::span<ast::Symbol* const> structuredGetProperties(StructuredType* t);
   ast::SymbolTable* structuredGetMembers(StructuredType* t);
   std::span<ast::Symbol* const> getPropertiesOfType(Type* t);
+  std::span<ast::Symbol* const> getPropertiesOfUnionOrIntersectionType(Type* t);
+  ast::Symbol* getPropertyOfUnionOrIntersectionType(Type* t, std::string_view name,
+                                                    bool skipObjectFunctionPropertyAugment);
+  ast::Symbol* getUnionOrIntersectionProperty(Type* t, std::string_view name, bool skipObjectFunctionPropertyAugment);
+  ast::Symbol* createUnionOrIntersectionProperty(Type* containingType, std::string_view name,
+                                                 bool skipObjectFunctionPropertyAugment);
+  bool hasCommonDeclaration(std::span<ast::Symbol* const> symbols);
+  std::pair<ast::Symbol*, bool> getValueMemberOfResolvedObjectType(Type* t, std::string_view name,
+                                                                   bool skipObjectFunctionPropertyAugment);
+  Type* getTypeOfSymbolWithDeferredType(ast::Symbol* symbol);
+  Type* getWriteTypeOfSymbolWithDeferredType(ast::Symbol* symbol);
   std::span<ast::Symbol* const> getPropertiesOfObjectType(Type* t);
   std::span<ast::Symbol* const> getLayoutPropertiesOfType(Type* t);
   size_t getPropertyCountOfType(Type* t);
@@ -2009,6 +2020,7 @@ class Checker {
   core::LinkStore<ast::Symbol*, TypeAliasLinks> typeAliasLinks_;
   core::LinkStore<ast::Symbol*, DeclaredTypeLinks> declaredTypeLinks_;
   SymbolLinkStore<MembersAndExportsLinks> membersAndExportsLinks_;
+  SymbolLinkStore<DeferredSymbolLinks> deferredSymbolLinks_;
   core::LinkStore<ast::Symbol*, ModuleSymbolLinks> moduleSymbolLinks_;
   core::LinkStore<ast::Symbol*, ExportTypeLinks> exportTypeLinks_;
   core::LinkStore<ast::Node*, EnumMemberLinks> enumMemberLinks_;
