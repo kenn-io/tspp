@@ -1121,6 +1121,7 @@ compiler/computedPropertiesInDestructuring2_ES6.ts
 compiler/computedPropertiesTransformedInOtherwiseNonTSClasses.ts
 compiler/computedPropertiesWithSetterAssignment.ts
 compiler/computedPropertyBindingElementDeclarationNoCrash1.ts
+compiler/computedPropertyNameAndTypeParameterConflict.ts
 compiler/computedPropertyNameWithImportedKey.ts
 compiler/computedTypesKeyofNoIndexSignatureType.ts
 compiler/computerPropertiesInES5ShouldBeTransformed.ts target=es2015
@@ -1634,6 +1635,7 @@ compiler/declarationEmitClassAccessorsJs1.ts
 compiler/declarationEmitClassInherritsAny.ts
 compiler/declarationEmitClassMemberNameConflict.ts target=es2015
 compiler/declarationEmitClassMemberNameConflict2.ts target=es2015
+compiler/declarationEmitClassMemberWithComputedPropertyName.ts
 compiler/declarationEmitClassPrivateConstructor.ts target=es2015
 compiler/declarationEmitClassPrivateConstructor2.ts target=es2015
 compiler/declarationEmitClassSetAccessorParamNameInJs.ts
@@ -1751,6 +1753,7 @@ compiler/declarationEmitMergedExportAlias.ts module=preserve
 compiler/declarationEmitMethodDeclaration.ts
 compiler/declarationEmitMethodShadowsClassTypeParameter.ts
 compiler/declarationEmitModuleWithScopeMarker.ts target=es2015
+compiler/declarationEmitMultipleComputedNamesSameDomain.ts
 compiler/declarationEmitNameConflicts.ts
 compiler/declarationEmitNameConflicts2.ts
 compiler/declarationEmitNameConflicts3.ts
@@ -1785,6 +1788,8 @@ compiler/declarationEmitPrivateAsyncMethod.ts
 compiler/declarationEmitPrivateMethodSignatures.ts
 compiler/declarationEmitPrivateNameInTypeQuery.ts
 compiler/declarationEmitPrivateReadonlyLiterals.ts
+compiler/declarationEmitPrivateSymbolCausesVarDeclarationEmit2.ts
+compiler/declarationEmitPrivateSymbolCausesVarDeclarationToBeEmitted.ts
 compiler/declarationEmitPromise.ts
 compiler/declarationEmitPropertyNumericStringKey.ts
 compiler/declarationEmitProtectedMembers.ts target=es2015
@@ -2217,6 +2222,8 @@ compiler/dynamicImportEvaluateSpecifier.ts
 compiler/dynamicImportInDefaultExportExpression.ts
 compiler/dynamicImportTrailingComma.ts
 compiler/dynamicModuleTypecheckError.ts
+compiler/dynamicNames.ts
+compiler/dynamicNamesErrors.ts
 compiler/dynamicRequire.ts
 compiler/elaboratedErrors.ts
 compiler/elaboratedErrorsOnNullableTargets01.ts
@@ -3944,6 +3951,7 @@ compiler/jsDeclarationEmitExportAssignedFunctionWithExtraTypedefsMembers.ts
 compiler/jsDeclarationEmitExportedClassWithExtends.ts
 compiler/jsDeclarationEmitPrivateStaticMethod.ts
 compiler/jsDeclarationEmitThisAssignment.ts
+compiler/jsDeclarationEmitThisAssignmentDuplicatingMethod.ts
 compiler/jsDeclarationEmitThisAssignmentWithBaseProperty.ts
 compiler/jsDeclarationEmitThisPropertyJSDocModifiers.ts
 compiler/jsDeclarationExportDefaultAssignmentCrash.ts
@@ -4268,10 +4276,13 @@ compiler/lambdaPropSelf.ts
 compiler/largeControlFlowGraph.ts
 compiler/largeDiscriminantUnionArrayPredicate.ts
 compiler/lastPropertyInLiteralWins.ts
+compiler/lateBoundAssignmentCandidateJS1.ts
+compiler/lateBoundAssignmentCandidateJS2.ts
 compiler/lateBoundAssignmentCandidateJS3.ts
 compiler/lateBoundDestructuringImplicitAnyError.ts
 compiler/lateBoundFunctionMemberAssignmentDeclarations.ts
 compiler/lateBoundMemberLayoutReentrancy.ts
+compiler/lateBoundMethodNameAssigmentJS.ts
 compiler/lazyInheritedMemberLookup.ts
 compiler/legacyDecoratorAbstractComputedProperty.ts
 compiler/legacyDecoratorAbstractPropertyDefine.ts
@@ -7010,6 +7021,7 @@ compiler/varInFunctionInVarInitializer.ts
 compiler/varNameConflictsWithImportInDifferentPartOfModule.ts
 compiler/vararg.ts
 compiler/vardecl.ts
+compiler/variableDeclarationDeclarationEmitUniqueSymbolPartialStatement.ts
 compiler/variableDeclarationInStrictMode1.ts
 compiler/variableDeclarationInnerCommentEmit.ts
 compiler/variableDeclarator1.ts
@@ -8356,6 +8368,7 @@ conformance/constEnum4.ts
 conformance/constEnumInNamespace.ts preserveconstenums=false
 conformance/constEnumInNamespace.ts preserveconstenums=true
 conformance/constEnumNoObjectPrototypePropertyAccess.ts
+conformance/constEnumPropertyAccess1.ts
 conformance/constEnumPropertyAccess2.ts
 conformance/constEnumPropertyAccess3.ts
 conformance/constLocalsInFunctionExpressions.ts
@@ -9975,6 +9988,7 @@ conformance/jsDeclarationsClassStatic.ts target=es2015
 conformance/jsDeclarationsClassStatic2.ts
 conformance/jsDeclarationsClassStaticMethodAugmentation.ts target=es2015
 conformance/jsDeclarationsClassesErr.ts target=es2015
+conformance/jsDeclarationsComputedNames.ts target=es2015
 conformance/jsDeclarationsConstsAsNamespacesWithReferences.ts
 conformance/jsDeclarationsCrossfileMerge.ts target=es2015
 conformance/jsDeclarationsDefault.ts target=es2015
@@ -10999,6 +11013,8 @@ conformance/overrideInterfaceProperty.ts
 conformance/overrideKeywordOrder.ts
 conformance/overrideLateBindableIndexSignature1.ts noimplicitoverride=false
 conformance/overrideLateBindableIndexSignature1.ts noimplicitoverride=true
+conformance/overrideLateBindableName1.ts noimplicitoverride=false
+conformance/overrideLateBindableName1.ts noimplicitoverride=true
 conformance/overrideParameterProperty.ts
 conformance/overrideWithoutNoImplicitOverride1.ts
 conformance/override_js1.ts
@@ -12226,6 +12242,7 @@ conformance/strictBindCallApply1.ts
 conformance/strictBindCallApply2.ts
 conformance/strictModeOctalLiterals.ts
 conformance/strictNullChecksNoWidening.ts
+conformance/strictPropertyInitialization.ts
 conformance/strictTupleLength.ts
 conformance/stringEnumInElementAccess01.ts
 conformance/stringEnumLiteralTypes1.ts
@@ -12368,7 +12385,15 @@ conformance/switchCaseWithIntersectionTypes01.ts
 conformance/switchCaseWithUnionTypes01.ts
 conformance/switchStatements.ts
 conformance/switchWithConstrainedTypeVariable.ts
+conformance/symbolDeclarationEmit1.ts
 conformance/symbolDeclarationEmit10.ts
+conformance/symbolDeclarationEmit11.ts
+conformance/symbolDeclarationEmit12.ts
+conformance/symbolDeclarationEmit13.ts
+conformance/symbolDeclarationEmit14.ts
+conformance/symbolDeclarationEmit2.ts
+conformance/symbolDeclarationEmit3.ts
+conformance/symbolDeclarationEmit4.ts
 conformance/symbolDeclarationEmit5.ts
 conformance/symbolDeclarationEmit6.ts
 conformance/symbolDeclarationEmit7.ts
@@ -13313,6 +13338,7 @@ conformance/unionTypeWithIndexSignature.ts
 conformance/unionTypesAssignability.ts
 conformance/unionsOfTupleTypes1.ts
 conformance/uniqueSymbols.ts
+conformance/uniqueSymbolsDeclarations.ts
 conformance/uniqueSymbolsDeclarationsInJs.ts
 conformance/uniqueSymbolsDeclarationsInJsErrors.ts
 conformance/uniqueSymbolsPropertyNames.ts

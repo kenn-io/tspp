@@ -240,6 +240,78 @@ std::vector<ast::Node*> EmitResolver::createReturnTypeOfSignatureDeclaration(ast
   return std::move(checker_->serializationAliasesToMakeVisible_);
 }
 
+// Go CreateLateBoundIndexSignatures: the index signatures a class's late-bound members imply, which the builder
+// writes. A component member whose computed name is an accessible entity name is written as a property instead.
+std::vector<ast::Node*> EmitResolver::createLateBoundIndexSignatures(ast::Node* container,
+                                                                     ast::Node* enclosingDeclaration) {
+  Checker& c = *checker_;
+  c.serializationAliasesToMakeVisible_.clear();
+  c.serializationLengthEstimate_ = 0;
+  c.serializationCosts_.clear();
+  ast::Symbol* sym = ast::nodeSymbol(container);
+  std::vector<IndexInfo*> staticInfos;
+  for (IndexInfo* info : c.getIndexInfosOfType(c.getTypeOfSymbol(sym))) {
+    staticInfos.push_back(info);
+  }
+  std::vector<IndexInfo*> instanceInfos;
+  if (ast::Symbol* instanceIndexSymbol = c.getIndexSymbol(sym); instanceIndexSymbol != nullptr) {
+    std::vector<ast::Symbol*> siblingSymbols;
+    if (ast::SymbolTable* members = c.getMembersOfSymbol(sym); members != nullptr) {
+      for (size_t i = 0; i < members->size(); ++i) {
+        siblingSymbols.push_back(members->symbolAt(i));
+      }
+    }
+    for (IndexInfo* info : c.getIndexInfosOfIndexSymbol(instanceIndexSymbol, siblingSymbols)) {
+      instanceInfos.push_back(info);
+    }
+  }
+  bool silent = true;
+  for (const std::vector<IndexInfo*>* infoList : {&staticInfos, &instanceInfos}) {
+    for (IndexInfo* info : *infoList) {
+      if (info->declaration != nullptr || info == c.anyBaseTypeIndexInfo_) {
+        continue;
+      }
+      if (!info->components.empty()) {
+        bool allComponentComputedNamesSerializable =
+            enclosingDeclaration != nullptr && std::ranges::all_of(info->components, [&](ast::Node* comp) {
+              return comp->name() != nullptr && ast::isComputedPropertyName(comp->name()) &&
+                     ast::isEntityNameExpression(comp->name()->expression()) &&
+                     c.isEntityNameVisible(comp->name()->expression(), enclosingDeclaration, false).accessibility ==
+                         printer::SymbolAccessibility::Accessible;
+            });
+        if (allComponentComputedNamesSerializable) {
+          for (ast::Node* comp : info->components) {
+            if (c.hasLateBindableName(comp)) {
+              continue;  // preserved via other means
+            }
+            ast::Node* firstIdentifier = ast::getFirstIdentifier(comp->name()->expression());
+            ast::Symbol* name = c.resolveName(
+                firstIdentifier, firstIdentifier->text(), ast::SymbolFlags::Value | ast::SymbolFlags::ExportValue,
+                nullptr /*nameNotFoundMessage*/, true /*isUse*/, false /*excludeGlobals*/);
+            if (name != nullptr && !c.symbolNamesSilently(name, enclosingDeclaration, ast::SymbolFlags::Value)) {
+              silent = false;
+            }
+            ankerl::unordered_dense::set<Type*> visited;
+            if (!c.typeSerializesSilently(c.getTypeOfSymbol(ast::nodeSymbol(comp)), enclosingDeclaration, visited)) {
+              silent = false;
+            }
+          }
+          continue;
+        }
+      }
+      ankerl::unordered_dense::set<Type*> visited;
+      if (!c.typeSerializesSilently(info->keyType, enclosingDeclaration, visited) ||
+          !c.typeSerializesSilently(info->valueType, enclosingDeclaration, visited)) {
+        silent = false;
+      }
+    }
+  }
+  if (!silent) {
+    recordNotPorted("declarations:createLateBoundIndexSignatures");
+  }
+  return std::move(c.serializationAliasesToMakeVisible_);
+}
+
 // IsThisPropertyAssignmentDeclarationRedundant reports whether a JS `this.<name> = ...` expando assignment should be
 // omitted from declaration emit because the member it would synthesize is already provided by an `extends` base type.
 bool EmitResolver::isThisPropertyAssignmentDeclarationRedundant(ast::Node* node) {

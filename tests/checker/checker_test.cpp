@@ -3165,5 +3165,22 @@ TEST(Checker, DeclarationEmitWritesResolvedMappedTypesByMember) {
                                                   }));
 }
 
+TEST(Checker, SerializesLateBoundIndexSignaturesOfClasses) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare const key: string;\n"
+                               "declare const sym: symbol;\n"
+                               "export class C {\n"
+                               "    [key] = 1;\n"
+                               "    static [sym] = \"s\";\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

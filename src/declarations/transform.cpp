@@ -1111,12 +1111,10 @@ void DeclarationTransformer::buildClassMembers(ast::Node* classNode) {
     }
     diagnosticContext_ = oldDiag;
   }
-  // Go CreateLateBoundIndexSignatures serializes index signatures for late-bound computed members.
-  for (ast::Node* member : classNode->members()) {
-    if (ast::hasDynamicName(member) && resolver_->isLateBound(member)) {
-      resolver_->recordNotPorted("declarations:createLateBoundIndexSignatures");
-      break;
-    }
+  {
+    printer::SymbolAccessibilityResult accessible;
+    accessible.aliasesToMakeVisible = resolver_->createLateBoundIndexSignatures(classNode, enclosingDeclaration_);
+    handleSymbolAccessibilityError(accessible);
   }
   visitNodes(classNode->members());
 }
