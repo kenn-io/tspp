@@ -4693,7 +4693,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
       if (core::hasFlag(singleIndexType->flags, TypeFlags::Never)) {
         return neverType_;
       }
-      if (core::hasFlag(apparentObjectType->objectFlags, ObjectFlags::JSLiteral)) {
+      if (isJSLiteralType(objectType)) {
         return anyType_;
       }
       if (accessExpression != nullptr && !isConstEnumObjectType(apparentObjectType)) {
@@ -4791,7 +4791,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
     if (core::hasFlag(flags, AccessFlags::AllowMissing) && isObjectLiteralType(apparentObjectType)) {
       return undefinedType_;
     }
-    if (core::hasFlag(apparentObjectType->objectFlags, ObjectFlags::JSLiteral)) {
+    if (isJSLiteralType(objectType)) {
       return anyType_;
     }
     if (accessNode != nullptr) {

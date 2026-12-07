@@ -4606,7 +4606,7 @@ Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast
     }
     if (indexInfo == nullptr) {
       bool isUncheckedJS = isUncheckedJSSuggestion(node, leftType->symbol, true /*excludeClasses*/);
-      if (!isUncheckedJS && core::hasFlag(leftType->objectFlags, ObjectFlags::JSLiteral)) {
+      if (!isUncheckedJS && isJSLiteralType(leftType)) {
         return anyType_;
       }
       if (leftType->symbol == globalThisSymbol_) {
@@ -5318,11 +5318,10 @@ bool Checker::isPropertyInClassDerivedFrom(ast::Symbol* prop, Type* baseClass) {
 
 bool Checker::isThisPropertyAccessInConstructor(ast::Node* node, ast::Symbol* prop) {
   ast::Node* constructor = nullptr;
-  if (prop->valueDeclaration() != nullptr && ast::isBinaryExpression(prop->valueDeclaration())) {
-    recordNotPorted("isConstructorDeclaredThisProperty");
-    return false;
-  }
-  if (isThisProperty(node) && isAutoTypedProperty(prop)) {
+  if (auto [kind, location] = isConstructorDeclaredThisProperty(prop);
+      kind == ThisAssignmentDeclarationKind::Constructor) {
+    constructor = location;
+  } else if (isThisProperty(node) && isAutoTypedProperty(prop)) {
     constructor = getDeclaringConstructor(prop);
   }
   return ast::getThisContainer(node, true /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/) ==
@@ -5384,8 +5383,8 @@ bool Checker::isSelfTypeAccess(ast::Node* name, ast::Symbol* parent) {
                                                   parent == getResolvedSymbol(ast::getFirstIdentifier(name)));
 }
 
-Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop, Type* propType,
-                                             ast::Node* /*errorNode*/, CheckMode checkMode) {
+Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop, Type* propType, ast::Node* errorNode,
+                                             CheckMode checkMode) {
   AssignmentKind assignmentKind = getAssignmentTargetKind(node);
   if (assignmentKind == AssignmentKind::Definite) {
     return removeMissingType(propType, prop != nullptr && core::hasFlag(prop->flags(), ast::SymbolFlags::Optional));
@@ -5400,7 +5399,36 @@ Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop,
     return getFlowTypeOfProperty(node, prop);
   }
   propType = getNarrowableTypeForReference(propType, node, checkMode);
-  Type* flowType = getFlowTypeOfReferenceEx(node, propType, propType, nullptr, nullptr);
+  // If strict null checks and strict property initialization checks are enabled, if we have
+  // a this.xxx property access, if the property is an instance property without an initializer,
+  // and if we are in a constructor of the same class as the property declaration, assume that
+  // the property is uninitialized at the top of the control flow.
+  bool assumeUninitialized = false;
+  if (strictNullChecks_ && prop != nullptr) {
+    if (ast::Node* declaration = prop->valueDeclaration(); declaration != nullptr) {
+      if (strictPropertyInitialization_ && ast::isAccessExpression(node) &&
+          node->expression()->kind == ast::Kind::ThisKeyword) {
+        if (isPropertyWithoutInitializer(declaration) && !ast::isStatic(declaration)) {
+          ast::Node* flowContainer = getControlFlowContainer(node);
+          if (ast::isConstructorDeclaration(flowContainer) && flowContainer->parent == declaration->parent &&
+              !core::hasFlag(declaration->flags, ast::NodeFlags::Ambient)) {
+            assumeUninitialized = true;
+          }
+        }
+      } else if (ast::isBinaryExpression(declaration) &&
+                 ast::isPropertyAccessExpression(declaration->asBinaryExpression()->left) &&
+                 getControlFlowContainer(node) == getControlFlowContainer(declaration)) {
+        assumeUninitialized = true;
+      }
+    }
+  }
+  Type* flowType = getFlowTypeOfReferenceEx(
+      node, propType, addOptionalityEx(propType, false /*isProperty*/, assumeUninitialized), nullptr, nullptr);
+  if (assumeUninitialized && !containsUndefinedType(propType) && containsUndefinedType(flowType)) {
+    error(errorNode, diagnostics::Property_0_is_used_before_being_assigned, {symbolToString(prop)});
+    // Return the declared type to reduce follow-on errors
+    return propType;
+  }
   if (assignmentKind != AssignmentKind::None) {
     return getBaseTypeOfLiteralType(flowType);
   }

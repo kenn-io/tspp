@@ -197,8 +197,8 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
             (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
 
   // A file containing an unported construct records it so the conformance runner never treats it as passing.
-  TestConfiguration jsCfg = {{"allowJs", "true"}, {"checkJs", "true"}};
-  auto unported = compileFiles({{"/.src/v.js", "class C {\n  constructor() {\n    this.x = 1;\n  }\n}\n"}}, {}, &jsCfg,
+  TestConfiguration jsCfg = {{"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto unported = compileFiles({{"/.src/v.js", "exports.x = 1;\nexports.x;\n"}}, {}, &jsCfg,
                                nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
   EXPECT_FALSE(unported->unported.empty());
@@ -2547,6 +2547,50 @@ TEST(Checker, InfersPropertyTypesFromConstructorAndStaticBlockAssignments) {
                 "/.src/a.ts:2322:Type 'string | number' is not assignable to type 'number'.\n"
                 "  Type 'string' is not assignable to type 'number'.",
                 "/.src/a.ts:2322:Type 'boolean' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, TypesJavaScriptThisPropertyAssignments) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "class C {\n"
+                               "    constructor() {\n"
+                               "        this.x = 1;\n"
+                               "        if (Math.random()) {\n"
+                               "            this.x = \"s\";\n"
+                               "        }\n"
+                               "        this.empty = [];\n"
+                               "    }\n"
+                               "    m() {\n"
+                               "        this.y = true;\n"
+                               "        /** @type {boolean} */\n"
+                               "        const b = this.x;\n"
+                               "    }\n"
+                               "}\n"
+                               "const c = new C();\n"
+                               "/** @type {number} */\n"
+                               "const n = c.y;\n"
+                               "const o = {};\n"
+                               "Object.defineProperty(o, \"p\", { value: 1 });\n"
+                               "function Color() {\n"
+                               "    this.example = true;\n"
+                               "}\n"
+                               "Color.prototype = {\n"
+                               "    toJSON: function () { return this.rgb(); },\n"
+                               "};\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:7008:Member 'empty' implicitly has an 'any[]' type.",
+                "/.src/a.js:2322:Type 'string | number' is not assignable to type 'boolean'.\n"
+                "  Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.js:2322:Type 'boolean | undefined' is not assignable to type 'number'.\n"
+                "  Type 'undefined' is not assignable to type 'number'.",
+                "/.src/a.js:2683:'this' implicitly has type 'any' because it does not have a type annotation.",
+                "/.src/a.js:2339:Property 'rgb' does not exist on type '{ toJSON: () => any; }'.",
             }));
 }
 

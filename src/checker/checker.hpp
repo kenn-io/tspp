@@ -316,6 +316,13 @@ using SymbolTableInScopeCallback =
     std::function<bool(const ast::SymbolTable* symbolTable, SymbolTableID tableId, bool ignoreQualification,
                        bool isLocalNameLookup, ast::Node* scopeNode)>;
 
+enum class ThisAssignmentDeclarationKind : int32_t {
+  None,         // not (all) this.property assignments
+  Typed,        // typed; use the type annotation
+  Constructor,  // at least one in the constructor; use control flow
+  Method,       // methods only; look in base first, and if not found, union all declaration types plus undefined
+};
+
 struct ContextualInfo {
   ast::Node* node = nullptr;
   Type* t = nullptr;
@@ -1797,6 +1804,12 @@ class Checker {
   Type* getTypeFromTypeOperatorNode(ast::Node* node);
   Type* getESSymbolLikeTypeForNode(ast::Node* node);
   bool isGlobalSymbolConstructor(ast::Node* node);
+  Type* getWidenedTypeForAssignmentDeclaration(ast::Symbol* symbol);
+  Type* getAssignmentDeclarationInitializerType(ast::Node* node);
+  bool hasParentWithTypeAnnotation(ast::Symbol* symbol);
+  bool containsSameNamedThisProperty(ast::Node* thisProperty, ast::Node* expression);
+  Type* getTypeFromPropertyDescriptor(ast::Node* node);
+  std::pair<ThisAssignmentDeclarationKind, ast::Node*> isConstructorDeclaredThisProperty(ast::Symbol* symbol);
   Type* newUniqueESSymbolType(ast::Symbol* symbol, std::string_view name);
   Type* getTypeFromTypeReference(ast::Node* node);
   ast::Symbol* getSymbolFromTypeReference(ast::Node* node);
@@ -2738,6 +2751,7 @@ class Checker {
                                                      ast::DiagnosticsCollection& collection);
 
   // utilities.cpp (Checker member helpers)
+  bool isJSLiteralType(Type* t);
   bool isUncheckedJSSuggestion(ast::Node* node, ast::Symbol* suggestion, bool excludeClasses);
   ast::NodeFlags getCombinedNodeFlagsCached(ast::Node* node);
   ast::ModifierFlags getCombinedModifierFlagsCached(ast::Node* node);
@@ -2947,6 +2961,7 @@ class Checker {
   core::LinkStore<ast::Node*, JsxElementLinks> jsxElementLinks_;
   core::LinkStore<ast::Symbol*, ContainingSymbolLinks> containingSymbolLinks_;
   core::LinkStore<ast::Node*, DeclarationLinks> declarationLinks_;
+  ankerl::unordered_dense::map<ast::Symbol*, std::pair<ThisAssignmentDeclarationKind, ast::Node*>> thisExpandos_;
   // The aliasing statements the type serialization checks found to paint late.
   std::vector<ast::Node*> serializationAliasesToMakeVisible_;
   bool globalESSymbolConstructorTypeSymbolResolved_ = false;

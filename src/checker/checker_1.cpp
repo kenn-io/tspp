@@ -3519,7 +3519,13 @@ void Checker::checkConstructorDeclaredProperties(ast::Node* node) {
   if (!ast::isInJSFile(node)) {
     return;
   }
-  recordNotPorted("checkConstructorDeclaredProperties");
+  Type* classType = getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node));
+  for (ast::Symbol* property : getPropertiesOfType(classType)) {
+    if (auto [kind, constructor] = isConstructorDeclaredThisProperty(property);
+        kind == ThisAssignmentDeclarationKind::Constructor && constructor->parent == node) {
+      getTypeOfSymbol(property);
+    }
+  }
 }
 
 void Checker::checkClassLikeDeclaration(ast::Node* node) {

@@ -3170,6 +3170,18 @@ Type* Checker::getTypeOfVariableOrParameterOrPropertyWorker(ast::Symbol* symbol)
     case ast::Kind::MethodDeclaration:
       result = checkObjectLiteralMethod(declaration, CheckMode::Normal);
       break;
+    case ast::Kind::ExportAssignment:
+      if (declaration->type() != nullptr) {
+        result = getTypeFromTypeNode(declaration->type());
+      } else {
+        result = widenTypeForVariableLikeDeclaration(checkExpressionCached(declaration->expression()), declaration,
+                                                     false /*reportErrors*/);
+      }
+      break;
+    case ast::Kind::BinaryExpression:
+    case ast::Kind::CallExpression:
+      result = getWidenedTypeForAssignmentDeclaration(symbol);
+      break;
     case ast::Kind::JsxAttribute:
       result = checkJsxAttribute(declaration, CheckMode::Normal);
       break;
@@ -3809,8 +3821,13 @@ Type* Checker::padTupleType(Type* t, ast::Node* pattern) {
 Type* Checker::widenTypeInferredFromInitializer(ast::Node* declaration, Type* t) {
   Type* widened = getWidenedLiteralTypeForInitializer(declaration, t);
   if (ast::isInJSFile(declaration)) {
-    if (core::hasFlag(widened->flags, TypeFlags::Object)) {
-      recordNotPorted("widenTypeInferredFromInitializer:jsObject");
+    if (isEmptyLiteralType(widened)) {
+      reportImplicitAny(declaration, anyType_, WideningKind::Normal);
+      return anyType_;
+    }
+    if (isEmptyArrayLiteralType(widened)) {
+      reportImplicitAny(declaration, anyArrayType_, WideningKind::Normal);
+      return anyArrayType_;
     }
   }
   return widened;
@@ -4367,6 +4384,200 @@ Type* Checker::getTypeOfPrototypeProperty(ast::Symbol* prototype) {
     return createTypeReference(classType, typeArguments);
   }
   return classType;
+}
+
+Type* Checker::getWidenedTypeForAssignmentDeclaration(ast::Symbol* symbol) {
+  // CommonJS exports are typed with the module they export from, which is not ported.
+  if (std::ranges::any_of(symbol->declarations(), [](ast::Node* d) {
+        ast::JSDeclarationKind kind = ast::getAssignmentDeclarationKind(d);
+        return kind == ast::JSDeclarationKind::ModuleExports || kind == ast::JSDeclarationKind::ExportsProperty ||
+               kind == ast::JSDeclarationKind::ObjectDefinePropertyExports;
+      })) {
+    recordNotPorted("getWidenedTypeForAssignmentDeclaration:commonjs");
+    return errorType_;
+  }
+  // Expando members of a JavaScript object literal interact with element accesses on the literal in ways tspp does
+  // not reproduce yet (each implicit any is reported once, whichever assignment is typed first).
+  if (ast::Symbol* parent = symbol->parent(); parent != nullptr && parent->valueDeclaration() != nullptr &&
+                                              ast::isObjectLiteralExpression(parent->valueDeclaration())) {
+    recordNotPorted("getWidenedTypeForAssignmentDeclaration:objectLiteralExpando");
+    return errorType_;
+  }
+  Type* t = nullptr;
+  auto [kind, location] = isConstructorDeclaredThisProperty(symbol);
+  switch (kind) {
+    case ThisAssignmentDeclarationKind::Typed:
+      TSPP_ASSERT(location != nullptr, "location should not be nil when this assignment has a type.");
+      t = getTypeFromTypeNode(location);
+      break;
+    case ThisAssignmentDeclarationKind::Constructor:
+      TSPP_ASSERT(location != nullptr, "constructor should not be nil when this assignment is in a constructor.");
+      t = getFlowTypeInConstructor(symbol, location);
+      break;
+    case ThisAssignmentDeclarationKind::Method:
+      t = getTypeOfPropertyInBaseClass(symbol);
+      break;
+    default:
+      break;
+  }
+  if (t == nullptr) {
+    std::vector<Type*> types;
+    std::span<ast::Node* const> declarations = symbol->declarations();
+    for (size_t i = 0; i < declarations.size(); ++i) {
+      ast::Node* declaration = declarations[i];
+      if (ast::isBinaryExpression(declaration) && declaration->asBinaryExpression()->type != nullptr) {
+        t = getTypeFromTypeNode(declaration->asBinaryExpression()->type);
+        break;
+      }
+      if (Type* assignedType = getAssignmentDeclarationInitializerType(declaration); assignedType != nullptr) {
+        // We ignore initial assignments of undefined to CommonJS exports when there are multiple assignment
+        // declarations
+        if (ast::getAssignmentDeclarationKind(declaration) != ast::JSDeclarationKind::ExportsProperty || i != 0 ||
+            declarations.size() == 1 || !core::hasFlag(assignedType->flags, TypeFlags::Undefined)) {
+          if (std::ranges::find(types, assignedType) == types.end()) {
+            types.push_back(assignedType);
+          }
+        }
+      }
+    }
+    if (kind == ThisAssignmentDeclarationKind::Method && !types.empty()) {
+      if (strictNullChecks_ && std::ranges::find(types, undefinedOrMissingType_) == types.end()) {
+        types.push_back(undefinedOrMissingType_);
+      }
+    }
+    if (t == nullptr) {
+      t = types.empty() ? anyType_ : getUnionType(types);
+    }
+  }
+  t = getWidenedType(t);
+  // report an all-nullable or empty union as an implicit any in JS files
+  if (symbol->valueDeclaration() != nullptr && ast::isInJSFile(symbol->valueDeclaration()) &&
+      filterType(t, [](Type* m) { return core::hasFlag(m->flags, ~TypeFlags::Nullable); }) == neverType_) {
+    reportImplicitAny(symbol->valueDeclaration(), anyType_, WideningKind::Normal);
+    return anyType_;
+  }
+  return t;
+}
+
+Type* Checker::getAssignmentDeclarationInitializerType(ast::Node* node) {
+  if (ast::isBinaryExpression(node)) {
+    Type* t = nullptr;
+    switch (ast::getAssignmentDeclarationKind(node)) {
+      case ast::JSDeclarationKind::ModuleExports:
+      case ast::JSDeclarationKind::ExportsProperty:
+        t = getRegularTypeOfLiteralType(checkExpressionCached(ast::getRightMostAssignedExpression(node)));
+        break;
+      case ast::JSDeclarationKind::ThisProperty:
+        if (containsSameNamedThisProperty(node->asBinaryExpression()->left, node->asBinaryExpression()->right)) {
+          return nullptr;
+        }
+        t = checkExpressionForMutableLocation(node->asBinaryExpression()->right, CheckMode::Normal);
+        break;
+      default:
+        t = checkExpressionForMutableLocation(node->asBinaryExpression()->right, CheckMode::Normal);
+        break;
+    }
+    if (isEmptyArrayLiteralType(t) && !hasParentWithTypeAnnotation(ast::nodeSymbol(node))) {
+      reportImplicitAny(node, anyArrayType_, WideningKind::Normal);
+      return anyArrayType_;
+    }
+    return t;
+  }
+  if (ast::isCallExpression(node)) {
+    return getTypeFromPropertyDescriptor(node->arguments()[2]);
+  }
+  return nullptr;
+}
+
+// Return true if the parent symbol of the given assignment declaration symbol has declaration with a type
+// annotation. For example, returns true for the symbol associated with `f.a` below:
+//
+//	const f: { (): void, a: string[] } = () => {};
+//	f.a = [];
+bool Checker::hasParentWithTypeAnnotation(ast::Symbol* symbol) {
+  if (symbol->parent() != nullptr && symbol->parent()->valueDeclaration() != nullptr &&
+      ast::isFunctionExpressionOrArrowFunction(symbol->parent()->valueDeclaration())) {
+    if (ast::Symbol* possiblyAnnotatedSymbol = getSymbolOfDeclaration(symbol->parent()->valueDeclaration()->parent);
+        possiblyAnnotatedSymbol != nullptr && possiblyAnnotatedSymbol->valueDeclaration() != nullptr) {
+      return possiblyAnnotatedSymbol->valueDeclaration()->type() != nullptr;
+    }
+  }
+  return false;
+}
+
+bool Checker::containsSameNamedThisProperty(ast::Node* thisProperty, ast::Node* expression) {
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* node) -> bool {
+    if (isMatchingReference(thisProperty, node)) {
+      return true;
+    }
+    if (ast::isFunctionLike(node)) {
+      return false;
+    }
+    return node->forEachChild(visit);
+  };
+  return visit(expression);
+}
+
+Type* Checker::getTypeFromPropertyDescriptor(ast::Node* node) {
+  Type* objectLiteralType = checkExpressionCached(node);
+  if (Type* valueType = getTypeOfPropertyOfType(objectLiteralType, "value"); valueType != nullptr) {
+    return valueType;
+  }
+  if (Type* getFunc = getTypeOfPropertyOfType(objectLiteralType, "get"); getFunc != nullptr) {
+    if (Signature* getSig = getSingleCallSignature(getFunc); getSig != nullptr) {
+      return getReturnTypeOfSignature(getSig);
+    }
+  }
+  if (Type* setFunc = getTypeOfPropertyOfType(objectLiteralType, "set"); setFunc != nullptr) {
+    if (Signature* setSig = getSingleCallSignature(setFunc); setSig != nullptr) {
+      return getTypeOfFirstParameterOfSignature(setSig);
+    }
+  }
+  return anyType_;
+}
+
+// A property is considered a constructor declared property when all declaration sites are this.xxx assignments,
+// when no declaration sites have JSDoc type annotations, and when at least one declaration site is in the body of
+// a class constructor.
+std::pair<ThisAssignmentDeclarationKind, ast::Node*> Checker::isConstructorDeclaredThisProperty(ast::Symbol* symbol) {
+  if (symbol->valueDeclaration() == nullptr || !ast::isBinaryExpression(symbol->valueDeclaration())) {
+    return {ThisAssignmentDeclarationKind::None, nullptr};
+  }
+  if (auto it = thisExpandos_.find(symbol); it != thisExpandos_.end()) {
+    return it->second;
+  }
+  bool allThis = true;
+  ast::Node* typeAnnotation = nullptr;
+  for (ast::Node* declaration : symbol->declarations()) {
+    if (!ast::isBinaryExpression(declaration)) {
+      allThis = false;
+      break;
+    }
+    ast::BinaryExpression* bin = declaration->asBinaryExpression();
+    if (ast::getAssignmentDeclarationKind(declaration) == ast::JSDeclarationKind::ThisProperty &&
+        (bin->left->kind != ast::Kind::ElementAccessExpression ||
+         ast::isStringOrNumericLiteralLike(bin->left->asElementAccessExpression()->argumentExpression))) {
+      if (bin->type != nullptr) {
+        typeAnnotation = bin->type;
+      }
+    } else {
+      allThis = false;
+      break;
+    }
+  }
+  ast::Node* location = nullptr;
+  ThisAssignmentDeclarationKind kind = ThisAssignmentDeclarationKind::None;
+  if (allThis) {
+    if (typeAnnotation != nullptr) {
+      location = typeAnnotation;
+      kind = ThisAssignmentDeclarationKind::Typed;
+    } else {
+      location = getDeclaringConstructor(symbol);
+      kind = location == nullptr ? ThisAssignmentDeclarationKind::Method : ThisAssignmentDeclarationKind::Constructor;
+    }
+  }
+  thisExpandos_[symbol] = {kind, location};
+  return {kind, location};
 }
 
 bool Checker::isGlobalSymbolConstructor(ast::Node* node) {

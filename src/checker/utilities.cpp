@@ -1062,6 +1062,28 @@ IndexInfo* findIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType) 
   return nullptr;
 }
 
+bool Checker::isJSLiteralType(Type* t) {
+  if (noImplicitAny_) {
+    return false;
+    // Flag is meaningless under `noImplicitAny` mode
+  }
+  if (core::hasFlag(t->objectFlags, ObjectFlags::JSLiteral)) {
+    return true;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    return std::ranges::all_of(t->types(), [this](Type* u) { return isJSLiteralType(u); });
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    return std::ranges::any_of(t->types(), [this](Type* u) { return isJSLiteralType(u); });
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
+    std::vector<BaseConstraintFrame> stack;
+    Type* constraint = getResolvedBaseConstraint(t, stack);
+    return constraint != t && isJSLiteralType(constraint);
+  }
+  return false;
+}
+
 bool Checker::isUncheckedJSSuggestion(ast::Node* node, ast::Symbol* suggestion, bool excludeClasses) {
   ast::SourceFile* file = node != nullptr ? ast::getSourceFileOfNode(node) : nullptr;
   if (file != nullptr) {

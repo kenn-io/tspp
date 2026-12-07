@@ -696,6 +696,11 @@ struct TypePrinter {
     if (core::hasFlag(flags, TypeFormatFlags::UseFullyQualifiedType)) {
       std::vector<ast::Symbol*> chain;
       for (ast::Symbol* cur = sym; cur != nullptr; cur = cur->parent()) {
+        // A `declare global` block contributes no qualifier: its members are global.
+        if (!cur->declarations().empty() &&
+            std::ranges::all_of(cur->declarations(), [](ast::Node* d) { return ast::isGlobalScopeAugmentation(d); })) {
+          break;
+        }
         if (isExternalModuleSymbol(cur)) {
           if (enclosingDeclaration != nullptr) {
             c->recordNotPorted("typeToString.importTypeWithEnclosing");
