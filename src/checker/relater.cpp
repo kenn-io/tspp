@@ -1799,8 +1799,10 @@ std::string Checker::getParameterNameAtPosition(Signature* signature, int32_t po
   Type* restType = getTypeOfSymbol(restParameter);
   if (isTupleType(restType)) {
     int32_t index = pos - paramCount;
-    return getTupleElementLabel(restType->target()->asTupleType()->elementInfos[static_cast<size_t>(index)],
-                                restParameter, index);
+    std::span<TupleElementInfo const> elementInfos = restType->target()->asTupleType()->elementInfos;
+    // tsgo indexes elementInfos without a bounds check and panics past the last stored element.
+    TSPP_ASSERT(static_cast<size_t>(index) < elementInfos.size(), "getParameterNameAtPosition: index out of range");
+    return getTupleElementLabel(elementInfos[static_cast<size_t>(index)], restParameter, index);
   }
   return std::string(restParameter->name());
 }
