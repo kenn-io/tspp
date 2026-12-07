@@ -986,8 +986,7 @@ bool Checker::elaborateError(ast::Node* node, Type* source, Type* target, Relati
     case ast::Kind::ArrowFunction:
       return elaborateArrowFunction(node, source, target, relation, diagnosticOutput);
     case ast::Kind::JsxAttributes:
-      recordNotPorted("elaborateJsxComponents");
-      return false;
+      return elaborateJsxComponents(node, source, target, relation, diagnosticOutput);
     default:
       break;
   }
@@ -1042,9 +1041,9 @@ bool Checker::elaborateObjectLiteral(ast::Node* node, Type* source, Type* target
       case ast::Kind::GetAccessor:
       case ast::Kind::MethodDeclaration:
       case ast::Kind::ShorthandPropertyAssignment:
-        reportedError =
-            elaborateElement(source, target, relation, prop->name(), nullptr, nameType, nullptr, diagnosticOutput) ||
-            reportedError;
+        reportedError = elaborateElement(source, target, relation, prop->name(), nullptr, nameType, nullptr, {},
+                                         diagnosticOutput) ||
+                        reportedError;
         break;
       case ast::Kind::PropertyAssignment: {
         const diagnostics::Message* message =
@@ -1052,7 +1051,7 @@ bool Checker::elaborateObjectLiteral(ast::Node* node, Type* source, Type* target
                 ? &diagnostics::Type_of_computed_property_s_value_is_0_which_is_not_assignable_to_type_1
                 : nullptr;
         reportedError = elaborateElement(source, target, relation, prop->name(), prop->initializer(), nameType, message,
-                                         diagnosticOutput) ||
+                                         {}, diagnosticOutput) ||
                         reportedError;
         break;
       }
@@ -1088,7 +1087,7 @@ bool Checker::elaborateArrayLiteral(ast::Node* node, Type* source, Type* target,
     Type* nameType = getNumberLiteralType(jsnum::Number(static_cast<double>(i)));
     ast::Node* checkNode = getEffectiveCheckNode(element);
     reportedError =
-        elaborateElement(source, target, relation, checkNode, checkNode, nameType, nullptr, diagnosticOutput) ||
+        elaborateElement(source, target, relation, checkNode, checkNode, nameType, nullptr, {}, diagnosticOutput) ||
         reportedError;
   }
   return reportedError;
@@ -1096,6 +1095,7 @@ bool Checker::elaborateArrayLiteral(ast::Node* node, Type* source, Type* target,
 
 bool Checker::elaborateElement(Type* source, Type* target, Relation* relation, ast::Node* prop, ast::Node* next,
                                Type* nameType, const diagnostics::Message* errorMessage,
+                               const std::function<ast::DiagnosticPtr(ast::Node*)>& diagnosticFactory,
                                std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
   Type* targetPropType = getBestMatchIndexedAccessTypeOrUndefined(source, target, nameType);
   if (targetPropType == nullptr || core::hasFlag(targetPropType->flags, TypeFlags::IndexedAccess)) {
@@ -1114,7 +1114,10 @@ bool Checker::elaborateElement(Type* source, Type* target, Relation* relation, a
   if (next != nullptr) {
     specificSource = checkExpressionForMutableLocationWithContextualType(next, sourcePropType);
   }
-  if (exactOptionalPropertyTypes_ && isExactOptionalPropertyMismatch(specificSource, targetPropType)) {
+  if (diagnosticFactory) {
+    // Use the custom diagnostic factory if provided (e.g., for JSX text children with dynamic error messages)
+    diags.push_back(diagnosticFactory(prop));
+  } else if (exactOptionalPropertyTypes_ && isExactOptionalPropertyMismatch(specificSource, targetPropType)) {
     diags.push_back(newDiagnosticForNode(
         prop,
         diagnostics::
@@ -3191,7 +3194,23 @@ bool Relater::hasExcessProperties(Type* source, Type* target, bool reportErrors)
           TSPP_ASSERT(errorNode_ != nullptr, "No errorNode in hasExcessProperties");
           if (ast::isJsxAttributes(errorNode_) || ast::isJsxOpeningLikeElement(errorNode_) ||
               (errorNode_->parent != nullptr && ast::isJsxOpeningLikeElement(errorNode_->parent))) {
-            c_->recordNotPorted("hasExcessProperties.jsx");
+            // JsxAttributes has an object-literal flag and undergo same type-assignablity check as normal
+            // object-literal. However, using an object-literal error message will be very confusing to the users so
+            // we give different a message.
+            if (prop->valueDeclaration() != nullptr && ast::isJsxAttribute(prop->valueDeclaration()) &&
+                ast::getSourceFileOfNode(errorNode_) == ast::getSourceFileOfNode(prop->valueDeclaration()->name())) {
+              // Note that extraneous children (as in `<NoChild>extra</NoChild>`) don't pass this check,
+              // since `children` is a Kind.PropertySignature instead of a Kind.JsxAttribute.
+              errorNode_ = prop->valueDeclaration()->name();
+            }
+            std::string propName = c_->symbolToString(prop);
+            ast::Symbol* suggestionSymbol = c_->getSuggestedSymbolForNonexistentJSXAttribute(propName, errorTarget);
+            if (suggestionSymbol != nullptr) {
+              reportError(&diagnostics::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
+                          {propName, c_->typeToString(errorTarget), c_->symbolToString(suggestionSymbol)});
+            } else {
+              reportError(&diagnostics::Property_0_does_not_exist_on_type_1, {propName, c_->typeToString(errorTarget)});
+            }
           } else {
             ast::Node* objectLiteralDeclaration = (source->symbol != nullptr && !source->symbol->declarations().empty())
                                                       ? source->symbol->declarations()[0]
@@ -5193,8 +5212,14 @@ void Relater::reportErrorResults(Type* originalSource, Type* originalTarget, Typ
         &diagnostics::The_Object_type_is_assignable_to_very_few_other_types_Did_you_mean_to_use_the_any_type_instead);
   } else if (core::hasFlag(source->objectFlags, ObjectFlags::JsxAttributes) &&
              core::hasFlag(target->flags, TypeFlags::Intersection)) {
-    // Go returns without an elaboration when the target includes IntrinsicAttributes or IntrinsicClassAttributes.
-    c_->recordNotPorted("reportErrorResults:jsxAttributes");
+    std::span<Type* const> targetTypes = target->types();
+    Type* intrinsicAttributes = c_->getJsxType(JsxNames::IntrinsicAttributes, errorNode_);
+    Type* intrinsicClassAttributes = c_->getJsxType(JsxNames::IntrinsicClassAttributes, errorNode_);
+    if (!c_->isErrorType(intrinsicAttributes) && !c_->isErrorType(intrinsicClassAttributes) &&
+        (std::ranges::find(targetTypes, intrinsicAttributes) != targetTypes.end() ||
+         std::ranges::find(targetTypes, intrinsicClassAttributes) != targetTypes.end())) {
+      return;
+    }
   } else if (core::hasFlag(originalTarget->flags, TypeFlags::Intersection) &&
              core::hasFlag(originalTarget->objectFlags, ObjectFlags::IsNeverIntersection)) {
     const diagnostics::Message* message =

@@ -169,7 +169,8 @@ Checker::Checker(CheckerHost& program)
       sourceFileLinks_(arena_),
       varianceLinks_(arena_),
       markedAssignmentSymbolLinks_(arena_),
-      switchStatementLinks_(arena_) {
+      switchStatementLinks_(arena_),
+      jsxElementLinks_(arena_) {
   evaluator_ =
       evaluator::newEvaluator([this](ast::Node* expr, ast::Node* location) { return evaluateEntity(expr, location); },
                               ast::OuterExpressionKinds::None);
@@ -1752,6 +1753,7 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
       case ast::Kind::NewExpression:
       case ast::Kind::TaggedTemplateExpression:
       case ast::Kind::Decorator:
+      case ast::Kind::JsxOpeningElement:
         // These node kinds are deferred checked when overload resolution fails. To save on work,
         // we ensure the arguments are checked just once in a deferred way.
         resolveUntypedCall(node);
@@ -1770,6 +1772,7 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
         checkExpression(node->expression());
         break;
       case ast::Kind::ObjectLiteralExpression:
+      case ast::Kind::JsxAttributes:
         break;
       case ast::Kind::TypeAssertionExpression:
       case ast::Kind::AsExpression:
@@ -1780,6 +1783,12 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
         break;
       case ast::Kind::ClassExpression:
         checkClassExpressionDeferred(node);
+        break;
+      case ast::Kind::JsxSelfClosingElement:
+        checkJsxSelfClosingElementDeferred(node);
+        break;
+      case ast::Kind::JsxElement:
+        checkJsxElementDeferred(node);
         break;
       case ast::Kind::BinaryExpression:
         if (ast::isInstanceOfExpression(node)) {

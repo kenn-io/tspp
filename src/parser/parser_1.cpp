@@ -50,6 +50,18 @@ bool parseIsolatedEntityName(std::string_view text) {
   return entityName != nullptr && p.token == Kind::EndOfFile && p.diagnostics.empty();
 }
 
+ast::Node* parseIsolatedEntityName(std::string_view text, ast::NodeFactory& factory) {
+  Parser p;
+  p.initializeState(ast::SourceFileParseOptions{}, text, core::ScriptKind::JS);
+  p.nextToken();
+  ast::Node* entityName = p.parseEntityName(true, false, nullptr);
+  if (entityName == nullptr || p.token != Kind::EndOfFile || !p.diagnostics.empty()) {
+    return nullptr;
+  }
+  // The parser's nodes die with it; the clone lives in the caller's factory, with synthetic positions.
+  return factory.deepCloneNode(entityName);
+}
+
 bool Parser::isJavaScript() { return scriptKind == core::ScriptKind::JS || scriptKind == core::ScriptKind::JSX; }
 
 ast::SourceFile* Parser::parseJSONText() {

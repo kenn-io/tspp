@@ -1590,6 +1590,46 @@ struct SourceFileLinks {
   Type* jsxFragmentType = nullptr;
 };
 
+// jsx.go
+enum class JsxFlags : uint32_t {
+  None = 0,
+  IntrinsicNamedElement = 1U << 0,    // An element from a named property of the JSX.IntrinsicElements interface
+  IntrinsicIndexedElement = 1U << 1,  // An element inferred from the string index signature of JSX.IntrinsicElements
+  IntrinsicElement = IntrinsicNamedElement | IntrinsicIndexedElement,
+};
+TSPP_BITMASK(JsxFlags)
+
+enum class JsxReferenceKind : int32_t {
+  Component,
+  Function,
+  Mixed,
+};
+
+struct JsxElementLinks {
+  JsxFlags jsxFlags = JsxFlags::None;                 // Flags for the JSX element
+  Type* resolvedJsxElementAttributesType = nullptr;   // Resolved element attributes type of a JSX opening-like element
+  ast::Symbol* jsxNamespace = nullptr;                // Resolved JSX namespace symbol for this node
+  ast::Symbol* jsxImplicitImportContainer = nullptr;  // Module symbol the implicit JSX import of this file refers to
+  ast::Node* firstJSXTagInFile = nullptr;             // The first JSX tag in the file
+};
+
+namespace JsxNames {
+inline constexpr std::string_view JSX = "JSX";
+inline constexpr std::string_view IntrinsicElements = "IntrinsicElements";
+inline constexpr std::string_view ElementClass = "ElementClass";
+inline constexpr std::string_view ElementAttributesPropertyNameContainer = "ElementAttributesProperty";
+inline constexpr std::string_view ElementChildrenAttributeNameContainer = "ElementChildrenAttribute";
+inline constexpr std::string_view Element = "Element";
+inline constexpr std::string_view ElementType = "ElementType";
+inline constexpr std::string_view IntrinsicAttributes = "IntrinsicAttributes";
+inline constexpr std::string_view IntrinsicClassAttributes = "IntrinsicClassAttributes";
+inline constexpr std::string_view LibraryManagedAttributes = "LibraryManagedAttributes";
+}  // namespace JsxNames
+
+namespace ReactNames {
+inline constexpr std::string_view Fragment = "Fragment";
+}  // namespace ReactNames
+
 struct SignatureLinks {
   Signature* resolvedSignature = nullptr;
   Signature* effectsSignature = nullptr;

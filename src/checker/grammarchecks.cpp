@@ -1717,6 +1717,48 @@ bool Checker::checkGrammarObjectLiteralExpression(ast::ObjectLiteralExpression* 
   return false;
 }
 
+bool Checker::checkGrammarJsxElement(ast::Node* node) {
+  checkGrammarJsxName(node->tagName());
+  checkGrammarTypeArguments(node, node->typeArgumentList());
+  ankerl::unordered_dense::set<std::string> seen;
+  for (ast::Node* attrNode : node->attributes()->properties()) {
+    if (attrNode->kind == ast::Kind::JsxSpreadAttribute) {
+      continue;
+    }
+    ast::Node* name = attrNode->name();
+    ast::Node* initializer = attrNode->asJsxAttribute()->initializer;
+    if (!seen.insert(name->textString()).second) {
+      return grammarErrorOnNode(name, diagnostics::JSX_elements_cannot_have_multiple_attributes_with_the_same_name);
+    }
+    if (initializer != nullptr && initializer->kind == ast::Kind::JsxExpression &&
+        initializer->expression() == nullptr) {
+      return grammarErrorOnNode(initializer, diagnostics::JSX_attributes_must_only_be_assigned_a_non_empty_expression);
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarJsxName(ast::Node* node) {
+  if (ast::isPropertyAccessExpression(node) && ast::isJsxNamespacedName(node->expression())) {
+    return grammarErrorOnNode(node->expression(),
+                              diagnostics::JSX_property_access_expressions_cannot_include_JSX_namespace_names);
+  }
+  if (ast::isJsxNamespacedName(node) && core::getJSXTransformEnabled(compilerOptions_) &&
+      !scanner::isIntrinsicJsxName(node->asJsxNamespacedName()->namespace_->text())) {
+    return grammarErrorOnNode(node, diagnostics::React_components_cannot_include_JSX_namespace_names);
+  }
+  return false;
+}
+
+bool Checker::checkGrammarJsxExpression(ast::Node* node) {
+  ast::Node* expression = node->asJsxExpression()->expression;
+  if (expression != nullptr && ast::isCommaSequence(expression)) {
+    return grammarErrorOnNode(
+        expression, diagnostics::JSX_expressions_may_not_use_the_comma_operator_Did_you_mean_to_write_an_array);
+  }
+  return false;
+}
+
 bool Checker::checkGrammarForInOrForOfStatement(ast::ForInOrOfStatement* forInOrOfStatement) {
   ast::Node* asNode = forInOrOfStatement;
   if (checkGrammarStatementInAmbientContext(asNode)) {

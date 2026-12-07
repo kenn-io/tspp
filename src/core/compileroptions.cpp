@@ -110,6 +110,11 @@ bool getAllowJS(const CompilerOptions& options) {
   return options.checkJs == Tristate::True;
 }
 
+bool getJSXTransformEnabled(const CompilerOptions& options) {
+  JsxEmit jsx = options.jsx;
+  return jsx == JsxEmit::React || jsx == JsxEmit::ReactJSX || jsx == JsxEmit::ReactJSXDev;
+}
+
 bool getStrictOptionValue(const CompilerOptions& options, Tristate value) {
   if (value != Tristate::Unknown) {
     return value == Tristate::True;

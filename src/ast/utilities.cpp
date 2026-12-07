@@ -1272,6 +1272,8 @@ bool isParameterPropertyDeclaration(Node* node, Node* parent) {
          parent->kind == Kind::Constructor;
 }
 
+bool isJsxAttributeLike(const Node* node) { return isJsxAttribute(node) || isJsxSpreadAttribute(node); }
+
 bool isDeclarationStatementKind(Kind kind) {
   switch (kind) {
     case Kind::FunctionDeclaration:
@@ -2729,6 +2731,12 @@ std::string_view symbolName(Symbol* symbol) {
   return symbol->name();
 }
 
+bool isCommaExpression(Node* node) {
+  return node->kind == Kind::BinaryExpression && node->asBinaryExpression()->operatorToken->kind == Kind::CommaToken;
+}
+
+bool isCommaSequence(Node* node) { return isCommaExpression(node); }
+
 bool isIterationStatement(const Node* node, bool lookInLabeledStatements) {
   switch (node->kind) {
     case Kind::ForStatement:
@@ -2862,6 +2870,17 @@ Node* getThisParameter(Node* signature) {
   return nullptr;
 }
 
+bool isJsxCallLike(const Node* node) {
+  switch (node->kind) {
+    case Kind::JsxOpeningElement:
+    case Kind::JsxSelfClosingElement:
+    case Kind::JsxOpeningFragment:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool isCallOrNewExpression(const Node* node) {
   return node->kind == Kind::CallExpression || node->kind == Kind::NewExpression;
 }
@@ -2895,6 +2914,28 @@ bool isUnterminatedLiteral(Node* node) {
 }
 
 bool hasDecorators(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Decorator); }
+
+std::vector<Node*> getSemanticJsxChildren(std::span<Node* const> children) {
+  std::vector<Node*> result;
+  for (Node* child : children) {
+    switch (child->kind) {
+      case Kind::JsxExpression:
+        if (child->expression() != nullptr) {
+          result.push_back(child);
+        }
+        break;
+      case Kind::JsxText:
+        if (!child->asJsxText()->containsOnlyTriviaWhiteSpaces) {
+          result.push_back(child);
+        }
+        break;
+      default:
+        result.push_back(child);
+        break;
+    }
+  }
+  return result;
+}
 
 Node* skipTypeParentheses(Node* node) {
   while (isParenthesizedTypeNode(node)) {

@@ -4966,55 +4966,12 @@ Type* Checker::getApparentTypeOfContextualType(ast::Node* node, ContextFlags con
       return discriminateContextualTypeByObjectMembers(node, apparentType);
     }
     if (core::hasFlag(apparentType->flags, TypeFlags::Union) && ast::isJsxAttributes(node)) {
-      recordNotPorted("discriminateContextualTypeByJSXAttributes");
+      return discriminateContextualTypeByJSXAttributes(node, apparentType);
     }
     return apparentType;
   }
   return nullptr;
 }
-
-class ObjectLiteralDiscriminator final : public Discriminator {
- public:
-  ObjectLiteralDiscriminator(Checker* c, std::span<ast::Node* const> props, std::span<ast::Symbol* const> members)
-      : c_(c), props_(props), members_(members) {}
-  size_t len() const override { return props_.size() + members_.size(); }
-  std::string_view name(size_t index) const override {
-    if (index < props_.size()) {
-      return ast::nodeSymbol(props_[index])->name();
-    }
-    return members_[index - props_.size()]->name();
-  }
-  bool matches(size_t index, Type* t) const override {
-    Type* propType = nullptr;
-    if (index < props_.size()) {
-      ast::Node* prop = props_[index];
-      if (ast::isPropertyAssignment(prop) || ast::isJsxAttribute(prop)) {
-        ast::Node* initializer = prop->initializer();
-        if (initializer != nullptr) {
-          propType = c_->getContextFreeTypeOfExpression(initializer);
-        } else {
-          propType = c_->trueType_;  // JsxAttribute without initializer is always true
-        }
-      } else {
-        propType = c_->getContextFreeTypeOfExpression(prop->name());
-      }
-    } else {
-      propType = c_->undefinedType_;
-    }
-    Type* singleSlot = nullptr;
-    for (Type* s : propType->distributed(singleSlot)) {
-      if (c_->isTypeAssignableTo(s, t)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
- private:
-  Checker* c_;
-  std::span<ast::Node* const> props_;
-  std::span<ast::Symbol* const> members_;
-};
 
 Type* Checker::discriminateContextualTypeByObjectMembers(ast::Node* node, Type* contextualType) {
   DiscriminatedContextualTypeKey key{node, contextualType->id};
@@ -5242,6 +5199,8 @@ Type* Checker::getContextualType(ast::Node* node, ContextFlags contextFlags) {
       }
       return nullptr;
     }
+    case ast::Kind::TemplateSpan:
+      return getContextualTypeForSubstitutionExpression(parent->parent, node);
     case ast::Kind::ParenthesizedExpression:
     case ast::Kind::NonNullExpression:
       return getContextualType(parent, contextFlags);
@@ -5249,6 +5208,14 @@ Type* Checker::getContextualType(ast::Node* node, ContextFlags contextFlags) {
       return getTypeFromTypeNode(parent->type());
     case ast::Kind::ExportAssignment:
       return tryGetTypeFromTypeNode(parent);
+    case ast::Kind::JsxExpression:
+      return getContextualTypeForJsxExpression(parent, contextFlags);
+    case ast::Kind::JsxAttribute:
+    case ast::Kind::JsxSpreadAttribute:
+      return getContextualTypeForJsxAttribute(parent, contextFlags);
+    case ast::Kind::JsxOpeningElement:
+    case ast::Kind::JsxSelfClosingElement:
+      return getContextualJsxElementAttributesType(parent, contextFlags);
     default:
       return nullptr;
   }
@@ -5623,20 +5590,36 @@ Type* Checker::getContextualTypeForAwaitOperand(ast::Node* node, ContextFlags co
 }
 
 Type* Checker::getContextualTypeForArgument(ast::Node* callTarget, ast::Node* arg) {
-  auto args = callTarget->arguments();
+  std::vector<ast::Node*> args = getEffectiveCallArguments(callTarget);
   auto it = std::ranges::find(args, arg);
+  // -1 for e.g. the expression of a CallExpression, or the tag of a TaggedTemplateExpression
   if (it == args.end()) {
     return nullptr;
   }
-  int32_t argIndex = static_cast<int32_t>(std::distance(args.begin(), it));
+  return getContextualTypeForArgumentAtIndex(callTarget, static_cast<int32_t>(std::distance(args.begin(), it)));
+}
+
+Type* Checker::getContextualTypeForArgumentAtIndex(ast::Node* callTarget, int32_t argIndex) {
   if (ast::isImportCall(callTarget)) {
-    return argIndex == 0 ? stringType_ : anyType_;
+    switch (argIndex) {
+      case 0:
+        return stringType_;
+      case 1:
+        return getGlobalTypeCached("ImportCallOptions", 0 /*arity*/, false /*reportErrors*/);
+      default:
+        return anyType_;
+    }
   }
+  // If we're already in the process of resolving the given signature, don't resolve again as
+  // that could cause infinite recursion. Instead, return anySignature.
   Signature* signature = nullptr;
   if (signatureLinks_.get(callTarget)->resolvedSignature == resolvingSignature_) {
     signature = resolvingSignature_;
   } else {
     signature = getResolvedSignature(callTarget, nullptr, CheckMode::Normal);
+  }
+  if (ast::isJsxOpeningLikeElement(callTarget) && argIndex == 0) {
+    return getEffectiveFirstArgumentForJsxSignature(signature, callTarget);
   }
   int32_t restIndex = static_cast<int32_t>(signature->parameters.size()) - 1;
   if (signature->hasRestParameter() && argIndex >= restIndex) {
@@ -5760,6 +5743,13 @@ Type* Checker::getContextualTypeForElementExpression(Type* t, int32_t index, int
                                             false /*checkAssignability*/);
       },
       true /*noReductions*/);
+}
+
+Type* Checker::getContextualTypeForSubstitutionExpression(ast::Node* templateNode, ast::Node* substitutionExpression) {
+  if (ast::isTaggedTemplateExpression(templateNode->parent)) {
+    return getContextualTypeForArgument(templateNode->parent, substitutionExpression);
+  }
+  return nullptr;
 }
 
 std::pair<int32_t, int32_t> Checker::getSpreadIndices(ast::Node* node) {
@@ -6148,6 +6138,8 @@ void Checker::markLinkedReferences(ast::Node* location, ReferenceHint hint, ast:
       markDecoratorAliasReferenced(location);
       break;
     case ReferenceHint::Jsx:
+      markJsxAliasReferenced(location);
+      break;
     case ReferenceHint::Unspecified:
       break;
   }
@@ -6212,6 +6204,59 @@ void Checker::markExportAssignmentAliasReferenced(ast::Node* location) {
         resolveEntityName(id, ast::SymbolFlags::All, true /*ignoreErrors*/, true /*dontResolveAlias*/, location));
     if (sym != nullptr) {
       markAliasReferenced(sym, id);
+    }
+  }
+}
+
+void Checker::markJsxAliasReferenced(ast::Node* node) {
+  if (getJsxNamespaceContainerForImplicitImport(node) != nullptr) {
+    return;
+  }
+  // The reactNamespace/jsxFactory's root symbol should be marked as 'used' so we don't incorrectly elide its import.
+  // And if there is no reactNamespace/jsxFactory's symbol in scope when targeting React emit, we should issue an error.
+  const diagnostics::Message* jsxFactoryRefErr =
+      compilerOptions_.jsx == core::JsxEmit::React
+          ? &diagnostics::This_JSX_tag_requires_0_to_be_in_scope_but_it_could_not_be_found
+          : nullptr;
+  std::string jsxFactoryNamespace = getJsxNamespace(node);
+  ast::Node* jsxFactoryLocation = node;
+  if (ast::isJsxOpeningLikeElement(node)) {
+    jsxFactoryLocation = node->tagName();
+  }
+  bool shouldFactoryRefErr =
+      compilerOptions_.jsx != core::JsxEmit::Preserve && compilerOptions_.jsx != core::JsxEmit::ReactNative;
+  // #38720/60122, allow null as jsxFragmentFactory
+  ast::Symbol* jsxFactorySym = nullptr;
+  if (!(ast::isJsxOpeningFragment(node) && jsxFactoryNamespace == "null")) {
+    ast::SymbolFlags flags = ast::SymbolFlags::Value;
+    if (!shouldFactoryRefErr) {
+      flags &= ~ast::SymbolFlags::Enum;
+    }
+    jsxFactorySym =
+        resolveName(jsxFactoryLocation, jsxFactoryNamespace, flags, jsxFactoryRefErr, true /*isUse*/, false);
+  }
+  if (jsxFactorySym != nullptr) {
+    // Mark local symbol as referenced here because it might not have been marked
+    // if jsx emit was not jsxFactory as there wont be error being emitted
+    symbolReferenced(jsxFactorySym, ast::SymbolFlags::All);
+    // If react/jsxFactory symbol is alias, mark it as referenced
+    if (canCollectSymbolAliasAccessibilityData_ && core::hasFlag(jsxFactorySym->flags(), ast::SymbolFlags::Alias) &&
+        getTypeOnlyAliasDeclaration(jsxFactorySym) == nullptr) {
+      markAliasSymbolAsReferenced(jsxFactorySym);
+    }
+  }
+  // if JsxFragment, additionally mark jsx pragma as referenced, since `getJsxNamespace` above would have resolved to
+  // only the fragment factory if they are distinct
+  if (ast::isJsxOpeningFragment(node)) {
+    ast::SourceFile* file = ast::getSourceFileOfNode(node);
+    ast::Node* entity = getJsxFactoryEntity(file);
+    if (entity != nullptr) {
+      std::string localJsxNamespace(ast::getFirstIdentifier(entity)->text());
+      ast::SymbolFlags flags = ast::SymbolFlags::Value;
+      if (!shouldFactoryRefErr) {
+        flags &= ~ast::SymbolFlags::Enum;
+      }
+      resolveName(jsxFactoryLocation, localJsxNamespace, flags, jsxFactoryRefErr, true /*isUse*/, false);
     }
   }
 }
