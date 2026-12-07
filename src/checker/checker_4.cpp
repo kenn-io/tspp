@@ -8,6 +8,8 @@
 #include <utility>
 
 #include "ast/ast.hpp"
+#include "ast/precedence.hpp"
+#include "binder/binder.hpp"
 #include "checker/checker.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "evaluator/evaluator.hpp"
@@ -5149,32 +5151,8 @@ Type* Checker::getContextualType(ast::Node* node, ContextFlags contextFlags) {
         return getContextualType(parent, contextFlags);
       }
       return getTypeFromTypeNode(parent->type());
-    case ast::Kind::BinaryExpression: {
-      auto* binary = parent->asBinaryExpression();
-      ast::Kind op = binary->operatorToken->kind;
-      if (op == ast::Kind::EqualsToken || op == ast::Kind::AmpersandAmpersandEqualsToken ||
-          op == ast::Kind::BarBarEqualsToken || op == ast::Kind::QuestionQuestionEqualsToken) {
-        if (node == binary->right) {
-          return getTypeOfExpression(binary->left);
-        }
-      } else if (op == ast::Kind::BarBarToken || op == ast::Kind::QuestionQuestionToken) {
-        // When an || expression has a contextual type, the operands are contextually typed by that type, except
-        // when that type originates in a binding pattern, the right operand is contextually typed by the type of
-        // the left operand. When an || expression has no contextual type, the right operand is contextually typed
-        // by the type of the left operand, except for the special case of Javascript declarations of the form
-        // `namespace.prop = namespace.prop || {}`.
-        Type* t = getContextualType(parent, contextFlags);
-        if (node == binary->right && (t == nullptr || patternForType_.contains(t))) {
-          return getTypeOfExpression(binary->left);
-        }
-        return t;
-      } else if (op == ast::Kind::AmpersandAmpersandToken || op == ast::Kind::CommaToken) {
-        if (node == binary->right) {
-          return getContextualType(parent, contextFlags);
-        }
-      }
-      return nullptr;
-    }
+    case ast::Kind::BinaryExpression:
+      return getContextualTypeForBinaryOperand(node, contextFlags);
     case ast::Kind::PropertyAssignment:
     case ast::Kind::ShorthandPropertyAssignment:
       return getContextualTypeForObjectLiteralElement(parent, contextFlags);
@@ -5587,6 +5565,140 @@ Type* Checker::getContextualTypeForAwaitOperand(ast::Node* node, ContextFlags co
     }
   }
   return nullptr;
+}
+
+Type* Checker::getContextualTypeForBinaryOperand(ast::Node* node, ContextFlags contextFlags) {
+  ast::BinaryExpression* binary = node->parent->asBinaryExpression();
+  if (ast::Node* t = binary->type; t != nullptr) {
+    return getTypeFromTypeNode(t);
+  }
+  switch (binary->operatorToken->kind) {
+    case ast::Kind::EqualsToken:
+    case ast::Kind::AmpersandAmpersandEqualsToken:
+    case ast::Kind::BarBarEqualsToken:
+    case ast::Kind::QuestionQuestionEqualsToken:
+      // In an assignment expression, the right operand is contextually typed by the type of the left operand
+      // unless it's an assignment declaration.
+      if (node == binary->right) {
+        ast::Node* target = ast::getLeftmostExpression(binary->left, false);
+        if (!(ast::isIdentifier(target) &&
+              core::hasFlag(getResolvedSymbol(target)->flags(), ast::SymbolFlags::ModuleExports))) {
+          return getContextualTypeForAssignmentExpression(node->parent);
+        }
+      }
+      break;
+    case ast::Kind::BarBarToken:
+    case ast::Kind::QuestionQuestionToken: {
+      // When an || expression has a contextual type, the operands are contextually typed by that type, except
+      // when that type originates in a binding pattern, the right operand is contextually typed by the type of
+      // the left operand. When an || expression has no contextual type, the right operand is contextually typed
+      // by the type of the left operand, except for the special case of Javascript declarations of the form
+      // `namespace.prop = namespace.prop || {}`.
+      Type* t = getContextualType(node->parent, contextFlags);
+      if (node == binary->right && (t == nullptr || patternForType_.contains(t))) {
+        return getTypeOfExpression(binary->left);
+      }
+      return t;
+    }
+    case ast::Kind::AmpersandAmpersandToken:
+    case ast::Kind::CommaToken:
+      if (node == binary->right) {
+        return getContextualType(node->parent, contextFlags);
+      }
+      break;
+    default:
+      break;
+  }
+  return nullptr;
+}
+
+Type* Checker::getContextualTypeForAssignmentExpression(ast::Node* binaryNode) {
+  ast::BinaryExpression* binary = binaryNode->asBinaryExpression();
+  ast::Node* left = binary->left;
+  ast::Symbol* binarySymbol = ast::nodeSymbol(binaryNode);
+  if (ast::isAccessExpression(left)) {
+    ast::Node* expr = left->expression();
+    switch (expr->kind) {
+      case ast::Kind::Identifier: {
+        ast::Symbol* symbol = getExportSymbolOfValueSymbolIfExported(getResolvedSymbol(expr));
+        if (core::hasFlag(symbol->flags(), ast::SymbolFlags::ModuleExports)) {
+          // No contextual type for an expression of the form 'module.exports = expr'.
+          return nullptr;
+        }
+        if (binarySymbol != nullptr) {
+          // We have an assignment declaration (a binary expression with a symbol assigned by the binder) of the form
+          // 'F.id = expr' or 'F[xxx] = expr'. If 'F' is declared as a variable with a type annotation, we can obtain
+          // a contextual type from the annotated type without triggering a circularity. Otherwise, the assignment
+          // declaration has no contextual type.
+          if (symbol->valueDeclaration() != nullptr && ast::isVariableDeclaration(symbol->valueDeclaration())) {
+            if (ast::Node* typeNode = symbol->valueDeclaration()->type(); typeNode != nullptr) {
+              if (ast::isPropertyAccessExpression(left)) {
+                return getTypeOfPropertyOfContextualType(getTypeFromTypeNode(typeNode), left->name()->text());
+              }
+              Type* nameType = checkExpressionCached(left->asElementAccessExpression()->argumentExpression);
+              if (isTypeUsableAsPropertyName(nameType)) {
+                return getTypeOfPropertyOfContextualTypeEx(getTypeFromTypeNode(typeNode),
+                                                           getPropertyNameFromType(nameType), nameType);
+              }
+              return getTypeOfExpression(left);
+            }
+          }
+          return nullptr;
+        }
+        break;
+      }
+      case ast::Kind::PropertyAccessExpression:
+      case ast::Kind::ElementAccessExpression:
+        if (binarySymbol != nullptr) {
+          return nullptr;
+        }
+        break;
+      case ast::Kind::ThisKeyword: {
+        ast::Symbol* symbol = nullptr;
+        Type* thisType = getTypeOfExpression(expr);
+        if (ast::isPropertyAccessExpression(left)) {
+          ast::Node* name = left->name();
+          if (ast::isPrivateIdentifier(name)) {
+            if (thisType->symbol != nullptr) {
+              symbol = getPropertyOfType(thisType,
+                                         binder::getSymbolNameForPrivateIdentifier(thisType->symbol, name->text()));
+            }
+          } else {
+            symbol = getPropertyOfType(thisType, name->text());
+          }
+        } else {
+          Type* propType = checkExpressionCached(left->asElementAccessExpression()->argumentExpression);
+          if (isTypeUsableAsPropertyName(propType)) {
+            symbol = getPropertyOfType(thisType, getPropertyNameFromType(propType));
+          }
+        }
+        if (symbol != nullptr) {
+          if (ast::Node* d = symbol->valueDeclaration();
+              d != nullptr && (ast::isPropertyDeclaration(d) || ast::isPropertySignatureDeclaration(d)) &&
+              d->type() == nullptr && d->initializer() == nullptr) {
+            // No contextual type for 'this.xxx = expr', where xxx is declared as a property with no type annotation
+            // or initializer.
+            return nullptr;
+          }
+        }
+        if (binarySymbol != nullptr && binarySymbol->valueDeclaration() != nullptr &&
+            binarySymbol->valueDeclaration()->type() == nullptr) {
+          // We have an assignment declaration 'this.xxx = expr' with no (synthetic) type annotation
+          if (!ast::isObjectLiteralMethod(ast::getThisContainer(expr, false, false))) {
+            return nullptr;
+          }
+          // and now for one single case of object literal methods
+          // Go returns nil here whether or not the access has a name (contextual typing for `this` in object
+          // literals is not ported in tsgo either).
+          return nullptr;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return getTypeOfExpression(left);
 }
 
 Type* Checker::getContextualTypeForArgument(ast::Node* callTarget, ast::Node* arg) {

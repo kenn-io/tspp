@@ -1474,8 +1474,13 @@ bool Checker::checkSourceElement(ast::Node* node) {
 }
 
 void Checker::checkSourceElementWorker(ast::Node* node) {
-  if (!node->eagerJSDoc(nullptr).empty()) {
-    recordNotPorted("checkJSDocComments");
+  for (ast::Node* jsdoc : node->eagerJSDoc(nullptr)) {
+    checkJSDocComments(jsdoc);
+    if (ast::NodeList* tags = jsdoc->asJSDoc()->tags; tags != nullptr) {
+      for (ast::Node* tag : tags->nodes) {
+        checkJSDocComments(tag);
+      }
+    }
   }
 
   if (!withinUnreachableCode_ && compilerOptions_.allowUnreachableCode != core::Tristate::True) {
@@ -1805,6 +1810,52 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
   links->deferredNodesSet.clear();
 }
 
+void Checker::checkJSDocComments(ast::Node* node) {
+  for (ast::Node* comment : node->comments()) {
+    checkJSDocComment(comment);
+  }
+}
+
+void Checker::checkJSDocComment(ast::Node* node) {
+  // This performs minimal checking of JSDoc nodes to ensure that @link references to entities are recorded
+  // for purposes of checking unused identifiers.
+  switch (node->kind) {
+    case ast::Kind::JSDocLink:
+    case ast::Kind::JSDocLinkCode:
+    case ast::Kind::JSDocLinkPlain:
+      resolveJSDocMemberName(node->name());
+      break;
+    default:
+      break;
+  }
+}
+
+ast::Symbol* Checker::resolveJSDocMemberName(ast::Node* name) {
+  if (name != nullptr && ast::isEntityName(name)) {
+    ast::SymbolFlags meaning = ast::SymbolFlags::Type | ast::SymbolFlags::Namespace | ast::SymbolFlags::Value;
+    if (ast::Symbol* symbol = resolveEntityName(name, meaning, true /*ignoreErrors*/, true /*dontResolveAlias*/,
+                                                ast::getHostSignatureFromJSDoc(name));
+        symbol != nullptr) {
+      return symbol;
+    }
+    if (ast::isQualifiedName(name)) {
+      if (ast::Symbol* symbol = resolveJSDocMemberName(name->asQualifiedName()->left); symbol != nullptr) {
+        Type* t = nullptr;
+        if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Value)) {
+          if (ast::Symbol* proto = getPropertyOfType(getTypeOfSymbol(symbol), "prototype"); proto != nullptr) {
+            t = getTypeOfSymbol(proto);
+          }
+        }
+        if (t == nullptr) {
+          t = getDeclaredTypeOfSymbol(symbol);
+        }
+        return getPropertyOfType(t, name->asQualifiedName()->right->text());
+      }
+    }
+  }
+  return nullptr;
+}
+
 void Checker::checkNodeDeferred(ast::Node* node) {
   ast::SourceFile* file = ast::getSourceFileOfNode(node);
   SourceFileLinks* links = sourceFileLinks_.get(file);
@@ -1974,6 +2025,7 @@ void Checker::checkSignatureDeclaration(ast::Node* node) {
     }
   }
   checkTypeParameters(node->typeParameters());
+  checkUnmatchedJSDocParameters(node);
   checkSourceElements(node->parameters());
   ast::Node* returnTypeNode = node->type();
   if (returnTypeNode != nullptr) {

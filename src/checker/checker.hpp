@@ -461,6 +461,7 @@ IndexInfo* findIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
 bool nodeHasDecorators(ast::Node* node);
 bool isInRightSideOfImportOrExportAssignment(ast::Node* node);
 bool isJsxIntrinsicTagName(ast::Node* tagName);
+bool nodeStartsNewLexicalEnvironment(ast::Node* node);
 ast::Node* getContainingObjectLiteral(ast::Node* f);
 ast::Node* getSuperContainer(ast::Node* node, bool stopOnFunctions);
 bool isInstancePropertyWithInitializerOrPrivateIdentifierProperty(ast::Node* n);
@@ -906,6 +907,9 @@ class Checker {
   bool checkSourceElementUnreachable(ast::Node* node);
   bool isSourceElementUnreachable(ast::Node* node);
   void checkDeferredNodes(ast::SourceFile* sourceFile);
+  void checkJSDocComments(ast::Node* node);
+  void checkJSDocComment(ast::Node* node);
+  ast::Symbol* resolveJSDocMemberName(ast::Node* name);
   void checkNodeDeferred(ast::Node* node);
   void checkTypeParameter(ast::Node* node);
   void checkTypeParameterDeferred(ast::Node* node);
@@ -1619,6 +1623,7 @@ class Checker {
   Type* getThisTypeArgument(Type* t);
   std::vector<IndexInfo*> getApplicableIndexInfos(Type* t, Type* keyType);
   ast::Symbol* getApplicableIndexSymbol(Type* t, Type* keyType);
+  bool containsArgumentsReference(ast::Node* node);
   IndexInfo* findApplicableIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
   bool isApplicableIndexType(Type* source, Type* target);
   StructuredType* resolveStructuredTypeMembers(Type* t);
@@ -1888,6 +1893,8 @@ class Checker {
   Type* getMutableArrayOrTupleType(Type* t);
   Type* getContextualTypeForReturnExpression(ast::Node* node, ContextFlags contextFlags);
   Signature* getContextualSignatureForFunctionLikeDeclaration(ast::Node* node);
+  Type* getContextualTypeForBinaryOperand(ast::Node* node, ContextFlags contextFlags);
+  Type* getContextualTypeForAssignmentExpression(ast::Node* binaryNode);
   Type* getContextualTypeForArgument(ast::Node* callTarget, ast::Node* arg);
   Type* getContextualTypeForArgumentAtIndex(ast::Node* callTarget, int32_t argIndex);
   Type* getContextualTypeForSubstitutionExpression(ast::Node* templateNode, ast::Node* substitutionExpression);
@@ -2322,6 +2329,9 @@ class Checker {
   bool checkGrammarProperty(ast::Node* node);
   std::optional<std::string> getEffectivePropertyNameForPropertyNameNode(ast::Node* name);
   std::optional<std::string> tryGetNameFromType(Type* t);
+
+  // jsdoc.cpp
+  void checkUnmatchedJSDocParameters(ast::Node* node);
 
   // jsx.cpp
   struct JsxElaborationElement {
@@ -2795,6 +2805,7 @@ class Checker {
   core::LinkStore<ast::Symbol*, MarkedAssignmentSymbolLinks> markedAssignmentSymbolLinks_;
   core::LinkStore<ast::Node*, SwitchStatementLinks> switchStatementLinks_;
   core::LinkStore<ast::Node*, JsxElementLinks> jsxElementLinks_;
+  ankerl::unordered_dense::map<ast::Node*, bool> cachedArgumentsReferenced_;
   // Go _jsxNamespace and _jsxFactoryEntity: the program-wide JSX namespace and factory, computed on first use.
   std::string jsxNamespace_;
   ast::Node* jsxFactoryEntity_ = nullptr;
