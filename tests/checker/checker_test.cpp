@@ -1828,5 +1828,52 @@ TEST(Checker, ChecksUnionSignatures) {
             }));
 }
 
+TEST(Checker, ChecksDiscriminatedUnions) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles(
+      {{"/.src/a.ts",
+        "type Shape = { kind: \"circle\"; radius: number } | { kind: \"square\"; size: number };\n"
+        "const s1: Shape = { kind: \"circle\", radius: 1, size: 2 };\n"
+        "const s2: Shape = { kind: \"square\", radius: 1 };\n"
+        "const s3: Shape = { kind: \"circle\", radius: \"x\" };\n"
+        "type Action = { type: \"a\"; payload: (x: number) => void } | { type: \"b\"; payload: (x: string) => void };\n"
+        "const act: Action = { type: \"a\", payload: x => { const s: string = x; } };\n"
+        "type AB = { tag: \"a\" | \"b\"; value: number };\n"
+        "type Target = { tag: \"a\"; value: number } | { tag: \"b\"; value: number };\n"
+        "declare const ab: AB;\n"
+        "const t1: Target = ab;\n"
+        "type Bad = { tag: \"a\" | \"c\"; value: number };\n"
+        "declare const bad: Bad;\n"
+        "const t2: Target = bad;\n"
+        "namespace Foo { export interface Yep { type: \"foo\" } }\n"
+        "namespace Bar { export interface Yep { type: \"bar\" } }\n"
+        "const pair: [Foo.Yep, Bar.Yep] = [{ type: \"foo\" }, { type: \"baz\" }];\n"
+        "function g<T extends Missing>(t: T) { const n: number = t; }\n"
+        "const u: { a: string } | { b: number } = { a: 1 };\n"
+        "declare const both: Foo.Yep | Bar.Yep; const z: number = both;\n"}},
+      {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2353:Object literal may only specify known properties, and 'size' does not exist in type "
+                "'{ kind: \"circle\"; radius: number; }'.",
+                "/.src/a.ts:2353:Object literal may only specify known properties, and 'radius' does not exist in type "
+                "'{ kind: \"square\"; size: number; }'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'Bad' is not assignable to type 'Target'.\n"
+                "  Type 'Bad' is not assignable to type '{ tag: \"a\"; value: number; }'.\n"
+                "    Types of property 'tag' are incompatible.\n"
+                "      Type '\"a\" | \"c\"' is not assignable to type '\"a\"'.\n"
+                "        Type '\"c\"' is not assignable to type '\"a\"'.",
+                "/.src/a.ts:2322:Type '\"baz\"' is not assignable to type '\"bar\"'.",
+                "/.src/a.ts:2304:Cannot find name 'Missing'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'Foo.Yep | Bar.Yep' is not assignable to type 'number'.\n"
+                "  Type 'Yep' is not assignable to type 'number'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

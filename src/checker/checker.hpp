@@ -371,6 +371,7 @@ bool isInheritedMember(const ast::SymbolTable* symbols, ast::Symbol* base);
 bool isFreshLiteralType(Type* t);
 bool isLiteralType(Type* t);
 bool isUnitType(const Type* t);
+int32_t countTypes(Type* t);
 bool isTypeAny(const Type* t);
 bool isObjectLiteralType(const Type* t);
 std::string_view getStringLiteralValue(Type* t);
@@ -619,6 +620,8 @@ class Checker {
 
  private:
   friend class Relater;
+  friend class ObjectLiteralDiscriminator;
+  friend class TypeDiscriminator;
   friend struct TypePrinter;
   friend class TypeNodeWriter;
   friend struct DeferredTypeMapper;
@@ -1727,7 +1730,11 @@ class Checker {
   Type* getBaseTypeOfLiteralTypeForComparison(Type* t);
   Type* getBaseTypeOfLiteralTypeUnion(Type* t);
   Type* getWidenedLiteralType(Type* t);
-  bool isErrorType(const Type* t) const { return t == errorType_; }
+  bool isErrorType(const Type* t) const {
+    // The only 'any' types that have alias symbols are those manufactured by getTypeFromTypeAliasReference for
+    // a reference to an unresolved symbol. We want those to behave like the errorType.
+    return t == errorType_ || (core::hasFlag(t->flags, TypeFlags::Any) && t->alias != nullptr);
+  }
   Type* getUnionType(std::span<Type* const> types);
   Type* getUnionTypeEx(std::span<Type* const> types, UnionReduction unionReduction, TypeAlias* alias, Type* origin);
   Type* getUnionTypeWorker(std::span<Type* const> types, UnionReduction unionReduction, TypeAlias* alias, Type* origin);
@@ -1801,6 +1808,9 @@ class Checker {
   void pushInferenceContext(ast::Node* node, InferenceContext* context);
   void popInferenceContext();
   InferenceContext* getInferenceContext(ast::Node* node);
+  Type* discriminateContextualTypeByObjectMembers(ast::Node* node, Type* contextualType);
+  Type* getMatchingUnionConstituentForObjectLiteral(Type* unionType, ast::Node* node);
+  bool isPossiblyDiscriminantValue(ast::Node* node);
   Type* instantiateContextualType(Type* contextualType, ast::Node* node, ContextFlags contextFlags);
   Type* instantiateInstantiableTypes(Type* t, TypeMapper* mapper);
   Type* getApparentTypeOfContextualType(ast::Node* node, ContextFlags contextFlags);
@@ -2105,7 +2115,10 @@ class Checker {
   Ternary compareTypePredicatesIdentical(TypePredicate* source, TypePredicate* target,
                                          const SimpleTypeComparer& compareTypes);
   bool isTypeDerivedFrom(Type* source, Type* target);
+  Type* findMatchingDiscriminantType(Type* source, Type* target, const SimpleTypeComparer& isRelatedTo);
+  std::vector<ast::Symbol*> findDiscriminantProperties(std::span<ast::Symbol* const> sourceProperties, Type* target);
   bool isDiscriminantProperty(Type* t, std::string_view name);
+  Type* getMatchingUnionConstituentForType(Type* unionType, Type* t);
   std::string_view getKeyPropertyName(Type* t);
   Type* getConstituentTypeForKeyType(Type* t, Type* keyType);
   void computeKeyPropertyNameAndMap(Type* t);
@@ -2266,9 +2279,15 @@ class Checker {
   RecursionId getRecursionIdentityFromTarget(Type* t);
   Type* getTypeOfPropertyInTypes(std::span<Type* const> types, std::string_view name);
   Type* getTypeOfPropertyInType(Type* t, std::string_view name);
+  Type* discriminateTypeByDiscriminableItems(Type* target, const Discriminator& discriminator);
   Type* filterPrimitivesIfContainsNonPrimitive(Type* unionType);
   bool isTypeSubsetOf(Type* source, Type* target);
   bool isTypeSubsetOfUnion(Type* source, Type* target);
+  Type* getBestMatchingType(Type* source, Type* target, const SimpleTypeComparer& isRelatedTo);
+  Type* findMatchingTypeReferenceOrTypeAliasReference(Type* source, Type* unionTarget);
+  Type* findBestTypeForInvokable(Type* source, Type* unionTarget, SignatureKind kind);
+  Type* findMostOverlappyType(Type* source, Type* unionTarget);
+  Type* findBestTypeForObjectLiteral(Type* source, Type* unionTarget);
   bool shouldReportUnmatchedPropertyError(Type* source, Type* target);
   ast::Symbol* getUnmatchedProperty(Type* source, Type* target, bool requireOptionalProperties,
                                     bool matchDiscriminantProperties);
@@ -2601,6 +2620,7 @@ class Checker {
   evaluator::Evaluator evaluator_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> templateLiteralTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
+  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> errorTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> tupleTypes_;
   ankerl::unordered_dense::map<std::string, Type*> globalTypeCache_;
   ankerl::unordered_dense::map<std::string, ast::Symbol*> globalTypeAliasCache_;
@@ -2618,6 +2638,8 @@ class Checker {
   // Go keeps the typeof witnesses in SwitchStatementLinks; a nil slice there is std::nullopt here.
   ankerl::unordered_dense::map<ast::Node*, std::optional<std::vector<std::string_view>>> switchClauseTypeOfWitnesses_;
   ankerl::unordered_dense::map<NarrowedTypeKey, Type*, NarrowedTypeKeyHash> narrowedTypes_;
+  ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
+      discriminatedContextualTypes_;
   ankerl::unordered_dense::map<SubstitutionTypeKey, Type*, SubstitutionTypeKeyHash> substitutionTypes_;
   TypeMapper* permissiveMapper_ = nullptr;
   TypeMapper* restrictiveMapper_ = nullptr;

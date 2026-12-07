@@ -754,11 +754,20 @@ Type* Checker::getTypeFromClassOrInterfaceReference(ast::Node* node, ast::Symbol
 Type* Checker::getTypeFromTypeAliasReference(ast::Node* node, ast::Symbol* symbol) {
   std::span<ast::Node* const> typeArguments = node->typeArguments();
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Unresolved)) {
-    if (!typeArguments.empty()) {
-      // Go keys an error type with this alias and type arguments.
-      recordNotPorted("getTypeFromTypeAliasReference:unresolvedWithTypeArguments");
+    std::vector<Type*> aliasTypeArguments;
+    for (ast::Node* typeArgument : typeArguments) {
+      aliasTypeArguments.push_back(getTypeFromTypeNode(typeArgument));
     }
-    return unresolvedType_;
+    TypeAlias* alias = arena_.make<TypeAlias>();
+    alias->symbol = symbol;
+    alias->typeArguments = arena_.copyArray<Type*>(aliasTypeArguments);
+    CacheHashKey key = getAliasKey(alias);
+    Type*& errorType = errorTypes_[key];
+    if (errorType == nullptr) {
+      errorType = newIntrinsicType(TypeFlags::Any, "error");
+      errorType->alias = alias;
+    }
+    return errorType;
   }
   Type* t = getDeclaredTypeOfSymbol(symbol);
   std::span<Type* const> typeParameters = typeAliasLinks_.get(symbol)->typeParameters;
@@ -4000,6 +4009,16 @@ void Checker::insertType(std::vector<Type*>& types, Type* t) {
   }
 }
 
+int32_t countTypes(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    return static_cast<int32_t>(t->types().size());
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Never)) {
+    return 0;
+  }
+  return 1;
+}
+
 bool Checker::isStringIndexSignatureOnlyTypeWorker(Type* t) {
   return (core::hasFlag(t->flags, TypeFlags::Object) &&
           !core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference) &&
@@ -4529,11 +4548,137 @@ Type* Checker::getApparentTypeOfContextualType(ast::Node* node, ContextFlags con
         },
         true);
     if (core::hasFlag(apparentType->flags, TypeFlags::Union) && ast::isObjectLiteralExpression(node)) {
-      recordNotPorted("discriminateContextualTypeByObjectMembers");
+      return discriminateContextualTypeByObjectMembers(node, apparentType);
+    }
+    if (core::hasFlag(apparentType->flags, TypeFlags::Union) && ast::isJsxAttributes(node)) {
+      recordNotPorted("discriminateContextualTypeByJSXAttributes");
     }
     return apparentType;
   }
   return nullptr;
+}
+
+class ObjectLiteralDiscriminator final : public Discriminator {
+ public:
+  ObjectLiteralDiscriminator(Checker* c, std::span<ast::Node* const> props, std::span<ast::Symbol* const> members)
+      : c_(c), props_(props), members_(members) {}
+  size_t len() const override { return props_.size() + members_.size(); }
+  std::string_view name(size_t index) const override {
+    if (index < props_.size()) {
+      return ast::nodeSymbol(props_[index])->name();
+    }
+    return members_[index - props_.size()]->name();
+  }
+  bool matches(size_t index, Type* t) const override {
+    Type* propType = nullptr;
+    if (index < props_.size()) {
+      ast::Node* prop = props_[index];
+      if (ast::isPropertyAssignment(prop) || ast::isJsxAttribute(prop)) {
+        ast::Node* initializer = prop->initializer();
+        if (initializer != nullptr) {
+          propType = c_->getContextFreeTypeOfExpression(initializer);
+        } else {
+          propType = c_->trueType_;  // JsxAttribute without initializer is always true
+        }
+      } else {
+        propType = c_->getContextFreeTypeOfExpression(prop->name());
+      }
+    } else {
+      propType = c_->undefinedType_;
+    }
+    Type* singleSlot = nullptr;
+    for (Type* s : propType->distributed(singleSlot)) {
+      if (c_->isTypeAssignableTo(s, t)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+ private:
+  Checker* c_;
+  std::span<ast::Node* const> props_;
+  std::span<ast::Symbol* const> members_;
+};
+
+Type* Checker::discriminateContextualTypeByObjectMembers(ast::Node* node, Type* contextualType) {
+  DiscriminatedContextualTypeKey key{node, contextualType->id};
+  if (auto it = discriminatedContextualTypes_.find(key);
+      it != discriminatedContextualTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  Type* discriminated = getMatchingUnionConstituentForObjectLiteral(contextualType, node);
+  if (discriminated == nullptr) {
+    std::vector<ast::Node*> discriminantProperties;
+    for (ast::Node* p : node->properties()) {
+      ast::Symbol* symbol = ast::nodeSymbol(p);
+      if (symbol == nullptr) {
+        continue;
+      }
+      if (ast::isPropertyAssignment(p)) {
+        if (isPossiblyDiscriminantValue(p->initializer()) && isDiscriminantProperty(contextualType, symbol->name())) {
+          discriminantProperties.push_back(p);
+        }
+      } else if (ast::isShorthandPropertyAssignment(p)) {
+        if (isDiscriminantProperty(contextualType, symbol->name())) {
+          discriminantProperties.push_back(p);
+        }
+      }
+    }
+    ast::SymbolTable* literalMembers = ast::nodeSymbol(node)->members();
+    std::vector<ast::Symbol*> discriminantMembers;
+    for (ast::Symbol* s : getLayoutPropertiesOfType(contextualType)) {
+      if (core::hasFlag(s->flags(), ast::SymbolFlags::Optional) &&
+          (literalMembers == nullptr || literalMembers->get(s->name()) == nullptr) &&
+          isDiscriminantProperty(contextualType, s->name())) {
+        discriminantMembers.push_back(s);
+      }
+    }
+    ObjectLiteralDiscriminator discriminator(this, discriminantProperties, discriminantMembers);
+    discriminated = discriminateTypeByDiscriminableItems(contextualType, discriminator);
+  }
+  discriminatedContextualTypes_[key] = discriminated;
+  return discriminated;
+}
+
+Type* Checker::getMatchingUnionConstituentForObjectLiteral(Type* unionType, ast::Node* node) {
+  std::string_view keyPropertyName = getKeyPropertyName(unionType);
+  if (!keyPropertyName.empty()) {
+    for (ast::Node* p : node->properties()) {
+      if (ast::nodeSymbol(p) != nullptr && ast::isPropertyAssignment(p) &&
+          ast::nodeSymbol(p)->name() == keyPropertyName && isPossiblyDiscriminantValue(p->initializer())) {
+        Type* propType = getContextFreeTypeOfExpression(p->initializer());
+        return getConstituentTypeForKeyType(unionType, propType);
+      }
+    }
+  }
+  return nullptr;
+}
+
+// Return true if the given expression is possibly a discriminant value. We limit the kinds of
+// expressions we check to those that don't depend on their contextual type in order not to cause
+// recursive (and possibly infinite) invocations of getContextualType.
+bool Checker::isPossiblyDiscriminantValue(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::StringLiteral:
+    case ast::Kind::NumericLiteral:
+    case ast::Kind::BigIntLiteral:
+    case ast::Kind::NoSubstitutionTemplateLiteral:
+    case ast::Kind::TemplateExpression:
+    case ast::Kind::TrueKeyword:
+    case ast::Kind::FalseKeyword:
+    case ast::Kind::NullKeyword:
+    case ast::Kind::Identifier:
+    case ast::Kind::UndefinedKeyword:
+      return true;
+    case ast::Kind::PropertyAccessExpression:
+    case ast::Kind::ParenthesizedExpression:
+      return isPossiblyDiscriminantValue(node->expression());
+    case ast::Kind::JsxExpression:
+      return node->expression() == nullptr || isPossiblyDiscriminantValue(node->expression());
+    default:
+      return false;
+  }
 }
 
 Type* Checker::instantiateContextualType(Type* contextualType, ast::Node* node, ContextFlags contextFlags) {

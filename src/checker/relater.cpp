@@ -101,7 +101,8 @@ class Relater {
                                  std::span<VarianceFlags const> variances, bool reportErrors,
                                  IntersectionState intersectionState);
   Ternary mappedTypeRelatedTo(Type* source, Type* target, bool reportErrors);
-  Ternary propertiesRelatedTo(Type* source, Type* target, bool reportErrors, bool optionalsOnly,
+  Ternary propertiesRelatedTo(Type* source, Type* target, bool reportErrors,
+                              std::span<const std::string_view> excludedProperties, bool optionalsOnly,
                               IntersectionState intersectionState);
   Ternary propertyRelatedTo(Type* source, Type* target, ast::Symbol* sourceProp, ast::Symbol* targetProp,
                             const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty, bool reportErrors,
@@ -112,7 +113,8 @@ class Relater {
   bool tryElaborateArrayLikeErrors(Type* source, Type* target, bool reportErrors);
   void reportUnmatchedProperty(Type* source, Type* target, ast::Symbol* unmatchedProperty,
                                bool requireOptionalProperties);
-  Ternary propertiesIdenticalTo(Type* source, Type* target);
+  Ternary propertiesIdenticalTo(Type* source, Type* target, std::span<const std::string_view> excludedProperties);
+  Ternary typeRelatedToDiscriminatedType(Type* source, Type* target);
   Ternary signaturesRelatedTo(Type* source, Type* target, SignatureKind kind, bool reportErrors,
                               IntersectionState intersectionState);
   Ternary signatureRelatedTo(Signature* source, Signature* target, bool erase, bool reportErrors,
@@ -937,22 +939,12 @@ Type* Checker::getBestMatchIndexedAccessTypeOrUndefined(Type* source, Type* targ
     return idx;
   }
   if (core::hasFlag(target->flags, TypeFlags::Union)) {
-    Type* singleObj = nullptr;
-    int objCount = 0;
-    for (Type* m : target->types()) {
-      if (core::hasFlag(m->flags, TypeFlags::Object)) {
-        singleObj = m;
-        ++objCount;
-      }
-    }
-    if (objCount == 1 && singleObj != nullptr) {
-      return getIndexedAccessTypeOrUndefined(singleObj, nameType, AccessFlags::None, nullptr, nullptr);
-    }
-    if (objCount > 1) {
-      recordNotPorted("getBestMatchingType");
+    Type* best =
+        getBestMatchingType(source, target, [this](Type* s, Type* t) { return compareTypesAssignable(s, t, false); });
+    if (best != nullptr) {
+      return getIndexedAccessTypeOrUndefined(best, nameType, AccessFlags::None, nullptr, nullptr);
     }
   }
-  (void)source;
   return nullptr;
 }
 
@@ -1184,6 +1176,100 @@ RecursionId Checker::getRecursionIdentityFromTarget(Type* t) {
   return t;
 }
 
+Type* Checker::getBestMatchingType(Type* source, Type* target, const SimpleTypeComparer& isRelatedTo) {
+  if (Type* t = findMatchingDiscriminantType(source, target, isRelatedTo); t != nullptr) {
+    return t;
+  }
+  if (Type* t = findMatchingTypeReferenceOrTypeAliasReference(source, target); t != nullptr) {
+    return t;
+  }
+  if (Type* t = findBestTypeForObjectLiteral(source, target); t != nullptr) {
+    return t;
+  }
+  if (Type* t = findBestTypeForInvokable(source, target, SignatureKind::Call); t != nullptr) {
+    return t;
+  }
+  if (Type* t = findBestTypeForInvokable(source, target, SignatureKind::Construct); t != nullptr) {
+    return t;
+  }
+  return findMostOverlappyType(source, target);
+}
+
+Type* Checker::findMatchingTypeReferenceOrTypeAliasReference(Type* source, Type* unionTarget) {
+  ObjectFlags sourceObjectFlags = source->objectFlags;
+  if (core::hasFlag(sourceObjectFlags, ObjectFlags::Reference | ObjectFlags::Anonymous) &&
+      core::hasFlag(unionTarget->flags, TypeFlags::Union)) {
+    for (Type* target : unionTarget->types()) {
+      if (core::hasFlag(target->flags, TypeFlags::Object)) {
+        ObjectFlags overlapObjFlags = sourceObjectFlags & target->objectFlags;
+        if (core::hasFlag(overlapObjFlags, ObjectFlags::Reference) && source->target() == target->target()) {
+          return target;
+        }
+        if (core::hasFlag(overlapObjFlags, ObjectFlags::Anonymous) && source->alias != nullptr &&
+            target->alias != nullptr && source->alias->symbol == target->alias->symbol) {
+          return target;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::findBestTypeForInvokable(Type* source, Type* unionTarget, SignatureKind kind) {
+  if (!getSignaturesOfType(source, kind).empty()) {
+    for (Type* t : unionTarget->types()) {
+      if (!getSignaturesOfType(t, kind).empty()) {
+        return t;
+      }
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::findMostOverlappyType(Type* source, Type* unionTarget) {
+  Type* bestMatch = nullptr;
+  if (!core::hasFlag(source->flags, TypeFlags::Primitive | TypeFlags::InstantiablePrimitive)) {
+    size_t matchingCount = 0;
+    for (Type* target : unionTarget->types()) {
+      if (!core::hasFlag(target->flags, TypeFlags::Primitive | TypeFlags::InstantiablePrimitive)) {
+        std::array<Type*, 2> keys{getIndexType(source), getIndexType(target)};
+        Type* overlap = getIntersectionType(keys);
+        if (core::hasFlag(overlap->flags, TypeFlags::Index)) {
+          // perfect overlap of keys
+          return target;
+        }
+        if (isUnitType(overlap) || core::hasFlag(overlap->flags, TypeFlags::Union)) {
+          // We only want to account for literal types otherwise.
+          // If we have a union of index types, it seems likely that we
+          // needed to elaborate between two generic mapped types anyway.
+          size_t length = 1;
+          if (core::hasFlag(overlap->flags, TypeFlags::Union)) {
+            length =
+                static_cast<size_t>(std::ranges::count_if(overlap->types(), [](Type* t) { return isUnitType(t); }));
+          }
+          if (length >= matchingCount) {
+            bestMatch = target;
+            matchingCount = length;
+          }
+        }
+      }
+    }
+  }
+  return bestMatch;
+}
+
+Type* Checker::findBestTypeForObjectLiteral(Type* source, Type* unionTarget) {
+  if (core::hasFlag(source->objectFlags, ObjectFlags::ObjectLiteral) &&
+      someType(unionTarget, [this](Type* t) { return isArrayLikeType(t); })) {
+    for (Type* t : unionTarget->types()) {
+      if (!isArrayLikeType(t)) {
+        return t;
+      }
+    }
+  }
+  return nullptr;
+}
+
 bool Checker::shouldReportUnmatchedPropertyError(Type* source, Type* target) {
   auto typeCallSignatures = getSignaturesOfStructuredType(source, SignatureKind::Call);
   auto typeConstructSignatures = getSignaturesOfStructuredType(source, SignatureKind::Construct);
@@ -1256,6 +1342,83 @@ Type* Checker::getKnownKeysOfTupleType(Type* t) {
   return getUnionType(keys);
 }
 
+std::span<ast::Symbol* const> excludeProperties(core::Arena& arena, std::span<ast::Symbol* const> properties,
+                                                std::span<const std::string_view> excludedProperties) {
+  if (excludedProperties.empty() || properties.empty()) {
+    return properties;
+  }
+  std::vector<ast::Symbol*> reduced;
+  bool excluded = false;
+  for (size_t i = 0; i < properties.size(); ++i) {
+    ast::Symbol* prop = properties[i];
+    if (std::ranges::find(excludedProperties, prop->name()) == excludedProperties.end()) {
+      if (excluded) {
+        reduced.push_back(prop);
+      }
+    } else if (!excluded) {
+      reduced.assign(properties.begin(), properties.begin() + static_cast<ptrdiff_t>(i));
+      excluded = true;
+    }
+  }
+  if (excluded) {
+    return arena.copyArray<ast::Symbol*>(reduced);
+  }
+  return properties;
+}
+
+class TypeDiscriminator final : public Discriminator {
+ public:
+  TypeDiscriminator(Checker* c, std::span<ast::Symbol* const> props, const SimpleTypeComparer& isRelatedTo)
+      : c_(c), props_(props), isRelatedTo_(isRelatedTo) {}
+  size_t len() const override { return props_.size(); }
+  std::string_view name(size_t index) const override { return props_[index]->name(); }
+  bool matches(size_t index, Type* t) const override {
+    Type* propType = c_->getTypeOfSymbol(props_[index]);
+    Type* singleSlot = nullptr;
+    for (Type* s : propType->distributed(singleSlot)) {
+      if (isRelatedTo_(s, t) != Ternary::False) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+ private:
+  Checker* c_;
+  std::span<ast::Symbol* const> props_;
+  const SimpleTypeComparer& isRelatedTo_;
+};
+
+// Keep this up-to-date with the same logic within `getApparentTypeOfContextualType`, since they should behave
+// similarly
+Type* Checker::findMatchingDiscriminantType(Type* source, Type* target, const SimpleTypeComparer& isRelatedTo) {
+  if (core::hasFlag(target->flags, TypeFlags::Union) &&
+      core::hasFlag(source->flags, TypeFlags::Intersection | TypeFlags::Object)) {
+    if (Type* match = getMatchingUnionConstituentForType(target, source); match != nullptr) {
+      return match;
+    }
+    std::vector<ast::Symbol*> discriminantProperties = findDiscriminantProperties(getPropertiesOfType(source), target);
+    if (!discriminantProperties.empty()) {
+      TypeDiscriminator discriminator(this, discriminantProperties, isRelatedTo);
+      if (Type* discriminated = discriminateTypeByDiscriminableItems(target, discriminator); discriminated != target) {
+        return discriminated;
+      }
+    }
+  }
+  return nullptr;
+}
+
+std::vector<ast::Symbol*> Checker::findDiscriminantProperties(std::span<ast::Symbol* const> sourceProperties,
+                                                              Type* target) {
+  std::vector<ast::Symbol*> result;
+  for (ast::Symbol* sourceProperty : sourceProperties) {
+    if (isDiscriminantProperty(target, sourceProperty->name())) {
+      result.push_back(sourceProperty);
+    }
+  }
+  return result;
+}
+
 bool Checker::isDiscriminantProperty(Type* t, std::string_view name) {
   if (t != nullptr && core::hasFlag(t->flags, TypeFlags::Union)) {
     ast::Symbol* prop = getUnionOrIntersectionProperty(t, name, false /*skipObjectFunctionPropertyAugment*/);
@@ -1276,6 +1439,18 @@ bool Checker::isDiscriminantProperty(Type* t, std::string_view name) {
 // Return the name of a discriminant property for which it was possible and feasible to construct a map of
 // constituent types keyed by the literal types of the property by that name in each constituent type. Return
 // an empty string if no such discriminant property exists.
+Type* Checker::getMatchingUnionConstituentForType(Type* unionType, Type* t) {
+  std::string_view keyPropertyName = getKeyPropertyName(unionType);
+  if (keyPropertyName.empty()) {
+    return nullptr;
+  }
+  Type* propType = getTypeOfPropertyOfType(t, keyPropertyName);
+  if (propType == nullptr) {
+    return nullptr;
+  }
+  return getConstituentTypeForKeyType(unionType, propType);
+}
+
 std::string_view Checker::getKeyPropertyName(Type* t) {
   UnionType* u = t->asUnionType();
   if (u->keyPropertyName.empty()) {
@@ -1373,6 +1548,54 @@ ConstituentMap* Checker::mapTypesByKeyProperty(std::span<Type* const> types, std
     return &constituentMaps_.emplace_back(std::move(typesByKey));
   }
   return nullptr;
+}
+
+Type* Checker::discriminateTypeByDiscriminableItems(Type* target, const Discriminator& discriminator) {
+  std::span<Type* const> types = target->types();
+  std::vector<Ternary> include(types.size(), Ternary::False);
+  for (size_t i = 0; i < types.size(); ++i) {
+    if (!core::hasFlag(types[i]->flags, TypeFlags::Primitive) &&
+        !core::hasFlag(getReducedType(types[i])->flags, TypeFlags::Never)) {
+      include[i] = Ternary::True;
+    }
+  }
+  for (size_t n = 0; n < discriminator.len(); ++n) {
+    // If the remaining target types include at least one with a matching discriminant, eliminate those that
+    // have non-matching discriminants. This ensures that we ignore erroneous discriminators and gradually
+    // refine the target set without eliminating every constituent (which would lead to `never`).
+    bool matched = false;
+    for (size_t i = 0; i < types.size(); ++i) {
+      if (include[i] != Ternary::False) {
+        Type* targetType = getTypeOfPropertyOrIndexSignatureOfType(types[i], discriminator.name(n));
+        if (targetType != nullptr) {
+          if (discriminator.matches(n, targetType)) {
+            matched = true;
+          } else {
+            include[i] = Ternary::Maybe;
+          }
+        }
+      }
+    }
+    // Turn each Ternary.Maybe into Ternary.False if there was a match. Otherwise, revert to Ternary.True.
+    for (size_t i = 0; i < types.size(); ++i) {
+      if (include[i] == Ternary::Maybe) {
+        include[i] = matched ? Ternary::False : Ternary::True;
+      }
+    }
+  }
+  if (std::ranges::find(include, Ternary::False) != include.end()) {
+    std::vector<Type*> filteredTypes;
+    for (size_t i = 0; i < types.size(); ++i) {
+      if (include[i] == Ternary::True) {
+        filteredTypes.push_back(types[i]);
+      }
+    }
+    Type* filtered = getUnionTypeEx(filteredTypes, UnionReduction::None, nullptr, nullptr);
+    if (!core::hasFlag(filtered->flags, TypeFlags::Never)) {
+      return filtered;
+    }
+  }
+  return target;
 }
 
 Type* Checker::filterPrimitivesIfContainsNonPrimitive(Type* unionType) {
@@ -2406,7 +2629,10 @@ bool Checker::typeCouldHaveTopLevelSingletonTypes(Type* t) {
     return false;
   }
   if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
-    recordNotPorted("typeCouldHaveTopLevelSingletonTypes.instantiable");
+    Type* constraint = getConstraintOfType(t);
+    if (constraint != nullptr && constraint != t) {
+      return typeCouldHaveTopLevelSingletonTypes(constraint);
+    }
   }
   return isUnitType(t) || core::hasFlag(t->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping);
 }
@@ -2704,16 +2930,11 @@ bool Relater::hasExcessProperties(Type* source, Type* target, bool reportErrors)
   Type* singleSlot = nullptr;
   std::span<Type* const> checkTypes;
   if (core::hasFlag(target->flags, TypeFlags::Union)) {
-    int objCount = 0;
-    for (Type* m : target->types()) {
-      if (core::hasFlag(m->flags, TypeFlags::Object | TypeFlags::Intersection)) {
-        ++objCount;
-      }
+    reducedTarget =
+        c_->findMatchingDiscriminantType(source, target, [this](Type* s, Type* t) { return isRelatedToSimple(s, t); });
+    if (reducedTarget == nullptr) {
+      reducedTarget = c_->filterPrimitivesIfContainsNonPrimitive(target);
     }
-    if (objCount > 1) {
-      c_->recordNotPorted("findMatchingDiscriminantType");
-    }
-    reducedTarget = c_->filterPrimitivesIfContainsNonPrimitive(target);
     checkTypes = reducedTarget->distributed(singleSlot);
     hasCheckTypes = true;
   }
@@ -2920,6 +3141,14 @@ Ternary Relater::typeRelatedToSomeType(Type* source, Type* target, bool reportEr
       }
       return Ternary::False;
     }
+    Type* match = c_->getMatchingUnionConstituentForType(target, source);
+    if (match != nullptr) {
+      Ternary related = isRelatedToEx(source, match, RecursionFlags::Target, false /*reportErrors*/,
+                                      nullptr /*headMessage*/, intersectionState);
+      if (related != Ternary::False) {
+        return related;
+      }
+    }
   }
   for (Type* t : targetTypes) {
     Ternary related =
@@ -2929,53 +3158,12 @@ Ternary Relater::typeRelatedToSomeType(Type* source, Type* target, bool reportEr
     }
   }
   if (reportErrors) {
-    if (core::hasFlag(source->flags, TypeFlags::Object) && core::hasFlag(target->flags, TypeFlags::Union)) {
-      int objCount = 0;
-      Type* singleObj = nullptr;
-      for (Type* t : targetTypes) {
-        if (core::hasFlag(t->flags, TypeFlags::Object | TypeFlags::Intersection)) {
-          singleObj = t;
-          ++objCount;
-        }
-      }
-      if (objCount == 1 && singleObj != nullptr && core::hasFlag(singleObj->flags, TypeFlags::Object)) {
-        Type* bestMatch = nullptr;
-        // findMatchingTypeReferenceOrTypeAliasReference
-        ObjectFlags overlap = source->objectFlags & singleObj->objectFlags;
-        if (core::hasFlag(overlap, ObjectFlags::Reference) && source->target() == singleObj->target()) {
-          bestMatch = singleObj;
-        } else if (core::hasFlag(overlap, ObjectFlags::Anonymous) && source->alias != nullptr &&
-                   singleObj->alias != nullptr && source->alias->symbol == singleObj->alias->symbol) {
-          bestMatch = singleObj;
-        }
-        // findBestTypeForInvokable
-        if (bestMatch == nullptr && !c_->getSignaturesOfType(source, SignatureKind::Call).empty() &&
-            !c_->getSignaturesOfType(singleObj, SignatureKind::Call).empty()) {
-          bestMatch = singleObj;
-        }
-        if (bestMatch == nullptr && !c_->getSignaturesOfType(source, SignatureKind::Construct).empty() &&
-            !c_->getSignaturesOfType(singleObj, SignatureKind::Construct).empty()) {
-          bestMatch = singleObj;
-        }
-        // findMostOverlappyType (non-generic object property overlap)
-        if (bestMatch == nullptr) {
-          if (!c_->getIndexInfosOfType(source).empty() || !c_->getIndexInfosOfType(singleObj).empty()) {
-            c_->recordNotPorted("getBestMatchingType");
-          } else {
-            for (ast::Symbol* prop : c_->getPropertiesOfType(source)) {
-              if (c_->getPropertyOfObjectType(singleObj, prop->name()) != nullptr) {
-                bestMatch = singleObj;
-                break;
-              }
-            }
-          }
-        }
-        if (bestMatch != nullptr) {
-          isRelatedToEx(source, bestMatch, RecursionFlags::Target, true /*reportErrors*/, nullptr, intersectionState);
-        }
-      } else if (objCount > 1) {
-        c_->recordNotPorted("getBestMatchingType");
-      }
+    // Elaborate only if we can find a best matching type in the target union
+    Type* bestMatchingType =
+        c_->getBestMatchingType(source, target, [this](Type* s, Type* t) { return isRelatedToSimple(s, t); });
+    if (bestMatchingType != nullptr) {
+      isRelatedToEx(source, bestMatchingType, RecursionFlags::Target, true /*reportErrors*/, nullptr /*headMessage*/,
+                    intersectionState);
     }
   }
   return Ternary::False;
@@ -3144,7 +3332,8 @@ Ternary Relater::structuredTypeRelatedTo(Type* source, Type* target, bool report
     if (result != Ternary::False && !core::hasFlag(intersectionState, IntersectionState::Target) &&
         core::hasFlag(target->flags, TypeFlags::Intersection) && !c_->isGenericObjectType(target) &&
         core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection)) {
-      result &= propertiesRelatedTo(source, target, reportErrors, false /*optionalsOnly*/, IntersectionState::None);
+      result &= propertiesRelatedTo(source, target, reportErrors, {} /*excludedProperties*/, false /*optionalsOnly*/,
+                                    IntersectionState::None);
       if (result != Ternary::False && isObjectLiteralType(source) &&
           core::hasFlag(source->objectFlags, ObjectFlags::FreshLiteral)) {
         result &= indexSignaturesRelatedTo(source, target, false /*sourceIsPrimitive*/, reportErrors,
@@ -3154,7 +3343,8 @@ Ternary Relater::structuredTypeRelatedTo(Type* source, Type* target, bool report
                isSourceIntersectionNeedingExtraCheck(source, target)) {
       // When the source is an intersection we need an extra check of any optional properties in the target to
       // detect possible mismatched property types.
-      result &= propertiesRelatedTo(source, target, reportErrors, true /*optionalsOnly*/, intersectionState);
+      result &= propertiesRelatedTo(source, target, reportErrors, {} /*excludedProperties*/, true /*optionalsOnly*/,
+                                    intersectionState);
     }
   }
   if (result != Ternary::False) {
@@ -3748,7 +3938,8 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
         core::hasFlag(target->flags, TypeFlags::Object)) {
       // Report structural errors only if we haven't reported any errors yet
       bool reportStructuralErrors = reportErrors && errorChain_ == saveErrorState.errorChain && !sourceIsPrimitive;
-      result = propertiesRelatedTo(source, target, reportStructuralErrors, false /*optionalsOnly*/, intersectionState);
+      result = propertiesRelatedTo(source, target, reportStructuralErrors, {} /*excludedProperties*/,
+                                   false /*optionalsOnly*/, intersectionState);
       if (result != Ternary::False) {
         result &= signaturesRelatedTo(source, target, SignatureKind::Call, reportStructuralErrors, intersectionState);
         if (result != Ternary::False) {
@@ -3781,7 +3972,10 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       Type* objectOnlyTarget =
           c_->extractTypesOfKind(target, TypeFlags::Object | TypeFlags::Intersection | TypeFlags::Substitution);
       if (core::hasFlag(objectOnlyTarget->flags, TypeFlags::Union)) {
-        c_->recordNotPorted("typeRelatedToDiscriminatedType");
+        Ternary discriminatedResult = typeRelatedToDiscriminatedType(source, objectOnlyTarget);
+        if (discriminatedResult != Ternary::False) {
+          return discriminatedResult;
+        }
       }
     }
   }
@@ -3944,10 +4138,132 @@ Ternary Relater::mappedTypeRelatedTo(Type* source, Type* target, bool reportErro
   return Ternary::False;
 }
 
-Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErrors, bool optionalsOnly,
+Ternary Relater::typeRelatedToDiscriminatedType(Type* source, Type* target) {
+  // 1. Generate the combinations of discriminant properties & types 'source' can satisfy.
+  //    a. If the number of combinations is above a set limit, the comparison is too complex.
+  // 2. Filter 'target' to the subset of types whose discriminants exist in the matrix.
+  //    a. If 'target' does not satisfy all discriminants in the matrix, 'source' is not related.
+  // 3. For each type in the filtered 'target', determine if all non-discriminant properties of
+  //    'target' are related to a property in 'source'.
+  std::span<ast::Symbol* const> sourceProperties = c_->getPropertiesOfType(source);
+  std::vector<ast::Symbol*> sourcePropertiesFiltered = c_->findDiscriminantProperties(sourceProperties, target);
+  if (sourcePropertiesFiltered.empty()) {
+    return Ternary::False;
+  }
+  // Though we could compute the number of combinations as we generate the matrix, this would incur additional memory
+  // overhead due to array allocations. To reduce this overhead, we first compute the number of combinations to ensure
+  // we will not surpass our fixed limit before incurring the cost of any allocations:
+  int32_t numCombinations = 1;
+  for (ast::Symbol* sourceProperty : sourcePropertiesFiltered) {
+    numCombinations *= countTypes(c_->getNonMissingTypeOfSymbol(sourceProperty));
+    if (numCombinations > 25) {
+      return Ternary::False;
+    }
+    if (numCombinations == 0) {
+      return Ternary::False;
+    }
+  }
+  // Compute the set of types for each discriminant property.
+  std::vector<std::vector<Type*>> sourceDiscriminantTypes(sourcePropertiesFiltered.size());
+  std::vector<std::string_view> excludedProperties;
+  for (size_t i = 0; i < sourcePropertiesFiltered.size(); ++i) {
+    ast::Symbol* sourceProperty = sourcePropertiesFiltered[i];
+    Type* sourcePropertyType = c_->getNonMissingTypeOfSymbol(sourceProperty);
+    Type* singleSlot = nullptr;
+    std::span<Type* const> distributed = sourcePropertyType->distributed(singleSlot);
+    sourceDiscriminantTypes[i].assign(distributed.begin(), distributed.end());
+    if (std::ranges::find(excludedProperties, sourceProperty->name()) == excludedProperties.end()) {
+      excludedProperties.push_back(sourceProperty->name());
+    }
+  }
+  // Build the cartesian product
+  std::vector<std::vector<Type*>> discriminantCombinations(static_cast<size_t>(numCombinations));
+  for (int32_t i = 0; i < numCombinations; ++i) {
+    std::vector<Type*> combination(sourceDiscriminantTypes.size());
+    size_t n = static_cast<size_t>(i);
+    for (size_t j = sourceDiscriminantTypes.size(); j-- > 0;) {
+      const std::vector<Type*>& sourceTypes = sourceDiscriminantTypes[j];
+      size_t length = sourceTypes.size();
+      combination[j] = sourceTypes[n % length];
+      n = n / length;
+    }
+    discriminantCombinations[static_cast<size_t>(i)] = std::move(combination);
+  }
+  // Match each combination of the cartesian product of discriminant properties to one or more
+  // constituents of 'target'. If any combination does not have a match then 'source' is not relatable.
+  std::vector<Type*> matchingTypes;
+  for (const std::vector<Type*>& combination : discriminantCombinations) {
+    bool hasMatch = false;
+    for (Type* t : target->types()) {
+      bool matches = true;
+      for (size_t i = 0; i < sourcePropertiesFiltered.size(); ++i) {
+        ast::Symbol* sourceProperty = sourcePropertiesFiltered[i];
+        ast::Symbol* targetProperty = c_->getPropertyOfType(t, sourceProperty->name());
+        if (targetProperty == nullptr) {
+          matches = false;
+          break;
+        }
+        if (sourceProperty == targetProperty) {
+          continue;
+        }
+        // We compare the source property to the target in the context of a single discriminant type.
+        Type* discriminantType = combination[i];
+        Ternary related = propertyRelatedTo(
+            source, target, sourceProperty, targetProperty,
+            [discriminantType](ast::Symbol*) { return discriminantType; }, false /*reportErrors*/,
+            IntersectionState::None, c_->strictNullChecks_ || relation_ == &c_->comparableRelation_ /*skipOptional*/);
+        // If the target property could not be found, or if the properties were not related,
+        // then this constituent is not a match.
+        if (related == Ternary::False) {
+          matches = false;
+          break;
+        }
+      }
+      if (!matches) {
+        continue;
+      }
+      if (std::ranges::find(matchingTypes, t) == matchingTypes.end()) {
+        matchingTypes.push_back(t);
+      }
+      hasMatch = true;
+    }
+    if (!hasMatch) {
+      // We failed to match any type for this combination.
+      return Ternary::False;
+    }
+  }
+  // Compare the remaining non-discriminant properties of each match.
+  Ternary result = Ternary::True;
+  for (Type* t : matchingTypes) {
+    result &= propertiesRelatedTo(source, t, false /*reportErrors*/, excludedProperties, false /*optionalsOnly*/,
+                                  IntersectionState::None);
+    if (result != Ternary::False) {
+      result &= signaturesRelatedTo(source, t, SignatureKind::Call, false /*reportErrors*/, IntersectionState::None);
+      if (result != Ternary::False) {
+        result &=
+            signaturesRelatedTo(source, t, SignatureKind::Construct, false /*reportErrors*/, IntersectionState::None);
+        if (result != Ternary::False && !(isTupleType(source) && isTupleType(t))) {
+          // Comparing numeric index types when both `source` and `type` are tuples is unnecessary as the
+          // element types should be sufficiently covered by `propertiesRelatedTo`. It also causes problems
+          // with index type assignability as the types for the excluded discriminants are still included
+          // in the index type.
+          result &= indexSignaturesRelatedTo(source, t, false /*sourceIsPrimitive*/, false /*reportErrors*/,
+                                             IntersectionState::None);
+        }
+      }
+    }
+    if (result == Ternary::False) {
+      return result;
+    }
+  }
+  return result;
+}
+
+Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErrors,
+                                     std::span<const std::string_view> excludedProperties, bool optionalsOnly,
                                      IntersectionState intersectionState) {
   if (relation_ == &c_->identityRelation_) {
-    return propertiesIdenticalTo(source, target);
+    return propertiesIdenticalTo(source, target, excludedProperties);
   }
   Ternary result = Ternary::True;
   if (isTupleType(target)) {
@@ -3995,6 +4311,7 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
       std::span<Type* const> targetTypeArguments = c_->getTypeArguments(target);
       int32_t targetStartCount = getStartElementCount(targetTuple, ElementFlags::NonRest);
       int32_t targetEndCount = getEndElementCount(targetTuple, ElementFlags::NonRest);
+      bool canExcludeDiscriminants = !excludedProperties.empty();
       for (int32_t sourcePosition = 0; sourcePosition < sourceArity; ++sourcePosition) {
         ElementFlags sourceFlags = sourceTuple != nullptr
                                        ? sourceTuple->elementInfos[static_cast<size_t>(sourcePosition)].flags
@@ -4038,6 +4355,17 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
                         {std::to_string(targetPosition)});
           }
           return Ternary::False;
+        }
+        // We can only exclude discriminant properties if we have not yet encountered a variable-length element.
+        if (canExcludeDiscriminants) {
+          if (core::hasFlag(sourceFlags, ElementFlags::Variable) ||
+              core::hasFlag(targetFlags, ElementFlags::Variable)) {
+            canExcludeDiscriminants = false;
+          }
+          if (canExcludeDiscriminants &&
+              std::ranges::find(excludedProperties, std::to_string(sourcePosition)) != excludedProperties.end()) {
+            continue;
+          }
         }
         Type* sourceType = c_->removeMissingType(sourceTypeArguments[static_cast<size_t>(sourcePosition)],
                                                  core::hasFlag(sourceFlags & targetFlags, ElementFlags::Optional));
@@ -4085,7 +4413,7 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
     return Ternary::False;
   }
   if (isObjectLiteralType(target)) {
-    for (ast::Symbol* sourceProp : c_->getPropertiesOfType(source)) {
+    for (ast::Symbol* sourceProp : excludeProperties(c_->arena_, c_->getPropertiesOfType(source), excludedProperties)) {
       if (c_->getPropertyOfObjectType(target, sourceProp->name()) == nullptr) {
         if (reportErrors) {
           reportError(&diagnostics::Property_0_does_not_exist_on_type_1,
@@ -4098,7 +4426,7 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
   auto properties = c_->getPropertiesOfType(target);
   auto getSourcePropType = [this](ast::Symbol* sym) { return c_->getNonMissingTypeOfSymbol(sym); };
   bool numericNamesOnly = isTupleType(source) && isTupleType(target);
-  for (ast::Symbol* targetProp : properties) {
+  for (ast::Symbol* targetProp : excludeProperties(c_->arena_, properties, excludedProperties)) {
     std::string_view name = targetProp->name();
     if (!core::hasFlag(targetProp->flags(), ast::SymbolFlags::Prototype) &&
         (!numericNamesOnly || jsnum::isNumericLiteralName(name) || name == "length") &&
@@ -4267,12 +4595,13 @@ void Relater::reportUnmatchedProperty(Type* source, Type* target, ast::Symbol* u
   }
 }
 
-Ternary Relater::propertiesIdenticalTo(Type* source, Type* target) {
+Ternary Relater::propertiesIdenticalTo(Type* source, Type* target,
+                                       std::span<const std::string_view> excludedProperties) {
   if (!core::hasFlag(source->flags, TypeFlags::Object) || !core::hasFlag(target->flags, TypeFlags::Object)) {
     return Ternary::False;
   }
-  auto sourceProperties = c_->getPropertiesOfObjectType(source);
-  auto targetProperties = c_->getPropertiesOfObjectType(target);
+  auto sourceProperties = excludeProperties(c_->arena_, c_->getPropertiesOfObjectType(source), excludedProperties);
+  auto targetProperties = excludeProperties(c_->arena_, c_->getPropertiesOfObjectType(target), excludedProperties);
   if (sourceProperties.size() != targetProperties.size()) {
     return Ternary::False;
   }
