@@ -52,8 +52,6 @@ bool hasContextSensitiveParameters(ast::Node* node) {
   return false;
 }
 
-bool isSpreadArgument(const ast::Node* arg) { return arg->kind == ast::Kind::SpreadElement; }
-
 ast::Node* getErrorNodeForCallNode(ast::Node* node) {
   if (ast::isCallExpression(node)) {
     node = node->expression();
@@ -237,6 +235,10 @@ bool isTemplateLiteralContextNode(ast::Node* node) {
 }
 
 }  // namespace
+
+bool isSpreadArgument(const ast::Node* arg) {
+  return ast::isSpreadElement(arg) || (ast::isSyntheticExpression(arg) && arg->asSyntheticExpression()->isSpread);
+}
 
 void Checker::checkMissingDeclaration(ast::Node* node) { checkDecorators(node); }
 
@@ -625,6 +627,342 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
       }
     }
   }
+}
+
+void Checker::checkUnusedIdentifiers(std::span<ast::Node* const> potentiallyUnusedIdentifiers) {
+  for (ast::Node* node : potentiallyUnusedIdentifiers) {
+    switch (node->kind) {
+      case ast::Kind::ClassDeclaration:
+      case ast::Kind::ClassExpression:
+        checkUnusedClassMembers(node);
+        checkUnusedTypeParameters(node);
+        break;
+      case ast::Kind::SourceFile:
+      case ast::Kind::ModuleDeclaration:
+      case ast::Kind::Block:
+      case ast::Kind::CaseBlock:
+      case ast::Kind::ForStatement:
+      case ast::Kind::ForInStatement:
+      case ast::Kind::ForOfStatement:
+      case ast::Kind::ClassStaticBlockDeclaration:
+        checkUnusedLocalsAndParameters(node);
+        break;
+      case ast::Kind::Constructor:
+      case ast::Kind::FunctionExpression:
+      case ast::Kind::FunctionDeclaration:
+      case ast::Kind::ArrowFunction:
+      case ast::Kind::MethodDeclaration:
+      case ast::Kind::GetAccessor:
+      case ast::Kind::SetAccessor:
+        // Only report unused parameters on the implementation, not overloads.
+        if (node->body() != nullptr) {
+          checkUnusedLocalsAndParameters(node);
+        }
+        checkUnusedTypeParameters(node);
+        break;
+      case ast::Kind::MethodSignature:
+      case ast::Kind::CallSignature:
+      case ast::Kind::ConstructSignature:
+      case ast::Kind::FunctionType:
+      case ast::Kind::ConstructorType:
+      case ast::Kind::TypeAliasDeclaration:
+      case ast::Kind::JSTypeAliasDeclaration:
+      case ast::Kind::InterfaceDeclaration:
+        checkUnusedTypeParameters(node);
+        break;
+      case ast::Kind::InferType:
+        checkUnusedInferTypeParameter(node);
+        break;
+      default:
+        core::fatal("Unhandled case in checkUnusedIdentifiers");
+    }
+  }
+}
+
+bool Checker::isReferenced(ast::Symbol* symbol) {
+  return symbolReferenceLinks_.get(symbol)->referenceKinds != ast::SymbolFlags::None;
+}
+
+void Checker::reportUnusedVariable(ast::Node* location, ast::DiagnosticPtr diagnostic) {
+  while (ast::isBindingElement(location) || ast::isBindingPattern(location)) {
+    location = location->parent;
+  }
+  reportUnused(location, ast::isParameterDeclaration(location) ? UnusedKind::Parameter : UnusedKind::Local,
+               std::move(diagnostic));
+}
+
+void Checker::reportUnused(ast::Node* location, UnusedKind kind, ast::DiagnosticPtr diagnostic) {
+  if (!core::hasFlag(location->flags, ast::NodeFlags::Ambient | ast::NodeFlags::ThisNodeOrAnySubNodesHasError)) {
+    bool isError = unusedIsError(kind);
+    if (isError) {
+      addDiagnostic(std::move(diagnostic));
+    } else {
+      auto suggestion = std::make_shared<ast::Diagnostic>(*diagnostic);
+      suggestion->setCategory(diagnostics::Category::Suggestion);
+      addSuggestionDiagnostic(std::move(suggestion));
+    }
+  }
+}
+
+bool Checker::unusedIsError(UnusedKind kind) {
+  switch (kind) {
+    case UnusedKind::Local:
+      return core::isTrue(compilerOptions_.noUnusedLocals);
+    case UnusedKind::Parameter:
+      return core::isTrue(compilerOptions_.noUnusedParameters);
+  }
+  core::fatal("Unhandled case in unusedIsError");
+}
+
+void Checker::checkUnusedClassMembers(ast::Node* node) {
+  for (ast::Node* member : node->members()) {
+    switch (member->kind) {
+      case ast::Kind::MethodDeclaration:
+      case ast::Kind::PropertyDeclaration:
+      case ast::Kind::GetAccessor:
+      case ast::Kind::SetAccessor: {
+        if (ast::isSetAccessorDeclaration(member) &&
+            core::hasFlag(ast::nodeSymbol(member)->flags(), ast::SymbolFlags::GetAccessor)) {
+          break;  // Already would have reported an error on the getter.
+        }
+        ast::Symbol* symbol = getSymbolOfDeclaration(member);
+        if (!isReferenced(symbol) &&
+            (ast::hasModifier(member, ast::ModifierFlags::Private) ||
+             (member->name() != nullptr && ast::isPrivateIdentifier(member->name()))) &&
+            !core::hasFlag(member->flags, ast::NodeFlags::Ambient)) {
+          reportUnused(member, UnusedKind::Local,
+                       newDiagnosticForNode(member->name(), diagnostics::X_0_is_declared_but_its_value_is_never_read,
+                                            {symbolToString(symbol)}));
+        }
+        break;
+      }
+      case ast::Kind::Constructor:
+        for (ast::Node* parameter : member->parameters()) {
+          if (!isReferenced(ast::nodeSymbol(parameter)) &&
+              ast::hasSyntacticModifier(parameter, ast::ModifierFlags::Private)) {
+            reportUnused(
+                parameter, UnusedKind::Local,
+                newDiagnosticForNode(parameter->name(), diagnostics::Property_0_is_declared_but_its_value_is_never_read,
+                                     {std::string(ast::symbolName(ast::nodeSymbol(parameter)))}));
+          }
+        }
+        break;
+      case ast::Kind::IndexSignature:
+      case ast::Kind::SemicolonClassElement:
+      case ast::Kind::ClassStaticBlockDeclaration:
+      case ast::Kind::JSTypeAliasDeclaration:
+        // Can't be private
+        break;
+      default:
+        core::fatal("Unhandled case in checkUnusedClassMembers");
+    }
+  }
+}
+
+void Checker::checkUnusedLocalsAndParameters(ast::Node* node) {
+  std::vector<ast::Node*> variableParents;
+  std::vector<std::pair<ast::Node*, std::vector<ast::Node*>>> importClauses;
+  ast::SymbolTable* locals = ast::nodeLocals(node);
+  if (locals != nullptr) {
+    for (size_t localIndex = 0; localIndex < locals->size(); ++localIndex) {
+      ast::Symbol* local = locals->symbolAt(localIndex);
+      ast::SymbolFlags referenceKinds = symbolReferenceLinks_.get(local)->referenceKinds;
+      if ((core::hasFlag(local->flags(), ast::SymbolFlags::TypeParameter) &&
+           (!core::hasFlag(local->flags(), ast::SymbolFlags::Variable) ||
+            core::hasFlag(referenceKinds, ast::SymbolFlags::Variable))) ||
+          (!core::hasFlag(local->flags(), ast::SymbolFlags::TypeParameter) &&
+           (referenceKinds != ast::SymbolFlags::None || local->exportSymbol() != nullptr ||
+            core::hasFlag(local->flags(), ast::SymbolFlags::ModuleExports)))) {
+        continue;
+      }
+      for (ast::Node* declaration : local->declarations()) {
+        if (ast::isVariableDeclaration(declaration) || ast::isParameterDeclaration(declaration) ||
+            ast::isBindingElement(declaration)) {
+          ast::Node* parent = ast::getRootDeclaration(declaration)->parent;
+          if (std::ranges::find(variableParents, parent) == variableParents.end()) {
+            variableParents.push_back(parent);
+          }
+        } else if (ast::isImportClause(declaration) || ast::isImportSpecifier(declaration) ||
+                   ast::isNamespaceImport(declaration)) {
+          if (!isIdentifierThatStartsWithUnderscore(declaration->name())) {
+            ast::Node* importClause = importClauseFromImported(declaration);
+            auto it =
+                std::ranges::find(importClauses, importClause, &std::pair<ast::Node*, std::vector<ast::Node*>>::first);
+            if (it == importClauses.end()) {
+              importClauses.emplace_back(importClause, std::vector<ast::Node*>{declaration});
+            } else {
+              it->second.push_back(declaration);
+            }
+          }
+        } else if (!ast::isTypeParameterDeclaration(declaration) && !ast::isAmbientModule(declaration)) {
+          reportUnusedLocal(declaration, ast::symbolName(local));
+        }
+      }
+    }
+  }
+  for (ast::Node* declaration : variableParents) {
+    if (ast::isVariableDeclarationList(declaration)) {
+      reportUnusedVariables(declaration);
+    } else {
+      reportUnusedParameters(declaration);
+    }
+  }
+  for (const auto& [declaration, unuseds] : importClauses) {
+    reportUnusedImports(declaration, unuseds);
+  }
+}
+
+void Checker::reportUnusedLocal(ast::Node* node, std::string_view name) {
+  const diagnostics::Message& message = ast::isTypeDeclaration(node)
+                                            ? diagnostics::X_0_is_declared_but_never_used
+                                            : diagnostics::X_0_is_declared_but_its_value_is_never_read;
+  reportUnused(node, UnusedKind::Local,
+               newDiagnosticForNode(node->name() != nullptr ? node->name() : node, message, {std::string(name)}));
+}
+
+void Checker::reportUnusedVariables(ast::Node* node) {
+  std::span<ast::Node* const> declarations = node->asVariableDeclarationList()->declarations->nodes;
+  if (declarations.size() > 1 &&
+      std::ranges::all_of(declarations, [this](ast::Node* d) { return isUnreferencedVariableDeclaration(d); })) {
+    reportUnusedVariable(node, newDiagnosticForNode(node, diagnostics::All_variables_are_unused));
+  } else {
+    reportUnusedVariableDeclarations(declarations);
+  }
+}
+
+void Checker::reportUnusedParameters(ast::Node* node) { reportUnusedVariableDeclarations(node->parameters()); }
+
+void Checker::reportUnusedBindingElements(ast::Node* node) {
+  std::span<ast::Node* const> declarations = node->elements();
+  if (declarations.size() > 1 &&
+      std::ranges::all_of(declarations, [this](ast::Node* d) { return isUnreferencedVariableDeclaration(d); })) {
+    reportUnusedVariable(node, newDiagnosticForNode(node, diagnostics::All_destructured_elements_are_unused));
+  } else {
+    reportUnusedVariableDeclarations(declarations);
+  }
+}
+
+void Checker::reportUnusedVariableDeclarations(std::span<ast::Node* const> declarations) {
+  for (ast::Node* declaration : declarations) {
+    ast::Node* name = declaration->name();
+    if (name != nullptr && !ast::isParameterPropertyDeclaration(declaration, declaration->parent) &&
+        !ast::isThisParameter(declaration)) {
+      if (ast::isBindingPattern(name)) {
+        reportUnusedBindingElements(name);
+      } else if (isUnreferencedVariableDeclaration(declaration)) {
+        reportUnusedVariable(declaration,
+                             newDiagnosticForNode(name, diagnostics::X_0_is_declared_but_its_value_is_never_read,
+                                                  {std::string(name->text())}));
+      }
+    }
+  }
+}
+
+bool Checker::isUnreferencedVariableDeclaration(ast::Node* node) {
+  ast::Node* name = node->name();
+  if (name == nullptr) {
+    return true;
+  }
+  if (ast::isBindingPattern(name)) {
+    return std::ranges::all_of(name->elements(), [this](ast::Node* e) { return isUnreferencedVariableDeclaration(e); });
+  }
+  if (core::hasFlag(symbolReferenceLinks_.get(getSymbolOfDeclaration(node))->referenceKinds,
+                    ast::SymbolFlags::Variable)) {
+    return false;
+  }
+  if (ast::isBindingElement(node) && ast::isObjectBindingPattern(node->parent)) {
+    // In `{ a, ...b }, `a` is considered used since it removes a property from `b`. `b` may still be unused though.
+    std::span<ast::Node* const> elements = node->parent->elements();
+    ast::Node* lastElement = elements.empty() ? nullptr : elements.back();
+    if (node != lastElement && hasDotDotDotToken(lastElement)) {
+      return false;
+    }
+  }
+  if ((ast::isParameterDeclaration(node) ||
+       (ast::isVariableDeclaration(node) && (ast::isForInOrOfStatement(node->parent->parent) ||
+                                             core::hasFlag(getCombinedNodeFlagsCached(node), ast::NodeFlags::Using))) ||
+       (ast::isBindingElement(node) &&
+        !(ast::isObjectBindingPattern(node->parent) && node->propertyName() == nullptr))) &&
+      isIdentifierThatStartsWithUnderscore(name)) {
+    return false;
+  }
+  return true;
+}
+
+void Checker::reportUnusedImports(ast::Node* node, std::span<ast::Node* const> unuseds) {
+  size_t declarationCount = node->name() != nullptr ? 1 : 0;
+  ast::Node* namedBindings = node->asImportClause()->namedBindings;
+  if (namedBindings != nullptr) {
+    if (ast::isNamespaceImport(namedBindings)) {
+      declarationCount++;
+    } else {
+      declarationCount += namedBindings->elements().size();
+    }
+  }
+  if (declarationCount > 1 && declarationCount == unuseds.size()) {
+    reportUnused(node, UnusedKind::Local,
+                 newDiagnosticForNode(node->parent, diagnostics::All_imports_in_import_declaration_are_unused));
+  } else {
+    for (ast::Node* unused : unuseds) {
+      reportUnusedLocal(unused, unused->name()->text());
+    }
+  }
+}
+
+bool isIdentifierThatStartsWithUnderscore(ast::Node* node) {
+  return ast::isIdentifier(node) && !node->text().empty() && node->text()[0] == '_';
+}
+
+ast::Node* importClauseFromImported(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ImportClause:
+      return node;
+    case ast::Kind::NamespaceImport:
+      return node->parent;
+    default:
+      return node->parent->parent;
+  }
+}
+
+void Checker::checkUnusedInferTypeParameter(ast::Node* node) {
+  ast::Node* typeParameter = node->asInferTypeNode()->typeParameter;
+  if (isUnreferencedTypeParameter(typeParameter)) {
+    reportUnused(node, UnusedKind::Parameter,
+                 newDiagnosticForNode(typeParameter->name(), diagnostics::X_0_is_declared_but_never_used,
+                                      {std::string(typeParameter->name()->text())}));
+  }
+}
+
+void Checker::checkUnusedTypeParameters(ast::Node* node) {
+  if (!allDeclarationsInSameSourceFile(getSymbolOfDeclaration(node))) {
+    return;
+  }
+  ast::NodeList* typeParameterList = node->typeParameterList();
+  if (typeParameterList == nullptr) {
+    return;
+  }
+  if (typeParameterList->nodes.size() > 1 && std::ranges::all_of(typeParameterList->nodes, [this](ast::Node* tp) {
+        return isUnreferencedTypeParameter(tp);
+      })) {
+    ast::SourceFile* file = ast::getSourceFileOfNode(node);
+    core::TextRange loc = rangeOfTypeParameters(file, typeParameterList);
+    reportUnused(node, UnusedKind::Parameter,
+                 ast::newDiagnostic(file, loc, diagnostics::All_type_parameters_are_unused));
+  } else {
+    for (ast::Node* typeParameter : typeParameterList->nodes) {
+      if (isUnreferencedTypeParameter(typeParameter)) {
+        reportUnused(node, UnusedKind::Parameter,
+                     newDiagnosticForNode(typeParameter, diagnostics::X_0_is_declared_but_never_used,
+                                          {std::string(typeParameter->name()->text())}));
+      }
+    }
+  }
+}
+
+bool Checker::isUnreferencedTypeParameter(ast::Node* typeParameter) {
+  return !core::hasFlag(symbolReferenceLinks_.get(getMergedSymbol(ast::nodeSymbol(typeParameter)))->referenceKinds,
+                        ast::SymbolFlags::TypeParameter) &&
+         !isIdentifierThatStartsWithUnderscore(typeParameter->name());
 }
 
 void Checker::checkUnusedRenamedBindingElements() {
@@ -1120,8 +1458,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::NewExpression:
       return checkCallExpression(node, checkMode);
     case ast::Kind::TaggedTemplateExpression:
-      recordNotPorted("checkTaggedTemplateExpression");
-      return anyType_;
+      return checkTaggedTemplateExpression(node);
     case ast::Kind::ClassExpression:
       return checkClassExpression(node);
     case ast::Kind::FunctionExpression:
@@ -1738,6 +2075,8 @@ Signature* Checker::resolveSignature(ast::Node* node, std::vector<Signature*>* c
       return resolveCallExpression(node, candidatesOutArray, checkMode);
     case ast::Kind::NewExpression:
       return resolveNewExpression(node, candidatesOutArray, checkMode);
+    case ast::Kind::TaggedTemplateExpression:
+      return resolveTaggedTemplateExpression(node, candidatesOutArray, checkMode);
     case ast::Kind::Decorator:
       return resolveDecorator(node, candidatesOutArray, checkMode);
     case ast::Kind::BinaryExpression:
@@ -1903,6 +2242,35 @@ Signature* Checker::resolveNewExpression(ast::Node* node, std::vector<Signature*
   return resolveErrorCall(node);
 }
 
+Signature* Checker::resolveTaggedTemplateExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
+                                                    CheckMode checkMode) {
+  ast::Node* tag = node->asTaggedTemplateExpression()->tag;
+  Type* tagType = checkExpression(tag);
+  Type* apparentType = getApparentType(tagType);
+  if (isErrorType(apparentType)) {
+    // Another error has already been reported
+    return resolveErrorCall(node);
+  }
+  auto callSignatures = getSignaturesOfType(apparentType, SignatureKind::Call);
+  size_t numConstructSignatures = getSignaturesOfType(apparentType, SignatureKind::Construct).size();
+  if (isUntypedFunctionCall(tagType, apparentType, static_cast<int32_t>(callSignatures.size()),
+                            static_cast<int32_t>(numConstructSignatures))) {
+    return resolveUntypedCall(node);
+  }
+  if (callSignatures.empty()) {
+    if (ast::isArrayLiteralExpression(node->parent)) {
+      error(
+          tag,
+          diagnostics::
+              It_is_likely_that_you_are_missing_a_comma_to_separate_these_two_template_expressions_They_form_a_tagged_template_expression_which_cannot_be_invoked);
+      return resolveErrorCall(node);
+    }
+    invocationError(tag, apparentType, SignatureKind::Call, nullptr);
+    return resolveErrorCall(node);
+  }
+  return resolveCall(node, callSignatures, candidatesOutArray, checkMode, SignatureFlags::None, nullptr);
+}
+
 Signature* Checker::resolveDecorator(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
                                      CheckMode checkMode) {
   if (!ast::canHaveDecorators(node->parent)) {
@@ -2009,7 +2377,9 @@ Signature* Checker::resolveUntypedCall(ast::Node* node) {
   if (callLikeExpressionMayHaveTypeArguments(node)) {
     checkSourceElements(node->typeArguments());
   }
-  if (node->kind == ast::Kind::BinaryExpression) {
+  if (node->kind == ast::Kind::TaggedTemplateExpression) {
+    checkExpression(node->asTaggedTemplateExpression()->template_);
+  } else if (node->kind == ast::Kind::BinaryExpression) {
     checkExpression(node->asBinaryExpression()->left);
   } else if (node->kind == ast::Kind::CallExpression || node->kind == ast::Kind::NewExpression) {
     for (ast::Node* argument : node->arguments()) {
@@ -2146,12 +2516,62 @@ std::vector<ast::Node*> Checker::getEffectiveCallArguments(ast::Node* node) {
   if (ast::isDecorator(node)) {
     return getEffectiveDecoratorArguments(node);
   }
-  if (ast::isTaggedTemplateExpression(node) || ast::isJsxOpeningLikeElement(node) || ast::isJsxOpeningFragment(node)) {
+  if (ast::isTaggedTemplateExpression(node)) {
+    ast::Node* templ = node->asTaggedTemplateExpression()->template_;
+    ast::Node* firstArg =
+        createSyntheticExpression(templ, getGlobalTypeCached("TemplateStringsArray", 0, true), false, nullptr);
+    if (!ast::isTemplateExpression(templ)) {
+      return {firstArg};
+    }
+    std::vector<ast::Node*> args{firstArg};
+    for (ast::Node* span : templ->asTemplateExpression()->templateSpans->nodes) {
+      args.push_back(span->expression());
+    }
+    return args;
+  }
+  if (ast::isJsxOpeningLikeElement(node) || ast::isJsxOpeningFragment(node)) {
     recordNotPorted("getEffectiveCallArguments");
     return {};
   }
   auto args = node->arguments();
+  int32_t spreadIndex = getSpreadArgumentIndex(args);
+  if (spreadIndex >= 0) {
+    // Create synthetic arguments from spreads of tuple types.
+    std::vector<ast::Node*> effectiveArgs(args.begin(), args.begin() + spreadIndex);
+    for (size_t i = static_cast<size_t>(spreadIndex); i < args.size(); ++i) {
+      ast::Node* arg = args[i];
+      Type* spreadType = nullptr;
+      // We can call checkExpressionCached because spread expressions never have a contextual type.
+      if (ast::isSpreadElement(arg)) {
+        spreadType =
+            !flowLoopStack_.empty() ? checkExpression(arg->expression()) : checkExpressionCached(arg->expression());
+      }
+      if (spreadType != nullptr && isTupleType(spreadType)) {
+        auto elementTypes = getElementTypes(spreadType);
+        auto elementInfos = spreadType->targetTupleType()->elementInfos;
+        for (size_t k = 0; k < elementTypes.size(); ++k) {
+          ElementFlags flags = elementInfos[k].flags;
+          Type* syntheticType =
+              core::hasFlag(flags, ElementFlags::Rest) ? createArrayType(elementTypes[k]) : elementTypes[k];
+          effectiveArgs.push_back(createSyntheticExpression(
+              arg, syntheticType, core::hasFlag(flags, ElementFlags::Variable), elementInfos[k].labeledDeclaration));
+        }
+      } else {
+        effectiveArgs.push_back(arg);
+      }
+    }
+    return effectiveArgs;
+  }
   return std::vector<ast::Node*>(args.begin(), args.end());
+}
+
+int32_t Checker::getSpreadArgumentIndex(std::span<ast::Node* const> args) {
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (isSpreadArgument(args[i])) {
+      return static_cast<int32_t>(i);
+    }
+  }
+  return -1;
 }
 
 ast::Node* Checker::createSyntheticExpression(ast::Node* parent, Type* t, bool isSpread, ast::Node* tupleNameSource) {
@@ -2515,7 +2935,9 @@ Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> sig
   s.node = node;
   if (!isSuperCall(node) && callLikeExpressionMayHaveTypeArguments(node)) {
     s.typeArguments = node->typeArguments();
-    if (node->expression()->kind != ast::Kind::SuperKeyword) {
+    // We already perform checking on the type arguments on the class declaration itself.
+    if (ast::isTaggedTemplateExpression(node) || ast::isJsxOpeningLikeElement(node) ||
+        node->expression()->kind != ast::Kind::SuperKeyword) {
       checkSourceElements(s.typeArguments);
     }
   }
@@ -2783,7 +3205,23 @@ bool Checker::hasCorrectArity(ast::Node* node, std::span<ast::Node* const> args,
   int32_t effectiveMinimumArguments = getMinArgumentCount(signature);
   int32_t argCount = 0;
   bool callIsIncomplete = false;
-  if (ast::isDecorator(node)) {
+  if (ast::isTaggedTemplateExpression(node)) {
+    argCount = static_cast<int32_t>(args.size());
+    ast::Node* templ = node->asTaggedTemplateExpression()->template_;
+    if (ast::isTemplateExpression(templ)) {
+      // If a tagged template expression lacks a tail literal, the call is incomplete.
+      // Specifically, a template only can end in a TemplateTail or a Missing literal.
+      ast::Node* lastSpan = templ->asTemplateExpression()->templateSpans->nodes.back();
+      // we should always have at least one span.
+      callIsIncomplete = ast::nodeIsMissing(lastSpan->asTemplateSpan()->literal) ||
+                         ast::isUnterminatedLiteral(lastSpan->asTemplateSpan()->literal);
+    } else {
+      // If the template didn't end in a backtick, or its beginning occurred right prior to EOF,
+      // then this might actually turn out to be a TemplateHead in the future;
+      // so we consider the call to be incomplete.
+      callIsIncomplete = ast::isUnterminatedLiteral(templ);
+    }
+  } else if (ast::isDecorator(node)) {
     argCount = getDecoratorArgumentCount(node, signature);
   } else if (ast::isBinaryExpression(node)) {
     argCount = 1;
@@ -2794,11 +3232,12 @@ bool Checker::hasCorrectArity(ast::Node* node, std::span<ast::Node* const> args,
     argCount = static_cast<int32_t>(args.size()) + (signatureHelpTrailingComma ? 1 : 0);
     // If we are missing the close parenthesis, the call is incomplete.
     callIsIncomplete = node->argumentList() != nullptr && node->argumentList()->end() == node->end();
-  }
-  for (ast::Node* arg : args) {
-    if (isSpreadArgument(arg)) {
-      recordNotPorted("hasCorrectArity:spread");
-      return true;
+    // If a spread argument is present, check that it corresponds to a rest parameter or at least that it's in the
+    // valid range.
+    int32_t spreadArgIndex = getSpreadArgumentIndex(args);
+    if (spreadArgIndex >= 0) {
+      return spreadArgIndex >= getMinArgumentCount(signature) &&
+             (hasEffectiveRestParameter(signature) || spreadArgIndex < getParameterCount(signature));
     }
   }
   if (!hasEffectiveRestParameter(signature) && argCount > effectiveParameterCount) {
@@ -2859,16 +3298,12 @@ bool Checker::isSignatureApplicable(ast::Node* node, std::span<ast::Node* const>
       return false;
     }
   }
-  if (getNonArrayRestType(signature) != nullptr) {
-    recordNotPorted("isSignatureApplicable:nonArrayRest");
-  }
   const diagnostics::Message* headMessage = &diagnostics::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1;
-  for (size_t i = 0; i < args.size(); ++i) {
+  Type* restType = getNonArrayRestType(signature);
+  size_t argCount =
+      restType != nullptr ? std::min(static_cast<size_t>(getParameterCount(signature) - 1), args.size()) : args.size();
+  for (size_t i = 0; i < argCount; ++i) {
     ast::Node* arg = args[i];
-    if (isSpreadArgument(arg)) {
-      recordNotPorted("isSignatureApplicable:spread");
-      return true;
-    }
     if (!ast::isOmittedExpression(arg)) {
       Type* paramType = getTypeAtPosition(signature, static_cast<int32_t>(i));
       Type* argType = checkExpressionWithContextualType(arg, paramType, nullptr /*inferenceContext*/, checkMode);
@@ -2881,6 +3316,25 @@ bool Checker::isSignatureApplicable(ast::Node* node, std::span<ast::Node* const>
         maybeAddMissingAwaitInfo(arg, checkArgType, paramType, relation, reportErrors, diagnosticOutput);
         return false;
       }
+    }
+  }
+  if (restType != nullptr) {
+    Type* spreadType = getSpreadArgumentType(args, argCount, args.size(), restType, nullptr /*context*/, checkMode);
+    size_t restArgCount = args.size() - argCount;
+    ast::Node* errorNode = nullptr;
+    if (reportErrors) {
+      if (restArgCount == 0) {
+        errorNode = node;
+      } else if (restArgCount == 1) {
+        errorNode = getEffectiveCheckNode(args[argCount]);
+      } else {
+        errorNode = createSyntheticExpression(node, spreadType, false, nullptr);
+        errorNode->loc = core::TextRange(args[argCount]->pos(), args.back()->end());
+      }
+    }
+    if (!checkTypeRelatedToEx(spreadType, restType, relation, errorNode, headMessage, diagnosticOutput)) {
+      maybeAddMissingAwaitInfo(errorNode, spreadType, restType, relation, reportErrors, diagnosticOutput);
+      return false;
     }
   }
   return true;
@@ -2907,6 +3361,8 @@ ast::Node* Checker::getThisArgumentOfCall(ast::Node* node) {
   ast::Node* expression = nullptr;
   if (ast::isCallExpression(node)) {
     expression = node->expression();
+  } else if (ast::isTaggedTemplateExpression(node)) {
+    expression = node->asTaggedTemplateExpression()->tag;
   } else if (ast::isDecorator(node) && !legacyDecorators_) {
     expression = node->expression();
   }
@@ -3007,7 +3463,13 @@ std::vector<Type*> Checker::inferTypeArguments(ast::Node* node, Signature* signa
     argCount = std::min(static_cast<size_t>(getParameterCount(signature) - 1), argCount);
   }
   if (restType != nullptr && core::hasFlag(restType->flags, TypeFlags::TypeParameter)) {
-    recordNotPorted("inferTypeArguments:impliedArity");
+    auto it = std::ranges::find_if(context->inferences,
+                                   [&](const InferenceInfo* info) { return info->typeParameter == restType; });
+    if (it != context->inferences.end()) {
+      if (getSpreadArgumentIndex(args.subspan(argCount)) < 0) {
+        (*it)->impliedArity = static_cast<int32_t>(args.size() - argCount);
+      }
+    }
   }
   Type* thisType = getThisTypeOfSignature(signature);
   if (thisType != nullptr && couldContainTypeVariables(thisType)) {
@@ -3025,7 +3487,8 @@ std::vector<Type*> Checker::inferTypeArguments(ast::Node* node, Signature* signa
     }
   }
   if (restType != nullptr && couldContainTypeVariables(restType)) {
-    recordNotPorted("getSpreadArgumentType");
+    Type* spreadType = getSpreadArgumentType(args, argCount, args.size(), restType, context, checkMode);
+    inferTypes(context->inferences, spreadType, restType, InferencePriorityNone, false);
   }
   return getInferredTypes(context);
 }
@@ -3409,6 +3872,14 @@ ast::DiagnosticPtr Checker::getTypeArgumentArityError(ast::Node* node, std::span
   return diagnostic;
 }
 
+Type* Checker::checkTaggedTemplateExpression(ast::Node* node) {
+  if (!checkGrammarTaggedTemplateChain(node)) {
+    checkGrammarTypeArguments(node, node->typeArgumentList());
+  }
+  Signature* signature = getResolvedSignature(node, nullptr, CheckMode::Normal);
+  return getReturnTypeOfSignature(signature);
+}
+
 Type* Checker::checkClassExpression(ast::Node* node) {
   checkClassLikeDeclaration(node);
   checkNodeDeferred(node);
@@ -3697,8 +4168,8 @@ void Checker::assignContextualParameterTypes(Signature* sig, Signature* context)
     if ((parameter->valueDeclaration() != nullptr && parameter->valueDeclaration()->type() == nullptr) ||
         (parameter->valueDeclaration() == nullptr &&
          core::hasFlag(parameter->checkFlags(), ast::CheckFlags::DeferredType))) {
-      recordNotPorted("getRestTypeAtPosition");
-      assignParameterType(parameter, anyArrayType_);
+      Type* contextualParameterType = getRestTypeAtPosition(context, length, false);
+      assignParameterType(parameter, contextualParameterType);
     }
   }
 }

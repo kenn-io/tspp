@@ -774,6 +774,15 @@ bool Checker::checkGrammarForAtLeastOneTypeArgument(ast::Node* node, ast::NodeLi
   return false;
 }
 
+bool Checker::checkGrammarTaggedTemplateChain(ast::Node* node) {
+  if (node->asTaggedTemplateExpression()->questionDotToken != nullptr ||
+      core::hasFlag(node->flags, ast::NodeFlags::OptionalChain)) {
+    return grammarErrorOnNode(node->asTaggedTemplateExpression()->template_,
+                              diagnostics::Tagged_template_expressions_are_not_permitted_in_an_optional_chain);
+  }
+  return false;
+}
+
 bool Checker::checkGrammarTypeArguments(ast::Node* node, ast::NodeList* typeArguments) {
   return checkGrammarForDisallowedTrailingComma(typeArguments, diagnostics::Trailing_comma_not_allowed) ||
          checkGrammarForAtLeastOneTypeArgument(node, typeArguments);

@@ -620,6 +620,12 @@ bool isEmptyArrayLiteral(ast::Node* node) {
   return node != nullptr && ast::isArrayLiteralExpression(node) && node->elements().empty();
 }
 
+core::TextRange rangeOfTypeParameters(ast::SourceFile* sourceFile, ast::NodeList* typeParameters) {
+  return core::TextRange(typeParameters->pos() - 1,
+                         std::min(static_cast<int32_t>(sourceFile->text.size()),
+                                  scanner::skipTrivia(sourceFile->text, typeParameters->end()) + 1));
+}
+
 std::string tryGetPropertyAccessOrIdentifierToString(ast::Node* expr) {
   if (ast::isPropertyAccessExpression(expr)) {
     std::string baseStr = tryGetPropertyAccessOrIdentifierToString(expr->expression());
@@ -638,6 +644,21 @@ std::string tryGetPropertyAccessOrIdentifierToString(ast::Node* expr) {
     return entityNameToString(expr);
   }
   return "";
+}
+
+bool allDeclarationsInSameSourceFile(ast::Symbol* symbol) {
+  if (symbol->declarations().size() > 1) {
+    ast::SourceFile* sourceFile = nullptr;
+    for (size_t i = 0; i < symbol->declarations().size(); ++i) {
+      ast::Node* d = symbol->declarations()[i];
+      if (i == 0) {
+        sourceFile = ast::getSourceFileOfNode(d);
+      } else if (ast::getSourceFileOfNode(d) != sourceFile) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 std::string entityNameToString(ast::Node* node) {

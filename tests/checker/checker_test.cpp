@@ -1990,5 +1990,92 @@ TEST(Checker, ChecksOptionalChains) {
             }));
 }
 
+TEST(Checker, ChecksUnusedIdentifiers) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"noUnusedLocals", "true"}, {"noUnusedParameters", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "export {};\n"
+                               "function f(a: number, _b: number, c: number) {\n"
+                               "  const x = 1;\n"
+                               "  let y = 2, z = 3;\n"
+                               "  const { p, q } = { p: 1, q: 2 };\n"
+                               "  return c;\n"
+                               "}\n"
+                               "class C {\n"
+                               "  private unusedProp = 1;\n"
+                               "  private used = 2;\n"
+                               "  #priv = 3;\n"
+                               "  constructor(private unusedParam: number) {}\n"
+                               "  m() { return this.used; }\n"
+                               "}\n"
+                               "type T<U, V> = string;\n"
+                               "interface I<W> { x: number }\n"
+                               "function g<X>() {}\n"
+                               "type Inf<T> = T extends Array<infer E> ? 1 : 0;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:6133:'f' is declared but its value is never read.",
+                "/.src/a.ts:6133:'a' is declared but its value is never read.",
+                "/.src/a.ts:6133:'x' is declared but its value is never read.",
+                "/.src/a.ts:6199:All variables are unused.",
+                "/.src/a.ts:6198:All destructured elements are unused.",
+                "/.src/a.ts:6196:'C' is declared but never used.",
+                "/.src/a.ts:6133:'unusedProp' is declared but its value is never read.",
+                "/.src/a.ts:6133:'#priv' is declared but its value is never read.",
+                "/.src/a.ts:6138:Property 'unusedParam' is declared but its value is never read.",
+                "/.src/a.ts:6196:'T' is declared but never used.",
+                "/.src/a.ts:6205:All type parameters are unused.",
+                "/.src/a.ts:6196:'I' is declared but never used.",
+                "/.src/a.ts:6196:'W' is declared but never used.",
+                "/.src/a.ts:6133:'g' is declared but its value is never read.",
+                "/.src/a.ts:6196:'X' is declared but never used.",
+                "/.src/a.ts:6196:'Inf' is declared but never used.",
+                "/.src/a.ts:6196:'E' is declared but never used.",
+            }));
+}
+
+TEST(Checker, ChecksTaggedTemplatesAndSpreadArguments) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare function tag(strs: TemplateStringsArray, ...vals: number[]): string;\n"
+                               "const a: number = tag`x${1}y${2}`;\n"
+                               "tag`x${\"s\"}`;\n"
+                               "declare function tag2(strs: TemplateStringsArray, a: string, b: boolean): void;\n"
+                               "tag2`${\"a\"}${1}`;\n"
+                               "tag2`${\"a\"}`;\n"
+                               "declare function f(a: number, b: string, ...rest: boolean[]): void;\n"
+                               "declare const tup: [number, string];\n"
+                               "f(...tup);\n"
+                               "f(...tup, true, \"x\");\n"
+                               "declare const arr: number[];\n"
+                               "f(...arr);\n"
+                               "declare function g<T extends unknown[]>(...args: T): T;\n"
+                               "const r: string = g(1, \"a\", ...tup);\n"
+                               "function h<T>(value: T | null) {\n"
+                               "  const v = value;\n"
+                               "  if (v !== null) { const n: number = v; }\n"
+                               "}\n"
+                               "(function (...xs) { const s: string = xs; })(1, 2);\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2345:Argument of type 'string' is not assignable to parameter of type 'number'.",
+                "/.src/a.ts:2345:Argument of type 'number' is not assignable to parameter of type 'boolean'.",
+                "/.src/a.ts:2554:Expected 3 arguments, but got 2.",
+                "/.src/a.ts:2345:Argument of type 'string' is not assignable to parameter of type 'boolean'.",
+                "/.src/a.ts:2556:A spread argument must either have a tuple type or be passed to a rest parameter.",
+                "/.src/a.ts:2322:Type '[number, string, number, string]' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'T & ({} | undefined)' is not assignable to type 'number'.\n"
+                "  Type 'T & undefined' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type '[number, number]' is not assignable to type 'string'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

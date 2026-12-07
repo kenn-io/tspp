@@ -4174,6 +4174,8 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
       ast::Symbol* prop = getPropertyOfType(apparentObjectType, propName);
       if (prop != nullptr) {
         if (accessExpression != nullptr) {
+          markPropertyAsReferenced(prop, accessExpression,
+                                   isSelfTypeAccess(accessExpression->expression(), objectType->symbol));
           if (isAssignmentToReadonlyEntity(accessExpression, prop, getAssignmentTargetKind(accessExpression))) {
             error(accessExpression->asElementAccessExpression()->argumentExpression,
                   diagnostics::Cannot_assign_to_0_because_it_is_a_read_only_property, {symbolToString(prop)});
@@ -4906,13 +4908,13 @@ Type* Checker::getContextuallyTypedParameterType(ast::Node* parameter) {
   }
   ast::Node* iife = ast::getImmediatelyInvokedFunctionExpression(fn);
   if (iife != nullptr) {
-    auto args = iife->arguments();
+    std::vector<ast::Node*> args = getEffectiveCallArguments(iife);
     auto params = fn->parameters();
     auto it = std::ranges::find(params, parameter);
     size_t indexOfParameter = static_cast<size_t>(std::distance(params.begin(), it));
     if (hasDotDotDotToken(parameter)) {
-      recordNotPorted("getSpreadArgumentType");
-      return anyArrayType_;
+      return getSpreadArgumentType(args, indexOfParameter, args.size(), anyType_, nullptr /*context*/,
+                                   CheckMode::Normal);
     }
     SignatureLinks* links = signatureLinks_.get(iife);
     Signature* cached = links->resolvedSignature;
@@ -4935,12 +4937,94 @@ Type* Checker::getContextuallyTypedParameterType(ast::Node* parameter) {
     int32_t index =
         static_cast<int32_t>(std::distance(params.begin(), it)) - (ast::getThisParameter(fn) != nullptr ? 1 : 0);
     if (hasDotDotDotToken(parameter) && !params.empty() && params.back() == parameter) {
-      recordNotPorted("getRestTypeAtPosition");
-      return anyArrayType_;
+      return getRestTypeAtPosition(contextualSignature, index, false);
     }
     return tryGetTypeAtPosition(contextualSignature, index);
   }
   return nullptr;
+}
+
+Type* Checker::getSpreadArgumentType(std::span<ast::Node* const> args, size_t index, size_t argCount, Type* restType,
+                                     InferenceContext* context, CheckMode checkMode) {
+  bool inConstContext = isConstTypeVariable(restType, 0);
+  if (argCount > 0 && index >= argCount - 1) {
+    ast::Node* arg = args[argCount - 1];
+    if (isSpreadArgument(arg)) {
+      // We are inferring from a spread expression in the last argument position, i.e. both the parameter
+      // and the argument are ...x forms.
+      Type* spreadType = ast::isSyntheticExpression(arg)
+                             ? static_cast<Type*>(arg->asSyntheticExpression()->type)
+                             : checkExpressionWithContextualType(arg->expression(), restType, context, checkMode);
+      if (isArrayLikeType(spreadType)) {
+        return getMutableArrayOrTupleType(spreadType);
+      }
+      if (ast::isSpreadElement(arg)) {
+        arg = arg->expression();
+      }
+      return createArrayTypeEx(checkIteratedTypeOrElementType(IterationUse::Spread, spreadType, undefinedType_, arg),
+                               inConstContext);
+    }
+  }
+  std::vector<Type*> types;
+  std::vector<TupleElementInfo> infos;
+  for (size_t i = index; i < argCount; ++i) {
+    ast::Node* arg = args[i];
+    Type* t = nullptr;
+    TupleElementInfo info;
+    if (isSpreadArgument(arg)) {
+      Type* spreadType = ast::isSyntheticExpression(arg) ? static_cast<Type*>(arg->asSyntheticExpression()->type)
+                                                         : checkExpression(arg->expression());
+      if (isArrayLikeType(spreadType)) {
+        t = spreadType;
+        info.flags = ElementFlags::Variadic;
+      } else {
+        t = checkIteratedTypeOrElementType(IterationUse::Spread, spreadType, undefinedType_,
+                                           ast::isSpreadElement(arg) ? arg->expression() : arg);
+        info.flags = ElementFlags::Rest;
+      }
+    } else {
+      Type* contextualType = nullptr;
+      if (isTupleType(restType)) {
+        contextualType = getContextualTypeForElementExpression(restType, static_cast<int32_t>(i - index),
+                                                               static_cast<int32_t>(argCount - index), -1, -1);
+        if (contextualType == nullptr) {
+          contextualType = unknownType_;
+        }
+      } else {
+        contextualType =
+            getIndexedAccessTypeEx(restType, getNumberLiteralType(jsnum::Number(static_cast<double>(i - index))),
+                                   AccessFlags::Contextual, nullptr, nullptr);
+      }
+      Type* argType = checkExpressionWithContextualType(arg, contextualType, context, checkMode);
+      bool hasPrimitiveContextualType =
+          inConstContext || maybeTypeOfKind(contextualType, TypeFlags::Primitive | TypeFlags::Index |
+                                                                TypeFlags::TemplateLiteral | TypeFlags::StringMapping);
+      t = hasPrimitiveContextualType ? getRegularTypeOfLiteralType(argType) : getWidenedLiteralType(argType);
+      info.flags = ElementFlags::Required;
+    }
+    if (ast::isSyntheticExpression(arg) && arg->asSyntheticExpression()->tupleNameSource != nullptr) {
+      info.labeledDeclaration = arg->asSyntheticExpression()->tupleNameSource;
+    }
+    types.push_back(t);
+    infos.push_back(info);
+  }
+  return createTupleTypeEx(
+      types, infos, inConstContext && !someType(restType, [this](Type* t) { return isMutableArrayLikeType(t); }));
+}
+
+Type* Checker::getMutableArrayOrTupleType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    return mapType(t, [this](Type* m) { return getMutableArrayOrTupleType(m); });
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Any) || isMutableArrayOrTuple(getBaseConstraintOrType(t))) {
+    return t;
+  }
+  if (isTupleType(t)) {
+    return createTupleTypeEx(getElementTypes(t), t->targetTupleType()->elementInfos, false /*readonly*/);
+  }
+  std::array<Type*, 1> types{t};
+  std::array<TupleElementInfo, 1> infos{TupleElementInfo{ElementFlags::Variadic, nullptr}};
+  return createTupleTypeEx(types, infos, false);
 }
 
 Type* Checker::getContextualTypeForBindingElement(ast::Node* declaration, ContextFlags contextFlags) {

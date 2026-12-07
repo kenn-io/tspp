@@ -1433,6 +1433,7 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
     checkDeferredNodes(sourceFile);
     if (ast::isExternalOrCommonJSModule(sourceFile)) {
       checkExternalModuleExports(sourceFile);
+      registerForUnusedIdentifiersCheck(sourceFile);
     }
     if (!sourceFile->isDeclarationFile) {
       checkUnusedRenamedBindingElements();
@@ -1442,8 +1443,9 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
     links->typeChecked = true;
   }
   if (checkUnused && !links->unusedChecked) {
+    // The unused identifiers check relies on a full type check having first been performed
     if (!sourceFile->isDeclarationFile) {
-      recordNotPorted("checkUnusedIdentifiers");
+      checkUnusedIdentifiers(links->identifierCheckNodes);
     }
     links->unusedChecked = true;
   }
@@ -1746,7 +1748,10 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
     switch (node->kind) {
       case ast::Kind::CallExpression:
       case ast::Kind::NewExpression:
+      case ast::Kind::TaggedTemplateExpression:
       case ast::Kind::Decorator:
+        // These node kinds are deferred checked when overload resolution fails. To save on work,
+        // we ensure the arguments are checked just once in a deferred way.
         resolveUntypedCall(node);
         break;
       case ast::Kind::FunctionExpression:
@@ -1972,6 +1977,9 @@ void Checker::checkSignatureDeclaration(ast::Node* node) {
     } else if ((functionFlags & ast::FunctionFlags::AsyncGenerator) == ast::FunctionFlags::Async) {
       checkAsyncFunctionReturnType(node, returnTypeNode);
     }
+  }
+  if (!ast::isIndexSignatureDeclaration(node)) {
+    registerForUnusedIdentifiersCheck(node);
   }
 }
 
@@ -2818,6 +2826,9 @@ void Checker::checkBlock(ast::Node* node) {
   } else {
     checkSourceElements(node->statements());
   }
+  if (ast::SymbolTable* locals = ast::nodeLocals(node); locals != nullptr && locals->size() != 0) {
+    registerForUnusedIdentifiersCheck(node);
+  }
 }
 
 void Checker::checkIfStatement(ast::Node* node) {
@@ -3039,6 +3050,9 @@ void Checker::checkForStatement(ast::Node* node) {
     checkExpression(data->incrementor);
   }
   checkSourceElement(data->statement);
+  if (ast::nodeLocals(node) != nullptr) {
+    registerForUnusedIdentifiersCheck(node);
+  }
 }
 
 void Checker::checkForInStatement(ast::Node* node) {
@@ -3277,6 +3291,9 @@ void Checker::checkSwitchStatement(ast::Node* node) {
         }
       }
     }
+  }
+  if (ast::nodeLocals(caseBlock) != nullptr) {
+    registerForUnusedIdentifiersCheck(caseBlock);
   }
 }
 
@@ -5265,6 +5282,7 @@ void Checker::checkInterfaceDeclaration(ast::Node* node) {
   }
   checkSourceElements(node->members());
   checkClassOrInterfaceForDuplicateIndexSignatures(node);
+  registerForUnusedIdentifiersCheck(node);
 }
 
 bool Checker::checkInheritedPropertiesAreIdentical(Type* t, ast::Node* typeNode) {
@@ -5395,6 +5413,9 @@ void Checker::checkEnumMember(ast::Node* node) {
 void Checker::checkModuleDeclaration(ast::Node* node) {
   if (ast::Node* body = node->body(); body != nullptr) {
     checkSourceElement(body);
+    if (!ast::isGlobalScopeAugmentation(node)) {
+      registerForUnusedIdentifiersCheck(node);
+    }
   }
   bool isGlobalAugmentation = ast::isGlobalScopeAugmentation(node);
   bool inAmbientContext = core::hasFlag(node->flags, ast::NodeFlags::Ambient);
@@ -6348,6 +6369,7 @@ void Checker::checkTypeAliasDeclaration(ast::Node* node) {
     return;
   }
   checkSourceElement(typeNode);
+  registerForUnusedIdentifiersCheck(node);
 }
 
 void Checker::checkTypeNameIsReserved(ast::Node* name, const diagnostics::Message& message) {
