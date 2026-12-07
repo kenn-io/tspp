@@ -195,6 +195,7 @@ compiler/arrayFilter.ts
 compiler/arrayFind.ts
 compiler/arrayFlatMap.ts
 compiler/arrayFlatNoCrashInference.ts
+compiler/arrayFlatNoCrashInferenceDeclarations.ts
 compiler/arrayFrom.ts
 compiler/arrayFromAsync.ts
 compiler/arrayIndexWithArrayFails.ts
@@ -1050,6 +1051,7 @@ compiler/comparisonAnonymousMappedTypes.ts
 compiler/comparisonBigIntLiterals.ts
 compiler/comparisonOfPartialDeepAndIndexedAccessTerminatesWithoutError.ts
 compiler/comparisonReverseMappedTypes.ts
+compiler/comparisonSameNamedAliases.ts
 compiler/compilerOptionsDeclarationAndNoEmit.ts
 compiler/compilerOptionsOutDirAndNoEmit.ts
 compiler/complexClassRelationships.ts target=es2015
@@ -1558,6 +1560,7 @@ compiler/declInput-2.ts
 compiler/declInput.ts
 compiler/declInput3.ts
 compiler/declInput4.ts
+compiler/declarationAssertionNodeNotReusedWhenTypeNotEquivalent1.ts
 compiler/declarationDefaultImportSuggestion.ts
 compiler/declarationEmitAliasExportStar.ts
 compiler/declarationEmitAliasFromIndirectFile.ts
@@ -1634,6 +1637,7 @@ compiler/declarationEmitForModuleImportingModuleAugmentationRetainsImport.ts
 compiler/declarationEmitForTypesWhichNeedImportTypes.ts
 compiler/declarationEmitGenericTypeParamerSerialization.ts
 compiler/declarationEmitHasTypesRefOnNamespaceUse.ts
+compiler/declarationEmitHigherOrderRetainedGenerics.ts
 compiler/declarationEmitImportInExportAssignmentModule.ts
 compiler/declarationEmitIndexTypeArray.ts
 compiler/declarationEmitIndexTypeNotFound.ts
@@ -1724,7 +1728,10 @@ compiler/declarationEmitTwoMergedExportAliases.ts module=preserve
 compiler/declarationEmitTypeAliasTypeParameterExtendingUnknownSymbol.ts
 compiler/declarationEmitTypeAliasWithTypeParameters1.ts
 compiler/declarationEmitTypeAliasWithTypeParameters2.ts
+compiler/declarationEmitTypeAliasWithTypeParameters3.ts
+compiler/declarationEmitTypeAliasWithTypeParameters4.ts
 compiler/declarationEmitTypeAliasWithTypeParameters5.ts
+compiler/declarationEmitTypeAliasWithTypeParameters6.ts
 compiler/declarationEmitTypeParamMergedWithPrivate.ts
 compiler/declarationEmitTypeParameterNameInOuterScope.ts
 compiler/declarationEmitTypeParameterNameReusedInOverloads.ts
@@ -3580,6 +3587,7 @@ compiler/instantiateTypeParameter.ts
 compiler/instantiatedBaseTypeConstraints.ts
 compiler/instantiatedBaseTypeConstraints2.ts
 compiler/instantiatedReturnTypeContravariance.ts
+compiler/instantiatedTypeAliasDisplay.ts
 compiler/instantiationCouldContainTypeVariablesAfterCycle.ts checkorder=default
 compiler/instantiationCountSharedCheckOrder.ts checkorder=default
 compiler/instantiationDepthSharedCheckOrder.ts checkorder=default
@@ -4204,6 +4212,7 @@ compiler/mappedTypeAsStringTemplate.ts
 compiler/mappedTypeCircularReferenceInAccessor.ts
 compiler/mappedTypeConstraintErrorsCheckOrder.ts checkorder=default
 compiler/mappedTypeContextualTypesApplied.ts
+compiler/mappedTypeGenericIndexedAccess.ts
 compiler/mappedTypeGenericInstantiationPreservesInlineForm.ts
 compiler/mappedTypeGenericWithKnownKeys.ts
 compiler/mappedTypeHomomorphismWithPriorKeyofTChecks1.ts
@@ -5115,6 +5124,7 @@ compiler/parametersSyntaxErrorNoCrash2.ts
 compiler/parametersSyntaxErrorNoCrash3.ts
 compiler/paramsOnlyHaveLiteralTypesWhenAppropriatelyContextualized.ts
 compiler/paramterDestrcuturingDeclaration.ts
+compiler/parenthesisDoesNotBlockAliasSymbolCreation.ts
 compiler/parenthesizedArrowExpressionASI.ts
 compiler/parenthesizedAsyncArrowFunction.ts
 compiler/parenthesizedExpressionInternalComments.ts
@@ -8087,6 +8097,7 @@ conformance/conditionalOperatorConditoinIsAnyType.ts
 conformance/conditionalOperatorConditoinIsStringType.ts
 conformance/conditionalOperatorWithIdenticalBCT.ts
 conformance/conditionalOperatorWithoutIdenticalBCT.ts
+conformance/conditionalTypes2.ts
 conformance/conditionalTypesExcessProperties.ts
 conformance/conflictingCommonJSES2015Exports.ts
 conformance/constAssertionOnEnum.ts
@@ -9477,6 +9488,7 @@ conformance/indexersInClassType.ts
 conformance/inferFromBindingPattern.ts
 conformance/inferThis.ts
 conformance/inferThisType.ts
+conformance/inferTypes1.ts
 conformance/inferTypesInvalidExtendsDeclaration.ts
 conformance/inferTypesWithExtends2.ts
 conformance/inferTypesWithExtendsDependingOnTypeVariables.ts
@@ -9962,6 +9974,7 @@ conformance/mappedTypeWithAny.ts
 conformance/mappedTypes1.ts
 conformance/mappedTypes2.ts
 conformance/mappedTypes3.ts
+conformance/mappedTypes4.ts
 conformance/mappedTypes5.ts
 conformance/mappedTypes6.ts
 conformance/mappedTypesAndObjects.ts
@@ -13076,6 +13089,7 @@ conformance/voidOperatorWithEnumType.ts
 conformance/voidOperatorWithNumberType.ts
 conformance/voidOperatorWithStringType.ts
 conformance/voidParamAssignmentCompatibility.ts
+conformance/weakTypesAndLiterals01.ts
 conformance/whileBreakStatements.ts
 conformance/whileContinueStatements.ts
 conformance/wideningTuples1.ts

@@ -252,8 +252,26 @@ bool Checker::typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosing
         silent = false;
         return true;
       default:
-        return n->forEachChild(visit);
+        break;
     }
+    // A function's body is implementation: the builder may copy syntax from its returned expressions only.
+    ast::Node* body = ast::isFunctionLike(n) ? n->body() : nullptr;
+    if (body == nullptr || !ast::isBlock(body)) {
+      return n->forEachChild(visit);
+    }
+    if (n->forEachChild([&](ast::Node* child) { return child != body && visit(child); })) {
+      return true;
+    }
+    std::function<bool(ast::Node*)> visitReturns = [&](ast::Node* m) -> bool {
+      if (ast::isFunctionLike(m) || ast::isClassLike(m)) {
+        return false;
+      }
+      if (ast::isReturnStatement(m)) {
+        return m->expression() != nullptr && visit(m->expression());
+      }
+      return m->forEachChild(visitReturns);
+    };
+    return body->forEachChild(visitReturns);
   };
   visit(node);
   return silent;
@@ -340,6 +358,8 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
         return false;
       }
     }
+    // The builder writes a reference to the accessible alias and does not expand what it names.
+    return true;
   }
   TypeFlags flags = t->flags;
   if (core::hasFlag(flags, TypeFlags::UniqueESSymbol)) {

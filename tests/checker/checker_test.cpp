@@ -2497,7 +2497,30 @@ TEST(Checker, DeclarationEmitIgnoresTypeofInImplementationOnlyAnnotations) {
   auto result = compileFiles({{"/.src/c.ts",
                                "{ var hidden = 1; }\n"
                                "let internal: typeof hidden = 1;\n"
-                               "export function f() { let local: typeof internal; return 1; }\n"}},
+                               "export function f() { let local: typeof internal; return 1; }\n"},
+                              {"/.src/d.ts",
+                               "{ var hidden = 1; }\n"
+                               "let internal: typeof hidden = 1;\n"
+                               "export let value = (() => { let local: typeof internal; return 1; })();\n"
+                               "export const g = () => { let local: typeof internal; return 1; };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, DeclarationEmitDoesNotExpandAccessibleAliases) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.d.ts",
+                               "declare const local: number;\n"
+                               "export type T = { p: typeof local };\n"},
+                              {"/.src/b.ts",
+                               "import { T } from './a';\n"
+                               "{ var hidden = 1; }\n"
+                               "let local: typeof hidden = 1;\n"
+                               "export function f(x: T) { return x; }\n"}},
                              {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(result->error, "");
   EXPECT_EQ(result->unported, std::vector<std::string>{});
