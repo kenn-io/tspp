@@ -130,7 +130,29 @@ std::vector<ast::DiagnosticPtr> getDeclarationDiagnostics(checker::EmitResolver&
 }
 
 DeclarationTransformer::DeclarationTransformer(checker::EmitResolver& resolver, const core::CompilerOptions& options)
-    : resolver_(&resolver), options_(&options) {}
+    : resolver_(&resolver),
+      options_(&options),
+      isolatedDeclarations_(options.isolatedDeclarations == core::Tristate::True),
+      getIsolatedDeclarationError_(createGetIsolatedDeclarationErrors(resolver)) {}
+
+// Go's reportExpandoFunctionErrors closure, set in NewDeclarationTransformer.
+void DeclarationTransformer::reportExpandoFunctionErrors(ast::Node* node) {
+  if (!isolatedDeclarations_) {
+    return;
+  }
+  for (ast::Symbol* p : resolver_->getPropertiesOfContainerFunction(node)) {
+    if (ast::isExpandoPropertyDeclaration(p->valueDeclaration())) {
+      ast::Node* errorTarget = p->valueDeclaration();
+      if (ast::isBinaryExpression(errorTarget)) {
+        errorTarget = errorTarget->asBinaryExpression()->left;
+      }
+      addDiagnostic(checker::newDiagnosticForNode(
+          errorTarget,
+          diagnostics::
+              Assigning_properties_to_functions_without_declaring_them_is_not_supported_with_isolatedDeclarations_Add_an_explicit_declaration_for_the_properties_assigned_to_this_function));
+    }
+  }
+}
 
 // tracker.go
 
@@ -164,8 +186,49 @@ void DeclarationTransformer::reportInaccessibleUniqueSymbolError() {
   }
 }
 
-// Go reports isolatedDeclarations errors here; tspp records isolatedDeclarations unported before transforming.
-void DeclarationTransformer::reportInferenceFallback(ast::Node* /*node*/) {}
+bool DeclarationTransformer::isBoundExpando(ast::Node* node) {
+  if (!(ast::isExpandoPropertyDeclaration(node) && ast::isPropertyAccessExpression(node->asBinaryExpression()->left))) {
+    return false;
+  }
+  // Match transformExpandoAssignment: only an assignment rooted at an identifier (`f.x = ...`) can bind an expando
+  // property; `this.x = ...`, `super.x = ...`, `f().x = ...` and the like have no referenced declaration.
+  ast::Node* ns = ast::getLeftmostAccessExpression(node->asBinaryExpression()->left);
+  if (!ast::isIdentifier(ns)) {
+    return false;
+  }
+  ast::Node* ref = resolver_->getReferencedValueDeclaration(ns);
+  if (ref == nullptr) {
+    return false;
+  }
+  return resolver_->isExpandoFunctionDeclaration(ref);
+}
+
+bool DeclarationTransformer::isChildOfBoundExpando(ast::Node* node) {
+  return ast::findAncestorOrQuit(node, [this](ast::Node* n) {
+           if (ast::isSourceFile(n) || ast::isBlock(n)) {
+             return ast::FindAncestorResult::Quit;
+           }
+           return isBoundExpando(n) ? ast::FindAncestorResult::True : ast::FindAncestorResult::False;
+         }) != nullptr;
+}
+
+void DeclarationTransformer::reportInferenceFallback(ast::Node* node) {
+  if (!isolatedDeclarations_) {
+    return;
+  }
+  if (ast::getSourceFileOfNode(node) != currentSourceFile_) {
+    return;  // Nested error on a declaration in another file - ignore, will be reemitted if file is in the output file
+             // set
+  }
+  if (resolver_->isExpandoFunctionDeclaration(node)) {
+    reportExpandoFunctionErrors(node);
+  }
+  // expando props get an error when their host is visited by the above, this prevents a follow-on error on a
+  // non-inferrable expression
+  if (!isChildOfBoundExpando(node)) {
+    addDiagnostic(getIsolatedDeclarationError_(node));
+  }
+}
 
 void DeclarationTransformer::reportLikelyUnsafeImportRequiredError(std::string_view specifier,
                                                                    std::string_view symbolName) {
@@ -437,10 +500,6 @@ void DeclarationTransformer::transformSourceFile(ast::SourceFile* file) {
   if (file->isDeclarationFile) {
     return;
   }
-  if (options_->isolatedDeclarations == core::Tristate::True) {
-    resolver_->recordNotPorted("declarations:isolatedDeclarations");
-    return;
-  }
   visit(file);
 }
 
@@ -633,6 +692,7 @@ void DeclarationTransformer::transformExpandoHost(ast::Node* declaration) {
     restoreDiagnosticContext(saved);
     return;
   }
+  reportExpandoFunctionErrors(declaration);
   expandoHosts_.insert(root);
   if (lateStatementReplacementMap_.contains(root)) {
     createFullExpandoBlock(root);
@@ -767,7 +827,28 @@ bool DeclarationTransformer::visitDeclarationSubtree(ast::Node* input) {
       return false;
     }
     if (ast::hasDynamicName(input)) {
-      if (!resolver_->isLateBound(input) || !ast::isEntityNameExpression(input->name()->expression())) {
+      if (isolatedDeclarations_) {
+        // Classes and object literals usually elide properties with computed names that are not of a literal type
+        // In isolated declarations TSC needs to error on these as we don't know the type in a DTE.
+        if (!resolver_->isDefinitelyReferenceToGlobalSymbolObject(input->name()->expression())) {
+          if (ast::isClassDeclaration(input->parent) || ast::isObjectLiteralExpression(input->parent)) {
+            addDiagnostic(checker::newDiagnosticForNode(
+                input,
+                diagnostics::
+                    Computed_property_names_on_class_or_object_literals_cannot_be_inferred_with_isolatedDeclarations));
+            return false;
+          }
+          if ((ast::isInterfaceDeclaration(input->parent) || ast::isTypeLiteralNode(input->parent)) &&
+              !ast::isEntityNameExpression(input->name()->expression())) {
+            // Type declarations just need to double-check that the input computed name is an entity name expression
+            addDiagnostic(checker::newDiagnosticForNode(
+                input,
+                diagnostics::
+                    Computed_properties_must_be_number_or_string_literals_variables_or_dotted_expressions_with_isolatedDeclarations));
+            return false;
+          }
+        }
+      } else if (!resolver_->isLateBound(input) || !ast::isEntityNameExpression(input->name()->expression())) {
         return false;
       }
     }
@@ -1223,8 +1304,7 @@ bool DeclarationTransformer::transformTopLevelDeclaration(ast::Node* input) {
     return transformImportEqualsDeclaration(input);
   }
   if (input->kind == ast::Kind::ImportDeclaration || input->kind == ast::Kind::JSImportDeclaration) {
-    // Go transformImportDeclaration keeps the visible bindings; it reports nothing.
-    return true;
+    return transformImportDeclaration(input);
   }
   if (ast::isDeclaration(input) && isDeclarationAndNotVisible(*resolver_, input)) {
     return false;
@@ -1263,6 +1343,9 @@ bool DeclarationTransformer::transformTopLevelDeclaration(ast::Node* input) {
       visitNodes(input->members());
       break;
     case ast::Kind::FunctionDeclaration:
+      if (resolver_->isExpandoFunctionDeclaration(input)) {
+        reportExpandoFunctionErrors(input);
+      }
       ensureTypeParams(input, input->typeParameterList());
       updateParamList(input, input->parameterList());
       ensureType(input, false);
@@ -1277,7 +1360,21 @@ bool DeclarationTransformer::transformTopLevelDeclaration(ast::Node* input) {
       result = transformVariableStatement(input);
       break;
     case ast::Kind::EnumDeclaration:
-      // Go writes each member's value; it reports nothing outside isolatedDeclarations.
+      // Go transformEnumDeclaration: each member is written with its value.
+      for (ast::Node* m : input->members()) {
+        if (shouldStripInternal(m)) {
+          continue;
+        }
+        evaluator::Result enumValue = resolver_->getEnumMemberValue(m);
+        if (isolatedDeclarations_ && m->initializer() != nullptr && enumValue.hasExternalReferences &&
+            // This will be its own compiler error instead, so don't report.
+            !ast::isComputedPropertyName(m->name())) {
+          addDiagnostic(checker::newDiagnosticForNode(
+              m,
+              diagnostics::
+                  Enum_member_initializers_must_be_computable_without_references_to_external_symbols_with_isolatedDeclarations));
+        }
+      }
       break;
     default:
       core::fatal("Unhandled top-level node in declaration emit");
@@ -1392,6 +1489,9 @@ bool DeclarationTransformer::visitThisPropertyAssignments(ast::Node* node) {
     // A property the base type provides is skipped; see checkKindsOfPropertyMemberOverrides.
     if (ast::NodeList* heritage = thisTarget->classLikeData()->heritageClauses;
         heritage != nullptr && !heritage->nodes.empty() && !isClassExtendingNull(thisTarget)) {
+      // Add an isolated declarations error on this class - we can't know how to transform this prop into an
+      // assignment without referring to type information
+      reportInferenceFallback(thisTarget);
       if (resolver_->isThisPropertyAssignmentDeclarationRedundant(node)) {
         return;
       }
@@ -1456,6 +1556,8 @@ bool DeclarationTransformer::transformClassDeclaration(ast::Node* input) {
   ast::Node* extendsClause = ast::getClassExtendsHeritageElement(input);
   if (extendsClause != nullptr && !ast::isEntityNameExpression(extendsClause->expression()) &&
       extendsClause->expression()->kind != ast::Kind::NullKeyword) {
+    // Add an isolated declarations error on this extends clause
+    reportInferenceFallback(extendsClause->expression());
     // Go writes `const C_base: <type of the extends expression>` and extends C_base.
     diagnosticContext_ = customDiagnosticContext(
         [extendsClause,
@@ -1590,6 +1692,48 @@ void DeclarationTransformer::visitBindingName(ast::Node* node) {
     default:
       break;
   }
+}
+
+// Go transformImportDeclaration: whether the import is kept, with the bindings that are visible.
+bool DeclarationTransformer::transformImportDeclaration(ast::Node* decl) {
+  ast::Node* importClause = decl->importClause();
+  if (importClause == nullptr) {
+    // import "mod" - possibly needed for side effects? (global interface patches, module augmentations, etc)
+    return true;
+  }
+  // The `importClause` visibility corresponds to the default's visibility.
+  bool visibleDefaultBinding = importClause->name() != nullptr && resolver_->isDeclarationVisible(importClause);
+  ast::Node* namedBindings = importClause->asImportClause()->namedBindings;
+  if (namedBindings == nullptr) {
+    // No named bindings (either namespace or list), meaning the import is just default or should be elided
+    return visibleDefaultBinding;
+  }
+  if (namedBindings->kind == ast::Kind::NamespaceImport) {
+    // Namespace import (optionally with visible default)
+    return resolver_->isDeclarationVisible(namedBindings) || visibleDefaultBinding;
+  }
+  // Named imports (optionally with visible default)
+  bool anyBindingVisible = false;
+  for (ast::Node* b : namedBindings->elements()) {
+    if (resolver_->isDeclarationVisible(b)) {
+      anyBindingVisible = true;
+    }
+  }
+  if (anyBindingVisible || visibleDefaultBinding) {
+    return true;
+  }
+  // Augmentation of export depends on import
+  if (resolver_->isImportRequiredByAugmentation(decl)) {
+    if (isolatedDeclarations_) {
+      addDiagnostic(checker::newDiagnosticForNode(
+          decl,
+          diagnostics::
+              Declaration_emit_for_this_file_requires_preserving_this_import_for_augmentations_This_is_not_supported_with_isolatedDeclarations));
+    }
+    return true;
+  }
+  // Nothing visible
+  return false;
 }
 
 bool DeclarationTransformer::transformImportEqualsDeclaration(ast::Node* decl) {

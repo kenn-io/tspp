@@ -1,4 +1,4 @@
-// Port of tsc/internal/transformers/declarations/diagnostics.go. The isolatedDeclarations errors are not ported yet.
+// Port of tsc/internal/transformers/declarations/diagnostics.go.
 
 #include "declarations/diagnostics.hpp"
 
@@ -6,8 +6,11 @@
 
 #include "ast/casts.gen.hpp"
 #include "ast/utilities.hpp"
+#include "checker/checker.hpp"
+#include "checker/emitresolver.hpp"
 #include "core/assert.hpp"
 #include "diagnostics/messages.gen.hpp"
+#include "scanner/utilities.hpp"
 
 namespace tspp::declarations {
 
@@ -463,6 +466,311 @@ GetSymbolAccessibilityDiagnostic createGetSymbolAccessibilityDiagnosticForNode(a
     };
   }
   core::fatal("Attempted to set a declaration diagnostic context for unhandled node kind");
+}
+
+namespace {
+
+const diagnostics::Message* getRelatedSuggestionByDeclarationKind(ast::Kind kind) {
+  switch (kind) {
+    case ast::Kind::ArrowFunction:
+      return &diagnostics::Add_a_return_type_to_the_function_expression;
+    case ast::Kind::FunctionExpression:
+      return &diagnostics::Add_a_return_type_to_the_function_expression;
+    case ast::Kind::MethodDeclaration:
+      return &diagnostics::Add_a_return_type_to_the_method;
+    case ast::Kind::GetAccessor:
+      return &diagnostics::Add_a_return_type_to_the_get_accessor_declaration;
+    case ast::Kind::SetAccessor:
+      return &diagnostics::Add_a_type_to_parameter_of_the_set_accessor_declaration;
+    case ast::Kind::FunctionDeclaration:
+      return &diagnostics::Add_a_return_type_to_the_function_declaration;
+    case ast::Kind::ConstructSignature:
+      return &diagnostics::Add_a_return_type_to_the_function_declaration;
+    case ast::Kind::Parameter:
+      return &diagnostics::Add_a_type_annotation_to_the_parameter_0;
+    case ast::Kind::VariableDeclaration:
+      return &diagnostics::Add_a_type_annotation_to_the_variable_0;
+    case ast::Kind::PropertyDeclaration:
+      return &diagnostics::Add_a_type_annotation_to_the_property_0;
+    case ast::Kind::PropertySignature:
+      return &diagnostics::Add_a_type_annotation_to_the_property_0;
+    case ast::Kind::ExportAssignment:
+      return &diagnostics::Move_the_expression_in_default_export_to_a_variable_and_add_a_type_annotation_to_it;
+    default:
+      return nullptr;
+  }
+}
+
+const diagnostics::Message* getErrorByDeclarationKind(ast::Kind kind) {
+  switch (kind) {
+    case ast::Kind::FunctionExpression:
+      return &diagnostics::Function_must_have_an_explicit_return_type_annotation_with_isolatedDeclarations;
+    case ast::Kind::FunctionDeclaration:
+      return &diagnostics::Function_must_have_an_explicit_return_type_annotation_with_isolatedDeclarations;
+    case ast::Kind::ArrowFunction:
+      return &diagnostics::Function_must_have_an_explicit_return_type_annotation_with_isolatedDeclarations;
+    case ast::Kind::MethodDeclaration:
+      return &diagnostics::Method_must_have_an_explicit_return_type_annotation_with_isolatedDeclarations;
+    case ast::Kind::ConstructSignature:
+      return &diagnostics::Method_must_have_an_explicit_return_type_annotation_with_isolatedDeclarations;
+    case ast::Kind::GetAccessor:
+      return &diagnostics::At_least_one_accessor_must_have_an_explicit_type_annotation_with_isolatedDeclarations;
+    case ast::Kind::SetAccessor:
+      return &diagnostics::At_least_one_accessor_must_have_an_explicit_type_annotation_with_isolatedDeclarations;
+    case ast::Kind::Parameter:
+      return &diagnostics::Parameter_must_have_an_explicit_type_annotation_with_isolatedDeclarations;
+    case ast::Kind::VariableDeclaration:
+      return &diagnostics::Variable_must_have_an_explicit_type_annotation_with_isolatedDeclarations;
+    case ast::Kind::PropertyDeclaration:
+      return &diagnostics::Property_must_have_an_explicit_type_annotation_with_isolatedDeclarations;
+    case ast::Kind::PropertySignature:
+      return &diagnostics::Property_must_have_an_explicit_type_annotation_with_isolatedDeclarations;
+    case ast::Kind::ComputedPropertyName:
+      return &diagnostics::
+          Computed_property_names_on_class_or_object_literals_cannot_be_inferred_with_isolatedDeclarations;
+    case ast::Kind::SpreadAssignment:
+      return &diagnostics::Objects_that_contain_spread_assignments_can_t_be_inferred_with_isolatedDeclarations;
+    case ast::Kind::ShorthandPropertyAssignment:
+      return &diagnostics::Objects_that_contain_shorthand_properties_can_t_be_inferred_with_isolatedDeclarations;
+    case ast::Kind::ArrayLiteralExpression:
+      return &diagnostics::Only_const_arrays_can_be_inferred_with_isolatedDeclarations;
+    case ast::Kind::ExportAssignment:
+      return &diagnostics::Default_exports_can_t_be_inferred_with_isolatedDeclarations;
+    case ast::Kind::SpreadElement:
+      return &diagnostics::Arrays_with_spread_elements_can_t_inferred_with_isolatedDeclarations;
+    default:
+      return nullptr;
+  }
+}
+
+// Go createDiagnosticForNode with a message the kind tables above may leave nil, which Go would dereference.
+ast::DiagnosticPtr createDiagnosticForNode(ast::Node* node, const diagnostics::Message* message,
+                                           std::vector<std::string> args = {}) {
+  TSPP_ASSERT(message != nullptr, "isolated declarations diagnostic without a message");
+  return checker::newDiagnosticForNode(node, *message, std::move(args));
+}
+
+bool isDeclarationEnoughForErrors(ast::Node* node) {
+  return ast::isExportAssignment(node) || ast::isStatement(node) || ast::isVariableDeclaration(node) ||
+         ast::isPropertyDeclaration(node) || ast::isParameterDeclaration(node);
+}
+
+bool isFunctionLikeAndNotConstructor(ast::Node* node) {
+  return ast::isFunctionLikeDeclaration(node) && !ast::isConstructorDeclaration(node);
+}
+
+ast::Node* findNearestDeclaration(ast::Node* node) {
+  ast::Node* result = ast::findAncestor(node, [](ast::Node* n) { return isDeclarationEnoughForErrors(n); });
+  if (result == nullptr) {
+    return nullptr;
+  }
+  if (ast::isExportAssignment(result)) {
+    return result;
+  }
+  if (ast::isReturnStatement(result)) {
+    return ast::findAncestor(result, [](ast::Node* n) { return isFunctionLikeAndNotConstructor(n); });
+  }
+  if (ast::isStatement(result)) {
+    return nullptr;
+  }
+  return result;
+}
+
+void addParentDeclarationRelatedInfo(ast::Node* node, ast::Diagnostic& diag) {
+  ast::Node* parentDeclaration = findNearestDeclaration(node);
+  if (parentDeclaration == nullptr) {
+    return;
+  }
+  std::string targetStr;
+  if (!ast::isExportAssignment(parentDeclaration) && parentDeclaration->name() != nullptr) {
+    targetStr = scanner::getTextOfNode(parentDeclaration->name());
+  }
+  diag.addRelatedInfo(createDiagnosticForNode(
+      parentDeclaration, getRelatedSuggestionByDeclarationKind(parentDeclaration->kind), {std::move(targetStr)}));
+}
+
+ast::DiagnosticPtr createEntityInTypeNodeError(ast::Node* node) {
+  ast::DiagnosticPtr diag = createDiagnosticForNode(
+      node, &diagnostics::Type_containing_private_name_0_can_t_be_used_with_isolatedDeclarations,
+      {scanner::getTextOfNode(node)});
+  addParentDeclarationRelatedInfo(node, *diag);
+  return diag;
+}
+
+ast::DiagnosticPtr createAccessorTypeError(ast::Node* node) {
+  ast::AllAccessorDeclarations allDeclarations =
+      ast::getAllAccessorDeclarationsForDeclaration(node, ast::nodeSymbol(node)->declarations());
+  ast::Node* getAccessor = allDeclarations.getAccessor;
+  ast::Node* setAccessor = allDeclarations.setAccessor;
+  ast::Node* targetNode = node;
+  if (ast::isSetAccessorDeclaration(node) && !node->parameters().empty()) {
+    targetNode = node->parameters()[0];
+  }
+  ast::DiagnosticPtr diag = createDiagnosticForNode(targetNode, getErrorByDeclarationKind(node->kind));
+  if (setAccessor != nullptr) {
+    diag->addRelatedInfo(
+        createDiagnosticForNode(setAccessor, getRelatedSuggestionByDeclarationKind(setAccessor->kind)));
+  }
+  if (getAccessor != nullptr) {
+    diag->addRelatedInfo(
+        createDiagnosticForNode(getAccessor, getRelatedSuggestionByDeclarationKind(getAccessor->kind)));
+  }
+  return diag;
+}
+
+ast::DiagnosticPtr createObjectLiteralError(ast::Node* node) {
+  ast::DiagnosticPtr diag = createDiagnosticForNode(node, getErrorByDeclarationKind(node->kind));
+  addParentDeclarationRelatedInfo(node, *diag);
+  return diag;
+}
+
+ast::DiagnosticPtr createArrayLiteralError(ast::Node* node) {
+  ast::DiagnosticPtr diag = createDiagnosticForNode(node, getErrorByDeclarationKind(node->kind));
+  addParentDeclarationRelatedInfo(node, *diag);
+  return diag;
+}
+
+ast::DiagnosticPtr createReturnTypeError(ast::Node* node) {
+  ast::DiagnosticPtr diag = createDiagnosticForNode(node, getErrorByDeclarationKind(node->kind));
+  addParentDeclarationRelatedInfo(node, *diag);
+  diag->addRelatedInfo(createDiagnosticForNode(node, getRelatedSuggestionByDeclarationKind(node->kind)));
+  return diag;
+}
+
+ast::DiagnosticPtr createBindingElementError(ast::Node* node) {
+  return createDiagnosticForNode(
+      node, &diagnostics::Binding_elements_with_initializers_can_t_be_exported_directly_with_isolatedDeclarations);
+}
+
+ast::DiagnosticPtr createVariableOrPropertyError(ast::Node* node) {
+  ast::DiagnosticPtr diag = createDiagnosticForNode(node, getErrorByDeclarationKind(node->kind));
+  diag->addRelatedInfo(createDiagnosticForNode(node, getRelatedSuggestionByDeclarationKind(node->kind),
+                                               {scanner::getTextOfNode(node->name())}));
+  return diag;
+}
+
+ast::DiagnosticPtr createExpressionErrorEx(ast::Node* node, const diagnostics::Message* diagnosticMessage);
+
+ast::DiagnosticPtr createExpressionError(ast::Node* node) { return createExpressionErrorEx(node, nullptr); }
+
+ast::DiagnosticPtr createClassExpressionError(ast::Node* node) {
+  return createExpressionErrorEx(
+      node, &diagnostics::Inference_from_class_expressions_is_not_supported_with_isolatedDeclarations);
+}
+
+ast::FindAncestorResult isParentForIDDIagnostic(ast::Node* node) {
+  if (ast::isExportAssignment(node)) {
+    return ast::FindAncestorResult::True;
+  }
+  if (ast::isStatement(node)) {
+    return ast::FindAncestorResult::Quit;
+  }
+  return !ast::isParenthesizedExpression(node) && !ast::isAssertionExpression(node) ? ast::FindAncestorResult::True
+                                                                                    : ast::FindAncestorResult::False;
+}
+
+ast::DiagnosticPtr createExpressionErrorEx(ast::Node* node, const diagnostics::Message* diagnosticMessage) {
+  ast::Node* parentDeclaration = findNearestDeclaration(node);
+  if (parentDeclaration == nullptr) {
+    if (diagnosticMessage == nullptr) {
+      diagnosticMessage = &diagnostics::Expression_type_can_t_be_inferred_with_isolatedDeclarations;
+    }
+    return createDiagnosticForNode(node, diagnosticMessage);
+  }
+  std::string targetStr;
+  if (!ast::isExportAssignment(parentDeclaration) && parentDeclaration->name() != nullptr) {
+    targetStr = scanner::getTextOfNode(parentDeclaration->name());
+  }
+  ast::Node* parent = ast::findAncestorOrQuit(node->parent, [](ast::Node* n) { return isParentForIDDIagnostic(n); });
+  if (parentDeclaration == parent) {
+    if (diagnosticMessage == nullptr) {
+      diagnosticMessage = getErrorByDeclarationKind(parentDeclaration->kind);
+    }
+    ast::DiagnosticPtr diag = createDiagnosticForNode(node, diagnosticMessage);
+    diag->addRelatedInfo(createDiagnosticForNode(
+        parentDeclaration, getRelatedSuggestionByDeclarationKind(parentDeclaration->kind), {std::move(targetStr)}));
+    return diag;
+  }
+  if (diagnosticMessage == nullptr) {
+    diagnosticMessage = &diagnostics::Expression_type_can_t_be_inferred_with_isolatedDeclarations;
+  }
+  ast::DiagnosticPtr diag = createDiagnosticForNode(node, diagnosticMessage);
+  diag->addRelatedInfo(createDiagnosticForNode(
+      parentDeclaration, getRelatedSuggestionByDeclarationKind(parentDeclaration->kind), {std::move(targetStr)}));
+  diag->addRelatedInfo(createDiagnosticForNode(
+      node,
+      &diagnostics::Add_satisfies_and_a_type_assertion_to_this_expression_satisfies_T_as_T_to_make_the_type_explicit));
+  return diag;
+}
+
+}  // namespace
+
+GetIsolatedDeclarationError createGetIsolatedDeclarationErrors(checker::EmitResolver& resolver) {
+  auto createParameterError = [&resolver](ast::Node* node) -> ast::DiagnosticPtr {
+    if (ast::isSetAccessorDeclaration(node->parent)) {
+      return createAccessorTypeError(node->parent);
+    }
+    // skip checker lock - node builder will already have one
+    bool addUndefined = resolver.requiresAddingImplicitUndefined(node, nullptr, nullptr);
+    if (!addUndefined && node->initializer() != nullptr) {
+      return createExpressionError(node->initializer());
+    }
+    const diagnostics::Message* message = getErrorByDeclarationKind(node->kind);
+    if (addUndefined) {
+      message =
+          &diagnostics::
+              Declaration_emit_for_this_parameter_requires_implicitly_adding_undefined_to_its_type_This_is_not_supported_with_isolatedDeclarations;
+    }
+    ast::DiagnosticPtr diag = createDiagnosticForNode(node, message);
+    std::string targetStr = scanner::getTextOfNode(node->name());
+    diag->addRelatedInfo(
+        createDiagnosticForNode(node, getRelatedSuggestionByDeclarationKind(node->kind), {std::move(targetStr)}));
+    return diag;
+  };
+
+  return [createParameterError](ast::Node* node) -> ast::DiagnosticPtr {
+    if (ast::findAncestor(node, [](ast::Node* n) { return ast::isHeritageClause(n); }) != nullptr) {
+      return createDiagnosticForNode(
+          node, &diagnostics::Extends_clause_can_t_contain_an_expression_with_isolatedDeclarations);
+    }
+    if (ast::isPartOfTypeNode(node) || ast::isTypeQueryNode(node)) {
+      return createEntityInTypeNodeError(node);
+    }
+    if (ast::isEntityName(node) || ast::isEntityNameExpression(node)) {
+      return createEntityInTypeNodeError(node);
+    }
+    switch (node->kind) {
+      case ast::Kind::GetAccessor:
+      case ast::Kind::SetAccessor:
+        return createAccessorTypeError(node);
+      case ast::Kind::ComputedPropertyName:
+      case ast::Kind::ShorthandPropertyAssignment:
+      case ast::Kind::SpreadAssignment:
+        return createObjectLiteralError(node);
+      case ast::Kind::ArrayLiteralExpression:
+      case ast::Kind::SpreadElement:
+        return createArrayLiteralError(node);
+      case ast::Kind::MethodDeclaration:
+      case ast::Kind::ConstructSignature:
+      case ast::Kind::FunctionExpression:
+      case ast::Kind::ArrowFunction:
+      case ast::Kind::FunctionDeclaration:
+        return createReturnTypeError(node);
+      case ast::Kind::BindingElement:
+        return createBindingElementError(node);
+      case ast::Kind::PropertyDeclaration:
+      case ast::Kind::VariableDeclaration:
+        return createVariableOrPropertyError(node);
+      case ast::Kind::Parameter:
+        return createParameterError(node);
+      case ast::Kind::PropertyAssignment:
+        return createExpressionError(node->initializer());
+      case ast::Kind::ClassExpression:
+        return createClassExpressionError(node);
+      default:
+        return createExpressionError(node);
+    }
+  };
 }
 
 std::optional<SymbolAccessibilityDiagnostic> SymbolAccessibilityDiagnosticContext::getDiagnostic(
