@@ -968,6 +968,55 @@ Type* Checker::getTypeOfSwitchClause(ast::Node* clause) {
   return neverType_;
 }
 
+ast::Node* Checker::newThisPropertyReference(ast::Symbol* symbol) {
+  std::string_view name = symbol->name();
+  ast::Node* accessName = nullptr;
+  if (name.starts_with(std::string(ast::internalSymbolNamePrefix) + "#")) {
+    accessName = factory_->newPrivateIdentifier(name.substr(name.find('@') + 1));
+  } else {
+    accessName = factory_->newIdentifier(name);
+  }
+  ast::Node* reference = factory_->newPropertyAccessExpression(factory_->newKeywordExpression(ast::Kind::ThisKeyword),
+                                                               nullptr, accessName, ast::NodeFlags::None);
+  reference->expression()->parent = reference;
+  return reference;
+}
+
+Type* Checker::getFlowTypeInConstructor(ast::Symbol* symbol, ast::Node* constructor) {
+  ast::Node* reference = newThisPropertyReference(symbol);
+  reference->parent = constructor;
+  reference->flowNodeData()->flowNode = constructor->asConstructorDeclaration()->returnFlowNode;
+  Type* flowType = getFlowTypeOfProperty(reference, symbol);
+  if (noImplicitAny_ && (flowType == autoType_ || flowType == autoArrayType_)) {
+    error(symbol->valueDeclaration(), diagnostics::Member_0_implicitly_has_an_1_type,
+          {symbolToString(symbol), typeToString(flowType)});
+  }
+  // We don't infer a type if assignments are only null or undefined.
+  if (everyType(flowType, [this](Type* t) { return isNullableType(t); })) {
+    return nullptr;
+  }
+  return convertAutoToAny(flowType);
+}
+
+Type* Checker::getFlowTypeInStaticBlocks(ast::Symbol* symbol, std::span<ast::Node* const> staticBlocks) {
+  for (ast::Node* staticBlock : staticBlocks) {
+    ast::Node* reference = newThisPropertyReference(symbol);
+    reference->parent = staticBlock;
+    reference->flowNodeData()->flowNode = staticBlock->asClassStaticBlockDeclaration()->returnFlowNode;
+    Type* flowType = getFlowTypeOfProperty(reference, symbol);
+    if (noImplicitAny_ && (flowType == autoType_ || flowType == autoArrayType_)) {
+      error(symbol->valueDeclaration(), diagnostics::Member_0_implicitly_has_an_1_type,
+            {symbolToString(symbol), typeToString(flowType)});
+    }
+    // We don't infer a type if assignments are only null or undefined.
+    if (everyType(flowType, [this](Type* t) { return isNullableType(t); })) {
+      continue;
+    }
+    return convertAutoToAny(flowType);
+  }
+  return nullptr;
+}
+
 bool Checker::isReachableFlowNode(ast::FlowNode* flow) {
   FlowState* f = getFlowState();
   bool result = isReachableFlowNodeWorker(f, flow, false /*noCacheCheck*/);
@@ -2383,8 +2432,13 @@ Type* Checker::getExplicitTypeOfSymbol(ast::Symbol* symbol, ast::DiagnosticPtr d
       }
       if (ast::isVariableDeclaration(declaration) && declaration->parent != nullptr &&
           declaration->parent->parent != nullptr && ast::isForOfStatement(declaration->parent->parent)) {
-        recordNotPorted("getExplicitTypeOfSymbol.forOf");
-        return nullptr;
+        ast::Node* statement = declaration->parent->parent;
+        if (Type* expressionType = getTypeOfDottedName(statement->expression(), nullptr /*diagnostic*/);
+            expressionType != nullptr) {
+          IterationUse use = statement->asForInOrOfStatement()->awaitModifier != nullptr ? IterationUse::ForAwaitOf
+                                                                                         : IterationUse::ForOf;
+          return checkIteratedTypeOrElementType(use, expressionType, undefinedType_, nullptr /*errorNode*/);
+        }
       }
       if (diagnostic != nullptr) {
         diagnostic->addRelatedInfo(newDiagnosticForNode(declaration, diagnostics::X_0_needs_an_explicit_type_annotation,

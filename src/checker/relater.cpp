@@ -119,6 +119,7 @@ class Relater {
   Ternary typeRelatedToDiscriminatedType(Type* source, Type* target);
   Ternary signaturesRelatedTo(Type* source, Type* target, SignatureKind kind, bool reportErrors,
                               IntersectionState intersectionState);
+  bool constructorVisibilitiesAreCompatible(Signature* sourceSignature, Signature* targetSignature, bool reportErrors);
   Ternary signatureRelatedTo(Signature* source, Signature* target, bool erase, bool reportErrors,
                              IntersectionState intersectionState);
   Ternary signaturesIdenticalTo(Type* source, Type* target, SignatureKind kind);
@@ -1242,8 +1243,8 @@ bool Checker::elaborateArrowFunction(ast::Node* node, Type* source, Type* target
     }
     if (!core::hasFlag(ast::getFunctionFlags(node), ast::FunctionFlags::Async) &&
         getTypeOfPropertyOfType(sourceReturn, "then") == nullptr &&
-        getTypeOfPropertyOfType(targetReturn, "then") != nullptr) {
-      recordNotPorted("elaborateArrowFunction.promise");
+        checkTypeRelatedTo(createPromiseType(sourceReturn), targetReturn, relation, nullptr /*errorNode*/)) {
+      diagnostic->addRelatedInfo(newDiagnosticForNode(node, diagnostics::Did_you_mean_to_mark_this_function_as_async));
     }
     reportDiagnostic(std::move(diagnostic), diagnosticOutput);
     return true;
@@ -4969,14 +4970,8 @@ Ternary Relater::signaturesRelatedTo(Type* source, Type* target, SignatureKind k
       }
       return Ternary::False;
     }
-    if (sourceSignatures[0]->declaration != nullptr && targetSignatures[0]->declaration != nullptr) {
-      ast::ModifierFlags sAcc =
-          sourceSignatures[0]->declaration->modifierFlags() & ast::ModifierFlags::NonPublicAccessibilityModifier;
-      ast::ModifierFlags tAcc =
-          targetSignatures[0]->declaration->modifierFlags() & ast::ModifierFlags::NonPublicAccessibilityModifier;
-      if (sAcc != ast::ModifierFlags::None || tAcc != ast::ModifierFlags::None) {
-        c_->recordNotPorted("constructorVisibilitiesAreCompatible");
-      }
+    if (!constructorVisibilitiesAreCompatible(sourceSignatures[0], targetSignatures[0], reportErrors)) {
+      return Ternary::False;
     }
   }
   Ternary result = Ternary::True;
@@ -5021,6 +5016,35 @@ Ternary Relater::signaturesRelatedTo(Type* source, Type* target, SignatureKind k
     }
   }
   return result;
+}
+
+bool Relater::constructorVisibilitiesAreCompatible(Signature* sourceSignature, Signature* targetSignature,
+                                                   bool reportErrors) {
+  if (sourceSignature->declaration == nullptr || targetSignature->declaration == nullptr) {
+    return true;
+  }
+  ast::ModifierFlags sourceAccessibility =
+      sourceSignature->declaration->modifierFlags() & ast::ModifierFlags::NonPublicAccessibilityModifier;
+  ast::ModifierFlags targetAccessibility =
+      targetSignature->declaration->modifierFlags() & ast::ModifierFlags::NonPublicAccessibilityModifier;
+  // A public, protected and private signature is assignable to a private signature.
+  if (targetAccessibility == ast::ModifierFlags::Private) {
+    return true;
+  }
+  // A public and protected signature is assignable to a protected signature.
+  if (targetAccessibility == ast::ModifierFlags::Protected && sourceAccessibility != ast::ModifierFlags::Private) {
+    return true;
+  }
+  // Only a public signature is assignable to public signature.
+  if (targetAccessibility != ast::ModifierFlags::Protected && sourceAccessibility == ast::ModifierFlags::None) {
+    return true;
+  }
+  if (reportErrors) {
+    reportError(
+        &diagnostics::Cannot_assign_a_0_constructor_type_to_a_1_constructor_type,
+        {std::string(visibilityToString(sourceAccessibility)), std::string(visibilityToString(targetAccessibility))});
+  }
+  return false;
 }
 
 Ternary Relater::signatureRelatedTo(Signature* source, Signature* target, bool erase, bool reportErrors,

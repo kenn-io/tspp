@@ -2042,6 +2042,90 @@ bool isPotentiallyExecutableNode(Node* node) {
   return isClassDeclaration(node) || isEnumDeclaration(node) || isModuleDeclaration(node);
 }
 
+// Go IsCallLikeExpression.
+bool isCallLikeExpression(Node* node) {
+  switch (node->kind) {
+    case Kind::JsxOpeningElement:
+    case Kind::JsxSelfClosingElement:
+    case Kind::JsxOpeningFragment:
+    case Kind::CallExpression:
+    case Kind::NewExpression:
+    case Kind::TaggedTemplateExpression:
+    case Kind::Decorator:
+      return true;
+    case Kind::BinaryExpression:
+      return node->asBinaryExpression()->operatorToken->kind == Kind::InstanceOfKeyword;
+    default:
+      return false;
+  }
+}
+
+// Go IsDeclaration.
+bool isDeclaration(Node* node) {
+  if (node->kind == Kind::TypeParameter) {
+    return node->parent != nullptr;
+  }
+  return isDeclarationNode(node);
+}
+
+// Go IsDeclarationName.
+bool isDeclarationName(Node* name) {
+  return !isSourceFile(name) && !isBindingPattern(name) && isDeclaration(name->parent) && name->parent->name() == name;
+}
+
+// Go IsDeclarationNameOrImportPropertyName: like isDeclarationName, but true for the left of `import { x as y }` or
+// `export { x as y }`.
+bool isDeclarationNameOrImportPropertyName(Node* name) {
+  switch (name->parent->kind) {
+    case Kind::ImportSpecifier:
+    case Kind::ExportSpecifier:
+      return isIdentifier(name) || name->kind == Kind::StringLiteral;
+    default:
+      return isDeclarationName(name);
+  }
+}
+
+// Go IsLiteralComputedPropertyDeclarationName.
+bool isLiteralComputedPropertyDeclarationName(Node* node) {
+  return isStringOrNumericLiteralLike(node) && node->parent->kind == Kind::ComputedPropertyName &&
+         isDeclaration(node->parent->parent);
+}
+
+// Go TryGetClassImplementingOrExtendingHeritageClauseElement.
+Node* tryGetClassImplementingOrExtendingHeritageClauseElement(Node* node, bool& isImplements) {
+  isImplements = false;
+  if ((isExpressionWithTypeArguments(node) || isTypeReferenceNode(node)) && isHeritageClause(node->parent) &&
+      isClassLike(node->parent->parent)) {
+    isImplements = node->parent->asHeritageClause()->token == Kind::ImplementsKeyword;
+    return node->parent->parent;
+  }
+  return nullptr;
+}
+
+// Go IsExpressionWithTypeArgumentsInClassExtendsClause.
+bool isExpressionWithTypeArgumentsInClassExtendsClause(Node* node) {
+  if (!isExpressionWithTypeArguments(node)) {
+    return false;
+  }
+  bool isImplements = false;
+  return tryGetClassImplementingOrExtendingHeritageClauseElement(node, isImplements) != nullptr && !isImplements;
+}
+
+// Go IsNameOfHeritageClauseTypeReference.
+bool isNameOfHeritageClauseTypeReference(Node* node) {
+  while (isQualifiedName(node->parent)) {
+    node = node->parent;
+  }
+  return isTypeReferenceNode(node->parent) && node->parent->asTypeReferenceNode()->typeName == node &&
+         isHeritageClause(node->parent->parent);
+}
+
+// Go IsJSDocNameReferenceContext.
+bool isJSDocNameReferenceContext(Node* node) {
+  return core::hasFlag(node->flags, NodeFlags::JSDoc) &&
+         findAncestor(node, [](Node* n) { return isJSDocNameReference(n) || isJSDocLinkLike(n); }) != nullptr;
+}
+
 bool isTypeDeclaration(Node* node) {
   switch (node->kind) {
     case Kind::TypeParameter:
@@ -2059,6 +2143,62 @@ bool isTypeDeclaration(Node* node) {
     default:
       return false;
   }
+}
+
+// Go IsTypeDeclarationName.
+bool isTypeDeclarationName(Node* name) {
+  return name->kind == Kind::Identifier && isTypeDeclaration(name->parent) &&
+         getNameOfDeclaration(name->parent) == name;
+}
+
+namespace {
+
+// Go findCloneInNode.
+Node* findCloneInNode(Node* node, Node* original) {
+  while (true) {
+    if (node->kind == original->kind && node->pos() == original->pos() && node->end() == original->end()) {
+      return node;
+    }
+    bool foundContainingChild = node->forEachChild([&](Node* n) {
+      if (original->pos() >= n->pos() && original->end() <= n->end()) {
+        node = n;
+        return true;
+      }
+      return false;
+    });
+    if (!foundContainingChild) {
+      return nullptr;
+    }
+  }
+}
+
+}  // namespace
+
+// Go GetReparsedNodeForNode: the reparsed clone of a JSDoc node, which the binder gives the symbol.
+Node* getReparsedNodeForNode(Node* node) {
+  if (node != nullptr && core::hasFlag(node->flags, NodeFlags::JSDoc) &&
+      !core::hasFlag(node->flags, NodeFlags::Reparsed)) {
+    if (SourceFile* file = getSourceFileOfNode(node); file != nullptr && !file->reparsedClones.empty()) {
+      const std::vector<Node*>& clones = file->reparsedClones;
+      auto it = std::lower_bound(clones.begin(), clones.end(), node, [](Node* a, Node* b) {
+        return a->pos() != b->pos() ? a->pos() < b->pos() : a->end() < b->end();
+      });
+      bool found = it != clones.end() && (*it)->pos() == node->pos() && (*it)->end() == node->end();
+      size_t pos = static_cast<size_t>(it - clones.begin());
+      if (!found && pos > 0) {
+        --pos;
+      }
+      if (pos < clones.size()) {
+        Node* candidate = clones[pos];
+        if (node->pos() >= candidate->pos() && node->end() <= candidate->end()) {
+          if (Node* reparsed = findCloneInNode(candidate, node); reparsed != nullptr) {
+            return reparsed;
+          }
+        }
+      }
+    }
+  }
+  return node;
 }
 
 bool isAsyncFunction(Node* node) {

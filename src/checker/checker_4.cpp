@@ -127,7 +127,12 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
     case ast::Kind::Identifier:
     case ast::Kind::QualifiedName:
     case ast::Kind::PropertyAccessExpression:
-      recordNotPorted("getTypeFromTypeNode:entityName");
+      // These aren't valid TypeNodes, but we treat them as such because `IsPartOfTypeNode` returns `true` for them
+      // when they name a type. Callers should first ensure the node is a type expression by calling
+      // `IsPartOfTypeNode`.
+      if (ast::Symbol* symbol = getSymbolAtLocation(node, false /*ignoreErrors*/); symbol != nullptr) {
+        return getDeclaredTypeOfSymbol(symbol);
+      }
       return errorType_;
     default:
       return errorType_;
@@ -725,9 +730,8 @@ Type* Checker::getTypeFromTypeReference(ast::Node* node) {
   if (links->resolvedType == nullptr) {
     if (ast::isConstTypeReference(node) && ast::isAssertionExpression(node->parent)) {
       links->resolvedType = checkExpressionCached(node->parent->expression());
-    } else if (core::hasFlag(node->flags, ast::NodeFlags::JSDoc)) {
-      recordNotPorted("getIntendedTypeFromJSDocTypeReference");
-      links->resolvedType = errorType_;
+    } else if (Type* t = getIntendedTypeFromJSDocTypeReference(node); t != nullptr) {
+      links->resolvedType = t;
     } else {
       links->resolvedType =
           getDistributedTypeParameter(node, getTypeReferenceType(node, getSymbolFromTypeReference(node)));
@@ -2968,16 +2972,14 @@ Type* Checker::getBaseConstraintOrType(Type* t) {
 
 Type* Checker::getBaseConstraintOfType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive | TypeFlags::UnionOrIntersection |
-                                  TypeFlags::TemplateLiteral | TypeFlags::StringMapping | TypeFlags::Index)) {
+                                  TypeFlags::TemplateLiteral | TypeFlags::StringMapping | TypeFlags::Index) ||
+      isGenericTupleType(t)) {
     std::vector<BaseConstraintFrame> stack;
     Type* constraint = getResolvedBaseConstraint(t, stack);
     if (constraint != noConstraintType_ && constraint != circularConstraintType_) {
       return constraint;
     }
     return nullptr;
-  }
-  if (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic)) {
-    recordNotPorted("getBaseConstraintOfType:genericTuple");
   }
   return nullptr;
 }
@@ -3170,9 +3172,28 @@ Type* Checker::computeBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& 
     }
     return stringType_;
   }
-  if (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic)) {
-    recordNotPorted("computeBaseConstraint:genericTuple");
-    return nullptr;
+  if (isGenericTupleType(t)) {
+    // We substitute constraints for variadic elements only when the constraints are array types or non-variadic
+    // tuple types as we want to avoid further (possibly unbounded) recursion.
+    std::span<Type* const> elementTypes = getElementTypes(t);
+    TupleType* target = t->target()->asTupleType();
+    std::span<TupleElementInfo const> elementInfos = target->elementInfos;
+    std::vector<Type*> newElements;
+    newElements.reserve(elementTypes.size());
+    for (size_t i = 0; i < elementTypes.size(); ++i) {
+      Type* v = elementTypes[i];
+      Type* newElement = v;
+      if (core::hasFlag(v->flags, TypeFlags::TypeParameter) &&
+          core::hasFlag(elementInfos[i].flags, ElementFlags::Variadic)) {
+        Type* constraint = getNextBaseConstraint(v, stack);
+        if (constraint != nullptr && constraint != v &&
+            everyType(constraint, [this](Type* n) { return isArrayOrTupleType(n) && !isGenericTupleType(n); })) {
+          newElement = constraint;
+        }
+      }
+      newElements.push_back(newElement);
+    }
+    return createTupleTypeEx(newElements, elementInfos, target->readonly);
   }
   return t;
 }
@@ -4693,7 +4714,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
       if (core::hasFlag(singleIndexType->flags, TypeFlags::Never)) {
         return neverType_;
       }
-      if (core::hasFlag(apparentObjectType->objectFlags, ObjectFlags::JSLiteral)) {
+      if (isJSLiteralType(objectType)) {
         return anyType_;
       }
       if (accessExpression != nullptr && !isConstEnumObjectType(apparentObjectType)) {
@@ -4791,7 +4812,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
     if (core::hasFlag(flags, AccessFlags::AllowMissing) && isObjectLiteralType(apparentObjectType)) {
       return undefinedType_;
     }
-    if (core::hasFlag(apparentObjectType->objectFlags, ObjectFlags::JSLiteral)) {
+    if (isJSLiteralType(objectType)) {
       return anyType_;
     }
     if (accessNode != nullptr) {
@@ -6482,11 +6503,9 @@ void Checker::checkExternalEmitHelpers(ast::Node* location, ExternalEmitHelpers 
                     This_syntax_requires_an_imported_helper_named_1_with_2_parameters_which_is_not_compatible_with_the_one_in_0_Consider_upgrading_your_version_of_0,
                 {std::string(externalHelpersModuleNameText), std::string(name), "5"});
           }
-        } else if (core::hasFlag(static_cast<ExternalEmitHelpers>(helper),
-                                 ExternalEmitHelpers::RewriteRelativeImportExtension)) {
-          // Go checks the helper's arity only when the content mapper rewrites runtime extensions.
-          recordNotPorted("checkExternalEmitHelpers:contentMapperExtensionRewrites");
         }
+        // Go checks the RewriteRelativeImportExtension helper's arity only when a content mapper rewrites runtime
+        // extensions. tspp drops content mappers, as tsgo does without --runExternalCode.
       }
     }
   }

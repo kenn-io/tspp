@@ -11,6 +11,7 @@
 #include "ast/utilities.hpp"
 #include "checker/checker.hpp"
 #include "diagnostics/messages.gen.hpp"
+#include "scanner/scanner.hpp"
 #include "scanner/utilities.hpp"
 
 namespace tspp::declarations {
@@ -106,14 +107,6 @@ bool isPrivateMethodTypeParameter(checker::EmitResolver& resolver, ast::Node* no
          resolver.getEffectiveDeclarationFlags(node->parent, ast::ModifierFlags::Private) != ast::ModifierFlags::None;
 }
 
-// Go ast.IsDeclaration.
-bool isDeclaration(ast::Node* node) {
-  if (node->kind == ast::Kind::TypeParameter) {
-    return node->parent != nullptr;
-  }
-  return ast::isDeclarationNode(node);
-}
-
 // Go ast.IsPrimitiveLiteralValue.
 bool isPrimitiveLiteralValue(ast::Node* node, bool includeBigInt) {
   switch (node->kind) {
@@ -192,10 +185,54 @@ bool DeclarationTransformer::handleSymbolAccessibilityError(
 // transform.go
 
 bool DeclarationTransformer::shouldStripInternal(ast::Node* node) {
-  if (options_->stripInternal == core::Tristate::True && node != nullptr) {
-    resolver_->recordNotPorted("declarations:stripInternal");
+  return options_->stripInternal == core::Tristate::True && node != nullptr &&
+         isInternalDeclaration(node, currentSourceFile_);
+}
+
+namespace {
+
+bool hasInternalAnnotation(const ast::CommentRange& commentRange, ast::SourceFile* sourceFile) {
+  std::string_view comment = sourceFile->text.substr(static_cast<size_t>(commentRange.pos()),
+                                                     static_cast<size_t>(commentRange.end() - commentRange.pos()));
+  return comment.find("@internal") != std::string_view::npos;
+}
+
+}  // namespace
+
+bool DeclarationTransformer::isInternalDeclaration(ast::Node* node, ast::SourceFile* sourceFile) {
+  if (node == nullptr || core::hasFlag(node->flags, ast::NodeFlags::Synthesized)) {
+    return false;
   }
-  return false;
+  std::string_view text = sourceFile->text;
+  std::vector<ast::CommentRange> commentRanges;
+  auto append = [&](const ast::CommentRange& comment) {
+    commentRanges.push_back(comment);
+    return true;
+  };
+  if (node->kind == ast::Kind::Parameter) {
+    std::span<ast::Node* const> params = node->parent->parameters();
+    auto it = std::ranges::find(params, node);
+    ast::Node* previousSibling = it != params.end() && it != params.begin() ? *(it - 1) : nullptr;
+    scanner::SkipTriviaOptions options{.stopAtComments = true};
+    if (previousSibling != nullptr) {
+      // to handle
+      // ... parameters, /** @internal */
+      // public param: string
+      int32_t trailingPos = scanner::skipTriviaEx(text, previousSibling->end() + 1, &options);
+      scanner::getTrailingCommentRanges(text, trailingPos, append);
+      scanner::getLeadingCommentRanges(text, node->pos(), append);
+    } else {
+      int32_t trailingPos = scanner::skipTriviaEx(text, node->pos(), &options);
+      scanner::getTrailingCommentRanges(text, trailingPos, append);
+    }
+    return !commentRanges.empty() && hasInternalAnnotation(commentRanges.back(), sourceFile);
+  }
+  if (node->kind == ast::Kind::JsxText) {
+    return false;
+  }
+  scanner::getLeadingCommentRanges(text, node->pos(), append);
+  return std::ranges::any_of(commentRanges,
+                             [&](const ast::CommentRange& c) { return hasInternalAnnotation(c, sourceFile); });
 }
 
 bool DeclarationTransformer::visit(ast::Node* node) {
@@ -269,10 +306,6 @@ void DeclarationTransformer::transformSourceFile(ast::SourceFile* file) {
     resolver_->recordNotPorted("declarations:isolatedDeclarations");
     return;
   }
-  if (ast::isInJSFile(file)) {
-    resolver_->recordNotPorted("declarations:javascript");
-    return;
-  }
   visit(file);
 }
 
@@ -294,23 +327,252 @@ bool DeclarationTransformer::visitSourceFile(ast::SourceFile* node) {
 }
 
 void DeclarationTransformer::transformSourceFileStatements(ast::SourceFile* node) {
-  // Go collects expando members first; property assignments to a function declare its members, which Go serializes.
-  bool hasExpando = false;
-  std::function<bool(ast::Node*)> findExpando = [&](ast::Node* n) -> bool {
-    if (ast::isBinaryExpression(n) && ast::getAssignmentDeclarationKind(n) == ast::JSDeclarationKind::Property &&
-        ast::nodeSymbol(n) != nullptr && core::hasFlag(ast::nodeSymbol(n)->flags(), ast::SymbolFlags::Assignment)) {
-      hasExpando = true;
-      return true;
-    }
-    return n->forEachChild(findExpando);
-  };
-  node->forEachChild(findExpando);
-  if (hasExpando) {
-    resolver_->recordNotPorted("declarations:expando");
-    return;
+  witnessedCjsExports_.clear();
+  expandoHosts_.clear();
+  deferredExpandoAssignments_.clear();
+  if (node->commonJSModuleIndicator != nullptr) {
+    visitCJSExportAssignments(node);  // collect nested module.exports= assignments
   }
+  visitNestedExpressions(node);  // collect expando members (requires any export assignment be located in advance)
   visitNodes(node->statements->nodes);
   transformAndReplaceLatePaintedStatements();
+  if (ast::isExternalOrCommonJSModule(node) && ast::isInJSFile(node)) {
+    if (ast::SymbolTable* exports = ast::nodeSymbol(node)->exports(); exports != nullptr) {
+      if (ast::Symbol* exportEquals = ast::symbolTableGet(exports, ast::internalSymbolNameExportEquals);
+          exportEquals != nullptr && exportEquals->declarations().size() > 1) {
+        for (ast::Node* d : exportEquals->declarations()) {
+          addDiagnostic(checker::newDiagnosticForNode(
+              d, diagnostics::Multiple_module_exports_assignments_cannot_be_serialized_for_declaration_emit, {}));
+        }
+      }
+    }
+  }
+}
+
+// Go visitCJSExportAssignments.
+bool DeclarationTransformer::visitCJSExportAssignments(ast::Node* expression) {
+  bool canProduceDiagnostic = false;
+  SavedDiagnosticContext saved = setupDiagnosticContext(expression, canProduceDiagnostic);
+  if (ast::getAssignmentDeclarationKind(expression) == ast::JSDeclarationKind::ModuleExports) {
+    transformExportAssignment(expression->parent, expression, expression->asBinaryExpression()->right,
+                              true /*isExportEquals*/);
+  }
+  restoreDiagnosticContext(saved);
+  expression->forEachChild([this](ast::Node* child) {
+    visitCJSExportAssignments(child);
+    return false;
+  });
+  return false;
+}
+
+// Go visitNestedExpression: property assignments to functions (expandos) and CommonJS exports.
+bool DeclarationTransformer::visitNestedExpressions(ast::Node* expression) {
+  bool canProduceDiagnostic = false;
+  SavedDiagnosticContext saved = setupDiagnosticContext(expression, canProduceDiagnostic);
+  switch (ast::getAssignmentDeclarationKind(expression)) {
+    case ast::JSDeclarationKind::Property:
+      transformExpandoAssignment(expression);
+      break;
+    case ast::JSDeclarationKind::ExportsProperty:
+      if (currentSourceFile_->commonJSModuleIndicator != nullptr) {
+        transformCommonJSExport(expression,
+                                ast::getElementOrPropertyAccessName(expression->asBinaryExpression()->left));
+      }
+      break;
+    case ast::JSDeclarationKind::ObjectDefinePropertyExports:
+      if (currentSourceFile_->commonJSModuleIndicator != nullptr) {
+        transformCommonJSExport(expression, expression->arguments()[1]);
+      }
+      break;
+    default:
+      break;
+  }
+  restoreDiagnosticContext(saved);
+  expression->forEachChild([this](ast::Node* child) {
+    visitNestedExpressions(child);
+    return false;
+  });
+  return false;
+}
+
+namespace {
+
+// Go shouldEmitFunctionProperties.
+bool shouldEmitFunctionProperties(ast::Node* input) {
+  if (input->body() != nullptr) {
+    return true;
+  }
+  return !std::ranges::all_of(ast::nodeSymbol(input)->declarations(), [](ast::Node* decl) {
+    return !ast::isFunctionDeclaration(decl) || decl->body() == nullptr;
+  });
+}
+
+// Go getExpandoHostId: the statement that declares the host.
+ast::Node* getExpandoHostRoot(ast::Node* declaration) {
+  return ast::isVariableDeclaration(declaration) ? declaration->parent->parent : declaration;
+}
+
+}  // namespace
+
+// Go transformExpandoAssignment: a property assigned to a function declares a member of a namespace merged with it.
+void DeclarationTransformer::transformExpandoAssignment(ast::Node* node) {
+  ast::Node* left = node->asBinaryExpression()->left;
+  ast::Symbol* symbol = ast::nodeSymbol(node);
+  if (symbol == nullptr || !core::hasFlag(symbol->flags(), ast::SymbolFlags::Assignment)) {
+    return;
+  }
+  ast::Node* ns = ast::getLeftmostAccessExpression(left);
+  if (ns == nullptr || ns->kind != ast::Kind::Identifier) {
+    return;
+  }
+  ast::Node* declaration = resolver_->getReferencedValueDeclaration(ns);
+  if (declaration == nullptr || shouldStripInternal(declaration)) {
+    return;
+  }
+  if (ast::isVariableDeclaration(declaration) && declaration->type() != nullptr) {
+    return;
+  }
+  if (ast::isFunctionDeclaration(declaration) && declaration->functionLikeData()->fullSignature != nullptr) {
+    return;
+  }
+  if (ast::isVariableDeclaration(declaration) &&
+      (declaration->initializer() == nullptr || !ast::isFunctionLike(declaration->initializer()))) {
+    return;  // We're going to add a type, no need to dupe members with a namespace
+  }
+  if (ast::nodeSymbol(declaration) == nullptr) {
+    return;
+  }
+  std::string property;
+  if (ast::isElementAccessExpression(left)) {
+    property = resolver_->getElementAccessExpressionName(left);
+  } else if (ast::isPropertyAccessExpression(left)) {
+    property = std::string(left->name()->text());
+  }
+  if (property.empty() || !scanner::isIdentifierText(property, core::LanguageVariant::Standard)) {
+    return;
+  }
+  ast::Node* hostRoot = getExpandoHostRoot(declaration);
+  if (ast::isDeclaration(declaration) && isDeclarationAndNotVisible(*resolver_, declaration)) {
+    // The host isn't visible (yet); printing a visible declaration may still late-mark it as visible.
+    deferredExpandoAssignments_[hostRoot].push_back(node);
+    return;
+  }
+  if (ast::isFunctionDeclaration(declaration) && !shouldEmitFunctionProperties(declaration)) {
+    return;
+  }
+  transformExpandoHost(declaration);
+  bool canProduceDiagnostic = false;
+  SavedDiagnosticContext saved = setupDiagnosticContext(node, canProduceDiagnostic);
+  if (ast::isIdentifier(node->asBinaryExpression()->right)) {
+    // alias-like, emit an `export {name}` or `export {name as alias}`
+    handleSymbolAccessibilityError(
+        resolver_->isEntityNameVisible(node->asBinaryExpression()->right, enclosingDeclaration_));
+  } else {
+    // Go types the member inside a namespace it synthesizes beside the host; names resolve as from its parent.
+    ensureType(node, false);
+  }
+  restoreDiagnosticContext(saved);
+}
+
+// Go transformExpandoHost: the host function is written as a declaration, which reports on its signature.
+void DeclarationTransformer::transformExpandoHost(ast::Node* declaration) {
+  ast::Node* root = getExpandoHostRoot(declaration);
+  if (expandoHosts_.contains(root)) {
+    return;
+  }
+  bool canProduceDiagnostic = false;
+  SavedDiagnosticContext saved = setupDiagnosticContext(declaration, canProduceDiagnostic);
+  if (ast::isFunctionDeclaration(declaration)) {
+    ensureTypeParams(declaration, declaration->typeParameterList());
+    updateParamList(declaration, declaration->parameterList());
+    ensureType(declaration, false);
+  } else if (ast::isVariableDeclaration(declaration) &&
+             ast::isFunctionExpressionOrArrowFunction(declaration->initializer())) {
+    ast::Node* fn = declaration->initializer();
+    ensureTypeParams(fn, fn->typeParameterList());
+    updateParamList(fn, fn->parameterList());
+    ensureType(fn, false);
+  } else {
+    transformTopLevelDeclaration(declaration);
+    expandoHosts_.insert(root);
+    restoreDiagnosticContext(saved);
+    return;
+  }
+  expandoHosts_.insert(root);
+  if (lateStatementReplacementMap_.contains(root)) {
+    createFullExpandoBlock(root);
+  }
+  restoreDiagnosticContext(saved);
+}
+
+// Go createFullExpandoBlock: expando assignments deferred until the host became visible are processed now.
+void DeclarationTransformer::createFullExpandoBlock(ast::Node* root) {
+  auto it = deferredExpandoAssignments_.find(root);
+  if (it == deferredExpandoAssignments_.end()) {
+    return;
+  }
+  std::vector<ast::Node*> deferred = std::move(it->second);
+  deferredExpandoAssignments_.erase(it);
+  for (ast::Node* assignment : deferred) {
+    transformExpandoAssignment(assignment);
+  }
+}
+
+// Go transformCommonJSExportWorker. nameExpr is the property name as written; Go prefers an identifier for a string
+// that is identifier text (getNameExpressionPreferringIdentifier) and keeps other keywords as strings.
+void DeclarationTransformer::transformCommonJSExport(ast::Node* input, ast::Node* nameExpr) {
+  std::string nameText;
+  bool isIdentifierName = ast::isIdentifier(nameExpr);
+  if (isIdentifierName || ast::isStringLiteral(nameExpr) || ast::isNumericLiteral(nameExpr)) {
+    nameText = std::string(nameExpr->text());
+  }
+  if (!isIdentifierName && ast::isStringLiteralLike(nameExpr) &&
+      scanner::isIdentifierText(nameText, core::LanguageVariant::Standard)) {
+    ast::Kind keyword = scanner::stringToToken(nameText);
+    isIdentifierName = !ast::isKeyword(keyword) || keyword == ast::Kind::DefaultKeyword;
+  }
+  if (ast::isNumericLiteral(nameExpr)) {
+    nameText.clear();  // Go's string literal made from a number is neither an identifier nor a string literal name
+  }
+  if (!nameText.empty() && witnessedCjsExports_.contains(nameText)) {
+    return;  // Already emitted this export name
+  }
+  witnessedCjsExports_.insert(nameText);
+  // only transform cjs exports to shorthand at the top-level of a source file
+  if (ast::isBinaryExpression(input) && ast::isIdentifier(input->asBinaryExpression()->right) &&
+      ast::nodeSymbol(input) != nullptr && ast::nodeSymbol(input)->declarations().size() == 1 &&
+      ast::isExpressionStatement(input->parent) && ast::isSourceFile(input->parent->parent)) {
+    // export { name }: track the alias target so referenced declarations are included in the output
+    handleSymbolAccessibilityError(
+        resolver_->isEntityNameVisible(input->asBinaryExpression()->right, enclosingDeclaration_));
+    return;
+  }
+  if (ast::isBinaryExpression(input)) {
+    if (ast::Node* rhs = unwrapParenthesizedExpression(input->asBinaryExpression()->right);
+        ast::isClassExpression(rhs)) {
+      // Emitted as a class declaration instead of a typed variable.
+      transformClassExpressionToDeclaration(rhs);
+      return;
+    }
+  }
+  auto defaultExportContext = [input](const printer::SymbolAccessibilityResult&) {
+    return std::optional<SymbolAccessibilityDiagnostic>(SymbolAccessibilityDiagnostic{
+        input, &diagnostics::Default_export_of_the_module_has_or_is_using_private_name_0, nullptr});
+  };
+  if (isIdentifierName && nameText != "default") {
+    if (ast::Node* referenced = resolver_->getReferencedValueDeclaration(nameExpr);
+        referenced == input || referenced == nullptr) {
+      fallbackStack_.push_back(input);
+      ensureType(input, false);
+      fallbackStack_.pop_back();
+      return;
+    }
+  }
+  // `default`, or a name that resolves elsewhere: const _exported: Type; export {_exported as "name"};
+  diagnosticContext_ = customDiagnosticContext(defaultExportContext);
+  fallbackStack_.push_back(input);
+  ensureType(input, false);
+  fallbackStack_.pop_back();
 }
 
 void DeclarationTransformer::transformAndReplaceLatePaintedStatements() {
@@ -354,7 +616,7 @@ bool DeclarationTransformer::visitDeclarationSubtree(ast::Node* input) {
   if (shouldStripInternal(input)) {
     return false;
   }
-  if (isDeclaration(input)) {
+  if (ast::isDeclaration(input)) {
     if (isDeclarationAndNotVisible(*resolver_, input)) {
       return false;
     }
@@ -486,15 +748,22 @@ bool DeclarationTransformer::visitDeclarationSubtree(ast::Node* input) {
       }
       visitEachChild(input);
       break;
+    // Go transformJSDoc*: JSDoc types are rewritten to the TypeScript types they stand for, visiting the same parts.
     case ast::Kind::JSDocTypeExpression:
-    case ast::Kind::JSDocTypeLiteral:
-    case ast::Kind::JSDocPropertyTag:
-    case ast::Kind::JSDocAllType:
     case ast::Kind::JSDocNullableType:
     case ast::Kind::JSDocNonNullableType:
     case ast::Kind::JSDocOptionalType:
     case ast::Kind::JSDocVariadicType:
-      resolver_->recordNotPorted("declarations:jsdocTypes");
+      visit(input->type());
+      break;
+    case ast::Kind::JSDocTypeLiteral:
+      visitNodes(input->asJSDocTypeLiteral()->jsDocPropertyTags);
+      break;
+    case ast::Kind::JSDocPropertyTag:
+      visit(input->asJSDocParameterOrPropertyTag()->tagName);
+      visit(input->asJSDocParameterOrPropertyTag()->typeExpression);
+      break;
+    case ast::Kind::JSDocAllType:
       break;
     default:
       visitEachChild(input);
@@ -553,6 +822,25 @@ bool DeclarationTransformer::transformConditionalTypeNode(ast::Node* input) {
 }
 
 bool DeclarationTransformer::transformVariableDeclaration(ast::Node* input) {
+  if (currentSourceFile_->commonJSModuleIndicator != nullptr && ast::isVariableDeclarationInitializedToRequire(input)) {
+    // A require becomes an import. Dynamic, nested and rest bindings are declared with their types.
+    auto isCjsRequireImportableBinding = [](ast::Node* elem) {
+      ast::Node* propertyName = elem->propertyName();
+      return ast::isIdentifier(elem->name()) && elem->asBindingElement()->dotDotDotToken == nullptr &&
+             (propertyName == nullptr || !ast::isDynamicName(propertyName));
+    };
+    if (!ast::isObjectBindingPattern(input->name()) ||
+        std::ranges::all_of(input->name()->elements(), isCjsRequireImportableBinding)) {
+      return true;
+    }
+    std::vector<ast::Node*> declared;
+    for (ast::Node* elem : input->name()->elements()) {
+      if (!isCjsRequireImportableBinding(elem)) {
+        declared.push_back(elem);
+      }
+    }
+    return recreateBindingElements(declared);
+  }
   if (ast::isBindingPattern(input->name())) {
     bool hasAnyBindingInitializers = false;
     std::function<bool(ast::Node*)> anyInitializer = [&](ast::Node* pattern) {
@@ -678,7 +966,7 @@ bool DeclarationTransformer::transformExportAssignment(ast::Node* input, ast::No
   fallbackStack_.push_back(assignment);
   ast::Node* unwrapped = ast::skipOuterExpressions(expression, ast::OuterExpressionKinds::ExpressionTypePassthrough);
   if (ast::isClassExpression(unwrapped)) {
-    resolver_->recordNotPorted("declarations:transformClassExpressionToDeclaration");
+    transformClassExpressionToDeclaration(unwrapped);
     fallbackStack_.pop_back();
     return true;
   }
@@ -778,11 +1066,15 @@ bool DeclarationTransformer::transformTopLevelDeclaration(ast::Node* input) {
     // Go transformImportDeclaration keeps the visible bindings; it reports nothing.
     return true;
   }
-  if (isDeclaration(input) && isDeclarationAndNotVisible(*resolver_, input)) {
+  if (ast::isDeclaration(input) && isDeclarationAndNotVisible(*resolver_, input)) {
     return false;
   }
   if (ast::isFunctionLike(input) && resolver_->isImplementationOfOverload(input)) {
     return false;
+  }
+  if (expandoHosts_.contains(input) || deferredExpandoAssignments_.contains(input)) {
+    createFullExpandoBlock(input);
+    return true;
   }
   ast::Node* previousEnclosingDeclaration = enclosingDeclaration_;
   if (isEnclosingDeclaration(input)) {
@@ -873,14 +1165,122 @@ void DeclarationTransformer::buildClassMembers(ast::Node* classNode) {
     }
     diagnosticContext_ = oldDiag;
   }
-  // Go CreateLateBoundIndexSignatures serializes index signatures for late-bound computed members.
-  for (ast::Node* member : classNode->members()) {
-    if (ast::hasDynamicName(member) && resolver_->isLateBound(member)) {
-      resolver_->recordNotPorted("declarations:createLateBoundIndexSignatures");
-      break;
-    }
+  {
+    printer::SymbolAccessibilityResult accessible;
+    accessible.aliasesToMakeVisible = resolver_->createLateBoundIndexSignatures(classNode, enclosingDeclaration_);
+    handleSymbolAccessibilityError(accessible);
   }
   visitNodes(classNode->members());
+}
+
+namespace {
+
+// Go isClassExtendingNull.
+bool isClassExtendingNull(ast::Node* node) {
+  ast::Node* extendsClause = ast::getHeritageClause(node, ast::Kind::ExtendsKeyword);
+  if (extendsClause == nullptr) {
+    return false;
+  }
+  ast::NodeList* types = extendsClause->asHeritageClause()->types;
+  if (types == nullptr || types->nodes.size() != 1) {
+    return false;
+  }
+  ast::Node* expr = types->nodes[0]->expression();
+  return expr != nullptr && expr->kind == ast::Kind::NullKeyword;
+}
+
+// Go transformers.IsSimpleInlineableExpression.
+bool isSimpleInlineableExpression(ast::Node* expression) {
+  return !ast::isIdentifier(expression) && (ast::isStringLiteralLike(expression) || ast::isNumericLiteral(expression) ||
+                                            ast::isKeyword(expression->kind));
+}
+
+}  // namespace
+
+// Go getThisPropertyAssignmentKey: a member is named by its text when it has one, and by its node otherwise.
+DeclarationTransformer::ThisPropertyAssignmentKey DeclarationTransformer::getThisPropertyAssignmentKey(ast::Node* name,
+                                                                                                       ast::Node* node,
+                                                                                                       bool isStatic) {
+  bool isPrivate = name != nullptr && ast::isPrivateIdentifier(name);
+  if (name != nullptr && !ast::isDynamicName(name)) {
+    if (std::string nameText; ast::tryGetTextOfPropertyName(name, nameText)) {
+      return {std::move(nameText), nullptr, isStatic, isPrivate};
+    }
+  }
+  return {{}, node, isStatic, isPrivate};
+}
+
+// Go visitThisPropertyAssignments: an assignment to `this` in the class's own bodies declares a property, whose
+// type is serialized.
+bool DeclarationTransformer::visitThisPropertyAssignments(ast::Node* node) {
+  ast::Node* thisContainer = ast::getThisContainer(node, false, false);
+  ast::Node* thisTarget = thisContainer->parent;
+  if (thisTarget == nullptr) {
+    return false;  // thisContainer was source file, can't have expando-this
+  }
+  bool isStatic = ast::hasStaticModifier(thisContainer) || ast::isClassStaticBlockDeclaration(thisContainer);
+  if (thisTarget != enclosingDeclaration_) {
+    return false;  // stop searching within new `this` contexts
+  }
+  [&] {
+    if (ast::getAssignmentDeclarationKind(node) != ast::JSDeclarationKind::ThisProperty) {
+      return;
+    }
+    ast::Node* name = ast::getNameOfDeclaration(node);
+    ast::Node* base = resolver_->getReferencedMemberValueDeclaration(node);
+    ThisPropertyAssignmentKey key = getThisPropertyAssignmentKey(name, node, isStatic);
+    if (base == nullptr || !seenProperties_.insert(std::move(key)).second) {
+      return;
+    }
+    // A property the base type provides is skipped; see checkKindsOfPropertyMemberOverrides.
+    if (ast::NodeList* heritage = thisTarget->classLikeData()->heritageClauses;
+        heritage != nullptr && !heritage->nodes.empty() && !isClassExtendingNull(thisTarget)) {
+      if (resolver_->isThisPropertyAssignmentDeclarationRedundant(node)) {
+        return;
+      }
+    }
+    if (ast::hasDynamicName(node)) {
+      if (!isSimpleInlineableExpression(name)) {
+        return;  // Member either becomes an index signature or is a reassignment
+      }
+      checkName(node);
+    }
+    if (ast::getTextOfPropertyName(name) == "constructor") {
+      return;  // `constructor` is a builtin class member, not allowed to redeclare it
+    }
+    ensureType(node, false);
+  }();
+  return node->forEachChild([this](ast::Node* child) { return visitThisPropertyAssignments(child); });
+}
+
+// Go collectThisPropertyAssignments.
+void DeclarationTransformer::collectThisPropertyAssignments(ast::Node* classNode) {
+  seenProperties_.clear();
+  for (ast::Node* member : classNode->members()) {
+    if (member->name() != nullptr) {
+      seenProperties_.insert(getThisPropertyAssignmentKey(member->name(), member, ast::isStatic(member)));
+    }
+  }
+  for (ast::Node* member : classNode->members()) {
+    member->forEachChild([this](ast::Node* child) { return visitThisPropertyAssignments(child); });
+  }
+  seenProperties_.clear();
+}
+
+// Go transformClassExpressionToDeclaration: a class expression exported by assignment is written as a class
+// declaration.
+void DeclarationTransformer::transformClassExpressionToDeclaration(ast::Node* classExpr) {
+  ast::Node* previousEnclosingDeclaration = enclosingDeclaration_;
+  enclosingDeclaration_ = classExpr;
+  if (ast::isInJSFile(classExpr)) {
+    collectThisPropertyAssignments(classExpr);
+  }
+  buildClassMembers(classExpr);
+  ensureTypeParams(classExpr, classExpr->typeParameterList());
+  if (ast::NodeList* heritage = classExpr->classLikeData()->heritageClauses; heritage != nullptr) {
+    visitNodes(heritage->nodes);
+  }
+  enclosingDeclaration_ = previousEnclosingDeclaration;
 }
 
 bool DeclarationTransformer::transformClassDeclaration(ast::Node* input) {
@@ -889,11 +1289,30 @@ bool DeclarationTransformer::transformClassDeclaration(ast::Node* input) {
   errorNameNode_ = input->name();
   fallbackStack_.push_back(input);
   ensureTypeParams(input, input->typeParameterList());
+  if (ast::isInJSFile(input)) {
+    collectThisPropertyAssignments(input);
+  }
   buildClassMembers(input);
   ast::Node* extendsClause = ast::getClassExtendsHeritageElement(input);
   if (extendsClause != nullptr && !ast::isEntityNameExpression(extendsClause->expression()) &&
       extendsClause->expression()->kind != ast::Kind::NullKeyword) {
-    resolver_->recordNotPorted("declarations:classExtendsExpression");
+    // Go writes `const C_base: <type of the extends expression>` and extends C_base.
+    diagnosticContext_ = customDiagnosticContext(
+        [extendsClause,
+         input](const printer::SymbolAccessibilityResult&) -> std::optional<SymbolAccessibilityDiagnostic> {
+          return SymbolAccessibilityDiagnostic{
+              extendsClause, &diagnostics::X_extends_clause_of_exported_class_0_has_or_is_using_private_name_1,
+              input->name()};
+        });
+    printer::SymbolAccessibilityResult accessible;
+    accessible.aliasesToMakeVisible = resolver_->createTypeOfExpression(extendsClause->expression(), input);
+    handleSymbolAccessibilityError(accessible);
+    visitNodes(extendsClause->typeArguments());
+    for (ast::Node* clause : input->asClassDeclaration()->heritageClauses->nodes) {
+      if (clause->asHeritageClause()->token != ast::Kind::ExtendsKeyword) {
+        visit(clause);  // should just be `implements`
+      }
+    }
   } else if (ast::NodeList* heritage = input->asClassDeclaration()->heritageClauses; heritage != nullptr) {
     visitNodes(heritage->nodes);
   }
@@ -970,8 +1389,9 @@ void DeclarationTransformer::ensureNoInitializer(ast::Node* node) {
   if (shouldPrintWithInitializer(node)) {
     ast::Node* unwrappedInitializer = unwrapParenthesizedExpression(node->initializer());
     if (!isPrimitiveLiteralValue(unwrappedInitializer, true)) {
-      // Go CreateLiteralConstValue writes an enum member or other literal expression and tracks its names.
-      resolver_->recordNotPorted("declarations:createLiteralConstValue");
+      printer::SymbolAccessibilityResult accessible;
+      accessible.aliasesToMakeVisible = resolver_->createLiteralConstValue(node);
+      handleSymbolAccessibilityError(accessible);
     }
   }
 }

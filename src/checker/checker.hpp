@@ -316,6 +316,13 @@ using SymbolTableInScopeCallback =
     std::function<bool(const ast::SymbolTable* symbolTable, SymbolTableID tableId, bool ignoreQualification,
                        bool isLocalNameLookup, ast::Node* scopeNode)>;
 
+enum class ThisAssignmentDeclarationKind : int32_t {
+  None,         // not (all) this.property assignments
+  Typed,        // typed; use the type annotation
+  Constructor,  // at least one in the constructor; use control flow
+  Method,       // methods only; look in base first, and if not found, union all declaration types plus undefined
+};
+
 struct ContextualInfo {
   ast::Node* node = nullptr;
   Type* t = nullptr;
@@ -435,6 +442,9 @@ TypeMapper* appendTypeMapping(core::Arena& arena, TypeMapper* mapper, Type* sour
 CacheHashKey getActiveMapperCacheKey(Type* t, TypeAlias* alias);
 CacheHashKey getTypeInstantiationKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool singleSignature);
 bool isSimpleIdentifierTypeReference(ast::Node* node);
+ast::Node* getLastIdentifierOfEntityName(ast::Node* name);
+ast::Node* getIdentifierFromEntityNameExpression(ast::Node* node);
+bool isHeritageTypeReference(ast::Node* node);
 ast::SymbolFlags getMeaningOfEntityNameReference(ast::Node* entityName);
 bool isModuleWrapperSymbol(ast::Symbol* symbol);
 bool isPrototypeProperty(ast::Symbol* symbol);
@@ -518,6 +528,8 @@ bool mayReturnNever(const ast::Node* fn);
 IndexInfo* findIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
 bool nodeHasDecorators(ast::Node* node);
 bool isInRightSideOfImportOrExportAssignment(ast::Node* node);
+ast::Node* isImportTypeQualifierPart(ast::Node* node);
+bool isInNameOfExpressionWithTypeArgumentsOrHeritageTypeReference(ast::Node* node);
 bool isJsxIntrinsicTagName(ast::Node* tagName);
 bool nodeStartsNewLexicalEnvironment(ast::Node* node);
 ast::Node* getAnyImportSyntax(ast::Node* node);
@@ -697,6 +709,16 @@ class Checker {
   int compareTypeNames(Type* t1, Type* t2);
   int compareTypeLists(std::span<Type* const> s1, std::span<Type* const> s2);
   int compareTypeMappers(const TypeMapper* m1, const TypeMapper* m2);
+
+  // The checker API the test runner's typesfirst check order queries (Go GetSymbolAtLocation, GetTypeAtLocation,
+  // GetContextualType, GetResolvedSignature and the printers).
+  ast::Symbol* getSymbolAtLocation(ast::Node* node);
+  Type* getTypeAtLocation(ast::Node* node);
+  Type* getContextualType(ast::Node* node, ContextFlags contextFlags);
+  Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
+  std::string typeToString(Type* t, ast::Node* enclosingDeclaration = nullptr);
+  std::string symbolToString(ast::Symbol* symbol);
+  std::string signatureToString(Signature* s);
 
  private:
   friend class Relater;
@@ -972,6 +994,8 @@ class Checker {
   void checkJSDocComment(ast::Node* node);
   ast::Symbol* resolveJSDocMemberName(ast::Node* name);
   void checkNodeDeferred(ast::Node* node);
+  void checkJSDocType(ast::Node* node);
+  void checkJSDocTypeIsInJsFile(ast::Node* node);
   void checkTypeParameter(ast::Node* node);
   void checkTypeParameterDeferred(ast::Node* node);
   bool shouldCheckErasableSyntax(ast::Node* node);
@@ -1041,6 +1065,7 @@ class Checker {
   void checkImportAttributes(ast::Node* declaration);
   Type* getTypeFromImportAttributes(ast::Node* node);
   Type* checkImportAttributesExpression(ast::Node* node);
+  Type* checkMetaPropertyKeyword(ast::Node* node);
   Type* getImportAttributesTypeForModuleSpecifier(ast::Node* moduleSpecifier);
   void checkImportEqualsDeclaration(ast::Node* node);
   void checkExportDeclaration(ast::Node* node);
@@ -1135,7 +1160,6 @@ class Checker {
   void checkDynamicImportExtensionRewriting(ast::Node* node);
   Type* checkCallExpression(ast::Node* node, CheckMode checkMode);
   bool isSymbolOrSymbolForCall(ast::Node* node);
-  Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Signature* resolveSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Signature* resolveCallExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Signature* resolveNewExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
@@ -1214,6 +1238,8 @@ class Checker {
                                                      CheckMode checkMode, bool writeOnly);
   Type* getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop, Type* propType, ast::Node* errorNode,
                                       CheckMode checkMode);
+  Type* getFlowTypeOfProperty(ast::Node* reference, ast::Symbol* prop);
+  Type* getTypeOfPropertyInBaseClass(ast::Symbol* property);
   bool isMethodAccessForCall(ast::Node* node);
   ast::Symbol* lookupSymbolForPrivateIdentifierDeclaration(std::string_view propName, ast::Node* location);
   ast::Symbol* getPrivateIdentifierPropertyOfType(Type* leftType, ast::Symbol* lexicallyScopedIdentifier);
@@ -1468,6 +1494,7 @@ class Checker {
   void recordMergedSymbol(ast::Symbol* target, ast::Symbol* source);
   ast::Symbol* getExportSymbolOfValueSymbolIfExported(ast::Symbol* symbol);
   ast::Symbol* getSymbolOfDeclaration(ast::Node* node);
+  ast::Symbol* getSymbolOfNode(ast::Node* node);
   ast::Symbol* getLateBoundSymbol(ast::Symbol* symbol);
   ast::Symbol* resolveSymbol(ast::Symbol* symbol);
   ast::Symbol* resolveSymbolEx(ast::Symbol* symbol, bool dontResolveAlias);
@@ -1679,7 +1706,10 @@ class Checker {
   Type* getIndexTypeOfTypeEx(Type* t, Type* keyType, Type* defaultType);
   IndexInfo* getApplicableIndexInfo(Type* t, Type* keyType);
   IndexInfo* getApplicableIndexInfoForName(Type* t, std::string_view name);
+  ast::Symbol* getSymbolAtLocation(ast::Node* node, bool ignoreErrors);
+  ast::Symbol* getSymbolOfNameOrPropertyAccessExpression(ast::Node* name);
   Type* getTypeOfNode(ast::Node* node);
+  Type* getRegularTypeOfExpression(ast::Node* expr);
   Type* getThisTypeOfObjectLiteralFromContextualType(ast::Node* containingLiteral, Type* contextualType);
   Type* getThisTypeFromContextualType(Type* t);
   Type* getThisTypeArgument(Type* t);
@@ -1722,6 +1752,8 @@ class Checker {
   Type* getNonCircularReturnTypeOfSignature(Signature* sig);
   Type* getReturnTypeFromAnnotation(ast::Node* declaration);
   Signature* getSignatureOfFullSignatureType(ast::Node* node);
+  Type* getParameterTypeOfFullSignature(ast::Node* node, ast::Node* parameter);
+  Type* getReturnTypeOfFullSignature(ast::Node* node);
   Type* getAnnotatedAccessorType(ast::Node* accessor);
   ast::Node* getAnnotatedAccessorTypeNode(ast::Node* accessor);
   Type* getReturnTypeFromBody(ast::Node* fn, CheckMode checkMode);
@@ -1796,8 +1828,17 @@ class Checker {
   Type* getTypeFromTypeOperatorNode(ast::Node* node);
   Type* getESSymbolLikeTypeForNode(ast::Node* node);
   bool isGlobalSymbolConstructor(ast::Node* node);
+  bool hasComputedElementAccessAssignment(ast::Node* objectLiteral);
+  bool hasComputedElementAccessAssignmentWorker(ast::Node* objectLiteral);
+  Type* getWidenedTypeForAssignmentDeclaration(ast::Symbol* symbol);
+  Type* getAssignmentDeclarationInitializerType(ast::Node* node);
+  bool hasParentWithTypeAnnotation(ast::Symbol* symbol);
+  bool containsSameNamedThisProperty(ast::Node* thisProperty, ast::Node* expression);
+  Type* getTypeFromPropertyDescriptor(ast::Node* node);
+  std::pair<ThisAssignmentDeclarationKind, ast::Node*> isConstructorDeclaredThisProperty(ast::Symbol* symbol);
   Type* newUniqueESSymbolType(ast::Symbol* symbol, std::string_view name);
   Type* getTypeFromTypeReference(ast::Node* node);
+  Type* getIntendedTypeFromJSDocTypeReference(ast::Node* node);
   ast::Symbol* getSymbolFromTypeReference(ast::Node* node);
   ast::Symbol* resolveTypeReferenceName(ast::Node* typeReference, ast::SymbolFlags meaning, bool ignoreErrors);
   ast::Symbol* getUnresolvedSymbolForEntityName(ast::Node* name);
@@ -1947,7 +1988,6 @@ class Checker {
   Type* instantiateContextualType(Type* contextualType, ast::Node* node, ContextFlags contextFlags);
   Type* instantiateInstantiableTypes(Type* t, TypeMapper* mapper);
   Type* getApparentTypeOfContextualType(ast::Node* node, ContextFlags contextFlags);
-  Type* getContextualType(ast::Node* node, ContextFlags contextFlags);
   Type* getContextualTypeForInitializerExpression(ast::Node* node, ContextFlags contextFlags);
   Type* getContextualTypeForVariableLikeDeclaration(ast::Node* declaration, ContextFlags contextFlags);
   Type* getContextuallyTypedParameterType(ast::Node* parameter);
@@ -2002,6 +2042,9 @@ class Checker {
   Type* getExplicitThisType(ast::Node* node);
   bool isMatchingReference(ast::Node* source, ast::Node* target);
   bool containsMatchingReference(ast::Node* source, ast::Node* target);
+  ast::Node* newThisPropertyReference(ast::Symbol* symbol);
+  Type* getFlowTypeInConstructor(ast::Symbol* symbol, ast::Node* constructor);
+  Type* getFlowTypeInStaticBlocks(ast::Symbol* symbol, std::span<ast::Node* const> staticBlocks);
   bool isReachableFlowNode(ast::FlowNode* flow);
   bool isReachableFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool noCacheCheck);
   bool isFalseExpression(ast::Node* expr);
@@ -2322,6 +2365,7 @@ class Checker {
   bool grammarErrorOnNode(ast::Node* node, const diagnostics::Message& message, std::vector<std::string> args = {});
   bool grammarErrorOnNodeSkippedOnNoEmit(ast::Node* node, const diagnostics::Message& message,
                                          std::vector<std::string> args = {});
+  bool isInitializerSimpleLiteralEnumReference(ast::Node* expr);
   bool checkGrammarRegularExpressionLiteral(ast::RegularExpressionLiteral* node);
   bool checkGrammarExportDeclaration(ast::ExportDeclaration* node);
   bool checkGrammarModuleElementContext(ast::Node* node, const diagnostics::Message& errorMessage);
@@ -2462,6 +2506,7 @@ class Checker {
   bool functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration, Signature* signature = nullptr);
   bool returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration);
   bool typeSyntaxNamesAnything(ast::Node* declaration);
+  bool lateBoundNameSerializesSilently(ast::Symbol* prop, ast::Node* enclosingDeclaration);
   bool symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning);
   bool symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
                                        int depth);
@@ -2475,6 +2520,7 @@ class Checker {
 
   // jsdoc.cpp
   void checkUnmatchedJSDocParameters(ast::Node* node);
+  void checkJSDocAugmentsTagMatchesExtends(ast::Node* node, ast::Node* baseTypeNode, Type* baseType);
 
   // jsx.cpp
   struct JsxElaborationElement {
@@ -2705,11 +2751,9 @@ class Checker {
   std::string getPropertyNameFromIndex(Type* indexType, ast::Node* accessNode);
 
   // printer.cpp
-  std::string typeToString(Type* t, ast::Node* enclosingDeclaration = nullptr);
   std::string typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags);
-  std::string signatureToString(Signature* s);
-  std::string symbolToString(ast::Symbol* symbol);
   std::string symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* enclosingDeclaration);
+  std::string getNameOfSymbolFromNameType(ast::Symbol* symbol);
   std::string valueToString(const evaluator::Value& value);
   std::vector<ast::Symbol*> getExpandedParameters(Signature* sig);
   std::vector<Type*> formatUnionTypes(std::span<Type* const> types, bool expandingEnum);
@@ -2741,12 +2785,14 @@ class Checker {
                                                      ast::DiagnosticsCollection& collection);
 
   // utilities.cpp (Checker member helpers)
+  bool isJSLiteralType(Type* t);
   bool isUncheckedJSSuggestion(ast::Node* node, ast::Symbol* suggestion, bool excludeClasses);
   ast::NodeFlags getCombinedNodeFlagsCached(ast::Node* node);
   ast::ModifierFlags getCombinedModifierFlagsCached(ast::Node* node);
   bool isInAmbientOrTypeNode(ast::Node* node);
   bool isVarConstLike(ast::Node* node);
   bool isConstantVariable(ast::Symbol* symbol);
+  bool isReadonlyAssignmentDeclaration(ast::Node* node);
   bool isReadonlySymbol(ast::Symbol* symbol);
   bool isAssignmentToReadonlyEntity(ast::Node* expr, ast::Symbol* symbol, AssignmentKind assignmentKind);
   bool isNullOrUndefined(ast::Node* node);
@@ -2950,8 +2996,10 @@ class Checker {
   core::LinkStore<ast::Node*, JsxElementLinks> jsxElementLinks_;
   core::LinkStore<ast::Symbol*, ContainingSymbolLinks> containingSymbolLinks_;
   core::LinkStore<ast::Node*, DeclarationLinks> declarationLinks_;
+  ankerl::unordered_dense::map<ast::Symbol*, std::pair<ThisAssignmentDeclarationKind, ast::Node*>> thisExpandos_;
   // The aliasing statements the type serialization checks found to paint late.
   std::vector<ast::Node*> serializationAliasesToMakeVisible_;
+  bool allowUniqueESSymbolType_ = false;
   size_t serializationLengthEstimate_ = 0;
   ankerl::unordered_dense::map<Type*, size_t> serializationCosts_;
   ankerl::unordered_dense::set<Type*> serializationActive_;
@@ -3006,6 +3054,8 @@ class Checker {
   ankerl::unordered_dense::map<std::string, Type*> globalTypeCache_;
   ankerl::unordered_dense::map<std::string, ast::Symbol*> globalTypeAliasCache_;
   ankerl::unordered_dense::map<ast::Node*, Type*> contextFreeTypes_;
+  // hasComputedElementAccessAssignment, per object literal.
+  ankerl::unordered_dense::map<ast::Node*, bool> computedElementAccessAssignments_;
   ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;
   ankerl::unordered_dense::map<PropertiesTypesKey, Type*, PropertiesTypesKeyHash> propertiesTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> indexedAccessTypes_;
