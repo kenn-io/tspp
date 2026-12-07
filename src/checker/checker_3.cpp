@@ -998,6 +998,14 @@ ast::Symbol* Checker::getSymbolOfDeclaration(ast::Node* node) {
   return nullptr;
 }
 
+ast::Symbol* Checker::getSymbolOfNode(ast::Node* node) {
+  ast::DeclarationBase* data = node->declarationData();
+  if (data != nullptr && data->symbol != nullptr) {
+    return getMergedSymbol(getLateBoundSymbol(data->symbol));
+  }
+  return nullptr;
+}
+
 ast::Symbol* Checker::getLateBoundSymbol(ast::Symbol* symbol) {
   if (!core::hasFlag(symbol->flags(), ast::SymbolFlags::ClassMember) ||
       symbol->name() != ast::internalSymbolNameComputed) {
@@ -1040,8 +1048,11 @@ ast::Symbol* Checker::resolveSymbolEx(ast::Symbol* symbol, bool dontResolveAlias
   return symbol;
 }
 
+ast::Symbol* Checker::getResolvedTarget(ast::Symbol* symbol) {
+  return getMergedSymbol(resolveSymbol(getMergedSymbol(symbol)));
+}
+
 ast::Symbol* Checker::getSymbolIfSameReference(ast::Symbol* s1, ast::Symbol* s2) {
-  auto getResolvedTarget = [this](ast::Symbol* s) { return getMergedSymbol(resolveSymbol(getMergedSymbol(s))); };
   if (getResolvedTarget(s1) == getResolvedTarget(s2)) {
     return s1;
   }
@@ -1859,7 +1870,56 @@ ast::Symbol* Checker::resolveExternalModule(ast::Node* location, std::string_vie
                  !core::hasFlag(location->flags, ast::NodeFlags::Ambient) &&
                  !tspath::isDeclarationFileName(moduleReference) && !ast::isLiteralImportTypeNode(location) &&
                  !ast::isPartOfTypeOnlyImportOrExportDeclaration(location)) {
-        recordNotPorted("resolveExternalModule:rewriteRelativeImportExtensions");
+        // tspp runs no content mappers: like tsgo without --runExternalCode, it drops them, so no extension
+        // rewrites apply and a relative specifier is rewritten exactly when it has a TypeScript extension.
+        tspath::CaseSensitivity caseSensitivity = program_.caseSensitivity();
+        bool shouldRewrite = tspath::pathIsRelative(moduleReference) &&
+                             !tspath::isDeclarationFileName(moduleReference) &&
+                             tspath::hasTSFileExtension(moduleReference);
+        bool resolvedUsingRewritableExtension = resolvedModule->resolvedUsingTsExtension;
+        if (!resolvedUsingRewritableExtension && shouldRewrite) {
+          std::string relativeToSourceFile(resolvedModule->resolvedFileName.asString());
+          if (tspath::RelativePath relativePath; caseSensitivity.relativePathFromFile(
+                  importingSourceFile->fileName(), resolvedModule->resolvedFileName, relativePath)) {
+            relativeToSourceFile = std::string(relativePath.asModuleSpecifier().asString());
+          }
+          error(
+              errorNode,
+              diagnostics::
+                  This_relative_import_path_is_unsafe_to_rewrite_because_it_looks_like_a_file_name_but_actually_resolves_to_0,
+              {relativeToSourceFile});
+        } else if (resolvedUsingRewritableExtension && !shouldRewrite &&
+                   program_.sourceFileMayBeEmitted(sourceFile, false)) {
+          std::string extension = tspath::getAnyExtensionFromPath(moduleReference, {}, tspath::caseSensitive);
+          error(
+              errorNode,
+              diagnostics::
+                  This_import_uses_a_0_extension_to_resolve_to_an_input_TypeScript_file_but_will_not_be_rewritten_during_emit_because_it_is_not_a_relative_path,
+              {extension});
+        } else if (resolvedUsingRewritableExtension && shouldRewrite) {
+          if (tsoptions::ParsedCommandLine* redirect = program_.getRedirectForResolution(sourceFile);
+              redirect != nullptr) {
+            tspath::RootedDirectoryPath ownRootDir = program_.commonSourceDirectory();
+            tspath::RootedDirectoryPath otherRootDir = redirect->commonSourceDirectory();
+            tspath::RelativePath rootDirPath;
+            bool rootsCompatible = caseSensitivity.relativePathFromDirectory(
+                ownRootDir, tspath::rootedFilePathFromPath(otherRootDir.asPath()), rootDirPath);
+            // The output directories default to the root directories.
+            tspath::RootedDirectoryPath ownOutDir =
+                compilerOptions_.outDir.empty() ? ownRootDir : compilerOptions_.outDir;
+            tspath::RootedDirectoryPath otherOutDir =
+                redirect->compilerOptions()->outDir.empty() ? otherRootDir : redirect->compilerOptions()->outDir;
+            tspath::RelativePath outDirPath;
+            bool outDirsCompatible = caseSensitivity.relativePathFromDirectory(
+                ownOutDir, tspath::rootedFilePathFromPath(otherOutDir.asPath()), outDirPath);
+            if (!rootsCompatible || !outDirsCompatible || rootDirPath != outDirPath) {
+              error(
+                  errorNode,
+                  diagnostics::
+                      This_import_path_is_unsafe_to_rewrite_because_it_resolves_to_another_project_and_the_relative_path_between_the_projects_output_files_is_not_the_same_as_the_relative_path_between_its_input_files);
+            }
+          }
+        }
       }
     }
 
@@ -2974,9 +3034,9 @@ Type* Checker::getTypeOfFuncClassEnumModuleWorker(ast::Symbol* symbol) {
   }
   Type* t = newObjectType(ObjectFlags::Anonymous, symbol);
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class)) {
-    if (getBaseTypeVariableOfClass(symbol) != nullptr) {
-      recordNotPorted("getTypeOfFuncClassEnumModule:baseTypeVariable");
-      return errorType_;
+    if (Type* baseTypeVariable = getBaseTypeVariableOfClass(symbol); baseTypeVariable != nullptr) {
+      std::array<Type*, 2> types = {t, baseTypeVariable};
+      return getIntersectionType(types);
     }
     return t;
   }
@@ -3064,8 +3124,8 @@ bool Checker::isConstructorType(Type* t) {
     return true;
   }
   if (core::hasFlag(t->flags, TypeFlags::TypeVariable)) {
-    recordNotPorted("getBaseConstraintOfType");
-    return false;
+    Type* constraint = getBaseConstraintOfType(t);
+    return constraint != nullptr && isMixinConstructorType(constraint);
   }
   return false;
 }
@@ -3135,9 +3195,12 @@ Type* Checker::getTypeOfVariableOrParameterOrPropertyWorker(ast::Symbol* symbol)
     return reportCircularityError(symbol);
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::ModuleExports)) {
-    popTypeResolution();
-    recordNotPorted("getTypeOfModuleExports");
-    return errorType_;
+    // Go returns here without popping the type resolution it pushed.
+    if (symbol->name() == "exports") {
+      return getTypeOfSymbol(
+          resolveExternalModuleSymbol(ast::nodeSymbol(symbol->valueDeclaration()), false /*dontResolveAlias*/));
+    }
+    return newAnonymousType(symbol, symbol->members(), {}, {}, {});
   }
   bool isContextSensitiveParam = false;
   {
@@ -3166,6 +3229,18 @@ Type* Checker::getTypeOfVariableOrParameterOrPropertyWorker(ast::Symbol* symbol)
       break;
     case ast::Kind::MethodDeclaration:
       result = checkObjectLiteralMethod(declaration, CheckMode::Normal);
+      break;
+    case ast::Kind::ExportAssignment:
+      if (declaration->type() != nullptr) {
+        result = getTypeFromTypeNode(declaration->type());
+      } else {
+        result = widenTypeForVariableLikeDeclaration(checkExpressionCached(declaration->expression()), declaration,
+                                                     false /*reportErrors*/);
+      }
+      break;
+    case ast::Kind::BinaryExpression:
+    case ast::Kind::CallExpression:
+      result = getWidenedTypeForAssignmentDeclaration(symbol);
       break;
     case ast::Kind::JsxAttribute:
       result = checkJsxAttribute(declaration, CheckMode::Normal);
@@ -3640,9 +3715,8 @@ Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool in
         return getReturnTypeOfSignature(getterSignature);
       }
     }
-    if (ast::isInJSFile(fn) && fn->functionLikeData() != nullptr && fn->functionLikeData()->fullSignature != nullptr) {
-      recordNotPorted("getParameterTypeOfFullSignature");
-      return errorType_;
+    if (Type* t = getParameterTypeOfFullSignature(fn, declaration); t != nullptr) {
+      return t;
     }
     // Use contextual parameter type if one is available
     Type* t = nullptr;
@@ -3662,8 +3736,38 @@ Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool in
   }
 
   if (noImplicitAny_ && ast::isPropertyDeclaration(declaration)) {
-    recordNotPorted("getFlowTypeInConstructor");
-    return errorType_;
+    // We have a property declaration with no type annotation or initializer, in noImplicitAny mode or a .js file.
+    // Use control flow analysis of this.xxx assignments in the constructor or static block to determine the type of
+    // the property.
+    if (!ast::hasStaticModifier(declaration)) {
+      ast::Node* constructor = ast::findConstructorDeclaration(declaration->parent);
+      Type* t = nullptr;
+      if (constructor != nullptr) {
+        t = getFlowTypeInConstructor(ast::nodeSymbol(declaration), constructor);
+      } else if (core::hasFlag(declaration->modifierFlags(), ast::ModifierFlags::Ambient)) {
+        t = getTypeOfPropertyInBaseClass(ast::nodeSymbol(declaration));
+      }
+      if (t == nullptr) {
+        return nullptr;
+      }
+      return addOptionalityEx(t, true /*isProperty*/, isOptional);
+    }
+    std::vector<ast::Node*> staticBlocks;
+    for (ast::Node* m : declaration->parent->members()) {
+      if (ast::isClassStaticBlockDeclaration(m)) {
+        staticBlocks.push_back(m);
+      }
+    }
+    Type* t = nullptr;
+    if (!staticBlocks.empty()) {
+      t = getFlowTypeInStaticBlocks(ast::nodeSymbol(declaration), staticBlocks);
+    } else if (core::hasFlag(declaration->modifierFlags(), ast::ModifierFlags::Ambient)) {
+      t = getTypeOfPropertyInBaseClass(ast::nodeSymbol(declaration));
+    }
+    if (t == nullptr) {
+      return nullptr;
+    }
+    return addOptionalityEx(t, true /*isProperty*/, isOptional);
   }
 
   if (ast::isJsxAttribute(declaration)) {
@@ -3776,8 +3880,13 @@ Type* Checker::padTupleType(Type* t, ast::Node* pattern) {
 Type* Checker::widenTypeInferredFromInitializer(ast::Node* declaration, Type* t) {
   Type* widened = getWidenedLiteralTypeForInitializer(declaration, t);
   if (ast::isInJSFile(declaration)) {
-    if (core::hasFlag(widened->flags, TypeFlags::Object)) {
-      recordNotPorted("widenTypeInferredFromInitializer:jsObject");
+    if (isEmptyLiteralType(widened)) {
+      reportImplicitAny(declaration, anyType_, WideningKind::Normal);
+      return anyType_;
+    }
+    if (isEmptyArrayLiteralType(widened)) {
+      reportImplicitAny(declaration, anyArrayType_, WideningKind::Normal);
+      return anyArrayType_;
     }
   }
   return widened;
@@ -4336,8 +4445,246 @@ Type* Checker::getTypeOfPrototypeProperty(ast::Symbol* prototype) {
   return classType;
 }
 
+// Whether the variable an object literal initializes is assigned through an element access with a computed key in
+// the same container.
+// Each object literal's container is scanned once; every expando member of the literal asks again.
+bool Checker::hasComputedElementAccessAssignment(ast::Node* objectLiteral) {
+  if (auto it = computedElementAccessAssignments_.find(objectLiteral); it != computedElementAccessAssignments_.end()) {
+    return it->second;
+  }
+  bool found = hasComputedElementAccessAssignmentWorker(objectLiteral);
+  computedElementAccessAssignments_.emplace(objectLiteral, found);
+  return found;
+}
+
+bool Checker::hasComputedElementAccessAssignmentWorker(ast::Node* objectLiteral) {
+  ast::Node* declaration = objectLiteral->parent;
+  if (!ast::isVariableDeclaration(declaration) || !ast::isIdentifier(declaration->name())) {
+    return false;
+  }
+  std::string_view name = declaration->name()->text();
+  ast::Node* container = ast::getEnclosingBlockScopeContainer(declaration);
+  bool found = false;
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
+    if (ast::isBinaryExpression(n) && n->asBinaryExpression()->operatorToken->kind == ast::Kind::EqualsToken) {
+      ast::Node* left = n->asBinaryExpression()->left;
+      if (ast::isElementAccessExpression(left) && ast::isIdentifier(left->expression()) &&
+          left->expression()->text() == name &&
+          !ast::isStringOrNumericLiteralLike(left->asElementAccessExpression()->argumentExpression)) {
+        found = true;
+        return true;
+      }
+    }
+    return n->forEachChild(visit);
+  };
+  if (container != nullptr) {
+    container->forEachChild(visit);
+  }
+  return found;
+}
+
+Type* Checker::getWidenedTypeForAssignmentDeclaration(ast::Symbol* symbol) {
+  // An expando member of a JavaScript object literal that is also assigned through computed element accesses
+  // reports implicit anys in an order tspp does not reproduce yet (jsElementAccessAssignmentChainCheckOrder).
+  if (ast::Symbol* parent = symbol->parent(); parent != nullptr && parent->valueDeclaration() != nullptr &&
+                                              ast::isObjectLiteralExpression(parent->valueDeclaration()) &&
+                                              hasComputedElementAccessAssignment(parent->valueDeclaration())) {
+    recordNotPorted("getWidenedTypeForAssignmentDeclaration:objectLiteralExpando");
+    return errorType_;
+  }
+  Type* t = nullptr;
+  auto [kind, location] = isConstructorDeclaredThisProperty(symbol);
+  switch (kind) {
+    case ThisAssignmentDeclarationKind::Typed:
+      TSPP_ASSERT(location != nullptr, "location should not be nil when this assignment has a type.");
+      t = getTypeFromTypeNode(location);
+      break;
+    case ThisAssignmentDeclarationKind::Constructor:
+      TSPP_ASSERT(location != nullptr, "constructor should not be nil when this assignment is in a constructor.");
+      t = getFlowTypeInConstructor(symbol, location);
+      break;
+    case ThisAssignmentDeclarationKind::Method:
+      t = getTypeOfPropertyInBaseClass(symbol);
+      break;
+    default:
+      break;
+  }
+  if (t == nullptr) {
+    std::vector<Type*> types;
+    std::span<ast::Node* const> declarations = symbol->declarations();
+    for (size_t i = 0; i < declarations.size(); ++i) {
+      ast::Node* declaration = declarations[i];
+      if (ast::isBinaryExpression(declaration) && declaration->asBinaryExpression()->type != nullptr) {
+        t = getTypeFromTypeNode(declaration->asBinaryExpression()->type);
+        break;
+      }
+      if (Type* assignedType = getAssignmentDeclarationInitializerType(declaration); assignedType != nullptr) {
+        // We ignore initial assignments of undefined to CommonJS exports when there are multiple assignment
+        // declarations
+        if (ast::getAssignmentDeclarationKind(declaration) != ast::JSDeclarationKind::ExportsProperty || i != 0 ||
+            declarations.size() == 1 || !core::hasFlag(assignedType->flags, TypeFlags::Undefined)) {
+          if (std::ranges::find(types, assignedType) == types.end()) {
+            types.push_back(assignedType);
+          }
+        }
+      }
+    }
+    if (kind == ThisAssignmentDeclarationKind::Method && !types.empty()) {
+      if (strictNullChecks_ && std::ranges::find(types, undefinedOrMissingType_) == types.end()) {
+        types.push_back(undefinedOrMissingType_);
+      }
+    }
+    if (t == nullptr) {
+      t = types.empty() ? anyType_ : getUnionType(types);
+    }
+  }
+  t = getWidenedType(t);
+  // report an all-nullable or empty union as an implicit any in JS files
+  if (symbol->valueDeclaration() != nullptr && ast::isInJSFile(symbol->valueDeclaration()) &&
+      filterType(t, [](Type* m) { return core::hasFlag(m->flags, ~TypeFlags::Nullable); }) == neverType_) {
+    reportImplicitAny(symbol->valueDeclaration(), anyType_, WideningKind::Normal);
+    return anyType_;
+  }
+  return t;
+}
+
+Type* Checker::getAssignmentDeclarationInitializerType(ast::Node* node) {
+  if (ast::isBinaryExpression(node)) {
+    Type* t = nullptr;
+    switch (ast::getAssignmentDeclarationKind(node)) {
+      case ast::JSDeclarationKind::ModuleExports:
+      case ast::JSDeclarationKind::ExportsProperty:
+        t = getRegularTypeOfLiteralType(checkExpressionCached(ast::getRightMostAssignedExpression(node)));
+        break;
+      case ast::JSDeclarationKind::ThisProperty:
+        if (containsSameNamedThisProperty(node->asBinaryExpression()->left, node->asBinaryExpression()->right)) {
+          return nullptr;
+        }
+        t = checkExpressionForMutableLocation(node->asBinaryExpression()->right, CheckMode::Normal);
+        break;
+      default:
+        t = checkExpressionForMutableLocation(node->asBinaryExpression()->right, CheckMode::Normal);
+        break;
+    }
+    if (isEmptyArrayLiteralType(t) && !hasParentWithTypeAnnotation(ast::nodeSymbol(node))) {
+      reportImplicitAny(node, anyArrayType_, WideningKind::Normal);
+      return anyArrayType_;
+    }
+    return t;
+  }
+  if (ast::isCallExpression(node)) {
+    return getTypeFromPropertyDescriptor(node->arguments()[2]);
+  }
+  return nullptr;
+}
+
+// Return true if the parent symbol of the given assignment declaration symbol has declaration with a type
+// annotation. For example, returns true for the symbol associated with `f.a` below:
+//
+//	const f: { (): void, a: string[] } = () => {};
+//	f.a = [];
+bool Checker::hasParentWithTypeAnnotation(ast::Symbol* symbol) {
+  if (symbol->parent() != nullptr && symbol->parent()->valueDeclaration() != nullptr &&
+      ast::isFunctionExpressionOrArrowFunction(symbol->parent()->valueDeclaration())) {
+    if (ast::Symbol* possiblyAnnotatedSymbol = getSymbolOfDeclaration(symbol->parent()->valueDeclaration()->parent);
+        possiblyAnnotatedSymbol != nullptr && possiblyAnnotatedSymbol->valueDeclaration() != nullptr) {
+      return possiblyAnnotatedSymbol->valueDeclaration()->type() != nullptr;
+    }
+  }
+  return false;
+}
+
+bool Checker::containsSameNamedThisProperty(ast::Node* thisProperty, ast::Node* expression) {
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* node) -> bool {
+    if (isMatchingReference(thisProperty, node)) {
+      return true;
+    }
+    if (ast::isFunctionLike(node)) {
+      return false;
+    }
+    return node->forEachChild(visit);
+  };
+  return visit(expression);
+}
+
+Type* Checker::getTypeFromPropertyDescriptor(ast::Node* node) {
+  Type* objectLiteralType = checkExpressionCached(node);
+  if (Type* valueType = getTypeOfPropertyOfType(objectLiteralType, "value"); valueType != nullptr) {
+    return valueType;
+  }
+  if (Type* getFunc = getTypeOfPropertyOfType(objectLiteralType, "get"); getFunc != nullptr) {
+    if (Signature* getSig = getSingleCallSignature(getFunc); getSig != nullptr) {
+      return getReturnTypeOfSignature(getSig);
+    }
+  }
+  if (Type* setFunc = getTypeOfPropertyOfType(objectLiteralType, "set"); setFunc != nullptr) {
+    if (Signature* setSig = getSingleCallSignature(setFunc); setSig != nullptr) {
+      return getTypeOfFirstParameterOfSignature(setSig);
+    }
+  }
+  return anyType_;
+}
+
+// A property is considered a constructor declared property when all declaration sites are this.xxx assignments,
+// when no declaration sites have JSDoc type annotations, and when at least one declaration site is in the body of
+// a class constructor.
+std::pair<ThisAssignmentDeclarationKind, ast::Node*> Checker::isConstructorDeclaredThisProperty(ast::Symbol* symbol) {
+  if (symbol->valueDeclaration() == nullptr || !ast::isBinaryExpression(symbol->valueDeclaration())) {
+    return {ThisAssignmentDeclarationKind::None, nullptr};
+  }
+  if (auto it = thisExpandos_.find(symbol); it != thisExpandos_.end()) {
+    return it->second;
+  }
+  bool allThis = true;
+  ast::Node* typeAnnotation = nullptr;
+  for (ast::Node* declaration : symbol->declarations()) {
+    if (!ast::isBinaryExpression(declaration)) {
+      allThis = false;
+      break;
+    }
+    ast::BinaryExpression* bin = declaration->asBinaryExpression();
+    if (ast::getAssignmentDeclarationKind(declaration) == ast::JSDeclarationKind::ThisProperty &&
+        (bin->left->kind != ast::Kind::ElementAccessExpression ||
+         ast::isStringOrNumericLiteralLike(bin->left->asElementAccessExpression()->argumentExpression))) {
+      if (bin->type != nullptr) {
+        typeAnnotation = bin->type;
+      }
+    } else {
+      allThis = false;
+      break;
+    }
+  }
+  ast::Node* location = nullptr;
+  ThisAssignmentDeclarationKind kind = ThisAssignmentDeclarationKind::None;
+  if (allThis) {
+    if (typeAnnotation != nullptr) {
+      location = typeAnnotation;
+      kind = ThisAssignmentDeclarationKind::Typed;
+    } else {
+      location = getDeclaringConstructor(symbol);
+      kind = location == nullptr ? ThisAssignmentDeclarationKind::Method : ThisAssignmentDeclarationKind::Constructor;
+    }
+  }
+  thisExpandos_[symbol] = {kind, location};
+  return {kind, location};
+}
+
+bool Checker::isGlobalSymbolConstructor(ast::Node* node) {
+  ast::Symbol* symbol = getSymbolOfDeclaration(node);
+  if (!globalESSymbolConstructorTypeSymbolResolved_) {
+    globalESSymbolConstructorTypeSymbolResolved_ = true;
+    globalESSymbolConstructorTypeSymbol_ = getGlobalSymbol("SymbolConstructor", ast::SymbolFlags::Type, nullptr);
+  }
+  return globalESSymbolConstructorTypeSymbol_ != nullptr && symbol == globalESSymbolConstructorTypeSymbol_;
+}
+
 Type* Checker::widenTypeForVariableLikeDeclaration(Type* t, ast::Node* declaration, bool reportErrors) {
   if (t != nullptr) {
+    // This special case is required for backwards compatibility with libraries that merge a `symbol` property into
+    // `SymbolConstructor`.
+    if (core::hasFlag(t->flags, TypeFlags::ESSymbol) && isGlobalSymbolConstructor(declaration->parent)) {
+      t = getESSymbolLikeTypeForNode(declaration);
+    }
     if (reportErrors) {
       reportErrorsFromWidening(declaration, t, WideningKind::Normal);
     }
@@ -5359,6 +5706,312 @@ IndexInfo* Checker::getApplicableIndexInfoForName(Type* t, std::string_view name
   return findApplicableIndexInfo(indexInfos, getStringLiteralType(name));
 }
 
+ast::Symbol* Checker::getSymbolAtLocation(ast::Node* node) {
+  // set ignoreErrors: true because any lookups invoked by the API shouldn't cause any new errors
+  return getSymbolAtLocation(ast::getReparsedNodeForNode(node), true /*ignoreErrors*/);
+}
+
+// Returns the symbol associated with a given AST node. Do *not* use this function in the checker itself! It should be
+// used only by the language service and external tools. The semantics of the function are deliberately "fuzzy" and
+// aim to just return *some* symbol for the node.
+ast::Symbol* Checker::getSymbolAtLocation(ast::Node* node, bool ignoreErrors) {
+  if (ast::isSourceFile(node)) {
+    if (ast::isExternalOrCommonJSModule(node->asSourceFile())) {
+      return getMergedSymbol(ast::nodeSymbol(node));
+    }
+    return nullptr;
+  }
+  ast::Node* parent = node->parent;
+  ast::Node* grandParent = parent->parent;
+  if (core::hasFlag(node->flags, ast::NodeFlags::InWithStatement)) {
+    // We cannot answer semantic questions within a with block, do not proceed any further
+    return nullptr;
+  }
+  if (ast::isDeclarationNameOrImportPropertyName(node)) {
+    // This is a declaration, call getSymbolOfNode
+    ast::Symbol* parentSymbol = getSymbolOfDeclaration(parent);
+    if (ast::isImportOrExportSpecifier(parent) && parent->propertyName() == node) {
+      return getImmediateAliasedSymbol(parentSymbol);
+    }
+    return parentSymbol;
+  }
+  if (ast::isLiteralComputedPropertyDeclarationName(node)) {
+    return getSymbolOfDeclaration(grandParent);
+  }
+  if (ast::isIdentifier(node)) {
+    if (isInRightSideOfImportOrExportAssignment(node)) {
+      return getSymbolOfNameOrPropertyAccessExpression(node);
+    }
+    if (ast::isBindingElement(parent) && ast::isObjectBindingPattern(grandParent) && node == parent->propertyName()) {
+      Type* typeOfPattern = getTypeOfNode(grandParent);
+      if (ast::Symbol* propertyDeclaration = getPropertyOfType(typeOfPattern, node->text());
+          propertyDeclaration != nullptr) {
+        return propertyDeclaration;
+      }
+    } else if (ast::isMetaProperty(parent) && parent->name() == node) {
+      auto* metaProp = parent->asMetaProperty();
+      if (metaProp->keywordToken == ast::Kind::NewKeyword && node->text() == "target") {
+        // `target` in `new.target`
+        return checkNewTargetMetaProperty(parent)->symbol;
+      }
+      if (metaProp->keywordToken == ast::Kind::ImportKeyword && node->text() == "meta") {
+        recordNotPorted("getSymbolAtLocation:importMeta");
+        return nullptr;
+      }
+      // no other meta properties are valid syntax, thus no others should have symbols
+      return nullptr;
+    } else if (ast::isJSDocParameterTag(parent) && parent->name() == node) {
+      recordNotPorted("getSymbolAtLocation:jsdocParameterTag");
+      return nullptr;
+    }
+  }
+  switch (node->kind) {
+    case ast::Kind::Identifier:
+    case ast::Kind::PrivateIdentifier:
+    case ast::Kind::PropertyAccessExpression:
+    case ast::Kind::QualifiedName:
+      if (!ast::isThisInTypeQuery(node)) {
+        return getSymbolOfNameOrPropertyAccessExpression(node);
+      }
+      [[fallthrough]];
+    case ast::Kind::ThisKeyword: {
+      ast::Node* container =
+          ast::getThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
+      if (ast::isFunctionLike(container)) {
+        Signature* sig = getSignatureFromDeclaration(container);
+        if (sig->thisParameter() != nullptr) {
+          return sig->thisParameter();
+        }
+      }
+      if (ast::isInExpressionContext(node)) {
+        return checkExpression(node)->symbol;
+      }
+      [[fallthrough]];
+    }
+    case ast::Kind::ThisType:
+      return getTypeFromThisTypeNode(node)->symbol;
+    case ast::Kind::SuperKeyword:
+      return checkExpression(node)->symbol;
+    case ast::Kind::ConstructorKeyword:
+      // constructor keyword for an overload, should take us to the definition if it exist
+      if (parent != nullptr && parent->kind == ast::Kind::Constructor) {
+        return ast::nodeSymbol(parent->parent);
+      }
+      return nullptr;
+    case ast::Kind::StringLiteral:
+    case ast::Kind::NoSubstitutionTemplateLiteral:
+      // 1). import x = require("./mo/*gotToDefinitionHere*/d")
+      // 2). External module name in an import declaration
+      // 3). Require in Javascript
+      // 4). type A = import("./f/*gotToDefinitionHere*/oo")
+      if ((ast::isExternalModuleImportEqualsDeclaration(grandParent) &&
+           ast::getExternalModuleImportEqualsDeclarationExpression(grandParent) == node) ||
+          ((parent->kind == ast::Kind::ImportDeclaration || parent->kind == ast::Kind::JSImportDeclaration ||
+            parent->kind == ast::Kind::ExportDeclaration) &&
+           ast::getExternalModuleName(parent) == node) ||
+          ast::isVariableDeclarationInitializedToRequire(grandParent) || ast::isImportCall(parent) ||
+          (ast::isLiteralTypeNode(parent) && ast::isLiteralImportTypeNode(grandParent) &&
+           grandParent->asImportTypeNode()->argument == parent)) {
+        return resolveExternalModuleName(node, node, ignoreErrors, getImportAttributesTypeForModuleSpecifier(node));
+      }
+      if (ast::isCallExpression(parent) && ast::isBindableObjectDefinePropertyCall(parent) &&
+          parent->arguments()[1] == node) {
+        return getSymbolOfDeclaration(parent);
+      }
+      [[fallthrough]];
+    case ast::Kind::NumericLiteral: {
+      // index access
+      Type* objectType = nullptr;
+      if (ast::isElementAccessExpression(parent)) {
+        if (parent->asElementAccessExpression()->argumentExpression == node) {
+          objectType = getTypeOfExpression(parent->expression());
+        }
+      } else if (ast::isLiteralTypeNode(parent) && ast::isIndexedAccessTypeNode(grandParent)) {
+        objectType = getTypeFromTypeNode(grandParent->asIndexedAccessTypeNode()->objectType);
+      }
+      if (objectType != nullptr) {
+        return getPropertyOfType(objectType, node->text());
+      }
+      return nullptr;
+    }
+    case ast::Kind::DefaultKeyword:
+    case ast::Kind::FunctionKeyword:
+    case ast::Kind::EqualsGreaterThanToken:
+    case ast::Kind::ClassKeyword:
+      return getSymbolOfNode(node->parent);
+    case ast::Kind::ImportType:
+      if (ast::isLiteralImportTypeNode(node)) {
+        return getSymbolAtLocation(node->asImportTypeNode()->argument->asLiteralTypeNode()->literal, ignoreErrors);
+      }
+      return nullptr;
+    case ast::Kind::ExportKeyword:
+      if (ast::isExportAssignment(parent)) {
+        TSPP_ASSERT(ast::nodeSymbol(parent) != nullptr, "Symbol should be defined");
+        return ast::nodeSymbol(parent);
+      }
+      return nullptr;
+    case ast::Kind::ImportKeyword:
+      if (ast::isImportPhaseMetaProperty(node->parent)) {
+        return nullptr;
+      }
+      [[fallthrough]];
+    case ast::Kind::NewKeyword:
+      if (ast::isMetaProperty(parent)) {
+        return checkMetaPropertyKeyword(parent)->symbol;
+      }
+      return nullptr;
+    case ast::Kind::InstanceOfKeyword:
+      if (ast::isBinaryExpression(parent)) {
+        Type* t = getTypeOfExpression(parent->asBinaryExpression()->right);
+        Type* hasInstanceMethodType = getSymbolHasInstanceMethodOfObjectType(t);
+        if (hasInstanceMethodType != nullptr && hasInstanceMethodType->symbol != nullptr) {
+          return hasInstanceMethodType->symbol;
+        }
+        return t->symbol;
+      }
+      return nullptr;
+    case ast::Kind::MetaProperty:
+      return checkExpression(node)->symbol;
+    case ast::Kind::JsxNamespacedName:
+      if (ast::isJsxTagName(node) && isJsxIntrinsicTagName(node)) {
+        ast::Symbol* symbol = getIntrinsicTagSymbol(node->parent);
+        return symbol == unknownSymbol_ ? nullptr : symbol;
+      }
+      [[fallthrough]];
+    default:
+      return nullptr;
+  }
+}
+
+ast::Symbol* Checker::getSymbolOfNameOrPropertyAccessExpression(ast::Node* name) {
+  if (ast::isDeclarationName(name)) {
+    return getSymbolOfNode(name->parent);
+  }
+  if (name->parent->kind == ast::Kind::ExportAssignment && ast::isEntityNameExpression(name)) {
+    // Even an entity name expression that doesn't resolve as an entityname may still typecheck as a property access
+    // expression
+    ast::Symbol* success = resolveEntityName(
+        name, ast::SymbolFlags::Value | ast::SymbolFlags::Type | ast::SymbolFlags::Namespace | ast::SymbolFlags::Alias,
+        true /*ignoreErrors*/, false /*dontResolveAlias*/, nullptr /*location*/);
+    if (success != nullptr && success != unknownSymbol_) {
+      return success;
+    }
+  } else if (ast::isEntityName(name) && isInRightSideOfImportOrExportAssignment(name)) {
+    // Since we already checked for ExportAssignment, this really could only be an Import
+    TSPP_ASSERT(ast::findAncestor(name, [](ast::Node* n) { return ast::isImportEqualsDeclaration(n); }) != nullptr,
+                "ImportEqualsDeclaration should be defined");
+    return getSymbolOfPartOfRightHandSideOfImportEquals(name);
+  }
+  if (ast::isEntityName(name)) {
+    if (ast::Node* possibleImportNode = isImportTypeQualifierPart(name); possibleImportNode != nullptr) {
+      getTypeFromTypeNode(possibleImportNode);
+      ast::Symbol* sym = getResolvedSymbolOrNil(name);
+      return sym == unknownSymbol_ ? nullptr : sym;
+    }
+  }
+  while (ast::isRightSideOfQualifiedNameOrPropertyAccess(name)) {
+    name = name->parent;
+  }
+  if (isInNameOfExpressionWithTypeArgumentsOrHeritageTypeReference(name)) {
+    ast::SymbolFlags meaning = ast::SymbolFlags::None;
+    if (name->parent->kind == ast::Kind::ExpressionWithTypeArguments ||
+        name->parent->kind == ast::Kind::TypeReference) {
+      // A heritage element name may appear in type space, value space, or both; ensure the meaning matches its
+      // context.
+      meaning = ast::isPartOfTypeNode(name) ? ast::SymbolFlags::Type : ast::SymbolFlags::Value;
+      // In a class 'extends' clause we are also looking for a value.
+      if (ast::isExpressionWithTypeArgumentsInClassExtendsClause(name->parent)) {
+        meaning = meaning | ast::SymbolFlags::Value;
+      }
+    } else {
+      meaning = ast::SymbolFlags::Namespace;
+    }
+    meaning = meaning | ast::SymbolFlags::Alias;
+    ast::Symbol* entityNameSymbol = nullptr;
+    if (ast::isEntityNameExpression(name)) {
+      entityNameSymbol =
+          resolveEntityName(name, meaning, true /*ignoreErrors*/, false /*dontResolveAlias*/, nullptr /*location*/);
+    }
+    if (entityNameSymbol != nullptr) {
+      return entityNameSymbol;
+    }
+  }
+  if (ast::isExpressionNode(name)) {
+    if (ast::nodeIsMissing(name)) {
+      // Missing entity name.
+      return nullptr;
+    }
+    bool isJSDoc = ast::isJSDocNameReferenceContext(name);
+    if (ast::isIdentifier(name)) {
+      if (ast::isJsxTagName(name) && isJsxIntrinsicTagName(name)) {
+        ast::Symbol* symbol = getIntrinsicTagSymbol(name->parent);
+        return symbol == unknownSymbol_ ? nullptr : symbol;
+      }
+      ast::SymbolFlags meaning = isJSDoc
+                                     ? ast::SymbolFlags::Value | ast::SymbolFlags::Type | ast::SymbolFlags::Namespace
+                                     : ast::SymbolFlags::Value;
+      ast::Node* location = isJSDoc ? ast::getHostSignatureFromJSDoc(name) : nullptr;
+      ast::Symbol* result =
+          resolveEntityName(name, meaning, true /*ignoreErrors*/, true /*dontResolveAlias*/, location);
+      if (result == nullptr && isJSDoc) {
+        if (ast::Node* container = ast::findAncestor(
+                name, [](ast::Node* n) { return ast::isClassLike(n) || ast::isInterfaceDeclaration(n); });
+            container != nullptr) {
+          ast::Symbol* symbol = getSymbolOfDeclaration(container);
+          // Handle unqualified references to class static members and class or interface instance members
+          result = getMergedSymbol(getSymbol(getExportsOfSymbol(symbol), name->text(), meaning));
+          if (result == nullptr) {
+            result = getPropertyOfType(getDeclaredTypeOfSymbol(symbol), name->text());
+          }
+        }
+      }
+      return result;
+    }
+    if (ast::isPrivateIdentifier(name)) {
+      return getSymbolForPrivateIdentifierExpression(name);
+    }
+    if (ast::isPropertyAccessExpression(name) || ast::isQualifiedName(name)) {
+      SymbolNodeLinks* links = symbolNodeLinks_.get(name);
+      if (links->resolvedSymbol != nullptr) {
+        return links->resolvedSymbol;
+      }
+      if (ast::isPropertyAccessExpression(name)) {
+        checkPropertyAccessExpression(name, CheckMode::Normal, false /*writeOnly*/);
+        links = symbolNodeLinks_.get(name);
+        if (links->resolvedSymbol == nullptr && !ast::isPrivateIdentifier(name->name())) {
+          ast::Symbol* indexSymbol = getApplicableIndexSymbol(checkExpressionCached(name->expression()),
+                                                              getLiteralTypeFromPropertyName(name->name()));
+          symbolNodeLinks_.get(name)->resolvedSymbol = indexSymbol;
+        }
+      } else {
+        checkQualifiedName(name, CheckMode::Normal);
+      }
+      links = symbolNodeLinks_.get(name);
+      if (links->resolvedSymbol == nullptr && isJSDoc && ast::isQualifiedName(name)) {
+        return resolveJSDocMemberName(name);
+      }
+      return links->resolvedSymbol;
+    }
+  } else if (ast::isEntityName(name) && isTypeReferenceIdentifier(name)) {
+    ast::SymbolFlags meaning =
+        name->parent->kind == ast::Kind::TypeReference ? ast::SymbolFlags::Type : ast::SymbolFlags::Namespace;
+    ast::Symbol* symbol =
+        resolveEntityName(name, meaning, true /*ignoreErrors*/, true /*dontResolveAlias*/, nullptr /*location*/);
+    if (symbol != nullptr && symbol != unknownSymbol_) {
+      return symbol;
+    }
+    if (ast::isNameOfHeritageClauseTypeReference(name)) {
+      return nullptr;
+    }
+    return getUnresolvedSymbolForEntityName(name);
+  }
+  if (name->parent->kind == ast::Kind::TypePredicate) {
+    return resolveEntityName(name, ast::SymbolFlags::FunctionScopedVariable, true /*ignoreErrors*/,
+                             false /*dontResolveAlias*/, nullptr /*location*/);
+  }
+  return nullptr;
+}
+
 Type* Checker::getTypeOfNode(ast::Node* node) {
   if (ast::isSourceFile(node) && !ast::isExternalOrCommonJSModule(node->asSourceFile())) {
     return errorType_;
@@ -5367,21 +6020,76 @@ Type* Checker::getTypeOfNode(ast::Node* node) {
     // We cannot answer semantic questions within a with block, do not proceed any further
     return errorType_;
   }
-  // A class declaration is not a heritage clause element, a type node, or an expression, so Go reaches its
-  // isTypeDeclaration branch; the other node kinds are not ported.
-  if (ast::isClassDeclaration(node)) {
+  bool isImplements = false;
+  ast::Node* classDecl = ast::tryGetClassImplementingOrExtendingHeritageClauseElement(node, isImplements);
+  Type* classType =
+      classDecl != nullptr ? getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(classDecl)) : nullptr;
+  if (ast::isPartOfTypeNode(node)) {
+    Type* typeFromTypeNode = getTypeFromTypeNode(node);
+    if (classType != nullptr) {
+      return getTypeWithThisArgument(typeFromTypeNode, classType->asInterfaceType()->thisType,
+                                     false /*needApparentType*/);
+    }
+    return typeFromTypeNode;
+  }
+  if (ast::isExpressionNode(node)) {
+    return getRegularTypeOfExpression(node);
+  }
+  if (classType != nullptr && !isImplements) {
+    // A SyntaxKind.ExpressionWithTypeArguments is considered a type node, except when it occurs in the extends clause
+    // of a class. We handle that case here.
+    std::span<Type* const> baseTypes = getBaseTypes(classType);
+    if (!baseTypes.empty()) {
+      return getTypeWithThisArgument(baseTypes[0], classType->asInterfaceType()->thisType, false /*needApparentType*/);
+    }
+    return errorType_;
+  }
+  if (ast::isTypeDeclaration(node)) {
     // In this case, we call getSymbolOfDeclaration instead of getSymbolAtLocation because it is a declaration
     return getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node));
   }
-  // Class members (the declarations decorators reach) take Go's isDeclaration branch.
-  if (ast::isPropertyDeclaration(node) || ast::isMethodDeclaration(node) || ast::isAccessor(node)) {
-    // In this case, we call getSymbolOfDeclaration instead of getSymbolAtLocation because it is a declaration
+  if (ast::isTypeDeclarationName(node)) {
+    if (ast::Symbol* symbol = getSymbolAtLocation(node, false /*ignoreErrors*/); symbol != nullptr) {
+      return getDeclaredTypeOfSymbol(symbol);
+    }
+    return errorType_;
+  }
+  if (ast::isBindingElement(node)) {
+    Type* t = getTypeForVariableLikeDeclaration(node, true /*includeOptionality*/, CheckMode::Normal);
+    return t != nullptr ? t : errorType_;
+  }
+  if (ast::isDeclaration(node)) {
+    // In this case, we call getSymbolOfDeclaration instead of getSymbolLAtocation because it is a declaration
     if (ast::Symbol* symbol = getSymbolOfDeclaration(node); symbol != nullptr) {
       return getTypeOfSymbol(symbol);
     }
     return errorType_;
   }
-  recordNotPorted("getTypeOfNode");
+  if (ast::isDeclarationNameOrImportPropertyName(node)) {
+    if (ast::Symbol* symbol = getSymbolAtLocation(node, false /*ignoreErrors*/); symbol != nullptr) {
+      return getTypeOfSymbol(symbol);
+    }
+    return errorType_;
+  }
+  if (ast::isBindingPattern(node)) {
+    Type* t = getTypeForVariableLikeDeclaration(node->parent, true /*includeOptionality*/, CheckMode::Normal);
+    return t != nullptr ? t : errorType_;
+  }
+  if (isInRightSideOfImportOrExportAssignment(node)) {
+    if (ast::Symbol* symbol = getSymbolAtLocation(node, false /*ignoreErrors*/); symbol != nullptr) {
+      Type* declaredType = getDeclaredTypeOfSymbol(symbol);
+      if (!isErrorType(declaredType)) {
+        return declaredType;
+      }
+      return getTypeOfSymbol(symbol);
+    }
+  }
+  if (ast::isMetaProperty(node->parent) && node->parent->asMetaProperty()->keywordToken == node->kind) {
+    return checkMetaPropertyKeyword(node->parent);
+  }
+  if (ast::isImportAttributes(node)) {
+    return checkImportAttributesExpression(node);
+  }
   return errorType_;
 }
 
@@ -5461,6 +6169,15 @@ ast::Symbol* Checker::getApplicableIndexSymbol(Type* t, Type* keyType) {
   }
   return info->indexSymbol;
 }
+
+Type* Checker::getRegularTypeOfExpression(ast::Node* expr) {
+  if (ast::isRightSideOfQualifiedNameOrPropertyAccess(expr)) {
+    expr = expr->parent;
+  }
+  return getRegularTypeOfLiteralType(getTypeOfExpression(expr));
+}
+
+Type* Checker::getTypeAtLocation(ast::Node* node) { return getTypeOfNode(ast::getReparsedNodeForNode(node)); }
 
 bool Checker::containsArgumentsReference(ast::Node* node) {
   if (node->body() == nullptr) {
@@ -6769,6 +7486,9 @@ Signature* Checker::getSignatureFromDeclaration(ast::Node* declaration) {
 }
 
 std::vector<Type*> Checker::getTypeParametersFromDeclaration(ast::Node* declaration) {
+  if (Signature* sig = getSignatureOfFullSignatureType(declaration); sig != nullptr) {
+    return std::vector<Type*>(sig->typeParameters().begin(), sig->typeParameters().end());
+  }
   std::vector<Type*> result;
   for (ast::Node* node : declaration->typeParameters()) {
     Type* tp = getDeclaredTypeOfTypeParameter(node->declarationData()->symbol);
@@ -6879,11 +7599,7 @@ Type* Checker::getReturnTypeFromAnnotation(ast::Node* declaration) {
     return getAnnotatedAccessorType(
         ast::getDeclarationOfKind(getSymbolOfDeclaration(declaration), ast::Kind::SetAccessor));
   }
-  if (ast::isInJSFile(declaration) && declaration->functionLikeData() != nullptr &&
-      declaration->functionLikeData()->fullSignature != nullptr) {
-    recordNotPorted("getReturnTypeOfFullSignature");
-  }
-  return nullptr;
+  return getReturnTypeOfFullSignature(declaration);
 }
 
 Signature* Checker::getSignatureOfFullSignatureType(ast::Node* node) {
@@ -6891,7 +7607,26 @@ Signature* Checker::getSignatureOfFullSignatureType(ast::Node* node) {
       (ast::isFunctionDeclaration(node) || ast::isMethodDeclaration(node) ||
        ast::isFunctionExpressionOrArrowFunction(node)) &&
       node->functionLikeData()->fullSignature != nullptr) {
-    recordNotPorted("getSignatureOfFullSignatureType");
+    return getSingleCallSignature(getTypeFromTypeNode(node->functionLikeData()->fullSignature));
+  }
+  return nullptr;
+}
+
+Type* Checker::getParameterTypeOfFullSignature(ast::Node* node, ast::Node* parameter) {
+  if (Signature* signature = getSignatureOfFullSignatureType(node); signature != nullptr) {
+    auto params = node->parameters();
+    auto pos = static_cast<int32_t>(std::ranges::find(params, parameter) - params.begin());
+    if (parameter->asParameterDeclaration()->dotDotDotToken != nullptr) {
+      return getRestTypeAtPosition(signature, pos, false /*readonly*/);
+    }
+    return getTypeAtPosition(signature, pos);
+  }
+  return nullptr;
+}
+
+Type* Checker::getReturnTypeOfFullSignature(ast::Node* node) {
+  if (Signature* signature = getSignatureOfFullSignatureType(node); signature != nullptr) {
+    return getReturnTypeOfSignature(signature);
   }
   return nullptr;
 }
@@ -8610,8 +9345,7 @@ Type* Checker::getIndexType(Type* t) { return getIndexTypeEx(t, IndexFlags::None
 Type* Checker::getIndexTypeEx(Type* t, IndexFlags indexFlags) {
   t = getReducedType(t);
   if (isNoInferType(t)) {
-    recordNotPorted("getIndexType:noInfer");
-    return errorType_;
+    return getNoInferType(getIndexTypeEx(t->asSubstitutionType()->baseType, indexFlags));
   }
   if (shouldDeferIndexType(t, indexFlags)) {
     return getIndexTypeForGenericType(t, indexFlags);

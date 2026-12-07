@@ -1062,6 +1062,28 @@ IndexInfo* findIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType) 
   return nullptr;
 }
 
+bool Checker::isJSLiteralType(Type* t) {
+  if (noImplicitAny_) {
+    return false;
+    // Flag is meaningless under `noImplicitAny` mode
+  }
+  if (core::hasFlag(t->objectFlags, ObjectFlags::JSLiteral)) {
+    return true;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    return std::ranges::all_of(t->types(), [this](Type* u) { return isJSLiteralType(u); });
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    return std::ranges::any_of(t->types(), [this](Type* u) { return isJSLiteralType(u); });
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
+    std::vector<BaseConstraintFrame> stack;
+    Type* constraint = getResolvedBaseConstraint(t, stack);
+    return constraint != t && isJSLiteralType(constraint);
+  }
+  return false;
+}
+
 bool Checker::isUncheckedJSSuggestion(ast::Node* node, ast::Symbol* suggestion, bool excludeClasses) {
   ast::SourceFile* file = node != nullptr ? ast::getSourceFileOfNode(node) : nullptr;
   if (file != nullptr) {
@@ -1126,6 +1148,28 @@ bool Checker::isConstantVariable(ast::Symbol* symbol) {
          core::hasFlag(declFlags, ast::NodeFlags::Constant);
 }
 
+// An Object.defineProperty declaration is readonly when its descriptor has a value and no `writable: true`, or
+// neither a value nor a setter.
+bool Checker::isReadonlyAssignmentDeclaration(ast::Node* node) {
+  if (!ast::isCallExpression(node)) {
+    return false;
+  }
+  Type* propertyDescriptorType = checkExpressionCached(node->arguments()[2]);
+  if (Type* valueType = getTypeOfPropertyOfType(propertyDescriptorType, "value"); valueType != nullptr) {
+    if (ast::Symbol* writableProp = getPropertyOfType(propertyDescriptorType, "writable"); writableProp != nullptr) {
+      Type* writableType = nullptr;
+      if (writableProp->valueDeclaration() != nullptr && ast::isPropertyAssignment(writableProp->valueDeclaration())) {
+        writableType = checkExpression(writableProp->valueDeclaration()->initializer());
+      } else {
+        writableType = getTypeOfSymbol(writableProp);
+      }
+      return core::hasFlag(writableType->flags, TypeFlags::BooleanLiteral) && !getBooleanLiteralValue(writableType);
+    }
+    return true;
+  }
+  return getTypeOfPropertyOfType(propertyDescriptorType, "set") == nullptr;
+}
+
 bool Checker::isReadonlySymbol(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Readonly)) {
     return true;
@@ -1149,13 +1193,8 @@ bool Checker::isReadonlySymbol(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::EnumMember)) {
     return true;
   }
-  for (ast::Node* decl : symbol->declarations()) {
-    if (ast::isCallExpression(decl)) {
-      recordNotPorted("isReadonlyAssignmentDeclaration");
-      return false;
-    }
-  }
-  return false;
+  return std::ranges::any_of(symbol->declarations(),
+                             [this](ast::Node* decl) { return isReadonlyAssignmentDeclaration(decl); });
 }
 
 bool Checker::isAssignmentToReadonlyEntity(ast::Node* expr, ast::Symbol* symbol, AssignmentKind assignmentKind) {
@@ -1338,9 +1377,63 @@ bool isInRightSideOfImportOrExportAssignment(ast::Node* node) {
          (node->parent->kind == ast::Kind::ExportAssignment && node->parent->expression() == node);
 }
 
+ast::Node* isImportTypeQualifierPart(ast::Node* node) {
+  ast::Node* parent = node->parent;
+  while (ast::isQualifiedName(parent)) {
+    node = parent;
+    parent = parent->parent;
+  }
+  if (parent != nullptr && parent->kind == ast::Kind::ImportType && parent->asImportTypeNode()->qualifier == node) {
+    return parent;
+  }
+  return nullptr;
+}
+
+bool isInNameOfExpressionWithTypeArgumentsOrHeritageTypeReference(ast::Node* node) {
+  while (node->parent->kind == ast::Kind::PropertyAccessExpression || node->parent->kind == ast::Kind::QualifiedName) {
+    node = node->parent;
+  }
+  return node->parent->kind == ast::Kind::ExpressionWithTypeArguments || ast::isNameOfHeritageClauseTypeReference(node);
+}
+
 bool isJsxIntrinsicTagName(ast::Node* tagName) {
   return (ast::isIdentifier(tagName) && scanner::isIntrinsicJsxName(tagName->text())) ||
          ast::isJsxNamespacedName(tagName);
+}
+
+ast::Node* getAnyImportSyntax(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ImportEqualsDeclaration:
+      return node;
+    case ast::Kind::ImportClause:
+      return node->parent;
+    case ast::Kind::NamespaceImport:
+      return node->parent->parent;
+    case ast::Kind::ImportSpecifier:
+      return node->parent->parent->parent;
+    default:
+      return nullptr;
+  }
+}
+
+// Go ast.IsLateVisibilityPaintedStatement.
+bool isLateVisibilityPaintedStatement(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ImportDeclaration:
+    case ast::Kind::JSImportDeclaration:
+    case ast::Kind::ImportEqualsDeclaration:
+    case ast::Kind::VariableStatement:
+    case ast::Kind::ClassDeclaration:
+    case ast::Kind::FunctionDeclaration:
+    case ast::Kind::ModuleDeclaration:
+    case ast::Kind::TypeAliasDeclaration:
+    case ast::Kind::JSTypeAliasDeclaration:
+    case ast::Kind::InterfaceDeclaration:
+    case ast::Kind::EnumDeclaration:
+      return true;
+    default:
+      return false;
+  }
 }
 
 bool nodeStartsNewLexicalEnvironment(ast::Node* node) {

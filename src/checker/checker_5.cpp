@@ -1142,6 +1142,78 @@ bool isSimpleIdentifierTypeReference(ast::Node* node) {
          node->asTypeReferenceNode()->typeArguments == nullptr;
 }
 
+bool isHeritageTypeReference(ast::Node* node) {
+  return ast::isHeritageClause(node->parent) || ast::isJSDocAugmentsTag(node->parent) ||
+         ast::isJSDocImplementsTag(node->parent);
+}
+
+Type* Checker::getIntendedTypeFromJSDocTypeReference(ast::Node* node) {
+  if (core::hasFlag(node->flags, ast::NodeFlags::JSDoc) && ast::isTypeReferenceNode(node) &&
+      !isHeritageTypeReference(node)) {
+    ast::Node* typeName = node->asTypeReferenceNode()->typeName;
+    if (ast::isIdentifier(typeName)) {
+      std::span<ast::Node* const> typeArgs = node->typeArguments();
+      std::string_view text = typeName->text();
+      if (text == "String") {
+        checkNoTypeArguments(node, nullptr);
+        return stringType_;
+      }
+      if (text == "Number") {
+        checkNoTypeArguments(node, nullptr);
+        return numberType_;
+      }
+      if (text == "BigInt") {
+        checkNoTypeArguments(node, nullptr);
+        return bigintType_;
+      }
+      if (text == "Boolean") {
+        checkNoTypeArguments(node, nullptr);
+        return booleanType_;
+      }
+      if (text == "Void") {
+        checkNoTypeArguments(node, nullptr);
+        return voidType_;
+      }
+      if (text == "Undefined") {
+        checkNoTypeArguments(node, nullptr);
+        return undefinedType_;
+      }
+      if (text == "Null") {
+        checkNoTypeArguments(node, nullptr);
+        return nullType_;
+      }
+      if (text == "Function" || text == "function") {
+        checkNoTypeArguments(node, nullptr);
+        return globalFunctionType_;
+      }
+      if (text == "array") {
+        if (typeArgs.empty() && !noImplicitAny_) {
+          return anyArrayType_;
+        }
+      } else if (text == "promise") {
+        if (typeArgs.empty() && !noImplicitAny_) {
+          return createPromiseType(anyType_);
+        }
+      } else if (text == "Object") {
+        if (typeArgs.size() == 2) {
+          if (ast::Symbol* recordSymbol = getGlobalRecordSymbol(); recordSymbol != nullptr) {
+            if (Type* indexType = getTypeFromTypeNode(typeArgs[0]); isValidIndexKeyType(indexType)) {
+              std::array<Type*, 2> args = {indexType, getTypeFromTypeNode(typeArgs[1])};
+              return getTypeAliasInstantiation(recordSymbol, args, nullptr);
+            }
+          }
+          return anyType_;
+        }
+        if (!noImplicitAny_) {
+          checkNoTypeArguments(node, nullptr);
+          return anyType_;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
 Type* Checker::createDeferredTypeReference(Type* target, ast::Node* node, TypeMapper* mapper, TypeAlias* alias) {
   if (alias == nullptr) {
     alias = getAliasForTypeNode(node);

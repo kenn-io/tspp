@@ -219,9 +219,9 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
             (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
 
   // A file containing an unported construct records it so the conformance runner never treats it as passing.
-  TestConfiguration jsCfg = {{"allowJs", "true"}, {"checkJs", "true"}};
-  auto unported = compileFiles({{"/.src/v.js", "class C {\n  constructor() {\n    this.x = 1;\n  }\n}\n"}}, {}, &jsCfg,
-                               nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  TestConfiguration jsCfg = {{"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto unported = compileFiles({{"/.src/v.js", "let k = \"a\";\nconst o = {};\no[k] = 1;\no.x = 1;\no.x;\n"}}, {},
+                               &jsCfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
   EXPECT_FALSE(unported->unported.empty());
 }
@@ -2404,6 +2404,1239 @@ TEST(Checker, JSDocLinksMarkImportsAsUsed) {
   ASSERT_EQ(result->error, "");
   EXPECT_EQ(result->unported, std::vector<std::string>{});
   EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
+}
+
+TEST(Checker, WidensSymbolPropertiesOfGlobalSymbolConstructor) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es6"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface SymbolConstructor {\n"
+                               "    readonly observer: symbol;\n"
+                               "}\n"
+                               "interface SymbolConstructor {\n"
+                               "    readonly observer: unique symbol;\n"
+                               "}\n"
+                               "const obj = {\n"
+                               "    [Symbol.observer]: 0\n"
+                               "};\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, ReportsDeclarationEmitPrivateNameErrors) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/c.ts",
+                               "{\n"
+                               "    var a = \"\";\n"
+                               "}\n"
+                               "if (a) {\n"
+                               "    var c = 1;\n"
+                               "}\n"
+                               "export let b: typeof a;\n"
+                               "export function f(x: typeof c): typeof a { return a; }\n"
+                               "export class K {\n"
+                               "    p: typeof a = \"\";\n"
+                               "    static s(q: typeof c) {}\n"
+                               "    get g(): typeof c { return c; }\n"
+                               "}\n"
+                               "export interface I {\n"
+                               "    m(r: typeof a): typeof c;\n"
+                               "}\n"
+                               "export type T = typeof a | number;\n"
+                               "interface Hidden { h: number }\n"
+                               "export const fine: Hidden = { h: 1 };\n"
+                               "export let inferred = { n: 1, s: \"\" };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/c.ts:4025:Exported variable 'b' has or is using private name 'a'.",
+          "/.src/c.ts:4078:Parameter 'x' of exported function has or is using private name 'c'.",
+          "/.src/c.ts:4060:Return type of exported function has or is using private name 'a'.",
+          "/.src/c.ts:4031:Public property 'p' of exported class has or is using private name 'a'.",
+          "/.src/c.ts:4070:Parameter 'q' of public static method from exported class has or is using private name 'c'.",
+          "/.src/c.ts:4043:Return type of public getter 'g' from exported class has or is using private name 'c'.",
+          "/.src/c.ts:4075:Parameter 'r' of method from exported interface has or is using private name 'a'.",
+          "/.src/c.ts:4057:Return type of method from exported interface has or is using private name 'c'.",
+          "/.src/c.ts:4081:Exported type alias 'T' has or is using private name 'a'.",
+      }));
+}
+
+TEST(Checker, FilteringAUnionKeepsItsOrigin) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type O = { a: number, b: number };\n"
+                               "type K = keyof O | \"c\";\n"
+                               "function ff(k: K) {\n"
+                               "    switch (k) {\n"
+                               "        case \"c\":\n"
+                               "            k = \"a\";\n"
+                               "    }\n"
+                               "    k === \"c\";\n"
+                               "    if (k !== \"c\") { const x: number = k; }\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2367:This comparison appears to be unintentional because the types 'keyof O' and '\"c\"' "
+                "have no overlap.",
+                "/.src/a.ts:2367:This comparison appears to be unintentional because the types 'keyof O' and '\"c\"' "
+                "have no overlap.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, EscapesTemplateLiteralTypeTexts) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type T = `${string}:\\t${number}\\r\\n`;\n"
+                               "declare const t: T;\n"
+                               "t.foo;\n"
+                               "type U = `a$\\{b}\\`${number}\\n`;\n"
+                               "declare const u: U;\n"
+                               "u.bar;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2339:Property 'foo' does not exist on type '`${string}:\\t${number}\\r\\n`'.",
+                "/.src/a.ts:2339:Property 'bar' does not exist on type '`a\\${b}\\`${number}\n"
+                "`'.",
+            }));
+}
+
+TEST(Checker, DeclarationEmitIgnoresTypeofInImplementationOnlyAnnotations) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/c.ts",
+                               "{ var hidden = 1; }\n"
+                               "let internal: typeof hidden = 1;\n"
+                               "export function f() { let local: typeof internal; return 1; }\n"},
+                              {"/.src/d.ts",
+                               "{ var hidden = 1; }\n"
+                               "let internal: typeof hidden = 1;\n"
+                               "export let value = (() => { let local: typeof internal; return 1; })();\n"
+                               "export const g = () => { let local: typeof internal; return 1; };\n"
+                               "export function h() { return (1 as typeof internal) + 1; }\n"
+                               "export let invoked = ((p: typeof internal) => { return 1; })(1);\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, DeclarationEmitPaintsAssertionTypesOfReturnedExpressions) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/e.ts",
+                               "{ var hidden = 1; }\n"
+                               "let internal: typeof hidden = 1;\n"
+                               "export const g = () => 1 as typeof internal;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/e.ts:4025:Exported variable 'internal' has or is using private name 'hidden'.",
+            }));
+}
+
+TEST(Checker, DeclarationEmitTracksNamesInCopiedTypeSyntax) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/c.ts",
+                               "{ var hidden = 1; }\n"
+                               "type T = typeof hidden;\n"
+                               "export let value = 1 as T;\n"},
+                              {"/.src/d.ts", "export class C { #x = 1; m() { return 1 as typeof this.#x; } }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/c.ts:4081:Exported type alias 'T' has or is using private name 'hidden'.",
+            }));
+}
+
+TEST(Checker, DeclarationEmitResolvesCopiedNamesWhereTheyWereWritten) {
+  // tsgo writes `typeof import("./a").local`, not the unrelated `local` of b.ts.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.d.ts",
+                               "declare const local: number;\n"
+                               "export interface I { m(x: typeof local): void; }\n"},
+                              {"/.src/b.ts",
+                               "import { I } from './a';\n"
+                               "declare const i: I;\n"
+                               "{ var hidden = 1; }\n"
+                               "let local: typeof hidden = 1;\n"
+                               "export let f = i.m;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{}));
+}
+
+TEST(Checker, DeclarationEmitDoesNotExpandAccessibleAliases) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.d.ts",
+                               "declare const local: number;\n"
+                               "export type T = { p: typeof local };\n"},
+                              {"/.src/b.ts",
+                               "import { T } from './a';\n"
+                               "{ var hidden = 1; }\n"
+                               "let local: typeof hidden = 1;\n"
+                               "export function f(x: T) { return x; }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, InfersPropertyTypesFromConstructorAndStaticBlockAssignments) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class Base { z: string = \"\"; }\n"
+                               "class C extends Base {\n"
+                               "    x;\n"
+                               "    y;\n"
+                               "    z;\n"
+                               "    static s;\n"
+                               "    static {\n"
+                               "        this.s = true;\n"
+                               "    }\n"
+                               "    constructor() {\n"
+                               "        super();\n"
+                               "        this.x = 1;\n"
+                               "        if (Math.random()) {\n"
+                               "            this.x = \"a\";\n"
+                               "        }\n"
+                               "        this.y = null;\n"
+                               "    }\n"
+                               "    m() {\n"
+                               "        const v: boolean = this.x;\n"
+                               "    }\n"
+                               "}\n"
+                               "const c = new C();\n"
+                               "const n: number = c.x;\n"
+                               "const b: number = C.s;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:7008:Member 'y' implicitly has an 'any' type.",
+                "/.src/a.ts:2612:Property 'z' will overwrite the base property in 'Base'. If this is intentional, add "
+                "an initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.",
+                "/.src/a.ts:7008:Member 'z' implicitly has an 'any' type.",
+                "/.src/a.ts:2322:Type 'string | number' is not assignable to type 'boolean'.\n"
+                "  Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2322:Type 'string | number' is not assignable to type 'number'.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'boolean' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, TypesJavaScriptThisPropertyAssignments) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "class C {\n"
+                               "    constructor() {\n"
+                               "        this.x = 1;\n"
+                               "        if (Math.random()) {\n"
+                               "            this.x = \"s\";\n"
+                               "        }\n"
+                               "        this.empty = [];\n"
+                               "    }\n"
+                               "    m() {\n"
+                               "        this.y = true;\n"
+                               "        /** @type {boolean} */\n"
+                               "        const b = this.x;\n"
+                               "    }\n"
+                               "}\n"
+                               "const c = new C();\n"
+                               "/** @type {number} */\n"
+                               "const n = c.y;\n"
+                               "const o = {};\n"
+                               "Object.defineProperty(o, \"p\", { value: 1 });\n"
+                               "function Color() {\n"
+                               "    this.example = true;\n"
+                               "}\n"
+                               "Color.prototype = {\n"
+                               "    toJSON: function () { return this.rgb(); },\n"
+                               "};\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:7008:Member 'empty' implicitly has an 'any[]' type.",
+                "/.src/a.js:2322:Type 'string | number' is not assignable to type 'boolean'.\n"
+                "  Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.js:2322:Type 'boolean | undefined' is not assignable to type 'number'.\n"
+                "  Type 'undefined' is not assignable to type 'number'.",
+                "/.src/a.js:2683:'this' implicitly has type 'any' because it does not have a type annotation.",
+                "/.src/a.js:2339:Property 'rgb' does not exist on type '{ toJSON: () => any; }'.",
+            }));
+}
+
+TEST(Checker, ChecksJSDocIntendedTypeReferences) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "/**\n"
+                               " * @param {number} a\n"
+                               " * @returns { asserts a is 1 }\n"
+                               " */\n"
+                               "const foo = (a) => {\n"
+                               "    return undefined;\n"
+                               "};\n"
+                               "foo(1);\n"
+                               "/** @type {String} */\n"
+                               "let s = \"a\";\n"
+                               "/** @type {Object.<string, number>} */\n"
+                               "let o = { a: 1 };\n"
+                               "/** @type {Object} */\n"
+                               "let p = 1;\n"
+                               "/** @type {Function} */\n"
+                               "let f = () => 1;\n"
+                               "/** @type {promise} */\n"
+                               "let q;\n"
+                               "/** @type {Null} */\n"
+                               "let n = null;\n"
+                               "let t = /** @type {String<number>} */ (\"x\");\n"
+                               "/** @param {Array.<Object>} k */\n"
+                               "const h = function (k) {};\n"
+                               "/** @type {number} */\n"
+                               "let z = h;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:2775:Assertions require every name in the call target to be declared with an explicit type "
+                "annotation.",
+                "/.src/a.js:2552:Cannot find name 'promise'. Did you mean 'Promise'?",
+                "/.src/a.js:2315:Type 'String' is not generic.",
+                "/.src/a.js:2322:Type '(k: Array<Object>) => void' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, PrintsReusedJSDocParameterTypes) {
+  TestConfiguration cfg = {{"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/b.js",
+                               "/** @param {Array.<Object>} k */\n"
+                               "const h = function (k) {};\n"
+                               "/** @type {number} */\n"
+                               "let z = h;\n"
+                               "/** @param {Array} k */\n"
+                               "const i = function (k) {};\n"
+                               "/** @type {number} */\n"
+                               "let y = i;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/b.js:2322:Type '(k: Array<Object>) => void' is not assignable to type 'number'.",
+                "/.src/b.js:2314:Generic type 'Array<T>' requires 1 type argument(s).",
+                "/.src/b.js:2322:Type '(k: any[]) => void' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, PrintsRemappedJSDocTypeArgumentsFromTheirTypes) {
+  TestConfiguration cfg = {
+      {"strict", "false"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/b.js",
+                               "/** @param {Array.<Object>} k */\n"
+                               "const h = function (k) {};\n"
+                               "/** @type {number} */\n"
+                               "let z = h;\n"
+                               "/** @param {Array} k */\n"
+                               "const i = function (k) {};\n"
+                               "/** @type {number} */\n"
+                               "let y = i;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/b.js:2322:Type '(k: Array<any>) => void' is not assignable to type 'number'.",
+                "/.src/b.js:2322:Type '(k: any[]) => void' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, ReportsJSDocTypesOutsideComments) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "let a: ?number;\n"
+                               "let b: number?;\n"
+                               "let c: !number;\n"
+                               "let d: *;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:17020:'?' at the start of a type is not valid TypeScript syntax. Did you mean to write 'number | "
+          "null | undefined'?",
+          "/.src/a.ts:17019:'?' at the end of a type is not valid TypeScript syntax. Did you mean to write 'number | "
+          "undefined'?",
+          "/.src/a.ts:17020:'!' at the start of a type is not valid TypeScript syntax. Did you mean to write 'number'?",
+          "/.src/a.ts:8020:JSDoc types can only be used inside documentation comments.",
+      }));
+}
+
+TEST(Checker, ChecksJSDocAugmentsTagsAgainstExtends) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/b.js",
+                               "class A { a = 1; }\n"
+                               "class B { b = 1; }\n"
+                               "/** @augments {A} */\n"
+                               "class C extends B {}\n"
+                               "/** @extends {A} */\n"
+                               "class D extends A {}\n"
+                               "/** @augments {B} */\n"
+                               "class E extends (Math.random() ? A : A) {}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/b.js:8023:JSDoc '@augments A' does not match the 'extends B' clause.",
+                "/.src/b.js:8023:JSDoc '@augments B' does not match the 'extends (Math.random() ? A : A)' clause.",
+            }));
+}
+
+TEST(Checker, CollectsDeclarationDiagnosticsOfJavaScriptModules) {
+  TestConfiguration cfg = {{"strict", "true"},  {"target", "es2022"},    {"allowJs", "true"},
+                           {"checkJs", "true"}, {"declaration", "true"}, {"outDir", "/out"}};
+  auto result = compileFiles({{"/.src/c.js",
+                               "/** @param {number} x */\n"
+                               "export function f(x) { return x; }\n"
+                               "export class K {\n"
+                               "    /** @param {string} s */\n"
+                               "    m(s) { return s; }\n"
+                               "}\n"
+                               "/** @typedef {{ a: number }} T */\n"
+                               "/** @type {T} */\n"
+                               "export const t = { a: 1 };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, SerializesTypesOfBindingPatternVariables) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "const source = { b: 1, c: \"s\" };\n"
+                               "export var { b } = source;\n"
+                               "export var [c, d] = [1, \"s\"];\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, SerializesUniqueSymbolsAndResolvedMappedTypes) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "export const s = Symbol();\n"
+                               "export const holder = { k: s };\n"
+                               "export function get() { return s; }\n"
+                               "type Keys = \"a\" | \"b\";\n"
+                               "declare const hidden: { [K in Keys]: K };\n"
+                               "export const mapped = hidden;\n"
+                               "declare const t: { k: typeof s };\n"
+                               "export const h2 = t;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, PrintsPropertyNamesFromTheirNameTypes) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "const sym = Symbol();\n"
+                               "interface I { [sym]: number; [\"a-b\"]: string; [-1]: boolean }\n"
+                               "const j: I = {};\n"
+                               "const m: { [K in \"x-y\" | \"z\"]: number } = {};\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/b.ts:2739:Type '{}' is missing the following properties from type 'I': [\"a-b\"], [-1], [sym]",
+                "/.src/b.ts:2739:Type '{}' is missing the following properties from type '{ \"x-y\": number; z: "
+                "number; }': \"x-y\", z",
+            }));
+}
+
+TEST(Checker, TypesCommonJSModuleAndExportsObjects) {
+  TestConfiguration cfg = {{"strict", "true"},  {"target", "es2022"},   {"allowJs", "true"},
+                           {"checkJs", "true"}, {"module", "commonjs"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "const fs = 1;\n"
+                               "module.exports = { fs };\n"
+                               "/** @type {number} */\n"
+                               "const n = module;\n"
+                               "/** @type {string} */\n"
+                               "const e = exports;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:2322:Type '{ exports: { fs: number; }; }' is not assignable to type 'number'.",
+                "/.src/a.js:2322:Type '{ fs: number; }' is not assignable to type 'string'.",
+            }));
+}
+
+TEST(Checker, ReportsCircularModuleExportsAssignments) {
+  TestConfiguration cfg = {{"strict", "true"},  {"target", "es2022"},   {"allowJs", "true"},
+                           {"checkJs", "true"}, {"module", "commonjs"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "const self = require(\"./a\");\n"
+                               "module.exports = { x: self.x };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:7022:'export=' implicitly has type 'any' because it does not have a type annotation and is "
+                "referenced directly or indirectly in its own initializer.",
+            }));
+}
+
+TEST(Checker, DeclarationEmitWritesObjectTypesWithoutNamingTheirHolder) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "{ var hidden = 1; }\n"
+                               "let internal: { p: typeof hidden } = { p: 1 };\n"
+                               "export let value = internal;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, DeclarationEmitRecoversCopiedSyntaxPerTypeNode) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/b2.ts",
+                               "{ var hidden = 1; }\n"
+                               "type T = typeof hidden;\n"
+                               "export let a = 1 as T | typeof hidden;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/b2.ts:4081:Exported type alias 'T' has or is using private name 'hidden'.",
+            }));
+}
+
+TEST(Checker, DeclarationEmitReusesAnnotationsOfParametersNeedingUndefined) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/c.ts",
+                               "{ var hidden = 1; }\n"
+                               "let internal: typeof hidden = 1;\n"
+                               "export function f(p: number = 1 as typeof internal, q: number) {}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, DeclaresThisPropertiesOfJavaScriptClasses) {
+  TestConfiguration cfg = {{"strict", "true"},  {"target", "es2022"},    {"allowJs", "true"},
+                           {"checkJs", "true"}, {"declaration", "true"}, {"outDir", "/out"}};
+  auto result = compileFiles({{"/.src/c.js",
+                               "class Base { constructor() { this.b = 1; } }\n"
+                               "export class C extends Base {\n"
+                               "    constructor() {\n"
+                               "        super();\n"
+                               "        this.x = 1;\n"
+                               "        this.b = 2;\n"
+                               "        this[\"y\"] = \"s\";\n"
+                               "        /** @type {string | undefined} */\n"
+                               "        this.z = undefined;\n"
+                               "    }\n"
+                               "    static {\n"
+                               "        this.s = true;\n"
+                               "    }\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, DeclarationEmitWritesStaticMethodsWithoutIdentifierNamesStructurally) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "{ var hidden = 1; }\n"
+                               "class C { static \"x-y\"() { return 1; } bad: typeof hidden = 1; }\n"
+                               "export const f = C[\"x-y\"];\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, DeclarationEmitLeavesInstantiatedFunctionBodiesToTheBuilder) {
+  // tsgo reports TS4025 for internal, through the assertion the builder copies from the returned expression.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "{ var hidden = 1; }\n"
+                               "let internal: typeof hidden = 1;\n"
+                               "function make<T>() { return (p: T) => 1 as typeof internal; }\n"
+                               "export let f = make<string>();\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{"createTypeOfDeclaration"});
+}
+
+TEST(Checker, DeclarationEmitLeavesInstantiatedAnnotationsToTheBuilder) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "{ var hidden = 1; }\n"
+                               "let internal: typeof hidden = 1;\n"
+                               "declare function make<T>(): (p: T extends string ? string : typeof internal) => void;\n"
+                               "export let f = make<string>();\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  // tsgo writes `(p: string) => void`; whether it copies an instantiated annotation is left to the builder.
+  EXPECT_EQ(result->unported, std::vector<std::string>{"createTypeOfDeclaration"});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, CollectsDeclarationDiagnosticsOfCommonJSModules) {
+  TestConfiguration cfg = {{"strict", "true"},      {"target", "es2022"},   {"allowJs", "true"}, {"checkJs", "true"},
+                           {"declaration", "true"}, {"module", "commonjs"}, {"outDir", "/out"}};
+  auto result = compileFiles(
+      {{"/.src/m.js",
+        "const { a } = require(\"./n\");\n"
+        "function f() { return 1; }\n"
+        "exports.f = f;\n"
+        "exports.g = () => a;\n"
+        "exports[\"h\"] = 1;\n"
+        "exports.default = a;\n"},
+       {"/.src/n.js", "exports.a = 1;\nexports.b = 2;\n"},
+       {"/.src/p.js", "if (Math.random()) { module.exports = { x: 1 }; } else { module.exports = { x: 2 }; }\n"}},
+      {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/p.js:6424:Multiple 'module.exports' assignments cannot be serialized for declaration emit.",
+                "/.src/p.js:6424:Multiple 'module.exports' assignments cannot be serialized for declaration emit.",
+            }));
+}
+
+TEST(Checker, CollectsDeclarationDiagnosticsOfExpandoMembers) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/c.ts",
+                               "{ var hidden = 1; }\n"
+                               "type T = { v: typeof hidden };\n"
+                               "declare function make(): T[];\n"
+                               "export function f() {}\n"
+                               "f.x = make();\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/c.ts:4033:Property 'v' of exported interface has or is using private name 'hidden'.",
+            }));
+}
+
+TEST(Checker, TypesExpandoMembersOfJavaScriptObjectLiterals) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "const o = {};\n"
+                               "o.x = 1;\n"
+                               "o.y = \"s\";\n"
+                               "/** @type {string} */\n"
+                               "const s = o.x;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
+TEST(Checker, SerializesLateBoundPropertyNames) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "export const s = Symbol();\n"
+                               "const t = Symbol();\n"
+                               "export const o = { [s]: 1 };\n"
+                               "export const p = { [t]: \"x\" };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, QueriesEveryNodeUnderTheTypesFirstCheckOrder) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"checkOrder", "typesfirst"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "import * as ns from \"./b\";\n"
+                               "namespace N { export type T = number; export const v = 1; }\n"
+                               "interface I extends ns.Base { x: N.T }\n"
+                               "class C implements I { x = N.v; b = \"\"; m(this: C) { return this.x; } }\n"
+                               "const o = { a: 1, f(p: string) { return p.length; } };\n"
+                               "const [d, e] = [o.a, o.f(\"s\")];\n"
+                               "const s: string = new C().m();\n"
+                               "export default C;\n"},
+                              {"/.src/b.ts", "export interface Base { b: string }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
+TEST(Checker, TypesClassesExtendingTypeVariables) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type Ctor = new (...args: any[]) => {};\n"
+                               "function Mixin<T extends Ctor>(Base: T) {\n"
+                               "    return class extends Base {\n"
+                               "        m() { return 1; }\n"
+                               "    };\n"
+                               "}\n"
+                               "const X = Mixin(class { a = 1; });\n"
+                               "const k: string = new X().m();\n"
+                               "const a: number = new X().a;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
+TEST(Checker, DeclarationEmitLeavesCyclicMappedTypesToTheBuilder) {
+  // tsgo writes the cycle with an elided member; tspp leaves cyclic structures to the builder.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface I { self: { [K in \"self\"]: I[\"self\"] } }\n"
+                               "declare function make(): { [K in \"self\"]: I[\"self\"] };\n"
+                               "export const value = make();\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{"createTypeOfDeclaration"});
+}
+
+TEST(Checker, DeclarationEmitWritesResolvedMappedTypesByMember) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result =
+      compileFiles({{"/.src/a.ts",
+                     "{ var hidden = 1; }\n"
+                     "let internal: typeof hidden = 1;\n"
+                     "declare function make<T>(): { [K in \"a\"]: T extends string ? string : typeof internal };\n"
+                     "export let value = make<string>();\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, SerializesLateBoundIndexSignaturesOfClasses) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare const key: string;\n"
+                               "declare const sym: symbol;\n"
+                               "export class C {\n"
+                               "    [key] = 1;\n"
+                               "    static [sym] = \"s\";\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, WritesEnumMemberValuesOfLiteralConstDeclarations) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "export enum E { A = 1, B }\n"
+                               "export const a = E.A;\n"
+                               "const c = E.B;\n"
+                               "export const d = c;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, PrintsBindingPatternParameters) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "function f({ a, b: [c, , d] = [1, 2, 3], ...rest }: { a: number; b?: number[]; e: "
+                               "string }, [x, y]: [string, number] = [\"\", 0]) {}\n"
+                               "const n: number = f;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type '({ a, b: [c, , d], ...rest }: { a: number; b?: number[] | undefined; e: string; "
+                "}, [x, y]?: [string, number]) => void' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, PassesTheChainedReceiverAsThisInOptionalChains) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface P<A> { pipe<B>(this: A, f: (a: A) => B): B; v: A }\n"
+                               "declare const o: { c: P<number> & number } | undefined;\n"
+                               "const r = o?.c.pipe((x: number) => x + 1);\n"
+                               "const s: string = r;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number | undefined' is not assignable to type 'string'.\n"
+                "  Type 'undefined' is not assignable to type 'string'.",
+            }));
+}
+
+TEST(Checker, UsesBaseConstraintsOfTypeVariables) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result =
+      compileFiles({{"/.src/a.ts",
+                     "class A { protected p = 1; m<T extends A>(t: T) { return t.p; } }\n"
+                     "class B { protected q = 1; }\n"
+                     "class C extends B { m<T extends B>(t: T) { return t.q; } }\n"
+                     "function tl<T extends string>(t: T): `a${T}` { return `a${t}`; }\n"
+                     "const k: 1 = tl(\"x\");\n"
+                     "type Asserter = { check(v: unknown): asserts v is string };\n"
+                     "declare const asserters: Asserter[];\n"
+                     "for (const a of asserters) { const v: unknown = 1; a.check(v); const s: number = v; }\n"
+                     "function tup<T extends unknown[]>(t: [...T]) { const n: string = t.length; return t; }\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2446:Property 'q' is protected and only accessible through an instance of class 'C'. This "
+                "is an instance of class 'B'.",
+                "/.src/a.ts:2322:Type '\"ax\"' is not assignable to type '1'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
+TEST(Checker, TakesIndexTypesOfNoInferTypes) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface Svc { publicLog2(eventName: string, data: unknown): void; level: number }\n"
+                               "declare const id: { _brand: Svc };\n"
+                               "declare function stub<T>(service: { _brand: T }, obj: Partial<NoInfer<T>>): T;\n"
+                               "stub(id, { publicLog2(eventName, data) { const n: number = eventName; } });\n"
+                               "type K = keyof NoInfer<Svc>;\n"
+                               "const k: K = \"nope\";\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type '\"nope\"' is not assignable to type 'keyof Svc'.",
+            }));
+}
+
+TEST(Checker, ElidesDefaultTypeArgumentsOfIterables) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "esnext"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare function g(): Iterable<number>;\n"
+                               "const a: string = g();\n"
+                               "function* h() { yield 1; return \"s\"; }\n"
+                               "const b: number = h()[Symbol.iterator]();\n"
+                               "declare const c: AsyncIterableIterator<string, number>;\n"
+                               "const d: number = c;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'Iterable<number>' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'Generator<number, string, unknown>' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'AsyncIterableIterator<string, number>' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, ComparesConstructorVisibilities) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class A { private constructor() {} }\n"
+                               "class B { protected constructor() {} }\n"
+                               "class C { constructor() {} }\n"
+                               "let a: typeof A = C;\n"
+                               "let b: typeof B = A;\n"
+                               "let c: typeof C = B;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'typeof A' is not assignable to type 'typeof B'.\n"
+                "  Cannot assign a 'private' constructor type to a 'protected' constructor type.",
+                "/.src/a.ts:2322:Type 'typeof B' is not assignable to type 'typeof C'.\n"
+                "  Cannot assign a 'protected' constructor type to a 'public' constructor type.",
+            }));
+}
+
+TEST(Checker, ChecksDeclarationSpacesOfAliases) {
+  // allowImportClausesToMergeWithTypes: an import clause merges with an exported interface of the same name.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2015"}, {"module", "commonjs"}};
+  auto result = compileFiles({{"/.src/b.ts", "export const zzz = 123;\nexport default zzz;\n"},
+                              {"/.src/a.ts",
+                               "export default interface zzz {\n"
+                               "    x: string;\n"
+                               "}\n"
+                               "import zzz from \"./b\";\n"
+                               "const x: zzz = { x: \"\" };\n"
+                               "zzz;\n"
+                               "export { zzz as default };\n"},
+                              {"/.src/index.ts",
+                               "import zzz from \"./a\";\n"
+                               "const x: zzz = { x: \"\" };\n"
+                               "zzz;\n"
+                               "import originalZZZ from \"./b\";\n"
+                               "originalZZZ;\n"
+                               "const y: originalZZZ = x;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/index.ts:2749:'originalZZZ' refers to a value, but is being used as a type here. Did you mean "
+                "'typeof originalZZZ'?",
+            }));
+}
+
+TEST(Checker, InstantiatesContextualThisTypesOfObjectLiterals) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result =
+      compileFiles({{"/.src/a.ts",
+                     "type Opts<D, M> = { data: D; methods: M & ThisType<D & M> };\n"
+                     "declare function make<D, M>(o: Opts<D, M>): D & M;\n"
+                     "make({ data: { x: 1 }, methods: { m() { const s: string = this.x; return this.m(); } } });\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:7023:'m' implicitly has return type 'any' because it does not have a return type "
+                "annotation and is referenced directly or indirectly in one of its return expressions.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
+TEST(Checker, ReadsReadonlinessOfDefinePropertyDeclarations) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "const o = {};\n"
+                               "Object.defineProperty(o, \"a\", { value: 1 });\n"
+                               "Object.defineProperty(o, \"b\", { value: 1, writable: true });\n"
+                               "Object.defineProperty(o, \"c\", { get() { return 1; } });\n"
+                               "o.a = 2;\n"
+                               "o.b = 2;\n"
+                               "o.c = 2;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:2540:Cannot assign to 'a' because it is a read-only property.",
+                "/.src/a.js:2540:Cannot assign to 'c' because it is a read-only property.",
+            }));
+}
+
+TEST(Checker, StripsInternalDeclarations) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}, {"stripInternal", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "{ var hidden = 1; }\n"
+                               "/** @internal */\n"
+                               "export let a: typeof hidden = 1;\n"
+                               "export let b: typeof hidden = 1;\n"
+                               "export class C {\n"
+                               "    constructor(/** @internal */ public p: typeof hidden, public q: typeof hidden) {}\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:4025:Exported variable 'b' has or is using private name 'hidden'.",
+          "/.src/a.ts:4063:Parameter 'p' of constructor from exported class has or is using private name 'hidden'.",
+          "/.src/a.ts:4063:Parameter 'q' of constructor from exported class has or is using private name 'hidden'.",
+      }));
+}
+
+TEST(Checker, ChecksAmbientEnumInitializersAndAsyncSuggestions) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "enum E { A = 1 }\n"
+                               "declare const x = E.A;\n"
+                               "declare const y = E[\"A\"];\n"
+                               "declare const z = Math.PI;\n"
+                               "const f: () => Promise<number> = () => 1;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:1254:A 'const' initializer in an ambient context must be a string or numeric literal or "
+                "literal enum reference.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'Promise<number>'.",
+            }));
+}
+
+TEST(Checker, SerializesClassExtendsExpressions) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class B { x = 1; }\n"
+                               "interface I { y: number }\n"
+                               "function make<T>(t: T) { return B; }\n"
+                               "export class C extends make<number>(1) implements I { y = 2; }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, DeclaresExportedClassExpressions) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "{ var hidden = 1; }\n"
+                               "const K = class { p: typeof hidden = 1; };\n"
+                               "export default (class { q: typeof hidden = 1; });\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/b.ts:4033:Property 'q' of exported interface has or is using private name 'hidden'.",
+            }));
+}
+
+TEST(Checker, VisitsJSDocTypesInDeclarationEmit) {
+  TestConfiguration cfg = {{"strict", "true"},  {"target", "es2022"},    {"allowJs", "true"},
+                           {"checkJs", "true"}, {"declaration", "true"}, {"outDir", "/out"}};
+  auto result = compileFiles(
+      {{"/.src/a.js",
+        "/** @param {?number} a @param {*} b @param {...string} c @param {{ x: number, y?: string }} d */\n"
+        "export function f(a, b, d, ...c) { return a; }\n"}},
+      {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, ReportsRelativeImportsUnsafeToRewrite) {
+  TestConfiguration cfg = {{"strict", "true"},
+                           {"target", "es2022"},
+                           {"module", "esnext"},
+                           {"moduleResolution", "bundler"},
+                           {"rewriteRelativeImportExtensions", "true"}};
+  auto result = compileFiles({{"/.src/b.ts", "export const x = 1;\n"},
+                              {"/.src/dir.ts/index.ts", "export const y = 1;\n"},
+                              {"/.src/a.ts",
+                               "import { x } from \"./b.ts\";\n"
+                               "import { y } from \"./dir.ts\";\n"
+                               "export { x, y };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{"/.src/a.ts:2876:This relative import path is unsafe to rewrite because it looks "
+                                      "like a file name, but actually resolves to \"./dir.ts/index.ts\"."}));
+}
+
+TEST(Checker, TypesFunctionsFromJSDocTypeTags) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "/** @type {(a: string) => number} */\n"
+                               "function f(a) { return a; }\n"
+                               "/** @type {(a: string) => void} */\n"
+                               "function h(a, b) {}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{"/.src/a.js:2322:Type 'string' is not assignable to type 'number'.",
+                                      "/.src/a.js:8030:A JSDoc '@type' tag on a function must have a signature with "
+                                      "the correct number of arguments."}));
+}
+
+TEST(Checker, DeclarationEmitChargesWrittenNamesToTheLengthEstimate) {
+  // Twenty occurrences of a 6000-character name pass tspp's conservative length estimate, which stands in for the
+  // builder's TS7056 limit, so tspp leaves the type to the builder.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  std::string name(6000, 'N');
+  std::string tuple;
+  for (int i = 0; i < 20; i++) {
+    tuple += (i == 0 ? "" : ", ") + name;
+  }
+  auto typeParameter =
+      compileFiles({{"/.src/a.ts", "declare function make<" + name + ">(): [" + tuple + "];\n" + "export function f<" +
+                                       name + ">() { return make<" + name + ">(); }\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(typeParameter->error, "");
+  EXPECT_EQ(typeParameter->unported, std::vector<std::string>{"createReturnTypeOfSignatureDeclaration"});
+  auto alias =
+      compileFiles({{"/.src/m.ts", "export interface I { x: number }\n"},
+                    {"/.src/a.ts", "import { I as " + name + " } from \"./m\";\n" + "declare function make(): [" +
+                                       tuple + "];\n" + "export const value = make();\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(alias->error, "");
+  EXPECT_EQ(alias->unported, std::vector<std::string>{"createTypeOfDeclaration"});
+}
+
+TEST(Checker, DeclarationEmitPaintsAssertionTypesOfMemberInitializers) {
+  // tsgo copies `typeof internal` from p's initializer when it writes obj's type, so internal's annotation is emitted.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "{ var hidden = 1; }\n"
+                               "let internal: typeof hidden = 1;\n"
+                               "const obj = { p: 1 as typeof internal };\n"
+                               "export let value = obj;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:4025:Exported variable 'internal' has or is using private name 'hidden'."}));
+}
+
+TEST(Checker, DeclarationEmitPaintsAssertionTypesOfUnchangedInstantiatedMembers) {
+  // Instantiating make leaves p's type unchanged, so tsgo still copies `typeof internal` from its initializer.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "{ var hidden = [1]; }\n"
+                               "let internal: typeof hidden = [1];\n"
+                               "function make<T>(q: T) { return { p: [] as typeof internal, q }; }\n"
+                               "export let value = make(0);\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:4025:Exported variable 'internal' has or is using private name 'hidden'."}));
+}
+
+TEST(Checker, DeclarationEmitPaintsSetterParameterTypes) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "{ var hidden = \"\"; }\n"
+                               "let internal: typeof hidden = \"\";\n"
+                               "const obj = { get p(): number { return 1; }, set p(v: typeof internal) {} };\n"
+                               "export let value = obj;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:4025:Exported variable 'internal' has or is using private name 'hidden'."}));
+}
+
+TEST(Checker, DeclarationEmitChecksExpandoHostsAsTsgoDoes) {
+  // tsgo resolves an expando host's annotations from the file scope, and checks only the expando declarator of its
+  // variable statement; both verified at the pin.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"module", "esnext"}, {"declaration", "true"}};
+  auto check = [&](std::string text) {
+    auto result = compileFiles({{"/.src/a.ts", std::move(text)}}, {}, &cfg, nullptr,
+                               tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+    EXPECT_EQ(result->error, "");
+    EXPECT_EQ(result->unported, std::vector<std::string>{});
+    return formatDiagnosticsWithChains(*result);
+  };
+  EXPECT_EQ(
+      check("{ var hidden = 1; }\ntype T = typeof hidden;\nexport function f<T>(x: T): T { return x; }\nf.p = 1;\n"),
+      (std::vector<std::string>{"/.src/a.ts:4081:Exported type alias 'T' has or is using private name 'hidden'."}));
+  EXPECT_EQ(check("{ var a = 1; }\nexport function f(a: number, b: typeof a) {}\nf.x = 1;\n"),
+            (std::vector<std::string>{
+                "/.src/a.ts:4078:Parameter 'b' of exported function has or is using private name 'a'."}));
+  EXPECT_EQ(check("{ var hidden = 1; }\nexport const f = () => {}, v: typeof hidden = 1;\nf.x = 1;\n"),
+            (std::vector<std::string>{}));
+  EXPECT_EQ(check("{ var hidden = 1; }\nclass B { p: typeof hidden = 1; }\nfunction make() { return B; }\n"
+                  "export default (class extends make() {});\n"),
+            (std::vector<std::string>{}));
+  EXPECT_EQ(check("function make() { return class { private p = 1; }; }\nexport default (class extends make() {});\n"),
+            (std::vector<std::string>{}));
+}
+
+TEST(Checker, DeclarationEmitWritesRemappedJSDocNamesByType) {
+  // tsgo writes `@type {String}` as `string` and does not name the local class String (verified at the pin).
+  TestConfiguration cfg = {
+      {"strict", "true"},  {"target", "es2022"},    {"module", "esnext"},           {"allowJs", "true"},
+      {"checkJs", "true"}, {"declaration", "true"}, {"emitDeclarationOnly", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "{ var hidden = 1; }\n"
+                               "class String { /** @type {typeof hidden} */ p = 1; }\n"
+                               "/** @type {String} */\n"
+                               "export let s = \"\";\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{}));
 }
 
 }  // namespace

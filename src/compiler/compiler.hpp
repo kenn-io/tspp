@@ -280,6 +280,8 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   // suppresses.
   std::vector<ast::DiagnosticPtr> getSemanticDiagnostics(ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getSuggestionDiagnostics(ast::SourceFile* sourceFile);
+  // Of one file, or of every file when sourceFile is null: the diagnostics declaration emit reports.
+  std::vector<ast::DiagnosticPtr> getDeclarationDiagnostics(ast::SourceFile* sourceFile);
   // Checker global diagnostics (for example missing global types under --noLib).
   std::vector<ast::DiagnosticPtr> getGlobalDiagnostics();
   // Binds every source file in the program once.
@@ -353,6 +355,7 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   bool canIncludeBindAndCheckDiagnostics(const ast::SourceFile* sourceFile) const;
   std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithChecker(ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getSuggestionDiagnosticsWithChecker(ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getDeclarationDiagnosticsForFile(ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getBindAndCheckDiagnosticsWithChecker(ast::SourceFile* sourceFile);
   // The diagnostics no comment directive suppresses, and the directives by line, with the used ones turned into
   // @ts-ignore.

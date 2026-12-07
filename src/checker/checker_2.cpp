@@ -551,7 +551,7 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
     return;
   }
 
-  auto getDeclarationSpaces = [this](ast::Node* decl) -> DeclarationSpaces {
+  std::function<DeclarationSpaces(ast::Node*)> getDeclarationSpaces = [&](ast::Node* decl) -> DeclarationSpaces {
     switch (decl->kind) {
       case ast::Kind::InterfaceDeclaration:
       case ast::Kind::TypeAliasDeclaration:
@@ -571,6 +571,29 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
         return DeclarationSpaces::ExportType | DeclarationSpaces::ExportValue;
       case ast::Kind::SourceFile:
         return DeclarationSpaces::ExportType | DeclarationSpaces::ExportValue | DeclarationSpaces::ExportNamespace;
+      case ast::Kind::ExportAssignment:
+      case ast::Kind::BinaryExpression: {
+        ast::Node* expression = ast::isExportAssignment(decl) ? decl->expression() : decl->asBinaryExpression()->right;
+        // Export assigned entity name expressions act as aliases and should fall through, otherwise they export
+        // values.
+        if (!ast::isEntityNameExpression(expression) ||
+            !core::hasFlag(getSymbolOfDeclaration(decl)->flags(), ast::SymbolFlags::Alias)) {
+          return DeclarationSpaces::ExportValue;
+        }
+        // The below options all declare an Alias, which is allowed to merge with other values within the importing
+        // module.
+        [[fallthrough]];
+      }
+      case ast::Kind::ImportEqualsDeclaration:
+      case ast::Kind::NamespaceImport:
+      case ast::Kind::ImportClause: {
+        DeclarationSpaces result = DeclarationSpaces::None;
+        ast::Symbol* target = resolveAlias(getSymbolOfDeclaration(decl));
+        for (ast::Node* d : target->declarations()) {
+          result |= getDeclarationSpaces(d);
+        }
+        return result;
+      }
       case ast::Kind::VariableDeclaration:
       case ast::Kind::BindingElement:
       case ast::Kind::FunctionDeclaration:
@@ -580,8 +603,7 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
       case ast::Kind::PropertySignature:
         return DeclarationSpaces::ExportType;
       default:
-        recordNotPorted("getDeclarationSpaces");
-        return DeclarationSpaces::None;
+        core::fatal("Unhandled case in getDeclarationSpaces");
     }
   };
 
@@ -1721,7 +1743,8 @@ bool Checker::isTemplateLiteralContextualType(Type* t) {
     return true;
   }
   if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive)) {
-    recordNotPorted("getBaseConstraintOfType");
+    Type* constraint = getBaseConstraintOfType(t);
+    return maybeTypeOfKind(constraint != nullptr ? constraint : unknownType_, TypeFlags::StringLike);
   }
   return false;
 }
@@ -2068,12 +2091,18 @@ Type* Checker::checkImportCallExpression(ast::Node* node) {
 }
 
 void Checker::checkDynamicImportExtensionRewriting(ast::Node* node) {
-  // Go first reports non-literal import paths a content mapper cannot rewrite; tspp has no content mapper rewrites.
-  recordNotPorted("checkDynamicImportExtensionRewriting");
+  // Go first reports non-literal import paths a content mapper cannot rewrite. tspp drops content mappers, as tsgo
+  // does without --runExternalCode, so there are no such rewrites.
   checkExternalEmitHelpers(node, ExternalEmitHelpers::RewriteRelativeImportExtension);
 }
 
 Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {
+  if (core::isTrue(compilerOptions_.rewriteRelativeImportExtensions) &&
+      !core::isTrue(compilerOptions_.disableDynamicImportExtensionRewriting) && ast::isInJSFile(node) &&
+      ast::isRequireCall(node, false /*requireStringLiteralLikeArgument*/) &&
+      !ast::isStringLiteralLike(node->arguments()[0])) {
+    checkDynamicImportExtensionRewriting(node);
+  }
   checkGrammarTypeArguments(node, node->typeArgumentList());
   Signature* signature = getResolvedSignature(node, nullptr /*candidatesOutArray*/, checkMode);
   if (signature == resolvingSignature_) {
@@ -2092,9 +2121,24 @@ Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {
       return anyType_;
     }
   }
+  if (ast::isInJSFile(node) && isCommonJSRequire(node)) {
+    return resolveExternalModuleTypeByLiteral(node->arguments()[0]);
+  }
   Type* returnType = getReturnTypeOfSignature(signature);
   if (core::hasFlag(returnType->flags, TypeFlags::ESSymbolLike) && isSymbolOrSymbolForCall(node)) {
     return getESSymbolLikeTypeForNode(ast::walkUpParenthesizedExpressions(node->parent));
+  }
+  if (ast::isCallExpression(node) && node->questionDotToken() == nullptr && ast::isExpressionStatement(node->parent) &&
+      core::hasFlag(returnType->flags, TypeFlags::Void) && getTypePredicateOfSignature(signature) != nullptr) {
+    if (!ast::isDottedName(node->expression())) {
+      error(node->expression(), diagnostics::Assertions_require_the_call_target_to_be_an_identifier_or_qualified_name);
+    } else if (getEffectsSignature(node) == nullptr) {
+      ast::DiagnosticPtr diagnostic =
+          error(node->expression(),
+                diagnostics::
+                    Assertions_require_every_name_in_the_call_target_to_be_declared_with_an_explicit_type_annotation);
+      getTypeOfDottedName(node->expression(), diagnostic);
+    }
   }
   return returnType;
 }
@@ -3493,8 +3537,11 @@ Type* Checker::getThisArgumentType(ast::Node* node) {
     return voidType_;
   }
   Type* thisArgumentType = checkExpression(node);
-  if (node->parent != nullptr && ast::isOptionalChainRoot(node->parent)) {
+  if (ast::isOptionalChainRoot(node->parent)) {
     return getNonNullableType(thisArgumentType);
+  }
+  if (ast::isOptionalChain(node->parent)) {
+    return removeOptionalTypeMarker(thisArgumentType);
   }
   return thisArgumentType;
 }
@@ -4117,7 +4164,7 @@ void Checker::checkClassExpressionDeferred(ast::Node* node) {
 Type* Checker::checkFunctionExpressionOrObjectLiteralMethod(ast::Node* node, CheckMode checkMode) {
   checkNodeDeferred(node);
   if (node->functionLikeData() != nullptr && node->functionLikeData()->fullSignature != nullptr) {
-    recordNotPorted("checkFullSignature");
+    checkSourceElement(node->functionLikeData()->fullSignature);
   }
   if (ast::isFunctionExpression(node)) {
     checkCollisionsForDeclarationName(node, node->name());
@@ -4148,6 +4195,12 @@ Type* Checker::checkFunctionExpressionOrObjectLiteralMethod(ast::Node* node, Che
   bool hasGrammarError = checkGrammarFunctionLikeDeclaration(node);
   if (!hasGrammarError && ast::isFunctionExpression(node)) {
     checkGrammarForGenerator(node);
+  }
+  if (node->functionLikeData() != nullptr && node->functionLikeData()->fullSignature != nullptr) {
+    if (getContextualCallSignature(getTypeFromTypeNode(node->functionLikeData()->fullSignature), node) == nullptr) {
+      error(node->functionLikeData()->fullSignature,
+            diagnostics::A_JSDoc_type_tag_on_a_function_must_have_a_signature_with_the_correct_number_of_arguments);
+    }
   }
   contextuallyCheckFunctionExpressionOrObjectLiteralMethod(node, checkMode);
   return getTypeOfSymbol(getSymbolOfDeclaration(node));
@@ -4606,7 +4659,7 @@ Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast
     }
     if (indexInfo == nullptr) {
       bool isUncheckedJS = isUncheckedJSSuggestion(node, leftType->symbol, true /*excludeClasses*/);
-      if (!isUncheckedJS && core::hasFlag(leftType->objectFlags, ObjectFlags::JSLiteral)) {
+      if (!isUncheckedJS && isJSLiteralType(leftType)) {
         return anyType_;
       }
       if (leftType->symbol == globalThisSymbol_) {
@@ -4885,8 +4938,7 @@ bool Checker::checkPropertyAccessibilityAtLocation(ast::Node* location, bool isS
     if (containingType->asTypeParameter()->isThisType) {
       containingType = getConstraintOfTypeParameter(containingType);
     } else {
-      recordNotPorted("getBaseConstraintOfType");
-      return true;
+      containingType = getBaseConstraintOfType(containingType);
     }
   }
   if (containingType == nullptr || !hasBaseType(containingType, enclosingClass)) {
@@ -5318,11 +5370,10 @@ bool Checker::isPropertyInClassDerivedFrom(ast::Symbol* prop, Type* baseClass) {
 
 bool Checker::isThisPropertyAccessInConstructor(ast::Node* node, ast::Symbol* prop) {
   ast::Node* constructor = nullptr;
-  if (prop->valueDeclaration() != nullptr && ast::isBinaryExpression(prop->valueDeclaration())) {
-    recordNotPorted("isConstructorDeclaredThisProperty");
-    return false;
-  }
-  if (isThisProperty(node) && isAutoTypedProperty(prop)) {
+  if (auto [kind, location] = isConstructorDeclaredThisProperty(prop);
+      kind == ThisAssignmentDeclarationKind::Constructor) {
+    constructor = location;
+  } else if (isThisProperty(node) && isAutoTypedProperty(prop)) {
     constructor = getDeclaringConstructor(prop);
   }
   return ast::getThisContainer(node, true /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/) ==
@@ -5384,8 +5435,8 @@ bool Checker::isSelfTypeAccess(ast::Node* name, ast::Symbol* parent) {
                                                   parent == getResolvedSymbol(ast::getFirstIdentifier(name)));
 }
 
-Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop, Type* propType,
-                                             ast::Node* /*errorNode*/, CheckMode checkMode) {
+Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop, Type* propType, ast::Node* errorNode,
+                                             CheckMode checkMode) {
   AssignmentKind assignmentKind = getAssignmentTargetKind(node);
   if (assignmentKind == AssignmentKind::Definite) {
     return removeMissingType(propType, prop != nullptr && core::hasFlag(prop->flags(), ast::SymbolFlags::Optional));
@@ -5397,15 +5448,66 @@ Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop,
     return propType;
   }
   if (propType == autoType_) {
-    recordNotPorted("getFlowTypeOfProperty");
-    return anyType_;
+    return getFlowTypeOfProperty(node, prop);
   }
   propType = getNarrowableTypeForReference(propType, node, checkMode);
-  Type* flowType = getFlowTypeOfReferenceEx(node, propType, propType, nullptr, nullptr);
+  // If strict null checks and strict property initialization checks are enabled, if we have
+  // a this.xxx property access, if the property is an instance property without an initializer,
+  // and if we are in a constructor of the same class as the property declaration, assume that
+  // the property is uninitialized at the top of the control flow.
+  bool assumeUninitialized = false;
+  if (strictNullChecks_ && prop != nullptr) {
+    if (ast::Node* declaration = prop->valueDeclaration(); declaration != nullptr) {
+      if (strictPropertyInitialization_ && ast::isAccessExpression(node) &&
+          node->expression()->kind == ast::Kind::ThisKeyword) {
+        if (isPropertyWithoutInitializer(declaration) && !ast::isStatic(declaration)) {
+          ast::Node* flowContainer = getControlFlowContainer(node);
+          if (ast::isConstructorDeclaration(flowContainer) && flowContainer->parent == declaration->parent &&
+              !core::hasFlag(declaration->flags, ast::NodeFlags::Ambient)) {
+            assumeUninitialized = true;
+          }
+        }
+      } else if (ast::isBinaryExpression(declaration) &&
+                 ast::isPropertyAccessExpression(declaration->asBinaryExpression()->left) &&
+                 getControlFlowContainer(node) == getControlFlowContainer(declaration)) {
+        assumeUninitialized = true;
+      }
+    }
+  }
+  Type* flowType = getFlowTypeOfReferenceEx(
+      node, propType, addOptionalityEx(propType, false /*isProperty*/, assumeUninitialized), nullptr, nullptr);
+  if (assumeUninitialized && !containsUndefinedType(propType) && containsUndefinedType(flowType)) {
+    error(errorNode, diagnostics::Property_0_is_used_before_being_assigned, {symbolToString(prop)});
+    // Return the declared type to reduce follow-on errors
+    return propType;
+  }
   if (assignmentKind != AssignmentKind::None) {
     return getBaseTypeOfLiteralType(flowType);
   }
   return flowType;
+}
+
+Type* Checker::getFlowTypeOfProperty(ast::Node* reference, ast::Symbol* prop) {
+  Type* initialType = undefinedType_;
+  if (prop != nullptr && prop->valueDeclaration() != nullptr &&
+      (!isAutoTypedProperty(prop) ||
+       core::hasFlag(prop->valueDeclaration()->modifierFlags(), ast::ModifierFlags::Ambient))) {
+    if (Type* baseType = getTypeOfPropertyInBaseClass(prop); baseType != nullptr) {
+      initialType = baseType;
+    }
+  }
+  return getFlowTypeOfReferenceEx(reference, autoType_, initialType, nullptr, nullptr);
+}
+
+// Return the inherited type of the given property or undefined if property doesn't exist in a base class.
+Type* Checker::getTypeOfPropertyInBaseClass(ast::Symbol* property) {
+  if (Type* classType = getDeclaringClass(property); classType != nullptr) {
+    std::span<Type* const> baseClassTypes = getBaseTypes(classType);
+    if (!baseClassTypes.empty()) {
+      return getTypeOfPropertyOfType(baseClassTypes[0], property->name());
+    }
+  }
+  return nullptr;
 }
 
 bool Checker::isMethodAccessForCall(ast::Node* node) {
@@ -6478,6 +6580,11 @@ Type* Checker::checkImportMetaProperty(ast::Node* node) {
   return errorType_;
 }
 
+Type* Checker::checkMetaPropertyKeyword(ast::Node* /*node*/) {
+  // !!! This is effectively a helper for GetSymbolAtLocation and GetTypeAtLocation
+  return errorType_;
+}
+
 Type* Checker::checkDeleteExpression(ast::Node* node) {
   checkExpression(node->expression());
   ast::Node* expr = ast::skipParentheses(node->expression());
@@ -6796,8 +6903,7 @@ Type* Checker::getContextualThisParameterType(ast::Node* fn) {
       Type* contextualType = getApparentTypeOfContextualType(containingLiteral, ContextFlags::None);
       Type* thisType = getThisTypeOfObjectLiteralFromContextualType(containingLiteral, contextualType);
       if (thisType != nullptr) {
-        recordNotPorted("getContextualThisParameterType:inferenceContext");
-        return thisType;
+        return instantiateType(thisType, getMapperFromContext(getInferenceContext(containingLiteral)));
       }
       // There was no contextual ThisType<T> for the containing object literal, so the contextual type
       // for 'this' is the non-null form of the contextual type for the containing object literal or

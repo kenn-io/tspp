@@ -6,6 +6,7 @@
 #include "ast/casts.gen.hpp"
 #include "ast/utilities.hpp"
 #include "checker/checker.hpp"
+#include "jsnum/string.hpp"
 #include "modulespecifiers/specifiers.hpp"
 #include "scanner/utilities.hpp"
 #include "stringutil/util.hpp"
@@ -42,13 +43,23 @@ void escapeQuotedString(std::string_view s, char quoteChar, std::string& out) {
       escape = true;
     }
     switch (ch) {
+      case '$':
+        if (quoteChar == '`' && i + 1 < s.size() && s[i + 1] == '{') {
+          escape = true;
+        }
+        break;
       case '\\':
       case 0x2028:
       case 0x2029:
       case 0x0085:
       case '\r':
-      case '\n':
         escape = true;
+        break;
+      case '\n':
+        // Template strings preserve simple LF newlines, still encode CRLF (or CR).
+        if (quoteChar != '`') {
+          escape = true;
+        }
         break;
       default:
         if (ch <= 0x001F) {
@@ -60,7 +71,11 @@ void escapeQuotedString(std::string_view s, char quoteChar, std::string& out) {
       if (pos < i) {
         out.append(s.substr(pos, i - pos));
       }
-      if (ch > 0xFFFF) {
+      if (ch == '\r' && quoteChar == '`' && i + 1 < s.size() && s[i + 1] == '\n') {
+        // Template strings preserve simple LF newlines, but still must escape CRLF.
+        size++;
+        out.append("\\r\\n");
+      } else if (ch > 0xFFFF) {
         uint32_t cp = static_cast<uint32_t>(ch - 0x10000);
         appendUtf16EscapeSequence(out, ((cp >> 10) & 0x3FF) + 0xD800);
         appendUtf16EscapeSequence(out, (cp & 0x3FF) + 0xDC00);
@@ -100,6 +115,12 @@ void escapeQuotedString(std::string_view s, char quoteChar, std::string& out) {
             break;
           case '\'':
             out.append("\\'");
+            break;
+          case '`':
+            out.append("\\`");
+            break;
+          case '$':
+            out.append("\\$");
             break;
           case 0x2028:
             out.append("\\u2028");
@@ -228,7 +249,9 @@ std::string quoteDoubleString(std::string_view s) {
 // not handle mark the output unported.
 class TypeNodeWriter {
  public:
-  explicit TypeNodeWriter(Checker* checker) : c(checker) {}
+  // typeFormatter prints a type where the builder serializes a node it cannot reuse.
+  TypeNodeWriter(Checker* checker, std::function<std::string(Type*)> typeFormatter)
+      : c(checker), formatType(std::move(typeFormatter)) {}
   // Whether an annotation names a type or value through an import alias. tsgo keeps a reused name only when it is
   // accessible where the type is printed; for names reached through an import it printed the type instead (for
   // example `number` for an imported `T` in an arrow function parameter).
@@ -270,9 +293,33 @@ class TypeNodeWriter {
 
  private:
   Checker* c;
+  std::function<std::string(Type*)> formatType;
   std::string out;
 
   void unsupported() { c->recordNotPorted("typeToString:reuseExistingTypeNode"); }
+
+  // Go canReuseExistingJSTypeNode: a JSDoc name the checker remaps (`Object`, `promise`) or a reference that relies
+  // on implicit type arguments (`Array` in JavaScript) is serialized from its type.
+  bool canReuseTypeReference(ast::Node* node) {
+    if (c->getIntendedTypeFromJSDocTypeReference(node) != nullptr) {
+      return false;
+    }
+    Type* t = c->getTypeFromTypeNode(node);
+    if (!core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
+      return true;
+    }
+    ast::Symbol* symbol = c->symbolNodeLinks_.get(node)->resolvedSymbol;
+    if (symbol == nullptr) {
+      return true;
+    }
+    Type* existingTarget = c->getDeclaredTypeOfSymbol(symbol);
+    if (existingTarget == nullptr || existingTarget != t->asTypeReference()->target) {
+      return true;
+    }
+    return std::cmp_greater_equal(
+        node->typeArguments().size(),
+        c->getMinTypeArgumentCount(t->asTypeReference()->target->asInterfaceType()->typeParameters()));
+  }
 
   void writeList(std::span<ast::Node* const> nodes, std::string_view separator,
                  void (TypeNodeWriter::*fn)(ast::Node*)) {
@@ -454,6 +501,10 @@ class TypeNodeWriter {
         out.append("this");
         return;
       case ast::Kind::TypeReference:
+        if (!canReuseTypeReference(node)) {
+          out.append(formatType(c->getTypeFromTypeNode(node)));
+          return;
+        }
         writeEntityName(node->asTypeReferenceNode()->typeName);
         writeTypeArguments(node->typeArguments());
         return;
@@ -677,6 +728,11 @@ struct TypePrinter {
     if (core::hasFlag(flags, TypeFormatFlags::UseFullyQualifiedType)) {
       std::vector<ast::Symbol*> chain;
       for (ast::Symbol* cur = sym; cur != nullptr; cur = cur->parent()) {
+        // A `declare global` block contributes no qualifier: its members are global.
+        if (!cur->declarations().empty() &&
+            std::ranges::all_of(cur->declarations(), [](ast::Node* d) { return ast::isGlobalScopeAugmentation(d); })) {
+          break;
+        }
         if (isExternalModuleSymbol(cur)) {
           if (enclosingDeclaration != nullptr) {
             c->recordNotPorted("typeToString.importTypeWithEnclosing");
@@ -785,6 +841,61 @@ struct TypePrinter {
     return std::string(name);
   }
 
+  // Go cloneBindingName: a binding pattern as the single-line printer writes it, without initializers.
+  std::optional<std::string> formatBindingName(ast::Node* n) {
+    switch (n->kind) {
+      case ast::Kind::Identifier:
+        return std::string(n->text());
+      case ast::Kind::ObjectBindingPattern:
+      case ast::Kind::ArrayBindingPattern: {
+        bool isObject = n->kind == ast::Kind::ObjectBindingPattern;
+        std::span<ast::Node* const> elements = n->elements();
+        std::string out = isObject ? (elements.empty() ? "{" : "{ ") : "[";
+        for (size_t i = 0; i < elements.size(); ++i) {
+          if (i > 0) {
+            out.append(", ");
+          }
+          ast::Node* element = elements[i];
+          // A hole in an array pattern is a binding element without a name.
+          if (ast::isOmittedExpression(element) || element->name() == nullptr) {
+            continue;
+          }
+          auto* be = element->asBindingElement();
+          if (be->dotDotDotToken != nullptr) {
+            out.append("...");
+          }
+          if (ast::Node* propertyName = be->propertyName; propertyName != nullptr) {
+            if (ast::isComputedPropertyName(propertyName)) {
+              if (!ast::isIdentifier(propertyName->expression()) &&
+                  !ast::isStringOrNumericLiteralLike(propertyName->expression())) {
+                return std::nullopt;
+              }
+              out.append("[").append(scanner::getTextOfNode(propertyName->expression())).append("]");
+            } else if (ast::isIdentifier(propertyName) || ast::isStringOrNumericLiteralLike(propertyName)) {
+              out.append(scanner::getTextOfNode(propertyName));
+            } else {
+              return std::nullopt;
+            }
+            out.append(": ");
+          }
+          std::optional<std::string> inner = formatBindingName(element->name());
+          if (!inner.has_value()) {
+            return std::nullopt;
+          }
+          out.append(*inner);
+        }
+        if (!isObject && !elements.empty() &&
+            (ast::isOmittedExpression(elements.back()) || elements.back()->name() == nullptr)) {
+          out.append(",");
+        }
+        out.append(isObject ? (elements.empty() ? "}" : " }") : "]");
+        return out;
+      }
+      default:
+        return std::nullopt;
+    }
+  }
+
   std::string formatParameter(ast::Symbol* param) {
     ast::Node* paramDecl = getEffectiveParameterDeclaration(param);
     bool isRest = (paramDecl != nullptr && isRestParameter(paramDecl)) ||
@@ -796,6 +907,10 @@ struct TypePrinter {
       ast::Node* n = paramDecl->name();
       if (ast::isIdentifier(n)) {
         name = std::string(n->text());
+      } else if (ast::isQualifiedName(n)) {
+        name = std::string(n->asQualifiedName()->right->text());
+      } else if (std::optional<std::string> pattern = formatBindingName(n); pattern.has_value()) {
+        name = std::move(*pattern);
       } else {
         c->recordNotPorted("signatureToString.bindingPatternParam");
         name = std::string(param->name());
@@ -826,7 +941,7 @@ struct TypePrinter {
     out.append(": ");
     if (paramDecl != nullptr && isReusableAnnotation(paramDecl->type(), paramDecl->parent, c->getTypeOfSymbol(param))) {
       // tsgo's node builder reuses a function expression's parameter type annotation as written.
-      out.append(TypeNodeWriter(c).write(paramDecl->type()));
+      out.append(TypeNodeWriter(c, formatTypeText()).write(paramDecl->type()));
       return out;
     }
     out.append(formatType(paramType, false /*inTypeAlias*/).text);
@@ -876,7 +991,7 @@ struct TypePrinter {
         if (typeNodeTextContainsQuote(constraintNode)) {
           c->recordNotPorted("typeToString:reuseExistingTypeNode");
         }
-        out.append(TypeNodeWriter(c).write(constraintNode));
+        out.append(TypeNodeWriter(c, formatTypeText()).write(constraintNode));
       } else {
         out.append(formatType(constraint, false /*inTypeAlias*/).text);
       }
@@ -890,8 +1005,10 @@ struct TypePrinter {
 
   std::string formatSignature(Signature* sig, bool arrowStyle, bool isConstructor, std::string_view methodName = {},
                               bool isOptionalMethod = false) {
-    if (sig->declaration != nullptr && sig->declaration->type() != nullptr &&
-        ast::isTypePredicateNode(sig->declaration->type())) {
+    // Go serializeReturnTypeForSignature reuses a predicate annotation only through the pseudochecker, which needs an
+    // enclosing declaration; without one, the predicate is written from the signature.
+    TypePredicate* predicate = c->getTypePredicateOfSignature(sig);
+    if (predicate != nullptr && enclosingDeclaration != nullptr) {
       c->recordNotPorted("signatureToString.typePredicate");
     }
     std::string out;
@@ -934,15 +1051,34 @@ struct TypePrinter {
     }
     out.push_back(')');
     out.append(arrowStyle ? " => " : ": ");
-    Type* returnType = c->getReturnTypeOfSignature(sig);
-    if (sig->declaration != nullptr && isReusableAnnotation(sig->declaration->type(), sig->declaration, returnType)) {
-      out.append(TypeNodeWriter(c).write(sig->declaration->type()));
+    if (predicate != nullptr) {
+      out.append(formatTypePredicate(predicate));
       return out;
     }
-    if (c->getTypePredicateOfSignature(sig) != nullptr) {
-      c->recordNotPorted("signatureToString.inferredTypePredicate");
+    Type* returnType = c->getReturnTypeOfSignature(sig);
+    if (sig->declaration != nullptr && isReusableAnnotation(sig->declaration->type(), sig->declaration, returnType)) {
+      out.append(TypeNodeWriter(c, formatTypeText()).write(sig->declaration->type()));
+      return out;
     }
     out.append(formatType(returnType, false /*inTypeAlias*/).text);
+    return out;
+  }
+
+  // Go typePredicateToTypePredicateNodeHelper, as printed.
+  std::string formatTypePredicate(TypePredicate* predicate) {
+    std::string out;
+    if (predicate->kind == TypePredicateKind::AssertsThis || predicate->kind == TypePredicateKind::AssertsIdentifier) {
+      out.append("asserts ");
+    }
+    if (predicate->kind == TypePredicateKind::Identifier || predicate->kind == TypePredicateKind::AssertsIdentifier) {
+      out.append(predicate->parameterName);
+    } else {
+      out.append("this");
+    }
+    if (predicate->t != nullptr) {
+      out.append(" is ");
+      out.append(formatType(predicate->t, false /*inTypeAlias*/).text);
+    }
     return out;
   }
 
@@ -1370,6 +1506,10 @@ struct TypePrinter {
     return result;
   }
 
+  std::function<std::string(Type*)> formatTypeText() {
+    return [this](Type* t) { return formatType(t, false /*inTypeAlias*/).text; };
+  }
+
   PrintedType formatType(Type* ty, bool inTypeAlias) {
     const ast::Node* identity = nullptr;
     if (ty != nullptr && core::hasFlag(ty->objectFlags, ObjectFlags::Reference) &&
@@ -1480,8 +1620,18 @@ struct TypePrinter {
       return {getBooleanLiteralValue(ty) ? "true" : "false", PrintedKind::Atomic};
     }
     if (core::hasFlag(ty->flags, TypeFlags::UniqueESSymbol)) {
-      if (!core::hasFlag(flags, TypeFormatFlags::AllowUniqueESSymbolType)) {
-        c->recordNotPorted("typeToString.uniqueSymbol");
+      // A unique symbol the caller does not allow is written as a query of its value, when accessible. The
+      // inaccessible case reports through the symbol tracker, which typeToString does not have.
+      if (!core::hasFlag(flags, TypeFormatFlags::AllowUniqueESSymbolType) &&
+          c->isValueSymbolAccessible(ty->symbol, enclosingDeclaration)) {
+        // A member of an interface or type literal is named through a variable of that type (`Symbol.iterator`),
+        // which needs the builder's accessible-chain lookup.
+        ast::Symbol* parent = ty->symbol->parent();
+        if (parent != nullptr &&
+            core::hasFlag(parent->flags(), ast::SymbolFlags::Interface | ast::SymbolFlags::TypeLiteral)) {
+          c->recordNotPorted("typeToString.uniqueSymbol");
+        }
+        return {formatSymbolTypeName(ty->symbol, true /*isTypeOf*/), PrintedKind::Atomic};
       }
       return {"unique symbol", PrintedKind::TypeOperator};
     }
@@ -1629,11 +1779,26 @@ struct TypePrinter {
         if (!typeArguments.empty()) {
           auto typeParams = target->typeParameters();
           size_t typeParameterCount = std::min(typeParams.size(), typeArguments.size());
-          std::string_view targetName = ty->target()->symbol != nullptr ? ty->target()->symbol->name() : "";
-          if (targetName == "Iterable" || targetName == "IterableIterator" || targetName == "AsyncIterable" ||
-              targetName == "AsyncIterableIterator") {
-            // Go elides trailing type arguments equal to their defaults for the global iterable types.
-            c->recordNotPorted("typeToString.iterableDefaults");
+          // Maybe we should do this for more types, but for now we only elide type arguments that are identical to
+          // their associated type parameters' defaults for `Iterable`, `IterableIterator`, `AsyncIterable`, and
+          // `AsyncIterableIterator` to provide backwards-compatible .d.ts emit due to each now having three type
+          // parameters instead of only one.
+          if (c->isReferenceToType(ty, c->getGlobalTypeCached("Iterable", 3, false /*reportErrors*/)) ||
+              c->isReferenceToType(ty, c->getGlobalTypeCached("IterableIterator", 3, false /*reportErrors*/)) ||
+              c->isReferenceToType(ty, c->getGlobalTypeCached("AsyncIterable", 3, false /*reportErrors*/)) ||
+              c->isReferenceToType(ty, c->getGlobalTypeCached("AsyncIterableIterator", 3, false /*reportErrors*/))) {
+            ast::Node* refNode = ty->asTypeReference()->node;
+            if (refNode == nullptr || !ast::isTypeReferenceNode(refNode) ||
+                refNode->typeArguments().size() < typeParameterCount) {
+              while (typeParameterCount > 0) {
+                Type* typeArgument = typeArguments[typeParameterCount - 1];
+                Type* defaultType = c->getDefaultFromTypeParameter(typeParams[typeParameterCount - 1]);
+                if (defaultType == nullptr || !c->isTypeIdenticalTo(typeArgument, defaultType)) {
+                  break;
+                }
+                --typeParameterCount;
+              }
+            }
           }
           if (i < typeParameterCount) {
             text.push_back('<');
@@ -1757,16 +1922,16 @@ struct TypePrinter {
       return {"keyof " + (wrap ? "(" + operand.text + ")" : operand.text), PrintedKind::TypeOperator};
     }
     if (core::hasFlag(ty->flags, TypeFlags::TemplateLiteral)) {
-      // Go builds template head, middle, and tail nodes whose raw text is the type's text, which the emitter writes
-      // verbatim.
+      // Go builds template head, middle, and tail nodes with no raw text, so the emitter escapes each text for a
+      // template literal.
       TemplateLiteralType* tl = ty->asTemplateLiteralType();
       std::string out = "`";
-      out.append(tl->texts[0]);
+      escapeQuotedString(tl->texts[0], '`', out);
       for (size_t i = 0; i < tl->types.size(); ++i) {
         out.append("${");
         out.append(formatType(tl->types[i], false /*inTypeAlias*/).text);
         out.push_back('}');
-        out.append(tl->texts[i + 1]);
+        escapeQuotedString(tl->texts[i + 1], '`', out);
       }
       out.push_back('`');
       return {std::move(out), PrintedKind::Atomic};
@@ -1910,9 +2075,23 @@ std::string Checker::signatureToString(Signature* s) {
   return result;
 }
 
-std::string Checker::typePredicateToString(TypePredicate* /*typePredicate*/) {
-  recordNotPorted("typePredicateToString");
-  return {};
+std::string Checker::typePredicateToString(TypePredicate* typePredicate) {
+  if (serializationLevel_ >= kMaxSerializationLevel) {
+    return "?";
+  }
+  bool noTruncation = compilerOptions_.noErrorTruncation == core::Tristate::True;
+  ++serializationLevel_;
+  TypePrinter printer{this,
+                      nullptr /*enclosingDeclaration*/,
+                      TypeFormatFlags::UseAliasDefinedOutsideCurrentScope,
+                      noTruncation,
+                      {},
+                      {},
+                      {},
+                      {}};
+  std::string result = printer.formatTypePredicate(typePredicate);
+  --serializationLevel_;
+  return result;
 }
 
 std::string Checker::symbolToString(ast::Symbol* symbol) {
@@ -1923,11 +2102,10 @@ std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* 
   if (symbol == nullptr) {
     return {};
   }
-  if (isLateBoundName(symbol->name())) {
-    recordNotPorted("symbolToString");
-    return std::string(symbol->name());
-  }
-  if (isExternalModuleSymbol(symbol) || ast::isAmbientModuleSymbolName(symbol->name())) {
+  // Go createExpressionFromSymbolChain writes a module specifier only for a name written with quotes, so the
+  // CommonJS `module.exports` property, declared by its file, keeps its name.
+  if ((isExternalModuleSymbol(symbol) && (symbol->name().starts_with('"') || symbol->name().starts_with('\''))) ||
+      ast::isAmbientModuleSymbolName(symbol->name())) {
     return quoteDoubleString(getSpecifierForModuleSymbol(symbol, enclosingDeclaration).specifier.asString());
   }
   if (symbol->name() == ast::internalSymbolNameDefault && symbol->declarations().empty()) {
@@ -1935,9 +2113,13 @@ std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* 
   }
   for (ast::Node* decl : symbol->declarations()) {
     if (ast::Node* name = ast::getNameOfDeclaration(decl); name != nullptr) {
-      if (ast::isComputedPropertyName(name)) {
-        if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Late)) {
-          recordNotPorted("symbolToString.computed");
+      if (ast::isComputedPropertyName(name) && !core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Late)) {
+        if (ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
+            links != nullptr && links->getNameType() != nullptr &&
+            core::hasFlag(links->getNameType()->flags, TypeFlags::StringOrNumberLiteral)) {
+          if (std::string result = getNameOfSymbolFromNameType(symbol); !result.empty()) {
+            return result;
+          }
         }
       }
       return scanner::declarationNameToString(name);
@@ -1954,6 +2136,9 @@ std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* 
     if (ast::isFunctionExpression(decl) || ast::isArrowFunction(decl)) {
       return "(Anonymous function)";
     }
+  }
+  if (std::string name = getNameOfSymbolFromNameType(symbol); !name.empty()) {
+    return name;
   }
   return std::string(symbol->name());
 }
@@ -2051,6 +2236,38 @@ Checker::ModuleSpecifierResult Checker::getSpecifierForModuleSymbol(ast::Symbol*
       names.ambientModuleSymbol ? getTypeOfModuleImportAttributes(names.ambientModuleSymbol) : nullptr};
   specifierCache_[symbol][key] = result;
   return resultForSymbol(result);
+}
+
+// Go getNameOfSymbolFromNameType: a property named by a literal or unique symbol type, as written.
+std::string Checker::getNameOfSymbolFromNameType(ast::Symbol* symbol) {
+  ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
+  if (links == nullptr || links->getNameType() == nullptr) {
+    return {};
+  }
+  Type* nameType = links->getNameType();
+  if (core::hasFlag(nameType->flags, TypeFlags::StringOrNumberLiteral)) {
+    const LiteralValue& value = nameType->asLiteralType()->value;
+    std::string name;
+    evaluator::Value asValue;
+    if (const auto* str = std::get_if<std::string_view>(&value)) {
+      name = std::string(*str);
+      asValue = name;
+    } else if (const auto* num = std::get_if<jsnum::Number>(&value)) {
+      name = num->toString();
+      asValue = *num;
+    }
+    if (!scanner::isIdentifierText(name, core::LanguageVariant::Standard) && !jsnum::isNumericLiteralName(name)) {
+      return valueToString(asValue);
+    }
+    if (jsnum::isNumericLiteralName(name) && name.starts_with("-")) {
+      return "[" + name + "]";
+    }
+    return name;
+  }
+  if (core::hasFlag(nameType->flags, TypeFlags::UniqueESSymbol)) {
+    return "[" + symbolToStringWithLocation(nameType->symbol, nullptr) + "]";
+  }
+  return {};
 }
 
 std::string Checker::valueToString(const evaluator::Value& value) {
