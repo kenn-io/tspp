@@ -81,7 +81,8 @@ class EmitResolver {
   NodeBuilder& nodeBuilder();
 
   Checker* checker_;
-  std::unique_ptr<printer::EmitContext> emitContext_;
+  // Checker-owned, so the nodes built for one file outlive its resolver; see Checker::declarationEmitContext.
+  printer::EmitContext* emitContext_;
   std::unique_ptr<NodeBuilder> requestNodeBuilder_;
 };
 

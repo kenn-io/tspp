@@ -35,14 +35,13 @@ bool isCommonJSModuleExports(ast::Node* node) {
 
 }  // namespace
 
-EmitResolver::EmitResolver(Checker& checker)
-    : checker_(&checker), emitContext_(std::make_unique<printer::EmitContext>()) {}
+EmitResolver::EmitResolver(Checker& checker) : checker_(&checker), emitContext_(&checker.declarationEmitContext()) {}
 
 EmitResolver::~EmitResolver() = default;
 
 NodeBuilder& EmitResolver::nodeBuilder() {
   if (requestNodeBuilder_ == nullptr) {
-    requestNodeBuilder_ = std::make_unique<NodeBuilder>(checker_, emitContext_.get());
+    requestNodeBuilder_ = std::make_unique<NodeBuilder>(checker_, emitContext_);
   }
   return *requestNodeBuilder_;
 }

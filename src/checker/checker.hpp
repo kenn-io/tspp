@@ -2528,6 +2528,10 @@ class Checker {
 
   // nodebuilder.cpp
   NodeBuilder& getNodeBuilder();
+  // The emit context of declaration emit's builders. Go makes one per file and frees its nodes once nothing references
+  // them; checker caches such as the symbol chain cache key on node addresses, so tspp keeps one for the checker's
+  // lifetime.
+  printer::EmitContext& declarationEmitContext();
   void releaseNodeBuilder();
 
   // emitresolver.cpp
@@ -3072,6 +3076,7 @@ class Checker {
   std::unique_ptr<pseudochecker::PseudoChecker> pseudoChecker_;
   // Go getNodeBuilder: the builder that names symbols and types in diagnostics.
   std::unique_ptr<printer::EmitContext> printerEmitContext_;
+  std::unique_ptr<printer::EmitContext> declarationEmitContext_;
   std::unique_ptr<NodeBuilder> printerNodeBuilder_;
   // hasComputedElementAccessAssignment, per object literal.
   ankerl::unordered_dense::map<ast::Node*, bool> computedElementAccessAssignments_;

@@ -31,6 +31,13 @@ NodeBuilder& Checker::getNodeBuilder() {
   return *printerNodeBuilder_;
 }
 
+printer::EmitContext& Checker::declarationEmitContext() {
+  if (declarationEmitContext_ == nullptr) {
+    declarationEmitContext_ = std::make_unique<printer::EmitContext>();
+  }
+  return *declarationEmitContext_;
+}
+
 // Go releases the builder's arenas after each use, so its nodes can be freed once nothing references them. tspp's
 // nodes stay in the emit context's arena while the checker lives: the checker's caches may hold their addresses, such
 // as the symbol chains found from a signature's fake scope. The outermost use clears display type arguments, as Go's
