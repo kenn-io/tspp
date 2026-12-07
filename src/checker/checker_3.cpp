@@ -2985,9 +2985,9 @@ Type* Checker::getTypeOfFuncClassEnumModuleWorker(ast::Symbol* symbol) {
   }
   Type* t = newObjectType(ObjectFlags::Anonymous, symbol);
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class)) {
-    if (getBaseTypeVariableOfClass(symbol) != nullptr) {
-      recordNotPorted("getTypeOfFuncClassEnumModule:baseTypeVariable");
-      return errorType_;
+    if (Type* baseTypeVariable = getBaseTypeVariableOfClass(symbol); baseTypeVariable != nullptr) {
+      std::array<Type*, 2> types = {t, baseTypeVariable};
+      return getIntersectionType(types);
     }
     return t;
   }

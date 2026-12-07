@@ -3128,5 +3128,26 @@ TEST(Checker, QueriesEveryNodeUnderTheTypesFirstCheckOrder) {
             }));
 }
 
+TEST(Checker, TypesClassesExtendingTypeVariables) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type Ctor = new (...args: any[]) => {};\n"
+                               "function Mixin<T extends Ctor>(Base: T) {\n"
+                               "    return class extends Base {\n"
+                               "        m() { return 1; }\n"
+                               "    };\n"
+                               "}\n"
+                               "const X = Mixin(class { a = 1; });\n"
+                               "const k: string = new X().m();\n"
+                               "const a: number = new X().a;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

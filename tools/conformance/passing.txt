@@ -733,6 +733,8 @@ compiler/classAttributeInferenceTemplate.ts
 compiler/classAttributeInferenceTemplateJS.ts
 compiler/classBlockScoping.ts
 compiler/classCannotExtendVar.ts
+compiler/classCircularityDiagnostics.ts noimplicitany=false
+compiler/classCircularityDiagnostics.ts noimplicitany=true
 compiler/classDeclarationBlockScoping1.ts
 compiler/classDeclarationBlockScoping2.ts
 compiler/classDeclarationCheckUsedBeforeDefinitionInFunctionDeclaration.ts
@@ -2115,6 +2117,7 @@ compiler/dontShowCompilerGeneratedMembers.ts
 compiler/dottedModuleName.ts
 compiler/dottedModuleName2.ts
 compiler/dottedSymbolResolution1.ts
+compiler/doubleMixinConditionalTypeBaseClassWorks.ts
 compiler/doubleUnderStringLiteralAssignability.ts
 compiler/doubleUnderscoreEnumEmit.ts
 compiler/doubleUnderscoreExportStarConflict.ts
@@ -4497,6 +4500,9 @@ compiler/misspelledNewMetaProperty.ts
 compiler/mixedExports.ts
 compiler/mixedStaticAndInstanceClassMembers.ts
 compiler/mixedTypeEnumComparison.ts
+compiler/mixinIntersectionIsValidbaseType.ts
+compiler/mixinOverMappedTypeNoCrash.ts
+compiler/mixingApparentTypeOverrides.ts
 compiler/mixingFunctionAndAmbientModule1.ts
 compiler/mixingStaticAndInstanceOverloads.ts
 compiler/modFunctionCrash.ts
@@ -4895,6 +4901,9 @@ compiler/noCollisionThisExpressionAndVarInGlobal.ts
 compiler/noCollisionThisExpressionInFunctionAndVarInGlobal.ts
 compiler/noConstraintInReturnType1.ts
 compiler/noCrashOnImportShadowing.ts
+compiler/noCrashOnMixin.ts
+compiler/noCrashOnMixin2.ts
+compiler/noCrashOnMixin2_promoted.ts
 compiler/noCrashOnNoLib.ts
 compiler/noCrashOnParameterNamedRequire.ts
 compiler/noCrashOnThisTypeUsage.ts
@@ -5279,6 +5288,7 @@ compiler/overloadsWithComputedNames.ts
 compiler/overloadsWithConstraints.ts
 compiler/overloadsWithProvisionalErrors.ts
 compiler/overloadsWithinClasses.ts
+compiler/overrideBaseIntersectionMethod.ts
 compiler/overridingPrivateStaticMembers.ts
 compiler/overshifts.ts
 compiler/packageDeduplicationDuplicateGlobals.ts
@@ -6496,6 +6506,7 @@ compiler/typeAliasDeclareKeyword01.d.ts
 compiler/typeAliasDeclareKeywordNewlines.ts
 compiler/typeAliasDoesntMakeModuleInstantiated.ts
 compiler/typeAliasExport.ts
+compiler/typeAliasFunctionTypeSharedSymbol.ts
 compiler/typeAliasInstantiationNoLeak1.ts
 compiler/typeAnnotationBestCommonTypeInArrayLiteral.ts
 compiler/typeArgInference.ts
@@ -7306,6 +7317,7 @@ conformance/accessorsOverrideProperty5.ts
 conformance/accessorsOverrideProperty6.ts
 conformance/accessorsOverrideProperty7.ts target=es2015
 conformance/accessorsOverrideProperty8.ts
+conformance/accessorsOverrideProperty9.ts
 conformance/additionOperatorWithAnyAndEveryType.ts
 conformance/additionOperatorWithConstrainedTypeParameter.ts
 conformance/additionOperatorWithInvalidOperands.ts
@@ -9261,6 +9273,7 @@ conformance/extendStringInterface.ts
 conformance/extendsClause.ts
 conformance/extendsTag1.ts
 conformance/extendsTag11.ts
+conformance/extendsTag12.ts
 conformance/extendsTag13.ts
 conformance/extendsTag14.ts
 conformance/extendsTag2.ts
@@ -10333,6 +10346,9 @@ conformance/methodsReturningThis.ts
 conformance/missingAndExcessProperties.ts
 conformance/missingDecoratorType.ts target=es2015
 conformance/mixedPropertyElementAccessAssignmentDeclaration.ts
+conformance/mixinAbstractClasses.2.ts
+conformance/mixinClassesAnnotated.ts
+conformance/mixinClassesAnonymous.ts
 conformance/mixinClassesMembers.ts
 conformance/mixinWithBaseDependingOnSelfNoCrash1.ts
 conformance/modifierOnClassDeclarationMemberInFunction.ts
