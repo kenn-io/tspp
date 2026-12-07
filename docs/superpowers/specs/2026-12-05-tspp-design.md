@@ -11,14 +11,15 @@ TypeScript 7 compiler (tsgo), and it should be the fastest checker available on 
 The research found two kinds of speed in the existing native checkers. tsrs has the fastest single-threaded code, but
 every extra thread rebuilds the same types, so its CPU and memory grow with the thread count. `bun check` shares work
 between threads, so its CPU and memory stay flat, but its single-threaded code is about 1.7x slower than tsrs. Nobody
-has both. tspp aims for both: tsrs-class code on one thread, and Bun-class sharing across threads, with every phase
-built for parallelism the way mold builds a linker.
+has both. tspp aims for both: code faster than tsrs on one thread, and Bun-class sharing across threads, with every
+phase built for parallelism the way mold builds a linker.
 
 ## Goals
 
 1. `tspp -p <tsconfig> --noEmit` prints the same diagnostics as `tsgo --singleThreaded` at the pinned TypeScript
    commit: same file, position, code, message text and order. The output does not change with the thread count.
-2. On one thread, check time within 10% of tsrs on the benchmark projects.
+2. On one thread, check time below tsrs's on every benchmark project. Nothing in C++ makes it slower than Rust, so
+   tsrs's time is the floor to beat, not a target to approach.
 3. On 16 threads, wall time at most half of Bun's on duplication-heavy projects (t3code-server, mui-docs), and no worse
    than tsrs or Bun on vscode. Peak memory grows by less than 10% from 1 to 16 threads.
 4. Idiomatic modern C++. Ownership is visible in types, lifetimes come from arenas with clear scopes, and threading is

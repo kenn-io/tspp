@@ -762,7 +762,11 @@ bool Checker::symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* en
   if (depth > 8) {
     return false;
   }
-  if (!getAccessibleSymbolChain(symbol, enclosingDeclaration, meaning, false).empty()) {
+  // The accessible chain may run through import aliases, whose spelling is what the builder writes.
+  if (auto chain = getAccessibleSymbolChain(symbol, enclosingDeclaration, meaning, false); !chain.empty()) {
+    for (ast::Symbol* s : chain) {
+      serializationLengthEstimate_ += s->name().size() + 1;
+    }
     return true;
   }
   ast::SymbolFlags leftMeaning =
@@ -905,6 +909,9 @@ bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclarat
     return true;
   }
   if (core::hasFlag(flags, TypeFlags::TypeParameter)) {
+    if (t->symbol != nullptr) {
+      serializationLengthEstimate_ += t->symbol->name().size();
+    }
     // The builder reports a `this` type it cannot name.
     return !isThisTypeParameter(t);
   }
@@ -1049,11 +1056,23 @@ bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclarat
       return false;
     }
     for (ast::Node* d : prop->declarations()) {
-      if (ast::Node* typeNode = d->type(); typeNode != nullptr) {
+      // An accessor's annotation is its getter's return type or its setter's parameter type.
+      if (ast::Node* typeNode = ast::isAccessor(d) ? getAnnotatedAccessorTypeNode(d) : d->type(); typeNode != nullptr) {
         // An instantiated member's annotation may no longer describe its type (see functionSyntaxSerializesSilently).
         if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated | ast::CheckFlags::Mapped)
                 ? typeSyntaxNamesAnything(d)
                 : !typeSyntaxSerializesSilently(typeNode, enclosingDeclaration)) {
+          return false;
+        }
+      } else if ((ast::isPropertyAssignment(d) || ast::isPropertyDeclaration(d)) && d->initializer() != nullptr) {
+        // The builder may copy type syntax from an unannotated member's initializer, as for a variable. It copies
+        // an instantiated member's initializer only while the instantiation leaves the member's type unchanged.
+        bool copied = !core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated | ast::CheckFlags::Mapped);
+        if (!copied) {
+          ast::Symbol* declared = getSymbolOfDeclaration(d);
+          copied = declared != nullptr && getTypeOfSymbol(declared) == getTypeOfSymbol(prop);
+        }
+        if (copied && !expressionSyntaxSerializesSilently(d->initializer(), enclosingDeclaration)) {
           return false;
         }
       }
@@ -1063,6 +1082,11 @@ bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclarat
       }
     }
     if (!typeSerializesSilently(getTypeOfSymbol(prop), enclosingDeclaration, visited)) {
+      return false;
+    }
+    // A setter whose type differs from its getter's is written separately.
+    if (Type* writeType = getWriteTypeOfSymbol(prop);
+        writeType != getTypeOfSymbol(prop) && !typeSerializesSilently(writeType, enclosingDeclaration, visited)) {
       return false;
     }
   }
