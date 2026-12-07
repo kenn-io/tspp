@@ -433,6 +433,10 @@ ast::Symbol* Checker::getGlobalRecordSymbol() {
   return getGlobalTypeAliasSymbolCached("Record", 2 /*arity*/, true /*reportErrors*/);
 }
 
+ast::Symbol* Checker::getGlobalOmitSymbol() {
+  return getGlobalTypeAliasSymbolCached("Omit", 2 /*arity*/, true /*reportErrors*/);
+}
+
 Type* Checker::getGlobalType(std::string_view name, size_t arity, bool reportErrors) {
   ast::Symbol* symbol =
       getGlobalSymbol(name, ast::SymbolFlags::Type, reportErrors ? &diagnostics::Cannot_find_global_type_0 : nullptr);
@@ -1413,12 +1417,16 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
   SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
   if (!links->typeChecked) {
     checkGrammarSourceFile(sourceFile);
+    renamedBindingElementsInTypes_.clear();
     if (sourceFile->statements != nullptr) {
       checkSourceElements(sourceFile->statements->nodes);
     }
     checkDeferredNodes(sourceFile);
     if (ast::isExternalOrCommonJSModule(sourceFile)) {
       checkExternalModuleExports(sourceFile);
+    }
+    if (!sourceFile->isDeclarationFile) {
+      checkUnusedRenamedBindingElements();
     }
     produceDeferredDiagnostics();
     reportedUnreachableNodes_.clear();
@@ -1607,7 +1615,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkVariableDeclaration(node);
       break;
     case ast::Kind::BindingElement:
-      recordNotPorted("checkBindingElement");
+      checkBindingElement(node);
       break;
     case ast::Kind::ClassDeclaration:
       checkClassDeclaration(node);
@@ -2960,7 +2968,12 @@ void Checker::checkForOfStatement(ast::Node* node) {
     Type* iteratedType = checkRightHandSideOfForOf(node);
     // There may be a destructuring assignment on the left side
     if (ast::isArrayLiteralExpression(varExpr) || ast::isObjectLiteralExpression(varExpr)) {
-      recordNotPorted("checkDestructuringAssignment");
+      // There may be a destructuring assignment on the left side
+      // iteratedType may be undefined. In this case, we still want to check the structure of
+      // varExpr, in particular making sure it's a valid LeftHandSideExpression. But we'd like
+      // to short circuit the type relation checking as much as possible, so we pass the unknownType.
+      checkDestructuringAssignment(varExpr, iteratedType != nullptr ? iteratedType : errorType_, CheckMode::Normal,
+                                   false);
     } else {
       Type* leftType = checkExpression(varExpr);
       checkReferenceExpression(
@@ -3185,6 +3198,11 @@ void Checker::checkCatchClause(ast::Node* node) {
     }
   }
   checkBlock(node->asCatchClause()->block);
+}
+
+void Checker::checkBindingElement(ast::Node* node) {
+  checkGrammarBindingElement(node);
+  checkVariableLikeDeclaration(node);
 }
 
 void Checker::checkClassDeclaration(ast::Node* node) {

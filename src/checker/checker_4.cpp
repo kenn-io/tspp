@@ -3182,8 +3182,16 @@ void Checker::errorIfWritingToReadonlyIndex(IndexInfo* indexInfo, Type* objectTy
 }
 
 Type* Checker::getIndexedAccessType(Type* objectType, Type* indexType) {
-  Type* result = getIndexedAccessTypeOrUndefined(objectType, indexType, AccessFlags::None, nullptr, nullptr);
-  return result != nullptr ? result : unknownType_;
+  return getIndexedAccessTypeEx(objectType, indexType, AccessFlags::None, nullptr, nullptr);
+}
+
+Type* Checker::getIndexedAccessTypeEx(Type* objectType, Type* indexType, AccessFlags accessFlags, ast::Node* accessNode,
+                                      TypeAlias* alias) {
+  Type* result = getIndexedAccessTypeOrUndefined(objectType, indexType, accessFlags, accessNode, alias);
+  if (result == nullptr) {
+    result = accessNode != nullptr ? errorType_ : unknownType_;
+  }
+  return result;
 }
 
 Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType, AccessFlags accessFlags,
@@ -3743,8 +3751,13 @@ Type* Checker::getContextualType(ast::Node* node, ContextFlags contextFlags) {
           return getTypeOfExpression(binary->left);
         }
       } else if (op == ast::Kind::BarBarToken || op == ast::Kind::QuestionQuestionToken) {
+        // When an || expression has a contextual type, the operands are contextually typed by that type, except
+        // when that type originates in a binding pattern, the right operand is contextually typed by the type of
+        // the left operand. When an || expression has no contextual type, the right operand is contextually typed
+        // by the type of the left operand, except for the special case of Javascript declarations of the form
+        // `namespace.prop = namespace.prop || {}`.
         Type* t = getContextualType(parent, contextFlags);
-        if (node == binary->right && t == nullptr) {
+        if (node == binary->right && (t == nullptr || patternForType_.contains(t))) {
           return getTypeOfExpression(binary->left);
         }
         return t;
@@ -3800,7 +3813,7 @@ Type* Checker::getContextualTypeForInitializerExpression(ast::Node* node, Contex
     }
     if (!core::hasFlag(contextFlags, ContextFlags::SkipBindingPatterns) && ast::isBindingPattern(declaration->name()) &&
         !declaration->name()->elements().empty()) {
-      recordNotPorted("getTypeFromBindingPattern");
+      return getTypeFromBindingPattern(declaration->name(), true /*includePatternInType*/, false /*reportErrors*/);
     }
   }
   return nullptr;
@@ -3815,7 +3828,7 @@ Type* Checker::getContextualTypeForVariableLikeDeclaration(ast::Node* declaratio
     return getContextuallyTypedParameterType(declaration);
   }
   if (declaration->kind == ast::Kind::BindingElement) {
-    recordNotPorted("getContextualTypeForBindingElement");
+    return getContextualTypeForBindingElement(declaration, contextFlags);
   }
   if (declaration->kind == ast::Kind::PropertyDeclaration && ast::isStatic(declaration)) {
     return getContextualTypeForStaticPropertyDeclaration(declaration, contextFlags);
@@ -3864,6 +3877,37 @@ Type* Checker::getContextuallyTypedParameterType(ast::Node* parameter) {
       return anyArrayType_;
     }
     return tryGetTypeAtPosition(contextualSignature, index);
+  }
+  return nullptr;
+}
+
+Type* Checker::getContextualTypeForBindingElement(ast::Node* declaration, ContextFlags contextFlags) {
+  ast::Node* name = declaration->propertyNameOrName();
+  if (ast::isBindingPattern(name) || ast::isComputedNonLiteralName(name)) {
+    return nullptr;
+  }
+  ast::Node* parent = declaration->parent->parent;
+  Type* parentType = getContextualTypeForVariableLikeDeclaration(parent, contextFlags);
+  if (parentType == nullptr) {
+    if (!ast::isBindingElement(parent) && parent->initializer() != nullptr) {
+      parentType = checkDeclarationInitializer(
+          parent, hasDotDotDotToken(declaration) ? CheckMode::RestBindingElement : CheckMode::Normal, nullptr);
+    }
+  }
+  if (parentType == nullptr) {
+    return nullptr;
+  }
+  if (ast::isArrayBindingPattern(parent->name())) {
+    auto elements = declaration->parent->elements();
+    auto it = std::ranges::find(elements, declaration);
+    if (it == elements.end()) {
+      return nullptr;
+    }
+    return getContextualTypeForElementExpression(parentType, static_cast<int32_t>(it - elements.begin()), -1, -1, -1);
+  }
+  Type* nameType = getLiteralTypeFromPropertyName(name);
+  if (isTypeUsableAsPropertyName(nameType)) {
+    return getTypeOfPropertyOfType(parentType, getPropertyNameFromType(nameType));
   }
   return nullptr;
 }

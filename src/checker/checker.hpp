@@ -1296,7 +1296,7 @@ class Checker {
   Type* getWidenedTypeForVariableLikeDeclaration(ast::Node* declaration, bool reportErrors);
   Type* checkRightHandSideOfForOf(ast::Node* statement);
   Type* getTypeForVariableLikeDeclaration(ast::Node* declaration, bool includeOptionality, CheckMode checkMode);
-  Type* checkDeclarationInitializer(ast::Node* declaration, CheckMode checkMode);
+  Type* checkDeclarationInitializer(ast::Node* declaration, CheckMode checkMode, Type* contextualType = nullptr);
   Type* widenTypeInferredFromInitializer(ast::Node* declaration, Type* t);
   Type* getWidenedLiteralTypeForInitializer(ast::Node* declaration, Type* t);
   Type* tryGetTypeFromTypeNode(ast::Node* declaration);
@@ -1754,6 +1754,41 @@ class Checker {
   bool hasEmptyObjectIntersection(Type* t);
   std::vector<ast::Node*> getEffectiveCallArguments(ast::Node* node);
   Type* getContextualTypeForStaticPropertyDeclaration(ast::Node* declaration, ContextFlags contextFlags);
+  Type* getContextualTypeForBindingElement(ast::Node* declaration, ContextFlags contextFlags);
+  Type* getTypeForBindingElement(ast::Node* declaration);
+  Type* getTypeForBindingElementParent(ast::Node* node, CheckMode checkMode);
+  Type* getBindingElementTypeFromParentType(ast::Node* declaration, Type* parentType, bool noTupleBoundsCheck);
+  Type* getRestType(Type* source, std::span<ast::Node* const> properties, ast::Symbol* symbol);
+  Type* getFlowTypeOfDestructuring(ast::Node* node, Type* declaredType);
+  ast::Node* getSyntheticElementAccess(ast::Node* node);
+  ast::Node* getParentElementAccess(ast::Node* node);
+  Type* getTypeFromBindingPattern(ast::Node* pattern, bool includePatternInType, bool reportErrors);
+  Type* getTypeFromObjectBindingPattern(ast::Node* pattern, bool includePatternInType, bool reportErrors);
+  Type* getTypeFromArrayBindingPattern(ast::Node* pattern, bool includePatternInType, bool reportErrors);
+  Type* getTypeFromBindingElement(ast::Node* element, bool includePatternInType, bool reportErrors);
+  Type* padObjectLiteralType(Type* t, ast::Node* pattern);
+  std::string getPropertyNameFromBindingElement(ast::Node* e);
+  Type* padTupleType(Type* t, ast::Node* pattern);
+  void assignBindingElementTypes(ast::Node* pattern, Type* parentType);
+  Type* checkDestructuringAssignment(ast::Node* node, Type* sourceType, CheckMode checkMode, bool rightIsThis);
+  Type* checkObjectLiteralAssignment(ast::Node* node, Type* sourceType, bool rightIsThis);
+  Type* checkObjectLiteralDestructuringPropertyAssignment(ast::Node* node, Type* objectLiteralType, size_t propertyIndex,
+                                                          ast::NodeList* allProperties, bool rightIsThis);
+  Type* checkArrayLiteralAssignment(ast::Node* node, Type* sourceType, CheckMode checkMode);
+  Type* checkArrayLiteralDestructuringElementAssignment(ast::Node* node, Type* sourceType, size_t elementIndex,
+                                                        Type* elementType, CheckMode checkMode);
+  Type* checkReferenceAssignment(ast::Node* target, Type* sourceType, CheckMode checkMode);
+  Type* getNarrowedTypeOfSymbol(ast::Symbol* symbol, ast::Node* location);
+  bool hasDefaultValue(ast::Node* node);
+  Type* checkSyntheticExpression(ast::Node* node);
+  ast::Node* createSyntheticExpression(ast::Node* parent, Type* t, bool isSpread, ast::Node* tupleNameSource);
+  void checkUnusedRenamedBindingElements();
+  Type* getIndexedAccessTypeEx(Type* objectType, Type* indexType, AccessFlags accessFlags, ast::Node* accessNode,
+                               TypeAlias* alias);
+  ast::Symbol* getGlobalOmitSymbol();
+  Type* createIterableType(Type* iteratedType);
+  void checkBindingElement(ast::Node* node);
+  bool checkGrammarBindingElement(ast::Node* node);
   Type* getInitialOrAssignedType(FlowState* f, ast::FlowNode* flow);
   bool isEmptyArrayAssignment(ast::Node* node);
   Type* getInitialType(ast::Node* node);
@@ -2274,6 +2309,9 @@ class Checker {
   ankerl::unordered_dense::map<std::string, Type*> globalTypeCache_;
   ankerl::unordered_dense::map<std::string, ast::Symbol*> globalTypeAliasCache_;
   ankerl::unordered_dense::map<ast::Node*, Type*> contextFreeTypes_;
+  ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;
+  std::vector<ast::Node*> contextualBindingPatterns_;
+  std::vector<ast::Node*> renamedBindingElementsInTypes_;
   ankerl::unordered_dense::map<FlowLoopKey, Type*, FlowLoopKeyHash> flowLoopCache_;
   std::vector<FlowLoopInfo> flowLoopStack_;
   std::vector<Type*> antecedentTypes_;

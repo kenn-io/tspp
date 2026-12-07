@@ -290,19 +290,90 @@ void Checker::checkVariableLikeDeclaration(ast::Node* node) {
     }
   }
   if (ast::isBindingElement(node)) {
-    recordNotPorted("checkVariableLikeDeclaration.bindingElement");
-    return;
-  }
-  if (ast::isBindingPattern(name)) {
-    recordNotPorted("checkVariableLikeDeclaration.bindingPattern");
-    return;
-  }
-  if (initializer != nullptr && ast::isPartOfParameterDeclaration(node)) {
-    ast::Node* fn = ast::getContainingFunction(node);
-    if (fn != nullptr && ast::nodeIsMissing(fn->body())) {
-      error(node, diagnostics::A_parameter_initializer_is_only_allowed_in_a_function_or_constructor_implementation);
+    ast::Node* propName = node->propertyName();
+    if (propName != nullptr && ast::isPrivateIdentifier(propName)) {
+      grammarErrorOnNode(propName, diagnostics::Private_identifiers_cannot_be_used_in_destructuring_patterns);
+    }
+    if (propName != nullptr && ast::isIdentifier(node->name()) && ast::isPartOfParameterDeclaration(node) &&
+        ast::nodeIsMissing(ast::getContainingFunction(node)->body())) {
+      // type F = ({a: string}) => void;
+      //               ^^^^^^
+      // variable renaming in function type notation is confusing,
+      // so we forbid it even if noUnusedLocals is not enabled
+      renamedBindingElementsInTypes_.push_back(node);
+      // Still resolve the type like the end of this function does for every other declaration,
+      // so implicit any errors are reported by checking instead of by whatever asks for the type later
+      getTypeOfSymbol(getSymbolOfDeclaration(node));
       return;
     }
+    if (ast::isObjectBindingPattern(node->parent) && hasDotDotDotToken(node) &&
+        core::isTrue(compilerOptions_.importHelpers)) {
+      recordNotPorted("checkExternalEmitHelpers");
+    }
+    // check computed properties inside property names of binding elements
+    if (propName != nullptr && ast::isComputedPropertyName(propName)) {
+      checkComputedPropertyName(propName);
+    }
+    // check private/protected variable access
+    ast::Node* parent = node->parent->parent;
+    CheckMode parentCheckMode = hasDotDotDotToken(node) ? CheckMode::RestBindingElement : CheckMode::Normal;
+    Type* parentType = getTypeForBindingElementParent(parent, parentCheckMode);
+    ast::Node* propNameName = node->propertyNameOrName();
+    if (parentType != nullptr && !ast::isBindingPattern(propNameName)) {
+      Type* exprType = getLiteralTypeFromPropertyName(propNameName);
+      if (isTypeUsableAsPropertyName(exprType)) {
+        std::string nameText = getPropertyNameFromType(exprType);
+        if (ast::Symbol* property = getPropertyOfType(parentType, nameText); property != nullptr) {
+          markPropertyAsReferenced(property, nullptr /*nodeForCheckWriteOnly*/, false /*isSelfTypeAccess*/);
+          // A destructuring is never a write-only reference.
+          checkPropertyAccessibility(
+              node, parent->initializer() != nullptr && parent->initializer()->kind == ast::Kind::SuperKeyword,
+              false /*writing*/, parentType, property);
+        }
+      }
+    }
+  }
+  // For a binding pattern, check contained binding elements
+  if (ast::isBindingPattern(name)) {
+    checkSourceElements(name->elements());
+  }
+  // For a parameter declaration with an initializer, error and exit if the containing function doesn't have a body
+  if (initializer != nullptr && ast::isPartOfParameterDeclaration(node) &&
+      ast::nodeIsMissing(ast::getContainingFunction(node)->body())) {
+    error(node, diagnostics::A_parameter_initializer_is_only_allowed_in_a_function_or_constructor_implementation);
+    return;
+  }
+  // For a binding pattern, validate the initializer and exit
+  if (ast::isBindingPattern(name)) {
+    if (isInAmbientOrTypeNode(node)) {
+      return;
+    }
+    bool needCheckInitializer = initializer != nullptr && node->parent->parent->kind != ast::Kind::ForInStatement;
+    bool needCheckWidenedType =
+        std::ranges::none_of(name->elements(), [](ast::Node* n) { return n->name() != nullptr; });
+    if (needCheckInitializer || needCheckWidenedType) {
+      // Don't validate for-in initializer as it is already an error
+      Type* widenedType = getWidenedTypeForVariableLikeDeclaration(node, false /*reportErrors*/);
+      if (needCheckInitializer) {
+        Type* initializerType = checkExpressionCached(initializer);
+        if (strictNullChecks_ && needCheckWidenedType) {
+          checkNonNullNonVoidType(initializerType, node);
+        } else {
+          checkTypeAssignableToAndOptionallyElaborate(initializerType,
+                                                      getWidenedTypeForVariableLikeDeclaration(node, false), node,
+                                                      initializer, nullptr, nullptr);
+        }
+      }
+      // check the binding pattern with empty elements
+      if (needCheckWidenedType) {
+        if (ast::isArrayBindingPattern(name)) {
+          checkIteratedTypeOrElementType(IterationUse::Destructuring, widenedType, undefinedType_, node);
+        } else if (strictNullChecks_) {
+          checkNonNullNonVoidType(widenedType, node);
+        }
+      }
+    }
+    return;
   }
   ast::Symbol* symbol = getSymbolOfDeclaration(node);
   if (symbol == nullptr) {
@@ -527,6 +598,28 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
         error(declName, diagnostics::Individual_declarations_in_merged_declaration_0_must_be_all_exported_or_all_local,
               {scanner::declarationNameToString(declName)});
       }
+    }
+  }
+}
+
+void Checker::checkUnusedRenamedBindingElements() {
+  for (ast::Node* node : renamedBindingElementsInTypes_) {
+    if (symbolReferenceLinks_.get(getSymbolOfDeclaration(node))->referenceKinds == ast::SymbolFlags::None) {
+      ast::Node* wrappingDeclaration = ast::walkUpBindingElementsAndPatterns(node);
+      TSPP_ASSERT(ast::isPartOfParameterDeclaration(wrappingDeclaration),
+                  "Only parameter declaration should be checked here");
+      ast::DiagnosticPtr diagnostic = newDiagnosticForNode(
+          node->name(), diagnostics::X_0_is_an_unused_renaming_of_1_Did_you_intend_to_use_it_as_a_type_annotation,
+          {scanner::declarationNameToString(node->name()), scanner::declarationNameToString(node->propertyName())});
+      if (wrappingDeclaration->type() == nullptr) {
+        // entire parameter does not have type annotation, suggest adding an annotation
+        diagnostic->addRelatedInfo(ast::newDiagnostic(
+            ast::getSourceFileOfNode(wrappingDeclaration),
+            core::TextRange(wrappingDeclaration->end(), wrappingDeclaration->end()),
+            diagnostics::We_can_only_write_a_type_for_0_by_adding_a_type_for_the_entire_parameter_here,
+            {scanner::declarationNameToString(node->propertyName())}));
+      }
+      addDiagnostic(std::move(diagnostic));
     }
   }
 }
@@ -1690,6 +1783,13 @@ std::vector<ast::Node*> Checker::getEffectiveCallArguments(ast::Node* node) {
   return std::vector<ast::Node*>(args.begin(), args.end());
 }
 
+ast::Node* Checker::createSyntheticExpression(ast::Node* parent, Type* t, bool isSpread, ast::Node* tupleNameSource) {
+  ast::Node* result = factory_->newSyntheticExpression(t, isSpread, tupleNameSource);
+  result->loc = parent->loc;
+  result->parent = parent;
+  return result;
+}
+
 Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> signatures,
                                 std::vector<Signature*>* candidatesOutArray, CheckMode checkMode,
                                 SignatureFlags callChainFlags, const diagnostics::Message* headMessage) {
@@ -2812,7 +2912,24 @@ void Checker::assignParameterType(ast::Symbol* parameter, Type* contextualType) 
       t, false /*isProperty*/,
       declaration != nullptr && declaration->initializer() == nullptr && isOptionalDeclaration(declaration));
   if (declaration != nullptr && !ast::isIdentifier(declaration->name())) {
-    recordNotPorted("assignBindingElementTypes");
+    // if inference didn't come up with anything but unknown, fall back to the binding pattern if present.
+    if (links->resolvedType == unknownType_) {
+      links->resolvedType = getTypeFromBindingPattern(declaration->name(), false, false);
+    }
+    assignBindingElementTypes(declaration->name(), links->resolvedType);
+  }
+}
+
+void Checker::assignBindingElementTypes(ast::Node* pattern, Type* parentType) {
+  for (ast::Node* element : pattern->elements()) {
+    if (ast::Node* name = element->name(); name != nullptr) {
+      Type* t = getBindingElementTypeFromParentType(element, parentType, false /*noTupleBoundsCheck*/);
+      if (ast::isIdentifier(name)) {
+        valueSymbolLinks_.get(getSymbolOfDeclaration(element))->resolvedType = t;
+      } else {
+        assignBindingElementTypes(name, t);
+      }
+    }
   }
 }
 
@@ -3058,8 +3175,7 @@ bool Checker::checkPropertyAccessibilityEx(ast::Node* node, bool isSuper, bool w
         errorNode = node;
         break;
       case ast::Kind::BindingElement:
-        recordNotPorted("getBindingElementPropertyName");
-        errorNode = node->name();
+        errorNode = getBindingElementPropertyName(node);
         break;
       default:
         errorNode = node->name();
@@ -3612,6 +3728,14 @@ ast::Symbol* Checker::getSuggestedSymbolForNonexistentProperty(ast::Node* name, 
   return getSpellingSuggestionForName(name->text(), props, ast::SymbolFlags::Value);
 }
 
+bool Checker::hasDefaultValue(ast::Node* node) {
+  return (ast::isBindingElement(node) && node->initializer() != nullptr) ||
+         (ast::isPropertyAssignment(node) && hasDefaultValue(node->initializer())) ||
+         (ast::isShorthandPropertyAssignment(node) &&
+          node->asShorthandPropertyAssignment()->objectAssignmentInitializer != nullptr) ||
+         (ast::isBinaryExpression(node) && node->asBinaryExpression()->operatorToken->kind == ast::Kind::EqualsToken);
+}
+
 Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
   ast::Symbol* nodeSym = node->declarationData() == nullptr ? nullptr : node->declarationData()->symbol;
   auto props = node->properties();
@@ -3625,10 +3749,6 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
   }
   checkNodeDeferred(node);
   bool inDestructuringPattern = ast::isAssignmentTarget(node);
-  if (inDestructuringPattern) {
-    recordNotPorted("checkObjectLiteral:destructuring");
-    return errorType_;
-  }
   // Grammar checking
   checkGrammarObjectLiteralExpression(node->asObjectLiteralExpression(), inDestructuringPattern);
   ast::SymbolTable* allPropertiesTable = strictNullChecks_ ? ast::newSymbolTable(arena_) : nullptr;
@@ -3637,9 +3757,18 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
   Type* spread = emptyObjectType_;
   pushCachedContextualType(node);
   Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::None);
+  bool contextualTypeHasPattern = false;
+  if (contextualType != nullptr) {
+    if (auto it = patternForType_.find(contextualType);
+        it != patternForType_.end() &&
+        (ast::isObjectBindingPattern(it->second) || ast::isObjectLiteralExpression(it->second))) {
+      contextualTypeHasPattern = true;
+    }
+  }
   bool inConstContext = isConstContext(node);
   ast::CheckFlags checkFlags = inConstContext ? ast::CheckFlags::Readonly : ast::CheckFlags::None;
   ObjectFlags objectFlags = ObjectFlags::FreshLiteral;
+  bool patternWithComputedProperties = false;
   bool hasComputedStringProperty = false;
   bool hasComputedNumberProperty = false;
   bool hasComputedSymbolProperty = false;
@@ -3669,6 +3798,12 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
     result->objectFlags |= objectFlags | ObjectFlags::ObjectLiteral | ObjectFlags::ContainsObjectOrArrayLiteral;
     if (contextualType == nullptr && ast::isInJSFile(node) && !ast::isJsonSourceFile(ast::getSourceFileOfNode(node))) {
       result->objectFlags |= ObjectFlags::JSLiteral;
+    }
+    if (patternWithComputedProperties) {
+      result->objectFlags |= ObjectFlags::ObjectLiteralPatternWithComputedProperties;
+    }
+    if (inDestructuringPattern) {
+      patternForType_[result] = node;
     }
     return result;
   };
@@ -3702,6 +3837,21 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
       ValueSymbolLinks* links = valueSymbolLinks_.get(prop);
       if (nameType != nullptr) {
         setValueSymbolNameType(arena_, links, nameType);
+      }
+      if (inDestructuringPattern && hasDefaultValue(memberDecl)) {
+        // If object literal is an assignment pattern and if the assignment pattern specifies a default value
+        // for the property, make the property optional.
+        prop->setFlags(prop->flags() | ast::SymbolFlags::Optional);
+      } else if (contextualTypeHasPattern &&
+                 !core::hasFlag(contextualType->objectFlags, ObjectFlags::ObjectLiteralPatternWithComputedProperties)) {
+        // If object literal is contextually typed by the implied type of a binding pattern, and if the
+        // binding pattern specifies a default value for the property, make the property optional.
+        if (ast::Symbol* impliedProp = getPropertyOfType(contextualType, member->name()); impliedProp != nullptr) {
+          prop->setFlags(prop->flags() | (impliedProp->flags() & ast::SymbolFlags::Optional));
+        } else if (getIndexInfoOfType(contextualType, stringType_) == nullptr) {
+          error(memberDecl->name(), diagnostics::Object_literal_may_only_specify_known_properties_and_0_does_not_exist_in_type_1,
+                {symbolToString(member), typeToString(contextualType)});
+        }
       }
       prop->setDeclarations(arena_, member->declarations());
       prop->setParent(member->parent());
@@ -3765,6 +3915,9 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
           hasComputedSymbolProperty = true;
         } else {
           hasComputedStringProperty = true;
+        }
+        if (inDestructuringPattern) {
+          patternWithComputedProperties = true;
         }
       }
     } else {
@@ -4059,6 +4212,93 @@ Type* Checker::checkShorthandPropertyAssignment(ast::Node* node, bool inDestruct
     return t;
   }
   return expressionType;
+}
+
+Type* Checker::getNarrowedTypeOfSymbol(ast::Symbol* symbol, ast::Node* location) {
+  Type* t = getTypeOfSymbol(symbol);
+  ast::Node* declaration = symbol->valueDeclaration();
+  if (declaration == nullptr) {
+    return t;
+  }
+  // If we have a non-rest binding element with no initializer declared as a const variable or a const-like
+  // parameter (a parameter for which there are no assignments in the function body), and if the parent type
+  // for the destructuring is a union type, one or more of the binding elements may represent discriminant
+  // properties, and we want the effects of conditional checks on such discriminants to affect the types of
+  // other binding elements from the same destructuring. We use the binding pattern AST instance as a
+  // pseudo-reference and narrow this reference as if it occurred in the specified location. We then recompute the
+  // narrowed binding element type by destructuring from the narrowed parent type.
+  if (ast::isBindingElement(declaration) && declaration->initializer() == nullptr && !hasDotDotDotToken(declaration) &&
+      declaration->parent->elements().size() >= 2) {
+    ast::Node* rootDeclaration = ast::getRootDeclaration(declaration);
+    ast::Node* rootInitializer = rootDeclaration->initializer();
+    // Avoid declaration circularity without blocking binding defaults or nested callbacks.
+    if (rootInitializer != nullptr && ast::isNodeDescendantOf(location, rootInitializer) &&
+        getControlFlowContainer(declaration) == getControlFlowContainer(location)) {
+      return t;
+    }
+    ast::Node* parent = declaration->parent->parent;
+    if ((ast::isVariableDeclaration(rootDeclaration) &&
+         core::hasFlag(getCombinedNodeFlagsCached(rootDeclaration), ast::NodeFlags::Constant)) ||
+        ast::isParameterDeclaration(rootDeclaration)) {
+      NodeLinks* links = nodeLinks_.get(parent);
+      if (!core::hasFlag(links->flags, NodeCheckFlags::InCheckIdentifier)) {
+        links->flags |= NodeCheckFlags::InCheckIdentifier;
+        Type* parentType = getTypeForBindingElementParent(parent, CheckMode::Normal);
+        Type* parentTypeConstraint = nullptr;
+        if (parentType != nullptr) {
+          parentTypeConstraint = mapType(parentType, [this](Type* m) { return getBaseConstraintOrType(m); });
+        }
+        // Guard parent-type resolution only; flow analysis should allow re-entrant narrowing
+        nodeLinks_.get(parent)->flags &= ~NodeCheckFlags::InCheckIdentifier;
+        if (parentTypeConstraint != nullptr && core::hasFlag(parentTypeConstraint->flags, TypeFlags::Union) &&
+            !(ast::isParameterDeclaration(rootDeclaration) && isSomeSymbolAssigned(rootDeclaration))) {
+          ast::Node* pattern = declaration->parent;
+          Type* narrowedType = getFlowTypeOfReferenceEx(pattern, parentTypeConstraint, parentTypeConstraint,
+                                                        nullptr /*flowContainer*/, getFlowNodeOfNode(location));
+          if (core::hasFlag(narrowedType->flags, TypeFlags::Never)) {
+            t = neverType_;
+          } else {
+            // Destructurings are validated against the parent type elsewhere. Here we disable tuple bounds
+            // checks because the narrowed type may have lower arity than the full parent type. For example,
+            // for the declaration [x, y]: [1, 2] | [3], we may have narrowed the parent type to just [3].
+            t = getBindingElementTypeFromParentType(declaration, narrowedType, true /*noTupleBoundsCheck*/);
+          }
+        }
+      }
+    }
+  } else if (ast::isParameterDeclaration(declaration) && declaration->type() == nullptr &&
+             declaration->initializer() == nullptr && !hasDotDotDotToken(declaration)) {
+    // If we have a const-like parameter with no type annotation or initializer, and if the parameter is contextually
+    // typed by a signature with a single rest parameter of a union of tuple types, one or more of the parameters may
+    // represent discriminant tuple elements, and we want the effects of conditional checks on such discriminants to
+    // affect the types of other parameters in the same parameter list. We use the function AST node as a
+    // pseudo-reference and narrow it as if it occurred in the specified location, then index into the narrowed
+    // tuple type.
+    ast::Node* fn = declaration->parent;
+    if (fn->parameters().size() >= 2 && isContextSensitiveFunctionOrObjectLiteralMethod(fn)) {
+      Signature* contextualSignature = getContextualSignature(fn);
+      if (contextualSignature != nullptr && contextualSignature->parameters.size() == 1 &&
+          signatureHasRestParameter(contextualSignature)) {
+        TypeMapper* mapper = nullptr;
+        if (InferenceContext* context = getInferenceContext(fn); context != nullptr) {
+          mapper = context->nonFixingMapper;
+        }
+        Type* restType =
+            getReducedApparentType(instantiateType(getTypeOfSymbol(contextualSignature->parameters[0]), mapper));
+        if (core::hasFlag(restType->flags, TypeFlags::Union) &&
+            everyType(restType, [](Type* m) { return isTupleType(m); }) &&
+            std::ranges::none_of(fn->parameters(), [this](ast::Node* p) { return isSomeSymbolAssigned(p); })) {
+          Type* narrowedType =
+              getFlowTypeOfReferenceEx(fn, restType, restType, nullptr /*flowContainer*/, getFlowNodeOfNode(location));
+          auto params = fn->parameters();
+          int32_t index = static_cast<int32_t>(std::ranges::find(params, declaration) - params.begin()) -
+                          (ast::getThisParameter(fn) != nullptr ? 1 : 0);
+          t = getIndexedAccessType(narrowedType, getNumberLiteralType(jsnum::Number(index)));
+        }
+      }
+    }
+  }
+  return t;
 }
 
 Type* Checker::checkObjectLiteralMethod(ast::Node* node, CheckMode checkMode) {
@@ -4788,6 +5028,14 @@ bool Checker::isValidConstAssertionArgument(ast::Node* node) {
   }
 }
 
+Type* Checker::checkSyntheticExpression(ast::Node* node) {
+  Type* t = static_cast<Type*>(node->asSyntheticExpression()->type);
+  if (node->asSyntheticExpression()->isSpread) {
+    return getIndexedAccessType(t, numberType_);
+  }
+  return t;
+}
+
 Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   if (ast::isThisInTypeQuery(node)) {
     return checkThisExpression(node);
@@ -4812,10 +5060,15 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   resolveAliasWithDeprecationCheck(localOrExportSymbol, node);
   ast::Node* declaration = localOrExportSymbol->valueDeclaration();
   ast::Node* immediateDeclaration = declaration;
-  if (declaration != nullptr && declaration->kind == ast::Kind::BindingElement) {
-    recordNotPorted("checkIdentifier.bindingElement");
+  // If the identifier is declared in a binding pattern for which we're currently computing the implied type and the
+  // reference occurs with the same binding pattern, return the non-inferrable any type. This for example occurs in
+  // 'const [a, b = a + 1] = [2]' when we're computing the contextual type for the array literal '[2]'.
+  if (declaration != nullptr && declaration->kind == ast::Kind::BindingElement &&
+      std::ranges::find(contextualBindingPatterns_, declaration->parent) != contextualBindingPatterns_.end() &&
+      ast::findAncestor(node, [&](ast::Node* parent) { return parent == declaration->parent; }) != nullptr) {
+    return nonInferrableAnyType_;
   }
-  Type* t = getTypeOfSymbol(localOrExportSymbol);
+  Type* t = getNarrowedTypeOfSymbol(localOrExportSymbol, node);
   AssignmentKind assignmentKind = getAssignmentTargetKind(node);
   if (assignmentKind != AssignmentKind::None) {
     if (!core::hasFlag(localOrExportSymbol->flags(), ast::SymbolFlags::Variable) &&
@@ -5001,8 +5254,8 @@ Type* Checker::checkBinaryLikeExpression(ast::Node* left, ast::Node* operatorTok
   ast::Kind op = operatorToken->kind;
   if (op == ast::Kind::EqualsToken &&
       (left->kind == ast::Kind::ObjectLiteralExpression || left->kind == ast::Kind::ArrayLiteralExpression)) {
-    recordNotPorted("checkDestructuringAssignment");
-    return checkExpressionEx(right, checkMode);
+    return checkDestructuringAssignment(left, checkExpressionEx(right, checkMode), checkMode,
+                                        right->kind == ast::Kind::ThisKeyword);
   }
   Type* leftType = checkExpressionEx(left, checkMode);
   Type* rightType = checkExpressionEx(right, checkMode);
@@ -5403,6 +5656,195 @@ std::pair<Type*, Type*> Checker::getBaseTypesIfUnrelated(Type* leftType, Type* r
     return {leftBase, rightBase};
   }
   return {leftType, rightType};
+}
+
+Type* Checker::checkDestructuringAssignment(ast::Node* node, Type* sourceType, CheckMode checkMode, bool rightIsThis) {
+  ast::Node* target = nullptr;
+  if (ast::isShorthandPropertyAssignment(node)) {
+    if (ast::Node* initializer = node->asShorthandPropertyAssignment()->objectAssignmentInitializer;
+        initializer != nullptr) {
+      // In strict null checking mode, if a default value of a non-undefined type is specified, remove
+      // undefined from the final type.
+      if (strictNullChecks_ && !hasTypeFacts(checkExpression(initializer), TypeFacts::IsUndefined)) {
+        sourceType = getTypeWithFacts(sourceType, TypeFacts::NEUndefined);
+      }
+      checkBinaryLikeExpression(node->name(), node->asShorthandPropertyAssignment()->equalsToken, initializer,
+                                checkMode, nullptr);
+    }
+    target = node->name();
+  } else {
+    target = node;
+  }
+  if (ast::isBinaryExpression(target) && target->asBinaryExpression()->operatorToken->kind == ast::Kind::EqualsToken) {
+    checkBinaryExpression(target, checkMode);
+    target = target->asBinaryExpression()->left;
+    // A default value is specified, so remove undefined from the final type.
+    if (strictNullChecks_) {
+      sourceType = getTypeWithFacts(sourceType, TypeFacts::NEUndefined);
+    }
+  }
+  if (ast::isObjectLiteralExpression(target)) {
+    return checkObjectLiteralAssignment(target, sourceType, rightIsThis);
+  }
+  if (ast::isArrayLiteralExpression(target)) {
+    return checkArrayLiteralAssignment(target, sourceType, checkMode);
+  }
+  return checkReferenceAssignment(target, sourceType, checkMode);
+}
+
+Type* Checker::checkObjectLiteralAssignment(ast::Node* node, Type* sourceType, bool rightIsThis) {
+  ast::NodeList* properties = node->propertyList();
+  if (strictNullChecks_ && properties->nodes.empty()) {
+    return checkNonNullType(sourceType, node);
+  }
+  for (size_t i = 0; i < properties->nodes.size(); ++i) {
+    checkObjectLiteralDestructuringPropertyAssignment(node, sourceType, i, properties, rightIsThis);
+  }
+  return sourceType;
+}
+
+// Note: If property cannot be a SpreadAssignment, then allProperties does not need to be provided
+Type* Checker::checkObjectLiteralDestructuringPropertyAssignment(ast::Node* node, Type* objectLiteralType,
+                                                                 size_t propertyIndex, ast::NodeList* allProperties,
+                                                                 bool rightIsThis) {
+  auto properties = node->properties();
+  ast::Node* property = properties[propertyIndex];
+  if (ast::isPropertyAssignment(property) || ast::isShorthandPropertyAssignment(property)) {
+    ast::Node* name = property->name();
+    if (name != nullptr && ast::isPrivateIdentifier(name)) {
+      grammarErrorOnNode(name, diagnostics::Private_identifiers_cannot_be_used_in_destructuring_patterns);
+    }
+    Type* exprType = getLiteralTypeFromPropertyName(name);
+    if (isTypeUsableAsPropertyName(exprType)) {
+      std::string text = getPropertyNameFromType(exprType);
+      if (ast::Symbol* prop = getPropertyOfType(objectLiteralType, text); prop != nullptr) {
+        markPropertyAsReferenced(prop, property, rightIsThis);
+        checkPropertyAccessibility(property, false /*isSuper*/, true /*writing*/, objectLiteralType, prop);
+      }
+    }
+    Type* elementType = getIndexedAccessTypeEx(
+        objectLiteralType, exprType,
+        AccessFlags::ExpressionPosition | (hasDefaultValue(property) ? AccessFlags::AllowMissing : AccessFlags::None),
+        name, nullptr);
+    Type* t = getFlowTypeOfDestructuring(property, elementType);
+    ast::Node* expr = ast::isPropertyAssignment(property) ? property->initializer() : property;
+    return checkDestructuringAssignment(expr, t, CheckMode::Normal, false);
+  }
+  if (ast::isSpreadAssignment(property)) {
+    if (propertyIndex < properties.size() - 1) {
+      error(property, diagnostics::A_rest_element_must_be_last_in_a_destructuring_pattern);
+      return nullptr;
+    }
+    if (core::isTrue(compilerOptions_.importHelpers)) {
+      recordNotPorted("checkExternalEmitHelpers");
+    }
+    std::vector<ast::Node*> nonRestNames;
+    if (allProperties != nullptr) {
+      for (ast::Node* otherProperty : allProperties->nodes) {
+        if (!ast::isSpreadAssignment(otherProperty)) {
+          nonRestNames.push_back(otherProperty->name());
+        }
+      }
+    }
+    Type* t = getRestType(objectLiteralType, nonRestNames, objectLiteralType->symbol);
+    checkGrammarForDisallowedTrailingComma(
+        allProperties, diagnostics::A_rest_parameter_or_binding_pattern_may_not_have_a_trailing_comma);
+    return checkDestructuringAssignment(property->expression(), t, CheckMode::Normal, false);
+  }
+  error(property, diagnostics::Property_assignment_expected);
+  return nullptr;
+}
+
+Type* Checker::checkArrayLiteralAssignment(ast::Node* node, Type* sourceType, CheckMode checkMode) {
+  auto elements = node->elements();
+  // This elementType will be used if the specific property corresponding to this index is not
+  // present (aka the tuple element property). This call also checks that the parentType is in
+  // fact an iterable or array (depending on target language).
+  Type* possiblyOutOfBoundsType = checkIteratedTypeOrElementType(
+      IterationUse::Destructuring | IterationUse::PossiblyOutOfBounds, sourceType, undefinedType_, node);
+  if (possiblyOutOfBoundsType == nullptr) {
+    possiblyOutOfBoundsType = errorType_;
+  }
+  Type* inBoundsType = core::isTrue(compilerOptions_.noUncheckedIndexedAccess) ? nullptr : possiblyOutOfBoundsType;
+  for (size_t i = 0; i < elements.size(); ++i) {
+    Type* t = possiblyOutOfBoundsType;
+    if (elements[i]->kind == ast::Kind::SpreadElement) {
+      if (inBoundsType == nullptr) {
+        inBoundsType = checkIteratedTypeOrElementType(IterationUse::Destructuring, sourceType, undefinedType_, node);
+        if (inBoundsType == nullptr) {
+          inBoundsType = errorType_;
+        }
+      }
+      t = inBoundsType;
+    }
+    checkArrayLiteralDestructuringElementAssignment(node, sourceType, i, t, checkMode);
+  }
+  return sourceType;
+}
+
+Type* Checker::checkArrayLiteralDestructuringElementAssignment(ast::Node* node, Type* sourceType, size_t elementIndex,
+                                                               Type* elementType, CheckMode checkMode) {
+  ast::NodeList* elements = node->elementList();
+  ast::Node* element = elements->nodes[elementIndex];
+  if (!ast::isOmittedExpression(element)) {
+    if (!ast::isSpreadElement(element)) {
+      Type* indexType = getNumberLiteralType(jsnum::Number(static_cast<double>(elementIndex)));
+      if (isArrayLikeType(sourceType)) {
+        // We create a synthetic expression so that getIndexedAccessType doesn't get confused
+        // when the element is a SyntaxKind.ElementAccessExpression.
+        AccessFlags accessFlags =
+            AccessFlags::ExpressionPosition | (hasDefaultValue(element) ? AccessFlags::AllowMissing : AccessFlags::None);
+        Type* indexedType = getIndexedAccessTypeOrUndefined(
+            sourceType, indexType, accessFlags, createSyntheticExpression(element, indexType, false, nullptr), nullptr);
+        Type* assignedElementType = indexedType != nullptr ? indexedType : errorType_;
+        Type* assignedType = assignedElementType;
+        if (hasDefaultValue(element)) {
+          assignedType = getTypeWithFacts(assignedElementType, TypeFacts::NEUndefined);
+        }
+        Type* t = getFlowTypeOfDestructuring(element, assignedType);
+        return checkDestructuringAssignment(element, t, checkMode, false);
+      }
+      return checkDestructuringAssignment(element, elementType, checkMode, false);
+    }
+    if (elementIndex < elements->nodes.size() - 1) {
+      error(element, diagnostics::A_rest_element_must_be_last_in_a_destructuring_pattern);
+    } else {
+      ast::Node* restExpression = element->expression();
+      if (ast::isBinaryExpression(restExpression) &&
+          restExpression->asBinaryExpression()->operatorToken->kind == ast::Kind::EqualsToken) {
+        error(restExpression->asBinaryExpression()->operatorToken,
+              diagnostics::A_rest_element_cannot_have_an_initializer);
+      } else {
+        checkGrammarForDisallowedTrailingComma(
+            elements, diagnostics::A_rest_parameter_or_binding_pattern_may_not_have_a_trailing_comma);
+        Type* t = nullptr;
+        if (everyType(sourceType, [](Type* m) { return isTupleType(m); })) {
+          int32_t index = static_cast<int32_t>(elementIndex);
+          t = mapType(sourceType, [&](Type* m) { return sliceTupleType(m, index, 0); });
+        } else {
+          t = createArrayType(elementType);
+        }
+        return checkDestructuringAssignment(restExpression, t, checkMode, false);
+      }
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::checkReferenceAssignment(ast::Node* target, Type* sourceType, CheckMode checkMode) {
+  Type* targetType = checkExpressionEx(target, checkMode);
+  const diagnostics::Message& message =
+      ast::isSpreadAssignment(target->parent)
+          ? diagnostics::The_target_of_an_object_rest_assignment_must_be_a_variable_or_a_property_access
+          : diagnostics::The_left_hand_side_of_an_assignment_expression_must_be_a_variable_or_a_property_access;
+  const diagnostics::Message& optionalMessage =
+      ast::isSpreadAssignment(target->parent)
+          ? diagnostics::The_target_of_an_object_rest_assignment_may_not_be_an_optional_property_access
+          : diagnostics::The_left_hand_side_of_an_assignment_expression_may_not_be_an_optional_property_access;
+  if (checkReferenceExpression(target, message, optionalMessage)) {
+    checkTypeAssignableToAndOptionallyElaborate(sourceType, targetType, target, target, nullptr, nullptr);
+  }
+  return sourceType;
 }
 
 void Checker::checkAssignmentOperator(ast::Node* left, ast::Kind op, ast::Node* right, Type* leftType,
