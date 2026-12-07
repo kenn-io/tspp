@@ -113,8 +113,7 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
     case ast::Kind::IndexedAccessType:
       return getTypeFromIndexedAccessTypeNode(node);
     case ast::Kind::TemplateLiteralType:
-      recordNotPorted("getTypeFromTemplateTypeNode");
-      return errorType_;
+      return getTypeFromTemplateTypeNode(node);
     case ast::Kind::MappedType:
       return getTypeFromMappedTypeNode(node);
     case ast::Kind::ConditionalType:
@@ -122,8 +121,7 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
     case ast::Kind::InferType:
       return getTypeFromInferTypeNode(node);
     case ast::Kind::ImportType:
-      recordNotPorted("getTypeFromImportTypeNode");
-      return errorType_;
+      return getTypeFromImportTypeNode(node);
     case ast::Kind::Identifier:
     case ast::Kind::QualifiedName:
     case ast::Kind::PropertyAccessExpression:
@@ -550,6 +548,22 @@ Type* Checker::getInferredTrueTypeFromConditionalType(Type* t) {
   return d->resolvedInferredTrueType;
 }
 
+Type* Checker::getTypeFromTemplateTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    std::span<ast::Node* const> spans = node->asTemplateLiteralTypeNode()->templateSpans->nodes;
+    std::vector<std::string_view> texts(spans.size() + 1);
+    std::vector<Type*> types(spans.size());
+    texts[0] = node->asTemplateLiteralTypeNode()->head->text();
+    for (size_t i = 0; i < spans.size(); ++i) {
+      texts[i + 1] = spans[i]->asTemplateLiteralTypeSpan()->literal->text();
+      types[i] = getTypeFromTypeNode(spans[i]->type());
+    }
+    links->resolvedType = getTemplateLiteralType(texts, types);
+  }
+  return links->resolvedType;
+}
+
 Type* Checker::getTypeFromInferTypeNode(ast::Node* node) {
   TypeNodeLinks* links = typeNodeLinks_.get(node);
   if (links->resolvedType == nullptr) {
@@ -557,6 +571,112 @@ Type* Checker::getTypeFromInferTypeNode(ast::Node* node) {
         getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node->asInferTypeNode()->typeParameter));
   }
   return links->resolvedType;
+}
+
+Type* Checker::getTypeFromImportTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    ast::ImportTypeNode* n = node->asImportTypeNode();
+    if (!ast::isLiteralImportTypeNode(node)) {
+      error(n->argument, diagnostics::String_literal_expected);
+      symbolNodeLinks_.get(node)->resolvedSymbol = unknownSymbol_;
+      links->resolvedType = errorType_;
+      return links->resolvedType;
+    }
+    ast::SymbolFlags targetMeaning = n->isTypeOf ? ast::SymbolFlags::Value : ast::SymbolFlags::Type;
+    // TODO: Future work: support unions/generics/whatever via a deferred import-type
+    ast::Symbol* innerModuleSymbol =
+        resolveExternalModuleName(node, n->argument->asLiteralTypeNode()->literal, false /*ignoreErrors*/,
+                                  getTypeFromImportAttributes(ast::getImportAttributes(node)));
+    if (innerModuleSymbol == nullptr) {
+      symbolNodeLinks_.get(node)->resolvedSymbol = unknownSymbol_;
+      links->resolvedType = errorType_;
+      return links->resolvedType;
+    }
+    ast::Symbol* moduleSymbol = resolveExternalModuleSymbol(innerModuleSymbol, false /*dontResolveAlias*/);
+    if (!ast::nodeIsMissing(n->qualifier)) {
+      std::vector<ast::Node*> nameChain = getIdentifierChain(n->qualifier);
+      ast::Symbol* currentNamespace = moduleSymbol;
+      for (size_t i = 0; i < nameChain.size(); ++i) {
+        ast::Node* current = nameChain[i];
+        ast::SymbolFlags meaning = i == nameChain.size() - 1 ? targetMeaning : ast::SymbolFlags::Namespace;
+        // typeof a.b.c is normally resolved using `checkExpression` which in turn defers to `checkQualifiedName`
+        // That, in turn, ultimately uses `getPropertyOfType` on the type of the symbol, which differs slightly from
+        // the `exports` lookup process that only looks up namespace members which is used for most type references
+        ast::Symbol* mergedResolvedSymbol = getMergedSymbol(resolveSymbol(currentNamespace));
+        ast::Symbol* symbolFromVariable = nullptr;
+        ast::Symbol* symbolFromModule = nullptr;
+        if (n->isTypeOf) {
+          symbolFromVariable =
+              getPropertyOfTypeEx(getTypeOfSymbol(mergedResolvedSymbol), current->text(),
+                                  false /*skipObjectFunctionPropertyAugment*/, true /*includeTypeOnlyMembers*/);
+        } else {
+          symbolFromModule = getSymbol(getExportsOfSymbol(mergedResolvedSymbol), current->text(), meaning);
+          if (symbolFromModule == nullptr) {
+            // a CommonJS module might have typedefs exported alongside an export=
+            ast::Symbol* immediateModuleSymbol =
+                resolveExternalModuleSymbol(innerModuleSymbol, true /*dontResolveAlias*/);
+            if (immediateModuleSymbol != nullptr &&
+                std::ranges::any_of(immediateModuleSymbol->declarations(), [](ast::Node* d) {
+                  return ast::getAssignmentDeclarationKind(d) == ast::JSDeclarationKind::ModuleExports;
+                })) {
+              symbolFromModule =
+                  getSymbol(getExportsOfSymbol(immediateModuleSymbol->parent()), current->text(), meaning);
+            }
+          }
+        }
+        ast::Symbol* next = symbolFromModule != nullptr ? symbolFromModule : symbolFromVariable;
+        if (next == nullptr) {
+          error(current, diagnostics::Namespace_0_has_no_exported_member_1,
+                {getFullyQualifiedName(currentNamespace, nullptr), scanner::declarationNameToString(current)});
+          links->resolvedType = errorType_;
+          return links->resolvedType;
+        }
+        symbolNodeLinks_.get(current)->resolvedSymbol = next;
+        symbolNodeLinks_.get(current->parent)->resolvedSymbol = next;
+        currentNamespace = next;
+      }
+      links->resolvedType = resolveImportSymbolType(node, currentNamespace, targetMeaning);
+    } else {
+      if (core::hasFlag(getSymbolFlags(moduleSymbol), targetMeaning)) {
+        links->resolvedType = resolveImportSymbolType(node, moduleSymbol, targetMeaning);
+      } else {
+        const diagnostics::Message& message =
+            targetMeaning == ast::SymbolFlags::Value
+                ? diagnostics::Module_0_does_not_refer_to_a_value_but_is_used_as_a_value_here
+                : diagnostics::
+                      Module_0_does_not_refer_to_a_type_but_is_used_as_a_type_here_Did_you_mean_typeof_import_0;
+        error(node, message, {std::string(n->argument->asLiteralTypeNode()->literal->text())});
+        symbolNodeLinks_.get(node)->resolvedSymbol = unknownSymbol_;
+        links->resolvedType = errorType_;
+      }
+    }
+  }
+  return links->resolvedType;
+}
+
+std::vector<ast::Node*> Checker::getIdentifierChain(ast::Node* node) {
+  if (ast::isIdentifier(node)) {
+    return {node};
+  }
+  std::vector<ast::Node*> chain = getIdentifierChain(node->asQualifiedName()->left);
+  chain.push_back(node->asQualifiedName()->right);
+  return chain;
+}
+
+Type* Checker::resolveImportSymbolType(ast::Node* node, ast::Symbol* symbol, ast::SymbolFlags meaning) {
+  ast::Symbol* resolvedSymbol = resolveSymbol(symbol);
+  symbolNodeLinks_.get(node)->resolvedSymbol = resolvedSymbol;
+  if (meaning == ast::SymbolFlags::Value) {
+    // intentionally doesn't use resolved symbol so type is cached as expected on the alias
+    Type* t = getTypeOfSymbol(symbol);
+    if (node->typeArgumentList() != nullptr && !isErrorType(t)) {
+      recordNotPorted("getInstantiationExpressionType");
+    }
+    return t;
+  }
+  // getTypeReferenceType doesn't handle aliases - it must get the resolved symbol
+  return getTypeReferenceType(node, resolvedSymbol);
 }
 
 Type* Checker::getESSymbolLikeTypeForNode(ast::Node* node) {
@@ -829,8 +949,7 @@ Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* co
     }
     if ((name == "Uppercase" || name == "Lowercase" || name == "Capitalize" || name == "Uncapitalize") &&
         typeArguments.size() == 1) {
-      recordNotPorted("getStringMappingType");
-      return errorType_;
+      return getStringMappingType(symbol, typeArguments[0]);
     }
   }
   TypeAliasLinks* links = typeAliasLinks_.get(symbol);
@@ -1634,6 +1753,14 @@ Type* Checker::newTemplateLiteralType(std::span<std::string_view const> texts, s
   return newType(TypeFlags::TemplateLiteral, ObjectFlags::None, data->asType(), TypeKind::TemplateLiteral);
 }
 
+Type* Checker::newStringMappingType(ast::Symbol* symbol, Type* target) {
+  StringMappingType* data = arena_.make<StringMappingType>();
+  data->target = target;
+  Type* t = newType(TypeFlags::StringMapping, ObjectFlags::None, data->asType(), TypeKind::StringMapping);
+  t->symbol = symbol;
+  return t;
+}
+
 Signature* Checker::newSignature(SignatureFlags flags, ast::Node* declaration, std::span<Type* const> typeParameters,
                                  ast::Symbol* thisParameter, std::span<ast::Symbol* const> parameters,
                                  Type* resolvedReturnType, TypePredicate* resolvedTypePredicate,
@@ -1939,7 +2066,7 @@ Type* Checker::getUnionTypeWorker(std::span<Type* const> types, UnionReduction u
     }
     if (core::hasFlag(includes, TypeFlags::StringLiteral) &&
         core::hasFlag(includes, TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
-      recordNotPorted("removeStringLiteralsMatchedByTemplateLiterals");
+      removeStringLiteralsMatchedByTemplateLiterals(typeSet);
     }
     if (core::hasFlag(includes, TypeFlags::IncludesConstrainedTypeVariable)) {
       recordNotPorted("removeConstrainedTypeVariables");
@@ -2182,6 +2309,36 @@ void Checker::removeRedundantLiteralTypes(std::vector<Type*>& types, TypeFlags i
   }
 }
 
+void Checker::removeStringLiteralsMatchedByTemplateLiterals(std::vector<Type*>& types) {
+  std::vector<Type*> templates;
+  for (Type* t : types) {
+    if (isPatternLiteralType(t)) {
+      templates.push_back(t);
+    }
+  }
+  if (!templates.empty()) {
+    size_t i = types.size();
+    while (i > 0) {
+      i--;
+      Type* t = types[i];
+      if (core::hasFlag(t->flags, TypeFlags::StringLiteral) && std::ranges::any_of(templates, [&](Type* templ) {
+            return isTypeMatchedByTemplateLiteralOrStringMapping(t, templ);
+          })) {
+        types.erase(types.begin() + static_cast<ptrdiff_t>(i));
+      }
+    }
+  }
+}
+
+bool Checker::isTypeMatchedByTemplateLiteralOrStringMapping(Type* t, Type* templ) {
+  if (core::hasFlag(templ->flags, TypeFlags::TemplateLiteral)) {
+    return isTypeMatchedByTemplateLiteralType(
+        t, templ->asTemplateLiteralType(),
+        [this](Type* s, Type* target, bool reportErrors) { return compareTypesAssignable(s, target, reportErrors); });
+  }
+  return isMemberOfStringMapping(t, templ);
+}
+
 Type* Checker::intersectTypes(Type* type1, Type* type2) {
   if (type1 == nullptr) {
     return type2;
@@ -2227,7 +2384,9 @@ Type* Checker::getIntersectionTypeEx(std::span<Type* const> types, IntersectionF
   }
   if (core::hasFlag(includes, TypeFlags::TemplateLiteral | TypeFlags::StringMapping) &&
       core::hasFlag(includes, TypeFlags::StringLiteral)) {
-    recordNotPorted("extractRedundantTemplateLiterals");
+    if (extractRedundantTemplateLiterals(typeSet)) {
+      return neverType_;
+    }
   }
   if (core::hasFlag(includes, TypeFlags::Any)) {
     if (core::hasFlag(includes, TypeFlags::IncludesWildcard)) {
@@ -2451,6 +2610,36 @@ void Checker::removeRedundantSupertypes(std::vector<Type*>& types, TypeFlags inc
       types.erase(types.begin() + static_cast<ptrdiff_t>(i - 1));
     }
   }
+}
+
+// Returns true if the types contain a pattern literal that no string literal in them matches, for example
+// `get${string}` & "setX", which should reduce to never.
+bool Checker::extractRedundantTemplateLiterals(std::vector<Type*>& types) {
+  std::vector<Type*> literals;
+  for (Type* t : types) {
+    if (core::hasFlag(t->flags, TypeFlags::StringLiteral)) {
+      literals.push_back(t);
+    }
+  }
+  size_t i = types.size();
+  while (i > 0) {
+    i--;
+    Type* t = types[i];
+    if (!core::hasFlag(t->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
+      continue;
+    }
+    for (Type* t2 : literals) {
+      if (isTypeSubtypeOf(t2, t)) {
+        // For example, `get${T}` & "getX" is just "getX", and Lowercase<string> & "foo" is just "foo"
+        types.erase(types.begin() + static_cast<ptrdiff_t>(i));
+        break;
+      }
+      if (isPatternLiteralType(t)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 // If the given list of types contains more than one union of primitive types, replace the
@@ -2880,9 +3069,26 @@ Type* Checker::computeBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& 
   if (core::hasFlag(t->flags, TypeFlags::Substitution)) {
     return getNextBaseConstraint(getSubstitutionIntersection(t), stack);
   }
-  if (core::hasFlag(t->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
-    recordNotPorted("computeBaseConstraint");
-    return nullptr;
+  if (core::hasFlag(t->flags, TypeFlags::TemplateLiteral)) {
+    std::span<Type* const> types = t->asTemplateLiteralType()->types;
+    std::vector<Type*> constraints;
+    for (Type* s : types) {
+      if (Type* constraint = getNextBaseConstraint(s, stack); constraint != nullptr) {
+        constraints.push_back(constraint);
+      }
+    }
+    if (constraints.size() == types.size()) {
+      return getTemplateLiteralType(t->asTemplateLiteralType()->texts, constraints);
+    }
+    return stringType_;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::StringMapping)) {
+    Type* target = t->asStringMappingType()->target;
+    Type* constraint = getNextBaseConstraint(target, stack);
+    if (constraint != nullptr && constraint != target) {
+      return getStringMappingType(t->symbol, constraint);
+    }
+    return stringType_;
   }
   if (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic)) {
     recordNotPorted("computeBaseConstraint:genericTuple");
@@ -2960,10 +3166,19 @@ ast::Node* Checker::getConstraintDeclaration(Type* t) {
 }
 
 Type* Checker::getTemplateLiteralType(std::span<std::string_view const> texts, std::span<Type* const> types) {
-  for (size_t i = 0; i < types.size(); ++i) {
-    if (core::hasFlag(types[i]->flags, TypeFlags::Never | TypeFlags::Union)) {
-      recordNotPorted("getTemplateLiteralType:unionDistribution");
-      return errorType_;
+  for (size_t unionIndex = 0; unionIndex < types.size(); ++unionIndex) {
+    if (core::hasFlag(types[unionIndex]->flags, TypeFlags::Never | TypeFlags::Union)) {
+      if (!checkCrossProductUnion(types)) {
+        return errorType_;
+      }
+      std::vector<std::string> ownedTexts(texts.begin(), texts.end());
+      std::vector<Type*> ownedTypes(types.begin(), types.end());
+      return mapType(types[unionIndex], [&](Type* t) {
+        std::vector<Type*> replaced = ownedTypes;
+        replaced[unionIndex] = t;
+        std::vector<std::string_view> textViews(ownedTexts.begin(), ownedTexts.end());
+        return getTemplateLiteralType(textViews, replaced);
+      });
     }
   }
   if (std::ranges::find(types, wildcardType_) != types.end()) {
@@ -3056,6 +3271,96 @@ std::string Checker::getTemplateStringForType(Type* t) {
     return std::string(t->asIntrinsicType()->intrinsicName);
   }
   return "";
+}
+
+Type* Checker::getStringMappingType(ast::Symbol* symbol, Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Union | TypeFlags::Never)) {
+    return mapType(t, [&](Type* m) { return getStringMappingType(symbol, m); });
+  }
+  if (core::hasFlag(t->flags, TypeFlags::StringLiteral)) {
+    return getStringLiteralType(applyStringMapping(symbol, getStringLiteralValue(t)));
+  }
+  if (core::hasFlag(t->flags, TypeFlags::TemplateLiteral)) {
+    auto [texts, types] =
+        applyTemplateStringMapping(symbol, t->asTemplateLiteralType()->texts, t->asTemplateLiteralType()->types);
+    std::vector<std::string_view> textViews(texts.begin(), texts.end());
+    return getTemplateLiteralType(textViews, types);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::StringMapping) && symbol == t->symbol) {
+    return t;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Any | TypeFlags::String | TypeFlags::StringMapping) || isGenericIndexType(t)) {
+    return getStringMappingTypeForGenericType(symbol, t);
+  }
+  if (isPatternLiteralPlaceholderType(t)) {
+    std::array<std::string_view, 2> texts{"", ""};
+    std::array<Type*, 1> types{t};
+    return getStringMappingTypeForGenericType(symbol, getTemplateLiteralType(texts, types));
+  }
+  return t;
+}
+
+std::string Checker::applyStringMapping(ast::Symbol* symbol, std::string_view str) {
+  std::string_view name = symbol->name();
+  auto ascii = [&](bool upper, std::string_view s) -> std::string {
+    std::string result(s);
+    for (char& ch : result) {
+      if (static_cast<unsigned char>(ch) >= 0x80) {
+        // Go maps non-ASCII text with the JavaScript case tables (stringutil.ToUpperJS/ToLowerJS).
+        recordNotPorted("applyStringMapping:nonASCII");
+        return result;
+      }
+      if (upper && ch >= 'a' && ch <= 'z') {
+        ch = static_cast<char>(ch - ('a' - 'A'));
+      } else if (!upper && ch >= 'A' && ch <= 'Z') {
+        ch = static_cast<char>(ch + ('a' - 'A'));
+      }
+    }
+    return result;
+  };
+  if (name == "Uppercase") {
+    return ascii(true, str);
+  }
+  if (name == "Lowercase") {
+    return ascii(false, str);
+  }
+  if (name == "Capitalize" || name == "Uncapitalize") {
+    size_t size = str.empty() ? 0 : static_cast<size_t>(stringutil::decodeJSStringRune(str).size);
+    return ascii(name == "Capitalize", str.substr(0, size)) + std::string(str.substr(size));
+  }
+  return std::string(str);
+}
+
+std::pair<std::vector<std::string>, std::vector<Type*>> Checker::applyTemplateStringMapping(
+    ast::Symbol* symbol, std::span<std::string_view const> texts, std::span<Type* const> types) {
+  std::string_view name = symbol->name();
+  std::vector<std::string> newTexts(texts.begin(), texts.end());
+  std::vector<Type*> newTypes(types.begin(), types.end());
+  if (name == "Uppercase" || name == "Lowercase") {
+    for (std::string& t : newTexts) {
+      t = applyStringMapping(symbol, t);
+    }
+    for (Type*& t : newTypes) {
+      t = getStringMappingType(symbol, t);
+    }
+  } else if (name == "Capitalize" || name == "Uncapitalize") {
+    if (!newTexts[0].empty()) {
+      newTexts[0] = applyStringMapping(symbol, newTexts[0]);
+    } else {
+      newTypes[0] = getStringMappingType(symbol, newTypes[0]);
+    }
+  }
+  return {std::move(newTexts), std::move(newTypes)};
+}
+
+Type* Checker::getStringMappingTypeForGenericType(ast::Symbol* symbol, Type* t) {
+  std::pair<ast::Symbol*, Type*> key{symbol, t};
+  if (auto it = stringMappingTypes_.find(key); it != stringMappingTypes_.end()) {
+    return it->second;
+  }
+  Type* result = newStringMappingType(symbol, t);
+  stringMappingTypes_[key] = result;
+  return result;
 }
 
 MappedTypeModifiers getMappedTypeModifiers(Type* t) {
@@ -3743,14 +4048,21 @@ bool Checker::computeIsUniformUnionType(std::span<Type* const> types) {
   return true;
 }
 
+bool Checker::isEmptyAnonymousObjectType(Type* t) {
+  return core::hasFlag(t->objectFlags, ObjectFlags::Anonymous) &&
+         ((core::hasFlag(t->objectFlags, ObjectFlags::MembersResolved) && isEmptyResolvedType(t->asStructuredType())) ||
+          (t->symbol != nullptr && core::hasFlag(t->symbol->flags(), ast::SymbolFlags::TypeLiteral) &&
+           (getMembersOfSymbol(t->symbol) == nullptr || getMembersOfSymbol(t->symbol)->size() == 0)));
+}
+
+bool Checker::isEmptyResolvedType(StructuredType* t) {
+  return static_cast<Type*>(t) != anyFunctionType_ && !t->hasProperties() && t->getSignatures().empty() &&
+         t->getIndexInfos().empty();
+}
+
 bool Checker::isEmptyObjectType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
-    if (isGenericMappedType(t)) {
-      return false;
-    }
-    StructuredType* resolved = resolveStructuredTypeMembers(t);
-    return t != anyFunctionType_ && !resolved->hasProperties() && resolved->getSignatures().empty() &&
-           resolved->getIndexInfos().empty();
+    return !isGenericMappedType(t) && isEmptyResolvedType(resolveStructuredTypeMembers(t));
   }
   if (core::hasFlag(t->flags, TypeFlags::NonPrimitive)) {
     return true;
@@ -3762,10 +4074,6 @@ bool Checker::isEmptyObjectType(Type* t) {
     return std::ranges::all_of(t->types(), [this](Type* m) { return isEmptyObjectType(m); });
   }
   return false;
-}
-
-bool Checker::isEmptyAnonymousObjectType(Type* t) {
-  return core::hasFlag(t->objectFlags, ObjectFlags::Anonymous) && isEmptyObjectType(t);
 }
 
 TypeFacts Checker::getTypeFacts(Type* t, TypeFacts mask) { return getTypeFactsWorker(t, mask) & mask; }

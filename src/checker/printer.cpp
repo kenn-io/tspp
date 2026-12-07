@@ -1712,6 +1712,25 @@ struct TypePrinter {
                   operand.kind == PrintedKind::Conditional;
       return {"keyof " + (wrap ? "(" + operand.text + ")" : operand.text), PrintedKind::TypeOperator};
     }
+    if (core::hasFlag(ty->flags, TypeFlags::TemplateLiteral)) {
+      // Go builds template head, middle, and tail nodes whose raw text is the type's text, which the emitter writes
+      // verbatim.
+      TemplateLiteralType* tl = ty->asTemplateLiteralType();
+      std::string out = "`";
+      out.append(tl->texts[0]);
+      for (size_t i = 0; i < tl->types.size(); ++i) {
+        out.append("${");
+        out.append(formatType(tl->types[i], false /*inTypeAlias*/).text);
+        out.push_back('}');
+        out.append(tl->texts[i + 1]);
+      }
+      out.push_back('`');
+      return {std::move(out), PrintedKind::Atomic};
+    }
+    if (core::hasFlag(ty->flags, TypeFlags::StringMapping)) {
+      PrintedType target = formatType(ty->asStringMappingType()->target, false /*inTypeAlias*/);
+      return {formatSymbolTypeName(ty->symbol) + "<" + target.text + ">", PrintedKind::Atomic};
+    }
     if (core::hasFlag(ty->flags, TypeFlags::IndexedAccess)) {
       PrintedType objectType = formatType(ty->asIndexedAccessType()->objectType, false /*inTypeAlias*/);
       PrintedType indexType = formatType(ty->asIndexedAccessType()->indexType, false /*inTypeAlias*/);

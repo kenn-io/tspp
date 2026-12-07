@@ -344,6 +344,8 @@ ast::Node* importClauseFromImported(ast::Node* node);
 core::TextRange rangeOfTypeParameters(ast::SourceFile* sourceFile, ast::NodeList* typeParameters);
 bool allDeclarationsInSameSourceFile(ast::Symbol* symbol);
 bool isSpreadArgument(const ast::Node* arg);
+bool isValidNumberString(std::string_view s, bool roundTripOnly);
+bool isValidBigIntString(std::string_view s, bool roundTripOnly);
 bool isThisTypeParameter(const Type* t);
 Type* getNonDistributedTypeParameter(Type* t);
 enum class MappedTypeModifiers : uint32_t {
@@ -911,6 +913,8 @@ class Checker {
   ast::Node* findFirstSuperCall(ast::Node* node);
   void checkTypeQuery(ast::Node* node);
   void checkTypeLiteral(ast::Node* node);
+  void checkTemplateLiteralType(ast::Node* node);
+  void checkImportType(ast::Node* node);
   core::ResolutionMode getResolutionModeOverride(ast::Node* node, bool reportErrors);
   void checkObjectTypeForDuplicateDeclarations(ast::Node* node, bool checkPrivateNames);
   void reportDuplicateMemberErrors(ast::Node* node, std::string_view name, bool checkStatic, bool isStatic,
@@ -1054,6 +1058,8 @@ class Checker {
   Type* checkIndexedAccess(ast::Node* node, CheckMode checkMode);
   Type* checkElementAccessChain(ast::Node* node, CheckMode checkMode);
   Type* checkElementAccessExpression(ast::Node* node, Type* exprType, CheckMode checkMode);
+  Type* checkImportCallExpression(ast::Node* node);
+  void checkDynamicImportExtensionRewriting(ast::Node* node);
   Type* checkCallExpression(ast::Node* node, CheckMode checkMode);
   bool isSymbolOrSymbolForCall(ast::Node* node);
   Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
@@ -1479,7 +1485,11 @@ class Checker {
   Type* getTrueTypeFromConditionalType(Type* t);
   Type* getFalseTypeFromConditionalType(Type* t);
   Type* getInferredTrueTypeFromConditionalType(Type* t);
+  Type* getTypeFromTemplateTypeNode(ast::Node* node);
   Type* getTypeFromInferTypeNode(ast::Node* node);
+  Type* getTypeFromImportTypeNode(ast::Node* node);
+  std::vector<ast::Node*> getIdentifierChain(ast::Node* node);
+  Type* resolveImportSymbolType(ast::Node* node, ast::Symbol* symbol, ast::SymbolFlags meaning);
   Type* newConditionalType(ConditionalRoot* root, TypeMapper* mapper, TypeMapper* combinedMapper);
   Type* newSubstitutionType(Type* baseType, Type* constraint);
   Type* getConditionalFlowTypeOfType(Type* t, ast::Node* node);
@@ -1743,6 +1753,7 @@ class Checker {
   Type* newUnionType(ObjectFlags objectFlags, std::span<Type* const> types);
   Type* newIntersectionType(ObjectFlags objectFlags, std::span<Type* const> types);
   Type* newTemplateLiteralType(std::span<std::string_view const> texts, std::span<Type* const> types);
+  Type* newStringMappingType(ast::Symbol* symbol, Type* target);
   Signature* newSignature(SignatureFlags flags, ast::Node* declaration, std::span<Type* const> typeParameters,
                           ast::Symbol* thisParameter, std::span<ast::Symbol* const> parameters,
                           Type* resolvedReturnType, TypePredicate* resolvedTypePredicate, int32_t minArgumentCount);
@@ -1768,12 +1779,15 @@ class Checker {
   std::pair<std::vector<Type*>, TypeFlags> addTypesToUnion(std::span<Type* const> sourceTypes);
   std::vector<Type*> addNamedUnions(std::vector<Type*> namedUnions, std::span<Type* const> types);
   void removeRedundantLiteralTypes(std::vector<Type*>& types, TypeFlags includes, bool reduceVoidUndefined);
+  void removeStringLiteralsMatchedByTemplateLiterals(std::vector<Type*>& types);
+  bool isTypeMatchedByTemplateLiteralOrStringMapping(Type* t, Type* templ);
   Type* intersectTypes(Type* type1, Type* type2);
   Type* getIntersectionType(std::span<Type* const> types);
   Type* getIntersectionTypeEx(std::span<Type* const> types, IntersectionFlags flags, TypeAlias* alias);
   TypeFlags addTypesToIntersection(std::vector<Type*>& typeSet, TypeFlags includes, std::span<Type* const> types);
   TypeFlags addTypeToIntersection(std::vector<Type*>& typeSet, TypeFlags includes, Type* t);
   void removeRedundantSupertypes(std::vector<Type*>& types, TypeFlags includes);
+  bool extractRedundantTemplateLiterals(std::vector<Type*>& types);
   bool intersectUnionsOfPrimitiveTypes(std::vector<Type*>& types);
   bool eachUnionContains(std::span<Type* const> unionTypes, Type* t);
   bool unionContainsType(Type* unionType, Type* t, bool matchSymbol);
@@ -1796,6 +1810,11 @@ class Checker {
   ast::Node* getConstraintDeclaration(Type* t);
   Type* getTemplateLiteralType(std::span<std::string_view const> texts, std::span<Type* const> types);
   std::string getTemplateStringForType(Type* t);
+  Type* getStringMappingType(ast::Symbol* symbol, Type* t);
+  std::string applyStringMapping(ast::Symbol* symbol, std::string_view str);
+  std::pair<std::vector<std::string>, std::vector<Type*>> applyTemplateStringMapping(
+      ast::Symbol* symbol, std::span<std::string_view const> texts, std::span<Type* const> types);
+  Type* getStringMappingTypeForGenericType(ast::Symbol* symbol, Type* t);
   Type* mapTypeWithAlias(Type* t, const std::function<Type*(Type*)>& f, TypeAlias* alias);
   Type* mapType(Type* t, const std::function<Type*(Type*)>& mapper);
   Type* mapTypeEx(Type* t, const std::function<Type*(Type*)>& mapper, bool noReductions);
@@ -1809,6 +1828,7 @@ class Checker {
   bool shouldNormalizeIntersection(Type* t);
   Type* getSingleBaseForNonAugmentingSubtype(Type* t);
   bool isUnknownLikeUnionType(Type* t);
+  bool isEmptyResolvedType(StructuredType* t);
   bool isEmptyObjectType(Type* t);
   bool isEmptyAnonymousObjectType(Type* t);
   TypeFacts getTypeFacts(Type* t, TypeFacts mask);
@@ -2214,6 +2234,7 @@ class Checker {
   bool checkGrammarExportDeclaration(ast::ExportDeclaration* node);
   bool checkGrammarModuleElementContext(ast::Node* node, const diagnostics::Message& errorMessage);
   bool checkGrammarImportClause(ast::ImportClause* node);
+  bool checkGrammarImportCallExpression(ast::Node* node);
   bool checkGrammarImportAttributeValues(ast::ImportAttributes* node);
   bool checkGrammarTypeOnlyNamedImportsOrExports(ast::Node* namedBindings);
   bool checkGrammarImportAttributesType(ast::TypeLiteralNode* attributes);
@@ -2391,6 +2412,17 @@ class Checker {
   std::string getParameterNameAtPosition(Signature* signature, int32_t pos);
   bool isResolvingReturnTypeOfSignature(Signature* signature);
   Type* getEffectiveConstraintOfIntersection(std::span<Type* const> types, bool targetIsUnion);
+  bool templateLiteralTypesDefinitelyUnrelated(TemplateLiteralType* source, TemplateLiteralType* target);
+  bool isDefinitelyNotRelatedToTemplateLiteral(Type* source, TemplateLiteralType* target, Relation* relation);
+  bool isTypeMatchedByTemplateLiteralType(Type* source, TemplateLiteralType* target, const TypeComparer& compareTypes);
+  std::optional<std::vector<Type*>> inferTypesFromTemplateLiteralType(Type* source, TemplateLiteralType* target,
+                                                                      const TypeComparer& compareTypes);
+  std::optional<std::vector<Type*>> inferFromLiteralPartsToTemplateLiteral(
+      std::span<std::string_view const> sourceTexts, std::span<Type* const> sourceTypes, TemplateLiteralType* target);
+  Type* getStringLikeTypeForType(Type* t);
+  bool isValidTypeForTemplateLiteralPlaceholder(Type* source, Type* target, const TypeComparer& compareTypes);
+  bool isMemberOfStringMapping(Type* source, Type* target);
+  std::pair<Type*, Type*> applyTargetStringMappingToSource(Type* source, Type* target);
   std::pair<CacheHashKey, bool> getRelationKey(Type* source, Type* target, IntersectionState intersectionState,
                                                bool isIdentity, bool ignoreConstraints);
   bool writeGenericTypeReferences(KeyBuilder& b, Type* source, Type* target, bool ignoreConstraints);
@@ -2530,6 +2562,7 @@ class Checker {
   void inferToMultipleTypesWithPriority(InferenceState& n, Type* source, std::span<Type* const> targets,
                                         TypeFlags targetFlags, InferencePriority newPriority);
   void inferToConditionalType(InferenceState& n, Type* source, Type* target);
+  void inferToTemplateLiteralType(InferenceState& n, Type* source, TemplateLiteralType* target);
   void inferFromGenericMappedTypes(InferenceState& n, Type* source, Type* target);
   bool inferToMappedType(InferenceState& n, Type* source, Type* target, Type* constraintType);
   Type* inferTypeForHomomorphicMappedType(Type* source, Type* target, Type* constraint);
@@ -2677,6 +2710,14 @@ class Checker {
   ast::SymbolTable* patternAmbientModuleAugmentations_ = nullptr;
   ast::SymbolTable* patternAmbientModuleAugmentationTargets_ = nullptr;
   evaluator::Evaluator evaluator_;
+  struct StringMappingKeyHash {
+    using is_avalanching = void;
+    uint64_t operator()(const std::pair<ast::Symbol*, Type*>& k) const noexcept {
+      return ankerl::unordered_dense::hash<uint64_t>{}(reinterpret_cast<uintptr_t>(k.first) * 31 ^
+                                                       reinterpret_cast<uintptr_t>(k.second));
+    }
+  };
+  ankerl::unordered_dense::map<std::pair<ast::Symbol*, Type*>, Type*, StringMappingKeyHash> stringMappingTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> templateLiteralTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> errorTypes_;

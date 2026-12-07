@@ -1451,8 +1451,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
       return checkIndexedAccess(node, checkMode);
     case ast::Kind::CallExpression:
       if (ast::isImportCall(node)) {
-        recordNotPorted("checkImportCallExpression");
-        return anyType_;
+        return checkImportCallExpression(node);
       }
       return checkCallExpression(node, checkMode);
     case ast::Kind::NewExpression:
@@ -1987,6 +1986,76 @@ ast::Symbol* Checker::getConstituentProperty(Type* objectType, std::string_view 
     }
   }
   return nullptr;
+}
+
+Type* Checker::checkImportCallExpression(ast::Node* node) {
+  // Check grammar of dynamic import
+  checkGrammarImportCallExpression(node);
+  std::span<ast::Node* const> args = node->arguments();
+  if (args.empty()) {
+    // No call arguments exist, so there are no child expressions to check.
+    return createPromiseReturnType(node, anyType_);
+  }
+  ast::Node* specifier = args[0];
+  if (core::isTrue(compilerOptions_.rewriteRelativeImportExtensions) &&
+      !core::isTrue(compilerOptions_.disableDynamicImportExtensionRewriting) && !ast::isStringLiteralLike(specifier)) {
+    checkDynamicImportExtensionRewriting(node);
+  }
+  Type* specifierType = checkExpressionCached(specifier);
+  Type* optionsType = nullptr;
+  if (args.size() > 1) {
+    optionsType = checkExpressionCached(args[1]);
+  }
+  // Even though multiple arguments is grammatically incorrect, type-check extra arguments for completion
+  for (size_t i = 2; i < args.size(); ++i) {
+    checkExpressionCached(args[i]);
+  }
+  if (core::hasFlag(specifierType->flags, TypeFlags::Nullable) || !isTypeAssignableTo(specifierType, stringType_)) {
+    error(specifier, diagnostics::Dynamic_import_s_specifier_must_be_of_type_string_but_here_has_type_0,
+          {typeToString(specifierType)});
+  }
+  Type* importAttributesType = nullptr;
+  if (optionsType != nullptr) {
+    Type* importCallOptionsType = getGlobalTypeCached("ImportCallOptions", 0, true);
+    if (importCallOptionsType != emptyObjectType_) {
+      checkTypeAssignableTo(optionsType, getNullableType(importCallOptionsType, TypeFlags::Undefined), args[1],
+                            nullptr);
+    }
+    if (ast::isObjectLiteralExpression(args[1])) {
+      for (ast::Node* prop : args[1]->properties()) {
+        if (ast::isPropertyAssignment(prop) && ast::isIdentifier(prop->name()) && prop->name()->text() == "assert") {
+          error(prop->name(),
+                diagnostics::Import_assertions_have_been_replaced_by_import_attributes_Use_with_instead_of_assert);
+          break;
+        }
+      }
+    }
+    importAttributesType = getTypeOfPropertyOfType(optionsType, "with");
+  }
+  if (ast::isSourcePhaseImportCall(node)) {
+    return createPromiseReturnType(node, getGlobalTypeCached("AbstractModuleSource", 0, true));
+  }
+  // resolveExternalModuleName will return undefined if the moduleReferenceExpression is not a string literal
+  ast::Symbol* moduleSymbol = resolveExternalModuleName(node, specifier, false /*ignoreErrors*/, importAttributesType);
+  if (moduleSymbol != nullptr) {
+    ast::Symbol* esModuleSymbol = resolveExternalModuleSymbol(moduleSymbol, true /*dontResolveAlias*/);
+    if (esModuleSymbol != nullptr) {
+      Type* syntheticType = getTypeWithSyntheticDefaultOnly(getTypeOfSymbol(esModuleSymbol), esModuleSymbol,
+                                                            moduleSymbol, specifier, importAttributesType);
+      if (syntheticType == nullptr) {
+        syntheticType = getTypeWithSyntheticDefaultImportType(getTypeOfSymbol(esModuleSymbol), esModuleSymbol,
+                                                              moduleSymbol, specifier);
+      }
+      return createPromiseReturnType(node, syntheticType);
+    }
+  }
+  return createPromiseReturnType(node, anyType_);
+}
+
+void Checker::checkDynamicImportExtensionRewriting(ast::Node* node) {
+  // Go first reports non-literal import paths a content mapper cannot rewrite; tspp has no content mapper rewrites.
+  recordNotPorted("checkDynamicImportExtensionRewriting");
+  checkExternalEmitHelpers(node, ExternalEmitHelpers::RewriteRelativeImportExtension);
 }
 
 Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {

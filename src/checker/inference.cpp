@@ -248,7 +248,9 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
     inferFromTypes(n, source->asIndexedAccessType()->indexType, target->asIndexedAccessType()->indexType);
   } else if (core::hasFlag(source->flags, TypeFlags::StringMapping) &&
              core::hasFlag(target->flags, TypeFlags::StringMapping)) {
-    recordNotPorted("inferFromTypes:stringMapping");
+    if (source->symbol == target->symbol) {
+      inferFromTypes(n, source->asStringMappingType()->target, target->asStringMappingType()->target);
+    }
   } else if (core::hasFlag(source->flags, TypeFlags::Substitution)) {
     inferFromTypes(n, source->asSubstitutionType()->baseType, target);
     // Make substitute inference at a lower priority
@@ -263,7 +265,7 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
       inferFromTypes(n, sourceType, target);
     }
   } else if (core::hasFlag(target->flags, TypeFlags::TemplateLiteral)) {
-    recordNotPorted("inferToTemplateLiteralType");
+    inferToTemplateLiteralType(n, source, target->asTemplateLiteralType());
   } else {
     source = getReducedType(source);
     if (isGenericMappedType(source) && isGenericMappedType(target)) {
@@ -579,6 +581,163 @@ void Checker::inferToConditionalType(InferenceState& n, Type* source, Type* targ
     Type* targetTypes[] = {getTrueTypeFromConditionalType(target), getFalseTypeFromConditionalType(target)};
     inferToMultipleTypesWithPriority(n, source, targetTypes, target->flags,
                                      n.contravariant ? InferencePriorityContravariantConditional : 0);
+  }
+}
+
+void Checker::inferToTemplateLiteralType(InferenceState& n, Type* source, TemplateLiteralType* target) {
+  std::optional<std::vector<Type*>> matches = inferTypesFromTemplateLiteralType(
+      source, target, [this](Type* s, Type* t, bool report) { return compareTypesAssignable(s, t, report); });
+  std::span<Type* const> types = target->types;
+  // When the target template literal contains only placeholders (meaning that inference is intended to extract
+  // single characters and remainder strings) and inference fails to produce matches, we want to infer 'never' for
+  // each placeholder such that instantiation with the inferred value(s) produces 'never', a type for which an
+  // assignment check will fail. If we make no inferences, we'll likely end up with the constraint 'string' which,
+  // upon instantiation, would collapse all the placeholders to just 'string', and an assignment check might
+  // succeed. That would be a pointless and confusing outcome.
+  bool hasMatches = matches.has_value() && !matches->empty();
+  if (hasMatches || std::ranges::all_of(target->texts, [](std::string_view s) { return s.empty(); })) {
+    for (size_t i = 0; i < types.size(); ++i) {
+      Type* targetType = types[i];
+      Type* sourceType = hasMatches ? (*matches)[i] : neverType_;
+      // If we are inferring from a string literal type to a type variable whose constraint includes one of the
+      // allowed template literal placeholder types, infer from a literal type corresponding to the constraint.
+      if (core::hasFlag(sourceType->flags, TypeFlags::StringLiteral) &&
+          core::hasFlag(targetType->flags, TypeFlags::TypeVariable)) {
+        if (InferenceInfo* inferenceContext = getInferenceInfoForType(n, targetType); inferenceContext != nullptr) {
+          Type* constraint = getBaseConstraintOfType(inferenceContext->typeParameter);
+          if (constraint != nullptr && !isTypeAny(constraint)) {
+            TypeFlags allTypeFlags = TypeFlags::None;
+            Type* singleSlot = nullptr;
+            for (Type* t : constraint->distributed(singleSlot)) {
+              allTypeFlags |= t->flags;
+            }
+            // If the constraint contains `string`, we don't need to look for a more preferred type
+            if (!core::hasFlag(allTypeFlags, TypeFlags::String)) {
+              std::string_view str = getStringLiteralValue(sourceType);
+              // If the type contains `number` or a number literal and the string isn't a valid number, exclude
+              // numbers
+              if (core::hasFlag(allTypeFlags, TypeFlags::NumberLike) && !isValidNumberString(str, true)) {
+                allTypeFlags = allTypeFlags & ~TypeFlags::NumberLike;
+              }
+              // If the type contains `bigint` or a bigint literal and the string isn't a valid bigint, exclude
+              // bigints
+              if (core::hasFlag(allTypeFlags, TypeFlags::BigIntLike) && !isValidBigIntString(str, true)) {
+                allTypeFlags = allTypeFlags & ~TypeFlags::BigIntLike;
+              }
+              auto choose = [&](Type* left, Type* right) -> Type* {
+                if (!core::hasFlag(right->flags, allTypeFlags)) {
+                  return left;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::String)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::String)) {
+                  return sourceType;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::TemplateLiteral)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::TemplateLiteral) &&
+                    isTypeMatchedByTemplateLiteralType(
+                        sourceType, right->asTemplateLiteralType(),
+                        [this](Type* s, Type* t, bool report) { return compareTypesAssignable(s, t, report); })) {
+                  return sourceType;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::StringMapping)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::StringMapping) &&
+                    str == applyStringMapping(right->symbol, str)) {
+                  return sourceType;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::StringLiteral)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::StringLiteral) && getStringLiteralValue(right) == str) {
+                  return right;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::Number)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::Number)) {
+                  return getNumberLiteralType(jsnum::fromString(str));
+                }
+                if (core::hasFlag(left->flags, TypeFlags::Enum)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::Enum)) {
+                  return getNumberLiteralType(jsnum::fromString(str));
+                }
+                if (core::hasFlag(left->flags, TypeFlags::NumberLiteral)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::NumberLiteral) &&
+                    getNumberLiteralValue(right) == jsnum::fromString(str)) {
+                  return right;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::BigInt)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::BigInt)) {
+                  jsnum::PseudoBigInt bi = jsnum::parseValidBigInt(str);
+                  return getBigIntLiteralType(BigIntValue{bi.negative, bi.base10Value});
+                }
+                if (core::hasFlag(left->flags, TypeFlags::BigIntLiteral)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::BigIntLiteral) &&
+                    getBigIntLiteralValue(right).toPseudoBigInt().toString() == str) {
+                  return right;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::Boolean)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::Boolean)) {
+                  if (str == "true") {
+                    return trueType_;
+                  }
+                  if (str == "false") {
+                    return falseType_;
+                  }
+                  return booleanType_;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::BooleanLiteral)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::BooleanLiteral) &&
+                    (getBooleanLiteralValue(right) ? "true" : "false") == str) {
+                  return right;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::Undefined)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::Undefined) &&
+                    right->asIntrinsicType()->intrinsicName == str) {
+                  return right;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::Null)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::Null) && right->asIntrinsicType()->intrinsicName == str) {
+                  return right;
+                }
+                return left;
+              };
+              Type* matchingType = neverType_;
+              Type* slot = nullptr;
+              for (Type* t : constraint->distributed(slot)) {
+                matchingType = choose(matchingType, t);
+              }
+              if (!core::hasFlag(matchingType->flags, TypeFlags::Never)) {
+                inferFromTypes(n, matchingType, targetType);
+                continue;
+              }
+            }
+          }
+        }
+      }
+      inferFromTypes(n, sourceType, targetType);
+    }
   }
 }
 

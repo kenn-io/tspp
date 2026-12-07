@@ -11,6 +11,7 @@
 #include "core/core.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "jsnum/string.hpp"
+#include "stringutil/util.hpp"
 
 namespace tspp::checker {
 
@@ -371,6 +372,244 @@ Type* Checker::getEffectiveConstraintOfIntersection(std::span<Type* const> types
                              false /*writing*/);
   }
   return nullptr;
+}
+
+bool Checker::templateLiteralTypesDefinitelyUnrelated(TemplateLiteralType* source, TemplateLiteralType* target) {
+  // Two template literal types with differences in their starting or ending text spans are definitely unrelated.
+  std::string_view sourceStart = source->texts.front();
+  std::string_view targetStart = target->texts.front();
+  std::string_view sourceEnd = source->texts.back();
+  std::string_view targetEnd = target->texts.back();
+  size_t startLen = std::min(sourceStart.size(), targetStart.size());
+  size_t endLen = std::min(sourceEnd.size(), targetEnd.size());
+  return sourceStart.substr(0, startLen) != targetStart.substr(0, startLen) ||
+         sourceEnd.substr(sourceEnd.size() - endLen) != targetEnd.substr(targetEnd.size() - endLen);
+}
+
+// isDefinitelyNotRelatedToTemplateLiteral reports whether source cannot be related to the
+// template literal type target, using only the literal text spans of both types. It must
+// return true only when isTypeMatchedByTemplateLiteralType(source, target) would return false
+// and no other branch of the relation could succeed.
+bool Checker::isDefinitelyNotRelatedToTemplateLiteral(Type* source, TemplateLiteralType* target, Relation* relation) {
+  std::span<std::string_view const> targetTexts = target->texts;
+  size_t last = targetTexts.size() - 1;
+  std::string_view targetStart = targetTexts[0];
+  std::string_view targetEnd = targetTexts[last];
+  if (core::hasFlag(source->flags, TypeFlags::StringLiteral)) {
+    std::string_view value = getStringLiteralValue(source);
+    if (value.size() < targetStart.size() + targetEnd.size() || !value.starts_with(targetStart) ||
+        !value.ends_with(targetEnd)) {
+      return true;
+    }
+    // Each non-empty middle text span of the target must occur, in order, in the
+    // remaining source text.
+    std::string_view middle = value.substr(targetStart.size(), value.size() - targetStart.size() - targetEnd.size());
+    size_t pos = 0;
+    for (size_t k = 1; k < last; ++k) {
+      std::string_view delim = targetTexts[k];
+      if (!delim.empty()) {
+        size_t d = middle.substr(pos).find(delim);
+        if (d == std::string_view::npos) {
+          return true;
+        }
+        pos += d + delim.size();
+      }
+    }
+    return false;
+  }
+  if (core::hasFlag(source->flags, TypeFlags::TemplateLiteral)) {
+    TemplateLiteralType* s = source->asTemplateLiteralType();
+    if (relation == &comparableRelation_) {
+      return templateLiteralTypesDefinitelyUnrelated(s, target);
+    }
+    std::string_view sourceStart = s->texts.front();
+    std::string_view sourceEnd = s->texts.back();
+    if (sourceStart.starts_with(targetStart) && sourceEnd.ends_with(targetEnd)) {
+      return false;
+    }
+    // Only reject concrete sources; placeholders that are type variables or other
+    // instantiable types can relate through other paths.
+    return std::ranges::all_of(s->types, [](Type* t) {
+      return core::hasFlag(t->flags, TypeFlags::Primitive) && !core::hasFlag(t->flags, TypeFlags::Instantiable);
+    });
+  }
+  return false;
+}
+
+bool Checker::isTypeMatchedByTemplateLiteralType(Type* source, TemplateLiteralType* target,
+                                                 const TypeComparer& compareTypes) {
+  std::optional<std::vector<Type*>> inferences = inferTypesFromTemplateLiteralType(source, target, compareTypes);
+  if (inferences.has_value()) {
+    for (size_t i = 0; i < inferences->size(); ++i) {
+      if (!isValidTypeForTemplateLiteralPlaceholder((*inferences)[i], target->types[i], compareTypes)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+std::optional<std::vector<Type*>> Checker::inferTypesFromTemplateLiteralType(Type* source, TemplateLiteralType* target,
+                                                                             const TypeComparer& compareTypes) {
+  if (core::hasFlag(source->flags, TypeFlags::StringLiteral)) {
+    std::array<std::string_view, 1> texts{getStringLiteralValue(source)};
+    return inferFromLiteralPartsToTemplateLiteral(texts, {}, target);
+  }
+  if (core::hasFlag(source->flags, TypeFlags::TemplateLiteral)) {
+    TemplateLiteralType* s = source->asTemplateLiteralType();
+    if (std::ranges::equal(s->texts, target->texts)) {
+      std::vector<Type*> result;
+      for (size_t i = 0; i < s->types.size(); ++i) {
+        Type* st = s->types[i];
+        if (compareTypes(getBaseConstraintOrType(st), getBaseConstraintOrType(target->types[i]), false) !=
+            Ternary::False) {
+          result.push_back(st);
+        } else {
+          result.push_back(getStringLikeTypeForType(st));
+        }
+      }
+      return result;
+    }
+    return inferFromLiteralPartsToTemplateLiteral(s->texts, s->types, target);
+  }
+  return std::nullopt;
+}
+
+// This function infers from the text parts and type parts of a source literal to a target template literal. The
+// number of text parts is always one more than the number of type parts, and a source string literal is treated as a
+// source with one text part and zero type parts. The function returns an array of inferred string or template
+// literal types corresponding to the placeholders in the target template literal, or nothing if the source doesn't
+// match the target.
+std::optional<std::vector<Type*>> Checker::inferFromLiteralPartsToTemplateLiteral(
+    std::span<std::string_view const> sourceTexts, std::span<Type* const> sourceTypes, TemplateLiteralType* target) {
+  size_t lastSourceIndex = sourceTexts.size() - 1;
+  std::string_view sourceStartText = sourceTexts[0];
+  std::string_view sourceEndText = sourceTexts[lastSourceIndex];
+  std::span<std::string_view const> targetTexts = target->texts;
+  size_t lastTargetIndex = targetTexts.size() - 1;
+  std::string_view targetStartText = targetTexts[0];
+  std::string_view targetEndText = targetTexts[lastTargetIndex];
+  if ((lastSourceIndex == 0 && sourceStartText.size() < targetStartText.size() + targetEndText.size()) ||
+      !sourceStartText.starts_with(targetStartText) || !sourceEndText.ends_with(targetEndText)) {
+    return std::nullopt;
+  }
+  std::string_view remainingEndText = sourceEndText.substr(0, sourceEndText.size() - targetEndText.size());
+  size_t seg = 0;
+  size_t pos = targetStartText.size();
+  std::vector<Type*> matches;
+  auto getSourceText = [&](size_t index) -> std::string_view {
+    return index < lastSourceIndex ? sourceTexts[index] : remainingEndText;
+  };
+  auto addMatch = [&](size_t s, size_t p) {
+    Type* matchType = nullptr;
+    if (s == seg) {
+      matchType = getStringLiteralType(stringutil::combineSurrogatePairs(getSourceText(s).substr(pos, p - pos)));
+    } else {
+      std::vector<std::string_view> matchTexts(s - seg + 1);
+      matchTexts[0] = sourceTexts[seg].substr(pos);
+      for (size_t k = seg + 1; k < s; ++k) {
+        matchTexts[k - seg] = sourceTexts[k];
+      }
+      matchTexts[s - seg] = getSourceText(s).substr(0, p);
+      matchType = getTemplateLiteralType(matchTexts, sourceTypes.subspan(seg, s - seg));
+    }
+    matches.push_back(matchType);
+    seg = s;
+    pos = p;
+  };
+  for (size_t i = 1; i < lastTargetIndex; ++i) {
+    std::string_view delim = targetTexts[i];
+    if (!delim.empty()) {
+      size_t s = seg;
+      size_t p = pos;
+      while (true) {
+        size_t d = getSourceText(s).substr(p).find(delim);
+        if (d != std::string_view::npos) {
+          p += d;
+          break;
+        }
+        s++;
+        if (s == sourceTexts.size()) {
+          return std::nullopt;
+        }
+        p = 0;
+      }
+      addMatch(s, p);
+      pos += delim.size();
+    } else if (std::string_view sourceText = getSourceText(seg); pos < sourceText.size()) {
+      // Consume one code point at a time, matching the string iterator.
+      size_t size = static_cast<size_t>(stringutil::decodeJSStringRune(sourceText.substr(pos)).size);
+      addMatch(seg, pos + size);
+    } else if (seg < lastSourceIndex) {
+      addMatch(seg + 1, 0);
+    } else {
+      return std::nullopt;
+    }
+  }
+  addMatch(lastSourceIndex, getSourceText(lastSourceIndex).size());
+  return matches;
+}
+
+Type* Checker::getStringLikeTypeForType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Any | TypeFlags::StringLike)) {
+    return t;
+  }
+  std::array<std::string_view, 2> texts{"", ""};
+  std::array<Type*, 1> types{t};
+  return getTemplateLiteralType(texts, types);
+}
+
+bool Checker::isValidTypeForTemplateLiteralPlaceholder(Type* source, Type* target, const TypeComparer& compareTypes) {
+  if (core::hasFlag(target->flags, TypeFlags::Intersection)) {
+    return std::ranges::all_of(target->types(), [&](Type* t) {
+      return t == emptyTypeLiteralType_ || isValidTypeForTemplateLiteralPlaceholder(source, t, compareTypes);
+    });
+  }
+  if (core::hasFlag(target->flags, TypeFlags::String) || compareTypes(source, target, false) != Ternary::False) {
+    return true;
+  }
+  if (core::hasFlag(source->flags, TypeFlags::StringLiteral)) {
+    std::string_view value = getStringLiteralValue(source);
+    return (core::hasFlag(target->flags, TypeFlags::Number) && isValidNumberString(value, false /*roundTripOnly*/)) ||
+           (core::hasFlag(target->flags, TypeFlags::BigInt) && isValidBigIntString(value, false /*roundTripOnly*/)) ||
+           (core::hasFlag(target->flags, TypeFlags::BooleanLiteral | TypeFlags::Nullable) &&
+            value == target->asIntrinsicType()->intrinsicName) ||
+           (core::hasFlag(target->flags, TypeFlags::StringMapping) && isMemberOfStringMapping(source, target)) ||
+           (core::hasFlag(target->flags, TypeFlags::TemplateLiteral) &&
+            isTypeMatchedByTemplateLiteralType(source, target->asTemplateLiteralType(), compareTypes));
+  }
+  if (core::hasFlag(source->flags, TypeFlags::TemplateLiteral)) {
+    std::span<std::string_view const> texts = source->asTemplateLiteralType()->texts;
+    return texts.size() == 2 && texts[0].empty() && texts[1].empty() &&
+           compareTypes(source->asTemplateLiteralType()->types[0], target, false) != Ternary::False;
+  }
+  return false;
+}
+
+bool Checker::isMemberOfStringMapping(Type* source, Type* target) {
+  if (core::hasFlag(target->flags, TypeFlags::Any)) {
+    return true;
+  }
+  if (core::hasFlag(target->flags, TypeFlags::String | TypeFlags::TemplateLiteral)) {
+    return isTypeAssignableTo(source, target);
+  }
+  if (core::hasFlag(target->flags, TypeFlags::StringMapping)) {
+    // We need to see whether applying the same mappings of the target
+    // onto the source would produce an identical type *and* that
+    // it's compatible with the inner-most non-string-mapped type.
+    auto [mapped, inner] = applyTargetStringMappingToSource(source, target);
+    return mapped == source && isMemberOfStringMapping(source, inner);
+  }
+  return false;
+}
+
+std::pair<Type*, Type*> Checker::applyTargetStringMappingToSource(Type* source, Type* target) {
+  Type* inner = target->asStringMappingType()->target;
+  if (core::hasFlag(inner->flags, TypeFlags::StringMapping)) {
+    std::tie(source, inner) = applyTargetStringMappingToSource(source, inner);
+  }
+  return {getStringMappingType(target->symbol, source), inner};
 }
 
 Ternary Checker::compareTypesIdentical(Type* source, Type* target) {
@@ -2805,8 +3044,13 @@ Ternary Relater::isRelatedToEx(Type* originalSource, Type* originalTarget, Recur
     }
     return Ternary::False;
   }
-  if (core::hasFlag(originalTarget->flags, TypeFlags::TemplateLiteral) && relation_ != &c_->identityRelation_) {
-    c_->recordNotPorted("isDefinitelyNotRelatedToTemplateLiteral");
+  if (core::hasFlag(originalTarget->flags, TypeFlags::TemplateLiteral) && relation_ != &c_->identityRelation_ &&
+      c_->isDefinitelyNotRelatedToTemplateLiteral(originalSource, originalTarget->asTemplateLiteralType(), relation_)) {
+    if (reportErrors) {
+      Type* normalizedSource = c_->getNormalizedType(originalSource, false /*writing*/);
+      reportErrorResults(originalSource, originalTarget, normalizedSource, originalTarget, headMessage);
+    }
+    return Ternary::False;
   }
 
   Type* source = c_->getNormalizedType(originalSource, false /*writing*/);
@@ -3658,9 +3902,30 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
         }
       }
     }
-  } else if (core::hasFlag(target->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
-    c_->recordNotPorted("structuredTypeRelatedTo.genericTarget");
-    return Ternary::False;
+  } else if (core::hasFlag(target->flags, TypeFlags::TemplateLiteral)) {
+    if (core::hasFlag(source->flags, TypeFlags::TemplateLiteral)) {
+      if (relation_ == &c_->comparableRelation_) {
+        if (c_->templateLiteralTypesDefinitelyUnrelated(source->asTemplateLiteralType(),
+                                                        target->asTemplateLiteralType())) {
+          return Ternary::False;
+        }
+        return Ternary::True;
+      }
+      // Report unreliable variance for type variables referenced in template literal type placeholders.
+      // For example, `foo-${number}` is related to `foo-${string}` even though number isn't related to string.
+      c_->instantiateType(source, c_->reportUnreliableMapper_);
+    }
+    if (c_->isTypeMatchedByTemplateLiteralType(
+            source, target->asTemplateLiteralType(),
+            [this](Type* s, Type* t, bool report) { return isRelatedToWorker(s, t, report); })) {
+      return Ternary::True;
+    }
+  } else if (core::hasFlag(target->flags, TypeFlags::StringMapping)) {
+    if (!core::hasFlag(source->flags, TypeFlags::StringMapping)) {
+      if (c_->isMemberOfStringMapping(source, target)) {
+        return Ternary::True;
+      }
+    }
   } else if (c_->isGenericMappedType(target) && relation_ != &c_->identityRelation_) {
     // Check if source type `S` is related to target type `{ [P in Q]: T }` or `{ [P in Q as R]: T}`.
     bool keysRemapped = target->asMappedType()->declaration->asMappedTypeNode()->nameType != nullptr;
@@ -3860,11 +4125,36 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
         }
       }
     }
-  } else if (core::hasFlag(source->flags, TypeFlags::StringMapping) ||
-             (core::hasFlag(source->flags, TypeFlags::TemplateLiteral) &&
-              !core::hasFlag(target->flags, TypeFlags::Object))) {
-    c_->recordNotPorted("structuredTypeRelatedTo.genericSource");
-    return Ternary::False;
+  } else if (core::hasFlag(source->flags, TypeFlags::TemplateLiteral) &&
+             !core::hasFlag(target->flags, TypeFlags::Object)) {
+    if (!core::hasFlag(target->flags, TypeFlags::TemplateLiteral)) {
+      Type* constraint = c_->getBaseConstraintOfType(source);
+      if (constraint != nullptr && constraint != source) {
+        result = isRelatedTo(constraint, target, RecursionFlags::Source, reportErrors);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    }
+  } else if (core::hasFlag(source->flags, TypeFlags::StringMapping)) {
+    if (core::hasFlag(target->flags, TypeFlags::StringMapping)) {
+      if (source->symbol != target->symbol) {
+        return Ternary::False;
+      }
+      result = isRelatedTo(source->asStringMappingType()->target, target->asStringMappingType()->target,
+                           RecursionFlags::Both, reportErrors);
+      if (result != Ternary::False) {
+        return result;
+      }
+    } else {
+      Type* constraint = c_->getBaseConstraintOfType(source);
+      if (constraint != nullptr) {
+        result = isRelatedTo(constraint, target, RecursionFlags::Source, reportErrors);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    }
   } else {
     // An empty object type is related to any mapped type that includes a '?' modifier.
     if (relation_ != &c_->subtypeRelation_ && relation_ != &c_->strictSubtypeRelation_ && isPartialMappedType(target) &&
