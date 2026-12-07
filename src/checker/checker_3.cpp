@@ -5501,38 +5501,272 @@ StructuredType* Checker::resolveStructuredTypeMembers(Type* t) {
 }
 
 void Checker::resolveUnionTypeMembers(Type* t) {
-  auto members = t->types();
-  bool allHaveCalls = !members.empty();
-  bool allHaveConstructs = !members.empty();
-  bool allArrayMembers = !members.empty();
-  std::string_view arrayMemberName;
-  for (size_t i = 0; i < members.size(); ++i) {
-    Type* m = members[i];
-    if (m != globalFunctionType_ && getSignaturesOfType(m, SignatureKind::Call).empty()) {
-      allHaveCalls = false;
-    }
-    if (getSignaturesOfType(m, SignatureKind::Construct).empty()) {
-      allHaveConstructs = false;
-    }
-    bool isArrMem =
-        core::hasFlag(m->objectFlags, ObjectFlags::Instantiated) && m->symbol != nullptr &&
-        m->symbol->parent() != nullptr &&
-        (m->symbol->parent() == globalArrayType_->symbol || m->symbol->parent() == globalReadonlyArrayType_->symbol);
-    if (!isArrMem) {
-      allArrayMembers = false;
-    } else if (i == 0) {
-      arrayMemberName = m->symbol->name();
-    } else if (m->symbol->name() != arrayMemberName) {
-      allArrayMembers = false;
-    }
+  // The members and properties collections are empty for union types. To get all properties of a union
+  // type use getPropertiesOfType (only the language service uses this).
+  std::vector<std::span<Signature* const>> callLists;
+  std::vector<std::span<Signature* const>> constructLists;
+  for (Type* m : t->types()) {
+    callLists.push_back(m == globalFunctionType_
+                            ? arena_.copyArray<Signature*>(std::vector<Signature*>{unknownSignature_})
+                            : getSignaturesOfType(m, SignatureKind::Call));
   }
-  if (allHaveCalls || allHaveConstructs) {
-    recordNotPorted("getUnionSignatures");
-  } else if (allArrayMembers) {
-    recordNotPorted("getArrayMemberCallSignatures");
+  std::vector<Signature*> callSignatures = getUnionSignatures(callLists);
+  if (callSignatures.empty()) {
+    callSignatures = getArrayMemberCallSignatures(t);
   }
+  for (Type* m : t->types()) {
+    constructLists.push_back(getSignaturesOfType(m, SignatureKind::Construct));
+  }
+  std::vector<Signature*> constructSignatures = getUnionSignatures(constructLists);
   std::vector<IndexInfo*> indexInfos = getUnionIndexInfos(t->types());
-  setStructuredTypeMembers(t, nullptr, {}, {}, indexInfos);
+  setStructuredTypeMembers(t, nullptr, callSignatures, constructSignatures, indexInfos);
+}
+
+std::vector<Signature*> Checker::getArrayMemberCallSignatures(Type* t) {
+  // Check if union is exclusively instantiations of a member of the global Array or ReadonlyArray type.
+  std::string_view memberName;
+  std::span<Type* const> types = t->types();
+  for (size_t i = 0; i < types.size(); ++i) {
+    Type* m = types[i];
+    if (!core::hasFlag(m->objectFlags, ObjectFlags::Instantiated) || m->symbol == nullptr ||
+        m->symbol->parent() == nullptr || !isArrayOrTupleSymbol(m->symbol->parent())) {
+      return {};
+    }
+    if (i == 0) {
+      memberName = m->symbol->name();
+    } else if (memberName != m->symbol->name()) {
+      return {};
+    }
+  }
+  // Transform the type from `(A[] | B[])["member"]` to `(A | B)[]["member"]` (since we pretend array is covariant
+  // anyway).
+  Type* arrayArg = mapType(t, [this](Type* m) {
+    Type* arrayType = isReadonlyArraySymbol(m->symbol->parent()) ? globalReadonlyArrayType_ : globalArrayType_;
+    return getMappedType(*this, arrayType->asInterfaceType()->typeParameters()[0], m->mapper());
+  });
+  Type* arrayType =
+      createArrayTypeEx(arrayArg, someType(t, [this](Type* m) { return isReadonlyArraySymbol(m->symbol->parent()); }));
+  auto signatures = getSignaturesOfType(getTypeOfPropertyOfType(arrayType, memberName), SignatureKind::Call);
+  return {signatures.begin(), signatures.end()};
+}
+
+bool Checker::isArrayOrTupleSymbol(ast::Symbol* symbol) {
+  if (symbol == nullptr || globalArrayType_->symbol == nullptr || globalReadonlyArrayType_->symbol == nullptr) {
+    return false;
+  }
+  return getSymbolIfSameReference(symbol, globalArrayType_->symbol) != nullptr ||
+         getSymbolIfSameReference(symbol, globalReadonlyArrayType_->symbol) != nullptr;
+}
+
+bool Checker::isReadonlyArraySymbol(ast::Symbol* symbol) {
+  if (symbol == nullptr || globalReadonlyArrayType_->symbol == nullptr) {
+    return false;
+  }
+  return getSymbolIfSameReference(symbol, globalReadonlyArrayType_->symbol) != nullptr;
+}
+
+std::vector<Signature*> Checker::getUnionSignatures(std::span<const std::span<Signature* const>> signatureLists) {
+  std::vector<Signature*> result;
+  size_t indexWithLengthOverOne = 0;
+  int32_t countLengthOverOne = 0;
+  for (size_t i = 0; i < signatureLists.size(); ++i) {
+    if (signatureLists[i].empty()) {
+      return {};
+    }
+    if (signatureLists[i].size() > 1) {
+      indexWithLengthOverOne = i;
+      countLengthOverOne++;
+    }
+    for (Signature* signature : signatureLists[i]) {
+      // Only process signatures with parameter lists that aren't already in the result list
+      if (result.empty() || findMatchingSignature(result, signature, false /*partialMatch*/, false /*ignoreThisTypes*/,
+                                                  true /*ignoreReturnTypes*/) == nullptr) {
+        std::vector<Signature*> unionSignatures = findMatchingSignatures(signatureLists, signature, i);
+        if (!unionSignatures.empty()) {
+          Signature* s = signature;
+          // Union the result types when more than one signature matches
+          if (unionSignatures.size() > 1) {
+            ast::Symbol* thisParameter = signature->thisParameter();
+            ast::Symbol* firstThisParameterOfUnionSignatures = nullptr;
+            std::vector<Type*> thisTypes;
+            for (Signature* sig : unionSignatures) {
+              if (sig->thisParameter() != nullptr) {
+                if (firstThisParameterOfUnionSignatures == nullptr) {
+                  firstThisParameterOfUnionSignatures = sig->thisParameter();
+                }
+                thisTypes.push_back(getTypeOfSymbol(sig->thisParameter()));
+              }
+            }
+            if (firstThisParameterOfUnionSignatures != nullptr) {
+              Type* thisType = getIntersectionType(thisTypes);
+              thisParameter = createSymbolWithType(firstThisParameterOfUnionSignatures, thisType);
+            }
+            s = createUnionSignature(signature, unionSignatures);
+            if (thisParameter != nullptr || s->extra != nullptr) {
+              ensureSignatureExtra(s)->thisParameter = thisParameter;
+            }
+          }
+          result.push_back(s);
+        }
+      }
+    }
+  }
+  if (result.empty() && countLengthOverOne <= 1) {
+    // No sufficiently similar signature existed to subsume all the other signatures in the union - time to see if we
+    // can make a single signature that handles all of them. We only do this when there are overloads in only one
+    // constituent. (Overloads are conditional in nature and having overloads in multiple constituents would
+    // necessitate making a power set of signatures from the type, whose ordering would be non-obvious)
+    std::span<Signature* const> masterList = signatureLists[indexWithLengthOverOne];
+    std::vector<Signature*> results(masterList.begin(), masterList.end());
+    for (std::span<Signature* const> signatures : signatureLists) {
+      if (signatures.data() != masterList.data() || signatures.size() != masterList.size()) {
+        Signature* signature = signatures[0];
+        TSPP_ASSERT(
+            signature != nullptr,
+            "getUnionSignatures bails early on empty signature lists and should not have empty lists on second pass");
+        if (!signature->typeParameters().empty() && std::ranges::any_of(results, [&](Signature* s) {
+              return !s->typeParameters().empty() &&
+                     !compareTypeParametersIdentical(signature->typeParameters(), s->typeParameters());
+            })) {
+          results.clear();
+        } else {
+          for (Signature*& sig : results) {
+            sig = combineUnionOrIntersectionMemberSignatures(sig, signature, true /*isUnion*/);
+          }
+        }
+        if (results.empty()) {
+          break;
+        }
+      }
+    }
+    result = std::move(results);
+  }
+  return result;
+}
+
+Signature* Checker::combineUnionOrIntersectionMemberSignatures(Signature* left, Signature* right, bool isUnion) {
+  std::span<Type* const> typeParams = left->typeParameters();
+  if (typeParams.empty()) {
+    typeParams = right->typeParameters();
+  }
+  TypeMapper* paramMapper = nullptr;
+  if (!left->typeParameters().empty() && !right->typeParameters().empty()) {
+    // We just use the type parameter defaults from the first signature
+    paramMapper = newTypeMapper(arena_, right->typeParameters(), left->typeParameters());
+  }
+  SignatureFlags flags =
+      (left->flags | right->flags) & (SignatureFlags::PropagatingFlags & ~SignatureFlags::HasRestParameter);
+  ast::Node* declaration = left->declaration;
+  std::vector<ast::Symbol*> params = combineUnionOrIntersectionParameters(left, right, paramMapper, isUnion);
+  if (!params.empty() && core::hasFlag(params.back()->checkFlags(), ast::CheckFlags::RestParameter)) {
+    flags |= SignatureFlags::HasRestParameter;
+  }
+  ast::Symbol* thisParam =
+      combineUnionOrIntersectionThisParam(left->thisParameter(), right->thisParameter(), paramMapper, isUnion);
+  int32_t minArgCount = std::max(left->minArgumentCount, right->minArgumentCount);
+  Signature* result = newSignature(flags, declaration, typeParams, thisParam, arena_.copyArray<ast::Symbol*>(params),
+                                   nullptr, nullptr, minArgCount);
+  CompositeSignature* leftComposite = left->extra != nullptr ? left->extra->composite : nullptr;
+  std::vector<Signature*> signatures;
+  if (leftComposite != nullptr && leftComposite->isUnion) {
+    signatures.assign(leftComposite->signatures.begin(), leftComposite->signatures.end());
+  } else {
+    signatures.push_back(left);
+  }
+  signatures.push_back(right);
+  CompositeSignature* composite = arena_.make<CompositeSignature>();
+  composite->isUnion = isUnion;
+  composite->signatures = arena_.copyArray<Signature*>(signatures);
+  ensureSignatureExtra(result)->composite = composite;
+  if (paramMapper != nullptr) {
+    if (leftComposite != nullptr && leftComposite->isUnion == isUnion && left->mapper != nullptr) {
+      result->mapper = combineTypeMappers(left->mapper, paramMapper);
+    } else {
+      result->mapper = paramMapper;
+    }
+  } else if (leftComposite != nullptr && leftComposite->isUnion == isUnion) {
+    result->mapper = left->mapper;
+  }
+  return result;
+}
+
+std::vector<ast::Symbol*> Checker::combineUnionOrIntersectionParameters(Signature* left, Signature* right,
+                                                                        TypeMapper* mapper, bool isUnion) {
+  int32_t leftCount = getParameterCount(left);
+  int32_t rightCount = getParameterCount(right);
+  int32_t longestCount = leftCount >= rightCount ? leftCount : rightCount;
+  Signature* longest = leftCount >= rightCount ? left : right;
+  Signature* shorter = leftCount >= rightCount ? right : left;
+  bool eitherHasEffectiveRest = hasEffectiveRestParameter(left) || hasEffectiveRestParameter(right);
+  bool needsExtraRestElement = eitherHasEffectiveRest && !hasEffectiveRestParameter(longest);
+  std::vector<ast::Symbol*> params(static_cast<size_t>(longestCount + (needsExtraRestElement ? 1 : 0)));
+  for (int32_t i = 0; i < longestCount; ++i) {
+    Type* longestParamType = tryGetTypeAtPosition(longest, i);
+    if (longest == right) {
+      longestParamType = instantiateType(longestParamType, mapper);
+    }
+    Type* shorterParamType = tryGetTypeAtPosition(shorter, i);
+    if (shorterParamType == nullptr) {
+      shorterParamType = unknownType_;
+    }
+    if (shorter == right) {
+      shorterParamType = instantiateType(shorterParamType, mapper);
+    }
+    std::array<Type*, 2> pair{longestParamType, shorterParamType};
+    Type* combinedParamType = getUnionOrIntersectionType(pair, !isUnion, UnionReduction::Literal);
+    bool isRestParam = eitherHasEffectiveRest && !needsExtraRestElement && i == (longestCount - 1);
+    bool isOptional = i >= getMinArgumentCount(longest) && i >= getMinArgumentCount(shorter);
+    std::string leftName = i < leftCount ? getParameterNameAtPosition(left, i) : std::string();
+    std::string rightName = i < rightCount ? getParameterNameAtPosition(right, i) : std::string();
+    std::string paramName;
+    if (leftName == rightName) {
+      paramName = leftName;
+    } else if (leftName.empty()) {
+      paramName = rightName;
+    } else if (rightName.empty()) {
+      paramName = leftName;
+    }
+    if (paramName.empty()) {
+      paramName = "arg" + std::to_string(i);
+    }
+    ast::Symbol* paramSymbol =
+        newSymbolEx(ast::SymbolFlags::FunctionScopedVariable |
+                        (isOptional && !isRestParam ? ast::SymbolFlags::Optional : ast::SymbolFlags::None),
+                    paramName,
+                    isRestParam ? ast::CheckFlags::RestParameter
+                                : (isOptional ? ast::CheckFlags::OptionalParameter : ast::CheckFlags::None));
+    valueSymbolLinks_.get(paramSymbol)->resolvedType =
+        isRestParam ? createArrayType(combinedParamType) : combinedParamType;
+    params[static_cast<size_t>(i)] = paramSymbol;
+  }
+  if (needsExtraRestElement) {
+    ast::Symbol* restParamSymbol =
+        newSymbolEx(ast::SymbolFlags::FunctionScopedVariable, "args", ast::CheckFlags::RestParameter);
+    ValueSymbolLinks* links = valueSymbolLinks_.get(restParamSymbol);
+    links->resolvedType = createArrayType(getTypeAtPosition(shorter, longestCount));
+    if (shorter == right) {
+      links->resolvedType = instantiateType(links->resolvedType, mapper);
+    }
+    params[static_cast<size_t>(longestCount)] = restParamSymbol;
+  }
+  return params;
+}
+
+ast::Symbol* Checker::combineUnionOrIntersectionThisParam(ast::Symbol* left, ast::Symbol* right, TypeMapper* mapper,
+                                                          bool isUnion) {
+  if (left == nullptr) {
+    return right;
+  }
+  if (right == nullptr) {
+    return left;
+  }
+  // A signature `this` type might be a read or a write position... It's very possible that it should be invariant
+  // and we should refuse to merge signatures if there are `this` types and they do not match. However, so as to be
+  // permissive when calling, for now, we'll intersect the `this` types just like we do for param types in union
+  // signatures.
+  std::array<Type*, 2> pair{getTypeOfSymbol(left), instantiateType(getTypeOfSymbol(right), mapper)};
+  Type* thisType = getUnionOrIntersectionType(pair, !isUnion, UnionReduction::Literal);
+  return createSymbolWithType(left, thisType);
 }
 
 void Checker::resolveIntersectionTypeMembers(Type* t) {
@@ -6501,8 +6735,12 @@ Type* Checker::getReturnTypeOfSignature(Signature* sig) {
   if (sig->target != nullptr) {
     t = instantiateType(getReturnTypeOfSignature(sig->target), sig->mapper);
   } else if (sig->extra != nullptr && sig->extra->composite != nullptr) {
-    recordNotPorted("getReturnTypeOfSignature:composite");
-    t = errorType_;
+    std::vector<Type*> returnTypes;
+    for (Signature* s : sig->extra->composite->signatures) {
+      returnTypes.push_back(getReturnTypeOfSignature(s));
+    }
+    t = instantiateType(
+        getUnionOrIntersectionType(returnTypes, sig->extra->composite->isUnion, UnionReduction::Subtype), sig->mapper);
   } else {
     t = getReturnTypeFromAnnotation(sig->declaration);
     if (t == nullptr) {
@@ -6513,8 +6751,10 @@ Type* Checker::getReturnTypeOfSignature(Signature* sig) {
       }
     }
   }
-  if (core::hasFlag(sig->flags, SignatureFlags::IsInnerCallChain | SignatureFlags::IsOuterCallChain)) {
-    recordNotPorted("getReturnTypeOfSignature:callChain");
+  if (core::hasFlag(sig->flags, SignatureFlags::IsInnerCallChain)) {
+    t = addOptionalTypeMarker(t);
+  } else if (core::hasFlag(sig->flags, SignatureFlags::IsOuterCallChain)) {
+    t = getOptionalType(t, false /*isProperty*/);
   }
   if (!popTypeResolution()) {
     if (sig->declaration != nullptr) {
@@ -7677,6 +7917,11 @@ Type* Checker::getResolvedTypeParameterDefault(Type* t) {
     d->resolvedDefaultType = circularConstraintType_;
   }
   return d->resolvedDefaultType;
+}
+
+Type* Checker::getDefaultOrUnknownFromTypeParameter(Type* t) {
+  Type* result = getDefaultFromTypeParameter(t);
+  return result != nullptr ? result : unknownType_;
 }
 
 std::vector<Type*> Checker::getTypeArgumentsFromNode(ast::Node* node) {

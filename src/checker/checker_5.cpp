@@ -129,6 +129,14 @@ Type* Checker::checkIfExpressionRefinesParameter(ast::Node* fn, ast::Node* expr,
   return nullptr;
 }
 
+Type* Checker::addOptionalTypeMarker(Type* t) {
+  if (strictNullChecks_) {
+    std::array<Type*, 2> types{t, optionalType_};
+    return getUnionType(types);
+  }
+  return t;
+}
+
 Signature* Checker::instantiateSignature(Signature* sig, TypeMapper* m) {
   return instantiateSignatureEx(sig, m, false /*eraseTypeParameters*/);
 }

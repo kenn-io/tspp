@@ -1927,15 +1927,15 @@ void Checker::checkSignatureDeclaration(ast::Node* node) {
       break;
   }
   ast::FunctionFlags functionFlags = ast::getFunctionFlags(node);
-  if (!core::hasFlag(functionFlags, ast::FunctionFlags::Invalid) && core::isTrue(compilerOptions_.importHelpers)) {
-    // Async generators prior to ES2018 require the __await and __asyncGenerator helpers, and async functions prior
-    // to ES2017 the __awaiter helper; checkExternalEmitHelpers only reports when importHelpers is set.
-    ast::FunctionFlags asyncGenerator = functionFlags & ast::FunctionFlags::AsyncGenerator;
-    if ((asyncGenerator == ast::FunctionFlags::AsyncGenerator &&
-         languageVersion_ < languageFeatureMinimumTarget.asyncGenerators) ||
-        (asyncGenerator == ast::FunctionFlags::Async &&
-         languageVersion_ < languageFeatureMinimumTarget.asyncFunctions)) {
-      recordNotPorted("checkExternalEmitHelpers");
+  if (!core::hasFlag(functionFlags, ast::FunctionFlags::Invalid)) {
+    // Async generators prior to ES2018 require the __await and __asyncGenerator helpers
+    if ((functionFlags & ast::FunctionFlags::AsyncGenerator) == ast::FunctionFlags::AsyncGenerator &&
+        languageVersion_ < languageFeatureMinimumTarget.asyncGenerators) {
+      checkExternalEmitHelpers(node, ExternalEmitHelpers::AsyncGeneratorIncludes);
+    }
+    if ((functionFlags & ast::FunctionFlags::AsyncGenerator) == ast::FunctionFlags::Async &&
+        languageVersion_ < languageFeatureMinimumTarget.asyncFunctions) {
+      checkExternalEmitHelpers(node, ExternalEmitHelpers::Awaiter);
     }
   }
   checkTypeParameters(node->typeParameters());
@@ -3106,11 +3106,11 @@ void Checker::checkForOfStatement(ast::Node* node) {
                          diagnostics::X_for_await_loops_cannot_be_used_inside_a_class_static_block);
     } else {
       ast::FunctionFlags functionFlags = ast::getFunctionFlags(container);
-      // for..await..of in an async function or async generator function prior to ESNext requires the
-      // __asyncValues helper; checkExternalEmitHelpers only reports when importHelpers is set.
       if ((functionFlags & (ast::FunctionFlags::Invalid | ast::FunctionFlags::Async)) == ast::FunctionFlags::Async &&
-          languageVersion_ < languageFeatureMinimumTarget.forAwaitOf && core::isTrue(compilerOptions_.importHelpers)) {
-        recordNotPorted("checkExternalEmitHelpers");
+          languageVersion_ < languageFeatureMinimumTarget.forAwaitOf) {
+        // for..await..of in an async function or async generator function prior to ESNext requires the
+        // __asyncValues helper
+        checkExternalEmitHelpers(node, ExternalEmitHelpers::ForAwaitOfIncludes);
       }
     }
   }
@@ -4447,10 +4447,30 @@ void Checker::checkDecorators(ast::Node* node) {
   if (firstDecorator == nullptr) {
     return;
   }
-  // checkExternalEmitHelpers only reports when importHelpers is set.
-  if ((legacyDecorators_ || languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators) &&
-      core::isTrue(compilerOptions_.importHelpers)) {
-    recordNotPorted("checkExternalEmitHelpers");
+  if (legacyDecorators_) {
+    checkExternalEmitHelpers(firstDecorator, ExternalEmitHelpers::Decorate);
+    if (ast::isParameterDeclaration(node)) {
+      checkExternalEmitHelpers(firstDecorator, ExternalEmitHelpers::Param);
+    }
+  } else if (languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators) {
+    checkExternalEmitHelpers(firstDecorator, ExternalEmitHelpers::ESDecorateAndRunInitializers);
+    if (ast::isClassDeclaration(node)) {
+      if (node->name() == nullptr) {
+        checkExternalEmitHelpers(firstDecorator, ExternalEmitHelpers::SetFunctionName);
+      } else if (core::isTrue(compilerOptions_.importHelpers)) {
+        // Go also requests __setFunctionName when getFirstTransformableStaticClassElement finds an element.
+        recordNotPorted("getFirstTransformableStaticClassElement");
+      }
+    } else if (!ast::isClassExpression(node)) {
+      ast::Node* name = node->name();
+      if (ast::isPrivateIdentifier(name) &&
+          (ast::isMethodDeclaration(node) || ast::isAccessor(node) || ast::isAutoAccessorPropertyDeclaration(node))) {
+        checkExternalEmitHelpers(firstDecorator, ExternalEmitHelpers::SetFunctionName);
+      }
+      if (ast::isComputedPropertyName(name)) {
+        checkExternalEmitHelpers(firstDecorator, ExternalEmitHelpers::PropKey);
+      }
+    }
   }
   markLinkedReferences(node, ReferenceHint::Decorator);
   for (ast::Node* modifier : node->modifierNodes()) {
@@ -5600,10 +5620,9 @@ void Checker::checkImportDeclaration(ast::Node* node) {
         if (ast::isNamespaceImport(namedBindings)) {
           checkImportBinding(namedBindings);
           if (program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS) {
+            // import * as ns from "foo";
             needsImportStar = true;
-            if (core::isTrue(compilerOptions_.importHelpers)) {
-              recordNotPorted("checkExternalEmitHelpers");
-            }
+            checkExternalEmitHelpers(node, ExternalEmitHelpers::ImportStar);
           }
         } else {
           resolvedModule =
@@ -5617,9 +5636,8 @@ void Checker::checkImportDeclaration(ast::Node* node) {
       }
       if (importClause->name() != nullptr && !needsImportStar &&
           program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS) {
-        if (core::isTrue(compilerOptions_.importHelpers)) {
-          recordNotPorted("checkExternalEmitHelpers");
-        }
+        // import d from "foo";
+        checkExternalEmitHelpers(node, ExternalEmitHelpers::ImportDefault);
       }
       auto hasTypeJsonAttr = [](ast::ImportDeclaration* d) {
         if (d->attributes == nullptr || d->attributes->asImportAttributes()->attributes == nullptr) {
@@ -5697,9 +5715,7 @@ void Checker::checkImportBinding(ast::Node* node) {
     checkModuleExportName(node->asImportSpecifier()->propertyName, true /*allowStringLiteral*/);
     if (ast::moduleExportNameIsDefault(node->propertyNameOrName()) &&
         program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS) {
-      if (core::isTrue(compilerOptions_.importHelpers)) {
-        recordNotPorted("checkExternalEmitHelpers");
-      }
+      checkExternalEmitHelpers(node, ExternalEmitHelpers::ImportDefault);
     }
   }
 }
@@ -5890,8 +5906,12 @@ void Checker::checkExportDeclaration(ast::Node* node) {
         checkModuleExportName(exportDecl->exportClause->name(), true /*allowStringLiteral*/);
       }
       if (program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS) {
-        if (core::isTrue(compilerOptions_.importHelpers)) {
-          recordNotPorted("checkExternalEmitHelpers");
+        if (exportDecl->exportClause != nullptr) {
+          // export * as ns from "foo";
+          checkExternalEmitHelpers(node, ExternalEmitHelpers::ImportStar);
+        } else {
+          // export * from "foo"
+          checkExternalEmitHelpers(node, ExternalEmitHelpers::ExportStar);
         }
       }
     }
@@ -5935,9 +5955,7 @@ void Checker::checkExportSpecifier(ast::Node* node) {
     }
   } else if (program_.getEmitModuleFormatOfFile(ast::getSourceFileOfNode(node)) == core::ModuleKind::CommonJS &&
              ast::moduleExportNameIsDefault(node->propertyNameOrName())) {
-    if (core::isTrue(compilerOptions_.importHelpers)) {
-      recordNotPorted("checkExternalEmitHelpers");
-    }
+    checkExternalEmitHelpers(node, ExternalEmitHelpers::ImportDefault);
   }
 }
 

@@ -1786,5 +1786,209 @@ TEST(Checker, ChecksAsyncFunctionsAndGenerators) {
       }));
 }
 
+TEST(Checker, ChecksUnionSignatures) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result =
+      compileFiles({{"/.src/a.ts",
+                     "declare const f: ((a: string) => number) | ((a: string) => boolean);\n"
+                     "const r1: string = f(\"x\");\n"
+                     "f(1);\n"
+                     "declare const g: ((a: string) => void) | ((a: number) => void);\n"
+                     "g(\"x\");\n"
+                     "declare const h: ((a: string, b?: number) => string) | ((a: string) => number);\n"
+                     "const r2: boolean = h(\"a\", 1);\n"
+                     "declare const arr: string[] | number[];\n"
+                     "const r3: string = arr.filter(x => true);\n"
+                     "arr.forEach(x => { const y: boolean = x; });\n"
+                     "declare const C: (new (x: number) => { a: number }) | (new (x: number) => { b: string });\n"
+                     "const r4: number = new C(1);\n"
+                     "declare const o: { (x: string): string; (x: number): number } | ((x: string) => string);\n"
+                     "const r5: number = o(\"s\");\n"
+                     "async function k(p: Promise<() => void> | (() => void)) { p(); }\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number | boolean' is not assignable to type 'string'.\n"
+                "  Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2345:Argument of type 'number' is not assignable to parameter of type 'string'.",
+                "/.src/a.ts:2345:Argument of type '\"x\"' is not assignable to parameter of type 'never'.",
+                "/.src/a.ts:2322:Type 'string | number' is not assignable to type 'boolean'.\n"
+                "  Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2322:Type '(string | number)[]' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string | number' is not assignable to type 'boolean'.\n"
+                "  Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2322:Type '{ a: number; } | { b: string; }' is not assignable to type 'number'.\n"
+                "  Type '{ a: number; }' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2349:This expression is not callable.\n"
+                "  Not all constituents of type 'Promise<() => void> | (() => void)' are callable.\n"
+                "    Type 'Promise<() => void>' has no call signatures.",
+            }));
+}
+
+TEST(Checker, ChecksDiscriminatedUnions) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles(
+      {{"/.src/a.ts",
+        "type Shape = { kind: \"circle\"; radius: number } | { kind: \"square\"; size: number };\n"
+        "const s1: Shape = { kind: \"circle\", radius: 1, size: 2 };\n"
+        "const s2: Shape = { kind: \"square\", radius: 1 };\n"
+        "const s3: Shape = { kind: \"circle\", radius: \"x\" };\n"
+        "type Action = { type: \"a\"; payload: (x: number) => void } | { type: \"b\"; payload: (x: string) => void };\n"
+        "const act: Action = { type: \"a\", payload: x => { const s: string = x; } };\n"
+        "type AB = { tag: \"a\" | \"b\"; value: number };\n"
+        "type Target = { tag: \"a\"; value: number } | { tag: \"b\"; value: number };\n"
+        "declare const ab: AB;\n"
+        "const t1: Target = ab;\n"
+        "type Bad = { tag: \"a\" | \"c\"; value: number };\n"
+        "declare const bad: Bad;\n"
+        "const t2: Target = bad;\n"
+        "namespace Foo { export interface Yep { type: \"foo\" } }\n"
+        "namespace Bar { export interface Yep { type: \"bar\" } }\n"
+        "const pair: [Foo.Yep, Bar.Yep] = [{ type: \"foo\" }, { type: \"baz\" }];\n"
+        "function g<T extends Missing>(t: T) { const n: number = t; }\n"
+        "const u: { a: string } | { b: number } = { a: 1 };\n"
+        "declare const both: Foo.Yep | Bar.Yep; const z: number = both;\n"}},
+      {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2353:Object literal may only specify known properties, and 'size' does not exist in type "
+                "'{ kind: \"circle\"; radius: number; }'.",
+                "/.src/a.ts:2353:Object literal may only specify known properties, and 'radius' does not exist in type "
+                "'{ kind: \"square\"; size: number; }'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'Bad' is not assignable to type 'Target'.\n"
+                "  Type 'Bad' is not assignable to type '{ tag: \"a\"; value: number; }'.\n"
+                "    Types of property 'tag' are incompatible.\n"
+                "      Type '\"a\" | \"c\"' is not assignable to type '\"a\"'.\n"
+                "        Type '\"c\"' is not assignable to type '\"a\"'.",
+                "/.src/a.ts:2322:Type '\"baz\"' is not assignable to type '\"bar\"'.",
+                "/.src/a.ts:2304:Cannot find name 'Missing'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'Foo.Yep | Bar.Yep' is not assignable to type 'number'.\n"
+                "  Type 'Yep' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, ChecksUsingDeclarations) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "esnext"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare const d: Disposable;\n"
+                               "declare const ad: AsyncDisposable;\n"
+                               "function f() {\n"
+                               "  using a = d;\n"
+                               "  using b = null;\n"
+                               "  using c = { [Symbol.dispose]() {} };\n"
+                               "  const n: number = a;\n"
+                               "  using z = 42;\n"
+                               "}\n"
+                               "async function g() {\n"
+                               "  await using a = d;\n"
+                               "  await using b = ad;\n"
+                               "  await using c = 42;\n"
+                               "  await using e = \"s\";\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'Disposable' is not assignable to type 'number'.",
+                "/.src/a.ts:2850:The initializer of a 'using' declaration must be either an object with a "
+                "'[Symbol.dispose]()' method, or be 'null' or 'undefined'.",
+                "/.src/a.ts:2851:The initializer of an 'await using' declaration must be either an object with a "
+                "'[Symbol.asyncDispose]()' or '[Symbol.dispose]()' method, or be 'null' or 'undefined'.",
+                "/.src/a.ts:2851:The initializer of an 'await using' declaration must be either an object with a "
+                "'[Symbol.asyncDispose]()' or '[Symbol.dispose]()' method, or be 'null' or 'undefined'.",
+            }));
+}
+
+TEST(Checker, ChecksPrivateNames) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class A {\n"
+                               "  #x = 1;\n"
+                               "  #m() { return 1; }\n"
+                               "  set #s(v: number) {}\n"
+                               "  static #st = \"s\";\n"
+                               "  f(other: A, b: B) {\n"
+                               "    const s: string = this.#x;\n"
+                               "    this.#m = () => 2;\n"
+                               "    this.#s;\n"
+                               "    other.#x;\n"
+                               "    b.#x;\n"
+                               "    this.#nope;\n"
+                               "    if (#x in other) {}\n"
+                               "    const t: number = A.#st;\n"
+                               "  }\n"
+                               "}\n"
+                               "class B {\n"
+                               "  #x = \"b\";\n"
+                               "  g(a: A) { a.#x; }\n"
+                               "}\n"
+                               "const a = new A();\n"
+                               "a.#x;\n"
+                               "function h(o: unknown) {\n"
+                               "  class C { #p = 1; test() { if (#p in (o as object)) { const c: C = o as C; } } }\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2803:Cannot assign to private method '#m'. Private methods are not writable.",
+          "/.src/a.ts:2806:Private accessor was defined without a getter.",
+          "/.src/a.ts:18013:Property '#x' is not accessible outside class 'B' because it has a private identifier.",
+          "/.src/a.ts:2339:Property '#nope' does not exist on type 'A'.",
+          "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+          "/.src/a.ts:18013:Property '#x' is not accessible outside class 'A' because it has a private identifier.",
+          "/.src/a.ts:18013:Property '#x' is not accessible outside class 'A' because it has a private identifier.",
+      }));
+}
+
+TEST(Checker, ChecksOptionalChains) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result =
+      compileFiles({{"/.src/a.ts",
+                     "interface Link { next?: Link; value: number; fn?: (x: number) => string; arr?: number[] }\n"
+                     "declare const n: Link | undefined;\n"
+                     "const a: number = n?.value;\n"
+                     "const b: number = n?.next?.value;\n"
+                     "const c: string = n?.fn?.(1);\n"
+                     "const d: number = n?.arr?.[0];\n"
+                     "const e: string = n!.value;\n"
+                     "const f: number = n?.next!.value;\n"
+                     "n?.fn?.(\"x\");\n"
+                     "function g(x: number | undefined = 1) { const y: number = x; }\n"
+                     "function h(x: string | undefined = undefined) { const y: string = x; }\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number | undefined' is not assignable to type 'number'.\n"
+                "  Type 'undefined' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number | undefined' is not assignable to type 'number'.\n"
+                "  Type 'undefined' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'string | undefined' is not assignable to type 'string'.\n"
+                "  Type 'undefined' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'number | undefined' is not assignable to type 'number'.\n"
+                "  Type 'undefined' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'number | undefined' is not assignable to type 'number'.\n"
+                "  Type 'undefined' is not assignable to type 'number'.",
+                "/.src/a.ts:2345:Argument of type 'string' is not assignable to parameter of type 'number'.",
+                "/.src/a.ts:2322:Type 'string | undefined' is not assignable to type 'string'.\n"
+                "  Type 'undefined' is not assignable to type 'string'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

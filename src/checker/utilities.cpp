@@ -457,6 +457,25 @@ bool isReservedMemberName(std::string_view name) {
   return name.size() >= 2 && name[0] == '\xFE' && name[1] != '@' && name[1] != '#';
 }
 
+ast::Node* getContainingClassExcludingClassDecorators(ast::Node* node) {
+  ast::Node* decorator = ast::findAncestorOrQuit(node->parent, [](ast::Node* n) {
+    if (ast::isClassLike(n)) {
+      return ast::FindAncestorResult::Quit;
+    }
+    if (ast::isDecorator(n)) {
+      return ast::FindAncestorResult::True;
+    }
+    return ast::FindAncestorResult::False;
+  });
+  if (decorator != nullptr && ast::isClassLike(decorator->parent)) {
+    return ast::getContainingClass(decorator->parent);
+  }
+  if (decorator != nullptr) {
+    return ast::getContainingClass(decorator);
+  }
+  return ast::getContainingClass(node);
+}
+
 bool isThisTypeParameter(const Type* t) {
   return core::hasFlag(t->flags, TypeFlags::TypeParameter) && static_cast<const TypeParameter*>(t)->isThisType;
 }

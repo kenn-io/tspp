@@ -178,8 +178,23 @@ enum class ExternalEmitHelpers : uint32_t {
   PropKey = 1U << 17,
   AddDisposableResourceAndDisposeResources = 1U << 18,
   RewriteRelativeImportExtension = 1U << 19,
+  ESDecorateAndRunInitializers = Decorate,
+
+  FirstEmitHelper = Rest,
+  LastEmitHelper = RewriteRelativeImportExtension,
+
+  // Helpers included by ES2017 for..await..of
+  ForAwaitOfIncludes = AsyncValues,
+
+  // Helpers included by ES2017 async generators
+  AsyncGeneratorIncludes = Await | AsyncGenerator,
+
+  // Helpers included by yield* in ES2017 async generators
+  AsyncDelegatorIncludes = Await | AsyncDelegator | AsyncValues,
 };
 TSPP_BITMASK(ExternalEmitHelpers)
+
+inline constexpr std::string_view externalHelpersModuleNameText = "tslib";
 
 enum class CheckMode : uint32_t {
   Normal = 0,
@@ -1406,6 +1421,33 @@ struct NarrowedTypeKeyHash {
                     uint64_t { k.checkDerived };
     return ankerl::unordered_dense::hash<uint64_t>{}(bits);
   }
+};
+
+struct DiscriminatedContextualTypeKey {
+  const ast::Node* node = nullptr;
+  TypeId typeId = 0;
+
+  friend bool operator==(DiscriminatedContextualTypeKey, DiscriminatedContextualTypeKey) = default;
+};
+
+struct DiscriminatedContextualTypeKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(DiscriminatedContextualTypeKey k) const noexcept {
+    uint64_t bits = reinterpret_cast<uintptr_t>(k.node) ^ (uint64_t{k.typeId} << 40);
+    return ankerl::unordered_dense::hash<uint64_t>{}(bits);
+  }
+};
+
+// Go Discriminator: the discriminant properties of a source, matched against the constituents of a union.
+class Discriminator {
+ public:
+  virtual ~Discriminator() = default;
+  // Number of discriminant properties
+  virtual size_t len() const = 0;
+  // Property name of index-th discriminator
+  virtual std::string_view name(size_t index) const = 0;
+  // True if index-th discriminator matches the given type
+  virtual bool matches(size_t index, Type* t) const = 0;
 };
 
 struct ArrayLiteralLinks {

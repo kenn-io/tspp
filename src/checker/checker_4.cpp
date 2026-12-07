@@ -754,11 +754,20 @@ Type* Checker::getTypeFromClassOrInterfaceReference(ast::Node* node, ast::Symbol
 Type* Checker::getTypeFromTypeAliasReference(ast::Node* node, ast::Symbol* symbol) {
   std::span<ast::Node* const> typeArguments = node->typeArguments();
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Unresolved)) {
-    if (!typeArguments.empty()) {
-      // Go keys an error type with this alias and type arguments.
-      recordNotPorted("getTypeFromTypeAliasReference:unresolvedWithTypeArguments");
+    std::vector<Type*> aliasTypeArguments;
+    for (ast::Node* typeArgument : typeArguments) {
+      aliasTypeArguments.push_back(getTypeFromTypeNode(typeArgument));
     }
-    return unresolvedType_;
+    TypeAlias* alias = arena_.make<TypeAlias>();
+    alias->symbol = symbol;
+    alias->typeArguments = arena_.copyArray<Type*>(aliasTypeArguments);
+    CacheHashKey key = getAliasKey(alias);
+    Type*& errorType = errorTypes_[key];
+    if (errorType == nullptr) {
+      errorType = newIntrinsicType(TypeFlags::Any, "error");
+      errorType->alias = alias;
+    }
+    return errorType;
   }
   Type* t = getDeclaredTypeOfSymbol(symbol);
   std::span<Type* const> typeParameters = typeAliasLinks_.get(symbol)->typeParameters;
@@ -3106,6 +3115,33 @@ bool isPartialMappedType(Type* t) {
          core::hasFlag(getMappedTypeModifiers(t), MappedTypeModifiers::IncludeOptional);
 }
 
+Type* Checker::getOptionalExpressionType(Type* exprType, ast::Node* expression) {
+  if (ast::isExpressionOfOptionalChainRoot(expression)) {
+    return getNonNullableType(exprType);
+  }
+  if (ast::isOptionalChain(expression)) {
+    return removeOptionalTypeMarker(exprType);
+  }
+  return exprType;
+}
+
+Type* Checker::removeOptionalTypeMarker(Type* t) {
+  if (strictNullChecks_) {
+    return removeType(t, optionalType_);
+  }
+  return t;
+}
+
+Type* Checker::propagateOptionalTypeMarker(Type* t, ast::Node* node, bool wasOptional) {
+  if (wasOptional) {
+    if (ast::isOutermostOptionalChain(node)) {
+      return getOptionalType(t, false);
+    }
+    return addOptionalTypeMarker(t);
+  }
+  return t;
+}
+
 Type* Checker::substituteIndexedMappedType(Type* objectType, Type* index) {
   TypeMapper* mapper = newSimpleTypeMapper(arena_, getTypeParameterFromMappedType(objectType), index);
   TypeMapper* templateMapper = combineTypeMappers(objectType->asMappedType()->mapper, mapper);
@@ -4000,6 +4036,16 @@ void Checker::insertType(std::vector<Type*>& types, Type* t) {
   }
 }
 
+int32_t countTypes(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    return static_cast<int32_t>(t->types().size());
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Never)) {
+    return 0;
+  }
+  return 1;
+}
+
 bool Checker::isStringIndexSignatureOnlyTypeWorker(Type* t) {
   return (core::hasFlag(t->flags, TypeFlags::Object) &&
           !core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference) &&
@@ -4529,11 +4575,137 @@ Type* Checker::getApparentTypeOfContextualType(ast::Node* node, ContextFlags con
         },
         true);
     if (core::hasFlag(apparentType->flags, TypeFlags::Union) && ast::isObjectLiteralExpression(node)) {
-      recordNotPorted("discriminateContextualTypeByObjectMembers");
+      return discriminateContextualTypeByObjectMembers(node, apparentType);
+    }
+    if (core::hasFlag(apparentType->flags, TypeFlags::Union) && ast::isJsxAttributes(node)) {
+      recordNotPorted("discriminateContextualTypeByJSXAttributes");
     }
     return apparentType;
   }
   return nullptr;
+}
+
+class ObjectLiteralDiscriminator final : public Discriminator {
+ public:
+  ObjectLiteralDiscriminator(Checker* c, std::span<ast::Node* const> props, std::span<ast::Symbol* const> members)
+      : c_(c), props_(props), members_(members) {}
+  size_t len() const override { return props_.size() + members_.size(); }
+  std::string_view name(size_t index) const override {
+    if (index < props_.size()) {
+      return ast::nodeSymbol(props_[index])->name();
+    }
+    return members_[index - props_.size()]->name();
+  }
+  bool matches(size_t index, Type* t) const override {
+    Type* propType = nullptr;
+    if (index < props_.size()) {
+      ast::Node* prop = props_[index];
+      if (ast::isPropertyAssignment(prop) || ast::isJsxAttribute(prop)) {
+        ast::Node* initializer = prop->initializer();
+        if (initializer != nullptr) {
+          propType = c_->getContextFreeTypeOfExpression(initializer);
+        } else {
+          propType = c_->trueType_;  // JsxAttribute without initializer is always true
+        }
+      } else {
+        propType = c_->getContextFreeTypeOfExpression(prop->name());
+      }
+    } else {
+      propType = c_->undefinedType_;
+    }
+    Type* singleSlot = nullptr;
+    for (Type* s : propType->distributed(singleSlot)) {
+      if (c_->isTypeAssignableTo(s, t)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+ private:
+  Checker* c_;
+  std::span<ast::Node* const> props_;
+  std::span<ast::Symbol* const> members_;
+};
+
+Type* Checker::discriminateContextualTypeByObjectMembers(ast::Node* node, Type* contextualType) {
+  DiscriminatedContextualTypeKey key{node, contextualType->id};
+  if (auto it = discriminatedContextualTypes_.find(key);
+      it != discriminatedContextualTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  Type* discriminated = getMatchingUnionConstituentForObjectLiteral(contextualType, node);
+  if (discriminated == nullptr) {
+    std::vector<ast::Node*> discriminantProperties;
+    for (ast::Node* p : node->properties()) {
+      ast::Symbol* symbol = ast::nodeSymbol(p);
+      if (symbol == nullptr) {
+        continue;
+      }
+      if (ast::isPropertyAssignment(p)) {
+        if (isPossiblyDiscriminantValue(p->initializer()) && isDiscriminantProperty(contextualType, symbol->name())) {
+          discriminantProperties.push_back(p);
+        }
+      } else if (ast::isShorthandPropertyAssignment(p)) {
+        if (isDiscriminantProperty(contextualType, symbol->name())) {
+          discriminantProperties.push_back(p);
+        }
+      }
+    }
+    ast::SymbolTable* literalMembers = ast::nodeSymbol(node)->members();
+    std::vector<ast::Symbol*> discriminantMembers;
+    for (ast::Symbol* s : getLayoutPropertiesOfType(contextualType)) {
+      if (core::hasFlag(s->flags(), ast::SymbolFlags::Optional) &&
+          (literalMembers == nullptr || literalMembers->get(s->name()) == nullptr) &&
+          isDiscriminantProperty(contextualType, s->name())) {
+        discriminantMembers.push_back(s);
+      }
+    }
+    ObjectLiteralDiscriminator discriminator(this, discriminantProperties, discriminantMembers);
+    discriminated = discriminateTypeByDiscriminableItems(contextualType, discriminator);
+  }
+  discriminatedContextualTypes_[key] = discriminated;
+  return discriminated;
+}
+
+Type* Checker::getMatchingUnionConstituentForObjectLiteral(Type* unionType, ast::Node* node) {
+  std::string_view keyPropertyName = getKeyPropertyName(unionType);
+  if (!keyPropertyName.empty()) {
+    for (ast::Node* p : node->properties()) {
+      if (ast::nodeSymbol(p) != nullptr && ast::isPropertyAssignment(p) &&
+          ast::nodeSymbol(p)->name() == keyPropertyName && isPossiblyDiscriminantValue(p->initializer())) {
+        Type* propType = getContextFreeTypeOfExpression(p->initializer());
+        return getConstituentTypeForKeyType(unionType, propType);
+      }
+    }
+  }
+  return nullptr;
+}
+
+// Return true if the given expression is possibly a discriminant value. We limit the kinds of
+// expressions we check to those that don't depend on their contextual type in order not to cause
+// recursive (and possibly infinite) invocations of getContextualType.
+bool Checker::isPossiblyDiscriminantValue(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::StringLiteral:
+    case ast::Kind::NumericLiteral:
+    case ast::Kind::BigIntLiteral:
+    case ast::Kind::NoSubstitutionTemplateLiteral:
+    case ast::Kind::TemplateExpression:
+    case ast::Kind::TrueKeyword:
+    case ast::Kind::FalseKeyword:
+    case ast::Kind::NullKeyword:
+    case ast::Kind::Identifier:
+    case ast::Kind::UndefinedKeyword:
+      return true;
+    case ast::Kind::PropertyAccessExpression:
+    case ast::Kind::ParenthesizedExpression:
+      return isPossiblyDiscriminantValue(node->expression());
+    case ast::Kind::JsxExpression:
+      return node->expression() == nullptr || isPossiblyDiscriminantValue(node->expression());
+    default:
+      return false;
+  }
 }
 
 Type* Checker::instantiateContextualType(Type* contextualType, ast::Node* node, ContextFlags contextFlags) {
@@ -5608,6 +5780,138 @@ void Checker::markExportSpecifierAliasReferenced(ast::Node* location) {
   }
 }
 
+void Checker::checkExternalEmitHelpers(ast::Node* location, ExternalEmitHelpers helpers) {
+  if (!core::isTrue(compilerOptions_.importHelpers)) {
+    return;
+  }
+  ast::SourceFile* sourceFile = ast::getSourceFileOfNode(location);
+  if (!ast::isEffectiveExternalModule(sourceFile, compilerOptions_) ||
+      core::hasFlag(location->flags, ast::NodeFlags::Ambient)) {
+    return;
+  }
+  ast::Symbol* helpersModule = resolveHelpersModule(sourceFile, location);
+  if (helpersModule == unknownSymbol_) {
+    return;
+  }
+  SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
+  if ((links->requestedExternalEmitHelpers & helpers) != helpers) {
+    ExternalEmitHelpers uncheckedHelpers = helpers & ~links->requestedExternalEmitHelpers;
+    for (auto helper = static_cast<uint32_t>(ExternalEmitHelpers::FirstEmitHelper);
+         helper <= static_cast<uint32_t>(ExternalEmitHelpers::LastEmitHelper); helper <<= 1) {
+      if (!core::hasFlag(uncheckedHelpers, static_cast<ExternalEmitHelpers>(helper))) {
+        continue;
+      }
+      for (std::string_view name : getHelperNames(static_cast<ExternalEmitHelpers>(helper))) {
+        ast::Symbol* symbol =
+            resolveSymbol(getSymbol(getExportsOfModule(helpersModule), name, ast::SymbolFlags::Value));
+        if (symbol == nullptr) {
+          error(
+              location,
+              diagnostics::
+                  This_syntax_requires_an_imported_helper_named_1_which_does_not_exist_in_0_Consider_upgrading_your_version_of_0,
+              {std::string(externalHelpersModuleNameText), std::string(name)});
+        } else if (core::hasFlag(static_cast<ExternalEmitHelpers>(helper), ExternalEmitHelpers::ClassPrivateFieldGet)) {
+          if (!hasSignatureWithArityGreaterThan(symbol, 3)) {
+            error(
+                location,
+                diagnostics::
+                    This_syntax_requires_an_imported_helper_named_1_with_2_parameters_which_is_not_compatible_with_the_one_in_0_Consider_upgrading_your_version_of_0,
+                {std::string(externalHelpersModuleNameText), std::string(name), "4"});
+          }
+        } else if (core::hasFlag(static_cast<ExternalEmitHelpers>(helper), ExternalEmitHelpers::ClassPrivateFieldSet)) {
+          if (!hasSignatureWithArityGreaterThan(symbol, 4)) {
+            error(
+                location,
+                diagnostics::
+                    This_syntax_requires_an_imported_helper_named_1_with_2_parameters_which_is_not_compatible_with_the_one_in_0_Consider_upgrading_your_version_of_0,
+                {std::string(externalHelpersModuleNameText), std::string(name), "5"});
+          }
+        } else if (core::hasFlag(static_cast<ExternalEmitHelpers>(helper),
+                                 ExternalEmitHelpers::RewriteRelativeImportExtension)) {
+          // Go checks the helper's arity only when the content mapper rewrites runtime extensions.
+          recordNotPorted("checkExternalEmitHelpers:contentMapperExtensionRewrites");
+        }
+      }
+    }
+  }
+  links->requestedExternalEmitHelpers |= helpers;
+}
+
+bool Checker::hasSignatureWithArityGreaterThan(ast::Symbol* symbol, int32_t arity) {
+  for (Signature* signature : getSignaturesOfSymbol(symbol)) {
+    if (getParameterCount(signature) > arity) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<std::string_view> Checker::getHelperNames(ExternalEmitHelpers helper) {
+  switch (helper) {
+    case ExternalEmitHelpers::Rest:
+      return {"__rest"};
+    case ExternalEmitHelpers::Decorate:
+      if (legacyDecorators_) {
+        return {"__decorate"};
+      }
+      return {"__esDecorate", "__runInitializers"};
+    case ExternalEmitHelpers::Metadata:
+      return {"__metadata"};
+    case ExternalEmitHelpers::Param:
+      return {"__param"};
+    case ExternalEmitHelpers::Awaiter:
+      return {"__awaiter"};
+    case ExternalEmitHelpers::Await:
+      return {"__await"};
+    case ExternalEmitHelpers::AsyncGenerator:
+      return {"__asyncGenerator"};
+    case ExternalEmitHelpers::AsyncDelegator:
+      return {"__asyncDelegator"};
+    case ExternalEmitHelpers::AsyncValues:
+      return {"__asyncValues"};
+    case ExternalEmitHelpers::ExportStar:
+      return {"__exportStar"};
+    case ExternalEmitHelpers::ImportStar:
+      return {"__importStar"};
+    case ExternalEmitHelpers::ImportDefault:
+      return {"__importDefault"};
+    case ExternalEmitHelpers::MakeTemplateObject:
+      return {"__makeTemplateObject"};
+    case ExternalEmitHelpers::ClassPrivateFieldGet:
+      return {"__classPrivateFieldGet"};
+    case ExternalEmitHelpers::ClassPrivateFieldSet:
+      return {"__classPrivateFieldSet"};
+    case ExternalEmitHelpers::ClassPrivateFieldIn:
+      return {"__classPrivateFieldIn"};
+    case ExternalEmitHelpers::SetFunctionName:
+      return {"__setFunctionName"};
+    case ExternalEmitHelpers::PropKey:
+      return {"__propKey"};
+    case ExternalEmitHelpers::AddDisposableResourceAndDisposeResources:
+      return {"__addDisposableResource", "__disposeResources"};
+    case ExternalEmitHelpers::RewriteRelativeImportExtension:
+      return {"__rewriteRelativeImportExtension"};
+    default:
+      core::fatal("Unrecognized helper");
+  }
+}
+
+ast::Symbol* Checker::resolveHelpersModule(ast::SourceFile* file, ast::Node* errorNode) {
+  SourceFileLinks* links = sourceFileLinks_.get(file);
+  if (links->externalHelpersModule == nullptr) {
+    ast::Node* location = program_.getImportHelpersImportSpecifier(file->parseOptions.pathKey);
+    ast::Symbol* helpersModule =
+        resolveExternalModule(location, externalHelpersModuleNameText,
+                              &diagnostics::This_syntax_requires_an_imported_helper_but_module_0_cannot_be_found,
+                              errorNode, false /*isForAugmentation*/, nullptr /*importAttributesType*/);
+    if (helpersModule == nullptr) {
+      helpersModule = unknownSymbol_;
+    }
+    links->externalHelpersModule = helpersModule;
+  }
+  return links->externalHelpersModule;
+}
+
 void Checker::markDecoratorAliasReferenced(ast::Node* node) {
   if (!core::isTrue(compilerOptions_.emitDecoratorMetadata)) {
     return;
@@ -5622,10 +5926,7 @@ void Checker::markDecoratorAliasReferenced(ast::Node* node) {
   if (firstDecorator == nullptr) {
     return;
   }
-  // checkExternalEmitHelpers only reports when importHelpers is set.
-  if (core::isTrue(compilerOptions_.importHelpers)) {
-    recordNotPorted("checkExternalEmitHelpers");
-  }
+  checkExternalEmitHelpers(firstDecorator, ExternalEmitHelpers::Metadata);
   // we only need to perform these checks if we are emitting serialized type metadata for the target of a decorator.
   switch (node->kind) {
     case ast::Kind::ClassDeclaration:

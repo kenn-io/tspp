@@ -1268,6 +1268,70 @@ struct TypePrinter {
 
   // Go visitAndTransformType bounds nesting through a deferred type reference's node or a conditional type's root
   // node: past depth 10 the type prints as an elided placeholder.
+  // The name of a printed type that Go would build as a type reference node with an identifier name, or empty.
+  static std::string_view identifierTypeReferenceName(const PrintedType& printed) {
+    if (printed.kind != PrintedKind::Atomic) {
+      return {};
+    }
+    std::string_view text = printed.text;
+    size_t lt = text.find('<');
+    if (lt != std::string_view::npos && !text.ends_with('>')) {
+      return {};
+    }
+    std::string_view name = text.substr(0, lt);
+    static constexpr std::string_view keywords[] = {"any",    "unknown", "string", "number",    "bigint", "boolean",
+                                                    "symbol", "object",  "void",   "undefined", "null",   "never",
+                                                    "this",   "true",    "false",  "intrinsic"};
+    if (!scanner::isIdentifierText(name, core::LanguageVariant::Standard) ||
+        std::ranges::find(keywords, name) != std::end(keywords)) {
+      return {};
+    }
+    return name;
+  }
+
+  static bool typesAreSameReference(Type* a, Type* b) {
+    return a == b || (a->symbol != nullptr && a->symbol == b->symbol) || (a->alias != nullptr && a->alias == b->alias);
+  }
+
+  // Go mapToTypeNodes: prints each type, then reprints with fully qualified names every group of identifier type
+  // references that share a name but refer to different types (so `[Foo, Foo]` becomes `[A.Foo, B.Foo]`).
+  std::vector<PrintedType> formatTypeList(std::span<Type* const> list) {
+    std::vector<PrintedType> result;
+    result.reserve(list.size());
+    for (Type* t : list) {
+      result.push_back(formatType(t, false /*inTypeAlias*/));
+    }
+    if (core::hasFlag(flags, TypeFormatFlags::UseFullyQualifiedType)) {
+      return result;
+    }
+    std::vector<std::pair<std::string, std::vector<size_t>>> seenNames;
+    for (size_t i = 0; i < result.size(); ++i) {
+      std::string_view name = identifierTypeReferenceName(result[i]);
+      if (name.empty()) {
+        continue;
+      }
+      auto it = std::ranges::find(seenNames, name, [](const auto& entry) { return std::string_view(entry.first); });
+      if (it == seenNames.end()) {
+        seenNames.emplace_back(std::string(name), std::vector<size_t>{i});
+      } else {
+        it->second.push_back(i);
+      }
+    }
+    TypeFormatFlags savedFlags = flags;
+    flags = flags | TypeFormatFlags::UseFullyQualifiedType;
+    for (const auto& [name, indices] : seenNames) {
+      bool homogeneous =
+          std::ranges::all_of(indices, [&](size_t i) { return typesAreSameReference(list[indices[0]], list[i]); });
+      if (!homogeneous) {
+        for (size_t i : indices) {
+          result[i] = formatType(list[i], false /*inTypeAlias*/);
+        }
+      }
+    }
+    flags = savedFlags;
+    return result;
+  }
+
   PrintedType formatType(Type* ty, bool inTypeAlias) {
     const ast::Node* identity = nullptr;
     if (ty != nullptr && core::hasFlag(ty->objectFlags, ObjectFlags::Reference) &&
@@ -1303,7 +1367,16 @@ struct TypePrinter {
         if (!ty->alias->typeArguments.empty()) {
           c->recordNotPorted("typeToString.genericAlias");
         }
-        return {formatSymbolTypeName(ty->alias->symbol), PrintedKind::Atomic};
+        ast::Symbol* sym = ty->alias->symbol;
+        if (core::hasFlag(sym->checkFlags(), ast::CheckFlags::Unresolved)) {
+          // An unresolved name is in no symbol table, so Go's symbol chain is its whole chain of unresolved parents.
+          std::string text(sym->name());
+          for (ast::Symbol* parent = sym->parent(); parent != nullptr; parent = parent->parent()) {
+            text = std::string(parent->name()) + "." + text;
+          }
+          return {std::move(text), PrintedKind::Atomic};
+        }
+        return {formatSymbolTypeName(sym), PrintedKind::Atomic};
       }
       if (ty == c->unresolvedType_) {
         // tsgo reaches an unresolved type through a type annotation, which its node builder reuses as written (for
@@ -1417,11 +1490,12 @@ struct TypePrinter {
           c->recordNotPorted("typeToString.arrayAlias");
         }
         text.push_back('<');
-        for (size_t k = 0; k < ty->alias->typeArguments.size(); ++k) {
+        std::vector<PrintedType> args = formatTypeList(ty->alias->typeArguments);
+        for (size_t k = 0; k < args.size(); ++k) {
           if (k > 0) {
             text.append(", ");
           }
-          text.append(formatType(ty->alias->typeArguments[k], false /*inTypeAlias*/).text);
+          text.append(args[k].text);
         }
         text.push_back('>');
       }
@@ -1450,10 +1524,15 @@ struct TypePrinter {
         auto typeArguments = c->getTypeArguments(ty);
         size_t arity = static_cast<size_t>(c->getTypeReferenceArity(ty));
         std::string text = "[";
+        std::vector<Type*> elementTypes;
+        for (size_t k = 0; k < arity && k < typeArguments.size(); ++k) {
+          elementTypes.push_back(c->removeMissingType(
+              typeArguments[k], core::hasFlag(target->elementInfos[k].flags, ElementFlags::Optional)));
+        }
+        std::vector<PrintedType> elements = formatTypeList(elementTypes);
         for (size_t k = 0; k < arity && k < typeArguments.size(); ++k) {
           ElementFlags elementFlags = target->elementInfos[k].flags;
-          Type* arg = c->removeMissingType(typeArguments[k], core::hasFlag(elementFlags, ElementFlags::Optional));
-          PrintedType element = formatType(arg, false /*inTypeAlias*/);
+          PrintedType element = std::move(elements[k]);
           if (core::hasFlag(elementFlags, ElementFlags::Rest) ||
               (target->elementInfos[k].labeledDeclaration == nullptr &&
                core::hasFlag(elementFlags, ElementFlags::Optional))) {
@@ -1520,11 +1599,12 @@ struct TypePrinter {
           }
           if (i < typeParameterCount) {
             text.push_back('<');
-            for (size_t k = i; k < typeParameterCount; ++k) {
-              if (k > i) {
+            std::vector<PrintedType> args = formatTypeList(typeArguments.subspan(i, typeParameterCount - i));
+            for (size_t k = 0; k < args.size(); ++k) {
+              if (k > 0) {
                 text.append(", ");
               }
-              text.append(formatType(typeArguments[k], false /*inTypeAlias*/).text);
+              text.append(args[k].text);
             }
             text.push_back('>');
           }
@@ -1578,11 +1658,12 @@ struct TypePrinter {
         return formatType(formatted[0], false /*inTypeAlias*/);
       }
       std::string out;
+      std::vector<PrintedType> members = formatTypeList(formatted);
       for (size_t i = 0; i < formatted.size(); ++i) {
         if (i > 0) {
           out.append(" | ");
         }
-        PrintedType member = formatType(formatted[i], false /*inTypeAlias*/);
+        PrintedType& member = members[i];
         // Go emitUnionTypeConstituent: constituents print at TypeOperator precedence.
         if (member.kind == PrintedKind::Function || member.kind == PrintedKind::Constructor ||
             member.kind == PrintedKind::Union || member.kind == PrintedKind::Intersection ||
@@ -1605,11 +1686,12 @@ struct TypePrinter {
         return formatType(members[0], false /*inTypeAlias*/);
       }
       std::string out;
+      std::vector<PrintedType> printedMembers = formatTypeList(members);
       for (size_t i = 0; i < members.size(); ++i) {
         if (i > 0) {
           out.append(" & ");
         }
-        PrintedType member = formatType(members[i], false /*inTypeAlias*/);
+        PrintedType& member = printedMembers[i];
         // Go emitIntersectionTypeConstituent: constituents print at TypeOperator precedence.
         if (member.kind == PrintedKind::Union || member.kind == PrintedKind::Function ||
             member.kind == PrintedKind::Constructor || member.kind == PrintedKind::Conditional) {

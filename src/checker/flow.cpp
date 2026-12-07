@@ -2,6 +2,7 @@
 
 #include "ast/casts.gen.hpp"
 #include "ast/utilities.hpp"
+#include "binder/binder.hpp"
 #include "checker/checker.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "scanner/utilities.hpp"
@@ -1299,8 +1300,7 @@ Type* Checker::narrowTypeByBinaryExpression(FlowState* f, Type* t, ast::Node* no
       return narrowTypeByInstanceof(f, t, node, assumeTrue);
     case ast::Kind::InKeyword: {
       if (ast::isPrivateIdentifier(expr->left)) {
-        recordNotPorted("narrowTypeByPrivateIdentifierInInExpression");
-        return t;
+        return narrowTypeByPrivateIdentifierInInExpression(f, t, expr, assumeTrue);
       }
       ast::Node* target = getReferenceCandidate(expr->right);
       if (containsMissingType(t) && ast::isAccessExpression(f->reference) &&
@@ -1770,6 +1770,22 @@ Type* Checker::getInstanceType(Type* constructorType) {
   // We use the empty object type to indicate we don't know the type of objects created by
   // this constructor function.
   return emptyObjectType_;
+}
+
+Type* Checker::narrowTypeByPrivateIdentifierInInExpression(FlowState* f, Type* t, ast::BinaryExpression* expr,
+                                                           bool assumeTrue) {
+  ast::Node* target = getReferenceCandidate(expr->right);
+  if (!isMatchingReference(f->reference, target)) {
+    return t;
+  }
+  ast::Symbol* symbol = getSymbolForPrivateIdentifierExpression(expr->left);
+  if (symbol == nullptr) {
+    return t;
+  }
+  ast::Symbol* classSymbol = symbol->parent();
+  Type* targetType = ast::hasStaticModifier(symbol->valueDeclaration()) ? getTypeOfSymbol(classSymbol)
+                                                                        : getDeclaredTypeOfSymbol(classSymbol);
+  return getNarrowedType(t, targetType, assumeTrue, true /*checkDerived*/);
 }
 
 Type* Checker::narrowTypeByInKeyword(FlowState* /*f*/, Type* t, Type* nameType, bool assumeTrue) {
@@ -2242,7 +2258,8 @@ Signature* Checker::getEffectsSignature(ast::Node* node) {
       funcType = getTypeOfDottedName(node->expression(), nullptr);
     } else if (node->expression()->kind != ast::Kind::SuperKeyword) {
       if (ast::isOptionalChain(node)) {
-        recordNotPorted("getEffectsSignature.optionalChain");
+        funcType = checkNonNullType(getOptionalExpressionType(checkExpression(node->expression()), node->expression()),
+                                    node->expression());
       } else {
         funcType = checkNonNullExpression(node->expression());
       }
@@ -2307,7 +2324,9 @@ Type* Checker::getTypeOfDottedName(ast::Node* node, ast::DiagnosticPtr diagnosti
           ast::Node* name = node->name();
           ast::Symbol* prop = nullptr;
           if (ast::isPrivateIdentifier(name)) {
-            recordNotPorted("getTypeOfDottedName.privateIdentifier");
+            if (t->symbol != nullptr) {
+              prop = getPropertyOfType(t, binder::getSymbolNameForPrivateIdentifier(t->symbol, name->text()));
+            }
           } else {
             prop = getPropertyOfType(t, name->text());
           }
