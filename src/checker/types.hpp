@@ -1349,6 +1349,22 @@ struct PropertiesTypesKeyHash {
   }
 };
 
+struct ReverseMappedTypeKey {
+  TypeId sourceId = 0;
+  TypeId targetId = 0;
+  TypeId constraintId = 0;
+
+  friend bool operator==(ReverseMappedTypeKey, ReverseMappedTypeKey) = default;
+};
+
+struct ReverseMappedTypeKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(ReverseMappedTypeKey k) const noexcept {
+    uint64_t bits = (uint64_t{k.sourceId} << 42) ^ (uint64_t{k.targetId} << 21) ^ uint64_t { k.constraintId };
+    return ankerl::unordered_dense::hash<uint64_t>{}(bits);
+  }
+};
+
 struct NarrowedTypeKey {
   TypeId t = 0;
   TypeId candidate = 0;

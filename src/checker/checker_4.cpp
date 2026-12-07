@@ -114,8 +114,7 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
       recordNotPorted("getTypeFromTemplateTypeNode");
       return errorType_;
     case ast::Kind::MappedType:
-      recordNotPorted("getTypeFromMappedTypeNode");
-      return errorType_;
+      return getTypeFromMappedTypeNode(node);
     case ast::Kind::ConditionalType:
       recordNotPorted("getTypeFromConditionalTypeNode");
       return errorType_;
@@ -221,6 +220,20 @@ Type* Checker::getTypeFromIndexedAccessTypeNode(ast::Node* node) {
     TypeAlias* potentialAlias = getAliasForTypeNode(node);
     Type* resolved = getIndexedAccessTypeEx(objectType, indexType, AccessFlags::None, node, potentialAlias);
     typeNodeLinks_.get(node)->resolvedType = resolved;
+  }
+  return typeNodeLinks_.get(node)->resolvedType;
+}
+
+Type* Checker::getTypeFromMappedTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    Type* t = newObjectType(ObjectFlags::Mapped, ast::nodeSymbol(node));
+    t->asMappedType()->declaration = node;
+    t->alias = getAliasForTypeNode(node);
+    typeNodeLinks_.get(node)->resolvedType = t;
+    // Eagerly resolve the constraint type which forces an error if the constraint type circularly
+    // references itself through one or more type aliases.
+    getConstraintTypeFromMappedType(t);
   }
   return typeNodeLinks_.get(node)->resolvedType;
 }
@@ -1776,6 +1789,17 @@ void Checker::removeRedundantLiteralTypes(std::vector<Type*>& types, TypeFlags i
   }
 }
 
+Type* Checker::intersectTypes(Type* type1, Type* type2) {
+  if (type1 == nullptr) {
+    return type2;
+  }
+  if (type2 == nullptr) {
+    return type1;
+  }
+  Type* types[] = {type1, type2};
+  return getIntersectionType(types);
+}
+
 Type* Checker::getIntersectionType(std::span<Type* const> types) {
   return getIntersectionTypeEx(types, IntersectionFlags::None, nullptr /*alias*/);
 }
@@ -2389,14 +2413,20 @@ Type* Checker::computeBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& 
   }
   if (core::hasFlag(t->flags, TypeFlags::Index)) {
     if (isGenericMappedType(t->asIndexType()->target)) {
-      recordNotPorted("computeBaseConstraint:mappedIndex");
+      Type* mappedType = t->asIndexType()->target;
+      if (getNameTypeFromMappedType(mappedType) != nullptr && !isMappedTypeWithKeyofConstraintDeclaration(mappedType)) {
+        return getNextBaseConstraint(getIndexTypeForMappedType(mappedType, IndexFlags::None), stack);
+      }
     }
     return stringNumberSymbolType_;
   }
   if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
     if (isMappedTypeGenericIndexedAccess(t)) {
-      recordNotPorted("substituteIndexedMappedType");
-      return nullptr;
+      // For indexed access types of the form { [P in K]: E }[X], where K is non-generic and X is generic,
+      // we substitute an instantiation of E where P is replaced with X.
+      return getNextBaseConstraint(
+          substituteIndexedMappedType(t->asIndexedAccessType()->objectType, t->asIndexedAccessType()->indexType),
+          stack);
     }
     Type* baseObjectType = getNextBaseConstraint(t->asIndexedAccessType()->objectType, stack);
     Type* baseIndexType = getNextBaseConstraint(t->asIndexedAccessType()->indexType, stack);
@@ -2589,6 +2619,89 @@ std::string Checker::getTemplateStringForType(Type* t) {
   return "";
 }
 
+MappedTypeModifiers getMappedTypeModifiers(Type* t) {
+  ast::MappedTypeNode* declaration = t->asMappedType()->declaration->asMappedTypeNode();
+  MappedTypeModifiers modifiers = MappedTypeModifiers::None;
+  if (declaration->readonlyToken != nullptr) {
+    modifiers |= declaration->readonlyToken->kind == ast::Kind::MinusToken ? MappedTypeModifiers::ExcludeReadonly
+                                                                           : MappedTypeModifiers::IncludeReadonly;
+  }
+  if (declaration->questionToken != nullptr) {
+    modifiers |= declaration->questionToken->kind == ast::Kind::MinusToken ? MappedTypeModifiers::ExcludeOptional
+                                                                           : MappedTypeModifiers::IncludeOptional;
+  }
+  return modifiers;
+}
+
+// Return -1, 0, or 1, where -1 means optionality is stripped (i.e. -?), 0 means optionality is unchanged, and 1 means
+// optionality is added (i.e. +?).
+int32_t getMappedTypeOptionality(Type* t) {
+  MappedTypeModifiers modifiers = getMappedTypeModifiers(t);
+  if (core::hasFlag(modifiers, MappedTypeModifiers::ExcludeOptional)) {
+    return -1;
+  }
+  if (core::hasFlag(modifiers, MappedTypeModifiers::IncludeOptional)) {
+    return 1;
+  }
+  return 0;
+}
+
+// Return -1, 0, or 1, for stripped, unchanged, or added optionality respectively. When a homomorphic mapped type
+// doesn't modify optionality, recursively consult the optionality of the type being mapped over to see if it strips or
+// adds optionality. For intersections, return -1 or 1 when all constituents strip or add optionality, otherwise
+// return 0.
+int32_t Checker::getCombinedMappedTypeOptionality(Type* t) {
+  if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
+    int32_t optionality = getMappedTypeOptionality(t);
+    if (optionality != 0) {
+      return optionality;
+    }
+    return getCombinedMappedTypeOptionality(getModifiersTypeFromMappedType(t));
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    auto types = t->types();
+    int32_t optionality = getCombinedMappedTypeOptionality(types[0]);
+    for (size_t i = 1; i < types.size(); ++i) {
+      if (getCombinedMappedTypeOptionality(types[i]) != optionality) {
+        return 0;
+      }
+    }
+    return optionality;
+  }
+  return 0;
+}
+
+bool isPartialMappedType(Type* t) {
+  return core::hasFlag(t->objectFlags, ObjectFlags::Mapped) &&
+         core::hasFlag(getMappedTypeModifiers(t), MappedTypeModifiers::IncludeOptional);
+}
+
+Type* Checker::substituteIndexedMappedType(Type* objectType, Type* index) {
+  TypeMapper* mapper = newSimpleTypeMapper(arena_, getTypeParameterFromMappedType(objectType), index);
+  TypeMapper* templateMapper = combineTypeMappers(objectType->asMappedType()->mapper, mapper);
+  Type* target = objectType->asMappedType()->target != nullptr ? objectType->asMappedType()->target : objectType;
+  Type* instantiatedTemplateType = instantiateType(getTemplateTypeFromMappedType(target), templateMapper);
+  bool isOptional = getMappedTypeOptionality(objectType) > 0;
+  if (!isOptional) {
+    if (isGenericType(objectType)) {
+      isOptional = getCombinedMappedTypeOptionality(getModifiersTypeFromMappedType(objectType)) > 0;
+    } else {
+      isOptional = couldAccessOptionalProperty(objectType, index);
+    }
+  }
+  return addOptionalityEx(instantiatedTemplateType, true /*isProperty*/, isOptional);
+}
+
+// Return true if an indexed access with the given object and index types could access an optional property.
+bool Checker::couldAccessOptionalProperty(Type* objectType, Type* indexType) {
+  Type* indexConstraint = getBaseConstraintOfType(indexType);
+  return indexConstraint != nullptr && std::ranges::any_of(getPropertiesOfType(objectType), [&](ast::Symbol* p) {
+           return core::hasFlag(p->flags(), ast::SymbolFlags::Optional) &&
+                  isTypeAssignableTo(getLiteralTypeFromProperty(p, TypeFlags::StringOrNumberLiteralOrUnique, false),
+                                     indexConstraint);
+         });
+}
+
 Type* Checker::getTypeOfPropertyOrIndexSignatureOfType(Type* t, std::string_view name) {
   if (Type* propType = getTypeOfPropertyOfType(t, name); propType != nullptr) {
     return propType;
@@ -2597,6 +2710,18 @@ Type* Checker::getTypeOfPropertyOrIndexSignatureOfType(Type* t, std::string_view
     return addOptionalityEx(indexInfo->valueType, true /*isProperty*/, true /*isOptional*/);
   }
   return nullptr;
+}
+
+Type* Checker::mapTypeWithAlias(Type* t, const std::function<Type*(Type*)>& f, TypeAlias* alias) {
+  if (core::hasFlag(t->flags, TypeFlags::Union) && alias != nullptr) {
+    std::vector<Type*> types;
+    types.reserve(t->types().size());
+    for (Type* m : t->types()) {
+      types.push_back(f(m));
+    }
+    return getUnionTypeEx(types, UnionReduction::Literal, alias, nullptr);
+  }
+  return mapType(t, f);
 }
 
 Type* Checker::mapType(Type* t, const std::function<Type*(Type*)>& mapper) {
@@ -2780,8 +2905,10 @@ Type* Checker::getSimplifiedType(Type* t, bool writing) {
 }
 
 Type* Checker::getSimplifiedIndexType(Type* t) {
-  if (core::hasFlag(t->asIndexType()->target->objectFlags, ObjectFlags::Mapped)) {
-    recordNotPorted("getSimplifiedIndexType:mapped");
+  Type* target = t->asIndexType()->target;
+  if (isGenericMappedType(target) && getNameTypeFromMappedType(target) != nullptr &&
+      !isMappedTypeWithKeyofConstraintDeclaration(target)) {
+    return getIndexTypeForMappedType(target, IndexFlags::None);
   }
   return t;
 }
@@ -2840,7 +2967,10 @@ Type* Checker::getSimplifiedIndexedAccessTypeWorker(Type* t, bool writing) {
   // If the object type is a mapped type { [P in K]: E }, where K is generic, or { [P in K as N]: E }, where
   // K is generic and N is assignable to P, instantiate E using a mapper that substitutes the index type for P.
   if (isGenericMappedType(objectType)) {
-    recordNotPorted("substituteIndexedMappedType");
+    if (getMappedTypeNameTypeKind(objectType) != MappedTypeNameTypeKind::Remapping) {
+      return mapType(substituteIndexedMappedType(objectType, t->asIndexedAccessType()->indexType),
+                     [&](Type* m) { return getSimplifiedType(m, writing); });
+    }
   }
   return t;
 }
@@ -2882,6 +3012,36 @@ Type* Checker::getSimplifiedTypeOrConstraint(Type* t) {
     return simplified;
   }
   return getConstraintOfType(t);
+}
+
+Type* Checker::getModifiersTypeFromMappedType(Type* t) {
+  if (t->asMappedType()->modifiersType == nullptr) {
+    Type* modifiersType = nullptr;
+    if (isMappedTypeWithKeyofConstraintDeclaration(t)) {
+      // If the constraint declaration is a 'keyof T' node, the modifiers type is T. We check
+      // AST nodes here because, when T is a non-generic type, the logic below eagerly resolves
+      // 'keyof T' to a literal union type and we can't recover T from that type.
+      modifiersType = instantiateType(getTypeFromTypeNode(getConstraintDeclarationForMappedType(t)->type()),
+                                      t->asMappedType()->mapper);
+    } else {
+      // Otherwise, get the declared constraint type, and if the constraint type is a type parameter,
+      // get the constraint of that type parameter. If the resulting type is an indexed type 'keyof T',
+      // the modifiers type is T. Otherwise, the modifiers type is unknown.
+      Type* declaredType = getTypeFromMappedTypeNode(t->asMappedType()->declaration);
+      Type* constraint = getConstraintTypeFromMappedType(declaredType);
+      Type* extendedConstraint = constraint;
+      if (constraint != nullptr && core::hasFlag(constraint->flags, TypeFlags::TypeParameter)) {
+        extendedConstraint = getConstraintOfTypeParameter(getNonDistributedTypeParameter(constraint));
+      }
+      if (extendedConstraint != nullptr && core::hasFlag(extendedConstraint->flags, TypeFlags::Index)) {
+        modifiersType = instantiateType(extendedConstraint->asIndexType()->target, t->asMappedType()->mapper);
+      } else {
+        modifiersType = unknownType_;
+      }
+    }
+    t->asMappedType()->modifiersType = modifiersType;
+  }
+  return t->asMappedType()->modifiersType;
 }
 
 Type* Checker::newIndexedAccessType(Type* objectType, Type* indexType, AccessFlags accessFlags) {
@@ -3057,8 +3217,7 @@ bool Checker::computeIsUniformUnionType(std::span<Type* const> types) {
 
 bool Checker::isEmptyObjectType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
-    if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
-      recordNotPorted("isGenericMappedType");
+    if (isGenericMappedType(t)) {
       return false;
     }
     StructuredType* resolved = resolveStructuredTypeMembers(t);
@@ -4368,8 +4527,10 @@ Type* Checker::getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view
       if (!core::hasFlag(constituentType->flags, TypeFlags::Object)) {
         continue;
       }
-      if (isGenericMappedType(constituentType)) {
-        recordNotPorted("getTypeOfPropertyOfContextualType:mapped");
+      if (isGenericMappedType(constituentType) &&
+          getMappedTypeNameTypeKind(constituentType) != MappedTypeNameTypeKind::Remapping) {
+        Type* substitutedType = getIndexedMappedTypeSubstitutedTypeOfContextualType(constituentType, name, nameType);
+        appendContextualPropertyTypeConstituent(types, substitutedType);
         continue;
       }
       Type* propertyType = getTypeOfConcretePropertyOfContextualType(constituentType, name);
@@ -4397,9 +4558,8 @@ Type* Checker::getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view
   if (!core::hasFlag(t->flags, TypeFlags::Object)) {
     return nullptr;
   }
-  if (isGenericMappedType(t)) {
-    recordNotPorted("getTypeOfPropertyOfContextualType:mapped");
-    return nullptr;
+  if (isGenericMappedType(t) && getMappedTypeNameTypeKind(t) != MappedTypeNameTypeKind::Remapping) {
+    return getIndexedMappedTypeSubstitutedTypeOfContextualType(t, name, nameType);
   }
   if (Type* result = getTypeOfConcretePropertyOfContextualType(t, name); result != nullptr) {
     return result;
@@ -4409,13 +4569,45 @@ Type* Checker::getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view
 
 Type* Checker::getTypeOfConcretePropertyOfContextualType(Type* t, std::string_view name) {
   ast::Symbol* prop = getPropertyOfType(t, name);
-  if (prop == nullptr) {
+  if (prop == nullptr || isCircularMappedProperty(prop)) {
     return nullptr;
   }
-  if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Mapped)) {
-    recordNotPorted("isCircularMappedProperty");
-  }
   return removeMissingType(getTypeOfSymbol(prop), core::hasFlag(prop->flags(), ast::SymbolFlags::Optional));
+}
+
+Type* Checker::getIndexedMappedTypeSubstitutedTypeOfContextualType(Type* t, std::string_view name, Type* nameType) {
+  Type* propertyNameType = nameType != nullptr ? nameType : getStringLiteralType(name);
+  Type* constraint = getConstraintTypeFromMappedType(t);
+  // special case for conditional types pretending to be negated types
+  if ((t->asMappedType()->nameType != nullptr &&
+       isExcludedMappedPropertyName(t->asMappedType()->nameType, propertyNameType)) ||
+      isExcludedMappedPropertyName(constraint, propertyNameType)) {
+    return nullptr;
+  }
+  Type* constraintOfConstraint = getBaseConstraintOrType(constraint);
+  if (!isTypeAssignableTo(propertyNameType, constraintOfConstraint)) {
+    return nullptr;
+  }
+  return substituteIndexedMappedType(t, propertyNameType);
+}
+
+bool Checker::isExcludedMappedPropertyName(Type* t, Type* propertyNameType) {
+  if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
+    recordNotPorted("isExcludedMappedPropertyName:conditional");
+    return false;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    return std::ranges::any_of(t->types(), [&](Type* m) { return isExcludedMappedPropertyName(m, propertyNameType); });
+  }
+  return false;
+}
+
+bool Checker::isCircularMappedProperty(ast::Symbol* symbol) {
+  if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Mapped)) {
+    ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+    return links->resolvedType == nullptr && findResolutionCycleStartIndex(symbol, TypeSystemPropertyName::Type) >= 0;
+  }
+  return false;
 }
 
 Type* Checker::getTypeFromIndexInfosOfContextualType(Type* t, std::string_view name, Type* nameType) {

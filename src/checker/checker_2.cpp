@@ -1220,15 +1220,11 @@ Type* Checker::checkArrayLiteral(ast::Node* node, CheckMode checkMode) {
   bool inConstContext = isConstContext(node);
   Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::None);
   bool inTupleContext =
-      isSpreadIntoCallOrNew(node) || (contextualType != nullptr && someType(contextualType, [&](Type* t) {
-                                        if (isTupleLikeType(t)) {
-                                          return true;
-                                        }
-                                        if (isGenericMappedType(t)) {
-                                          recordNotPorted("getHomomorphicTypeVariable");
-                                        }
-                                        return false;
-                                      }));
+      isSpreadIntoCallOrNew(node) ||
+      (contextualType != nullptr && someType(contextualType, [&](Type* t) {
+         return isTupleLikeType(t) || (isGenericMappedType(t) && t->asMappedType()->nameType == nullptr &&
+                                       getHomomorphicTypeVariable(t->target() != nullptr ? t->target() : t) != nullptr);
+       }));
   bool hasOmittedExpression = false;
   for (size_t i = 0; i < elements.size(); ++i) {
     ast::Node* e = elements[i];
@@ -1443,8 +1439,9 @@ Type* Checker::checkIndexedAccessIndexType(Type* t, ast::Node* accessNode) {
                (hasNumberIndexInfo && isApplicableIndexType(m, numberType_));
       })) {
     if (accessNode->kind == ast::Kind::ElementAccessExpression && ast::isAssignmentTarget(accessNode) &&
-        core::hasFlag(objectType->objectFlags, ObjectFlags::Mapped)) {
-      recordNotPorted("getMappedTypeModifiers");
+        core::hasFlag(objectType->objectFlags, ObjectFlags::Mapped) &&
+        core::hasFlag(getMappedTypeModifiers(objectType), MappedTypeModifiers::IncludeReadonly)) {
+      error(accessNode, diagnostics::Index_signature_in_type_0_only_permits_reading, {typeToString(objectType)});
     }
     return t;
   }
@@ -3444,8 +3441,7 @@ Type* Checker::computeConstraintFromIndexedAccess(Type* t) {
   if (isMappedTypeGenericIndexedAccess(t)) {
     // For indexed access types of the form { [P in K]: E }[X], where K is non-generic and X is generic,
     // we substitute an instantiation of E where P is replaced with X.
-    recordNotPorted("substituteIndexedMappedType");
-    return nullptr;
+    return substituteIndexedMappedType(d->objectType, d->indexType);
   }
   Type* indexConstraint = getSimplifiedTypeOrConstraint(d->indexType);
   if (indexConstraint != nullptr && indexConstraint != d->indexType) {
@@ -3465,9 +3461,10 @@ Type* Checker::computeConstraintFromIndexedAccess(Type* t) {
 bool Checker::isMappedTypeGenericIndexedAccess(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
     Type* objectType = t->asIndexedAccessType()->objectType;
-    if (core::hasFlag(objectType->objectFlags, ObjectFlags::Mapped)) {
-      recordNotPorted("isMappedTypeGenericIndexedAccess");
-    }
+    return core::hasFlag(objectType->objectFlags, ObjectFlags::Mapped) && !isGenericMappedType(objectType) &&
+           isGenericIndexType(t->asIndexedAccessType()->indexType) &&
+           !core::hasFlag(getMappedTypeModifiers(objectType), MappedTypeModifiers::ExcludeOptional) &&
+           objectType->asMappedType()->declaration->asMappedTypeNode()->nameType == nullptr;
   }
   return false;
 }

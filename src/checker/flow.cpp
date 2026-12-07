@@ -2346,8 +2346,10 @@ Type* Checker::getExplicitTypeOfSymbol(ast::Symbol* symbol, ast::DiagnosticPtr d
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Variable | ast::SymbolFlags::Property)) {
     if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Mapped)) {
-      recordNotPorted("getExplicitTypeOfSymbol.mapped");
-      return nullptr;
+      ast::Symbol* origin = mappedSymbolLinks_.get(symbol)->syntheticOrigin;
+      if (origin != nullptr && getExplicitTypeOfSymbol(origin, diagnostic) != nullptr) {
+        return getTypeOfSymbol(symbol);
+      }
     }
     ast::Node* declaration = symbol->valueDeclaration();
     if (declaration != nullptr) {

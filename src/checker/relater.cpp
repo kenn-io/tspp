@@ -100,6 +100,7 @@ class Relater {
   Ternary typeArgumentsRelatedTo(std::span<Type* const> sources, std::span<Type* const> targets,
                                  std::span<VarianceFlags const> variances, bool reportErrors,
                                  IntersectionState intersectionState);
+  Ternary mappedTypeRelatedTo(Type* source, Type* target, bool reportErrors);
   Ternary propertiesRelatedTo(Type* source, Type* target, bool reportErrors, bool optionalsOnly,
                               IntersectionState intersectionState);
   Ternary propertyRelatedTo(Type* source, Type* target, ast::Symbol* sourceProp, ast::Symbol* targetProp,
@@ -1128,7 +1129,12 @@ Type* Checker::getRecursionIdentityTarget(Type* t) {
     return getRecursionIdentityTarget(t->asIndexedAccessType()->objectType);
   }
   if ((t->objectFlags & ObjectFlags::InstantiatedMapped) == ObjectFlags::InstantiatedMapped) {
-    recordNotPorted("getRecursionIdentityTarget:mapped");
+    Type* target = getModifiersTypeFromMappedType(t);
+    if (target != nullptr && (target->symbol != nullptr ||
+                              (core::hasFlag(target->flags, TypeFlags::Intersection) &&
+                               std::ranges::any_of(target->types(), [](Type* m) { return m->symbol != nullptr; })))) {
+      return getRecursionIdentityTarget(target);
+    }
   }
   return t;
 }
@@ -3151,13 +3157,21 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       return result;
     }
   }
-  // Mapped types are not ported.
-  if (core::hasFlag(target->objectFlags, ObjectFlags::Mapped) ||
-      core::hasFlag(source->objectFlags, ObjectFlags::Mapped)) {
-    c_->recordNotPorted("structuredTypeRelatedTo.mapped");
-    return Ternary::False;
-  }
   if (core::hasFlag(target->flags, TypeFlags::TypeParameter)) {
+    // A source type { [P in Q]: X } is related to a target type T if keyof T is related to Q and X is related to T[Q].
+    if (core::hasFlag(source->objectFlags, ObjectFlags::Mapped) &&
+        source->asMappedType()->declaration->asMappedTypeNode()->nameType == nullptr &&
+        isRelatedTo(c_->getIndexType(target), c_->getConstraintTypeFromMappedType(source), RecursionFlags::Both,
+                    false) != Ternary::False) {
+      if (!core::hasFlag(getMappedTypeModifiers(source), MappedTypeModifiers::IncludeOptional)) {
+        Type* templateType = c_->getTemplateTypeFromMappedType(source);
+        Type* indexedAccessType = c_->getIndexedAccessType(target, c_->getTypeParameterFromMappedType(source));
+        result = isRelatedTo(templateType, indexedAccessType, RecursionFlags::Both, reportErrors);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    }
     if (relation_ == &c_->comparableRelation_ && core::hasFlag(source->flags, TypeFlags::TypeParameter)) {
       // This is a carve-out in comparability to essentially forbid comparing a type parameter with another type
       // parameter unless one extends the other. (Remember: comparability is mostly bidirectional!)
@@ -3250,14 +3264,102 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
           return Ternary::True;
         }
       } else if (c_->isGenericMappedType(targetType)) {
-        c_->recordNotPorted("structuredTypeRelatedTo.indexOfMappedType");
-        return Ternary::False;
+        // generic mapped types that don't simplify or have a constraint still have a very simple set of keys we can
+        // compare against - their nameType or constraintType. In many ways, this comparison is a deferred version of
+        // what `getIndexTypeForMappedType` does to actually resolve the keys for _non_-generic types
+        Type* nameType = c_->getNameTypeFromMappedType(targetType);
+        Type* constraintType = c_->getConstraintTypeFromMappedType(targetType);
+        Type* targetKeys = nullptr;
+        if (nameType != nullptr && c_->isMappedTypeWithKeyofConstraintDeclaration(targetType)) {
+          // we need to get the apparent mappings and union them with the generic mappings, since some properties may
+          // be missing from the `constraintType` which will otherwise be mapped in the object
+          Type* mappedKeys = c_->getApparentMappedTypeKeys(nameType, targetType);
+          // We still need to include the non-apparent (and thus still generic) keys in the target side of the
+          // comparison (in case they're in the source side)
+          Type* keys[] = {mappedKeys, nameType};
+          targetKeys = c_->getUnionType(keys);
+        } else if (nameType != nullptr) {
+          targetKeys = nameType;
+        } else {
+          targetKeys = constraintType;
+        }
+        if (isRelatedTo(source, targetKeys, RecursionFlags::Target, reportErrors) == Ternary::True) {
+          return Ternary::True;
+        }
       }
     }
   } else if (core::hasFlag(target->flags,
                            TypeFlags::Conditional | TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
     c_->recordNotPorted("structuredTypeRelatedTo.genericTarget");
     return Ternary::False;
+  } else if (c_->isGenericMappedType(target) && relation_ != &c_->identityRelation_) {
+    // Check if source type `S` is related to target type `{ [P in Q]: T }` or `{ [P in Q as R]: T}`.
+    bool keysRemapped = target->asMappedType()->declaration->asMappedTypeNode()->nameType != nullptr;
+    Type* templateType = c_->getTemplateTypeFromMappedType(target);
+    MappedTypeModifiers modifiers = getMappedTypeModifiers(target);
+    if (!core::hasFlag(modifiers, MappedTypeModifiers::ExcludeOptional)) {
+      // If the mapped type has shape `{ [P in Q]: T[P] }`,
+      // source `S` is related to target if `T` = `S`, i.e. `S` is related to `{ [P in Q]: S[P] }`.
+      if (!keysRemapped && core::hasFlag(templateType->flags, TypeFlags::IndexedAccess) &&
+          templateType->asIndexedAccessType()->objectType == source &&
+          templateType->asIndexedAccessType()->indexType == c_->getTypeParameterFromMappedType(target)) {
+        return Ternary::True;
+      }
+      if (!c_->isGenericMappedType(source)) {
+        // If target has shape `{ [P in Q as R]: T}`, then its keys have type `R`.
+        // If target has shape `{ [P in Q]: T }`, then its keys have type `Q`.
+        Type* targetKeys =
+            keysRemapped ? c_->getNameTypeFromMappedType(target) : c_->getConstraintTypeFromMappedType(target);
+        // Type of the keys of source type `S`, i.e. `keyof S`.
+        Type* sourceKeys = c_->getIndexTypeEx(source, IndexFlags::NoIndexSignatures);
+        bool includeOptional = core::hasFlag(modifiers, MappedTypeModifiers::IncludeOptional);
+        Type* filteredByApplicability = nullptr;
+        if (includeOptional) {
+          filteredByApplicability = c_->intersectTypes(targetKeys, sourceKeys);
+        }
+        // A source type `S` is related to a target type `{ [P in Q]: T }` if `Q` is related to `keyof S` and `S[Q]` is
+        // related to `T`. A source type `S` is related to a target type `{ [P in Q as R]: T }` if `R` is related to
+        // `keyof S` and `S[R]` is related to `T. A source type `S` is related to a target type `{ [P in Q]?: T }` if
+        // some constituent `Q'` of `Q` is related to `keyof S` and `S[Q']` is related to `T`. A source type `S` is
+        // related to a target type `{ [P in Q as R]?: T }` if some constituent `R'` of `R` is related to `keyof S` and
+        // `S[R']` is related to `T`.
+        if ((includeOptional && !core::hasFlag(filteredByApplicability->flags, TypeFlags::Never)) ||
+            (!includeOptional && isRelatedTo(targetKeys, sourceKeys, RecursionFlags::Both, false) != Ternary::False)) {
+          Type* typeParameter = c_->getTypeParameterFromMappedType(target);
+          // Fastpath: When the template type has the form `Obj[P]` where `P` is the mapped type parameter, directly
+          // compare source `S` with `Obj` to avoid creating the (potentially very large) number of new intermediate
+          // types made by manufacturing `S[P]`.
+          Type* nonNullComponent = c_->extractTypesOfKind(templateType, ~TypeFlags::Nullable);
+          if (!keysRemapped && core::hasFlag(nonNullComponent->flags, TypeFlags::IndexedAccess) &&
+              nonNullComponent->asIndexedAccessType()->indexType == typeParameter) {
+            result = isRelatedTo(source, nonNullComponent->asIndexedAccessType()->objectType, RecursionFlags::Target,
+                                 reportErrors);
+            if (result != Ternary::False) {
+              return result;
+            }
+          } else {
+            // We need to compare the type of a property on the source type `S` to the type of the same property on
+            // the target type, so we need to construct an indexing type representing a property, and then use
+            // indexing type to index the source type for comparison.
+            Type* indexingType = typeParameter;
+            if (keysRemapped) {
+              indexingType = filteredByApplicability != nullptr ? filteredByApplicability : targetKeys;
+            } else if (filteredByApplicability != nullptr) {
+              Type* types[] = {filteredByApplicability, typeParameter};
+              indexingType = c_->getIntersectionType(types);
+            }
+            Type* indexedAccessType = c_->getIndexedAccessType(source, indexingType);
+            // Compare `S[indexingType]` to `T`, where `T` is the type of a property of the target type.
+            result = isRelatedTo(indexedAccessType, templateType, RecursionFlags::Both, reportErrors);
+            if (result != Ternary::False) {
+              return result;
+            }
+          }
+        }
+        originalErrorChain = errorChain_;
+        restoreErrorState(saveErrorState);
+      }
+    }
   }
   if (core::hasFlag(source->flags, TypeFlags::TypeVariable)) {
     // IndexedAccess comparisons are handled above in the `target.flags&TypeFlagsIndexedAccess` branch
@@ -3283,7 +3385,16 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
         return result;
       }
       if (c_->isMappedTypeGenericIndexedAccess(source)) {
-        c_->recordNotPorted("structuredTypeRelatedTo.mappedTypeGenericIndexedAccess");
+        // For an indexed access type { [P in K]: E}[X], above we have already explored an instantiation of E with X
+        // substituted for P. We also want to explore type { [P in K]: E }[C], where C is the constraint of X.
+        if (Type* indexConstraint = c_->getConstraintOfType(source->asIndexedAccessType()->indexType);
+            indexConstraint != nullptr) {
+          result = isRelatedTo(c_->getIndexedAccessType(source->asIndexedAccessType()->objectType, indexConstraint),
+                               target, RecursionFlags::Source, reportErrors);
+          if (result != Ternary::False) {
+            return result;
+          }
+        }
       }
     }
   } else if (core::hasFlag(source->flags, TypeFlags::Index)) {
@@ -3296,7 +3407,24 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       return result;
     }
     if (isDeferredMappedIndex) {
-      c_->recordNotPorted("structuredTypeRelatedTo.deferredMappedIndex");
+      Type* mappedType = source->asIndexType()->target;
+      Type* nameType = c_->getNameTypeFromMappedType(mappedType);
+      // Unlike on the target side, on the source side we do *not* include the generic part of the `nameType`, since
+      // that comes from a (potentially anonymous) mapped type local type parameter, so that'd never assign outside
+      // the mapped type body, but we still want to allow assignments of index types of identical (or similar enough)
+      // mapped types.
+      Type* sourceMappedKeys = nullptr;
+      if (nameType != nullptr && c_->isMappedTypeWithKeyofConstraintDeclaration(mappedType)) {
+        sourceMappedKeys = c_->getApparentMappedTypeKeys(nameType, mappedType);
+      } else if (nameType != nullptr) {
+        sourceMappedKeys = nameType;
+      } else {
+        sourceMappedKeys = c_->getConstraintTypeFromMappedType(mappedType);
+      }
+      result = isRelatedTo(sourceMappedKeys, target, RecursionFlags::Source, reportErrors);
+      if (result != Ternary::False) {
+        return result;
+      }
     }
   } else if (core::hasFlag(source->flags, TypeFlags::Conditional | TypeFlags::StringMapping) ||
              (core::hasFlag(source->flags, TypeFlags::TemplateLiteral) &&
@@ -3304,9 +3432,25 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
     c_->recordNotPorted("structuredTypeRelatedTo.genericSource");
     return Ternary::False;
   } else {
+    // An empty object type is related to any mapped type that includes a '?' modifier.
+    if (relation_ != &c_->subtypeRelation_ && relation_ != &c_->strictSubtypeRelation_ && isPartialMappedType(target) &&
+        c_->isEmptyObjectType(source)) {
+      return Ternary::True;
+    }
+    if (c_->isGenericMappedType(target)) {
+      if (c_->isGenericMappedType(source)) {
+        result = mappedTypeRelatedTo(source, target, reportErrors);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+      return Ternary::False;
+    }
     bool sourceIsPrimitive = core::hasFlag(source->flags, TypeFlags::Primitive);
     if (relation_ != &c_->identityRelation_) {
       source = c_->getApparentType(source);
+    } else if (c_->isGenericMappedType(source)) {
+      return Ternary::False;
     }
     if (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
         core::hasFlag(target->objectFlags, ObjectFlags::Reference) && source->target() == target->target() &&
@@ -3527,6 +3671,34 @@ Ternary Relater::typeArgumentsRelatedTo(std::span<Type* const> sources, std::spa
     }
   }
   return result;
+}
+
+// A type [P in S]: X is related to a type [Q in T]: Y if T is related to S and X' is
+// related to Y, where X' is an instantiation of X in which P is replaced with Q. Notice
+// that S and T are contra-variant whereas X and Y are co-variant.
+Ternary Relater::mappedTypeRelatedTo(Type* source, Type* target, bool reportErrors) {
+  bool modifiersRelated =
+      relation_ == &c_->comparableRelation_ ||
+      (relation_ == &c_->identityRelation_ && getMappedTypeModifiers(source) == getMappedTypeModifiers(target)) ||
+      (relation_ != &c_->identityRelation_ &&
+       c_->getCombinedMappedTypeOptionality(source) <= c_->getCombinedMappedTypeOptionality(target));
+  if (modifiersRelated) {
+    Type* targetConstraint = c_->getConstraintTypeFromMappedType(target);
+    Type* sourceConstraint = c_->instantiateType(
+        c_->getConstraintTypeFromMappedType(source),
+        c_->getCombinedMappedTypeOptionality(source) < 0 ? c_->reportUnmeasurableMapper_ : c_->reportUnreliableMapper_);
+    if (Ternary result = isRelatedTo(targetConstraint, sourceConstraint, RecursionFlags::Both, reportErrors);
+        result != Ternary::False) {
+      TypeMapper* mapper = newSimpleTypeMapper(c_->arena_, c_->getTypeParameterFromMappedType(source),
+                                               c_->getTypeParameterFromMappedType(target));
+      if (c_->instantiateType(c_->getNameTypeFromMappedType(source), mapper) ==
+          c_->instantiateType(c_->getNameTypeFromMappedType(target), mapper)) {
+        return result & isRelatedTo(c_->instantiateType(c_->getTemplateTypeFromMappedType(source), mapper),
+                                    c_->getTemplateTypeFromMappedType(target), RecursionFlags::Both, reportErrors);
+      }
+    }
+  }
+  return Ternary::False;
 }
 
 Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErrors, bool optionalsOnly,
@@ -4012,9 +4184,9 @@ Ternary Relater::indexSignaturesRelatedTo(Type* source, Type* target, bool sourc
     if (relation_ != &c_->strictSubtypeRelation_ && !sourceIsPrimitive && targetHasStringIndex &&
         core::hasFlag(targetInfo->valueType->flags, TypeFlags::Any)) {
       related = Ternary::True;
-    } else if (core::hasFlag(source->objectFlags, ObjectFlags::Mapped)) {
-      c_->recordNotPorted("indexSignaturesRelatedTo.mapped");
-      return Ternary::False;
+    } else if (c_->isGenericMappedType(source) && targetHasStringIndex) {
+      related = isRelatedTo(c_->getTemplateTypeFromMappedType(source), targetInfo->valueType, RecursionFlags::Both,
+                            reportErrors);
     } else {
       related = typeRelatedToIndexInfo(source, targetInfo, reportErrors, intersectionState);
     }

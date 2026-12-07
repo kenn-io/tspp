@@ -1555,5 +1555,58 @@ TEST(Checker, ChecksKeyofIndexedAccessTypesAndForIn) {
             }));
 }
 
+TEST(Checker, ChecksMappedTypes) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result =
+      compileFiles({{"/.src/a.ts",
+                     "type Box<T> = { [K in keyof T]: { value: T[K] } };\n"
+                     "type Opt<T> = { [K in keyof T]?: T[K] };\n"
+                     "type Ro<T> = { readonly [K in keyof T]: T[K] };\n"
+                     "interface Point { x: number; y: number }\n"
+                     "const p: Opt<Point> = { x: 1, z: 2 };\n"
+                     "const r: Ro<Point> = { x: 1, y: 2 };\n"
+                     "r.x = 3;\n"
+                     "const b: Box<Point> = { x: { value: \"a\" }, y: { value: 1 } };\n"
+                     "type Keys = keyof Box<Point>;\n"
+                     "const k: Keys = \"z\";\n"
+                     "function unbox<T>(b: Box<T>): T { return null!; }\n"
+                     "const u = unbox({ a: { value: 1 }, b: { value: \"s\" } });\n"
+                     "const un: number = u;\n"
+                     "type Tup = Box<[string, number]>;\n"
+                     "const t: Tup = [{ value: 1 }, { value: 2 }];\n"
+                     "function g<T, K extends keyof T>(o: T, m: { [P in K]: T[P] }) {\n"
+                     "  const x: Opt<T> = {};\n"
+                     "  const y: T = m;\n"
+                     "}\n"
+                     "type Bad = { [K in boolean]: K };\n"
+                     "type NoTemplate<K extends string> = { [P in K] };\n"
+                     "declare const ro: Ro<Record<string, number>>;\n"
+                     "ro[\"a\"] = 1;\n"
+                     "declare function unwrap<T extends unknown[]>(x: { [P in keyof T]: { value: T[P] } }): T;\n"
+                     "const unwrapped = unwrap([{ value: 1 }, { value: \"s\" }]);\n"
+                     "const u0: string = unwrapped[0];\n"
+                     "const u1: number = unwrapped[1];\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2353:Object literal may only specify known properties, and 'z' does not exist in type "
+                "'Opt<Point>'.",
+                "/.src/a.ts:2540:Cannot assign to 'x' because it is a read-only property.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type '\"z\"' is not assignable to type 'keyof Point'.",
+                "/.src/a.ts:2322:Type '{ a: number; b: string; }' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type '{ [P in K]: T[P]; }' is not assignable to type 'T'.\n"
+                "  'T' could be instantiated with an arbitrary type which could be unrelated to '{ [P in K]: T[P]; }'.",
+                "/.src/a.ts:2322:Type 'boolean' is not assignable to type 'string | number | symbol'.",
+                "/.src/a.ts:7039:Mapped object type implicitly has an 'any' template type.",
+                "/.src/a.ts:2542:Index signature in type 'Ro<Record<string, number>>' only permits reading.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

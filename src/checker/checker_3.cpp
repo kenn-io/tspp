@@ -2838,12 +2838,10 @@ Type* Checker::getTypeOfSymbol(ast::Symbol* symbol) {
     return links->resolvedType;
   }
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Mapped)) {
-    recordNotPorted("getTypeOfMappedSymbol");
-    return errorType_;
+    return getTypeOfMappedSymbol(symbol);
   }
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::ReverseMapped)) {
-    recordNotPorted("getTypeOfReverseMappedSymbol");
-    return errorType_;
+    return getTypeOfReverseMappedSymbol(symbol);
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Accessor)) {
     return getTypeOfAccessors(symbol);
@@ -4198,6 +4196,11 @@ Type* Checker::getTupleElementTypeOutOfStartCount(Type* t, jsnum::Number index, 
   });
 }
 
+bool Checker::isArrayOrTupleOrIntersection(Type* t) {
+  return core::hasFlag(t->flags, TypeFlags::Intersection) &&
+         std::ranges::all_of(t->types(), [this](Type* m) { return isArrayOrTupleType(m); });
+}
+
 Type* Checker::getTupleElementType(Type* t, int32_t index) {
   if (Type* propType = getTypeOfPropertyOfType(t, std::to_string(index)); propType != nullptr) {
     return propType;
@@ -4272,7 +4275,19 @@ ObjectFlags Checker::getGenericObjectFlags(Type* t) {
 
 bool Checker::isGenericMappedType(Type* t) {
   if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
-    recordNotPorted("isGenericMappedType");
+    Type* constraint = getConstraintTypeFromMappedType(t);
+    if (isGenericIndexType(constraint)) {
+      return true;
+    }
+    // A mapped type is generic if the 'as' clause references generic types other than the iteration type.
+    // To determine this, we substitute the constraint type (that we now know isn't generic) for the iteration
+    // type and check whether the resulting type is generic.
+    Type* nameType = getNameTypeFromMappedType(t);
+    if (nameType != nullptr &&
+        isGenericIndexType(
+            instantiateType(nameType, newSimpleTypeMapper(arena_, getTypeParameterFromMappedType(t), constraint)))) {
+      return true;
+    }
   }
   return false;
 }
@@ -5425,13 +5440,11 @@ StructuredType* Checker::resolveStructuredTypeMembers(Type* t) {
       if (core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) {
         resolveObjectTypeMembers(t);
       } else if (core::hasFlag(t->objectFlags, ObjectFlags::ReverseMapped)) {
-        recordNotPorted("resolveReverseMappedTypeMembers");
-        t->objectFlags |= ObjectFlags::MembersResolved;
+        resolveReverseMappedTypeMembers(t);
       } else if (core::hasFlag(t->objectFlags, ObjectFlags::Anonymous)) {
         resolveAnonymousTypeMembers(t);
       } else if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
-        recordNotPorted("resolveMappedTypeMembers");
-        t->objectFlags |= ObjectFlags::MembersResolved;
+        resolveMappedTypeMembers(t);
       } else {
         core::fatal("Unhandled case in resolveStructuredTypeMembers");
       }
@@ -6014,20 +6027,16 @@ void Checker::reportCircularBaseType(ast::Node* node, Type* t) {
 
 bool Checker::isValidBaseType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
-    recordNotPorted("getBaseConstraintOfType");
-    return false;
-  }
-  if (core::hasFlag(t->flags, TypeFlags::Object | TypeFlags::NonPrimitive | TypeFlags::Any)) {
-    if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
-      recordNotPorted("isGenericMappedType");
-      return false;
+    if (Type* constraint = getBaseConstraintOfType(t); constraint != nullptr) {
+      return isValidBaseType(constraint);
     }
-    return true;
   }
-  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-    return std::ranges::all_of(t->types(), [this](Type* m) { return isValidBaseType(m); });
-  }
-  return false;
+  // TODO: Given that we allow type parameters here now, is this `!isGenericMappedType(type)` check really needed?
+  // There's no reason a `T` should be allowed while a `Readonly<T>` should not.
+  return (core::hasFlag(t->flags, TypeFlags::Object | TypeFlags::NonPrimitive | TypeFlags::Any) &&
+          !isGenericMappedType(t)) ||
+         (core::hasFlag(t->flags, TypeFlags::Intersection) &&
+          std::ranges::all_of(t->types(), [this](Type* m) { return isValidBaseType(m); }));
 }
 
 bool Checker::areAllOuterTypeParametersApplied(Type* t) {
@@ -6798,6 +6807,197 @@ void Checker::resolveAnonymousTypeMembers(Type* t) {
   }
 }
 
+void Checker::resolveMappedTypeMembers(Type* t) {
+  ast::SymbolTable* members = ast::newSymbolTable(arena_);
+  std::vector<IndexInfo*> indexInfos;
+  // Resolve upfront such that recursive references see an empty object type.
+  setStructuredTypeMembers(t, nullptr, {}, {}, {});
+  // In { [P in K]: T }, we refer to P as the type parameter type, K as the constraint type,
+  // and T as the template type.
+  Type* typeParameter = getTypeParameterFromMappedType(t);
+  Type* constraintType = getConstraintTypeFromMappedType(t);
+  Type* mappedType = t->asMappedType()->target != nullptr ? t->asMappedType()->target : t;
+  Type* nameType = getNameTypeFromMappedType(mappedType);
+  bool shouldLinkPropDeclarations = getMappedTypeNameTypeKind(mappedType) != MappedTypeNameTypeKind::Remapping;
+  Type* templateType = getTemplateTypeFromMappedType(mappedType);
+  Type* modifiersType = getApparentType(getModifiersTypeFromMappedType(t));
+  // The 'T' in 'keyof T'
+  MappedTypeModifiers templateModifiers = getMappedTypeModifiers(t);
+  TypeFlags include = TypeFlags::StringOrNumberLiteralOrUnique;
+  auto addMemberForKeyTypeWorker = [&](Type* keyType, Type* propNameType) {
+    // If the current iteration type constituent is a string literal type, create a property.
+    // Otherwise, for type string create a string index signature.
+    if (isTypeUsableAsPropertyName(propNameType)) {
+      std::string propName = getPropertyNameFromType(propNameType);
+      // String enum members from separate enums with identical values
+      // are distinct types with the same property name. Make the resulting
+      // property symbol's name type be the union of those enum member types.
+      if (ast::Symbol* existingProp = ast::symbolTableGet(members, propName); existingProp != nullptr) {
+        ValueSymbolLinks* valueLinks = valueSymbolLinks_.get(existingProp);
+        std::array<Type*, 2> nameParts = {valueLinks->getNameType(), propNameType};
+        setValueSymbolNameType(arena_, valueSymbolLinks_.get(existingProp), getUnionType(nameParts));
+        MappedSymbolLinks* mappedLinks = mappedSymbolLinks_.get(existingProp);
+        std::array<Type*, 2> keyParts = {mappedLinks->keyType, keyType};
+        Type* combinedKey = getUnionType(keyParts);
+        mappedSymbolLinks_.get(existingProp)->keyType = combinedKey;
+      } else {
+        ast::Symbol* modifiersProp = nullptr;
+        if (isTypeUsableAsPropertyName(keyType)) {
+          modifiersProp = getPropertyOfType(modifiersType, getPropertyNameFromType(keyType));
+        }
+        bool isOptional =
+            core::hasFlag(templateModifiers, MappedTypeModifiers::IncludeOptional) ||
+            (!core::hasFlag(templateModifiers, MappedTypeModifiers::ExcludeOptional) && modifiersProp != nullptr &&
+             core::hasFlag(modifiersProp->flags(), ast::SymbolFlags::Optional));
+        bool isReadonly = core::hasFlag(templateModifiers, MappedTypeModifiers::IncludeReadonly) ||
+                          (!core::hasFlag(templateModifiers, MappedTypeModifiers::ExcludeReadonly) &&
+                           modifiersProp != nullptr && isReadonlySymbol(modifiersProp));
+        bool stripOptional = strictNullChecks_ && !isOptional && modifiersProp != nullptr &&
+                             core::hasFlag(modifiersProp->flags(), ast::SymbolFlags::Optional);
+        ast::CheckFlags lateFlag =
+            modifiersProp != nullptr ? modifiersProp->checkFlags() & ast::CheckFlags::Late : ast::CheckFlags::None;
+        ast::Symbol* prop = newSymbol(
+            ast::SymbolFlags::Property | (isOptional ? ast::SymbolFlags::Optional : ast::SymbolFlags::None), propName);
+        prop->setCheckFlags(lateFlag | ast::CheckFlags::Mapped |
+                            (isReadonly ? ast::CheckFlags::Readonly : ast::CheckFlags::None) |
+                            (stripOptional ? ast::CheckFlags::StripOptional : ast::CheckFlags::None));
+        setValueSymbolContainingType(arena_, valueSymbolLinks_.get(prop), t);
+        setValueSymbolNameType(arena_, valueSymbolLinks_.get(prop), propNameType);
+        MappedSymbolLinks* mappedLinks = mappedSymbolLinks_.get(prop);
+        mappedLinks->keyType = keyType;
+        if (modifiersProp != nullptr) {
+          mappedLinks->syntheticOrigin = modifiersProp;
+          if (shouldLinkPropDeclarations) {
+            prop->setDeclarations(arena_, modifiersProp->declarations());
+          }
+        }
+        members->set(arena_, prop->name(), prop);
+      }
+    } else if (isValidIndexKeyType(propNameType) ||
+               core::hasFlag(propNameType->flags, TypeFlags::Any | TypeFlags::Enum)) {
+      Type* indexKeyType = propNameType;
+      if (core::hasFlag(propNameType->flags, TypeFlags::Any | TypeFlags::String)) {
+        indexKeyType = stringType_;
+      } else if (core::hasFlag(propNameType->flags, TypeFlags::Number | TypeFlags::Enum)) {
+        indexKeyType = numberType_;
+      }
+      Type* propType =
+          instantiateType(templateType, appendTypeMapping(arena_, t->asMappedType()->mapper, typeParameter, keyType));
+      IndexInfo* modifiersIndexInfo = getApplicableIndexInfo(modifiersType, propNameType);
+      bool isReadonly = core::hasFlag(templateModifiers, MappedTypeModifiers::IncludeReadonly) ||
+                        (!core::hasFlag(templateModifiers, MappedTypeModifiers::ExcludeReadonly) &&
+                         modifiersIndexInfo != nullptr && modifiersIndexInfo->isReadonly);
+      IndexInfo* indexInfo = newIndexInfo(indexKeyType, propType, isReadonly, nullptr, {});
+      appendIndexInfo(indexInfos, indexInfo, true /*union*/);
+    }
+  };
+  auto addMemberForKeyType = [&](Type* keyType) {
+    Type* propNameType = keyType;
+    if (nameType != nullptr) {
+      propNameType =
+          instantiateType(nameType, appendTypeMapping(arena_, t->asMappedType()->mapper, typeParameter, keyType));
+    }
+    Type* slot = nullptr;
+    for (Type* m : propNameType->distributed(slot)) {
+      addMemberForKeyTypeWorker(keyType, m);
+    }
+  };
+  if (isMappedTypeWithKeyofConstraintDeclaration(t)) {
+    // We have a { [P in keyof T]: X }
+    forEachMappedTypePropertyKeyTypeAndIndexSignatureKeyType(modifiersType, include, false /*stringsOnly*/,
+                                                             addMemberForKeyType);
+  } else {
+    Type* lowerBound = getLowerBoundOfKeyType(constraintType);
+    Type* slot = nullptr;
+    std::vector<Type*> keyTypes;
+    for (Type* m : lowerBound->distributed(slot)) {
+      keyTypes.push_back(m);
+    }
+    for (Type* m : keyTypes) {
+      addMemberForKeyType(m);
+    }
+  }
+  setStructuredTypeMembers(t, members, {}, {}, arena_.copyArray<IndexInfo*>(indexInfos));
+}
+
+Type* Checker::getTypeOfMappedSymbol(ast::Symbol* symbol) {
+  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+  if (links->resolvedType == nullptr) {
+    Type* mappedType = links->getContainingType();
+    if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
+      mappedType->asMappedType()->containsError = true;
+      return errorType_;
+    }
+    Type* target = mappedType->asMappedType()->target != nullptr ? mappedType->asMappedType()->target : mappedType;
+    Type* templateType = getTemplateTypeFromMappedType(target);
+    TypeMapper* mapper =
+        appendTypeMapping(arena_, mappedType->asMappedType()->mapper, getTypeParameterFromMappedType(mappedType),
+                          mappedSymbolLinks_.get(symbol)->keyType);
+    Type* propType = instantiateType(templateType, mapper);
+    // When creating an optional property in strictNullChecks mode, if 'undefined' isn't assignable to the
+    // type, we include 'undefined' in the type. Similarly, when creating a non-optional property in strictNullChecks
+    // mode, if the underlying property is optional we remove 'undefined' from the type.
+    if (strictNullChecks_ && core::hasFlag(symbol->flags(), ast::SymbolFlags::Optional) &&
+        !maybeTypeOfKind(propType, TypeFlags::Undefined | TypeFlags::Void)) {
+      propType = getOptionalType(propType, true /*isProperty*/);
+    } else if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::StripOptional)) {
+      propType = removeMissingOrUndefinedType(propType);
+    }
+    links = valueSymbolLinks_.get(symbol);
+    if (popTypeResolution()) {
+      if (links->resolvedType == nullptr) {
+        links->resolvedType = propType;
+      }
+    } else {
+      if (links->resolvedType == nullptr) {
+        links->resolvedType = errorType_;
+      }
+      error(currentNode_, diagnostics::Type_of_property_0_circularly_references_itself_in_mapped_type_1,
+            {symbolToString(symbol), typeToString(mappedType)});
+    }
+  }
+  return valueSymbolLinks_.get(symbol)->resolvedType;
+}
+
+// Return the lower bound of the key type in a mapped type. Intuitively, the lower
+// bound includes those keys that are known to always be present, for example because
+// because of constraints on type parameters (e.g. 'keyof T' for a constrained T).
+Type* Checker::getLowerBoundOfKeyType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Index)) {
+    Type* apparent = getApparentType(t->asIndexType()->target);
+    if (isGenericTupleType(apparent)) {
+      return getKnownKeysOfTupleType(apparent);
+    }
+    return getIndexType(apparent);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
+    recordNotPorted("getLowerBoundOfKeyType:conditional");
+    return t;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    return mapTypeEx(t, [this](Type* m) { return getLowerBoundOfKeyType(m); }, true /*noReductions*/);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    // Similarly to getTypeFromIntersectionTypeNode, we preserve the special string & {}, number & {},
+    // and bigint & {} intersections that are used to prevent subtype reduction in union types.
+    auto types = t->types();
+    if (types.size() == 2 &&
+        core::hasFlag(types[0]->flags, TypeFlags::String | TypeFlags::Number | TypeFlags::BigInt) &&
+        types[1] == emptyTypeLiteralType_) {
+      return t;
+    }
+    std::vector<Type*> mapped;
+    bool changed = false;
+    for (Type* m : types) {
+      Type* lb = getLowerBoundOfKeyType(m);
+      changed = changed || lb != m;
+      mapped.push_back(lb);
+    }
+    return getIntersectionType(changed ? std::span<Type* const>(mapped) : types);
+  }
+  return t;
+}
+
 ast::SymbolTable* Checker::addInheritedMembers(ast::SymbolTable* symbols, std::span<ast::Symbol* const> baseSymbols) {
   for (ast::Symbol* base : baseSymbols) {
     if (isInheritedMember(symbols, base)) {
@@ -7081,8 +7281,8 @@ bool Checker::isConstTypeVariable(Type* t, int depth) {
     return isConstTypeVariable(t->asSubstitutionType()->baseType, depth);
   }
   if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
-    recordNotPorted("isConstTypeVariable:mapped");
-    return false;
+    Type* typeVariable = getHomomorphicTypeVariable(t);
+    return typeVariable != nullptr && isConstTypeVariable(typeVariable, depth);
   }
   if (isGenericTupleType(t)) {
     std::span<Type* const> elementTypes = getElementTypes(t);
@@ -7415,6 +7615,37 @@ Type* Checker::getApparentTypeOfIntersectionType(Type* t, Type* thisArgument) {
   return result;
 }
 
+Type* Checker::getApparentTypeOfMappedType(Type* t) {
+  if (t->asMappedType()->resolvedApparentType == nullptr) {
+    Type* resolved = getResolvedApparentTypeOfMappedType(t);
+    t->asMappedType()->resolvedApparentType = resolved;
+  }
+  return t->asMappedType()->resolvedApparentType;
+}
+
+Type* Checker::getResolvedApparentTypeOfMappedType(Type* t) {
+  Type* target = t->asMappedType()->target != nullptr ? t->asMappedType()->target : t;
+  Type* typeVariable = getHomomorphicTypeVariable(target);
+  if (typeVariable != nullptr && target->asMappedType()->declaration->asMappedTypeNode()->nameType == nullptr) {
+    // We have a homomorphic mapped type or an instantiation of a homomorphic mapped type, i.e. a type
+    // of the form { [P in keyof T]: X }. Obtain the modifiers type (the T of the keyof T), and if it is
+    // another generic mapped type, recursively obtain its apparent type. Otherwise, obtain its base
+    // constraint. Then, if every constituent of the base constraint is an array or tuple type, apply
+    // this mapped type to the base constraint. It is safe to recurse when the modifiers type is a
+    // mapped type because we protect again circular constraints in getTypeFromMappedTypeNode.
+    Type* modifiersType = getModifiersTypeFromMappedType(t);
+    Type* baseConstraint = isGenericMappedType(modifiersType) ? getApparentTypeOfMappedType(modifiersType)
+                                                              : getBaseConstraintOfType(modifiersType);
+    if (baseConstraint != nullptr && everyType(baseConstraint, [this](Type* m) {
+          return isArrayOrTupleType(m) || isArrayOrTupleOrIntersection(m);
+        })) {
+      return instantiateType(target,
+                             prependTypeMapping(arena_, typeVariable, baseConstraint, t->asMappedType()->mapper));
+    }
+  }
+  return t;
+}
+
 Type* Checker::getApparentType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Object) && !core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
     return t;
@@ -7431,8 +7662,7 @@ Type* Checker::getApparentTypeWorker(Type* t) {
     }
   }
   if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
-    recordNotPorted("getApparentTypeOfMappedType");
-    return t;
+    return getApparentTypeOfMappedType(t);
   }
   if (core::hasFlag(t->objectFlags, ObjectFlags::Reference) && t != originalType) {
     return getTypeWithThisArgument(t, originalType, false /*needApparentType*/);
@@ -7500,7 +7730,16 @@ Type* Checker::getReducedTypeWorker(Type* t) {
 
 bool Checker::isMappingOfSameObjectType(std::span<Type* const> types) {
   if (!types.empty() && core::hasFlag(types[0]->objectFlags, ObjectFlags::Mapped)) {
-    recordNotPorted("getModifiersTypeFromMappedType");
+    if (Type* firstType = getModifiersTypeFromMappedType(types[0]);
+        core::hasFlag(firstType->flags, TypeFlags::Object)) {
+      for (size_t i = 1; i < types.size(); ++i) {
+        if (!core::hasFlag(types[i]->objectFlags, ObjectFlags::Mapped) ||
+            getModifiersTypeFromMappedType(types[i]) != firstType) {
+          return false;
+        }
+      }
+      return true;
+    }
   }
   return false;
 }
@@ -7646,14 +7885,24 @@ bool Checker::shouldDeferIndexType(Type* t, IndexFlags indexFlags) {
   if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive) || isGenericTupleType(t)) {
     return true;
   }
-  if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
-    recordNotPorted("shouldDeferIndexType:mapped");
-    return false;
+  if (isGenericMappedType(t) && getNameTypeFromMappedType(t) != nullptr) {
+    return true;
   }
   return (core::hasFlag(t->flags, TypeFlags::Union) && !core::hasFlag(indexFlags, IndexFlags::NoReducibleCheck) &&
           isGenericReducibleType(t)) ||
          (core::hasFlag(t->flags, TypeFlags::Intersection) && maybeTypeOfKind(t, TypeFlags::Instantiable) &&
           std::ranges::any_of(t->types(), [this](Type* m) { return isEmptyAnonymousObjectType(m); }));
+}
+
+MappedTypeNameTypeKind Checker::getMappedTypeNameTypeKind(Type* t) {
+  Type* nameType = getNameTypeFromMappedType(t);
+  if (nameType == nullptr) {
+    return MappedTypeNameTypeKind::None;
+  }
+  if (isTypeAssignableTo(nameType, getTypeParameterFromMappedType(t))) {
+    return MappedTypeNameTypeKind::Filtering;
+  }
+  return MappedTypeNameTypeKind::Remapping;
 }
 
 Type* Checker::getIndexTypeForGenericType(Type* t, IndexFlags indexFlags) {
@@ -7666,6 +7915,72 @@ Type* Checker::getIndexTypeForGenericType(Type* t, IndexFlags indexFlags) {
   Type* indexType = newIndexType(t, indexFlags & IndexFlags::StringsOnly);
   cachedTypes_[key] = indexType;
   return indexType;
+}
+
+Type* Checker::getIndexTypeForMappedType(Type* t, IndexFlags indexFlags) {
+  Type* typeParameter = getTypeParameterFromMappedType(t);
+  Type* constraintType = getConstraintTypeFromMappedType(t);
+  Type* nameType = getNameTypeFromMappedType(t->asMappedType()->target != nullptr ? t->asMappedType()->target : t);
+  if (nameType == nullptr && !core::hasFlag(indexFlags, IndexFlags::NoIndexSignatures)) {
+    // no mapping and no filtering required, just quickly bail to returning the constraint in the common case
+    return constraintType;
+  }
+  std::vector<Type*> keyTypes;
+  auto addMemberForKeyType = [&](Type* keyType) {
+    Type* propNameType = keyType;
+    if (nameType != nullptr) {
+      propNameType =
+          instantiateType(nameType, appendTypeMapping(arena_, t->asMappedType()->mapper, typeParameter, keyType));
+    }
+    // `keyof` currently always returns `string | number` for concrete `string` index signatures - the below ternary
+    // keeps that behavior for mapped types. See `getLiteralTypeFromProperties` where there's a similar ternary to
+    // cause the same behavior.
+    keyTypes.push_back(propNameType == stringType_ ? stringOrNumberType_ : propNameType);
+  };
+  auto forEachKey = [&](Type* keys) {
+    Type* slot = nullptr;
+    std::vector<Type*> members;
+    for (Type* m : keys->distributed(slot)) {
+      members.push_back(m);
+    }
+    for (Type* m : members) {
+      addMemberForKeyType(m);
+    }
+  };
+  // Calling getApparentType on the `T` of a `keyof T` in the constraint type of a generic mapped type can
+  // trigger a circularity. For example, `T extends { [P in keyof T & string as Captitalize<P>]: any }` is
+  // a circular definition. For this reason, we only eagerly manifest the keys if the constraint is non-generic.
+  if (isGenericIndexType(constraintType)) {
+    if (isMappedTypeWithKeyofConstraintDeclaration(t)) {
+      // We have a generic index and a homomorphic mapping and a key remapping - we need to defer
+      // the whole `keyof whatever` for later since it's not safe to resolve the shape of modifier type.
+      return getIndexTypeForGenericType(t, indexFlags);
+    }
+    // Include the generic component in the resulting type.
+    forEachKey(constraintType);
+  } else if (isMappedTypeWithKeyofConstraintDeclaration(t)) {
+    Type* modifiersType = getApparentType(getModifiersTypeFromMappedType(t));
+    // The 'T' in 'keyof T'
+    forEachMappedTypePropertyKeyTypeAndIndexSignatureKeyType(modifiersType, TypeFlags::StringOrNumberLiteralOrUnique,
+                                                             core::hasFlag(indexFlags, IndexFlags::StringsOnly),
+                                                             addMemberForKeyType);
+  } else {
+    forEachKey(getLowerBoundOfKeyType(constraintType));
+  }
+  // We had to pick apart the constraintType to potentially map/filter it - compare the final resulting list with the
+  // original constraintType, so we can return the union that preserves aliases/origin data if possible.
+  Type* result = nullptr;
+  if (core::hasFlag(indexFlags, IndexFlags::NoIndexSignatures)) {
+    result = filterType(getUnionType(keyTypes),
+                        [](Type* m) { return !core::hasFlag(m->flags, TypeFlags::Any | TypeFlags::String); });
+  } else {
+    result = getUnionType(keyTypes);
+  }
+  if (core::hasFlag(result->flags, TypeFlags::Union) && core::hasFlag(constraintType->flags, TypeFlags::Union) &&
+      getTypeListKey(result->types()) == getTypeListKey(constraintType->types())) {
+    return constraintType;
+  }
+  return result;
 }
 
 Type* Checker::getIndexType(Type* t) { return getIndexTypeEx(t, IndexFlags::None); }
@@ -7694,8 +8009,7 @@ Type* Checker::getIndexTypeEx(Type* t, IndexFlags indexFlags) {
     return getUnionType(types);
   }
   if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
-    recordNotPorted("getIndexTypeForMappedType");
-    return errorType_;
+    return getIndexTypeForMappedType(t, indexFlags);
   }
   if (t == wildcardType_) {
     return wildcardType_;
