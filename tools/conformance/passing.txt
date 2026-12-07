@@ -715,6 +715,7 @@ compiler/circularReferenceInReturnType.ts
 compiler/circularReferenceInReturnType2.ts
 compiler/circularResolvedSignature.ts
 compiler/circularReturnThroughThisNarrowingCheckOrder.ts checkorder=default
+compiler/circularReturnThroughThisNarrowingCheckOrder.ts checkorder=typesfirst
 compiler/circularReturnTypeSubtypeReductionOrder.ts
 compiler/circularReturnTypeThroughCallArgumentRelation.ts checkorder=default
 compiler/circularReturnTypeThroughCallArgumentRelation.ts checkorder=typesfirst
@@ -723,6 +724,7 @@ compiler/circularReturnTypeThroughCallbackArgument.ts strict=true
 compiler/circularReturnTypeThroughUncontextualCallbackArgument.ts checkorder=default
 compiler/circularReturnTypeThroughUncontextualCallbackArgument.ts checkorder=typesfirst
 compiler/circularScopeThunkReverseMapped.ts checkorder=default
+compiler/circularScopeThunkReverseMapped.ts checkorder=typesfirst
 compiler/circularTypeArgumentsLocalAndOuterNoCrash1.ts
 compiler/circularTypeofWithFunctionModule.ts
 compiler/circularVariance1.ts
@@ -1331,6 +1333,7 @@ compiler/contextualSignatureInstatiationContravariance.ts
 compiler/contextualSignatureInstatiationCovariance.ts
 compiler/contextualSignature_objectLiteralMethodMayReturnNever.ts
 compiler/contextualThisAssertionCheckOrder.ts checkorder=default
+compiler/contextualThisAssertionCheckOrder.ts checkorder=typesfirst
 compiler/contextualTupleTypeParameterReadonly.ts
 compiler/contextualTypeAny.ts
 compiler/contextualTypeAppliedToVarArgs.ts
@@ -2902,6 +2905,7 @@ compiler/flowInFinally1.ts
 compiler/flowLoopDepthCheckOrder.ts checkorder=default
 compiler/flowLoopDepthCheckOrder.ts checkorder=typesfirst
 compiler/flowLoopTooDeepCheckOrder.ts checkorder=default
+compiler/flowLoopTooDeepCheckOrder.ts checkorder=typesfirst
 compiler/for.ts
 compiler/forAwaitForIntersection1.ts
 compiler/forAwaitForUnion.ts
@@ -3319,6 +3323,7 @@ compiler/i3.ts
 compiler/icomparable.ts
 compiler/idInProp.ts
 compiler/identicalGenericConditionalsWithInferRelated.ts
+compiler/identicalSignaturesWithTypePredicates.ts
 compiler/identicalTypesNoDifferByCheckOrder.ts
 compiler/identifierStartAfterNumericLiteral.ts
 compiler/identityAndDivergentNormalizedTypes.ts
@@ -3332,6 +3337,7 @@ compiler/ignoredJsxAttributes.tsx
 compiler/illegalGenericWrapping1.ts
 compiler/illegalModifiersOnClassElements.ts
 compiler/illegalSuperCallsInConstructor.ts
+compiler/implementArrayInterface.ts
 compiler/implementClausePrecedingExtends.ts
 compiler/implementGenericWithMismatchedTypes.ts
 compiler/implementInterfaceAnyMemberWithVoid.ts
@@ -6716,6 +6722,7 @@ compiler/typePartameterConstraintInstantiatedWithDefaultWhenCheckingDefault.ts
 compiler/typePredicateAcceptingPartialOfRefinedType.ts
 compiler/typePredicateFreshLiteralWidening.ts
 compiler/typePredicateInLoop.ts
+compiler/typePredicateInherit.ts
 compiler/typePredicateParameterMismatch.ts
 compiler/typePredicateStructuralMatch.ts
 compiler/typePredicateTopLevelTypeParameter.ts
@@ -6743,6 +6750,8 @@ compiler/typeReferenceDirectives6.ts
 compiler/typeReferenceDirectives7.ts
 compiler/typeReferenceDirectives8.ts
 compiler/typeReferenceDirectives9.ts
+compiler/typeReferenceRecursionIdentityCheckOrder.ts checkorder=default
+compiler/typeReferenceRecursionIdentityCheckOrder.ts checkorder=typesfirst
 compiler/typeResolution.ts
 compiler/typeRootsFromMultipleNodeModulesDirectories.ts
 compiler/typeRootsFromNodeModulesInParentDirectory.ts
@@ -13163,6 +13172,7 @@ conformance/typeFromPrototypeAssignment3.ts
 conformance/typeFromPrototypeAssignment4.ts
 conformance/typeGuardEnums.ts
 conformance/typeGuardFunction.ts
+conformance/typeGuardFunctionErrors.ts
 conformance/typeGuardFunctionGenerics.ts
 conformance/typeGuardInClass.ts
 conformance/typeGuardIntersectionTypes.ts

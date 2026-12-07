@@ -1004,8 +1004,10 @@ struct TypePrinter {
 
   std::string formatSignature(Signature* sig, bool arrowStyle, bool isConstructor, std::string_view methodName = {},
                               bool isOptionalMethod = false) {
-    if (sig->declaration != nullptr && sig->declaration->type() != nullptr &&
-        ast::isTypePredicateNode(sig->declaration->type())) {
+    // Go serializeReturnTypeForSignature reuses a predicate annotation only through the pseudochecker, which needs an
+    // enclosing declaration; without one, the predicate is written from the signature.
+    TypePredicate* predicate = c->getTypePredicateOfSignature(sig);
+    if (predicate != nullptr && enclosingDeclaration != nullptr) {
       c->recordNotPorted("signatureToString.typePredicate");
     }
     std::string out;
@@ -1048,15 +1050,34 @@ struct TypePrinter {
     }
     out.push_back(')');
     out.append(arrowStyle ? " => " : ": ");
+    if (predicate != nullptr) {
+      out.append(formatTypePredicate(predicate));
+      return out;
+    }
     Type* returnType = c->getReturnTypeOfSignature(sig);
     if (sig->declaration != nullptr && isReusableAnnotation(sig->declaration->type(), sig->declaration, returnType)) {
       out.append(TypeNodeWriter(c, formatTypeText()).write(sig->declaration->type()));
       return out;
     }
-    if (c->getTypePredicateOfSignature(sig) != nullptr) {
-      c->recordNotPorted("signatureToString.inferredTypePredicate");
-    }
     out.append(formatType(returnType, false /*inTypeAlias*/).text);
+    return out;
+  }
+
+  // Go typePredicateToTypePredicateNodeHelper, as printed.
+  std::string formatTypePredicate(TypePredicate* predicate) {
+    std::string out;
+    if (predicate->kind == TypePredicateKind::AssertsThis || predicate->kind == TypePredicateKind::AssertsIdentifier) {
+      out.append("asserts ");
+    }
+    if (predicate->kind == TypePredicateKind::Identifier || predicate->kind == TypePredicateKind::AssertsIdentifier) {
+      out.append(predicate->parameterName);
+    } else {
+      out.append("this");
+    }
+    if (predicate->t != nullptr) {
+      out.append(" is ");
+      out.append(formatType(predicate->t, false /*inTypeAlias*/).text);
+    }
     return out;
   }
 
@@ -2053,9 +2074,23 @@ std::string Checker::signatureToString(Signature* s) {
   return result;
 }
 
-std::string Checker::typePredicateToString(TypePredicate* /*typePredicate*/) {
-  recordNotPorted("typePredicateToString");
-  return {};
+std::string Checker::typePredicateToString(TypePredicate* typePredicate) {
+  if (serializationLevel_ >= kMaxSerializationLevel) {
+    return "?";
+  }
+  bool noTruncation = compilerOptions_.noErrorTruncation == core::Tristate::True;
+  ++serializationLevel_;
+  TypePrinter printer{this,
+                      nullptr /*enclosingDeclaration*/,
+                      TypeFormatFlags::UseAliasDefinedOutsideCurrentScope,
+                      noTruncation,
+                      {},
+                      {},
+                      {},
+                      {}};
+  std::string result = printer.formatTypePredicate(typePredicate);
+  --serializationLevel_;
+  return result;
 }
 
 std::string Checker::symbolToString(ast::Symbol* symbol) {
