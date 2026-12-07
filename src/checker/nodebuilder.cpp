@@ -40,6 +40,16 @@ uint64_t CompositeTypeCacheIdentityHash::operator()(const CompositeTypeCacheIden
 
 NodeBuilder::NodeBuilder(Checker* ch, EmitContext* e) : impl_(ch, e) {}
 
+// Go pools builders and releases their nodes after each use; this one builder is reentrant through its context
+// stack, and its nodes live in the checker's builder factory.
+NodeBuilder& Checker::getNodeBuilder() {
+  if (printerNodeBuilder_ == nullptr) {
+    printerEmitContext_ = std::make_unique<EmitContext>();
+    printerNodeBuilder_ = std::make_unique<NodeBuilder>(this, printerEmitContext_.get());
+  }
+  return *printerNodeBuilder_;
+}
+
 void NodeBuilder::enterContext(ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
                                nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker) {
   auto context = std::make_unique<NodeBuilderContext>();
@@ -125,12 +135,27 @@ ast::Node* NodeBuilder::serializeTypeForExpression(ast::Node* expr, ast::Node* e
   return exitContext(impl_.serializeTypeForExpression(expr));
 }
 
+ast::Node* NodeBuilder::symbolToEntityName(ast::Symbol* symbol, ast::SymbolFlags meaning,
+                                           ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
+                                           nodebuilder::InternalFlags internalFlags,
+                                           nodebuilder::SymbolTracker* tracker) {
+  enterContext(enclosingDeclaration, flags, internalFlags, tracker);
+  return exitContext(impl_.symbolToName(symbol, meaning, false));
+}
+
 ast::Node* NodeBuilder::symbolToExpression(ast::Symbol* symbol, ast::SymbolFlags meaning,
                                            ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
                                            nodebuilder::InternalFlags internalFlags,
                                            nodebuilder::SymbolTracker* tracker) {
   enterContext(enclosingDeclaration, flags, internalFlags, tracker);
   return exitContext(impl_.symbolToExpression(symbol, meaning));
+}
+
+ast::Node* NodeBuilder::symbolToNode(ast::Symbol* symbol, ast::SymbolFlags meaning, ast::Node* enclosingDeclaration,
+                                     nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
+                                     nodebuilder::SymbolTracker* tracker) {
+  enterContext(enclosingDeclaration, flags, internalFlags, tracker);
+  return exitContext(impl_.symbolToNode(symbol, meaning));
 }
 
 std::vector<ast::Node*> NodeBuilder::symbolToTypeParameterDeclarations(ast::Symbol* symbol,

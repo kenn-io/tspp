@@ -100,15 +100,17 @@ std::function<void()> NodeBuilderImpl::enterNewScope(ast::Node* declaration,
       if (locals == nullptr) {
         locals = f->arena().make<ast::SymbolTable>();
       }
-      std::vector<std::string> newLocals;
-      std::vector<std::pair<std::string, ast::Symbol*>> oldLocals;
+      std::vector<std::string_view> newLocals;
+      std::vector<std::pair<std::string_view, ast::Symbol*>> oldLocals;
       addAll([&](std::string_view name, ast::Symbol* symbol) {
+        // The table keeps the key's view, so the name must outlive the scope.
+        name = f->arena().copyString(name);
         // Cleanup is recorded only for a scope this call does not own.
         if (existingFakeScope != nullptr) {
           if (ast::Symbol* oldSymbol = locals->get(name); oldSymbol == nullptr) {
             newLocals.emplace_back(name);
           } else {
-            oldLocals.emplace_back(std::string(name), oldSymbol);
+            oldLocals.emplace_back(name, oldSymbol);
           }
         }
         locals->set(f->arena(), name, symbol);
@@ -124,7 +126,7 @@ std::function<void()> NodeBuilderImpl::enterNewScope(ast::Node* declaration,
       }
       // The scope belongs to an outer call, so it is restored on exit.
       return [locals, newLocals, oldLocals, this] {
-        for (const std::string& s : newLocals) {
+        for (std::string_view s : newLocals) {
           locals->erase(s);
         }
         for (const auto& [name, oldSymbol] : oldLocals) {

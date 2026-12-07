@@ -6,6 +6,7 @@
 #include "ast/casts.gen.hpp"
 #include "ast/utilities.hpp"
 #include "checker/checker.hpp"
+#include "checker/nodebuilder.hpp"
 #include "jsnum/string.hpp"
 #include "modulespecifiers/specifiers.hpp"
 #include "scanner/utilities.hpp"
@@ -29,8 +30,8 @@ void appendUtf16EscapeSequence(std::string& out, uint32_t charCode) {
   out.push_back(kHex[charCode & 0xF]);
 }
 
-// Port of printer.escapeStringWorker with EFNoAsciiEscaping (matching nodebuilder).
-void escapeQuotedString(std::string_view s, char quoteChar, std::string& out) {
+// Port of printer.escapeStringWorker, by default with EFNoAsciiEscaping (matching nodebuilder).
+void escapeQuotedString(std::string_view s, char quoteChar, std::string& out, bool neverAsciiEscape = true) {
   size_t pos = 0;
   size_t i = 0;
   while (i < s.size()) {
@@ -62,7 +63,7 @@ void escapeQuotedString(std::string_view s, char quoteChar, std::string& out) {
         }
         break;
       default:
-        if (ch <= 0x001F) {
+        if (ch <= 0x001F || (!neverAsciiEscape && ch > 0x007F)) {
           escape = true;
         }
         break;
@@ -146,25 +147,6 @@ void escapeQuotedString(std::string_view s, char quoteChar, std::string& out) {
 }
 
 void escapeDoubleQuotedString(std::string_view s, std::string& out) { escapeQuotedString(s, '"', out); }
-
-enum class PropertyNameNodeKind : uint8_t {
-  Identifier,
-  NumericLiteral,
-  StringLiteral,
-};
-
-PropertyNameNodeKind classifyPropertyName(std::string_view name, bool stringNamed, bool isMethod) {
-  if (isMethod && name == "new") {
-    return PropertyNameNodeKind::StringLiteral;
-  }
-  if (scanner::isIdentifierText(name, core::LanguageVariant::Standard)) {
-    return PropertyNameNodeKind::Identifier;
-  }
-  if (!stringNamed && jsnum::isNumericLiteralName(name) && jsnum::fromString(name).value >= 0.0) {
-    return PropertyNameNodeKind::NumericLiteral;
-  }
-  return PropertyNameNodeKind::StringLiteral;
-}
 
 bool isStringNamedDecl(ast::Node* d) {
   ast::Node* name = ast::getNameOfDeclaration(d);
@@ -2141,6 +2123,98 @@ std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* 
     return name;
   }
   return std::string(symbol->name());
+}
+
+namespace {
+
+// Go's printer, for the names symbolToStringEx builds: entity names and the property and element accesses of
+// symbolToExpression, written on one line. Returns false for a node kind it does not write.
+bool writeSymbolName(ast::Node* node, bool neverAsciiEscape, std::string& out) {
+  switch (node->kind) {
+    case ast::Kind::Identifier:
+    case ast::Kind::PrivateIdentifier:
+      out.append(node->text());
+      return true;
+    case ast::Kind::QualifiedName:
+      if (!writeSymbolName(node->asQualifiedName()->left, neverAsciiEscape, out)) {
+        return false;
+      }
+      out.push_back('.');
+      return writeSymbolName(node->asQualifiedName()->right, neverAsciiEscape, out);
+    case ast::Kind::PropertyAccessExpression:
+      if (!writeSymbolName(node->expression(), neverAsciiEscape, out)) {
+        return false;
+      }
+      out.append(node->questionDotToken() != nullptr ? "?." : ".");
+      return writeSymbolName(node->name(), neverAsciiEscape, out);
+    case ast::Kind::ElementAccessExpression:
+      if (!writeSymbolName(node->expression(), neverAsciiEscape, out)) {
+        return false;
+      }
+      out.append(node->questionDotToken() != nullptr ? "?.[" : "[");
+      if (!writeSymbolName(node->asElementAccessExpression()->argumentExpression, neverAsciiEscape, out)) {
+        return false;
+      }
+      out.push_back(']');
+      return true;
+    case ast::Kind::ComputedPropertyName:
+      out.push_back('[');
+      if (!writeSymbolName(node->expression(), neverAsciiEscape, out)) {
+        return false;
+      }
+      out.push_back(']');
+      return true;
+    case ast::Kind::StringLiteral: {
+      char quote = core::hasFlag(node->asStringLiteral()->tokenFlags, ast::TokenFlags::SingleQuote) ? '\'' : '"';
+      out.push_back(quote);
+      escapeQuotedString(node->text(), quote, out, neverAsciiEscape);
+      out.push_back(quote);
+      return true;
+    }
+    case ast::Kind::NumericLiteral:
+      out.append(node->text());
+      return true;
+    default:
+      return false;
+  }
+}
+
+}  // namespace
+
+std::string Checker::symbolToStringEx(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
+                                      SymbolFormatFlags flags) {
+  nodebuilder::Flags nodeFlags = nodebuilder::Flags::IgnoreErrors;
+  nodebuilder::InternalFlags internalNodeFlags = nodebuilder::InternalFlags::None;
+  if (core::hasFlag(flags, SymbolFormatFlags::UseOnlyExternalAliasing)) {
+    nodeFlags |= nodebuilder::Flags::UseOnlyExternalAliasing;
+  }
+  if (core::hasFlag(flags, SymbolFormatFlags::WriteTypeParametersOrArguments)) {
+    // The builder writes type arguments on identifiers through the emit context, which this printer does not read.
+    recordNotPorted("symbolToStringEx:typeArguments");
+    nodeFlags |= nodebuilder::Flags::WriteTypeParametersInQualifiedName;
+  }
+  if (core::hasFlag(flags, SymbolFormatFlags::UseAliasDefinedOutsideCurrentScope)) {
+    nodeFlags |= nodebuilder::Flags::UseAliasDefinedOutsideCurrentScope;
+  }
+  if (core::hasFlag(flags, SymbolFormatFlags::DoNotIncludeSymbolChain)) {
+    internalNodeFlags |= nodebuilder::InternalFlags::DoNotIncludeSymbolChain;
+  }
+  if (core::hasFlag(flags, SymbolFormatFlags::WriteComputedProps)) {
+    internalNodeFlags |= nodebuilder::InternalFlags::WriteComputedProps;
+  }
+  NodeBuilder& nodeBuilder = getNodeBuilder();
+  // add neverAsciiEscape for GH#39027
+  bool neverAsciiEscape = enclosingDeclaration != nullptr && enclosingDeclaration->kind == ast::Kind::SourceFile;
+  ast::Node* entity =
+      core::hasFlag(flags, SymbolFormatFlags::AllowAnyNodeKind)
+          ? nodeBuilder.symbolToNode(symbol, meaning, enclosingDeclaration, nodeFlags, internalNodeFlags, nullptr)
+          : nodeBuilder.symbolToEntityName(symbol, meaning, enclosingDeclaration, nodeFlags, internalNodeFlags,
+                                           nullptr);
+  std::string result;
+  if (entity != nullptr && !writeSymbolName(entity, neverAsciiEscape, result)) {
+    recordNotPorted("symbolToStringEx:nodeKind");
+  }
+  return result;
 }
 
 Checker::ModuleSpecifierResult Checker::getSpecifierForModuleSymbol(ast::Symbol* symbol,

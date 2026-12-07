@@ -272,6 +272,12 @@ bool DeclarationTransformer::trackSymbol(ast::Symbol* symbol, ast::Node* enclosi
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeParameter)) {
     return false;
   }
+  // When watching for a class expression symbol, record its usage without reporting accessibility errors — the
+  // caller will handle visibility by wrapping the class in a namespace.
+  if (watchedClassSymbol_ != nullptr && symbol == watchedClassSymbol_) {
+    classSymbolTracked_ = true;
+    return false;
+  }
   return handleSymbolAccessibilityError(
       resolver_->isSymbolAccessible(symbol, enclosingDeclaration, meaning, true /*shouldComputeAliasToMarkVisible*/));
 }
@@ -680,6 +686,17 @@ void DeclarationTransformer::transformCommonJSExport(ast::Node* input, ast::Node
     if (ast::Node* rhs = unwrapParenthesizedExpression(input->asBinaryExpression()->right);
         ast::isClassExpression(rhs)) {
       // Emitted as a class declaration instead of a typed variable.
+      ast::Node* classExprName = rhs->name();
+      if (classExprName != nullptr && !classExprName->text().empty()) {
+        // Watch for the class expression's own symbol during member type serialization: Go wraps a class that
+        // references itself in a namespace rather than reporting it.
+        watchedClassSymbol_ = ast::nodeSymbol(rhs);
+        classSymbolTracked_ = false;
+        transformClassExpressionToDeclaration(rhs);
+        watchedClassSymbol_ = nullptr;
+        classSymbolTracked_ = false;
+        return;
+      }
       transformClassExpressionToDeclaration(rhs);
       return;
     }
@@ -1138,7 +1155,7 @@ void DeclarationTransformer::ensureType(ast::Node* node, bool ignorePrivate) {
   if (!ast::isExportAssignment(node) && !ast::isBindingElement(node) && node->type() != nullptr &&
       (!ast::isParameterDeclaration(node) ||
        !resolver_->requiresAddingImplicitUndefined(node, nullptr, enclosingDeclaration_))) {
-    if (currentSourceFile_->isJS()) {
+    if (ast::isSourceFileJS(currentSourceFile_)) {
       // JS types have a heap of constructs we can't directly emit into .d.ts files; the node builder contains logic
       // to remap those where possible, so we invoke it here
       nodebuilder::Flags jsFlags = kDeclarationEmitNodeBuilderFlags;

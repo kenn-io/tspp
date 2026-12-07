@@ -47,6 +47,9 @@ class ModuleSpecifierGenerationHost;
 
 namespace tspp::checker {
 
+class EmitContext;
+class NodeBuilder;
+
 // Port of checker.Program interface in checker.go.
 class CheckerHost {
  public:
@@ -2506,8 +2509,6 @@ class Checker {
                                                               ast::SymbolFlags meaning,
                                                               bool shouldComputeAliasesToMakeVisible,
                                                               bool allowModules);
-  std::string symbolToStringForAccessibility(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
-                                             ast::SymbolFlags meaning);
 
   // emitsupport.cpp
   bool isDeclarationVisible(ast::Node* node);
@@ -2521,6 +2522,9 @@ class Checker {
   bool declaredParameterTypeContainsUndefined(ast::Node* parameter);
   bool isOptionalUninitializedParameterProperty(ast::Node* parameter);
   bool isRequiredInitializedParameter(ast::Node* parameter, ast::Node* enclosingDeclaration);
+
+  // nodebuilder.cpp
+  NodeBuilder& getNodeBuilder();
 
   // emitresolver.cpp
   pseudochecker::PseudoChecker& pseudoChecker();
@@ -2762,6 +2766,8 @@ class Checker {
   // printer.cpp
   std::string typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags);
   std::string symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* enclosingDeclaration);
+  std::string symbolToStringEx(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
+                               SymbolFormatFlags flags);
   std::string getNameOfSymbolFromNameType(ast::Symbol* symbol);
   std::string valueToString(const evaluator::Value& value);
   std::vector<ast::Symbol*> getExpandedParameters(Signature* sig);
@@ -3061,6 +3067,9 @@ class Checker {
   // The declaration builder's pseudochecker, made on first use.
   std::unique_ptr<pseudochecker::PseudoChecker> pseudoChecker_;
   std::unique_ptr<ast::NodeFactory> nodeBuilderFactory_;
+  // Go getNodeBuilder: the builder that names symbols and types in diagnostics.
+  std::unique_ptr<EmitContext> printerEmitContext_;
+  std::unique_ptr<NodeBuilder> printerNodeBuilder_;
   // hasComputedElementAccessAssignment, per object literal.
   ankerl::unordered_dense::map<ast::Node*, bool> computedElementAccessAssignments_;
   ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;

@@ -236,8 +236,8 @@ ast::Node* EmitResolver::createReturnTypeOfSignatureDeclaration(ast::Node* signa
                                                                 nodebuilder::Flags flags,
                                                                 nodebuilder::InternalFlags internalFlags,
                                                                 nodebuilder::SymbolTracker* tracker) {
-  return nodeBuilder().serializeReturnTypeForSignature(signatureDeclaration, enclosingDeclaration, flags,
-                                                       internalFlags, tracker);
+  return nodeBuilder().serializeReturnTypeForSignature(signatureDeclaration, enclosingDeclaration, flags, internalFlags,
+                                                       tracker);
 }
 
 std::vector<ast::Node*> EmitResolver::createTypeParametersOfSignatureDeclaration(
@@ -384,17 +384,16 @@ std::vector<ast::Node*> EmitResolver::createLateBoundIndexSignatures(ast::Node* 
             }
             ast::Node* decl = f.newPropertyDeclaration(
                 mods.empty() ? nullptr : f.newModifierList(mods), comp->name(), comp->questionToken(),
-                requestNodeBuilder.typeToTypeNode(c.getTypeOfSymbol(ast::nodeSymbol(comp)), enclosingDeclaration,
-                                                  flags, internalFlags, tracker),
+                requestNodeBuilder.typeToTypeNode(c.getTypeOfSymbol(ast::nodeSymbol(comp)), enclosingDeclaration, flags,
+                                                  internalFlags, tracker),
                 nullptr);
             result.push_back(decl);
           }
           continue;
         }
       }
-      ast::Node* node =
-          requestNodeBuilder.indexInfoToIndexSignatureDeclaration(info, enclosingDeclaration, flags, internalFlags,
-                                                                  tracker);
+      ast::Node* node = requestNodeBuilder.indexInfoToIndexSignatureDeclaration(info, enclosingDeclaration, flags,
+                                                                                internalFlags, tracker);
       if (node != nullptr && isStatic) {
         std::vector<ast::Node*> modNodes{f.newModifier(ast::Kind::StaticKeyword)};
         if (ast::ModifierList* existing = node->modifiers(); existing != nullptr) {

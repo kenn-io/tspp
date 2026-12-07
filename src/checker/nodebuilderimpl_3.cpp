@@ -306,7 +306,7 @@ ast::NodeList* NodeBuilderImpl::createTypeNodesFromResolvedType(Type* resolvedTy
       typeElements.push_back(element);
     }
   }
-  std::span<ast::Symbol* const> properties = resolved->properties;
+  std::span<ast::Symbol* const> properties = ch->structuredGetProperties(resolved);
   if (properties.empty()) {
     return f->newNodeList(typeElements);
   }
@@ -347,7 +347,7 @@ ast::Node* NodeBuilderImpl::createTypeNodeFromObjectType(Type* t) {
   StructuredType* resolved = ch->resolveStructuredTypeMembers(t);
   std::span<Signature* const> callSigs = resolved->callSignatures();
   std::span<Signature* const> ctorSigs = resolved->constructSignatures();
-  if (resolved->properties.empty() && resolved->getIndexInfos().empty()) {
+  if (ch->structuredGetProperties(resolved).empty() && resolved->getIndexInfos().empty()) {
     if (callSigs.empty() && ctorSigs.empty()) {
       ctx->approximateLength += 2;
       return f->newTypeLiteralNode(f->newNodeList({}));
@@ -371,11 +371,12 @@ ast::Node* NodeBuilderImpl::createTypeNodeFromObjectType(Type* t) {
       types.push_back(ch->getOrCreateTypeFromSignature(s));
     }
     // The type elements other than abstract constructors.
-    size_t propertyCount = resolved->properties.size();
+    size_t propertyCount = ch->structuredGetProperties(resolved).size();
     if (core::hasFlag(ctx->flags, nodebuilder::Flags::WriteClassExpressionAsTypeLiteral)) {
-      propertyCount = static_cast<size_t>(std::ranges::count_if(resolved->properties, [](ast::Symbol* p) {
-        return !core::hasFlag(p->flags(), ast::SymbolFlags::Prototype);
-      }));
+      propertyCount =
+          static_cast<size_t>(std::ranges::count_if(ch->structuredGetProperties(resolved), [](ast::Symbol* p) {
+            return !core::hasFlag(p->flags(), ast::SymbolFlags::Prototype);
+          }));
     }
     size_t typeElementCount = callSigs.size() + (ctorSigs.size() - abstractSignatures.size()) +
                               resolved->getIndexInfos().size() + propertyCount;

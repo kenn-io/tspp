@@ -330,9 +330,15 @@ class NodeBuilder {
                                          nodebuilder::SymbolTracker* tracker);
   ast::Node* serializeTypeForExpression(ast::Node* expr, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
                                         nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
+  ast::Node* symbolToEntityName(ast::Symbol* symbol, ast::SymbolFlags meaning, ast::Node* enclosingDeclaration,
+                                nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
+                                nodebuilder::SymbolTracker* tracker);
   ast::Node* symbolToExpression(ast::Symbol* symbol, ast::SymbolFlags meaning, ast::Node* enclosingDeclaration,
                                 nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
                                 nodebuilder::SymbolTracker* tracker);
+  ast::Node* symbolToNode(ast::Symbol* symbol, ast::SymbolFlags meaning, ast::Node* enclosingDeclaration,
+                          nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
+                          nodebuilder::SymbolTracker* tracker);
   std::vector<ast::Node*> symbolToTypeParameterDeclarations(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
                                                             nodebuilder::Flags flags,
                                                             nodebuilder::InternalFlags internalFlags,

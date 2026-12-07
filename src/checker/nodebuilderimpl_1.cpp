@@ -307,7 +307,7 @@ Type* NodeBuilderImpl::getResolvedTypeWithoutAbstractConstructSignatures(Type* t
     return t;
   }
   Type* typeCopy =
-      ch->newAnonymousType(t->symbol, structured->members, structured->callSignatures(),
+      ch->newAnonymousType(t->symbol, ch->structuredGetMembers(structured), structured->callSignatures(),
                            ch->arena_.copyArray<Signature*>(constructSignatures), structured->getIndexInfos());
   ch->ensureStructuredExtra(structured)->objectTypeWithoutAbstractConstructSignatures = typeCopy;
   ch->ensureStructuredExtra(typeCopy->asStructuredType())->objectTypeWithoutAbstractConstructSignatures = typeCopy;
