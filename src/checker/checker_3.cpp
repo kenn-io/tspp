@@ -147,6 +147,16 @@ bool isShorthandAmbientModuleSymbol(ast::Symbol* symbol) {
          ast::isStringLiteral(decl->asModuleDeclaration()->name());
 }
 
+void setValueSymbolWriteType(core::Arena& arena, ValueSymbolLinks* links, Type* t) {
+  if (links->extra == nullptr) {
+    if (t == nullptr) {
+      return;
+    }
+    links->extra = arena.make<ValueSymbolExtra>();
+  }
+  links->extra->writeType = t;
+}
+
 void setValueSymbolNameType(core::Arena& arena, ValueSymbolLinks* links, Type* t) {
   if (t == nullptr && links->extra == nullptr) {
     return;
@@ -2640,6 +2650,111 @@ Type* Checker::getTypeOfEnumMember(ast::Symbol* symbol) {
   return links->resolvedType;
 }
 
+Type* Checker::getTypeOfAccessors(ast::Symbol* symbol) {
+  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+  if (links->resolvedType == nullptr) {
+    if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
+      return errorType_;
+    }
+    ast::Node* getter = ast::getDeclarationOfKind(symbol, ast::Kind::GetAccessor);
+    ast::Node* setter = ast::getDeclarationOfKind(symbol, ast::Kind::SetAccessor);
+    ast::Node* accessor = nullptr;
+    for (ast::Node* d : symbol->declarations()) {
+      if (ast::isAutoAccessorPropertyDeclaration(d)) {
+        accessor = d;
+        break;
+      }
+    }
+    // We try to resolve a getter type annotation, a setter type annotation, or a getter function
+    // body return type inference, in that order.
+    Type* t = getAnnotatedAccessorType(getter);
+    if (t == nullptr) {
+      t = getAnnotatedAccessorType(setter);
+    }
+    if (t == nullptr) {
+      t = getAnnotatedAccessorType(accessor);
+    }
+    if (t == nullptr && getter != nullptr) {
+      if (getter->body() != nullptr) {
+        t = getReturnTypeFromBody(getter, CheckMode::Normal);
+      }
+    }
+    if (t == nullptr && accessor != nullptr) {
+      t = getWidenedTypeForVariableLikeDeclaration(accessor, true /*reportErrors*/);
+    }
+    if (t == nullptr) {
+      if (setter != nullptr && !isPrivateWithinAmbient(setter)) {
+        errorOrSuggestion(
+            noImplicitAny_, setter,
+            diagnostics::Property_0_implicitly_has_type_any_because_its_set_accessor_lacks_a_parameter_type_annotation,
+            {symbolToString(symbol)});
+      } else if (getter != nullptr && !isPrivateWithinAmbient(getter)) {
+        errorOrSuggestion(
+            noImplicitAny_, getter,
+            diagnostics::Property_0_implicitly_has_type_any_because_its_get_accessor_lacks_a_return_type_annotation,
+            {symbolToString(symbol)});
+      } else if (accessor != nullptr && !isPrivateWithinAmbient(accessor)) {
+        errorOrSuggestion(noImplicitAny_, accessor, diagnostics::Member_0_implicitly_has_an_1_type,
+                          {symbolToString(symbol), "any"});
+      }
+      t = anyType_;
+    }
+    if (!popTypeResolution()) {
+      if (getAnnotatedAccessorTypeNode(getter) != nullptr) {
+        error(getter, diagnostics::X_0_is_referenced_directly_or_indirectly_in_its_own_type_annotation,
+              {symbolToString(symbol)});
+      } else if (getAnnotatedAccessorTypeNode(setter) != nullptr) {
+        error(setter, diagnostics::X_0_is_referenced_directly_or_indirectly_in_its_own_type_annotation,
+              {symbolToString(symbol)});
+      } else if (getAnnotatedAccessorTypeNode(accessor) != nullptr) {
+        // Go reports this on the setter, which is nil here.
+        error(setter, diagnostics::X_0_is_referenced_directly_or_indirectly_in_its_own_type_annotation,
+              {symbolToString(symbol)});
+      } else if (getter != nullptr && noImplicitAny_) {
+        error(
+            getter,
+            diagnostics::
+                X_0_implicitly_has_return_type_any_because_it_does_not_have_a_return_type_annotation_and_is_referenced_directly_or_indirectly_in_one_of_its_return_expressions,
+            {symbolToString(symbol)});
+      }
+      t = anyType_;
+    }
+    if (links->resolvedType == nullptr) {
+      links->resolvedType = t;
+    }
+  }
+  return links->resolvedType;
+}
+
+Type* Checker::getWriteTypeOfAccessors(ast::Symbol* symbol) {
+  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+  if (links->getWriteType() == nullptr) {
+    if (!pushTypeResolution(symbol, TypeSystemPropertyName::WriteType)) {
+      return errorType_;
+    }
+    ast::Node* setter = ast::getDeclarationOfKind(symbol, ast::Kind::SetAccessor);
+    if (setter == nullptr) {
+      ast::Node* propDeclaration = ast::getDeclarationOfKind(symbol, ast::Kind::PropertyDeclaration);
+      if (propDeclaration != nullptr && ast::isAutoAccessorPropertyDeclaration(propDeclaration)) {
+        setter = propDeclaration;
+      }
+    }
+    Type* writeType = getAnnotatedAccessorType(setter);
+    if (!popTypeResolution()) {
+      if (getAnnotatedAccessorTypeNode(setter) != nullptr) {
+        error(setter, diagnostics::X_0_is_referenced_directly_or_indirectly_in_its_own_type_annotation,
+              {symbolToString(symbol)});
+      }
+      writeType = anyType_;
+    }
+    // Absent an explicit setter type annotation we use the read type of the accessor.
+    if (links->getWriteType() == nullptr) {
+      setValueSymbolWriteType(arena_, links, writeType != nullptr ? writeType : getTypeOfAccessors(symbol));
+    }
+  }
+  return links->getWriteType();
+}
+
 Type* Checker::getTypeOfAlias(ast::Symbol* symbol) {
   ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
   if (links->resolvedType == nullptr) {
@@ -2693,8 +2808,7 @@ Type* Checker::getTypeOfSymbol(ast::Symbol* symbol) {
     return errorType_;
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Accessor)) {
-    recordNotPorted("getTypeOfAccessors");
-    return errorType_;
+    return getTypeOfAccessors(symbol);
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Variable | ast::SymbolFlags::Property)) {
     return getTypeOfVariableOrParameterOrProperty(symbol);
@@ -2736,8 +2850,7 @@ Type* Checker::getWriteTypeOfSymbol(ast::Symbol* symbol) {
     return removeMissingType(getTypeOfSymbol(symbol), core::hasFlag(symbol->flags(), ast::SymbolFlags::Optional));
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Accessor)) {
-    recordNotPorted("getWriteTypeOfAccessors");
-    return errorType_;
+    return getWriteTypeOfAccessors(symbol);
   }
   return getTypeOfSymbol(symbol);
 }
@@ -3016,20 +3129,31 @@ Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool in
       return nullptr;
     }
     ast::Node* fn = declaration->parent;
-    if (ast::isSetAccessorDeclaration(fn)) {
-      recordNotPorted("getTypeForParameterDeclaration:setAccessor");
-      return errorType_;
+    if (ast::isSetAccessorDeclaration(fn) && hasBindableName(fn)) {
+      ast::Node* getter =
+          ast::getDeclarationOfKind(getSymbolOfDeclaration(declaration->parent), ast::Kind::GetAccessor);
+      if (getter != nullptr) {
+        Signature* getterSignature = getSignatureFromDeclaration(getter);
+        ast::Node* thisParameter = getAccessorThisParameter(fn);
+        if (thisParameter != nullptr && declaration == thisParameter) {
+          // Use the type from the *getter*
+          TSPP_ASSERT(thisParameter->type() == nullptr, "this parameter of a set accessor has a type annotation");
+          return getTypeOfSymbol(getterSignature->thisParameter());
+        }
+        return getReturnTypeOfSignature(getterSignature);
+      }
     }
     if (ast::isInJSFile(fn) && fn->functionLikeData() != nullptr && fn->functionLikeData()->fullSignature != nullptr) {
       recordNotPorted("getParameterTypeOfFullSignature");
       return errorType_;
     }
+    // Use contextual parameter type if one is available
     Type* t = nullptr;
     if (paramSym->name() == ast::internalSymbolNameThis) {
-      recordNotPorted("getContextualThisParameterType");
-      return errorType_;
+      t = getContextualThisParameterType(fn);
+    } else {
+      t = getContextuallyTypedParameterType(declaration);
     }
-    t = getContextuallyTypedParameterType(declaration);
     if (t != nullptr) {
       return addOptionalityEx(t, false /*isProperty*/, isOptional);
     }
@@ -3987,6 +4111,24 @@ IndexInfo* Checker::getApplicableIndexInfoForName(Type* t, std::string_view name
   return findApplicableIndexInfo(indexInfos, getStringLiteralType(name));
 }
 
+Type* Checker::getTypeOfNode(ast::Node* node) {
+  if (ast::isSourceFile(node) && !ast::isExternalOrCommonJSModule(node->asSourceFile())) {
+    return errorType_;
+  }
+  if (core::hasFlag(node->flags, ast::NodeFlags::InWithStatement)) {
+    // We cannot answer semantic questions within a with block, do not proceed any further
+    return errorType_;
+  }
+  // A class declaration is not a heritage clause element, a type node, or an expression, so Go reaches its
+  // isTypeDeclaration branch; the other node kinds are not ported.
+  if (ast::isClassDeclaration(node)) {
+    // In this case, we call getSymbolOfDeclaration instead of getSymbolAtLocation because it is a declaration
+    return getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node));
+  }
+  recordNotPorted("getTypeOfNode");
+  return errorType_;
+}
+
 Type* Checker::getThisTypeOfObjectLiteralFromContextualType(ast::Node* containingLiteral, Type* contextualType) {
   ast::Node* literal = containingLiteral;
   Type* t = contextualType;
@@ -4716,8 +4858,14 @@ Signature* Checker::getSignatureFromDeclaration(ast::Node* declaration) {
       minArgumentCount = static_cast<int32_t>(parameters.size());
     }
   }
-  if (ast::isGetAccessorDeclaration(declaration) || ast::isSetAccessorDeclaration(declaration)) {
-    recordNotPorted("getSignatureFromDeclaration:accessor");
+  // If only one accessor includes a this-type annotation, the other behaves as if it had the same type annotation
+  if ((ast::isGetAccessorDeclaration(declaration) || ast::isSetAccessorDeclaration(declaration)) &&
+      hasBindableName(declaration) && thisParameter == nullptr) {
+    ast::Kind otherKind = ast::isGetAccessorDeclaration(declaration) ? ast::Kind::SetAccessor : ast::Kind::GetAccessor;
+    ast::Node* other = ast::getDeclarationOfKind(getSymbolOfDeclaration(declaration), otherKind);
+    if (other != nullptr) {
+      thisParameter = getAnnotatedAccessorThisParameter(other);
+    }
   }
   std::vector<Type*> typeParameters;
   if (ast::isConstructorDeclaration(declaration)) {
@@ -4756,6 +4904,21 @@ std::vector<Type*> Checker::getTypeParametersFromDeclaration(ast::Node* declarat
     }
   }
   return result;
+}
+
+ast::Symbol* Checker::getAnnotatedAccessorThisParameter(ast::Node* accessor) {
+  ast::Node* parameter = getAccessorThisParameter(accessor);
+  if (parameter != nullptr) {
+    return parameter->declarationData()->symbol;
+  }
+  return nullptr;
+}
+
+ast::Node* Checker::getAccessorThisParameter(ast::Node* accessor) {
+  if (accessor->parameters().size() == (ast::isGetAccessorDeclaration(accessor) ? 1U : 2U)) {
+    return ast::getThisParameter(accessor);
+  }
+  return nullptr;
 }
 
 bool Checker::hasBindableName(ast::Node* node) {
@@ -4839,9 +5002,9 @@ Type* Checker::getReturnTypeFromAnnotation(ast::Node* declaration) {
   if (returnType != nullptr) {
     return getTypeFromTypeNode(returnType);
   }
-  if (ast::isGetAccessorDeclaration(declaration)) {
-    recordNotPorted("getReturnTypeFromAnnotation:getAccessor");
-    return nullptr;
+  if (ast::isGetAccessorDeclaration(declaration) && hasBindableName(declaration)) {
+    return getAnnotatedAccessorType(
+        ast::getDeclarationOfKind(getSymbolOfDeclaration(declaration), ast::Kind::SetAccessor));
   }
   if (ast::isInJSFile(declaration) && declaration->functionLikeData() != nullptr &&
       declaration->functionLikeData()->fullSignature != nullptr) {
@@ -4856,6 +5019,37 @@ Signature* Checker::getSignatureOfFullSignatureType(ast::Node* node) {
        ast::isFunctionExpressionOrArrowFunction(node)) &&
       node->functionLikeData()->fullSignature != nullptr) {
     recordNotPorted("getSignatureOfFullSignatureType");
+  }
+  return nullptr;
+}
+
+Type* Checker::getAnnotatedAccessorType(ast::Node* accessor) {
+  ast::Node* node = getAnnotatedAccessorTypeNode(accessor);
+  if (node != nullptr) {
+    return getTypeFromTypeNode(node);
+  }
+  return nullptr;
+}
+
+ast::Node* Checker::getAnnotatedAccessorTypeNode(ast::Node* accessor) {
+  if (accessor != nullptr) {
+    switch (accessor->kind) {
+      case ast::Kind::GetAccessor:
+      case ast::Kind::PropertyDeclaration:
+        return accessor->type();
+      case ast::Kind::SetAccessor:
+        return getEffectiveSetAccessorTypeAnnotationNode(accessor);
+      default:
+        break;
+    }
+  }
+  return nullptr;
+}
+
+ast::Node* getEffectiveSetAccessorTypeAnnotationNode(ast::Node* node) {
+  ast::Node* param = getSetAccessorValueParameter(node);
+  if (param != nullptr) {
+    return param->type();
   }
   return nullptr;
 }

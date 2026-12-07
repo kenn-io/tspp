@@ -32,7 +32,7 @@ enum class DeclarationSpaces : uint8_t {
 TSPP_BITMASK(DeclarationSpaces)
 
 ast::ModifierFlags getSelectedModifierFlags(ast::Node* node, ast::ModifierFlags flags) {
-  return ast::getCombinedModifierFlags(node) & flags;
+  return node->modifierFlags() & flags;
 }
 
 bool hasContextSensitiveParameters(ast::Node* node) {
@@ -50,10 +50,6 @@ bool hasContextSensitiveParameters(ast::Node* node) {
     }
   }
   return false;
-}
-
-bool isSuperCall(ast::Node* node) {
-  return ast::isCallExpression(node) && node->expression()->kind == ast::Kind::SuperKeyword;
 }
 
 bool isSpreadArgument(const ast::Node* arg) { return arg->kind == ast::Kind::SpreadElement; }
@@ -746,8 +742,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::ThisKeyword:
       return checkThisExpression(node);
     case ast::Kind::SuperKeyword:
-      recordNotPorted("checkSuperExpression");
-      return errorType_;
+      return checkSuperExpression(node);
     case ast::Kind::ArrayLiteralExpression:
       recordNotPorted("checkArrayLiteral");
       return anyArrayType_;
@@ -809,6 +804,149 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
       recordNotPorted("checkExpressionWorker");
       return errorType_;
   }
+}
+
+Type* Checker::checkSuperExpression(ast::Node* node) {
+  bool isCallExpression = ast::isCallExpression(node->parent) && node->parent->expression() == node;
+  ast::Node* immediateContainer = getSuperContainer(node, true /*stopOnFunctions*/);
+  ast::Node* container = immediateContainer;
+  // adjust the container reference in case if super is used inside arrow functions with arbitrarily deep nesting
+  if (!isCallExpression) {
+    while (container != nullptr && ast::isArrowFunction(container)) {
+      container = getSuperContainer(container, true /*stopOnFunctions*/);
+    }
+  }
+  auto isLegalUsageOfSuperExpression = [&]() -> bool {
+    if (isCallExpression) {
+      // TS 1.0 SPEC (April 2014): 4.8.1
+      // Super calls are only permitted in constructors of derived classes
+      return ast::isConstructorDeclaration(container);
+    }
+    // TS 1.0 SPEC (April 2014)
+    // 'super' property access is allowed
+    // - In a constructor, instance member function, instance member accessor, or instance member variable
+    //   initializer where this references a derived class instance
+    // - In a static member function or static member accessor
+
+    // topmost container must be something that is directly nested in the class declaration\object literal
+    // expression
+    if (ast::isClassLike(container->parent) || ast::isObjectLiteralExpression(container->parent)) {
+      switch (container->kind) {
+        case ast::Kind::MethodDeclaration:
+        case ast::Kind::MethodSignature:
+        case ast::Kind::GetAccessor:
+        case ast::Kind::SetAccessor:
+        case ast::Kind::PropertyDeclaration:
+          return true;
+        case ast::Kind::ClassStaticBlockDeclaration:
+          return ast::isStatic(container);
+        case ast::Kind::PropertySignature:
+        case ast::Kind::Constructor:
+          return !ast::isStatic(container);
+        default:
+          return false;
+      }
+    }
+    return false;
+  };
+  if (container == nullptr || !isLegalUsageOfSuperExpression()) {
+    // issue more specific error if super is used in computed property name
+    // class A { foo() { return "1" }}
+    // class B {
+    //     [super.foo()]() {}
+    // }
+    ast::Node* current = ast::findAncestorOrQuit(node, [&](ast::Node* n) {
+      if (n == container) {
+        return ast::FindAncestorResult::Quit;
+      }
+      if (ast::isComputedPropertyName(n)) {
+        return ast::FindAncestorResult::True;
+      }
+      return ast::FindAncestorResult::False;
+    });
+    if (current != nullptr && ast::isComputedPropertyName(current)) {
+      error(node, diagnostics::X_super_cannot_be_referenced_in_a_computed_property_name);
+    } else if (isCallExpression) {
+      error(node,
+            diagnostics::Super_calls_are_not_permitted_outside_constructors_or_in_nested_functions_inside_constructors);
+    } else if (container == nullptr || container->parent == nullptr ||
+               !(ast::isClassLike(container->parent) || ast::isObjectLiteralExpression(container->parent))) {
+      error(node,
+            diagnostics::X_super_can_only_be_referenced_in_members_of_derived_classes_or_object_literal_expressions);
+    } else {
+      error(
+          node,
+          diagnostics::
+              X_super_property_access_is_permitted_only_in_a_constructor_member_function_or_member_accessor_of_a_derived_class);
+    }
+    return errorType_;
+  }
+  if (!isCallExpression && ast::isConstructorDeclaration(immediateContainer)) {
+    checkThisBeforeSuper(
+        node, container,
+        diagnostics::X_super_must_be_called_before_accessing_a_property_of_super_in_the_constructor_of_a_derived_class);
+  }
+  if (container->parent->kind == ast::Kind::ObjectLiteralExpression) {
+    // for object literal assume that type of 'super' is 'any'
+    return anyType_;
+  }
+  // at this point the only legal case for parent is ClassLikeDeclaration
+  ast::Node* classLikeDeclaration = container->parent;
+  if (ast::getClassExtendsHeritageElement(classLikeDeclaration) == nullptr) {
+    error(node, diagnostics::X_super_can_only_be_referenced_in_a_derived_class);
+    return errorType_;
+  }
+  if (classDeclarationExtendsNull(classLikeDeclaration)) {
+    if (isCallExpression) {
+      return errorType_;
+    }
+    return nullWideningType_;
+  }
+  Type* classType = getDeclaredTypeOfSymbol(getSymbolOfDeclaration(classLikeDeclaration));
+  Type* baseClassType = nullptr;
+  if (classType != nullptr) {
+    std::span<Type* const> baseTypes = getBaseTypes(classType);
+    if (!baseTypes.empty()) {
+      baseClassType = baseTypes[0];
+    }
+  }
+  if (baseClassType == nullptr) {
+    return errorType_;
+  }
+  if (ast::isConstructorDeclaration(container) && isInConstructorArgumentInitializer(node, container)) {
+    // issue custom error message for super property access in constructor arguments (to be aligned with old
+    // compiler)
+    error(node, diagnostics::X_super_cannot_be_referenced_in_constructor_arguments);
+    return errorType_;
+  }
+  if (ast::isStatic(container) || isCallExpression) {
+    if (!isCallExpression && languageVersion_ <= core::ScriptTarget::ES2021 &&
+        (ast::isPropertyDeclaration(container) || ast::isClassStaticBlockDeclaration(container))) {
+      // for `super.x` or `super[x]` in a static initializer, mark all enclosing
+      // block scope containers so that we can report potential collisions with
+      // `Reflect`.
+      for (ast::Node* current = ast::getEnclosingBlockScopeContainer(node->parent); current != nullptr;
+           current = ast::getEnclosingBlockScopeContainer(current)) {
+        if (!ast::isSourceFile(current) || ast::isExternalOrCommonJSModule(current->asSourceFile())) {
+          nodeLinks_.get(current)->flags |= NodeCheckFlags::ContainsSuperPropertyInStaticInitializer;
+        }
+      }
+    }
+    return getBaseConstructorTypeOfClass(classType);
+  }
+  return getTypeWithThisArgument(baseClassType, classType->asInterfaceType()->thisType, false);
+}
+
+bool Checker::isInConstructorArgumentInitializer(ast::Node* node, ast::Node* constructorDecl) {
+  return ast::findAncestorOrQuit(node, [&](ast::Node* n) {
+           if (ast::isFunctionLikeDeclaration(n)) {
+             return ast::FindAncestorResult::Quit;
+           }
+           if (ast::isParameterDeclaration(n) && n->parent == constructorDecl) {
+             return ast::FindAncestorResult::True;
+           }
+           return ast::FindAncestorResult::False;
+         }) != nullptr;
 }
 
 Type* Checker::checkTemplateExpression(ast::Node* node) {
@@ -1001,7 +1139,24 @@ Signature* Checker::resolveSignature(ast::Node* node, std::vector<Signature*>* c
 Signature* Checker::resolveCallExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
                                           CheckMode checkMode) {
   if (node->expression()->kind == ast::Kind::SuperKeyword) {
-    recordNotPorted("resolveCallExpression:super");
+    Type* superType = checkSuperExpression(node->expression());
+    if (isTypeAny(superType)) {
+      for (ast::Node* arg : node->arguments()) {
+        // Still visit arguments so they get marked for visibility, etc
+        checkExpression(arg);
+      }
+      return anySignature_;
+    }
+    if (!isErrorType(superType)) {
+      // In super call, the candidate signatures are the matching arity signatures of the base constructor function
+      // instantiated with the type arguments specified in the extends clause.
+      ast::Node* baseTypeNode = ast::getClassExtendsHeritageElement(ast::getContainingClass(node));
+      if (baseTypeNode != nullptr) {
+        std::vector<Signature*> baseConstructors =
+            getInstantiatedConstructorsForTypeArguments(superType, baseTypeNode->typeArguments(), baseTypeNode);
+        return resolveCall(node, baseConstructors, candidatesOutArray, checkMode, SignatureFlags::None, nullptr);
+      }
+    }
     return resolveUntypedCall(node);
   }
   if (ast::isImportCall(node)) {
@@ -1070,6 +1225,19 @@ Signature* Checker::resolveNewExpression(ast::Node* node, std::vector<Signature*
   }
   auto constructSignatures = getSignaturesOfType(expressionType, SignatureKind::Construct);
   if (!constructSignatures.empty()) {
+    if (auto accessibilityError = getConstructorAccessibilityError(node, constructSignatures,
+                                                                   ast::ModifierFlags::NonPublicAccessibilityModifier);
+        accessibilityError.has_value()) {
+      if (core::hasFlag(accessibilityError->kind, ast::ModifierFlags::Private)) {
+        error(node, diagnostics::Constructor_of_class_0_is_private_and_only_accessible_within_the_class_declaration,
+              {typeToString(accessibilityError->declaringClass)});
+      }
+      if (core::hasFlag(accessibilityError->kind, ast::ModifierFlags::Protected)) {
+        error(node, diagnostics::Constructor_of_class_0_is_protected_and_only_accessible_within_the_class_declaration,
+              {typeToString(accessibilityError->declaringClass)});
+      }
+      return resolveErrorCall(node);
+    }
     for (Signature* sig : constructSignatures) {
       if (core::hasFlag(sig->flags, SignatureFlags::Abstract)) {
         error(node, diagnostics::Cannot_create_an_instance_of_an_abstract_class);

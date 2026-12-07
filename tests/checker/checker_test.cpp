@@ -916,5 +916,74 @@ TEST(Checker, InstantiatesTypeAliasesDeclaredInsideMethods) {
   EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
 }
 
+TEST(Checker, ChecksConstructorsSuperAndAccessors) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class Base {\n"
+                               "  protected constructor(public x: number) {}\n"
+                               "  greet(): string { return \"hi\"; }\n"
+                               "  static make(): Base { return new Base(1); }\n"
+                               "}\n"
+                               "class Derived extends Base {\n"
+                               "  y = 1;\n"
+                               "  constructor() {\n"
+                               "    this.y = 2;\n"
+                               "    super(1);\n"
+                               "  }\n"
+                               "  greet(): string { return super.greet() + super.missing; }\n"
+                               "}\n"
+                               "class NoSuper extends Base {\n"
+                               "  constructor() {}\n"
+                               "}\n"
+                               "class Plain {\n"
+                               "  constructor() { super(); }\n"
+                               "  get value(): number { return 1; }\n"
+                               "  set value(v: number) {}\n"
+                               "  get noReturn(): string { }\n"
+                               "  private get a() { return 1; }\n"
+                               "  set a(v) {}\n"
+                               "  static {\n"
+                               "    const n = 1;\n"
+                               "  }\n"
+                               "}\n"
+                               "const b = new Base(1);\n"
+                               "const p = new Plain();\n"
+                               "const s: string = p.value;\n"
+                               "p.value = \"x\";\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:17009:'super' must be called before accessing 'this' in the constructor of a derived class.",
+          "/.src/a.ts:2339:Property 'missing' does not exist on type 'Base'.",
+          "/.src/a.ts:2377:Constructors for derived classes must contain a 'super' call.",
+          "/.src/a.ts:2335:'super' can only be referenced in a derived class.",
+          "/.src/a.ts:2378:A 'get' accessor must return a value.",
+          "/.src/a.ts:2355:A function whose declared type is neither 'undefined', 'void', nor 'any' must return a "
+          "value.",
+          "/.src/a.ts:2808:A get accessor must be at least as accessible as the setter",
+          "/.src/a.ts:2808:A get accessor must be at least as accessible as the setter",
+          "/.src/a.ts:2674:Constructor of class 'Base' is protected and only accessible within the class declaration.",
+          "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+      }));
+}
+
+TEST(Checker, ChecksThisInUnreachableConstructorParameterInitializer) {
+  // `this` in the unreachable right operand of a constructor parameter initializer is post-super for the
+  // before-super check, as in tsgo, which reports nothing here.
+  TestConfiguration cfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class A {}\n"
+                               "class B extends A { constructor(x = false && this) { super(); } }\n"
+                               "new B(false);\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
+}
+
 }  // namespace
 }  // namespace tspp::checker

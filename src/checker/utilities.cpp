@@ -898,6 +898,8 @@ bool isCallChain(const ast::Node* node) {
   return ast::isCallExpression(node) && core::hasFlag(node->flags, ast::NodeFlags::OptionalChain);
 }
 
+bool isSuperCall(ast::Node* n) { return ast::isCallExpression(n) && n->expression()->kind == ast::Kind::SuperKeyword; }
+
 ast::Node* getEnclosingContainer(ast::Node* node) {
   return ast::findAncestor(node->parent, [](ast::Node* n) {
     return core::hasFlag(binder::getContainerFlags(n), binder::ContainerFlags::IsContainer);
@@ -1280,6 +1282,50 @@ ast::Node* getContainingObjectLiteral(ast::Node* f) {
     return f->parent->parent;
   }
   return nullptr;
+}
+
+ast::Node* getSuperContainer(ast::Node* node, bool stopOnFunctions) {
+  for (;;) {
+    node = node->parent;
+    if (node == nullptr) {
+      return nullptr;
+    }
+    switch (node->kind) {
+      case ast::Kind::ComputedPropertyName:
+        node = node->parent;
+        break;
+      case ast::Kind::FunctionDeclaration:
+      case ast::Kind::FunctionExpression:
+      case ast::Kind::ArrowFunction:
+        if (!stopOnFunctions) {
+          continue;
+        }
+        return node;
+      case ast::Kind::PropertyDeclaration:
+      case ast::Kind::PropertySignature:
+      case ast::Kind::MethodDeclaration:
+      case ast::Kind::MethodSignature:
+      case ast::Kind::Constructor:
+      case ast::Kind::GetAccessor:
+      case ast::Kind::SetAccessor:
+      case ast::Kind::ClassStaticBlockDeclaration:
+        return node;
+      case ast::Kind::Decorator:
+        // Decorators are always applied outside of the body of a class or method.
+        if (ast::isParameterDeclaration(node->parent) && ast::isClassElement(node->parent->parent)) {
+          // If the decorator's parent is a Parameter, we resolve the this container from
+          // the grandparent class declaration.
+          node = node->parent->parent;
+        } else if (ast::isClassElement(node->parent)) {
+          // If the decorator's parent is a class element, we resolve the 'this' container
+          // from the parent class declaration.
+          node = node->parent;
+        }
+        break;
+      default:
+        break;
+    }
+  }
 }
 
 ast::Node* getDeclarationContainer(ast::Node* node) {
