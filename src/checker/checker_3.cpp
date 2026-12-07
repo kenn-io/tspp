@@ -355,6 +355,16 @@ void Checker::errorOrSuggestion(bool isError, ast::Node* location, const diagnos
   addErrorOrSuggestion(isError, newDiagnosticForNode(location, message, std::move(args)));
 }
 
+ast::DiagnosticPtr Checker::errorAndMaybeSuggestAwait(ast::Node* location, bool maybeMissingAwait,
+                                                      const diagnostics::Message& message,
+                                                      std::vector<std::string> args) {
+  ast::DiagnosticPtr diagnostic = error(location, message, std::move(args));
+  if (maybeMissingAwait) {
+    diagnostic->addRelatedInfo(newDiagnosticForNode(location, diagnostics::Did_you_forget_to_use_await));
+  }
+  return diagnostic;
+}
+
 void Checker::addErrorOrSuggestion(bool isError, ast::DiagnosticPtr diagnostic) {
   if (isError) {
     addDiagnostic(std::move(diagnostic));
@@ -3130,12 +3140,26 @@ Type* Checker::getWidenedTypeForVariableLikeDeclaration(ast::Node* declaration, 
       reportErrors);
 }
 
+Type* Checker::checkRightHandSideOfForOf(ast::Node* statement) {
+  IterationUse use =
+      statement->asForInOrOfStatement()->awaitModifier != nullptr ? IterationUse::ForAwaitOf : IterationUse::ForOf;
+  return checkIteratedTypeOrElementType(use, checkNonNullExpression(statement->expression()), undefinedType_,
+                                        statement->expression());
+}
+
 Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool includeOptionality, CheckMode checkMode) {
   if (ast::isVariableDeclaration(declaration)) {
     ast::Node* grandParent = declaration->parent->parent;
-    if (grandParent->kind == ast::Kind::ForInStatement || grandParent->kind == ast::Kind::ForOfStatement) {
-      recordNotPorted("getTypeForForInOrOfVariable");
+    if (grandParent->kind == ast::Kind::ForInStatement) {
+      recordNotPorted("getTypeForForInOrOfVariable:forIn");
       return errorType_;
+    }
+    if (grandParent->kind == ast::Kind::ForOfStatement) {
+      // checkRightHandSideOfForOf will return undefined if the for-of expression type was
+      // missing properties/signatures required to get its iteratedType (like
+      // [Symbol.iterator] or next). This may be because we accessed properties from anyType,
+      // or it may have led to an error inside getElementTypeOfIterable.
+      return checkRightHandSideOfForOf(grandParent);
     }
   } else if (ast::isBindingElement(declaration)) {
     recordNotPorted("getTypeForBindingElement");

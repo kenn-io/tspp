@@ -1431,6 +1431,61 @@ bool Checker::checkGrammarObjectLiteralExpression(ast::ObjectLiteralExpression* 
   return false;
 }
 
+bool Checker::checkGrammarForInOrForOfStatement(ast::ForInOrOfStatement* forInOrOfStatement) {
+  ast::Node* asNode = forInOrOfStatement;
+  if (checkGrammarStatementInAmbientContext(asNode)) {
+    return true;
+  }
+  if (asNode->kind == ast::Kind::ForOfStatement && forInOrOfStatement->awaitModifier != nullptr) {
+    if (!core::hasFlag(asNode->flags, ast::NodeFlags::AwaitContext)) {
+      recordNotPorted("checkGrammarForInOrForOfStatement:await");
+    }
+  }
+  if (ast::isForOfStatement(asNode) && !core::hasFlag(asNode->flags, ast::NodeFlags::AwaitContext) &&
+      ast::isIdentifier(forInOrOfStatement->initializer) && forInOrOfStatement->initializer->text() == "async") {
+    grammarErrorOnNode(forInOrOfStatement->initializer,
+                       diagnostics::The_left_hand_side_of_a_for_of_statement_may_not_be_async);
+    return false;
+  }
+  if (forInOrOfStatement->initializer->kind == ast::Kind::VariableDeclarationList) {
+    ast::VariableDeclarationList* variableList = forInOrOfStatement->initializer->asVariableDeclarationList();
+    if (!checkGrammarVariableDeclarationList(variableList)) {
+      std::span<ast::Node* const> declarations = variableList->declarations->nodes;
+      // declarations.length can be zero if there is an error in variable declaration in for-of or for-in
+      // See http://www.ecma-international.org/ecma-262/6.0/#sec-for-in-and-for-of-statements for details
+      // For example:
+      //      var let = 10;
+      //      for (let of [1,2,3]) {} // this is invalid ES6 syntax
+      //      for (let in [1,2,3]) {} // this is invalid ES6 syntax
+      // We will then want to skip on grammar checking on variableList declaration
+      if (declarations.empty()) {
+        return false;
+      }
+      bool isForIn = asNode->kind == ast::Kind::ForInStatement;
+      if (declarations.size() > 1) {
+        return grammarErrorOnFirstToken(
+            declarations[1], isForIn
+                                 ? diagnostics::Only_a_single_variable_declaration_is_allowed_in_a_for_in_statement
+                                 : diagnostics::Only_a_single_variable_declaration_is_allowed_in_a_for_of_statement);
+      }
+      ast::Node* firstVariableDeclaration = declarations[0];
+      if (firstVariableDeclaration->initializer() != nullptr) {
+        return grammarErrorOnNode(
+            firstVariableDeclaration->name(),
+            isForIn ? diagnostics::The_variable_declaration_of_a_for_in_statement_cannot_have_an_initializer
+                    : diagnostics::The_variable_declaration_of_a_for_of_statement_cannot_have_an_initializer);
+      }
+      if (firstVariableDeclaration->type() != nullptr) {
+        return grammarErrorOnNode(
+            firstVariableDeclaration,
+            isForIn ? diagnostics::The_left_hand_side_of_a_for_in_statement_cannot_use_a_type_annotation
+                    : diagnostics::The_left_hand_side_of_a_for_of_statement_cannot_use_a_type_annotation);
+      }
+    }
+  }
+  return false;
+}
+
 bool Checker::checkGrammarAccessor(ast::Node* accessor) {
   ast::Node* body = accessor->body();
   if (!core::hasFlag(accessor->flags, ast::NodeFlags::Ambient) && accessor->parent->kind != ast::Kind::TypeLiteral &&

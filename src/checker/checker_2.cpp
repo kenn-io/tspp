@@ -1132,12 +1132,31 @@ Type* Checker::checkArrayLiteral(ast::Node* node, CheckMode checkMode) {
         elementTypes[i] = spreadType;
         elementInfos[i] = TupleElementInfo{ElementFlags::Variadic, nullptr};
       } else if (inDestructuringPattern) {
-        recordNotPorted("getIteratedTypeOrElementType");
-        elementTypes[i] = unknownType_;
+        // Given the following situation:
+        //    var c: {};
+        //    [...c] = ["", 0];
+        //
+        // c is represented in the tree as a spread element in an array literal.
+        // But c really functions as a rest element, and its purpose is to provide
+        // a contextual type for the right hand side of the assignment. Therefore,
+        // instead of calling checkExpression on "...c", which will give an error
+        // if c is not iterable/array-like, we need to act as if we are trying to
+        // get the contextual element type from it. So we do something similar to
+        // getContextualTypeForElementExpression, which will crucially not error
+        // if there is no index type / iterated type.
+        Type* restElementType = getIndexTypeOfType(spreadType, numberType_);
+        if (restElementType == nullptr) {
+          restElementType = getIteratedTypeOrElementType(IterationUse::Destructuring, spreadType, undefinedType_,
+                                                         nullptr /*errorNode*/, false /*checkAssignability*/);
+          if (restElementType == nullptr) {
+            restElementType = unknownType_;
+          }
+        }
+        elementTypes[i] = restElementType;
         elementInfos[i] = TupleElementInfo{ElementFlags::Rest, nullptr};
       } else {
-        recordNotPorted("checkIteratedTypeOrElementType");
-        elementTypes[i] = anyType_;
+        elementTypes[i] =
+            checkIteratedTypeOrElementType(IterationUse::Spread, spreadType, undefinedType_, e->expression());
         elementInfos[i] = TupleElementInfo{ElementFlags::Rest, nullptr};
       }
     } else if (exactOptionalPropertyTypes_ && ast::isOmittedExpression(e)) {
