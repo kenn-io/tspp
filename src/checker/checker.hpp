@@ -292,6 +292,7 @@ ast::DiagnosticPtr newDiagnosticForNode(ast::Node* node, const diagnostics::Mess
                                         std::vector<std::string> args = {});
 ast::DiagnosticPtr newDiagnosticChainForNode(ast::DiagnosticPtr next, ast::Node* node,
                                              const diagnostics::Message& message, std::vector<std::string> args = {});
+bool isLocalTypeAlias(ast::Symbol* symbol);
 bool isTypeAlias(const ast::Node* node);
 bool isReservedMemberName(std::string_view name);
 bool isThisTypeParameter(const Type* t);
@@ -1278,6 +1279,7 @@ class Checker {
   Type* getTypeReferenceType(ast::Node* node, ast::Symbol* symbol);
   Type* getTypeFromClassOrInterfaceReference(ast::Node* node, ast::Symbol* symbol);
   Type* getTypeFromTypeAliasReference(ast::Node* node, ast::Symbol* symbol);
+  Type* getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* const> typeArguments, TypeAlias* alias);
   TypeAlias* getAliasForTypeNode(ast::Node* node);
   ast::Symbol* getAliasSymbolForTypeNode(ast::Node* node);
   std::vector<Type*> getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(ast::Symbol* symbol);

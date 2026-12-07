@@ -387,19 +387,100 @@ Type* Checker::getTypeFromClassOrInterfaceReference(ast::Node* node, ast::Symbol
 }
 
 Type* Checker::getTypeFromTypeAliasReference(ast::Node* node, ast::Symbol* symbol) {
+  std::span<ast::Node* const> typeArguments = node->typeArguments();
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Unresolved)) {
+    if (!typeArguments.empty()) {
+      // Go keys an error type with this alias and type arguments.
+      recordNotPorted("getTypeFromTypeAliasReference:unresolvedWithTypeArguments");
+    }
     return unresolvedType_;
   }
   Type* t = getDeclaredTypeOfSymbol(symbol);
-  auto typeParameters = typeAliasLinks_.get(symbol)->typeParameters;
+  std::span<Type* const> typeParameters = typeAliasLinks_.get(symbol)->typeParameters;
   if (!typeParameters.empty()) {
-    recordNotPorted("getTypeFromTypeAliasReference:generic");
-    return errorType_;
+    size_t numTypeArguments = typeArguments.size();
+    int32_t minTypeArgumentCount = getMinTypeArgumentCount(typeParameters);
+    if (static_cast<int32_t>(numTypeArguments) < minTypeArgumentCount || numTypeArguments > typeParameters.size()) {
+      const diagnostics::Message& message = static_cast<size_t>(minTypeArgumentCount) == typeParameters.size()
+                                                ? diagnostics::Generic_type_0_requires_1_type_argument_s
+                                                : diagnostics::Generic_type_0_requires_between_1_and_2_type_arguments;
+      error(node, message,
+            {symbolToString(symbol), std::to_string(minTypeArgumentCount), std::to_string(typeParameters.size())});
+      return errorType_;
+    }
+    // We refrain from associating a local type alias with an instantiation of a top-level type alias
+    // because the local alias may end up being referenced in an inferred return type where it is not
+    // accessible--which in turn may lead to a large structural expansion of the type when generating
+    // a .d.ts file. See #43622 for an example.
+    ast::Symbol* aliasSymbol = getAliasSymbolForTypeNode(node);
+    ast::Symbol* newAliasSymbol = nullptr;
+    if (aliasSymbol != nullptr && (isLocalTypeAlias(symbol) || !isLocalTypeAlias(aliasSymbol))) {
+      newAliasSymbol = aliasSymbol;
+    }
+    std::vector<Type*> aliasTypeArguments;
+    if (newAliasSymbol != nullptr) {
+      aliasTypeArguments = getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(newAliasSymbol);
+    } else if (ast::isTypeReferenceType(node)) {
+      ast::Symbol* importAlias = resolveTypeReferenceName(node, ast::SymbolFlags::Alias, true /*ignoreErrors*/);
+      // refers to an alias import/export/reexport - by making sure we use the target as an aliasSymbol,
+      // we ensure the exported symbol is used to refer to the type when it is reserialized later
+      if (importAlias != nullptr && importAlias != unknownSymbol_) {
+        ast::Symbol* resolved = resolveAlias(importAlias);
+        if (resolved != nullptr && core::hasFlag(resolved->flags(), ast::SymbolFlags::TypeAlias)) {
+          newAliasSymbol = resolved;
+          aliasTypeArguments = getTypeArgumentsFromNode(node);
+        }
+      }
+    }
+    TypeAlias* newAlias = nullptr;
+    if (newAliasSymbol != nullptr) {
+      newAlias = arena_.make<TypeAlias>();
+      newAlias->symbol = newAliasSymbol;
+      newAlias->typeArguments = arena_.copyArray<Type*>(aliasTypeArguments);
+    }
+    return getTypeAliasInstantiation(symbol, getTypeArgumentsFromNode(node), newAlias);
   }
   if (checkNoTypeArguments(node, symbol)) {
     return t;
   }
   return errorType_;
+}
+
+Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* const> typeArguments,
+                                         TypeAlias* alias) {
+  Type* t = getDeclaredTypeOfSymbol(symbol);
+  if (t == intrinsicMarkerType_) {
+    std::string_view name = symbol->name();
+    if ((name == "Uppercase" || name == "Lowercase" || name == "Capitalize" || name == "Uncapitalize" ||
+         name == "NoInfer") &&
+        typeArguments.size() == 1) {
+      recordNotPorted(name == "NoInfer" ? "getNoInferType" : "getStringMappingType");
+      return errorType_;
+    }
+  }
+  TypeAliasLinks* links = typeAliasLinks_.get(symbol);
+  std::span<Type* const> typeParameters = links->typeParameters;
+  CacheHashKey key = getTypeInstantiationKey(typeArguments, alias, false);
+  auto it = links->instantiations->find(key);
+  if (it != links->instantiations->end()) {
+    return it->second;
+  }
+  std::vector<Type*> filled = fillMissingTypeArguments(typeArguments, typeParameters,
+                                                       getMinTypeArgumentCount(typeParameters),
+                                                       ast::isInJSFile(symbol->valueDeclaration()));
+  TypeMapper* mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(filled));
+  Type* instantiation = instantiateTypeWithAlias(t, mapper, alias);
+  (*links->instantiations)[key] = instantiation;
+  return instantiation;
+}
+
+bool isLocalTypeAlias(ast::Symbol* symbol) {
+  for (ast::Node* declaration : symbol->declarations()) {
+    if (isTypeAlias(declaration)) {
+      return ast::getContainingFunction(declaration) != nullptr;
+    }
+  }
+  return false;
 }
 
 TypeAlias* Checker::getAliasForTypeNode(ast::Node* node) {

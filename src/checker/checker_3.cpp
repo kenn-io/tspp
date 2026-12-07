@@ -3805,15 +3805,16 @@ Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
       }
     }
     TSPP_ASSERT(declaration != nullptr, "TypeAlias symbol missing declaration");
-    auto typeParameters = getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(symbol);
-    if (!typeParameters.empty()) {
-      popTypeResolution();
-      recordNotPorted("getDeclaredTypeOfTypeAlias:generic");
-      links->declaredType = errorType_;
-      return links->declaredType;
-    }
     Type* t = getTypeFromTypeNode(declaration->type());
     if (popTypeResolution()) {
+      std::vector<Type*> typeParameters = getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(symbol);
+      if (!typeParameters.empty()) {
+        // Initialize the instantiation cache for generic type aliases. The declared type corresponds to
+        // an instantiation of the type alias with the type parameters supplied as type arguments.
+        links->typeParameters = arena_.copyArray<Type*>(typeParameters);
+        links->instantiations = &instantiationMaps_.emplace_back();
+        (*links->instantiations)[getTypeListKey(links->typeParameters)] = t;
+      }
       if (t == intrinsicMarkerType_ && symbol->name() == "BuiltinIteratorReturn") {
         t = strictBuiltinIteratorReturn_ ? undefinedType_ : anyType_;
       }
