@@ -841,7 +841,8 @@ Type* Checker::createJsxAttributesTypeFromAttributesProperty(ast::Node* openingL
       } else {
         TSPP_ASSERT(attributeDecl->kind == ast::Kind::JsxSpreadAttribute, "expected a JSX spread attribute");
         if (attributesTable->size() != 0) {
-          spread = getSpreadType(spread, createJsxAttributesType(), attributesSymbol, objectFlags, false /*readonly*/);
+          Type* attributesType = createJsxAttributesType();  // first: it adds FreshLiteral to objectFlags
+          spread = getSpreadType(spread, attributesType, attributesSymbol, objectFlags, false /*readonly*/);
           attributesTable = ast::newSymbolTable(arena_);
         }
         Type* exprType =
@@ -867,7 +868,8 @@ Type* Checker::createJsxAttributesTypeFromAttributesProperty(ast::Node* openingL
     }
     if (!hasSpreadAnyType) {
       if (attributesTable->size() != 0) {
-        spread = getSpreadType(spread, createJsxAttributesType(), attributesSymbol, objectFlags, false /*readonly*/);
+        Type* attributesType = createJsxAttributesType();  // first: it adds FreshLiteral to objectFlags
+        spread = getSpreadType(spread, attributesType, attributesSymbol, objectFlags, false /*readonly*/);
       }
     }
   }
