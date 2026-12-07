@@ -44,6 +44,7 @@ compiler/accessOverriddenBaseClassMember1.ts
 compiler/accessStaticMemberFromInstanceMethod01.ts
 compiler/accessorAccidentalCallDiagnostic.ts target=es2015
 compiler/accessorBodyInTypeContext.ts
+compiler/accessorDeclarationOrder.ts
 compiler/accessorParameterAccessibilityModifier.ts target=es2015
 compiler/accessorWithInitializer.ts target=es2015
 compiler/accessorWithLineTerminator.ts target=es2015
@@ -577,6 +578,9 @@ compiler/checkOrderAwaitedCycle.ts checkorder=reverse
 compiler/checkOrderLateBoundMembers.ts checkorder=default
 compiler/checkOrderLateBoundMembers.ts checkorder=isolated
 compiler/checkOrderLateBoundMembers.ts checkorder=reverse
+compiler/checkOrderParameterInTypeQuery.ts checkorder=default
+compiler/checkOrderParameterInTypeQuery.ts checkorder=isolated
+compiler/checkOrderParameterInTypeQuery.ts checkorder=reverse
 compiler/checkOrderRecursiveIndexedAccess.ts checkorder=default
 compiler/checkOrderRecursiveIndexedAccess.ts checkorder=isolated
 compiler/checkOrderRecursiveIndexedAccess.ts checkorder=reverse
@@ -677,6 +681,7 @@ compiler/classFieldSuperNotAccessible.ts
 compiler/classFieldsAssignmentNamedEvaluation.ts
 compiler/classFieldsBrokenConstructorEmitNoCrash1.ts
 compiler/classFieldsNamedEvaluationDestructuringAssignment.ts
+compiler/classFieldsPrivatePropertyAccessSameNameAsClass.ts
 compiler/classFieldsPropertyAccessSameNameAsClass.ts
 compiler/classFunctionMerging.ts
 compiler/classFunctionMerging2.ts
@@ -713,6 +718,7 @@ compiler/classMemberWithMissingIdentifier.ts
 compiler/classMemberWithMissingIdentifier2.ts
 compiler/classMergedWithInterfaceMultipleBasesNoError.ts
 compiler/classMethodWithKeywordName1.ts
+compiler/classNameReferencesInStaticElements.ts
 compiler/classOrder1.ts
 compiler/classOrder2.ts
 compiler/classOrderBug.ts
@@ -1091,6 +1097,7 @@ compiler/constructorStaticParamName.ts
 compiler/constructorStaticParamNameErrors.ts
 compiler/constructorWithCapturedSuper.ts
 compiler/constructorWithIncompleteTypeAnnotation.ts
+compiler/constructorWithParameterPropertiesAndPrivateFields.es2015.ts
 compiler/constructorWithSuperAndPrologue.es5.ts target=es2015
 compiler/constructorsWithSpecializedSignatures.ts
 compiler/contextSensitiveReturnTypeInference.ts
@@ -2581,6 +2588,7 @@ compiler/importEqualsError45874.ts
 compiler/importExportInternalComments.ts
 compiler/importHelpersBundler.ts
 compiler/importHelpersDeclarations.ts target=es2015
+compiler/importHelpersES6.ts
 compiler/importHelpersInAmbientContext.ts target=es2015
 compiler/importHelpersInIsolatedModules.ts target=es2015
 compiler/importHelpersMissingMetadataHelper.ts
@@ -3170,6 +3178,11 @@ compiler/longObjectInstantiationChain2.ts
 compiler/longObjectInstantiationChain3.ts
 compiler/loopArrayLengthInferenceCycle.ts
 compiler/m7Bugs.ts
+compiler/malformedDestructuringAssignmentTransformVariants.ts experimentaldecorators=false,target=es2015
+compiler/malformedDestructuringAssignmentTransformVariants.ts experimentaldecorators=false,target=es2022
+compiler/malformedDestructuringAssignmentTransformVariants.ts experimentaldecorators=true,target=es2015
+compiler/malformedDestructuringAssignmentTransformVariants.ts experimentaldecorators=true,target=es2022
+compiler/malformedObjectDestructuringAssignmentClassFields.ts
 compiler/malformedObjectDestructuringAssignmentESDecorators.ts
 compiler/malformedSuperDestructuringInDecoratedClassStaticBlock.ts
 compiler/manyCompilerErrorsInTheTwoFiles.ts
@@ -3589,6 +3602,7 @@ compiler/neverIndexSignatureNotDuplicate.ts
 compiler/newAbstractInstance.ts
 compiler/newAbstractInstance2.ts
 compiler/newArrays.ts
+compiler/newExpressionCalleeParenthesesDownlevel.ts
 compiler/newExpressionWithCast.ts
 compiler/newExpressionWithTypeParameterConstrainedToOuterTypeParameter.ts
 compiler/newFunctionImplicitAny.ts
@@ -3975,6 +3989,7 @@ compiler/parseShortform.ts
 compiler/parseTypes.ts
 compiler/parserConstructorDeclaration12.ts
 compiler/parserIsClassMemberStart.ts
+compiler/parserPrivateIdentifierInArrayAssignment.ts
 compiler/parserUnparsedTokenCrash1.ts
 compiler/parserUnparsedTokenCrash2.ts
 compiler/parsingClassRecoversWhenHittingUnexpectedSemicolon.ts
@@ -4032,7 +4047,12 @@ compiler/privacyTypeParametersOfClass.ts
 compiler/privacyTypeParametersOfInterface.ts
 compiler/privacyVar.ts
 compiler/privateAccessInSubclass1.ts
+compiler/privateAccessorLogicalAssignment.ts target=es2015
+compiler/privateAccessorLogicalAssignment.ts target=es2020
+compiler/privateAccessorLogicalAssignment.ts target=es2021
+compiler/privateAccessorLogicalAssignment.ts target=es2022
 compiler/privateFieldAssignabilityFromUnknown.ts target=es2015
+compiler/privateIdentifierPropertyAccessDestructuringAssignmentES6.ts
 compiler/privateInstanceVisibility.ts
 compiler/privateInterfaceProperties.ts
 compiler/privateNameWeakMapCollision.ts
@@ -4617,6 +4637,8 @@ compiler/staticMustPrecedePublic.ts
 compiler/staticOffOfInstance1.ts
 compiler/staticOffOfInstance2.ts
 compiler/staticPropSuper.ts
+compiler/staticPropertyUsedBeforeInitializationWithStaticBlocks.ts usedefineforclassfields=false
+compiler/staticPropertyUsedBeforeInitializationWithStaticBlocks.ts usedefineforclassfields=true
 compiler/staticPrototypeProperty.ts
 compiler/staticPrototypePropertyOnClass.ts
 compiler/staticVisibility.ts
@@ -4852,6 +4874,7 @@ compiler/tslibMissingHelper.ts
 compiler/tslibMultipleMissingHelper.ts
 compiler/tslibNotFoundDifferentModules.ts
 compiler/tslibReExportHelpers.ts
+compiler/tslibReExportHelpers2.ts
 compiler/tsxDefaultImports.ts
 compiler/tupleTooLargeReportedAtUses.ts
 compiler/tupleTypeInference.ts
@@ -5067,6 +5090,8 @@ compiler/underscoreThisInDerivedClass01.ts
 compiler/underscoreThisInDerivedClass02.ts
 compiler/unexpectedStatementBlockTerminator.ts
 compiler/unexportedInstanceClassVariables.ts
+compiler/unicodeEscapesInNames01.ts target=es2015
+compiler/unicodeEscapesInNames01.ts target=esnext
 compiler/unicodeEscapesInNames02.ts target=es2015
 compiler/unicodeEscapesInNames03.ts target=es2015
 compiler/unicodeEscapesInNames03.ts target=esnext
@@ -5741,7 +5766,11 @@ conformance/augmentedTypeBracketAccessIndexSignature.ts
 conformance/autoAccessor1.ts target=es2015
 conformance/autoAccessor1.ts target=es2022
 conformance/autoAccessor1.ts target=esnext
+conformance/autoAccessor10.ts
 conformance/autoAccessor11.ts
+conformance/autoAccessor2.ts target=es2015
+conformance/autoAccessor2.ts target=es2022
+conformance/autoAccessor2.ts target=esnext
 conformance/autoAccessor3.ts target=es2015
 conformance/autoAccessor3.ts target=es2022
 conformance/autoAccessor3.ts target=esnext
@@ -6028,10 +6057,19 @@ conformance/classStaticBlock1.ts target=esnext
 conformance/classStaticBlock10.ts target=es2015
 conformance/classStaticBlock10.ts target=es2022
 conformance/classStaticBlock10.ts target=esnext
+conformance/classStaticBlock11.ts target=es2015
+conformance/classStaticBlock11.ts target=es2022
+conformance/classStaticBlock11.ts target=esnext
+conformance/classStaticBlock12.ts
+conformance/classStaticBlock13.ts target=es2015
+conformance/classStaticBlock13.ts target=es2022
+conformance/classStaticBlock13.ts target=esnext
 conformance/classStaticBlock14.ts
 conformance/classStaticBlock15.ts target=es2015
 conformance/classStaticBlock15.ts target=es2022
 conformance/classStaticBlock15.ts target=esnext
+conformance/classStaticBlock16.ts
+conformance/classStaticBlock17.ts
 conformance/classStaticBlock18.ts target=es2015
 conformance/classStaticBlock18.ts target=es2022
 conformance/classStaticBlock18.ts target=esnext
@@ -6476,6 +6514,9 @@ conformance/decoratorOnClassMethod15.ts
 conformance/decoratorOnClassMethod16.ts
 conformance/decoratorOnClassMethod17.ts
 conformance/decoratorOnClassMethod18.ts
+conformance/decoratorOnClassMethod19.ts target=es2015
+conformance/decoratorOnClassMethod19.ts target=es2022
+conformance/decoratorOnClassMethod19.ts target=esnext
 conformance/decoratorOnClassMethod2.ts target=es2015
 conformance/decoratorOnClassMethod3.ts target=es2015
 conformance/decoratorOnClassMethod4.ts
@@ -6807,6 +6848,9 @@ conformance/esDecorators-classDeclaration-accessors-nonStaticPrivate.ts target=e
 conformance/esDecorators-classDeclaration-accessors-static.ts target=es2015
 conformance/esDecorators-classDeclaration-accessors-static.ts target=es2022
 conformance/esDecorators-classDeclaration-accessors-static.ts target=esnext
+conformance/esDecorators-classDeclaration-accessors-staticPrivate.ts target=es2015
+conformance/esDecorators-classDeclaration-accessors-staticPrivate.ts target=es2022
+conformance/esDecorators-classDeclaration-accessors-staticPrivate.ts target=esnext
 conformance/esDecorators-classDeclaration-classSuper.2.ts
 conformance/esDecorators-classDeclaration-classSuper.3.ts
 conformance/esDecorators-classDeclaration-classSuper.5.ts
@@ -6861,6 +6905,12 @@ conformance/esDecorators-classDeclaration-fields-staticAccessor.ts target=esnext
 conformance/esDecorators-classDeclaration-fields-staticAmbient.ts target=es2015
 conformance/esDecorators-classDeclaration-fields-staticAmbient.ts target=es2022
 conformance/esDecorators-classDeclaration-fields-staticAmbient.ts target=esnext
+conformance/esDecorators-classDeclaration-fields-staticPrivate.ts target=es2015
+conformance/esDecorators-classDeclaration-fields-staticPrivate.ts target=es2022
+conformance/esDecorators-classDeclaration-fields-staticPrivate.ts target=esnext
+conformance/esDecorators-classDeclaration-fields-staticPrivateAccessor.ts target=es2015
+conformance/esDecorators-classDeclaration-fields-staticPrivateAccessor.ts target=es2022
+conformance/esDecorators-classDeclaration-fields-staticPrivateAccessor.ts target=esnext
 conformance/esDecorators-classDeclaration-methods-nonStatic.ts target=es2015
 conformance/esDecorators-classDeclaration-methods-nonStatic.ts target=es2022
 conformance/esDecorators-classDeclaration-methods-nonStatic.ts target=esnext
@@ -6879,6 +6929,10 @@ conformance/esDecorators-classDeclaration-methods-staticPrivate.ts target=esnext
 conformance/esDecorators-classDeclaration-multipleDecorators.ts target=es2015
 conformance/esDecorators-classDeclaration-multipleDecorators.ts target=es2022
 conformance/esDecorators-classDeclaration-multipleDecorators.ts target=esnext
+conformance/esDecorators-classDeclaration-outerThisReference.ts target=es2015
+conformance/esDecorators-classDeclaration-outerThisReference.ts target=es2021
+conformance/esDecorators-classDeclaration-outerThisReference.ts target=es2022
+conformance/esDecorators-classDeclaration-outerThisReference.ts target=esnext
 conformance/esDecorators-classDeclaration-parameterDecorators.ts target=es2015
 conformance/esDecorators-classDeclaration-parameterDecorators.ts target=es2022
 conformance/esDecorators-classDeclaration-parameterDecorators.ts target=esnext
@@ -6921,6 +6975,7 @@ conformance/esDecorators-emitDecoratorMetadata.ts target=es2015
 conformance/esDecorators-emitDecoratorMetadata.ts target=es2022
 conformance/esDecorators-emitDecoratorMetadata.ts target=esnext
 conformance/esDecorators-preservesThis.ts
+conformance/esDecorators-privateFieldAccess.ts
 conformance/esDecoratorsMetadata1.ts target=es2015
 conformance/esDecoratorsMetadata1.ts target=es2022
 conformance/esDecoratorsMetadata2.ts target=es2015
@@ -7270,6 +7325,7 @@ conformance/genericContextualTypes2.ts
 conformance/genericContextualTypes3.ts
 conformance/genericInstantiationEquivalentToObjectLiteral.ts
 conformance/genericObjectRest.ts
+conformance/genericSetterInClassType.ts
 conformance/genericTypeAliases.ts
 conformance/genericTypeReferenceWithoutTypeArgument.d.ts
 conformance/genericTypeReferenceWithoutTypeArgument.ts
@@ -7537,6 +7593,7 @@ conformance/jsdocClassNoTags.ts
 conformance/jsdocParseErrorsInTypescript.ts
 conformance/jsdocTwoLineTypedef.ts
 conformance/jsonRawJSON1.ts
+conformance/jsonRawJSON2.ts
 conformance/keyofAndIndexedAccess2.ts
 conformance/keyofAndIndexedAccessErrors.ts
 conformance/keyofInferenceIntersectsResults.ts
@@ -7799,6 +7856,7 @@ conformance/nullAssignableToEveryType.ts
 conformance/nullAssignedToUndefined.ts
 conformance/nullIsSubtypeOfEverythingButUndefined.ts
 conformance/nullOrUndefinedTypeGuardIsOrderIndependent.ts
+conformance/nullishCoalescingAssignmentVsPrivateFieldsJsEmit1.ts
 conformance/nullishCoalescingOperator1.ts
 conformance/nullishCoalescingOperator10.ts
 conformance/nullishCoalescingOperator11.ts
@@ -8815,52 +8873,147 @@ conformance/privateClassPropertyAccessibleWithinNestedClass.ts target=es2015
 conformance/privateIndexer.ts
 conformance/privateIndexer2.ts
 conformance/privateInstanceMemberAccessibility.ts target=es2015
+conformance/privateNameAccessors.ts
+conformance/privateNameAccessorsAccess.ts
+conformance/privateNameAccessorssDerivedClasses.ts
+conformance/privateNameAndAny.ts
+conformance/privateNameAndIndexSignature.ts
+conformance/privateNameAndObjectRestSpread.ts
 conformance/privateNameAndPropertySignature.ts
 conformance/privateNameAndStaticInitializer.ts target=es2015
 conformance/privateNameAndStaticInitializer.ts target=es2022
 conformance/privateNameAndStaticInitializer.ts target=esnext
+conformance/privateNameBadAssignment.ts
 conformance/privateNameBadSuper.ts
 conformance/privateNameBadSuperUseDefineForClassFields.ts target=es2022
 conformance/privateNameBadSuperUseDefineForClassFields.ts target=esnext
+conformance/privateNameCircularReference.ts
 conformance/privateNameClassExpressionLoop.ts
+conformance/privateNameComputedPropertyName1.ts target=es2015
+conformance/privateNameComputedPropertyName1.ts target=es2022
+conformance/privateNameComputedPropertyName1.ts target=esnext
+conformance/privateNameComputedPropertyName2.ts target=es2015
+conformance/privateNameComputedPropertyName2.ts target=es2022
+conformance/privateNameComputedPropertyName2.ts target=esnext
+conformance/privateNameComputedPropertyName3.ts target=es2015
+conformance/privateNameComputedPropertyName3.ts target=es2022
+conformance/privateNameComputedPropertyName3.ts target=esnext
 conformance/privateNameComputedPropertyName4.ts target=es2015
 conformance/privateNameComputedPropertyName4.ts target=es2022
 conformance/privateNameComputedPropertyName4.ts target=esnext
 conformance/privateNameConstructorReserved.ts
+conformance/privateNameConstructorSignature.ts
+conformance/privateNameDeclarationMerging.ts
 conformance/privateNameDuplicateField.ts
 conformance/privateNameES5Ban.ts target=es2015
+conformance/privateNameEmitHelpers.ts
 conformance/privateNameEnum.ts
+conformance/privateNameField.ts
+conformance/privateNameFieldAccess.ts
+conformance/privateNameFieldAssignment.ts
 conformance/privateNameFieldClassExpression.ts
+conformance/privateNameFieldDerivedClasses.ts
+conformance/privateNameFieldDestructuredBinding.ts target=es2015
+conformance/privateNameFieldDestructuredBinding.ts target=es2022
+conformance/privateNameFieldDestructuredBinding.ts target=esnext
 conformance/privateNameFieldInitializer.ts
+conformance/privateNameFieldParenthesisLeftAssignment.ts
+conformance/privateNameFieldUnaryMutation.ts
+conformance/privateNameFieldsESNext.ts target=es2022
+conformance/privateNameFieldsESNext.ts target=esnext
+conformance/privateNameHashCharName.ts
+conformance/privateNameInInExpression.ts target=es2022
+conformance/privateNameInInExpression.ts target=esnext
+conformance/privateNameInInExpressionTransform.ts target=es2020
+conformance/privateNameInInExpressionTransform.ts target=es2022
+conformance/privateNameInInExpressionTransform.ts target=esnext
+conformance/privateNameInLhsReceiverExpression.ts
 conformance/privateNameInObjectLiteral-1.ts
 conformance/privateNameInObjectLiteral-2.ts
 conformance/privateNameInObjectLiteral-3.ts target=es2015
 conformance/privateNameLateSuper.ts
 conformance/privateNameLateSuperUseDefineForClassFields.ts target=es2022
 conformance/privateNameLateSuperUseDefineForClassFields.ts target=esnext
+conformance/privateNameMethod.ts
+conformance/privateNameMethodAccess.ts
+conformance/privateNameMethodAssignment.ts
+conformance/privateNameMethodClassExpression.ts
+conformance/privateNameMethodInStaticFieldInit.ts
+conformance/privateNameMethodsDerivedClasses.ts
+conformance/privateNameNestedClassAccessorsShadowing.ts
+conformance/privateNameNestedClassFieldShadowing.ts checkorder=default
+conformance/privateNameNestedClassMethodShadowing.ts
 conformance/privateNameNestedClassNameConflict.ts
+conformance/privateNameNestedMethodAccess.ts
+conformance/privateNameNotAccessibleOutsideDefiningClass.ts
 conformance/privateNameNotAllowedOutsideClass.ts
+conformance/privateNameReadonly.ts
+conformance/privateNameSetterExprReturnValue.ts
+conformance/privateNameSetterNoGetter.ts
+conformance/privateNameStaticAccessors.ts
+conformance/privateNameStaticAccessorsAccess.ts
+conformance/privateNameStaticAccessorssDerivedClasses.ts
 conformance/privateNameStaticAndStaticInitializer.ts target=es2015
 conformance/privateNameStaticAndStaticInitializer.ts target=es2022
 conformance/privateNameStaticAndStaticInitializer.ts target=esnext
+conformance/privateNameStaticEmitHelpers.ts
+conformance/privateNameStaticFieldAccess.ts
+conformance/privateNameStaticFieldAssignment.ts
+conformance/privateNameStaticFieldClassExpression.ts
+conformance/privateNameStaticFieldDerivedClasses.ts
+conformance/privateNameStaticFieldDestructuredBinding.ts target=es2015
+conformance/privateNameStaticFieldDestructuredBinding.ts target=es2022
+conformance/privateNameStaticFieldDestructuredBinding.ts target=esnext
 conformance/privateNameStaticFieldInitializer.ts target=es2015
 conformance/privateNameStaticFieldInitializer.ts target=es2022
 conformance/privateNameStaticFieldInitializer.ts target=esnext
 conformance/privateNameStaticFieldNoInitializer.ts target=es2015
 conformance/privateNameStaticFieldNoInitializer.ts target=es2022
 conformance/privateNameStaticFieldNoInitializer.ts target=esnext
+conformance/privateNameStaticFieldUnaryMutation.ts
+conformance/privateNameStaticMethod.ts
+conformance/privateNameStaticMethodAssignment.ts
+conformance/privateNameStaticMethodClassExpression.ts
+conformance/privateNameStaticMethodInStaticFieldInit.ts
+conformance/privateNameStaticsAndStaticMethods.ts target=es2022
+conformance/privateNameStaticsAndStaticMethods.ts target=esnext
 conformance/privateNameUncheckedJsOptionalChain.ts
+conformance/privateNameWhenNotUseDefineForClassFieldsInEsNext.ts target=es2020
+conformance/privateNameWhenNotUseDefineForClassFieldsInEsNext.ts target=esnext
 conformance/privateNamesAndDecorators.ts
+conformance/privateNamesAndFields.ts
+conformance/privateNamesAndGenericClasses-2.ts
 conformance/privateNamesAndIndexedAccess.ts
+conformance/privateNamesAndMethods.ts target=es2022
+conformance/privateNamesAndMethods.ts target=esnext
+conformance/privateNamesAndStaticFields.ts
+conformance/privateNamesAndStaticMethods.ts target=es2022
+conformance/privateNamesAndStaticMethods.ts target=esnext
 conformance/privateNamesAndkeyof.ts
+conformance/privateNamesAssertion.ts target=es2022
+conformance/privateNamesAssertion.ts target=esnext
+conformance/privateNamesConstructorChain-1.ts
+conformance/privateNamesConstructorChain-2.ts
+conformance/privateNamesInGenericClasses.ts
+conformance/privateNamesInNestedClasses-1.ts
+conformance/privateNamesInNestedClasses-2.ts
 conformance/privateNamesIncompatibleModifiers.ts
+conformance/privateNamesInterfaceExtendingClass.ts
+conformance/privateNamesNoDelete.ts
 conformance/privateNamesNotAllowedAsDestructuringPatterns.ts
 conformance/privateNamesNotAllowedAsParameters.ts
 conformance/privateNamesNotAllowedInVariableDeclarations.ts
+conformance/privateNamesUnique-1.ts
+conformance/privateNamesUnique-3.ts
+conformance/privateNamesUnique-4.ts
+conformance/privateNamesUnique-5.ts
+conformance/privateNamesUseBeforeDef.ts
 conformance/privateProtectedMembersAreNotAccessibleDestructuring.ts
 conformance/privateStaticMemberAccessibility.ts
+conformance/privateStaticNameShadowing.ts
 conformance/privateStaticNotAccessibleInClodule.ts
 conformance/privateStaticNotAccessibleInClodule2.ts
+conformance/privateWriteOnlyAccessorRead.ts
 conformance/propertyAccess.ts
 conformance/propertyAccessNumericLiterals.es6.ts
 conformance/propertyAccessNumericLiterals.ts
@@ -9425,6 +9578,7 @@ conformance/typeAssertions.ts
 conformance/typeAssertionsWithIntersectionTypes01.ts
 conformance/typeAssertionsWithUnionTypes01.ts
 conformance/typeFromJSConstructor.ts
+conformance/typeFromPrivatePropertyAssignment.ts
 conformance/typeFromPropertyAssignment20.ts
 conformance/typeFromPropertyAssignment21.ts
 conformance/typeFromPropertyAssignment22.ts

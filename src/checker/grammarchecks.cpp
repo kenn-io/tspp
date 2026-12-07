@@ -112,6 +112,26 @@ bool Checker::checkGrammarRegularExpressionLiteral(ast::RegularExpressionLiteral
   return false;
 }
 
+bool Checker::checkGrammarPrivateIdentifierExpression(ast::Node* privId) {
+  if (ast::getContainingClass(privId) == nullptr) {
+    return grammarErrorOnNode(privId, diagnostics::Private_identifiers_are_not_allowed_outside_class_bodies);
+  }
+  if (!ast::isForInStatement(privId->parent)) {
+    if (!ast::isExpressionNode(privId)) {
+      return grammarErrorOnNode(
+          privId,
+          diagnostics::
+              Private_identifiers_are_only_allowed_in_class_bodies_and_may_only_be_used_as_part_of_a_class_member_declaration_property_access_or_on_the_left_hand_side_of_an_in_expression);
+    }
+    bool isInOperation = ast::isBinaryExpression(privId->parent) &&
+                         privId->parent->asBinaryExpression()->operatorToken->kind == ast::Kind::InKeyword;
+    if (getSymbolForPrivateIdentifierExpression(privId) == nullptr && !isInOperation) {
+      return grammarErrorOnNode(privId, diagnostics::Cannot_find_name_0, {std::string(privId->text())});
+    }
+  }
+  return false;
+}
+
 bool Checker::checkGrammarMappedType(ast::MappedTypeNode* node) {
   if (node->members != nullptr && !node->members->nodes.empty()) {
     return grammarErrorOnNode(node->members->nodes[0],

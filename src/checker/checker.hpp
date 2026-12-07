@@ -334,6 +334,7 @@ bool hasTypeParameterByName(std::span<Type* const> typeParameters, std::string_v
 std::string getUniqueTypeParameterName(std::span<Type* const> typeParameters, std::string_view baseName);
 CacheHashKey getConditionalTypeKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool forConstraint);
 bool isReservedMemberName(std::string_view name);
+ast::Node* getContainingClassExcludingClassDecorators(ast::Node* node);
 bool isThisTypeParameter(const Type* t);
 Type* getNonDistributedTypeParameter(Type* t);
 enum class MappedTypeModifiers : uint32_t {
@@ -1117,6 +1118,9 @@ class Checker {
   Type* getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop, Type* propType, ast::Node* errorNode,
                                       CheckMode checkMode);
   bool isMethodAccessForCall(ast::Node* node);
+  ast::Symbol* lookupSymbolForPrivateIdentifierDeclaration(std::string_view propName, ast::Node* location);
+  ast::Symbol* getPrivateIdentifierPropertyOfType(Type* leftType, ast::Symbol* lexicallyScopedIdentifier);
+  bool checkPrivateIdentifierPropertyAccess(Type* leftType, ast::Node* right, ast::Symbol* lexicallyScopedIdentifier);
   void reportNonexistentProperty(ast::Node* propNode, Type* containingType, bool isUncheckedJS);
   std::string_view getSuggestedLibForNonExistentProperty(std::string_view missingProperty, Type* containingType);
   ast::Symbol* getSuggestedSymbolForNonexistentProperty(ast::Node* name, Type* containingType);
@@ -1162,6 +1166,8 @@ class Checker {
   Type* checkTruthinessExpression(ast::Node* node, CheckMode checkMode);
   Type* checkExpressionWithTypeArguments(ast::Node* node);
   Type* checkSatisfiesExpression(ast::Node* node);
+  Type* checkPrivateIdentifierExpression(ast::Node* node);
+  ast::Symbol* getSymbolForPrivateIdentifierExpression(ast::Node* node);
   Type* checkSuperExpression(ast::Node* node);
   bool isInConstructorArgumentInitializer(ast::Node* node, ast::Node* constructorDecl);
   Type* checkThisExpression(ast::Node* node);
@@ -1895,6 +1901,8 @@ class Checker {
   Type* getNarrowedType(Type* t, Type* candidate, bool assumeTrue, bool checkDerived);
   Type* getNarrowedTypeWorker(Type* t, Type* candidate, bool assumeTrue, bool checkDerived);
   Type* getInstanceType(Type* constructorType);
+  Type* narrowTypeByPrivateIdentifierInInExpression(FlowState* f, Type* t, ast::BinaryExpression* expr,
+                                                    bool assumeTrue);
   Type* narrowTypeByInKeyword(FlowState* f, Type* t, Type* nameType, bool assumeTrue);
   bool isTypePresencePossible(Type* t, std::string_view propName, bool assumeTrue);
   Type* narrowTypeByOptionalChainContainment(FlowState* f, Type* t, ast::Kind op, ast::Node* value, bool assumeTrue);
@@ -2165,6 +2173,7 @@ class Checker {
   bool checkGrammarImportAttributeValues(ast::ImportAttributes* node);
   bool checkGrammarTypeOnlyNamedImportsOrExports(ast::Node* namedBindings);
   bool checkGrammarImportAttributesType(ast::TypeLiteralNode* attributes);
+  bool checkGrammarPrivateIdentifierExpression(ast::Node* privId);
   bool checkGrammarMappedType(ast::MappedTypeNode* node);
   void reportTopLevelAwaitModuleOrTarget(ast::SourceFile* sourceFile, const std::function<core::TextRange()>& getSpan,
                                          const diagnostics::Message& message, bool useNodeRange, ast::Node* node);

@@ -1087,8 +1087,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::OmittedExpression:
       return undefinedWideningType_;
     case ast::Kind::PrivateIdentifier:
-      recordNotPorted("checkPrivateIdentifierExpression");
-      return anyType_;
+      return checkPrivateIdentifierExpression(node);
     case ast::Kind::ThisKeyword:
       return checkThisExpression(node);
     case ast::Kind::SuperKeyword:
@@ -1150,6 +1149,23 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
       recordNotPorted("checkExpressionWorker");
       return errorType_;
   }
+}
+
+Type* Checker::checkPrivateIdentifierExpression(ast::Node* node) {
+  checkGrammarPrivateIdentifierExpression(node);
+  ast::Symbol* symbol = getSymbolForPrivateIdentifierExpression(node);
+  if (symbol != nullptr) {
+    markPropertyAsReferenced(symbol, nullptr /*nodeForCheckWriteOnly*/, false /*isSelfTypeAccess*/);
+  }
+  return anyType_;
+}
+
+ast::Symbol* Checker::getSymbolForPrivateIdentifierExpression(ast::Node* node) {
+  SymbolNodeLinks* links = symbolNodeLinks_.get(node);
+  if (links->resolvedSymbol == nullptr) {
+    links->resolvedSymbol = lookupSymbolForPrivateIdentifierDeclaration(node->text(), node);
+  }
+  return links->resolvedSymbol;
 }
 
 Type* Checker::checkSuperExpression(ast::Node* node) {
@@ -3777,24 +3793,71 @@ Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast
   bool isAnyLike = isTypeAny(apparentType) || apparentType == silentNeverType_;
   ast::Symbol* prop = nullptr;
   if (ast::isPrivateIdentifier(right)) {
-    recordNotPorted("checkPrivateIdentifierPropertyAccess");
-    return errorType_;
-  }
-  if (isAnyLike) {
-    if (ast::isIdentifier(left) && parentSymbol != nullptr) {
-      markLinkedReferences(node, ReferenceHint::Property, nullptr /*propSymbol*/, leftType);
+    if (languageVersion_ < languageFeatureMinimumTarget.privateNamesAndClassStaticBlocks ||
+        languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators ||
+        !core::getUseDefineForClassFields(compilerOptions_)) {
+      if (assignmentKind != AssignmentKind::None) {
+        checkExternalEmitHelpers(node, ExternalEmitHelpers::ClassPrivateFieldSet);
+      }
+      if (assignmentKind != AssignmentKind::Definite) {
+        checkExternalEmitHelpers(node, ExternalEmitHelpers::ClassPrivateFieldGet);
+      }
     }
-    return isErrorType(apparentType) ? errorType_ : apparentType;
+    ast::Symbol* lexicallyScopedSymbol = lookupSymbolForPrivateIdentifierDeclaration(right->text(), right);
+    if (assignmentKind != AssignmentKind::None && lexicallyScopedSymbol != nullptr &&
+        lexicallyScopedSymbol->valueDeclaration() != nullptr &&
+        ast::isMethodDeclaration(lexicallyScopedSymbol->valueDeclaration())) {
+      grammarErrorOnNode(right, diagnostics::Cannot_assign_to_private_method_0_Private_methods_are_not_writable,
+                         {std::string(right->text())});
+    }
+    if (isAnyLike) {
+      if (lexicallyScopedSymbol != nullptr) {
+        return isErrorType(apparentType) ? errorType_ : apparentType;
+      }
+      if (getContainingClassExcludingClassDecorators(right) == nullptr) {
+        grammarErrorOnNode(right, diagnostics::Private_identifiers_are_not_allowed_outside_class_bodies);
+        return anyType_;
+      }
+    }
+    if (lexicallyScopedSymbol != nullptr) {
+      prop = getPrivateIdentifierPropertyOfType(leftType, lexicallyScopedSymbol);
+    }
+    if (prop == nullptr) {
+      // Check for private-identifier-specific shadowing and lexical-scoping errors.
+      if (checkPrivateIdentifierPropertyAccess(leftType, right, lexicallyScopedSymbol)) {
+        return errorType_;
+      }
+      ast::Node* containingClass = getContainingClassExcludingClassDecorators(right);
+      if (containingClass != nullptr &&
+          ast::isPlainJSFile(ast::getSourceFileOfNode(containingClass), compilerOptions_.checkJs)) {
+        grammarErrorOnNode(right, diagnostics::Private_field_0_must_be_declared_in_an_enclosing_class,
+                           {std::string(right->text())});
+      }
+    } else {
+      bool isSetonlyAccessor = core::hasFlag(prop->flags(), ast::SymbolFlags::SetAccessor) &&
+                               !core::hasFlag(prop->flags(), ast::SymbolFlags::GetAccessor);
+      if (isSetonlyAccessor && assignmentKind != AssignmentKind::Definite) {
+        error(node, diagnostics::Private_accessor_was_defined_without_a_getter);
+      }
+    }
+  } else {
+    if (isAnyLike) {
+      if (ast::isIdentifier(left) && parentSymbol != nullptr) {
+        markLinkedReferences(node, ReferenceHint::Property, nullptr /*propSymbol*/, leftType);
+      }
+      return isErrorType(apparentType) ? errorType_ : apparentType;
+    }
+    prop = getPropertyOfTypeEx(apparentType, right->text(), isConstEnumObjectType(apparentType),
+                               node->kind == ast::Kind::QualifiedName);
   }
-  prop = getPropertyOfTypeEx(apparentType, right->text(), isConstEnumObjectType(apparentType),
-                             node->kind == ast::Kind::QualifiedName);
   markLinkedReferences(node, ReferenceHint::Property, prop, leftType);
   Type* propType = nullptr;
   if (prop == nullptr) {
     IndexInfo* indexInfo = nullptr;
-    if (assignmentKind == AssignmentKind::None ||
-        !core::hasFlag(getGenericObjectFlags(leftType), ObjectFlags::IsGenericObjectType) ||
-        isThisTypeParameter(leftType)) {
+    if (!ast::isPrivateIdentifier(right) &&
+        (assignmentKind == AssignmentKind::None ||
+         !core::hasFlag(getGenericObjectFlags(leftType), ObjectFlags::IsGenericObjectType) ||
+         isThisTypeParameter(leftType))) {
       indexInfo = getApplicableIndexInfoForName(apparentType, right->text());
     }
     if (indexInfo == nullptr) {
@@ -4582,6 +4645,74 @@ bool Checker::isMethodAccessForCall(ast::Node* node) {
     node = node->parent;
   }
   return node->parent != nullptr && ast::isCallOrNewExpression(node->parent) && node->parent->expression() == node;
+}
+
+ast::Symbol* Checker::lookupSymbolForPrivateIdentifierDeclaration(std::string_view propName, ast::Node* location) {
+  for (ast::Node* containingClass = getContainingClassExcludingClassDecorators(location); containingClass != nullptr;
+       containingClass = ast::getContainingClass(containingClass)) {
+    ast::Symbol* symbol = ast::nodeSymbol(containingClass);
+    std::string name = binder::getSymbolNameForPrivateIdentifier(symbol, propName);
+    if (symbol->members() != nullptr) {
+      if (ast::Symbol* prop = symbol->members()->get(name); prop != nullptr) {
+        return prop;
+      }
+    }
+    if (symbol->exports() != nullptr) {
+      if (ast::Symbol* prop = symbol->exports()->get(name); prop != nullptr) {
+        return prop;
+      }
+    }
+  }
+  return nullptr;
+}
+
+ast::Symbol* Checker::getPrivateIdentifierPropertyOfType(Type* leftType, ast::Symbol* lexicallyScopedIdentifier) {
+  return getPropertyOfType(leftType, lexicallyScopedIdentifier->name());
+}
+
+bool Checker::checkPrivateIdentifierPropertyAccess(Type* leftType, ast::Node* right,
+                                                   ast::Symbol* lexicallyScopedIdentifier) {
+  // Either the identifier could not be looked up in the lexical scope OR the lexically scoped identifier did not
+  // exist on the type. Find a private identifier with the same description on the type.
+  ast::Symbol* propertyOnType = nullptr;
+  for (ast::Symbol* symbol : getPropertiesOfType(leftType)) {
+    ast::Node* decl = symbol->valueDeclaration();
+    if (decl != nullptr && decl->name() != nullptr && ast::isPrivateIdentifier(decl->name()) &&
+        decl->name()->text() == right->text()) {
+      propertyOnType = symbol;
+      break;
+    }
+  }
+  std::string diagName = scanner::declarationNameToString(right);
+  if (propertyOnType != nullptr) {
+    ast::Node* typeValueDecl = propertyOnType->valueDeclaration();
+    ast::Node* typeClass = ast::getContainingClass(typeValueDecl);
+    // We found a private identifier property with the same description.
+    // Either:
+    // - There is a lexically scoped private identifier AND it shadows the one we found on the type.
+    // - It is an attempt to access the private identifier outside of the class.
+    if (lexicallyScopedIdentifier != nullptr && lexicallyScopedIdentifier->valueDeclaration() != nullptr) {
+      ast::Node* lexicalValueDecl = lexicallyScopedIdentifier->valueDeclaration();
+      ast::Node* lexicalClass = ast::getContainingClass(lexicalValueDecl);
+      if (ast::findAncestor(lexicalClass, [typeClass](ast::Node* n) { return typeClass == n; }) != nullptr) {
+        ast::DiagnosticPtr diagnostic = error(
+            right,
+            diagnostics::
+                The_property_0_cannot_be_accessed_on_type_1_within_this_class_because_it_is_shadowed_by_another_private_identifier_with_the_same_spelling,
+            {diagName, typeToString(leftType)});
+        diagnostic->addRelatedInfo(newDiagnosticForNode(
+            lexicalValueDecl, diagnostics::The_shadowing_declaration_of_0_is_defined_here, {diagName}));
+        diagnostic->addRelatedInfo(newDiagnosticForNode(
+            typeValueDecl, diagnostics::The_declaration_of_0_that_you_probably_intended_to_use_is_defined_here,
+            {diagName}));
+        return true;
+      }
+    }
+    error(right, diagnostics::Property_0_is_not_accessible_outside_class_1_because_it_has_a_private_identifier,
+          {diagName, symbolToString(ast::nodeSymbol(typeClass))});
+    return true;
+  }
+  return false;
 }
 
 void Checker::reportNonexistentProperty(ast::Node* propNode, Type* containingType, bool isUncheckedJS) {
@@ -7014,7 +7145,17 @@ Type* Checker::checkInExpression(ast::Node* left, ast::Node* right, Type* leftTy
     return silentNeverType_;
   }
   if (ast::isPrivateIdentifier(left)) {
-    recordNotPorted("checkInExpression:privateIdentifier");
+    if (languageVersion_ < languageFeatureMinimumTarget.privateNamesAndClassStaticBlocks ||
+        languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators ||
+        !core::getUseDefineForClassFields(compilerOptions_)) {
+      checkExternalEmitHelpers(left, ExternalEmitHelpers::ClassPrivateFieldIn);
+    }
+    // Unlike in 'checkPrivateIdentifierExpression' we now have access to the RHS type
+    // which provides us with the opportunity to emit more detailed errors
+    if (symbolNodeLinks_.get(left)->resolvedSymbol == nullptr && ast::getContainingClass(left) != nullptr) {
+      bool isUncheckedJS = isUncheckedJSSuggestion(left, rightType->symbol, true /*excludeClasses*/);
+      reportNonexistentProperty(left, rightType, isUncheckedJS);
+    }
   } else {
     // The type of the left operand must be assignable to string, number, or symbol.
     checkTypeAssignableTo(checkNonNullType(leftType, left), stringNumberSymbolType_, left, nullptr);

@@ -1908,5 +1908,50 @@ TEST(Checker, ChecksUsingDeclarations) {
             }));
 }
 
+TEST(Checker, ChecksPrivateNames) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class A {\n"
+                               "  #x = 1;\n"
+                               "  #m() { return 1; }\n"
+                               "  set #s(v: number) {}\n"
+                               "  static #st = \"s\";\n"
+                               "  f(other: A, b: B) {\n"
+                               "    const s: string = this.#x;\n"
+                               "    this.#m = () => 2;\n"
+                               "    this.#s;\n"
+                               "    other.#x;\n"
+                               "    b.#x;\n"
+                               "    this.#nope;\n"
+                               "    if (#x in other) {}\n"
+                               "    const t: number = A.#st;\n"
+                               "  }\n"
+                               "}\n"
+                               "class B {\n"
+                               "  #x = \"b\";\n"
+                               "  g(a: A) { a.#x; }\n"
+                               "}\n"
+                               "const a = new A();\n"
+                               "a.#x;\n"
+                               "function h(o: unknown) {\n"
+                               "  class C { #p = 1; test() { if (#p in (o as object)) { const c: C = o as C; } } }\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2803:Cannot assign to private method '#m'. Private methods are not writable.",
+          "/.src/a.ts:2806:Private accessor was defined without a getter.",
+          "/.src/a.ts:18013:Property '#x' is not accessible outside class 'B' because it has a private identifier.",
+          "/.src/a.ts:2339:Property '#nope' does not exist on type 'A'.",
+          "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+          "/.src/a.ts:18013:Property '#x' is not accessible outside class 'A' because it has a private identifier.",
+          "/.src/a.ts:18013:Property '#x' is not accessible outside class 'A' because it has a private identifier.",
+      }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

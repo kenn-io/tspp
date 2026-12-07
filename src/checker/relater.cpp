@@ -6,6 +6,7 @@
 
 #include "ast/casts.gen.hpp"
 #include "ast/utilities.hpp"
+#include "binder/binder.hpp"
 #include "checker/checker.hpp"
 #include "core/core.hpp"
 #include "diagnostics/messages.gen.hpp"
@@ -4552,11 +4553,19 @@ bool Relater::tryElaborateArrayLikeErrors(Type* source, Type* target, bool repor
 
 void Relater::reportUnmatchedProperty(Type* source, Type* target, ast::Symbol* unmatchedProperty,
                                       bool requireOptionalProperties) {
+  // give specific error in case where private names have the same description
   if (unmatchedProperty->valueDeclaration() != nullptr && unmatchedProperty->valueDeclaration()->name() != nullptr &&
-      ast::isPrivateIdentifier(unmatchedProperty->valueDeclaration()->name())) {
-    // tsgo reports a missing private name against the class that declares the source's members (e.g. an interface's
-    // base class), which tspp does not reproduce yet.
-    c_->recordNotPorted("reportUnmatchedProperty.privateIdentifier");
+      ast::isPrivateIdentifier(unmatchedProperty->valueDeclaration()->name()) && source->symbol != nullptr &&
+      core::hasFlag(source->symbol->flags(), ast::SymbolFlags::Class)) {
+    std::string privateIdentifierDescription(unmatchedProperty->valueDeclaration()->name()->text());
+    std::string symbolTableKey =
+        binder::getSymbolNameForPrivateIdentifier(source->symbol, privateIdentifierDescription);
+    if (c_->getPropertyOfType(source, symbolTableKey) != nullptr) {
+      reportError(
+          &diagnostics::Property_0_in_type_1_refers_to_a_different_member_that_cannot_be_accessed_from_within_type_2,
+          {privateIdentifierDescription, c_->symbolToString(source->symbol), c_->symbolToString(target->symbol)});
+      return;
+    }
   }
   std::vector<ast::Symbol*> props =
       c_->getUnmatchedProperties(source, target, requireOptionalProperties, false /*matchDiscriminantProperties*/);
