@@ -157,6 +157,7 @@ Checker::Checker(CheckerHost& program)
       typeAliasLinks_(arena_),
       declaredTypeLinks_(arena_),
       membersAndExportsLinks_(arena_),
+      deferredSymbolLinks_(arena_),
       moduleSymbolLinks_(arena_),
       exportTypeLinks_(arena_),
       enumMemberLinks_(arena_),
@@ -739,8 +740,27 @@ bool Checker::checkAndReportErrorForMissingPrefix(ast::Node* errorLocation, std:
   for (ast::Node* location = container; location != nullptr && location->parent != nullptr;
        location = location->parent) {
     if (ast::isClassLike(location->parent)) {
-      recordNotPorted("getPropertyOfType");
-      return false;
+      ast::Symbol* classSymbol = getSymbolOfDeclaration(location->parent);
+      if (classSymbol == nullptr) {
+        break;
+      }
+      // Check to see if a static member exists.
+      Type* constructorType = getTypeOfSymbol(classSymbol);
+      if (getPropertyOfType(constructorType, name) != nullptr) {
+        error(errorLocation, diagnostics::Cannot_find_name_0_Did_you_mean_the_static_member_1_0,
+              {std::string(name), symbolToString(classSymbol)});
+        return true;
+      }
+      // No static member is present.
+      // Check if we're in an instance method and look for a relevant instance member.
+      if (location == container && !ast::isStatic(location)) {
+        Type* instanceType = getDeclaredTypeOfSymbol(classSymbol)->asInterfaceType()->thisType;
+        if (getPropertyOfType(instanceType, name) != nullptr) {
+          error(errorLocation, diagnostics::Cannot_find_name_0_Did_you_mean_the_instance_member_this_0,
+                {std::string(name)});
+          return true;
+        }
+      }
     }
   }
   return false;
@@ -3279,7 +3299,11 @@ Type* Checker::getTypeWithoutSignatures(Type* t) {
       return result;
     }
   } else if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-    recordNotPorted("getIntersectionType");
+    std::vector<Type*> types;
+    for (Type* m : t->types()) {
+      types.push_back(getTypeWithoutSignatures(m));
+    }
+    return getIntersectionType(types);
   }
   return t;
 }
@@ -3963,7 +3987,22 @@ bool Checker::typeHasProtectedAccessibleBase(ast::Symbol* target, Type* t) {
   }
   Type* firstBase = baseTypes[0];
   if (core::hasFlag(firstBase->flags, TypeFlags::Intersection)) {
-    recordNotPorted("typeHasProtectedAccessibleBase:intersection");
+    std::span<Type* const> types = firstBase->types();
+    auto [mixinFlags, mixinCount] = findMixins(types);
+    (void)mixinCount;
+    for (size_t i = 0; i < types.size(); ++i) {
+      Type* intersectionMember = types[i];
+      // We want to ignore mixin ctors
+      if (!mixinFlags[i] &&
+          core::hasFlag(intersectionMember->objectFlags, ObjectFlags::Class | ObjectFlags::Interface)) {
+        if (intersectionMember->symbol == target) {
+          return true;
+        }
+        if (typeHasProtectedAccessibleBase(target, intersectionMember)) {
+          return true;
+        }
+      }
+    }
     return false;
   }
   if (firstBase->symbol == target) {
@@ -4379,11 +4418,11 @@ IterationTypes Checker::getIterationTypesOfIterableSlow(Type* t, const Iteration
       }
     }
     if (!validSignatures.empty()) {
-      if (validSignatures.size() != 1) {
-        recordNotPorted("getIntersectionType");
-        return IterationTypes{};
+      std::vector<Type*> returnTypes;
+      for (Signature* sig : validSignatures) {
+        returnTypes.push_back(getReturnTypeOfSignature(sig));
       }
-      Type* iteratorType = getReturnTypeOfSignature(validSignatures[0]);
+      Type* iteratorType = getIntersectionType(returnTypes);
       return getIterationTypesOfIteratorWorker(iteratorType, r, errorNode, diagnosticOutput);
     }
     if (errorNode != nullptr && !allSignatures.empty()) {
@@ -4539,11 +4578,8 @@ IterationTypes Checker::getIterationTypesOfMethod(Type* t, const IterationTypesR
   Type* methodReturnType = nullptr;
   if (methodReturnTypes.empty()) {
     methodReturnType = neverType_;
-  } else if (methodReturnTypes.size() == 1) {
-    methodReturnType = methodReturnTypes[0];
   } else {
-    recordNotPorted("getIntersectionType");
-    return IterationTypes{};
+    methodReturnType = getIntersectionType(methodReturnTypes);
   }
   Type* resolvedMethodReturnType = resolveIterationType(resolver, methodReturnType, errorNode);
   IterationTypes iterationTypes =

@@ -315,8 +315,7 @@ Type* Checker::instantiateTypeWorker(Type* t, TypeMapper* m, TypeAlias* alias) {
       alias = instantiateTypeAlias(t->alias, m);
     }
     if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
-      recordNotPorted("getIntersectionTypeEx");
-      return errorType_;
+      return getIntersectionTypeEx(newTypes, IntersectionFlags::None, alias);
     }
     return getUnionTypeEx(newTypes, UnionReduction::Literal, alias, nullptr /*origin*/);
   }

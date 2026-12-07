@@ -1240,5 +1240,62 @@ TEST(Checker, ResolvesIterationTypesForSpreads) {
             }));
 }
 
+TEST(Checker, ChecksIntersectionTypesAndUnionProperties) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface A { a: number; shared: string }\n"
+                               "interface B { b: string; shared: string }\n"
+                               "declare const ab: A & B;\n"
+                               "let n: string = ab.a;\n"
+                               "let s: number = ab.shared;\n"
+                               "const missing: A & B = { a: 1, shared: \"x\" };\n"
+                               "type Never = { kind: \"a\" } & { kind: \"b\" };\n"
+                               "declare const nv: Never;\n"
+                               "let k: string = nv;\n"
+                               "declare const u: A | B;\n"
+                               "let sh: number = u.shared;\n"
+                               "let noA = u.a;\n"
+                               "type StrNum = string & number;\n"
+                               "declare const sn: StrNum;\n"
+                               "let q: boolean = sn;\n"
+                               "declare function merge<T, U>(t: T, u: U): T & U;\n"
+                               "let m: number = merge({ x: 1 }, { y: \"s\" }).y;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type '{ a: number; shared: string; }' is not assignable to type 'A & B'.\n"
+                "  Property 'b' is missing in type '{ a: number; shared: string; }' but required in type 'B'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2339:Property 'a' does not exist on type 'A | B'.\n"
+                "  Property 'a' does not exist on type 'B'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, IntersectionPropertyLookupSkipsPrototypeAugmentation) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare const x: { a: number } & { toString: number };\n"
+                               "x.toString();\n"
+                               "declare const y: { toString: number } & { tag: string };\n"
+                               "y.toString();\n"
+                               "const n: string = x.toString;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2349:This expression is not callable.\n"
+                "  Type 'Number' has no call signatures.",
+                "/.src/a.ts:2349:This expression is not callable.\n"
+                "  Type 'Number' has no call signatures.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
