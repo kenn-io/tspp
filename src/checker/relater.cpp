@@ -4759,8 +4759,16 @@ Ternary Relater::propertyRelatedTo(Type* source, Type* target, ast::Symbol* sour
       return Ternary::False;
     }
   } else if (core::hasFlag(targetPropFlags, ast::ModifierFlags::Protected)) {
-    c_->recordNotPorted("isValidOverrideOf");
-    return Ternary::False;
+    if (!c_->isValidOverrideOf(sourceProp, targetProp)) {
+      if (reportErrors) {
+        Type* sourceType = c_->getDeclaringClass(sourceProp);
+        Type* targetType = c_->getDeclaringClass(targetProp);
+        reportError(&diagnostics::Property_0_is_protected_but_type_1_is_not_a_class_derived_from_2,
+                    {c_->symbolToString(targetProp), c_->typeToString(sourceType != nullptr ? sourceType : source),
+                     c_->typeToString(targetType != nullptr ? targetType : target)});
+      }
+      return Ternary::False;
+    }
   } else if (core::hasFlag(sourcePropFlags, ast::ModifierFlags::Protected)) {
     if (reportErrors) {
       reportError(&diagnostics::Property_0_is_protected_in_type_1_but_public_in_type_2,
@@ -5183,6 +5191,29 @@ void Relater::reportErrorResults(Type* originalSource, Type* originalTarget, Typ
              c_->globalObjectType_ == source) {
     reportError(
         &diagnostics::The_Object_type_is_assignable_to_very_few_other_types_Did_you_mean_to_use_the_any_type_instead);
+  } else if (core::hasFlag(source->objectFlags, ObjectFlags::JsxAttributes) &&
+             core::hasFlag(target->flags, TypeFlags::Intersection)) {
+    // Go returns without an elaboration when the target includes IntrinsicAttributes or IntrinsicClassAttributes.
+    c_->recordNotPorted("reportErrorResults:jsxAttributes");
+  } else if (core::hasFlag(originalTarget->flags, TypeFlags::Intersection) &&
+             core::hasFlag(originalTarget->objectFlags, ObjectFlags::IsNeverIntersection)) {
+    const diagnostics::Message* message =
+        &diagnostics::
+            The_intersection_0_was_reduced_to_never_because_property_1_has_conflicting_types_in_some_constituents;
+    std::span<ast::Symbol* const> props = c_->getPropertiesOfUnionOrIntersectionType(originalTarget);
+    auto it = std::ranges::find_if(props, [this](ast::Symbol* p) { return c_->isDiscriminantWithNeverType(p); });
+    ast::Symbol* prop = it != props.end() ? *it : nullptr;
+    if (prop == nullptr) {
+      message =
+          &diagnostics::
+              The_intersection_0_was_reduced_to_never_because_property_1_exists_in_multiple_constituents_and_is_private_in_some;
+      auto it2 = std::ranges::find_if(props, [](ast::Symbol* p) { return isConflictingPrivateProperty(p); });
+      prop = it2 != props.end() ? *it2 : nullptr;
+    }
+    if (prop != nullptr) {
+      reportError(message, {c_->typeToStringEx(originalTarget, nullptr, TypeFormatFlags::NoTypeReduction),
+                            c_->symbolToString(prop)});
+    }
   }
   reportRelationError(headMessage, source, target);
   if (core::hasFlag(source->flags, TypeFlags::TypeParameter) && source->symbol != nullptr &&

@@ -343,6 +343,7 @@ bool isIdentifierThatStartsWithUnderscore(ast::Node* node);
 ast::Node* importClauseFromImported(ast::Node* node);
 core::TextRange rangeOfTypeParameters(ast::SourceFile* sourceFile, ast::NodeList* typeParameters);
 bool allDeclarationsInSameSourceFile(ast::Symbol* symbol);
+bool someSignature(std::span<Signature* const> signatures, const std::function<bool(Signature*)>& f);
 bool isSpreadArgument(const ast::Node* arg);
 bool isValidNumberString(std::string_view s, bool roundTripOnly);
 bool isValidBigIntString(std::string_view s, bool roundTripOnly);
@@ -795,6 +796,8 @@ class Checker {
   bool isClassDerivedFromDeclaringClasses(Type* checkClass, ast::Symbol* prop, bool writing);
   Type* getEnclosingClassFromThisParameter(ast::Node* node);
   bool forEachProperty(ast::Symbol* prop, const std::function<bool(ast::Symbol*)>& callback);
+  bool isValidOverrideOf(ast::Symbol* sourceProp, ast::Symbol* targetProp);
+  bool isPropertyInClassDerivedFrom(ast::Symbol* prop, Type* baseClass);
   bool isThisPropertyAccessInConstructor(ast::Node* node, ast::Symbol* prop);
   bool isAutoTypedProperty(ast::Symbol* symbol);
   ast::Node* getDeclaringConstructor(ast::Symbol* symbol);
@@ -1102,6 +1105,10 @@ class Checker {
   Signature* inferSignatureInstantiationForOverloadFailure(ast::Node* node, std::span<Type* const> typeParameters,
                                                            Signature* candidate, std::span<ast::Node* const> args,
                                                            CheckMode checkMode);
+  Signature* createUnionOfSignaturesForOverloadFailure(std::span<Signature* const> candidates);
+  ast::Symbol* createCombinedSymbolFromTypes(std::span<ast::Symbol* const> sources, std::span<Type* const> types);
+  ast::Symbol* createCombinedSymbolForOverloadFailure(std::span<ast::Symbol* const> sources, Type* t);
+  Type* tryGetRestTypeOfSignature(Signature* signature);
   Signature* pickLongestCandidateSignature(ast::Node* node, std::span<Signature*> candidates,
                                            std::span<ast::Node* const> args, CheckMode checkMode);
   int32_t getLongestCandidateIndex(std::span<Signature* const> candidates, int32_t argsCount);
@@ -1178,6 +1185,9 @@ class Checker {
   bool needCollisionCheckForIdentifier(ast::Node* node, ast::Node* identifier, std::string_view name);
   Type* checkTypeOfExpression(ast::Node* node);
   Type* checkNonNullChain(ast::Node* node);
+  Type* checkMetaProperty(ast::Node* node);
+  Type* checkNewTargetMetaProperty(ast::Node* node);
+  Type* checkImportMetaProperty(ast::Node* node);
   Type* checkNonNullAssertion(ast::Node* node);
   Type* checkVoidExpression(ast::Node* node);
   Type* checkPrefixUnaryExpression(ast::Node* node);
@@ -1186,6 +1196,7 @@ class Checker {
   Type* checkConditionalExpression(ast::Node* node, CheckMode checkMode);
   Type* checkTruthinessExpression(ast::Node* node, CheckMode checkMode);
   Type* checkExpressionWithTypeArguments(ast::Node* node);
+  Type* getInstantiationExpressionType(Type* exprType, ast::Node* node);
   Type* checkSatisfiesExpression(ast::Node* node);
   Type* checkPrivateIdentifierExpression(ast::Node* node);
   ast::Symbol* getSymbolForPrivateIdentifierExpression(ast::Node* node);
@@ -1781,6 +1792,8 @@ class Checker {
   void removeRedundantLiteralTypes(std::vector<Type*>& types, TypeFlags includes, bool reduceVoidUndefined);
   void removeStringLiteralsMatchedByTemplateLiterals(std::vector<Type*>& types);
   bool isTypeMatchedByTemplateLiteralOrStringMapping(Type* t, Type* templ);
+  void removeConstrainedTypeVariables(std::vector<Type*>& types);
+  bool removeSubtypes(std::vector<Type*>& types, bool hasObjectTypes);
   Type* intersectTypes(Type* type1, Type* type2);
   Type* getIntersectionType(std::span<Type* const> types);
   Type* getIntersectionTypeEx(std::span<Type* const> types, IntersectionFlags flags, TypeAlias* alias);
@@ -2234,6 +2247,7 @@ class Checker {
   bool checkGrammarExportDeclaration(ast::ExportDeclaration* node);
   bool checkGrammarModuleElementContext(ast::Node* node, const diagnostics::Message& errorMessage);
   bool checkGrammarImportClause(ast::ImportClause* node);
+  bool checkGrammarMetaProperty(ast::Node* node);
   bool checkGrammarImportCallExpression(ast::Node* node);
   bool checkGrammarImportAttributeValues(ast::ImportAttributes* node);
   bool checkGrammarTypeOnlyNamedImportsOrExports(ast::Node* namedBindings);
@@ -2720,6 +2734,7 @@ class Checker {
   ankerl::unordered_dense::map<std::pair<ast::Symbol*, Type*>, Type*, StringMappingKeyHash> stringMappingTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> templateLiteralTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
+  ankerl::unordered_dense::map<CacheHashKey, std::vector<Type*>, CacheHashKeyHash> subtypeReductionCache_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> errorTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> tupleTypes_;
   ankerl::unordered_dense::map<std::string, Type*> globalTypeCache_;
@@ -2738,6 +2753,8 @@ class Checker {
   // Go keeps the typeof witnesses in SwitchStatementLinks; a nil slice there is std::nullopt here.
   ankerl::unordered_dense::map<ast::Node*, std::optional<std::vector<std::string_view>>> switchClauseTypeOfWitnesses_;
   ankerl::unordered_dense::map<NarrowedTypeKey, Type*, NarrowedTypeKeyHash> narrowedTypes_;
+  ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
+      instantiationExpressionTypes_;
   ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
       discriminatedContextualTypes_;
   ankerl::unordered_dense::map<SubstitutionTypeKey, Type*, SubstitutionTypeKeyHash> substitutionTypes_;
@@ -2834,6 +2851,7 @@ class Checker {
   Type* markerSubType_ = nullptr;
   Type* markerOtherType_ = nullptr;
   Type* markerSuperTypeForCheck_ = nullptr;
+  Type* varianceTypeParameter_ = nullptr;
   Type* markerSubTypeForCheck_ = nullptr;
   TypePredicate* noTypePredicate_ = nullptr;
   Signature* anySignature_ = nullptr;

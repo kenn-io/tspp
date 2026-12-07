@@ -2272,6 +2272,37 @@ bool Checker::checkGrammarImportAttributesType(ast::TypeLiteralNode* attributes)
   return false;
 }
 
+bool Checker::checkGrammarMetaProperty(ast::Node* node) {
+  ast::Node* nodeName = node->name();
+  std::string nameText(nodeName->text());
+  ast::Kind keywordToken = node->asMetaProperty()->keywordToken;
+  if (keywordToken == ast::Kind::NewKeyword) {
+    if (nameText != "target") {
+      return grammarErrorOnNode(nodeName, diagnostics::X_0_is_not_a_valid_meta_property_for_keyword_1_Did_you_mean_2,
+                                {nameText, std::string(scanner::tokenToString(keywordToken)), "target"});
+    }
+  } else if (keywordToken == ast::Kind::ImportKeyword) {
+    if (nameText != "meta") {
+      bool isCallee = ast::isCallExpression(node->parent) && node->parent->expression() == node;
+      if (ast::isImportPhaseMetaProperty(node)) {
+        if (!isCallee) {
+          return grammarErrorAtPos(node, node->end(), 0, diagnostics::X_0_expected, {"("});
+        }
+      } else {
+        if (isCallee) {
+          return grammarErrorOnNode(
+              nodeName,
+              diagnostics::X_0_is_not_a_valid_meta_property_for_keyword_import_Did_you_mean_meta_defer_or_source,
+              {nameText});
+        }
+        return grammarErrorOnNode(nodeName, diagnostics::X_0_is_not_a_valid_meta_property_for_keyword_1_Did_you_mean_2,
+                                  {nameText, std::string(scanner::tokenToString(keywordToken)), "meta"});
+      }
+    }
+  }
+  return false;
+}
+
 bool Checker::checkGrammarImportCallExpression(ast::Node* node) {
   if (compilerOptions_.verbatimModuleSyntax == core::Tristate::True && moduleKind_ == core::ModuleKind::CommonJS) {
     return grammarErrorOnNode(node, getVerbatimModuleSyntaxErrorMessage(node));

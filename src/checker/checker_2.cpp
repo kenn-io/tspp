@@ -236,6 +236,17 @@ bool isTemplateLiteralContextNode(ast::Node* node) {
 
 }  // namespace
 
+bool someSignature(std::span<Signature* const> signatures, const std::function<bool(Signature*)>& f) {
+  for (Signature* sig : signatures) {
+    CompositeSignature* composite = sig->extra != nullptr ? sig->extra->composite : nullptr;
+    if ((composite != nullptr && composite->isUnion && std::ranges::any_of(composite->signatures, f)) ||
+        (composite == nullptr && f(sig))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool isSpreadArgument(const ast::Node* arg) {
   return ast::isSpreadElement(arg) || (ast::isSyntheticExpression(arg) && arg->asSyntheticExpression()->isSpread);
 }
@@ -1471,8 +1482,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::SatisfiesExpression:
       return checkSatisfiesExpression(node);
     case ast::Kind::MetaProperty:
-      recordNotPorted("checkMetaProperty");
-      return anyType_;
+      return checkMetaProperty(node);
     case ast::Kind::DeleteExpression:
       return checkDeleteExpression(node);
     case ast::Kind::AwaitExpression:
@@ -2278,11 +2288,10 @@ Signature* Checker::resolveNewExpression(ast::Node* node, std::vector<Signature*
       }
       return resolveErrorCall(node);
     }
-    for (Signature* sig : constructSignatures) {
-      if (core::hasFlag(sig->flags, SignatureFlags::Abstract)) {
-        error(node, diagnostics::Cannot_create_an_instance_of_an_abstract_class);
-        return resolveErrorCall(node);
-      }
+    if (someSignature(constructSignatures,
+                      [](Signature* sig) { return core::hasFlag(sig->flags, SignatureFlags::Abstract); })) {
+      error(node, diagnostics::Cannot_create_an_instance_of_an_abstract_class);
+      return resolveErrorCall(node);
     }
     if (expressionType->symbol != nullptr) {
       ast::Node* valueDecl = ast::getClassLikeDeclarationOfSymbol(expressionType->symbol);
@@ -3574,13 +3583,113 @@ Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Si
       std::ranges::any_of(candidates, [](Signature* s) { return !s->typeParameters().empty(); })) {
     return pickLongestCandidateSignature(node, candidates, args, checkMode);
   }
-  Type* firstRet = getReturnTypeOfSignature(candidates[0]);
-  bool allSameRet =
-      std::ranges::all_of(candidates, [&](Signature* s) { return getReturnTypeOfSignature(s) == firstRet; });
-  if (!allSameRet) {
-    recordNotPorted("createUnionOfSignaturesForOverloadFailure:intersectionReturn");
+  return createUnionOfSignaturesForOverloadFailure(candidates);
+}
+
+Signature* Checker::createUnionOfSignaturesForOverloadFailure(std::span<Signature* const> candidates) {
+  std::vector<ast::Symbol*> thisParameters;
+  for (Signature* s : candidates) {
+    if (s->thisParameter() != nullptr) {
+      thisParameters.push_back(s->thisParameter());
+    }
   }
-  return candidates[0];
+  ast::Symbol* thisParameter = nullptr;
+  if (!thisParameters.empty()) {
+    std::vector<Type*> thisTypes;
+    for (ast::Symbol* p : thisParameters) {
+      thisTypes.push_back(getTypeOfParameter(p));
+    }
+    thisParameter = createCombinedSymbolFromTypes(thisParameters, thisTypes);
+  }
+  auto getNonRestParameterCount = [](Signature* sig) {
+    return static_cast<int32_t>(sig->parameters.size()) - (signatureHasRestParameter(sig) ? 1 : 0);
+  };
+  int32_t minArgumentCount = 0;
+  int32_t maxNonRestParam = 0;
+  for (size_t k = 0; k < candidates.size(); ++k) {
+    int32_t value = getNonRestParameterCount(candidates[k]);
+    if (k == 0) {
+      minArgumentCount = value;
+      maxNonRestParam = value;
+    } else {
+      minArgumentCount = std::min(minArgumentCount, value);
+      maxNonRestParam = std::max(maxNonRestParam, value);
+    }
+  }
+  std::vector<ast::Symbol*> parameters;
+  for (int32_t i = 0; i < maxNonRestParam; ++i) {
+    std::vector<ast::Symbol*> symbols;
+    std::vector<Type*> types;
+    for (Signature* s : candidates) {
+      ast::Symbol* symbol = nullptr;
+      if (signatureHasRestParameter(s)) {
+        symbol = static_cast<size_t>(i) < s->parameters.size() - 1 ? s->parameters[static_cast<size_t>(i)]
+                                                                   : s->parameters.back();
+      } else if (static_cast<size_t>(i) < s->parameters.size()) {
+        symbol = s->parameters[static_cast<size_t>(i)];
+      }
+      if (symbol != nullptr) {
+        symbols.push_back(symbol);
+      }
+      if (Type* t = tryGetTypeAtPosition(s, i); t != nullptr) {
+        types.push_back(t);
+      }
+    }
+    parameters.push_back(createCombinedSymbolFromTypes(symbols, types));
+  }
+  std::vector<ast::Symbol*> restParameterSymbols;
+  for (Signature* s : candidates) {
+    if (signatureHasRestParameter(s)) {
+      restParameterSymbols.push_back(s->parameters.back());
+    }
+  }
+  SignatureFlags flags = SignatureFlags::IsSignatureCandidateForOverloadFailure;
+  if (!restParameterSymbols.empty()) {
+    std::vector<Type*> restTypes;
+    for (Signature* s : candidates) {
+      if (Type* t = tryGetRestTypeOfSignature(s); t != nullptr) {
+        restTypes.push_back(t);
+      }
+    }
+    Type* t = createArrayType(getUnionTypeEx(restTypes, UnionReduction::Subtype, nullptr, nullptr));
+    parameters.push_back(createCombinedSymbolForOverloadFailure(restParameterSymbols, t));
+    flags |= SignatureFlags::HasRestParameter;
+  }
+  if (std::ranges::any_of(candidates,
+                          [](Signature* s) { return core::hasFlag(s->flags, SignatureFlags::HasLiteralTypes); })) {
+    flags |= SignatureFlags::HasLiteralTypes;
+  }
+  std::vector<Type*> returnTypes;
+  for (Signature* s : candidates) {
+    returnTypes.push_back(getReturnTypeOfSignature(s));
+  }
+  return newSignature(flags, candidates[0]->declaration, {}, thisParameter, arena_.copyArray<ast::Symbol*>(parameters),
+                      getIntersectionType(returnTypes), nullptr, minArgumentCount);
+}
+
+ast::Symbol* Checker::createCombinedSymbolFromTypes(std::span<ast::Symbol* const> sources,
+                                                    std::span<Type* const> types) {
+  return createCombinedSymbolForOverloadFailure(sources,
+                                                getUnionTypeEx(types, UnionReduction::Subtype, nullptr, nullptr));
+}
+
+ast::Symbol* Checker::createCombinedSymbolForOverloadFailure(std::span<ast::Symbol* const> sources, Type* t) {
+  // This function is currently only used for erroneous overloads, so it's good enough to just use the first source.
+  return createSymbolWithType(sources.empty() ? nullptr : sources[0], t);
+}
+
+Type* Checker::tryGetRestTypeOfSignature(Signature* signature) {
+  if (!signatureHasRestParameter(signature)) {
+    return nullptr;
+  }
+  Type* restType = getTypeOfSymbol(signature->parameters.back());
+  if (isTupleType(restType)) {
+    restType = getRestTypeOfTupleType(restType);
+    if (restType == nullptr) {
+      return nullptr;
+    }
+  }
+  return getIndexTypeOfType(restType, numberType_);
 }
 
 Signature* Checker::pickLongestCandidateSignature(ast::Node* node, std::span<Signature*> candidates,
@@ -5130,8 +5239,32 @@ bool Checker::forEachProperty(ast::Symbol* prop, const std::function<bool(ast::S
   if (!core::hasFlag(prop->checkFlags(), ast::CheckFlags::Synthetic)) {
     return callback(prop);
   }
-  recordNotPorted("forEachProperty:synthetic");
+  for (Type* t : valueSymbolLinks_.get(prop)->getContainingType()->types()) {
+    ast::Symbol* p = getPropertyOfType(t, prop->name());
+    if (p != nullptr && forEachProperty(p, callback)) {
+      return true;
+    }
+  }
   return false;
+}
+
+bool Checker::isValidOverrideOf(ast::Symbol* sourceProp, ast::Symbol* targetProp) {
+  return !forEachProperty(targetProp, [&](ast::Symbol* tp) {
+    if (core::hasFlag(getDeclarationModifierFlagsFromSymbol(tp), ast::ModifierFlags::Protected)) {
+      return !isPropertyInClassDerivedFrom(sourceProp, getDeclaringClass(tp));
+    }
+    return false;
+  });
+}
+
+bool Checker::isPropertyInClassDerivedFrom(ast::Symbol* prop, Type* baseClass) {
+  return forEachProperty(prop, [&](ast::Symbol* sp) {
+    Type* sourceClass = getDeclaringClass(sp);
+    if (sourceClass != nullptr) {
+      return hasBaseType(sourceClass, baseClass);
+    }
+    return false;
+  });
 }
 
 bool Checker::isThisPropertyAccessInConstructor(ast::Node* node, ast::Symbol* prop) {
@@ -6239,6 +6372,63 @@ Type* Checker::checkNonNullChain(ast::Node* node) {
   return propagateOptionalTypeMarker(getNonNullableType(nonOptionalType), node, nonOptionalType != leftType);
 }
 
+Type* Checker::checkMetaProperty(ast::Node* node) {
+  checkGrammarMetaProperty(node);
+  switch (node->asMetaProperty()->keywordToken) {
+    case ast::Kind::NewKeyword:
+      return checkNewTargetMetaProperty(node);
+    case ast::Kind::ImportKeyword:
+      if (ast::isImportPhaseMetaProperty(node)) {
+        if (ast::isCallExpression(node->parent)) {
+          TSPP_ASSERT(node->parent->expression() != node,
+                      "Trying to get the type of a phase import meta-property in its call");
+        }
+        return errorType_;
+      }
+      return checkImportMetaProperty(node);
+    default:
+      core::fatal("Unhandled case in checkMetaProperty");
+  }
+}
+
+Type* Checker::checkNewTargetMetaProperty(ast::Node* node) {
+  ast::Node* container = ast::getNewTargetContainer(node);
+  if (container == nullptr) {
+    error(node,
+          diagnostics::
+              Meta_property_0_is_only_allowed_in_the_body_of_a_function_declaration_function_expression_or_constructor,
+          {"new.target"});
+    return errorType_;
+  }
+  if (ast::isConstructorDeclaration(container)) {
+    return getTypeOfSymbol(getSymbolOfDeclaration(container->parent));
+  }
+  return getTypeOfSymbol(getSymbolOfDeclaration(container));
+}
+
+Type* Checker::checkImportMetaProperty(ast::Node* node) {
+  if (core::ModuleKind::Node16 <= moduleKind_ && moduleKind_ <= core::ModuleKind::NodeNext) {
+    ast::SourceFileMetaData sourceFileMetaData =
+        program_.getSourceFileMetaData(ast::getSourceFileOfNode(node)->parseOptions.pathKey);
+    if (sourceFileMetaData.impliedNodeFormat != core::ModuleKind::ESNext) {
+      error(node,
+            diagnostics::The_import_meta_meta_property_is_not_allowed_in_files_which_will_build_into_CommonJS_output);
+    }
+  } else if (moduleKind_ < core::ModuleKind::ES2020 && moduleKind_ != core::ModuleKind::System) {
+    error(
+        node,
+        diagnostics::
+            The_import_meta_meta_property_is_only_allowed_when_the_module_option_is_es2020_es2022_esnext_system_node16_node18_node20_or_nodenext);
+  }
+  ast::SourceFile* file = ast::getSourceFileOfNode(node);
+  TSPP_ASSERT(core::hasFlag(file->flags, ast::NodeFlags::PossiblyContainsImportMeta),
+              "Containing file is missing import meta node flag.");
+  if (node->name()->text() == "meta") {
+    return getGlobalTypeCached("ImportMeta", 0, true);
+  }
+  return errorType_;
+}
+
 Type* Checker::checkDeleteExpression(ast::Node* node) {
   checkExpression(node->expression());
   ast::Node* expr = ast::skipParentheses(node->expression());
@@ -6427,11 +6617,99 @@ Type* Checker::checkExpressionWithTypeArguments(ast::Node* node) {
       exprType = checkExpression(exprName);
     }
   }
-  if (exprType == silentNeverType_ || isErrorType(exprType) || node->typeArgumentList() == nullptr) {
+  return getInstantiationExpressionType(exprType, node);
+}
+
+Type* Checker::getInstantiationExpressionType(Type* exprType, ast::Node* node) {
+  ast::NodeList* typeArguments = node->typeArgumentList();
+  if (exprType == silentNeverType_ || isErrorType(exprType) || typeArguments == nullptr) {
     return exprType;
   }
-  recordNotPorted("getInstantiationExpressionType");
-  return errorType_;
+  DiscriminatedContextualTypeKey key{node, exprType->id};
+  if (auto it = instantiationExpressionTypes_.find(key); it != instantiationExpressionTypes_.end()) {
+    return it->second;
+  }
+  bool hasSomeApplicableSignature = false;
+  Type* nonApplicableType = nullptr;
+  auto getInstantiatedSignatures = [&](std::span<Signature* const> signatures) -> std::vector<Signature*> {
+    std::vector<Signature*> result;
+    for (Signature* sig : signatures) {
+      if (!sig->typeParameters().empty() && hasCorrectTypeArgumentArity(sig, typeArguments->nodes)) {
+        std::optional<std::vector<Type*>> typeArgumentTypes =
+            checkTypeArguments(sig, typeArguments->nodes, true /*reportErrors*/, nullptr);
+        if (typeArgumentTypes.has_value()) {
+          result.push_back(getSignatureInstantiation(sig, *typeArgumentTypes, ast::isInJSFile(sig->declaration), {}));
+        } else {
+          result.push_back(sig);
+        }
+      }
+    }
+    return result;
+  };
+  std::function<Type*(Type*)> getInstantiatedType = [&](Type* t) -> Type* {
+    bool hasSignatures = false;
+    bool hasApplicableSignature = false;
+    std::function<Type*(Type*)> getInstantiatedTypePart = [&](Type* part) -> Type* {
+      if (core::hasFlag(part->flags, TypeFlags::Object)) {
+        StructuredType* resolved = resolveStructuredTypeMembers(part);
+        std::vector<Signature*> callSignatures = getInstantiatedSignatures(resolved->callSignatures());
+        std::vector<Signature*> constructSignatures = getInstantiatedSignatures(resolved->constructSignatures());
+        hasSignatures =
+            hasSignatures || !resolved->callSignatures().empty() || !resolved->constructSignatures().empty();
+        hasApplicableSignature = hasApplicableSignature || !callSignatures.empty() || !constructSignatures.empty();
+        if (!std::ranges::equal(callSignatures, resolved->callSignatures()) ||
+            !std::ranges::equal(constructSignatures, resolved->constructSignatures())) {
+          ast::Symbol* symbol = newSymbol(ast::SymbolFlags::None, ast::internalSymbolNameInstantiationExpression);
+          TSPP_ASSERT(part->symbol != nullptr, "Instantiation expression source type must have a symbol");
+          symbol->setDeclarations(arena_, part->symbol->declarations());
+          Type* result = newObjectType(ObjectFlags::Anonymous | ObjectFlags::InstantiationExpressionType, symbol);
+          setStructuredTypeMembers(result, structuredGetMembers(resolved), callSignatures, constructSignatures,
+                                   resolved->getIndexInfos());
+          result->asInstantiationExpressionType()->node = node;
+          return result;
+        }
+      } else if (core::hasFlag(part->flags, TypeFlags::InstantiableNonPrimitive)) {
+        Type* constraint = getBaseConstraintOfType(part);
+        if (constraint != nullptr) {
+          Type* instantiated = getInstantiatedTypePart(constraint);
+          if (instantiated != constraint) {
+            return instantiated;
+          }
+        }
+      } else if (core::hasFlag(part->flags, TypeFlags::Union)) {
+        return mapType(part, getInstantiatedType);
+      } else if (core::hasFlag(part->flags, TypeFlags::Intersection)) {
+        std::vector<Type*> members;
+        bool changed = false;
+        for (Type* m : part->types()) {
+          Type* mapped = getInstantiatedTypePart(m);
+          changed = changed || mapped != m;
+          members.push_back(mapped);
+        }
+        return changed ? getIntersectionType(members) : getIntersectionType(part->types());
+      }
+      return part;
+    };
+    Type* result = getInstantiatedTypePart(t);
+    hasSomeApplicableSignature = hasSomeApplicableSignature || hasApplicableSignature;
+    if (hasSignatures && !hasApplicableSignature) {
+      if (nonApplicableType == nullptr) {
+        nonApplicableType = t;
+      }
+    }
+    return result;
+  };
+  Type* result = getInstantiatedType(exprType);
+  instantiationExpressionTypes_[key] = result;
+  Type* errorType = hasSomeApplicableSignature ? nonApplicableType : exprType;
+  if (errorType != nullptr) {
+    ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
+    core::TextRange loc(scanner::skipTrivia(sourceFile->text, typeArguments->pos()), typeArguments->end());
+    addDiagnostic(ast::newDiagnostic(
+        sourceFile, loc, diagnostics::Type_0_has_no_signatures_for_which_the_type_argument_list_is_applicable,
+        {typeToString(errorType)}));
+  }
+  return result;
 }
 
 Type* Checker::checkSatisfiesExpression(ast::Node* node) {
