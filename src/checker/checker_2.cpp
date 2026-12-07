@@ -5397,8 +5397,7 @@ Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop,
     return propType;
   }
   if (propType == autoType_) {
-    recordNotPorted("getFlowTypeOfProperty");
-    return anyType_;
+    return getFlowTypeOfProperty(node, prop);
   }
   propType = getNarrowableTypeForReference(propType, node, checkMode);
   Type* flowType = getFlowTypeOfReferenceEx(node, propType, propType, nullptr, nullptr);
@@ -5406,6 +5405,29 @@ Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop,
     return getBaseTypeOfLiteralType(flowType);
   }
   return flowType;
+}
+
+Type* Checker::getFlowTypeOfProperty(ast::Node* reference, ast::Symbol* prop) {
+  Type* initialType = undefinedType_;
+  if (prop != nullptr && prop->valueDeclaration() != nullptr &&
+      (!isAutoTypedProperty(prop) ||
+       core::hasFlag(prop->valueDeclaration()->modifierFlags(), ast::ModifierFlags::Ambient))) {
+    if (Type* baseType = getTypeOfPropertyInBaseClass(prop); baseType != nullptr) {
+      initialType = baseType;
+    }
+  }
+  return getFlowTypeOfReferenceEx(reference, autoType_, initialType, nullptr, nullptr);
+}
+
+// Return the inherited type of the given property or undefined if property doesn't exist in a base class.
+Type* Checker::getTypeOfPropertyInBaseClass(ast::Symbol* property) {
+  if (Type* classType = getDeclaringClass(property); classType != nullptr) {
+    std::span<Type* const> baseClassTypes = getBaseTypes(classType);
+    if (!baseClassTypes.empty()) {
+      return getTypeOfPropertyOfType(baseClassTypes[0], property->name());
+    }
+  }
+  return nullptr;
 }
 
 bool Checker::isMethodAccessForCall(ast::Node* node) {

@@ -3665,8 +3665,38 @@ Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool in
   }
 
   if (noImplicitAny_ && ast::isPropertyDeclaration(declaration)) {
-    recordNotPorted("getFlowTypeInConstructor");
-    return errorType_;
+    // We have a property declaration with no type annotation or initializer, in noImplicitAny mode or a .js file.
+    // Use control flow analysis of this.xxx assignments in the constructor or static block to determine the type of
+    // the property.
+    if (!ast::hasStaticModifier(declaration)) {
+      ast::Node* constructor = ast::findConstructorDeclaration(declaration->parent);
+      Type* t = nullptr;
+      if (constructor != nullptr) {
+        t = getFlowTypeInConstructor(ast::nodeSymbol(declaration), constructor);
+      } else if (core::hasFlag(declaration->modifierFlags(), ast::ModifierFlags::Ambient)) {
+        t = getTypeOfPropertyInBaseClass(ast::nodeSymbol(declaration));
+      }
+      if (t == nullptr) {
+        return nullptr;
+      }
+      return addOptionalityEx(t, true /*isProperty*/, isOptional);
+    }
+    std::vector<ast::Node*> staticBlocks;
+    for (ast::Node* m : declaration->parent->members()) {
+      if (ast::isClassStaticBlockDeclaration(m)) {
+        staticBlocks.push_back(m);
+      }
+    }
+    Type* t = nullptr;
+    if (!staticBlocks.empty()) {
+      t = getFlowTypeInStaticBlocks(ast::nodeSymbol(declaration), staticBlocks);
+    } else if (core::hasFlag(declaration->modifierFlags(), ast::ModifierFlags::Ambient)) {
+      t = getTypeOfPropertyInBaseClass(ast::nodeSymbol(declaration));
+    }
+    if (t == nullptr) {
+      return nullptr;
+    }
+    return addOptionalityEx(t, true /*isProperty*/, isOptional);
   }
 
   if (ast::isJsxAttribute(declaration)) {

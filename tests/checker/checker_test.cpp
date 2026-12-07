@@ -2506,5 +2506,49 @@ TEST(Checker, DeclarationEmitIgnoresTypeofInImplementationOnlyAnnotations) {
                                                   }));
 }
 
+TEST(Checker, InfersPropertyTypesFromConstructorAndStaticBlockAssignments) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class Base { z: string = \"\"; }\n"
+                               "class C extends Base {\n"
+                               "    x;\n"
+                               "    y;\n"
+                               "    z;\n"
+                               "    static s;\n"
+                               "    static {\n"
+                               "        this.s = true;\n"
+                               "    }\n"
+                               "    constructor() {\n"
+                               "        super();\n"
+                               "        this.x = 1;\n"
+                               "        if (Math.random()) {\n"
+                               "            this.x = \"a\";\n"
+                               "        }\n"
+                               "        this.y = null;\n"
+                               "    }\n"
+                               "    m() {\n"
+                               "        const v: boolean = this.x;\n"
+                               "    }\n"
+                               "}\n"
+                               "const c = new C();\n"
+                               "const n: number = c.x;\n"
+                               "const b: number = C.s;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:7008:Member 'y' implicitly has an 'any' type.",
+                "/.src/a.ts:2612:Property 'z' will overwrite the base property in 'Base'. If this is intentional, add "
+                "an initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.",
+                "/.src/a.ts:7008:Member 'z' implicitly has an 'any' type.",
+                "/.src/a.ts:2322:Type 'string | number' is not assignable to type 'boolean'.\n"
+                "  Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2322:Type 'string | number' is not assignable to type 'number'.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'boolean' is not assignable to type 'number'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

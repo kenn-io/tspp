@@ -1213,6 +1213,8 @@ class Checker {
                                                      CheckMode checkMode, bool writeOnly);
   Type* getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop, Type* propType, ast::Node* errorNode,
                                       CheckMode checkMode);
+  Type* getFlowTypeOfProperty(ast::Node* reference, ast::Symbol* prop);
+  Type* getTypeOfPropertyInBaseClass(ast::Symbol* property);
   bool isMethodAccessForCall(ast::Node* node);
   ast::Symbol* lookupSymbolForPrivateIdentifierDeclaration(std::string_view propName, ast::Node* location);
   ast::Symbol* getPrivateIdentifierPropertyOfType(Type* leftType, ast::Symbol* lexicallyScopedIdentifier);
@@ -2001,6 +2003,9 @@ class Checker {
   Type* getExplicitThisType(ast::Node* node);
   bool isMatchingReference(ast::Node* source, ast::Node* target);
   bool containsMatchingReference(ast::Node* source, ast::Node* target);
+  ast::Node* newThisPropertyReference(ast::Symbol* symbol);
+  Type* getFlowTypeInConstructor(ast::Symbol* symbol, ast::Node* constructor);
+  Type* getFlowTypeInStaticBlocks(ast::Symbol* symbol, std::span<ast::Node* const> staticBlocks);
   bool isReachableFlowNode(ast::FlowNode* flow);
   bool isReachableFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool noCacheCheck);
   bool isFalseExpression(ast::Node* expr);
