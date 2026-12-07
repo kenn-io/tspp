@@ -1752,6 +1752,8 @@ class Checker {
   Type* getNonCircularReturnTypeOfSignature(Signature* sig);
   Type* getReturnTypeFromAnnotation(ast::Node* declaration);
   Signature* getSignatureOfFullSignatureType(ast::Node* node);
+  Type* getParameterTypeOfFullSignature(ast::Node* node, ast::Node* parameter);
+  Type* getReturnTypeOfFullSignature(ast::Node* node);
   Type* getAnnotatedAccessorType(ast::Node* accessor);
   ast::Node* getAnnotatedAccessorTypeNode(ast::Node* accessor);
   Type* getReturnTypeFromBody(ast::Node* fn, CheckMode checkMode);

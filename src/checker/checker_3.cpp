@@ -3715,9 +3715,8 @@ Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool in
         return getReturnTypeOfSignature(getterSignature);
       }
     }
-    if (ast::isInJSFile(fn) && fn->functionLikeData() != nullptr && fn->functionLikeData()->fullSignature != nullptr) {
-      recordNotPorted("getParameterTypeOfFullSignature");
-      return errorType_;
+    if (Type* t = getParameterTypeOfFullSignature(fn, declaration); t != nullptr) {
+      return t;
     }
     // Use contextual parameter type if one is available
     Type* t = nullptr;
@@ -7477,6 +7476,9 @@ Signature* Checker::getSignatureFromDeclaration(ast::Node* declaration) {
 }
 
 std::vector<Type*> Checker::getTypeParametersFromDeclaration(ast::Node* declaration) {
+  if (Signature* sig = getSignatureOfFullSignatureType(declaration); sig != nullptr) {
+    return std::vector<Type*>(sig->typeParameters().begin(), sig->typeParameters().end());
+  }
   std::vector<Type*> result;
   for (ast::Node* node : declaration->typeParameters()) {
     Type* tp = getDeclaredTypeOfTypeParameter(node->declarationData()->symbol);
@@ -7587,11 +7589,7 @@ Type* Checker::getReturnTypeFromAnnotation(ast::Node* declaration) {
     return getAnnotatedAccessorType(
         ast::getDeclarationOfKind(getSymbolOfDeclaration(declaration), ast::Kind::SetAccessor));
   }
-  if (ast::isInJSFile(declaration) && declaration->functionLikeData() != nullptr &&
-      declaration->functionLikeData()->fullSignature != nullptr) {
-    recordNotPorted("getReturnTypeOfFullSignature");
-  }
-  return nullptr;
+  return getReturnTypeOfFullSignature(declaration);
 }
 
 Signature* Checker::getSignatureOfFullSignatureType(ast::Node* node) {
@@ -7599,7 +7597,26 @@ Signature* Checker::getSignatureOfFullSignatureType(ast::Node* node) {
       (ast::isFunctionDeclaration(node) || ast::isMethodDeclaration(node) ||
        ast::isFunctionExpressionOrArrowFunction(node)) &&
       node->functionLikeData()->fullSignature != nullptr) {
-    recordNotPorted("getSignatureOfFullSignatureType");
+    return getSingleCallSignature(getTypeFromTypeNode(node->functionLikeData()->fullSignature));
+  }
+  return nullptr;
+}
+
+Type* Checker::getParameterTypeOfFullSignature(ast::Node* node, ast::Node* parameter) {
+  if (Signature* signature = getSignatureOfFullSignatureType(node); signature != nullptr) {
+    auto params = node->parameters();
+    auto pos = static_cast<int32_t>(std::ranges::find(params, parameter) - params.begin());
+    if (parameter->asParameterDeclaration()->dotDotDotToken != nullptr) {
+      return getRestTypeAtPosition(signature, pos, false /*readonly*/);
+    }
+    return getTypeAtPosition(signature, pos);
+  }
+  return nullptr;
+}
+
+Type* Checker::getReturnTypeOfFullSignature(ast::Node* node) {
+  if (Signature* signature = getSignatureOfFullSignatureType(node); signature != nullptr) {
+    return getReturnTypeOfSignature(signature);
   }
   return nullptr;
 }

@@ -4164,7 +4164,7 @@ void Checker::checkClassExpressionDeferred(ast::Node* node) {
 Type* Checker::checkFunctionExpressionOrObjectLiteralMethod(ast::Node* node, CheckMode checkMode) {
   checkNodeDeferred(node);
   if (node->functionLikeData() != nullptr && node->functionLikeData()->fullSignature != nullptr) {
-    recordNotPorted("checkFullSignature");
+    checkSourceElement(node->functionLikeData()->fullSignature);
   }
   if (ast::isFunctionExpression(node)) {
     checkCollisionsForDeclarationName(node, node->name());
@@ -4195,6 +4195,12 @@ Type* Checker::checkFunctionExpressionOrObjectLiteralMethod(ast::Node* node, Che
   bool hasGrammarError = checkGrammarFunctionLikeDeclaration(node);
   if (!hasGrammarError && ast::isFunctionExpression(node)) {
     checkGrammarForGenerator(node);
+  }
+  if (node->functionLikeData() != nullptr && node->functionLikeData()->fullSignature != nullptr) {
+    if (getContextualCallSignature(getTypeFromTypeNode(node->functionLikeData()->fullSignature), node) == nullptr) {
+      error(node->functionLikeData()->fullSignature,
+            diagnostics::A_JSDoc_type_tag_on_a_function_must_have_a_signature_with_the_correct_number_of_arguments);
+    }
   }
   contextuallyCheckFunctionExpressionOrObjectLiteralMethod(node, checkMode);
   return getTypeOfSymbol(getSymbolOfDeclaration(node));

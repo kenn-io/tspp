@@ -3487,5 +3487,22 @@ TEST(Checker, ReportsRelativeImportsUnsafeToRewrite) {
                                       "like a file name, but actually resolves to \"./dir.ts/index.ts\"."}));
 }
 
+TEST(Checker, TypesFunctionsFromJSDocTypeTags) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "/** @type {(a: string) => number} */\n"
+                               "function f(a) { return a; }\n"
+                               "/** @type {(a: string) => void} */\n"
+                               "function h(a, b) {}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{"/.src/a.js:2322:Type 'string' is not assignable to type 'number'.",
+                                      "/.src/a.js:8030:A JSDoc '@type' tag on a function must have a signature with "
+                                      "the correct number of arguments."}));
+}
+
 }  // namespace
 }  // namespace tspp::checker

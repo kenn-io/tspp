@@ -2623,7 +2623,11 @@ void Checker::checkFunctionOrMethodDeclaration(ast::Node* node) {
   checkSourceElement(body);
   checkAllCodePathsInNonVoidFunctionReturnOrThrow(node, getReturnTypeFromAnnotation(node));
   if (node->functionLikeData() != nullptr && node->functionLikeData()->fullSignature != nullptr) {
-    recordNotPorted("checkFullSignature");
+    checkSourceElement(node->functionLikeData()->fullSignature);
+    if (getContextualCallSignature(getTypeFromTypeNode(node->functionLikeData()->fullSignature), node) == nullptr) {
+      error(node->functionLikeData()->fullSignature,
+            diagnostics::A_JSDoc_type_tag_on_a_function_must_have_a_signature_with_the_correct_number_of_arguments);
+    }
   }
   if (node->type() == nullptr) {
     if (ast::nodeIsMissing(body) && !isPrivateWithinAmbient(node)) {

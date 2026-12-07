@@ -4130,6 +4130,7 @@ compiler/jsdocArrayObjectPromiseImplicitAny.ts
 compiler/jsdocArrayObjectPromiseNoImplicitAny.ts
 compiler/jsdocAugmentsAliasExtends.ts
 compiler/jsdocBackslash.ts
+compiler/jsdocBracelessTypeTag1.ts
 compiler/jsdocCallbackAndType.ts
 compiler/jsdocCallbackParamQualifiedName.ts
 compiler/jsdocCastCommentEmit.ts
@@ -4169,6 +4170,8 @@ compiler/jsdocThisTagWithThisParameter.ts
 compiler/jsdocTypeCast.ts
 compiler/jsdocTypeGenericInstantiationAttempt.ts
 compiler/jsdocTypeNongenericInstantiationAttempt.ts
+compiler/jsdocTypeTagFunctionTypePredicate.ts
+compiler/jsdocTypeTagOnContextuallyTypedFunction.ts
 compiler/jsdocTypecastNoTypeNoCrash.ts
 compiler/jsdocTypedefBeforeParenthesizedExpression.ts
 compiler/jsdocTypedefMissingType.ts
@@ -4661,6 +4664,7 @@ compiler/moduleElementsInWrongContext3.ts
 compiler/moduleExportNonStructured.ts
 compiler/moduleExports1.ts
 compiler/moduleExportsSelfReferenceCircularity.ts
+compiler/moduleExportsTypeNoExcessPropertyCheckFromContainedLiteral.ts
 compiler/moduleExportsUnaryExpression.ts
 compiler/moduleIdentifiers.ts
 compiler/moduleImport.ts
@@ -5184,6 +5188,7 @@ compiler/numericUnderscoredSeparator.ts target=es2019
 compiler/numericUnderscoredSeparator.ts target=esnext
 compiler/objectAssignLikeNonUnionResult.ts
 compiler/objectBindingPatternContextuallyTypesArgument.ts
+compiler/objectBindingPatternDefaultMissingElements.ts
 compiler/objectBindingPattern_restElementWithPropertyName.ts
 compiler/objectCreate-errors.ts
 compiler/objectCreate.ts
@@ -7530,6 +7535,7 @@ conformance/asiPreventsParsingAsNamespace05.ts
 conformance/asiPreventsParsingAsTypeAlias01.ts
 conformance/asiPreventsParsingAsTypeAlias02.ts
 conformance/assertionTypePredicates2.ts
+conformance/assertionsAndNonReturningFunctions.ts
 conformance/assignAnyToEveryType.ts
 conformance/assignEveryTypeToAny.ts
 conformance/assignFromBooleanInterface.ts
@@ -7968,6 +7974,7 @@ conformance/callbackTag1.ts
 conformance/callbackTag2.ts
 conformance/callbackTag3.ts
 conformance/callbackTag4.ts
+conformance/callbackTagNamespace.ts
 conformance/callbackTagNestedParameter.ts
 conformance/callbackTagVariadicType.ts
 conformance/canFollowGetSetKeyword.ts
@@ -8003,7 +8010,12 @@ conformance/checkJsdocTypeTag1.ts
 conformance/checkJsdocTypeTag2.ts
 conformance/checkJsdocTypeTag3.ts
 conformance/checkJsdocTypeTag4.ts
+conformance/checkJsdocTypeTag5.ts
+conformance/checkJsdocTypeTag6.ts
+conformance/checkJsdocTypeTag7.ts
 conformance/checkJsdocTypeTag8.ts
+conformance/checkJsdocTypeTagOnObjectProperty1.ts
+conformance/checkJsdocTypeTagOnObjectProperty2.ts
 conformance/checkJsdocTypedefInParamTag1.ts
 conformance/checkJsdocTypedefOnlySourceFile.ts
 conformance/checkJsxChildrenCanBeTupleType.tsx
@@ -9033,6 +9045,7 @@ conformance/equalityWithtNullishCoalescingAssignment.ts strict=false
 conformance/equalityWithtNullishCoalescingAssignment.ts strict=true
 conformance/errorIsError.ts
 conformance/errorIsolation.ts
+conformance/errorOnFunctionReturnType.ts target=es2015
 conformance/errorSuperCalls.ts
 conformance/errorSuperPropertyAccess.ts target=es2015
 conformance/es2016IntlAPIs.ts
@@ -10168,6 +10181,8 @@ conformance/jsdocClassNoTags.ts
 conformance/jsdocConstructorFunctionTypeReference.ts
 conformance/jsdocDestructuringParameterDeclaration.ts
 conformance/jsdocDisallowedInTypescript.ts
+conformance/jsdocFunctionType.ts
+conformance/jsdocFunction_missingReturn.ts
 conformance/jsdocImplementsTag.ts
 conformance/jsdocImplements_interface.ts
 conformance/jsdocImplements_interface_multiple.ts
@@ -10232,6 +10247,7 @@ conformance/jsdocTemplateTag7.ts
 conformance/jsdocTemplateTag8.ts
 conformance/jsdocTemplateTagDefault.ts
 conformance/jsdocTemplateTagNameResolution.ts
+conformance/jsdocThisType.ts
 conformance/jsdocTwoLineTypedef.ts
 conformance/jsdocTypeDefAtStartOfFile.ts
 conformance/jsdocTypeFromChainedAssignment.ts
@@ -10247,6 +10263,8 @@ conformance/jsdocTypeReferenceUseBeforeDef.ts
 conformance/jsdocTypeTag.ts
 conformance/jsdocTypeTagCast.ts
 conformance/jsdocTypeTagOnParameter1.ts
+conformance/jsdocTypeTagParameterType.ts
+conformance/jsdocTypeTagRequiredParameters.ts
 conformance/jsdocVariableDeclarationWithTypeAnnotation.ts
 conformance/jsdocVariadicInOverload.ts
 conformance/jsdocVariadicType.ts
@@ -12279,6 +12297,7 @@ conformance/restTupleElements1.ts
 conformance/restTuplesFromContextualTypes.ts
 conformance/returnStatementNoAsiAfterTransform.ts target=esnext
 conformance/returnStatements.ts
+conformance/returnTagTypeGuard.ts
 conformance/scanner10.1.1-8gs.ts
 conformance/scannerAdditiveExpression1.ts
 conformance/scannerClass2.ts
@@ -13088,6 +13107,8 @@ conformance/typeAssertionsWithUnionTypes01.ts
 conformance/typeFromContextualThisType.ts
 conformance/typeFromJSConstructor.ts
 conformance/typeFromJSInitializer.ts
+conformance/typeFromJSInitializer2.ts
+conformance/typeFromJSInitializer3.ts
 conformance/typeFromJSInitializer4.ts
 conformance/typeFromParamTagForFunction.ts
 conformance/typeFromPrivatePropertyAssignment.ts
@@ -13297,11 +13318,13 @@ conformance/typeSatisfaction_propertyValueConformance2.ts nouncheckedindexedacce
 conformance/typeSatisfaction_propertyValueConformance2.ts nouncheckedindexedaccess=true
 conformance/typeSatisfaction_propertyValueConformance3.ts
 conformance/typeSatisfaction_vacuousIntersectionOfContextualTypes.ts
+conformance/typeTagCircularReferenceOnConstructorFunction.ts
 conformance/typeTagForMultipleVariableDeclarations.ts
 conformance/typeTagModuleExports.ts
 conformance/typeTagNoErasure.ts
 conformance/typeTagOnPropertyAssignment.ts
 conformance/typeTagPrototypeAssignment.ts
+conformance/typeTagWithGenericSignature.ts
 conformance/typeValueMerge1.ts
 conformance/typedefCrossModule.ts
 conformance/typedefCrossModule2.ts
