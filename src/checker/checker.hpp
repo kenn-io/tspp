@@ -683,6 +683,7 @@ class Checker {
   void checkTypeParametersNotReferenced(ast::Node* root, std::span<ast::Node* const> typeParameters, size_t index);
   void registerForUnusedIdentifiersCheck(ast::Node* node);
   void checkDecorators(ast::Node* node);
+  void checkDecorator(ast::Node* node);
   Type* checkIteratedTypeOrElementType(IterationUse use, Type* inputType, Type* sentType, ast::Node* errorNode);
   Type* getIteratedTypeOrElementType(IterationUse use, Type* inputType, Type* sentType, ast::Node* errorNode,
                                      bool checkAssignability);
@@ -958,6 +959,7 @@ class Checker {
   void checkTypeNameIsReserved(ast::Node* name, const diagnostics::Message& message);
 
   // checker_2.cpp (checker.go lines ~5900..~14260: variables, expressions, binary/unary/conditional, identifiers)
+  void checkMissingDeclaration(ast::Node* node);
   void checkVariableStatement(ast::Node* node);
   void checkVariableDeclarationList(ast::Node* node);
   void checkVariableDeclaration(ast::Node* node);
@@ -1007,6 +1009,7 @@ class Checker {
   Signature* resolveErrorCall(ast::Node* node);
   bool isUntypedFunctionCall(Type* funcType, Type* apparentType, size_t numCallSignatures,
                              size_t numConstructSignatures);
+  ast::DiagnosticPtr invocationErrorDetails(ast::Node* errorTarget, Type* apparentType, SignatureKind kind);
   void invocationError(ast::Node* errorTarget, Type* apparentType, SignatureKind kind,
                        ast::DiagnosticPtr relatedInfo = nullptr);
   void invocationErrorRecovery(Type* apparentType, SignatureKind kind, const ast::DiagnosticPtr& diagnostic);
@@ -1171,6 +1174,8 @@ class Checker {
   bool hasParseDiagnostics(const ast::SourceFile* sourceFile) const;
   ast::Symbol* newSymbol(ast::SymbolFlags flags, std::string_view name);
   ast::Symbol* newSymbolEx(ast::SymbolFlags flags, std::string_view name, ast::CheckFlags checkFlags);
+  ast::Symbol* newParameter(std::string_view name, Type* t);
+  ast::Symbol* newProperty(std::string_view name, Type* t);
   ast::Symbol* newSharedDataSymbol(ast::Symbol* source);
   ast::Symbol* createSymbolWithType(ast::Symbol* source, Type* t);
   ast::SymbolTable* getExportsOfSymbol(ast::Symbol* symbol);
@@ -1596,6 +1601,7 @@ class Checker {
   Type* newObjectType(ObjectFlags objectFlags, ast::Symbol* symbol);
   Type* newAnonymousType(ast::Symbol* symbol, ast::SymbolTable* members, std::span<Signature* const> callSignatures,
                          std::span<Signature* const> constructSignatures, std::span<IndexInfo* const> indexInfos);
+  Type* tryCreateTypeReference(Type* target, std::span<Type* const> typeArguments);
   Type* createTypeReference(Type* target, std::span<Type* const> typeArguments);
   Type* createTypeReferenceEx(Type* target, std::span<Type* const> typeArguments, ObjectFlags objectFlags);
   void setStructuredTypeMembers(Type* t, ast::SymbolTable* members, std::span<Signature* const> callSignatures,
@@ -1799,6 +1805,11 @@ class Checker {
   ast::Node* getTypePredicateParent(ast::Node* node);
   bool checkIfTypePredicateVariableIsDeclaredInBindingPattern(ast::Node* pattern, ast::Node* predicateVariableNode,
                                                               std::string_view predicateVariableName);
+  Signature* resolveDecorator(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
+  bool isPotentiallyUncalledDecorator(ast::Node* decorator, std::span<Signature* const> signatures);
+  const diagnostics::Message* getDiagnosticHeadMessageForDecoratorResolution(ast::Node* node);
+  int32_t getDecoratorArgumentCount(ast::Node* node, Signature* signature);
+  int32_t getLegacyDecoratorArgumentCount(ast::Node* node, Signature* signature);
   Signature* resolveInstanceofExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
                                          CheckMode checkMode);
   Type* checkClassExpression(ast::Node* node);
@@ -1810,6 +1821,32 @@ class Checker {
                                   CheckMode checkMode);
   Type* checkInExpression(ast::Node* left, ast::Node* right, Type* leftType, Type* rightType);
   bool hasEmptyObjectIntersection(Type* t);
+  std::vector<ast::Node*> getEffectiveDecoratorArguments(ast::Node* node);
+  Signature* getDecoratorCallSignature(ast::Node* decorator);
+  Signature* getLegacyDecoratorCallSignature(ast::Node* decorator);
+  Signature* getESDecoratorCallSignature(ast::Node* decorator);
+  Type* newClassDecoratorContextType(Type* classType);
+  Type* newClassMethodDecoratorContextType(Type* classType, Type* valueType);
+  Type* newClassGetterDecoratorContextType(Type* classType, Type* valueType);
+  Type* newClassSetterDecoratorContextType(Type* classType, Type* valueType);
+  Type* newClassAccessorDecoratorContextType(Type* thisType, Type* valueType);
+  Type* newClassFieldDecoratorContextType(Type* thisType, Type* valueType);
+  Type* getClassMemberDecoratorContextOverrideType(Type* nameType, bool isPrivate, bool isStatic);
+  Type* newClassMemberDecoratorContextTypeForNode(ast::Node* node, Type* thisType, Type* valueType);
+  Type* newClassAccessorDecoratorTargetType(Type* thisType, Type* valueType);
+  Type* newClassAccessorDecoratorResultType(Type* thisType, Type* valueType);
+  Type* newClassFieldDecoratorInitializerMutatorType(Type* thisType, Type* valueType);
+  Signature* newESDecoratorCallSignature(Type* targetType, Type* contextType, Type* nonOptionalReturnType);
+  Type* newFunctionType(std::span<Type* const> typeParameters, ast::Symbol* thisParameter,
+                        std::span<ast::Symbol* const> parameters, Type* returnType);
+  Type* newGetterFunctionType(Type* t);
+  Type* newSetterFunctionType(Type* t);
+  Signature* newCallSignature(std::span<Type* const> typeParameters, ast::Symbol* thisParameter,
+                              std::span<ast::Symbol* const> parameters, Type* returnType);
+  Type* newTypedPropertyDescriptorType(Type* propertyType);
+  Type* getParentTypeOfClassElement(ast::Node* node);
+  Type* getClassElementPropertyKeyType(ast::Node* element);
+  Type* getContextualTypeForDecorator(ast::Node* decorator);
   std::vector<ast::Node*> getEffectiveCallArguments(ast::Node* node);
   Type* getContextualTypeForStaticPropertyDeclaration(ast::Node* declaration, ContextFlags contextFlags);
   Type* getContextualTypeForBindingElement(ast::Node* declaration, ContextFlags contextFlags);
@@ -1998,6 +2035,7 @@ class Checker {
   bool checkGrammarTypeOnlyNamedImportsOrExports(ast::Node* namedBindings);
   bool checkGrammarImportAttributesType(ast::TypeLiteralNode* attributes);
   bool checkGrammarMappedType(ast::MappedTypeNode* node);
+  bool checkGrammarDecorator(ast::Decorator* decorator);
   bool checkGrammarModifiers(ast::Node* node);
   bool reportObviousModifierErrors(ast::Node* node);
   ast::Node* findFirstModifierExcept(ast::Node* node, ast::Kind allowedModifier);
@@ -2190,6 +2228,12 @@ class Checker {
   void markExportAssignmentAliasReferenced(ast::Node* location);
   void markImportEqualsAliasReferenced(ast::Node* location);
   void markExportSpecifierAliasReferenced(ast::Node* location);
+  void markDecoratorAliasReferenced(ast::Node* node);
+  ast::Node* getParameterTypeNodeForDecoratorCheck(ast::Node* node);
+  void markDecoratorMedataDataTypeNodeAsReferenced(ast::Node* node);
+  ast::Node* getEntityNameForDecoratorMetadata(ast::Node* node);
+  ast::Node* getEntityNameForDecoratorMetadataFromTypeList(std::span<ast::Node* const> typeNodes);
+  void markEntityNameOrEntityExpressionAsReference(ast::Node* typeName, bool forDecoratorMetadata);
   void markAliasReferenced(ast::Symbol* symbol, ast::Node* location);
   void markAliasSymbolAsReferenced(ast::Symbol* symbol);
   void markExportAsReferenced(ast::Node* node);

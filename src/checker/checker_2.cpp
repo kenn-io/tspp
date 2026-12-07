@@ -236,16 +236,9 @@ bool isTemplateLiteralContextNode(ast::Node* node) {
          (ast::isElementAccessExpression(parent) && parent->asElementAccessExpression()->argumentExpression == node);
 }
 
-bool hasDecoratorsOnNode(ast::Node* node) {
-  for (ast::Node* mod : node->modifierNodes()) {
-    if (mod->kind == ast::Kind::Decorator) {
-      return true;
-    }
-  }
-  return false;
-}
-
 }  // namespace
+
+void Checker::checkMissingDeclaration(ast::Node* node) { checkDecorators(node); }
 
 void Checker::checkVariableStatement(ast::Node* node) {
   ast::VariableStatement* varStatement = node->asVariableStatement();
@@ -271,9 +264,7 @@ void Checker::checkVariableDeclaration(ast::Node* node) {
 }
 
 void Checker::checkVariableLikeDeclaration(ast::Node* node) {
-  if (ast::canHaveDecorators(node) && hasDecoratorsOnNode(node)) {
-    recordNotPorted("checkDecorators");
-  }
+  checkDecorators(node);
   ast::Node* name = node->name();
   if (name == nullptr) {
     return;
@@ -991,6 +982,8 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::YieldExpression:
       recordNotPorted("checkYieldExpression");
       return anyType_;
+    case ast::Kind::SyntheticExpression:
+      return checkSyntheticExpression(node);
     case ast::Kind::JsxExpression:
     case ast::Kind::JsxElement:
     case ast::Kind::JsxSelfClosingElement:
@@ -1558,6 +1551,8 @@ Signature* Checker::resolveSignature(ast::Node* node, std::vector<Signature*>* c
       return resolveCallExpression(node, candidatesOutArray, checkMode);
     case ast::Kind::NewExpression:
       return resolveNewExpression(node, candidatesOutArray, checkMode);
+    case ast::Kind::Decorator:
+      return resolveDecorator(node, candidatesOutArray, checkMode);
     case ast::Kind::BinaryExpression:
       return resolveInstanceofExpression(node, candidatesOutArray, checkMode);
     default:
@@ -1701,6 +1696,73 @@ Signature* Checker::resolveNewExpression(ast::Node* node, std::vector<Signature*
   return resolveErrorCall(node);
 }
 
+Signature* Checker::resolveDecorator(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
+                                     CheckMode checkMode) {
+  if (!ast::canHaveDecorators(node->parent)) {
+    return resolveErrorCall(node);
+  }
+  Type* funcType = checkExpression(node->expression());
+  Type* apparentType = getApparentType(funcType);
+  if (isErrorType(apparentType)) {
+    return resolveErrorCall(node);
+  }
+  std::span<Signature* const> callSignatures = getSignaturesOfType(apparentType, SignatureKind::Call);
+  size_t numConstructSignatures = getSignaturesOfType(apparentType, SignatureKind::Construct).size();
+  if (isUntypedFunctionCall(funcType, apparentType, callSignatures.size(), numConstructSignatures)) {
+    return resolveUntypedCall(node);
+  }
+  if (isPotentiallyUncalledDecorator(node, callSignatures) && !ast::isParenthesizedExpression(node->expression())) {
+    std::string nodeStr = scanner::getTextOfNode(node->expression());
+    error(node,
+          diagnostics::
+              X_0_accepts_too_few_arguments_to_be_used_as_a_decorator_here_Did_you_mean_to_call_it_first_and_write_0,
+          {nodeStr});
+    return resolveErrorCall(node);
+  }
+  const diagnostics::Message* headMessage = getDiagnosticHeadMessageForDecoratorResolution(node);
+  if (callSignatures.empty()) {
+    ast::DiagnosticPtr diag = ast::newDiagnosticChain(
+        invocationErrorDetails(node->expression(), apparentType, SignatureKind::Call), *headMessage);
+    diag = addDiagnostic(std::move(diag));
+    invocationErrorRecovery(apparentType, SignatureKind::Call, diag);
+    return resolveErrorCall(node);
+  }
+  Signature* decoratorSignature = getDecoratorCallSignature(node);
+  if (decoratorSignature == nullptr) {
+    return resolveErrorCall(node);
+  }
+  return resolveCall(node, callSignatures, candidatesOutArray, checkMode, SignatureFlags::None, headMessage);
+}
+
+// Sometimes, we have a decorator that could accept zero arguments,
+// but is receiving too many arguments as part of the decorator invocation.
+// In those cases, a user may have meant to *call* the expression before using it as a decorator.
+bool Checker::isPotentiallyUncalledDecorator(ast::Node* decorator, std::span<Signature* const> signatures) {
+  return !signatures.empty() && std::ranges::all_of(signatures, [&](Signature* sig) {
+    return sig->minArgumentCount == 0 && !signatureHasRestParameter(sig) &&
+           static_cast<int32_t>(sig->parameters.size()) < getDecoratorArgumentCount(decorator, sig);
+  });
+}
+
+// Gets the localized diagnostic head message to use for errors when resolving a decorator as a call expression.
+const diagnostics::Message* Checker::getDiagnosticHeadMessageForDecoratorResolution(ast::Node* node) {
+  switch (node->parent->kind) {
+    case ast::Kind::ClassDeclaration:
+    case ast::Kind::ClassExpression:
+      return &diagnostics::Unable_to_resolve_signature_of_class_decorator_when_called_as_an_expression;
+    case ast::Kind::Parameter:
+      return &diagnostics::Unable_to_resolve_signature_of_parameter_decorator_when_called_as_an_expression;
+    case ast::Kind::PropertyDeclaration:
+      return &diagnostics::Unable_to_resolve_signature_of_property_decorator_when_called_as_an_expression;
+    case ast::Kind::MethodDeclaration:
+    case ast::Kind::GetAccessor:
+    case ast::Kind::SetAccessor:
+      return &diagnostics::Unable_to_resolve_signature_of_method_decorator_when_called_as_an_expression;
+    default:
+      core::fatal("Unhandled case in getDiagnosticHeadMessageForDecoratorResolution");
+  }
+}
+
 Signature* Checker::resolveInstanceofExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
                                                 CheckMode checkMode) {
   // if rightType is an object type with a custom `[Symbol.hasInstance]` method, then it is potentially
@@ -1764,8 +1826,7 @@ bool Checker::isUntypedFunctionCall(Type* funcType, Type* apparentType, size_t n
           isTypeAssignableTo(funcType, globalFunctionType_));
 }
 
-void Checker::invocationError(ast::Node* errorTarget, Type* apparentType, SignatureKind kind,
-                              ast::DiagnosticPtr relatedInfo) {
+ast::DiagnosticPtr Checker::invocationErrorDetails(ast::Node* errorTarget, Type* apparentType, SignatureKind kind) {
   bool isCall = kind == SignatureKind::Call;
   ast::Node* target = errorTarget;
   if (ast::isPropertyAccessExpression(errorTarget) && errorTarget->parent != nullptr &&
@@ -1834,6 +1895,12 @@ void Checker::invocationError(ast::Node* errorTarget, Type* apparentType, Signat
   if (child != nullptr) {
     diagnostic->addMessageChain(std::move(child));
   }
+  return diagnostic;
+}
+
+void Checker::invocationError(ast::Node* errorTarget, Type* apparentType, SignatureKind kind,
+                              ast::DiagnosticPtr relatedInfo) {
+  ast::DiagnosticPtr diagnostic = invocationErrorDetails(errorTarget, apparentType, kind);
   if (relatedInfo != nullptr) {
     diagnostic->addRelatedInfo(std::move(relatedInfo));
   }
@@ -1864,8 +1931,10 @@ std::vector<ast::Node*> Checker::getEffectiveCallArguments(ast::Node* node) {
     // Handles instanceof operator
     return {node->asBinaryExpression()->left};
   }
-  if (ast::isTaggedTemplateExpression(node) || ast::isDecorator(node) || ast::isJsxOpeningLikeElement(node) ||
-      ast::isJsxOpeningFragment(node)) {
+  if (ast::isDecorator(node)) {
+    return getEffectiveDecoratorArguments(node);
+  }
+  if (ast::isTaggedTemplateExpression(node) || ast::isJsxOpeningLikeElement(node) || ast::isJsxOpeningFragment(node)) {
     recordNotPorted("getEffectiveCallArguments");
     return {};
   }
@@ -1878,6 +1947,352 @@ ast::Node* Checker::createSyntheticExpression(ast::Node* parent, Type* t, bool i
   result->loc = parent->loc;
   result->parent = parent;
   return result;
+}
+
+// Returns the synthetic argument list for a decorator invocation.
+std::vector<ast::Node*> Checker::getEffectiveDecoratorArguments(ast::Node* node) {
+  ast::Node* expr = node->expression();
+  Signature* signature = getDecoratorCallSignature(node);
+  TSPP_ASSERT(signature != nullptr, "Decorator signature not found");
+  std::vector<ast::Node*> args;
+  args.reserve(signature->parameters.size());
+  for (ast::Symbol* param : signature->parameters) {
+    args.push_back(createSyntheticExpression(expr, getTypeOfSymbol(param), false, nullptr));
+  }
+  return args;
+}
+
+Signature* Checker::getDecoratorCallSignature(ast::Node* decorator) {
+  if (legacyDecorators_) {
+    return getLegacyDecoratorCallSignature(decorator);
+  }
+  return getESDecoratorCallSignature(decorator);
+}
+
+Signature* Checker::getLegacyDecoratorCallSignature(ast::Node* decorator) {
+  ast::Node* node = decorator->parent;
+  SignatureLinks* links = signatureLinks_.get(node);
+  if (links->decoratorSignature == nullptr) {
+    links->decoratorSignature = anySignature_;
+    switch (node->kind) {
+      case ast::Kind::ClassDeclaration:
+      case ast::Kind::ClassExpression: {
+        // For a class decorator, the `target` is the type of the class (e.g. the
+        // "static" or "constructor" side of the class).
+        Type* targetType = getTypeOfSymbol(getSymbolOfDeclaration(node));
+        ast::Symbol* params[] = {newParameter("target", targetType)};
+        Type* returnTypes[] = {targetType, voidType_};
+        links->decoratorSignature = newCallSignature({}, nullptr, params, getUnionType(returnTypes));
+        break;
+      }
+      case ast::Kind::Parameter: {
+        if (!ast::isConstructorDeclaration(node->parent) &&
+            !(ast::isMethodDeclaration(node->parent) ||
+              (ast::isSetAccessorDeclaration(node->parent) && ast::isClassLike(node->parent->parent)))) {
+          break;
+        }
+        if (ast::getThisParameter(node->parent) == node) {
+          break;
+        }
+        auto parameters = node->parent->parameters();
+        int32_t index = static_cast<int32_t>(std::ranges::find(parameters, node) - parameters.begin()) -
+                        (ast::getThisParameter(node->parent) != nullptr ? 1 : 0);
+        TSPP_ASSERT(index >= 0, "decorated parameter not found in its parent");
+        // A parameter declaration decorator will have three arguments (see `ParameterDecorator` in
+        // core.d.ts).
+        Type* targetType = nullptr;
+        Type* keyType = nullptr;
+        if (ast::isConstructorDeclaration(node->parent)) {
+          targetType = getTypeOfSymbol(getSymbolOfDeclaration(node->parent->parent));
+          keyType = undefinedType_;
+        } else {
+          targetType = getParentTypeOfClassElement(node->parent);
+          keyType = getClassElementPropertyKeyType(node->parent);
+        }
+        Type* indexType = getNumberLiteralType(jsnum::Number(index));
+        ast::Symbol* params[] = {newParameter("target", targetType), newParameter("propertyKey", keyType),
+                                 newParameter("parameterIndex", indexType)};
+        links->decoratorSignature = newCallSignature({}, nullptr, params, voidType_);
+        break;
+      }
+      case ast::Kind::MethodDeclaration:
+      case ast::Kind::GetAccessor:
+      case ast::Kind::SetAccessor:
+      case ast::Kind::PropertyDeclaration: {
+        if (!ast::isClassLike(node->parent)) {
+          break;
+        }
+        // A method or accessor declaration decorator will have either two or three arguments (see
+        // `PropertyDecorator` and `MethodDecorator` in core.d.ts).
+        Type* targetType = getParentTypeOfClassElement(node);
+        ast::Symbol* targetParam = newParameter("target", targetType);
+        Type* keyType = getClassElementPropertyKeyType(node);
+        ast::Symbol* keyParam = newParameter("propertyKey", keyType);
+        Type* returnType = voidType_;
+        if (!ast::isPropertyDeclaration(node)) {
+          returnType = newTypedPropertyDescriptorType(getTypeOfNode(node));
+        }
+        bool hasPropDesc = !ast::isPropertyDeclaration(node) || ast::hasAccessorModifier(node);
+        Type* returnTypes[] = {returnType, voidType_};
+        if (hasPropDesc) {
+          Type* descriptorType = newTypedPropertyDescriptorType(getTypeOfNode(node));
+          ast::Symbol* params[] = {targetParam, keyParam, newParameter("descriptor", descriptorType)};
+          links->decoratorSignature = newCallSignature({}, nullptr, params, getUnionType(returnTypes));
+        } else {
+          ast::Symbol* params[] = {targetParam, keyParam};
+          links->decoratorSignature = newCallSignature({}, nullptr, params, getUnionType(returnTypes));
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  if (links->decoratorSignature == anySignature_) {
+    return nullptr;
+  }
+  return links->decoratorSignature;
+}
+
+// When a decorator is applied, it is passed two arguments: "target", which is a value representing the thing being
+// decorated (constructors for classes, functions for methods/accessors, `undefined` for fields, and a `{ get, set }`
+// object for auto-accessors), and "context", which is an object that provides reflection information about the
+// decorated element, as well as the ability to add additional "extra" initializers. See tsgo's
+// getESDecoratorCallSignature for the full description of "current", "input", "output", and "final" types.
+Signature* Checker::getESDecoratorCallSignature(ast::Node* decorator) {
+  ast::Node* node = decorator->parent;
+  SignatureLinks* links = signatureLinks_.get(node);
+  if (links->decoratorSignature == nullptr) {
+    links->decoratorSignature = anySignature_;
+    switch (node->kind) {
+      case ast::Kind::ClassDeclaration:
+      case ast::Kind::ClassExpression: {
+        // Class decorators have a `context` of `ClassDecoratorContext<Class>`, where the `Class` type
+        // argument will be the "final type" of the class after all decorators are applied.
+        Type* targetType = getTypeOfSymbol(getSymbolOfDeclaration(node));
+        Type* contextType = newClassDecoratorContextType(targetType);
+        links->decoratorSignature = newESDecoratorCallSignature(targetType, contextType, targetType);
+        break;
+      }
+      case ast::Kind::MethodDeclaration:
+      case ast::Kind::GetAccessor:
+      case ast::Kind::SetAccessor: {
+        if (!ast::isClassLike(node->parent)) {
+          break;
+        }
+        // Method, getter, and setter decorators have a `context` of `ClassMethodDecoratorContext<This, Value>`,
+        // `ClassGetterDecoratorContext<This, Value>`, or `ClassSetterDecoratorContext<This, Value>`. The `This`
+        // type argument is the "final type" of either the class or instance, depending on whether the member was
+        // `static`.
+        Type* valueType = ast::isMethodDeclaration(node)
+                              ? getOrCreateTypeFromSignature(getSignatureFromDeclaration(node))
+                              : getTypeOfNode(node);
+        Type* thisType = ast::hasStaticModifier(node)
+                             ? getTypeOfSymbol(getSymbolOfDeclaration(node->parent))
+                             : getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(node->parent));
+        // We wrap the "input type", if necessary, to match the decoration target. For getters this is
+        // something like `() => inputType`, for setters it's `(value: inputType) => void` and for
+        // methods it is just the input type.
+        Type* targetType = valueType;
+        if (ast::isGetAccessorDeclaration(node)) {
+          targetType = newGetterFunctionType(valueType);
+        } else if (ast::isSetAccessorDeclaration(node)) {
+          targetType = newSetterFunctionType(valueType);
+        }
+        Type* contextType = newClassMemberDecoratorContextTypeForNode(node, thisType, valueType);
+        links->decoratorSignature = newESDecoratorCallSignature(targetType, contextType, targetType);
+        break;
+      }
+      case ast::Kind::PropertyDeclaration: {
+        if (!ast::isClassLike(node->parent)) {
+          break;
+        }
+        // Field decorators have a `context` of `ClassFieldDecoratorContext<This, Value>` and
+        // auto-accessor decorators have a `context` of `ClassAccessorDecoratorContext<This, Value>. In
+        // both cases, the `This` type argument is the "final type" of either the class or instance,
+        // depending on whether the member was `static`, and the `Value` type argument corresponds to
+        // the "final type" of the value stored in the field.
+        Type* valueType = getTypeOfNode(node);
+        Type* thisType = ast::hasStaticModifier(node)
+                             ? getTypeOfSymbol(getSymbolOfDeclaration(node->parent))
+                             : getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(node->parent));
+        // The `target` of an auto-accessor decorator is a `{ get, set }` object, representing the
+        // runtime-generated getter and setter that are added to the class/prototype. The `target` of a
+        // regular field decorator is always `undefined` as it isn't installed until it is initialized.
+        Type* targetType =
+            ast::hasAccessorModifier(node) ? newClassAccessorDecoratorTargetType(thisType, valueType) : undefinedType_;
+        // We wrap the "output type" depending on the declaration. For auto-accessors, we wrap the
+        // "output type" in a `ClassAccessorDecoratorResult<This, In, Out>` type, which allows for
+        // mutation of the runtime-generated getter and setter, as well as the injection of an
+        // initializer mutator. For regular fields, we wrap the "output type" in an initializer mutator.
+        Type* returnType = ast::hasAccessorModifier(node)
+                               ? newClassAccessorDecoratorResultType(thisType, valueType)
+                               : newClassFieldDecoratorInitializerMutatorType(thisType, valueType);
+        Type* contextType = newClassMemberDecoratorContextTypeForNode(node, thisType, valueType);
+        links->decoratorSignature = newESDecoratorCallSignature(targetType, contextType, returnType);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  if (links->decoratorSignature == anySignature_) {
+    return nullptr;
+  }
+  return links->decoratorSignature;
+}
+
+Type* Checker::newClassDecoratorContextType(Type* classType) {
+  Type* args[] = {classType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassDecoratorContext", 1, true), args);
+}
+
+Type* Checker::newClassMethodDecoratorContextType(Type* classType, Type* valueType) {
+  Type* args[] = {classType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassMethodDecoratorContext", 2, true), args);
+}
+
+Type* Checker::newClassGetterDecoratorContextType(Type* classType, Type* valueType) {
+  Type* args[] = {classType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassGetterDecoratorContext", 2, true), args);
+}
+
+Type* Checker::newClassSetterDecoratorContextType(Type* classType, Type* valueType) {
+  Type* args[] = {classType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassSetterDecoratorContext", 2, true), args);
+}
+
+Type* Checker::newClassAccessorDecoratorContextType(Type* thisType, Type* valueType) {
+  Type* args[] = {thisType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassAccessorDecoratorContext", 2, true), args);
+}
+
+Type* Checker::newClassFieldDecoratorContextType(Type* thisType, Type* valueType) {
+  Type* args[] = {thisType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassFieldDecoratorContext", 2, true), args);
+}
+
+// Gets a type like `{ name: "foo", private: false, static: true }` that is used to provided member-specific
+// details that will be intersected with a decorator context type.
+Type* Checker::getClassMemberDecoratorContextOverrideType(Type* nameType, bool isPrivate, bool isStatic) {
+  CachedTypeKind kind =
+      isPrivate ? (isStatic ? CachedTypeKind::DecoratorContextPrivateStatic : CachedTypeKind::DecoratorContextPrivate)
+                : (isStatic ? CachedTypeKind::DecoratorContextStatic : CachedTypeKind::DecoratorContext);
+  CachedTypeKey key{kind, nameType->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  ast::SymbolTable* members = ast::newSymbolTable(arena_);
+  members->set(arena_, "name", newProperty("name", nameType));
+  members->set(arena_, "private", newProperty("private", isPrivate ? trueType_ : falseType_));
+  members->set(arena_, "static", newProperty("static", isStatic ? trueType_ : falseType_));
+  Type* overrideType = newAnonymousType(nullptr, members, {}, {}, {});
+  cachedTypes_[key] = overrideType;
+  return overrideType;
+}
+
+Type* Checker::newClassMemberDecoratorContextTypeForNode(ast::Node* node, Type* thisType, Type* valueType) {
+  bool isStatic = ast::hasStaticModifier(node);
+  bool isPrivate = ast::isPrivateIdentifier(node->name());
+  Type* nameType =
+      isPrivate ? getStringLiteralType(node->name()->text()) : getLiteralTypeFromPropertyName(node->name());
+  Type* contextType = nullptr;
+  if (ast::isMethodDeclaration(node)) {
+    contextType = newClassMethodDecoratorContextType(thisType, valueType);
+  } else if (ast::isGetAccessorDeclaration(node)) {
+    contextType = newClassGetterDecoratorContextType(thisType, valueType);
+  } else if (ast::isSetAccessorDeclaration(node)) {
+    contextType = newClassSetterDecoratorContextType(thisType, valueType);
+  } else if (ast::isAutoAccessorPropertyDeclaration(node)) {
+    contextType = newClassAccessorDecoratorContextType(thisType, valueType);
+  } else if (ast::isPropertyDeclaration(node)) {
+    contextType = newClassFieldDecoratorContextType(thisType, valueType);
+  } else {
+    core::fatal("Unhandled case in createClassMemberDecoratorContextTypeForNode");
+  }
+  Type* overrideType = getClassMemberDecoratorContextOverrideType(nameType, isPrivate, isStatic);
+  Type* types[] = {contextType, overrideType};
+  return getIntersectionType(types);
+}
+
+Type* Checker::newClassAccessorDecoratorTargetType(Type* thisType, Type* valueType) {
+  Type* args[] = {thisType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassAccessorDecoratorTarget", 2, true), args);
+}
+
+Type* Checker::newClassAccessorDecoratorResultType(Type* thisType, Type* valueType) {
+  Type* args[] = {thisType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassAccessorDecoratorResult", 2, true), args);
+}
+
+Type* Checker::newClassFieldDecoratorInitializerMutatorType(Type* thisType, Type* valueType) {
+  ast::Symbol* thisParam = newParameter("this", thisType);
+  ast::Symbol* params[] = {newParameter("value", valueType)};
+  return newFunctionType({}, thisParam, params, valueType);
+}
+
+// Creates a call signature for an ES Decorator. This method is used by the semantics of
+// `getESDecoratorCallSignature`, which you should probably be using instead.
+Signature* Checker::newESDecoratorCallSignature(Type* targetType, Type* contextType, Type* nonOptionalReturnType) {
+  ast::Symbol* params[] = {newParameter("target", targetType), newParameter("context", contextType)};
+  Type* returnTypes[] = {nonOptionalReturnType, voidType_};
+  return newCallSignature({}, nullptr /*thisParameter*/, params, getUnionType(returnTypes));
+}
+
+// Creates a synthetic `FunctionType`
+Type* Checker::newFunctionType(std::span<Type* const> typeParameters, ast::Symbol* thisParameter,
+                               std::span<ast::Symbol* const> parameters, Type* returnType) {
+  Signature* signature = newCallSignature(typeParameters, thisParameter, parameters, returnType);
+  return getOrCreateTypeFromSignature(signature);
+}
+
+Type* Checker::newGetterFunctionType(Type* t) { return newFunctionType({}, nullptr /*thisParameter*/, {}, t); }
+
+Type* Checker::newSetterFunctionType(Type* t) {
+  ast::Symbol* params[] = {newParameter("value", t)};
+  return newFunctionType({}, nullptr /*thisParameter*/, params, voidType_);
+}
+
+// Creates a synthetic `Signature` corresponding to a call signature.
+Signature* Checker::newCallSignature(std::span<Type* const> typeParameters, ast::Symbol* thisParameter,
+                                     std::span<ast::Symbol* const> parameters, Type* returnType) {
+  ast::Node* decl =
+      factory_->newFunctionTypeNode(nullptr, nullptr, factory_->newKeywordTypeNode(ast::Kind::AnyKeyword));
+  return newSignature(SignatureFlags::None, decl, typeParameters, thisParameter,
+                      arena_.copyArray<ast::Symbol*>(parameters), returnType, nullptr,
+                      static_cast<int32_t>(parameters.size()));
+}
+
+Type* Checker::newTypedPropertyDescriptorType(Type* propertyType) {
+  Type* args[] = {propertyType};
+  return createTypeFromGenericGlobalType(getGlobalTypeCached("TypedPropertyDescriptor", 1, true), args);
+}
+
+Type* Checker::getParentTypeOfClassElement(ast::Node* node) {
+  ast::Symbol* classSymbol = getSymbolOfDeclaration(node->parent);
+  if (ast::isStatic(node)) {
+    return getTypeOfSymbol(classSymbol);
+  }
+  return getDeclaredTypeOfSymbol(classSymbol);
+}
+
+Type* Checker::getClassElementPropertyKeyType(ast::Node* element) {
+  ast::Node* name = element->name();
+  switch (name->kind) {
+    case ast::Kind::Identifier:
+    case ast::Kind::NumericLiteral:
+    case ast::Kind::StringLiteral:
+      return getStringLiteralType(name->text());
+    case ast::Kind::ComputedPropertyName: {
+      Type* nameType = checkComputedPropertyName(name);
+      if (isTypeAssignableToKind(nameType, TypeFlags::ESSymbolLike)) {
+        return nameType;
+      }
+      return stringType_;
+    }
+    default:
+      return errorType_;
+  }
 }
 
 Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> signatures,
@@ -1901,7 +2316,7 @@ Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> sig
   }
   s.args = getEffectiveCallArguments(node);
   s.isSingleNonGenericCandidate = s.candidates.size() == 1 && s.candidates[0]->typeParameters().empty();
-  if (!s.isSingleNonGenericCandidate &&
+  if (!ast::isDecorator(node) && !s.isSingleNonGenericCandidate &&
       std::ranges::any_of(s.args, [this](ast::Node* a) { return isContextSensitive(a); })) {
     s.argCheckMode = CheckMode::SkipContextSensitive;
   } else {
@@ -2142,7 +2557,9 @@ bool Checker::hasCorrectArity(ast::Node* node, std::span<ast::Node* const> args,
   int32_t effectiveMinimumArguments = getMinArgumentCount(signature);
   int32_t argCount = 0;
   bool callIsIncomplete = false;
-  if (ast::isBinaryExpression(node)) {
+  if (ast::isDecorator(node)) {
+    argCount = getDecoratorArgumentCount(node, signature);
+  } else if (ast::isBinaryExpression(node)) {
     argCount = 1;
   } else if (ast::isNewExpression(node) && node->argumentList() == nullptr) {
     // This only happens when we have something of the form: 'new C'
@@ -2172,6 +2589,33 @@ bool Checker::hasCorrectArity(ast::Node* node, std::span<ast::Node* const> args,
     }
   }
   return true;
+}
+
+int32_t Checker::getDecoratorArgumentCount(ast::Node* node, Signature* signature) {
+  if (core::isTrue(compilerOptions_.experimentalDecorators)) {
+    return getLegacyDecoratorArgumentCount(node, signature);
+  }
+  return std::min(std::max(getParameterCount(signature), 1), 2);
+}
+
+// Returns the argument count for a decorator node that works like a function invocation.
+int32_t Checker::getLegacyDecoratorArgumentCount(ast::Node* node, Signature* signature) {
+  switch (node->parent->kind) {
+    case ast::Kind::ClassDeclaration:
+    case ast::Kind::ClassExpression:
+      return 1;
+    case ast::Kind::PropertyDeclaration:
+      return ast::hasAccessorModifier(node->parent) ? 3 : 2;
+    case ast::Kind::MethodDeclaration:
+    case ast::Kind::GetAccessor:
+    case ast::Kind::SetAccessor:
+      // For decorators with only two parameters we supply only two arguments
+      return getParameterCount(signature) <= 2 ? 2 : 3;
+    case ast::Kind::Parameter:
+      return 3;
+    default:
+      core::fatal("Unhandled case in getLegacyDecoratorArgumentCount");
+  }
 }
 
 bool Checker::isSignatureApplicable(ast::Node* node, std::span<ast::Node* const> args, Signature* signature,
@@ -2219,7 +2663,12 @@ ast::Node* Checker::getThisArgumentOfCall(ast::Node* node) {
   if (ast::isBinaryExpression(node)) {
     return node->asBinaryExpression()->right;
   }
-  ast::Node* expression = ast::isCallExpression(node) ? node->expression() : nullptr;
+  ast::Node* expression = nullptr;
+  if (ast::isCallExpression(node)) {
+    expression = node->expression();
+  } else if (ast::isDecorator(node) && !legacyDecorators_) {
+    expression = node->expression();
+  }
   if (expression != nullptr) {
     ast::Node* callee = ast::skipOuterExpressions(expression, ast::OuterExpressionKinds::All);
     if (ast::isAccessExpression(callee)) {
@@ -2565,7 +3014,11 @@ ast::DiagnosticPtr Checker::getArgumentArityError(ast::Node* node, std::span<Sig
             Expected_1_argument_but_got_0_new_Promise_needs_a_JSDoc_hint_to_produce_a_resolve_that_can_be_called_without_arguments);
   }
   const diagnostics::Message& message =
-      hasRest ? diagnostics::Expected_at_least_0_arguments_but_got_1
+      ast::isDecorator(node)
+          ? (hasRest ? diagnostics::
+                           The_runtime_will_invoke_the_decorator_with_1_arguments_but_the_decorator_expects_at_least_0
+                     : diagnostics::The_runtime_will_invoke_the_decorator_with_1_arguments_but_the_decorator_expects_0)
+      : hasRest ? diagnostics::Expected_at_least_0_arguments_but_got_1
       : isVoidPromiseError
           ? diagnostics::Expected_0_arguments_but_got_1_Did_you_forget_to_include_void_in_your_type_argument_to_Promise
           : diagnostics::Expected_0_arguments_but_got_1;

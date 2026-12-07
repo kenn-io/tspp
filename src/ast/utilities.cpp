@@ -2855,6 +2855,110 @@ bool hasModifier(Node* node, ModifierFlags flags) { return core::hasFlag(node->m
 
 bool hasAbstractModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Abstract); }
 
+bool hasDecorators(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Decorator); }
+
+Node* getFirstConstructorWithBody(Node* node) {
+  for (Node* member : node->members()) {
+    if (isConstructorDeclaration(member) && nodeIsPresent(member->body())) {
+      return member;
+    }
+  }
+  return nullptr;
+}
+
+bool hasAmbientModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Ambient); }
+
+bool nodeCanBeDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent) {
+  // private names cannot be used with decorators yet
+  if (useLegacyDecorators && node->name() != nullptr && isPrivateIdentifier(node->name())) {
+    return false;
+  }
+  switch (node->kind) {
+    case Kind::ClassDeclaration:
+      // class declarations are valid targets
+      return true;
+    case Kind::ClassExpression:
+      // class expressions are valid targets for native decorators
+      return !useLegacyDecorators;
+    case Kind::PropertyDeclaration:
+      // property declarations are valid if their parent is a class declaration.
+      return parent != nullptr &&
+             ((useLegacyDecorators && isClassDeclaration(parent)) ||
+              (!useLegacyDecorators && isClassLike(parent) && !hasAbstractModifier(node) && !hasAmbientModifier(node)));
+    case Kind::GetAccessor:
+    case Kind::SetAccessor:
+    case Kind::MethodDeclaration:
+      // if this method has a body and its parent is a class declaration, this is a valid target.
+      return parent != nullptr && node->body() != nullptr &&
+             ((useLegacyDecorators && isClassDeclaration(parent)) || (!useLegacyDecorators && isClassLike(parent)));
+    case Kind::Parameter:
+      // ParameterDeclaration decorator support for ES decorators must wait until it is standardized
+      if (!useLegacyDecorators) {
+        return false;
+      }
+      // if the parameter's parent has a body and its grandparent is a class declaration, this is a valid target.
+      return parent != nullptr && parent->body() != nullptr &&
+             (parent->kind == Kind::Constructor || parent->kind == Kind::MethodDeclaration ||
+              parent->kind == Kind::SetAccessor) &&
+             getThisParameter(parent) != node && grandparent != nullptr && grandparent->kind == Kind::ClassDeclaration;
+    default:
+      return false;
+  }
+}
+
+bool nodeIsDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent) {
+  return hasDecorators(node) && nodeCanBeDecorated(useLegacyDecorators, node, parent, grandparent);
+}
+
+AllAccessorDeclarations getAllAccessorDeclarationsForDeclaration(Node* accessor,
+                                                                 std::span<Node* const> declarationsOfSymbol) {
+  Kind otherKind = Kind::Unknown;
+  if (accessor->kind == Kind::SetAccessor) {
+    otherKind = Kind::GetAccessor;
+  } else if (accessor->kind == Kind::GetAccessor) {
+    otherKind = Kind::SetAccessor;
+  } else {
+    TSPP_ASSERT(false, "unexpected accessor kind");
+  }
+  Node* otherAccessor = nullptr;
+  for (Node* d : declarationsOfSymbol) {
+    if (d->kind == otherKind) {
+      otherAccessor = d;
+      break;
+    }
+  }
+  AllAccessorDeclarations result;
+  if (otherAccessor != nullptr && otherAccessor->pos() < accessor->pos()) {
+    result.firstAccessor = otherAccessor;
+    result.secondAccessor = accessor;
+  } else {
+    result.firstAccessor = accessor;
+    result.secondAccessor = otherAccessor;
+  }
+  if (accessor->kind == Kind::SetAccessor) {
+    result.setAccessor = accessor;
+    result.getAccessor = otherAccessor;
+  } else {
+    result.getAccessor = accessor;
+    result.setAccessor = otherAccessor;
+  }
+  return result;
+}
+
+Node* getRestParameterElementType(Node* node) {
+  if (node == nullptr) {
+    return node;
+  }
+  if (node->kind == Kind::ArrayType) {
+    return node->asArrayTypeNode()->elementType;
+  }
+  if (node->kind == Kind::TypeReference && node->asTypeReferenceNode()->typeArguments != nullptr) {
+    auto nodes = node->asTypeReferenceNode()->typeArguments->nodes;
+    return nodes.empty() ? nullptr : nodes[0];
+  }
+  return nullptr;
+}
+
 bool isExpandoPropertyDeclaration(Node* node) { return node != nullptr && isBinaryExpression(node); }
 
 bool isSuperProperty(Node* node) {

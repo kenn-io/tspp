@@ -1144,6 +1144,13 @@ Type* Checker::newAnonymousType(ast::Symbol* symbol, ast::SymbolTable* members,
   return t;
 }
 
+Type* Checker::tryCreateTypeReference(Type* target, std::span<Type* const> typeArguments) {
+  if (!typeArguments.empty() && target == emptyGenericType_) {
+    return unknownType_;
+  }
+  return createTypeReference(target, typeArguments);
+}
+
 Type* Checker::createTypeReference(Type* target, std::span<Type* const> typeArguments) {
   return createTypeReferenceEx(target, typeArguments, ObjectFlags::None);
 }
@@ -4128,6 +4135,8 @@ Type* Checker::getContextualType(ast::Node* node, ContextFlags contextFlags) {
     case ast::Kind::CallExpression:
     case ast::Kind::NewExpression:
       return getContextualTypeForArgument(parent, node);
+    case ast::Kind::Decorator:
+      return getContextualTypeForDecorator(parent);
     case ast::Kind::TypeAssertionExpression:
     case ast::Kind::AsExpression:
       if (ast::isConstAssertion(parent)) {
@@ -4372,6 +4381,13 @@ Type* Checker::getContextualTypeForArgument(ast::Node* callTarget, ast::Node* ar
         nullptr, nullptr);
   }
   return getTypeAtPosition(signature, argIndex);
+}
+
+Type* Checker::getContextualTypeForDecorator(ast::Node* decorator) {
+  if (Signature* signature = getDecoratorCallSignature(decorator); signature != nullptr) {
+    return getOrCreateTypeFromSignature(signature);
+  }
+  return nullptr;
 }
 
 Type* Checker::getContextualTypeForObjectLiteralMethod(ast::Node* node, ContextFlags contextFlags) {
@@ -4822,8 +4838,10 @@ void Checker::markLinkedReferences(ast::Node* location, ReferenceHint hint, ast:
     case ReferenceHint::ExportSpecifier:
       markExportSpecifierAliasReferenced(location);
       break;
-    case ReferenceHint::Jsx:
     case ReferenceHint::Decorator:
+      markDecoratorAliasReferenced(location);
+      break;
+    case ReferenceHint::Jsx:
     case ReferenceHint::Unspecified:
       break;
   }
@@ -4926,6 +4944,141 @@ void Checker::markExportSpecifierAliasReferenced(ast::Node* location) {
   }
 }
 
+void Checker::markDecoratorAliasReferenced(ast::Node* node) {
+  if (!core::isTrue(compilerOptions_.emitDecoratorMetadata)) {
+    return;
+  }
+  ast::Node* firstDecorator = nullptr;
+  for (ast::Node* modifier : node->modifierNodes()) {
+    if (ast::isDecorator(modifier)) {
+      firstDecorator = modifier;
+      break;
+    }
+  }
+  if (firstDecorator == nullptr) {
+    return;
+  }
+  // checkExternalEmitHelpers only reports when importHelpers is set.
+  if (core::isTrue(compilerOptions_.importHelpers)) {
+    recordNotPorted("checkExternalEmitHelpers");
+  }
+  // we only need to perform these checks if we are emitting serialized type metadata for the target of a decorator.
+  switch (node->kind) {
+    case ast::Kind::ClassDeclaration:
+      if (ast::Node* ctor = ast::getFirstConstructorWithBody(node); ctor != nullptr) {
+        for (ast::Node* p : ctor->parameters()) {
+          markDecoratorMedataDataTypeNodeAsReferenced(getParameterTypeNodeForDecoratorCheck(p));
+        }
+      }
+      break;
+    case ast::Kind::GetAccessor:
+    case ast::Kind::SetAccessor: {
+      ast::Kind otherKind = node->kind == ast::Kind::SetAccessor ? ast::Kind::GetAccessor : ast::Kind::SetAccessor;
+      ast::Node* otherAccessor = ast::getDeclarationOfKind(getSymbolOfDeclaration(node), otherKind);
+      ast::Node* annotation = getAnnotatedAccessorTypeNode(node);
+      if (annotation == nullptr && otherAccessor != nullptr) {
+        annotation = getAnnotatedAccessorTypeNode(otherAccessor);
+      }
+      markDecoratorMedataDataTypeNodeAsReferenced(annotation);
+      break;
+    }
+    case ast::Kind::MethodDeclaration:
+      for (ast::Node* p : node->parameters()) {
+        markDecoratorMedataDataTypeNodeAsReferenced(getParameterTypeNodeForDecoratorCheck(p));
+      }
+      markDecoratorMedataDataTypeNodeAsReferenced(node->type());
+      break;
+    case ast::Kind::PropertyDeclaration:
+      markDecoratorMedataDataTypeNodeAsReferenced(node->type());
+      break;
+    case ast::Kind::Parameter: {
+      markDecoratorMedataDataTypeNodeAsReferenced(getParameterTypeNodeForDecoratorCheck(node));
+      ast::Node* containingSignature = node->parent;
+      for (ast::Node* p : containingSignature->parameters()) {
+        markDecoratorMedataDataTypeNodeAsReferenced(getParameterTypeNodeForDecoratorCheck(p));
+      }
+      markDecoratorMedataDataTypeNodeAsReferenced(containingSignature->type());
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+ast::Node* Checker::getParameterTypeNodeForDecoratorCheck(ast::Node* node) {
+  ast::Node* typeNode = node->type();
+  if (node->asParameterDeclaration()->dotDotDotToken != nullptr) {
+    return ast::getRestParameterElementType(typeNode);
+  }
+  return typeNode;
+}
+
+void Checker::markDecoratorMedataDataTypeNodeAsReferenced(ast::Node* node) {
+  ast::Node* entityName = getEntityNameForDecoratorMetadata(node);
+  if (entityName != nullptr && ast::isEntityName(entityName)) {
+    markEntityNameOrEntityExpressionAsReference(entityName, true);
+  }
+}
+
+ast::Node* Checker::getEntityNameForDecoratorMetadata(ast::Node* node) {
+  if (node == nullptr) {
+    return node;
+  }
+  switch (node->kind) {
+    case ast::Kind::IntersectionType:
+      return getEntityNameForDecoratorMetadataFromTypeList(node->asIntersectionTypeNode()->types->nodes);
+    case ast::Kind::UnionType:
+      return getEntityNameForDecoratorMetadataFromTypeList(node->asUnionTypeNode()->types->nodes);
+    case ast::Kind::ConditionalType: {
+      ast::Node* types[] = {node->asConditionalTypeNode()->trueType, node->asConditionalTypeNode()->falseType};
+      return getEntityNameForDecoratorMetadataFromTypeList(types);
+    }
+    case ast::Kind::ParenthesizedType:
+      return getEntityNameForDecoratorMetadata(node->asParenthesizedTypeNode()->type);
+    case ast::Kind::NamedTupleMember:
+      return getEntityNameForDecoratorMetadata(node->asNamedTupleMember()->type);
+    case ast::Kind::TypeReference:
+      return node->asTypeReferenceNode()->typeName;
+    default:
+      return nullptr;
+  }
+}
+
+ast::Node* Checker::getEntityNameForDecoratorMetadataFromTypeList(std::span<ast::Node* const> typeNodes) {
+  ast::Node* commonEntityName = nullptr;
+  for (ast::Node* typeNode : typeNodes) {
+    if (typeNode->kind == ast::Kind::NeverKeyword) {
+      continue;  // Always elide `never` from the union/intersection if possible
+    }
+    if (!strictNullChecks_ && ((typeNode->kind == ast::Kind::LiteralType &&
+                                typeNode->asLiteralTypeNode()->literal->kind == ast::Kind::NullKeyword) ||
+                               typeNode->kind == ast::Kind::UndefinedKeyword)) {
+      continue;  // Elide null and undefined from unions for metadata, just like what we did prior to the
+                 // implementation of strict null checks
+    }
+    ast::Node* individualEntityName = getEntityNameForDecoratorMetadata(typeNode);
+    if (individualEntityName == nullptr) {
+      // Individual is something like string number
+      // So it would be serialized to either that type or object
+      // Safe to return here
+      return nullptr;
+    }
+    if (commonEntityName == nullptr) {
+      commonEntityName = individualEntityName;
+    } else {
+      // Note this is in sync with the transformation that happens for type node.
+      // Keep this in sync with serializeUnionOrIntersectionType
+      // Verify if they refer to same entity and is identifier
+      // return undefined if they dont match because we would emit object
+      if (!ast::isIdentifier(commonEntityName) || !ast::isIdentifier(individualEntityName) ||
+          commonEntityName->text() != individualEntityName->text()) {
+        return nullptr;
+      }
+    }
+  }
+  return commonEntityName;
+}
+
 void Checker::markAliasReferenced(ast::Symbol* symbol, ast::Node* location) {
   if (!canCollectSymbolAliasAccessibilityData_) {
     return;
@@ -4970,6 +5123,44 @@ void Checker::markExportAsReferenced(ast::Node* node) {
          !isConstEnumOrConstEnumOnlyModule(target));
     if (markAlias) {
       markAliasSymbolAsReferenced(symbol);
+    }
+  }
+}
+
+void Checker::markEntityNameOrEntityExpressionAsReference(ast::Node* typeName, bool forDecoratorMetadata) {
+  if (typeName == nullptr) {
+    return;
+  }
+  ast::Node* rootName = ast::getFirstIdentifier(typeName);
+  ast::SymbolFlags meaning =
+      (typeName->kind == ast::Kind::Identifier ? ast::SymbolFlags::Type : ast::SymbolFlags::Namespace) |
+      ast::SymbolFlags::Alias;
+  ast::Symbol* rootSymbol = resolveName(rootName, rootName->text(), meaning, nullptr /*nameNotFoundMessage*/,
+                                        true /*isUse*/, false /*excludeGlobals*/);
+  if (rootSymbol != nullptr && core::hasFlag(rootSymbol->flags(), ast::SymbolFlags::Alias)) {
+    if (canCollectSymbolAliasAccessibilityData_ && symbolIsValue(rootSymbol) &&
+        !isConstEnumOrConstEnumOnlyModule(resolveAlias(rootSymbol)) &&
+        getTypeOnlyAliasDeclaration(rootSymbol) == nullptr) {
+      markAliasSymbolAsReferenced(rootSymbol);
+    } else if (forDecoratorMetadata && core::getIsolatedModules(compilerOptions_) &&
+               core::getEmitModuleKind(compilerOptions_) >= core::ModuleKind::ES2015 && !symbolIsValue(rootSymbol) &&
+               !std::ranges::any_of(rootSymbol->declarations(),
+                                    [](ast::Node* d) { return ast::isTypeOnlyImportOrExportDeclaration(d); })) {
+      ast::DiagnosticPtr diag = error(
+          typeName,
+          diagnostics::
+              A_type_referenced_in_a_decorated_signature_must_be_imported_with_import_type_or_a_namespace_import_when_isolatedModules_and_emitDecoratorMetadata_are_enabled);
+      ast::Node* aliasDeclaration = nullptr;
+      for (ast::Node* decl : rootSymbol->declarations()) {
+        if (ast::isAliasSymbolDeclaration(decl)) {
+          aliasDeclaration = decl;
+          break;
+        }
+      }
+      if (aliasDeclaration != nullptr) {
+        diag->addRelatedInfo(newDiagnosticForNode(aliasDeclaration, diagnostics::X_0_was_imported_here,
+                                                  {std::string(rootName->text())}));
+      }
     }
   }
 }

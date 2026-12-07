@@ -120,6 +120,68 @@ bool Checker::checkGrammarMappedType(ast::MappedTypeNode* node) {
   return false;
 }
 
+bool Checker::checkGrammarDecorator(ast::Decorator* decorator) {
+  ast::SourceFile* sourceFile = ast::getSourceFileOfNode(decorator);
+  if (!hasParseDiagnostics(sourceFile)) {
+    ast::Node* node = decorator->expression;
+    // DecoratorParenthesizedExpression :
+    //   `(` Expression `)`
+    if (ast::isParenthesizedExpression(node)) {
+      return false;
+    }
+    bool canHaveCallExpression = true;
+    ast::Node* errorNode = nullptr;
+    while (true) {
+      // Allow TS syntax such as non-null assertions and instantiation expressions
+      if (ast::isExpressionWithTypeArguments(node) || ast::isNonNullExpression(node)) {
+        node = node->expression();
+        continue;
+      }
+      // DecoratorCallExpression :
+      //   DecoratorMemberExpression Arguments
+      if (ast::isCallExpression(node)) {
+        ast::CallExpression* callExpr = node->asCallExpression();
+        if (!canHaveCallExpression) {
+          errorNode = node;
+        }
+        if (callExpr->questionDotToken != nullptr) {
+          // Even if we already have an error node, error at the `?.` token since it appears earlier.
+          errorNode = callExpr->questionDotToken;
+        }
+        node = callExpr->expression;
+        canHaveCallExpression = false;
+        continue;
+      }
+      // DecoratorMemberExpression :
+      //   IdentifierReference
+      //   DecoratorMemberExpression `.` IdentifierName
+      //   DecoratorMemberExpression `.` PrivateIdentifier
+      if (ast::isPropertyAccessExpression(node)) {
+        ast::PropertyAccessExpression* propertyAccessExpr = node->asPropertyAccessExpression();
+        if (propertyAccessExpr->questionDotToken != nullptr) {
+          // Even if we already have an error node, error at the `?.` token since it appears earlier.
+          errorNode = propertyAccessExpr->questionDotToken;
+        }
+        node = propertyAccessExpr->expression;
+        canHaveCallExpression = false;
+        continue;
+      }
+      if (!ast::isIdentifier(node)) {
+        // Even if we already have an error node, error at this node since it appears earlier.
+        errorNode = node;
+      }
+      break;
+    }
+    if (errorNode != nullptr) {
+      ast::DiagnosticPtr err = error(decorator->expression,
+                                     diagnostics::Expression_must_be_enclosed_in_parentheses_to_be_used_as_a_decorator);
+      err->addRelatedInfo(newDiagnosticForNode(errorNode, diagnostics::Invalid_syntax_in_decorator));
+      return true;
+    }
+  }
+  return false;
+}
+
 bool Checker::checkGrammarModifiers(ast::Node* node) {
   if (node->modifiers() == nullptr) {
     return false;
@@ -146,15 +208,49 @@ bool Checker::checkGrammarModifiers(ast::Node* node) {
   bool hasLeadingDecorators = false;
   for (ast::Node* modifier : node->modifierNodes()) {
     if (ast::isDecorator(modifier)) {
-      recordNotPorted("checkGrammarModifiers:decorator");
-      if (firstDecorator == nullptr) {
-        firstDecorator = modifier;
+      if (!ast::nodeCanBeDecorated(legacyDecorators_, node, node->parent, node->parent->parent)) {
+        if (node->kind == ast::Kind::MethodDeclaration && !ast::nodeIsPresent(node->body())) {
+          return grammarErrorOnFirstToken(
+              node, diagnostics::A_decorator_can_only_decorate_a_method_implementation_not_an_overload);
+        }
+        return grammarErrorOnFirstToken(node, diagnostics::Decorators_are_not_valid_here);
+      }
+      if (legacyDecorators_ && (node->kind == ast::Kind::GetAccessor || node->kind == ast::Kind::SetAccessor)) {
+        ast::AllAccessorDeclarations accessors =
+            ast::getAllAccessorDeclarationsForDeclaration(node, getSymbolOfDeclaration(node)->declarations());
+        if (ast::hasDecorators(accessors.firstAccessor) && node == accessors.secondAccessor) {
+          return grammarErrorOnFirstToken(
+              node, diagnostics::Decorators_cannot_be_applied_to_multiple_get_Slashset_accessors_of_the_same_name);
+        }
+      }
+      // if we've seen any modifiers aside from `export`, `default`, or another decorator, then this is an invalid
+      // position
+      if (core::hasFlag(flags, ~(ast::ModifierFlags::ExportDefault | ast::ModifierFlags::Decorator))) {
+        return grammarErrorOnNode(modifier, diagnostics::Decorators_are_not_valid_here);
+      }
+      // if we've already seen leading decorators and leading modifiers, then trailing decorators are an invalid
+      // position
+      if (hasLeadingDecorators && core::hasFlag(flags, ast::ModifierFlags::Modifier)) {
+        TSPP_ASSERT(firstDecorator != nullptr, "Expected firstDecorator to be set");
+        ast::SourceFile* sourceFile = ast::getSourceFileOfNode(modifier);
+        if (!hasParseDiagnostics(sourceFile)) {
+          ast::DiagnosticPtr err = error(
+              modifier,
+              diagnostics::Decorators_may_not_appear_after_export_or_export_default_if_they_also_appear_before_export);
+          err->addRelatedInfo(newDiagnosticForNode(firstDecorator, diagnostics::Decorator_used_before_export_here));
+          return true;
+        }
+        return false;
       }
       flags |= ast::ModifierFlags::Decorator;
+      // if we have not yet seen a modifier, then these are leading decorators
       if (!core::hasFlag(flags, ast::ModifierFlags::Modifier)) {
         hasLeadingDecorators = true;
       } else if (core::hasFlag(flags, ast::ModifierFlags::Export)) {
         sawExportBeforeDecorators = true;
+      }
+      if (firstDecorator == nullptr) {
+        firstDecorator = modifier;
       }
       continue;
     }
@@ -495,7 +591,6 @@ bool Checker::checkGrammarModifiers(ast::Node* node) {
         break;
     }
   }
-  (void)hasLeadingDecorators;
 
   if (node->kind == ast::Kind::Constructor) {
     if (core::hasFlag(flags, ast::ModifierFlags::Static)) {
