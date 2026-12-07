@@ -1182,6 +1182,8 @@ TEST(Checker, ChecksComputedNamesAccessorsAndSpreadsInObjectLiterals) {
                                "declare const key: string;\n"
                                "const dyn = { [key]: 1, x: \"a\" };\n"
                                "let t: boolean = dyn.foo;\n"
+                               "var unassigned: { a: number };\n"
+                               "const copied = { ...unassigned };\n"
                                "const base = { x: 1, y: \"s\" };\n"
                                "const over = { x: \"over\", ...base };\n"
                                "const bad = { ...1 };\n"
@@ -1204,6 +1206,7 @@ TEST(Checker, ChecksComputedNamesAccessorsAndSpreadsInObjectLiterals) {
           "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
           "/.src/a.ts:2322:Type 'string | number' is not assignable to type 'boolean'.\n"
           "  Type 'string' is not assignable to type 'boolean'.",
+          "/.src/a.ts:2454:Variable 'unassigned' is used before being assigned.",
           "/.src/a.ts:2783:'x' is specified more than once, so this usage will be overwritten.",
           "/.src/a.ts:2698:Spread types may only be created from object types.",
           "/.src/a.ts:2690:'K' only refers to a type, but is being used as a value here. Did you mean to use 'P in K'?",

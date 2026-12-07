@@ -4678,8 +4678,9 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   ast::Node* declarationContainer = getControlFlowContainer(declaration);
   ast::Node* flowContainer = getControlFlowContainer(node);
   bool isOuterVariable = flowContainer != declarationContainer;
-  bool isSpreadDestructuringAssignmentTarget =
-      node->parent != nullptr && node->parent->parent != nullptr && ast::isSpreadAssignment(node->parent);
+  bool isSpreadDestructuringAssignmentTarget = node->parent != nullptr && node->parent->parent != nullptr &&
+                                               ast::isSpreadAssignment(node->parent) &&
+                                               isDestructuringAssignmentTarget(node->parent->parent);
   bool isModuleExports = core::hasFlag(symbol->flags(), ast::SymbolFlags::ModuleExports);
   bool typeIsAutomatic = t == autoType_ || t == autoArrayType_;
   bool isAutomaticTypeInNonNull =

@@ -1560,6 +1560,7 @@ class Checker {
   bool isReachableFlowNode(ast::FlowNode* flow);
   bool isReachableFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool noCacheCheck);
   bool isFalseExpression(ast::Node* expr);
+  bool isDestructuringAssignmentTarget(ast::Node* parent);
   bool isPostSuperFlowNode(ast::FlowNode* flow, bool noCacheCheck);
   bool isPostSuperFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool noCacheCheck);
 
