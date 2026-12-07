@@ -3478,6 +3478,171 @@ Type* Checker::createArrayTypeEx(Type* elementType, bool readonly) {
   return createTypeFromGenericGlobalType(readonly ? globalReadonlyArrayType_ : globalArrayType_, args);
 }
 
+ElementFlags Checker::getTupleElementFlags(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::OptionalType:
+      return ElementFlags::Optional;
+    case ast::Kind::RestType:
+      return getArrayElementTypeNode(node->type()) != nullptr ? ElementFlags::Rest : ElementFlags::Variadic;
+    case ast::Kind::NamedTupleMember: {
+      auto* named = node->asNamedTupleMember();
+      if (named->questionToken != nullptr) {
+        return ElementFlags::Optional;
+      }
+      if (named->dotDotDotToken != nullptr) {
+        return getArrayElementTypeNode(named->type) != nullptr ? ElementFlags::Rest : ElementFlags::Variadic;
+      }
+      return ElementFlags::Required;
+    }
+    default:
+      return ElementFlags::Required;
+  }
+}
+
+TupleElementInfo Checker::getTupleElementInfo(ast::Node* node) {
+  return TupleElementInfo{
+      getTupleElementFlags(node),
+      (ast::isNamedTupleMember(node) || ast::isParameterDeclaration(node)) ? node : nullptr,
+  };
+}
+
+Type* Checker::createTupleType(std::span<Type* const> elementTypes) {
+  std::vector<TupleElementInfo> elementInfos(elementTypes.size(), TupleElementInfo{ElementFlags::Required, nullptr});
+  return createTupleTypeEx(elementTypes, elementInfos, false /*readonly*/);
+}
+
+Type* Checker::createTupleTypeEx(std::span<Type* const> elementTypes, std::span<TupleElementInfo const> elementInfos,
+                                 bool readonly) {
+  Type* tupleTarget = getTupleTargetType(elementInfos, readonly);
+  if (tupleTarget == emptyGenericType_) {
+    return emptyObjectType_;
+  }
+  if (!elementTypes.empty()) {
+    return createNormalizedTypeReference(tupleTarget, elementTypes);
+  }
+  return tupleTarget;
+}
+
+Type* Checker::getTupleTargetType(std::span<TupleElementInfo const> elementInfos, bool readonly) {
+  if (elementInfos.size() == 1 && core::hasFlag(elementInfos[0].flags, ElementFlags::Rest)) {
+    // [...X[]] is equivalent to just X[]
+    return readonly ? globalReadonlyArrayType_ : globalArrayType_;
+  }
+  CacheHashKey key = getTupleKey(elementInfos, readonly);
+  if (auto it = tupleTypes_.find(key); it != tupleTypes_.end()) {
+    return it->second;
+  }
+  Type* t = createTupleTargetType(elementInfos, readonly);
+  tupleTypes_[key] = t;
+  return t;
+}
+
+// We represent tuple types as type references to synthesized generic interface types created by
+// this function. The types are of the form:
+//
+//	interface Tuple<T0, T1, T2, ...> extends Array<T0 | T1 | T2 | ...> { 0: T0, 1: T1, 2: T2, ... }
+//
+// Note that the generic type created by this function has no symbol associated with it. The same
+// is true for each of the synthesized type parameters.
+Type* Checker::createTupleTargetType(std::span<TupleElementInfo const> elementInfos, bool readonly) {
+  size_t arity = elementInfos.size();
+  int32_t minLength = static_cast<int32_t>(std::ranges::count_if(elementInfos, [](const TupleElementInfo& e) {
+    return core::hasFlag(e.flags, ElementFlags::Required | ElementFlags::Variadic);
+  }));
+  std::vector<Type*> typeParameters;
+  ast::SymbolTable* members = ast::newSymbolTable(arena_);
+  ElementFlags combinedFlags = ElementFlags::None;
+  ast::CheckFlags readonlyFlag = readonly ? ast::CheckFlags::Readonly : ast::CheckFlags::None;
+  typeParameters.reserve(arity + 1);
+  for (size_t i = 0; i < arity; ++i) {
+    Type* typeParameter = newTypeParameter(nullptr);
+    typeParameters.push_back(typeParameter);
+    ElementFlags flags = elementInfos[i].flags;
+    combinedFlags |= flags;
+    if (!core::hasFlag(combinedFlags, ElementFlags::Variable)) {
+      ast::Symbol* property = newSymbolEx(
+          ast::SymbolFlags::Property |
+              (core::hasFlag(flags, ElementFlags::Optional) ? ast::SymbolFlags::Optional : ast::SymbolFlags::None),
+          std::to_string(i), readonlyFlag);
+      valueSymbolLinks_.get(property)->resolvedType = typeParameter;
+      members->set(arena_, property->name(), property);
+    }
+  }
+  int32_t fixedLength = static_cast<int32_t>(members->size());
+  ast::Symbol* lengthSymbol = newSymbolEx(ast::SymbolFlags::Property, "length", readonlyFlag);
+  if (core::hasFlag(combinedFlags, ElementFlags::Variable)) {
+    valueSymbolLinks_.get(lengthSymbol)->resolvedType = numberType_;
+  } else {
+    std::vector<Type*> literalTypes;
+    for (size_t i = static_cast<size_t>(minLength); i <= arity; ++i) {
+      literalTypes.push_back(getNumberLiteralType(jsnum::Number(static_cast<double>(i))));
+    }
+    valueSymbolLinks_.get(lengthSymbol)->resolvedType = getUnionType(literalTypes);
+  }
+  members->set(arena_, lengthSymbol->name(), lengthSymbol);
+  Type* t = newObjectType(ObjectFlags::Tuple | ObjectFlags::Reference, nullptr);
+  TupleType* d = t->asTupleType();
+  d->thisType = newTypeParameter(nullptr);
+  d->thisType->asTypeParameter()->isThisType = true;
+  d->thisType->asTypeParameter()->constraint = t;
+  typeParameters.push_back(d->thisType);
+  d->allTypeParameters = arena_.copyArray<Type*>(typeParameters);
+  ensureInstantiations(d)[getTypeListKey(d->typeParameters())] = t;
+  d->target = t;
+  setResolvedTypeArguments(d, d->typeParameters());
+  d->declaredMembersResolved = true;
+  d->declaredMembers = members;
+  d->elementInfos = arena_.copyArray<TupleElementInfo>(elementInfos);
+  d->minLength = minLength;
+  d->fixedLength = fixedLength;
+  d->combinedFlags = combinedFlags;
+  d->readonly = readonly;
+  return t;
+}
+
+Type* Checker::getElementTypeOfSliceOfTupleType(Type* t, int32_t index, int32_t endSkipCount, bool writing,
+                                                bool noReductions) {
+  int32_t length = getTypeReferenceArity(t) - endSkipCount;
+  std::span<TupleElementInfo const> elementInfos = t->target()->asTupleType()->elementInfos;
+  if (index < length) {
+    std::span<Type* const> typeArguments = getTypeArguments(t);
+    std::vector<Type*> elementTypes;
+    for (int32_t i = index; i < length; ++i) {
+      Type* e = typeArguments[static_cast<size_t>(i)];
+      if (core::hasFlag(elementInfos[static_cast<size_t>(i)].flags, ElementFlags::Variadic)) {
+        e = getIndexedAccessType(e, numberType_);
+      }
+      elementTypes.push_back(e);
+    }
+    if (writing) {
+      recordNotPorted("getIntersectionType");
+      return errorType_;
+    }
+    return getUnionTypeEx(elementTypes, noReductions ? UnionReduction::None : UnionReduction::Literal,
+                          nullptr /*alias*/, nullptr /*origin*/);
+  }
+  return nullptr;
+}
+
+Type* Checker::getRestTypeOfTupleType(Type* t) {
+  return getElementTypeOfSliceOfTupleType(t, t->target()->asTupleType()->fixedLength, 0, false, false);
+}
+
+Type* Checker::getTupleElementTypeOutOfStartCount(Type* t, jsnum::Number index, Type* undefinedLikeType) {
+  return mapType(t, [&](Type* m) -> Type* {
+    Type* restType = getRestTypeOfTupleType(m);
+    if (restType == nullptr) {
+      return undefinedType_;
+    }
+    if (undefinedLikeType != nullptr &&
+        index.value >= static_cast<double>(getTotalFixedElementCount(m->target()->asTupleType()))) {
+      std::array<Type*, 2> parts = {restType, undefinedLikeType};
+      return getUnionType(parts);
+    }
+    return restType;
+  });
+}
+
 bool Checker::isGenericType(Type* t) { return getGenericObjectFlags(t) != ObjectFlags::None; }
 
 bool Checker::isGenericObjectType(Type* t) {
@@ -3712,9 +3877,14 @@ Type* Checker::getWidenedTypeWithContext(Type* t, WideningContext* context) {
     } else if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
       recordNotPorted("getWidenedType:intersection");
       result = t;
-    } else {
-      recordNotPorted("getWidenedType:complex");
-      result = t;
+    } else if (isArrayOrTupleType(t)) {
+      std::span<Type* const> typeArguments = getTypeArguments(t);
+      std::vector<Type*> widened;
+      widened.reserve(typeArguments.size());
+      for (Type* arg : typeArguments) {
+        widened.push_back(getWidenedType(arg));
+      }
+      result = createTypeReference(t->target(), widened);
     }
     if (result != nullptr && context == nullptr) {
       cachedTypes_[CachedTypeKey{CachedTypeKind::Widened, t->id}] = result;
@@ -4542,7 +4712,7 @@ std::span<Type* const> Checker::getBaseTypes(Type* t) {
       return data->resolvedBaseTypes;
     }
     if (core::hasFlag(t->objectFlags, ObjectFlags::Tuple)) {
-      recordNotPorted("getTupleBaseType");
+      data->resolvedBaseTypes = arena_.copyArray<Type*>(std::array<Type*, 1>{getTupleBaseType(t)});
     } else if (core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Class | ast::SymbolFlags::Interface)) {
       if (core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Class)) {
         resolveBaseTypesOfClass(t);
@@ -4564,6 +4734,20 @@ std::span<Type* const> Checker::getBaseTypes(Type* t) {
     data->baseTypesResolved = true;
   }
   return data->resolvedBaseTypes;
+}
+
+Type* Checker::getTupleBaseType(Type* t) {
+  TupleType* d = t->asTupleType();
+  std::span<Type* const> typeParameters = d->typeParameters();
+  std::vector<Type*> elementTypes(typeParameters.size());
+  for (size_t i = 0; i < typeParameters.size(); ++i) {
+    if (core::hasFlag(d->elementInfos[i].flags, ElementFlags::Variadic)) {
+      elementTypes[i] = getIndexedAccessType(typeParameters[i], numberType_);
+    } else {
+      elementTypes[i] = typeParameters[i];
+    }
+  }
+  return createArrayTypeEx(getUnionType(elementTypes), d->readonly);
 }
 
 void Checker::resolveBaseTypesOfClass(Type* t) {
@@ -5401,11 +5585,207 @@ bool isInheritedMember(const ast::SymbolTable* symbols, ast::Symbol* base) {
   return s == nullptr || !core::hasFlag(s->flags(), ast::SymbolFlags::Value);
 }
 
+Type* Checker::createNormalizedTypeReference(Type* target, std::span<Type* const> typeArguments) {
+  if (core::hasFlag(target->objectFlags, ObjectFlags::Tuple)) {
+    return createNormalizedTupleType(target, typeArguments);
+  }
+  return createTypeReference(target, typeArguments);
+}
+
+Type* Checker::createNormalizedTupleTypeEx(Type* target, std::span<Type* const> elementTypes, ObjectFlags objectFlags) {
+  TupleType* d = target->asTupleType();
+  if (!core::hasFlag(d->combinedFlags, ElementFlags::NonRequired)) {
+    // No need to normalize when we only have regular required elements
+    return createTypeReferenceEx(target, elementTypes, objectFlags);
+  }
+  if (core::hasFlag(d->combinedFlags, ElementFlags::Variadic)) {
+    for (size_t i = 0; i < elementTypes.size(); ++i) {
+      Type* e = elementTypes[i];
+      if (i < d->elementInfos.size() && core::hasFlag(d->elementInfos[i].flags, ElementFlags::Variadic) &&
+          core::hasFlag(e->flags, TypeFlags::Never | TypeFlags::Union)) {
+        // Transform [A, ...(X | Y | Z)] into [A, ...X] | [A, ...Y] | [A, ...Z]
+        std::vector<Type*> checkTypes(elementTypes.size());
+        for (size_t j = 0; j < elementTypes.size(); ++j) {
+          checkTypes[j] = j < d->elementInfos.size() && core::hasFlag(d->elementInfos[j].flags, ElementFlags::Variadic)
+                              ? elementTypes[j]
+                              : unknownType_;
+        }
+        if (checkCrossProductUnion(checkTypes)) {
+          return mapType(e, [&](Type* t) -> Type* {
+            std::vector<Type*> replaced(elementTypes.begin(), elementTypes.end());
+            replaced[i] = t;
+            return createNormalizedTupleTypeEx(target, replaced, objectFlags);
+          });
+        }
+      }
+    }
+  }
+  // We have optional, rest, or variadic elements that may need normalizing. Normalization ensures that all variadic
+  // elements are generic and that the tuple type has one of the following layouts, disregarding variadic elements:
+  // (1) Zero or more required elements, followed by zero or more optional elements, followed by zero or one rest
+  // element. (2) Zero or more required elements, followed by a rest element, followed by zero or more required
+  // elements. In either layout, zero or more generic variadic elements may be present at any location. Note that the
+  // element types may contain an extra 'this' type argument that we want to ignore during normalization and then just
+  // append to the normalized element types.
+  TupleNormalizer n;
+  if (!n.normalize(this, elementTypes.subspan(0, d->elementInfos.size()), d->elementInfos)) {
+    return errorType_;
+  }
+  if (elementTypes.size() > d->elementInfos.size()) {
+    n.types.push_back(elementTypes[d->elementInfos.size()]);
+  }
+  Type* tupleTarget = getTupleTargetType(n.infos, d->readonly);
+  if (tupleTarget == emptyGenericType_) {
+    return emptyObjectType_;
+  }
+  if (!n.types.empty()) {
+    return createTypeReferenceEx(tupleTarget, n.types, objectFlags);
+  }
+  return tupleTarget;
+}
+
+Type* Checker::createNormalizedTupleType(Type* target, std::span<Type* const> elementTypes) {
+  return createNormalizedTupleTypeEx(target, elementTypes, ObjectFlags::None);
+}
+
+bool TupleNormalizer::normalize(Checker* c, std::span<Type* const> elementTypes,
+                                std::span<TupleElementInfo const> elementInfos) {
+  c_ = c;
+  lastRequiredIndex = -1;
+  firstRestIndex = -1;
+  lastOptionalOrRestIndex = -1;
+  for (size_t i = 0; i < elementTypes.size(); ++i) {
+    Type* t = elementTypes[i];
+    const TupleElementInfo& info = elementInfos[i];
+    if (core::hasFlag(info.flags, ElementFlags::Variadic)) {
+      if (core::hasFlag(t->flags, TypeFlags::Any)) {
+        add(t, TupleElementInfo{ElementFlags::Rest, info.labeledDeclaration});
+      } else if (someContainedType(t, [c](Type* m) {
+                   return core::hasFlag(m->flags, TypeFlags::InstantiableNonPrimitive) || c->isGenericMappedType(m);
+                 })) {
+        // Generic variadic elements stay as they are.
+        add(t, info);
+      } else if (isTupleType(t)) {
+        std::span<Type* const> spreadTypes = c->getElementTypes(t);
+        if (spreadTypes.size() + types.size() >= 10'000) {
+          // currentNode is null when declaration emit resolves a type through the emit
+          // resolver. There is no location to report against, and a diagnostic raised
+          // during emit would never be shown on the command line or in the editor.
+          if (c->currentNode_ != nullptr) {
+            c->error(c->currentNode_,
+                     ast::isPartOfTypeNode(c->currentNode_)
+                         ? diagnostics::Type_produces_a_tuple_type_that_is_too_large_to_represent
+                         : diagnostics::Expression_produces_a_tuple_type_that_is_too_large_to_represent);
+          }
+          return false;
+        }
+        // Spread variadic elements with tuple types into the resulting tuple.
+        std::span<TupleElementInfo const> spreadInfos = t->target()->asTupleType()->elementInfos;
+        for (size_t j = 0; j < spreadTypes.size(); ++j) {
+          add(spreadTypes[j], spreadInfos[j]);
+        }
+      } else {
+        // Treat everything else as an array type and create a rest element.
+        Type* s = nullptr;
+        if (c->isArrayLikeType(t)) {
+          s = c->getIndexTypeOfType(t, c->numberType_);
+        }
+        if (s == nullptr) {
+          s = c->errorType_;
+        }
+        add(s, TupleElementInfo{ElementFlags::Rest, info.labeledDeclaration});
+      }
+    } else {
+      // Copy other element kinds with no change.
+      add(t, info);
+    }
+  }
+  // Turn optional elements preceding the last required element into required elements
+  for (int32_t i = 0; i < lastRequiredIndex; ++i) {
+    if (core::hasFlag(infos[static_cast<size_t>(i)].flags, ElementFlags::Optional)) {
+      infos[static_cast<size_t>(i)].flags = ElementFlags::Required;
+    }
+  }
+  if (firstRestIndex >= 0 && firstRestIndex < lastOptionalOrRestIndex) {
+    // Turn elements between first rest and last optional/rest into a single rest element
+    std::vector<Type*> restTypes;
+    for (int32_t i = firstRestIndex; i <= lastOptionalOrRestIndex; ++i) {
+      Type* t = types[static_cast<size_t>(i)];
+      if (core::hasFlag(infos[static_cast<size_t>(i)].flags, ElementFlags::Variadic)) {
+        t = c->getIndexedAccessType(t, c->numberType_);
+      }
+      restTypes.push_back(t);
+    }
+    types[static_cast<size_t>(firstRestIndex)] = c->getUnionType(restTypes);
+    types.erase(types.begin() + firstRestIndex + 1, types.begin() + lastOptionalOrRestIndex + 1);
+    infos.erase(infos.begin() + firstRestIndex + 1, infos.begin() + lastOptionalOrRestIndex + 1);
+  }
+  return true;
+}
+
+void TupleNormalizer::add(Type* t, TupleElementInfo info) {
+  if (core::hasFlag(info.flags, ElementFlags::Required)) {
+    lastRequiredIndex = static_cast<int32_t>(types.size());
+  }
+  if (core::hasFlag(info.flags, ElementFlags::Rest) && firstRestIndex < 0) {
+    firstRestIndex = static_cast<int32_t>(types.size());
+  }
+  if (core::hasFlag(info.flags, ElementFlags::Optional | ElementFlags::Rest)) {
+    lastOptionalOrRestIndex = static_cast<int32_t>(types.size());
+  }
+  types.push_back(c_->addOptionalityEx(t, true /*isProperty*/, core::hasFlag(info.flags, ElementFlags::Optional)));
+  infos.push_back(info);
+}
+
+// Return count of starting consecutive tuple elements of the given kind(s)
+int32_t getStartElementCount(const TupleType* t, ElementFlags flags) {
+  for (size_t i = 0; i < t->elementInfos.size(); ++i) {
+    if (!core::hasFlag(t->elementInfos[i].flags, flags)) {
+      return static_cast<int32_t>(i);
+    }
+  }
+  return static_cast<int32_t>(t->elementInfos.size());
+}
+
+// Return count of ending consecutive tuple elements of the given kind(s)
+int32_t getEndElementCount(const TupleType* t, ElementFlags flags) {
+  for (size_t i = t->elementInfos.size(); i > 0; --i) {
+    if (!core::hasFlag(t->elementInfos[i - 1].flags, flags)) {
+      return static_cast<int32_t>(t->elementInfos.size() - i);
+    }
+  }
+  return static_cast<int32_t>(t->elementInfos.size());
+}
+
+int32_t getTotalFixedElementCount(const TupleType* t) {
+  return t->fixedLength + getEndElementCount(t, ElementFlags::Fixed);
+}
+
+std::span<Type* const> Checker::getElementTypes(Type* t) {
+  std::span<Type* const> typeArguments = getTypeArguments(t);
+  size_t arity = static_cast<size_t>(getTypeReferenceArity(t));
+  if (typeArguments.size() == arity) {
+    return typeArguments;
+  }
+  return typeArguments.subspan(0, arity);
+}
+
+int32_t Checker::getTypeReferenceArity(Type* t) {
+  return static_cast<int32_t>(t->target()->asInterfaceType()->typeParameters().size());
+}
+
 Type* Checker::getElementTypeOfArrayType(Type* t) {
   if (isArrayType(t)) {
     return getTypeArguments(t)[0];
   }
   return nullptr;
+}
+
+bool Checker::isArrayLikeType(Type* t) {
+  // A type is array-like if it is a reference to the global Array or global ReadonlyArray type,
+  // or if it is not the undefined or null type and if it is assignable to ReadonlyArray<any>
+  return isArrayType(t) ||
+         (!core::hasFlag(t->flags, TypeFlags::Nullable) && isTypeAssignableTo(t, anyReadonlyArrayType_));
 }
 
 bool Checker::isEmptyArrayLiteralType(Type* t) {
@@ -5418,6 +5798,18 @@ bool Checker::isEmptyLiteralType(Type* t) {
     return t == implicitNeverType_;
   }
   return t == undefinedWideningType_;
+}
+
+bool Checker::isTupleLikeType(Type* t) {
+  if (isTupleType(t) || getPropertyOfType(t, "0") != nullptr) {
+    return true;
+  }
+  if (isArrayLikeType(t)) {
+    if (Type* lengthType = getTypeOfPropertyOfType(t, "length"); lengthType != nullptr) {
+      return everyType(lengthType, [](Type* m) { return core::hasFlag(m->flags, TypeFlags::NumberLiteral); });
+    }
+  }
+  return false;
 }
 
 bool Checker::isMutableArrayOrTuple(Type* t) {
@@ -5447,13 +5839,25 @@ bool Checker::isConstTypeVariable(Type* t, int depth) {
   if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
     return isConstTypeVariable(t->asIndexedAccessType()->objectType, depth + 1);
   }
-  if (core::hasFlag(t->flags, TypeFlags::Conditional) || core::hasFlag(t->objectFlags, ObjectFlags::Mapped) ||
-      (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic))) {
-    recordNotPorted("isConstTypeVariable");
+  if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
+    recordNotPorted("isConstTypeVariable:conditional");
     return false;
   }
   if (core::hasFlag(t->flags, TypeFlags::Substitution)) {
     return isConstTypeVariable(t->asSubstitutionType()->baseType, depth);
+  }
+  if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
+    recordNotPorted("isConstTypeVariable:mapped");
+    return false;
+  }
+  if (isGenericTupleType(t)) {
+    std::span<Type* const> elementTypes = getElementTypes(t);
+    std::span<TupleElementInfo const> elementInfos = t->target()->asTupleType()->elementInfos;
+    for (size_t i = 0; i < elementTypes.size(); ++i) {
+      if (core::hasFlag(elementInfos[i].flags, ElementFlags::Variadic) && isConstTypeVariable(elementTypes[i], depth)) {
+        return true;
+      }
+    }
   }
   return false;
 }

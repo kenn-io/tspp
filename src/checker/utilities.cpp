@@ -669,7 +669,7 @@ std::string_view getSuggestedLibForFeature(std::string_view name) {
     std::string_view name;
     std::string_view lib;
   };
-  static constexpr std::array<Entry, 44> kFeatureLibs = {{
+  static constexpr std::array<Entry, 57> kFeatureLibs = {{
       {"Array", "es2015"},
       {"Iterator", "es2015"},
       {"IteratorConstructor", "es2026"},
@@ -714,8 +714,6 @@ std::string_view getSuggestedLibForFeature(std::string_view name) {
       {"Uint8ClampedArray", "es2022"},
       {"Int16Array", "es2022"},
       {"Uint16Array", "es2022"},
-  }};
-  static constexpr std::array<Entry, 13> kFeatureLibs2 = {{
       {"Int32Array", "es2022"},
       {"Uint32Array", "es2022"},
       {"Float16Array", "es2025"},
@@ -730,12 +728,8 @@ std::string_view getSuggestedLibForFeature(std::string_view name) {
       {"AsyncDisposableStack", "esnext"},
       {"Date", "esnext"},
   }};
+
   for (const auto& entry : kFeatureLibs) {
-    if (entry.name == name) {
-      return entry.lib;
-    }
-  }
-  for (const auto& entry : kFeatureLibs2) {
     if (entry.name == name) {
       return entry.lib;
     }

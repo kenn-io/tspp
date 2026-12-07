@@ -80,14 +80,18 @@ std::string_view lookupFeatureLibForProperty(std::string_view typeName, std::str
     std::string_view lib;
     std::initializer_list<std::string_view> props;
   };
+  // Generated from getFeatureMap in tsc/internal/checker/utilities.go, in Go order.
   static const Entry kEntries[] = {
       {"Array", "es2015", {"find", "findIndex", "fill", "copyWithin", "entries", "keys", "values"}},
       {"Array", "es2016", {"includes"}},
       {"Array", "es2019", {"flat", "flatMap"}},
       {"Array", "es2022", {"at"}},
       {"Array", "es2023", {"findLastIndex", "findLast", "toReversed", "toSorted", "toSpliced", "with"}},
+      {"Iterator", "es2015", {}},
       {"IteratorConstructor", "es2026", {"concat"}},
+      {"RawJSON", "es2026", {}},
       {"JSON", "es2026", {"isRawJSON", "rawJSON"}},
+      {"AsyncIterator", "es2015", {}},
       {"ArrayBuffer",
        "es2024",
        {"maxByteLength", "resizable", "resize", "detached", "transfer", "transferToFixedLength"}},
@@ -98,6 +102,10 @@ std::string_view lookupFeatureLibForProperty(std::string_view typeName, std::str
       {"Atomics", "es2024", {"waitAsync"}},
       {"SharedArrayBuffer", "es2017", {"byteLength", "slice"}},
       {"SharedArrayBuffer", "es2024", {"growable", "maxByteLength", "grow"}},
+      {"AsyncIterable", "es2018", {}},
+      {"AsyncIterableIterator", "es2018", {}},
+      {"AsyncGenerator", "es2018", {}},
+      {"AsyncGeneratorFunction", "es2018", {}},
       {"RegExp", "es2015", {"flags", "sticky", "unicode"}},
       {"RegExp", "es2018", {"dotAll"}},
       {"RegExp", "es2024", {"unicodeSets"}},
@@ -134,7 +142,9 @@ std::string_view lookupFeatureLibForProperty(std::string_view typeName, std::str
       {"PromiseConstructor", "es2025", {"try"}},
       {"Symbol", "es2015", {"for", "keyFor"}},
       {"Symbol", "es2019", {"description"}},
+      {"WeakMap", "es2015", {}},
       {"WeakMap", "es2026", {"getOrInsert", "getOrInsertComputed"}},
+      {"WeakSet", "es2015", {}},
       {"String",
        "es2015",
        {"codePointAt", "includes", "endsWith", "normalize", "repeat", "startsWith", "anchor", "big", "blink", "bold",
@@ -147,6 +157,7 @@ std::string_view lookupFeatureLibForProperty(std::string_view typeName, std::str
       {"String", "es2024", {"isWellFormed", "toWellFormed"}},
       {"StringConstructor", "es2015", {"fromCodePoint", "raw"}},
       {"DateTimeFormat", "es2017", {"formatToParts"}},
+      {"Promise", "es2015", {}},
       {"Promise", "es2018", {"finally"}},
       {"RegExpMatchArray", "es2018", {"groups"}},
       {"RegExpExecArray", "es2018", {"groups"}},
@@ -160,10 +171,39 @@ std::string_view lookupFeatureLibForProperty(std::string_view typeName, std::str
       {"SymbolConstructor", "esnext", {"metadata", "dispose", "asyncDispose"}},
       {"DataView", "es2020", {"setBigInt64", "setBigUint64", "getBigInt64", "getBigUint64"}},
       {"DataView", "es2025", {"setFloat16", "getFloat16"}},
+      {"BigInt", "es2020", {}},
       {"RelativeTimeFormat", "es2020", {"format", "formatToParts", "resolvedOptions"}},
+      {"Int8Array", "es2022", {"at"}},
+      {"Int8Array", "es2023", {"findLastIndex", "findLast", "toReversed", "toSorted", "toSpliced", "with"}},
+      {"Uint8Array", "es2022", {"at"}},
+      {"Uint8Array", "es2023", {"findLastIndex", "findLast", "toReversed", "toSorted", "toSpliced", "with"}},
+      {"Uint8Array", "es2026", {"toBase64", "setFromBase64", "toHex", "setFromHex"}},
+      {"Uint8ClampedArray", "es2022", {"at"}},
+      {"Uint8ClampedArray", "es2023", {"findLastIndex", "findLast", "toReversed", "toSorted", "toSpliced", "with"}},
+      {"Int16Array", "es2022", {"at"}},
+      {"Int16Array", "es2023", {"findLastIndex", "findLast", "toReversed", "toSorted", "toSpliced", "with"}},
+      {"Uint16Array", "es2022", {"at"}},
+      {"Uint16Array", "es2023", {"findLastIndex", "findLast", "toReversed", "toSorted", "toSpliced", "with"}},
+      {"Int32Array", "es2022", {"at"}},
+      {"Int32Array", "es2023", {"findLastIndex", "findLast", "toReversed", "toSorted", "toSpliced", "with"}},
+      {"Uint32Array", "es2022", {"at"}},
+      {"Uint32Array", "es2023", {"findLastIndex", "findLast", "toReversed", "toSorted", "toSpliced", "with"}},
+      {"Float16Array", "es2025", {}},
+      {"Float32Array", "es2022", {"at"}},
+      {"Float32Array", "es2023", {"findLastIndex", "findLast", "toReversed", "toSorted", "toSpliced", "with"}},
+      {"Float64Array", "es2022", {"at"}},
+      {"Float64Array", "es2023", {"findLastIndex", "findLast", "toReversed", "toSorted", "toSpliced", "with"}},
+      {"BigInt64Array", "es2020", {}},
+      {"BigInt64Array", "es2022", {"at"}},
+      {"BigInt64Array", "es2023", {"findLastIndex", "findLast", "toReversed", "toSorted", "toSpliced", "with"}},
+      {"BigUint64Array", "es2020", {}},
+      {"BigUint64Array", "es2022", {"at"}},
+      {"BigUint64Array", "es2023", {"findLastIndex", "findLast", "toReversed", "toSorted", "toSpliced", "with"}},
       {"Error", "es2022", {"cause"}},
       {"ErrorConstructor", "es2026", {"isError"}},
       {"Uint8ArrayConstructor", "es2026", {"fromBase64", "fromHex"}},
+      {"DisposableStack", "esnext", {}},
+      {"AsyncDisposableStack", "esnext", {}},
       {"Date", "esnext", {"toTemporalInstant"}},
   };
   for (const Entry& e : kEntries) {
@@ -797,8 +837,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::SuperKeyword:
       return checkSuperExpression(node);
     case ast::Kind::ArrayLiteralExpression:
-      recordNotPorted("checkArrayLiteral");
-      return anyArrayType_;
+      return checkArrayLiteral(node, checkMode);
     case ast::Kind::ObjectLiteralExpression:
       return checkObjectLiteral(node, checkMode);
     case ast::Kind::PropertyAccessExpression:
@@ -1064,6 +1103,103 @@ Type* Checker::checkRegularExpressionLiteral(ast::Node* node) {
     checkGrammarRegularExpressionLiteral(node->asRegularExpressionLiteral());
   }
   return globalRegExpType_;
+}
+
+Type* Checker::checkArrayLiteral(ast::Node* node, CheckMode checkMode) {
+  std::span<ast::Node* const> elements = node->elements();
+  std::vector<Type*> elementTypes(elements.size());
+  std::vector<TupleElementInfo> elementInfos(elements.size());
+  pushCachedContextualType(node);
+  bool inDestructuringPattern = ast::isAssignmentTarget(node);
+  bool inConstContext = isConstContext(node);
+  Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::None);
+  bool inTupleContext =
+      isSpreadIntoCallOrNew(node) || (contextualType != nullptr && someType(contextualType, [&](Type* t) {
+                                        if (isTupleLikeType(t)) {
+                                          return true;
+                                        }
+                                        if (isGenericMappedType(t)) {
+                                          recordNotPorted("getHomomorphicTypeVariable");
+                                        }
+                                        return false;
+                                      }));
+  bool hasOmittedExpression = false;
+  for (size_t i = 0; i < elements.size(); ++i) {
+    ast::Node* e = elements[i];
+    if (ast::isSpreadElement(e)) {
+      Type* spreadType = checkExpressionEx(e->expression(), checkMode);
+      if (isArrayLikeType(spreadType)) {
+        elementTypes[i] = spreadType;
+        elementInfos[i] = TupleElementInfo{ElementFlags::Variadic, nullptr};
+      } else if (inDestructuringPattern) {
+        recordNotPorted("getIteratedTypeOrElementType");
+        elementTypes[i] = unknownType_;
+        elementInfos[i] = TupleElementInfo{ElementFlags::Rest, nullptr};
+      } else {
+        recordNotPorted("checkIteratedTypeOrElementType");
+        elementTypes[i] = anyType_;
+        elementInfos[i] = TupleElementInfo{ElementFlags::Rest, nullptr};
+      }
+    } else if (exactOptionalPropertyTypes_ && ast::isOmittedExpression(e)) {
+      hasOmittedExpression = true;
+      elementTypes[i] = undefinedOrMissingType_;
+      elementInfos[i] = TupleElementInfo{ElementFlags::Optional, nullptr};
+    } else {
+      Type* t = checkExpressionForMutableLocation(e, checkMode);
+      elementTypes[i] = addOptionalityEx(t, true /*isProperty*/, hasOmittedExpression);
+      elementInfos[i] =
+          TupleElementInfo{hasOmittedExpression ? ElementFlags::Optional : ElementFlags::Required, nullptr};
+      if (inTupleContext && core::hasFlag(checkMode, CheckMode::Inferential) &&
+          !core::hasFlag(checkMode, CheckMode::SkipContextSensitive) && isContextSensitive(e)) {
+        InferenceContext* inferenceContext = getInferenceContext(node);
+        // In CheckMode.Inferential we should always have an inference context
+        addIntraExpressionInferenceSite(inferenceContext, e, t);
+      }
+    }
+  }
+  popContextualType();
+  if (inDestructuringPattern) {
+    return createTupleTypeEx(elementTypes, elementInfos, false);
+  }
+  if (core::hasFlag(checkMode, CheckMode::ForceTuple) || inConstContext || inTupleContext) {
+    bool readonly =
+        inConstContext &&
+        !(contextualType != nullptr && someType(contextualType, [this](Type* t) { return isMutableArrayLikeType(t); }));
+    return createArrayLiteralType(createTupleTypeEx(elementTypes, elementInfos, readonly));
+  }
+  Type* elementType = nullptr;
+  if (!elementTypes.empty()) {
+    for (size_t i = 0; i < elementTypes.size(); ++i) {
+      if (core::hasFlag(elementInfos[i].flags, ElementFlags::Variadic)) {
+        Type* indexed =
+            getIndexedAccessTypeOrUndefined(elementTypes[i], numberType_, AccessFlags::None, nullptr, nullptr);
+        elementTypes[i] = indexed != nullptr ? indexed : anyType_;
+      }
+    }
+    elementType = getUnionTypeEx(elementTypes, UnionReduction::Subtype, nullptr, nullptr);
+  } else {
+    elementType = strictNullChecks_ ? implicitNeverType_ : undefinedWideningType_;
+  }
+  return createArrayLiteralType(createArrayTypeEx(elementType, inConstContext));
+}
+
+Type* Checker::createArrayLiteralType(Type* t) {
+  if (!core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
+    return t;
+  }
+  CachedTypeKey key{CachedTypeKind::ArrayLiteralType, t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end()) {
+    return it->second;
+  }
+  Type* literalType = cloneTypeReference(t);
+  literalType->objectFlags |= ObjectFlags::ArrayLiteral | ObjectFlags::ContainsObjectOrArrayLiteral;
+  cachedTypes_[key] = literalType;
+  return literalType;
+}
+
+bool isSpreadIntoCallOrNew(ast::Node* node) {
+  ast::Node* parent = ast::walkUpParenthesizedExpressions(node->parent);
+  return ast::isSpreadElement(parent) && ast::isCallOrNewExpression(parent->parent);
 }
 
 Type* Checker::checkQualifiedName(ast::Node* node, CheckMode checkMode) {

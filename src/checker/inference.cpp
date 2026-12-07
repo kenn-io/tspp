@@ -526,8 +526,125 @@ void Checker::inferFromObjectTypes(InferenceState& n, Type* source, Type* target
     return;
   }
   if (isArrayOrTupleType(source)) {
-    if (isTupleType(target) || isTupleType(source)) {
-      recordNotPorted("inferFromObjectTypes:tuple");
+    if (isTupleType(target)) {
+      int32_t sourceArity = getTypeReferenceArity(source);
+      int32_t targetArity = getTypeReferenceArity(target);
+      std::span<Type* const> elementTypes = getTypeArguments(target);
+      TupleType* targetTuple = target->target()->asTupleType();
+      std::span<TupleElementInfo const> elementInfos = targetTuple->elementInfos;
+      auto at = [](int32_t i) { return static_cast<size_t>(i); };
+      // When source and target are tuple types with the same structure (fixed, variadic, and rest are matched
+      // to the same kind in each position), simply infer between the element types.
+      if (isTupleType(source) && isTupleTypeStructureMatching(source, target)) {
+        for (int32_t i = 0; i < targetArity; ++i) {
+          inferFromTypes(n, getTypeArguments(source)[at(i)], elementTypes[at(i)]);
+        }
+        return;
+      }
+      int32_t startLength = 0;
+      int32_t endLength = 0;
+      if (isTupleType(source)) {
+        TupleType* sourceTuple = source->target()->asTupleType();
+        startLength = std::min(sourceTuple->fixedLength, targetTuple->fixedLength);
+        if (core::hasFlag(targetTuple->combinedFlags, ElementFlags::Variable)) {
+          endLength = std::min(getEndElementCount(sourceTuple, ElementFlags::Fixed),
+                               getEndElementCount(targetTuple, ElementFlags::Fixed));
+        }
+      }
+      // Infer between starting fixed elements.
+      for (int32_t i = 0; i < startLength; ++i) {
+        inferFromTypes(n, getTypeArguments(source)[at(i)], elementTypes[at(i)]);
+      }
+      if (!isTupleType(source) ||
+          (sourceArity - startLength - endLength == 1 &&
+           core::hasFlag(source->target()->asTupleType()->elementInfos[at(startLength)].flags, ElementFlags::Rest))) {
+        // Single rest element remains in source, infer from that to every element in target
+        Type* restType = getTypeArguments(source)[at(startLength)];
+        for (int32_t i = startLength; i < targetArity - endLength; ++i) {
+          Type* t = restType;
+          if (core::hasFlag(elementInfos[at(i)].flags, ElementFlags::Variadic)) {
+            t = createArrayType(t);
+          }
+          inferFromTypes(n, t, elementTypes[at(i)]);
+        }
+      } else {
+        int32_t middleLength = targetArity - startLength - endLength;
+        if (middleLength == 2) {
+          ElementFlags first = elementInfos[at(startLength)].flags;
+          ElementFlags second = elementInfos[at(startLength + 1)].flags;
+          if (core::hasFlag(first & second, ElementFlags::Variadic)) {
+            // Middle of target is [...T, ...U] and source is tuple type
+            InferenceInfo* targetInfo = getInferenceInfoForType(n, elementTypes[at(startLength)]);
+            if (targetInfo != nullptr && targetInfo->impliedArity >= 0) {
+              // Infer slices from source based on implied arity of T.
+              inferFromTypes(n, sliceTupleType(source, startLength, endLength + sourceArity - targetInfo->impliedArity),
+                             elementTypes[at(startLength)]);
+              inferFromTypes(n, sliceTupleType(source, startLength + targetInfo->impliedArity, endLength),
+                             elementTypes[at(startLength + 1)]);
+            }
+          } else if (core::hasFlag(first, ElementFlags::Variadic) && core::hasFlag(second, ElementFlags::Rest)) {
+            // Middle of target is [...T, ...rest] and source is tuple type
+            // if T is constrained by a fixed-size tuple we might be able to use its arity to infer T
+            if (InferenceInfo* info = getInferenceInfoForType(n, elementTypes[at(startLength)]); info != nullptr) {
+              Type* constraint = getBaseConstraintOfType(info->typeParameter);
+              if (constraint != nullptr && isTupleType(constraint) &&
+                  !core::hasFlag(constraint->target()->asTupleType()->combinedFlags, ElementFlags::Variable)) {
+                int32_t impliedArity = constraint->target()->asTupleType()->fixedLength;
+                inferFromTypes(n, sliceTupleType(source, startLength, sourceArity - (startLength + impliedArity)),
+                               elementTypes[at(startLength)]);
+                if (Type* restType =
+                        getElementTypeOfSliceOfTupleType(source, startLength + impliedArity, endLength, false, false);
+                    restType != nullptr) {
+                  inferFromTypes(n, restType, elementTypes[at(startLength + 1)]);
+                }
+              }
+            }
+          } else if (core::hasFlag(first, ElementFlags::Rest) && core::hasFlag(second, ElementFlags::Variadic)) {
+            // Middle of target is [...rest, ...T] and source is tuple type
+            // if T is constrained by a fixed-size tuple we might be able to use its arity to infer T
+            if (InferenceInfo* info = getInferenceInfoForType(n, elementTypes[at(startLength + 1)]); info != nullptr) {
+              Type* constraint = getBaseConstraintOfType(info->typeParameter);
+              if (constraint != nullptr && isTupleType(constraint) &&
+                  !core::hasFlag(constraint->target()->asTupleType()->combinedFlags, ElementFlags::Variable)) {
+                int32_t impliedArity = constraint->target()->asTupleType()->fixedLength;
+                int32_t endIndex = sourceArity - getEndElementCount(targetTuple, ElementFlags::Fixed);
+                int32_t startIndex = endIndex - impliedArity;
+                if (startIndex >= startLength) {
+                  auto count = static_cast<size_t>(endIndex - startIndex);
+                  Type* trailingSlice = createTupleTypeEx(
+                      getTypeArguments(source).subspan(at(startIndex), count),
+                      source->target()->asTupleType()->elementInfos.subspan(at(startIndex), count), false /*readonly*/);
+                  if (Type* restType =
+                          getElementTypeOfSliceOfTupleType(source, startLength, endLength + impliedArity, false, false);
+                      restType != nullptr) {
+                    inferFromTypes(n, restType, elementTypes[at(startLength)]);
+                  }
+                  inferFromTypes(n, trailingSlice, elementTypes[at(startLength + 1)]);
+                }
+              }
+            }
+          }
+        } else if (middleLength == 1 && core::hasFlag(elementInfos[at(startLength)].flags, ElementFlags::Variadic)) {
+          // Middle of target is exactly one variadic element. Infer the slice between the fixed parts in the source.
+          // If target ends in optional element(s), make a lower priority a speculative inference.
+          InferencePriority priority = core::hasFlag(elementInfos[at(targetArity - 1)].flags, ElementFlags::Optional)
+                                           ? InferencePrioritySpeculativeTuple
+                                           : InferencePriorityNone;
+          Type* sourceSlice = sliceTupleType(source, startLength, endLength);
+          inferWithPriority(n, sourceSlice, elementTypes[at(startLength)], priority);
+        } else if (middleLength == 1 && core::hasFlag(elementInfos[at(startLength)].flags, ElementFlags::Rest)) {
+          // Middle of target is exactly one rest element. If middle of source is not empty, infer union of middle
+          // element types.
+          if (Type* restType = getElementTypeOfSliceOfTupleType(source, startLength, endLength, false, false);
+              restType != nullptr) {
+            inferFromTypes(n, restType, elementTypes[at(startLength)]);
+          }
+        }
+      }
+      // Infer between ending fixed elements
+      for (int32_t i = 0; i < endLength; ++i) {
+        inferFromTypes(n, getTypeArguments(source)[at(sourceArity - i - 1)], elementTypes[at(targetArity - i - 1)]);
+      }
       return;
     }
     if (isArrayType(target)) {
@@ -668,13 +785,34 @@ bool Checker::typesDefinitelyUnrelated(Type* source, Type* target) {
   // Two tuple types with incompatible arities are definitely unrelated.
   // Two object types that each have a property that is unmatched in the other are definitely unrelated.
   if (isTupleType(source) && isTupleType(target)) {
-    recordNotPorted("tupleTypesDefinitelyUnrelated");
-    return false;
+    return tupleTypesDefinitelyUnrelated(source, target);
   }
   return getUnmatchedProperty(source, target, false /*requireOptionalProperties*/,
                               true /*matchDiscriminantProperties*/) != nullptr &&
          getUnmatchedProperty(target, source, false /*requireOptionalProperties*/,
                               false /*matchDiscriminantProperties*/) != nullptr;
+}
+
+bool tupleTypesDefinitelyUnrelated(Type* source, Type* target) {
+  TupleType* s = source->target()->asTupleType();
+  TupleType* t = target->target()->asTupleType();
+  return (!core::hasFlag(t->combinedFlags, ElementFlags::Variadic) && t->minLength > s->minLength) ||
+         (!core::hasFlag(t->combinedFlags, ElementFlags::Variable) &&
+          (core::hasFlag(s->combinedFlags, ElementFlags::Variable) || t->fixedLength < s->fixedLength));
+}
+
+bool Checker::isTupleTypeStructureMatching(Type* t1, Type* t2) {
+  if (getTypeReferenceArity(t1) != getTypeReferenceArity(t2)) {
+    return false;
+  }
+  std::span<TupleElementInfo const> infos1 = t1->target()->asTupleType()->elementInfos;
+  std::span<TupleElementInfo const> infos2 = t2->target()->asTupleType()->elementInfos;
+  for (size_t i = 0; i < infos1.size(); ++i) {
+    if ((infos1[i].flags & ElementFlags::Variable) != (infos2[i].flags & ElementFlags::Variable)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool Checker::isTypeOrBaseIdenticalTo(Type* s, Type* t) {

@@ -327,6 +327,12 @@ void KeyBuilder::writeUint64(uint64_t v) {
 
 void KeyBuilder::writeSymbol(ast::Symbol* s) { writeUint64(ast::getSymbolId(s)); }
 
+void KeyBuilder::writeNode(ast::Node* node) {
+  if (node != nullptr) {
+    writeUint64(ast::getNodeId(node));
+  }
+}
+
 void KeyBuilder::writeTypes(std::span<Type* const> types) {
   writeInt(static_cast<int64_t>(types.size()));
   for (const Type* t : types) {
@@ -386,6 +392,28 @@ CacheHashKey getUnionKey(std::span<Type* const> types, Type* origin, const TypeA
     core::fatal("Unhandled case in getUnionKey");
   }
   b.writeAlias(alias);
+  return b.hash();
+}
+
+CacheHashKey getTupleKey(std::span<TupleElementInfo const> elementInfos, bool readonly) {
+  KeyBuilder b;
+  for (const TupleElementInfo& e : elementInfos) {
+    if (core::hasFlag(e.flags, ElementFlags::Required)) {
+      b.writeByte('#');
+    } else if (core::hasFlag(e.flags, ElementFlags::Optional)) {
+      b.writeByte('?');
+    } else if (core::hasFlag(e.flags, ElementFlags::Rest)) {
+      b.writeByte('.');
+    } else {
+      b.writeByte('*');
+    }
+    if (e.labeledDeclaration != nullptr) {
+      b.writeNode(e.labeledDeclaration);
+    }
+  }
+  if (readonly) {
+    b.writeByte('!');
+  }
   return b.hash();
 }
 

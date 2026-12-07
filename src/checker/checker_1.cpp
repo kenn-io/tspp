@@ -161,6 +161,7 @@ Checker::Checker(CheckerHost& program)
       exportTypeLinks_(arena_),
       enumMemberLinks_(arena_),
       assertionLinks_(arena_),
+      arrayLiteralLinks_(arena_),
       sourceFileLinks_(arena_),
       varianceLinks_(arena_) {
   evaluator_ =
@@ -1438,7 +1439,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkArrayType(node);
       break;
     case ast::Kind::TupleType:
-      recordNotPorted("checkTupleType");
+      checkTupleType(node);
       break;
     case ast::Kind::UnionType:
     case ast::Kind::IntersectionType:
@@ -1468,7 +1469,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       recordNotPorted("checkImportType");
       break;
     case ast::Kind::NamedTupleMember:
-      recordNotPorted("checkNamedTupleMember");
+      checkNamedTupleMember(node);
       break;
     case ast::Kind::IndexedAccessType:
       recordNotPorted("checkIndexedAccessType");
@@ -5139,6 +5140,44 @@ void Checker::checkTypeReferenceOrImport(ast::Node* node) {
 
 void Checker::checkArrayType(ast::Node* node) { checkSourceElement(node->asArrayTypeNode()->elementType); }
 
+void Checker::checkTupleType(ast::Node* node) {
+  bool seenOptionalElement = false;
+  bool seenRestElement = false;
+  std::span<ast::Node* const> elements = node->elements();
+  for (ast::Node* e : elements) {
+    ElementFlags flags = getTupleElementFlags(e);
+    if (core::hasFlag(flags, ElementFlags::Variadic)) {
+      Type* t = getTypeFromTypeNode(e->type());
+      if (!isArrayLikeType(t)) {
+        error(e, diagnostics::A_rest_element_type_must_be_an_array_type);
+        break;
+      }
+      if (isArrayType(t) ||
+          (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Rest))) {
+        flags |= ElementFlags::Rest;
+      }
+    }
+    if (core::hasFlag(flags, ElementFlags::Rest)) {
+      if (seenRestElement) {
+        grammarErrorOnNode(e, diagnostics::A_rest_element_cannot_follow_another_rest_element);
+        break;
+      }
+      seenRestElement = true;
+    } else if (core::hasFlag(flags, ElementFlags::Optional)) {
+      if (seenRestElement) {
+        grammarErrorOnNode(e, diagnostics::An_optional_element_cannot_follow_a_rest_element);
+        break;
+      }
+      seenOptionalElement = true;
+    } else if (core::hasFlag(flags, ElementFlags::Required) && seenOptionalElement) {
+      grammarErrorOnNode(e, diagnostics::A_required_element_cannot_follow_an_optional_element);
+      break;
+    }
+  }
+  checkSourceElements(elements);
+  getTypeFromTypeNode(node);
+}
+
 void Checker::checkThisType(ast::Node* node) { getTypeFromThisTypeNode(node); }
 
 void Checker::checkTypeOperator(ast::Node* node) {
@@ -5148,6 +5187,26 @@ void Checker::checkTypeOperator(ast::Node* node) {
 
 void Checker::checkUnionOrIntersectionType(ast::Node* node) {
   node->forEachChild([this](ast::Node* child) { return checkSourceElement(child); });
+  getTypeFromTypeNode(node);
+}
+
+void Checker::checkNamedTupleMember(ast::Node* node) {
+  auto* tupleMember = node->asNamedTupleMember();
+  if (tupleMember->dotDotDotToken != nullptr && tupleMember->questionToken != nullptr) {
+    grammarErrorOnNode(node, diagnostics::A_tuple_member_cannot_be_both_optional_and_rest);
+  }
+  if (tupleMember->type->kind == ast::Kind::OptionalType) {
+    grammarErrorOnNode(
+        tupleMember->type,
+        diagnostics::
+            A_labeled_tuple_element_is_declared_as_optional_with_a_question_mark_after_the_name_and_before_the_colon_rather_than_after_the_type);
+  }
+  if (tupleMember->type->kind == ast::Kind::RestType) {
+    grammarErrorOnNode(
+        tupleMember->type,
+        diagnostics::A_labeled_tuple_element_is_declared_as_rest_with_a_before_the_name_rather_than_before_the_type);
+  }
+  checkSourceElement(node->type());
   getTypeFromTypeNode(node);
 }
 

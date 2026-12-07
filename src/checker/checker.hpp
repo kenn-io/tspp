@@ -354,6 +354,8 @@ bool isClassInstanceProperty(ast::Node* node);
 bool isThisInitializedObjectBindingExpression(ast::Node* node);
 bool isThisInitializedDeclaration(ast::Node* node);
 bool hasDotDotDotToken(ast::Node* node);
+bool isSpreadIntoCallOrNew(ast::Node* node);
+bool tupleTypesDefinitelyUnrelated(Type* source, Type* target);
 bool isRestParameter(ast::Node* param);
 bool hasRestParameter(ast::Node* signature);
 bool isPrivateWithinAmbient(ast::Node* node);
@@ -434,6 +436,48 @@ bool everyType(Type* t, Fn&& predicate) {
     return true;
   }
   return predicate(t);
+}
+
+template <typename Fn>
+bool someContainedType(Type* t, Fn&& predicate) {
+  if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
+    for (Type* m : t->types()) {
+      if (predicate(m)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return predicate(t);
+}
+
+class Checker;
+
+// TupleNormalizer normalizes the element list of a tuple type (createNormalizedTupleTypeEx).
+struct TupleNormalizer {
+  Checker* c_ = nullptr;
+  std::vector<Type*> types;
+  std::vector<TupleElementInfo> infos;
+  int32_t lastRequiredIndex = -1;
+  int32_t firstRestIndex = -1;
+  int32_t lastOptionalOrRestIndex = -1;
+
+  bool normalize(Checker* c, std::span<Type* const> elementTypes, std::span<TupleElementInfo const> elementInfos);
+  void add(Type* t, TupleElementInfo info);
+};
+
+int32_t getStartElementCount(const TupleType* t, ElementFlags flags);
+int32_t getEndElementCount(const TupleType* t, ElementFlags flags);
+int32_t getTotalFixedElementCount(const TupleType* t);
+
+inline bool isMutableTupleType(Type* t) { return isTupleType(t) && !t->target()->asTupleType()->readonly; }
+
+inline bool isGenericTupleType(Type* t) {
+  return isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic);
+}
+
+inline bool isSingleElementGenericTupleType(Type* t) {
+  return isGenericTupleType(t) && t->target()->asTupleType()->elementInfos.size() == 1;
 }
 
 enum class ReferenceHint : uint8_t {
@@ -517,6 +561,7 @@ class Checker {
   friend struct TypePrinter;
   friend class TypeNodeWriter;
   friend struct InferenceTypeMapper;
+  friend struct TupleNormalizer;
 
   void recordNotPorted(std::string_view fn);
 
@@ -662,7 +707,6 @@ class Checker {
   std::span<Signature* const> instantiateSignatures(std::span<Signature* const> signatures, TypeMapper* m);
   std::span<IndexInfo* const> instantiateIndexInfos(std::span<IndexInfo* const> indexInfos, TypeMapper* m);
   bool isInDistributiveContext(ast::Node* node, ast::Symbol* symbol);
-  Type* createNormalizedTypeReference(Type* target, std::span<Type* const> typeArguments);
   Type* createDeferredTypeReference(Type* target, ast::Node* node, TypeMapper* mapper, TypeAlias* alias);
 
   // checker_1.cpp (checker.go lines 1..~5900: init, NameResolver, getSymbol, checkSourceFile, type node checks)
@@ -933,6 +977,14 @@ class Checker {
   Type* checkShorthandPropertyAssignment(ast::Node* node, bool inDestructuringPattern, CheckMode checkMode);
   Type* checkObjectLiteralMethod(ast::Node* node, CheckMode checkMode);
   Type* checkExpressionForMutableLocation(ast::Node* node, CheckMode checkMode);
+  Type* checkArrayLiteral(ast::Node* node, CheckMode checkMode);
+  Type* createArrayLiteralType(Type* t);
+  Type* cloneTypeReference(Type* source);
+  Type* getTypeOfPropertyOfContextualType(Type* t, std::string_view name);
+  Type* getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view name);
+  Type* getContextualTypeForElementExpression(Type* t, int32_t index, int32_t length, int32_t firstSpreadIndex,
+                                              int32_t lastSpreadIndex);
+  std::pair<int32_t, int32_t> getSpreadIndices(ast::Node* node);
   Type* checkParenthesizedExpression(ast::Node* node, CheckMode checkMode);
   void checkCollisionsForDeclarationName(ast::Node* node, ast::Node* name);
   void checkCollisionWithRequireExportsInGeneratedCode(ast::Node* node, ast::Node* name);
@@ -1169,6 +1221,34 @@ class Checker {
   Type* getGlobalStrictFunctionType(std::string_view name);
   Type* createArrayType(Type* elementType);
   Type* createArrayTypeEx(Type* elementType, bool readonly);
+  ElementFlags getTupleElementFlags(ast::Node* node);
+  TupleElementInfo getTupleElementInfo(ast::Node* node);
+  Type* createTupleType(std::span<Type* const> elementTypes);
+  Type* createTupleTypeEx(std::span<Type* const> elementTypes, std::span<TupleElementInfo const> elementInfos,
+                          bool readonly);
+  Type* getTupleTargetType(std::span<TupleElementInfo const> elementInfos, bool readonly);
+  Type* createTupleTargetType(std::span<TupleElementInfo const> elementInfos, bool readonly);
+  Type* getElementTypeOfSliceOfTupleType(Type* t, int32_t index, int32_t endSkipCount, bool writing, bool noReductions);
+  Type* getRestTypeOfTupleType(Type* t);
+  Type* createNormalizedTypeReference(Type* target, std::span<Type* const> typeArguments);
+  Type* createNormalizedTupleTypeEx(Type* target, std::span<Type* const> elementTypes, ObjectFlags objectFlags);
+  Type* createNormalizedTupleType(Type* target, std::span<Type* const> elementTypes);
+  std::span<Type* const> getElementTypes(Type* t);
+  int32_t getTypeReferenceArity(Type* t);
+  bool isArrayLikeType(Type* t);
+  bool isTupleLikeType(Type* t);
+  Type* getTupleBaseType(Type* t);
+  bool checkCrossProductUnion(std::span<Type* const> types);
+  int64_t getCrossProductUnionSize(std::span<Type* const> types);
+  Type* getIndexedAccessType(Type* objectType, Type* indexType);
+  void errorIfWritingToReadonlyIndex(IndexInfo* indexInfo, Type* objectType, ast::Node* accessExpression);
+  Type* getTupleElementTypeOutOfStartCount(Type* t, jsnum::Number index, Type* undefinedLikeType);
+  Type* getTypeFromNamedTupleTypeNode(ast::Node* node);
+  Type* getTypeFromRestTypeNode(ast::Node* node);
+  Type* getTypeFromOptionalTypeNode(ast::Node* node);
+  bool isVariadicTupleElement(ast::Node* node);
+  void checkTupleType(ast::Node* node);
+  void checkNamedTupleMember(ast::Node* node);
   bool isGenericType(Type* t);
   bool isGenericObjectType(Type* t);
   bool isGenericIndexType(Type* t);
@@ -1394,6 +1474,7 @@ class Checker {
   Type* convertAutoToAny(Type* t);
   Type* getNormalizedType(Type* t, bool writing);
   Type* getSimplifiedType(Type* t, bool writing);
+  Type* getNormalizedTupleType(Type* t, bool writing);
   Type* getNormalizedUnionOrIntersectionType(Type* t, bool writing);
   Type* getSingleBaseForNonAugmentingSubtype(Type* t);
   bool isUnknownLikeUnionType(Type* t);
@@ -1558,6 +1639,8 @@ class Checker {
                                             std::vector<ast::DiagnosticPtr>* diagnosticOutput);
   bool elaborateObjectLiteral(ast::Node* node, Type* source, Type* target, Relation* relation,
                               std::vector<ast::DiagnosticPtr>* diagnosticOutput);
+  bool elaborateArrayLiteral(ast::Node* node, Type* source, Type* target, Relation* relation,
+                             std::vector<ast::DiagnosticPtr>* diagnosticOutput);
   bool elaborateElement(Type* source, Type* target, Relation* relation, ast::Node* prop, ast::Node* next,
                         Type* nameType, const diagnostics::Message* errorMessage,
                         std::vector<ast::DiagnosticPtr>* diagnosticOutput);
@@ -1617,6 +1700,12 @@ class Checker {
   Type* tryGetTypeAtPosition(Signature* signature, int32_t pos);
   Type* getThisTypeOfSignature(Signature* signature);
   bool isInstantiatedGenericParameter(Signature* signature, int32_t pos);
+  ast::Node* getNameableDeclarationAtPosition(Signature* signature, int32_t pos);
+  bool isValidDeclarationForTupleLabel(ast::Node* d);
+  Type* sliceTupleType(Type* t, int32_t index, int32_t endSkipCount);
+  Type* getRestArrayTypeOfTupleType(Type* t);
+  std::string getTupleElementLabel(const TupleElementInfo& elementInfo, ast::Symbol* restSymbol, int32_t index);
+  std::string getTupleElementLabelFromBindingElement(ast::Node* node, int32_t index, ElementFlags elementFlags);
   std::string getParameterNameAtPosition(Signature* signature, int32_t pos);
   bool isResolvingReturnTypeOfSignature(Signature* signature);
   Type* getEffectiveConstraintOfIntersection(std::span<Type* const> types, bool targetIsUnion);
@@ -1646,6 +1735,7 @@ class Checker {
   std::string symbolToString(ast::Symbol* symbol);
   std::string symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* enclosingDeclaration);
   std::string valueToString(const evaluator::Value& value);
+  std::vector<ast::Symbol*> getExpandedParameters(Signature* sig);
   std::vector<Type*> formatUnionTypes(std::span<Type* const> types, bool expandingEnum);
 
   // Reference / alias marking (checker_4.cpp)
@@ -1714,6 +1804,7 @@ class Checker {
   void applyToReturnTypes(Signature* source, Signature* target, const std::function<void(Type*, Type*)>& callback);
   void inferFromIndexTypes(InferenceState& n, Type* source, Type* target);
   bool typesDefinitelyUnrelated(Type* source, Type* target);
+  bool isTupleTypeStructureMatching(Type* t1, Type* t2);
   bool isTypeOrBaseIdenticalTo(Type* s, Type* t);
   bool isTypeCloselyMatchedBy(Type* s, Type* t);
   InferenceContext* newInferenceContext(std::span<Type* const> typeParameters, Signature* signature,
@@ -1838,6 +1929,7 @@ class Checker {
   core::LinkStore<ast::Symbol*, ExportTypeLinks> exportTypeLinks_;
   core::LinkStore<ast::Node*, EnumMemberLinks> enumMemberLinks_;
   core::LinkStore<ast::Node*, AssertionLinks> assertionLinks_;
+  core::LinkStore<ast::Node*, ArrayLiteralLinks> arrayLiteralLinks_;
   core::LinkStore<ast::SourceFile*, SourceFileLinks> sourceFileLinks_;
   core::LinkStore<ast::Symbol*, VarianceLinks> varianceLinks_;
 
@@ -1867,6 +1959,7 @@ class Checker {
   evaluator::Evaluator evaluator_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> templateLiteralTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
+  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> tupleTypes_;
   ankerl::unordered_dense::map<UnionOfUnionKey, Type*, UnionOfUnionKeyHash> unionOfUnionTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> intersectionTypes_;
   ankerl::unordered_dense::map<CachedTypeKey, Type*, CachedTypeKeyHash> cachedTypes_;

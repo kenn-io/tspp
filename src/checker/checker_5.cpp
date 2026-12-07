@@ -651,14 +651,6 @@ bool isSimpleIdentifierTypeReference(ast::Node* node) {
          node->asTypeReferenceNode()->typeArguments == nullptr;
 }
 
-Type* Checker::createNormalizedTypeReference(Type* target, std::span<Type* const> typeArguments) {
-  if (core::hasFlag(target->objectFlags, ObjectFlags::Tuple)) {
-    recordNotPorted("createNormalizedTupleType");
-    return errorType_;
-  }
-  return createTypeReference(target, typeArguments);
-}
-
 Type* Checker::createDeferredTypeReference(Type* target, ast::Node* node, TypeMapper* mapper, TypeAlias* alias) {
   if (alias == nullptr) {
     alias = getAliasForTypeNode(node);
@@ -672,6 +664,14 @@ Type* Checker::createDeferredTypeReference(Type* target, ast::Node* node, TypeMa
   d->target = target;
   d->mapper = mapper;
   d->node = node;
+  return t;
+}
+
+Type* Checker::cloneTypeReference(Type* source) {
+  Type* t = newObjectType(ObjectFlags::Reference, source->symbol);
+  t->objectFlags = source->objectFlags & ~ObjectFlags::MembersResolved;
+  t->asTypeReference()->target = source->asTypeReference()->target;
+  setResolvedTypeArguments(t->asTypeReference(), resolvedTypeArguments(source->asTypeReference()));
   return t;
 }
 
