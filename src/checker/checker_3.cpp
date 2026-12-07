@@ -3728,6 +3728,17 @@ Type* Checker::getTupleElementTypeOutOfStartCount(Type* t, jsnum::Number index, 
   });
 }
 
+Type* Checker::getTupleElementType(Type* t, int32_t index) {
+  if (Type* propType = getTypeOfPropertyOfType(t, std::to_string(index)); propType != nullptr) {
+    return propType;
+  }
+  if (everyType(t, [](Type* m) { return isTupleType(m); })) {
+    return getTupleElementTypeOutOfStartCount(
+        t, jsnum::Number(index), core::isTrue(compilerOptions_.noUncheckedIndexedAccess) ? undefinedType_ : nullptr);
+  }
+  return nullptr;
+}
+
 bool Checker::isGenericType(Type* t) { return getGenericObjectFlags(t) != ObjectFlags::None; }
 
 bool Checker::isGenericObjectType(Type* t) {
@@ -7227,6 +7238,13 @@ Type* Checker::getOptionalType(Type* t, bool isProperty) {
   Type* optional = isProperty ? undefinedOrMissingType_ : undefinedType_;
   std::array<Type*, 2> parts = {t, optional};
   return getUnionType(parts);
+}
+
+Type* Checker::getNonNullableTypeIfNeeded(Type* t) {
+  if (isNullableType(t)) {
+    return getNonNullableType(t);
+  }
+  return t;
 }
 
 Type* Checker::addOptionality(Type* t) { return addOptionalityEx(t, false, true); }

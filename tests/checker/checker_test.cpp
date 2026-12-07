@@ -1357,5 +1357,74 @@ TEST(Checker, NarrowsByConditionsAndTypePredicates) {
             }));
 }
 
+TEST(Checker, NarrowsThroughSwitchesLoopsAndEvolvingArrays) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; s: number } | { "
+                               "kind: \"tri\"; b: number };\n"
+                               "function area(s: Shape) {\n"
+                               "    switch (s.kind) {\n"
+                               "        case \"circle\":\n"
+                               "            const a: string = s.r;\n"
+                               "            break;\n"
+                               "        case \"square\":\n"
+                               "        case \"tri\":\n"
+                               "            const b: boolean = s;\n"
+                               "            break;\n"
+                               "    }\n"
+                               "}\n"
+                               "function kinds(x: string | number | boolean) {\n"
+                               "    switch (typeof x) {\n"
+                               "        case \"string\":\n"
+                               "            const a: number = x;\n"
+                               "            break;\n"
+                               "        default:\n"
+                               "            const b: string = x;\n"
+                               "    }\n"
+                               "}\n"
+                               "function exhaustive(k: \"a\" | \"b\"): number {\n"
+                               "    switch (k) {\n"
+                               "        case \"a\": return 1;\n"
+                               "        case \"b\": return 2;\n"
+                               "    }\n"
+                               "}\n"
+                               "function loop(xs: string[]) {\n"
+                               "    let cur: string | undefined = undefined;\n"
+                               "    for (const x of xs) {\n"
+                               "        if (cur === undefined) {\n"
+                               "            cur = x;\n"
+                               "        }\n"
+                               "        const n: number = cur;\n"
+                               "    }\n"
+                               "    let i: number | string = 0;\n"
+                               "    while (typeof i === \"number\") {\n"
+                               "        i = i > 3 ? \"done\" : i + 1;\n"
+                               "    }\n"
+                               "    const s: boolean = i;\n"
+                               "}\n"
+                               "function evolve() {\n"
+                               "    const arr = [];\n"
+                               "    arr.push(1);\n"
+                               "    arr.push(\"a\");\n"
+                               "    const t: boolean = arr;\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type '{ kind: \"square\"; s: number; } | { kind: \"tri\"; b: number; }' is not "
+                "assignable to type 'boolean'.\n"
+                "  Type '{ kind: \"square\"; s: number; }' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number | boolean' is not assignable to type 'string'.\n"
+                "  Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2322:Type '(string | number)[]' is not assignable to type 'boolean'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

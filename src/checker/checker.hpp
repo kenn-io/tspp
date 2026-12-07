@@ -179,6 +179,26 @@ struct FlowState {
   FlowState* next = nullptr;
 };
 
+struct FlowLoopKey {
+  ast::FlowNode* flowNode = nullptr;
+  CacheHashKey refKey;
+
+  friend bool operator==(const FlowLoopKey&, const FlowLoopKey&) = default;
+};
+
+struct FlowLoopKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(const FlowLoopKey& k) const noexcept {
+    return ankerl::unordered_dense::hash<uint64_t>{}(reinterpret_cast<uintptr_t>(k.flowNode) ^ k.refKey.lo ^
+                                                     (k.refKey.hi * 0x9e3779b97f4a7c15ULL));
+  }
+};
+
+struct FlowLoopInfo {
+  FlowLoopKey key;
+  std::vector<Type*> types;
+};
+
 struct FeatureMapEntry {
   std::string_view lib;
   std::span<const std::string_view> props;
@@ -355,6 +375,8 @@ bool isThisInitializedObjectBindingExpression(ast::Node* node);
 bool isThisInitializedDeclaration(ast::Node* node);
 bool hasOnlyExpressionInitializer(ast::Node* node);
 bool isCoercibleUnderDoubleEquals(Type* source, Type* target);
+bool isEvolvingArrayTypeList(std::span<Type* const> types);
+bool isNeitherUnitTypeNorNever(Type* t);
 bool isObjectOrInstantiableNonPrimitive(Type* t);
 bool hasDotDotDotToken(ast::Node* node);
 bool isSpreadIntoCallOrNew(ast::Node* node);
@@ -1683,6 +1705,61 @@ class Checker {
   Type* narrowTypeByInKeyword(FlowState* f, Type* t, Type* nameType, bool assumeTrue);
   bool isTypePresencePossible(Type* t, std::string_view propName, bool assumeTrue);
   Type* narrowTypeByOptionalChainContainment(FlowState* f, Type* t, ast::Kind op, ast::Node* value, bool assumeTrue);
+  FlowType getTypeAtSwitchClause(FlowState* f, ast::FlowNode* flow);
+  Type* narrowTypeBySwitchOnDiscriminant(Type* t, ast::FlowSwitchClauseData* data);
+  Type* narrowTypeBySwitchOnTypeOf(Type* t, ast::FlowSwitchClauseData* data);
+  Type* narrowTypeBySwitchOnTrue(FlowState* f, Type* t, ast::FlowSwitchClauseData* data);
+  Type* narrowTypeBySwitchOptionalChainContainment(Type* t, ast::FlowSwitchClauseData* data,
+                                                   core::FunctionRef<bool(Type*)> clauseCheck);
+  Type* narrowTypeBySwitchOnDiscriminantProperty(Type* t, ast::Node* access, ast::FlowSwitchClauseData* data);
+  FlowType getTypeAtFlowBranchLabel(FlowState* f, ast::FlowNode* flow, ast::FlowList* antecedents);
+  Type* getUnionOrEvolvingArrayType(FlowState* f, std::span<Type* const> types, UnionReduction subtypeReduction);
+  FlowType getTypeAtFlowLoopLabel(FlowState* f, ast::FlowNode* flow);
+  FlowType getTypeAtFlowArrayMutation(FlowState* f, ast::FlowNode* flow);
+  Type* getEvolvingArrayType(Type* elementType);
+  Type* getElementTypeOfEvolvingArrayType(Type* t);
+  bool isEvolvingArrayOperationTarget(ast::Node* node);
+  Type* addEvolvingArrayElementType(Type* evolvingArrayType, ast::Node* node);
+  Type* getFinalArrayType(EvolvingArrayType* t);
+  Type* createFinalArrayType(Type* elementType);
+  static CacheHashKey nonDottedNameCacheKey();
+  CacheHashKey getFlowReferenceKey(FlowState* f);
+  bool writeFlowCacheKey(KeyBuilder& b, ast::Node* node, Type* declaredType, Type* initialType,
+                         ast::Node* flowContainer);
+  ast::Node* getReferenceRoot(ast::Node* node);
+  bool isExhaustiveSwitchStatement(ast::Node* node);
+  bool computeExhaustiveSwitchStatement(ast::Node* node);
+  bool eachTypeContainedIn(Type* source, std::span<Type* const> types);
+  const std::vector<std::string_view>* getSwitchClauseTypeOfWitnesses(ast::Node* node);
+  TypeFacts getNotEqualFactsFromTypeofSwitch(int32_t start, int32_t end,
+                                             const std::vector<std::string_view>& witnesses);
+  std::span<Type* const> getSwitchClauseTypes(ast::Node* node);
+  Type* getTypeOfSwitchClause(ast::Node* clause);
+  Type* extractUnitType(Type* t);
+  Type* getInitialOrAssignedType(FlowState* f, ast::FlowNode* flow);
+  bool isEmptyArrayAssignment(ast::Node* node);
+  Type* getInitialType(ast::Node* node);
+  Type* getInitialTypeOfVariableDeclaration(ast::Node* node);
+  Type* getTypeOfInitializer(ast::Node* node);
+  Type* getInitialTypeOfBindingElement(ast::Node* node);
+  Type* getAssignedType(ast::Node* node);
+  Type* getAssignedTypeOfBinaryExpression(ast::Node* node);
+  Type* getAssignedTypeOfArrayLiteralElement(ast::Node* node, ast::Node* element);
+  Type* getTypeOfDestructuredArrayElement(Type* t, int32_t index);
+  Type* getAssignedTypeOfSpreadExpression(ast::Node* node);
+  Type* getTypeOfDestructuredSpreadExpression(Type* t);
+  Type* getAssignedTypeOfPropertyAssignment(ast::Node* node);
+  Type* getTypeOfDestructuredProperty(Type* t, ast::Node* name);
+  Type* getAssignedTypeOfShorthandPropertyAssignment(ast::Node* node);
+  Type* getTypeWithDefault(Type* t, ast::Node* defaultExpression);
+  Type* getAssignmentReducedType(Type* declaredType, Type* assignedType);
+  Type* getAssignmentReducedTypeWorker(Type* declaredType, Type* assignedType);
+  bool typeMaybeAssignableTo(Type* source, Type* target);
+  Type* getTupleElementType(Type* t, int32_t index);
+  Type* getNonNullableTypeIfNeeded(Type* t);
+  Type* getNonUndefinedType(Type* t);
+  bool isGenericTypeWithUndefinedConstraint(Type* t);
+  Type* getContextFreeTypeOfExpression(ast::Node* node);
   Type* finalizeEvolvingArrayType(Type* t);
   ast::Node* getDiscriminantPropertyAccess(FlowState* f, ast::Node* expr, Type* computedType);
   ast::Node* getCandidateDiscriminantPropertyAccess(FlowState* f, ast::Node* expr);
@@ -2147,6 +2224,7 @@ class Checker {
   core::LinkStore<ast::SourceFile*, SourceFileLinks> sourceFileLinks_;
   core::LinkStore<ast::Symbol*, VarianceLinks> varianceLinks_;
   core::LinkStore<ast::Symbol*, MarkedAssignmentSymbolLinks> markedAssignmentSymbolLinks_;
+  core::LinkStore<ast::Node*, SwitchStatementLinks> switchStatementLinks_;
 
   // Relations
   Relation identityRelation_;
@@ -2178,6 +2256,12 @@ class Checker {
   ankerl::unordered_dense::map<std::string, Type*> globalTypeCache_;
   ankerl::unordered_dense::map<std::string, ast::Symbol*> globalTypeAliasCache_;
   ankerl::unordered_dense::map<ast::Node*, Type*> contextFreeTypes_;
+  ankerl::unordered_dense::map<FlowLoopKey, Type*, FlowLoopKeyHash> flowLoopCache_;
+  std::vector<FlowLoopInfo> flowLoopStack_;
+  std::vector<Type*> antecedentTypes_;
+  ankerl::unordered_dense::map<uint64_t, Type*> assignmentReducedTypes_;
+  // Go keeps the typeof witnesses in SwitchStatementLinks; a nil slice there is std::nullopt here.
+  ankerl::unordered_dense::map<ast::Node*, std::optional<std::vector<std::string_view>>> switchClauseTypeOfWitnesses_;
   ankerl::unordered_dense::map<NarrowedTypeKey, Type*, NarrowedTypeKeyHash> narrowedTypes_;
   ankerl::unordered_dense::map<IterationTypesKey, IterationTypes, IterationTypesKeyHash> iterationTypesCache_;
   ankerl::unordered_dense::map<UnionOfUnionKey, Type*, UnionOfUnionKeyHash> unionOfUnionTypes_;

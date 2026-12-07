@@ -1356,6 +1356,8 @@ Type* Checker::getMatchingNonEnumLiteral(Type* t) {
   return nullptr;
 }
 
+bool isNeitherUnitTypeNorNever(Type* t) { return !core::hasFlag(t->flags, TypeFlags::Unit | TypeFlags::Never); }
+
 bool Checker::isUnitLikeType(Type* t) {
   // Intersections that reduce to 'never' (e.g. 'T & null' where 'T extends {}') are not unit types.
   t = getBaseConstraintOrType(t);
@@ -1364,6 +1366,15 @@ bool Checker::isUnitLikeType(Type* t) {
     return std::ranges::any_of(t->types(), [](Type* m) { return isUnitType(m); });
   }
   return isUnitType(t);
+}
+
+Type* Checker::extractUnitType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    if (auto it = std::ranges::find_if(t->types(), [](Type* m) { return isUnitType(m); }); it != t->types().end()) {
+      return *it;
+    }
+  }
+  return t;
 }
 
 Type* Checker::getBaseTypeOfLiteralType(Type* t) {
@@ -3127,6 +3138,28 @@ bool Checker::isSomeSymbolAssignedWorker(ast::Node* node) {
   }
   return std::ranges::any_of(
       node->elements(), [this](ast::Node* e) { return e->name() != nullptr && isSomeSymbolAssignedWorker(e->name()); });
+}
+
+Type* Checker::getNonUndefinedType(Type* t) {
+  Type* typeOrConstraint = t;
+  if (someType(t, [this](Type* m) { return isGenericTypeWithUndefinedConstraint(m); })) {
+    typeOrConstraint = mapType(t, [this](Type* m) -> Type* {
+      if (core::hasFlag(m->flags, TypeFlags::Instantiable)) {
+        return getBaseConstraintOrType(m);
+      }
+      return m;
+    });
+  }
+  return getTypeWithFacts(typeOrConstraint, TypeFacts::NEUndefined);
+}
+
+bool Checker::isGenericTypeWithUndefinedConstraint(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
+    if (Type* constraint = getBaseConstraintOfType(t); constraint != nullptr) {
+      return maybeTypeOfKind(constraint, TypeFlags::Undefined);
+    }
+  }
+  return false;
 }
 
 bool Checker::containsType(std::span<Type* const> types, Type* t) {

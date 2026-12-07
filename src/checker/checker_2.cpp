@@ -696,10 +696,18 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
   }
   TypeNodeLinks* links = typeNodeLinks_.get(node);
   if (links->resolvedType == nullptr) {
+    // When computing a type that we're going to cache, we need to ignore any ongoing control flow
+    // analysis because variables may have transient types in indeterminable states. Moving flowLoopStart
+    // to the top of the stack ensures all transient types are computed from a known point.
+    auto saveFlowLoopStack = std::move(flowLoopStack_);
     auto saveFlowTypeCache = std::move(flowTypeCache_);
+    flowLoopStack_.clear();
     flowTypeCache_.clear();
-    links->resolvedType = checkExpressionEx(node, checkMode);
+    Type* t = checkExpressionEx(node, checkMode);
+    typeNodeLinks_.get(node)->resolvedType = t;
     flowTypeCache_ = std::move(saveFlowTypeCache);
+    flowLoopStack_ = std::move(saveFlowLoopStack);
+    return t;
   }
   return links->resolvedType;
 }
@@ -735,6 +743,17 @@ ast::Node* Checker::getContextNode(ast::Node* node) {
     return node->parent->parent;
   }
   return node;
+}
+
+Type* Checker::getContextFreeTypeOfExpression(ast::Node* node) {
+  if (auto it = contextFreeTypes_.find(node); it != contextFreeTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  pushContextualType(node, anyType_, false /*isCache*/);
+  Type* t = checkExpressionEx(node, CheckMode::SkipContextSensitive);
+  contextFreeTypes_[node] = t;
+  popContextualType();
+  return t;
 }
 
 Type* Checker::checkExpression(ast::Node* node) { return checkExpressionEx(node, CheckMode::Normal); }
@@ -1336,11 +1355,21 @@ Signature* Checker::getResolvedSignature(ast::Node* node, std::vector<Signature*
   links->resolvedSignature = resolvingSignature_;
   Signature* result = resolveSignature(node, candidatesOutArray, checkMode);
   resolutionStart_ = saveResolutionStart;
+  // When CheckMode.SkipGenericFunctions is set we use resolvingSignature to indicate that call
+  // resolution should be deferred.
   if (result != resolvingSignature_) {
+    // if the signature resolution originated on a node that itself depends on the contextual type
+    // then it's possible that the resolved signature might not be the same as the one that would be computed in source
+    // order since resolving such signature leads to resolving the potential outer signature, its arguments and thus the
+    // very same signature it's possible that this inner resolution sets the resolvedSignature first. In such a case we
+    // ignore the local result and reuse the correct one that was cached.
     if (links->resolvedSignature != resolvingSignature_) {
       result = links->resolvedSignature;
     }
-    links->resolvedSignature = result;
+    // If signature resolution originated in control flow type analysis (for example to compute the
+    // assigned type in a flow assignment) we don't cache the result as it may be based on temporary
+    // types from the control flow analysis.
+    links->resolvedSignature = flowLoopStack_.empty() ? result : cached;
   }
   return result;
 }
@@ -4792,8 +4821,10 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   Type* flowType = isAutomaticTypeInNonNull
                        ? getNonNullableType(getFlowTypeOfReferenceEx(node, t, initialType, flowContainer, nullptr))
                        : getFlowTypeOfReferenceEx(node, t, initialType, flowContainer, nullptr);
-
-  if (t == autoType_ || t == autoArrayType_) {
+  // A variable is considered uninitialized when it is possible to analyze the entire control flow graph
+  // from declaration to use, and when the variable's declared type doesn't include undefined but the
+  // control flow based type does include undefined.
+  if (!isEvolvingArrayOperationTarget(node) && (t == autoType_ || t == autoArrayType_)) {
     if (flowType == autoType_ || flowType == autoArrayType_) {
       if (noImplicitAny_) {
         error(ast::getNameOfDeclaration(declaration),
