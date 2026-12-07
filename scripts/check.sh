@@ -79,8 +79,10 @@ fi
 
 # The front end's inputs: tracked and untracked source outside the checker, the oracle tools, the build
 # configuration and the ts-ref pin; files added to the reference corpus (scripts/ts-ref.sh verify rejects changes to
-# tracked ones); and every file and symlink under bench/.work, whatever its extension (an extended tsconfig may have
-# any), by path, size, modification time and link target.
+# tracked ones); and every file, directory and symlink under bench/.work, whatever its extension (an extended tsconfig
+# may have any, and an empty @types directory changes automatic type inclusion), by type, path, size, modification
+# time and link target. A symlink under bench/.work that leads outside it would make inputs the key cannot see, so it
+# turns the cache off.
 frontend=$( (
   git ls-files -co --exclude-standard -- src tools/oracle tools/dump cmake CMakeLists.txt CMakePresets.json scripts |
     grep -v -E '^src/(checker|pseudochecker|declarations)/' | sort | xargs -d '\n' sha256sum
@@ -88,7 +90,7 @@ frontend=$( (
     git -C ts-ref ls-files -o --exclude-standard -- tsc/testdata | sort | (cd ts-ref && xargs -r -d '\n' sha256sum)
   fi
   if [[ -n $trees ]]; then
-    find bench/.work/ \( -type f -o -type l \) -printf '%p %s %T@ %l\n' | sort
+    find bench/.work/ -printf '%y %p %s %T@ %l\n' | sort
   fi
 ) | sha256sum | cut -c1-32)
 
@@ -128,6 +130,12 @@ for oracle in scan parse config program; do
   scripts/ts-ref.sh go-build "$oracle"
 done
 
+if [[ -n $trees ]] && [[ -n $(find bench/.work/ -type l -print0 | xargs -0 -r realpath -m |
+  grep -v "^$(realpath bench/.work)/" || true) ]]; then
+  echo "check: a symlink under bench/.work leads outside it, so no stage is skipped"
+  cache=0
+fi
+
 declare -A stage_pid stage_start
 for name in "${!stage_key[@]}"; do
   key=${stage_key[$name]}
@@ -148,7 +156,7 @@ done
 failed=()
 for name in "${!stage_pid[@]}"; do
   if wait "${stage_pid[$name]}"; then
-    echo "check: $name passed in $(($(cat "build/gate/$name.end") - stage_start[$name]))s: $(tail -1 "build/gate/$name.log")"
+    echo "check: $name passed ($(($(cat "build/gate/$name.end") - stage_start[$name]))s): $(tail -1 "build/gate/$name.log" | sed "s/^[a-z-]*: //")"
     [[ -n ${stage_key[$name]} ]] && touch "$cache_dir/$name-${stage_key[$name]}"
   else
     failed+=("$name")
