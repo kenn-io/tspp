@@ -31,18 +31,13 @@ NodeBuilder& Checker::getNodeBuilder() {
   return *printerNodeBuilder_;
 }
 
-// Go releases the builder's arenas after each use, so its nodes can be freed once no cache holds them. tspp's nodes
-// live in the emit context's arena, which the builder's caches may reference, so the outermost use clears the display
-// type arguments as Go does, and a builder that has made many nodes is replaced, caches and all.
+// Go releases the builder's arenas after each use, so its nodes can be freed once nothing references them. tspp's
+// nodes stay in the emit context's arena while the checker lives: the checker's caches may hold their addresses, such
+// as the symbol chains found from a signature's fake scope. The outermost use clears display type arguments, as Go's
+// does.
 void Checker::releaseNodeBuilder() {
-  if (printerNodeBuilder_ == nullptr || !printerNodeBuilder_->idle()) {
-    return;
-  }
-  printerEmitContext_->clearDisplayTypeArguments();
-  constexpr int32_t kMaxRetainedNodes = 1 << 16;
-  if (printerEmitContext_->factory().nodeCount() > kMaxRetainedNodes) {
-    printerNodeBuilder_.reset();
-    printerEmitContext_.reset();
+  if (printerNodeBuilder_ != nullptr && printerNodeBuilder_->idle()) {
+    printerEmitContext_->clearDisplayTypeArguments();
   }
 }
 

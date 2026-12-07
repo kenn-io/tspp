@@ -345,8 +345,11 @@ Checker::Checker(CheckerHost& program)
 }
 
 void Checker::recordNotPorted(std::string_view fn) {
-  if (unportedSet_.insert(fn).second) {
-    unportedFunctions_.push_back(fn);
+  if (!unportedSet_.contains(fn)) {
+    // Some markers are built at run time, so the checker keeps its own copy.
+    std::string_view owned = arena_.copyString(fn);
+    unportedSet_.insert(owned);
+    unportedFunctions_.push_back(owned);
   }
 }
 
