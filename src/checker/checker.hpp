@@ -442,6 +442,8 @@ TypeMapper* appendTypeMapping(core::Arena& arena, TypeMapper* mapper, Type* sour
 CacheHashKey getActiveMapperCacheKey(Type* t, TypeAlias* alias);
 CacheHashKey getTypeInstantiationKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool singleSignature);
 bool isSimpleIdentifierTypeReference(ast::Node* node);
+ast::Node* getLastIdentifierOfEntityName(ast::Node* name);
+ast::Node* getIdentifierFromEntityNameExpression(ast::Node* node);
 bool isHeritageTypeReference(ast::Node* node);
 bool isModuleWrapperSymbol(ast::Symbol* symbol);
 bool isPrototypeProperty(ast::Symbol* symbol);
@@ -979,6 +981,8 @@ class Checker {
   void checkJSDocComment(ast::Node* node);
   ast::Symbol* resolveJSDocMemberName(ast::Node* name);
   void checkNodeDeferred(ast::Node* node);
+  void checkJSDocType(ast::Node* node);
+  void checkJSDocTypeIsInJsFile(ast::Node* node);
   void checkTypeParameter(ast::Node* node);
   void checkTypeParameterDeferred(ast::Node* node);
   bool shouldCheckErasableSyntax(ast::Node* node);
@@ -2487,6 +2491,7 @@ class Checker {
 
   // jsdoc.cpp
   void checkUnmatchedJSDocParameters(ast::Node* node);
+  void checkJSDocAugmentsTagMatchesExtends(ast::Node* node, ast::Node* baseTypeNode, Type* baseType);
 
   // jsx.cpp
   struct JsxElaborationElement {

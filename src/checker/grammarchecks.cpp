@@ -77,6 +77,24 @@ bool Checker::grammarErrorOnNodeSkippedOnNoEmit(ast::Node* node, const diagnosti
   return false;
 }
 
+ast::Node* getLastIdentifierOfEntityName(ast::Node* name) {
+  if (ast::isQualifiedName(name)) {
+    return name->asQualifiedName()->right;
+  }
+  return name;
+}
+
+ast::Node* getIdentifierFromEntityNameExpression(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::Identifier:
+      return node;
+    case ast::Kind::PropertyAccessExpression:
+      return node->asPropertyAccessExpression()->name();
+    default:
+      return nullptr;
+  }
+}
+
 bool Checker::checkGrammarRegularExpressionLiteral(ast::RegularExpressionLiteral* node) {
   ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
   if (!hasParseDiagnostics(sourceFile)) {

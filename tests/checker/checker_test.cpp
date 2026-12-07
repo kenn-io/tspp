@@ -2680,5 +2680,70 @@ TEST(Checker, PrintsRemappedJSDocTypeArgumentsFromTheirTypes) {
             }));
 }
 
+TEST(Checker, ReportsJSDocTypesOutsideComments) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "let a: ?number;\n"
+                               "let b: number?;\n"
+                               "let c: !number;\n"
+                               "let d: *;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:17020:'?' at the start of a type is not valid TypeScript syntax. Did you mean to write 'number | "
+          "null | undefined'?",
+          "/.src/a.ts:17019:'?' at the end of a type is not valid TypeScript syntax. Did you mean to write 'number | "
+          "undefined'?",
+          "/.src/a.ts:17020:'!' at the start of a type is not valid TypeScript syntax. Did you mean to write 'number'?",
+          "/.src/a.ts:8020:JSDoc types can only be used inside documentation comments.",
+      }));
+}
+
+TEST(Checker, ChecksJSDocAugmentsTagsAgainstExtends) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/b.js",
+                               "class A { a = 1; }\n"
+                               "class B { b = 1; }\n"
+                               "/** @augments {A} */\n"
+                               "class C extends B {}\n"
+                               "/** @extends {A} */\n"
+                               "class D extends A {}\n"
+                               "/** @augments {B} */\n"
+                               "class E extends (Math.random() ? A : A) {}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/b.js:8023:JSDoc '@augments A' does not match the 'extends B' clause.",
+                "/.src/b.js:8023:JSDoc '@augments B' does not match the 'extends (Math.random() ? A : A)' clause.",
+            }));
+}
+
+TEST(Checker, CollectsDeclarationDiagnosticsOfJavaScriptModules) {
+  TestConfiguration cfg = {{"strict", "true"},  {"target", "es2022"},    {"allowJs", "true"},
+                           {"checkJs", "true"}, {"declaration", "true"}, {"outDir", "/out"}};
+  auto result = compileFiles({{"/.src/c.js",
+                               "/** @param {number} x */\n"
+                               "export function f(x) { return x; }\n"
+                               "export class K {\n"
+                               "    /** @param {string} s */\n"
+                               "    m(s) { return s; }\n"
+                               "}\n"
+                               "/** @typedef {{ a: number }} T */\n"
+                               "/** @type {T} */\n"
+                               "export const t = { a: 1 };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

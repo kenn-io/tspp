@@ -68,6 +68,7 @@ class DeclarationTransformer {
   bool transformTopLevelDeclaration(ast::Node* input);
   bool transformModuleDeclaration(ast::Node* input);
   void buildClassMembers(ast::Node* classNode);
+  bool hasThisPropertyAssignments(ast::Node* classNode);
   bool transformClassDeclaration(ast::Node* input);
   void walkBindingPattern(ast::Node* pattern, ast::Node* param);
   bool transformVariableStatement(ast::Node* input);

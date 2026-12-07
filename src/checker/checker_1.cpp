@@ -1682,7 +1682,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
     case ast::Kind::JSDocNullableType:
     case ast::Kind::JSDocAllType:
     case ast::Kind::JSDocTypeLiteral:
-      recordNotPorted("checkJSDocType");
+      checkJSDocType(node);
       break;
     default:
       break;
@@ -1864,6 +1864,33 @@ void Checker::checkNodeDeferred(ast::Node* node) {
   SourceFileLinks* links = sourceFileLinks_.get(file);
   if (links->deferredNodesSet.insert(node).second) {
     links->deferredNodes.push_back(node);
+  }
+}
+
+void Checker::checkJSDocType(ast::Node* node) {
+  checkJSDocTypeIsInJsFile(node);
+  node->forEachChild([this](ast::Node* child) {
+    checkSourceElement(child);
+    return false;
+  });
+}
+
+void Checker::checkJSDocTypeIsInJsFile(ast::Node* node) {
+  if (!ast::isInJSFile(node)) {
+    if (ast::isJSDocNonNullableType(node) || ast::isJSDocNullableType(node)) {
+      std::string token = ast::isJSDocNonNullableType(node) ? "!" : "?";
+      bool postfix = node->pos() == node->type()->pos();
+      const diagnostics::Message& message =
+          postfix ? diagnostics::X_0_at_the_end_of_a_type_is_not_valid_TypeScript_syntax_Did_you_mean_to_write_1
+                  : diagnostics::X_0_at_the_start_of_a_type_is_not_valid_TypeScript_syntax_Did_you_mean_to_write_1;
+      Type* t = getTypeFromTypeNode(node->type());
+      if (ast::isJSDocNullableType(node) && t != neverType_ && t != voidType_) {
+        t = getNullableType(t, postfix ? TypeFlags::Undefined : TypeFlags::Nullable);
+      }
+      grammarErrorOnNode(node, message, {token, typeToString(t)});
+    } else {
+      grammarErrorOnNode(node, diagnostics::JSDoc_types_can_only_be_used_inside_documentation_comments);
+    }
   }
 }
 
@@ -3556,9 +3583,7 @@ void Checker::checkClassLikeDeclaration(ast::Node* node) {
     if (!baseTypes.empty()) {
       Type* baseType = baseTypes[0];
       Type* baseConstructorType = getBaseConstructorTypeOfClass(classType);
-      if (ast::isInJSFile(node)) {
-        recordNotPorted("checkJSDocAugmentsTagMatchesExtends");
-      }
+      checkJSDocAugmentsTagMatchesExtends(node, baseTypeNode, baseType);
       Type* staticBaseType = getApparentType(baseConstructorType);
       checkBaseTypeAccessibility(staticBaseType, baseTypeNode);
       checkSourceElement(baseTypeNode->expression());

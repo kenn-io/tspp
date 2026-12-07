@@ -269,8 +269,8 @@ void DeclarationTransformer::transformSourceFile(ast::SourceFile* file) {
     resolver_->recordNotPorted("declarations:isolatedDeclarations");
     return;
   }
-  if (ast::isInJSFile(file)) {
-    resolver_->recordNotPorted("declarations:javascript");
+  if (ast::isInJSFile(file) && file->commonJSModuleIndicator != nullptr) {
+    resolver_->recordNotPorted("declarations:commonjs");
     return;
   }
   visit(file);
@@ -883,12 +883,34 @@ void DeclarationTransformer::buildClassMembers(ast::Node* classNode) {
   visitNodes(classNode->members());
 }
 
+// Whether a JavaScript class declares members by assigning to `this` in its own bodies, which Go's
+// collectThisPropertyAssignments turns into property declarations.
+bool DeclarationTransformer::hasThisPropertyAssignments(ast::Node* classNode) {
+  bool found = false;
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* node) -> bool {
+    if (ast::isBinaryExpression(node) &&
+        ast::getAssignmentDeclarationKind(node) == ast::JSDeclarationKind::ThisProperty &&
+        ast::getThisContainer(node, false, false)->parent == classNode) {
+      found = true;
+      return true;
+    }
+    return node->forEachChild(visit);
+  };
+  for (ast::Node* member : classNode->members()) {
+    member->forEachChild(visit);
+  }
+  return found;
+}
+
 bool DeclarationTransformer::transformClassDeclaration(ast::Node* input) {
   ast::Node* previousEnclosingDeclaration = enclosingDeclaration_;
   enclosingDeclaration_ = input;
   errorNameNode_ = input->name();
   fallbackStack_.push_back(input);
   ensureTypeParams(input, input->typeParameterList());
+  if (ast::isInJSFile(input) && hasThisPropertyAssignments(input)) {
+    resolver_->recordNotPorted("declarations:collectThisPropertyAssignments");
+  }
   buildClassMembers(input);
   ast::Node* extendsClause = ast::getClassExtendsHeritageElement(input);
   if (extendsClause != nullptr && !ast::isEntityNameExpression(extendsClause->expression()) &&
