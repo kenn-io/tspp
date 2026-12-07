@@ -3601,5 +3601,21 @@ TEST(Checker, DeclarationEmitChecksExpandoHostsAsTsgoDoes) {
             (std::vector<std::string>{}));
 }
 
+TEST(Checker, DeclarationEmitWritesRemappedJSDocNamesByType) {
+  // tsgo writes `@type {String}` as `string` and does not name the local class String (verified at the pin).
+  TestConfiguration cfg = {
+      {"strict", "true"},  {"target", "es2022"},    {"module", "esnext"},           {"allowJs", "true"},
+      {"checkJs", "true"}, {"declaration", "true"}, {"emitDeclarationOnly", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "{ var hidden = 1; }\n"
+                               "class String { /** @type {typeof hidden} */ p = 1; }\n"
+                               "/** @type {String} */\n"
+                               "export let s = \"\";\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{}));
+}
+
 }  // namespace
 }  // namespace tspp::checker

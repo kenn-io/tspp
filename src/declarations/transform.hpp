@@ -4,7 +4,9 @@
 // reports. tspp does not emit declaration files, so the transformer walks a source file as Go's does, making the same
 // checker queries in the same order, and keeps whether each node would be kept instead of the rewritten node.
 
+#include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
@@ -82,6 +84,14 @@ class DeclarationTransformer {
     bool isPrivate = false;
     bool operator==(const ThisPropertyAssignmentKey&) const = default;
   };
+  struct ThisPropertyAssignmentKeyHash {
+    using is_avalanching = void;
+    uint64_t operator()(const ThisPropertyAssignmentKey& k) const {
+      uint64_t h = ankerl::unordered_dense::hash<std::string>{}(k.name);
+      h = ankerl::unordered_dense::detail::hash_impl::mix(h, reinterpret_cast<uintptr_t>(k.node));
+      return ankerl::unordered_dense::detail::hash_impl::mix(h, (uint64_t{k.isStatic} << 1) | uint64_t{k.isPrivate});
+    }
+  };
   static ThisPropertyAssignmentKey getThisPropertyAssignmentKey(ast::Node* name, ast::Node* node, bool isStatic);
   bool visitThisPropertyAssignments(ast::Node* node);
   void collectThisPropertyAssignments(ast::Node* classNode);
@@ -113,7 +123,7 @@ class DeclarationTransformer {
   // Go lateStatementReplacementMap: whether each late-painted statement was kept (Go stores the replacement, which is
   // nil when the statement was dropped).
   ankerl::unordered_dense::map<ast::Node*, bool> lateStatementReplacementMap_;
-  std::vector<ThisPropertyAssignmentKey> seenProperties_;
+  ankerl::unordered_dense::set<ThisPropertyAssignmentKey, ThisPropertyAssignmentKeyHash> seenProperties_;
   ankerl::unordered_dense::set<std::string> witnessedCjsExports_;
   ankerl::unordered_dense::set<ast::Node*> expandoHosts_;
   ankerl::unordered_dense::map<ast::Node*, std::vector<ast::Node*>> deferredExpandoAssignments_;

@@ -1229,10 +1229,9 @@ bool DeclarationTransformer::visitThisPropertyAssignments(ast::Node* node) {
     ast::Node* name = ast::getNameOfDeclaration(node);
     ast::Node* base = resolver_->getReferencedMemberValueDeclaration(node);
     ThisPropertyAssignmentKey key = getThisPropertyAssignmentKey(name, node, isStatic);
-    if (base == nullptr || std::ranges::find(seenProperties_, key) != seenProperties_.end()) {
+    if (base == nullptr || !seenProperties_.insert(std::move(key)).second) {
       return;
     }
-    seenProperties_.push_back(key);
     // A property the base type provides is skipped; see checkKindsOfPropertyMemberOverrides.
     if (ast::NodeList* heritage = thisTarget->classLikeData()->heritageClauses;
         heritage != nullptr && !heritage->nodes.empty() && !isClassExtendingNull(thisTarget)) {
@@ -1259,7 +1258,7 @@ void DeclarationTransformer::collectThisPropertyAssignments(ast::Node* classNode
   seenProperties_.clear();
   for (ast::Node* member : classNode->members()) {
     if (member->name() != nullptr) {
-      seenProperties_.push_back(getThisPropertyAssignmentKey(member->name(), member, ast::isStatic(member)));
+      seenProperties_.insert(getThisPropertyAssignmentKey(member->name(), member, ast::isStatic(member)));
     }
   }
   for (ast::Node* member : classNode->members()) {
