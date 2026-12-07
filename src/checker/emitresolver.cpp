@@ -186,17 +186,21 @@ bool EmitResolver::requiresAddingImplicitUndefined(ast::Node* node, ast::Symbol*
 
 void EmitResolver::recordNotPorted(std::string_view fn) { checker_->recordNotPorted(fn); }
 
-void EmitResolver::createTypeOfDeclaration(ast::Node* declaration, ast::Node* enclosingDeclaration) {
+std::vector<ast::Node*> EmitResolver::createTypeOfDeclaration(ast::Node* declaration, ast::Node* enclosingDeclaration) {
+  checker_->serializationAliasesToMakeVisible_.clear();
   if (!checker_->typeOfDeclarationSerializesSilently(declaration, enclosingDeclaration)) {
     recordNotPorted("createTypeOfDeclaration");
   }
+  return std::move(checker_->serializationAliasesToMakeVisible_);
 }
 
-void EmitResolver::createReturnTypeOfSignatureDeclaration(ast::Node* signatureDeclaration,
-                                                          ast::Node* enclosingDeclaration) {
+std::vector<ast::Node*> EmitResolver::createReturnTypeOfSignatureDeclaration(ast::Node* signatureDeclaration,
+                                                                             ast::Node* enclosingDeclaration) {
+  checker_->serializationAliasesToMakeVisible_.clear();
   if (!checker_->returnTypeOfSignatureSerializesSilently(signatureDeclaration, enclosingDeclaration)) {
     recordNotPorted("createReturnTypeOfSignatureDeclaration");
   }
+  return std::move(checker_->serializationAliasesToMakeVisible_);
 }
 
 // The checks behind createTypeOfDeclaration and createReturnTypeOfSignatureDeclaration. Go serializes the type with
@@ -213,27 +217,41 @@ constexpr size_t kMaxSerializationWalk = 400;
 
 // Type syntax the builder may copy into the declaration: a typeof query is accepted when its name is visible as
 // the builder checks it, and import types, conditional and mapped types, type predicates and this types are not.
+// A name in type syntax the builder copies: the tracker checks it as the declaration transformer does.
+bool Checker::entityNameVisibleSilently(ast::Node* entityName, ast::Node* enclosingDeclaration) {
+  printer::SymbolAccessibilityResult result = isEntityNameVisible(entityName, enclosingDeclaration, true);
+  if (result.accessibility == printer::SymbolAccessibility::NotResolved) {
+    return true;
+  }
+  if (result.accessibility != printer::SymbolAccessibility::Accessible) {
+    return false;
+  }
+  for (ast::Node* alias : result.aliasesToMakeVisible) {
+    if (std::ranges::find(serializationAliasesToMakeVisible_, alias) == serializationAliasesToMakeVisible_.end()) {
+      serializationAliasesToMakeVisible_.push_back(alias);
+    }
+  }
+  return true;
+}
+
 bool Checker::typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration) {
   bool silent = true;
   std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
     switch (n->kind) {
       case ast::Kind::TypeQuery: {
-        printer::SymbolAccessibilityResult result =
-            isEntityNameVisible(n->asTypeQueryNode()->exprName, enclosingDeclaration, true);
-        bool importsOnly = std::ranges::all_of(result.aliasesToMakeVisible, [](ast::Node* a) {
-          return a->kind == ast::Kind::ImportDeclaration || a->kind == ast::Kind::JSImportDeclaration;
-        });
-        if (result.accessibility == printer::SymbolAccessibility::NotResolved ||
-            (result.accessibility == printer::SymbolAccessibility::Accessible && importsOnly)) {
-          return n->forEachChild(visit);
+        if (!entityNameVisibleSilently(n->asTypeQueryNode()->exprName, enclosingDeclaration)) {
+          silent = false;
+          return true;
         }
-        silent = false;
-        return true;
+        return n->forEachChild(visit);
       }
+      case ast::Kind::TypeReference:
+        if (!entityNameVisibleSilently(n->asTypeReferenceNode()->typeName, enclosingDeclaration)) {
+          silent = false;
+          return true;
+        }
+        return n->forEachChild(visit);
       case ast::Kind::ImportType:
-      case ast::Kind::ConditionalType:
-      case ast::Kind::MappedType:
-      case ast::Kind::TypePredicate:
       case ast::Kind::ThisType:
         silent = false;
         return true;
@@ -253,11 +271,11 @@ bool Checker::symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDecla
   if (result.accessibility != printer::SymbolAccessibility::Accessible) {
     return false;
   }
-  // An import declaration painted late reports nothing; any other aliasing statement could.
-  if (!std::ranges::all_of(result.aliasesToMakeVisible, [](ast::Node* n) {
-        return n->kind == ast::Kind::ImportDeclaration || n->kind == ast::Kind::JSImportDeclaration;
-      })) {
-    return false;
+  // The tracker paints the aliasing statements late, as Go's does.
+  for (ast::Node* alias : result.aliasesToMakeVisible) {
+    if (std::ranges::find(serializationAliasesToMakeVisible_, alias) == serializationAliasesToMakeVisible_.end()) {
+      serializationAliasesToMakeVisible_.push_back(alias);
+    }
   }
   // A symbol reached only through a module the file does not import is written as an import type, whose module
   // specifier the builder may report as not portable.
@@ -415,9 +433,20 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
   if (core::hasFlag(objectFlags, ObjectFlags::ClassOrInterface)) {
     return t->symbol != nullptr && symbolNamesSilently(t->symbol, enclosingDeclaration, ast::SymbolFlags::Type);
   }
+  if (core::hasFlag(objectFlags, ObjectFlags::Mapped)) {
+    // The builder writes the mapped type from its parts, or copies its declaration.
+    if (Type* nameType = getNameTypeFromMappedType(t);
+        nameType != nullptr && !typeSerializesSilently(nameType, enclosingDeclaration, visited)) {
+      return false;
+    }
+    ast::Node* declaration = t->asMappedType()->declaration;
+    return typeSerializesSilently(getConstraintTypeFromMappedType(t), enclosingDeclaration, visited) &&
+           typeSerializesSilently(getTemplateTypeFromMappedType(t), enclosingDeclaration, visited) &&
+           (declaration == nullptr || typeSyntaxSerializesSilently(declaration, enclosingDeclaration));
+  }
   if (!core::hasFlag(objectFlags, ObjectFlags::Anonymous) ||
       core::hasFlag(objectFlags, ObjectFlags::InstantiationExpressionType)) {
-    // Mapped, reverse mapped and evolving array types.
+    // Reverse mapped and evolving array types.
     return false;
   }
   ast::Symbol* symbol = t->symbol;

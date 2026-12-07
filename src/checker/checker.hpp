@@ -2454,6 +2454,7 @@ class Checker {
   bool isRequiredInitializedParameter(ast::Node* parameter, ast::Node* enclosingDeclaration);
 
   // emitresolver.cpp (the type serialization checks behind EmitResolver's node builder entry points)
+  bool entityNameVisibleSilently(ast::Node* entityName, ast::Node* enclosingDeclaration);
   bool typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
   bool symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning);
   bool symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
@@ -2941,6 +2942,8 @@ class Checker {
   core::LinkStore<ast::Node*, JsxElementLinks> jsxElementLinks_;
   core::LinkStore<ast::Symbol*, ContainingSymbolLinks> containingSymbolLinks_;
   core::LinkStore<ast::Node*, DeclarationLinks> declarationLinks_;
+  // The aliasing statements the type serialization checks found to paint late.
+  std::vector<ast::Node*> serializationAliasesToMakeVisible_;
   bool globalESSymbolConstructorTypeSymbolResolved_ = false;
   ast::Symbol* globalESSymbolConstructorTypeSymbol_ = nullptr;
   core::LinkStore<ast::SourceFile*, DeclarationFileLinks> declarationFileLinks_;

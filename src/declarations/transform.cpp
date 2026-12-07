@@ -734,13 +734,18 @@ void DeclarationTransformer::ensureType(ast::Node* node, bool ignorePrivate) {
       diagnosticContext_ = diagnosticContextForNode(node);
     }
   }
+  std::vector<ast::Node*> aliases;
   if (ast::hasInferredType(node)) {
-    resolver_->createTypeOfDeclaration(node, enclosingDeclaration_);
+    aliases = resolver_->createTypeOfDeclaration(node, enclosingDeclaration_);
   } else if (ast::isFunctionLike(node)) {
-    resolver_->createReturnTypeOfSignatureDeclaration(node, enclosingDeclaration_);
+    aliases = resolver_->createReturnTypeOfSignatureDeclaration(node, enclosingDeclaration_);
   } else {
     core::fatal("ensureType: unexpected node");
   }
+  // Go's tracker adds the aliases each tracked symbol makes visible to the late-painted statements.
+  printer::SymbolAccessibilityResult accessible;
+  accessible.aliasesToMakeVisible = std::move(aliases);
+  handleSymbolAccessibilityError(accessible);
   errorNameNode_ = oldErrorNameNode;
   if (!suppressNewDiagnosticContexts_) {
     diagnosticContext_ = oldDiag;
