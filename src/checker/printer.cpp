@@ -1085,7 +1085,8 @@ struct TypePrinter {
             isNonLocalFunctionSymbol = true;
             break;
           }
-          if (ast::isFunctionExpressionOrArrowFunction(declaration) && ast::isVariableDeclaration(declaration->parent) &&
+          if (ast::isFunctionExpressionOrArrowFunction(declaration) &&
+              ast::isVariableDeclaration(declaration->parent) &&
               ast::isVariableDeclarationList(declaration->parent->parent) &&
               ast::isVariableStatement(declaration->parent->parent->parent) &&
               declaration->parent->parent->parent->parent != nullptr &&

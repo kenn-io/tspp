@@ -1687,6 +1687,21 @@ Node* getThisContainer(Node* node, bool includeArrowFunctions, bool includeClass
   }
 }
 
+Node* getNewTargetContainer(Node* node) {
+  Node* container = getThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
+  if (container != nullptr) {
+    switch (container->kind) {
+      case Kind::Constructor:
+      case Kind::FunctionDeclaration:
+      case Kind::FunctionExpression:
+        return container;
+      default:
+        break;
+    }
+  }
+  return nullptr;
+}
+
 Node* getImmediatelyInvokedFunctionExpression(Node* fn) {
   if (isFunctionExpressionOrArrowFunction(fn)) {
     Node* prev = fn;

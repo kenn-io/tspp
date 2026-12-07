@@ -1482,8 +1482,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::SatisfiesExpression:
       return checkSatisfiesExpression(node);
     case ast::Kind::MetaProperty:
-      recordNotPorted("checkMetaProperty");
-      return anyType_;
+      return checkMetaProperty(node);
     case ast::Kind::DeleteExpression:
       return checkDeleteExpression(node);
     case ast::Kind::AwaitExpression:
@@ -5244,6 +5243,25 @@ bool Checker::forEachProperty(ast::Symbol* prop, const std::function<bool(ast::S
   return false;
 }
 
+bool Checker::isValidOverrideOf(ast::Symbol* sourceProp, ast::Symbol* targetProp) {
+  return !forEachProperty(targetProp, [&](ast::Symbol* tp) {
+    if (core::hasFlag(getDeclarationModifierFlagsFromSymbol(tp), ast::ModifierFlags::Protected)) {
+      return !isPropertyInClassDerivedFrom(sourceProp, getDeclaringClass(tp));
+    }
+    return false;
+  });
+}
+
+bool Checker::isPropertyInClassDerivedFrom(ast::Symbol* prop, Type* baseClass) {
+  return forEachProperty(prop, [&](ast::Symbol* sp) {
+    Type* sourceClass = getDeclaringClass(sp);
+    if (sourceClass != nullptr) {
+      return hasBaseType(sourceClass, baseClass);
+    }
+    return false;
+  });
+}
+
 bool Checker::isThisPropertyAccessInConstructor(ast::Node* node, ast::Symbol* prop) {
   ast::Node* constructor = nullptr;
   if (prop->valueDeclaration() != nullptr && ast::isBinaryExpression(prop->valueDeclaration())) {
@@ -6347,6 +6365,63 @@ Type* Checker::checkNonNullChain(ast::Node* node) {
   Type* leftType = checkExpression(node->expression());
   Type* nonOptionalType = getOptionalExpressionType(leftType, node->expression());
   return propagateOptionalTypeMarker(getNonNullableType(nonOptionalType), node, nonOptionalType != leftType);
+}
+
+Type* Checker::checkMetaProperty(ast::Node* node) {
+  checkGrammarMetaProperty(node);
+  switch (node->asMetaProperty()->keywordToken) {
+    case ast::Kind::NewKeyword:
+      return checkNewTargetMetaProperty(node);
+    case ast::Kind::ImportKeyword:
+      if (ast::isImportPhaseMetaProperty(node)) {
+        if (ast::isCallExpression(node->parent)) {
+          TSPP_ASSERT(node->parent->expression() != node,
+                      "Trying to get the type of a phase import meta-property in its call");
+        }
+        return errorType_;
+      }
+      return checkImportMetaProperty(node);
+    default:
+      core::fatal("Unhandled case in checkMetaProperty");
+  }
+}
+
+Type* Checker::checkNewTargetMetaProperty(ast::Node* node) {
+  ast::Node* container = ast::getNewTargetContainer(node);
+  if (container == nullptr) {
+    error(node,
+          diagnostics::
+              Meta_property_0_is_only_allowed_in_the_body_of_a_function_declaration_function_expression_or_constructor,
+          {"new.target"});
+    return errorType_;
+  }
+  if (ast::isConstructorDeclaration(container)) {
+    return getTypeOfSymbol(getSymbolOfDeclaration(container->parent));
+  }
+  return getTypeOfSymbol(getSymbolOfDeclaration(container));
+}
+
+Type* Checker::checkImportMetaProperty(ast::Node* node) {
+  if (core::ModuleKind::Node16 <= moduleKind_ && moduleKind_ <= core::ModuleKind::NodeNext) {
+    ast::SourceFileMetaData sourceFileMetaData =
+        program_.getSourceFileMetaData(ast::getSourceFileOfNode(node)->parseOptions.pathKey);
+    if (sourceFileMetaData.impliedNodeFormat != core::ModuleKind::ESNext) {
+      error(node,
+            diagnostics::The_import_meta_meta_property_is_not_allowed_in_files_which_will_build_into_CommonJS_output);
+    }
+  } else if (moduleKind_ < core::ModuleKind::ES2020 && moduleKind_ != core::ModuleKind::System) {
+    error(
+        node,
+        diagnostics::
+            The_import_meta_meta_property_is_only_allowed_when_the_module_option_is_es2020_es2022_esnext_system_node16_node18_node20_or_nodenext);
+  }
+  ast::SourceFile* file = ast::getSourceFileOfNode(node);
+  TSPP_ASSERT(core::hasFlag(file->flags, ast::NodeFlags::PossiblyContainsImportMeta),
+              "Containing file is missing import meta node flag.");
+  if (node->name()->text() == "meta") {
+    return getGlobalTypeCached("ImportMeta", 0, true);
+  }
+  return errorType_;
 }
 
 Type* Checker::checkDeleteExpression(ast::Node* node) {

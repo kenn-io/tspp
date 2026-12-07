@@ -250,6 +250,7 @@ bool isPartOfTypeQuery(Node* node);
 bool isPartOfParameterDeclaration(Node* node);
 bool isInTopLevelContext(Node* node);
 Node* getThisContainer(Node* node, bool includeArrowFunctions, bool includeClassComputedPropertyName);
+Node* getNewTargetContainer(Node* node);
 Node* getImmediatelyInvokedFunctionExpression(Node* fn);
 bool isEnumConst(Node* node);
 bool expressionIsAlias(Node* node);

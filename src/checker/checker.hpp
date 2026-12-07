@@ -796,6 +796,8 @@ class Checker {
   bool isClassDerivedFromDeclaringClasses(Type* checkClass, ast::Symbol* prop, bool writing);
   Type* getEnclosingClassFromThisParameter(ast::Node* node);
   bool forEachProperty(ast::Symbol* prop, const std::function<bool(ast::Symbol*)>& callback);
+  bool isValidOverrideOf(ast::Symbol* sourceProp, ast::Symbol* targetProp);
+  bool isPropertyInClassDerivedFrom(ast::Symbol* prop, Type* baseClass);
   bool isThisPropertyAccessInConstructor(ast::Node* node, ast::Symbol* prop);
   bool isAutoTypedProperty(ast::Symbol* symbol);
   ast::Node* getDeclaringConstructor(ast::Symbol* symbol);
@@ -1183,6 +1185,9 @@ class Checker {
   bool needCollisionCheckForIdentifier(ast::Node* node, ast::Node* identifier, std::string_view name);
   Type* checkTypeOfExpression(ast::Node* node);
   Type* checkNonNullChain(ast::Node* node);
+  Type* checkMetaProperty(ast::Node* node);
+  Type* checkNewTargetMetaProperty(ast::Node* node);
+  Type* checkImportMetaProperty(ast::Node* node);
   Type* checkNonNullAssertion(ast::Node* node);
   Type* checkVoidExpression(ast::Node* node);
   Type* checkPrefixUnaryExpression(ast::Node* node);
@@ -2241,6 +2246,7 @@ class Checker {
   bool checkGrammarExportDeclaration(ast::ExportDeclaration* node);
   bool checkGrammarModuleElementContext(ast::Node* node, const diagnostics::Message& errorMessage);
   bool checkGrammarImportClause(ast::ImportClause* node);
+  bool checkGrammarMetaProperty(ast::Node* node);
   bool checkGrammarImportCallExpression(ast::Node* node);
   bool checkGrammarImportAttributeValues(ast::ImportAttributes* node);
   bool checkGrammarTypeOnlyNamedImportsOrExports(ast::Node* namedBindings);

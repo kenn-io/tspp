@@ -4759,8 +4759,16 @@ Ternary Relater::propertyRelatedTo(Type* source, Type* target, ast::Symbol* sour
       return Ternary::False;
     }
   } else if (core::hasFlag(targetPropFlags, ast::ModifierFlags::Protected)) {
-    c_->recordNotPorted("isValidOverrideOf");
-    return Ternary::False;
+    if (!c_->isValidOverrideOf(sourceProp, targetProp)) {
+      if (reportErrors) {
+        Type* sourceType = c_->getDeclaringClass(sourceProp);
+        Type* targetType = c_->getDeclaringClass(targetProp);
+        reportError(&diagnostics::Property_0_is_protected_but_type_1_is_not_a_class_derived_from_2,
+                    {c_->symbolToString(targetProp), c_->typeToString(sourceType != nullptr ? sourceType : source),
+                     c_->typeToString(targetType != nullptr ? targetType : target)});
+      }
+      return Ternary::False;
+    }
   } else if (core::hasFlag(sourcePropFlags, ast::ModifierFlags::Protected)) {
     if (reportErrors) {
       reportError(&diagnostics::Property_0_is_protected_in_type_1_but_public_in_type_2,
