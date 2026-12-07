@@ -6,6 +6,7 @@
 #include "ast/casts.gen.hpp"
 #include "ast/utilities.hpp"
 #include "checker/checker.hpp"
+#include "jsnum/string.hpp"
 #include "scanner/utilities.hpp"
 #include "stringutil/util.hpp"
 
@@ -1981,10 +1982,6 @@ std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* 
   if (symbol == nullptr) {
     return {};
   }
-  if (isLateBoundName(symbol->name())) {
-    recordNotPorted("symbolToString");
-    return std::string(symbol->name());
-  }
   if (isExternalModuleSymbol(symbol) || ast::isAmbientModuleSymbolName(symbol->name())) {
     ast::Node* fileNode = ast::getDeclarationOfKind(symbol, ast::Kind::SourceFile);
     if (fileNode == nullptr) {
@@ -2052,9 +2049,13 @@ std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* 
   }
   for (ast::Node* decl : symbol->declarations()) {
     if (ast::Node* name = ast::getNameOfDeclaration(decl); name != nullptr) {
-      if (ast::isComputedPropertyName(name)) {
-        if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Late)) {
-          recordNotPorted("symbolToString.computed");
+      if (ast::isComputedPropertyName(name) && !core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Late)) {
+        if (ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
+            links != nullptr && links->getNameType() != nullptr &&
+            core::hasFlag(links->getNameType()->flags, TypeFlags::StringOrNumberLiteral)) {
+          if (std::string result = getNameOfSymbolFromNameType(symbol); !result.empty()) {
+            return result;
+          }
         }
       }
       return scanner::declarationNameToString(name);
@@ -2072,7 +2073,42 @@ std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* 
       return "(Anonymous function)";
     }
   }
+  if (std::string name = getNameOfSymbolFromNameType(symbol); !name.empty()) {
+    return name;
+  }
   return std::string(symbol->name());
+}
+
+// Go getNameOfSymbolFromNameType: a property named by a literal or unique symbol type, as written.
+std::string Checker::getNameOfSymbolFromNameType(ast::Symbol* symbol) {
+  ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
+  if (links == nullptr || links->getNameType() == nullptr) {
+    return {};
+  }
+  Type* nameType = links->getNameType();
+  if (core::hasFlag(nameType->flags, TypeFlags::StringOrNumberLiteral)) {
+    const LiteralValue& value = nameType->asLiteralType()->value;
+    std::string name;
+    evaluator::Value asValue;
+    if (const auto* str = std::get_if<std::string_view>(&value)) {
+      name = std::string(*str);
+      asValue = name;
+    } else if (const auto* num = std::get_if<jsnum::Number>(&value)) {
+      name = num->toString();
+      asValue = *num;
+    }
+    if (!scanner::isIdentifierText(name, core::LanguageVariant::Standard) && !jsnum::isNumericLiteralName(name)) {
+      return valueToString(asValue);
+    }
+    if (jsnum::isNumericLiteralName(name) && name.starts_with("-")) {
+      return "[" + name + "]";
+    }
+    return name;
+  }
+  if (core::hasFlag(nameType->flags, TypeFlags::UniqueESSymbol)) {
+    return "[" + symbolToStringWithLocation(nameType->symbol, nullptr) + "]";
+  }
+  return {};
 }
 
 std::string Checker::valueToString(const evaluator::Value& value) {

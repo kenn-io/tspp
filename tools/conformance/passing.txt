@@ -1482,6 +1482,7 @@ compiler/cyclicGenericTypeInstantiation.ts
 compiler/cyclicGenericTypeInstantiationInference.ts
 compiler/cyclicModuleImport.ts
 compiler/cyclicTypeInstantiation.ts
+compiler/dataViewConstructor.ts
 compiler/debugger.ts
 compiler/debuggerEmit.ts
 compiler/declFileAccessors.ts target=es2015
@@ -2037,6 +2038,7 @@ compiler/domBaseElementToSpan.ts
 compiler/domDirectoryReaderArrayCallbacks.ts
 compiler/domElementStringKeyConstraint.ts
 compiler/domIterableGenericDatasetKeys.ts
+compiler/domIterableSymbolMappedValue.ts
 compiler/domObserverArrayCallbacks.ts
 compiler/domResizeObserverExplicitArrayCallback.ts
 compiler/domTreeWalkerStructuralMock.ts
@@ -2084,6 +2086,7 @@ compiler/duplicateErrorNameNotFound.ts
 compiler/duplicateFunctionImplementationInJsFile.ts
 compiler/duplicateIdentifierBindingElementInParameterDeclaration1.ts target=es2015
 compiler/duplicateIdentifierBindingElementInParameterDeclaration2.ts target=es2015
+compiler/duplicateIdentifierChecks.ts
 compiler/duplicateIdentifierComputedName.ts
 compiler/duplicateIdentifierDifferentModifiers.ts
 compiler/duplicateIdentifierDifferentSpelling.ts
@@ -4843,6 +4846,7 @@ compiler/noUnusedLocals_selfReference_skipsBlockLocations.ts
 compiler/noUnusedLocals_typeParameterMergedWithParameter.ts
 compiler/noUnusedLocals_writeOnly.ts
 compiler/noUnusedLocals_writeOnlyProperty.ts
+compiler/noUnusedLocals_writeOnlyProperty_dynamicNames.ts
 compiler/noUsedBeforeDefinedErrorInAmbientContext1.ts
 compiler/noUsedBeforeDefinedErrorInTypeContext.ts
 compiler/nodeColonModuleResolution.ts
@@ -5320,6 +5324,9 @@ compiler/promiseIdentity2.ts
 compiler/promiseIdentityWithAny.ts
 compiler/promiseIdentityWithAny2.ts
 compiler/promiseIdentityWithConstraints.ts
+compiler/promisePermutations.ts
+compiler/promisePermutations2.ts
+compiler/promisePermutations3.ts
 compiler/promiseTest.ts
 compiler/promiseTry.ts
 compiler/promiseType.ts
@@ -5455,6 +5462,7 @@ compiler/recursiveBaseConstructorCreation3.ts
 compiler/recursiveClassInstantiationsWithDefaultConstructors.ts
 compiler/recursiveClassReferenceTest.ts
 compiler/recursiveCloduleReference.ts
+compiler/recursiveComplicatedClasses.ts
 compiler/recursiveConditionalCrash1.ts
 compiler/recursiveConditionalCrash2.ts
 compiler/recursiveConditionalCrash3.ts
@@ -5522,6 +5530,7 @@ compiler/recursivelyExpandingUnionNoStackoverflow.ts
 compiler/recursivelySpecializedConstructorDeclaration.ts
 compiler/redeclarationOfVarWithGenericType.ts
 compiler/redeclareParameterInCatchBlock.ts
+compiler/redefineArray.ts
 compiler/reducibleIndexedAccessTypes.ts
 compiler/redundantDeclareInEnumComputedNameNoFlake.ts
 compiler/redundantNumericLiteralComparison.ts
@@ -5691,6 +5700,7 @@ compiler/reverseMappedTypeRecursiveInference.ts
 compiler/reverseMappedUnionInference.ts
 compiler/reversedRecusiveTypeInstantiation.ts
 compiler/routeComponentMetadata.ts
+compiler/sameComputedNameError.ts
 compiler/satisfiesEmit.ts
 compiler/schemaCallableReturnMetadata.ts
 compiler/scopeCheckClassProperty.ts
@@ -6490,6 +6500,7 @@ compiler/typedArrayConstructorOverloads.ts
 compiler/typedArrays-es5.ts target=es2015
 compiler/typedArrays-es6.ts
 compiler/typedArrays.ts
+compiler/typedArraysCrossAssignability01.ts
 compiler/typedArraysSubarray.ts
 compiler/typedGenericPrototypeMember.ts
 compiler/typedefHoisting.ts
@@ -6627,6 +6638,7 @@ compiler/unspecializedConstraints.ts
 compiler/unterminatedRegexAtEndOfSource1.ts
 compiler/unterminatedStringLiteralWithBackslash1.ts
 compiler/untypedArgumentInLambdaExpression.ts
+compiler/untypedFunctionCallsWithTypeParameters1.ts
 compiler/untypedModuleImport_withAugmentation2.ts
 compiler/unusedClassesinModule1.ts
 compiler/unusedClassesinNamespace1.ts
@@ -6794,6 +6806,7 @@ compiler/useDefineForClassFieldsFlagDefault.ts target=es2020
 compiler/useDefineForClassFieldsFlagDefault.ts target=esnext
 compiler/useStrictLikePrologueString01.ts target=es2015
 compiler/useUnknownInCatchVariables01.ts
+compiler/usingAsyncDisposable.ts
 compiler/usingDeclarationWithNewline.ts
 compiler/usingDeclarationsHoistedExportOrder.ts
 compiler/usingDeclarationsNestedRest.ts
@@ -6846,6 +6859,8 @@ compiler/verbatim-declarations-parameters.ts
 compiler/verbatimModuleSyntaxDefaultImportTypeOnlyNamed.ts
 compiler/verbatimModuleSyntaxDefaultValue.ts
 compiler/verbatimModuleSyntaxReactReference.ts
+compiler/verifyDefaultLib_dom.ts
+compiler/verifyDefaultLib_webworker.ts
 compiler/veryDeepRelations.ts
 compiler/visSyntax.ts
 compiler/visibilityOfCrossModuleTypeUsage.ts
@@ -7255,6 +7270,7 @@ conformance/assignFromStringInterface.ts
 conformance/assignObjectToNonPrimitive.ts
 conformance/assignParameterPropertyToPropertyDeclarationES2022.ts
 conformance/assignParameterPropertyToPropertyDeclarationESNext.ts
+conformance/assignSharedArrayBufferToArrayBuffer.ts target=es2015
 conformance/assignmentCompatBetweenTupleAndArray.ts
 conformance/assignmentCompatWithCallSignatures.ts
 conformance/assignmentCompatWithCallSignatures2.ts
@@ -11870,6 +11886,8 @@ conformance/staticMemberAssignsToConstructorFunctionMembers.ts
 conformance/staticMemberInitialization.ts
 conformance/staticMembersUsingClassTypeParameter.ts
 conformance/staticPropertyAndFunctionWithSameName.ts
+conformance/staticPropertyNameConflicts.ts target=es2015,usedefineforclassfields=false
+conformance/staticPropertyNameConflicts.ts target=es2015,usedefineforclassfields=true
 conformance/staticPropertyNameConflictsInAmbientContext.ts
 conformance/staticPropertyNotInClassType.ts
 conformance/strictBindCallApply1.ts
@@ -12022,25 +12040,35 @@ conformance/symbolDeclarationEmit5.ts
 conformance/symbolDeclarationEmit6.ts
 conformance/symbolDeclarationEmit7.ts
 conformance/symbolProperty1.ts
+conformance/symbolProperty10.ts
 conformance/symbolProperty11.ts
+conformance/symbolProperty12.ts
 conformance/symbolProperty13.ts
 conformance/symbolProperty14.ts
 conformance/symbolProperty15.ts
 conformance/symbolProperty16.ts
+conformance/symbolProperty17.ts
 conformance/symbolProperty18.ts
 conformance/symbolProperty19.ts
 conformance/symbolProperty2.ts
 conformance/symbolProperty20.ts
 conformance/symbolProperty22.ts
 conformance/symbolProperty23.ts
+conformance/symbolProperty24.ts
+conformance/symbolProperty25.ts
 conformance/symbolProperty26.ts
 conformance/symbolProperty27.ts
 conformance/symbolProperty28.ts
 conformance/symbolProperty29.ts
 conformance/symbolProperty3.ts
+conformance/symbolProperty30.ts
 conformance/symbolProperty31.ts
+conformance/symbolProperty32.ts
 conformance/symbolProperty33.ts
+conformance/symbolProperty34.ts
+conformance/symbolProperty35.ts
 conformance/symbolProperty36.ts
+conformance/symbolProperty37.ts
 conformance/symbolProperty38.ts
 conformance/symbolProperty39.ts
 conformance/symbolProperty4.ts
@@ -12069,6 +12097,7 @@ conformance/symbolProperty6.ts
 conformance/symbolProperty60.ts
 conformance/symbolProperty7.ts
 conformance/symbolProperty8.ts
+conformance/symbolProperty9.ts
 conformance/symbolType1.ts
 conformance/symbolType10.ts
 conformance/symbolType11.ts
@@ -12925,6 +12954,7 @@ conformance/unionsOfTupleTypes1.ts
 conformance/uniqueSymbols.ts
 conformance/uniqueSymbolsDeclarationsInJs.ts
 conformance/uniqueSymbolsDeclarationsInJsErrors.ts
+conformance/uniqueSymbolsPropertyNames.ts
 conformance/unknownType1.ts
 conformance/unknownType2.ts
 conformance/untypedModuleImport.ts
@@ -12955,6 +12985,7 @@ conformance/usingDeclarations.11.ts target=es2015
 conformance/usingDeclarations.12.ts usedefineforclassfields=false
 conformance/usingDeclarations.12.ts usedefineforclassfields=true
 conformance/usingDeclarations.13.ts
+conformance/usingDeclarations.14.ts
 conformance/usingDeclarations.15.ts
 conformance/usingDeclarations.16.ts
 conformance/usingDeclarations.17.ts
@@ -13043,6 +13074,7 @@ conformance/usingDeclarationsWithESClassDecorators.9.ts module=commonjs,target=e
 conformance/usingDeclarationsWithESClassDecorators.9.ts module=esnext,target=es2015
 conformance/usingDeclarationsWithESClassDecorators.9.ts module=esnext,target=esnext
 conformance/usingDeclarationsWithImportHelpers.ts
+conformance/usingDeclarationsWithIteratorObject.ts
 conformance/usingDeclarationsWithLegacyClassDecorators.1.ts module=commonjs,target=es2015
 conformance/usingDeclarationsWithLegacyClassDecorators.1.ts module=commonjs,target=esnext
 conformance/usingDeclarationsWithLegacyClassDecorators.1.ts module=esnext,target=es2015

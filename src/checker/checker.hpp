@@ -2732,6 +2732,7 @@ class Checker {
   std::string signatureToString(Signature* s);
   std::string symbolToString(ast::Symbol* symbol);
   std::string symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* enclosingDeclaration);
+  std::string getNameOfSymbolFromNameType(ast::Symbol* symbol);
   std::string valueToString(const evaluator::Value& value);
   std::vector<ast::Symbol*> getExpandedParameters(Signature* sig);
   std::vector<Type*> formatUnionTypes(std::span<Type* const> types, bool expandingEnum);

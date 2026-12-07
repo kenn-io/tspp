@@ -2852,5 +2852,23 @@ TEST(Checker, SerializesUniqueSymbolsAndResolvedMappedTypes) {
                                                   }));
 }
 
+TEST(Checker, PrintsPropertyNamesFromTheirNameTypes) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "const sym = Symbol();\n"
+                               "interface I { [sym]: number; [\"a-b\"]: string; [-1]: boolean }\n"
+                               "const j: I = {};\n"
+                               "const m: { [K in \"x-y\" | \"z\"]: number } = {};\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/b.ts:2739:Type '{}' is missing the following properties from type 'I': [\"a-b\"], [-1], [sym]",
+                "/.src/b.ts:2739:Type '{}' is missing the following properties from type '{ \"x-y\": number; z: "
+                "number; }': \"x-y\", z",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
