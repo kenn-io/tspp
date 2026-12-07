@@ -596,7 +596,11 @@ bool Checker::symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* en
   if (depth > 8) {
     return false;
   }
-  if (!getAccessibleSymbolChain(symbol, enclosingDeclaration, meaning, false).empty()) {
+  // The accessible chain may run through import aliases, whose spelling is what the builder writes.
+  if (auto chain = getAccessibleSymbolChain(symbol, enclosingDeclaration, meaning, false); !chain.empty()) {
+    for (ast::Symbol* s : chain) {
+      serializationLengthEstimate_ += s->name().size() + 1;
+    }
     return true;
   }
   ast::SymbolFlags leftMeaning =
@@ -733,6 +737,9 @@ bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclarat
     return true;
   }
   if (core::hasFlag(flags, TypeFlags::TypeParameter)) {
+    if (t->symbol != nullptr) {
+      serializationLengthEstimate_ += t->symbol->name().size();
+    }
     // The builder reports a `this` type it cannot name.
     return !isThisTypeParameter(t);
   }
