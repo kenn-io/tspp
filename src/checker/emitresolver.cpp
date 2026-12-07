@@ -242,6 +242,22 @@ std::vector<ast::Node*> EmitResolver::createReturnTypeOfSignatureDeclaration(ast
   return std::move(checker_->serializationAliasesToMakeVisible_);
 }
 
+// Go CreateTypeOfExpression: the builder writes the widened type of an expression, such as a class's extends
+// expression.
+std::vector<ast::Node*> EmitResolver::createTypeOfExpression(ast::Node* expression, ast::Node* enclosingDeclaration) {
+  Checker& c = *checker_;
+  c.serializationAliasesToMakeVisible_.clear();
+  c.serializationLengthEstimate_ = 0;
+  c.serializationCosts_.clear();
+  c.serializationActive_.clear();
+  ankerl::unordered_dense::set<Type*> visited;
+  if (!c.typeSerializesSilently(c.getWidenedType(c.getRegularTypeOfExpression(expression)), enclosingDeclaration,
+                                visited)) {
+    recordNotPorted("createTypeOfExpression");
+  }
+  return std::move(c.serializationAliasesToMakeVisible_);
+}
+
 // Go CreateLateBoundIndexSignatures: the index signatures a class's late-bound members imply, which the builder
 // writes. A component member whose computed name is an accessible entity name is written as a property instead.
 std::vector<ast::Node*> EmitResolver::createLateBoundIndexSignatures(ast::Node* container,

@@ -1271,7 +1271,23 @@ bool DeclarationTransformer::transformClassDeclaration(ast::Node* input) {
   ast::Node* extendsClause = ast::getClassExtendsHeritageElement(input);
   if (extendsClause != nullptr && !ast::isEntityNameExpression(extendsClause->expression()) &&
       extendsClause->expression()->kind != ast::Kind::NullKeyword) {
-    resolver_->recordNotPorted("declarations:classExtendsExpression");
+    // Go writes `const C_base: <type of the extends expression>` and extends C_base.
+    diagnosticContext_ = customDiagnosticContext(
+        [extendsClause,
+         input](const printer::SymbolAccessibilityResult&) -> std::optional<SymbolAccessibilityDiagnostic> {
+          return SymbolAccessibilityDiagnostic{
+              extendsClause, &diagnostics::X_extends_clause_of_exported_class_0_has_or_is_using_private_name_1,
+              input->name()};
+        });
+    printer::SymbolAccessibilityResult accessible;
+    accessible.aliasesToMakeVisible = resolver_->createTypeOfExpression(extendsClause->expression(), input);
+    handleSymbolAccessibilityError(accessible);
+    visitNodes(extendsClause->typeArguments());
+    for (ast::Node* clause : input->asClassDeclaration()->heritageClauses->nodes) {
+      if (clause->asHeritageClause()->token != ast::Kind::ExtendsKeyword) {
+        visit(clause);  // should just be `implements`
+      }
+    }
   } else if (ast::NodeList* heritage = input->asClassDeclaration()->heritageClauses; heritage != nullptr) {
     visitNodes(heritage->nodes);
   }

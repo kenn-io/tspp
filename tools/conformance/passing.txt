@@ -841,6 +841,7 @@ compiler/classOverloadForFunction2.ts
 compiler/classPropInitializationInferenceWithElementAccess.ts
 compiler/classPropertyErrorOnNameOnly.ts
 compiler/classPropertyInferenceFromBroaderTypeConst.ts
+compiler/classReferencedInContextualParameterWithinItsOwnBaseExpression.ts
 compiler/classSideInheritance1.ts
 compiler/classSideInheritance2.ts
 compiler/classSideInheritance3.ts
@@ -1714,12 +1715,17 @@ compiler/declarationEmitExportAssignmentWithTypeExports.ts module=commonjs
 compiler/declarationEmitExportAssignmentWithTypeExports.ts module=nodenext
 compiler/declarationEmitExportAssignmentWithTypeExports.ts module=preserve
 compiler/declarationEmitExportDeclaration.ts target=es2015
+compiler/declarationEmitExportValueSymbolWithTsIgnore.ts
 compiler/declarationEmitExpressionInExtends.ts
+compiler/declarationEmitExpressionInExtends2.ts
+compiler/declarationEmitExpressionInExtends3.ts
+compiler/declarationEmitExpressionInExtends5.ts
 compiler/declarationEmitExpressionInExtends6.ts
 compiler/declarationEmitExpressionInExtends7.ts
 compiler/declarationEmitExternalModuleContainerIndexDeclarationOrder.ts
 compiler/declarationEmitFBoundedTypeParams.ts
 compiler/declarationEmitFirstTypeArgumentGenericFunctionType.ts
+compiler/declarationEmitForDefaultExportClassExtendingExpression01.ts
 compiler/declarationEmitForGlobalishSpecifierSymlink2.ts
 compiler/declarationEmitForModuleImportingModuleAugmentationRetainsImport.ts
 compiler/declarationEmitForTypesWhichNeedImportTypes.ts
@@ -2692,6 +2698,7 @@ compiler/exportAssignmentWithImportStatementPrivacyError.ts
 compiler/exportAssignmentWithPrivacyError.ts
 compiler/exportAssignmentWithoutAllowSyntheticDefaultImportsError.ts
 compiler/exportAssignmentWithoutIdentifier1.ts
+compiler/exportClassExtendingIntersection.ts
 compiler/exportClassWithoutName.ts
 compiler/exportDeclarationForModuleOrEnumWithMemberOfSameName.ts module=commonjs
 compiler/exportDeclarationInInternalModule.ts target=es2015
@@ -9348,6 +9355,7 @@ conformance/extendsTag3.ts
 conformance/extendsTag4.ts
 conformance/extendsTag5.ts
 conformance/extendsTag6.ts
+conformance/extendsTag7.ts
 conformance/extendsTag8.ts
 conformance/extendsTag9.ts
 conformance/extendsTagEmit.ts
@@ -10423,6 +10431,9 @@ conformance/missingAndExcessProperties.ts
 conformance/missingDecoratorType.ts target=es2015
 conformance/mixedPropertyElementAccessAssignmentDeclaration.ts
 conformance/mixinAbstractClasses.2.ts
+conformance/mixinAbstractClasses.ts
+conformance/mixinAccessModifiers.ts
+conformance/mixinAccessors5.ts
 conformance/mixinClassesAnnotated.ts
 conformance/mixinClassesAnonymous.ts
 conformance/mixinClassesMembers.ts

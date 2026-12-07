@@ -3422,5 +3422,20 @@ TEST(Checker, ChecksAmbientEnumInitializersAndAsyncSuggestions) {
             }));
 }
 
+TEST(Checker, SerializesClassExtendsExpressions) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class B { x = 1; }\n"
+                               "interface I { y: number }\n"
+                               "function make<T>(t: T) { return B; }\n"
+                               "export class C extends make<number>(1) implements I { y = 2; }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
