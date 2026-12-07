@@ -16,6 +16,7 @@
 #include "checker/emitresolver.hpp"
 #include "core/options.gen.hpp"
 #include "declarations/diagnostics.hpp"
+#include "nodebuilder/types.hpp"
 
 namespace tspp::declarations {
 
@@ -23,7 +24,8 @@ namespace tspp::declarations {
 std::vector<ast::DiagnosticPtr> getDeclarationDiagnostics(checker::EmitResolver& resolver,
                                                           const core::CompilerOptions& options, ast::SourceFile* file);
 
-class DeclarationTransformer {
+// The transformer is also its node builder's symbol tracker (Go SymbolTrackerImpl), whose state it shares.
+class DeclarationTransformer : public nodebuilder::SymbolTracker {
  public:
   DeclarationTransformer(checker::EmitResolver& resolver, const core::CompilerOptions& options);
 
@@ -39,6 +41,25 @@ class DeclarationTransformer {
   };
 
   // tracker.go
+ public:
+  void popErrorFallbackNode() override;
+  void pushErrorFallbackNode(ast::Node* node) override;
+  void reportCyclicStructureError() override;
+  void reportInaccessibleThisError() override;
+  void reportInaccessibleUniqueSymbolError() override;
+  void reportInferenceFallback(ast::Node* node) override;
+  void reportLikelyUnsafeImportRequiredError(std::string_view specifier, std::string_view symbolName) override;
+  void reportNonSerializableProperty(std::string_view propertyName) override;
+  void reportNonlocalAugmentation(ast::SourceFile* containingFile, ast::Symbol* parentSymbol,
+                                  ast::Symbol* augmentingSymbol) override;
+  void reportPrivateInBaseOfClassExpression(std::string_view propertyName) override;
+  void reportTruncationError() override;
+  bool trackSymbol(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning) override;
+
+ private:
+  ast::Node* errorFallbackNode();
+  ast::Node* errorLocation();
+  std::string errorDeclarationNameWithFallback();
   bool handleSymbolAccessibilityError(const printer::SymbolAccessibilityResult& symbolAccessibilityResult);
   void addDiagnostic(ast::DiagnosticPtr diagnostic) { diagnostics_.push_back(std::move(diagnostic)); }
 

@@ -121,6 +121,148 @@ DeclarationTransformer::DeclarationTransformer(checker::EmitResolver& resolver, 
 
 // tracker.go
 
+void DeclarationTransformer::popErrorFallbackNode() { fallbackStack_.pop_back(); }
+
+void DeclarationTransformer::pushErrorFallbackNode(ast::Node* node) { fallbackStack_.push_back(node); }
+
+void DeclarationTransformer::reportCyclicStructureError() {
+  if (ast::Node* location = errorLocation(); location != nullptr) {
+    addDiagnostic(checker::newDiagnosticForNode(
+        location,
+        diagnostics::
+            The_inferred_type_of_0_references_a_type_with_a_cyclic_structure_which_cannot_be_trivially_serialized_A_type_annotation_is_necessary,
+        {errorDeclarationNameWithFallback()}));
+  }
+}
+
+void DeclarationTransformer::reportInaccessibleThisError() {
+  if (ast::Node* location = errorLocation(); location != nullptr) {
+    addDiagnostic(checker::newDiagnosticForNode(
+        location, diagnostics::The_inferred_type_of_0_references_an_inaccessible_1_type_A_type_annotation_is_necessary,
+        {errorDeclarationNameWithFallback(), "this"}));
+  }
+}
+
+void DeclarationTransformer::reportInaccessibleUniqueSymbolError() {
+  if (ast::Node* location = errorLocation(); location != nullptr) {
+    addDiagnostic(checker::newDiagnosticForNode(
+        location, diagnostics::The_inferred_type_of_0_references_an_inaccessible_1_type_A_type_annotation_is_necessary,
+        {errorDeclarationNameWithFallback(), "unique symbol"}));
+  }
+}
+
+// Go reports isolatedDeclarations errors here; tspp records isolatedDeclarations unported before transforming.
+void DeclarationTransformer::reportInferenceFallback(ast::Node* /*node*/) {}
+
+void DeclarationTransformer::reportLikelyUnsafeImportRequiredError(std::string_view specifier,
+                                                                   std::string_view symbolName) {
+  if (ast::Node* location = errorLocation(); location != nullptr) {
+    if (!symbolName.empty()) {
+      addDiagnostic(checker::newDiagnosticForNode(
+          location,
+          diagnostics::
+              The_inferred_type_of_0_cannot_be_named_without_a_reference_to_2_from_1_This_is_likely_not_portable_A_type_annotation_is_necessary,
+          {errorDeclarationNameWithFallback(), std::string(specifier), std::string(symbolName)}));
+    } else {
+      addDiagnostic(checker::newDiagnosticForNode(
+          location,
+          diagnostics::
+              The_inferred_type_of_0_cannot_be_named_without_a_reference_to_1_This_is_likely_not_portable_A_type_annotation_is_necessary,
+          {errorDeclarationNameWithFallback(), std::string(specifier)}));
+    }
+  }
+}
+
+void DeclarationTransformer::reportNonSerializableProperty(std::string_view propertyName) {
+  if (ast::Node* location = errorLocation(); location != nullptr) {
+    addDiagnostic(checker::newDiagnosticForNode(
+        location, diagnostics::The_type_of_this_node_cannot_be_serialized_because_its_property_0_cannot_be_serialized,
+        {std::string(propertyName)}));
+  }
+}
+
+void DeclarationTransformer::reportNonlocalAugmentation(ast::SourceFile* containingFile, ast::Symbol* parentSymbol,
+                                                        ast::Symbol* augmentingSymbol) {
+  ast::Node* primaryDeclaration = nullptr;
+  for (ast::Node* d : parentSymbol->declarations()) {
+    if (ast::getSourceFileOfNode(d) == containingFile) {
+      primaryDeclaration = d;
+      break;
+    }
+  }
+  if (primaryDeclaration == nullptr) {
+    return;
+  }
+  for (ast::Node* augmentation : augmentingSymbol->declarations()) {
+    if (ast::getSourceFileOfNode(augmentation) == containingFile) {
+      continue;
+    }
+    ast::DiagnosticPtr diag = checker::newDiagnosticForNode(
+        augmentation, diagnostics::Declaration_augments_declaration_in_another_file_This_cannot_be_serialized, {});
+    diag->addRelatedInfo(checker::newDiagnosticForNode(
+        primaryDeclaration,
+        diagnostics::
+            This_is_the_declaration_being_augmented_Consider_moving_the_augmenting_declaration_into_the_same_file,
+        {}));
+    addDiagnostic(std::move(diag));
+  }
+}
+
+void DeclarationTransformer::reportPrivateInBaseOfClassExpression(std::string_view propertyName) {
+  if (ast::Node* location = errorLocation(); location != nullptr) {
+    ast::DiagnosticPtr diag = checker::newDiagnosticForNode(
+        location, diagnostics::Property_0_of_exported_anonymous_class_type_may_not_be_private_or_protected,
+        {std::string(propertyName)});
+    if (ast::isVariableDeclaration(location->parent)) {
+      diag->addRelatedInfo(checker::newDiagnosticForNode(location, diagnostics::Add_a_type_annotation_to_the_variable_0,
+                                                         {errorDeclarationNameWithFallback()}));
+    }
+    addDiagnostic(std::move(diag));
+  }
+}
+
+void DeclarationTransformer::reportTruncationError() {
+  if (ast::Node* location = errorLocation(); location != nullptr) {
+    addDiagnostic(checker::newDiagnosticForNode(
+        location,
+        diagnostics::
+            The_inferred_type_of_this_node_exceeds_the_maximum_length_the_compiler_will_serialize_An_explicit_type_annotation_is_needed,
+        {}));
+  }
+}
+
+ast::Node* DeclarationTransformer::errorFallbackNode() {
+  return fallbackStack_.empty() ? nullptr : fallbackStack_.back();
+}
+
+ast::Node* DeclarationTransformer::errorLocation() {
+  return errorNameNode_ != nullptr ? errorNameNode_ : errorFallbackNode();
+}
+
+std::string DeclarationTransformer::errorDeclarationNameWithFallback() {
+  if (errorNameNode_ != nullptr) {
+    return scanner::declarationNameToString(errorNameNode_);
+  }
+  if (ast::Node* fallback = errorFallbackNode(); fallback != nullptr) {
+    if (ast::Node* name = ast::getNameOfDeclaration(fallback); name != nullptr) {
+      return scanner::declarationNameToString(name);
+    }
+    if (ast::isExportAssignment(fallback)) {
+      return fallback->asExportAssignment()->isExportEquals ? "export=" : "default";
+    }
+  }
+  return "(Missing)";  // the fallback declarationNameToString uses for a zero-width (nameless) node
+}
+
+bool DeclarationTransformer::trackSymbol(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
+                                         ast::SymbolFlags meaning) {
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeParameter)) {
+    return false;
+  }
+  return handleSymbolAccessibilityError(
+      resolver_->isSymbolAccessible(symbol, enclosingDeclaration, meaning, true /*shouldComputeAliasToMarkVisible*/));
+}
+
 bool DeclarationTransformer::handleSymbolAccessibilityError(
     const printer::SymbolAccessibilityResult& symbolAccessibilityResult) {
   if (symbolAccessibilityResult.accessibility == printer::SymbolAccessibility::Accessible) {

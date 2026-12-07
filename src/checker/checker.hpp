@@ -508,6 +508,8 @@ ast::Node* getContainingFunctionOrClassStaticBlock(ast::Node* node);
 bool isTypeUsableAsPropertyName(const Type* t);
 std::string getPropertyNameFromType(Type* t);
 bool isLateBoundName(std::string_view name);
+bool hasNonGlobalAugmentationExternalModuleSymbol(ast::Node* declaration);
+ast::SymbolFlags getQualifiedLeftMeaning(ast::SymbolFlags rightMeaning);
 void setValueSymbolNameType(core::Arena& arena, ValueSymbolLinks* links, Type* t);
 bool isNonNullAccess(ast::Node* node);
 bool isDeleteTarget(ast::Node* node);
@@ -728,6 +730,8 @@ class Checker {
   friend struct TypePrinter;
   friend class TypeNodeWriter;
   friend class EmitResolver;
+  friend class NodeBuilderImpl;
+  friend class NodeBuilder;
   friend struct DeferredTypeMapper;
   friend struct InferenceTypeMapper;
   friend struct TupleNormalizer;

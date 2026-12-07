@@ -15,8 +15,6 @@
 
 namespace tspp::checker {
 
-namespace {
-
 bool hasNonGlobalAugmentationExternalModuleSymbol(ast::Node* declaration) {
   return ast::isModuleWithStringLiteralName(declaration) ||
          (declaration->kind == ast::Kind::SourceFile && ast::isExternalOrCommonJSModule(declaration->asSourceFile()));
@@ -29,6 +27,8 @@ ast::SymbolFlags getQualifiedLeftMeaning(ast::SymbolFlags rightMeaning) {
   }
   return ast::SymbolFlags::Namespace;
 }
+
+namespace {
 
 bool hasExternalModuleSymbol(ast::Node* declaration) {
   return ast::isAmbientModule(declaration) ||
