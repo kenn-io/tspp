@@ -748,15 +748,22 @@ bool DeclarationTransformer::visitDeclarationSubtree(ast::Node* input) {
       }
       visitEachChild(input);
       break;
+    // Go transformJSDoc*: JSDoc types are rewritten to the TypeScript types they stand for, visiting the same parts.
     case ast::Kind::JSDocTypeExpression:
-    case ast::Kind::JSDocTypeLiteral:
-    case ast::Kind::JSDocPropertyTag:
-    case ast::Kind::JSDocAllType:
     case ast::Kind::JSDocNullableType:
     case ast::Kind::JSDocNonNullableType:
     case ast::Kind::JSDocOptionalType:
     case ast::Kind::JSDocVariadicType:
-      resolver_->recordNotPorted("declarations:jsdocTypes");
+      visit(input->type());
+      break;
+    case ast::Kind::JSDocTypeLiteral:
+      visitNodes(input->asJSDocTypeLiteral()->jsDocPropertyTags);
+      break;
+    case ast::Kind::JSDocPropertyTag:
+      visit(input->asJSDocParameterOrPropertyTag()->tagName);
+      visit(input->asJSDocParameterOrPropertyTag()->typeExpression);
+      break;
+    case ast::Kind::JSDocAllType:
       break;
     default:
       visitEachChild(input);

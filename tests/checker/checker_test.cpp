@@ -3452,5 +3452,20 @@ TEST(Checker, DeclaresExportedClassExpressions) {
             }));
 }
 
+TEST(Checker, VisitsJSDocTypesInDeclarationEmit) {
+  TestConfiguration cfg = {{"strict", "true"},  {"target", "es2022"},    {"allowJs", "true"},
+                           {"checkJs", "true"}, {"declaration", "true"}, {"outDir", "/out"}};
+  auto result = compileFiles(
+      {{"/.src/a.js",
+        "/** @param {?number} a @param {*} b @param {...string} c @param {{ x: number, y?: string }} d */\n"
+        "export function f(a, b, d, ...c) { return a; }\n"}},
+      {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

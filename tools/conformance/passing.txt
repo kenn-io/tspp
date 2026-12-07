@@ -4168,6 +4168,7 @@ compiler/jsdocTypedefMissingType.ts
 compiler/jsdocTypedefNoCrash.ts
 compiler/jsdocTypedefNoCrash2.ts
 compiler/jsdocTypedef_propertyWithNoType.ts
+compiler/jsdocTypesWithPrefixesAndUnionTypes1.ts
 compiler/jsdocUnexpectedCharacter.ts
 compiler/json.stringify.ts
 compiler/jsonFileImportChecksCallCorrectlyTwice.ts
@@ -10051,6 +10052,7 @@ conformance/jsContainerMergeJsContainer.ts
 conformance/jsContainerMergeTsDeclaration.ts
 conformance/jsContainerMergeTsDeclaration2.ts
 conformance/jsContainerMergeTsDeclaration3.ts
+conformance/jsDeclarationsClassAccessor.ts
 conformance/jsDeclarationsClassExtendsVisibility.ts target=es2015
 conformance/jsDeclarationsClassImplementsGenericsSerialization.ts target=es2015
 conformance/jsDeclarationsClassLeadingOptional.ts target=es2015
@@ -10094,13 +10096,17 @@ conformance/jsDeclarationsFunctionPrototypeStatic.ts target=es2015
 conformance/jsDeclarationsFunctionWithDefaultAssignedMember.ts
 conformance/jsDeclarationsFunctionsCjs.ts
 conformance/jsDeclarationsGetterSetter.ts
+conformance/jsDeclarationsImportAliasExposedWithinNamespace.ts
+conformance/jsDeclarationsImportAliasExposedWithinNamespaceCjs.ts
 conformance/jsDeclarationsImportNamespacedType.ts
 conformance/jsDeclarationsInterfaces.ts target=es2015
 conformance/jsDeclarationsJSDocRedirectedLookups.ts
 conformance/jsDeclarationsJson.ts target=es2015
 conformance/jsDeclarationsMissingGenerics.ts target=es2015
+conformance/jsDeclarationsMissingTypeParameters.ts target=es2015
 conformance/jsDeclarationsModuleReferenceHasEmit.ts target=es2015
 conformance/jsDeclarationsMultipleExportFromMerge.ts target=es2015
+conformance/jsDeclarationsNestedParams.ts
 conformance/jsDeclarationsNonIdentifierInferredNames.ts
 conformance/jsDeclarationsOptionalTypeLiteralProps1.ts
 conformance/jsDeclarationsOptionalTypeLiteralProps2.ts
@@ -10112,6 +10118,8 @@ conformance/jsDeclarationsReexportAliases.ts target=es2015
 conformance/jsDeclarationsReexportAliasesEsModuleInterop.ts target=es2015
 conformance/jsDeclarationsReferenceToClassInstanceCrossFile.ts
 conformance/jsDeclarationsRestArgsWithThisTypeInJSDocFunction.ts target=es2015
+conformance/jsDeclarationsReusesExistingNodesMappingJSDocTypes.ts
+conformance/jsDeclarationsReusesExistingTypeAnnotations.ts
 conformance/jsDeclarationsSubclassWithExplicitNoArgumentConstructor.ts
 conformance/jsDeclarationsThisTypes.ts
 conformance/jsDeclarationsTypeAliases.ts
@@ -12241,6 +12249,7 @@ conformance/restParametersOfNonArrayTypes.ts
 conformance/restParametersOfNonArrayTypes2.ts
 conformance/restParametersWithArrayTypeAnnotations.ts
 conformance/restPropertyWithBindingPattern.ts target=es2015
+conformance/restTupleElements1.ts
 conformance/restTuplesFromContextualTypes.ts
 conformance/returnStatementNoAsiAfterTransform.ts target=esnext
 conformance/returnStatements.ts
