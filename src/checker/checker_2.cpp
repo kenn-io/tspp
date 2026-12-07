@@ -7328,6 +7328,9 @@ Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diag
   if (isTypeAny(t)) {
     return t;
   }
+  // Go dereferences a nil type here and panics, for example for the missing return type of a sync iterator awaited
+  // by `for await`.
+  TSPP_ASSERT(t != nullptr, "getAwaitedTypeNoAliasEx of a missing type");
   // If this is already an `Awaited<T>`, just return it. This avoids `Awaited<Awaited<T>>` in higher-order
   if (isAwaitedTypeInstantiation(t)) {
     return t;
