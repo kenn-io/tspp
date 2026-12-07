@@ -2660,14 +2660,45 @@ Type* Checker::getSimplifiedType(Type* t, bool /*writing*/) {
   return t;
 }
 
-Type* Checker::getNormalizedUnionOrIntersectionType(Type* t, bool /*writing*/) {
+Type* Checker::getNormalizedUnionOrIntersectionType(Type* t, bool writing) {
   if (Type* reduced = getReducedType(t); reduced != t) {
     return reduced;
   }
-  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-    recordNotPorted("shouldNormalizeIntersection");
+  if (core::hasFlag(t->flags, TypeFlags::Intersection) && shouldNormalizeIntersection(t)) {
+    // Normalization handles cases like
+    // Partial<T>[K] & ({} | null) ==>
+    // Partial<T>[K] & {} | Partial<T>[K} & null ==>
+    // (T[K] | undefined) & {} | (T[K] | undefined) & null ==>
+    // T[K] & {} | undefined & {} | T[K] & null | undefined & null ==>
+    // T[K] & {} | T[K] & null
+    std::span<Type* const> types = t->types();
+    std::vector<Type*> normalizedTypes;
+    normalizedTypes.reserve(types.size());
+    bool changed = false;
+    for (Type* u : types) {
+      Type* n = getNormalizedType(u, writing);
+      changed = changed || n != u;
+      normalizedTypes.push_back(n);
+    }
+    if (changed) {
+      return getIntersectionType(normalizedTypes);
+    }
   }
   return t;
+}
+
+bool Checker::shouldNormalizeIntersection(Type* t) {
+  bool hasInstantiable = false;
+  bool hasNullableOrEmpty = false;
+  for (Type* m : t->types()) {
+    hasInstantiable = hasInstantiable || core::hasFlag(m->flags, TypeFlags::Instantiable);
+    hasNullableOrEmpty =
+        hasNullableOrEmpty || core::hasFlag(m->flags, TypeFlags::Nullable) || isEmptyAnonymousObjectType(m);
+    if (hasInstantiable && hasNullableOrEmpty) {
+      return true;
+    }
+  }
+  return false;
 }
 
 Type* Checker::getNormalizedTupleType(Type* t, bool writing) {

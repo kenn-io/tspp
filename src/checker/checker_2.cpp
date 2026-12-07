@@ -3726,9 +3726,20 @@ Type* Checker::getSpreadType(Type* left, Type* right, ast::Symbol* symbol, Objec
     if (isEmptyObjectType(left)) {
       return right;
     }
-    // Intersections are not ported.
-    recordNotPorted("getSpreadType:generic");
-    return errorType_;
+    // When the left type is an intersection, we may need to merge the last constituent of the
+    // intersection with the right type. For example when the left type is 'T & { a: string }'
+    // and the right type is '{ b: string }' we produce 'T & { a: string, b: string }'.
+    if (core::hasFlag(left->flags, TypeFlags::Intersection)) {
+      std::span<Type* const> types = left->types();
+      Type* lastLeft = types.back();
+      if (isNonGenericObjectType(lastLeft) && isNonGenericObjectType(right)) {
+        std::vector<Type*> newTypes(types.begin(), types.end());
+        newTypes.back() = getSpreadType(lastLeft, right, symbol, objectFlags, readonly);
+        return getIntersectionType(newTypes);
+      }
+    }
+    std::array<Type*, 2> pair = {left, right};
+    return getIntersectionType(pair);
   }
   ast::SymbolTable* members = ast::newSymbolTable(arena_);
   ankerl::unordered_dense::set<std::string_view> skippedPrivateMembers;
@@ -3806,6 +3817,10 @@ bool Checker::isValidSpreadType(Type* t) {
                                      TypeFlags::InstantiableNonPrimitive) ||
          (core::hasFlag(s->flags, TypeFlags::UnionOrIntersection) &&
           std::ranges::all_of(s->types(), [this](Type* m) { return isValidSpreadType(m); }));
+}
+
+bool Checker::isNonGenericObjectType(Type* t) {
+  return core::hasFlag(t->flags, TypeFlags::Object) && !isGenericMappedType(t);
 }
 
 Type* Checker::tryMergeUnionOfObjectTypeAndEmptyObject(Type* t, bool readonly) {

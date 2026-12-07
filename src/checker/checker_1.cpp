@@ -740,8 +740,27 @@ bool Checker::checkAndReportErrorForMissingPrefix(ast::Node* errorLocation, std:
   for (ast::Node* location = container; location != nullptr && location->parent != nullptr;
        location = location->parent) {
     if (ast::isClassLike(location->parent)) {
-      recordNotPorted("getPropertyOfType");
-      return false;
+      ast::Symbol* classSymbol = getSymbolOfDeclaration(location->parent);
+      if (classSymbol == nullptr) {
+        break;
+      }
+      // Check to see if a static member exists.
+      Type* constructorType = getTypeOfSymbol(classSymbol);
+      if (getPropertyOfType(constructorType, name) != nullptr) {
+        error(errorLocation, diagnostics::Cannot_find_name_0_Did_you_mean_the_static_member_1_0,
+              {std::string(name), symbolToString(classSymbol)});
+        return true;
+      }
+      // No static member is present.
+      // Check if we're in an instance method and look for a relevant instance member.
+      if (location == container && !ast::isStatic(location)) {
+        Type* instanceType = getDeclaredTypeOfSymbol(classSymbol)->asInterfaceType()->thisType;
+        if (getPropertyOfType(instanceType, name) != nullptr) {
+          error(errorLocation, diagnostics::Cannot_find_name_0_Did_you_mean_the_instance_member_this_0,
+                {std::string(name)});
+          return true;
+        }
+      }
     }
   }
   return false;

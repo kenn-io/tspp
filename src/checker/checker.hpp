@@ -1021,6 +1021,7 @@ class Checker {
   Type* getSpreadType(Type* left, Type* right, ast::Symbol* symbol, ObjectFlags objectFlags, bool readonly);
   IndexInfo* getIndexInfoWithReadonly(IndexInfo* info, bool readonly);
   bool isValidSpreadType(Type* t);
+  bool isNonGenericObjectType(Type* t);
   Type* tryMergeUnionOfObjectTypeAndEmptyObject(Type* t, bool readonly);
   bool isSpreadableProperty(ast::Symbol* prop);
   ast::Symbol* getSpreadSymbol(ast::Symbol* prop, bool readonly);
@@ -1574,6 +1575,7 @@ class Checker {
   Type* getSimplifiedType(Type* t, bool writing);
   Type* getNormalizedTupleType(Type* t, bool writing);
   Type* getNormalizedUnionOrIntersectionType(Type* t, bool writing);
+  bool shouldNormalizeIntersection(Type* t);
   Type* getSingleBaseForNonAugmentingSubtype(Type* t);
   bool isUnknownLikeUnionType(Type* t);
   bool isEmptyObjectType(Type* t);

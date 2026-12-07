@@ -82,6 +82,7 @@ class Relater {
   Ternary structuredTypeRelatedTo(Type* source, Type* target, bool reportErrors, IntersectionState intersectionState);
   Ternary structuredTypeRelatedToWorker(Type* source, Type* target, bool reportErrors,
                                         IntersectionState intersectionState);
+  bool isSourceIntersectionNeedingExtraCheck(Type* source, Type* target);
   std::pair<Ternary, bool> relateVariances(std::span<Type* const> sourceTypeArguments,
                                            std::span<Type* const> targetTypeArguments,
                                            std::span<VarianceFlags const> variances, bool reportErrors,
@@ -2040,7 +2041,7 @@ Type* Checker::getTypeOfPropertyInType(Type* t, std::string_view name) {
   t = getApparentType(t);
   ast::Symbol* prop = nullptr;
   if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
-    recordNotPorted("getPropertyOfUnionOrIntersectionType");
+    prop = getPropertyOfUnionOrIntersectionType(t, name, false);
   } else {
     prop = getPropertyOfObjectType(t, name);
   }
@@ -2386,10 +2387,30 @@ Ternary Relater::unionOrIntersectionRelatedTo(Type* source, Type* target, bool r
     return typeRelatedToEachType(source, target, reportErrors, IntersectionState::Target);
   }
   if (relation_ == &c_->comparableRelation_ && core::hasFlag(target->flags, TypeFlags::Primitive)) {
-    for (Type* t : source->types()) {
+    std::span<Type* const> types = source->types();
+    std::vector<Type*> constraints;
+    constraints.reserve(types.size());
+    bool changed = false;
+    for (Type* t : types) {
+      Type* m = t;
       if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
-        c_->recordNotPorted("unionOrIntersectionRelatedTo.comparableIntersection");
-        break;
+        Type* constraint = c_->getBaseConstraintOfType(t);
+        m = constraint != nullptr ? constraint : c_->unknownType_;
+      }
+      changed = changed || m != t;
+      constraints.push_back(m);
+    }
+    if (changed) {
+      source = c_->getIntersectionType(constraints);
+      if (core::hasFlag(source->flags, TypeFlags::Never)) {
+        return Ternary::False;
+      }
+      if (!core::hasFlag(source->flags, TypeFlags::Intersection)) {
+        Ternary result = isRelatedTo(source, target, RecursionFlags::Source, false /*reportErrors*/);
+        if (result != Ternary::False) {
+          return result;
+        }
+        return isRelatedTo(target, source, RecursionFlags::Source, false /*reportErrors*/);
       }
     }
   }
@@ -2699,13 +2720,22 @@ Ternary Relater::structuredTypeRelatedTo(Type* source, Type* target, bool report
                                nullptr /*headMessage*/, intersectionState);
       }
     }
+    // When the target is an intersection we need an extra property check that eliminates
+    // intersections with conflicting properties.
     if (result != Ternary::False && !core::hasFlag(intersectionState, IntersectionState::Target) &&
-        core::hasFlag(target->flags, TypeFlags::Intersection) &&
+        core::hasFlag(target->flags, TypeFlags::Intersection) && !c_->isGenericObjectType(target) &&
         core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection)) {
-      c_->recordNotPorted("structuredTypeRelatedTo.targetIntersection");
-    } else if (result != Ternary::False && core::hasFlag(source->flags, TypeFlags::Intersection) &&
-               core::hasFlag(target->flags, TypeFlags::Object)) {
-      c_->recordNotPorted("structuredTypeRelatedTo.sourceIntersection");
+      result &= propertiesRelatedTo(source, target, reportErrors, false /*optionalsOnly*/, IntersectionState::None);
+      if (result != Ternary::False && isObjectLiteralType(source) &&
+          core::hasFlag(source->objectFlags, ObjectFlags::FreshLiteral)) {
+        result &= indexSignaturesRelatedTo(source, target, false /*sourceIsPrimitive*/, reportErrors,
+                                           IntersectionState::None);
+      }
+    } else if (result != Ternary::False && c_->isNonGenericObjectType(target) && !c_->isArrayOrTupleType(target) &&
+               isSourceIntersectionNeedingExtraCheck(source, target)) {
+      // When the source is an intersection we need an extra check of any optional properties in the target to
+      // detect possible mismatched property types.
+      result &= propertiesRelatedTo(source, target, reportErrors, true /*optionalsOnly*/, intersectionState);
     }
   }
   if (result != Ternary::False) {
@@ -2915,10 +2945,6 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
     // relates to X. Thus, we include intersection types on the source side here.
     if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection) &&
         core::hasFlag(target->flags, TypeFlags::Object)) {
-      if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
-        c_->recordNotPorted("structuredTypeRelatedTo.intersectionSource");
-        return Ternary::False;
-      }
       // Report structural errors only if we haven't reported any errors yet
       bool reportStructuralErrors = reportErrors && errorChain_ == saveErrorState.errorChain && !sourceIsPrimitive;
       result = propertiesRelatedTo(source, target, reportStructuralErrors, false /*optionalsOnly*/, intersectionState);
@@ -2959,6 +2985,14 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
     }
   }
   return Ternary::False;
+}
+
+bool Relater::isSourceIntersectionNeedingExtraCheck(Type* source, Type* target) {
+  return core::hasFlag(source->flags, TypeFlags::Intersection) &&
+         core::hasFlag(c_->getApparentType(source)->flags, TypeFlags::StructuredType) &&
+         !std::ranges::any_of(source->types(), [target](Type* t) {
+           return t == target || core::hasFlag(t->objectFlags, ObjectFlags::NonInferrableType);
+         });
 }
 
 std::pair<Ternary, bool> Relater::relateVariances(std::span<Type* const> sourceTypeArguments,
@@ -3600,11 +3634,9 @@ Ternary Relater::membersRelatedToIndexInfo(Type* source, IndexInfo* targetInfo, 
                                            IntersectionState intersectionState) {
   Ternary result = Ternary::True;
   Type* keyType = targetInfo->keyType;
-  if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
-    c_->recordNotPorted("getPropertiesOfUnionOrIntersectionType");
-    return Ternary::False;
-  }
-  auto props = c_->getPropertiesOfObjectType(source);
+  std::span<ast::Symbol* const> props = core::hasFlag(source->flags, TypeFlags::Intersection)
+                                            ? c_->getPropertiesOfUnionOrIntersectionType(source)
+                                            : c_->getPropertiesOfObjectType(source);
   for (ast::Symbol* prop : props) {
     if (isIgnoredJsxProperty(source, prop)) {
       continue;
