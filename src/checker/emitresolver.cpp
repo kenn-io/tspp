@@ -245,12 +245,6 @@ bool Checker::typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosing
         }
         return n->forEachChild(visit);
       }
-      case ast::Kind::TypeReference:
-        if (!entityNameVisibleSilently(n->asTypeReferenceNode()->typeName, enclosingDeclaration)) {
-          silent = false;
-          return true;
-        }
-        return n->forEachChild(visit);
       case ast::Kind::ImportType:
       case ast::Kind::ThisType:
         silent = false;
