@@ -4389,11 +4389,40 @@ Type* Checker::getTypeOfPrototypeProperty(ast::Symbol* prototype) {
   return classType;
 }
 
+// Whether the variable an object literal initializes is assigned through an element access with a computed key in
+// the same container.
+bool Checker::hasComputedElementAccessAssignment(ast::Node* objectLiteral) {
+  ast::Node* declaration = objectLiteral->parent;
+  if (!ast::isVariableDeclaration(declaration) || !ast::isIdentifier(declaration->name())) {
+    return false;
+  }
+  std::string_view name = declaration->name()->text();
+  ast::Node* container = ast::getEnclosingBlockScopeContainer(declaration);
+  bool found = false;
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
+    if (ast::isBinaryExpression(n) && n->asBinaryExpression()->operatorToken->kind == ast::Kind::EqualsToken) {
+      ast::Node* left = n->asBinaryExpression()->left;
+      if (ast::isElementAccessExpression(left) && ast::isIdentifier(left->expression()) &&
+          left->expression()->text() == name &&
+          !ast::isStringOrNumericLiteralLike(left->asElementAccessExpression()->argumentExpression)) {
+        found = true;
+        return true;
+      }
+    }
+    return n->forEachChild(visit);
+  };
+  if (container != nullptr) {
+    container->forEachChild(visit);
+  }
+  return found;
+}
+
 Type* Checker::getWidenedTypeForAssignmentDeclaration(ast::Symbol* symbol) {
-  // Expando members of a JavaScript object literal interact with element accesses on the literal in ways tspp does
-  // not reproduce yet (each implicit any is reported once, whichever assignment is typed first).
+  // An expando member of a JavaScript object literal that is also assigned through computed element accesses
+  // reports implicit anys in an order tspp does not reproduce yet (jsElementAccessAssignmentChainCheckOrder).
   if (ast::Symbol* parent = symbol->parent(); parent != nullptr && parent->valueDeclaration() != nullptr &&
-                                              ast::isObjectLiteralExpression(parent->valueDeclaration())) {
+                                              ast::isObjectLiteralExpression(parent->valueDeclaration()) &&
+                                              hasComputedElementAccessAssignment(parent->valueDeclaration())) {
     recordNotPorted("getWidenedTypeForAssignmentDeclaration:objectLiteralExpando");
     return errorType_;
   }

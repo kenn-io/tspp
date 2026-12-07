@@ -198,8 +198,8 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
 
   // A file containing an unported construct records it so the conformance runner never treats it as passing.
   TestConfiguration jsCfg = {{"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
-  auto unported = compileFiles({{"/.src/v.js", "const o = {};\no.x = 1;\no.x;\n"}}, {}, &jsCfg, nullptr,
-                               tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  auto unported = compileFiles({{"/.src/v.js", "let k = \"a\";\nconst o = {};\no[k] = 1;\no.x = 1;\no.x;\n"}}, {},
+                               &jsCfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
   EXPECT_FALSE(unported->unported.empty());
 }
@@ -3057,6 +3057,24 @@ TEST(Checker, CollectsDeclarationDiagnosticsOfExpandoMembers) {
   EXPECT_EQ(formatDiagnosticsWithChains(*result),
             (std::vector<std::string>{
                 "/.src/c.ts:4033:Property 'v' of exported interface has or is using private name 'hidden'.",
+            }));
+}
+
+TEST(Checker, TypesExpandoMembersOfJavaScriptObjectLiterals) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "const o = {};\n"
+                               "o.x = 1;\n"
+                               "o.y = \"s\";\n"
+                               "/** @type {string} */\n"
+                               "const s = o.x;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:2322:Type 'number' is not assignable to type 'string'.",
             }));
 }
 

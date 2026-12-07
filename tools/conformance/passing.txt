@@ -2580,6 +2580,8 @@ compiler/expandoFunctionNestedAssigmentsDeclared.ts
 compiler/expandoFunctionNullishProperty.ts
 compiler/expandoFunctionSymbolProperty.ts
 compiler/expandoFunctionSymbolPropertyJs.ts
+compiler/expandoNoInferredIndex.ts
+compiler/expandoObjectIndexSignatures.ts
 compiler/expandoPropertyEmptyArrayWidening.ts
 compiler/experimentalDecoratorMetadataUnresolvedTypeObjectInEmit.ts
 compiler/explicitAnyAfterSpreadNoImplicitAnyError.ts
@@ -3918,9 +3920,13 @@ compiler/jsDocOverloadNamedDefaultExport.ts
 compiler/jsDocPrivateConstructor.ts
 compiler/jsDocTypedefTagNamespace.ts
 compiler/jsDocTypedefWithThisTag.ts
+compiler/jsElementAccessNoContextualTypeCrash.ts
 compiler/jsEmitIntersectionProperty.ts
+compiler/jsEnumCrossFileExport.ts
 compiler/jsEnumFunctionLocalNoCrash.ts
 compiler/jsEnumTagOnObjectFrozen.ts
+compiler/jsExpandoAssignmentElementAccess.ts
+compiler/jsExpandoObjectDefineProperty.ts
 compiler/jsExpandoUniqueSymbolDeclarationEmit.ts
 compiler/jsExportAssignmentNonMutableLocation.ts
 compiler/jsExportMemberMergedWithModuleAugmentation.ts
@@ -7414,6 +7420,7 @@ conformance/assignmentLHSIsReference.ts
 conformance/assignmentLHSIsValue.ts
 conformance/assignmentToParenthesizedIdentifiers.ts
 conformance/assignmentToVoidZero1.ts
+conformance/assignmentToVoidZero2.ts
 conformance/assignmentTypeNarrowing.ts
 conformance/assignments.ts
 conformance/asyncAliasReturnType_es5.ts target=es2015
@@ -7853,6 +7860,7 @@ conformance/checkJsxIntersectionElementPropsType.tsx
 conformance/checkJsxNamespaceNamesQuestionableForms.tsx
 conformance/checkJsxSubtleSkipContextSensitiveBug.tsx
 conformance/checkJsxUnionSFXContextualTypeInferredCorrectly.tsx
+conformance/checkSpecialPropertyAssignments.ts
 conformance/circular1.ts
 conformance/circular2.ts
 conformance/circular3.ts
@@ -8319,6 +8327,7 @@ conformance/contextualTypeWithUnionTypeCallSignatures.ts
 conformance/contextualTypeWithUnionTypeIndexSignatures.ts
 conformance/contextualTypeWithUnionTypeMembers.ts
 conformance/contextualTypeWithUnionTypeObjectLiteral.ts
+conformance/contextualTypedSpecialAssignment.ts
 conformance/contextuallyTypeAsyncFunctionAwaitOperand.ts
 conformance/contextuallyTypeAsyncFunctionReturnType.ts
 conformance/contextuallyTypeCommaOperator01.ts
@@ -8527,6 +8536,7 @@ conformance/defaultExportsCannotMerge02.ts target=es2015
 conformance/defaultExportsCannotMerge03.ts target=es2015
 conformance/defaultExportsCannotMerge04.ts target=es2015
 conformance/defaultExportsGetExportedCommonjs.ts
+conformance/defaultPropertyAssignedClassWithPrototype.ts
 conformance/defineProperty.ts target=esnext
 conformance/definiteAssignmentAssertions.ts
 conformance/definiteAssignmentAssertionsWithObjectShortHand.ts
@@ -9862,6 +9872,7 @@ conformance/iteratorSpreadInCall6.ts
 conformance/iteratorSpreadInCall7.ts
 conformance/iteratorSpreadInCall8.ts
 conformance/iteratorSpreadInCall9.ts
+conformance/jsContainerMergeJsContainer.ts
 conformance/jsContainerMergeTsDeclaration.ts
 conformance/jsContainerMergeTsDeclaration2.ts
 conformance/jsContainerMergeTsDeclaration3.ts
@@ -9934,6 +9945,7 @@ conformance/jsDeclarationsTypedefDescriptionsPreserved.ts
 conformance/jsDeclarationsTypedefFunction.ts
 conformance/jsDeclarationsTypedefPropertyAndExportAssignment.ts
 conformance/jsDeclarationsUniqueSymbolUsage.ts
+conformance/jsObjectsMarkedAsOpenEnded.ts
 conformance/jsOverrideMap.ts
 conformance/jsdocAccessibilityTags.ts
 conformance/jsdocAccessibilityTagsDeclarations.ts
@@ -10007,6 +10019,8 @@ conformance/jsdocTemplateConstructorFunction2.ts
 conformance/jsdocTemplateTag.ts
 conformance/jsdocTemplateTag2.ts
 conformance/jsdocTemplateTag3.ts
+conformance/jsdocTemplateTag4.ts
+conformance/jsdocTemplateTag5.ts
 conformance/jsdocTemplateTag6.ts
 conformance/jsdocTemplateTag7.ts
 conformance/jsdocTemplateTag8.ts
@@ -10021,6 +10035,7 @@ conformance/jsdocTypeReferenceExports.ts
 conformance/jsdocTypeReferenceToImport.ts
 conformance/jsdocTypeReferenceToImportOfClassExpression.ts
 conformance/jsdocTypeReferenceToImportOfFunctionExpression.ts
+conformance/jsdocTypeReferenceToMergedClass.ts
 conformance/jsdocTypeReferenceToValue.ts
 conformance/jsdocTypeReferenceUseBeforeDef.ts
 conformance/jsdocTypeTag.ts
@@ -11965,6 +11980,7 @@ conformance/protectedStaticClassPropertyAccessibleWithinSubclass.ts
 conformance/protectedStaticClassPropertyAccessibleWithinSubclass2.ts target=es2015
 conformance/protectedStaticNotAccessibleInClodule.ts
 conformance/prototypePropertyAssignmentMergeAcrossFiles.ts
+conformance/prototypePropertyAssignmentMergeAcrossFiles2.ts
 conformance/prototypePropertyAssignmentMergeWithInterfaceMethod.ts
 conformance/prototypePropertyAssignmentMergedTypeReference.ts
 conformance/publicIndexer.ts
@@ -12828,14 +12844,21 @@ conformance/typeFromPropertyAssignment10.ts
 conformance/typeFromPropertyAssignment10_1.ts
 conformance/typeFromPropertyAssignment11.ts
 conformance/typeFromPropertyAssignment12.ts
+conformance/typeFromPropertyAssignment13.ts
 conformance/typeFromPropertyAssignment14.ts
+conformance/typeFromPropertyAssignment15.ts
+conformance/typeFromPropertyAssignment16.ts
 conformance/typeFromPropertyAssignment17.ts
+conformance/typeFromPropertyAssignment18.ts
 conformance/typeFromPropertyAssignment19.ts
 conformance/typeFromPropertyAssignment2.ts
 conformance/typeFromPropertyAssignment20.ts
 conformance/typeFromPropertyAssignment21.ts
 conformance/typeFromPropertyAssignment22.ts
 conformance/typeFromPropertyAssignment23.ts
+conformance/typeFromPropertyAssignment24.ts
+conformance/typeFromPropertyAssignment25.ts
+conformance/typeFromPropertyAssignment26.ts
 conformance/typeFromPropertyAssignment27.ts
 conformance/typeFromPropertyAssignment28.ts
 conformance/typeFromPropertyAssignment3.ts
@@ -12843,19 +12866,23 @@ conformance/typeFromPropertyAssignment30.ts
 conformance/typeFromPropertyAssignment31.ts
 conformance/typeFromPropertyAssignment32.ts
 conformance/typeFromPropertyAssignment33.ts
+conformance/typeFromPropertyAssignment34.ts
 conformance/typeFromPropertyAssignment35.ts
 conformance/typeFromPropertyAssignment36.ts
 conformance/typeFromPropertyAssignment37.ts
 conformance/typeFromPropertyAssignment38.ts
+conformance/typeFromPropertyAssignment39.ts
 conformance/typeFromPropertyAssignment4.ts
 conformance/typeFromPropertyAssignment40.ts
 conformance/typeFromPropertyAssignment5.ts
 conformance/typeFromPropertyAssignment6.ts
+conformance/typeFromPropertyAssignment7.ts
 conformance/typeFromPropertyAssignment8.ts
 conformance/typeFromPropertyAssignment8_1.ts
 conformance/typeFromPropertyAssignment9.ts
 conformance/typeFromPropertyAssignment9_1.ts
 conformance/typeFromPropertyAssignmentOutOfOrder.ts target=es2015
+conformance/typeFromPropertyAssignmentWithExport.ts
 conformance/typeFromPrototypeAssignment.ts
 conformance/typeFromPrototypeAssignment2.ts
 conformance/typeFromPrototypeAssignment3.ts
@@ -13024,6 +13051,7 @@ conformance/typeTagPrototypeAssignment.ts
 conformance/typeValueMerge1.ts
 conformance/typedefCrossModule.ts
 conformance/typedefCrossModule2.ts
+conformance/typedefCrossModule3.ts
 conformance/typedefCrossModule4.ts
 conformance/typedefCrossModule5.ts
 conformance/typedefDuplicateTypeDeclaration.ts

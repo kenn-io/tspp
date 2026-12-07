@@ -1810,6 +1810,7 @@ class Checker {
   Type* getTypeFromTypeOperatorNode(ast::Node* node);
   Type* getESSymbolLikeTypeForNode(ast::Node* node);
   bool isGlobalSymbolConstructor(ast::Node* node);
+  bool hasComputedElementAccessAssignment(ast::Node* objectLiteral);
   Type* getWidenedTypeForAssignmentDeclaration(ast::Symbol* symbol);
   Type* getAssignmentDeclarationInitializerType(ast::Node* node);
   bool hasParentWithTypeAnnotation(ast::Symbol* symbol);
