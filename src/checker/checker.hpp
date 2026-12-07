@@ -364,6 +364,7 @@ ast::Node* getContainingFunctionOrClassStaticBlock(ast::Node* node);
 bool isTypeUsableAsPropertyName(const Type* t);
 std::string getPropertyNameFromType(Type* t);
 bool isLateBoundName(std::string_view name);
+void setValueSymbolNameType(core::Arena& arena, ValueSymbolLinks* links, Type* t);
 bool isCallChain(const ast::Node* node);
 bool isSuperCall(ast::Node* n);
 ast::Node* getEnclosingContainer(ast::Node* node);
@@ -973,6 +974,14 @@ class Checker {
   std::string_view getSuggestedLibForNonExistentProperty(std::string_view missingProperty, Type* containingType);
   ast::Symbol* getSuggestedSymbolForNonexistentProperty(ast::Node* name, Type* containingType);
   Type* checkObjectLiteral(ast::Node* node, CheckMode checkMode);
+  void checkSpreadPropOverrides(Type* t, ast::SymbolTable* props, ast::Node* spread);
+  Type* getSpreadType(Type* left, Type* right, ast::Symbol* symbol, ObjectFlags objectFlags, bool readonly);
+  IndexInfo* getIndexInfoWithReadonly(IndexInfo* info, bool readonly);
+  bool isValidSpreadType(Type* t);
+  Type* tryMergeUnionOfObjectTypeAndEmptyObject(Type* t, bool readonly);
+  bool isSpreadableProperty(ast::Symbol* prop);
+  ast::Symbol* getSpreadSymbol(ast::Symbol* prop, bool readonly);
+  bool isEmptyObjectTypeOrSpreadsIntoEmptyObject(Type* t);
   Type* checkPropertyAssignment(ast::Node* node, CheckMode checkMode);
   Type* checkShorthandPropertyAssignment(ast::Node* node, bool inDestructuringPattern, CheckMode checkMode);
   Type* checkObjectLiteralMethod(ast::Node* node, CheckMode checkMode);
@@ -981,7 +990,9 @@ class Checker {
   Type* createArrayLiteralType(Type* t);
   Type* cloneTypeReference(Type* source);
   Type* getTypeOfPropertyOfContextualType(Type* t, std::string_view name);
-  Type* getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view name);
+  Type* getTypeOfPropertyOfContextualTypeEx(Type* t, std::string_view name, Type* nameType);
+  Type* getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view name, Type* nameType);
+  Type* getLiteralTypeFromPropertyName(ast::Node* name);
   Type* getContextualTypeForElementExpression(Type* t, int32_t index, int32_t length, int32_t firstSpreadIndex,
                                               int32_t lastSpreadIndex);
   std::pair<int32_t, int32_t> getSpreadIndices(ast::Node* node);
@@ -1065,6 +1076,8 @@ class Checker {
   ast::SymbolTable* getResolvedMembersOrExportsOfSymbol(ast::Symbol* symbol,
                                                         MembersOrExportsResolutionKind resolutionKind);
   ast::Symbol* lateBindMember(ast::Symbol* parent, ast::SymbolTable* earlySymbols, ast::SymbolTable* lateSymbols,
+                              ast::Node* decl);
+  void lateBindIndexSignature(ast::Symbol* parent, ast::SymbolTable* earlySymbols, ast::SymbolTable* lateSymbols,
                               ast::Node* decl);
   void addDeclarationToLateBoundSymbol(ast::Symbol* symbol, ast::Node* member, ast::SymbolFlags symbolFlags);
   ast::SymbolTable* combineSymbolTables(ast::SymbolTable* first, ast::SymbolTable* second);
@@ -1313,7 +1326,14 @@ class Checker {
   Type* getTypeWithThisArgument(Type* t, Type* thisArgument, bool needApparentType);
   InterfaceType* resolveDeclaredMembers(Type* t);
   std::span<IndexInfo* const> getIndexInfosOfSymbol(ast::Symbol* symbol);
-  std::span<IndexInfo* const> getIndexInfosOfIndexSymbol(ast::Symbol* indexSymbol);
+  std::span<IndexInfo* const> getIndexInfosOfIndexSymbol(ast::Symbol* indexSymbol,
+                                                         std::span<ast::Symbol* const> siblingSymbols);
+  IndexInfo* getObjectLiteralIndexInfo(bool isReadonly, std::span<ast::Symbol* const> properties, Type* keyType);
+  bool isSymbolWithSymbolName(ast::Symbol* symbol);
+  bool isSymbolWithNumericName(ast::Symbol* symbol);
+  bool isSymbolWithComputedName(ast::Symbol* symbol);
+  bool isNumericName(ast::Node* name);
+  bool isNumericComputedName(ast::Node* name);
   bool isValidIndexKeyType(Type* t);
   ast::Symbol* getIndexSymbol(ast::Symbol* symbol);
   std::span<Signature* const> getSignaturesOfSymbol(ast::Symbol* symbol);
@@ -1454,6 +1474,7 @@ class Checker {
   bool isPatternLiteralPlaceholderType(Type* t);
   bool isPatternLiteralType(Type* t);
   bool isTypeAssignableToKind(Type* source, TypeFlags kind);
+  bool allTypesAssignableToKindEx(Type* source, TypeFlags kind, bool strict);
   bool isTypeAssignableToKindEx(Type* source, TypeFlags kind, bool strict);
   Type* getBaseConstraintOrType(Type* t);
   Type* getBaseConstraintOfType(Type* t);
@@ -1600,10 +1621,12 @@ class Checker {
   bool checkGrammarConstructorTypeAnnotation(ast::Node* node);
   bool checkGrammarAccessor(ast::Node* accessor);
   bool doesAccessorHaveCorrectParameterCount(ast::Node* accessor);
+  bool checkGrammarForInvalidDynamicName(ast::Node* node, const diagnostics::Message& message);
   bool checkGrammarMethod(ast::Node* node);
   bool checkGrammarBreakOrContinueStatement(ast::Node* node);
   bool checkGrammarProperty(ast::Node* node);
   std::optional<std::string> getEffectivePropertyNameForPropertyNameNode(ast::Node* name);
+  std::optional<std::string> tryGetNameFromType(Type* t);
 
   // relater.cpp
   bool isTypeIdenticalTo(Type* source, Type* target);
@@ -1930,6 +1953,7 @@ class Checker {
   core::LinkStore<ast::Node*, EnumMemberLinks> enumMemberLinks_;
   core::LinkStore<ast::Node*, AssertionLinks> assertionLinks_;
   core::LinkStore<ast::Node*, ArrayLiteralLinks> arrayLiteralLinks_;
+  core::LinkStore<ast::Node*, ComputedNameNodeLinks> computedNameLinks_;
   core::LinkStore<ast::SourceFile*, SourceFileLinks> sourceFileLinks_;
   core::LinkStore<ast::Symbol*, VarianceLinks> varianceLinks_;
 

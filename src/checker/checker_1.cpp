@@ -162,6 +162,7 @@ Checker::Checker(CheckerHost& program)
       enumMemberLinks_(arena_),
       assertionLinks_(arena_),
       arrayLiteralLinks_(arena_),
+      computedNameLinks_(arena_),
       sourceFileLinks_(arena_),
       varianceLinks_(arena_) {
   evaluator_ =
@@ -913,7 +914,7 @@ bool Checker::maybeMappedType(ast::Node* node, ast::Symbol* symbol) {
   if (node != nullptr && ast::isTypeLiteralNode(node) && node->members().size() == 1) {
     Type* t = getDeclaredTypeOfSymbol(symbol);
     return core::hasFlag(t->flags, TypeFlags::Union) &&
-           isTypeAssignableToKindEx(t, TypeFlags::StringOrNumberLiteral, true /*strict*/);
+           allTypesAssignableToKindEx(t, TypeFlags::StringOrNumberLiteral, true /*strict*/);
   }
   return false;
 }
@@ -1664,6 +1665,10 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
       case ast::Kind::MethodSignature:
         checkFunctionExpressionOrObjectLiteralMethodDeferred(node);
         break;
+      case ast::Kind::GetAccessor:
+      case ast::Kind::SetAccessor:
+        checkAccessorDeclaration(node);
+        break;
       case ast::Kind::VoidExpression:
         checkExpression(node->expression());
         break;
@@ -2204,7 +2209,9 @@ void Checker::checkFunctionOrMethodDeclaration(ast::Node* node) {
   checkSignatureDeclaration(node);
   ast::FunctionFlags functionFlags = ast::getFunctionFlags(node);
   if (node->name() != nullptr && ast::isComputedPropertyName(node->name())) {
-    recordNotPorted("checkComputedPropertyName");
+    // This check will account for methods in class/interface declarations,
+    // as well as accessors in classes/object literals
+    checkComputedPropertyName(node->name());
   }
   if (hasBindableName(node)) {
     ast::Symbol* symbol = getSymbolOfDeclaration(node);
@@ -2340,6 +2347,8 @@ void Checker::checkFunctionOrConstructorSymbolWorker(ast::Symbol* symbol) {
       if (name != nullptr && subsequentName != nullptr &&
           ((ast::isPrivateIdentifier(name) && ast::isPrivateIdentifier(subsequentName) &&
             name->text() == subsequentName->text()) ||
+           (ast::isComputedPropertyName(name) && ast::isComputedPropertyName(subsequentName) &&
+            isTypeIdenticalTo(checkComputedPropertyName(name), checkComputedPropertyName(subsequentName))) ||
            (ast::isPropertyNameLiteral(name) && ast::isPropertyNameLiteral(subsequentName) &&
             name->text() == subsequentName->text()))) {
         if ((ast::isMethodDeclaration(node) || ast::isMethodSignatureDeclaration(node)) &&

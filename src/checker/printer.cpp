@@ -1593,6 +1593,8 @@ std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* 
             }
           }
         }
+        // tsgo computes a specifier relative to the enclosing file (modulespecifiers.GetModuleSpecifiers).
+        recordNotPorted("getSpecifierForModuleSymbol:moduleSpecifiers");
       }
     }
     return quoteDoubleString(getModuleSpecifierTextNoEnclosing(symbol));

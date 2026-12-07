@@ -157,16 +157,6 @@ void setValueSymbolWriteType(core::Arena& arena, ValueSymbolLinks* links, Type* 
   links->extra->writeType = t;
 }
 
-void setValueSymbolNameType(core::Arena& arena, ValueSymbolLinks* links, Type* t) {
-  if (t == nullptr && links->extra == nullptr) {
-    return;
-  }
-  if (links->extra == nullptr) {
-    links->extra = arena.make<ValueSymbolExtra>();
-  }
-  links->extra->nameType = t;
-}
-
 WideningContext* getWideningChildContext(WideningContext* w, std::string_view propertyName) {
   if (auto it = w->childContexts.find(propertyName); it != w->childContexts.end()) {
     return it->second.get();
@@ -289,6 +279,16 @@ std::string getPropertyNameForPropertyNameNodeLocal(ast::Node* name) {
 }
 
 }  // namespace
+
+void setValueSymbolNameType(core::Arena& arena, ValueSymbolLinks* links, Type* t) {
+  if (t == nullptr && links->extra == nullptr) {
+    return;
+  }
+  if (links->extra == nullptr) {
+    links->extra = arena.make<ValueSymbolExtra>();
+  }
+  links->extra->nameType = t;
+}
 
 std::vector<ast::DiagnosticPtr> Checker::getDiagnostics(ast::SourceFile* sourceFile) {
   return getDiagnosticsImpl(sourceFile, diagnostics_);
@@ -441,7 +441,10 @@ ast::SymbolTable* Checker::getResolvedMembersOrExportsOfSymbol(ast::Symbol* symb
             }
             lateBindMember(symbol, earlySymbols, lateSymbols, member);
           } else if (hasLateBindableIndexSignature(member)) {
-            recordNotPorted("lateBindIndexSignature");
+            if (lateSymbols == nullptr) {
+              lateSymbols = ast::newSymbolTable(arena_);
+            }
+            lateBindIndexSignature(symbol, earlySymbols, lateSymbols, member);
           }
         }
       }
@@ -462,6 +465,31 @@ ast::SymbolTable* Checker::getResolvedMembersOrExportsOfSymbol(ast::Symbol* symb
     links->tables[idx] = combineSymbolTables(earlySymbols, lateSymbols);
   }
   return links->tables[idx];
+}
+
+void Checker::lateBindIndexSignature(ast::Symbol* /*parent*/, ast::SymbolTable* earlySymbols,
+                                     ast::SymbolTable* lateSymbols, ast::Node* decl) {
+  // First, late bind the index symbol itself, if needed
+  ast::Symbol* indexSymbol = lateSymbols->get(ast::internalSymbolNameIndex);
+  if (indexSymbol == nullptr) {
+    ast::Symbol* early = ast::symbolTableGet(earlySymbols, ast::internalSymbolNameIndex);
+    if (early == nullptr) {
+      indexSymbol = newSymbolEx(ast::SymbolFlags::None, ast::internalSymbolNameIndex, ast::CheckFlags::Late);
+    } else {
+      indexSymbol = cloneSymbol(early);
+      indexSymbol->setCheckFlags(indexSymbol->checkFlags() | ast::CheckFlags::Late);
+    }
+    lateSymbols->set(arena_, ast::internalSymbolNameIndex, indexSymbol);
+  }
+  // Then just add the computed name as a late bound declaration
+  // (note: unlike `addDeclarationToLateBoundSymbol` we do not set up a `.lateSymbol` on `decl`'s links,
+  // since that would point at an index symbol and not a single property symbol, like most consumers would expect)
+  if (indexSymbol->declarations().empty() ||
+      !core::hasFlag(decl->declarationData()->symbol->flags(), ast::SymbolFlags::ReplaceableByMethod)) {
+    std::vector<ast::Node*> declarations(indexSymbol->declarations().begin(), indexSymbol->declarations().end());
+    declarations.push_back(decl);
+    indexSymbol->setDeclarations(arena_, declarations);
+  }
 }
 
 ast::Symbol* Checker::lateBindMember(ast::Symbol* parent, ast::SymbolTable* earlySymbols, ast::SymbolTable* lateSymbols,
@@ -5013,13 +5041,28 @@ InterfaceType* Checker::resolveDeclaredMembers(Type* t) {
 std::span<IndexInfo* const> Checker::getIndexInfosOfSymbol(ast::Symbol* symbol) {
   ast::Symbol* indexSymbol = getIndexSymbol(symbol);
   if (indexSymbol != nullptr) {
-    return getIndexInfosOfIndexSymbol(indexSymbol);
+    std::vector<ast::Symbol*> siblingSymbols;
+    if (ast::SymbolTable* members = getMembersOfSymbol(symbol); members != nullptr) {
+      for (size_t i = 0; i < members->size(); ++i) {
+        siblingSymbols.push_back(members->symbolAt(i));
+      }
+    }
+    return getIndexInfosOfIndexSymbol(indexSymbol, siblingSymbols);
   }
   return {};
 }
 
-std::span<IndexInfo* const> Checker::getIndexInfosOfIndexSymbol(ast::Symbol* indexSymbol) {
+// note intentional similarities to index signature building in `checkObjectLiteral` for parity
+std::span<IndexInfo* const> Checker::getIndexInfosOfIndexSymbol(ast::Symbol* indexSymbol,
+                                                                std::span<ast::Symbol* const> siblingSymbols) {
   std::vector<IndexInfo*> indexInfos;
+  bool hasComputedStringProperty = false;
+  bool hasComputedNumberProperty = false;
+  bool hasComputedSymbolProperty = false;
+  bool readonlyComputedStringProperty = true;
+  bool readonlyComputedNumberProperty = true;
+  bool readonlyComputedSymbolProperty = true;
+  std::vector<ast::Symbol*> propertySymbols;
   for (ast::Node* declaration : indexSymbol->declarations()) {
     if (ast::isIndexSignatureDeclaration(declaration)) {
       auto parameters = declaration->parameters();
@@ -5037,11 +5080,127 @@ std::span<IndexInfo* const> Checker::getIndexInfosOfIndexSymbol(ast::Symbol* ind
           }
         }
       }
-    } else {
-      recordNotPorted("getIndexInfosOfIndexSymbol:lateBound");
+    } else if (hasLateBindableIndexSignature(declaration)) {
+      ast::Node* declName =
+          ast::isBinaryExpression(declaration) ? declaration->asBinaryExpression()->left : declaration->name();
+      Type* keyType = ast::isElementAccessExpression(declName)
+                          ? checkExpressionCached(declName->asElementAccessExpression()->argumentExpression)
+                          : checkComputedPropertyName(declName);
+      if (findIndexInfo(indexInfos, keyType) != nullptr) {
+        // Explicit index for key type takes priority
+        continue;
+      }
+      if (isTypeAssignableTo(keyType, stringNumberSymbolType_)) {
+        if (isTypeAssignableTo(keyType, numberType_)) {
+          hasComputedNumberProperty = true;
+          if (!hasReadonlyModifier(declaration)) {
+            readonlyComputedNumberProperty = false;
+          }
+        } else if (isTypeAssignableTo(keyType, esSymbolType_)) {
+          hasComputedSymbolProperty = true;
+          if (!hasReadonlyModifier(declaration)) {
+            readonlyComputedSymbolProperty = false;
+          }
+        } else {
+          hasComputedStringProperty = true;
+          if (!hasReadonlyModifier(declaration)) {
+            readonlyComputedStringProperty = false;
+          }
+        }
+        propertySymbols.push_back(declaration->declarationData()->symbol);
+      }
+    }
+  }
+  if (hasComputedStringProperty || hasComputedNumberProperty || hasComputedSymbolProperty) {
+    for (ast::Symbol* sym : siblingSymbols) {
+      if (sym != indexSymbol) {
+        propertySymbols.push_back(sym);
+      }
+    }
+    // aggregate similar index infos implied to be the same key to the same combined index info
+    if (hasComputedStringProperty && findIndexInfo(indexInfos, stringType_) == nullptr) {
+      indexInfos.push_back(getObjectLiteralIndexInfo(readonlyComputedStringProperty, propertySymbols, stringType_));
+    }
+    if (hasComputedNumberProperty && findIndexInfo(indexInfos, numberType_) == nullptr) {
+      indexInfos.push_back(getObjectLiteralIndexInfo(readonlyComputedNumberProperty, propertySymbols, numberType_));
+    }
+    if (hasComputedSymbolProperty && findIndexInfo(indexInfos, esSymbolType_) == nullptr) {
+      indexInfos.push_back(getObjectLiteralIndexInfo(readonlyComputedSymbolProperty, propertySymbols, esSymbolType_));
     }
   }
   return arena_.copyArray<IndexInfo*>(indexInfos);
+}
+
+IndexInfo* Checker::getObjectLiteralIndexInfo(bool isReadonly, std::span<ast::Symbol* const> properties,
+                                              Type* keyType) {
+  std::vector<Type*> propTypes;
+  std::vector<ast::Node*> components;
+  for (ast::Symbol* prop : properties) {
+    if ((keyType == stringType_ && !isSymbolWithSymbolName(prop)) ||
+        (keyType == numberType_ && isSymbolWithNumericName(prop)) ||
+        (keyType == esSymbolType_ && isSymbolWithSymbolName(prop))) {
+      propTypes.push_back(getTypeOfSymbol(prop));
+      if (isSymbolWithComputedName(prop)) {
+        components.push_back(prop->declarations()[0]);
+      }
+    }
+  }
+  Type* unionType = undefinedType_;
+  if (!propTypes.empty()) {
+    unionType = getUnionTypeEx(propTypes, UnionReduction::Subtype, nullptr, nullptr);
+  }
+  return newIndexInfo(keyType, unionType, isReadonly, nullptr /*declaration*/,
+                      arena_.copyArray<ast::Node*>(components));
+}
+
+bool Checker::isSymbolWithSymbolName(ast::Symbol* symbol) {
+  if (isLateBoundName(symbol->name())) {
+    return true;
+  }
+  if (!symbol->declarations().empty()) {
+    ast::Node* name = symbol->declarations()[0]->name();
+    return name != nullptr && ast::isComputedPropertyName(name) &&
+           isTypeAssignableToKind(checkComputedPropertyName(name), TypeFlags::ESSymbol);
+  }
+  return false;
+}
+
+bool Checker::isSymbolWithNumericName(ast::Symbol* symbol) {
+  if (jsnum::isNumericLiteralName(symbol->name())) {
+    return true;
+  }
+  if (!symbol->declarations().empty()) {
+    ast::Node* name = symbol->declarations()[0]->name();
+    return name != nullptr && isNumericName(name);
+  }
+  return false;
+}
+
+bool Checker::isSymbolWithComputedName(ast::Symbol* symbol) {
+  if (!symbol->declarations().empty()) {
+    ast::Node* name = symbol->declarations()[0]->name();
+    return name != nullptr && ast::isComputedPropertyName(name);
+  }
+  return false;
+}
+
+bool Checker::isNumericName(ast::Node* name) {
+  switch (name->kind) {
+    case ast::Kind::ComputedPropertyName:
+      return isNumericComputedName(name);
+    case ast::Kind::Identifier:
+    case ast::Kind::NumericLiteral:
+    case ast::Kind::StringLiteral:
+      return jsnum::isNumericLiteralName(name->text());
+    default:
+      return false;
+  }
+}
+
+bool Checker::isNumericComputedName(ast::Node* name) {
+  // It seems odd to consider an expression of type Any to result in a numeric name,
+  // but this behavior is consistent with checkIndexedAccess
+  return isTypeAssignableToKind(checkComputedPropertyName(name), TypeFlags::NumberLike);
 }
 
 bool Checker::isValidIndexKeyType(Type* t) {
@@ -5193,13 +5352,7 @@ ast::Node* Checker::getAccessorThisParameter(ast::Node* accessor) {
   return nullptr;
 }
 
-bool Checker::hasBindableName(ast::Node* node) {
-  if (!ast::hasDynamicName(node)) {
-    return true;
-  }
-  recordNotPorted("hasLateBindableName");
-  return false;
-}
+bool Checker::hasBindableName(ast::Node* node) { return !ast::hasDynamicName(node) || hasLateBindableName(node); }
 
 Type* Checker::getReturnTypeOfSignature(Signature* sig) {
   if (sig->resolvedReturnType != nullptr) {
@@ -5509,7 +5662,11 @@ void Checker::resolveAnonymousTypeMembers(Type* t) {
   setStructuredTypeMembers(t, members, {}, {}, {});
   std::vector<IndexInfo*> indexInfos;
   if (ast::Symbol* indexSymbol = ast::symbolTableGet(members, ast::internalSymbolNameIndex); indexSymbol != nullptr) {
-    auto infos = getIndexInfosOfIndexSymbol(indexSymbol);
+    std::vector<ast::Symbol*> siblingSymbols;
+    for (size_t i = 0; i < members->size(); ++i) {
+      siblingSymbols.push_back(members->symbolAt(i));
+    }
+    auto infos = getIndexInfosOfIndexSymbol(indexSymbol, siblingSymbols);
     indexInfos.assign(infos.begin(), infos.end());
   } else {
     if (baseConstructorIndexInfo != nullptr) {
@@ -6255,6 +6412,26 @@ bool Checker::typeHasCallOrConstructSignatures(Type* t) {
          !resolveStructuredTypeMembers(t)->getSignatures().empty();
 }
 
+Type* Checker::getLiteralTypeFromPropertyName(ast::Node* name) {
+  if (ast::isPrivateIdentifier(name)) {
+    return neverType_;
+  }
+  if (ast::isNumericLiteral(name)) {
+    return getRegularTypeOfLiteralType(checkExpression(name));
+  }
+  if (ast::isComputedPropertyName(name)) {
+    return getRegularTypeOfLiteralType(checkComputedPropertyName(name));
+  }
+  std::string propertyName = getPropertyNameForPropertyNameNodeLocal(name);
+  if (propertyName != ast::internalSymbolNameMissing) {
+    return getStringLiteralType(propertyName);
+  }
+  if (ast::isExpressionNode(name)) {
+    return getRegularTypeOfLiteralType(checkExpression(name));
+  }
+  return neverType_;
+}
+
 Type* Checker::getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, bool includeNonPublic) {
   if (includeNonPublic ||
       !core::hasFlag(getDeclarationModifierFlagsFromSymbol(prop), ast::ModifierFlags::NonPublicAccessibilityModifier)) {
@@ -6265,23 +6442,7 @@ Type* Checker::getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, 
       } else {
         ast::Node* name = ast::getNameOfDeclaration(prop->valueDeclaration());
         if (name != nullptr) {
-          if (ast::isPrivateIdentifier(name)) {
-            t = neverType_;
-          } else if (ast::isNumericLiteral(name)) {
-            t = getRegularTypeOfLiteralType(checkExpression(name));
-          } else if (ast::isComputedPropertyName(name)) {
-            recordNotPorted("checkComputedPropertyName");
-            t = neverType_;
-          } else {
-            std::string propName = getPropertyNameForPropertyNameNodeLocal(name);
-            if (propName != ast::internalSymbolNameMissing) {
-              t = getStringLiteralType(propName);
-            } else if (ast::isExpressionNode(name)) {
-              t = getRegularTypeOfLiteralType(checkExpression(name));
-            } else {
-              t = neverType_;
-            }
-          }
+          t = getLiteralTypeFromPropertyName(name);
         }
         if (t == nullptr && !isKnownSymbol(prop)) {
           t = getStringLiteralType(ast::symbolName(prop));
