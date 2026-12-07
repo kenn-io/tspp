@@ -3044,6 +3044,19 @@ TEST(Checker, DeclarationEmitWritesInstantiatedAnnotations) {
                                                   }));
 }
 
+TEST(Checker, DeclarationEmitWritesThisInCommonJSClassExpressionsSilently) {
+  // tsgo reports nothing here: the computed member's `this` is reported with no error location, so it is dropped.
+  TestConfiguration cfg = {{"strict", "true"},      {"target", "es2022"},   {"allowJs", "true"}, {"checkJs", "true"},
+                           {"declaration", "true"}, {"module", "commonjs"}, {"outDir", "/out"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "const key = String();\n"
+                               "exports.C = class { [key] = { self: this }; };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
+}
+
 TEST(Checker, CollectsDeclarationDiagnosticsOfCommonJSModules) {
   TestConfiguration cfg = {{"strict", "true"},      {"target", "es2022"},   {"allowJs", "true"}, {"checkJs", "true"},
                            {"declaration", "true"}, {"module", "commonjs"}, {"outDir", "/out"}};
