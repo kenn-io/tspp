@@ -652,11 +652,16 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
 bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclaration,
                                            ankerl::unordered_dense::set<Type*>& visited) {
   // Every visit is charged, so repeated output (a long tuple of one element type) counts too, and so is the text
-  // of a literal type.
+  // of a string, bigint or template literal type. A number literal prints in at most a few dozen characters, which
+  // the per-visit charge covers.
   serializationLengthEstimate_ += 4;
   if (core::hasFlag(t->flags, TypeFlags::StringLiteral)) {
     if (const auto* text = std::get_if<std::string_view>(&t->asLiteralType()->value)) {
       serializationLengthEstimate_ += text->size();
+    }
+  } else if (core::hasFlag(t->flags, TypeFlags::BigIntLiteral)) {
+    if (const auto* value = std::get_if<BigIntValue>(&t->asLiteralType()->value)) {
+      serializationLengthEstimate_ += value->base10Value.size() + 2;  // sign and `n` suffix
     }
   } else if (core::hasFlag(t->flags, TypeFlags::TemplateLiteral)) {
     for (std::string_view text : t->asTemplateLiteralType()->texts) {

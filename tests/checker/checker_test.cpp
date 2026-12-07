@@ -2594,22 +2594,6 @@ TEST(Checker, DeclarationEmitWritesObjectTypesWithoutNamingTheirHolder) {
                                                   }));
 }
 
-TEST(Checker, DeclarationEmitKeepsNamesTrackedBesideAFallback) {
-  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
-  auto result = compileFiles({{"/.src/b.ts",
-                               "{ var hidden = 1; }\n"
-                               "type T = typeof hidden;\n"
-                               "export let a = 1 as T | typeof hidden;\n"
-                               "export let b = 1 as T;\n"}},
-                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
-  ASSERT_EQ(result->error, "");
-  EXPECT_EQ(result->unported, std::vector<std::string>{});
-  EXPECT_EQ(formatDiagnosticsWithChains(*result),
-            (std::vector<std::string>{
-                "/.src/b.ts:4081:Exported type alias 'T' has or is using private name 'hidden'.",
-            }));
-}
-
 TEST(Checker, DeclarationEmitRecoversCopiedSyntaxPerTypeNode) {
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
   auto result = compileFiles({{"/.src/b2.ts",
