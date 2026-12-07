@@ -343,6 +343,7 @@ bool isIdentifierThatStartsWithUnderscore(ast::Node* node);
 ast::Node* importClauseFromImported(ast::Node* node);
 core::TextRange rangeOfTypeParameters(ast::SourceFile* sourceFile, ast::NodeList* typeParameters);
 bool allDeclarationsInSameSourceFile(ast::Symbol* symbol);
+bool isSpreadArgument(const ast::Node* arg);
 bool isThisTypeParameter(const Type* t);
 Type* getNonDistributedTypeParameter(Type* t);
 enum class MappedTypeModifiers : uint32_t {
@@ -1842,6 +1843,9 @@ class Checker {
   Type* getContextualTypeForInitializerExpression(ast::Node* node, ContextFlags contextFlags);
   Type* getContextualTypeForVariableLikeDeclaration(ast::Node* declaration, ContextFlags contextFlags);
   Type* getContextuallyTypedParameterType(ast::Node* parameter);
+  Type* getSpreadArgumentType(std::span<ast::Node* const> args, size_t index, size_t argCount, Type* restType,
+                              InferenceContext* context, CheckMode checkMode);
+  Type* getMutableArrayOrTupleType(Type* t);
   Type* getContextualTypeForReturnExpression(ast::Node* node, ContextFlags contextFlags);
   Signature* getContextualSignatureForFunctionLikeDeclaration(ast::Node* node);
   Type* getContextualTypeForArgument(ast::Node* callTarget, ast::Node* arg);
@@ -1958,6 +1962,8 @@ class Checker {
   ast::Node* getTypePredicateParent(ast::Node* node);
   bool checkIfTypePredicateVariableIsDeclaredInBindingPattern(ast::Node* pattern, ast::Node* predicateVariableNode,
                                                               std::string_view predicateVariableName);
+  Signature* resolveTaggedTemplateExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
+                                             CheckMode checkMode);
   Signature* resolveDecorator(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   bool isPotentiallyUncalledDecorator(ast::Node* decorator, std::span<Signature* const> signatures);
   const diagnostics::Message* getDiagnosticHeadMessageForDecoratorResolution(ast::Node* node);
@@ -1965,6 +1971,7 @@ class Checker {
   int32_t getLegacyDecoratorArgumentCount(ast::Node* node, Signature* signature);
   Signature* resolveInstanceofExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
                                          CheckMode checkMode);
+  Type* checkTaggedTemplateExpression(ast::Node* node);
   Type* checkClassExpression(ast::Node* node);
   void checkClassExpressionExternalHelpers(ast::Node* node);
   void checkClassExpressionDeferred(ast::Node* node);
@@ -2030,6 +2037,7 @@ class Checker {
   Type* getNarrowedTypeOfSymbol(ast::Symbol* symbol, ast::Node* location);
   bool hasDefaultValue(ast::Node* node);
   Type* checkSyntheticExpression(ast::Node* node);
+  int32_t getSpreadArgumentIndex(std::span<ast::Node* const> args);
   ast::Node* createSyntheticExpression(ast::Node* parent, Type* t, bool isSpread, ast::Node* tupleNameSource);
   void checkUnusedIdentifiers(std::span<ast::Node* const> potentiallyUnusedIdentifiers);
   bool isReferenced(ast::Symbol* symbol);
@@ -2225,6 +2233,7 @@ class Checker {
   bool checkGrammarAsyncModifier(ast::Node* node, ast::Node* asyncModifier);
   bool checkGrammarForDisallowedTrailingComma(ast::NodeList* list, const diagnostics::Message& diag);
   bool checkGrammarForAtLeastOneTypeArgument(ast::Node* node, ast::NodeList* typeArguments);
+  bool checkGrammarTaggedTemplateChain(ast::Node* node);
   bool checkGrammarTypeArguments(ast::Node* node, ast::NodeList* typeArguments);
   bool checkGrammarTopLevelElementForRequiredDeclareModifier(ast::Node* node);
   bool checkGrammarTopLevelElementsForRequiredDeclareModifier(ast::SourceFile* file);

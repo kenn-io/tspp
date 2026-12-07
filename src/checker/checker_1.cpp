@@ -1748,7 +1748,10 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
     switch (node->kind) {
       case ast::Kind::CallExpression:
       case ast::Kind::NewExpression:
+      case ast::Kind::TaggedTemplateExpression:
       case ast::Kind::Decorator:
+        // These node kinds are deferred checked when overload resolution fails. To save on work,
+        // we ensure the arguments are checked just once in a deferred way.
         resolveUntypedCall(node);
         break;
       case ast::Kind::FunctionExpression:

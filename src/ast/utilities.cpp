@@ -2855,6 +2855,30 @@ bool hasModifier(Node* node, ModifierFlags flags) { return core::hasFlag(node->m
 
 bool hasAbstractModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Abstract); }
 
+bool isUnterminatedLiteral(Node* node) {
+  switch (node->kind) {
+    case Kind::NumericLiteral:
+      return core::hasFlag(node->asNumericLiteral()->tokenFlags, TokenFlags::Unterminated);
+    case Kind::BigIntLiteral:
+      return core::hasFlag(node->asBigIntLiteral()->tokenFlags, TokenFlags::Unterminated);
+    case Kind::StringLiteral:
+      return core::hasFlag(node->asStringLiteral()->tokenFlags, TokenFlags::Unterminated);
+    case Kind::RegularExpressionLiteral:
+      return core::hasFlag(node->asRegularExpressionLiteral()->tokenFlags, TokenFlags::Unterminated);
+    case Kind::NoSubstitutionTemplateLiteral:
+      return core::hasFlag(node->asNoSubstitutionTemplateLiteral()->tokenFlags, TokenFlags::Unterminated) ||
+             core::hasFlag(node->asNoSubstitutionTemplateLiteral()->templateFlags, TokenFlags::Unterminated);
+    case Kind::TemplateHead:
+      return core::hasFlag(node->asTemplateHead()->templateFlags, TokenFlags::Unterminated);
+    case Kind::TemplateMiddle:
+      return core::hasFlag(node->asTemplateMiddle()->templateFlags, TokenFlags::Unterminated);
+    case Kind::TemplateTail:
+      return core::hasFlag(node->asTemplateTail()->templateFlags, TokenFlags::Unterminated);
+    default:
+      return false;
+  }
+}
+
 bool hasDecorators(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Decorator); }
 
 Node* skipTypeParentheses(Node* node) {

@@ -341,6 +341,7 @@ Node* getThisParameter(Node* signature);
 bool isCallOrNewExpression(const Node* node);
 bool hasModifier(Node* node, ModifierFlags flags);
 bool hasAbstractModifier(Node* node);
+bool isUnterminatedLiteral(Node* node);
 bool hasDecorators(Node* node);
 Node* skipTypeParentheses(Node* node);
 Node* getFirstConstructorWithBody(Node* node);

@@ -8751,7 +8751,12 @@ Type* Checker::getNullableType(Type* t, TypeFlags flags) {
   return getUnionType(parts);
 }
 
-bool Checker::containsUndefinedType(Type* t) { return maybeTypeOfKind(t, TypeFlags::Undefined); }
+bool Checker::containsUndefinedType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    t = t->types()[0];
+  }
+  return core::hasFlag(t->flags, TypeFlags::Undefined);
+}
 
 bool Checker::pushTypeResolution(TypeSystemEntity target, TypeSystemPropertyName propertyName) {
   int cycleStart = findResolutionCycleStartIndex(target, propertyName);
