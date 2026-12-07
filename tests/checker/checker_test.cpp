@@ -2703,17 +2703,17 @@ TEST(Checker, DeclarationEmitChargesWrittenNamesToTheLengthEstimate) {
   for (int i = 0; i < 20; i++) {
     tuple += (i == 0 ? "" : ", ") + name;
   }
-  auto typeParameter = compileFiles({{"/.src/a.ts", "declare function make<" + name + ">(): [" + tuple + "];\n" +
-                                                        "export function f<" + name + ">() { return make<" + name +
-                                                        ">(); }\n"}},
-                                    {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  auto typeParameter =
+      compileFiles({{"/.src/a.ts", "declare function make<" + name + ">(): [" + tuple + "];\n" + "export function f<" +
+                                       name + ">() { return make<" + name + ">(); }\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(typeParameter->error, "");
   EXPECT_EQ(typeParameter->unported, std::vector<std::string>{"createReturnTypeOfSignatureDeclaration"});
-  auto alias = compileFiles({{"/.src/m.ts", "export interface I { x: number }\n"},
-                             {"/.src/a.ts", "import { I as " + name + " } from \"./m\";\n" +
-                                                "declare function make(): [" + tuple + "];\n" +
-                                                "export const value = make();\n"}},
-                            {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  auto alias =
+      compileFiles({{"/.src/m.ts", "export interface I { x: number }\n"},
+                    {"/.src/a.ts", "import { I as " + name + " } from \"./m\";\n" + "declare function make(): [" +
+                                       tuple + "];\n" + "export const value = make();\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(alias->error, "");
   EXPECT_EQ(alias->unported, std::vector<std::string>{"createTypeOfDeclaration"});
 }
