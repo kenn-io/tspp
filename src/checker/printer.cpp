@@ -1598,8 +1598,18 @@ struct TypePrinter {
       return {getBooleanLiteralValue(ty) ? "true" : "false", PrintedKind::Atomic};
     }
     if (core::hasFlag(ty->flags, TypeFlags::UniqueESSymbol)) {
-      if (!core::hasFlag(flags, TypeFormatFlags::AllowUniqueESSymbolType)) {
-        c->recordNotPorted("typeToString.uniqueSymbol");
+      // A unique symbol the caller does not allow is written as a query of its value, when accessible. The
+      // inaccessible case reports through the symbol tracker, which typeToString does not have.
+      if (!core::hasFlag(flags, TypeFormatFlags::AllowUniqueESSymbolType) &&
+          c->isValueSymbolAccessible(ty->symbol, enclosingDeclaration)) {
+        // A member of an interface or type literal is named through a variable of that type (`Symbol.iterator`),
+        // which needs the builder's accessible-chain lookup.
+        ast::Symbol* parent = ty->symbol->parent();
+        if (parent != nullptr &&
+            core::hasFlag(parent->flags(), ast::SymbolFlags::Interface | ast::SymbolFlags::TypeLiteral)) {
+          c->recordNotPorted("typeToString.uniqueSymbol");
+        }
+        return {formatSymbolTypeName(ty->symbol, true /*isTypeOf*/), PrintedKind::Atomic};
       }
       return {"unique symbol", PrintedKind::TypeOperator};
     }

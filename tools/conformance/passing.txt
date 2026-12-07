@@ -6858,6 +6858,7 @@ compiler/unionWithIndexSignature.ts
 compiler/uniqueSymbolAllowsIndexInObjectWithIndexSignature.ts
 compiler/uniqueSymbolAssignmentOnGlobalAugmentationSuceeds.ts
 compiler/uniqueSymbolJs.ts
+compiler/uniqueSymbolJs2.ts
 compiler/uniqueSymbolPropertyDeclarationEmit.ts
 compiler/unknownAfterTypeofEarlyReturn.ts
 compiler/unknownLikeUnionObjectFlagsNotPropagated.ts
@@ -13474,6 +13475,7 @@ conformance/uniqueSymbols.ts
 conformance/uniqueSymbolsDeclarations.ts
 conformance/uniqueSymbolsDeclarationsInJs.ts
 conformance/uniqueSymbolsDeclarationsInJsErrors.ts
+conformance/uniqueSymbolsErrors.ts
 conformance/uniqueSymbolsPropertyNames.ts
 conformance/unknownType1.ts
 conformance/unknownType2.ts
