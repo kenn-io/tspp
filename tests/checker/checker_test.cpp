@@ -2190,5 +2190,32 @@ TEST(Checker, ChecksOverridesMetaPropertiesInstantiationExpressionsAndVariance) 
       }));
 }
 
+TEST(Checker, ProtectedPropertyOfIntersectionChecksEachConstituent) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class A { protected x!: number; }\n"
+                               "class B extends A { protected x!: number; b!: string; }\n"
+                               "class C extends A { protected x!: number; c!: string; }\n"
+                               "interface T extends A { y: number }\n"
+                               "declare const v: A & { y: number };\n"
+                               "const t: T = v;\n"
+                               "interface U extends A { b: string; c: string }\n"
+                               "declare const w: B & C;\n"
+                               "const u: U = w;\n"
+                               "class D { protected x!: number; }\n"
+                               "declare const z: D & { y: number };\n"
+                               "const t2: T = z;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2612:Property 'x' will overwrite the base property in 'A'. If this is intentional, add an initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.",
+                "/.src/a.ts:2612:Property 'x' will overwrite the base property in 'A'. If this is intentional, add an initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.",
+                "/.src/a.ts:2322:Type 'D & { y: number; }' is not assignable to type 'T'.\n"
+                "  Property 'x' is protected but type 'D' is not a class derived from 'A'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

@@ -5239,7 +5239,12 @@ bool Checker::forEachProperty(ast::Symbol* prop, const std::function<bool(ast::S
   if (!core::hasFlag(prop->checkFlags(), ast::CheckFlags::Synthetic)) {
     return callback(prop);
   }
-  recordNotPorted("forEachProperty:synthetic");
+  for (Type* t : valueSymbolLinks_.get(prop)->getContainingType()->types()) {
+    ast::Symbol* p = getPropertyOfType(t, prop->name());
+    if (p != nullptr && forEachProperty(p, callback)) {
+      return true;
+    }
+  }
   return false;
 }
 
