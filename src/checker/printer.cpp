@@ -247,7 +247,9 @@ std::string quoteDoubleString(std::string_view s) {
 // not handle mark the output unported.
 class TypeNodeWriter {
  public:
-  explicit TypeNodeWriter(Checker* checker) : c(checker) {}
+  // typeFormatter prints a type where the builder serializes a node it cannot reuse.
+  TypeNodeWriter(Checker* checker, std::function<std::string(Type*)> typeFormatter)
+      : c(checker), formatType(std::move(typeFormatter)) {}
   // Whether an annotation names a type or value through an import alias. tsgo keeps a reused name only when it is
   // accessible where the type is printed; for names reached through an import it printed the type instead (for
   // example `number` for an imported `T` in an arrow function parameter).
@@ -289,9 +291,33 @@ class TypeNodeWriter {
 
  private:
   Checker* c;
+  std::function<std::string(Type*)> formatType;
   std::string out;
 
   void unsupported() { c->recordNotPorted("typeToString:reuseExistingTypeNode"); }
+
+  // Go canReuseExistingJSTypeNode: a JSDoc name the checker remaps (`Object`, `promise`) or a reference that relies
+  // on implicit type arguments (`Array` in JavaScript) is serialized from its type.
+  bool canReuseTypeReference(ast::Node* node) {
+    if (c->getIntendedTypeFromJSDocTypeReference(node) != nullptr) {
+      return false;
+    }
+    Type* t = c->getTypeFromTypeNode(node);
+    if (!core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
+      return true;
+    }
+    ast::Symbol* symbol = c->symbolNodeLinks_.get(node)->resolvedSymbol;
+    if (symbol == nullptr) {
+      return true;
+    }
+    Type* existingTarget = c->getDeclaredTypeOfSymbol(symbol);
+    if (existingTarget == nullptr || existingTarget != t->asTypeReference()->target) {
+      return true;
+    }
+    return std::cmp_greater_equal(
+        node->typeArguments().size(),
+        c->getMinTypeArgumentCount(t->asTypeReference()->target->asInterfaceType()->typeParameters()));
+  }
 
   void writeList(std::span<ast::Node* const> nodes, std::string_view separator,
                  void (TypeNodeWriter::*fn)(ast::Node*)) {
@@ -473,6 +499,10 @@ class TypeNodeWriter {
         out.append("this");
         return;
       case ast::Kind::TypeReference:
+        if (!canReuseTypeReference(node)) {
+          out.append(formatType(c->getTypeFromTypeNode(node)));
+          return;
+        }
         writeEntityName(node->asTypeReferenceNode()->typeName);
         writeTypeArguments(node->typeArguments());
         return;
@@ -850,7 +880,7 @@ struct TypePrinter {
     out.append(": ");
     if (paramDecl != nullptr && isReusableAnnotation(paramDecl->type(), paramDecl->parent, c->getTypeOfSymbol(param))) {
       // tsgo's node builder reuses a function expression's parameter type annotation as written.
-      out.append(TypeNodeWriter(c).write(paramDecl->type()));
+      out.append(TypeNodeWriter(c, formatTypeText()).write(paramDecl->type()));
       return out;
     }
     out.append(formatType(paramType, false /*inTypeAlias*/).text);
@@ -900,7 +930,7 @@ struct TypePrinter {
         if (typeNodeTextContainsQuote(constraintNode)) {
           c->recordNotPorted("typeToString:reuseExistingTypeNode");
         }
-        out.append(TypeNodeWriter(c).write(constraintNode));
+        out.append(TypeNodeWriter(c, formatTypeText()).write(constraintNode));
       } else {
         out.append(formatType(constraint, false /*inTypeAlias*/).text);
       }
@@ -960,7 +990,7 @@ struct TypePrinter {
     out.append(arrowStyle ? " => " : ": ");
     Type* returnType = c->getReturnTypeOfSignature(sig);
     if (sig->declaration != nullptr && isReusableAnnotation(sig->declaration->type(), sig->declaration, returnType)) {
-      out.append(TypeNodeWriter(c).write(sig->declaration->type()));
+      out.append(TypeNodeWriter(c, formatTypeText()).write(sig->declaration->type()));
       return out;
     }
     if (c->getTypePredicateOfSignature(sig) != nullptr) {
@@ -1392,6 +1422,10 @@ struct TypePrinter {
     }
     flags = savedFlags;
     return result;
+  }
+
+  std::function<std::string(Type*)> formatTypeText() {
+    return [this](Type* t) { return formatType(t, false /*inTypeAlias*/).text; };
   }
 
   PrintedType formatType(Type* ty, bool inTypeAlias) {

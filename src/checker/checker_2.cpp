@@ -2074,6 +2074,12 @@ void Checker::checkDynamicImportExtensionRewriting(ast::Node* node) {
 }
 
 Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {
+  if (core::isTrue(compilerOptions_.rewriteRelativeImportExtensions) &&
+      !core::isTrue(compilerOptions_.disableDynamicImportExtensionRewriting) && ast::isInJSFile(node) &&
+      ast::isRequireCall(node, false /*requireStringLiteralLikeArgument*/) &&
+      !ast::isStringLiteralLike(node->arguments()[0])) {
+    checkDynamicImportExtensionRewriting(node);
+  }
   checkGrammarTypeArguments(node, node->typeArgumentList());
   Signature* signature = getResolvedSignature(node, nullptr /*candidatesOutArray*/, checkMode);
   if (signature == resolvingSignature_) {
@@ -2092,9 +2098,24 @@ Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {
       return anyType_;
     }
   }
+  if (ast::isInJSFile(node) && isCommonJSRequire(node)) {
+    return resolveExternalModuleTypeByLiteral(node->arguments()[0]);
+  }
   Type* returnType = getReturnTypeOfSignature(signature);
   if (core::hasFlag(returnType->flags, TypeFlags::ESSymbolLike) && isSymbolOrSymbolForCall(node)) {
     return getESSymbolLikeTypeForNode(ast::walkUpParenthesizedExpressions(node->parent));
+  }
+  if (ast::isCallExpression(node) && node->questionDotToken() == nullptr && ast::isExpressionStatement(node->parent) &&
+      core::hasFlag(returnType->flags, TypeFlags::Void) && getTypePredicateOfSignature(signature) != nullptr) {
+    if (!ast::isDottedName(node->expression())) {
+      error(node->expression(), diagnostics::Assertions_require_the_call_target_to_be_an_identifier_or_qualified_name);
+    } else if (getEffectsSignature(node) == nullptr) {
+      ast::DiagnosticPtr diagnostic =
+          error(node->expression(),
+                diagnostics::
+                    Assertions_require_every_name_in_the_call_target_to_be_declared_with_an_explicit_type_annotation);
+      getTypeOfDottedName(node->expression(), diagnostic);
+    }
   }
   return returnType;
 }

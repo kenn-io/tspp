@@ -442,6 +442,7 @@ TypeMapper* appendTypeMapping(core::Arena& arena, TypeMapper* mapper, Type* sour
 CacheHashKey getActiveMapperCacheKey(Type* t, TypeAlias* alias);
 CacheHashKey getTypeInstantiationKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool singleSignature);
 bool isSimpleIdentifierTypeReference(ast::Node* node);
+bool isHeritageTypeReference(ast::Node* node);
 bool isModuleWrapperSymbol(ast::Symbol* symbol);
 bool isPrototypeProperty(ast::Symbol* symbol);
 bool isExclamationToken(ast::Node* node);
@@ -1812,6 +1813,7 @@ class Checker {
   std::pair<ThisAssignmentDeclarationKind, ast::Node*> isConstructorDeclaredThisProperty(ast::Symbol* symbol);
   Type* newUniqueESSymbolType(ast::Symbol* symbol, std::string_view name);
   Type* getTypeFromTypeReference(ast::Node* node);
+  Type* getIntendedTypeFromJSDocTypeReference(ast::Node* node);
   ast::Symbol* getSymbolFromTypeReference(ast::Node* node);
   ast::Symbol* resolveTypeReferenceName(ast::Node* typeReference, ast::SymbolFlags meaning, bool ignoreErrors);
   ast::Symbol* getUnresolvedSymbolForEntityName(ast::Node* name);

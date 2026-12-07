@@ -725,9 +725,8 @@ Type* Checker::getTypeFromTypeReference(ast::Node* node) {
   if (links->resolvedType == nullptr) {
     if (ast::isConstTypeReference(node) && ast::isAssertionExpression(node->parent)) {
       links->resolvedType = checkExpressionCached(node->parent->expression());
-    } else if (core::hasFlag(node->flags, ast::NodeFlags::JSDoc)) {
-      recordNotPorted("getIntendedTypeFromJSDocTypeReference");
-      links->resolvedType = errorType_;
+    } else if (Type* t = getIntendedTypeFromJSDocTypeReference(node); t != nullptr) {
+      links->resolvedType = t;
     } else {
       links->resolvedType =
           getDistributedTypeParameter(node, getTypeReferenceType(node, getSymbolFromTypeReference(node)));

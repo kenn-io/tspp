@@ -2594,5 +2594,91 @@ TEST(Checker, TypesJavaScriptThisPropertyAssignments) {
             }));
 }
 
+TEST(Checker, ChecksJSDocIntendedTypeReferences) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "/**\n"
+                               " * @param {number} a\n"
+                               " * @returns { asserts a is 1 }\n"
+                               " */\n"
+                               "const foo = (a) => {\n"
+                               "    return undefined;\n"
+                               "};\n"
+                               "foo(1);\n"
+                               "/** @type {String} */\n"
+                               "let s = \"a\";\n"
+                               "/** @type {Object.<string, number>} */\n"
+                               "let o = { a: 1 };\n"
+                               "/** @type {Object} */\n"
+                               "let p = 1;\n"
+                               "/** @type {Function} */\n"
+                               "let f = () => 1;\n"
+                               "/** @type {promise} */\n"
+                               "let q;\n"
+                               "/** @type {Null} */\n"
+                               "let n = null;\n"
+                               "let t = /** @type {String<number>} */ (\"x\");\n"
+                               "/** @param {Array.<Object>} k */\n"
+                               "const h = function (k) {};\n"
+                               "/** @type {number} */\n"
+                               "let z = h;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:2775:Assertions require every name in the call target to be declared with an explicit type "
+                "annotation.",
+                "/.src/a.js:2552:Cannot find name 'promise'. Did you mean 'Promise'?",
+                "/.src/a.js:2315:Type 'String' is not generic.",
+                "/.src/a.js:2322:Type '(k: Array<Object>) => void' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, PrintsReusedJSDocParameterTypes) {
+  TestConfiguration cfg = {{"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/b.js",
+                               "/** @param {Array.<Object>} k */\n"
+                               "const h = function (k) {};\n"
+                               "/** @type {number} */\n"
+                               "let z = h;\n"
+                               "/** @param {Array} k */\n"
+                               "const i = function (k) {};\n"
+                               "/** @type {number} */\n"
+                               "let y = i;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/b.js:2322:Type '(k: Array<Object>) => void' is not assignable to type 'number'.",
+                "/.src/b.js:2314:Generic type 'Array<T>' requires 1 type argument(s).",
+                "/.src/b.js:2322:Type '(k: any[]) => void' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, PrintsRemappedJSDocTypeArgumentsFromTheirTypes) {
+  TestConfiguration cfg = {
+      {"strict", "false"}, {"target", "es2022"}, {"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/b.js",
+                               "/** @param {Array.<Object>} k */\n"
+                               "const h = function (k) {};\n"
+                               "/** @type {number} */\n"
+                               "let z = h;\n"
+                               "/** @param {Array} k */\n"
+                               "const i = function (k) {};\n"
+                               "/** @type {number} */\n"
+                               "let y = i;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/b.js:2322:Type '(k: Array<any>) => void' is not assignable to type 'number'.",
+                "/.src/b.js:2322:Type '(k: any[]) => void' is not assignable to type 'number'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
