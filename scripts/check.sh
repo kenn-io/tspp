@@ -41,7 +41,7 @@ if ((full)); then
   # Real-world trees, when bench/.work has them (see docs/research/rust-ports-and-cpp.md).
   if [[ -d bench/.work ]]; then
     trees=$(mktemp)
-    find bench/.work -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.mts' -o -name '*.cts' -o -name '*.js' \
+    find bench/.work/ -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.mts' -o -name '*.cts' -o -name '*.js' \
       -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.json' \) | sort >"$trees"
     tools/oracle/run-parse.sh --files "$trees"
     tools/oracle/run-parse.sh --bind --files "$trees"
