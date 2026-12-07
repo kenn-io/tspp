@@ -898,9 +898,7 @@ bool isCallChain(const ast::Node* node) {
   return ast::isCallExpression(node) && core::hasFlag(node->flags, ast::NodeFlags::OptionalChain);
 }
 
-bool isSuperCall(ast::Node* n) {
-  return ast::isCallExpression(n) && n->expression()->kind == ast::Kind::SuperKeyword;
-}
+bool isSuperCall(ast::Node* n) { return ast::isCallExpression(n) && n->expression()->kind == ast::Kind::SuperKeyword; }
 
 ast::Node* getEnclosingContainer(ast::Node* node) {
   return ast::findAncestor(node->parent, [](ast::Node* n) {

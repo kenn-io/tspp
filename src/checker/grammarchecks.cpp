@@ -1423,7 +1423,8 @@ bool Checker::checkGrammarAccessor(ast::Node* accessor) {
       return grammarErrorOnNode(parameter->dotDotDotToken, diagnostics::A_set_accessor_cannot_have_rest_parameter);
     }
     if (parameter->questionToken != nullptr) {
-      return grammarErrorOnNode(parameter->questionToken, diagnostics::A_set_accessor_cannot_have_an_optional_parameter);
+      return grammarErrorOnNode(parameter->questionToken,
+                                diagnostics::A_set_accessor_cannot_have_an_optional_parameter);
     }
     if (parameter->initializer != nullptr) {
       return grammarErrorOnNode(accessor->name(), diagnostics::A_set_accessor_parameter_cannot_have_an_initializer);

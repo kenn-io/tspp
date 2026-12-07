@@ -2684,13 +2684,15 @@ Type* Checker::getTypeOfAccessors(ast::Symbol* symbol) {
     }
     if (t == nullptr) {
       if (setter != nullptr && !isPrivateWithinAmbient(setter)) {
-        errorOrSuggestion(noImplicitAny_, setter,
-                          diagnostics::Property_0_implicitly_has_type_any_because_its_set_accessor_lacks_a_parameter_type_annotation,
-                          {symbolToString(symbol)});
+        errorOrSuggestion(
+            noImplicitAny_, setter,
+            diagnostics::Property_0_implicitly_has_type_any_because_its_set_accessor_lacks_a_parameter_type_annotation,
+            {symbolToString(symbol)});
       } else if (getter != nullptr && !isPrivateWithinAmbient(getter)) {
-        errorOrSuggestion(noImplicitAny_, getter,
-                          diagnostics::Property_0_implicitly_has_type_any_because_its_get_accessor_lacks_a_return_type_annotation,
-                          {symbolToString(symbol)});
+        errorOrSuggestion(
+            noImplicitAny_, getter,
+            diagnostics::Property_0_implicitly_has_type_any_because_its_get_accessor_lacks_a_return_type_annotation,
+            {symbolToString(symbol)});
       } else if (accessor != nullptr && !isPrivateWithinAmbient(accessor)) {
         errorOrSuggestion(noImplicitAny_, accessor, diagnostics::Member_0_implicitly_has_an_1_type,
                           {symbolToString(symbol), "any"});
@@ -3128,7 +3130,8 @@ Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool in
     }
     ast::Node* fn = declaration->parent;
     if (ast::isSetAccessorDeclaration(fn) && hasBindableName(fn)) {
-      ast::Node* getter = ast::getDeclarationOfKind(getSymbolOfDeclaration(declaration->parent), ast::Kind::GetAccessor);
+      ast::Node* getter =
+          ast::getDeclarationOfKind(getSymbolOfDeclaration(declaration->parent), ast::Kind::GetAccessor);
       if (getter != nullptr) {
         Signature* getterSignature = getSignatureFromDeclaration(getter);
         ast::Node* thisParameter = getAccessorThisParameter(fn);

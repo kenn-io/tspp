@@ -867,14 +867,17 @@ Type* Checker::checkSuperExpression(ast::Node* node) {
     if (current != nullptr && ast::isComputedPropertyName(current)) {
       error(node, diagnostics::X_super_cannot_be_referenced_in_a_computed_property_name);
     } else if (isCallExpression) {
-      error(node, diagnostics::Super_calls_are_not_permitted_outside_constructors_or_in_nested_functions_inside_constructors);
+      error(node,
+            diagnostics::Super_calls_are_not_permitted_outside_constructors_or_in_nested_functions_inside_constructors);
     } else if (container == nullptr || container->parent == nullptr ||
                !(ast::isClassLike(container->parent) || ast::isObjectLiteralExpression(container->parent))) {
-      error(node, diagnostics::X_super_can_only_be_referenced_in_members_of_derived_classes_or_object_literal_expressions);
-    } else {
       error(node,
-            diagnostics::
-                X_super_property_access_is_permitted_only_in_a_constructor_member_function_or_member_accessor_of_a_derived_class);
+            diagnostics::X_super_can_only_be_referenced_in_members_of_derived_classes_or_object_literal_expressions);
+    } else {
+      error(
+          node,
+          diagnostics::
+              X_super_property_access_is_permitted_only_in_a_constructor_member_function_or_member_accessor_of_a_derived_class);
     }
     return errorType_;
   }
