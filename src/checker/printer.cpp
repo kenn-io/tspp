@@ -7,6 +7,7 @@
 #include "ast/utilities.hpp"
 #include "checker/checker.hpp"
 #include "jsnum/string.hpp"
+#include "modulespecifiers/specifiers.hpp"
 #include "scanner/utilities.hpp"
 #include "stringutil/util.hpp"
 
@@ -2105,66 +2106,7 @@ std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* 
   // CommonJS `module.exports` property, declared by its file, keeps its name.
   if ((isExternalModuleSymbol(symbol) && (symbol->name().starts_with('"') || symbol->name().starts_with('\''))) ||
       ast::isAmbientModuleSymbolName(symbol->name())) {
-    ast::Node* fileNode = ast::getDeclarationOfKind(symbol, ast::Kind::SourceFile);
-    if (fileNode == nullptr) {
-      for (ast::Node* d : symbol->declarations()) {
-        ast::Node* containerNode = ast::findAncestor(d, [](ast::Node* n) {
-          return (ast::isSourceFile(n) && ast::isExternalOrCommonJSModule(n->asSourceFile())) ||
-                 ast::isAmbientModule(n);
-        });
-        ast::Symbol* fileSym = containerNode != nullptr ? getSymbolOfDeclaration(containerNode) : nullptr;
-        if (fileSym != nullptr && fileSym->exports() != nullptr) {
-          ast::Symbol* exported = ast::symbolTableGet(fileSym->exports(), ast::internalSymbolNameExportEquals);
-          if (exported != nullptr && getSymbolIfSameReference(exported, symbol) != nullptr) {
-            fileNode = ast::getDeclarationOfKind(fileSym, ast::Kind::SourceFile);
-            break;
-          }
-        }
-      }
-    }
-    if (fileNode != nullptr && enclosingDeclaration != nullptr) {
-      if (ast::SourceFile* contextFile = ast::getSourceFileOfNode(enclosingDeclaration); contextFile != nullptr) {
-        ast::SourceFile* targetFile = fileNode->asSourceFile();
-        const tspath::PathKey& targetPath = targetFile->parseOptions.pathKey;
-        ast::Node* originalModuleSpecifier = nullptr;
-        if (ast::isImportDeclaration(enclosingDeclaration) || ast::isExportDeclaration(enclosingDeclaration)) {
-          originalModuleSpecifier = enclosingDeclaration->moduleSpecifier();
-        } else if (ast::isImportEqualsDeclaration(enclosingDeclaration) &&
-                   ast::isExternalModuleReference(enclosingDeclaration->asImportEqualsDeclaration()->moduleReference)) {
-          originalModuleSpecifier = enclosingDeclaration->asImportEqualsDeclaration()->moduleReference->expression();
-        }
-        core::ModuleKind targetMode =
-            (originalModuleSpecifier != nullptr && ast::isStringLiteralLike(originalModuleSpecifier))
-                ? program_.getModeForUsageLocation(contextFile, originalModuleSpecifier)
-                : core::ModuleKind::None;
-        if (targetMode == core::ModuleKind::None) {
-          targetMode = program_.getDefaultResolutionModeForFile(contextFile);
-        }
-        for (ast::Node* importSpec : contextFile->imports) {
-          if (!ast::isStringLiteralLike(importSpec)) {
-            continue;
-          }
-          core::ModuleKind existingMode = program_.getModeForUsageLocation(contextFile, importSpec);
-          module::ResolvedModulePtr resolved =
-              program_.getResolvedModule(contextFile, std::string(importSpec->text()), existingMode);
-          if (resolved != nullptr && resolved->isResolved()) {
-            tspath::PathKey resolvedPath =
-                !resolved->resolvedPath.empty()
-                    ? resolved->resolvedPath
-                    : program_.caseSensitivity().pathKey(tspath::RootedPath(resolved->resolvedFileName.asString()));
-            if (resolvedPath == targetPath || program_.getSourceFileForResolvedModule(*resolved) == targetFile) {
-              if (existingMode == targetMode || existingMode == core::ModuleKind::None ||
-                  targetMode == core::ModuleKind::None) {
-                return quoteDoubleString(importSpec->text());
-              }
-            }
-          }
-        }
-        // tsgo computes a specifier relative to the enclosing file (modulespecifiers.GetModuleSpecifiers).
-        recordNotPorted("getSpecifierForModuleSymbol:moduleSpecifiers");
-      }
-    }
-    return quoteDoubleString(getModuleSpecifierTextNoEnclosing(symbol));
+    return quoteDoubleString(getSpecifierForModuleSymbol(symbol, enclosingDeclaration).specifier.asString());
   }
   if (symbol->name() == ast::internalSymbolNameDefault && symbol->declarations().empty()) {
     return "default";
@@ -2199,6 +2141,101 @@ std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* 
     return name;
   }
   return std::string(symbol->name());
+}
+
+Checker::ModuleSpecifierResult Checker::getSpecifierForModuleSymbol(ast::Symbol* symbol,
+                                                                    ast::Node* enclosingDeclaration,
+                                                                    core::ModuleKind overrideImportMode) {
+  ast::Node* original = nullptr;
+  if (enclosingDeclaration) {
+    switch (enclosingDeclaration->kind) {
+      case ast::Kind::VariableDeclaration:
+      case ast::Kind::BindingElement: {
+        auto* call = ast::findAncestor(enclosingDeclaration->initializer(), [](ast::Node* n) {
+          return ast::isRequireCall(n, true) || ast::isImportCall(n);
+        });
+        if (call && !call->arguments().empty()) original = call->arguments()[0];
+        break;
+      }
+      case ast::Kind::ImportDeclaration:
+      case ast::Kind::ExportDeclaration:
+        original = enclosingDeclaration->moduleSpecifier();
+        break;
+      case ast::Kind::ImportEqualsDeclaration:
+      case ast::Kind::ImportClause:
+      case ast::Kind::NamespaceExport:
+      case ast::Kind::NamespaceImport:
+      case ast::Kind::ExportSpecifier:
+      case ast::Kind::ImportSpecifier:
+        original = getModuleSpecifierForImportOrExport(enclosingDeclaration);
+        break;
+      case ast::Kind::ImportType:
+        if (ast::isLiteralImportTypeNode(enclosingDeclaration))
+          original = enclosingDeclaration->asImportTypeNode()->argument->asLiteralTypeNode()->literal;
+        break;
+      default:
+        break;
+    }
+  }
+  if (original && !ast::isStringLiteral(original)) original = nullptr;
+  auto* originalAttributes = original ? getImportAttributesTypeForModuleSpecifier(original) : nullptr;
+  auto resultForSymbol = [&](ModuleSpecifierResult result) {
+    if (originalAttributes) {
+      auto* resolved = resolveExternalModule(enclosingDeclaration, result.specifier.asString(), nullptr, nullptr, false,
+                                             originalAttributes);
+      if (resolved && getMergedSymbol(resolved) == getMergedSymbol(symbol))
+        result.importAttributesType = originalAttributes;
+    }
+    return result;
+  };
+  ast::Node* fileNode = ast::getDeclarationOfKind(symbol, ast::Kind::SourceFile);
+  if (fileNode == nullptr) {
+    for (ast::Node* d : symbol->declarations()) {
+      ast::Node* containerNode = ast::findAncestor(d, [](ast::Node* n) {
+        return (ast::isSourceFile(n) && ast::isExternalOrCommonJSModule(n->asSourceFile())) || ast::isAmbientModule(n);
+      });
+      ast::Symbol* fileSym = containerNode != nullptr ? getSymbolOfDeclaration(containerNode) : nullptr;
+      if (fileSym != nullptr && fileSym->exports() != nullptr) {
+        ast::Symbol* exported = ast::symbolTableGet(fileSym->exports(), ast::internalSymbolNameExportEquals);
+        if (exported != nullptr && getSymbolIfSameReference(exported, symbol) != nullptr) {
+          fileNode = ast::getDeclarationOfKind(fileSym, ast::Kind::SourceFile);
+          break;
+        }
+      }
+    }
+  }
+  if (!fileNode) {
+    for (auto* d : symbol->declarations()) {
+      if (ast::isModuleWithStringLiteralName(d))
+        return resultForSymbol({tspath::ModuleSpecifier(d->name()->text()), getTypeOfModuleImportAttributes(symbol)});
+    }
+    if (auto ambient = ast::tryGetAmbientModuleNameFromSymbolName(symbol->name()))
+      return {tspath::ModuleSpecifier(*ambient)};
+  }
+  auto* contextFile = enclosingDeclaration ? ast::getSourceFileOfNode(enclosingDeclaration) : nullptr;
+  if (!contextFile) return {tspath::ModuleSpecifier(getModuleSpecifierTextNoEnclosing(symbol))};
+  auto mode = overrideImportMode;
+  if (mode == core::resolutionModeNone)
+    mode = original ? program_.getModeForUsageLocation(contextFile, original)
+                    : program_.getDefaultResolutionModeForFile(contextFile);
+  module::ModeAwareCacheKey key{contextFile->parseOptions.pathKey.asString(), mode};
+  if (auto found = specifierCache_.find(symbol); found != specifierCache_.end()) {
+    if (auto it = found->second.find(key); it != found->second.end()) return resultForSymbol(it->second);
+  }
+  modulespecifiers::UserPreferences prefs{modulespecifiers::ImportModuleSpecifierPreference::ProjectRelative};
+  if (mode == core::resolutionModeESM)
+    prefs.importModuleSpecifierEnding = modulespecifiers::ImportModuleSpecifierEndingPreference::Js;
+  auto names = modulespecifiers::getModuleSpecifiers(
+      symbol,
+      {[this](ast::Node* n) { return getTargetOfAliasLikeExpression(n); },
+       [this](ast::Symbol* s) { return resolveAlias(s); }},
+      compilerOptions_, contextFile, program_.moduleSpecifierGenerationHost(), prefs, {overrideImportMode});
+  TSPP_ASSERT(!names.specifiers.empty(), "expected module specifier");
+  ModuleSpecifierResult result{
+      names.specifiers.front(),
+      names.ambientModuleSymbol ? getTypeOfModuleImportAttributes(names.ambientModuleSymbol) : nullptr};
+  specifierCache_[symbol][key] = result;
+  return resultForSymbol(result);
 }
 
 // Go getNameOfSymbolFromNameType: a property named by a literal or unique symbol type, as written.

@@ -152,6 +152,28 @@ TEST(Checker, ReportsCrossFileBlockScopedRedeclarationWithRelatedInfo) {
   EXPECT_EQ(result->diagnostics[1]->relatedInformation().size(), 1U);
 }
 
+TEST(Checker, NamesTransitivelyReachedModuleUsingItsPackageExports) {
+  TestConfiguration config{{"module", "preserve"}};
+  auto result = compileFiles(
+      {{"/.src/main.ts", "import {make} from './bridge'; export const value = make();"}},
+      {{"/.src/bridge.ts", "export {make} from 'pkg/public';"},
+       {"/.src/node_modules/pkg/package.json", R"({"name":"pkg","exports":{"./public":{"types":"./internal.d.ts"}}})"},
+       {"/.src/node_modules/pkg/internal.d.ts",
+        "export declare class Token {private brand: void;} export declare function make(): Token;"}},
+      &config, nullptr, tspath::RootedDirectoryPath("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  auto& program = *result->program;
+  auto* main = program.getSourceFileByPath(tspath::PathKey("/.src/main.ts"));
+  auto* target = program.getSourceFileByPath(tspath::PathKey("/.src/node_modules/pkg/internal.d.ts"));
+  ASSERT_NE(main, nullptr);
+  ASSERT_NE(target, nullptr);
+  program.bindSourceFiles();
+  auto* symbol = ast::nodeSymbol(target);
+  ASSERT_NE(symbol, nullptr);
+  auto specifier = program.getTypeChecker().getSpecifierForModuleSymbol(symbol, main);
+  EXPECT_EQ(specifier.specifier.asString(), "pkg/public");
+}
+
 TEST(Checker, ReportsMissingGlobalTypesUnderNoLib) {
   TestConfiguration strictCfg = {{"nolib", "true"}, {"strict", "true"}};
   auto strictResult = compileFiles({{"/.src/empty.ts", ";\n"}}, {}, &strictCfg, nullptr,
