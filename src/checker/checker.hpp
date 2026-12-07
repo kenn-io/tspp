@@ -2508,6 +2508,8 @@ class Checker {
   CopiedName copyEntityName(ast::Node* typeNode, ast::Node* enclosingDeclaration, std::vector<ast::Node*>& aliases);
   bool typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
   pseudochecker::PseudoChecker& pseudoChecker();
+  // The node builder's factory: the nodes the builder writes live as long as the checker.
+  ast::NodeFactory& nodeBuilderFactory();
   bool pseudoTypeSyntaxSerializesSilently(pseudochecker::PseudoType* t, ast::Node* enclosingDeclaration);
   bool expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
   bool declarationSyntaxSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration);
@@ -3064,6 +3066,7 @@ class Checker {
   ankerl::unordered_dense::map<ast::Node*, Type*> contextFreeTypes_;
   // The declaration builder's pseudochecker, made on first use.
   std::unique_ptr<pseudochecker::PseudoChecker> pseudoChecker_;
+  std::unique_ptr<ast::NodeFactory> nodeBuilderFactory_;
   // hasComputedElementAccessAssignment, per object literal.
   ankerl::unordered_dense::map<ast::Node*, bool> computedElementAccessAssignments_;
   ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;

@@ -54,8 +54,7 @@ void SymbolTrackerImpl::reportCyclicStructureError() {
   }
 }
 
-void SymbolTrackerImpl::reportLikelyUnsafeImportRequiredError(std::string_view specifier,
-                                                              std::string_view symbolName) {
+void SymbolTrackerImpl::reportLikelyUnsafeImportRequiredError(std::string_view specifier, std::string_view symbolName) {
   onDiagnosticReported();
   if (inner_ != nullptr) {
     inner_->reportLikelyUnsafeImportRequiredError(specifier, symbolName);

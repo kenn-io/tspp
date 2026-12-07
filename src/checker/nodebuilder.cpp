@@ -143,8 +143,7 @@ std::vector<ast::Node*> NodeBuilder::symbolToTypeParameterDeclarations(ast::Symb
 }
 
 ast::Node* NodeBuilder::typeToTypeNode(Type* type, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
-                                       nodebuilder::InternalFlags internalFlags,
-                                       nodebuilder::SymbolTracker* tracker) {
+                                       nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker) {
   enterContext(enclosingDeclaration, flags, internalFlags, tracker);
   return exitContext(impl_.typeToTypeNode(type));
 }

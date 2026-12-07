@@ -28,6 +28,12 @@ namespace tspp::checker {
 class Checker;
 class NodeBuilderImpl;
 
+enum class PropertyNameNodeKind { Identifier, NumericLiteral, StringLiteral };
+PropertyNameNodeKind classifyPropertyName(std::string_view name, bool stringNamed, bool isMethod);
+bool isStructuralPseudoType(pseudochecker::PseudoType* t);
+bool isClassInstanceSide(Checker* c, Type* t);
+ast::Symbol* getTypeAliasForTypeLiteral(Checker* c, Type* t);
+
 // Go printer.EmitContext, reduced to what the builder reads back: each synthesized node's original. Emit flags,
 // comments and display type arguments only affect printing, which tspp does not do.
 class EmitContext {
@@ -199,9 +205,6 @@ class NodeBuilderImpl {
   std::vector<ast::Symbol*> getSymbolChain(ast::Symbol* symbol, ast::SymbolFlags meaning, bool endOfChain,
                                            bool yieldModuleSymbol);
   ModuleSpecifierResult getSpecifierForModuleSymbol(ast::Symbol* symbol, core::ResolutionMode overrideImportMode);
-  ModuleSpecifierResult moduleSpecifierResultForSymbol(ModuleSpecifierResult result, Type* importAttributesType,
-                                                       ast::Symbol* symbol);
-  bool moduleSpecifierResolvesToSymbol(std::string_view specifier, Type* importAttributesType, ast::Symbol* symbol);
   ast::Node* createImportAttributesForModuleSpecifier(const ModuleSpecifierResult& result,
                                                       core::ResolutionMode importModeOverride);
   ast::Node* typeParameterToDeclarationWithConstraint(Type* typeParameter, ast::Node* constraintNode);
@@ -318,16 +321,14 @@ class NodeBuilder {
                                              nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
                                              nodebuilder::SymbolTracker* tracker);
   std::vector<ast::Node*> serializeTypeParametersForSignature(ast::Node* signatureDeclaration,
-                                                              ast::Node* enclosingDeclaration,
-                                                              nodebuilder::Flags flags,
+                                                              ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
                                                               nodebuilder::InternalFlags internalFlags,
                                                               nodebuilder::SymbolTracker* tracker);
   ast::Node* serializeTypeForDeclaration(ast::Node* declaration, ast::Symbol* symbol, ast::Node* enclosingDeclaration,
                                          nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
                                          nodebuilder::SymbolTracker* tracker);
   ast::Node* serializeTypeForExpression(ast::Node* expr, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
-                                        nodebuilder::InternalFlags internalFlags,
-                                        nodebuilder::SymbolTracker* tracker);
+                                        nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
   ast::Node* symbolToExpression(ast::Symbol* symbol, ast::SymbolFlags meaning, ast::Node* enclosingDeclaration,
                                 nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
                                 nodebuilder::SymbolTracker* tracker);
@@ -339,8 +340,8 @@ class NodeBuilder {
                             nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
 
  private:
-  void enterContext(ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
-                    nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
+  void enterContext(ast::Node* enclosingDeclaration, nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
+                    nodebuilder::SymbolTracker* tracker);
   void popContext();
   ast::Node* exitContext(ast::Node* result);
   std::vector<ast::Node*> exitContextSlice(std::vector<ast::Node*> result);

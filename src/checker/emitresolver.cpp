@@ -498,6 +498,13 @@ bool Checker::typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosing
 // implementation, and its syntax never reaches the declaration file. These check the type syntax a pseudo-type
 // would have the builder copy.
 
+ast::NodeFactory& Checker::nodeBuilderFactory() {
+  if (nodeBuilderFactory_ == nullptr) {
+    nodeBuilderFactory_ = std::make_unique<ast::NodeFactory>();
+  }
+  return *nodeBuilderFactory_;
+}
+
 pseudochecker::PseudoChecker& Checker::pseudoChecker() {
   if (pseudoChecker_ == nullptr) {
     pseudoChecker_ = std::make_unique<pseudochecker::PseudoChecker>(strictNullChecks_, exactOptionalPropertyTypes_);
