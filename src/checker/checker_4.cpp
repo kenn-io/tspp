@@ -109,8 +109,7 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
     case ast::Kind::TypeOperator:
       return getTypeFromTypeOperatorNode(node);
     case ast::Kind::IndexedAccessType:
-      recordNotPorted("getTypeFromIndexedAccessTypeNode");
-      return errorType_;
+      return getTypeFromIndexedAccessTypeNode(node);
     case ast::Kind::TemplateLiteralType:
       recordNotPorted("getTypeFromTemplateTypeNode");
       return errorType_;
@@ -194,8 +193,7 @@ Type* Checker::getTypeFromTypeOperatorNode(ast::Node* node) {
     ast::Node* argType = node->type();
     switch (node->asTypeOperatorNode()->operator_) {
       case ast::Kind::KeyOfKeyword:
-        recordNotPorted("getIndexType");
-        links->resolvedType = errorType_;
+        links->resolvedType = getIndexType(getTypeFromTypeNode(argType));
         break;
       case ast::Kind::UniqueKeyword:
         if (argType != nullptr && argType->kind == ast::Kind::SymbolKeyword) {
@@ -213,6 +211,18 @@ Type* Checker::getTypeFromTypeOperatorNode(ast::Node* node) {
     }
   }
   return links->resolvedType;
+}
+
+Type* Checker::getTypeFromIndexedAccessTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    Type* objectType = getTypeFromTypeNode(node->asIndexedAccessTypeNode()->objectType);
+    Type* indexType = getTypeFromTypeNode(node->asIndexedAccessTypeNode()->indexType);
+    TypeAlias* potentialAlias = getAliasForTypeNode(node);
+    Type* resolved = getIndexedAccessTypeEx(objectType, indexType, AccessFlags::None, node, potentialAlias);
+    typeNodeLinks_.get(node)->resolvedType = resolved;
+  }
+  return typeNodeLinks_.get(node)->resolvedType;
 }
 
 Type* Checker::getESSymbolLikeTypeForNode(ast::Node* node) {
@@ -2377,8 +2387,31 @@ Type* Checker::computeBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& 
     }
     return nullptr;
   }
-  if (core::hasFlag(t->flags, TypeFlags::Index | TypeFlags::TemplateLiteral | TypeFlags::StringMapping |
-                                  TypeFlags::IndexedAccess | TypeFlags::Conditional | TypeFlags::Substitution)) {
+  if (core::hasFlag(t->flags, TypeFlags::Index)) {
+    if (isGenericMappedType(t->asIndexType()->target)) {
+      recordNotPorted("computeBaseConstraint:mappedIndex");
+    }
+    return stringNumberSymbolType_;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
+    if (isMappedTypeGenericIndexedAccess(t)) {
+      recordNotPorted("substituteIndexedMappedType");
+      return nullptr;
+    }
+    Type* baseObjectType = getNextBaseConstraint(t->asIndexedAccessType()->objectType, stack);
+    Type* baseIndexType = getNextBaseConstraint(t->asIndexedAccessType()->indexType, stack);
+    if (baseObjectType == nullptr || baseIndexType == nullptr) {
+      return nullptr;
+    }
+    return getNextBaseConstraint(
+        getIndexedAccessTypeOrUndefined(baseObjectType, baseIndexType, t->asIndexedAccessType()->accessFlags, nullptr,
+                                        nullptr),
+        stack);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Substitution)) {
+    return getNextBaseConstraint(getSubstitutionIntersection(t), stack);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping | TypeFlags::Conditional)) {
     recordNotPorted("computeBaseConstraint");
     return nullptr;
   }
@@ -2718,9 +2751,10 @@ Type* Checker::getNormalizedType(Type* t, bool writing) {
       }
     } else if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
       n = getNormalizedUnionOrIntersectionType(t, writing);
-    } else if (core::hasFlag(t->flags, TypeFlags::Substitution | TypeFlags::Simplifiable)) {
-      recordNotPorted("getNormalizedType:simplifiable");
-      return t;
+    } else if (core::hasFlag(t->flags, TypeFlags::Substitution)) {
+      n = writing ? t->asSubstitutionType()->baseType : getSubstitutionIntersection(t);
+    } else if (core::hasFlag(t->flags, TypeFlags::Simplifiable)) {
+      n = getSimplifiedType(t, writing);
     } else {
       return t;
     }
@@ -2731,11 +2765,138 @@ Type* Checker::getNormalizedType(Type* t, bool writing) {
   }
 }
 
-Type* Checker::getSimplifiedType(Type* t, bool /*writing*/) {
-  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess | TypeFlags::Conditional | TypeFlags::Index)) {
-    recordNotPorted("getSimplifiedType");
+Type* Checker::getSimplifiedType(Type* t, bool writing) {
+  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
+    return getSimplifiedIndexedAccessType(t, writing);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
+    recordNotPorted("getSimplifiedConditionalType");
+    return t;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Index)) {
+    return getSimplifiedIndexType(t);
   }
   return t;
+}
+
+Type* Checker::getSimplifiedIndexType(Type* t) {
+  if (core::hasFlag(t->asIndexType()->target->objectFlags, ObjectFlags::Mapped)) {
+    recordNotPorted("getSimplifiedIndexType:mapped");
+  }
+  return t;
+}
+
+// Transform an indexed access to a simpler form, if possible. Return the simpler form, or return
+// the type itself if no transformation is possible. The writing flag indicates that the type is
+// the target of an assignment.
+Type* Checker::getSimplifiedIndexedAccessType(Type* t, bool writing) {
+  CachedTypeKey key{writing ? CachedTypeKind::IndexedAccessForWriting : CachedTypeKind::IndexedAccessForReading, t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+    return it->second == circularConstraintType_ ? t : it->second;
+  }
+  cachedTypes_[key] = t;
+  Type* result = getSimplifiedIndexedAccessTypeWorker(t, writing);
+  if (result != t) {
+    // If the simplification is a union type that includes t, remove t from the type.
+    result = removeType(result, t);
+    cachedTypes_[key] = result;
+  }
+  return result;
+}
+
+Type* Checker::getSimplifiedIndexedAccessTypeWorker(Type* t, bool writing) {
+  // We recursively simplify the object type as it may in turn be an indexed access type. For example, with
+  // '{ [P in T]: { [Q in U]: number } }[T][U]' we want to first simplify the inner indexed access type.
+  Type* objectType = getSimplifiedType(t->asIndexedAccessType()->objectType, writing);
+  Type* indexType = getSimplifiedType(t->asIndexedAccessType()->indexType, writing);
+  // T[A | B] -> T[A] | T[B] (reading)
+  // T[A | B] -> T[A] & T[B] (writing)
+  if (Type* distributedOverIndex = distributeObjectOverIndexType(objectType, indexType, writing);
+      distributedOverIndex != nullptr) {
+    return distributedOverIndex;
+  }
+  // Only do the inner distributions if the index can no longer be instantiated to cause index distribution again
+  if (!core::hasFlag(indexType->flags, TypeFlags::Instantiable)) {
+    // (T | U)[K] -> T[K] | U[K] (reading)
+    // (T | U)[K] -> T[K] & U[K] (writing)
+    // (T & U)[K] -> T[K] & U[K]
+    if (Type* distributedOverObject = distributeIndexOverObjectType(objectType, indexType, writing);
+        distributedOverObject != nullptr) {
+      return distributedOverObject;
+    }
+  }
+  // A generic tuple type indexed by a number exists only when the index type doesn't select a
+  // fixed element. We simplify to either the combined type of all elements (when the index type
+  // the actual number type) or to the combined type of all non-fixed elements.
+  if (isGenericTupleType(objectType) && core::hasFlag(indexType->flags, TypeFlags::NumberLike)) {
+    if (Type* elementType = getElementTypeOfSliceOfTupleType(
+            objectType,
+            core::hasFlag(indexType->flags, TypeFlags::Number) ? 0 : objectType->targetTupleType()->fixedLength,
+            0 /*endSkipCount*/, writing, false);
+        elementType != nullptr) {
+      return elementType;
+    }
+  }
+  // If the object type is a mapped type { [P in K]: E }, where K is generic, or { [P in K as N]: E }, where
+  // K is generic and N is assignable to P, instantiate E using a mapper that substitutes the index type for P.
+  if (isGenericMappedType(objectType)) {
+    recordNotPorted("substituteIndexedMappedType");
+  }
+  return t;
+}
+
+Type* Checker::distributeObjectOverIndexType(Type* objectType, Type* indexType, bool writing) {
+  // T[A | B] -> T[A] | T[B] (reading)
+  // T[A | B] -> T[A] & T[B] (writing)
+  if (core::hasFlag(indexType->flags, TypeFlags::Union)) {
+    std::vector<Type*> types;
+    for (Type* t : indexType->types()) {
+      types.push_back(getSimplifiedType(getIndexedAccessType(objectType, t), writing));
+    }
+    return writing ? getIntersectionType(types) : getUnionType(types);
+  }
+  return nullptr;
+}
+
+Type* Checker::distributeIndexOverObjectType(Type* objectType, Type* indexType, bool writing) {
+  // (T | U)[K] -> T[K] | U[K] (reading)
+  // (T | U)[K] -> T[K] & U[K] (writing)
+  // (T & U)[K] -> T[K] & U[K]
+  if (core::hasFlag(objectType->flags, TypeFlags::Union) ||
+      (core::hasFlag(objectType->flags, TypeFlags::Intersection) &&
+       !shouldDeferIndexType(objectType, IndexFlags::None))) {
+    std::vector<Type*> types;
+    for (Type* t : objectType->types()) {
+      types.push_back(getSimplifiedType(getIndexedAccessType(t, indexType), writing));
+    }
+    if (core::hasFlag(objectType->flags, TypeFlags::Intersection) || writing) {
+      return getIntersectionType(types);
+    }
+    return getUnionType(types);
+  }
+  return nullptr;
+}
+
+Type* Checker::getSimplifiedTypeOrConstraint(Type* t) {
+  if (Type* simplified = getSimplifiedType(t, false /*writing*/); simplified != t) {
+    return simplified;
+  }
+  return getConstraintOfType(t);
+}
+
+Type* Checker::newIndexedAccessType(Type* objectType, Type* indexType, AccessFlags accessFlags) {
+  IndexedAccessType* data = arena_.make<IndexedAccessType>();
+  data->objectType = objectType;
+  data->indexType = indexType;
+  data->accessFlags = accessFlags;
+  return newType(TypeFlags::IndexedAccess, ObjectFlags::None, data->asType(), TypeKind::IndexedAccess);
+}
+
+Type* Checker::newIndexType(Type* target, IndexFlags indexFlags) {
+  IndexType* data = arena_.make<IndexType>();
+  data->target = target;
+  data->indexFlags = indexFlags;
+  return newType(TypeFlags::Index, ObjectFlags::None, data->asType(), TypeKind::Index);
 }
 
 Type* Checker::getNormalizedUnionOrIntersectionType(Type* t, bool writing) {
@@ -3153,6 +3314,20 @@ Type* Checker::getNonUndefinedType(Type* t) {
   return getTypeWithFacts(typeOrConstraint, TypeFacts::NEUndefined);
 }
 
+Type* Checker::getActualTypeVariable(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Substitution)) {
+    return getActualTypeVariable(t->asSubstitutionType()->baseType);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
+    Type* objectType = getActualTypeVariable(t->asIndexedAccessType()->objectType);
+    Type* indexType = getActualTypeVariable(t->asIndexedAccessType()->indexType);
+    if (objectType != t->asIndexedAccessType()->objectType || indexType != t->asIndexedAccessType()->indexType) {
+      return getIndexedAccessType(objectType, indexType);
+    }
+  }
+  return getNonDistributedTypeParameter(t);
+}
+
 bool Checker::isGenericTypeWithUndefinedConstraint(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
     if (Type* constraint = getBaseConstraintOfType(t); constraint != nullptr) {
@@ -3174,17 +3349,73 @@ void Checker::insertType(std::vector<Type*>& types, Type* t) {
   }
 }
 
+bool Checker::isStringIndexSignatureOnlyTypeWorker(Type* t) {
+  return (core::hasFlag(t->flags, TypeFlags::Object) &&
+          !core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference) &&
+          !isGenericMappedType(t) && getPropertyCountOfType(t) == 0 && getIndexInfosOfType(t).size() == 1 &&
+          getIndexInfoOfType(t, stringType_) != nullptr) ||
+         (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection) &&
+          std::ranges::all_of(t->types(), [this](Type* m) { return isStringIndexSignatureOnlyTypeWorker(m); }));
+}
+
+bool Checker::shouldDeferIndexedAccessType(Type* objectType, Type* indexType, ast::Node* accessNode) {
+  if (isGenericIndexType(indexType)) {
+    return true;
+  }
+  if (accessNode != nullptr && !ast::isIndexedAccessTypeNode(accessNode)) {
+    return isGenericTupleType(objectType) &&
+           !indexTypeLessThan(indexType, getTotalFixedElementCount(objectType->targetTupleType()));
+  }
+  return (isGenericObjectType(objectType) &&
+          !(isTupleType(objectType) &&
+            indexTypeLessThan(indexType, getTotalFixedElementCount(objectType->targetTupleType())))) ||
+         isGenericReducibleType(objectType);
+}
+
+bool indexTypeLessThan(Type* indexType, int32_t limit) {
+  return everyType(indexType, [&](Type* t) {
+    if (core::hasFlag(t->flags, TypeFlags::StringOrNumberLiteral)) {
+      std::string propName = getPropertyNameFromType(t);
+      if (jsnum::isNumericLiteralName(propName)) {
+        jsnum::Number index = jsnum::fromString(propName);
+        return index.value >= 0 && index.value < static_cast<double>(limit);
+      }
+    }
+    return false;
+  });
+}
+
+ast::Node* getIndexNodeForAccessExpression(ast::Node* accessNode) {
+  switch (accessNode->kind) {
+    case ast::Kind::ElementAccessExpression:
+      return accessNode->asElementAccessExpression()->argumentExpression;
+    case ast::Kind::IndexedAccessType:
+      return accessNode->asIndexedAccessTypeNode()->indexType;
+    case ast::Kind::ComputedPropertyName:
+      return accessNode->expression();
+    default:
+      return accessNode;
+  }
+}
+
 void Checker::errorIfWritingToReadonlyIndex(IndexInfo* indexInfo, Type* objectType, ast::Node* accessExpression) {
   if (indexInfo != nullptr && indexInfo->isReadonly && accessExpression != nullptr &&
-      (ast::isAssignmentTarget(accessExpression) ||
-       (accessExpression->parent != nullptr && accessExpression->parent->kind == ast::Kind::DeleteExpression))) {
+      (ast::isAssignmentTarget(accessExpression) || isDeleteTarget(accessExpression))) {
     error(accessExpression, diagnostics::Index_signature_in_type_0_only_permits_reading, {typeToString(objectType)});
   }
 }
 
 Type* Checker::getIndexedAccessType(Type* objectType, Type* indexType) {
-  Type* result = getIndexedAccessTypeOrUndefined(objectType, indexType, AccessFlags::None, nullptr, nullptr);
-  return result != nullptr ? result : unknownType_;
+  return getIndexedAccessTypeEx(objectType, indexType, AccessFlags::None, nullptr, nullptr);
+}
+
+Type* Checker::getIndexedAccessTypeEx(Type* objectType, Type* indexType, AccessFlags accessFlags, ast::Node* accessNode,
+                                      TypeAlias* alias) {
+  Type* result = getIndexedAccessTypeOrUndefined(objectType, indexType, accessFlags, accessNode, alias);
+  if (result == nullptr) {
+    result = accessNode != nullptr ? errorType_ : unknownType_;
+  }
+  return result;
 }
 
 Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType, AccessFlags accessFlags,
@@ -3193,30 +3424,39 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
     return wildcardType_;
   }
   objectType = getReducedType(objectType);
+  // If the object type has a string index signature and no other members we know that the result will
+  // always be the type of that index signature and we can simplify accordingly.
+  if (isStringIndexSignatureOnlyTypeWorker(objectType) && !core::hasFlag(indexType->flags, TypeFlags::Nullable) &&
+      isTypeAssignableToKind(indexType, TypeFlags::String | TypeFlags::Number)) {
+    indexType = stringType_;
+  }
+  // In noUncheckedIndexedAccess mode, indexed access operations that occur in an expression in a read position and
+  // resolve to an index signature have 'undefined' included in their type.
   if (core::isTrue(compilerOptions_.noUncheckedIndexedAccess) &&
       core::hasFlag(accessFlags, AccessFlags::ExpressionPosition)) {
     accessFlags |= AccessFlags::IncludeUndefined;
   }
-  bool isGenericIndex = isGenericIndexType(indexType);
-  bool isGenericObject = core::hasFlag(getGenericObjectFlags(objectType), ObjectFlags::IsGenericObjectType) &&
-                         (accessNode == nullptr || !ast::isExpressionNode(accessNode));
-  if (isGenericIndex || isGenericObject) {
+  // If the index type is generic, or if the object type is generic and doesn't originate in an expression and
+  // the operation isn't exclusively indexing the fixed (non-variadic) portion of a tuple type, we are performing
+  // a higher-order index access where we cannot meaningfully access the properties of the object type. Note that
+  // for a generic T and a non-generic K, we eagerly resolve T[K] if it originates in an expression. This is to
+  // preserve backwards compatibility. For example, an element access 'this["foo"]' has always been resolved
+  // eagerly using the constraint type of 'this' at the given location.
+  if (shouldDeferIndexedAccessType(objectType, indexType, accessNode)) {
     if (core::hasFlag(objectType->flags, TypeFlags::AnyOrUnknown)) {
       return objectType;
     }
-    recordNotPorted("getIndexedAccessType:deferred");
-    return errorType_;
+    // Defer the operation by creating an indexed access type.
+    AccessFlags persistentAccessFlags = accessFlags & AccessFlags::Persistent;
+    CacheHashKey key = getIndexedAccessKey(objectType, indexType, persistentAccessFlags, alias);
+    Type*& t = indexedAccessTypes_[key];
+    if (t == nullptr) {
+      Type* created = newIndexedAccessType(objectType, indexType, persistentAccessFlags);
+      created->alias = alias;
+      t = created;
+    }
+    return t;
   }
-
-  auto getIndexNode = [](ast::Node* node) -> ast::Node* {
-    if (node->kind == ast::Kind::ElementAccessExpression) {
-      return node->asElementAccessExpression()->argumentExpression;
-    }
-    if (node->kind == ast::Kind::IndexedAccessType) {
-      return node->asIndexedAccessTypeNode()->indexType;
-    }
-    return node;
-  };
 
   auto getPropTypeForIndex = [&](Type* apparentObjectType, Type* singleIndexType, Type* fullIndexType,
                                  AccessFlags flags) -> Type* {
@@ -3267,7 +3507,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
                         return !core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variable);
                       }) &&
             !core::hasFlag(flags, AccessFlags::AllowMissing)) {
-          ast::Node* indexNode = getIndexNode(accessNode);
+          ast::Node* indexNode = getIndexNodeForAccessExpression(accessNode);
           if (isTupleType(apparentObjectType)) {
             if (index.value < 0) {
               error(indexNode, diagnostics::A_tuple_type_cannot_be_indexed_with_a_negative_value);
@@ -3314,7 +3554,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
         }
         if (accessNode != nullptr && indexInfo->keyType == stringType_ &&
             !isTypeAssignableToKind(singleIndexType, TypeFlags::String | TypeFlags::Number)) {
-          error(getIndexNode(accessNode), diagnostics::Type_0_cannot_be_used_as_an_index_type,
+          error(getIndexNodeForAccessExpression(accessNode), diagnostics::Type_0_cannot_be_used_as_an_index_type,
                 {typeToString(singleIndexType)});
           if (core::hasFlag(flags, AccessFlags::IncludeUndefined)) {
             std::array<Type*, 2> parts = {indexInfo->valueType, missingType_};
@@ -3322,11 +3562,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
           }
           return indexInfo->valueType;
         }
-        if (accessExpression != nullptr && getAssignmentTargetKind(accessExpression) != AssignmentKind::None &&
-            indexInfo->isReadonly) {
-          error(accessExpression, diagnostics::Index_signature_in_type_0_only_permits_reading,
-                {typeToString(apparentObjectType)});
-        }
+        errorIfWritingToReadonlyIndex(indexInfo, apparentObjectType, accessExpression);
         if (core::hasFlag(flags, AccessFlags::IncludeUndefined) &&
             !(apparentObjectType->symbol != nullptr &&
               core::hasFlag(apparentObjectType->symbol->flags(),
@@ -3443,7 +3679,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
       return anyType_;
     }
     if (accessNode != nullptr) {
-      ast::Node* indexNode = getIndexNode(accessNode);
+      ast::Node* indexNode = getIndexNodeForAccessExpression(accessNode);
       if (indexNode->kind != ast::Kind::BigIntLiteral &&
           core::hasFlag(singleIndexType->flags, TypeFlags::StringLiteral | TypeFlags::NumberLiteral)) {
         std::string litStr = core::hasFlag(singleIndexType->flags, TypeFlags::StringLiteral)
@@ -3748,8 +3984,13 @@ Type* Checker::getContextualType(ast::Node* node, ContextFlags contextFlags) {
           return getTypeOfExpression(binary->left);
         }
       } else if (op == ast::Kind::BarBarToken || op == ast::Kind::QuestionQuestionToken) {
+        // When an || expression has a contextual type, the operands are contextually typed by that type, except
+        // when that type originates in a binding pattern, the right operand is contextually typed by the type of
+        // the left operand. When an || expression has no contextual type, the right operand is contextually typed
+        // by the type of the left operand, except for the special case of Javascript declarations of the form
+        // `namespace.prop = namespace.prop || {}`.
         Type* t = getContextualType(parent, contextFlags);
-        if (node == binary->right && t == nullptr) {
+        if (node == binary->right && (t == nullptr || patternForType_.contains(t))) {
           return getTypeOfExpression(binary->left);
         }
         return t;
@@ -3805,13 +4046,13 @@ Type* Checker::getContextualTypeForInitializerExpression(ast::Node* node, Contex
     }
     if (!core::hasFlag(contextFlags, ContextFlags::SkipBindingPatterns) && ast::isBindingPattern(declaration->name()) &&
         !declaration->name()->elements().empty()) {
-      recordNotPorted("getTypeFromBindingPattern");
+      return getTypeFromBindingPattern(declaration->name(), true /*includePatternInType*/, false /*reportErrors*/);
     }
   }
   return nullptr;
 }
 
-Type* Checker::getContextualTypeForVariableLikeDeclaration(ast::Node* declaration, ContextFlags /*contextFlags*/) {
+Type* Checker::getContextualTypeForVariableLikeDeclaration(ast::Node* declaration, ContextFlags contextFlags) {
   ast::Node* typeNode = declaration->type();
   if (typeNode != nullptr) {
     return getTypeFromTypeNode(typeNode);
@@ -3820,8 +4061,12 @@ Type* Checker::getContextualTypeForVariableLikeDeclaration(ast::Node* declaratio
     return getContextuallyTypedParameterType(declaration);
   }
   if (declaration->kind == ast::Kind::BindingElement) {
-    recordNotPorted("getContextualTypeForBindingElement");
+    return getContextualTypeForBindingElement(declaration, contextFlags);
   }
+  if (declaration->kind == ast::Kind::PropertyDeclaration && ast::isStatic(declaration)) {
+    return getContextualTypeForStaticPropertyDeclaration(declaration, contextFlags);
+  }
+  // By default, do nothing and return nil - only the above cases have context implied by a parent
   return nullptr;
 }
 
@@ -3865,6 +4110,49 @@ Type* Checker::getContextuallyTypedParameterType(ast::Node* parameter) {
       return anyArrayType_;
     }
     return tryGetTypeAtPosition(contextualSignature, index);
+  }
+  return nullptr;
+}
+
+Type* Checker::getContextualTypeForBindingElement(ast::Node* declaration, ContextFlags contextFlags) {
+  ast::Node* name = declaration->propertyNameOrName();
+  if (ast::isBindingPattern(name) || ast::isComputedNonLiteralName(name)) {
+    return nullptr;
+  }
+  ast::Node* parent = declaration->parent->parent;
+  Type* parentType = getContextualTypeForVariableLikeDeclaration(parent, contextFlags);
+  if (parentType == nullptr) {
+    if (!ast::isBindingElement(parent) && parent->initializer() != nullptr) {
+      parentType = checkDeclarationInitializer(
+          parent, hasDotDotDotToken(declaration) ? CheckMode::RestBindingElement : CheckMode::Normal, nullptr);
+    }
+  }
+  if (parentType == nullptr) {
+    return nullptr;
+  }
+  if (ast::isArrayBindingPattern(parent->name())) {
+    auto elements = declaration->parent->elements();
+    auto it = std::ranges::find(elements, declaration);
+    if (it == elements.end()) {
+      return nullptr;
+    }
+    return getContextualTypeForElementExpression(parentType, static_cast<int32_t>(it - elements.begin()), -1, -1, -1);
+  }
+  Type* nameType = getLiteralTypeFromPropertyName(name);
+  if (isTypeUsableAsPropertyName(nameType)) {
+    return getTypeOfPropertyOfType(parentType, getPropertyNameFromType(nameType));
+  }
+  return nullptr;
+}
+
+Type* Checker::getContextualTypeForStaticPropertyDeclaration(ast::Node* declaration, ContextFlags contextFlags) {
+  if (ast::isExpression(declaration->parent)) {
+    // Don't contextually type a static property by its own class, its type might still be in-progress and that would
+    // cause spurious circularities
+    if (Type* parentType = getContextualType(declaration->parent, contextFlags);
+        parentType != nullptr && parentType->symbol != getSymbolOfDeclaration(declaration->parent)) {
+      return getTypeOfPropertyOfContextualType(parentType, getSymbolOfDeclaration(declaration)->name());
+    }
   }
   return nullptr;
 }

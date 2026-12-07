@@ -222,7 +222,7 @@ TEST(HarnessUtil, SemanticDiagnosticsHonorCommentDirectives) {
   std::string text =
       "export {};\n"
       "declare var x: any;\n"
-      "delete x;\n"  // TS1102 at 30
+      "delete x;\n"  // TS1102 and TS2703 at 38
       "// @ts-ignore\n"
       "delete x;\n"  // suppressed
       "// @ts-expect-error\n"
@@ -233,7 +233,7 @@ TEST(HarnessUtil, SemanticDiagnosticsHonorCommentDirectives) {
   auto result = compileFiles({{"/.src/a.ts", text}}, {}, nullptr, nullptr,
                              tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(result->error, "");
-  EXPECT_EQ(messages(*result), (std::vector<std::string>{"1102@38", "2578@96"}));
+  EXPECT_EQ(messages(*result), (std::vector<std::string>{"1102@38", "2703@38", "2578@96"}));
 }
 
 // A plain JS file reports only the bind errors on tsgo's list for plain JS: the strict mode error, not the duplicate

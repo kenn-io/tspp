@@ -531,6 +531,14 @@ AssignmentKind getAssignmentTargetKind(ast::Node* node) {
   }
 }
 
+bool isDeleteTarget(ast::Node* node) {
+  if (!ast::isAccessExpression(node)) {
+    return false;
+  }
+  ast::Node* parent = ast::walkUpParenthesizedExpressions(node->parent);
+  return parent != nullptr && parent->kind == ast::Kind::DeleteExpression;
+}
+
 bool isInCompoundLikeAssignment(ast::Node* node) {
   ast::Node* target = ast::getAssignmentTarget(node);
   if (target == nullptr || !ast::isAssignmentExpression(target, true /*excludeCompoundAssignment*/)) {

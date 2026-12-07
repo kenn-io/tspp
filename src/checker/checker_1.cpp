@@ -290,6 +290,7 @@ Checker::Checker(CheckerHost& program)
   resolvingDefaultType_ = newAnonymousType(nullptr, nullptr, {}, {}, {});
 
   reportUnreliableMapper_ = newFunctionTypeMapper(arena_, &Checker::reportUnreliableWorker);
+  uniqueLiteralMapper_ = newFunctionTypeMapper(arena_, &Checker::getUniqueLiteralTypeForTypeParameter);
   reportUnmeasurableMapper_ = newFunctionTypeMapper(arena_, &Checker::reportUnmeasurableWorker);
   markerSuperType_ = newTypeParameter(nullptr);
   markerSubType_ = newTypeParameter(nullptr);
@@ -431,6 +432,14 @@ ast::Symbol* Checker::getGlobalNonNullableTypeAliasOrNil() {
 
 ast::Symbol* Checker::getGlobalRecordSymbol() {
   return getGlobalTypeAliasSymbolCached("Record", 2 /*arity*/, true /*reportErrors*/);
+}
+
+ast::Symbol* Checker::getGlobalOmitSymbol() {
+  return getGlobalTypeAliasSymbolCached("Omit", 2 /*arity*/, true /*reportErrors*/);
+}
+
+ast::Symbol* Checker::getGlobalExtractSymbol() {
+  return getGlobalTypeAliasSymbolCached("Extract", 2 /*arity*/, true /*reportErrors*/);
 }
 
 Type* Checker::getGlobalType(std::string_view name, size_t arity, bool reportErrors) {
@@ -1413,12 +1422,16 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
   SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
   if (!links->typeChecked) {
     checkGrammarSourceFile(sourceFile);
+    renamedBindingElementsInTypes_.clear();
     if (sourceFile->statements != nullptr) {
       checkSourceElements(sourceFile->statements->nodes);
     }
     checkDeferredNodes(sourceFile);
     if (ast::isExternalOrCommonJSModule(sourceFile)) {
       checkExternalModuleExports(sourceFile);
+    }
+    if (!sourceFile->isDeclarationFile) {
+      checkUnusedRenamedBindingElements();
     }
     produceDeferredDiagnostics();
     reportedUnreachableNodes_.clear();
@@ -1500,7 +1513,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkTypeReferenceNode(node);
       break;
     case ast::Kind::TypePredicate:
-      recordNotPorted("checkTypePredicate");
+      checkTypePredicate(node);
       break;
     case ast::Kind::TypeQuery:
       checkTypeQuery(node);
@@ -1545,7 +1558,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkNamedTupleMember(node);
       break;
     case ast::Kind::IndexedAccessType:
-      recordNotPorted("checkIndexedAccessType");
+      checkIndexedAccessType(node);
       break;
     case ast::Kind::MappedType:
       recordNotPorted("checkMappedType");
@@ -1576,7 +1589,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkForStatement(node);
       break;
     case ast::Kind::ForInStatement:
-      recordNotPorted("checkForInStatement");
+      checkForInStatement(node);
       break;
     case ast::Kind::ForOfStatement:
       checkForOfStatement(node);
@@ -1607,7 +1620,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkVariableDeclaration(node);
       break;
     case ast::Kind::BindingElement:
-      recordNotPorted("checkBindingElement");
+      checkBindingElement(node);
       break;
     case ast::Kind::ClassDeclaration:
       checkClassDeclaration(node);
@@ -1752,6 +1765,14 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
         break;
       case ast::Kind::TypeParameter:
         checkTypeParameterDeferred(node);
+        break;
+      case ast::Kind::ClassExpression:
+        checkClassExpressionDeferred(node);
+        break;
+      case ast::Kind::BinaryExpression:
+        if (ast::isInstanceOfExpression(node)) {
+          resolveUntypedCall(node);
+        }
         break;
       default:
         recordNotPorted("checkDeferredNode");
@@ -2153,6 +2174,103 @@ void Checker::checkAccessorDeclaration(ast::Node* node) {
   }
   checkSourceElement(node->body());
   setNodeLinksForPrivateIdentifierScope(node);
+}
+
+void Checker::checkTypePredicate(ast::Node* node) {
+  // Always check the predicate's type so nested type errors are reported even when the
+  // predicate is in an invalid position, keeping diagnostics stable.
+  checkSourceElement(node->type());
+  ast::Node* parent = getTypePredicateParent(node);
+  if (parent == nullptr) {
+    // The parent must not be valid.
+    error(node, diagnostics::A_type_predicate_is_only_allowed_in_return_type_position_for_functions_and_methods);
+    return;
+  }
+  Signature* signature = getSignatureFromDeclaration(parent);
+  TypePredicate* typePredicate = getTypePredicateOfSignature(signature);
+  if (typePredicate == nullptr) {
+    return;
+  }
+  ast::Node* parameterName = node->asTypePredicateNode()->parameterName;
+  if (typePredicate->kind != TypePredicateKind::This && typePredicate->kind != TypePredicateKind::AssertsThis) {
+    if (typePredicate->parameterIndex >= 0) {
+      if (signatureHasRestParameter(signature) &&
+          static_cast<size_t>(typePredicate->parameterIndex) == signature->parameters.size() - 1) {
+        error(parameterName, diagnostics::A_type_predicate_cannot_reference_a_rest_parameter);
+      } else if (typePredicate->t != nullptr) {
+        std::vector<ast::DiagnosticPtr> diags;
+        if (!checkTypeAssignableToEx(typePredicate->t,
+                                     getTypeOfSymbol(signature->parameters[typePredicate->parameterIndex]),
+                                     node->type(), nullptr /*headMessage*/, &diags)) {
+          addDiagnostic(ast::newDiagnosticChain(
+              diags[0], diagnostics::A_type_predicate_s_type_must_be_assignable_to_its_parameter_s_type));
+        }
+      }
+    } else if (parameterName != nullptr) {
+      bool hasReportedError = false;
+      for (ast::Node* param : parent->parameters()) {
+        ast::Node* name = param->name();
+        if (ast::isBindingPattern(name) &&
+            checkIfTypePredicateVariableIsDeclaredInBindingPattern(name, parameterName, typePredicate->parameterName)) {
+          hasReportedError = true;
+          break;
+        }
+      }
+      if (!hasReportedError) {
+        error(parameterName, diagnostics::Cannot_find_parameter_0, {std::string(typePredicate->parameterName)});
+      }
+    }
+  }
+}
+
+ast::Node* Checker::getTypePredicateParent(ast::Node* node) {
+  ast::Node* parent = node->parent;
+  switch (parent->kind) {
+    case ast::Kind::ArrowFunction:
+    case ast::Kind::CallSignature:
+    case ast::Kind::FunctionDeclaration:
+    case ast::Kind::FunctionExpression:
+    case ast::Kind::FunctionType:
+    case ast::Kind::MethodDeclaration:
+    case ast::Kind::MethodSignature:
+      if (node == parent->type()) {
+        return parent;
+      }
+      break;
+    default:
+      break;
+  }
+  return nullptr;
+}
+
+bool Checker::checkIfTypePredicateVariableIsDeclaredInBindingPattern(ast::Node* pattern,
+                                                                     ast::Node* predicateVariableNode,
+                                                                     std::string_view predicateVariableName) {
+  for (ast::Node* element : pattern->elements()) {
+    ast::Node* name = element->name();
+    if (name == nullptr) {
+      continue;
+    }
+    if (ast::isIdentifier(name) && name->text() == predicateVariableName) {
+      error(predicateVariableNode, diagnostics::A_type_predicate_cannot_reference_element_0_in_a_binding_pattern,
+            {std::string(predicateVariableName)});
+      return true;
+    }
+    if (ast::isArrayBindingPattern(name) || ast::isObjectBindingPattern(name)) {
+      if (checkIfTypePredicateVariableIsDeclaredInBindingPattern(name, predicateVariableNode, predicateVariableName)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void Checker::checkIndexedAccessType(ast::Node* node) {
+  node->forEachChild([this](ast::Node* child) {
+    checkSourceElement(child);
+    return false;
+  });
+  checkIndexedAccessIndexType(getTypeFromIndexedAccessTypeNode(node), node);
 }
 
 void Checker::checkTypeQuery(ast::Node* node) { getTypeFromTypeQueryNode(node); }
@@ -2845,6 +2963,61 @@ void Checker::checkForStatement(ast::Node* node) {
   checkSourceElement(data->statement);
 }
 
+void Checker::checkForInStatement(ast::Node* node) {
+  ast::ForInOrOfStatement* data = node->asForInOrOfStatement();
+  checkGrammarForInOrForOfStatement(data);
+  Type* rightType = getNonNullableTypeIfNeeded(checkExpression(data->expression));
+  // TypeScript 1.0 spec (April 2014): 5.4
+  // In a 'for-in' statement of the form
+  // for (let VarDecl in Expr) Statement
+  //   VarDecl must be a variable declaration without a type annotation that declares a variable of type Any,
+  //   and Expr must be an expression of type Any, an object type, or a type parameter type.
+  if (ast::isVariableDeclarationList(data->initializer)) {
+    auto declarations = data->initializer->asVariableDeclarationList()->declarations->nodes;
+    if (!declarations.empty() && ast::isBindingPattern(declarations[0]->name())) {
+      error(declarations[0]->name(),
+            diagnostics::The_left_hand_side_of_a_for_in_statement_cannot_be_a_destructuring_pattern);
+    }
+    checkVariableDeclarationList(data->initializer);
+  } else {
+    // In a 'for-in' statement of the form
+    // for (Var in Expr) Statement
+    //   Var must be an expression classified as a reference of type Any or the String primitive type,
+    //   and Expr must be an expression of type Any, an object type, or a type parameter type.
+    ast::Node* varExpr = data->initializer;
+    Type* leftType = checkExpression(varExpr);
+    if (ast::isArrayLiteralExpression(varExpr) || ast::isObjectLiteralExpression(varExpr)) {
+      error(varExpr, diagnostics::The_left_hand_side_of_a_for_in_statement_cannot_be_a_destructuring_pattern);
+    } else if (!isTypeAssignableTo(getIndexTypeOrString(rightType), leftType)) {
+      error(varExpr, diagnostics::The_left_hand_side_of_a_for_in_statement_must_be_of_type_string_or_any);
+    } else {
+      // run check only former check succeeded to avoid cascading errors
+      checkReferenceExpression(
+          varExpr, diagnostics::The_left_hand_side_of_a_for_in_statement_must_be_a_variable_or_a_property_access,
+          diagnostics::The_left_hand_side_of_a_for_in_statement_may_not_be_an_optional_property_access);
+    }
+  }
+  // unknownType is returned i.e. if node.expression is identifier whose name cannot be resolved
+  // in this case error about missing name is already reported - do not report extra one
+  if (rightType == neverType_ ||
+      !isTypeAssignableToKind(rightType, TypeFlags::NonPrimitive | TypeFlags::InstantiableNonPrimitive)) {
+    error(
+        data->expression,
+        diagnostics::
+            The_right_hand_side_of_a_for_in_statement_must_be_of_type_any_an_object_type_or_a_type_parameter_but_here_has_type_0,
+        {typeToString(rightType)});
+  }
+  checkSourceElement(data->statement);
+  if (ast::symbolTableSize(ast::nodeLocals(node)) != 0) {
+    registerForUnusedIdentifiersCheck(node);
+  }
+}
+
+Type* Checker::getIndexTypeOrString(Type* t) {
+  Type* indexType = getExtractStringType(getIndexType(t));
+  return core::hasFlag(indexType->flags, TypeFlags::Never) ? stringType_ : indexType;
+}
+
 void Checker::checkForOfStatement(ast::Node* node) {
   ast::ForInOrOfStatement* data = node->asForInOrOfStatement();
   checkGrammarForInOrForOfStatement(data);
@@ -2863,7 +3036,12 @@ void Checker::checkForOfStatement(ast::Node* node) {
     Type* iteratedType = checkRightHandSideOfForOf(node);
     // There may be a destructuring assignment on the left side
     if (ast::isArrayLiteralExpression(varExpr) || ast::isObjectLiteralExpression(varExpr)) {
-      recordNotPorted("checkDestructuringAssignment");
+      // There may be a destructuring assignment on the left side
+      // iteratedType may be undefined. In this case, we still want to check the structure of
+      // varExpr, in particular making sure it's a valid LeftHandSideExpression. But we'd like
+      // to short circuit the type relation checking as much as possible, so we pass the unknownType.
+      checkDestructuringAssignment(varExpr, iteratedType != nullptr ? iteratedType : errorType_, CheckMode::Normal,
+                                   false);
     } else {
       Type* leftType = checkExpression(varExpr);
       checkReferenceExpression(
@@ -3088,6 +3266,11 @@ void Checker::checkCatchClause(ast::Node* node) {
     }
   }
   checkBlock(node->asCatchClause()->block);
+}
+
+void Checker::checkBindingElement(ast::Node* node) {
+  checkGrammarBindingElement(node);
+  checkVariableLikeDeclaration(node);
 }
 
 void Checker::checkClassDeclaration(ast::Node* node) {

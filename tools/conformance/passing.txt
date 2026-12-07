@@ -34,6 +34,7 @@ compiler/abstractIdentifierNameStrict.ts
 compiler/abstractInterfaceIdentifierName.ts
 compiler/abstractMethodNonConsecutiveDeclarations.ts
 compiler/abstractPropertyBasics.ts target=es2015
+compiler/abstractPropertyInConstructor.ts
 compiler/abstractPropertyNegative.ts target=es2015
 compiler/acceptableAlias1.ts
 compiler/accessInstanceMemberFromStaticMethod01.ts
@@ -117,12 +118,14 @@ compiler/ambiguousGenericAssertion1.ts
 compiler/ambiguousOverload.ts
 compiler/ambiguousOverloadResolution.ts
 compiler/anonterface.ts
+compiler/anonymousClassExpression1.ts
 compiler/anonymousClassExpression2.ts
 compiler/anonymousModules.ts
 compiler/anyAndUnknownHaveFalsyComponents.ts
 compiler/anyAsReturnTypeForNewOnCall.ts
 compiler/anyDeclare.ts
 compiler/anyIdenticalToItself.ts
+compiler/anyIndexedAccessArrayNoException.ts
 compiler/anyInferenceAnonymousFunctions.ts
 compiler/anyIsAssignableToObject.ts
 compiler/anyIsAssignableToVoid.ts
@@ -136,21 +139,30 @@ compiler/argumentsObjectIterator01_ES5.ts target=es2015
 compiler/argumentsObjectIterator01_ES6.ts
 compiler/argumentsObjectIterator02_ES5.ts target=es2015
 compiler/argumentsObjectIterator02_ES6.ts
+compiler/argumentsObjectIterator03_ES5.ts target=es2015
+compiler/argumentsObjectIterator03_ES6.ts
+compiler/argumentsUsedInClassFieldInitializerOrStaticInitializationBlock.ts
 compiler/argumentsUsedInObjectLiteralProperty.ts
 compiler/arithAssignTyping.ts
 compiler/arithmeticOnInvalidTypes.ts
+compiler/arityErrorRelatedSpanBindingPattern.ts
 compiler/arrayAssignmentTest1.ts
 compiler/arrayAssignmentTest2.ts
 compiler/arrayAssignmentTest3.ts
 compiler/arrayAssignmentTest4.ts
 compiler/arrayAssignmentTest5.ts
 compiler/arrayAssignmentTest6.ts
+compiler/arrayBindingPatternOmittedExpressions.ts
+compiler/arrayBufferIsViewNarrowsType.ts
 compiler/arrayCast.ts
 compiler/arrayConcat2.ts
 compiler/arrayConcat3.ts
 compiler/arrayConcatMap.ts
 compiler/arrayConstructors1.ts
+compiler/arrayDestructuringInSwitch2.ts
+compiler/arrayEvery.ts
 compiler/arrayFilter.ts
+compiler/arrayFind.ts
 compiler/arrayFlatMap.ts
 compiler/arrayIndexWithArrayFails.ts
 compiler/arrayIterationLibES5TargetDifferent.ts nolib=false,target=es2015
@@ -189,6 +201,10 @@ compiler/asiPublicPrivateProtected.ts alwaysstrict=true
 compiler/asiReturn.ts
 compiler/assertInWrapSomeTypeParameter.ts
 compiler/assertedReadonlyParameterPropertyAssignment.ts
+compiler/assertionFunctionWildcardImport1.ts
+compiler/assertionFunctionWildcardImport2.ts
+compiler/assertionWithNoArgument.ts
+compiler/assertsPredicateParameterMismatch.ts
 compiler/assign1.ts
 compiler/assignLambdaToNominalSubtypeOfFunction.ts
 compiler/assignToEnum.ts
@@ -261,6 +277,7 @@ compiler/assignmentCompatibilityForConstrainedTypeParameters.ts
 compiler/assignmentIndexedToPrimitives.ts
 compiler/assignmentNestedInLiterals.ts
 compiler/assignmentNonObjectTypeConstraints.ts
+compiler/assignmentRestElementWithErrorSourceType.ts
 compiler/assignmentToExpandingArrayType.ts
 compiler/assignmentToFunction.ts
 compiler/assignmentToObject.ts
@@ -300,6 +317,7 @@ compiler/augmentedTypesModules4.ts
 compiler/augmentedTypesVar.ts
 compiler/autoAsiForStaticsInClassDeclaration.ts
 compiler/autoLift2.ts
+compiler/autoTypeAssignedUsingDestructuringFromNeverNoCrash.ts
 compiler/autolift3.ts
 compiler/autolift4.ts
 compiler/automaticTypeDirectiveResolutionBundler.ts
@@ -307,6 +325,7 @@ compiler/autonumberingInEnums.ts
 compiler/avoid.ts
 compiler/avoidCycleWithVoidExpressionReturnedFromArrow.ts
 compiler/avoidListingPropertiesForTypesWithOnlyCallOrConstructSignatures.ts
+compiler/avoidNarrowingUsingConstVariableFromBindingElementWithLiteralInitializer.ts
 compiler/backslashBeforeNonSpecialChar.ts
 compiler/badArrayIndex.ts
 compiler/badArraySyntax.ts
@@ -334,6 +353,8 @@ compiler/bigIntWithTargetLessThanES2016.ts
 compiler/bigint64ArraySubarray.ts
 compiler/bigintAmbientMinimal.ts target=es2015
 compiler/bigintArbirtraryIdentifier.ts checkorder=default
+compiler/bigintIndex.ts
+compiler/bigintWithoutLib.ts target=es2015
 compiler/bigintZeroIsDefinitelyFalsy.ts
 compiler/binaryArithmatic1.ts
 compiler/binaryArithmatic2.ts
@@ -344,13 +365,18 @@ compiler/bind1.ts
 compiler/bind2.ts
 compiler/binderBinaryExpressionStress.ts
 compiler/binderBinaryExpressionStressJs.ts
+compiler/bindingPatternInParameter01.ts
+compiler/bindingPatternOptionalParameterCached.ts
 compiler/binopAssignmentShouldHaveType.ts
 compiler/bitwiseCompoundAssignmentOperators.ts
+compiler/blockScopedBindingCaptureThisInFunction.ts
+compiler/blockScopedBindingUsedBeforeDef.ts
 compiler/blockScopedBindingsReassignedInLoop1.ts
 compiler/blockScopedBindingsReassignedInLoop2.ts
 compiler/blockScopedBindingsReassignedInLoop3.ts
 compiler/blockScopedBindingsReassignedInLoop4.ts
 compiler/blockScopedBindingsReassignedInLoop5.ts
+compiler/blockScopedBindingsReassignedInLoop6.ts
 compiler/blockScopedClassDeclarationAcrossFiles.ts
 compiler/blockScopedEnumVariablesUseBeforeDef.ts target=es2015
 compiler/blockScopedEnumVariablesUseBeforeDef_isolatedModules.ts target=es2015
@@ -376,6 +402,7 @@ compiler/braceEscapedSurrogatePairLiteralType.ts
 compiler/breakInIterationOrSwitchStatement1.ts
 compiler/breakInIterationOrSwitchStatement2.ts
 compiler/breakInIterationOrSwitchStatement3.ts
+compiler/breakInIterationOrSwitchStatement4.ts
 compiler/breakNotInIterationOrSwitchStatement1.ts
 compiler/breakNotInIterationOrSwitchStatement2.ts
 compiler/breakTarget1.ts
@@ -413,14 +440,31 @@ compiler/cannotInvokeNewOnErrorExpression.ts
 compiler/cannotInvokeNewOnIndexExpression.ts
 compiler/captureSuperPropertyAccessInSuperCall01.ts
 compiler/captureThisInSuperCall.ts
+compiler/capturedLetConstInLoop1.ts
 compiler/capturedLetConstInLoop10.ts
 compiler/capturedLetConstInLoop10_ES6.ts
 compiler/capturedLetConstInLoop11.ts
 compiler/capturedLetConstInLoop11_ES6.ts
+compiler/capturedLetConstInLoop12.ts
 compiler/capturedLetConstInLoop13.ts
 compiler/capturedLetConstInLoop14.ts target=es2015
+compiler/capturedLetConstInLoop1_ES6.ts
+compiler/capturedLetConstInLoop2.ts
+compiler/capturedLetConstInLoop2_ES6.ts
+compiler/capturedLetConstInLoop3.ts
+compiler/capturedLetConstInLoop3_ES6.ts
+compiler/capturedLetConstInLoop4_ES6.ts
+compiler/capturedLetConstInLoop5.ts
+compiler/capturedLetConstInLoop5_ES6.ts
+compiler/capturedLetConstInLoop6.ts
+compiler/capturedLetConstInLoop6_ES6.ts
+compiler/capturedLetConstInLoop7.ts
+compiler/capturedLetConstInLoop7_ES6.ts
 compiler/capturedLetConstInLoop8.ts
 compiler/capturedLetConstInLoop8_ES6.ts
+compiler/capturedLetConstInLoop9.ts
+compiler/capturedLetConstInLoop9_ES6.ts
+compiler/capturedParametersInInitializers2.ts target=es2015
 compiler/capturedShorthandPropertyAssignmentNoCheck.ts target=es2015
 compiler/capturedVarInLoop.ts target=es2015
 compiler/castExpressionParentheses.ts
@@ -429,6 +473,7 @@ compiler/castNewObjectBug.ts
 compiler/castParentheses.ts
 compiler/castTest.ts
 compiler/catch.ts
+compiler/catchClauseRestProperties.ts
 compiler/catchClauseWithInitializer1.ts
 compiler/cf.ts
 compiler/chainedAssignment1.ts
@@ -440,6 +485,7 @@ compiler/chainedCallsWithTypeParameterConstrainedToOtherTypeParameter2.ts
 compiler/chainedFilterPredicateInference.ts
 compiler/chainedImportAlias.ts
 compiler/chainedSpecializationToObjectTypeLiteral.ts
+compiler/checkDestructuringShorthandAssigment2.ts
 compiler/checkForObjectTooStrict.ts target=es2015
 compiler/checkInfiniteExpansionTermination.ts
 compiler/checkInfiniteExpansionTermination2.ts
@@ -467,19 +513,26 @@ compiler/checkSuperCallBeforeThisAccessing6.ts
 compiler/checkSuperCallBeforeThisAccessing7.ts
 compiler/checkSuperCallBeforeThisAccessing8.ts
 compiler/checkSwitchStatementIfCaseTypeIsString.ts
+compiler/checkTypePredicateForRedundantProperties.ts
 compiler/checkerInitializationCrash.ts
 compiler/circularBaseTypesCheckOrder.ts checkorder=default
 compiler/circularBaseTypesCheckOrder.ts checkorder=reverse
+compiler/circularConstraintYieldsAppropriateError.ts
 compiler/circularControlFlowNarrowingWithCurrentElement01.ts
 compiler/circularGetAccessor.ts noimplicitany=false
 compiler/circularGetAccessor.ts noimplicitany=true
+compiler/circularIndexedPropertyInstantiation.ts
 compiler/circularModuleImports.ts
 compiler/circularObjectLiteralAccessors.ts target=es2015
+compiler/circularReturnThroughThisNarrowingCheckOrder.ts checkorder=default
+compiler/circularReturnTypeThroughCallArgumentRelation.ts checkorder=default
 compiler/circularReturnTypeThroughUncontextualCallbackArgument.ts checkorder=default
 compiler/circularTypeofWithFunctionModule.ts
 compiler/circularVariance1.ts
 compiler/circularVariance2.ts
+compiler/circularlyReferentialInterfaceAccessNoCrash.ts
 compiler/class2.ts
+compiler/classBlockScoping.ts
 compiler/classCannotExtendVar.ts
 compiler/classDeclarationBlockScoping1.ts
 compiler/classDeclarationBlockScoping2.ts
@@ -487,7 +540,23 @@ compiler/classDeclarationCheckUsedBeforeDefinitionInFunctionDeclaration.ts
 compiler/classDeclarationCheckUsedBeforeDefinitionInItself.ts
 compiler/classDeclarationMergedInModuleWithContinuation.ts
 compiler/classDeclarationShouldBeOutOfScopeInComputedNames.ts
+compiler/classDeclaredBeforeClassFactory.ts
+compiler/classExpressionAssignment.ts
+compiler/classExpressionExtendingAbstractClass.ts
+compiler/classExpressionNames.ts
+compiler/classExpressionPropertyModifiers.ts
 compiler/classExpressionTest1.ts
+compiler/classExpressionTest2.ts
+compiler/classExpressionWithComputedPropertyInLoop.ts
+compiler/classExpressionWithResolutionOfNamespaceOfSameName01.ts
+compiler/classExpressionWithStaticProperties1.ts
+compiler/classExpressionWithStaticProperties2.ts target=es2015
+compiler/classExpressionWithStaticProperties3.ts target=es2015
+compiler/classExpressionWithStaticPropertiesES61.ts
+compiler/classExpressionWithStaticPropertiesES62.ts
+compiler/classExpressionWithStaticPropertiesES63.ts
+compiler/classExpressionWithStaticPropertiesES64.ts
+compiler/classExpressions.ts
 compiler/classExtendingAbstractClassWithMemberCalledTheSameAsItsOwnTypeParam.ts
 compiler/classExtendingQualifiedName.ts
 compiler/classExtendingQualifiedName2.ts
@@ -507,7 +576,10 @@ compiler/classExtendsNullValuedIdentifier.ts strict=false
 compiler/classExtendsNullValuedIdentifier.ts strict=true
 compiler/classExtensionNameOutput.ts
 compiler/classFieldSuperNotAccessible.ts
+compiler/classFieldsAssignmentNamedEvaluation.ts
 compiler/classFieldsBrokenConstructorEmitNoCrash1.ts
+compiler/classFieldsNamedEvaluationDestructuringAssignment.ts
+compiler/classFieldsPropertyAccessSameNameAsClass.ts
 compiler/classFunctionMerging.ts
 compiler/classFunctionMerging2.ts
 compiler/classHeritageWithTrailingSeparator.ts
@@ -520,6 +592,7 @@ compiler/classImplementsClass5.ts
 compiler/classImplementsClass6.ts
 compiler/classImplementsClass7.ts
 compiler/classImplementsImportedInterface.ts
+compiler/classImplementsPrimitive.ts
 compiler/classIndexer.ts
 compiler/classIndexer2.ts
 compiler/classIndexer3.ts
@@ -552,8 +625,10 @@ compiler/classSideInheritance2.ts
 compiler/classSideInheritance3.ts
 compiler/classStaticInitializersUsePropertiesBeforeDeclaration.ts
 compiler/classStaticPropertyAccess.ts target=es2015
+compiler/classStaticPropertyNoSpuriousCircularityError1.ts
 compiler/classStaticPropertyTypeGuard.ts target=es2015
 compiler/classUpdateTests.ts
+compiler/classUsedBeforeInitializedVariables.ts target=es2015
 compiler/classVarianceCircularity.ts
 compiler/classVarianceResolveCircularity1.ts
 compiler/classVarianceResolveCircularity2.ts
@@ -576,7 +651,10 @@ compiler/cloduleWithPriorUninstantiatedModule.ts
 compiler/cloduleWithRecursiveReference.ts
 compiler/clodulesDerivedClasses.ts
 compiler/closureNarrowingAssignmentInClassExtends.ts
+compiler/coAndContraVariantInferences4.ts
 compiler/coAndContraVariantInferences5.ts
+compiler/coAndContraVariantInferences7.ts
+compiler/collectionPatternNoError.ts
 compiler/collisionArgumentsArrowFunctions.ts alwaysstrict=true,target=es2015
 compiler/collisionArgumentsClassConstructor.ts target=es2015
 compiler/collisionArgumentsClassMethod.ts target=es2015
@@ -708,6 +786,7 @@ compiler/commentsAfterCaseClauses1.ts
 compiler/commentsAfterCaseClauses2.ts
 compiler/commentsAfterCaseClauses3.ts
 compiler/commentsAfterFunctionExpression1.ts
+compiler/commentsAfterSpread.ts
 compiler/commentsArgumentsOfCallExpression1.ts
 compiler/commentsArgumentsOfCallExpression2.ts
 compiler/commentsAtEndOfFile1.ts
@@ -723,10 +802,16 @@ compiler/commentsOnRequireStatement.ts target=es2015
 compiler/commentsOnReturnStatement1.ts
 compiler/commentsOnStaticMembers.ts
 compiler/commentsPropertySignature1.ts
+compiler/commonJsImportClassExpression.ts
 compiler/commonSourceDir1.ts
 compiler/commonSourceDir2.ts
 compiler/commonSourceDir3.ts
 compiler/commonSourceDir4.ts
+compiler/commonjsExportDestructuringImportedValue.ts
+compiler/commonjsExportNestedRestBinding.ts target=es2018
+compiler/commonjsExportNestedRestBinding.ts target=esnext
+compiler/commonjsExportShadowedInFunctionLoop.ts
+compiler/commonjsShorthandDestructuringDefaultImportExport.ts
 compiler/comparabilityTypeParametersRelatedByUnion.ts
 compiler/comparableRelationBidirectional.ts
 compiler/compilerOptionsOutDirAndNoEmit.ts
@@ -744,7 +829,14 @@ compiler/computedEnumMemberSyntacticallyString.ts isolatedmodules=false
 compiler/computedEnumMemberSyntacticallyString.ts isolatedmodules=true
 compiler/computedEnumMemberSyntacticallyString2.ts isolatedmodules=false
 compiler/computedEnumMemberSyntacticallyString2.ts isolatedmodules=true
+compiler/computedMemberNamesNonWidening.ts
+compiler/computedPropertiesInDestructuring1.ts
+compiler/computedPropertiesInDestructuring1_ES6.ts
+compiler/computedPropertiesInDestructuring2.ts
+compiler/computedPropertiesInDestructuring2_ES6.ts
 compiler/computedPropertiesTransformedInOtherwiseNonTSClasses.ts
+compiler/computedPropertyBindingElementDeclarationNoCrash1.ts
+compiler/computerPropertiesInES5ShouldBeTransformed.ts target=es2015
 compiler/concatClassAndString.ts
 compiler/concatError.ts
 compiler/concatTuples.ts
@@ -785,10 +877,14 @@ compiler/constDeclarations-access4.ts
 compiler/constDeclarations-access5.ts
 compiler/constDeclarations-ambient-errors.ts
 compiler/constDeclarations-ambient.ts
+compiler/constDeclarations-errors.ts
 compiler/constDeclarations-es5.ts target=es2015
+compiler/constDeclarations-invalidContexts.ts alwaysstrict=true
+compiler/constDeclarations-scopes.ts alwaysstrict=true
 compiler/constDeclarations-scopes2.ts
 compiler/constDeclarations-useBeforeDefinition.ts
 compiler/constDeclarations-useBeforeDefinition2.ts
+compiler/constDeclarations-validContexts.ts alwaysstrict=true
 compiler/constEnumBadPropertyNames.ts
 compiler/constEnumErrors.ts
 compiler/constEnumExternalModule.ts
@@ -815,6 +911,7 @@ compiler/constEnumSyntheticNodesComments.ts
 compiler/constEnumToStringNoComments.ts
 compiler/constEnumToStringWithComments.ts
 compiler/constEnums.ts
+compiler/constInClassExpression.ts
 compiler/constIndexedAccess.ts
 compiler/constWithNonNull.ts
 compiler/constantEnumAssert.ts
@@ -855,11 +952,13 @@ compiler/constructorWithSuperAndPrologue.es5.ts target=es2015
 compiler/constructorsWithSpecializedSignatures.ts
 compiler/contextSensitiveReturnTypeInference.ts
 compiler/contextualGenericReturnToOptionalClassField.ts
+compiler/contextualParamTypeVsNestedReturnTypeInference1.ts
 compiler/contextualParameterDefaultReferenceCheckOrder.ts checkorder=default
 compiler/contextualParameterInCircularVariableInitializer.ts checkorder=default
 compiler/contextualReturnTypeOfIIFE2.ts
 compiler/contextualReturnTypeOfIIFE3.ts
 compiler/contextualSignature_objectLiteralMethodMayReturnNever.ts
+compiler/contextualThisAssertionCheckOrder.ts checkorder=default
 compiler/contextualTypeAny.ts
 compiler/contextualTypeAppliedToVarArgs.ts
 compiler/contextualTypeArrayReturnType.ts
@@ -902,6 +1001,7 @@ compiler/contextualTyping6.ts
 compiler/contextualTyping7.ts
 compiler/contextualTyping8.ts
 compiler/contextualTyping9.ts
+compiler/contextualTypingArrayDestructuringWithDefaults.ts
 compiler/contextualTypingArrayOfLambdas.ts
 compiler/contextualTypingFunctionReturningFunction.ts
 compiler/contextualTypingFunctionReturningFunction2.ts
@@ -915,6 +1015,7 @@ compiler/contextualTypingOfLambdaWithMultipleSignatures2.ts
 compiler/contextualTypingOfObjectLiterals.ts
 compiler/contextualTypingOfObjectLiterals2.ts
 compiler/contextualTypingOfTooShortOverloads.ts
+compiler/contextualTypingReturnStatementWithReturnTypeAnnotation.ts
 compiler/contextualTypingTwoInstancesOfSameTypeParameter.ts
 compiler/contextualTypingWithFixedTypeParameters1.ts
 compiler/contextualTypingWithGenericSignature.ts
@@ -928,6 +1029,7 @@ compiler/contextuallyTypingOrOperator3.ts
 compiler/continueInIterationStatement1.ts
 compiler/continueInIterationStatement2.ts
 compiler/continueInIterationStatement3.ts
+compiler/continueInIterationStatement4.ts
 compiler/continueInLoopsWithCapturedBlockScopedBindings1.ts target=es2015
 compiler/continueLabel.ts
 compiler/continueNotInIterationStatement1.ts
@@ -941,21 +1043,36 @@ compiler/continueTarget3.ts
 compiler/continueTarget4.ts
 compiler/continueTarget5.ts
 compiler/continueTarget6.ts
+compiler/contravariantInferenceAndTypeGuard.ts
 compiler/contravariantOnlyInferenceWithAnnotatedOptionalParameter.ts
 compiler/contravariantTypeAliasInference.ts
+compiler/controlFlowAnalysisOnBareThisKeyword.ts
 compiler/controlFlowBreakContinueWithLabel.ts
+compiler/controlFlowCommaExpressionAssertionMultiple.ts
+compiler/controlFlowCommaExpressionAssertionWithinTernary.ts
+compiler/controlFlowCommaExpressionFunctionCall.ts
+compiler/controlFlowDependentDestructuringOverloadedAssertion.ts
+compiler/controlFlowDestructuringLoop.ts
+compiler/controlFlowDestructuringParameters.ts
+compiler/controlFlowDestructuringVariablesInTryCatch.ts
 compiler/controlFlowFinallyNoCatchAssignments.ts
+compiler/controlFlowForCompoundAssignmentToThisMember.ts
 compiler/controlFlowForIndexSignatures.ts
 compiler/controlFlowForStatementContinueIntoIncrementor1.ts
+compiler/controlFlowInitializedDestructuringVariables.ts
 compiler/controlFlowLoopAnalysis.ts
 compiler/controlFlowManyCallExpressionStatementsPerf.ts
 compiler/controlFlowManyConsecutiveConditionsNoTimeout.ts
+compiler/controlFlowNoCircularity.ts
 compiler/controlFlowNoImplicitAny.ts
 compiler/controlFlowNullTypeAndLiteral.ts
 compiler/controlFlowOuterVariable.ts
 compiler/controlFlowPropertyInitializer.ts
 compiler/controlFlowSelfReferentialLoop.ts
+compiler/controlFlowUnionContainingTypeParameter1.ts
 compiler/controlFlowWithIncompleteTypes.ts
+compiler/convertClassExpressionToFunctionFromObjectProperty1.ts target=es2015
+compiler/convertClassExpressionToFunctionFromObjectProperty2.ts target=es2015
 compiler/convertKeywords.ts
 compiler/convertKeywordsYes.ts alwaysstrict=true
 compiler/copyrightWithNewLine1.ts
@@ -965,6 +1082,7 @@ compiler/corrupted.ts
 compiler/couldNotSelectGenericOverload.ts
 compiler/covariance1.ts
 compiler/crashDeclareGlobalTypeofExport.ts
+compiler/crashInGetTextOfComputedPropertyName.ts
 compiler/crashInResolveInterface.ts
 compiler/crashInresolveReturnStatement.ts
 compiler/crashInsourcePropertyIsRelatableToTargetProperty.ts
@@ -996,6 +1114,7 @@ compiler/declareAlreadySeen.ts
 compiler/declareClassInterfaceImplementation.ts
 compiler/declareDottedExtend.ts
 compiler/declareExternalModuleWithExportAssignedFundule.ts
+compiler/declareIdentifierAsBeginningOfStatementExpression01.ts
 compiler/declareModifierOnImport1.ts
 compiler/declareModifierOnTypeAlias.ts
 compiler/declaredExternalModule.ts
@@ -1021,6 +1140,7 @@ compiler/defaultNamedExportWithType2.ts
 compiler/defaultNamedExportWithType3.ts
 compiler/defaultNamedExportWithType4.ts
 compiler/defaultOfAnyInStrictNullChecks.ts
+compiler/defaultParameterBodyFunctionScope.ts
 compiler/defaultParameterTrailingComments.ts
 compiler/defaultRootDirExternalFiles.ts
 compiler/defaultRootDirInheritedInclude.ts
@@ -1030,11 +1150,19 @@ compiler/defaultTypesExcludeBaseLibraryReferences.ts
 compiler/defaultTypesExcludeLibraryReferences.ts
 compiler/defaultValueInConstructorOverload1.ts
 compiler/defaultValueInFunctionOverload1.ts
+compiler/defaultValueInFunctionTypes.ts
+compiler/defaultWeakMapInferredPropertyAssignment.ts
 compiler/deferredTypeReferenceWithinArrayWithinTuple.ts
 compiler/defineVariables_useDefineForClassFields.ts
 compiler/definiteAssignmentOfClosedOverVariable.ts
 compiler/definiteAssignmentWithErrorStillStripped.ts
+compiler/deleteOperator1.ts
+compiler/deleteOperatorInStrictMode.ts
+compiler/deleteReadonly.ts
+compiler/deleteReadonlyInStrictNullChecks.ts
 compiler/dependencyViaImportAlias.ts
+compiler/dependentDestructuringBindingElementInitializer.ts checkorder=default
+compiler/dependentDestructuringCrossFilePosition.ts
 compiler/deprecatedBool.ts
 compiler/deprecatedCompilerOptions1.ts
 compiler/deprecatedCompilerOptions2.ts
@@ -1048,6 +1176,29 @@ compiler/derivedClasses.ts
 compiler/derivedInterfaceCallSignature.ts
 compiler/derivedTypeCallingBaseImplWithOptionalParams.ts
 compiler/derivedTypeIncompatibleSignatures.ts
+compiler/destructionAssignmentError.ts
+compiler/destructureCatchClause.ts strict=false,useunknownincatchvariables=false
+compiler/destructureCatchClause.ts strict=false,useunknownincatchvariables=true
+compiler/destructureCatchClause.ts strict=true,useunknownincatchvariables=false
+compiler/destructureCatchClause.ts strict=true,useunknownincatchvariables=true
+compiler/destructureComputedProperty.ts
+compiler/destructureTupleWithVariableElement.ts
+compiler/destructuredLateBoundNameHasCorrectTypes.ts
+compiler/destructuringAssignmentWithExportedName.ts
+compiler/destructuringAssignmentWithStrictNullChecks.ts
+compiler/destructuringAssignment_private.ts
+compiler/destructuringEmptyBinding.ts
+compiler/destructuringFromUnionSpread.ts
+compiler/destructuringInVariableDeclarations1.ts
+compiler/destructuringInVariableDeclarations2.ts
+compiler/destructuringInitializerContextualTypeFromContext.ts
+compiler/destructuringPropertyAssignmentNameIsNotAssignmentTarget.ts
+compiler/destructuringTempOccursAfterPrologue.ts
+compiler/destructuringTuple.ts
+compiler/destructuringTypeGuardFlow.ts
+compiler/destructuringWithGenericParameter.ts
+compiler/destructuringWithNewExpression.ts
+compiler/destructuringWithNumberLiteral.ts
 compiler/detachedCommentAtStartOfConstructor1.ts
 compiler/detachedCommentAtStartOfConstructor2.ts
 compiler/detachedCommentAtStartOfFunctionBody1.ts
@@ -1061,9 +1212,13 @@ compiler/disallowUnerasableAssertion.ts
 compiler/discriminantElementAccessCheck.ts
 compiler/discriminantOrderIndependence.ts
 compiler/discriminantsAndNullOrUndefined.ts
+compiler/discriminantsAndPrimitives.ts
+compiler/discriminantsAndTypePredicates.ts
 compiler/discriminateWithDivergentAccessors1.ts
 compiler/discriminateWithOptionalProperty1.ts exactoptionalpropertytypes=false
 compiler/discriminateWithOptionalProperty1.ts exactoptionalpropertytypes=true
+compiler/discriminateWithOptionalProperty4.ts exactoptionalpropertytypes=false
+compiler/discriminateWithOptionalProperty4.ts exactoptionalpropertytypes=true
 compiler/discriminatingUnionWithUnionPropertyAgainstUndefinedWithoutStrictNullChecks.ts
 compiler/divergentAccessors1.ts
 compiler/divergentAccessorsTypes1.ts
@@ -1090,6 +1245,10 @@ compiler/doNotemitTripleSlashComments.ts
 compiler/doWhileLoop.ts
 compiler/doWhileUnreachableCode.ts
 compiler/doYouNeedToChangeYourTargetLibraryES2023.ts target=esnext
+compiler/doesNotNarrowUnionOfConstructorsWithInstanceof.ts
+compiler/domBaseElementToSpan.ts
+compiler/domElementStringKeyConstraint.ts
+compiler/domIterableGenericDatasetKeys.ts
 compiler/domObserverArrayCallbacks.ts
 compiler/domResizeObserverExplicitArrayCallback.ts
 compiler/domTreeWalkerStructuralMock.ts
@@ -1104,6 +1263,12 @@ compiler/doubleUnderscoreLabels.ts
 compiler/downlevelLetConst1.ts
 compiler/downlevelLetConst10.ts
 compiler/downlevelLetConst11.ts
+compiler/downlevelLetConst12.ts target=es2015
+compiler/downlevelLetConst13.ts target=es2015
+compiler/downlevelLetConst14.ts target=es2015
+compiler/downlevelLetConst15.ts target=es2015
+compiler/downlevelLetConst16.ts target=es2015
+compiler/downlevelLetConst17.ts target=es2015
 compiler/downlevelLetConst18.ts target=es2015
 compiler/downlevelLetConst19.ts target=es2015
 compiler/downlevelLetConst2.ts
@@ -1123,8 +1288,11 @@ compiler/duplicateConstructorOverloadSignature.ts
 compiler/duplicateConstructorOverloadSignature2.ts
 compiler/duplicateDefaultExport.ts
 compiler/duplicateErrorAssignability.ts
+compiler/duplicateErrorClassExpression.ts
 compiler/duplicateErrorNameNotFound.ts
 compiler/duplicateFunctionImplementationInJsFile.ts
+compiler/duplicateIdentifierBindingElementInParameterDeclaration1.ts target=es2015
+compiler/duplicateIdentifierBindingElementInParameterDeclaration2.ts target=es2015
 compiler/duplicateIdentifierComputedName.ts
 compiler/duplicateIdentifierDifferentModifiers.ts
 compiler/duplicateIdentifierDifferentSpelling.ts
@@ -1145,12 +1313,15 @@ compiler/duplicateLabel1.ts
 compiler/duplicateLabel2.ts
 compiler/duplicateLabel3.ts
 compiler/duplicateLabel4.ts
+compiler/duplicateLocalVariable1.ts
+compiler/duplicateLocalVariable2.ts
 compiler/duplicateLocalVariable3.ts
 compiler/duplicateLocalVariable4.ts
 compiler/duplicateObjectLiteralProperty.ts target=es2015
 compiler/duplicateObjectLiteralProperty_computedName1.ts
 compiler/duplicateObjectLiteralProperty_computedName2.ts
 compiler/duplicateObjectLiteralProperty_computedName3.ts
+compiler/duplicateObjectLiteralProperty_computedNameNegative1.ts
 compiler/duplicatePackage.ts
 compiler/duplicatePackage_globalMerge.ts
 compiler/duplicatePackage_packageIdIncludesSubModule.ts
@@ -1176,6 +1347,7 @@ compiler/elaboratedErrors.ts
 compiler/elaboratedErrorsOnNullableTargets01.ts
 compiler/elaborationForPossiblyCallableTypeStillReferencesArgumentAtTopLevel.ts
 compiler/elementAccessExpressionInternalComments.ts
+compiler/elidedEmbeddedStatementsReplacedWithSemicolon.ts
 compiler/elidedJSImport1.ts
 compiler/elidedJSImport2.ts module=commonjs
 compiler/elidedJSImport2.ts module=es2022
@@ -1183,6 +1355,8 @@ compiler/elidingImportNames.ts
 compiler/embeddedNumericCompoundAssignmentAfterExcludedLiterals.ts
 compiler/emitAccessExpressionOfCastedObjectLiteralExpressionInArrowFunctionES5.ts target=es2015
 compiler/emitAccessExpressionOfCastedObjectLiteralExpressionInArrowFunctionES6.ts
+compiler/emitCapturingThisInTupleDestructuring1.ts
+compiler/emitCapturingThisInTupleDestructuring2.ts
 compiler/emitClassMergedWithConstNamespaceNotElided.ts
 compiler/emitCommentsOnlyFile.ts
 compiler/emitIncompleteDoStatement.ts
@@ -1214,6 +1388,7 @@ compiler/emptyGenericParamList.ts
 compiler/emptyIndexer.ts
 compiler/emptyMemberAccess.ts
 compiler/emptyModuleName.ts
+compiler/emptyOptionalBindingPatternInDeclarationSignature.ts
 compiler/emptyThenWarning.ts
 compiler/emptyThenWithoutWarning.ts
 compiler/emptyTypeArgumentList.ts
@@ -1272,10 +1447,13 @@ compiler/enumsWithMultipleDeclarations3.ts
 compiler/erasableSyntaxOnly2.ts
 compiler/erasableSyntaxOnlyDeclaration.ts
 compiler/errorConstructorSubtypes.ts
+compiler/errorElaborationDivesIntoApparentlyPresentPropsOnly.ts
 compiler/errorForBareSpecifierWithImplicitModuleResolutionNone.ts
 compiler/errorForUsingPropertyOfTypeAsType01.ts
 compiler/errorForUsingPropertyOfTypeAsType02.ts
+compiler/errorForUsingPropertyOfTypeAsType03.ts
 compiler/errorForwardReferenceForwadingConstructor.ts
+compiler/errorHandlingInInstanceOf.ts
 compiler/errorLocationForInterfaceExtension.ts
 compiler/errorMessageOnObjectLiteralType.ts
 compiler/errorMessagesIntersectionTypes01.ts
@@ -1308,6 +1486,7 @@ compiler/es5-oldStyleOctalLiteralInEnums.ts target=es2015
 compiler/es5ModuleInternalNamedImports.ts target=es2015
 compiler/es5ModuleWithModuleGenCommonjs.ts target=es2015
 compiler/es5ModuleWithoutModuleGenTarget.ts target=es2015
+compiler/es5SetterparameterDestructuringNotElided.ts target=es2015
 compiler/es5andes6module.ts target=es2015
 compiler/es6ClassSuperCodegenBug.ts
 compiler/es6ClassTest.ts
@@ -1371,16 +1550,22 @@ compiler/esmModeDeclarationFileWithExportAssignment.ts
 compiler/evalAfter0.ts
 compiler/evalOrArgumentsInDeclarationFunctions.ts
 compiler/evolvingArrayReadInLoopCondition.ts
+compiler/evolvingArrayResolvedAssert.ts
+compiler/evolvingArrayTypeInAssert.ts
 compiler/exactOptionalPropertyTypesArgumentError.ts
 compiler/exactSpellingSuggestion.ts
 compiler/excessPropertiesInOverloads.ts
 compiler/excessPropertyCheckWithEmptyObject.ts
+compiler/excessPropertyCheckWithSpread.ts
 compiler/excludedNumericLiteralAfterDecrement.ts
 compiler/exhaustiveSwitchCheckCircularity.ts checkorder=default
 compiler/exhaustiveSwitchImplicitReturn.ts
+compiler/exhaustiveSwitchStatementsGeneric1.ts
+compiler/exhaustiveSwitchTupleLengthFallthrough.ts
 compiler/exhaustiveSwitchWithWideningLiteralTypes.ts
 compiler/explicitAnyAfterSpreadNoImplicitAnyError.ts
 compiler/exportAlreadySeen.ts
+compiler/exportArrayBindingPattern.ts
 compiler/exportAsNamespace.d.ts
 compiler/exportAsNamespaceConflict.ts
 compiler/exportAsNamespace_augment.ts
@@ -1427,12 +1612,21 @@ compiler/exportDefaultInterfaceClassAndFunctionOverloads.ts
 compiler/exportDefaultInterfaceClassAndValue.ts
 compiler/exportDefaultMissingName.ts
 compiler/exportDefaultParenthesize.ts target=es2015
+compiler/exportDefaultParenthesizeES6.ts
 compiler/exportDefaultProperty2.ts
 compiler/exportDefaultQualifiedNameNoError.ts
 compiler/exportDefaultTypeAndClass.ts
 compiler/exportDefaultTypeAndFunctionOverloads.ts
 compiler/exportDefaultTypeClassAndValue.ts
 compiler/exportDefaultVariable.ts
+compiler/exportDestructuring.ts
+compiler/exportDestructuringIterator.ts
+compiler/exportEmptyArrayBindingPattern.ts module=commonjs,target=esnext
+compiler/exportEmptyArrayBindingPattern.ts module=es2015,target=esnext
+compiler/exportEmptyArrayBindingPattern.ts module=esnext,target=esnext
+compiler/exportEmptyObjectBindingPattern.ts module=commonjs,target=esnext
+compiler/exportEmptyObjectBindingPattern.ts module=es2015,target=esnext
+compiler/exportEmptyObjectBindingPattern.ts module=esnext,target=esnext
 compiler/exportEqualCallable.ts
 compiler/exportEqualErrorType.ts
 compiler/exportEqualMemberMissing.ts
@@ -1449,6 +1643,9 @@ compiler/exportImportNonInstantiatedModule.ts
 compiler/exportInFunction.ts
 compiler/exportInterfaceClassAndValue.ts
 compiler/exportInterfaceClassAndValueWithDuplicatesInImportList.ts
+compiler/exportObjectRest.ts module=commonjs,target=esnext
+compiler/exportObjectRest.ts module=es2015,target=esnext
+compiler/exportObjectRest.ts module=esnext,target=esnext
 compiler/exportPrivateType.ts
 compiler/exportRedeclarationTypeAliases.ts
 compiler/exportSameNameFuncVar.ts
@@ -1477,6 +1674,7 @@ compiler/exportingContainingVisibleType.ts
 compiler/exportsInAmbientModules1.ts
 compiler/exportsInAmbientModules2.ts
 compiler/expr.ts
+compiler/expressionTypeNodeShouldError.ts
 compiler/extBaseClass1.ts
 compiler/extBaseClass2.ts
 compiler/extendAndImplementTheSameBaseType.ts
@@ -1519,6 +1717,7 @@ compiler/fatarrowfunctions.ts
 compiler/fatarrowfunctionsErrors.ts
 compiler/fatarrowfunctionsInFunctionParameterDefaults.ts
 compiler/fatarrowfunctionsInFunctions.ts
+compiler/fatarrowfunctionsOptionalArgs.ts
 compiler/fatarrowfunctionsOptionalArgsErrors1.ts
 compiler/fatarrowfunctionsOptionalArgsErrors2.ts
 compiler/fatarrowfunctionsOptionalArgsErrors3.ts
@@ -1540,13 +1739,22 @@ compiler/fixingTypeParametersRepeatedly1.ts
 compiler/fixingTypeParametersRepeatedly2.ts checkorder=default
 compiler/fixingTypeParametersRepeatedly3.ts
 compiler/flowAfterFinally1.ts
+compiler/flowControlTypeGuardThenSwitch.ts
 compiler/flowInFinally1.ts
 compiler/flowLoopDepthCheckOrder.ts checkorder=default
+compiler/flowLoopTooDeepCheckOrder.ts checkorder=default
 compiler/for.ts
+compiler/forIn2.ts
 compiler/forInModule.ts
+compiler/forInStatement1.ts
+compiler/forInStatement2.ts
+compiler/forInStatement4.ts
+compiler/forInStrictNullChecksNoError.ts
 compiler/forLoopEndingMultilineComments.ts
+compiler/forLoopWithDestructuringDoesNotElideFollowingStatement.ts
 compiler/forOfStringConstituents.ts
 compiler/forOfTransformsExpression.ts
+compiler/formatToPartsFractionalSecond.ts
 compiler/forwardRefInClassProperties.ts
 compiler/forwardRefInEnum.ts
 compiler/forwardRefInTypeDeclaration.ts strict=false
@@ -1591,6 +1799,7 @@ compiler/functionExpressionWithResolutionOfTypeNamedArguments01.ts
 compiler/functionExpressionWithResolutionOfTypeOfSameName01.ts
 compiler/functionExpressionWithResolutionOfTypeOfSameName02.ts
 compiler/functionInIfStatementInModule.ts
+compiler/functionLikeInParameterInitializer.ts target=es2015
 compiler/functionMergedWithModule.ts
 compiler/functionOnlyHasThrow.ts
 compiler/functionOverloadAmbiguity1.ts
@@ -1626,6 +1835,9 @@ compiler/functionOverloads38.ts
 compiler/functionOverloads39.ts
 compiler/functionOverloads4.ts
 compiler/functionOverloads42.ts
+compiler/functionOverloads43.ts
+compiler/functionOverloads44.ts
+compiler/functionOverloads45.ts
 compiler/functionOverloads5.ts
 compiler/functionOverloads6.ts
 compiler/functionOverloads7.ts
@@ -1636,6 +1848,7 @@ compiler/functionOverloadsOnGenericArity2.ts
 compiler/functionOverloadsOutOfOrder.ts
 compiler/functionOverloadsRecursiveGenericReturnType.ts
 compiler/functionReturn.ts
+compiler/functionReturnTypeQuery.ts
 compiler/functionSignatureAssignmentCompat1.ts
 compiler/functionSubtypingOfVarArgs.ts
 compiler/functionSubtypingOfVarArgs2.ts
@@ -1667,6 +1880,7 @@ compiler/functionWithNoBestCommonType1.ts
 compiler/functionWithNoBestCommonType2.ts
 compiler/functionWithSameNameAsField.ts
 compiler/functionWithThrowButNoReturn1.ts
+compiler/functionsInClassExpressions.ts
 compiler/functionsMissingReturnStatementsAndExpressions.ts target=es2015
 compiler/functionsWithModifiersInBlocks1.ts
 compiler/funduleExportedClassIsUsedBeforeDeclaration.ts
@@ -1695,6 +1909,7 @@ compiler/genericCallWithFixedArguments.ts
 compiler/genericCallWithNonGenericArgs1.ts
 compiler/genericCallWithObjectLiteralArguments1.ts
 compiler/genericCallbacksAndClassHierarchy.ts
+compiler/genericCapturingFunctionNarrowing.ts
 compiler/genericChainedCalls.ts
 compiler/genericClassInheritsConstructorFromNonGenericClass.ts
 compiler/genericClassPropertyInheritanceSpecialization.ts
@@ -1733,6 +1948,7 @@ compiler/genericGetter3.ts
 compiler/genericIndexTypeHasSensibleErrorMessage.ts
 compiler/genericInference1.ts
 compiler/genericInference2.ts
+compiler/genericInstanceOf.ts
 compiler/genericInterfaceFunctionTypeParameter.ts
 compiler/genericInterfaceTypeCall.ts
 compiler/genericInterfacesWithoutTypeArguments.ts
@@ -1740,7 +1956,9 @@ compiler/genericLambaArgWithoutTypeArguments.ts
 compiler/genericMemberFunction.ts
 compiler/genericMergedDeclarationUsingTypeParameter.ts
 compiler/genericMergedDeclarationUsingTypeParameter2.ts
+compiler/genericMethodOverspecialization.ts
 compiler/genericNewInterface.ts
+compiler/genericNumberIndex.ts
 compiler/genericObjectCreationWithoutTypeArgs.ts
 compiler/genericObjectLitReturnType.ts
 compiler/genericOfACloduleType1.ts
@@ -1814,6 +2032,7 @@ compiler/hidingIndexSignatures.ts
 compiler/i3.ts
 compiler/icomparable.ts
 compiler/idInProp.ts
+compiler/identifierStartAfterNumericLiteral.ts
 compiler/ifElseWithStatements1.ts
 compiler/ifStatementInternalComments.ts
 compiler/illegalGenericWrapping1.ts
@@ -1823,6 +2042,7 @@ compiler/implementClausePrecedingExtends.ts
 compiler/implementInterfaceAnyMemberWithVoid.ts
 compiler/implementPublicPropertyAsPrivate.ts
 compiler/implementsClauseAlreadySeen.ts
+compiler/implementsInClassExpression.ts
 compiler/implementsIncorrectlyNoAssertion.ts
 compiler/implicitAnyAmbients.ts
 compiler/implicitAnyCastedValue.ts
@@ -1869,7 +2089,9 @@ compiler/importAssertionsDeprecated.ts
 compiler/importAssertionsDeprecatedIgnored.ts
 compiler/importAttributeArbitraryExtension.ts
 compiler/importAttributeModuleAugmentations.ts
+compiler/importAttributeMostSpecificType.ts
 compiler/importAttributePlainStringAmbientModule.ts
+compiler/importAttributeType2.ts
 compiler/importAttributeTypeReadonly.ts
 compiler/importAttributeTypeScope.ts
 compiler/importAttributeValueCheckOrder.ts checkorder=default
@@ -1886,6 +2108,7 @@ compiler/importDeclarationInModuleDeclaration1.ts
 compiler/importDeclarationInModuleDeclaration2.ts
 compiler/importDeclarationNotCheckedAsValueWhenTargetNonValue.ts
 compiler/importElisionEnum.ts
+compiler/importElisionExportNonExportAndDefault.ts
 compiler/importEqualsError45874.ts
 compiler/importExportInternalComments.ts
 compiler/importHelpersDeclarations.ts target=es2015
@@ -1929,6 +2152,8 @@ compiler/importedValueInEnumComputedNameNoFlake.ts
 compiler/importsInAmbientModules1.ts
 compiler/importsInAmbientModules2.ts
 compiler/importsInAmbientModules3.ts
+compiler/inOperator.ts
+compiler/inOperatorWithFunction.ts
 compiler/incompatibleAssignmentOfIdenticallyNamedTypes.ts
 compiler/incompatibleExports1.ts
 compiler/incompatibleExports2.ts
@@ -1952,6 +2177,7 @@ compiler/indexSignatureOfTypeUnknownStillRequiresIndexSignature.ts
 compiler/indexSignatureTypeCheck.ts
 compiler/indexSignatureTypeCheck2.ts
 compiler/indexSignatureWithAccessibilityModifier.ts
+compiler/indexSignatureWithIndexedAccessOfDerivedInterface.ts
 compiler/indexSignatureWithInitializer.ts
 compiler/indexSignatureWithInitializer1.ts
 compiler/indexSignatureWithTrailingComma.ts
@@ -1962,8 +2188,14 @@ compiler/indexWithUndefinedAndNull.ts
 compiler/indexWithUndefinedAndNullStrictNullChecks.ts
 compiler/indexWithoutParamType.ts
 compiler/indexWithoutParamType2.ts
+compiler/indexedAccessCanBeHighOrder.ts
 compiler/indexedAccessImplicitlyAny.ts
+compiler/indexedAccessPrivateMemberOfGenericConstraint.ts
+compiler/indexedAccessToThisTypeOnIntersection01.ts
+compiler/indexedAccessTypeConstraints.ts
+compiler/indexedAccessUnionKeyIdentity.ts
 compiler/indexedAccessWithVariableElement.ts
+compiler/indexedAnyPredicateInForLoop.ts
 compiler/indexer.ts
 compiler/indexer2.ts
 compiler/indexer2A.ts
@@ -1978,14 +2210,19 @@ compiler/indexerSignatureWithRestParam.ts
 compiler/indirectGlobalSymbolPartOfObjectType.ts
 compiler/indirectSelfReference.ts
 compiler/indirectSelfReferenceGeneric.ts
+compiler/indirectTypeParameterReferences.ts
 compiler/inexistentPropertyInsideToStringType.ts
 compiler/inferFromGenericFunctionReturnTypes1.ts
+compiler/inferObjectTypeFromStringLiteralToKeyof.ts
 compiler/inferParameterWithMethodCallInitializer.ts
 compiler/inferPropertyWithContextSensitiveReturnStatement.ts
 compiler/inferRestTupleShortSource.ts
 compiler/inferSecondaryParameter.ts
 compiler/inferSetterParamType.ts
+compiler/inferStringLiteralUnionForBindingElement.ts
+compiler/inferTupleFromBindingPattern.ts
 compiler/inferTypeArgumentsInSignatureWithRestParameters.ts
+compiler/inferenceFromIncompleteSource.ts
 compiler/inferenceFromParameterlessLambda.ts
 compiler/inferenceOfNullableObjectTypesWithCommonBase.ts
 compiler/inferentialTypingObjectLiteralMethod1.ts
@@ -1994,12 +2231,14 @@ compiler/inferentialTypingUsingApparentType3.ts
 compiler/inferentiallyTypingAnEmptyArray.ts
 compiler/inferredFunctionReturnTypeIsEmptyType.ts
 compiler/inferredIndexerOnNamespaceImport.ts
+compiler/inferredRestTypeFixedOnce.ts
 compiler/inferringAnyFunctionType1.ts
 compiler/inferringAnyFunctionType2.ts
 compiler/inferringAnyFunctionType3.ts
 compiler/inferringAnyFunctionType4.ts
 compiler/inferringAnyFunctionType5.ts
 compiler/infiniteExpandingTypeThroughInheritanceInstantiation.ts
+compiler/infiniteRecursionDestructuringLoop.ts
 compiler/infinitelyExpandingBaseTypes1.ts
 compiler/infinitelyExpandingBaseTypes2.ts
 compiler/infinitelyExpandingOverloads.ts
@@ -2053,6 +2292,8 @@ compiler/inheritedOutputDirectoryRoot.ts
 compiler/inheritedOverloadedSpecializedSignatures.ts
 compiler/inheritedStringIndexersFromDifferentBaseTypes.ts
 compiler/inheritedStringIndexersFromDifferentBaseTypes2.ts
+compiler/initializePropertiesWithRenamedLet.ts target=es2015
+compiler/initializedParameterBeforeNonoptionalNotOptional.ts
 compiler/initializersInAmbientEnums.ts
 compiler/inlineSourceMap.ts target=es2015
 compiler/inlineSourceMap2.ts target=es2015
@@ -2065,8 +2306,14 @@ compiler/innerModExport2.ts
 compiler/innerOverloads.ts
 compiler/innerTypeCheckOfLambdaArgument.ts
 compiler/instanceAndStaticDeclarations1.ts
+compiler/instanceOfInExternalModules.ts
 compiler/instanceSubtypeCheck1.ts
 compiler/instanceSubtypeCheck2.ts
+compiler/instanceofNarrowReadonlyArray.ts
+compiler/instanceofOperator.ts target=es2015
+compiler/instanceofTypeAliasToGenericClass.ts
+compiler/instanceofWithPrimitiveUnion.ts
+compiler/instanceofWithStructurallyIdenticalTypes.ts
 compiler/instantiateConstraintsToTypeArguments2.ts
 compiler/instantiateContextuallyTypedGenericThis.ts
 compiler/instantiateTypeParameter.ts
@@ -2130,7 +2377,9 @@ compiler/internalImportInstantiatedModuleNotReferencingInstance.ts
 compiler/internalImportUnInstantiatedModuleMergedWithClassNotReferencingInstance.ts
 compiler/internalImportUnInstantiatedModuleMergedWithClassNotReferencingInstanceNoConflict.ts
 compiler/internalImportUnInstantiatedModuleNotReferencingInstanceNoConflict.ts
+compiler/intersectionBaseConstructorCycleCheckOrder.ts checkorder=default
 compiler/intersectionOfMixinConstructorTypeAndNonConstructorType.ts
+compiler/intersectionPropertyCheck.ts
 compiler/intersectionSatisfiesConstraint.ts
 compiler/intersectionTypeInference1.ts
 compiler/intersectionTypeNormalization.ts
@@ -2138,8 +2387,11 @@ compiler/intersectionTypeWithLeadingOperator.ts
 compiler/intersectionsAndOptionalProperties2.ts exactoptionalpropertytypes=false
 compiler/intersectionsAndOptionalProperties3.ts exactoptionalpropertytypes=false
 compiler/intersectionsAndReadonlyProperties.ts
+compiler/intraBindingPatternReferences.ts
 compiler/invalidConstraint1.ts
 compiler/invalidGlobalAugmentation.ts
+compiler/invalidLetInForOfAndForIn_ES5.ts
+compiler/invalidLetInForOfAndForIn_ES6.ts
 compiler/invalidReferenceSyntax1.ts
 compiler/invalidSplice.ts
 compiler/invalidStaticField.ts
@@ -2200,6 +2452,8 @@ compiler/isolatedModulesUnspecifiedModule.ts
 compiler/isolatedModulesWithDeclarationFile.ts
 compiler/isolatedModules_resolveJsonModule.ts
 compiler/isolatedModules_resolveJsonModule_strict_outDir_commonJs.ts
+compiler/iterableWithNeverAsUnionMember.ts target=esnext
+compiler/iterationErrorOverNotIterableUnions1.ts
 compiler/javascriptDefinePropertyPrototypeNonConstructor.ts
 compiler/jqueryInference.ts
 compiler/jsDocCodeblockParsing.ts
@@ -2242,7 +2496,13 @@ compiler/jsdocParameterParsingInvalidName.ts
 compiler/json.stringify.ts
 compiler/jsonFileImportChecksCallCorrectlyTwice.ts
 compiler/jsonImportMultipleTopLevelObjects.ts
+compiler/keyofIndexSignatureCycleCheckOrder.ts checkorder=default
+compiler/keyofModuleObjectHasCorrectKeys.ts
 compiler/keyofObjectWithGlobalSymbolIncluded.ts
+compiler/keyofSelfReferentialIndexSignatureCheckOrder.ts checkorder=default
+compiler/keyofSelfReferentialIndexSignatureCheckOrder.ts checkorder=isolated
+compiler/keyofSelfReferentialIndexSignatureCheckOrder.ts checkorder=reverse
+compiler/keywordExpressionInternalComments.ts
 compiler/keywordField.ts
 compiler/knockout.ts
 compiler/lambdaASIEmit.ts
@@ -2251,6 +2511,7 @@ compiler/lambdaParamTypes.ts
 compiler/lambdaPropSelf.ts
 compiler/largeControlFlowGraph.ts
 compiler/lastPropertyInLiteralWins.ts
+compiler/lateBoundDestructuringImplicitAnyError.ts
 compiler/letAndVarRedeclaration.ts
 compiler/letAsIdentifier2.ts
 compiler/letAsIdentifierInStrictMode.ts
@@ -2258,6 +2519,8 @@ compiler/letConstInCaseClauses.ts target=es2015
 compiler/letConstMatchingParameterNames.ts target=es2015
 compiler/letDeclarations-access.ts
 compiler/letDeclarations-es5-1.ts target=es2015
+compiler/letDeclarations-es5.ts target=es2015
+compiler/letDeclarations-invalidContexts.ts
 compiler/letDeclarations-scopes-duplicates.ts
 compiler/letDeclarations-scopes-duplicates2.ts
 compiler/letDeclarations-scopes-duplicates3.ts
@@ -2265,13 +2528,20 @@ compiler/letDeclarations-scopes-duplicates4.ts
 compiler/letDeclarations-scopes-duplicates5.ts
 compiler/letDeclarations-scopes-duplicates6.ts
 compiler/letDeclarations-scopes-duplicates7.ts
+compiler/letDeclarations-scopes.ts
 compiler/letDeclarations-scopes2.ts
 compiler/letDeclarations-useBeforeDefinition.ts
 compiler/letDeclarations-useBeforeDefinition2.ts
+compiler/letDeclarations-validContexts.ts
 compiler/letInConstDeclarations_ES5.ts target=es2015
 compiler/letInConstDeclarations_ES6.ts
+compiler/letInLetConstDeclOfForOfAndForIn_ES5.ts target=es2015
+compiler/letInLetConstDeclOfForOfAndForIn_ES6.ts
 compiler/letInLetDeclarations_ES5.ts target=es2015
 compiler/letInLetDeclarations_ES6.ts
+compiler/letInNonStrictMode.ts
+compiler/letInVarDeclOfForIn_ES5.ts target=es2015
+compiler/letInVarDeclOfForIn_ES6.ts
 compiler/letInVarDeclOfForOf_ES5.ts target=es2015
 compiler/letInVarDeclOfForOf_ES6.ts
 compiler/letKeepNamesOfTopLevelItems.ts
@@ -2284,14 +2554,17 @@ compiler/libTypeScriptOverrideSimple.ts
 compiler/libTypeScriptOverrideSimpleConfig.ts
 compiler/libTypeScriptSubfileResolving.ts
 compiler/libTypeScriptSubfileResolvingConfig.ts
+compiler/libdtsFix.ts
 compiler/library_ArraySlice.ts
 compiler/library_DatePrototypeProperties.ts
 compiler/library_ObjectPrototypeProperties.ts
 compiler/library_RegExpExecArraySlice.ts
 compiler/library_StringSlice.ts
 compiler/lift.ts
+compiler/limitDeepInstantiations.ts checkorder=default
 compiler/listFailure.ts
 compiler/literalIntersectionYieldsLiteral.ts
+compiler/literalTypeNameAssertionNotTriggered.ts
 compiler/literalUnionAfterExcludedComparisons.ts
 compiler/literalWideningWithCompoundLikeAssignments.ts
 compiler/literals-negative.ts
@@ -2308,6 +2581,7 @@ compiler/logicalNotUndefinedComparison.ts
 compiler/loneSurrogateStringLiteralTypes.ts
 compiler/m7Bugs.ts
 compiler/manyConstExports.ts target=es2015
+compiler/mapUpsert.ts
 compiler/matchReturnTypeInAllBranches.ts
 compiler/matchingOfObjectLiteralConstraints.ts
 compiler/maxConstraints.ts
@@ -2318,6 +2592,7 @@ compiler/memberAccessOnConstructorType.ts
 compiler/memberOverride.ts
 compiler/memberScope.ts
 compiler/memberVariableDeclarations1.ts
+compiler/mergeMultipleInterfacesReexported.ts
 compiler/mergeSymbolReexportInterface.ts
 compiler/mergeSymbolReexportedTypeAliasInstantiation.ts
 compiler/mergeSymbolRexportFunction.ts
@@ -2356,6 +2631,7 @@ compiler/missingDomElements.ts
 compiler/missingFunctionImplementation.ts
 compiler/missingFunctionImplementation2.ts
 compiler/missingMemberErrorHasShortPath.ts
+compiler/missingPropertiesOfClassExpression.ts
 compiler/missingRequiredDeclare.d.ts
 compiler/missingReturnStatement.ts
 compiler/missingReturnStatement1.ts
@@ -2377,11 +2653,13 @@ compiler/modifierOnParameter1.ts
 compiler/modifierParenCast.ts target=es2015
 compiler/modifiersInObjectLiterals.ts
 compiler/modifiersOnInterfaceIndexSignature1.ts
+compiler/modularizeLibrary_Dom.iterable.ts
 compiler/modularizeLibrary_ErrorFromUsingES6ArrayWithOnlyES6ArrayLib.ts target=es2015
 compiler/modularizeLibrary_ErrorFromUsingES6FeaturesWithOnlyES5Lib.ts
 compiler/modularizeLibrary_ErrorFromUsingWellknownSymbolWithOutES6WellknownSymbolLib.ts
 compiler/modularizeLibrary_UsingES5LibAndES6ArrayLib.ts target=es2015
 compiler/modularizeLibrary_UsingES5LibES6ArrayLibES6WellknownSymbolLib.ts
+compiler/modularizeLibrary_Worker.iterable.ts
 compiler/moduleAliasAsFunctionArgument.ts
 compiler/moduleAliasInterface.ts
 compiler/moduleAndInterfaceSharingName.ts
@@ -2394,6 +2672,7 @@ compiler/moduleAssignmentCompat1.ts
 compiler/moduleAssignmentCompat2.ts
 compiler/moduleAssignmentCompat3.ts
 compiler/moduleAssignmentCompat4.ts
+compiler/moduleAugmentationDisallowedExtensions.ts
 compiler/moduleAugmentationDoesInterfaceMergeOfReexport.ts
 compiler/moduleAugmentationDoesNamespaceEnumMergeOfReexport.ts
 compiler/moduleAugmentationDoesNamespaceMergeOfReexport.ts
@@ -2446,6 +2725,7 @@ compiler/moduleNodeDefaultImports.ts module=nodenext
 compiler/moduleNodeImportRequireEmit.ts target=es2016
 compiler/moduleNodeImportRequireEmit.ts target=es2020
 compiler/moduleNodeImportRequireEmit.ts target=esnext
+compiler/modulePreserve1.ts
 compiler/modulePreserve2.ts
 compiler/modulePrologueCommonjs.ts
 compiler/modulePrologueES6.ts
@@ -2476,6 +2756,7 @@ compiler/moduleResolutionWithModule.ts module=node20,moduleresolution=node16
 compiler/moduleResolutionWithModule.ts module=node20,moduleresolution=nodenext
 compiler/moduleResolutionWithModule.ts module=nodenext,moduleresolution=node16
 compiler/moduleResolutionWithModule.ts module=nodenext,moduleresolution=nodenext
+compiler/moduleResolutionWithRequire.ts
 compiler/moduleResolutionWithSymlinks.ts
 compiler/moduleResolutionWithSymlinks_notInNodeModules.ts
 compiler/moduleResolutionWithSymlinks_referenceTypes.ts
@@ -2532,6 +2813,7 @@ compiler/multivar.ts
 compiler/mutrec.ts
 compiler/mutuallyRecursiveGenericBaseTypes1.ts
 compiler/mutuallyRecursiveGenericBaseTypes2.ts
+compiler/mutuallyRecursiveInference.ts
 compiler/nameCollisionWithBlockScopedVariable1.ts
 compiler/nameCollisions.ts
 compiler/nameCollisionsInPropertyAssignments.ts
@@ -2540,6 +2822,7 @@ compiler/namedFunctionExpressionCall.ts
 compiler/namedFunctionExpressionCallErrors.ts
 compiler/namedFunctionExpressionInModule.ts
 compiler/namedImportNonExistentName.ts
+compiler/namespaceExportDestructuringReferences.ts
 compiler/namespaceFunctionReservedDefaultParameter.ts
 compiler/namespaceImportOfCallableInterfaceExport.ts esmoduleinterop=true
 compiler/namespaceMergedWithFunctionWithOverloadsUsage.ts
@@ -2549,28 +2832,46 @@ compiler/namespaces1.ts
 compiler/namespaces2.ts
 compiler/namespacesWithTypeAliasOnlyExportsMerge.ts
 compiler/nanEquality.ts
+compiler/narrowByClauseExpressionInSwitchTrue1.ts
 compiler/narrowByClauseExpressionInSwitchTrue10.ts
 compiler/narrowByClauseExpressionInSwitchTrue2.ts
 compiler/narrowByClauseExpressionInSwitchTrue3.ts
 compiler/narrowByClauseExpressionInSwitchTrue4.ts
 compiler/narrowByClauseExpressionInSwitchTrue5.ts
 compiler/narrowByClauseExpressionInSwitchTrue6.ts
+compiler/narrowByClauseExpressionInSwitchTrue7.ts
 compiler/narrowByClauseExpressionInSwitchTrue8.ts
+compiler/narrowByClauseExpressionInSwitchTrue9.ts
 compiler/narrowByEquality.ts
 compiler/narrowByParenthesizedSwitchExpression.ts
+compiler/narrowBySwitchDiscriminantUndefinedCase1.ts exactoptionalpropertytypes=false,nouncheckedindexedaccess=false
+compiler/narrowBySwitchDiscriminantUndefinedCase1.ts exactoptionalpropertytypes=false,nouncheckedindexedaccess=true
+compiler/narrowBySwitchDiscriminantUndefinedCase1.ts exactoptionalpropertytypes=true,nouncheckedindexedaccess=false
+compiler/narrowBySwitchDiscriminantUndefinedCase1.ts exactoptionalpropertytypes=true,nouncheckedindexedaccess=true
+compiler/narrowCommaOperatorNestedWithinLHS.ts
+compiler/narrowRefinedConstLikeParameterBIndingElementNameInInnerScope.ts
+compiler/narrowTypeByInstanceof.ts
+compiler/narrowUnknownByTypePredicate.ts
 compiler/narrowUnknownByTypeofObject.ts
+compiler/narrowedConstInMethod.ts
 compiler/narrowedImports.ts
 compiler/narrowedImports_assumeInitialized.ts
 compiler/narrowedNeverAfterLoopWithAndCondition.ts
+compiler/narrowingAssignmentReadonlyRespectsAssertion.ts
 compiler/narrowingByDiscriminantInLoop.ts
+compiler/narrowingConstrainedTypeParameter.ts
 compiler/narrowingInCaseClauseAfterCaseClauseWithReturn.ts
 compiler/narrowingIntersection.ts
+compiler/narrowingOfDottedNames.ts
 compiler/narrowingOfQualifiedNames.ts
+compiler/narrowingOrderIndependent.ts
 compiler/narrowingPlainJsNoCrash1.ts
+compiler/narrowingRestGenericCall.ts
 compiler/narrowingTruthyObject.ts
 compiler/narrowingTypeofObject.ts
 compiler/narrowingTypeofParenthesized1.ts
 compiler/narrowingTypeofUndefined1.ts
+compiler/narrowingTypeofUndefined2.ts
 compiler/narrowingUnionToNeverAssigment.ts
 compiler/nativeToBoxedTypes.ts
 compiler/negatedUnicodeSetUnionMayContainStrings.ts
@@ -2586,10 +2887,12 @@ compiler/nestedBlockScopedBindings16.ts
 compiler/nestedBlockScopedBindings2.ts
 compiler/nestedBlockScopedBindings3.ts
 compiler/nestedBlockScopedBindings4.ts
+compiler/nestedBlockScopedBindings5.ts
 compiler/nestedBlockScopedBindings6.ts
 compiler/nestedBlockScopedBindings7.ts
 compiler/nestedBlockScopedBindings8.ts
 compiler/nestedBlockScopedBindings9.ts
+compiler/nestedCallbackErrorNotFlattened.ts
 compiler/nestedGenericArrayAssignabilityAfterErrors.ts
 compiler/nestedGenericTypeInference.ts
 compiler/nestedGenerics.ts
@@ -2601,6 +2904,7 @@ compiler/nestedLoopTypeGuards.ts
 compiler/nestedLoopWithOnlyInnerLetCaptured.ts target=es2015
 compiler/nestedLoops.ts target=es2015
 compiler/nestedModulePrivateAccess.ts
+compiler/nestedObjectRest.ts
 compiler/nestedRecursiveLambda.ts
 compiler/nestedSelf.ts
 compiler/nestedSuperCallEmit.ts target=es2015
@@ -2617,7 +2921,9 @@ compiler/newFunctionImplicitAny.ts
 compiler/newLineFlagWithCRLF.ts
 compiler/newLineFlagWithLF.ts
 compiler/newLineInTypeofInstantiation.ts
+compiler/newMap.ts
 compiler/newMissingIdentifier.ts
+compiler/newNamesInGlobalAugmentations1.ts
 compiler/newNonReferenceType.ts
 compiler/newOnInstanceSymbol.ts
 compiler/noCatchBlock.ts
@@ -2644,6 +2950,10 @@ compiler/noEmitAndIncrementalListFilesOnly.ts
 compiler/noEmitHelpers.ts
 compiler/noErrorTruncation.ts
 compiler/noErrorsInCallback.ts
+compiler/noFlakyDiagnosticsExpressionNameShadowedInBody1.ts
+compiler/noImplicitAnyDestructuringParameterDeclaration.ts
+compiler/noImplicitAnyDestructuringVarDeclaration.ts
+compiler/noImplicitAnyDestructuringVarDeclaration2.ts
 compiler/noImplicitAnyForMethodParameters.ts
 compiler/noImplicitAnyForwardReferencedInterface.ts
 compiler/noImplicitAnyFunctions.ts
@@ -2673,12 +2983,15 @@ compiler/noImplicitReturnsWithProtectedBlocks3.ts
 compiler/noImplicitReturnsWithoutReturnExpression.ts
 compiler/noImplicitSymbolToString.ts
 compiler/noImplicitThisFunctions.ts
+compiler/noLibAndNoUncheckedIndexedAccessDestructuringArray.ts
+compiler/noMappedGetSet.ts
 compiler/noObjectKeysToKeyofT.ts
 compiler/noParameterReassignmentJSIIFE.ts
 compiler/noReachabilityErrorsOnEmptyStatement.ts
 compiler/noRepeatedPropertyNames.ts
 compiler/noSelfOnVars.ts
 compiler/noSubstitutionTemplateStringLiteralTypes.ts
+compiler/noSubtypeReduction.ts
 compiler/noSymbolForMergeCrash.ts
 compiler/noTypeArgumentOnReturnType1.ts
 compiler/noTypeToStringRecursion.ts
@@ -2712,18 +3025,22 @@ compiler/nonContextuallyTypedLogicalOr.ts
 compiler/nonExportedElementsOfMergedModules.ts
 compiler/nonGenericClassExtendingGenericClassWithAny.ts
 compiler/nonInferrableTypePropagation1.ts
+compiler/nonInferrableTypePropagation3.ts
 compiler/nonMergedDeclarationsAndOverloads.ts
 compiler/nonMergedOverloads.ts
 compiler/nonStrictOptionalNeverResult.ts
 compiler/nonUniformUnionNarrowing.ts
 compiler/nonexistentPropertyOnUnion.ts
+compiler/nonnullAssertionPropegatesContextualType.ts
 compiler/nonstrictTemplateWithNotOctalPrintsAsIs.ts
 compiler/null.ts
 compiler/nullKeyword.ts
 compiler/nullableFunctionError.ts
 compiler/nullishCoalescingAlwaysNullFalsePositive.ts
+compiler/numberAsInLHS.ts
 compiler/numberAssignableToEnumInsideUnion.ts
 compiler/numberLiteralsWithLeadingZeros.ts
+compiler/numberOnLeftSideOfInExpression.ts
 compiler/numberToString.ts
 compiler/numericClassMembers1.ts
 compiler/numericCompoundAssignmentAfterBreak.ts
@@ -2754,10 +3071,13 @@ compiler/numericUnderscoredSeparator.ts target=es2017
 compiler/numericUnderscoredSeparator.ts target=es2018
 compiler/numericUnderscoredSeparator.ts target=es2019
 compiler/numericUnderscoredSeparator.ts target=esnext
+compiler/objectBindingPatternContextuallyTypesArgument.ts
+compiler/objectBindingPattern_restElementWithPropertyName.ts
 compiler/objectCreate-errors.ts
 compiler/objectCreate2.ts
 compiler/objectCreationExpressionInFunctionParameter.ts
 compiler/objectCreationOfElementAccessExpression.ts
+compiler/objectEntriesObjectArrayNarrowing.ts
 compiler/objectIndexer.ts
 compiler/objectLitArrayDeclNoNew.ts
 compiler/objectLitGetterSetter.ts
@@ -2797,6 +3117,7 @@ compiler/objectShorthandGrammar.ts
 compiler/objectSpreadWithinMethodWithinObjectWithSpread.ts
 compiler/objectTypeWithOptionalProperty1.ts
 compiler/octalLiteralAndEscapeSequence.ts
+compiler/omittedExpressionForOfLoop.ts
 compiler/operatorAddNullUndefined.ts
 compiler/optionalAccessorsInInterface1.ts
 compiler/optionalArgsWithDefaultValues.ts
@@ -2808,7 +3129,9 @@ compiler/optionalParamReferencingOtherParams1.ts
 compiler/optionalParamReferencingOtherParams2.ts target=es2015
 compiler/optionalParamReferencingOtherParams3.ts
 compiler/optionalParamTypeComparison.ts
+compiler/optionalParameterInDestructuringWithInitializer.ts
 compiler/optionalParameterProperty.ts
+compiler/optionalParameterRetainsNull.ts
 compiler/optionalParamterAndVariableDeclaration.ts
 compiler/optionalParamterAndVariableDeclaration2.ts
 compiler/optionalPropertiesInClasses.ts
@@ -2877,8 +3200,11 @@ compiler/overloadsWithinClasses.ts
 compiler/overridingPrivateStaticMembers.ts
 compiler/packageJsonImportsWildcardNoCrash.ts
 compiler/packageJsonImportsWildcardTsExtensionError.ts
+compiler/panicForInEmptyDeclarationList.ts
 compiler/paramPropertiesInSignatures.ts
+compiler/parameterBindingDefaultReferencesSiblingThroughCall.ts checkorder=default
 compiler/parameterDecoratorInJsFile.ts checkjs=false
+compiler/parameterNamesInTypeParameterList.ts
 compiler/parameterPropertyInConstructor1.ts
 compiler/parameterPropertyInConstructor2.ts
 compiler/parameterPropertyInConstructor3.ts
@@ -2889,6 +3215,9 @@ compiler/parameterPropertyReferencingOtherParameter.ts
 compiler/parameterReferenceInInitializer2.ts
 compiler/parameterReferencesOtherParameter1.ts
 compiler/parameterReferencesOtherParameter2.ts
+compiler/parametersSyntaxErrorNoCrash1.ts
+compiler/parametersSyntaxErrorNoCrash2.ts
+compiler/parametersSyntaxErrorNoCrash3.ts
 compiler/parenthesizedArrowExpressionASI.ts
 compiler/parenthesizedExpressionInternalComments.ts
 compiler/parenthesizedJSDocCastDoesNotNarrow.ts
@@ -2921,6 +3250,7 @@ compiler/pathMappingBasedModuleResolution6_classic.ts
 compiler/pathMappingBasedModuleResolution6_node.ts
 compiler/pathMappingWithoutBaseUrl1.ts
 compiler/pathMappingWithoutBaseUrl2.ts
+compiler/pathsAliasTrailingSlashConflictWithAtTypes.ts
 compiler/pathsEntryReferencesDtsViaTsExtensionNoCrash.ts
 compiler/pathsValidation5.ts
 compiler/patternAmbientModuleAugmentationMergedSymbol.ts
@@ -2971,6 +3301,7 @@ compiler/processingDiagnosticTsIgnore.ts
 compiler/promiseChaining.ts
 compiler/promiseChaining1.ts
 compiler/promiseChaining2.ts
+compiler/promiseWithResolvers.ts
 compiler/propagateNonInferrableType.ts
 compiler/propagationOfPromiseInitialization.ts
 compiler/propertiesAndIndexers.ts
@@ -3020,6 +3351,7 @@ compiler/quotedPropertyName2.ts
 compiler/quotedPropertyName3.ts
 compiler/raiseErrorOnParameterProperty.ts
 compiler/randomSemicolons1.ts
+compiler/reExportGlobalDeclaration1.ts
 compiler/reExportGlobalDeclaration2.ts
 compiler/reExportGlobalDeclaration3.ts
 compiler/reExportGlobalDeclaration4.ts
@@ -3085,6 +3417,7 @@ compiler/recursiveInheritance.ts
 compiler/recursiveInheritance2.ts
 compiler/recursiveInheritance3.ts
 compiler/recursiveInheritanceGeneric.ts
+compiler/recursiveLetConst.ts
 compiler/recursiveMods.ts
 compiler/recursiveNamedLambdaCall.ts
 compiler/recursiveObjectLiteral.ts
@@ -3102,6 +3435,7 @@ compiler/recursiveTypeParameterReferenceError2.ts
 compiler/recursiveTypes1.ts
 compiler/recursiveUnionTypeInference.ts
 compiler/recursivelySpecializedConstructorDeclaration.ts
+compiler/redeclareParameterInCatchBlock.ts
 compiler/redundantNumericLiteralComparison.ts
 compiler/reexportDefaultIsCallable.ts
 compiler/reexportMissingDefault.ts
@@ -3118,6 +3452,8 @@ compiler/regExpWithOpenBracketInCharClass.ts target=es2015
 compiler/regExpWithOpenBracketInCharClass.ts target=esnext
 compiler/regExpWithSlashInCharClass.ts
 compiler/regexInvalidUtf8WithUnicodeFlag.ts
+compiler/regexMatchAll-esnext.ts
+compiler/regexMatchAll.ts
 compiler/regexNamedGroupDuplicateNestedInGroup.ts
 compiler/regexpConstructorMatchGroups.ts
 compiler/regexpGlobalConstructorMatchIteration.ts
@@ -3140,6 +3476,7 @@ compiler/regularExpressionWithNonBMPFlags.ts
 compiler/relationalOperatorComparable.ts
 compiler/relativeNamesInClassicResolution.ts
 compiler/removeComments.ts
+compiler/renamingDestructuredPropertyInFunctionType2.ts
 compiler/reorderProperties.ts
 compiler/requireAsFunctionInExternalModule.ts
 compiler/requireEmitSemicolon.ts
@@ -3171,6 +3508,7 @@ compiler/reservedNameOnInterfaceImport.ts
 compiler/reservedNameOnModuleImport.ts
 compiler/reservedNameOnModuleImportWithInterface.ts
 compiler/reservedWords.ts
+compiler/reservedWords2.ts
 compiler/reservedWords3.ts
 compiler/resolutionCandidateFromPackageJsonField1.ts
 compiler/resolutionCandidateFromPackageJsonField2.ts
@@ -3182,14 +3520,22 @@ compiler/resolveModuleNameWithSameLetDeclarationName2.ts
 compiler/resolveTypeAliasWithSameLetDeclarationName1.ts
 compiler/restArgAssignmentCompat.ts
 compiler/restArgMissingName.ts
+compiler/restElementAssignable.ts
+compiler/restIntersection.ts
 compiler/restParamAsOptional.ts
 compiler/restParamModifier.ts
 compiler/restParamModifier2.ts
 compiler/restParameterAssignmentCompatibility.ts
 compiler/restParameterNoTypeAnnotation.ts
 compiler/restParameterNotLast.ts
+compiler/restParameterTypeInstantiation.ts
+compiler/restParameterWithBindingPattern1.ts
+compiler/restParameterWithBindingPattern2.ts
 compiler/restParameters.ts
 compiler/restParamsWithNonRestParams.ts
+compiler/restUnion.ts
+compiler/restUnion2.ts
+compiler/restUnion3.ts
 compiler/returnInConstructor1.ts
 compiler/returnInfiniteIntersection.ts
 compiler/returnStatement1.ts
@@ -3226,12 +3572,18 @@ compiler/separate1-2.ts
 compiler/setterBeforeGetter.ts
 compiler/setterWithReturn.ts
 compiler/shadowPrivateMembers.ts
+compiler/shadowedFunctionScopedVariablesByBlockScopedOnes.ts
 compiler/shadowingViaLocalValue.ts
+compiler/shadowingViaLocalValueOrBindingElement.ts
 compiler/sharedInterfaceBaseTypes.ts
+compiler/sharedMemberLayoutThisIntersectionBase.ts checkorder=default
 compiler/shebang.ts
 compiler/shebangBeforeReferences.ts
 compiler/shebangError.ts
 compiler/shorthandPropertyAssignmentInES6Module.ts
+compiler/shorthandPropertyAssignmentNoCrash.ts
+compiler/shorthandPropertyAssignmentsInDestructuring.ts target=es2015
+compiler/shorthandPropertyAssignmentsInDestructuring_ES6.ts
 compiler/shorthandPropertyUndefined.ts
 compiler/shouldNotPrintNullEscapesIntoOctalLiterals.ts
 compiler/sideEffectImports1.ts module=commonjs,nouncheckedsideeffectimports=false
@@ -3287,6 +3639,47 @@ compiler/sourceMapValidationClassWithDefaultConstructorAndCapturedThisStatement.
 compiler/sourceMapValidationClassWithDefaultConstructorAndExtendsClause.ts
 compiler/sourceMapValidationClasses.ts
 compiler/sourceMapValidationDebugger.ts
+compiler/sourceMapValidationDestructuringForArrayBindingPattern.ts target=es2015
+compiler/sourceMapValidationDestructuringForArrayBindingPattern2.ts target=es2015
+compiler/sourceMapValidationDestructuringForArrayBindingPatternDefaultValues.ts target=es2015
+compiler/sourceMapValidationDestructuringForArrayBindingPatternDefaultValues2.ts target=es2015
+compiler/sourceMapValidationDestructuringForObjectBindingPattern.ts
+compiler/sourceMapValidationDestructuringForObjectBindingPattern2.ts
+compiler/sourceMapValidationDestructuringForObjectBindingPatternDefaultValues.ts
+compiler/sourceMapValidationDestructuringForObjectBindingPatternDefaultValues2.ts
+compiler/sourceMapValidationDestructuringForOfArrayBindingPattern.ts target=es2015
+compiler/sourceMapValidationDestructuringForOfArrayBindingPattern2.ts target=es2015
+compiler/sourceMapValidationDestructuringForOfArrayBindingPatternDefaultValues.ts target=es2015
+compiler/sourceMapValidationDestructuringForOfArrayBindingPatternDefaultValues2.ts target=es2015
+compiler/sourceMapValidationDestructuringForOfObjectBindingPattern.ts target=es2015
+compiler/sourceMapValidationDestructuringForOfObjectBindingPattern2.ts target=es2015
+compiler/sourceMapValidationDestructuringForOfObjectBindingPatternDefaultValues.ts target=es2015
+compiler/sourceMapValidationDestructuringForOfObjectBindingPatternDefaultValues2.ts target=es2015
+compiler/sourceMapValidationDestructuringParameterNestedObjectBindingPattern.ts
+compiler/sourceMapValidationDestructuringParameterObjectBindingPattern.ts
+compiler/sourceMapValidationDestructuringParametertArrayBindingPattern.ts target=es2015
+compiler/sourceMapValidationDestructuringParametertArrayBindingPattern2.ts target=es2015
+compiler/sourceMapValidationDestructuringParametertArrayBindingPatternDefaultValues.ts target=es2015
+compiler/sourceMapValidationDestructuringParametertArrayBindingPatternDefaultValues2.ts target=es2015
+compiler/sourceMapValidationDestructuringVariableStatement.ts
+compiler/sourceMapValidationDestructuringVariableStatement1.ts
+compiler/sourceMapValidationDestructuringVariableStatementArrayBindingPattern.ts target=es2015
+compiler/sourceMapValidationDestructuringVariableStatementArrayBindingPattern2.ts target=es2015
+compiler/sourceMapValidationDestructuringVariableStatementArrayBindingPattern3.ts target=es2015
+compiler/sourceMapValidationDestructuringVariableStatementArrayBindingPattern4.ts
+compiler/sourceMapValidationDestructuringVariableStatementArrayBindingPattern5.ts
+compiler/sourceMapValidationDestructuringVariableStatementArrayBindingPattern6.ts
+compiler/sourceMapValidationDestructuringVariableStatementArrayBindingPattern7.ts
+compiler/sourceMapValidationDestructuringVariableStatementArrayBindingPatternDefaultValues.ts target=es2015
+compiler/sourceMapValidationDestructuringVariableStatementArrayBindingPatternDefaultValues2.ts target=es2015
+compiler/sourceMapValidationDestructuringVariableStatementArrayBindingPatternDefaultValues3.ts target=es2015
+compiler/sourceMapValidationDestructuringVariableStatementDefaultValues.ts
+compiler/sourceMapValidationDestructuringVariableStatementNestedObjectBindingPattern.ts
+compiler/sourceMapValidationDestructuringVariableStatementNestedObjectBindingPatternWithDefaultValues.ts
+compiler/sourceMapValidationDestructuringVariableStatementObjectBindingPattern1.ts
+compiler/sourceMapValidationDestructuringVariableStatementObjectBindingPattern2.ts
+compiler/sourceMapValidationDestructuringVariableStatementObjectBindingPattern3.ts
+compiler/sourceMapValidationDestructuringVariableStatementObjectBindingPattern4.ts
 compiler/sourceMapValidationDo.ts
 compiler/sourceMapValidationEnums.ts
 compiler/sourceMapValidationExportAssignmentCommonjs.ts
@@ -3299,6 +3692,7 @@ compiler/sourceMapValidationImport.ts
 compiler/sourceMapValidationLabeled.ts
 compiler/sourceMapValidationLambdaSpanningMultipleLines.ts
 compiler/sourceMapValidationModule.ts
+compiler/sourceMapValidationStatements.ts
 compiler/sourceMapValidationSwitch.ts
 compiler/sourceMapValidationTryCatchFinally.ts
 compiler/sourceMapValidationVariables.ts
@@ -3324,6 +3718,7 @@ compiler/spellingSuggestionGlobal4.ts
 compiler/spellingSuggestionLeadingUnderscores01.ts
 compiler/spellingSuggestionModule.ts
 compiler/spliceTuples.ts
+compiler/spreadExpressionContainingObjectExpressionContextualType.ts
 compiler/spreadExpressionContextualTypeWithNamespace.ts
 compiler/spreadIdenticalTypesRemoved.ts
 compiler/spreadIntersection.ts
@@ -3331,6 +3726,7 @@ compiler/spreadObjectNoCircular1.ts
 compiler/spreadObjectPermutations.ts exactoptionalpropertytypes=false
 compiler/spreadObjectPermutations.ts exactoptionalpropertytypes=true
 compiler/spreadObjectWithIndexDoesNotAddUndefinedToLocalIndex.ts
+compiler/spreadTupleAccessedByTypeParameter.ts
 compiler/spreadTypeRemovesReadonly.ts
 compiler/spreadUnionPropOverride.ts
 compiler/spreadsAndContextualTupleTypes.ts
@@ -3343,6 +3739,7 @@ compiler/staticAndMemberFunctions.ts
 compiler/staticAsIdentifier.ts
 compiler/staticClassMemberError.ts
 compiler/staticClassProps.ts
+compiler/staticFieldWithInterfaceContext.ts
 compiler/staticGetter1.ts
 compiler/staticGetter2.ts
 compiler/staticGetterAndSetter.ts
@@ -3375,14 +3772,20 @@ compiler/staticsInConstructorBodies.ts
 compiler/staticsNotInScopeInClodule.ts
 compiler/stradac.ts
 compiler/strictBooleanMemberAssignability.ts
+compiler/strictFunctionTypesErrors.ts
 compiler/strictModeEnumMemberNameReserved.ts
+compiler/strictModeEvalOrArgumentsInNonStrictScript.ts
 compiler/strictModeInConstructor.ts
+compiler/strictModeReservedWord.ts
 compiler/strictModeReservedWord2.ts
 compiler/strictModeReservedWordInClassDeclaration.ts
+compiler/strictModeReservedWordInDestructuring.ts
 compiler/strictModeReservedWordInImportEqualDeclaration.ts
 compiler/strictModeReservedWordInModuleDeclaration.ts
+compiler/strictModeUseContextualKeyword.ts
 compiler/strictModeWordInExportDeclaration.ts
 compiler/strictModeWordInImportDeclaration.ts
+compiler/strictNullEmptyDestructuring.ts target=es2015
 compiler/strictNullLogicalAndOr.ts
 compiler/strictSupertypeInjection.ts
 compiler/strictSupertypeSchema.ts
@@ -3395,12 +3798,14 @@ compiler/stringIndexerAssignments1.ts
 compiler/stringIndexerAssignments2.ts
 compiler/stringLiteralPropertyNameWithLineContinuation1.ts
 compiler/stringLiteralsErrors.ts
+compiler/stringMatchAll.ts
 compiler/stringPropCodeGen.ts
 compiler/stringRawType.ts
 compiler/stringTrim.ts
 compiler/structural1.ts
 compiler/styleOptions.ts
 compiler/subSubClassCanAccessProtectedConstructor.ts
+compiler/subclassUint8Array.ts
 compiler/subclassWithPolymorphicThisIsAssignable.ts
 compiler/subtypeReductionWithAnyFunctionType.ts
 compiler/subtypeReductionWithAnyFunctionType_promoted.ts
@@ -3424,6 +3829,7 @@ compiler/superCallFromFunction1.ts
 compiler/superCallInNonStaticMethod.ts
 compiler/superCallInStaticMethod.ts
 compiler/superCallInsideClassDeclaration.ts
+compiler/superCallInsideClassExpression.ts
 compiler/superCallInsideObjectLiteralExpression.ts
 compiler/superCallOutsideConstructor.ts
 compiler/superCallWithCommentEmit01.ts
@@ -3439,6 +3845,8 @@ compiler/superInObjectLiterals_ES6.ts
 compiler/superNewCall1.ts
 compiler/superPropertyAccess1.ts target=es2015
 compiler/superPropertyAccess2.ts target=es2015
+compiler/superPropertyAccessInComputedPropertiesOfNestedType_ES5.ts target=es2015
+compiler/superPropertyAccessInComputedPropertiesOfNestedType_ES6.ts
 compiler/superPropertyAccessInSuperCall01.ts
 compiler/superPropertyAccess_ES5.ts target=es2015
 compiler/superPropertyAccess_ES6.ts
@@ -3472,6 +3880,7 @@ compiler/targetTypeTest2.ts
 compiler/targetTypeTest3.ts
 compiler/targetTypeVoidFunc.ts
 compiler/targetTypingOnFunctions.ts
+compiler/templateExpressionNoInlininingOfConstantBindingWithInitializer.ts
 compiler/templateLiteralConstantEvaluation.ts
 compiler/templateLiteralsSourceMap.ts
 compiler/ternaryExpressionSourceMap.ts
@@ -3502,7 +3911,9 @@ compiler/thisInSuperCall.ts
 compiler/thisInSuperCall1.ts
 compiler/thisInSuperCall2.ts
 compiler/thisInSuperCall3.ts
+compiler/thisInTypeQuery.ts
 compiler/thisKeyword.ts
+compiler/thisPredicateInObjectLiteral.ts
 compiler/thisReferencedInFunctionInsideArrowFunction1.ts
 compiler/thisShadowingErrorSpans.ts
 compiler/thisTypeAsConstraint.ts
@@ -3525,6 +3936,7 @@ compiler/trailingCommaInHeterogenousArrayLiteral1.ts
 compiler/trailingCommasES5.ts target=es2015
 compiler/transformArrowInBlockScopedLoopVarInitializer.ts target=es2015
 compiler/transformParenthesizesConditionalSubexpression.ts target=es2015
+compiler/transformsElideNullUndefinedType.ts
 compiler/transitiveStarDefaultCollision.ts
 compiler/transitiveTypeArgumentInference1.ts
 compiler/tripleSlashInCommentNotParsed.ts
@@ -3545,6 +3957,7 @@ compiler/tsconfigExtendsPackageJsonExportsWildcard.ts
 compiler/tsconfigMalformedNonObject.ts
 compiler/tsconfigRootdirInclude.ts
 compiler/tsconfigSimpleTest.ts
+compiler/tslibInJs.ts
 compiler/tsxDefaultImports.ts
 compiler/tupleTypeInference.ts
 compiler/tupleTypeInference2.ts
@@ -3588,6 +4001,7 @@ compiler/typeGuardNarrowsIndexedAccessOfKnownProperty5.ts
 compiler/typeGuardNarrowsIndexedAccessOfKnownProperty6.ts
 compiler/typeGuardNarrowsIndexedAccessOfKnownProperty7.ts
 compiler/typeGuardNarrowsIndexedAccessOfKnownProperty8.ts
+compiler/typeGuardOnContainerTypeNoHang.ts
 compiler/typeIdentityConsidersBrands.ts
 compiler/typeInfer1.ts
 compiler/typeInferenceCacheInvalidation.ts
@@ -3595,6 +4009,8 @@ compiler/typeInferenceConflictingCandidates.ts
 compiler/typeInferenceFBoundedTypeParams.ts
 compiler/typeInferenceFixEarly.ts
 compiler/typeInferenceLiteralUnion.ts
+compiler/typeInferenceTypePredicate.ts
+compiler/typeInferenceTypePredicate2.ts
 compiler/typeInferenceWithExcessProperties.ts
 compiler/typeInferenceWithTypeAnnotation.ts
 compiler/typeLiteralCallback.ts
@@ -3646,6 +4062,10 @@ compiler/typeParametersShouldNotBeEqual.ts
 compiler/typeParametersShouldNotBeEqual2.ts
 compiler/typeParametersShouldNotBeEqual3.ts
 compiler/typePartameterConstraintInstantiatedWithDefaultWhenCheckingDefault.ts
+compiler/typePredicateInLoop.ts
+compiler/typePredicateParameterMismatch.ts
+compiler/typePredicateWithThisParameter.ts
+compiler/typePredicatesInUnion2.ts
 compiler/typeReferenceDirectiveScopedPackageCustomTypeRoot.ts
 compiler/typeReferenceDirectiveTrailingSlashName.ts
 compiler/typeReferenceDirectiveWithFailedFromTypeRoot.ts
@@ -3673,6 +4093,7 @@ compiler/typeofExternalModules.ts
 compiler/typeofInObjectLiteralType.ts
 compiler/typeofInterface.ts
 compiler/typeofInternalModules.ts
+compiler/typeofObjectInference.ts
 compiler/typeofProperty.ts
 compiler/typeofSimple.ts
 compiler/typeofStrictNull.ts
@@ -3718,6 +4139,7 @@ compiler/unicodeIdentifierNames.ts
 compiler/unicodeLineSeparatorInMultilineComment.ts
 compiler/unicodeSpellingSuggestions.ts
 compiler/unicodeStringLiteral.ts
+compiler/unionInstanceofClass.ts
 compiler/unionOfEnumInference.ts
 compiler/unionPropertyExistence.ts
 compiler/unionReductionMutualSubtypes.ts
@@ -3726,9 +4148,11 @@ compiler/unionTypeParameterInference.ts
 compiler/unionTypeWithIndexAndTuple.ts
 compiler/unionTypeWithRecursiveSubtypeReduction1.ts
 compiler/unionTypeWithRecursiveSubtypeReduction3.ts
+compiler/unionWithIndexSignature.ts
 compiler/uniqueSymbolAllowsIndexInObjectWithIndexSignature.ts
 compiler/unknownAfterTypeofEarlyReturn.ts
 compiler/unknownSymbolInGenericReturnType.ts
+compiler/unknownSymbolOffContextualType1.ts
 compiler/unknownSymbols1.ts
 compiler/unknownSymbols2.ts
 compiler/unknownTypeArgOnCall.ts
@@ -3744,6 +4168,8 @@ compiler/unreachableFlowAfterThrowingForHead2.ts allowunreachablecode=false
 compiler/unreachableFlowAfterThrowingForHead2.ts allowunreachablecode=true
 compiler/unreachableFlowAfterThrowingForInOfHead1.ts allowunreachablecode=false
 compiler/unreachableFlowAfterThrowingForInOfHead1.ts allowunreachablecode=true
+compiler/unreachableFlowAfterThrowingForInOfHead2.ts allowunreachablecode=false
+compiler/unreachableFlowAfterThrowingForInOfHead2.ts allowunreachablecode=true
 compiler/unreachableJavascriptChecked.ts
 compiler/unreachableJavascriptUnchecked.ts
 compiler/unreachableSwitchTypeofAny.ts
@@ -3756,6 +4182,7 @@ compiler/untypedArgumentInLambdaExpression.ts
 compiler/untypedModuleImport_withAugmentation2.ts
 compiler/unwitnessedTypeParameterVariance.ts
 compiler/useBeforeDeclaration.ts
+compiler/useBeforeDeclaration_propertyAssignment.ts
 compiler/useBeforeDeclaration_superClass.ts
 compiler/useBeforeDefinitionInDeclarationFiles.ts
 compiler/useDefineForClassFieldsFlagDefault.ts target=es2020
@@ -3765,6 +4192,7 @@ compiler/usingDeclarationWithNewline.ts
 compiler/usingModuleWithExportImportInValuePosition.ts
 compiler/validRegexp.ts
 compiler/validUseOfThisInSuper.ts
+compiler/valueOfTypedArray.ts
 compiler/varAndFunctionShareName.ts
 compiler/varArgConstructorMemberParameter.ts
 compiler/varArgParamTypeCheck.ts
@@ -3778,11 +4206,14 @@ compiler/vararg.ts
 compiler/variableDeclarationInnerCommentEmit.ts
 compiler/variableDeclarator1.ts
 compiler/variableDeclaratorResolvedDuringContextualTyping.ts
+compiler/variadicTupleMismatch.ts
+compiler/varianceCallbacksAndIndexedAccesses.ts
 compiler/varianceCantBeStrictWhileStructureIsnt.ts
 compiler/varianceCycleDiscardedDiagnostics.ts
 compiler/varianceCycleEntryOrder.ts
 compiler/varianceCycleMeasuredFromAliasCheckOrder.ts checkorder=default
 compiler/varianceMeasurement.ts
+compiler/varianceModifiersOnClassMembers.ts
 compiler/verbatimModuleSyntaxDefaultImportTypeOnlyNamed.ts
 compiler/verbatimModuleSyntaxDefaultValue.ts
 compiler/veryDeepRelations.ts
@@ -3796,6 +4227,7 @@ compiler/voidFunctionAssignmentCompat.ts
 compiler/voidIsInitialized.ts
 compiler/voidOperator1.ts
 compiler/voidReturnLambdaValue.ts
+compiler/voidUndefinedReduction.ts
 compiler/weakType.ts
 compiler/weakTypeAndPrimitiveNarrowing.ts
 compiler/webworkerIterable.ts
@@ -3806,6 +4238,8 @@ compiler/withStatementCommonJsEmit.ts
 compiler/withStatementErrors.ts
 compiler/withStatementInternalComments.ts
 compiler/withStatementNestedScope.ts
+compiler/workerImplementationHandlerThis.ts
+compiler/workerSubtypeHandlerThis.ts
 compiler/wrappedIncovations1.ts
 compiler/wrappedIncovations2.ts
 compiler/wrappedRecursiveGenericType.ts
@@ -3834,6 +4268,7 @@ conformance/ES3For-ofTypeCheck6.ts target=es2015
 conformance/ES5For-of1.ts target=es2015
 conformance/ES5For-of10.ts target=es2015
 conformance/ES5For-of11.ts target=es2015
+conformance/ES5For-of12.ts target=es2015
 conformance/ES5For-of13.ts target=es2015
 conformance/ES5For-of14.ts target=es2015
 conformance/ES5For-of15.ts target=es2015
@@ -3848,9 +4283,17 @@ conformance/ES5For-of22.ts target=es2015
 conformance/ES5For-of23.ts target=es2015
 conformance/ES5For-of24.ts target=es2015
 conformance/ES5For-of25.ts target=es2015
+conformance/ES5For-of26.ts target=es2015
+conformance/ES5For-of27.ts target=es2015
+conformance/ES5For-of28.ts target=es2015
+conformance/ES5For-of29.ts target=es2015
 conformance/ES5For-of3.ts target=es2015
+conformance/ES5For-of30.ts target=es2015
+conformance/ES5For-of31.ts target=es2015
 conformance/ES5For-of33.ts target=es2015
 conformance/ES5For-of34.ts target=es2015
+conformance/ES5For-of35.ts target=es2015
+conformance/ES5For-of36.ts target=es2015
 conformance/ES5For-of37.ts target=es2015
 conformance/ES5For-of4.ts target=es2015
 conformance/ES5For-of5.ts target=es2015
@@ -3942,10 +4385,12 @@ conformance/TwoInternalModulesThatMergeEachWithExportedModulesOfTheSameName.ts
 conformance/TwoInternalModulesWithTheSameNameAndDifferentCommonRoot.ts
 conformance/TwoInternalModulesWithTheSameNameAndSameCommonRoot.ts
 conformance/TypeArgumentList1.ts
+conformance/TypeGuardWithArrayUnion.ts
 conformance/TypeGuardWithEnumUnion.ts
 conformance/VariableDeclaration10_es6.ts
 conformance/VariableDeclaration11_es6.ts
 conformance/VariableDeclaration12_es6.ts
+conformance/VariableDeclaration13_es6.ts
 conformance/VariableDeclaration1_es6.ts
 conformance/VariableDeclaration2_es6.ts
 conformance/VariableDeclaration3_es6.ts
@@ -4019,6 +4464,7 @@ conformance/anyAssignableToEveryType2.ts
 conformance/anyPropertyAccess.ts
 conformance/apparentTypeSubtyping.ts
 conformance/apparentTypeSupertype.ts
+conformance/argumentExpressionContextualTyping.ts
 conformance/arithmeticOperatorWithAnyAndNumber.ts
 conformance/arithmeticOperatorWithEnum.ts
 conformance/arithmeticOperatorWithEnumUnion.ts
@@ -4028,6 +4474,7 @@ conformance/arithmeticOperatorWithNullValueAndValidOperands.ts
 conformance/arithmeticOperatorWithOnlyNullValueOrUndefinedValue.ts
 conformance/arithmeticOperatorWithUndefinedValueAndInvalidOperands.ts
 conformance/arithmeticOperatorWithUndefinedValueAndValidOperands.ts
+conformance/arrayAssignmentPatternWithAny.ts
 conformance/arrayLiteral.ts
 conformance/arrayLiteralExpressionContextualTyping.ts
 conformance/arrayLiteralSpread.ts
@@ -4036,6 +4483,7 @@ conformance/arrayLiteralWithMultipleBestCommonTypes.ts
 conformance/arraySpreadImportHelpers.ts target=es2015
 conformance/arrayTypeOfFunctionTypes.ts
 conformance/arrayTypeOfFunctionTypes2.ts
+conformance/arrowFunctionExpressions.ts
 conformance/arrowFunctionWithParameterNameAsync_es2017.ts target=es2015
 conformance/arrowFunctionWithParameterNameAsync_es5.ts target=es2015
 conformance/arrowFunctionWithParameterNameAsync_es6.ts target=es2015
@@ -4056,6 +4504,7 @@ conformance/asiPreventsParsingAsInterface05.ts
 conformance/asiPreventsParsingAsNamespace01.ts
 conformance/asiPreventsParsingAsNamespace02.ts
 conformance/asiPreventsParsingAsNamespace03.ts
+conformance/asiPreventsParsingAsNamespace04.ts
 conformance/asiPreventsParsingAsNamespace05.ts
 conformance/asiPreventsParsingAsTypeAlias01.ts
 conformance/asiPreventsParsingAsTypeAlias02.ts
@@ -4067,6 +4516,8 @@ conformance/assignFromNumberInterface.ts
 conformance/assignFromNumberInterface2.ts
 conformance/assignFromStringInterface.ts
 conformance/assignObjectToNonPrimitive.ts
+conformance/assignParameterPropertyToPropertyDeclarationES2022.ts
+conformance/assignParameterPropertyToPropertyDeclarationESNext.ts
 conformance/assignmentCompatBetweenTupleAndArray.ts
 conformance/assignmentCompatWithCallSignaturesWithOptionalParameters.ts
 conformance/assignmentCompatWithCallSignaturesWithRestParameters.ts
@@ -4091,7 +4542,9 @@ conformance/assignmentCompatWithStringIndexer2.ts
 conformance/assignmentCompatWithStringIndexer3.ts
 conformance/assignmentCompatWithWithGenericConstructSignatures.ts
 conformance/assignmentLHSIsReference.ts
+conformance/assignmentLHSIsValue.ts
 conformance/assignmentToParenthesizedIdentifiers.ts
+conformance/assignmentTypeNarrowing.ts
 conformance/assignments.ts
 conformance/asyncArrowFunction2_es2017.ts
 conformance/asyncArrowFunction2_es5.ts target=es2015
@@ -4215,6 +4668,7 @@ conformance/callSignaturesWithParameterInitializers.ts
 conformance/callSignaturesWithParameterInitializers2.ts
 conformance/callWithMissingVoidUndefinedUnknownAnyInJs.ts strict=false
 conformance/callWithMissingVoidUndefinedUnknownAnyInJs.ts strict=true
+conformance/catchClauseWithTypeAnnotation.ts
 conformance/chained.ts
 conformance/chained2.ts
 conformance/circular1.ts
@@ -4240,6 +4694,7 @@ conformance/classAbstractGeneric.ts
 conformance/classAbstractImportInstantiation.ts
 conformance/classAbstractInAModule.ts
 conformance/classAbstractInheritance1.ts
+conformance/classAbstractInheritance2.ts
 conformance/classAbstractInstantiations1.ts
 conformance/classAbstractInstantiations2.ts
 conformance/classAbstractManyKeywords.ts
@@ -4266,10 +4721,21 @@ conformance/classConstructorParametersAccessibility.ts
 conformance/classConstructorParametersAccessibility2.ts
 conformance/classDeclarationLoop.ts
 conformance/classDoesNotDependOnBaseTypes.ts
+conformance/classExpression.ts
+conformance/classExpression1.ts
+conformance/classExpression2.ts
+conformance/classExpression3.ts
+conformance/classExpression4.ts
+conformance/classExpression5.ts
+conformance/classExpressionES61.ts
+conformance/classExpressionES62.ts
+conformance/classExpressionES63.ts
+conformance/classExpressionLoop.ts
 conformance/classExtendingClass.ts
 conformance/classExtendingClassLikeType.ts
 conformance/classExtendingNonConstructor.ts
 conformance/classExtendingNull.ts
+conformance/classExtendingPrimitive.ts
 conformance/classExtendingPrimitive2.ts
 conformance/classExtendsEveryObjectType.ts
 conformance/classExtendsEveryObjectType2.ts
@@ -4295,17 +4761,23 @@ conformance/classStaticBlock14.ts
 conformance/classStaticBlock15.ts target=es2015
 conformance/classStaticBlock15.ts target=es2022
 conformance/classStaticBlock15.ts target=esnext
+conformance/classStaticBlock18.ts target=es2015
+conformance/classStaticBlock18.ts target=es2022
+conformance/classStaticBlock18.ts target=esnext
 conformance/classStaticBlock19.ts
 conformance/classStaticBlock2.ts target=es2015
 conformance/classStaticBlock2.ts target=es2022
 conformance/classStaticBlock2.ts target=esnext
 conformance/classStaticBlock20.ts
 conformance/classStaticBlock21.ts
+conformance/classStaticBlock22.ts target=es2022
+conformance/classStaticBlock22.ts target=esnext
 conformance/classStaticBlock24.ts module=commonjs
 conformance/classStaticBlock24.ts module=es2015
 conformance/classStaticBlock24.ts module=es2020
 conformance/classStaticBlock24.ts module=es2022
 conformance/classStaticBlock24.ts module=esnext
+conformance/classStaticBlock27.ts
 conformance/classStaticBlock28.ts
 conformance/classStaticBlock29.ts target=es2021
 conformance/classStaticBlock29.ts target=es2022
@@ -4337,6 +4809,16 @@ conformance/classWithSemicolonClassElement1.ts
 conformance/classWithSemicolonClassElement2.ts
 conformance/classWithSemicolonClassElementES61.ts
 conformance/classWithSemicolonClassElementES62.ts
+conformance/classWithStaticFieldInParameterBindingPattern.2.ts target=es2015
+conformance/classWithStaticFieldInParameterBindingPattern.2.ts target=esnext
+conformance/classWithStaticFieldInParameterBindingPattern.3.ts
+conformance/classWithStaticFieldInParameterBindingPattern.ts target=es2015
+conformance/classWithStaticFieldInParameterBindingPattern.ts target=esnext
+conformance/classWithStaticFieldInParameterInitializer.2.ts target=es2015
+conformance/classWithStaticFieldInParameterInitializer.2.ts target=esnext
+conformance/classWithStaticFieldInParameterInitializer.3.ts
+conformance/classWithStaticFieldInParameterInitializer.ts target=es2015
+conformance/classWithStaticFieldInParameterInitializer.ts target=esnext
 conformance/classWithStaticMembers.ts
 conformance/classWithTwoConstructorDefinitions.ts
 conformance/commaOperatorInvalidAssignmentType.ts
@@ -4351,6 +4833,7 @@ conformance/commaOperatorWithoutOperand.ts
 conformance/commaOperatorsMultipleOperators.ts
 conformance/commonJSImportAsPrimaryExpression.ts
 conformance/commonJSImportNotAsPrimaryExpression.ts
+conformance/commonJsImportBindingElementNarrowType.ts
 conformance/commonTypeIntersection.ts
 conformance/comparisonOperatorWithIdenticalObjects.ts
 conformance/comparisonOperatorWithIdenticalPrimitiveType.ts
@@ -4451,6 +4934,8 @@ conformance/computedPropertyNames38_ES5.ts target=es2015
 conformance/computedPropertyNames38_ES6.ts
 conformance/computedPropertyNames39_ES5.ts target=es2015
 conformance/computedPropertyNames39_ES6.ts
+conformance/computedPropertyNames3_ES5.ts target=es2015
+conformance/computedPropertyNames3_ES6.ts
 conformance/computedPropertyNames40_ES5.ts target=es2015
 conformance/computedPropertyNames40_ES6.ts
 conformance/computedPropertyNames41_ES5.ts target=es2015
@@ -4475,6 +4960,8 @@ conformance/computedPropertyNames4_ES5.ts target=es2015
 conformance/computedPropertyNames4_ES6.ts
 conformance/computedPropertyNames50_ES5.ts
 conformance/computedPropertyNames50_ES6.ts
+conformance/computedPropertyNames51_ES5.ts
+conformance/computedPropertyNames51_ES6.ts
 conformance/computedPropertyNames5_ES5.ts target=es2015
 conformance/computedPropertyNames5_ES6.ts
 conformance/computedPropertyNames6_ES5.ts target=es2015
@@ -4507,6 +4994,7 @@ conformance/computedPropertyNamesSourceMap1_ES5.ts target=es2015
 conformance/computedPropertyNamesSourceMap1_ES6.ts
 conformance/computedPropertyNamesSourceMap2_ES5.ts target=es2015
 conformance/computedPropertyNamesSourceMap2_ES6.ts
+conformance/computedPropertyNamesWithStaticProperty.ts
 conformance/conditionalExportsRequireDefaultFallback.ts
 conformance/conditionalExportsResolutionFallback.ts moduleresolution=bundler
 conformance/conditionalExportsResolutionFallback.ts moduleresolution=node16
@@ -4522,6 +5010,7 @@ conformance/conditionalOperatorConditoinIsAnyType.ts
 conformance/conditionalOperatorConditoinIsStringType.ts
 conformance/conflictingCommonJSES2015Exports.ts
 conformance/constAssertionOnEnum.ts
+conformance/constEnum3.ts
 conformance/constEnum4.ts
 conformance/constEnumInNamespace.ts preserveconstenums=false
 conformance/constEnumInNamespace.ts preserveconstenums=true
@@ -4558,20 +5047,36 @@ conformance/contextuallyTypeCommaOperator03.ts
 conformance/contextuallyTypeLogicalAnd01.ts
 conformance/contextuallyTypeLogicalAnd02.ts
 conformance/contextuallyTypeLogicalAnd03.ts
+conformance/contextuallyTypedBindingInitializer.ts
+conformance/contextuallyTypedBindingInitializerNegative.ts
+conformance/contextuallyTypedClassExpressionMethodDeclaration01.ts
+conformance/contextuallyTypedClassExpressionMethodDeclaration02.ts
 conformance/contextuallyTypedFunctionExpressionsAndReturnAnnotations.ts
 conformance/contextuallyTypedObjectLiteralMethodDeclaration01.ts
+conformance/controlFlowAliasing2.ts
 conformance/controlFlowAliasingCatchVariables.ts useunknownincatchvariables=false
 conformance/controlFlowAliasingCatchVariables.ts useunknownincatchvariables=true
 conformance/controlFlowAssignmentExpression.ts
+conformance/controlFlowAssignmentPatternOrder.ts
 conformance/controlFlowBinaryAndExpression.ts
+conformance/controlFlowBinaryOrExpression.ts
+conformance/controlFlowBindingElement.ts
+conformance/controlFlowBindingPatternOrder.ts
 conformance/controlFlowCommaOperator.ts
 conformance/controlFlowConditionalExpression.ts
+conformance/controlFlowDeleteOperator.ts
+conformance/controlFlowDestructuringDeclaration.ts
 conformance/controlFlowDoWhileStatement.ts
 conformance/controlFlowElementAccess.ts
 conformance/controlFlowElementAccess2.ts
+conformance/controlFlowElementAccessNoCrash1.ts
+conformance/controlFlowForInStatement.ts
+conformance/controlFlowForInStatement2.ts
 conformance/controlFlowForOfStatement.ts
 conformance/controlFlowForStatement.ts
 conformance/controlFlowIfStatement.ts
+conformance/controlFlowInstanceOfGuardPrimitives.ts
+conformance/controlFlowInstanceofExtendsFunction.ts
 conformance/controlFlowIteration.ts
 conformance/controlFlowNoIntermediateErrors.ts
 conformance/controlFlowNullishCoalesce.ts
@@ -4579,9 +5084,13 @@ conformance/controlFlowStringIndex.ts
 conformance/controlFlowSuperPropertyAccess.ts
 conformance/controlFlowTruthiness.ts
 conformance/controlFlowWhileStatement.ts
+conformance/controlFlowWithTemplateLiterals.ts
 conformance/covariantCallbacks.ts
 conformance/customConditions.ts resolvepackagejsonexports=false
 conformance/customConditions.ts resolvepackagejsonexports=true
+conformance/declarationFileForHtmlFileWithinDeclarationFile.ts
+conformance/declarationFileForHtmlImport.ts allowarbitraryextensions=false
+conformance/declarationFileForHtmlImport.ts allowarbitraryextensions=true
 conformance/declarationFileForJsonImport.ts resolvejsonmodule=false
 conformance/declarationFileForJsonImport.ts resolvejsonmodule=true
 conformance/declarationFileForTsJsImport.ts module=node18
@@ -4593,7 +5102,10 @@ conformance/declarationFilesForNodeNativeModules.ts allowarbitraryextensions=fal
 conformance/declarationFilesForNodeNativeModules.ts allowarbitraryextensions=true,module=node18
 conformance/declarationFilesForNodeNativeModules.ts allowarbitraryextensions=true,module=node20
 conformance/declarationFilesForNodeNativeModules.ts allowarbitraryextensions=true,module=nodenext
+conformance/declarationInAmbientContext.ts
 conformance/declarationNotFoundPackageBundlesTypes.ts
+conformance/declarationWithNoInitializer.ts
+conformance/declarationsAndAssignments.ts
 conformance/declaredClassMergedwithSelf.ts
 conformance/decoratorOnArrowFunction.ts
 conformance/decoratorOnClassConstructor1.ts target=es2015
@@ -4606,9 +5118,13 @@ conformance/decoratorOnInternalModule.ts
 conformance/decoratorOnTypeAlias.ts
 conformance/decoratorOnVar.ts
 conformance/decrementOperatorWithAnyOtherType.ts
+conformance/decrementOperatorWithAnyOtherTypeInvalidOperations.ts
 conformance/decrementOperatorWithEnumType.ts
 conformance/decrementOperatorWithEnumTypeInvalidOperations.ts
 conformance/decrementOperatorWithNumberType.ts
+conformance/decrementOperatorWithNumberTypeInvalidOperations.ts
+conformance/decrementOperatorWithUnsupportedBooleanType.ts
+conformance/decrementOperatorWithUnsupportedStringType.ts
 conformance/deepElementAccessExpressionInJS.ts
 conformance/defaultExportWithOverloads01.ts target=es2015
 conformance/defaultExportsCannotMerge01.ts target=es2015
@@ -4617,6 +5133,13 @@ conformance/defaultExportsCannotMerge03.ts target=es2015
 conformance/defaultExportsCannotMerge04.ts target=es2015
 conformance/defaultExportsGetExportedCommonjs.ts
 conformance/defineProperty.ts target=esnext
+conformance/deleteOperatorInvalidOperations.ts
+conformance/deleteOperatorWithAnyOtherType.ts alwaysstrict=true
+conformance/deleteOperatorWithBooleanType.ts
+conformance/deleteOperatorWithEnumType.ts
+conformance/deleteOperatorWithNumberType.ts
+conformance/deleteOperatorWithStringType.ts
+conformance/dependentDestructuredVariablesWithExport.ts
 conformance/derivedClassConstructorWithoutSuperCall.ts
 conformance/derivedClassFunctionOverridesBaseClassAccessor.ts
 conformance/derivedClassIncludesInheritedMembers.ts
@@ -4642,6 +5165,45 @@ conformance/derivedInterfaceIncompatibleWithBaseIndexer.ts
 conformance/derivedTypeAccessesHiddenBaseCallViaSuperPropertyAccess.ts
 conformance/derivedTypeDoesNotRequireExtendsClause.ts
 conformance/derivedUninitializedPropertyDeclaration.ts
+conformance/destructuringArrayBindingPatternAndAssignment1ES5.ts
+conformance/destructuringArrayBindingPatternAndAssignment1ES5iterable.ts
+conformance/destructuringArrayBindingPatternAndAssignment1ES6.ts
+conformance/destructuringArrayBindingPatternAndAssignment3.ts
+conformance/destructuringArrayBindingPatternAndAssignment4.ts target=es2015
+conformance/destructuringArrayBindingPatternAndAssignment5SiblingInitializer.ts
+conformance/destructuringAssignabilityCheck.ts
+conformance/destructuringCatch.ts
+conformance/destructuringControlFlow.ts
+conformance/destructuringEvaluationOrder.ts target=es2015
+conformance/destructuringObjectAssignmentPatternWithNestedSpread.ts target=es2015
+conformance/destructuringObjectAssignmentPatternWithNestedSpread.ts target=es2018
+conformance/destructuringObjectBindingPatternAndAssignment1ES5.ts
+conformance/destructuringObjectBindingPatternAndAssignment1ES6.ts
+conformance/destructuringObjectBindingPatternAndAssignment4.ts
+conformance/destructuringObjectBindingPatternAndAssignment5.ts
+conformance/destructuringObjectBindingPatternAndAssignment6.ts target=esnext
+conformance/destructuringObjectBindingPatternAndAssignment7.ts target=esnext
+conformance/destructuringObjectBindingPatternAndAssignment8.ts target=esnext
+conformance/destructuringParameterDeclaration6.ts
+conformance/destructuringParameterDeclaration7ES5.ts target=es2015
+conformance/destructuringParameterDeclaration7ES5iterable.ts target=es2015
+conformance/destructuringParameterProperties1.ts
+conformance/destructuringParameterProperties2.ts
+conformance/destructuringParameterProperties5.ts
+conformance/destructuringReassignsRightHandSide.ts target=es2015
+conformance/destructuringSameNames.ts
+conformance/destructuringSpread.ts
+conformance/destructuringTypeAssertionsES5_1.ts target=es2015
+conformance/destructuringTypeAssertionsES5_2.ts target=es2015
+conformance/destructuringTypeAssertionsES5_3.ts target=es2015
+conformance/destructuringTypeAssertionsES5_4.ts target=es2015
+conformance/destructuringTypeAssertionsES5_5.ts target=es2015
+conformance/destructuringTypeAssertionsES5_6.ts target=es2015
+conformance/destructuringTypeAssertionsES5_7.ts target=es2015
+conformance/destructuringVoid.ts
+conformance/destructuringVoidStrictNullChecks.ts
+conformance/destructuringWithLiteralInitializers.ts checkorder=default
+conformance/destructuringWithLiteralInitializers2.ts
 conformance/directDependenceBetweenTypeAliases.ts
 conformance/directReferenceToNull.ts
 conformance/directReferenceToUndefined.ts
@@ -4654,6 +5216,7 @@ conformance/duplicateStringIndexers.ts
 conformance/emitArrowFunction.ts target=es2015
 conformance/emitArrowFunctionAsIs.ts target=es2015
 conformance/emitArrowFunctionAsIsES6.ts
+conformance/emitArrowFunctionES6.ts
 conformance/emitArrowFunctionThisCapturing.ts target=es2015
 conformance/emitArrowFunctionThisCapturingES6.ts
 conformance/emitArrowFunctionWhenUsingArguments01.ts target=es2015
@@ -4688,6 +5251,10 @@ conformance/emitArrowFunctionWhenUsingArguments15.ts alwaysstrict=true,target=es
 conformance/emitArrowFunctionWhenUsingArguments15_ES6.ts alwaysstrict=true
 conformance/emitArrowFunctionWhenUsingArguments16.ts alwaysstrict=true,target=es2015
 conformance/emitArrowFunctionWhenUsingArguments16_ES6.ts alwaysstrict=true
+conformance/emitArrowFunctionWhenUsingArguments17.ts alwaysstrict=true,target=es2015
+conformance/emitArrowFunctionWhenUsingArguments17_ES6.ts alwaysstrict=true
+conformance/emitArrowFunctionWhenUsingArguments18.ts target=es2015
+conformance/emitArrowFunctionWhenUsingArguments18_ES6.ts
 conformance/emitArrowFunctionWhenUsingArguments19.ts target=es2015
 conformance/emitArrowFunctionWhenUsingArguments19_ES6.ts
 conformance/emitArrowFunctionsAsIs.ts target=es2015
@@ -4740,11 +5307,15 @@ conformance/emitRestParametersMethodES6.ts
 conformance/emitStatementsBeforeSuperCall.ts
 conformance/emitStatementsBeforeSuperCallWithDefineFields.ts
 conformance/emitter.noCatchBinding.es2019.ts
+conformance/emptyVariableDeclarationBindingPatterns01_ES5.ts target=es2015
+conformance/emptyVariableDeclarationBindingPatterns01_ES5iterable.ts target=es2015
+conformance/emptyVariableDeclarationBindingPatterns01_ES6.ts
 conformance/enumAssignabilityInInheritance.ts
 conformance/enumBasics.ts
 conformance/enumConstantMemberWithString.ts
 conformance/enumConstantMemberWithTemplateLiterals.ts
 conformance/enumConstantMembers.ts
+conformance/enumErrorOnConstantBindingWithInitializer.ts
 conformance/enumErrors.ts
 conformance/enumExportMergingES6.ts
 conformance/enumIsNotASubtypeOfAnythingButNumber.ts
@@ -4767,6 +5338,7 @@ conformance/errorSuperCalls.ts
 conformance/errorSuperPropertyAccess.ts target=es2015
 conformance/es2016IntlAPIs.ts
 conformance/es2017DateAPIs.ts
+conformance/es2018IntlAPIs.ts
 conformance/es2021LocalesObjectArgument.ts
 conformance/es2022LocalesObjectArgument.ts
 conformance/es5DateAPIs.ts target=es2015
@@ -4806,10 +5378,12 @@ conformance/exponentiationOperatorInTemplateStringWithSyntaxError1.ts target=es2
 conformance/exponentiationOperatorInTemplateStringWithSyntaxError2.ts target=es2015
 conformance/exponentiationOperatorInTemplateStringWithSyntaxError3.ts target=es2015
 conformance/exponentiationOperatorSyntaxError1.ts target=es2015
+conformance/exponentiationOperatorSyntaxError2.ts target=es2015
 conformance/exponentiationOperatorWithAnyAndNumber.ts
 conformance/exponentiationOperatorWithEnum.ts
 conformance/exponentiationOperatorWithEnumUnion.ts
 conformance/exponentiationOperatorWithInvalidOperands.ts
+conformance/exponentiationOperatorWithInvalidSimpleUnaryExpressionOperands.ts
 conformance/exponentiationOperatorWithNew.ts
 conformance/exponentiationOperatorWithNullValueAndInvalidOperands.ts
 conformance/exponentiationOperatorWithNullValueAndValidOperands.ts
@@ -4825,6 +5399,7 @@ conformance/exportAsNamespace_exportAssignment.ts
 conformance/exportAsNamespace_nonExistent.ts
 conformance/exportAssignDottedName.ts
 conformance/exportAssignImportedIdentifier.ts
+conformance/exportAssignNonIdentifier.ts
 conformance/exportAssignmentAndDeclaration.ts
 conformance/exportAssignmentCircularModules.ts
 conformance/exportAssignmentConstrainedGenericType.ts
@@ -4895,6 +5470,12 @@ conformance/filterNamespace_import.ts
 conformance/float16Array.ts
 conformance/fluentClasses.ts
 conformance/fluentInterfaces.ts
+conformance/for-inStatementsArrayErrors.ts
+conformance/for-inStatementsDestructuring.ts target=es2015
+conformance/for-inStatementsDestructuring2.ts
+conformance/for-inStatementsDestructuring3.ts
+conformance/for-inStatementsDestructuring4.ts
+conformance/for-of-excess-declarations.ts
 conformance/for-of1.ts
 conformance/for-of10.ts
 conformance/for-of11.ts
@@ -4925,8 +5506,15 @@ conformance/for-of34.ts
 conformance/for-of35.ts
 conformance/for-of36.ts
 conformance/for-of4.ts
+conformance/for-of41.ts
+conformance/for-of42.ts
+conformance/for-of43.ts
+conformance/for-of44.ts
+conformance/for-of47.ts
+conformance/for-of48.ts
 conformance/for-of5.ts
 conformance/for-of51.ts
+conformance/for-of52.ts
 conformance/for-of53.ts
 conformance/for-of54.ts
 conformance/for-of55.ts
@@ -4938,6 +5526,8 @@ conformance/for-of8.ts
 conformance/for-of9.ts
 conformance/forBreakStatements.ts
 conformance/forContinueStatements.ts
+conformance/forInBreakStatements.ts
+conformance/forInContinueStatements.ts
 conformance/forStatements.ts
 conformance/forStatementsMultipleValidDecl.ts
 conformance/forgottenNew.ts
@@ -4952,6 +5542,9 @@ conformance/functionOverloadCompatibilityWithVoid02.ts
 conformance/functionOverloadCompatibilityWithVoid03.ts
 conformance/functionOverloadErrors.ts
 conformance/functionOverloadErrorsSyntax.ts
+conformance/functionParameterObjectRestAndInitializers.ts
+conformance/functionWithUseStrictAndSimpleParameterList.ts
+conformance/functionWithUseStrictAndSimpleParameterList_es2016.ts
 conformance/generic.ts
 conformance/genericAndNonGenericInterfaceWithTheSameName2.ts
 conformance/genericCallToOverloadedMethodWithOverloadedArguments.ts
@@ -4976,6 +5569,7 @@ conformance/genericCallWithObjectTypeArgsAndStringIndexer.ts
 conformance/genericCallWithOverloadedConstructorTypedArguments2.ts
 conformance/genericCallWithOverloadedFunctionTypedArguments2.ts
 conformance/genericCallWithTupleType.ts
+conformance/genericClassExpressionInFunction.ts
 conformance/genericClassWithObjectTypeArgsAndConstraints.ts
 conformance/genericInstantiationEquivalentToObjectLiteral.ts
 conformance/genericTypeReferenceWithoutTypeArgument.d.ts
@@ -4984,10 +5578,13 @@ conformance/genericTypeReferenceWithoutTypeArgument2.ts
 conformance/genericTypeReferenceWithoutTypeArgument3.ts
 conformance/getSetAccessorContextualTyping.ts target=es2015
 conformance/globalAugmentationModuleResolution.ts
+conformance/globalThisAmbientModules.ts
+conformance/globalThisBlockscopedProperties.ts
 conformance/globalThisCollision.ts
 conformance/globalThisGlobalExportAsGlobal.ts
 conformance/globalThisPropertyAssignment.ts
 conformance/globalThisReadonlyProperties.ts
+conformance/globalThisTypeIndexAccess.ts
 conformance/globalThisUnknown.ts
 conformance/globalThisUnknownNoImplicitAny.ts
 conformance/globalThisVarDeclaration.ts
@@ -5059,14 +5656,22 @@ conformance/importTag21.ts
 conformance/importTag22.ts
 conformance/importTsBeforeDTs.ts
 conformance/importsImplicitlyReadonly.ts
+conformance/inOperatorWithInvalidOperands.ts
+conformance/inOperatorWithValidOperands.ts
 conformance/incrementAndDecrement.ts
 conformance/incrementOperatorWithAnyOtherType.ts
+conformance/incrementOperatorWithAnyOtherTypeInvalidOperations.ts
 conformance/incrementOperatorWithEnumType.ts
 conformance/incrementOperatorWithEnumTypeInvalidOperations.ts
 conformance/incrementOperatorWithNumberType.ts
+conformance/incrementOperatorWithNumberTypeInvalidOperations.ts
+conformance/incrementOperatorWithUnsupportedBooleanType.ts
+conformance/incrementOperatorWithUnsupportedStringType.ts
 conformance/independentPropertyVariance.ts
 conformance/indexSignatureTypeInference.ts
+conformance/indexerWithTuple.ts
 conformance/indexersInClassType.ts
+conformance/inferFromBindingPattern.ts
 conformance/inferringClassMembersFromAssignments2.ts
 conformance/inferringClassMembersFromAssignments6.ts
 conformance/inferringClassMembersFromAssignments8.ts
@@ -5087,7 +5692,15 @@ conformance/innerTypeParameterShadowingOuterOne.ts
 conformance/innerTypeParameterShadowingOuterOne2.ts
 conformance/instanceMemberAssignsToClassPrototype.ts
 conformance/instanceMemberInitialization.ts
+conformance/instanceMemberWithComputedPropertyName.ts
 conformance/instanceMemberWithComputedPropertyName2.ts
+conformance/instanceofOperatorWithAny.ts
+conformance/instanceofOperatorWithInvalidOperands.es2015.ts
+conformance/instanceofOperatorWithInvalidOperands.ts
+conformance/instanceofOperatorWithInvalidStaticToString.ts
+conformance/instanceofOperatorWithLHSIsObject.ts
+conformance/instanceofOperatorWithLHSIsTypeParameter.ts
+conformance/instanceofOperatorWithRHSIsSubtypeOfFunction.ts
 conformance/instantiateGenericClassWithWrongNumberOfTypeArguments.ts
 conformance/instantiateGenericClassWithZeroTypeArguments.ts
 conformance/instantiateNonGenericTypeWithTypeArguments.ts
@@ -5127,6 +5740,7 @@ conformance/intersectionTypeEquivalence.ts
 conformance/intersectionTypeMembers.ts
 conformance/intersectionTypeOverloading.ts
 conformance/intersectionTypeReadonly.ts
+conformance/intlDateTimeFormatRangeES2021.ts
 conformance/intlPluralRulesSelectRangeES2023.ts
 conformance/intrinsicKeyword.ts
 conformance/invalidAssignmentsToVoid.ts
@@ -5136,6 +5750,8 @@ conformance/invalidDoWhileContinueStatements.ts
 conformance/invalidEnumAssignments.ts
 conformance/invalidForBreakStatements.ts
 conformance/invalidForContinueStatements.ts
+conformance/invalidForInBreakStatements.ts
+conformance/invalidForInContinueStatements.ts
 conformance/invalidImportAliasIdentifiers.ts
 conformance/invalidInstantiatedModule.ts
 conformance/invalidModuleWithStatementsOfEveryKind.ts
@@ -5149,12 +5765,34 @@ conformance/invalidSwitchContinueStatement.ts
 conformance/invalidSyntaxNamespaceImportWithCommonjs.ts
 conformance/invalidThrowStatement.ts
 conformance/invalidTryStatements.ts
+conformance/invalidTypeOfTarget.ts
 conformance/invalidUndefinedAssignments.ts
 conformance/invalidUndefinedValues.ts
 conformance/invalidVoidAssignments.ts
 conformance/invalidVoidValues.ts
 conformance/invalidWhileBreakStatements.ts
 conformance/invalidWhileContinueStatements.ts
+conformance/iterableArrayPattern1.ts
+conformance/iterableArrayPattern10.ts
+conformance/iterableArrayPattern11.ts
+conformance/iterableArrayPattern12.ts
+conformance/iterableArrayPattern13.ts
+conformance/iterableArrayPattern14.ts
+conformance/iterableArrayPattern17.ts
+conformance/iterableArrayPattern18.ts
+conformance/iterableArrayPattern19.ts
+conformance/iterableArrayPattern2.ts
+conformance/iterableArrayPattern21.ts
+conformance/iterableArrayPattern22.ts
+conformance/iterableArrayPattern23.ts
+conformance/iterableArrayPattern24.ts
+conformance/iterableArrayPattern3.ts
+conformance/iterableArrayPattern4.ts
+conformance/iterableArrayPattern5.ts
+conformance/iterableArrayPattern6.ts
+conformance/iterableArrayPattern7.ts
+conformance/iterableArrayPattern8.ts
+conformance/iterableArrayPattern9.ts
 conformance/iteratorSpreadInArray.ts
 conformance/iteratorSpreadInArray10.ts
 conformance/iteratorSpreadInArray11.ts
@@ -5169,8 +5807,11 @@ conformance/jsdocClassNoTags.ts
 conformance/jsdocParseErrorsInTypescript.ts
 conformance/jsdocTwoLineTypedef.ts
 conformance/jsonRawJSON1.ts
+conformance/keyofInferenceIntersectsResults.ts
 conformance/labeledStatementDeclarationListInLoopNoCrash1.ts target=es2015
 conformance/labeledStatementDeclarationListInLoopNoCrash2.ts target=es2015
+conformance/labeledStatementDeclarationListInLoopNoCrash3.ts target=es2015
+conformance/labeledStatementDeclarationListInLoopNoCrash4.ts target=es2015
 conformance/labeledStatementExportDeclarationNoCrash1.ts module=commonjs
 conformance/labeledStatementExportDeclarationNoCrash1.ts module=esnext
 conformance/letIdentifierInElementAccess01.ts
@@ -5191,6 +5832,8 @@ conformance/library-reference-8.ts
 conformance/library-reference-scoped-packages.ts
 conformance/literalTypes1.ts
 conformance/literalTypes3.ts
+conformance/literalTypesAndDestructuring.ts
+conformance/literalTypesAndTypeAssertions.ts
 conformance/literalTypesWidenInParameterPosition.ts
 conformance/literals.ts target=es2015
 conformance/localTypes2.ts
@@ -5233,6 +5876,7 @@ conformance/logicalNotOperatorWithStringType.ts
 conformance/logicalOrExpressionIsContextuallyTyped.ts
 conformance/logicalOrExpressionIsNotContextuallyTyped.ts
 conformance/looseThisTypeInFunctions.ts
+conformance/mapGetOrInsert.ts
 conformance/memberFunctionOverloadMixingStaticAndInstance.ts
 conformance/memberFunctionsWithPrivateOverloads.ts
 conformance/memberFunctionsWithPublicOverloads.ts
@@ -5244,6 +5888,7 @@ conformance/mergedInheritedClassInterface.ts
 conformance/mergedInheritedMembersSatisfyAbstractBase.ts
 conformance/mergedInterfaceAugmentationDiagnostics.ts
 conformance/mergedInterfaceDefaultLibraryDiagnostics.ts skipdefaultlibcheck=false,skiplibcheck=true
+conformance/mergedInterfaceDefaultLibraryDiagnostics.ts skipdefaultlibcheck=true,skiplibcheck=false
 conformance/mergedInterfaceDefaultLibraryDiagnostics.ts skipdefaultlibcheck=true,skiplibcheck=true
 conformance/mergedInterfaceInheritanceDiagnostics.ts
 conformance/mergedInterfacesWithIndexers.ts
@@ -5255,6 +5900,7 @@ conformance/mergedWithLocalValue.ts
 conformance/methodSignaturesWithOverloads.ts
 conformance/methodSignaturesWithOverloads2.ts
 conformance/methodsReturningThis.ts
+conformance/missingAndExcessProperties.ts
 conformance/mixedPropertyElementAccessAssignmentDeclaration.ts
 conformance/mixinWithBaseDependingOnSelfNoCrash1.ts
 conformance/moduleResolutionWithExtensions.ts
@@ -5290,12 +5936,19 @@ conformance/namespaceImportTypeQuery.ts
 conformance/namespaceImportTypeQuery2.ts
 conformance/namespaceImportTypeQuery3.ts
 conformance/namespaceImportTypeQuery4.ts
+conformance/namespaceMemberAccess.ts
+conformance/narrowExceptionVariableInCatchClause.ts
+conformance/narrowFromAnyWithInstanceof.ts
+conformance/narrowFromAnyWithTypePredicate.ts
+conformance/narrowingConstrainedTypeVariable.ts
+conformance/narrowingGenericTypeFromInstanceof01.ts
 conformance/negateOperatorInvalidOperations.ts
 conformance/negateOperatorWithAnyOtherType.ts
 conformance/negateOperatorWithBooleanType.ts
 conformance/negateOperatorWithEnumType.ts
 conformance/negateOperatorWithNumberType.ts
 conformance/negateOperatorWithStringType.ts
+conformance/nestedClassDeclaration.ts
 conformance/nestedModules.ts
 conformance/nestedNamespace.ts
 conformance/nestedPackageJsonRedirect.ts moduleresolution=bundler
@@ -5303,10 +5956,13 @@ conformance/nestedPackageJsonRedirect.ts moduleresolution=node16
 conformance/nestedPackageJsonRedirect.ts moduleresolution=nodenext
 conformance/nestedPrototypeAssignment.ts
 conformance/neverIntersectionNotCallable.ts
+conformance/neverTypeErrors1.ts
+conformance/neverTypeErrors2.ts
 conformance/neverUnionIntersection.ts
 conformance/newOperatorConformance.ts
 conformance/newOperatorErrorCases.ts
 conformance/newOperatorErrorCases_noImplicitAny.ts
+conformance/noUncheckedIndexedAccessDestructuring.ts
 conformance/node10IsNode_node10.ts
 conformance/nodeModulesAllowJsExportlessJsModuleDetectionAuto.ts module=node16
 conformance/nodeModulesAllowJsExportlessJsModuleDetectionAuto.ts module=node18
@@ -5357,7 +6013,16 @@ conformance/nodeModulesTripleSlashReferenceModeOverrideOldResolutionError.ts
 conformance/nominalSubtypeCheckOfTypeParameter2.ts
 conformance/nonGenericTypeReferenceWithTypeArguments.ts
 conformance/nonInstantiatedModule.ts
+conformance/nonIterableRestElement1.ts
+conformance/nonIterableRestElement2.ts
+conformance/nonIterableRestElement3.ts
+conformance/nonPrimitiveAccessProperty.ts
 conformance/nonPrimitiveAssignError.ts
+conformance/nonPrimitiveConstraintOfIndexAccessType.ts
+conformance/nonPrimitiveIndexingWithForIn.ts
+conformance/nonPrimitiveIndexingWithForInNoImplicitAny.ts
+conformance/nonPrimitiveNarrow.ts
+conformance/nonPrimitiveRhsSideOfInExpression.ts
 conformance/nonPrimitiveStrictNull.ts
 conformance/nullAssignableToEveryType.ts
 conformance/nullAssignedToUndefined.ts
@@ -5373,6 +6038,10 @@ conformance/nullishCoalescingOperator6.ts
 conformance/nullishCoalescingOperator7.ts
 conformance/nullishCoalescingOperator8.ts
 conformance/nullishCoalescingOperator9.ts
+conformance/nullishCoalescingOperatorInParameterBindingPattern.2.ts target=es2015
+conformance/nullishCoalescingOperatorInParameterBindingPattern.2.ts target=esnext
+conformance/nullishCoalescingOperatorInParameterBindingPattern.ts target=es2015
+conformance/nullishCoalescingOperatorInParameterBindingPattern.ts target=esnext
 conformance/nullishCoalescingOperatorInParameterInitializer.2.ts target=es2015
 conformance/nullishCoalescingOperatorInParameterInitializer.2.ts target=esnext
 conformance/nullishCoalescingOperatorInParameterInitializer.ts target=es2015
@@ -5389,6 +6058,12 @@ conformance/numericLiteralTypes2.ts
 conformance/numericLiteralTypes3.ts
 conformance/numericNamedPropertyDuplicates.ts
 conformance/numericStringNamedPropertyEquivalence.ts
+conformance/objectBindingPatternKeywordIdentifiers01.ts
+conformance/objectBindingPatternKeywordIdentifiers02.ts
+conformance/objectBindingPatternKeywordIdentifiers03.ts
+conformance/objectBindingPatternKeywordIdentifiers04.ts
+conformance/objectBindingPatternKeywordIdentifiers05.ts
+conformance/objectBindingPatternKeywordIdentifiers06.ts
 conformance/objectLiteralContextualTyping.ts
 conformance/objectLiteralErrors.ts target=es2015
 conformance/objectLiteralGettersAndSetters.ts
@@ -5406,10 +6081,19 @@ conformance/objectLiteralShorthandPropertiesFunctionArgument2.ts
 conformance/objectLiteralShorthandPropertiesWithModule.ts
 conformance/objectLiteralShorthandPropertiesWithModuleES6.ts
 conformance/objectLiteralWidened.ts
+conformance/objectRest.ts
+conformance/objectRestAssignment.ts
+conformance/objectRestCatchES5.ts
+conformance/objectRestForOf.ts
+conformance/objectRestParameter.ts
+conformance/objectRestParameterES5.ts target=es2015
+conformance/objectRestPropertyMustBeLast.ts
 conformance/objectSpread.ts target=es2015
 conformance/objectSpreadComputedProperty.ts
 conformance/objectSpreadIndexSignature.ts
 conformance/objectSpreadNegative.ts target=es2015
+conformance/objectSpreadNegativeParse.ts
+conformance/objectSpreadNoTransform.ts
 conformance/objectSpreadSetonlyAccessor.ts
 conformance/objectTypeHidingMembersOfObject.ts
 conformance/objectTypeHidingMembersOfObjectAssignmentCompat.ts
@@ -5486,6 +6170,8 @@ conformance/octalIntegerLiteralES6.ts
 conformance/octalIntegerLiteralError.ts
 conformance/octalLiteralInStrictModeES3.ts
 conformance/operatorsAndIntersectionTypes.ts
+conformance/optionalBindingParameters1.ts
+conformance/optionalBindingParametersInOverloads1.ts
 conformance/optionalMethod.ts
 conformance/optionalMethodDeclarations.ts target=es2016
 conformance/optionalMethodDeclarations.ts target=esnext
@@ -5504,6 +6190,7 @@ conformance/override17.ts target=es2015
 conformance/override17.ts target=esnext
 conformance/override18.ts target=es2015
 conformance/override18.ts target=esnext
+conformance/override20.ts
 conformance/override21.ts
 conformance/overrideInterfaceProperty.ts
 conformance/overrideParameterProperty.ts
@@ -5513,7 +6200,13 @@ conformance/packageJsonImportsExportsOptionCompat.ts moduleresolution=node16
 conformance/packageJsonImportsExportsOptionCompat.ts moduleresolution=nodenext
 conformance/packageJsonMain.ts
 conformance/packageJsonMain_isNonRecursive.ts
+conformance/parameterInitializersBackwardReferencing.ts target=es2015
+conformance/parameterInitializersBackwardReferencing.ts target=esnext
+conformance/parameterInitializersForwardReferencing.2.ts target=es2015
+conformance/parameterInitializersForwardReferencing.2.ts target=esnext
 conformance/parameterInitializersForwardReferencing.ts target=es2015
+conformance/parameterInitializersForwardReferencing1.ts target=es2015
+conformance/parameterInitializersForwardReferencing1_es6.ts
 conformance/parametersWithNoAnnotationAreAny.ts
 conformance/parenthesizedContexualTyping1.ts
 conformance/parenthesizedTypes.ts
@@ -5701,6 +6394,7 @@ conformance/parserComputedPropertyName38.ts
 conformance/parserComputedPropertyName39.ts
 conformance/parserComputedPropertyName4.ts
 conformance/parserComputedPropertyName40.ts
+conformance/parserComputedPropertyName41.ts
 conformance/parserComputedPropertyName5.ts
 conformance/parserComputedPropertyName6.ts
 conformance/parserComputedPropertyName7.ts
@@ -5745,9 +6439,17 @@ conformance/parserES5ComputedPropertyName8.ts target=es2015
 conformance/parserES5ComputedPropertyName9.ts target=es2015
 conformance/parserES5ForOfStatement1.d.ts target=es2015
 conformance/parserES5ForOfStatement10.ts target=es2015
+conformance/parserES5ForOfStatement11.ts target=es2015
+conformance/parserES5ForOfStatement12.ts target=es2015
+conformance/parserES5ForOfStatement13.ts target=es2015
+conformance/parserES5ForOfStatement14.ts target=es2015
+conformance/parserES5ForOfStatement15.ts target=es2015
+conformance/parserES5ForOfStatement16.ts target=es2015
 conformance/parserES5ForOfStatement17.ts target=es2015
 conformance/parserES5ForOfStatement18.ts target=es2015
+conformance/parserES5ForOfStatement19.ts target=es2015
 conformance/parserES5ForOfStatement2.ts target=es2015
+conformance/parserES5ForOfStatement20.ts target=es2015
 conformance/parserES5ForOfStatement21.ts target=es2015
 conformance/parserES5ForOfStatement3.ts target=es2015
 conformance/parserES5ForOfStatement4.ts target=es2015
@@ -5830,7 +6532,10 @@ conformance/parserErrorRecovery_ObjectLiteral2.ts
 conformance/parserErrorRecovery_ObjectLiteral3.ts
 conformance/parserErrorRecovery_ObjectLiteral4.ts
 conformance/parserErrorRecovery_ObjectLiteral5.ts
+conformance/parserErrorRecovery_ParameterList1.ts
+conformance/parserErrorRecovery_ParameterList2.ts
 conformance/parserErrorRecovery_ParameterList4.ts
+conformance/parserErrorRecovery_ParameterList5.ts
 conformance/parserErrorRecovery_ParameterList6.ts
 conformance/parserErrorRecovery_SourceUnit1.ts
 conformance/parserErrorRecovery_SwitchStatement1.ts
@@ -5847,14 +6552,31 @@ conformance/parserExportAssignment7.ts
 conformance/parserExportAssignment8.ts
 conformance/parserExportAssignment9.ts
 conformance/parserExpressionStatement1.d.ts
+conformance/parserForInStatement1.d.ts
+conformance/parserForInStatement2.ts
+conformance/parserForInStatement3.ts
+conformance/parserForInStatement4.ts
+conformance/parserForInStatement5.ts
+conformance/parserForInStatement6.ts
+conformance/parserForInStatement7.ts
+conformance/parserForInStatement8.ts target=es2015
 conformance/parserForOfStatement1.d.ts
 conformance/parserForOfStatement10.ts
+conformance/parserForOfStatement11.ts
+conformance/parserForOfStatement12.ts
+conformance/parserForOfStatement13.ts
+conformance/parserForOfStatement14.ts
+conformance/parserForOfStatement15.ts
+conformance/parserForOfStatement16.ts
 conformance/parserForOfStatement17.ts
 conformance/parserForOfStatement18.ts
+conformance/parserForOfStatement19.ts
 conformance/parserForOfStatement2.ts
+conformance/parserForOfStatement20.ts
 conformance/parserForOfStatement21.ts
 conformance/parserForOfStatement22.ts
 conformance/parserForOfStatement24.ts
+conformance/parserForOfStatement25.ts
 conformance/parserForOfStatement3.ts
 conformance/parserForOfStatement4.ts
 conformance/parserForOfStatement5.ts
@@ -5863,6 +6585,8 @@ conformance/parserForOfStatement7.ts
 conformance/parserForOfStatement8.ts
 conformance/parserForOfStatement9.ts
 conformance/parserForStatement1.d.ts
+conformance/parserForStatement5.ts
+conformance/parserForStatement9.ts
 conformance/parserFunctionDeclaration1.d.ts
 conformance/parserFunctionDeclaration1.ts
 conformance/parserFunctionDeclaration2.d.ts
@@ -5905,6 +6629,7 @@ conformance/parserGreaterThanTokenAmbiguity9.ts
 conformance/parserIfStatement1.d.ts
 conformance/parserIfStatement2.ts
 conformance/parserImportDeclaration1.ts
+conformance/parserInExpression1.ts
 conformance/parserIndexMemberDeclaration1.ts
 conformance/parserIndexMemberDeclaration10.ts
 conformance/parserIndexMemberDeclaration2.ts
@@ -6030,6 +6755,7 @@ conformance/parserObjectType4.ts
 conformance/parserObjectType5.ts
 conformance/parserObjectType6.ts
 conformance/parserOptionalTypeMembers1.ts
+conformance/parserOverloadOnConstants1.ts
 conformance/parserParameterList1.ts
 conformance/parserParameterList10.ts
 conformance/parserParameterList11.ts
@@ -6067,9 +6793,12 @@ conformance/parserPublicBreak1.ts
 conformance/parserRealSource1.ts
 conformance/parserRealSource10.ts
 conformance/parserRealSource11.ts
+conformance/parserRealSource12.ts
 conformance/parserRealSource13.ts
 conformance/parserRealSource14.ts
+conformance/parserRealSource2.ts
 conformance/parserRealSource3.ts
+conformance/parserRealSource4.ts
 conformance/parserRealSource5.ts
 conformance/parserRealSource7.ts
 conformance/parserRealSource8.ts
@@ -6132,6 +6861,9 @@ conformance/parserStrictMode11.ts
 conformance/parserStrictMode12.ts target=es2015
 conformance/parserStrictMode13.ts
 conformance/parserStrictMode14.ts
+conformance/parserStrictMode15-negative.ts
+conformance/parserStrictMode15.ts
+conformance/parserStrictMode16.ts
 conformance/parserStrictMode2.ts
 conformance/parserStrictMode3-negative.ts
 conformance/parserStrictMode3.ts
@@ -6177,6 +6909,8 @@ conformance/parserTypeQuery9.ts
 conformance/parserUnaryExpression1.ts
 conformance/parserUnaryExpression2.ts
 conformance/parserUnaryExpression3.ts
+conformance/parserUnaryExpression4.ts
+conformance/parserUnaryExpression5.ts
 conformance/parserUnaryExpression6.ts
 conformance/parserUnaryExpression7.ts
 conformance/parserUnfinishedTypeNameBeforeKeyword1.ts
@@ -6214,6 +6948,7 @@ conformance/parserX_TypeArgumentList1.ts
 conformance/parser_breakInIterationOrSwitchStatement1.ts
 conformance/parser_breakInIterationOrSwitchStatement2.ts
 conformance/parser_breakInIterationOrSwitchStatement3.ts
+conformance/parser_breakInIterationOrSwitchStatement4.ts
 conformance/parser_breakNotInIterationOrSwitchStatement1.ts
 conformance/parser_breakNotInIterationOrSwitchStatement2.ts
 conformance/parser_breakTarget1.ts
@@ -6225,6 +6960,7 @@ conformance/parser_breakTarget6.ts
 conformance/parser_continueInIterationStatement1.ts
 conformance/parser_continueInIterationStatement2.ts
 conformance/parser_continueInIterationStatement3.ts
+conformance/parser_continueInIterationStatement4.ts
 conformance/parser_continueLabel.ts
 conformance/parser_continueNotInIterationStatement1.ts
 conformance/parser_continueNotInIterationStatement2.ts
@@ -6270,6 +7006,7 @@ conformance/privateNameAndStaticInitializer.ts target=esnext
 conformance/privateNameBadSuper.ts
 conformance/privateNameBadSuperUseDefineForClassFields.ts target=es2022
 conformance/privateNameBadSuperUseDefineForClassFields.ts target=esnext
+conformance/privateNameClassExpressionLoop.ts
 conformance/privateNameComputedPropertyName4.ts target=es2015
 conformance/privateNameComputedPropertyName4.ts target=es2022
 conformance/privateNameComputedPropertyName4.ts target=esnext
@@ -6277,6 +7014,7 @@ conformance/privateNameConstructorReserved.ts
 conformance/privateNameDuplicateField.ts
 conformance/privateNameES5Ban.ts target=es2015
 conformance/privateNameEnum.ts
+conformance/privateNameFieldClassExpression.ts
 conformance/privateNameFieldInitializer.ts
 conformance/privateNameInObjectLiteral-1.ts
 conformance/privateNameInObjectLiteral-2.ts
@@ -6292,9 +7030,16 @@ conformance/privateNameStaticAndStaticInitializer.ts target=esnext
 conformance/privateNameStaticFieldInitializer.ts target=es2015
 conformance/privateNameStaticFieldInitializer.ts target=es2022
 conformance/privateNameStaticFieldInitializer.ts target=esnext
+conformance/privateNameStaticFieldNoInitializer.ts target=es2015
+conformance/privateNameStaticFieldNoInitializer.ts target=es2022
+conformance/privateNameStaticFieldNoInitializer.ts target=esnext
 conformance/privateNameUncheckedJsOptionalChain.ts
+conformance/privateNamesAndIndexedAccess.ts
+conformance/privateNamesAndkeyof.ts
+conformance/privateNamesNotAllowedAsDestructuringPatterns.ts
 conformance/privateNamesNotAllowedAsParameters.ts
 conformance/privateNamesNotAllowedInVariableDeclarations.ts
+conformance/privateProtectedMembersAreNotAccessibleDestructuring.ts
 conformance/privateStaticMemberAccessibility.ts
 conformance/privateStaticNotAccessibleInClodule.ts
 conformance/privateStaticNotAccessibleInClodule2.ts
@@ -6332,6 +7077,7 @@ conformance/protectedInstanceMemberAccessibility.ts target=es2015
 conformance/protectedStaticNotAccessibleInClodule.ts
 conformance/prototypePropertyAssignmentMergeAcrossFiles.ts
 conformance/publicIndexer.ts
+conformance/quotedConstructors.ts
 conformance/reExportAliasMakesInstantiated.ts
 conformance/reExportDefaultExport.ts target=es2015
 conformance/readonlyConstructorAssignment.ts
@@ -6347,12 +7093,24 @@ conformance/redefinedPararameterProperty.ts
 conformance/regExpEscape.ts
 conformance/relativePathMustResolve.ts
 conformance/renamed.ts
+conformance/requireAssertsFromTypescript.ts
 conformance/reservedNamesInAliases.ts
 conformance/resolutionModeCache.ts
 conformance/resolutionModeTripleSlash1.ts
 conformance/resolutionModeTripleSlash3.ts
 conformance/resolvesWithoutExportsDiagnostic1.ts moduleresolution=bundler
 conformance/resolvesWithoutExportsDiagnostic1.ts moduleresolution=node16
+conformance/restElementMustBeLast.ts
+conformance/restElementWithAssignmentPattern1.ts
+conformance/restElementWithAssignmentPattern2.ts
+conformance/restElementWithAssignmentPattern3.ts
+conformance/restElementWithAssignmentPattern4.ts
+conformance/restElementWithAssignmentPattern5.ts
+conformance/restElementWithBindingPattern.ts
+conformance/restElementWithBindingPattern2.ts
+conformance/restElementWithInitializer1.ts
+conformance/restElementWithInitializer2.ts
+conformance/restElementWithNullInitializer.ts target=es2015
 conformance/restParameterWithoutAnnotationIsAnyArray.ts
 conformance/restParametersOfNonArrayTypes.ts
 conformance/restParametersWithArrayTypeAnnotations.ts
@@ -6398,6 +7156,7 @@ conformance/simpleTest.ts
 conformance/sourceFileMergeWithFunction.ts
 conformance/specializedSignatureIsSubtypeOfNonSpecializedSignature.ts
 conformance/specializedSignatureWithOptional.ts
+conformance/spreadContextualTypedBindingPattern.ts
 conformance/spreadExcessProperty.ts
 conformance/spreadMethods.ts
 conformance/spreadNonPrimitive.ts
@@ -6415,6 +7174,7 @@ conformance/staticIndexSignature1.ts
 conformance/staticIndexSignature2.ts
 conformance/staticIndexSignature3.ts
 conformance/staticIndexSignature4.ts
+conformance/staticIndexSignature6.ts
 conformance/staticIndexSignature7.ts
 conformance/staticIndexers.ts
 conformance/staticMemberAssignsToConstructorFunctionMembers.ts
@@ -6424,6 +7184,7 @@ conformance/staticPropertyAndFunctionWithSameName.ts
 conformance/staticPropertyNameConflictsInAmbientContext.ts
 conformance/staticPropertyNotInClassType.ts
 conformance/strictModeOctalLiterals.ts
+conformance/strictTupleLength.ts
 conformance/stringEnumInElementAccess01.ts
 conformance/stringEnumLiteralTypes1.ts
 conformance/stringEnumLiteralTypes2.ts
@@ -6432,6 +7193,7 @@ conformance/stringIndexerConstrainsPropertyDeclarations.ts
 conformance/stringIndexerConstrainsPropertyDeclarations2.ts
 conformance/stringIndexingResults.ts
 conformance/stringLiteralCheckedInIf01.ts
+conformance/stringLiteralCheckedInIf02.ts
 conformance/stringLiteralMatchedInSwitch01.ts
 conformance/stringLiteralType.ts
 conformance/stringLiteralTypeAssertion01.ts
@@ -6490,6 +7252,10 @@ conformance/superCallParameterContextualTyping1.ts
 conformance/superCallParameterContextualTyping2.ts
 conformance/superCallParameterContextualTyping3.ts
 conformance/superCalls.ts
+conformance/superInStaticMembers1.ts target=es2015
+conformance/superInStaticMembers1.ts target=es2021
+conformance/superInStaticMembers1.ts target=es2022
+conformance/superInStaticMembers1.ts target=esnext
 conformance/superPropertyAccessNoError.ts target=es2015
 conformance/superPropertyInConstructorBeforeSuperCall.ts
 conformance/superSymbolIndexedAccess1.ts
@@ -6551,6 +7317,7 @@ conformance/symbolProperty6.ts
 conformance/symbolProperty60.ts
 conformance/symbolProperty7.ts
 conformance/symbolProperty8.ts
+conformance/symbolType1.ts
 conformance/symbolType10.ts
 conformance/symbolType11.ts
 conformance/symbolType12.ts
@@ -6561,6 +7328,7 @@ conformance/symbolType17.ts
 conformance/symbolType18.ts
 conformance/symbolType19.ts
 conformance/symbolType20.ts
+conformance/symbolType3.ts
 conformance/symbolType4.ts
 conformance/symbolType5.ts
 conformance/symbolType6.ts
@@ -6588,6 +7356,8 @@ conformance/templateStringInCallExpression.ts
 conformance/templateStringInCallExpressionES6.ts
 conformance/templateStringInConditional.ts
 conformance/templateStringInConditionalES6.ts
+conformance/templateStringInDeleteExpression.ts
+conformance/templateStringInDeleteExpressionES6.ts
 conformance/templateStringInDivision.ts
 conformance/templateStringInEqualityChecks.ts
 conformance/templateStringInEqualityChecksES6.ts
@@ -6595,8 +7365,12 @@ conformance/templateStringInFunctionExpression.ts
 conformance/templateStringInFunctionExpressionES6.ts
 conformance/templateStringInFunctionParameterType.ts
 conformance/templateStringInFunctionParameterTypeES6.ts
+conformance/templateStringInInOperator.ts
+conformance/templateStringInInOperatorES6.ts
 conformance/templateStringInIndexExpression.ts
 conformance/templateStringInIndexExpressionES6.ts
+conformance/templateStringInInstanceOf.ts
+conformance/templateStringInInstanceOfES6.ts
 conformance/templateStringInModulo.ts
 conformance/templateStringInModuloES6.ts
 conformance/templateStringInMultiplication.ts
@@ -6670,6 +7444,10 @@ conformance/templateStringWithEmbeddedDivision.ts
 conformance/templateStringWithEmbeddedDivisionES6.ts
 conformance/templateStringWithEmbeddedFunctionExpression.ts
 conformance/templateStringWithEmbeddedFunctionExpressionES6.ts
+conformance/templateStringWithEmbeddedInOperator.ts
+conformance/templateStringWithEmbeddedInOperatorES6.ts
+conformance/templateStringWithEmbeddedInstanceOf.ts
+conformance/templateStringWithEmbeddedInstanceOfES6.ts
 conformance/templateStringWithEmbeddedModulo.ts
 conformance/templateStringWithEmbeddedModuloES6.ts
 conformance/templateStringWithEmbeddedMultiplication.ts
@@ -6707,8 +7485,12 @@ conformance/thisTypeInAccessorsNegative.ts target=es2015
 conformance/thisTypeInFunctions.ts
 conformance/thisTypeInFunctions2.ts
 conformance/thisTypeInFunctions3.ts
+conformance/thisTypeInFunctions4.ts
+conformance/thisTypeInInterfaces.ts
 conformance/thisTypeInObjectLiterals.ts
+conformance/thisTypeInTypePredicate.ts
 conformance/thisTypeSyntacticContext.ts
+conformance/throwInEnclosingStatements.ts
 conformance/topLevelAmbientModule.ts
 conformance/topLevelAwait.2.ts module=es2022
 conformance/topLevelAwait.2.ts module=esnext
@@ -6721,6 +7503,10 @@ conformance/topLevelAwaitErrors.12.ts module=es2022
 conformance/topLevelAwaitErrors.12.ts module=esnext
 conformance/topLevelAwaitErrors.2.ts module=es2022
 conformance/topLevelAwaitErrors.2.ts module=esnext
+conformance/topLevelAwaitErrors.3.ts module=es2022
+conformance/topLevelAwaitErrors.3.ts module=esnext
+conformance/topLevelAwaitErrors.4.ts module=es2022
+conformance/topLevelAwaitErrors.4.ts module=esnext
 conformance/topLevelAwaitErrors.5.ts module=es2022
 conformance/topLevelAwaitErrors.5.ts module=esnext
 conformance/topLevelAwaitErrors.6.ts module=es2022
@@ -6735,6 +7521,7 @@ conformance/topLevelFileModule.ts
 conformance/topLevelFileModuleMissing.ts
 conformance/topLevelModuleDeclarationAndFile.ts
 conformance/topLevelThisAssignment.ts
+conformance/trailingCommasInBindingPatterns.ts
 conformance/trailingCommasInGetter.ts
 conformance/transferableArrayBuffer.ts
 conformance/tryStatements.ts
@@ -6745,6 +7532,10 @@ conformance/ts-expect-error.ts
 conformance/ts-ignore.ts
 conformance/tsxAttributeResolution.tsx
 conformance/tsxPreserveEmit3.tsx
+conformance/tupleElementTypes1.ts
+conformance/tupleElementTypes2.ts
+conformance/tupleElementTypes3.ts
+conformance/tupleElementTypes4.ts
 conformance/tupleLengthCheck.ts
 conformance/twoAccessorsWithSameName.ts target=es2015
 conformance/twoAccessorsWithSameName2.ts
@@ -6764,9 +7555,21 @@ conformance/typeFromPropertyAssignment20.ts
 conformance/typeFromPropertyAssignment21.ts
 conformance/typeFromPropertyAssignment22.ts
 conformance/typeGuardEnums.ts
+conformance/typeGuardFunction.ts
+conformance/typeGuardFunctionGenerics.ts
+conformance/typeGuardInClass.ts
+conformance/typeGuardIntersectionTypes.ts
+conformance/typeGuardNarrowsPrimitiveIntersection.ts
+conformance/typeGuardNarrowsToLiteralType.ts
+conformance/typeGuardNarrowsToLiteralTypeUnion.ts
 conformance/typeGuardNesting.ts
 conformance/typeGuardOfFormExpr1AndExpr2.ts
 conformance/typeGuardOfFormExpr1OrExpr2.ts
+conformance/typeGuardOfFormFunctionEquality.ts
+conformance/typeGuardOfFormInstanceOf.ts
+conformance/typeGuardOfFormInstanceOfOnInterface.ts
+conformance/typeGuardOfFormIsType.ts
+conformance/typeGuardOfFormIsTypeOnInterfaces.ts
 conformance/typeGuardOfFormNotExpr.ts
 conformance/typeGuardOfFormTypeOfBoolean.ts
 conformance/typeGuardOfFormTypeOfEqualEqualHasNoEffect.ts
@@ -6775,6 +7578,7 @@ conformance/typeGuardOfFormTypeOfNumber.ts
 conformance/typeGuardOfFormTypeOfOther.ts
 conformance/typeGuardOfFormTypeOfPrimitiveSubtype.ts
 conformance/typeGuardOfFormTypeOfString.ts
+conformance/typeGuardOfFromPropNameInUnionType.ts
 conformance/typeGuardRedundancy.ts
 conformance/typeGuardTautologicalConsistiency.ts
 conformance/typeGuardTypeOfUndefined.ts
@@ -6794,8 +7598,12 @@ conformance/typeGuardsInProperties.ts target=es2015
 conformance/typeGuardsInRightOperandOfAndAndOperator.ts
 conformance/typeGuardsInRightOperandOfOrOrOperator.ts
 conformance/typeGuardsInWhileStatement.ts
+conformance/typeGuardsNestedAssignments.ts
 conformance/typeGuardsObjectMethods.ts target=es2015
 conformance/typeGuardsOnClassProperty.ts
+conformance/typeGuardsWithAny.ts
+conformance/typeGuardsWithInstanceOfByConstructorSignature.ts
+conformance/typeGuardsWithInstanceOfBySymbolHasInstance.ts
 conformance/typeOfThisGeneral.ts
 conformance/typeOfThisInAccessor.ts
 conformance/typeOfThisInConstructorParamList.ts
@@ -6804,6 +7612,12 @@ conformance/typeOfThisInInstanceMember.ts
 conformance/typeOfThisInInstanceMember2.ts
 conformance/typeOfThisInMemberFunctions.ts
 conformance/typeOfThisInStaticMembers.ts
+conformance/typeOfThisInStaticMembers12.ts target=es2022
+conformance/typeOfThisInStaticMembers12.ts target=es6
+conformance/typeOfThisInStaticMembers12.ts target=esnext
+conformance/typeOfThisInStaticMembers13.ts target=es2022
+conformance/typeOfThisInStaticMembers13.ts target=es6
+conformance/typeOfThisInStaticMembers13.ts target=esnext
 conformance/typeOfThisInStaticMembers2.ts
 conformance/typeOfThisInStaticMembers3.ts target=es2022
 conformance/typeOfThisInStaticMembers3.ts target=es6
@@ -6818,6 +7632,12 @@ conformance/typeOfThisInStaticMembers6.ts
 conformance/typeOfThisInStaticMembers7.ts target=es2022
 conformance/typeOfThisInStaticMembers7.ts target=es6
 conformance/typeOfThisInStaticMembers7.ts target=esnext
+conformance/typeOfThisInStaticMembers8.ts target=es2022
+conformance/typeOfThisInStaticMembers8.ts target=es6
+conformance/typeOfThisInStaticMembers8.ts target=esnext
+conformance/typeOfThisInStaticMembers9.ts target=es2022
+conformance/typeOfThisInStaticMembers9.ts target=es6
+conformance/typeOfThisInStaticMembers9.ts target=esnext
 conformance/typeOnlyMerge1.ts
 conformance/typeOnlyMerge2.ts
 conformance/typeOnlyMerge3.ts
@@ -6970,6 +7790,7 @@ conformance/unionTypeLiterals.ts
 conformance/unionTypePropertyAccessibility.ts
 conformance/unionTypeReadonly.ts
 conformance/unionTypeWithIndexSignature.ts
+conformance/unionsOfTupleTypes1.ts
 conformance/untypedModuleImport.ts
 conformance/untypedModuleImport_noImplicitAny.ts
 conformance/untypedModuleImport_noImplicitAny_relativePath.ts
@@ -6999,6 +7820,7 @@ conformance/validUndefinedValues.ts
 conformance/validVoidAssignments.ts
 conformance/validVoidValues.ts
 conformance/valuesMergingAcrossModules.ts
+conformance/variadicTuples3.ts
 conformance/verbatimModuleSyntaxAmbientConstEnum.ts
 conformance/verbatimModuleSyntaxConstEnum.ts
 conformance/verbatimModuleSyntaxConstEnumUsage.ts
@@ -7020,6 +7842,8 @@ conformance/wideningTuples1.ts
 conformance/wideningTuples2.ts
 conformance/wideningTuples3.ts
 conformance/wideningTuples4.ts
+conformance/wideningTuples5.ts
+conformance/wideningTuples6.ts
 conformance/wideningTuples7.ts
 conformance/withStatements.ts
 conformance/witness.ts

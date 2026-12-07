@@ -688,6 +688,27 @@ bool Checker::checkGrammarSourceFile(ast::SourceFile* node) {
          checkGrammarTopLevelElementsForRequiredDeclareModifier(node);
 }
 
+bool Checker::checkGrammarBindingElement(ast::Node* node) {
+  ast::BindingElement* element = node->asBindingElement();
+  if (element->dotDotDotToken != nullptr) {
+    ast::NodeList* elements = node->parent->elementList();
+    if (node != elements->nodes.back()) {
+      return grammarErrorOnNode(node, diagnostics::A_rest_element_must_be_last_in_a_destructuring_pattern);
+    }
+    checkGrammarForDisallowedTrailingComma(
+        elements, diagnostics::A_rest_parameter_or_binding_pattern_may_not_have_a_trailing_comma);
+    if (element->propertyName != nullptr) {
+      return grammarErrorOnNode(node->name(), diagnostics::A_rest_element_cannot_have_a_property_name);
+    }
+  }
+  if (element->dotDotDotToken != nullptr && element->initializer != nullptr) {
+    // Error on equals token which immediately precedes the initializer
+    return grammarErrorAtPos(node, element->initializer->pos() - 1, 1,
+                             diagnostics::A_rest_element_cannot_have_an_initializer);
+  }
+  return false;
+}
+
 bool Checker::checkGrammarVariableDeclaration(ast::VariableDeclaration* node) {
   ast::NodeFlags nodeFlags = getCombinedNodeFlagsCached(node);
   ast::NodeFlags blockScopeKind = nodeFlags & ast::NodeFlags::BlockScoped;

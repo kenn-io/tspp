@@ -196,11 +196,11 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
   EXPECT_EQ(formatDiagnostics(*amb),
             (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
 
-  // A file containing an unported statement records it so the conformance runner never treats it as passing.
-  auto unported = compileFiles({{"/.src/v.ts", "for (const x in {}) {}\n"}}, {}, nullptr, nullptr,
+  // A file containing an unported construct records it so the conformance runner never treats it as passing.
+  auto unported = compileFiles({{"/.src/v.ts", "type T = `a${string}`;\n"}}, {}, nullptr, nullptr,
                                tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
-  EXPECT_EQ(unported->unported, (std::vector<std::string>{"checkForInStatement"}));
+  EXPECT_FALSE(unported->unported.empty());
 }
 
 TEST(Checker, ResolvesNamesWithSpellingSuggestionsLibHintsAndBlockScopeTDZ) {
@@ -1423,6 +1423,135 @@ TEST(Checker, NarrowsThroughSwitchesLoopsAndEvolvingArrays) {
                 "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
                 "/.src/a.ts:2322:Type 'string' is not assignable to type 'boolean'.",
                 "/.src/a.ts:2322:Type '(string | number)[]' is not assignable to type 'boolean'.",
+            }));
+}
+
+TEST(Checker, ChecksClassExpressionsDeleteInstanceofInAndTypePredicates) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface Foo { method(arg: number): void; }\n"
+                               "function getFoo(): Foo {\n"
+                               "    return class {\n"
+                               "        static method = (arg) => { const s: string = arg; };\n"
+                               "    };\n"
+                               "}\n"
+                               "const C = class { x = 1; };\n"
+                               "const c: string = new C();\n"
+                               "declare let o: { a?: number; readonly b: number; c: number };\n"
+                               "delete o.a;\n"
+                               "delete o.b;\n"
+                               "delete o.c;\n"
+                               "declare let u: unknown;\n"
+                               "if (u instanceof Error) {}\n"
+                               "if (1 instanceof Error) {}\n"
+                               "if (\"a\" in 5) {}\n"
+                               "function isNum(x: unknown, ...rest: unknown[]): rest is number[] { return true; }\n"
+                               "function isStr(x: number): x is string { return true; }\n"
+                               "function bad(x: unknown): y is string { return true; }\n"
+                               "declare const A: { [Symbol.hasInstance](value: string): boolean };\n"
+                               "declare const B: { [Symbol.hasInstance](value: unknown): number };\n"
+                               "declare const P: { [Symbol.hasInstance](value: unknown): value is Date };\n"
+                               "declare const v: object;\n"
+                               "if (v instanceof A) {}\n"
+                               "if (v instanceof B) {}\n"
+                               "if (v instanceof P) { const n: number = v; }\n"
+                               "declare const D: {};\n"
+                               "if (v instanceof D) {}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'C' is not assignable to type 'string'.",
+                "/.src/a.ts:2704:The operand of a 'delete' operator cannot be a read-only property.",
+                "/.src/a.ts:2790:The operand of a 'delete' operator must be optional.",
+                "/.src/a.ts:2358:The left-hand side of an 'instanceof' expression must be of type 'any', an object "
+                "type or a type parameter.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'object'.",
+                "/.src/a.ts:1229:A type predicate cannot reference a rest parameter.",
+                "/.src/a.ts:2677:A type predicate's type must be assignable to its parameter's type.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:1225:Cannot find parameter 'y'.",
+                "/.src/a.ts:2860:The left-hand side of an 'instanceof' expression must be assignable to the first "
+                "argument of the right-hand side's '[Symbol.hasInstance]' method.\n"
+                "  Argument of type 'object' is not assignable to parameter of type 'string'.",
+                "/.src/a.ts:2861:An object's '[Symbol.hasInstance]' method must return a boolean value for it to be "
+                "used on the right-hand side of an 'instanceof' expression.",
+                "/.src/a.ts:2322:Type 'Date' is not assignable to type 'number'.",
+                "/.src/a.ts:2359:The right-hand side of an 'instanceof' expression must be either of type 'any', a "
+                "class, function, or other type assignable to the 'Function' interface type, or an object type with a "
+                "'Symbol.hasInstance' method.",
+            }));
+}
+
+TEST(Checker, ChecksBindingPatternsAndDestructuringAssignments) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type Action = { kind: \"A\"; payload: number } | { kind: \"B\"; payload: string };\n"
+                               "function f({ kind, payload }: Action) {\n"
+                               "    if (kind === \"A\") {\n"
+                               "        const s: string = payload;\n"
+                               "    }\n"
+                               "}\n"
+                               "const { a, b = 1, ...rest } = { a: \"x\", c: true };\n"
+                               "const n: number = a;\n"
+                               "const r: string = rest;\n"
+                               "const [x, , z = \"q\", ...more] = [1, 2, 3, 4];\n"
+                               "const t: string = x;\n"
+                               "let p: number, q: string;\n"
+                               "[p, q] = [1, 2];\n"
+                               "({ p, q } = { p: 1, q: \"s\" });\n"
+                               "function g([first, second]: [number, string]) { const w: boolean = second; }\n"
+                               "const { missing } = { a: 1 };\n"
+                               "function h({ y }) { return y; }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type '{ c: boolean; }' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2339:Property 'missing' does not exist on type '{ a: number; }'.",
+                "/.src/a.ts:2353:Object literal may only specify known properties, and 'a' does not exist in type '{ "
+                "missing: any; }'.",
+                "/.src/a.ts:7031:Binding element 'y' implicitly has an 'any' type.",
+            }));
+}
+
+TEST(Checker, ChecksKeyofIndexedAccessTypesAndForIn) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface P { name: string; age: number }\n"
+                               "type K = keyof P;\n"
+                               "const k: K = \"nme\";\n"
+                               "type N = P[\"age\"];\n"
+                               "const n: N = \"x\";\n"
+                               "function get<T, Key extends keyof T>(o: T, key: Key): T[Key] { return o[key]; }\n"
+                               "const a: string = get({ x: 1 }, \"x\");\n"
+                               "function bad<T>(o: T, key: string) { return o[key]; }\n"
+                               "type Bad = P[\"zzz\"];\n"
+                               "for (const prop in { a: 1 }) { const z: number = prop; }\n"
+                               "const arr = [1, 2];\n"
+                               "for (const i in arr) { const v: string = arr[i]; }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2820:Type '\"nme\"' is not assignable to type 'keyof P'. Did you mean '\"name\"'?",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:7053:Element implicitly has an 'any' type because expression of type 'string' can't be "
+                "used to index type 'unknown'.\n"
+                "  No index signature with a parameter of type 'string' was found on type 'unknown'.",
+                "/.src/a.ts:2339:Property 'zzz' does not exist on type 'P'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
             }));
 }
 

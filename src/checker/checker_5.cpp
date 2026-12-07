@@ -407,8 +407,7 @@ Type* Checker::instantiateTypeWorker(Type* t, TypeMapper* m, TypeAlias* alias) {
     return getUnionTypeEx(newTypes, UnionReduction::Literal, alias, nullptr /*origin*/);
   }
   if (core::hasFlag(flags, TypeFlags::Index)) {
-    recordNotPorted("getIndexType");
-    return errorType_;
+    return getIndexType(instantiateType(t->asIndexType()->target, m));
   }
   if (core::hasFlag(flags, TypeFlags::IndexedAccess)) {
     if (alias == nullptr) {

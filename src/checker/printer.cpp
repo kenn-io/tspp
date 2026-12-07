@@ -1251,10 +1251,10 @@ struct TypePrinter {
         PrintedType elemStr = formatType(elem, false);
         bool wrap = elemStr.kind != PrintedKind::Atomic;
         std::string arr = wrap ? "(" + elemStr.text + ")[]" : elemStr.text + "[]";
-        if (ty->target() == c->globalReadonlyArrayType_) {
-          return {"readonly " + arr, PrintedKind::TypeOperator};
+        if (ty->target() == c->globalArrayType_) {
+          return {std::move(arr), PrintedKind::Atomic};
         }
-        return {std::move(arr), PrintedKind::Atomic};
+        return {"readonly " + arr, PrintedKind::TypeOperator};
       }
       if (isTupleType(ty)) {
         // Go arrayOrTupleTypeToNode.
@@ -1412,6 +1412,18 @@ struct TypePrinter {
       return {std::move(out), PrintedKind::Intersection};
     }
 
+    if (core::hasFlag(ty->flags, TypeFlags::Index)) {
+      PrintedType operand = formatType(ty->asIndexType()->target, false /*inTypeAlias*/);
+      bool wrap = operand.kind == PrintedKind::Union || operand.kind == PrintedKind::Intersection ||
+                  operand.kind == PrintedKind::Function || operand.kind == PrintedKind::Constructor;
+      return {"keyof " + (wrap ? "(" + operand.text + ")" : operand.text), PrintedKind::TypeOperator};
+    }
+    if (core::hasFlag(ty->flags, TypeFlags::IndexedAccess)) {
+      PrintedType objectType = formatType(ty->asIndexedAccessType()->objectType, false /*inTypeAlias*/);
+      PrintedType indexType = formatType(ty->asIndexedAccessType()->indexType, false /*inTypeAlias*/);
+      bool wrap = objectType.kind != PrintedKind::Atomic;
+      return {(wrap ? "(" + objectType.text + ")" : objectType.text) + "[" + indexType.text + "]", PrintedKind::Atomic};
+    }
     if (ty == c->emptyObjectType_ || ty == c->emptyTypeLiteralType_ || ty == c->unknownEmptyObjectType_) {
       return {"{}", PrintedKind::Atomic};
     }

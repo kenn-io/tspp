@@ -19,6 +19,15 @@ struct ErrorChain {
   std::vector<std::string> args;
 };
 
+int32_t chainDepth(const ErrorChain* chain) {
+  int32_t depth = 0;
+  while (chain != nullptr) {
+    depth++;
+    chain = chain->next;
+  }
+  return depth;
+}
+
 struct RelaterErrorState {
   ErrorChain* errorChain = nullptr;
   size_t relatedInfoSize = 0;
@@ -1225,6 +1234,16 @@ ast::Symbol* Checker::getUnmatchedPropertiesWorker(Type* source, Type* target, b
     }
   }
   return nullptr;
+}
+
+Type* Checker::getKnownKeysOfTupleType(Type* t) {
+  int32_t fixedLength = t->targetTupleType()->fixedLength;
+  std::vector<Type*> keys(static_cast<size_t>(fixedLength) + 1);
+  for (int32_t i = 0; i < fixedLength; ++i) {
+    keys[i] = getStringLiteralType(std::to_string(i));
+  }
+  keys[fixedLength] = getIndexType(t->targetTupleType()->readonly ? globalReadonlyArrayType_ : globalArrayType_);
+  return getUnionType(keys);
 }
 
 bool Checker::isDiscriminantProperty(Type* t, std::string_view name) {
@@ -3054,8 +3073,21 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
         }
         return r;
       }
-    } else if (core::hasFlag(source->flags, TypeFlags::Index | TypeFlags::IndexedAccess | TypeFlags::Conditional |
-                                                TypeFlags::Substitution | TypeFlags::StringMapping)) {
+    } else if (core::hasFlag(source->flags, TypeFlags::Index)) {
+      return isRelatedTo(source->asIndexType()->target, target->asIndexType()->target, RecursionFlags::Both,
+                         false /*reportErrors*/);
+    } else if (core::hasFlag(source->flags, TypeFlags::IndexedAccess)) {
+      result = isRelatedTo(source->asIndexedAccessType()->objectType, target->asIndexedAccessType()->objectType,
+                           RecursionFlags::Both, false /*reportErrors*/);
+      if (result != Ternary::False) {
+        result &= isRelatedTo(source->asIndexedAccessType()->indexType, target->asIndexedAccessType()->indexType,
+                              RecursionFlags::Both, false /*reportErrors*/);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    } else if (core::hasFlag(source->flags,
+                             TypeFlags::Conditional | TypeFlags::Substitution | TypeFlags::StringMapping)) {
       c_->recordNotPorted("structuredTypeRelatedTo.identity");
     }
     if (!core::hasFlag(source->flags, TypeFlags::Object)) {
@@ -3136,37 +3168,137 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       }
       return Ternary::False;
     }
-  } else if (core::hasFlag(target->flags, TypeFlags::IndexedAccess | TypeFlags::Index | TypeFlags::Conditional |
-                                              TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
+  } else if (core::hasFlag(target->flags, TypeFlags::IndexedAccess)) {
+    if (core::hasFlag(source->flags, TypeFlags::IndexedAccess)) {
+      // Relate components directly before falling back to constraint relationships
+      // A type S[K] is related to a type T[J] if S is related to T and K is related to J.
+      result = isRelatedTo(source->asIndexedAccessType()->objectType, target->asIndexedAccessType()->objectType,
+                           RecursionFlags::Both, reportErrors);
+      if (result != Ternary::False) {
+        result &= isRelatedTo(source->asIndexedAccessType()->indexType, target->asIndexedAccessType()->indexType,
+                              RecursionFlags::Both, reportErrors);
+      }
+      if (result != Ternary::False) {
+        return result;
+      }
+      if (reportErrors) {
+        originalErrorChain = errorChain_;
+      }
+    }
+    // A type S is related to a type T[K] if S is related to C, where C is the base
+    // constraint of T[K] for writing.
+    if (relation_ == &c_->assignableRelation_ || relation_ == &c_->comparableRelation_) {
+      Type* objectType = target->asIndexedAccessType()->objectType;
+      Type* indexType = target->asIndexedAccessType()->indexType;
+      Type* baseObjectType = c_->getBaseConstraintOrType(objectType);
+      Type* baseIndexType = c_->getBaseConstraintOrType(indexType);
+      if (!c_->isGenericObjectType(baseObjectType) && !c_->isGenericIndexType(baseIndexType)) {
+        AccessFlags accessFlags =
+            AccessFlags::Writing | (baseObjectType != objectType ? AccessFlags::NoIndexSignatures : AccessFlags::None);
+        if (Type* constraint =
+                c_->getIndexedAccessTypeOrUndefined(baseObjectType, baseIndexType, accessFlags, nullptr, nullptr);
+            constraint != nullptr) {
+          if (reportErrors && originalErrorChain != nullptr) {
+            // create a new chain for the constraint error
+            restoreErrorState(saveErrorState);
+          }
+          result = isRelatedToEx(source, constraint, RecursionFlags::Target, reportErrors, nullptr /*headMessage*/,
+                                 intersectionState);
+          if (result != Ternary::False) {
+            return result;
+          }
+          // prefer the shorter chain of the constraint comparison chain, and the direct comparison chain
+          if (reportErrors && originalErrorChain != nullptr && errorChain_ != nullptr) {
+            if (chainDepth(originalErrorChain) <= chainDepth(errorChain_)) {
+              errorChain_ = originalErrorChain;
+            }
+          }
+        }
+      }
+    }
+    if (reportErrors) {
+      originalErrorChain = nullptr;
+    }
+  } else if (core::hasFlag(target->flags, TypeFlags::Index)) {
+    Type* targetType = target->asIndexType()->target;
+    // A keyof S is related to a keyof T if T is related to S.
+    if (core::hasFlag(source->flags, TypeFlags::Index)) {
+      result = isRelatedTo(targetType, source->asIndexType()->target, RecursionFlags::Both, false /*reportErrors*/);
+      if (result != Ternary::False) {
+        return result;
+      }
+    }
+    if (isTupleType(targetType)) {
+      // An index type can have a tuple type target when the tuple type contains variadic elements.
+      // Check if the source is related to the known keys of the tuple type.
+      result = isRelatedTo(source, c_->getKnownKeysOfTupleType(targetType), RecursionFlags::Target, reportErrors);
+      if (result != Ternary::False) {
+        return result;
+      }
+    } else {
+      // A type S is assignable to keyof T if S is assignable to keyof C, where C is the
+      // simplified form of T or, if T doesn't simplify, the constraint of T.
+      if (Type* constraint = c_->getSimplifiedTypeOrConstraint(targetType); constraint != nullptr) {
+        // We require Ternary.True here such that circular constraints don't cause
+        // false positives. For example, given 'T extends { [K in keyof T]: string }',
+        // 'keyof T' has itself as its constraint and produces a Ternary.Maybe when
+        // related to other types.
+        if (isRelatedTo(
+                source,
+                c_->getIndexTypeEx(constraint, target->asIndexType()->indexFlags | IndexFlags::NoReducibleCheck),
+                RecursionFlags::Target, reportErrors) == Ternary::True) {
+          return Ternary::True;
+        }
+      } else if (c_->isGenericMappedType(targetType)) {
+        c_->recordNotPorted("structuredTypeRelatedTo.indexOfMappedType");
+        return Ternary::False;
+      }
+    }
+  } else if (core::hasFlag(target->flags,
+                           TypeFlags::Conditional | TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
     c_->recordNotPorted("structuredTypeRelatedTo.genericTarget");
     return Ternary::False;
   }
   if (core::hasFlag(source->flags, TypeFlags::TypeVariable)) {
     // IndexedAccess comparisons are handled above in the `target.flags&TypeFlagsIndexedAccess` branch
-    if (core::hasFlag(source->flags, TypeFlags::IndexedAccess)) {
-      c_->recordNotPorted("structuredTypeRelatedTo.indexedAccessSource");
-      return Ternary::False;
+    if (!core::hasFlag(source->flags, TypeFlags::IndexedAccess) ||
+        !core::hasFlag(target->flags, TypeFlags::IndexedAccess)) {
+      Type* constraint = c_->getConstraintOfType(source);
+      if (constraint == nullptr) {
+        constraint = c_->unknownType_;
+      }
+      // hi-speed no-this-instantiation check (less accurate, but avoids costly `this`-instantiation when the
+      // constraint will suffice), see #28231 for report on why this is needed
+      result = isRelatedToEx(constraint, target, RecursionFlags::Source, false /*reportErrors*/,
+                             nullptr /*headMessage*/, intersectionState);
+      if (result != Ternary::False) {
+        return result;
+      }
+      Type* constraintWithThis = c_->getTypeWithThisArgument(constraint, source, false /*needApparentType*/);
+      result = isRelatedToEx(constraintWithThis, target, RecursionFlags::Source,
+                             reportErrors && constraint != c_->unknownType_ &&
+                                 !core::hasFlag(target->flags & source->flags, TypeFlags::TypeParameter),
+                             nullptr /*headMessage*/, intersectionState);
+      if (result != Ternary::False) {
+        return result;
+      }
+      if (c_->isMappedTypeGenericIndexedAccess(source)) {
+        c_->recordNotPorted("structuredTypeRelatedTo.mappedTypeGenericIndexedAccess");
+      }
     }
-    Type* constraint = c_->getConstraintOfType(source);
-    if (constraint == nullptr) {
-      constraint = c_->unknownType_;
-    }
-    // hi-speed no-this-instantiation check (less accurate, but avoids costly `this`-instantiation when the
-    // constraint will suffice), see #28231 for report on why this is needed
-    result = isRelatedToEx(constraint, target, RecursionFlags::Source, false /*reportErrors*/, nullptr /*headMessage*/,
-                           intersectionState);
+  } else if (core::hasFlag(source->flags, TypeFlags::Index)) {
+    bool isDeferredMappedIndex =
+        c_->shouldDeferIndexType(source->asIndexType()->target, source->asIndexType()->indexFlags) &&
+        core::hasFlag(source->asIndexType()->target->objectFlags, ObjectFlags::Mapped);
+    result = isRelatedTo(c_->stringNumberSymbolType_, target, RecursionFlags::Source,
+                         reportErrors && !isDeferredMappedIndex);
     if (result != Ternary::False) {
       return result;
     }
-    Type* constraintWithThis = c_->getTypeWithThisArgument(constraint, source, false /*needApparentType*/);
-    result = isRelatedToEx(constraintWithThis, target, RecursionFlags::Source,
-                           reportErrors && constraint != c_->unknownType_ &&
-                               !core::hasFlag(target->flags & source->flags, TypeFlags::TypeParameter),
-                           nullptr /*headMessage*/, intersectionState);
-    if (result != Ternary::False) {
-      return result;
+    if (isDeferredMappedIndex) {
+      c_->recordNotPorted("structuredTypeRelatedTo.deferredMappedIndex");
     }
-  } else if (core::hasFlag(source->flags, TypeFlags::Index | TypeFlags::Conditional | TypeFlags::StringMapping) ||
+  } else if (core::hasFlag(source->flags, TypeFlags::Conditional | TypeFlags::StringMapping) ||
              (core::hasFlag(source->flags, TypeFlags::TemplateLiteral) &&
               !core::hasFlag(target->flags, TypeFlags::Object))) {
     c_->recordNotPorted("structuredTypeRelatedTo.genericSource");

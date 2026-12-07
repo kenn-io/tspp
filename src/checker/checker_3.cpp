@@ -3181,12 +3181,391 @@ Type* Checker::checkRightHandSideOfForOf(ast::Node* statement) {
                                         statement->expression());
 }
 
+// Return the inferred type for a binding element
+Type* Checker::getTypeForBindingElement(ast::Node* declaration) {
+  CheckMode checkMode = hasDotDotDotToken(declaration) ? CheckMode::RestBindingElement : CheckMode::Normal;
+  if (Type* parentType = getTypeForBindingElementParent(declaration->parent->parent, checkMode);
+      parentType != nullptr) {
+    return getBindingElementTypeFromParentType(declaration, parentType, false /*noTupleBoundsCheck*/);
+  }
+  return nullptr;
+}
+
+// Return the type of a binding element parent. We check SymbolLinks first to see if a type has been
+// assigned by contextual typing.
+Type* Checker::getTypeForBindingElementParent(ast::Node* node, CheckMode checkMode) {
+  if (checkMode == CheckMode::Normal) {
+    // We can use a cached resolved type if no optionality was included in that type.
+    if (ast::Symbol* symbol = getSymbolOfDeclaration(node); symbol != nullptr) {
+      if (Type* resolvedType = valueSymbolLinks_.get(symbol)->resolvedType;
+          resolvedType != nullptr && !(strictNullChecks_ && isOptionalDeclaration(node))) {
+        return resolvedType;
+      }
+    }
+  }
+  return getTypeForVariableLikeDeclaration(node, false /*includeOptionality*/, checkMode);
+}
+
+Type* Checker::getBindingElementTypeFromParentType(ast::Node* declaration, Type* parentType, bool noTupleBoundsCheck) {
+  // If an any type was inferred for parent, infer that for the binding element
+  if (isTypeAny(parentType)) {
+    return parentType;
+  }
+  ast::Node* pattern = declaration->parent;
+  // Relax null check on ambient destructuring parameters, since the parameters have no implementation and are just
+  // documentation
+  if (strictNullChecks_ && core::hasFlag(declaration->flags, ast::NodeFlags::Ambient) &&
+      ast::isPartOfParameterDeclaration(declaration)) {
+    parentType = getNonNullableType(parentType);
+  } else if (strictNullChecks_ && pattern->parent->initializer() != nullptr &&
+             !hasTypeFacts(getTypeOfInitializer(pattern->parent->initializer()), TypeFacts::EQUndefined)) {
+    parentType = getTypeWithFacts(parentType, TypeFacts::NEUndefined);
+  }
+  AccessFlags accessFlags =
+      AccessFlags::ExpressionPosition |
+      (noTupleBoundsCheck || hasDefaultValue(declaration) ? AccessFlags::AllowMissing : AccessFlags::None);
+  Type* t = nullptr;
+  switch (pattern->kind) {
+    case ast::Kind::ObjectBindingPattern:
+      if (hasDotDotDotToken(declaration)) {
+        parentType = getReducedType(parentType);
+        if (core::hasFlag(parentType->flags, TypeFlags::Unknown) || !isValidSpreadType(parentType)) {
+          error(declaration, diagnostics::Rest_types_may_only_be_created_from_object_types);
+          return errorType_;
+        }
+        std::vector<ast::Node*> literalMembers;
+        for (ast::Node* element : pattern->elements()) {
+          if (!hasDotDotDotToken(element)) {
+            literalMembers.push_back(element->propertyNameOrName());
+          }
+        }
+        t = getRestType(parentType, literalMembers, ast::nodeSymbol(declaration));
+      } else {
+        // Use explicitly specified property name ({ p: xxx } form), or otherwise the implied name ({ p } form)
+        ast::Node* name = declaration->propertyNameOrName();
+        Type* indexType = getLiteralTypeFromPropertyName(name);
+        Type* declaredType = getIndexedAccessTypeEx(parentType, indexType, accessFlags, name, nullptr);
+        t = getFlowTypeOfDestructuring(declaration, declaredType);
+      }
+      break;
+    case ast::Kind::ArrayBindingPattern: {
+      // This elementType will be used if the specific property corresponding to this index is not
+      // present (aka the tuple element property). This call also checks that the parentType is in
+      // fact an iterable or array (depending on target language).
+      Type* elementType = checkIteratedTypeOrElementType(
+          IterationUse::Destructuring |
+              (hasDotDotDotToken(declaration) ? IterationUse::None : IterationUse::PossiblyOutOfBounds),
+          parentType, undefinedType_, pattern);
+      auto elements = pattern->elements();
+      int32_t index = static_cast<int32_t>(std::ranges::find(elements, declaration) - elements.begin());
+      if (hasDotDotDotToken(declaration)) {
+        // If the parent is a tuple type, the rest element has a tuple type of the
+        // remaining tuple element types. Otherwise, the rest element has an array type with same
+        // element type as the parent type.
+        Type* baseConstraint = mapType(parentType, [this](Type* m) -> Type* {
+          if (core::hasFlag(m->flags, TypeFlags::InstantiableNonPrimitive)) {
+            return getBaseConstraintOrType(m);
+          }
+          return m;
+        });
+        if (everyType(baseConstraint, [](Type* m) { return isTupleType(m); })) {
+          t = mapType(baseConstraint, [&](Type* m) { return sliceTupleType(m, index, 0); });
+        } else {
+          t = createArrayType(elementType);
+        }
+      } else if (isArrayLikeType(parentType)) {
+        Type* indexType = getNumberLiteralType(jsnum::Number(index));
+        Type* declaredType =
+            getIndexedAccessTypeOrUndefined(parentType, indexType, accessFlags, declaration->name(), nullptr);
+        t = getFlowTypeOfDestructuring(declaration, declaredType != nullptr ? declaredType : errorType_);
+      } else {
+        t = elementType;
+      }
+      break;
+    }
+    default:
+      core::fatal("Unhandled case in getBindingElementTypeFromParentType");
+  }
+  if (declaration->initializer() == nullptr) {
+    return t;
+  }
+  if (ast::walkUpBindingElementsAndPatterns(declaration)->type() != nullptr) {
+    // In strict null checking mode, if a default value of a non-undefined type is specified, remove
+    // undefined from the final type.
+    if (strictNullChecks_ &&
+        !hasTypeFacts(checkDeclarationInitializer(declaration, CheckMode::Normal, nullptr), TypeFacts::IsUndefined)) {
+      return getNonUndefinedType(t);
+    }
+    return t;
+  }
+  std::array<Type*, 2> parts = {getNonUndefinedType(t),
+                                checkDeclarationInitializer(declaration, CheckMode::Normal, nullptr)};
+  return widenTypeInferredFromInitializer(declaration,
+                                          getUnionTypeEx(parts, UnionReduction::Subtype, nullptr, nullptr));
+}
+
+Type* Checker::getRestType(Type* source, std::span<ast::Node* const> properties, ast::Symbol* symbol) {
+  source = filterType(source, [](Type* t) { return !core::hasFlag(t->flags, TypeFlags::Nullable); });
+  if (core::hasFlag(source->flags, TypeFlags::Never)) {
+    return emptyObjectType_;
+  }
+  if (core::hasFlag(source->flags, TypeFlags::Union)) {
+    std::vector<ast::Node*> props(properties.begin(), properties.end());
+    return mapType(source, [&](Type* t) { return getRestType(t, props, symbol); });
+  }
+  std::vector<Type*> propertyNameTypes;
+  propertyNameTypes.reserve(properties.size());
+  for (ast::Node* property : properties) {
+    propertyNameTypes.push_back(getLiteralTypeFromPropertyName(property));
+  }
+  Type* omitKeyType = getUnionType(propertyNameTypes);
+  std::vector<ast::Symbol*> spreadableProperties;
+  std::vector<Type*> unspreadableToRestKeys;
+  for (ast::Symbol* prop : getPropertiesOfType(source)) {
+    Type* literalTypeFromProperty =
+        getLiteralTypeFromProperty(prop, TypeFlags::StringOrNumberLiteralOrUnique, false /*includeNonPublic*/);
+    if (!isTypeAssignableTo(literalTypeFromProperty, omitKeyType) &&
+        !core::hasFlag(getDeclarationModifierFlagsFromSymbol(prop),
+                       ast::ModifierFlags::Private | ast::ModifierFlags::Protected) &&
+        isSpreadableProperty(prop)) {
+      spreadableProperties.push_back(prop);
+    } else {
+      unspreadableToRestKeys.push_back(literalTypeFromProperty);
+    }
+  }
+  if (isGenericObjectType(source) || isGenericIndexType(omitKeyType)) {
+    if (!unspreadableToRestKeys.empty()) {
+      // If the type we're spreading from has properties that cannot
+      // be spread into the rest type (e.g. getters, methods), ensure
+      // they are explicitly omitted, as they would in the non-generic case.
+      std::vector<Type*> keys;
+      keys.reserve(unspreadableToRestKeys.size() + 1);
+      keys.push_back(omitKeyType);
+      keys.insert(keys.end(), unspreadableToRestKeys.begin(), unspreadableToRestKeys.end());
+      omitKeyType = getUnionType(keys);
+    }
+    if (core::hasFlag(omitKeyType->flags, TypeFlags::Never)) {
+      return source;
+    }
+    ast::Symbol* omitTypeAlias = getGlobalOmitSymbol();
+    if (omitTypeAlias == nullptr) {
+      return errorType_;
+    }
+    std::array<Type*, 2> typeArguments = {source, omitKeyType};
+    return getTypeAliasInstantiation(omitTypeAlias, typeArguments, nullptr);
+  }
+  ast::SymbolTable* members = ast::newSymbolTable(arena_);
+  for (ast::Symbol* prop : spreadableProperties) {
+    members->set(arena_, prop->name(), getSpreadSymbol(prop, false /*readonly*/));
+  }
+  Type* result = newAnonymousType(symbol, members, {}, {}, getIndexInfosOfType(source));
+  result->objectFlags |= ObjectFlags::ObjectRestType;
+  return result;
+}
+
+// Determine the control flow type associated with a destructuring declaration or assignment. The following
+// forms of destructuring are possible:
+//
+//	let { x } = obj;  // BindingElement
+//	let [ x ] = obj;  // BindingElement
+//	{ x } = obj;      // ShorthandPropertyAssignment
+//	{ x: v } = obj;   // PropertyAssignment
+//	[ x ] = obj;      // Expression
+//
+// We construct a synthetic element access expression corresponding to 'obj.x' such that the control
+// flow analyzer doesn't have to handle all the different syntactic forms.
+Type* Checker::getFlowTypeOfDestructuring(ast::Node* node, Type* declaredType) {
+  if (ast::Node* reference = getSyntheticElementAccess(node); reference != nullptr) {
+    return getFlowTypeOfReference(reference, declaredType);
+  }
+  return declaredType;
+}
+
+ast::Node* Checker::getSyntheticElementAccess(ast::Node* node) {
+  ast::Node* parentAccess = getParentElementAccess(node);
+  if (parentAccess != nullptr && getFlowNodeOfNode(parentAccess) != nullptr) {
+    if (std::optional<std::string> propName = getDestructuringPropertyName(node); propName.has_value()) {
+      ast::Node* literal = factory_->newStringLiteral(arena_.copyString(*propName), ast::TokenFlags::None);
+      literal->loc = node->loc;
+      ast::Node* lhsExpr = parentAccess;
+      if (!ast::isLeftHandSideExpression(parentAccess)) {
+        lhsExpr = factory_->newParenthesizedExpression(parentAccess);
+        lhsExpr->loc = node->loc;
+      }
+      ast::Node* result = factory_->newElementAccessExpression(lhsExpr, nullptr, literal, ast::NodeFlags::None);
+      result->loc = node->loc;
+      literal->parent = result;
+      result->parent = node;
+      if (lhsExpr != parentAccess) {
+        lhsExpr->parent = result;
+      }
+      result->flowNodeData()->flowNode = getFlowNodeOfNode(parentAccess);
+      return result;
+    }
+  }
+  return nullptr;
+}
+
+ast::Node* Checker::getParentElementAccess(ast::Node* node) {
+  ast::Node* ancestor = node->parent->parent;
+  switch (ancestor->kind) {
+    case ast::Kind::BindingElement:
+    case ast::Kind::PropertyAssignment:
+      return getSyntheticElementAccess(ancestor);
+    case ast::Kind::ArrayLiteralExpression:
+      return getSyntheticElementAccess(node->parent);
+    case ast::Kind::VariableDeclaration:
+      return ancestor->initializer();
+    case ast::Kind::BinaryExpression:
+      return ancestor->asBinaryExpression()->right;
+    default:
+      return nullptr;
+  }
+}
+
+// Return the type implied by a binding pattern. This is the type implied purely by the binding pattern itself
+// and without regard to its context (i.e. without regard any type annotation or initializer associated with the
+// declaration in which the binding pattern is contained). For example, the implied type of [x, y] is [any, any]
+// and the implied type of { x, y: z = 1 } is { x: any; y: number; }. The type implied by a binding pattern is
+// used as the contextual type of an initializer associated with the binding pattern. Also, for a destructuring
+// parameter with no type annotation or initializer, the type implied by the binding pattern becomes the type of
+// the parameter.
+Type* Checker::getTypeFromBindingPattern(ast::Node* pattern, bool includePatternInType, bool reportErrors) {
+  if (includePatternInType) {
+    contextualBindingPatterns_.push_back(pattern);
+  }
+  Type* result = ast::isObjectBindingPattern(pattern)
+                     ? getTypeFromObjectBindingPattern(pattern, includePatternInType, reportErrors)
+                     : getTypeFromArrayBindingPattern(pattern, includePatternInType, reportErrors);
+  if (includePatternInType) {
+    contextualBindingPatterns_.pop_back();
+  }
+  return result;
+}
+
+// Return the type implied by an object binding pattern
+Type* Checker::getTypeFromObjectBindingPattern(ast::Node* pattern, bool includePatternInType, bool reportErrors) {
+  ast::SymbolTable* members = ast::newSymbolTable(arena_);
+  IndexInfo* stringIndexInfo = nullptr;
+  ObjectFlags objectFlags = ObjectFlags::ObjectLiteral | ObjectFlags::ContainsObjectOrArrayLiteral;
+  for (ast::Node* e : pattern->elements()) {
+    ast::Node* name = e->propertyNameOrName();
+    if (hasDotDotDotToken(e)) {
+      stringIndexInfo = newIndexInfo(stringType_, anyType_, false /*isReadonly*/, nullptr, {});
+      continue;
+    }
+    Type* exprType = getLiteralTypeFromPropertyName(name);
+    if (!isTypeUsableAsPropertyName(exprType)) {
+      // do not include computed properties in the implied type
+      objectFlags |= ObjectFlags::ObjectLiteralPatternWithComputedProperties;
+      continue;
+    }
+    std::string text = getPropertyNameFromType(exprType);
+    ast::SymbolFlags flags = ast::SymbolFlags::Property |
+                             (e->initializer() != nullptr ? ast::SymbolFlags::Optional : ast::SymbolFlags::None);
+    ast::Symbol* symbol = newSymbol(flags, text);
+    valueSymbolLinks_.get(symbol)->resolvedType = getTypeFromBindingElement(e, includePatternInType, reportErrors);
+    members->set(arena_, symbol->name(), symbol);
+  }
+  std::vector<IndexInfo*> indexInfos;
+  if (stringIndexInfo != nullptr) {
+    indexInfos.push_back(stringIndexInfo);
+  }
+  Type* result = newAnonymousType(nullptr, members, {}, {}, arena_.copyArray<IndexInfo*>(indexInfos));
+  result->objectFlags |= objectFlags;
+  if (includePatternInType) {
+    patternForType_[result] = pattern;
+    result->objectFlags |= ObjectFlags::ContainsObjectOrArrayLiteral;
+  }
+  return result;
+}
+
+// Return the type implied by an array binding pattern
+Type* Checker::getTypeFromArrayBindingPattern(ast::Node* pattern, bool includePatternInType, bool reportErrors) {
+  auto elements = pattern->elements();
+  ast::Node* lastElement = elements.empty() ? nullptr : elements.back();
+  ast::Node* restElement =
+      lastElement != nullptr && ast::isBindingElement(lastElement) && hasDotDotDotToken(lastElement) ? lastElement
+                                                                                                     : nullptr;
+  if (elements.empty() || (elements.size() == 1 && restElement != nullptr)) {
+    if (languageVersion_ >= core::ScriptTarget::ES2015) {
+      return createIterableType(anyType_);
+    }
+    return anyArrayType_;
+  }
+  int32_t minLength = 0;
+  for (int32_t i = static_cast<int32_t>(elements.size()) - 1; i >= 0; --i) {
+    ast::Node* e = elements[i];
+    if (!(e == restElement || e->name() == nullptr || hasDefaultValue(e))) {
+      minLength = i + 1;
+      break;
+    }
+  }
+  std::vector<Type*> elementTypes(elements.size());
+  std::vector<TupleElementInfo> elementInfos(elements.size());
+  for (size_t i = 0; i < elements.size(); ++i) {
+    ast::Node* e = elements[i];
+    Type* t = e->name() == nullptr ? anyType_ : getTypeFromBindingElement(e, includePatternInType, reportErrors);
+    ElementFlags flags = ElementFlags::Required;
+    if (e == restElement) {
+      flags = ElementFlags::Rest;
+    } else if (static_cast<int32_t>(i) >= minLength) {
+      flags = ElementFlags::Optional;
+    }
+    elementTypes[i] = t;
+    elementInfos[i] = TupleElementInfo{flags, nullptr};
+  }
+  Type* result = createTupleTypeEx(elementTypes, elementInfos, false);
+  if (includePatternInType) {
+    result = cloneTypeReference(result);
+    patternForType_[result] = pattern;
+    result->objectFlags |= ObjectFlags::ContainsObjectOrArrayLiteral;
+  }
+  return result;
+}
+
+// Return the type implied by a binding pattern element. This is the type of the initializer of the element if
+// one is present. Otherwise, if the element is itself a binding pattern, it is the type implied by the binding
+// pattern. Otherwise, it is the type any.
+Type* Checker::getTypeFromBindingElement(ast::Node* element, bool includePatternInType, bool reportErrors) {
+  if (element->initializer() != nullptr) {
+    // The type implied by a binding pattern is independent of context, so we check the initializer with no
+    // contextual type or, if the element itself is a binding pattern, with the type implied by that binding
+    // pattern.
+    Type* contextualType = unknownType_;
+    if (ast::isBindingPattern(element->name())) {
+      contextualType =
+          getTypeFromBindingPattern(element->name(), true /*includePatternInType*/, false /*reportErrors*/);
+    }
+    return addOptionality(getWidenedLiteralTypeForInitializer(
+        element, checkDeclarationInitializer(element, CheckMode::Normal, contextualType)));
+  }
+  if (ast::isBindingPattern(element->name())) {
+    return getTypeFromBindingPattern(element->name(), includePatternInType, reportErrors);
+  }
+  if (reportErrors && !declarationBelongsToPrivateAmbientMember(element)) {
+    reportImplicitAny(element, anyType_, WideningKind::Normal);
+  }
+  // When we're including the pattern in the type (an indication we're obtaining a contextual type), we
+  // use a non-inferrable any type. Inference will never directly infer this type, but it is possible
+  // to infer a type that contains it, e.g. for a binding pattern like [foo] or { foo }. In such cases,
+  // widening of the binding pattern type substitutes a regular any for the non-inferrable any.
+  if (includePatternInType) {
+    return nonInferrableAnyType_;
+  }
+  return anyType_;
+}
+
 Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool includeOptionality, CheckMode checkMode) {
   if (ast::isVariableDeclaration(declaration)) {
     ast::Node* grandParent = declaration->parent->parent;
     if (grandParent->kind == ast::Kind::ForInStatement) {
-      recordNotPorted("getTypeForForInOrOfVariable:forIn");
-      return errorType_;
+      Type* indexType =
+          getIndexType(getNonNullableTypeIfNeeded(checkExpressionEx(grandParent->expression(), checkMode)));
+      if (core::hasFlag(indexType->flags, TypeFlags::TypeParameter | TypeFlags::Index)) {
+        return getExtractStringType(indexType);
+      }
+      return stringType_;
     }
     if (grandParent->kind == ast::Kind::ForOfStatement) {
       // checkRightHandSideOfForOf will return undefined if the for-of expression type was
@@ -3196,8 +3575,7 @@ Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool in
       return checkRightHandSideOfForOf(grandParent);
     }
   } else if (ast::isBindingElement(declaration)) {
-    recordNotPorted("getTypeForBindingElement");
-    return errorType_;
+    return getTypeForBindingElement(declaration);
   }
 
   bool isProperty = (ast::isPropertyDeclaration(declaration) && !ast::hasAccessorModifier(declaration)) ||
@@ -3279,21 +3657,107 @@ Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool in
     return trueType_;
   }
 
+  // If the declaration specifies a binding pattern and is not a parameter of a contextually
+  // typed function, use the type implied by the binding pattern
   if (ast::isBindingPattern(declaration->name())) {
-    recordNotPorted("getTypeFromBindingPattern");
-    return errorType_;
+    return getTypeFromBindingPattern(declaration->name(), false /*includePatternInType*/, true /*reportErrors*/);
   }
-
+  // No type specified and nothing can be inferred
   return nullptr;
 }
 
-Type* Checker::checkDeclarationInitializer(ast::Node* declaration, CheckMode checkMode) {
+Type* Checker::checkDeclarationInitializer(ast::Node* declaration, CheckMode checkMode, Type* contextualType) {
   ast::Node* initializer = declaration->initializer();
   Type* t = getQuickTypeOfExpression(initializer);
   if (t == nullptr) {
-    t = checkExpressionCachedEx(initializer, checkMode);
+    if (contextualType != nullptr) {
+      t = checkExpressionWithContextualType(initializer, contextualType, nullptr /*inferenceContext*/, checkMode);
+    } else {
+      t = checkExpressionCachedEx(initializer, checkMode);
+    }
+  }
+  if (ast::isParameterDeclaration(ast::getRootDeclaration(declaration))) {
+    ast::Node* name = declaration->name();
+    switch (name->kind) {
+      case ast::Kind::ObjectBindingPattern:
+        if (isObjectLiteralType(t)) {
+          return padObjectLiteralType(t, name);
+        }
+        break;
+      case ast::Kind::ArrayBindingPattern:
+        if (isTupleType(t)) {
+          return padTupleType(t, name);
+        }
+        break;
+      default:
+        break;
+    }
   }
   return t;
+}
+
+Type* Checker::padObjectLiteralType(Type* t, ast::Node* pattern) {
+  std::vector<ast::Node*> missingElements;
+  for (ast::Node* e : pattern->elements()) {
+    if (e->initializer() != nullptr) {
+      std::string name = getPropertyNameFromBindingElement(e);
+      if (name != ast::internalSymbolNameMissing && getPropertyOfType(t, name) == nullptr) {
+        missingElements.push_back(e);
+      }
+    }
+  }
+  if (missingElements.empty()) {
+    return t;
+  }
+  ast::SymbolTable* members = ast::newSymbolTable(arena_);
+  for (ast::Symbol* prop : getPropertiesOfObjectType(t)) {
+    members->set(arena_, prop->name(), prop);
+  }
+  for (ast::Node* e : missingElements) {
+    ast::Symbol* symbol =
+        newSymbol(ast::SymbolFlags::Property | ast::SymbolFlags::Optional, getPropertyNameFromBindingElement(e));
+    valueSymbolLinks_.get(symbol)->resolvedType =
+        getTypeFromBindingElement(e, false /*includePatternInType*/, false /*reportErrors*/);
+    members->set(arena_, symbol->name(), symbol);
+  }
+  Type* result = newAnonymousType(t->symbol, members, {}, {}, getIndexInfosOfType(t));
+  result->objectFlags = t->objectFlags;
+  return result;
+}
+
+std::string Checker::getPropertyNameFromBindingElement(ast::Node* e) {
+  Type* exprType = getLiteralTypeFromPropertyName(e->propertyNameOrName());
+  if (isTypeUsableAsPropertyName(exprType)) {
+    return getPropertyNameFromType(exprType);
+  }
+  return std::string(ast::internalSymbolNameMissing);
+}
+
+Type* Checker::padTupleType(Type* t, ast::Node* pattern) {
+  auto patternElements = pattern->elements();
+  if (core::hasFlag(t->targetTupleType()->combinedFlags, ElementFlags::Variable) ||
+      static_cast<size_t>(getTypeReferenceArity(t)) >= patternElements.size()) {
+    return t;
+  }
+  auto existingTypes = getElementTypes(t);
+  std::vector<Type*> elementTypes(existingTypes.begin(), existingTypes.end());
+  auto existingInfos = t->targetTupleType()->elementInfos;
+  std::vector<TupleElementInfo> elementInfos(existingInfos.begin(), existingInfos.end());
+  for (size_t i = static_cast<size_t>(getTypeReferenceArity(t)); i < patternElements.size(); ++i) {
+    ast::Node* e = patternElements[i];
+    if (i < patternElements.size() - 1 || !(ast::isBindingElement(e) && hasDotDotDotToken(e))) {
+      Type* elementType = anyType_;
+      if (!ast::isOmittedExpression(e) && hasDefaultValue(e)) {
+        elementType = getTypeFromBindingElement(e, false /*includePatternInType*/, false /*reportErrors*/);
+      }
+      elementTypes.push_back(elementType);
+      elementInfos.push_back(TupleElementInfo{ElementFlags::Optional, nullptr});
+      if (!ast::isOmittedExpression(e) && !hasDefaultValue(e)) {
+        reportImplicitAny(e, anyType_, WideningKind::Normal);
+      }
+    }
+  }
+  return createTupleTypeEx(elementTypes, elementInfos, t->targetTupleType()->readonly);
 }
 
 Type* Checker::widenTypeInferredFromInitializer(ast::Node* declaration, Type* t) {
@@ -3550,6 +4014,12 @@ Type* Checker::createTypeFromGenericGlobalType(Type* genericGlobalType, std::spa
   return emptyObjectType_;
 }
 
+Type* Checker::createIterableType(Type* iteratedType) {
+  std::array<Type*, 3> typeArguments = {iteratedType, voidType_, undefinedType_};
+  return createTypeFromGenericGlobalType(getGlobalTypeCached("Iterable", 3 /*arity*/, true /*reportErrors*/),
+                                         typeArguments);
+}
+
 Type* Checker::getGlobalStrictFunctionType(std::string_view name) {
   if (strictBindCallApply_) {
     return getGlobalType(name, 0, true);
@@ -3743,6 +4213,30 @@ bool Checker::isGenericType(Type* t) { return getGenericObjectFlags(t) != Object
 
 bool Checker::isGenericObjectType(Type* t) {
   return core::hasFlag(getGenericObjectFlags(t), ObjectFlags::IsGenericObjectType);
+}
+
+bool Checker::isGenericReducibleType(Type* t) {
+  return (core::hasFlag(t->flags, TypeFlags::Union) &&
+          core::hasFlag(t->objectFlags, ObjectFlags::ContainsIntersections) &&
+          std::ranges::any_of(t->types(), [this](Type* m) { return isGenericReducibleType(m); })) ||
+         (core::hasFlag(t->flags, TypeFlags::Intersection) && isReducibleIntersection(t));
+}
+
+bool Checker::isReducibleIntersection(Type* t) {
+  IntersectionType* d = t->asIntersectionType();
+  if (d->uniqueLiteralFilledInstantiation == nullptr) {
+    Type* instantiated = instantiateType(t, uniqueLiteralMapper_);
+    d = t->asIntersectionType();
+    d->uniqueLiteralFilledInstantiation = instantiated;
+  }
+  return getReducedType(d->uniqueLiteralFilledInstantiation) != d->uniqueLiteralFilledInstantiation;
+}
+
+Type* Checker::getUniqueLiteralTypeForTypeParameter(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+    return uniqueLiteralType_;
+  }
+  return t;
 }
 
 bool Checker::isGenericIndexType(Type* t) {
@@ -7132,6 +7626,130 @@ Type* Checker::getLiteralTypeFromPropertyName(ast::Node* name) {
     return getRegularTypeOfLiteralType(checkExpression(name));
   }
   return neverType_;
+}
+
+bool Checker::isKeyTypeIncluded(Type* keyType, TypeFlags include) {
+  return core::hasFlag(keyType->flags, include) ||
+         (core::hasFlag(keyType->flags, TypeFlags::Intersection) &&
+          std::ranges::any_of(keyType->types(), [&](Type* t) { return isKeyTypeIncluded(t, include); }));
+}
+
+Type* Checker::getSubstitutionIntersection(Type* t) {
+  if (isNoInferType(t)) {
+    return t->asSubstitutionType()->baseType;
+  }
+  std::array<Type*, 2> parts = {t->asSubstitutionType()->constraint, t->asSubstitutionType()->baseType};
+  return getIntersectionType(parts);
+}
+
+bool Checker::shouldDeferIndexType(Type* t, IndexFlags indexFlags) {
+  if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive) || isGenericTupleType(t)) {
+    return true;
+  }
+  if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
+    recordNotPorted("shouldDeferIndexType:mapped");
+    return false;
+  }
+  return (core::hasFlag(t->flags, TypeFlags::Union) && !core::hasFlag(indexFlags, IndexFlags::NoReducibleCheck) &&
+          isGenericReducibleType(t)) ||
+         (core::hasFlag(t->flags, TypeFlags::Intersection) && maybeTypeOfKind(t, TypeFlags::Instantiable) &&
+          std::ranges::any_of(t->types(), [this](Type* m) { return isEmptyAnonymousObjectType(m); }));
+}
+
+Type* Checker::getIndexTypeForGenericType(Type* t, IndexFlags indexFlags) {
+  CachedTypeKey key{
+      core::hasFlag(indexFlags, IndexFlags::StringsOnly) ? CachedTypeKind::StringIndexType : CachedTypeKind::IndexType,
+      t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end()) {
+    return it->second;
+  }
+  Type* indexType = newIndexType(t, indexFlags & IndexFlags::StringsOnly);
+  cachedTypes_[key] = indexType;
+  return indexType;
+}
+
+Type* Checker::getIndexType(Type* t) { return getIndexTypeEx(t, IndexFlags::None); }
+
+Type* Checker::getIndexTypeEx(Type* t, IndexFlags indexFlags) {
+  t = getReducedType(t);
+  if (isNoInferType(t)) {
+    recordNotPorted("getIndexType:noInfer");
+    return errorType_;
+  }
+  if (shouldDeferIndexType(t, indexFlags)) {
+    return getIndexTypeForGenericType(t, indexFlags);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    std::vector<Type*> types;
+    for (Type* m : t->types()) {
+      types.push_back(getIndexTypeEx(m, indexFlags));
+    }
+    return getIntersectionType(types);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    std::vector<Type*> types;
+    for (Type* m : t->types()) {
+      types.push_back(getIndexTypeEx(m, indexFlags));
+    }
+    return getUnionType(types);
+  }
+  if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
+    recordNotPorted("getIndexTypeForMappedType");
+    return errorType_;
+  }
+  if (t == wildcardType_) {
+    return wildcardType_;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Unknown)) {
+    return neverType_;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Any | TypeFlags::Never)) {
+    return stringNumberSymbolType_;
+  }
+  TypeFlags include =
+      (core::hasFlag(indexFlags, IndexFlags::NoIndexSignatures) ? TypeFlags::StringLiteral : TypeFlags::StringLike) |
+      (core::hasFlag(indexFlags, IndexFlags::StringsOnly) ? TypeFlags::None
+                                                          : TypeFlags::NumberLike | TypeFlags::ESSymbolLike);
+  return getLiteralTypeFromProperties(t, include, indexFlags == IndexFlags::None);
+}
+
+Type* Checker::getExtractStringType(Type* t) {
+  if (ast::Symbol* extractTypeAlias = getGlobalExtractSymbol(); extractTypeAlias != nullptr) {
+    std::array<Type*, 2> typeArguments = {t, stringType_};
+    return getTypeAliasInstantiation(extractTypeAlias, typeArguments, nullptr);
+  }
+  return stringType_;
+}
+
+Type* Checker::getLiteralTypeFromProperties(Type* t, TypeFlags include, bool includeOrigin) {
+  PropertiesTypesKey key{t->id, include, includeOrigin};
+  if (auto it = propertiesTypes_.find(key); it != propertiesTypes_.end()) {
+    return it->second;
+  }
+  Type* origin = nullptr;
+  if ((includeOrigin && core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) ||
+      t->alias != nullptr) {
+    origin = newIndexType(t, IndexFlags::None);
+  }
+  auto props = getLayoutPropertiesOfType(t);
+  auto indexInfos = getIndexInfosOfType(t);
+  std::vector<Type*> types;
+  types.reserve(props.size() + indexInfos.size());
+  for (ast::Symbol* prop : props) {
+    types.push_back(getLiteralTypeFromProperty(prop, include, false));
+  }
+  for (IndexInfo* info : indexInfos) {
+    if (info != enumNumberIndexInfo_ && isKeyTypeIncluded(info->keyType, include)) {
+      if (info->keyType == stringType_ && core::hasFlag(include, TypeFlags::Number)) {
+        types.push_back(stringOrNumberType_);
+      } else {
+        types.push_back(info->keyType);
+      }
+    }
+  }
+  Type* result = getUnionTypeEx(types, UnionReduction::Literal, nullptr, origin);
+  propertiesTypes_[key] = result;
+  return result;
 }
 
 Type* Checker::getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, bool includeNonPublic) {
