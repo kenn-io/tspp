@@ -2734,5 +2734,21 @@ TEST(Checker, DeclarationEmitPaintsAssertionTypesOfMemberInitializers) {
                 "/.src/a.ts:4025:Exported variable 'internal' has or is using private name 'hidden'."}));
 }
 
+TEST(Checker, DeclarationEmitPaintsAssertionTypesOfUnchangedInstantiatedMembers) {
+  // Instantiating make leaves p's type unchanged, so tsgo still copies `typeof internal` from its initializer.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "{ var hidden = [1]; }\n"
+                               "let internal: typeof hidden = [1];\n"
+                               "function make<T>(q: T) { return { p: [] as typeof internal, q }; }\n"
+                               "export let value = make(0);\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:4025:Exported variable 'internal' has or is using private name 'hidden'."}));
+}
+
 }  // namespace
 }  // namespace tspp::checker

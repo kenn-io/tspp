@@ -894,12 +894,15 @@ bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclarat
                 : !typeSyntaxSerializesSilently(typeNode, enclosingDeclaration)) {
           return false;
         }
-      } else if ((ast::isPropertyAssignment(d) || ast::isPropertyDeclaration(d)) && d->initializer() != nullptr &&
-                 !core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated | ast::CheckFlags::Mapped)) {
-        // The builder may copy type syntax from an unannotated member's initializer, as for a variable. tsgo
-        // copies an instantiated member's initializer syntax only when its type still matches; tspp leaves those
-        // to the type walk below.
-        if (!expressionSyntaxSerializesSilently(d->initializer(), enclosingDeclaration)) {
+      } else if ((ast::isPropertyAssignment(d) || ast::isPropertyDeclaration(d)) && d->initializer() != nullptr) {
+        // The builder may copy type syntax from an unannotated member's initializer, as for a variable. It copies
+        // an instantiated member's initializer only while the instantiation leaves the member's type unchanged.
+        bool copied = !core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated | ast::CheckFlags::Mapped);
+        if (!copied) {
+          ast::Symbol* declared = getSymbolOfDeclaration(d);
+          copied = declared != nullptr && getTypeOfSymbol(declared) == getTypeOfSymbol(prop);
+        }
+        if (copied && !expressionSyntaxSerializesSilently(d->initializer(), enclosingDeclaration)) {
           return false;
         }
       }
