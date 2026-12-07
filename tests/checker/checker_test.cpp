@@ -2445,5 +2445,52 @@ TEST(Checker, ReportsDeclarationEmitPrivateNameErrors) {
       }));
 }
 
+TEST(Checker, FilteringAUnionKeepsItsOrigin) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type O = { a: number, b: number };\n"
+                               "type K = keyof O | \"c\";\n"
+                               "function ff(k: K) {\n"
+                               "    switch (k) {\n"
+                               "        case \"c\":\n"
+                               "            k = \"a\";\n"
+                               "    }\n"
+                               "    k === \"c\";\n"
+                               "    if (k !== \"c\") { const x: number = k; }\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2367:This comparison appears to be unintentional because the types 'keyof O' and '\"c\"' "
+                "have no overlap.",
+                "/.src/a.ts:2367:This comparison appears to be unintentional because the types 'keyof O' and '\"c\"' "
+                "have no overlap.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, EscapesTemplateLiteralTypeTexts) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type T = `${string}:\\t${number}\\r\\n`;\n"
+                               "declare const t: T;\n"
+                               "t.foo;\n"
+                               "type U = `a$\\{b}\\`${number}\\n`;\n"
+                               "declare const u: U;\n"
+                               "u.bar;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2339:Property 'foo' does not exist on type '`${string}:\\t${number}\\r\\n`'.",
+                "/.src/a.ts:2339:Property 'bar' does not exist on type '`a\\${b}\\`${number}\n"
+                "`'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

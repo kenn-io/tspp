@@ -209,21 +209,41 @@ namespace {
 
 constexpr size_t kMaxSerializationWalk = 400;
 
-bool containsUncheckedTypeSyntax(ast::Node* node) {
-  bool found = false;
+}  // namespace
+
+// Type syntax the builder may copy into the declaration: a typeof query is accepted when its name is visible as
+// the builder checks it, and import types, conditional and mapped types, type predicates and this types are not.
+bool Checker::typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration) {
+  bool silent = true;
   std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
-    if (n->kind == ast::Kind::TypeQuery || n->kind == ast::Kind::ImportType || n->kind == ast::Kind::ConditionalType ||
-        n->kind == ast::Kind::MappedType || n->kind == ast::Kind::TypePredicate || n->kind == ast::Kind::ThisType) {
-      found = true;
-      return true;
+    switch (n->kind) {
+      case ast::Kind::TypeQuery: {
+        printer::SymbolAccessibilityResult result =
+            isEntityNameVisible(n->asTypeQueryNode()->exprName, enclosingDeclaration, true);
+        bool importsOnly = std::ranges::all_of(result.aliasesToMakeVisible, [](ast::Node* a) {
+          return a->kind == ast::Kind::ImportDeclaration || a->kind == ast::Kind::JSImportDeclaration;
+        });
+        if (result.accessibility == printer::SymbolAccessibility::NotResolved ||
+            (result.accessibility == printer::SymbolAccessibility::Accessible && importsOnly)) {
+          return n->forEachChild(visit);
+        }
+        silent = false;
+        return true;
+      }
+      case ast::Kind::ImportType:
+      case ast::Kind::ConditionalType:
+      case ast::Kind::MappedType:
+      case ast::Kind::TypePredicate:
+      case ast::Kind::ThisType:
+        silent = false;
+        return true;
+      default:
+        return n->forEachChild(visit);
     }
-    return n->forEachChild(visit);
   };
   visit(node);
-  return found;
+  return silent;
 }
-
-}  // namespace
 
 bool Checker::symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning) {
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeParameter)) {
@@ -259,7 +279,26 @@ bool Checker::symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* en
       return ast::isModuleWithStringLiteralName(d) ||
              (d->kind == ast::Kind::SourceFile && ast::isExternalOrCommonJSModule(d->asSourceFile()));
     });
-    if (!isModule && symbolNameableWithoutImportType(container, enclosingDeclaration, leftMeaning, depth + 1)) {
+    if (isModule) {
+      // The builder writes an import type. Its specifier is portable for a module of this program outside
+      // node_modules, and for an ambient module, whose name is the specifier.
+      bool portable = std::ranges::all_of(container->declarations(), [this](ast::Node* d) {
+        if (ast::isModuleWithStringLiteralName(d)) {
+          return true;
+        }
+        if (!ast::isSourceFile(d)) {
+          return false;
+        }
+        auto* file = d->asSourceFile();
+        return !program_.isSourceFileFromExternalLibrary(file) &&
+               file->parseOptions.fileName.asString().find("/node_modules/") == std::string::npos;
+      });
+      if (portable) {
+        return true;
+      }
+      continue;
+    }
+    if (symbolNameableWithoutImportType(container, enclosingDeclaration, leftMeaning, depth + 1)) {
       return true;
     }
   }
@@ -384,25 +423,59 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
   ast::Symbol* symbol = t->symbol;
   if (symbol != nullptr) {
     if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class)) {
-      // The static side of a class prints as `typeof C`; a class expression is written out and reports on its
-      // private members.
-      if (symbol->valueDeclaration() == nullptr || ast::isClassExpression(symbol->valueDeclaration())) {
+      // The static side of a class prints as `typeof C` when the class is accessible; otherwise, and for a class
+      // expression, the class is written out and may report on its private members.
+      if (symbol->valueDeclaration() == nullptr || ast::isClassExpression(symbol->valueDeclaration()) ||
+          isSymbolAccessible(symbol, enclosingDeclaration, ast::SymbolFlags::Value, false).accessibility !=
+              printer::SymbolAccessibility::Accessible) {
         return false;
       }
+      return symbolNamesSilently(symbol, enclosingDeclaration, ast::SymbolFlags::Value);
     }
-    if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class | ast::SymbolFlags::Enum |
-                                           ast::SymbolFlags::ValueModule | ast::SymbolFlags::Function |
-                                           ast::SymbolFlags::Method) &&
-        !symbolNamesSilently(symbol, enclosingDeclaration, ast::SymbolFlags::Value)) {
-      return false;
+    if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Enum | ast::SymbolFlags::ValueModule)) {
+      return symbolNamesSilently(symbol, enclosingDeclaration, ast::SymbolFlags::Value);
+    }
+    if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Function | ast::SymbolFlags::Method)) {
+      // Go shouldWriteTypeOfFunctionSymbol: a static method or a non-local function prints as `typeof f` when f is
+      // accessible as a value, and is written out structurally otherwise.
+      bool isStaticMethodSymbol =
+          core::hasFlag(symbol->flags(), ast::SymbolFlags::Method) &&
+          std::ranges::any_of(symbol->declarations(), [](ast::Node* d) { return ast::isStatic(d); });
+      bool isNonLocalFunctionSymbol = false;
+      ast::Symbol* typeofSymbol = symbol;
+      if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Function)) {
+        if (symbol->parent() != nullptr) {
+          isNonLocalFunctionSymbol = true;
+        } else {
+          for (ast::Node* d : symbol->declarations()) {
+            ast::Node* p = d->parent;
+            if (p->kind == ast::Kind::SourceFile || p->kind == ast::Kind::ModuleBlock) {
+              isNonLocalFunctionSymbol = true;
+              break;
+            }
+            if (ast::isFunctionExpressionOrArrowFunction(d) && ast::isVariableDeclaration(p) &&
+                ast::isVariableDeclarationList(p->parent) && ast::isVariableStatement(p->parent->parent) &&
+                p->parent->parent->parent != nullptr &&
+                (p->parent->parent->parent->kind == ast::Kind::SourceFile ||
+                 p->parent->parent->parent->kind == ast::Kind::ModuleBlock)) {
+              isNonLocalFunctionSymbol = true;
+              if (symbol->valueDeclaration() != nullptr && symbol->valueDeclaration()->parent != nullptr &&
+                  symbol->valueDeclaration()->parent != enclosingDeclaration) {
+                typeofSymbol = getMergedSymbol(ast::nodeSymbol(symbol->valueDeclaration()->parent));
+              }
+              break;
+            }
+          }
+        }
+      }
+      if ((isStaticMethodSymbol || isNonLocalFunctionSymbol) && typeofSymbol != nullptr &&
+          isValueSymbolAccessible(typeofSymbol, enclosingDeclaration)) {
+        return symbolNamesSilently(typeofSymbol, enclosingDeclaration, ast::SymbolFlags::Value);
+      }
     }
     if (ast::Symbol* variable = getVariableDeclarationOfObjectLiteral(symbol, ast::SymbolFlags::Value);
         variable != nullptr && !symbolNamesSilently(variable, enclosingDeclaration, ast::SymbolFlags::Value)) {
       return false;
-    }
-    if (core::hasFlag(symbol->flags(),
-                      ast::SymbolFlags::Class | ast::SymbolFlags::Enum | ast::SymbolFlags::ValueModule)) {
-      return true;
     }
   }
   StructuredType* resolved = resolveStructuredTypeMembers(t);
@@ -414,7 +487,8 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
       if (ast::Node* name = ast::getNameOfDeclaration(d); name != nullptr && ast::isComputedPropertyName(name)) {
         return false;
       }
-      if (ast::Node* typeNode = d->type(); typeNode != nullptr && containsUncheckedTypeSyntax(typeNode)) {
+      if (ast::Node* typeNode = d->type();
+          typeNode != nullptr && !typeSyntaxSerializesSilently(typeNode, enclosingDeclaration)) {
         return false;
       }
       if (ast::hasSyntacticModifier(d, ast::ModifierFlags::Private | ast::ModifierFlags::Protected) ||
@@ -444,7 +518,7 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
 
 bool Checker::signatureSerializesSilently(Signature* sig, ast::Node* enclosingDeclaration,
                                           ankerl::unordered_dense::set<Type*>& visited) {
-  if (sig->declaration != nullptr && containsUncheckedTypeSyntax(sig->declaration)) {
+  if (sig->declaration != nullptr && !typeSyntaxSerializesSilently(sig->declaration, enclosingDeclaration)) {
     return false;
   }
   for (Type* tp : sig->typeParameters()) {
@@ -490,7 +564,7 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
     default:
       return false;
   }
-  if (initializer != nullptr && containsUncheckedTypeSyntax(initializer)) {
+  if (initializer != nullptr && !typeSyntaxSerializesSilently(initializer, enclosingDeclaration)) {
     return false;
   }
   ankerl::unordered_dense::set<Type*> visited;
@@ -500,7 +574,8 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
 bool Checker::returnTypeOfSignatureSerializesSilently(ast::Node* signatureDeclaration,
                                                       ast::Node* enclosingDeclaration) {
   // The builder may copy type syntax from the returned expressions.
-  if (ast::Node* body = signatureDeclaration->body(); body != nullptr && containsUncheckedTypeSyntax(body)) {
+  if (ast::Node* body = signatureDeclaration->body();
+      body != nullptr && !typeSyntaxSerializesSilently(body, enclosingDeclaration)) {
     return false;
   }
   Signature* signature = getSignatureFromDeclaration(signatureDeclaration);

@@ -2454,6 +2454,7 @@ class Checker {
   bool isRequiredInitializedParameter(ast::Node* parameter, ast::Node* enclosingDeclaration);
 
   // emitresolver.cpp (the type serialization checks behind EmitResolver's node builder entry points)
+  bool typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
   bool symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning);
   bool symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
                                        int depth);

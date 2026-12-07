@@ -3654,9 +3654,38 @@ Type* Checker::filterType(Type* t, const std::function<bool(Type*)>& predicate) 
     if (filtered.size() == members.size()) {
       return t;
     }
-    return getUnionTypeEx(filtered, UnionReduction::None, nullptr, nullptr);
+    Type* origin = t->asUnionType()->origin;
+    Type* newOrigin = nullptr;
+    if (origin != nullptr && core::hasFlag(origin->flags, TypeFlags::Union)) {
+      // If the origin type is a (denormalized) union type, filter its non-union constituents. If that ends
+      // up removing a smaller number of types than in the normalized constituent set (meaning some of the
+      // filtered types are within nested unions in the origin), then we can't construct a new origin type.
+      // Otherwise, if we have exactly one type left in the origin set, return that as the filtered type.
+      // Otherwise, construct a new filtered origin type.
+      std::span<Type* const> originTypes = origin->types();
+      std::vector<Type*> originFiltered;
+      for (Type* u : originTypes) {
+        if (core::hasFlag(u->flags, TypeFlags::Union) || predicate(u)) {
+          originFiltered.push_back(u);
+        }
+      }
+      if (originTypes.size() - originFiltered.size() == members.size() - filtered.size()) {
+        if (originFiltered.size() == 1) {
+          return originFiltered[0];
+        }
+        newOrigin = newUnionType(ObjectFlags::None, originFiltered);
+      }
+    }
+    // filtering could remove intersections so `ContainsIntersections` might be forwarded "incorrectly"
+    // it is purely an optimization hint so there is no harm in accidentally forwarding it
+    return getUnionTypeFromSortedList(
+        filtered, t->objectFlags & (ObjectFlags::PrimitiveUnion | ObjectFlags::ContainsIntersections), nullptr,
+        newOrigin);
   }
-  return predicate(t) ? t : neverType_;
+  if (core::hasFlag(t->flags, TypeFlags::Never) || predicate(t)) {
+    return t;
+  }
+  return neverType_;
 }
 
 Type* Checker::removeType(Type* t, Type* targetType) {
