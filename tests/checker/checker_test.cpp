@@ -198,7 +198,7 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
 
   // A file containing an unported construct records it so the conformance runner never treats it as passing.
   TestConfiguration jsCfg = {{"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
-  auto unported = compileFiles({{"/.src/v.js", "exports.x = 1;\nexports.x;\n"}}, {}, &jsCfg, nullptr,
+  auto unported = compileFiles({{"/.src/v.js", "const o = {};\no.x = 1;\no.x;\n"}}, {}, &jsCfg, nullptr,
                                tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
   EXPECT_FALSE(unported->unported.empty());
@@ -2867,6 +2867,42 @@ TEST(Checker, PrintsPropertyNamesFromTheirNameTypes) {
                 "/.src/b.ts:2739:Type '{}' is missing the following properties from type 'I': [\"a-b\"], [-1], [sym]",
                 "/.src/b.ts:2739:Type '{}' is missing the following properties from type '{ \"x-y\": number; z: "
                 "number; }': \"x-y\", z",
+            }));
+}
+
+TEST(Checker, TypesCommonJSModuleAndExportsObjects) {
+  TestConfiguration cfg = {{"strict", "true"},  {"target", "es2022"},   {"allowJs", "true"},
+                           {"checkJs", "true"}, {"module", "commonjs"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "const fs = 1;\n"
+                               "module.exports = { fs };\n"
+                               "/** @type {number} */\n"
+                               "const n = module;\n"
+                               "/** @type {string} */\n"
+                               "const e = exports;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:2322:Type '{ exports: { fs: number; }; }' is not assignable to type 'number'.",
+                "/.src/a.js:2322:Type '{ fs: number; }' is not assignable to type 'string'.",
+            }));
+}
+
+TEST(Checker, ReportsCircularModuleExportsAssignments) {
+  TestConfiguration cfg = {{"strict", "true"},  {"target", "es2022"},   {"allowJs", "true"},
+                           {"checkJs", "true"}, {"module", "commonjs"}, {"noEmit", "true"}};
+  auto result = compileFiles({{"/.src/a.js",
+                               "const self = require(\"./a\");\n"
+                               "module.exports = { x: self.x };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.js:7022:'export=' implicitly has type 'any' because it does not have a type annotation and is "
+                "referenced directly or indirectly in its own initializer.",
             }));
 }
 

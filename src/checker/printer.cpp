@@ -1982,7 +1982,10 @@ std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* 
   if (symbol == nullptr) {
     return {};
   }
-  if (isExternalModuleSymbol(symbol) || ast::isAmbientModuleSymbolName(symbol->name())) {
+  // Go createExpressionFromSymbolChain writes a module specifier only for a name written with quotes, so the
+  // CommonJS `module.exports` property, declared by its file, keeps its name.
+  if ((isExternalModuleSymbol(symbol) && (symbol->name().starts_with('"') || symbol->name().starts_with('\''))) ||
+      ast::isAmbientModuleSymbolName(symbol->name())) {
     ast::Node* fileNode = ast::getDeclarationOfKind(symbol, ast::Kind::SourceFile);
     if (fileNode == nullptr) {
       for (ast::Node* d : symbol->declarations()) {

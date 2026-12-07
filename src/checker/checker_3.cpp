@@ -3138,9 +3138,12 @@ Type* Checker::getTypeOfVariableOrParameterOrPropertyWorker(ast::Symbol* symbol)
     return reportCircularityError(symbol);
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::ModuleExports)) {
-    popTypeResolution();
-    recordNotPorted("getTypeOfModuleExports");
-    return errorType_;
+    // Go returns here without popping the type resolution it pushed.
+    if (symbol->name() == "exports") {
+      return getTypeOfSymbol(
+          resolveExternalModuleSymbol(ast::nodeSymbol(symbol->valueDeclaration()), false /*dontResolveAlias*/));
+    }
+    return newAnonymousType(symbol, symbol->members(), {}, {}, {});
   }
   bool isContextSensitiveParam = false;
   {
@@ -4387,15 +4390,6 @@ Type* Checker::getTypeOfPrototypeProperty(ast::Symbol* prototype) {
 }
 
 Type* Checker::getWidenedTypeForAssignmentDeclaration(ast::Symbol* symbol) {
-  // CommonJS exports are typed with the module they export from, which is not ported.
-  if (std::ranges::any_of(symbol->declarations(), [](ast::Node* d) {
-        ast::JSDeclarationKind kind = ast::getAssignmentDeclarationKind(d);
-        return kind == ast::JSDeclarationKind::ModuleExports || kind == ast::JSDeclarationKind::ExportsProperty ||
-               kind == ast::JSDeclarationKind::ObjectDefinePropertyExports;
-      })) {
-    recordNotPorted("getWidenedTypeForAssignmentDeclaration:commonjs");
-    return errorType_;
-  }
   // Expando members of a JavaScript object literal interact with element accesses on the literal in ways tspp does
   // not reproduce yet (each implicit any is reported once, whichever assignment is typed first).
   if (ast::Symbol* parent = symbol->parent(); parent != nullptr && parent->valueDeclaration() != nullptr &&
