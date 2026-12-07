@@ -199,6 +199,21 @@ struct CachedSignatureKey {
   friend bool operator==(CachedSignatureKey, CachedSignatureKey) = default;
 };
 
+// Go CachedSignatureKey with a type list key: a signature instantiated with given type arguments.
+struct SignatureInstantiationKey {
+  Signature* sig = nullptr;
+  CacheHashKey key;
+
+  friend bool operator==(const SignatureInstantiationKey&, const SignatureInstantiationKey&) = default;
+};
+
+struct SignatureInstantiationKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(const SignatureInstantiationKey& k) const noexcept {
+    return CacheHashKeyHash{}(k.key) ^ ankerl::unordered_dense::hash<uint64_t>{}(reinterpret_cast<uintptr_t>(k.sig));
+  }
+};
+
 struct CachedSignatureKeyHash {
   using is_avalanching = void;
   uint64_t operator()(CachedSignatureKey k) const noexcept {
@@ -496,6 +511,13 @@ class Checker {
   bool isConstructorType(Type* t);
   bool isMixinConstructorType(Type* t);
   void resolveBaseTypesOfClass(Type* t);
+  Signature* getSignatureInstantiation(Signature* sig, std::span<Type* const> typeArguments, bool isJavaScript,
+                                       std::span<Type* const> inferredTypeParameters);
+  Signature* getSignatureInstantiationWithoutFillingInTypeArguments(Signature* sig,
+                                                                    std::span<Type* const> typeArguments);
+  Signature* createSignatureInstantiation(Signature* sig, std::span<Type* const> typeArguments);
+  TypeMapper* createSignatureTypeMapper(Signature* sig, std::span<Type* const> typeArguments);
+  std::span<Type* const> getTypeParametersForMapper(Signature* sig);
   std::vector<Signature*> getInstantiatedConstructorsForTypeArguments(Type* t,
                                                                       std::span<ast::Node* const> typeArgumentNodes,
                                                                       ast::Node* location);
@@ -827,6 +849,9 @@ class Checker {
   std::vector<Signature*> reorderCandidates(std::span<Signature* const> signatures, SignatureFlags callChainFlags);
   Signature* chooseOverload(CallState& s, Relation* relation);
   bool hasCorrectTypeArgumentArity(Signature* candidate, std::span<ast::Node* const> typeArguments);
+  std::optional<std::vector<Type*>> checkTypeArguments(Signature* signature,
+                                                       std::span<ast::Node* const> typeArgumentNodes, bool reportErrors,
+                                                       const diagnostics::Message* headMessage);
   bool hasCorrectArity(ast::Node* node, std::span<ast::Node* const> args, Signature* signature,
                        bool signatureHelpTrailingComma);
   bool isSignatureApplicable(ast::Node* node, std::span<ast::Node* const> args, Signature* signature,
@@ -835,9 +860,14 @@ class Checker {
   ast::Node* getThisArgumentOfCall(ast::Node* node);
   Type* getThisArgumentType(ast::Node* node);
   ast::Node* getEffectiveCheckNode(ast::Node* argument);
-  Signature* getCandidateForOverloadFailure(ast::Node* node, std::span<Signature* const> candidates,
-                                            std::span<ast::Node* const> args, bool isForSignatureHelp,
+  Signature* getCandidateForOverloadFailure(ast::Node* node, std::span<Signature*> candidates,
+                                            std::span<ast::Node* const> args, bool hasCandidatesOutArray,
                                             CheckMode checkMode);
+  Signature* pickLongestCandidateSignature(ast::Node* node, std::span<Signature*> candidates,
+                                           std::span<ast::Node* const> args, CheckMode checkMode);
+  int32_t getLongestCandidateIndex(std::span<Signature* const> candidates, int32_t argsCount);
+  std::vector<Type*> getTypeArgumentsFromNodes(std::span<ast::Node* const> typeArgumentNodes,
+                                               std::span<Type* const> typeParameters);
   void reportCallResolutionErrors(ast::Node* node, CallState& s, std::span<Signature* const> signatures,
                                   const diagnostics::Message* headMessage);
   void addImplementationSuccessElaboration(CallState& s, Signature* failed, ast::DiagnosticPtr& diagnostic);
@@ -1520,6 +1550,8 @@ class Checker {
   Type* createMarkerType(ast::Symbol* symbol, Type* source, Type* target);
   bool isMarkerType(Type* t);
   ast::ModifierFlags getTypeParameterModifiers(Type* tp);
+  Type* getNonArrayRestType(Signature* signature);
+  Type* getEffectiveRestType(Signature* signature);
   bool hasCovariantVoidArgument(std::span<Type* const> typeArguments, std::span<VarianceFlags const> variances);
   bool isSignatureAssignableTo(Signature* source, Signature* target, bool ignoreReturnTypes);
   Ternary compareSignaturesRelated(Signature* source, Signature* target, SignatureCheckMode checkMode,
@@ -1735,6 +1767,8 @@ class Checker {
   std::vector<ResolvingObjectType> resolvingObjectTypeStack_;
   std::vector<ContextualInfo> contextualInfos_;
   std::vector<ast::Node*> callResolutionStack_;
+  ankerl::unordered_dense::map<SignatureInstantiationKey, Signature*, SignatureInstantiationKeyHash>
+      signatureInstantiations_;
   ankerl::unordered_dense::map<CachedSignatureKey, Signature*, CachedSignatureKeyHash> cachedSignatures_;
   ankerl::unordered_dense::map<ast::Symbol*, ast::Symbol*> undefinedProperties_;
   ankerl::unordered_dense::set<NonExistentPropertyKey, NonExistentPropertyKeyHash> nonExistentProperties_;

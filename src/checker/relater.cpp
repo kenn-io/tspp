@@ -1351,6 +1351,28 @@ ast::ModifierFlags Checker::getTypeParameterModifiers(Type* tp) {
   return flags & (ast::ModifierFlags::In | ast::ModifierFlags::Out | ast::ModifierFlags::Const);
 }
 
+Type* Checker::getNonArrayRestType(Signature* signature) {
+  Type* restType = getEffectiveRestType(signature);
+  if (restType != nullptr && !isArrayType(restType) && !isTypeAny(restType)) {
+    return restType;
+  }
+  return nullptr;
+}
+
+Type* Checker::getEffectiveRestType(Signature* signature) {
+  if (signatureHasRestParameter(signature)) {
+    Type* restType = getTypeOfSymbol(signature->parameters.back());
+    if (!isTupleType(restType)) {
+      if (isTypeAny(restType)) {
+        return anyArrayType_;
+      }
+      return restType;
+    }
+    recordNotPorted("getEffectiveRestType:tuple");
+  }
+  return nullptr;
+}
+
 // Return true if the given type reference has a 'void' type argument for a covariant type parameter.
 // See comment at call in recursiveTypeRelatedTo for when this case matters.
 bool Checker::hasCovariantVoidArgument(std::span<Type* const> typeArguments, std::span<VarianceFlags const> variances) {
@@ -1404,15 +1426,8 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
     recordNotPorted("instantiateSignatureInContextOf");
   }
   int32_t sourceCount = getParameterCount(source);
-  auto hasNonArrayRest = [this](Signature* sig) -> bool {
-    if (!signatureHasRestParameter(sig)) {
-      return false;
-    }
-    Type* restType = getTypeOfSymbol(sig->parameters.back());
-    return !isArrayType(restType) && !isTypeAny(restType);
-  };
-  if (hasNonArrayRest(source) || hasNonArrayRest(target)) {
-    recordNotPorted("getNonArrayRestType");
+  if (getNonArrayRestType(source) != nullptr || getNonArrayRestType(target) != nullptr) {
+    recordNotPorted("compareSignaturesRelated:nonArrayRest");
   }
   ast::Kind kind = target->declaration != nullptr ? target->declaration->kind : ast::Kind::Unknown;
   bool strictVariance = !core::hasFlag(checkMode, SignatureCheckMode::Callback) && strictFunctionTypes_ &&

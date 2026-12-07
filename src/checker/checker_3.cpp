@@ -4600,11 +4600,13 @@ ast::Node* getBaseTypeNodeOfClass(Type* t) {
 std::vector<Signature*> Checker::getInstantiatedConstructorsForTypeArguments(
     Type* t, std::span<ast::Node* const> typeArgumentNodes, ast::Node* location) {
   std::vector<Signature*> signatures = getConstructorsForTypeArguments(t, typeArgumentNodes, location);
-  for (Signature* sig : signatures) {
+  std::vector<Type*> typeArguments;
+  for (ast::Node* typeArgumentNode : typeArgumentNodes) {
+    typeArguments.push_back(getTypeFromTypeNode(typeArgumentNode));
+  }
+  for (Signature*& sig : signatures) {
     if (!sig->typeParameters().empty()) {
-      // The uninstantiated signatures would leak their type parameters into the class's base type.
-      recordNotPorted("getSignatureInstantiation");
-      return {};
+      sig = getSignatureInstantiation(sig, typeArguments, ast::isInJSFile(location), {});
     }
   }
   return signatures;
@@ -4621,6 +4623,50 @@ std::vector<Signature*> Checker::getConstructorsForTypeArguments(Type* t, std::s
     }
   }
   return result;
+}
+
+Signature* Checker::getSignatureInstantiation(Signature* sig, std::span<Type* const> typeArguments, bool isJavaScript,
+                                              std::span<Type* const> inferredTypeParameters) {
+  Signature* instantiatedSignature = getSignatureInstantiationWithoutFillingInTypeArguments(
+      sig, fillMissingTypeArguments(typeArguments, sig->typeParameters(),
+                                    getMinTypeArgumentCount(sig->typeParameters()), isJavaScript));
+  if (!inferredTypeParameters.empty()) {
+    recordNotPorted("getSignatureInstantiation:inferredTypeParameters");
+  }
+  return instantiatedSignature;
+}
+
+Signature* Checker::getSignatureInstantiationWithoutFillingInTypeArguments(Signature* sig,
+                                                                           std::span<Type* const> typeArguments) {
+  SignatureInstantiationKey key{sig, getTypeListKey(typeArguments)};
+  auto it = signatureInstantiations_.find(key);
+  if (it != signatureInstantiations_.end()) {
+    return it->second;
+  }
+  Signature* instantiation = createSignatureInstantiation(sig, typeArguments);
+  signatureInstantiations_[key] = instantiation;
+  return instantiation;
+}
+
+Signature* Checker::createSignatureInstantiation(Signature* sig, std::span<Type* const> typeArguments) {
+  return instantiateSignatureEx(sig, createSignatureTypeMapper(sig, typeArguments), true /*eraseTypeParameters*/);
+}
+
+TypeMapper* Checker::createSignatureTypeMapper(Signature* sig, std::span<Type* const> typeArguments) {
+  return newTypeMapper(arena_, getTypeParametersForMapper(sig), arena_.copyArray<Type*>(typeArguments));
+}
+
+std::span<Type* const> Checker::getTypeParametersForMapper(Signature* sig) {
+  std::span<Type* const> typeParameters = sig->typeParameters();
+  std::vector<Type*> mapped;
+  bool changed = false;
+  for (Type* tp : typeParameters) {
+    Type* m = instantiateType(tp, tp->asTypeParameter()->mapper);
+    changed = changed || m != tp;
+    mapped.push_back(m);
+  }
+  // Go core.SameMap: the input slice when nothing changed.
+  return changed ? std::span<Type* const>(arena_.copyArray<Type*>(mapped)) : typeParameters;
 }
 
 void Checker::resolveBaseTypesOfInterface(Type* t) {
@@ -5485,8 +5531,9 @@ std::vector<Signature*> Checker::getDefaultConstructSignatures(Type* classType) 
     if (isJavaScript || (typeArgCount >= minTypeArgumentCount && typeArgCount <= typeParamCount)) {
       Signature* sig = nullptr;
       if (typeParamCount != 0) {
-        recordNotPorted("createSignatureInstantiation");
-        sig = cloneSignature(baseSig);
+        sig = createSignatureInstantiation(
+            baseSig, fillMissingTypeArguments(typeArguments, baseSig->typeParameters(),
+                                              static_cast<int32_t>(minTypeArgumentCount), isJavaScript));
       } else {
         sig = cloneSignature(baseSig);
       }

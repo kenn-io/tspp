@@ -1564,8 +1564,25 @@ Signature* Checker::chooseOverload(CallState& s, Relation* relation) {
     }
     Signature* checkCandidate = candidate;
     if (!candidate->typeParameters().empty()) {
-      recordNotPorted("chooseOverload:generic");
-      return candidate;
+      if (s.typeArguments.empty()) {
+        recordNotPorted("chooseOverload:inference");
+        return candidate;
+      }
+      std::optional<std::vector<Type*>> typeArgumentTypes =
+          checkTypeArguments(candidate, s.typeArguments, false /*reportErrors*/, nullptr);
+      if (!typeArgumentTypes.has_value()) {
+        s.candidateForTypeArgumentError = candidate;
+        continue;
+      }
+      checkCandidate =
+          getSignatureInstantiation(candidate, *typeArgumentTypes, ast::isInJSFile(candidate->declaration), {});
+      // If the original signature has a generic rest type, instantiation may produce a
+      // signature with different arity and we need to perform another arity check.
+      if (getNonArrayRestType(candidate) != nullptr &&
+          !hasCorrectArity(s.node, s.args, checkCandidate, s.signatureHelpTrailingComma)) {
+        s.candidateForArgumentArityError = checkCandidate;
+        continue;
+      }
     }
     if (!isSignatureApplicable(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/,
                                nullptr)) {
@@ -1586,12 +1603,55 @@ Signature* Checker::chooseOverload(CallState& s, Relation* relation) {
   return nullptr;
 }
 
-bool Checker::hasCorrectTypeArgumentArity(Signature* candidate, std::span<ast::Node* const> typeArguments) {
-  size_t numTypeParameters = candidate->typeParameters().size();
-  if (numTypeParameters != 0) {
-    recordNotPorted("getMinTypeArgumentCount");
+bool Checker::hasCorrectTypeArgumentArity(Signature* signature, std::span<ast::Node* const> typeArguments) {
+  // If the user supplied type arguments, but the number of type arguments does not match
+  // the declared number of type parameters, the call has an incorrect arity.
+  size_t numTypeParameters = signature->typeParameters().size();
+  size_t minTypeArgumentCount = static_cast<size_t>(getMinTypeArgumentCount(signature->typeParameters()));
+  return typeArguments.empty() ||
+         (typeArguments.size() >= minTypeArgumentCount && typeArguments.size() <= numTypeParameters);
+}
+
+std::optional<std::vector<Type*>> Checker::checkTypeArguments(Signature* signature,
+                                                              std::span<ast::Node* const> typeArgumentNodes,
+                                                              bool reportErrors,
+                                                              const diagnostics::Message* headMessage) {
+  bool isJavaScript = ast::isInJSFile(signature->declaration);
+  std::span<Type* const> typeParameters = signature->typeParameters();
+  std::vector<Type*> typeArgumentNodesTypes;
+  for (ast::Node* n : typeArgumentNodes) {
+    typeArgumentNodesTypes.push_back(getTypeFromTypeNode(n));
   }
-  return typeArguments.empty() || typeArguments.size() == numTypeParameters;
+  std::vector<Type*> typeArgumentTypes = fillMissingTypeArguments(
+      typeArgumentNodesTypes, typeParameters, getMinTypeArgumentCount(typeParameters), isJavaScript);
+  TypeMapper* mapper = nullptr;
+  for (size_t i = 0; i < typeArgumentNodes.size(); ++i) {
+    TSPP_ASSERT(i < typeParameters.size(), "Should not call checkTypeArguments with too many type arguments");
+    Type* constraint = getConstraintOfTypeParameter(typeParameters[i]);
+    if (constraint != nullptr) {
+      const diagnostics::Message* typeArgumentHeadMessage =
+          headMessage != nullptr ? headMessage : &diagnostics::Type_0_does_not_satisfy_the_constraint_1;
+      if (mapper == nullptr) {
+        mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(typeArgumentTypes));
+      }
+      Type* typeArgument = typeArgumentTypes[i];
+      ast::Node* errorNode = reportErrors ? typeArgumentNodes[i] : nullptr;
+      std::vector<ast::DiagnosticPtr> diags;
+      Type* instantiatedConstraint = getTypeWithThisArgument(instantiateType(constraint, mapper), typeArgument, false);
+      if (!checkTypeAssignableToEx(typeArgument, instantiatedConstraint, errorNode, typeArgumentHeadMessage, &diags)) {
+        if (!diags.empty()) {
+          ast::DiagnosticPtr diagnostic = diags[0];
+          if (headMessage != nullptr) {
+            diagnostic = ast::newDiagnosticChain(diagnostic, diagnostics::Type_0_does_not_satisfy_the_constraint_1,
+                                                 {typeToString(typeArgument), typeToString(instantiatedConstraint)});
+          }
+          addDiagnostic(diagnostic);
+        }
+        return std::nullopt;
+      }
+    }
+  }
+  return typeArgumentTypes;
 }
 
 bool Checker::hasCorrectArity(ast::Node* node, std::span<ast::Node* const> args, Signature* signature,
@@ -1640,11 +1700,8 @@ bool Checker::isSignatureApplicable(ast::Node* node, std::span<ast::Node* const>
       return false;
     }
   }
-  if (signatureHasRestParameter(signature)) {
-    Type* restType = getTypeOfSymbol(signature->parameters.back());
-    if (!isArrayType(restType) && !isTypeAny(restType)) {
-      recordNotPorted("getNonArrayRestType");
-    }
+  if (getNonArrayRestType(signature) != nullptr) {
+    recordNotPorted("isSignatureApplicable:nonArrayRest");
   }
   const diagnostics::Message* headMessage = &diagnostics::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1;
   for (size_t i = 0; i < args.size(); ++i) {
@@ -1702,27 +1759,17 @@ ast::Node* Checker::getEffectiveCheckNode(ast::Node* argument) {
   return ast::skipOuterExpressions(argument, flags);
 }
 
-Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Signature* const> candidates,
+Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Signature*> candidates,
                                                    std::span<ast::Node* const> args, bool hasCandidatesOutArray,
-                                                   CheckMode /*checkMode*/) {
+                                                   CheckMode checkMode) {
+  // Else should not have called this.
   checkNodeDeferred(node);
+  // Normally we will combine overloads. Skip this if they have type parameters since that's hard to combine.
+  // Don't do this if there is a `candidatesOutArray`,
+  // because then we want the chosen best candidate to be one of the overloads, not a combination.
   if (hasCandidatesOutArray || candidates.size() == 1 ||
       std::ranges::any_of(candidates, [](Signature* s) { return !s->typeParameters().empty(); })) {
-    int32_t maxParamsIndex = 0;
-    int32_t maxParams = -1;
-    int32_t argsCount = static_cast<int32_t>(args.size());
-    for (size_t i = 0; i < candidates.size(); ++i) {
-      int32_t paramCount = getParameterCount(candidates[i]);
-      if (hasEffectiveRestParameter(candidates[i]) || paramCount >= argsCount) {
-        maxParamsIndex = static_cast<int32_t>(i);
-        break;
-      }
-      if (paramCount > maxParams) {
-        maxParams = paramCount;
-        maxParamsIndex = static_cast<int32_t>(i);
-      }
-    }
-    return candidates[static_cast<size_t>(maxParamsIndex)];
+    return pickLongestCandidateSignature(node, candidates, args, checkMode);
   }
   Type* firstRet = getReturnTypeOfSignature(candidates[0]);
   bool allSameRet =
@@ -1731,6 +1778,76 @@ Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Si
     recordNotPorted("createUnionOfSignaturesForOverloadFailure:intersectionReturn");
   }
   return candidates[0];
+}
+
+Signature* Checker::pickLongestCandidateSignature(ast::Node* node, std::span<Signature*> candidates,
+                                                  std::span<ast::Node* const> args, CheckMode /*checkMode*/) {
+  // Pick the longest signature. This way we can get a contextual type for cases like:
+  //     declare function f(a: { xa: number; xb: number; }, b: number);
+  //     f({ |
+  // Also, use explicitly-supplied type arguments if they are provided, so we can get a contextual signature in cases
+  // like:
+  //     declare function f<T>(k: keyof T);
+  //     f<Foo>("
+  int32_t argCount = static_cast<int32_t>(args.size());
+  size_t bestIndex = static_cast<size_t>(getLongestCandidateIndex(candidates, argCount));
+  Signature* candidate = candidates[bestIndex];
+  std::span<Type* const> typeParameters = candidate->typeParameters();
+  if (typeParameters.empty()) {
+    return candidate;
+  }
+  std::span<ast::Node* const> typeArgumentNodes;
+  if (callLikeExpressionMayHaveTypeArguments(node)) {
+    typeArgumentNodes = node->typeArguments();
+  }
+  Signature* instantiated = nullptr;
+  if (!typeArgumentNodes.empty()) {
+    instantiated =
+        createSignatureInstantiation(candidate, getTypeArgumentsFromNodes(typeArgumentNodes, typeParameters));
+  } else {
+    recordNotPorted("inferSignatureInstantiationForOverloadFailure");
+    return candidate;
+  }
+  candidates[bestIndex] = instantiated;
+  return instantiated;
+}
+
+int32_t Checker::getLongestCandidateIndex(std::span<Signature* const> candidates, int32_t argsCount) {
+  int32_t maxParamsIndex = -1;
+  int32_t maxParams = -1;
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    int32_t paramCount = getParameterCount(candidates[i]);
+    if (hasEffectiveRestParameter(candidates[i]) || paramCount >= argsCount) {
+      return static_cast<int32_t>(i);
+    }
+    if (paramCount > maxParams) {
+      maxParams = paramCount;
+      maxParamsIndex = static_cast<int32_t>(i);
+    }
+  }
+  return maxParamsIndex;
+}
+
+std::vector<Type*> Checker::getTypeArgumentsFromNodes(std::span<ast::Node* const> typeArgumentNodes,
+                                                      std::span<Type* const> typeParameters) {
+  if (typeArgumentNodes.size() > typeParameters.size()) {
+    typeArgumentNodes = typeArgumentNodes.subspan(0, typeParameters.size());
+  }
+  std::vector<Type*> typeArguments;
+  for (ast::Node* n : typeArgumentNodes) {
+    typeArguments.push_back(getTypeFromTypeNode(n));
+  }
+  while (typeArguments.size() < typeParameters.size()) {
+    Type* t = getDefaultFromTypeParameter(typeParameters[typeArguments.size()]);
+    if (t == nullptr) {
+      t = getConstraintOfTypeParameter(typeParameters[typeArguments.size()]);
+      if (t == nullptr) {
+        t = unknownType_;
+      }
+    }
+    typeArguments.push_back(t);
+  }
+  return typeArguments;
 }
 
 void Checker::reportCallResolutionErrors(ast::Node* /*node*/, CallState& s, std::span<Signature* const> signatures,
@@ -1765,7 +1882,7 @@ void Checker::reportCallResolutionErrors(ast::Node* /*node*/, CallState& s, std:
     std::array<Signature*, 1> one = {s.candidateForArgumentArityError};
     addDiagnostic(getArgumentArityError(s.node, one, s.args, headMessage));
   } else if (s.candidateForTypeArgumentError != nullptr) {
-    recordNotPorted("checkTypeArguments");
+    checkTypeArguments(s.candidateForTypeArgumentError, s.node->typeArguments(), true /*reportErrors*/, headMessage);
   } else {
     std::vector<Signature*> matchingTypeArgArity;
     for (Signature* sig : signatures) {
@@ -1919,18 +2036,27 @@ ast::DiagnosticPtr Checker::getTypeArgumentArityError(ast::Node* node, std::span
   core::TextRange loc(scanner::skipTrivia(sourceFile->text, typeArgumentList->loc.pos()), typeArgumentList->loc.end());
   ast::DiagnosticPtr diagnostic;
   if (signatures.size() == 1) {
-    int32_t maxCount = static_cast<int32_t>(signatures[0]->typeParameters().size());
+    // No overloads exist
+    Signature* sig = signatures[0];
+    int32_t minCount = getMinTypeArgumentCount(sig->typeParameters());
+    int32_t maxCount = static_cast<int32_t>(sig->typeParameters().size());
+    std::string expected = std::to_string(minCount);
+    if (minCount < maxCount) {
+      expected += "-" + std::to_string(maxCount);
+    }
     diagnostic = ast::newDiagnostic(sourceFile, loc, diagnostics::Expected_0_type_arguments_but_got_1,
-                                    {std::to_string(maxCount), std::to_string(argCount)});
+                                    {std::move(expected), std::to_string(argCount)});
   } else {
+    // Overloads exist
     int32_t belowArgCount = std::numeric_limits<int32_t>::min();
     int32_t aboveArgCount = std::numeric_limits<int32_t>::max();
     for (Signature* sig : signatures) {
-      int32_t count = static_cast<int32_t>(sig->typeParameters().size());
-      if (count > argCount) {
-        aboveArgCount = std::min(aboveArgCount, count);
-      } else if (count < argCount) {
-        belowArgCount = std::max(belowArgCount, count);
+      int32_t minCount = getMinTypeArgumentCount(sig->typeParameters());
+      int32_t maxCount = static_cast<int32_t>(sig->typeParameters().size());
+      if (minCount > argCount) {
+        aboveArgCount = std::min(aboveArgCount, minCount);
+      } else if (maxCount < argCount) {
+        belowArgCount = std::max(belowArgCount, maxCount);
       }
     }
     if (belowArgCount != std::numeric_limits<int32_t>::min() && aboveArgCount != std::numeric_limits<int32_t>::max()) {
