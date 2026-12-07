@@ -1060,20 +1060,52 @@ struct TypePrinter {
     return nullptr;
   }
 
-  bool isNonLocalFunctionSymbol(ast::Symbol* sym) const {
-    if (sym == nullptr || !core::hasFlag(sym->flags(), ast::SymbolFlags::Function)) {
-      return false;
+  // Go shouldWriteTypeOfFunctionSymbol for a type that uses itself recursively: the symbol to write as `typeof`, or
+  // null when the type must be printed structurally.
+  ast::Symbol* typeOfFunctionSymbol(ast::Symbol* sym) const {
+    if (sym == nullptr) {
+      return nullptr;
     }
-    if (sym->parent() != nullptr) {
-      return true;
-    }
-    for (ast::Node* decl : sym->declarations()) {
-      if (decl->parent != nullptr &&
-          (decl->parent->kind == ast::Kind::SourceFile || decl->parent->kind == ast::Kind::ModuleBlock)) {
-        return true;
+    // `typeof C.name` can only be written when the member name is a valid identifier
+    bool isStaticMethodSymbol =
+        core::hasFlag(sym->flags(), ast::SymbolFlags::Method) &&
+        scanner::isIdentifierText(sym->name(), core::LanguageVariant::Standard) &&
+        std::ranges::any_of(sym->declarations(), [this](ast::Node* declaration) {
+          return ast::isStatic(declaration) && !c->isLateBindableIndexSignature(ast::getNameOfDeclaration(declaration));
+        });
+    bool isNonLocalFunctionSymbol = false;
+    bool isFunctionExpressionSymbol = false;
+    if (core::hasFlag(sym->flags(), ast::SymbolFlags::Function)) {
+      if (sym->parent() != nullptr) {
+        isNonLocalFunctionSymbol = true;
+      } else {
+        for (ast::Node* declaration : sym->declarations()) {
+          if (declaration->parent->kind == ast::Kind::SourceFile ||
+              declaration->parent->kind == ast::Kind::ModuleBlock) {
+            isNonLocalFunctionSymbol = true;
+            break;
+          }
+          if (ast::isFunctionExpressionOrArrowFunction(declaration) && ast::isVariableDeclaration(declaration->parent) &&
+              ast::isVariableDeclarationList(declaration->parent->parent) &&
+              ast::isVariableStatement(declaration->parent->parent->parent) &&
+              declaration->parent->parent->parent->parent != nullptr &&
+              (declaration->parent->parent->parent->parent->kind == ast::Kind::SourceFile ||
+               declaration->parent->parent->parent->parent->kind == ast::Kind::ModuleBlock)) {
+            isNonLocalFunctionSymbol = true;
+            isFunctionExpressionSymbol = true;
+            break;
+          }
+        }
       }
     }
-    return false;
+    if (!isStaticMethodSymbol && !isNonLocalFunctionSymbol) {
+      return nullptr;
+    }
+    if (isFunctionExpressionSymbol && sym->valueDeclaration() != nullptr &&
+        sym->valueDeclaration()->parent != nullptr && sym->valueDeclaration()->parent != enclosingDeclaration) {
+      sym = c->getMergedSymbol(ast::nodeSymbol(sym->valueDeclaration()->parent));
+    }
+    return sym;
   }
 
   // Go createMappedTypeNodeFromType as typeToString emits it (single line, without
@@ -1166,8 +1198,8 @@ struct TypePrinter {
       return {formatSymbolTypeName(ty->symbol, true /*isTypeOf*/), PrintedKind::Atomic};
     }
     if (ty->symbol != nullptr && visitedTypes.contains(ty->id)) {
-      if (isNonLocalFunctionSymbol(ty->symbol)) {
-        return {"typeof " + c->symbolToString(ty->symbol), PrintedKind::Atomic};
+      if (ast::Symbol* typeOfSymbol = typeOfFunctionSymbol(ty->symbol); typeOfSymbol != nullptr) {
+        return {"typeof " + c->symbolToString(typeOfSymbol), PrintedKind::Atomic};
       }
       if (ast::Symbol* aliasSym = getTypeAliasForTypeLiteral(ty); aliasSym != nullptr) {
         return {formatSymbolTypeName(aliasSym), PrintedKind::Atomic};

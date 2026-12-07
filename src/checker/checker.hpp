@@ -343,6 +343,7 @@ bool isIdentifierThatStartsWithUnderscore(ast::Node* node);
 ast::Node* importClauseFromImported(ast::Node* node);
 core::TextRange rangeOfTypeParameters(ast::SourceFile* sourceFile, ast::NodeList* typeParameters);
 bool allDeclarationsInSameSourceFile(ast::Symbol* symbol);
+bool someSignature(std::span<Signature* const> signatures, const std::function<bool(Signature*)>& f);
 bool isSpreadArgument(const ast::Node* arg);
 bool isValidNumberString(std::string_view s, bool roundTripOnly);
 bool isValidBigIntString(std::string_view s, bool roundTripOnly);
@@ -1102,6 +1103,10 @@ class Checker {
   Signature* inferSignatureInstantiationForOverloadFailure(ast::Node* node, std::span<Type* const> typeParameters,
                                                            Signature* candidate, std::span<ast::Node* const> args,
                                                            CheckMode checkMode);
+  Signature* createUnionOfSignaturesForOverloadFailure(std::span<Signature* const> candidates);
+  ast::Symbol* createCombinedSymbolFromTypes(std::span<ast::Symbol* const> sources, std::span<Type* const> types);
+  ast::Symbol* createCombinedSymbolForOverloadFailure(std::span<ast::Symbol* const> sources, Type* t);
+  Type* tryGetRestTypeOfSignature(Signature* signature);
   Signature* pickLongestCandidateSignature(ast::Node* node, std::span<Signature*> candidates,
                                            std::span<ast::Node* const> args, CheckMode checkMode);
   int32_t getLongestCandidateIndex(std::span<Signature* const> candidates, int32_t argsCount);
@@ -1781,6 +1786,8 @@ class Checker {
   void removeRedundantLiteralTypes(std::vector<Type*>& types, TypeFlags includes, bool reduceVoidUndefined);
   void removeStringLiteralsMatchedByTemplateLiterals(std::vector<Type*>& types);
   bool isTypeMatchedByTemplateLiteralOrStringMapping(Type* t, Type* templ);
+  void removeConstrainedTypeVariables(std::vector<Type*>& types);
+  bool removeSubtypes(std::vector<Type*>& types, bool hasObjectTypes);
   Type* intersectTypes(Type* type1, Type* type2);
   Type* getIntersectionType(std::span<Type* const> types);
   Type* getIntersectionTypeEx(std::span<Type* const> types, IntersectionFlags flags, TypeAlias* alias);
@@ -2720,6 +2727,7 @@ class Checker {
   ankerl::unordered_dense::map<std::pair<ast::Symbol*, Type*>, Type*, StringMappingKeyHash> stringMappingTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> templateLiteralTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
+  ankerl::unordered_dense::map<CacheHashKey, std::vector<Type*>, CacheHashKeyHash> subtypeReductionCache_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> errorTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> tupleTypes_;
   ankerl::unordered_dense::map<std::string, Type*> globalTypeCache_;

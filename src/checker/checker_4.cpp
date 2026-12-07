@@ -2069,78 +2069,11 @@ Type* Checker::getUnionTypeWorker(std::span<Type* const> types, UnionReduction u
       removeStringLiteralsMatchedByTemplateLiterals(typeSet);
     }
     if (core::hasFlag(includes, TypeFlags::IncludesConstrainedTypeVariable)) {
-      recordNotPorted("removeConstrainedTypeVariables");
+      removeConstrainedTypeVariables(typeSet);
     }
-    if (unionReduction == UnionReduction::Subtype && typeSet.size() >= 2) {
-      bool hasObjectTypes = core::hasFlag(includes, TypeFlags::Object);
-      bool hasStructuredOrInstantiable = std::ranges::any_of(
-          typeSet, [](const Type* m) { return core::hasFlag(m->flags, TypeFlags::StructuredOrInstantiable); });
-      if (hasObjectTypes || hasStructuredOrInstantiable) {
-        bool hasInstantiable = std::ranges::any_of(
-            typeSet, [](const Type* m) { return core::hasFlag(m->flags, TypeFlags::Instantiable); });
-        if (hasInstantiable) {
-          recordNotPorted("removeSubtypes:instantiable");
-        } else {
-          bool hasEmptyObject = hasObjectTypes && std::ranges::any_of(typeSet, [this](Type* m) {
-                                  return core::hasFlag(m->flags, TypeFlags::Object) &&
-                                         !core::hasFlag(m->objectFlags, ObjectFlags::Mapped) && isEmptyObjectType(m);
-                                });
-          size_t initialLen = typeSet.size();
-          size_t count = 0;
-          for (size_t i = typeSet.size(); i > 0;) {
-            --i;
-            Type* source = typeSet[i];
-            if (hasEmptyObject || core::hasFlag(source->flags, TypeFlags::StructuredOrInstantiable)) {
-              ast::Symbol* keyProperty = nullptr;
-              Type* keyPropertyType = nullptr;
-              if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection)) {
-                for (ast::Symbol* p : getPropertiesOfType(source)) {
-                  if (isUnitType(getTypeOfSymbol(p))) {
-                    keyProperty = p;
-                    keyPropertyType = getRegularTypeOfLiteralType(getTypeOfSymbol(p));
-                    break;
-                  }
-                }
-              }
-              for (Type* target : typeSet) {
-                if (source == target) {
-                  continue;
-                }
-                if (count == 100000) {
-                  size_t processed = initialLen - i;
-                  if (processed > 0 && (count / processed) * initialLen > 1000000) {
-                    error(currentNode_, diagnostics::Expression_produces_a_union_type_that_is_too_complex_to_represent);
-                    typeSet.clear();
-                    break;
-                  }
-                }
-                count++;
-                if (keyProperty != nullptr &&
-                    core::hasFlag(target->flags, TypeFlags::Object | TypeFlags::Intersection)) {
-                  Type* kt = getTypeOfPropertyOfType(target, keyProperty->name());
-                  if (kt != nullptr && isUnitType(kt) && getRegularTypeOfLiteralType(kt) != keyPropertyType) {
-                    continue;
-                  }
-                }
-                if ((source == emptyObjectType_ || source == unknownEmptyObjectType_) && target->symbol != nullptr &&
-                    isEmptyAnonymousObjectType(target)) {
-                  continue;
-                }
-                if (isTypeRelatedTo(source, target, &strictSubtypeRelation_)) {
-                  if (core::hasFlag(getTargetType(source)->objectFlags, ObjectFlags::Class) &&
-                      core::hasFlag(getTargetType(target)->objectFlags, ObjectFlags::Class)) {
-                    recordNotPorted("isTypeDerivedFrom");
-                  }
-                  typeSet.erase(typeSet.begin() + static_cast<ptrdiff_t>(i));
-                  break;
-                }
-              }
-              if (typeSet.empty()) {
-                break;
-              }
-            }
-          }
-        }
+    if (unionReduction == UnionReduction::Subtype) {
+      if (!removeSubtypes(typeSet, core::hasFlag(includes, TypeFlags::Object))) {
+        return errorType_;
       }
     }
     if (typeSet.empty()) {
@@ -2337,6 +2270,155 @@ bool Checker::isTypeMatchedByTemplateLiteralOrStringMapping(Type* t, Type* templ
         [this](Type* s, Type* target, bool reportErrors) { return compareTypesAssignable(s, target, reportErrors); });
   }
   return isMemberOfStringMapping(t, templ);
+}
+
+void Checker::removeConstrainedTypeVariables(std::vector<Type*>& types) {
+  auto constrainedIndex = [](Type* t) -> size_t {
+    return core::hasFlag(t->types()[0]->flags, TypeFlags::TypeVariable) ? 0 : 1;
+  };
+  auto isConstrainingIntersection = [](Type* t) {
+    return core::hasFlag(t->flags, TypeFlags::Intersection) &&
+           core::hasFlag(t->objectFlags, ObjectFlags::IsConstrainedTypeVariable);
+  };
+  std::vector<Type*> typeVariables;
+  // First collect a list of the type variables occurring in constraining intersections.
+  for (Type* t : types) {
+    if (isConstrainingIntersection(t)) {
+      Type* typeVariable = t->types()[constrainedIndex(t)];
+      if (std::ranges::find(typeVariables, typeVariable) == typeVariables.end()) {
+        typeVariables.push_back(typeVariable);
+      }
+    }
+  }
+  // For each type variable, check if the constraining intersections for that type variable fully
+  // cover the constraint of the type variable; if so, remove the constraining intersections and
+  // substitute the type variable.
+  for (Type* typeVariable : typeVariables) {
+    std::vector<Type*> primitives;
+    // First collect the primitive types from the constraining intersections.
+    for (Type* t : types) {
+      if (isConstrainingIntersection(t)) {
+        size_t index = constrainedIndex(t);
+        if (t->types()[index] == typeVariable) {
+          insertType(primitives, t->types()[1 - index]);
+        }
+      }
+    }
+    // If every constituent in the type variable's constraint is covered by an intersection of the type
+    // variable and that constituent, remove those intersections and substitute the type variable.
+    Type* constraint = getBaseConstraintOfType(typeVariable);
+    if (everyType(constraint, [&](Type* t) { return containsType(primitives, t); })) {
+      size_t i = types.size();
+      while (i > 0) {
+        i--;
+        Type* t = types[i];
+        if (isConstrainingIntersection(t)) {
+          size_t index = constrainedIndex(t);
+          if (t->types()[index] == typeVariable && containsType(primitives, t->types()[1 - index])) {
+            types.erase(types.begin() + static_cast<ptrdiff_t>(i));
+          }
+        }
+      }
+      insertType(types, typeVariable);
+    }
+  }
+}
+
+// Returns false when the union is too complex to represent.
+bool Checker::removeSubtypes(std::vector<Type*>& types, bool hasObjectTypes) {
+  // [] and [T] immediately reduce to [] and [T] respectively
+  if (types.size() < 2) {
+    return true;
+  }
+  CacheHashKey key = getTypeListKey(types);
+  if (auto it = subtypeReductionCache_.find(key); it != subtypeReductionCache_.end()) {
+    types = it->second;
+    return true;
+  }
+  // We assume that redundant primitive types have already been removed from the types array and that there
+  // are no any and unknown types in the array. Thus, the only possible supertypes for primitive types are empty
+  // object types, and if none of those are present we can exclude primitive types from the subtype check.
+  bool hasEmptyObject = hasObjectTypes && std::ranges::any_of(types, [this](Type* t) {
+                          return core::hasFlag(t->flags, TypeFlags::Object) && !isGenericMappedType(t) &&
+                                 isEmptyResolvedType(resolveStructuredTypeMembers(t));
+                        });
+  size_t length = types.size();
+  size_t i = length;
+  size_t count = 0;
+  while (i > 0) {
+    i--;
+    Type* source = types[i];
+    if (hasEmptyObject || core::hasFlag(source->flags, TypeFlags::StructuredOrInstantiable)) {
+      // A type parameter with a union constraint may be a subtype of some union, but not a subtype of the
+      // individual constituents of that union. For example, `T extends A | B` is a subtype of `A | B`, but not
+      // a subtype of just `A` or just `B`. When we encounter such a type parameter, we therefore check if the
+      // type parameter is a subtype of a union of all the other types.
+      if (core::hasFlag(source->flags, TypeFlags::TypeParameter) &&
+          core::hasFlag(getBaseConstraintOrType(source)->flags, TypeFlags::Union)) {
+        std::vector<Type*> others;
+        for (Type* t : types) {
+          others.push_back(t == source ? neverType_ : t);
+        }
+        if (isTypeRelatedTo(source, getUnionType(others), &strictSubtypeRelation_)) {
+          types.erase(types.begin() + static_cast<ptrdiff_t>(i));
+        }
+        continue;
+      }
+      // Find the first property with a unit type, if any. When constituents have a property by the same name
+      // but of a different unit type, we can quickly disqualify them from subtype checks. This helps subtype
+      // reduction of large discriminated union types.
+      ast::Symbol* keyProperty = nullptr;
+      Type* keyPropertyType = nullptr;
+      if (core::hasFlag(source->flags,
+                        TypeFlags::Object | TypeFlags::Intersection | TypeFlags::InstantiableNonPrimitive)) {
+        for (ast::Symbol* p : getPropertiesOfType(source)) {
+          if (isUnitType(getTypeOfSymbol(p))) {
+            keyProperty = p;
+            break;
+          }
+        }
+      }
+      if (keyProperty != nullptr) {
+        keyPropertyType = getRegularTypeOfLiteralType(getTypeOfSymbol(keyProperty));
+      }
+      for (Type* target : std::vector<Type*>(types)) {
+        if (source != target) {
+          if (count == 100000) {
+            // After 100000 subtype checks we estimate the remaining amount of work by assuming the
+            // same ratio of checks per element. If the estimated number of remaining type checks is
+            // greater than 1M we deem the union type too complex to represent. This for example
+            // caps union types at 1000 unique object types.
+            size_t estimatedCount = (count / (length - i)) * length;
+            if (estimatedCount > 1000000) {
+              error(currentNode_, diagnostics::Expression_produces_a_union_type_that_is_too_complex_to_represent);
+              return false;
+            }
+          }
+          count++;
+          if (keyProperty != nullptr && core::hasFlag(target->flags, TypeFlags::Object | TypeFlags::Intersection |
+                                                                         TypeFlags::InstantiableNonPrimitive)) {
+            Type* t = getTypeOfPropertyOfType(target, keyProperty->name());
+            if (t != nullptr && isUnitType(t) && getRegularTypeOfLiteralType(t) != keyPropertyType) {
+              continue;
+            }
+          }
+          if ((source == emptyObjectType_ || source == unknownEmptyObjectType_) && target->symbol != nullptr &&
+              isEmptyAnonymousObjectType(target)) {
+            continue;
+          }
+          if (isTypeRelatedTo(source, target, &strictSubtypeRelation_) &&
+              (!core::hasFlag(getTargetType(source)->objectFlags, ObjectFlags::Class) ||
+               !core::hasFlag(getTargetType(target)->objectFlags, ObjectFlags::Class) ||
+               isTypeDerivedFrom(source, target))) {
+            types.erase(types.begin() + static_cast<ptrdiff_t>(i));
+            break;
+          }
+        }
+      }
+    }
+  }
+  subtypeReductionCache_[key] = types;
+  return true;
 }
 
 Type* Checker::intersectTypes(Type* type1, Type* type2) {

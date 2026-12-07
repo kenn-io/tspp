@@ -7013,15 +7013,13 @@ std::pair<std::vector<Type*>, bool> Checker::checkAndAggregateReturnExpressionTy
     if (core::hasFlag(functionFlags, ast::FunctionFlags::Async) && ast::isAwaitExpression(expr)) {
       expr = ast::skipParentheses(expr->expression());
     }
-    ast::Symbol* fnSym = fn->declarationData() == nullptr ? nullptr : fn->declarationData()->symbol;
-    if (ast::isCallExpression(expr) && ast::isIdentifier(expr->expression()) && fnSym != nullptr &&
-        checkExpressionCached(expr->expression())->symbol == getMergedSymbol(fnSym)) {
-      ast::Node* valDecl = fnSym->valueDeclaration();
-      if (valDecl == nullptr || !ast::isFunctionExpressionOrArrowFunction(valDecl) ||
-          isConstantVariable(getResolvedSymbol(expr->expression()))) {
-        hasReturnOfTypeNever = true;
-        return false;
-      }
+    ast::Symbol* fnSym = ast::nodeSymbol(fn);
+    if (ast::isCallExpression(expr) && ast::isIdentifier(expr->expression()) &&
+        checkExpressionCached(expr->expression())->symbol == getMergedSymbol(fnSym) &&
+        (!ast::isFunctionExpressionOrArrowFunction(fnSym->valueDeclaration()) ||
+         isConstantReference(expr->expression()))) {
+      hasReturnOfTypeNever = true;
+      return false;
     }
     Type* t = checkExpressionCachedEx(expr, checkMode & ~CheckMode::SkipGenericFunctions);
     if (core::hasFlag(functionFlags, ast::FunctionFlags::Async)) {

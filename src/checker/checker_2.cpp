@@ -236,6 +236,17 @@ bool isTemplateLiteralContextNode(ast::Node* node) {
 
 }  // namespace
 
+bool someSignature(std::span<Signature* const> signatures, const std::function<bool(Signature*)>& f) {
+  for (Signature* sig : signatures) {
+    CompositeSignature* composite = sig->extra != nullptr ? sig->extra->composite : nullptr;
+    if ((composite != nullptr && composite->isUnion && std::ranges::any_of(composite->signatures, f)) ||
+        (composite == nullptr && f(sig))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool isSpreadArgument(const ast::Node* arg) {
   return ast::isSpreadElement(arg) || (ast::isSyntheticExpression(arg) && arg->asSyntheticExpression()->isSpread);
 }
@@ -2278,11 +2289,10 @@ Signature* Checker::resolveNewExpression(ast::Node* node, std::vector<Signature*
       }
       return resolveErrorCall(node);
     }
-    for (Signature* sig : constructSignatures) {
-      if (core::hasFlag(sig->flags, SignatureFlags::Abstract)) {
-        error(node, diagnostics::Cannot_create_an_instance_of_an_abstract_class);
-        return resolveErrorCall(node);
-      }
+    if (someSignature(constructSignatures,
+                      [](Signature* sig) { return core::hasFlag(sig->flags, SignatureFlags::Abstract); })) {
+      error(node, diagnostics::Cannot_create_an_instance_of_an_abstract_class);
+      return resolveErrorCall(node);
     }
     if (expressionType->symbol != nullptr) {
       ast::Node* valueDecl = ast::getClassLikeDeclarationOfSymbol(expressionType->symbol);
@@ -3574,13 +3584,113 @@ Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Si
       std::ranges::any_of(candidates, [](Signature* s) { return !s->typeParameters().empty(); })) {
     return pickLongestCandidateSignature(node, candidates, args, checkMode);
   }
-  Type* firstRet = getReturnTypeOfSignature(candidates[0]);
-  bool allSameRet =
-      std::ranges::all_of(candidates, [&](Signature* s) { return getReturnTypeOfSignature(s) == firstRet; });
-  if (!allSameRet) {
-    recordNotPorted("createUnionOfSignaturesForOverloadFailure:intersectionReturn");
+  return createUnionOfSignaturesForOverloadFailure(candidates);
+}
+
+Signature* Checker::createUnionOfSignaturesForOverloadFailure(std::span<Signature* const> candidates) {
+  std::vector<ast::Symbol*> thisParameters;
+  for (Signature* s : candidates) {
+    if (s->thisParameter() != nullptr) {
+      thisParameters.push_back(s->thisParameter());
+    }
   }
-  return candidates[0];
+  ast::Symbol* thisParameter = nullptr;
+  if (!thisParameters.empty()) {
+    std::vector<Type*> thisTypes;
+    for (ast::Symbol* p : thisParameters) {
+      thisTypes.push_back(getTypeOfParameter(p));
+    }
+    thisParameter = createCombinedSymbolFromTypes(thisParameters, thisTypes);
+  }
+  auto getNonRestParameterCount = [](Signature* sig) {
+    return static_cast<int32_t>(sig->parameters.size()) - (signatureHasRestParameter(sig) ? 1 : 0);
+  };
+  int32_t minArgumentCount = 0;
+  int32_t maxNonRestParam = 0;
+  for (size_t k = 0; k < candidates.size(); ++k) {
+    int32_t value = getNonRestParameterCount(candidates[k]);
+    if (k == 0) {
+      minArgumentCount = value;
+      maxNonRestParam = value;
+    } else {
+      minArgumentCount = std::min(minArgumentCount, value);
+      maxNonRestParam = std::max(maxNonRestParam, value);
+    }
+  }
+  std::vector<ast::Symbol*> parameters;
+  for (int32_t i = 0; i < maxNonRestParam; ++i) {
+    std::vector<ast::Symbol*> symbols;
+    std::vector<Type*> types;
+    for (Signature* s : candidates) {
+      ast::Symbol* symbol = nullptr;
+      if (signatureHasRestParameter(s)) {
+        symbol = static_cast<size_t>(i) < s->parameters.size() - 1 ? s->parameters[static_cast<size_t>(i)]
+                                                                   : s->parameters.back();
+      } else if (static_cast<size_t>(i) < s->parameters.size()) {
+        symbol = s->parameters[static_cast<size_t>(i)];
+      }
+      if (symbol != nullptr) {
+        symbols.push_back(symbol);
+      }
+      if (Type* t = tryGetTypeAtPosition(s, i); t != nullptr) {
+        types.push_back(t);
+      }
+    }
+    parameters.push_back(createCombinedSymbolFromTypes(symbols, types));
+  }
+  std::vector<ast::Symbol*> restParameterSymbols;
+  for (Signature* s : candidates) {
+    if (signatureHasRestParameter(s)) {
+      restParameterSymbols.push_back(s->parameters.back());
+    }
+  }
+  SignatureFlags flags = SignatureFlags::IsSignatureCandidateForOverloadFailure;
+  if (!restParameterSymbols.empty()) {
+    std::vector<Type*> restTypes;
+    for (Signature* s : candidates) {
+      if (Type* t = tryGetRestTypeOfSignature(s); t != nullptr) {
+        restTypes.push_back(t);
+      }
+    }
+    Type* t = createArrayType(getUnionTypeEx(restTypes, UnionReduction::Subtype, nullptr, nullptr));
+    parameters.push_back(createCombinedSymbolForOverloadFailure(restParameterSymbols, t));
+    flags |= SignatureFlags::HasRestParameter;
+  }
+  if (std::ranges::any_of(candidates,
+                          [](Signature* s) { return core::hasFlag(s->flags, SignatureFlags::HasLiteralTypes); })) {
+    flags |= SignatureFlags::HasLiteralTypes;
+  }
+  std::vector<Type*> returnTypes;
+  for (Signature* s : candidates) {
+    returnTypes.push_back(getReturnTypeOfSignature(s));
+  }
+  return newSignature(flags, candidates[0]->declaration, {}, thisParameter, arena_.copyArray<ast::Symbol*>(parameters),
+                      getIntersectionType(returnTypes), nullptr, minArgumentCount);
+}
+
+ast::Symbol* Checker::createCombinedSymbolFromTypes(std::span<ast::Symbol* const> sources,
+                                                    std::span<Type* const> types) {
+  return createCombinedSymbolForOverloadFailure(sources,
+                                                getUnionTypeEx(types, UnionReduction::Subtype, nullptr, nullptr));
+}
+
+ast::Symbol* Checker::createCombinedSymbolForOverloadFailure(std::span<ast::Symbol* const> sources, Type* t) {
+  // This function is currently only used for erroneous overloads, so it's good enough to just use the first source.
+  return createSymbolWithType(sources.empty() ? nullptr : sources[0], t);
+}
+
+Type* Checker::tryGetRestTypeOfSignature(Signature* signature) {
+  if (!signatureHasRestParameter(signature)) {
+    return nullptr;
+  }
+  Type* restType = getTypeOfSymbol(signature->parameters.back());
+  if (isTupleType(restType)) {
+    restType = getRestTypeOfTupleType(restType);
+    if (restType == nullptr) {
+      return nullptr;
+    }
+  }
+  return getIndexTypeOfType(restType, numberType_);
 }
 
 Signature* Checker::pickLongestCandidateSignature(ast::Node* node, std::span<Signature*> candidates,
