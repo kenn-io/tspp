@@ -4329,7 +4329,17 @@ ast::Symbol* Checker::getPropertyOfTypeEx(Type* t, std::string_view name, bool s
     }
     return getPropertyOfObjectType(globalObjectType_, name);
   }
-  if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    if (ast::Symbol* prop = getPropertyOfUnionOrIntersectionType(t, name, true /*skipObjectFunctionPropertyAugment*/);
+        prop != nullptr) {
+      return prop;
+    }
+    if (!skipObjectFunctionPropertyAugment) {
+      return getPropertyOfUnionOrIntersectionType(t, name, skipObjectFunctionPropertyAugment);
+    }
+    return nullptr;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
     return getPropertyOfUnionOrIntersectionType(t, name, skipObjectFunctionPropertyAugment);
   }
   return nullptr;

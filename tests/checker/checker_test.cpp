@@ -1276,5 +1276,26 @@ TEST(Checker, ChecksIntersectionTypesAndUnionProperties) {
             }));
 }
 
+TEST(Checker, IntersectionPropertyLookupSkipsPrototypeAugmentation) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare const x: { a: number } & { toString: number };\n"
+                               "x.toString();\n"
+                               "declare const y: { toString: number } & { tag: string };\n"
+                               "y.toString();\n"
+                               "const n: string = x.toString;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2349:This expression is not callable.\n"
+                "  Type 'Number' has no call signatures.",
+                "/.src/a.ts:2349:This expression is not callable.\n"
+                "  Type 'Number' has no call signatures.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
