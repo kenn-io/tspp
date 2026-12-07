@@ -2,7 +2,11 @@
 
 #include "driver/tsc.hpp"
 
+#include <algorithm>
+#include <iterator>
+
 #include "compiler/compiler.hpp"
+#include "core/compileroptions.hpp"
 #include "core/tristate.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "driver/extendedconfigcache.hpp"
@@ -32,14 +36,18 @@ void showConfig(System& sys, const tsoptions::ParsedCommandLine& config, const t
   sys.write(tsoptions::marshalTSConfig(tsConfig));
 }
 
-// Go performCompilation and tsc.EmitAndReportStatistics/EmitFilesAndReportErrors, for the --listFiles and
-// --listFilesOnly runs tspp handles: they build the program and stop before checking and emit.
+// Go performCompilation and tsc.EmitAndReportStatistics/EmitFilesAndReportErrors for runs without emit.
 ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr& config,
                               ExtendedConfigCache& extendedConfigCache,
                               const std::function<void(const ast::DiagnosticPtr&)>& reportDiagnostic) {
   const core::CompilerOptions& options = *config->compilerOptions();
-  if (!core::isTrue(options.listFilesOnly)) {
-    sys.write("tspp: only --showConfig and --listFilesOnly are implemented so far\n");
+  bool listOnly = core::isTrue(options.listFilesOnly);
+  if (!listOnly && !core::isTrue(options.noEmit)) {
+    sys.write("tspp: emit is not implemented; use --noEmit or --listFilesOnly\n");
+    return ExitStatus::NotImplemented;
+  }
+  if (!listOnly && core::isIncremental(options)) {
+    sys.write("tspp: incremental checking is not implemented\n");
     return ExitStatus::NotImplemented;
   }
   std::unique_ptr<compiler::CompilerHost> host =
@@ -52,20 +60,31 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
       .host = host.get(),
   });
 
-  // Go GetDiagnosticsOfAnyProgram: config file diagnostics, then syntactic ones; when there are none of those, the
-  // program's option and file-inclusion diagnostics. --listFilesOnly binds the files but drops their bind
-  // diagnostics, and stops before checking.
+  // Go GetDiagnosticsOfAnyProgram. Config parsing errors alone do not suppress the later stages.
+  bool missingDeclarationCheck = false;
   std::vector<ast::DiagnosticPtr> allDiagnostics = program->getConfigFileParsingDiagnostics();
   size_t configFileParsingDiagnosticsLength = allDiagnostics.size();
-  std::vector<ast::DiagnosticPtr> syntacticDiagnostics = program->getSyntacticDiagnostics(nullptr);
-  allDiagnostics.insert(allDiagnostics.end(), syntacticDiagnostics.begin(), syntacticDiagnostics.end());
-  // If we didn't have any syntactic errors, then also try getting the program (options) errors.
+  auto append = [&](std::vector<ast::DiagnosticPtr> diagnostics) {
+    std::ranges::move(diagnostics, std::back_inserter(allDiagnostics));
+  };
+  append(program->getSyntacticDiagnostics(nullptr));
   if (allDiagnostics.size() == configFileParsingDiagnosticsLength) {
-    std::vector<ast::DiagnosticPtr> programDiagnostics = program->getProgramDiagnostics();
-    allDiagnostics.insert(allDiagnostics.end(), programDiagnostics.begin(), programDiagnostics.end());
+    append(program->getProgramDiagnostics());
+    program->bindSourceFiles();
+    if (!listOnly) {
+      append(program->getGlobalDiagnostics());
+      if (allDiagnostics.size() == configFileParsingDiagnosticsLength) {
+        append(program->getSemanticDiagnostics(nullptr));
+        append(program->getGlobalDiagnostics());
+      }
+      missingDeclarationCheck = allDiagnostics.size() == configFileParsingDiagnosticsLength &&
+                                core::getEmitDeclarations(options) &&
+                                std::ranges::any_of(program->getSourceFiles(), [](ast::SourceFile* file) {
+                                  return !file->isDeclarationFile && !ast::isJsonSourceFile(file);
+                                });
+    }
   }
 
-  // With --listFilesOnly, emit is skipped and reports no diagnostics.
   allDiagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(allDiagnostics));
   for (const ast::DiagnosticPtr& diagnostic : allDiagnostics) {
     reportDiagnostic(diagnostic);
@@ -74,14 +93,21 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
   // Go listFiles. --listEmittedFiles lists nothing, since nothing is emitted.
   if (core::isTrue(options.explainFiles)) {
     program->explainFiles(sys.write, sys.currentDirectory);
-  } else {
+  } else if (listOnly || core::isTrue(options.listFiles)) {
     for (ast::SourceFile* file : program->getSourceFiles()) {
       sys.write(file->fileName().asString() + "\n");
     }
   }
 
+  if (missingDeclarationCheck || !program->checkerUnportedFunctions().empty()) {
+    if (!core::isTrue(options.quiet)) {
+      sys.write("tspp: checking reached unported code\n");
+    }
+    return ExitStatus::NotImplemented;
+  }
   if (!allDiagnostics.empty()) {
-    return ExitStatus::DiagnosticsPresentOutputsSkipped;
+    // Go HandleNoEmitOptions returns an empty EmitResult for the whole non-incremental program.
+    return listOnly ? ExitStatus::DiagnosticsPresentOutputsSkipped : ExitStatus::DiagnosticsPresentOutputsGenerated;
   }
   return ExitStatus::Success;
 }

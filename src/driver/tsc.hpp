@@ -1,7 +1,7 @@
 #pragma once
 
 // Port of the parts of tsc/internal/execute/tsc.go that tspp runs so far: parsing the command line, finding and
-// parsing the config, --showConfig, and building the program for --listFilesOnly.
+// parsing the config, --showConfig, --listFilesOnly, and non-incremental --noEmit checking.
 
 #include <functional>
 #include <span>
@@ -34,8 +34,7 @@ struct System {
   std::function<void(std::string_view)> write;
 };
 
-// Go tscCompilation, for the command lines tspp handles: --showConfig and --listFilesOnly. Anything else reports that
-// it is not implemented. --listFilesOnly does not yet report the program's option and file-inclusion diagnostics.
+// Go tscCompilation for the command lines tspp handles.
 ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineArgs);
 
 }  // namespace tspp::driver
