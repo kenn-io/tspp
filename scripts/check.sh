@@ -91,15 +91,16 @@ if [[ -d bench/.work ]]; then
     -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.json' \) | sort >"$trees"
 fi
 
-# The front end's inputs: tracked and untracked source outside the checker, the oracle tools, the build
-# configuration and the ts-ref pin, and files added to the reference corpus (scripts/ts-ref.sh verify rejects changes
-# to tracked ones). Only the stages that read nothing else (scan, parse, bind, JSDoc) are keyed on them: the config,
+# The front end's inputs: tracked and untracked source outside the checker, the oracle tools and the build
+# configuration, the checked-out reference revision (the pin may come from TSPP_PIN_FILE), and files added to the
+# reference corpus (scripts/ts-ref.sh verify rejects changes to tracked ones). Only the stages that read nothing else (scan, parse, bind, JSDoc) are keyed on them: the config,
 # program and real-world stages also read bench/.work, whose inputs (extended configs anywhere, installed packages)
 # no key covers fully, so they always run.
 frontend=$( (
   git ls-files -co --exclude-standard -- src tools/oracle tools/dump cmake CMakeLists.txt CMakePresets.json scripts |
     grep -v -E '^src/(checker|pseudochecker|declarations)/' | sort | xargs -d '\n' sha256sum
   if [[ -d ts-ref ]]; then
+    git -C ts-ref rev-parse HEAD
     git -C ts-ref ls-files -o --exclude-standard -- tsc/testdata | sort | (cd ts-ref && xargs -r -d '\n' sha256sum)
   fi
 ) | sha256sum | cut -c1-32)
