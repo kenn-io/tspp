@@ -3197,5 +3197,22 @@ TEST(Checker, PrintsBindingPatternParameters) {
             }));
 }
 
+TEST(Checker, PassesTheChainedReceiverAsThisInOptionalChains) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface P<A> { pipe<B>(this: A, f: (a: A) => B): B; v: A }\n"
+                               "declare const o: { c: P<number> & number } | undefined;\n"
+                               "const r = o?.c.pipe((x: number) => x + 1);\n"
+                               "const s: string = r;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number | undefined' is not assignable to type 'string'.\n"
+                "  Type 'undefined' is not assignable to type 'string'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

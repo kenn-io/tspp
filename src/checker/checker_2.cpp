@@ -3514,8 +3514,11 @@ Type* Checker::getThisArgumentType(ast::Node* node) {
     return voidType_;
   }
   Type* thisArgumentType = checkExpression(node);
-  if (node->parent != nullptr && ast::isOptionalChainRoot(node->parent)) {
+  if (ast::isOptionalChainRoot(node->parent)) {
     return getNonNullableType(thisArgumentType);
+  }
+  if (ast::isOptionalChain(node->parent)) {
+    return removeOptionalTypeMarker(thisArgumentType);
   }
   return thisArgumentType;
 }
