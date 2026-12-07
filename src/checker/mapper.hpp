@@ -22,6 +22,7 @@ enum class TypeMapperKind : uint8_t {
   Function,
   Merged,
   Composite,
+  Inference,
 };
 
 struct TypeMapper {
@@ -80,6 +81,16 @@ struct CompositeTypeMapper : TypeMapperBase {
   Type* map(Checker& c, Type* t) const;
 };
 
+// Go InferenceTypeMapper: maps the context's type parameters to their current inferences, fixing them first when
+// the mapper is the context's fixing mapper.
+struct InferenceTypeMapper : TypeMapperBase {
+  InferenceContext* n = nullptr;
+  bool fixing = false;
+
+  Type* map(Checker& c, Type* t) const;
+};
+
+static_assert(std::is_trivially_destructible_v<InferenceTypeMapper>);
 static_assert(std::is_trivially_destructible_v<SimpleTypeMapper>);
 static_assert(std::is_trivially_destructible_v<ArrayTypeMapper>);
 static_assert(std::is_trivially_destructible_v<ArrayToSingleTypeMapper>);
@@ -107,5 +118,7 @@ TypeMapper* newArrayToSingleTypeMapper(core::Arena& arena, std::span<Type* const
 TypeMapper* newFunctionTypeMapper(core::Arena& arena, CheckerMapperFn fn);
 TypeMapper* newMergedTypeMapper(core::Arena& arena, TypeMapper* m1, TypeMapper* m2);
 TypeMapper* newCompositeTypeMapper(core::Arena& arena, TypeMapper* m1, TypeMapper* m2);
+TypeMapper* mergeTypeMappers(core::Arena& arena, TypeMapper* m1, TypeMapper* m2);
+TypeMapper* newInferenceTypeMapper(core::Arena& arena, InferenceContext* n, bool fixing);
 
 }  // namespace tspp::checker

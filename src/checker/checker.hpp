@@ -229,6 +229,11 @@ struct ResolvingObjectType {
   ast::SymbolTable* resolvedMembers = nullptr;
 };
 
+struct InferenceContextInfo {
+  ast::Node* node = nullptr;
+  InferenceContext* context = nullptr;
+};
+
 struct ContextualInfo {
   ast::Node* node = nullptr;
   Type* t = nullptr;
@@ -282,6 +287,7 @@ using ErrorReporter = std::function<void(const diagnostics::Message*, std::vecto
 using TypeComparer = std::function<Ternary(Type*, Type*, bool)>;
 using SimpleTypeComparer = std::function<Ternary(Type*, Type*)>;
 
+struct InferenceState;
 class Relater;
 struct RelaterDeleter {
   void operator()(Relater* r) const;
@@ -292,6 +298,12 @@ ast::DiagnosticPtr newDiagnosticForNode(ast::Node* node, const diagnostics::Mess
                                         std::vector<std::string> args = {});
 ast::DiagnosticPtr newDiagnosticChainForNode(ast::DiagnosticPtr next, ast::Node* node,
                                              const diagnostics::Message& message, std::vector<std::string> args = {});
+void clearCachedInferences(std::span<InferenceInfo* const> inferences);
+bool hasInferenceCandidates(const InferenceInfo* info);
+bool hasInferenceCandidatesOrDefault(const InferenceInfo* info);
+bool hasTypeParameterDefaultDeclaration(Type* tp);
+bool hasOverlappingInferences(std::span<InferenceInfo* const> a, std::span<InferenceInfo* const> b);
+void mergeInferences(std::span<InferenceInfo*> target, std::span<InferenceInfo* const> source);
 bool isLocalTypeAlias(ast::Symbol* symbol);
 bool isTypeAlias(const ast::Node* node);
 bool isReservedMemberName(std::string_view name);
@@ -504,6 +516,7 @@ class Checker {
   friend class Relater;
   friend struct TypePrinter;
   friend class TypeNodeWriter;
+  friend struct InferenceTypeMapper;
 
   void recordNotPorted(std::string_view fn);
 
@@ -828,7 +841,9 @@ class Checker {
   void reportCannotInvokePossiblyNullOrUndefinedError(ast::Node* node, TypeFacts facts);
   Type* checkExpressionCached(ast::Node* node);
   Type* checkExpressionCachedEx(ast::Node* node, CheckMode checkMode);
-  Type* checkExpressionWithContextualType(ast::Node* node, Type* contextualType, CheckMode checkMode);
+  Type* checkExpressionWithContextualType(ast::Node* node, Type* contextualType, InferenceContext* inferenceContext,
+                                          CheckMode checkMode);
+  ast::Node* getContextNode(ast::Node* node);
   Type* checkExpression(ast::Node* node);
   Type* checkExpressionEx(ast::Node* node, CheckMode checkMode);
   void checkConstEnumAccess(ast::Node* node, Type* t);
@@ -872,6 +887,11 @@ class Checker {
   Signature* getCandidateForOverloadFailure(ast::Node* node, std::span<Signature*> candidates,
                                             std::span<ast::Node* const> args, bool hasCandidatesOutArray,
                                             CheckMode checkMode);
+  std::vector<Type*> inferTypeArguments(ast::Node* node, Signature* signature, std::span<ast::Node* const> args,
+                                        CheckMode checkMode, InferenceContext* context);
+  Signature* inferSignatureInstantiationForOverloadFailure(ast::Node* node, std::span<Type* const> typeParameters,
+                                                           Signature* candidate, std::span<ast::Node* const> args,
+                                                           CheckMode checkMode);
   Signature* pickLongestCandidateSignature(ast::Node* node, std::span<Signature*> candidates,
                                            std::span<ast::Node* const> args, CheckMode checkMode);
   int32_t getLongestCandidateIndex(std::span<Signature* const> candidates, int32_t argsCount);
@@ -882,12 +902,15 @@ class Checker {
   void addImplementationSuccessElaboration(CallState& s, Signature* failed, ast::DiagnosticPtr& diagnostic);
   ast::DiagnosticPtr getArgumentArityError(ast::Node* node, std::span<Signature* const> signatures,
                                            std::span<ast::Node* const> args, const diagnostics::Message* headMessage);
+  bool isPromiseResolveArityError(ast::Node* node);
+  ast::Symbol* getGlobalPromiseConstructorSymbolOrNil();
   ast::DiagnosticPtr getTypeArgumentArityError(ast::Node* node, std::span<Signature* const> signatures,
                                                std::span<ast::Node* const> typeArguments,
                                                const diagnostics::Message* headMessage);
   Type* checkFunctionExpressionOrObjectLiteralMethod(ast::Node* node, CheckMode checkMode);
   void contextuallyCheckFunctionExpressionOrObjectLiteralMethod(ast::Node* node, CheckMode checkMode);
   void checkFunctionExpressionOrObjectLiteralMethodDeferred(ast::Node* node);
+  void inferFromAnnotatedParametersAndReturn(Signature* sig, Signature* context, InferenceContext* inferenceContext);
   Signature* getContextualSignature(ast::Node* node);
   Signature* getContextualCallSignature(Type* t, ast::Node* node);
   bool isAritySmaller(Signature* signature, ast::Node* target);
@@ -937,6 +960,7 @@ class Checker {
   Type* checkAssertion(ast::Node* node, CheckMode checkMode);
   void checkAssertionDeferred(ast::Node* node);
   bool isValidConstAssertionArgument(ast::Node* node);
+  bool isInlineImportAttributes(ast::Node* node);
   Type* checkIdentifier(ast::Node* node, CheckMode checkMode);
   bool checkAndReportErrorForExtendingInterface(ast::Node* errorLocation);
   ast::Node* getEntityNameForExtendingInterface(ast::Node* node);
@@ -1394,6 +1418,11 @@ class Checker {
   void pushCachedContextualType(ast::Node* node);
   void pushContextualType(ast::Node* node, Type* t, bool isCache);
   void popContextualType();
+  void pushInferenceContext(ast::Node* node, InferenceContext* context);
+  void popInferenceContext();
+  InferenceContext* getInferenceContext(ast::Node* node);
+  Type* instantiateContextualType(Type* contextualType, ast::Node* node, ContextFlags contextFlags);
+  Type* instantiateInstantiableTypes(Type* t, TypeMapper* mapper);
   Type* getApparentTypeOfContextualType(ast::Node* node, ContextFlags contextFlags);
   Type* getContextualType(ast::Node* node, ContextFlags contextFlags);
   Type* getContextualTypeForInitializerExpression(ast::Node* node, ContextFlags contextFlags);
@@ -1402,6 +1431,7 @@ class Checker {
   Type* getContextualTypeForReturnExpression(ast::Node* node, ContextFlags contextFlags);
   Signature* getContextualSignatureForFunctionLikeDeclaration(ast::Node* node);
   Type* getContextualTypeForArgument(ast::Node* callTarget, ast::Node* arg);
+  Type* getContextualTypeForObjectLiteralMethod(ast::Node* node, ContextFlags contextFlags);
   Type* getContextualTypeForObjectLiteralElement(ast::Node* element, ContextFlags contextFlags);
   Type* getWidenedLiteralLikeTypeForContextualType(Type* t, Type* contextualType);
   Type* getWidenedLiteralLikeTypeForContextualReturnTypeIfNeeded(Type* t, Type* contextualType, bool isAsync);
@@ -1586,6 +1616,7 @@ class Checker {
   Type* getTypeAtPosition(Signature* signature, int32_t pos);
   Type* tryGetTypeAtPosition(Signature* signature, int32_t pos);
   Type* getThisTypeOfSignature(Signature* signature);
+  bool isInstantiatedGenericParameter(Signature* signature, int32_t pos);
   std::string getParameterNameAtPosition(Signature* signature, int32_t pos);
   bool isResolvingReturnTypeOfSignature(Signature* signature);
   Type* getEffectiveConstraintOfIntersection(std::span<Type* const> types, bool targetIsUnion);
@@ -1652,6 +1683,77 @@ class Checker {
     return core::hasFlag(t->objectFlags, ObjectFlags::Reference) &&
            (t->target() == globalArrayType_ || t->target() == globalReadonlyArrayType_);
   }
+
+  // inference.cpp
+  void inferTypes(std::span<InferenceInfo* const> inferences, Type* originalSource, Type* originalTarget,
+                  InferencePriority priority, bool contravariant);
+  void inferFromTypes(InferenceState& n, Type* source, Type* target);
+  void inferFromAliasTypeArguments(InferenceState& n, Type* source, Type* target);
+  void inferFromReferenceTypeArguments(InferenceState& n, Type* source, Type* target);
+  void inferFromTypeArguments(InferenceState& n, std::span<Type* const> sourceTypes, std::span<Type* const> targetTypes,
+                              std::span<VarianceFlags const> variances);
+  void inferWithPriority(InferenceState& n, Type* source, Type* target, InferencePriority newPriority);
+  void inferFromContravariantTypes(InferenceState& n, Type* source, Type* target);
+  void inferFromContravariantTypesIfStrictFunctionTypes(InferenceState& n, Type* source, Type* target);
+  void invokeOnce(InferenceState& n, Type* source, Type* target,
+                  void (Checker::*action)(InferenceState&, Type*, Type*));
+  std::pair<std::vector<Type*>, std::vector<Type*>> inferFromMatchingTypes(InferenceState& n,
+                                                                           std::span<Type* const> sources,
+                                                                           std::span<Type* const> targets,
+                                                                           bool (Checker::*matches)(Type*, Type*),
+                                                                           bool sort);
+  int compareTypesAndDepth(Type* t1, Type* t2);
+  int getTypeDepth(Type* t, int maxDepth);
+  int getTypeListDepth(std::span<Type* const> types, int maxDepth);
+  void inferToMultipleTypes(InferenceState& n, Type* source, std::span<Type* const> targets, TypeFlags targetFlags);
+  void inferFromObjectTypes(InferenceState& n, Type* source, Type* target);
+  void inferFromProperties(InferenceState& n, Type* source, Type* target);
+  void inferFromSignatures(InferenceState& n, Type* source, Type* target, SignatureKind kind);
+  void inferFromSignature(InferenceState& n, Signature* source, Signature* target);
+  void applyToParameterTypes(Signature* source, Signature* target, const std::function<void(Type*, Type*)>& callback);
+  void applyToReturnTypes(Signature* source, Signature* target, const std::function<void(Type*, Type*)>& callback);
+  void inferFromIndexTypes(InferenceState& n, Type* source, Type* target);
+  bool typesDefinitelyUnrelated(Type* source, Type* target);
+  bool isTypeOrBaseIdenticalTo(Type* s, Type* t);
+  bool isTypeCloselyMatchedBy(Type* s, Type* t);
+  InferenceContext* newInferenceContext(std::span<Type* const> typeParameters, Signature* signature,
+                                        InferenceFlags flags, TypeComparer compareTypes);
+  InferenceContext* cloneInferenceContext(InferenceContext* n, InferenceFlags extraFlags);
+  InferenceContext* cloneInferredPartOfContext(InferenceContext* n);
+  InferenceContext* newInferenceContextWorker(std::vector<InferenceInfo*> inferences, Signature* signature,
+                                              InferenceFlags flags, TypeComparer compareTypes);
+  void addIntraExpressionInferenceSite(InferenceContext* n, ast::Node* node, Type* t);
+  void inferFromIntraExpressionSites(InferenceContext* n);
+  Type* getInferredType(InferenceContext* n, size_t index);
+  std::vector<Type*> getInferredTypes(InferenceContext* n);
+  TypeMapper* getMapperFromContext(InferenceContext* n);
+  TypeMapper* createOuterReturnMapper(InferenceContext* context);
+  Type* getCovariantInference(InferenceInfo* inference, Signature* signature);
+  Type* getContravariantInference(InferenceInfo* inference);
+  std::vector<Type*> unionObjectAndArrayLiteralCandidates(std::span<Type* const> candidates);
+  bool hasPrimitiveConstraint(Type* t);
+  bool isTypeParameterAtTopLevel(Type* t, Type* tp, int depth);
+  bool isTypeParameterAtTopLevelInReturnType(Signature* signature, Type* typeParameter);
+  Type* getTypeFromInference(InferenceInfo* inference);
+  Type* getCommonSupertype(std::span<Type* const> types);
+  Type* getSingleCommonSupertype(std::span<Type* const> types);
+  Type* findLeftmostType(std::span<Type* const> types, bool (Checker::*f)(Type*, Type*));
+  Type* getCommonSubtype(std::span<Type* const> types);
+  TypeFlags getCombinedTypeFlags(std::span<Type* const> types);
+  bool literalTypesWithSameBaseType(std::span<Type* const> types);
+  InferenceInfo* newInferenceInfo(Type* typeParameter);
+  InferenceInfo* cloneInferenceInfo(InferenceInfo* info);
+  TypeMapper* newBackreferenceMapper(InferenceContext* context, size_t index);
+  Type* getRestTypeAtPosition(Signature* source, int32_t pos, bool readonly);
+  Type* getOrCreateTypeFromSignature(Signature* sig);
+  Signature* getBaseSignature(Signature* signature);
+  Type* removeMissingOrUndefinedType(Type* t);
+  bool isMutableArrayOrTuple(Type* t);
+  bool isMutableArrayLikeType(Type* t);
+  bool isConstTypeVariable(Type* t, int depth);
+  bool isNoInferType(Type* t);
+  std::deque<InferenceInfo> inferenceInfoStorage_;
+  std::deque<InferenceContext> inferenceContextStorage_;
 
   // Unported telemetry (D4)
   ankerl::unordered_dense::set<std::string_view> unportedSet_;
@@ -1784,6 +1886,7 @@ class Checker {
   uint32_t memberLayoutCount_ = 0;
   std::vector<ResolvingObjectType> resolvingObjectTypeStack_;
   std::vector<ContextualInfo> contextualInfos_;
+  std::vector<InferenceContextInfo> inferenceContextInfos_;
   std::vector<ast::Node*> callResolutionStack_;
   ankerl::unordered_dense::map<SignatureInstantiationKey, Signature*, SignatureInstantiationKeyHash>
       signatureInstantiations_;
@@ -1874,6 +1977,8 @@ class Checker {
   Type* globalBigIntType_ = nullptr;
   ast::Symbol* globalESSymbolConstructorSymbol_ = nullptr;
   bool globalESSymbolConstructorSymbolResolved_ = false;
+  ast::Symbol* globalPromiseConstructorSymbol_ = nullptr;
+  bool globalPromiseConstructorSymbolResolved_ = false;
   Type* globalESSymbolType_ = nullptr;
   Type* globalRegExpType_ = nullptr;
   Type* globalThisType_ = nullptr;

@@ -664,14 +664,37 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
   return links->resolvedType;
 }
 
-Type* Checker::checkExpressionWithContextualType(ast::Node* node, Type* contextualType, CheckMode checkMode) {
-  pushContextualType(node, contextualType, false /*isCache*/);
-  Type* t = checkExpressionEx(node, checkMode | CheckMode::Contextual);
-  if (maybeTypeOfKind(t, TypeFlags::Literal) && isLiteralOfContextualType(t, contextualType)) {
+Type* Checker::checkExpressionWithContextualType(ast::Node* node, Type* contextualType,
+                                                 InferenceContext* inferenceContext, CheckMode checkMode) {
+  ast::Node* contextNode = getContextNode(node);
+  pushContextualType(contextNode, contextualType, false /*isCache*/);
+  pushInferenceContext(contextNode, inferenceContext);
+  Type* t = checkExpressionEx(node, checkMode | CheckMode::Contextual |
+                                        (inferenceContext != nullptr ? CheckMode::Inferential : CheckMode::Normal));
+  // In CheckMode.Inferential we collect intra-expression inference sites to process before fixing any type
+  // parameters. This information is no longer needed after the call to checkExpression.
+  if (inferenceContext != nullptr && !inferenceContext->intraExpressionInferenceSites.empty()) {
+    inferenceContext->intraExpressionInferenceSites.clear();
+  }
+  // We strip literal freshness when an appropriate contextual type is present such that contextually typed
+  // literals always preserve their literal types (otherwise they might widen during type inference). An alternative
+  // here would be to not mark contextually typed literals as fresh in the first place.
+  if (maybeTypeOfKind(t, TypeFlags::Literal) &&
+      isLiteralOfContextualType(t, instantiateContextualType(contextualType, node, ContextFlags::None))) {
     t = getRegularTypeOfLiteralType(t);
   }
+  popInferenceContext();
   popContextualType();
   return t;
+}
+
+ast::Node* Checker::getContextNode(ast::Node* node) {
+  if (ast::isJsxAttributes(node) && !ast::isJsxSelfClosingElement(node->parent)) {
+    // Needs to be the root JsxElement, so it encompasses the attributes _and_ the children (which are essentially
+    // part of the attributes)
+    return node->parent->parent;
+  }
+  return node;
 }
 
 Type* Checker::checkExpression(ast::Node* node) { return checkExpressionEx(node, CheckMode::Normal); }
@@ -1563,19 +1586,37 @@ Signature* Checker::chooseOverload(CallState& s, Relation* relation) {
       continue;
     }
     Signature* checkCandidate = candidate;
+    InferenceContext* inferenceContext = nullptr;
     if (!candidate->typeParameters().empty()) {
-      if (s.typeArguments.empty()) {
-        recordNotPorted("chooseOverload:inference");
-        return candidate;
+      std::vector<Type*> typeArgumentTypes;
+      if (!s.typeArguments.empty()) {
+        std::optional<std::vector<Type*>> checked =
+            checkTypeArguments(candidate, s.typeArguments, false /*reportErrors*/, nullptr);
+        if (!checked.has_value()) {
+          s.candidateForTypeArgumentError = candidate;
+          continue;
+        }
+        typeArgumentTypes = std::move(*checked);
+      } else {
+        // When we are recursively resolving a call with a single candidate, we skip constraints checks during
+        // type inference to avoid circularity errors. For example, see #64192.
+        InferenceFlags inferenceFlags =
+            (s.recursiveResolution && s.candidates.size() == 1 ? InferenceFlags::NoConstraintChecks
+                                                               : InferenceFlags::None) |
+            (ast::isInJSFile(s.node) ? InferenceFlags::AnyDefault : InferenceFlags::None);
+        inferenceContext = newInferenceContext(candidate->typeParameters(), candidate, inferenceFlags, nullptr);
+        typeArgumentTypes = inferTypeArguments(s.node, candidate, s.args,
+                                               s.argCheckMode | CheckMode::SkipGenericFunctions, inferenceContext);
+        if (core::hasFlag(inferenceContext->flags, InferenceFlags::SkippedGenericFunction)) {
+          s.argCheckMode |= CheckMode::SkipGenericFunctions;
+        }
       }
-      std::optional<std::vector<Type*>> typeArgumentTypes =
-          checkTypeArguments(candidate, s.typeArguments, false /*reportErrors*/, nullptr);
-      if (!typeArgumentTypes.has_value()) {
-        s.candidateForTypeArgumentError = candidate;
-        continue;
+      std::span<Type* const> inferredTypeParameters;
+      if (inferenceContext != nullptr) {
+        inferredTypeParameters = inferenceContext->inferredTypeParameters;
       }
-      checkCandidate =
-          getSignatureInstantiation(candidate, *typeArgumentTypes, ast::isInJSFile(candidate->declaration), {});
+      checkCandidate = getSignatureInstantiation(candidate, typeArgumentTypes, ast::isInJSFile(candidate->declaration),
+                                                 inferredTypeParameters);
       // If the original signature has a generic rest type, instantiation may produce a
       // signature with different arity and we need to perform another arity check.
       if (getNonArrayRestType(candidate) != nullptr &&
@@ -1586,13 +1627,32 @@ Signature* Checker::chooseOverload(CallState& s, Relation* relation) {
     }
     if (!isSignatureApplicable(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/,
                                nullptr)) {
+      // Give preference to error candidates that have no rest parameters (as they are more specific)
       s.candidatesForArgumentError.push_back(checkCandidate);
       continue;
     }
     if (s.argCheckMode != CheckMode::Normal) {
+      // If one or more context sensitive arguments were excluded, we start including
+      // them now (and keeping do so for any subsequent candidates) and perform a second
+      // round of type inference and applicability checking for this particular candidate.
       s.argCheckMode = CheckMode::Normal;
+      if (inferenceContext != nullptr) {
+        std::vector<Type*> typeArgumentTypes =
+            inferTypeArguments(s.node, candidate, s.args, s.argCheckMode, inferenceContext);
+        checkCandidate =
+            getSignatureInstantiation(candidate, typeArgumentTypes, ast::isInJSFile(candidate->declaration),
+                                      inferenceContext->inferredTypeParameters);
+        // If the original signature has a generic rest type, instantiation may produce a
+        // signature with different arity and we need to perform another arity check.
+        if (getNonArrayRestType(candidate) != nullptr &&
+            !hasCorrectArity(s.node, s.args, checkCandidate, s.signatureHelpTrailingComma)) {
+          s.candidateForArgumentArityError = checkCandidate;
+          continue;
+        }
+      }
       if (!isSignatureApplicable(s.node, s.args, checkCandidate, relation, s.argCheckMode, false /*reportErrors*/,
                                  nullptr)) {
+        // Give preference to error candidates that have no rest parameters (as they are more specific)
         s.candidatesForArgumentError.push_back(checkCandidate);
         continue;
       }
@@ -1712,7 +1772,7 @@ bool Checker::isSignatureApplicable(ast::Node* node, std::span<ast::Node* const>
     }
     if (!ast::isOmittedExpression(arg)) {
       Type* paramType = getTypeAtPosition(signature, static_cast<int32_t>(i));
-      Type* argType = checkExpressionWithContextualType(arg, paramType, checkMode);
+      Type* argType = checkExpressionWithContextualType(arg, paramType, nullptr /*inferenceContext*/, checkMode);
       Type* checkArgType =
           core::hasFlag(checkMode, CheckMode::SkipContextSensitive) ? getRegularTypeOfObjectLiteral(argType) : argType;
       ast::Node* effectiveCheckArgumentNode = getEffectiveCheckNode(arg);
@@ -1759,6 +1819,98 @@ ast::Node* Checker::getEffectiveCheckNode(ast::Node* argument) {
   return ast::skipOuterExpressions(argument, flags);
 }
 
+std::vector<Type*> Checker::inferTypeArguments(ast::Node* node, Signature* signature, std::span<ast::Node* const> args,
+                                               CheckMode checkMode, InferenceContext* context) {
+  if (ast::isJsxOpeningLikeElement(node)) {
+    recordNotPorted("inferJsxTypeArguments");
+    return getInferredTypes(context);
+  }
+  // If a contextual type is available, infer from that type to the return type of the call expression. For
+  // example, given a 'function wrap<T, U>(cb: (x: T) => U): (x: T) => U' and a call expression
+  // 'let f: (x: string) => number = wrap(s => s.length)', we infer from the declared type of 'f' to the
+  // return type of 'wrap'.
+  if (!ast::isDecorator(node) && !ast::isBinaryExpression(node)) {
+    bool skipBindingPatterns = std::ranges::all_of(
+        signature->typeParameters(), [this](Type* p) { return getDefaultFromTypeParameter(p) != nullptr; });
+    Type* contextualType =
+        getContextualType(node, skipBindingPatterns ? ContextFlags::SkipBindingPatterns : ContextFlags::None);
+    if (contextualType != nullptr) {
+      Type* inferenceTargetType = getReturnTypeOfSignature(signature);
+      if (couldContainTypeVariables(inferenceTargetType)) {
+        InferenceContext* outerContext = getInferenceContext(node);
+        bool isFromBindingPattern =
+            !skipBindingPatterns && getContextualType(node, ContextFlags::SkipBindingPatterns) != contextualType;
+        // A return type inference from a binding pattern can be used in instantiating the contextual
+        // type of an argument later in inference, but cannot stand on its own as the final return type.
+        if (!isFromBindingPattern) {
+          // We clone the inference context to avoid disturbing a resolution in progress for an
+          // outer call expression. Effectively we just want a snapshot of whatever has been
+          // inferred for any outer call expression so far.
+          TypeMapper* outerMapper =
+              getMapperFromContext(cloneInferenceContext(outerContext, InferenceFlags::NoDefault));
+          Type* instantiatedType = instantiateType(contextualType, outerMapper);
+          // If the contextual type is a generic function type with a single call signature, we
+          // instantiate the type with its own type parameters and type arguments. This ensures that
+          // the type parameters are not erased to type any during type inference such that they can
+          // be inferred as actual types from the contextual type.
+          Signature* contextualSignature = getSingleCallSignature(instantiatedType);
+          Type* inferenceSourceType = nullptr;
+          if (contextualSignature != nullptr && !contextualSignature->typeParameters().empty()) {
+            inferenceSourceType = getOrCreateTypeFromSignature(getSignatureInstantiationWithoutFillingInTypeArguments(
+                contextualSignature, contextualSignature->typeParameters()));
+          } else {
+            inferenceSourceType = instantiatedType;
+          }
+          // Inferences made from return types have lower priority than all other inferences.
+          inferTypes(context->inferences, inferenceSourceType, inferenceTargetType, InferencePriorityReturnType, false);
+        }
+        // Create a type mapper for instantiating generic contextual types using the inferences made
+        // from the return type. We need a separate inference pass here because (a) instantiation of
+        // the source type uses the outer context's return mapper (which excludes inferences made from
+        // outer arguments), and (b) we don't want any further inferences going into this context.
+        InferenceContext* returnContext =
+            newInferenceContext(signature->typeParameters(), signature, context->flags, nullptr);
+        TypeMapper* outerReturnMapper = outerContext != nullptr ? createOuterReturnMapper(outerContext) : nullptr;
+        Type* returnSourceType = instantiateType(contextualType, outerReturnMapper);
+        inferTypes(returnContext->inferences, returnSourceType, inferenceTargetType, InferencePriorityReturnType,
+                   false);
+        if (std::ranges::any_of(returnContext->inferences, hasInferenceCandidates)) {
+          context->returnMapper = getMapperFromContext(cloneInferredPartOfContext(returnContext));
+        } else {
+          context->returnMapper = nullptr;
+        }
+      }
+    }
+  }
+  Type* restType = getNonArrayRestType(signature);
+  size_t argCount = args.size();
+  if (restType != nullptr) {
+    argCount = std::min(static_cast<size_t>(getParameterCount(signature) - 1), argCount);
+  }
+  if (restType != nullptr && core::hasFlag(restType->flags, TypeFlags::TypeParameter)) {
+    recordNotPorted("inferTypeArguments:impliedArity");
+  }
+  Type* thisType = getThisTypeOfSignature(signature);
+  if (thisType != nullptr && couldContainTypeVariables(thisType)) {
+    ast::Node* thisArgumentNode = getThisArgumentOfCall(node);
+    inferTypes(context->inferences, getThisArgumentType(thisArgumentNode), thisType, InferencePriorityNone, false);
+  }
+  for (size_t i = 0; i < argCount; ++i) {
+    ast::Node* arg = args[i];
+    if (arg->kind != ast::Kind::OmittedExpression) {
+      Type* paramType = getTypeAtPosition(signature, static_cast<int32_t>(i));
+      if (couldContainTypeVariables(paramType)) {
+        Type* argType = checkExpressionWithContextualType(arg, paramType, context, checkMode);
+        inferTypes(context->inferences, argType, paramType, InferencePriorityNone, false);
+      }
+    }
+  }
+  if (restType != nullptr && couldContainTypeVariables(restType)) {
+    recordNotPorted("getSpreadArgumentType");
+  }
+  return getInferredTypes(context);
+}
+
 Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Signature*> candidates,
                                                    std::span<ast::Node* const> args, bool hasCandidatesOutArray,
                                                    CheckMode checkMode) {
@@ -1781,7 +1933,7 @@ Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Si
 }
 
 Signature* Checker::pickLongestCandidateSignature(ast::Node* node, std::span<Signature*> candidates,
-                                                  std::span<ast::Node* const> args, CheckMode /*checkMode*/) {
+                                                  std::span<ast::Node* const> args, CheckMode checkMode) {
   // Pick the longest signature. This way we can get a contextual type for cases like:
   //     declare function f(a: { xa: number; xb: number; }, b: number);
   //     f({ |
@@ -1805,8 +1957,7 @@ Signature* Checker::pickLongestCandidateSignature(ast::Node* node, std::span<Sig
     instantiated =
         createSignatureInstantiation(candidate, getTypeArgumentsFromNodes(typeArgumentNodes, typeParameters));
   } else {
-    recordNotPorted("inferSignatureInstantiationForOverloadFailure");
-    return candidate;
+    instantiated = inferSignatureInstantiationForOverloadFailure(node, typeParameters, candidate, args, checkMode);
   }
   candidates[bestIndex] = instantiated;
   return instantiated;
@@ -1826,6 +1977,19 @@ int32_t Checker::getLongestCandidateIndex(std::span<Signature* const> candidates
     }
   }
   return maxParamsIndex;
+}
+
+Signature* Checker::inferSignatureInstantiationForOverloadFailure(ast::Node* node,
+                                                                  std::span<Type* const> typeParameters,
+                                                                  Signature* candidate,
+                                                                  std::span<ast::Node* const> args,
+                                                                  CheckMode checkMode) {
+  InferenceContext* inferenceContext = newInferenceContext(
+      typeParameters, candidate, ast::isInJSFile(node) ? InferenceFlags::AnyDefault : InferenceFlags::None, nullptr);
+  std::vector<Type*> typeArgumentTypes = inferTypeArguments(
+      node, candidate, args, checkMode | CheckMode::SkipContextSensitive | CheckMode::SkipGenericFunctions,
+      inferenceContext);
+  return createSignatureInstantiation(candidate, typeArgumentTypes);
 }
 
 std::vector<Type*> Checker::getTypeArgumentsFromNodes(std::span<ast::Node* const> typeArgumentNodes,
@@ -1970,9 +2134,19 @@ ast::DiagnosticPtr Checker::getArgumentArityError(ast::Node* node, std::span<Sig
   } else {
     parameterRange = std::to_string(minCount);
   }
+  bool isVoidPromiseError = !hasRest && parameterRange == "1" && argCount == 0 && isPromiseResolveArityError(node);
   ast::Node* errorNode = getErrorNodeForCallNode(node);
+  if (isVoidPromiseError && ast::isInJSFile(node)) {
+    return newDiagnosticForNode(
+        errorNode,
+        diagnostics::
+            Expected_1_argument_but_got_0_new_Promise_needs_a_JSDoc_hint_to_produce_a_resolve_that_can_be_called_without_arguments);
+  }
   const diagnostics::Message& message =
-      hasRest ? diagnostics::Expected_at_least_0_arguments_but_got_1 : diagnostics::Expected_0_arguments_but_got_1;
+      hasRest ? diagnostics::Expected_at_least_0_arguments_but_got_1
+      : isVoidPromiseError
+          ? diagnostics::Expected_0_arguments_but_got_1_Did_you_forget_to_include_void_in_your_type_argument_to_Promise
+          : diagnostics::Expected_0_arguments_but_got_1;
   auto wrapHead = [&](ast::DiagnosticPtr d) -> ast::DiagnosticPtr {
     if (headMessage != nullptr) {
       ast::DiagnosticPtr wrapped = ast::newDiagnostic(d->file(), d->loc(), *headMessage);
@@ -2025,6 +2199,37 @@ ast::DiagnosticPtr Checker::getArgumentArityError(ast::Node* node, std::span<Sig
   }
   return wrapHead(
       ast::newDiagnostic(sourceFile, core::TextRange(pos, end), message, {parameterRange, std::to_string(argCount)}));
+}
+
+bool Checker::isPromiseResolveArityError(ast::Node* node) {
+  if (!ast::isCallExpression(node) || !ast::isIdentifier(node->expression())) {
+    return false;
+  }
+  ast::Symbol* symbol = resolveName(node->expression(), node->expression()->text(), ast::SymbolFlags::Value,
+                                    nullptr /*nameNotFoundMessage*/, false /*isUse*/, false);
+  if (symbol == nullptr) {
+    return false;
+  }
+  ast::Node* decl = symbol->valueDeclaration();
+  if (decl == nullptr || !ast::isParameterDeclaration(decl) ||
+      !ast::isFunctionExpressionOrArrowFunction(decl->parent) || !ast::isNewExpression(decl->parent->parent) ||
+      !ast::isIdentifier(decl->parent->parent->expression())) {
+    return false;
+  }
+  ast::Symbol* globalPromiseSymbol = getGlobalPromiseConstructorSymbolOrNil();
+  if (globalPromiseSymbol == nullptr) {
+    return false;
+  }
+  ast::Symbol* constructorSymbol = getResolvedSymbol(decl->parent->parent->expression());
+  return constructorSymbol == globalPromiseSymbol;
+}
+
+ast::Symbol* Checker::getGlobalPromiseConstructorSymbolOrNil() {
+  if (!globalPromiseConstructorSymbolResolved_) {
+    globalPromiseConstructorSymbol_ = getGlobalSymbol("Promise", ast::SymbolFlags::Value, nullptr);
+    globalPromiseConstructorSymbolResolved_ = true;
+  }
+  return globalPromiseConstructorSymbol_;
 }
 
 ast::DiagnosticPtr Checker::getTypeArgumentArityError(ast::Node* node, std::span<Signature* const> signatures,
@@ -2111,9 +2316,32 @@ void Checker::contextuallyCheckFunctionExpressionOrObjectLiteralMethod(ast::Node
       Signature* signature = sigs[0];
       if (isContextSensitive(node)) {
         if (contextualSignature != nullptr) {
-          assignContextualParameterTypes(signature, contextualSignature);
+          InferenceContext* inferenceContext = getInferenceContext(node);
+          Signature* instantiatedContextualSignature = nullptr;
+          if (core::hasFlag(checkMode, CheckMode::Inferential)) {
+            inferFromAnnotatedParametersAndReturn(signature, contextualSignature, inferenceContext);
+            Type* restType = getEffectiveRestType(contextualSignature);
+            if (restType != nullptr && core::hasFlag(restType->flags, TypeFlags::TypeParameter)) {
+              instantiatedContextualSignature =
+                  instantiateSignature(contextualSignature, inferenceContext->nonFixingMapper);
+            }
+          }
+          if (instantiatedContextualSignature == nullptr) {
+            instantiatedContextualSignature = inferenceContext != nullptr
+                                                  ? instantiateSignature(contextualSignature, inferenceContext->mapper)
+                                                  : contextualSignature;
+          }
+          assignContextualParameterTypes(signature, instantiatedContextualSignature);
         } else {
+          // Force resolution of all parameter types such that the absence of a contextual type is consistently
+          // reflected.
           assignNonContextualParameterTypes(signature);
+        }
+      } else if (contextualSignature != nullptr && node->typeParameters().empty() &&
+                 contextualSignature->parameters.size() > node->parameters().size()) {
+        InferenceContext* inferenceContext = getInferenceContext(node);
+        if (core::hasFlag(checkMode, CheckMode::Inferential)) {
+          inferFromAnnotatedParametersAndReturn(signature, contextualSignature, inferenceContext);
         }
       }
       if (contextualSignature != nullptr && getReturnTypeFromAnnotation(node) == nullptr &&
@@ -2147,6 +2375,28 @@ void Checker::checkFunctionExpressionOrObjectLiteralMethodDeferred(ast::Node* no
           checkReturnExpression(node, returnOrPromisedType, body, body, exprType, false);
         }
       }
+    }
+  }
+}
+
+void Checker::inferFromAnnotatedParametersAndReturn(Signature* sig, Signature* context,
+                                                    InferenceContext* inferenceContext) {
+  size_t length = sig->parameters.size() - (signatureHasRestParameter(sig) ? 1 : 0);
+  for (size_t i = 0; i < length; ++i) {
+    ast::Node* declaration = sig->parameters[i]->valueDeclaration();
+    ast::Node* typeNode = declaration->type();
+    if (typeNode != nullptr) {
+      Type* source =
+          addOptionalityEx(getTypeFromTypeNode(typeNode), false /*isProperty*/, isOptionalDeclaration(declaration));
+      Type* target = getTypeAtPosition(context, static_cast<int32_t>(i));
+      inferTypes(inferenceContext->inferences, source, target, InferencePriorityNone, false);
+    }
+  }
+  if (ast::Node* declaration = sig->declaration; declaration != nullptr) {
+    if (ast::Node* returnTypeNode = declaration->type(); returnTypeNode != nullptr) {
+      Type* source = getTypeFromTypeNode(returnTypeNode);
+      Type* target = getReturnTypeOfSignature(context);
+      inferTypes(inferenceContext->inferences, source, target, InferencePriorityNone, false);
     }
   }
 }
@@ -3150,6 +3400,15 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
     links->resolvedType = t;
     links->target = member;
     propertiesTable->set(arena_, prop->name(), prop);
+    if (contextualType != nullptr && core::hasFlag(checkMode, CheckMode::Inferential) &&
+        !core::hasFlag(checkMode, CheckMode::SkipContextSensitive) &&
+        (ast::isPropertyAssignment(memberDecl) || ast::isMethodDeclaration(memberDecl)) &&
+        isContextSensitive(memberDecl)) {
+      InferenceContext* inferenceContext = getInferenceContext(node);
+      // In CheckMode.Inferential we should always have an inference context
+      ast::Node* inferenceNode = ast::isPropertyAssignment(memberDecl) ? memberDecl->initializer() : memberDecl;
+      addIntraExpressionInferenceSite(inferenceContext, inferenceNode, t);
+    }
   }
   popContextualType();
   Type* result = newAnonymousType(nodeSym, propertiesTable, {}, {}, {});
@@ -3206,7 +3465,8 @@ Type* Checker::checkExpressionForMutableLocation(ast::Node* node, CheckMode chec
   if (isTypeAssertion(node)) {
     return t;
   }
-  return getWidenedLiteralLikeTypeForContextualType(t, getContextualType(node, ContextFlags::None));
+  return getWidenedLiteralLikeTypeForContextualType(
+      t, instantiateContextualType(getContextualType(node, ContextFlags::None), node, ContextFlags::None));
 }
 
 Type* Checker::checkParenthesizedExpression(ast::Node* node, CheckMode checkMode) {

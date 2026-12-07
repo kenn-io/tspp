@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1262,6 +1263,74 @@ struct MembersAndExportsLinks {
 struct SpreadLinks {
   ast::Symbol* leftSpread = nullptr;
   ast::Symbol* rightSpread = nullptr;
+};
+
+// Go InferenceFlags.
+enum class InferenceFlags : uint32_t {
+  None = 0,                          // No special inference behaviors
+  NoDefault = 1U << 0,               // Infer silentNeverType for no inferences (otherwise anyType or unknownType)
+  AnyDefault = 1U << 1,              // Infer anyType (in JS files) for no inferences (otherwise unknownType)
+  SkippedGenericFunction = 1U << 2,  // A generic function was skipped during inference
+  NoConstraintChecks = 1U << 3,
+};
+TSPP_BITMASK(InferenceFlags)
+
+// Go InferencePriority: an int32 with ordered comparisons and bit operations.
+using InferencePriority = int32_t;
+inline constexpr InferencePriority InferencePriorityNone = 0;
+inline constexpr InferencePriority InferencePriorityNakedTypeVariable =
+    1 << 0;  // Naked type variable in union or intersection type
+inline constexpr InferencePriority InferencePrioritySpeculativeTuple = 1 << 1;  // Speculative tuple inference
+inline constexpr InferencePriority InferencePrioritySubstituteSource =
+    1 << 2;  // Source originated within a substitution type's substitute
+inline constexpr InferencePriority InferencePriorityHomomorphicMappedType =
+    1 << 3;  // Reverse inference for homomorphic mapped type
+inline constexpr InferencePriority InferencePriorityPartialHomomorphicMappedType = 1 << 4;
+inline constexpr InferencePriority InferencePriorityMappedTypeConstraint = 1 << 5;  // Reverse inference for mapped type
+inline constexpr InferencePriority InferencePriorityContravariantConditional =
+    1 << 6;  // Conditional type in contravariant position
+inline constexpr InferencePriority InferencePriorityReturnType =
+    1 << 7;  // Inference made from return type of generic function
+inline constexpr InferencePriority InferencePriorityLiteralKeyof =
+    1 << 8;  // Inference made from a string literal to a keyof T
+inline constexpr InferencePriority InferencePriorityNoConstraints =
+    1 << 9;  // Don't infer from constraints of instantiable types
+inline constexpr InferencePriority InferencePriorityAlwaysStrict =
+    1 << 10;  // Always use strict rules for contravariant inferences
+inline constexpr InferencePriority InferencePriorityMaxValue = 1 << 11;  // Seed for inference priority tracking
+inline constexpr InferencePriority InferencePriorityCircularity =
+    -1;  // Inference circularity (less than all other priorities)
+// These priorities imply that the resulting type should be a combination of all candidates
+inline constexpr InferencePriority InferencePriorityPriorityImpliesCombination =
+    InferencePriorityReturnType | InferencePriorityMappedTypeConstraint | InferencePriorityLiteralKeyof;
+
+struct InferenceInfo {
+  Type* typeParameter = nullptr;        // Type parameter for which inferences are being made
+  std::vector<Type*> candidates;        // Candidates in covariant positions in decreasing depth order
+  std::vector<Type*> contraCandidates;  // Candidates in contravariant positions
+  Type* inferredType = nullptr;         // Cache for resolved inferred type
+  InferencePriority priority = InferencePriorityMaxValue;  // Priority of current inference set
+  bool topLevel = true;                                    // True if all inferences are to top level occurrences
+  bool isFixed = false;                                    // True if inferences are fixed
+  int32_t impliedArity = -1;                               // Implied arity (or -1)
+};
+
+struct IntraExpressionInferenceSite {
+  ast::Node* node = nullptr;
+  Type* t = nullptr;
+};
+
+struct InferenceContext {
+  std::vector<InferenceInfo*> inferences;  // Inferences made for each type parameter
+  Signature* signature = nullptr;          // Generic signature for which inferences are made (if any)
+  InferenceFlags flags = InferenceFlags::None;
+  std::function<Ternary(Type*, Type*, bool)> compareTypes;  // Type comparer function
+  TypeMapper* mapper = nullptr;                             // Mapper that fixes inferences
+  TypeMapper* nonFixingMapper = nullptr;                    // Mapper that doesn't fix inferences
+  TypeMapper* returnMapper = nullptr;                       // Type mapper for inferences from return types (if any)
+  TypeMapper* outerReturnMapper = nullptr;    // Type mapper for inferences from return types of outer function (if any)
+  std::vector<Type*> inferredTypeParameters;  // Inferred type parameters for function result
+  std::vector<IntraExpressionInferenceSite> intraExpressionInferenceSites;
 };
 
 struct VarianceLinks {
