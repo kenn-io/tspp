@@ -335,6 +335,14 @@ std::string getUniqueTypeParameterName(std::span<Type* const> typeParameters, st
 CacheHashKey getConditionalTypeKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool forConstraint);
 bool isReservedMemberName(std::string_view name);
 ast::Node* getContainingClassExcludingClassDecorators(ast::Node* node);
+enum class UnusedKind : int32_t {
+  Local,
+  Parameter,
+};
+bool isIdentifierThatStartsWithUnderscore(ast::Node* node);
+ast::Node* importClauseFromImported(ast::Node* node);
+core::TextRange rangeOfTypeParameters(ast::SourceFile* sourceFile, ast::NodeList* typeParameters);
+bool allDeclarationsInSameSourceFile(ast::Symbol* symbol);
 bool isThisTypeParameter(const Type* t);
 Type* getNonDistributedTypeParameter(Type* t);
 enum class MappedTypeModifiers : uint32_t {
@@ -2023,6 +2031,23 @@ class Checker {
   bool hasDefaultValue(ast::Node* node);
   Type* checkSyntheticExpression(ast::Node* node);
   ast::Node* createSyntheticExpression(ast::Node* parent, Type* t, bool isSpread, ast::Node* tupleNameSource);
+  void checkUnusedIdentifiers(std::span<ast::Node* const> potentiallyUnusedIdentifiers);
+  bool isReferenced(ast::Symbol* symbol);
+  void reportUnusedVariable(ast::Node* location, ast::DiagnosticPtr diagnostic);
+  void reportUnused(ast::Node* location, UnusedKind kind, ast::DiagnosticPtr diagnostic);
+  bool unusedIsError(UnusedKind kind);
+  void checkUnusedClassMembers(ast::Node* node);
+  void checkUnusedLocalsAndParameters(ast::Node* node);
+  void reportUnusedLocal(ast::Node* node, std::string_view name);
+  void reportUnusedVariables(ast::Node* node);
+  void reportUnusedParameters(ast::Node* node);
+  void reportUnusedBindingElements(ast::Node* node);
+  void reportUnusedVariableDeclarations(std::span<ast::Node* const> declarations);
+  bool isUnreferencedVariableDeclaration(ast::Node* node);
+  void reportUnusedImports(ast::Node* node, std::span<ast::Node* const> unuseds);
+  void checkUnusedInferTypeParameter(ast::Node* node);
+  void checkUnusedTypeParameters(ast::Node* node);
+  bool isUnreferencedTypeParameter(ast::Node* typeParameter);
   void checkUnusedRenamedBindingElements();
   Type* getIndexedAccessTypeEx(Type* objectType, Type* indexType, AccessFlags accessFlags, ast::Node* accessNode,
                                TypeAlias* alias);

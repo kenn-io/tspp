@@ -2084,6 +2084,7 @@ compiler/extendingClassFromAliasAndUsageInIndexer.ts
 compiler/extendsClauseAlreadySeen.ts
 compiler/extendsClauseAlreadySeen2.ts
 compiler/extendsJavaScript.ts
+compiler/extendsUntypedModule.ts
 compiler/extension.ts
 compiler/externFunc.ts
 compiler/externModule.ts
@@ -3711,6 +3712,13 @@ compiler/noTypeToStringRecursion.ts
 compiler/noTypeToStringStackOverflow.ts
 compiler/noUncheckedIndexAccess.ts
 compiler/noUncheckedIndexedAccessCompoundAssignments.ts
+compiler/noUnusedLocals_destructuringAssignment.ts
+compiler/noUnusedLocals_potentialPredicateUnusedParam.ts
+compiler/noUnusedLocals_selfReference.ts
+compiler/noUnusedLocals_selfReference_skipsBlockLocations.ts
+compiler/noUnusedLocals_typeParameterMergedWithParameter.ts
+compiler/noUnusedLocals_writeOnly.ts
+compiler/noUnusedLocals_writeOnlyProperty.ts
 compiler/noUsedBeforeDefinedErrorInAmbientContext1.ts
 compiler/noUsedBeforeDefinedErrorInTypeContext.ts
 compiler/nodeColonModuleResolution.ts
@@ -3763,6 +3771,7 @@ compiler/nongenericPartialInstantiationsRelatedInBothDirections.ts
 compiler/nonnullAssertionPropegatesContextualType.ts
 compiler/nonstrictTemplateWithNotOctalPrintsAsIs.ts
 compiler/normalizedIntersectionTooComplex.ts
+compiler/nounusedTypeParameterConstraint.ts
 compiler/null.ts
 compiler/nullKeyword.ts
 compiler/nullableFunctionError.ts
@@ -3957,6 +3966,7 @@ compiler/overloadsWithComputedNames.ts
 compiler/overloadsWithConstraints.ts
 compiler/overloadsWithinClasses.ts
 compiler/overridingPrivateStaticMembers.ts
+compiler/overshifts.ts
 compiler/packageDeduplicationDuplicateGlobals.ts
 compiler/packageJsonImportsWildcardNoCrash.ts
 compiler/packageJsonImportsWildcardTsExtensionError.ts
@@ -4952,6 +4962,7 @@ compiler/typeGuardNarrowsIndexedAccessOfKnownProperty5.ts
 compiler/typeGuardNarrowsIndexedAccessOfKnownProperty6.ts
 compiler/typeGuardNarrowsIndexedAccessOfKnownProperty7.ts
 compiler/typeGuardNarrowsIndexedAccessOfKnownProperty8.ts
+compiler/typeGuardNarrowsIndexedAccessOfKnownProperty9.ts
 compiler/typeGuardOnContainerTypeNoHang.ts
 compiler/typeIdentityConsidersBrands.ts
 compiler/typeInfer1.ts
@@ -5183,7 +5194,148 @@ compiler/unterminatedRegexAtEndOfSource1.ts
 compiler/unterminatedStringLiteralWithBackslash1.ts
 compiler/untypedArgumentInLambdaExpression.ts
 compiler/untypedModuleImport_withAugmentation2.ts
+compiler/unusedClassesinModule1.ts
+compiler/unusedClassesinNamespace1.ts
+compiler/unusedClassesinNamespace2.ts
+compiler/unusedClassesinNamespace3.ts
+compiler/unusedClassesinNamespace4.ts
+compiler/unusedClassesinNamespace5.ts
+compiler/unusedDestructuring.ts
+compiler/unusedDestructuringParameters.ts
+compiler/unusedFunctionsinNamespaces1.ts
+compiler/unusedFunctionsinNamespaces2.ts
+compiler/unusedFunctionsinNamespaces3.ts
+compiler/unusedFunctionsinNamespaces4.ts
+compiler/unusedFunctionsinNamespaces5.ts
+compiler/unusedFunctionsinNamespaces6.ts
+compiler/unusedGetterInClass.ts target=es2015
+compiler/unusedIdentifiersConsolidated1.ts
+compiler/unusedImports1.ts
+compiler/unusedImports10.ts
+compiler/unusedImports11.ts
+compiler/unusedImports12.ts
+compiler/unusedImports2.ts
+compiler/unusedImports3.ts
+compiler/unusedImports4.ts
+compiler/unusedImports5.ts
+compiler/unusedImports6.ts
+compiler/unusedImports7.ts
+compiler/unusedImports8.ts
+compiler/unusedImports9.ts
+compiler/unusedInterfaceinNamespace1.ts
+compiler/unusedInterfaceinNamespace2.ts
+compiler/unusedInterfaceinNamespace3.ts
+compiler/unusedInterfaceinNamespace4.ts
+compiler/unusedInterfaceinNamespace5.ts
+compiler/unusedInvalidTypeArguments.ts
+compiler/unusedLocalProperty.ts
+compiler/unusedLocalsAndObjectSpread.ts
+compiler/unusedLocalsAndObjectSpread2.ts
+compiler/unusedLocalsAndParameters.ts
+compiler/unusedLocalsAndParametersDeferred.ts
+compiler/unusedLocalsAndParametersOverloadSignatures.ts
+compiler/unusedLocalsAndParametersTypeAliases.ts
+compiler/unusedLocalsAndParametersTypeAliases2.ts
+compiler/unusedLocalsInForInOrOf1.ts
+compiler/unusedLocalsInMethod1.ts
+compiler/unusedLocalsInMethod2.ts
+compiler/unusedLocalsInMethod3.ts
 compiler/unusedLocalsInMethod4.ts
+compiler/unusedLocalsInRecursiveReturn.ts
+compiler/unusedLocalsOnFunctionDeclarationWithinFunctionDeclaration1.ts checkorder=default
+compiler/unusedLocalsOnFunctionDeclarationWithinFunctionDeclaration2.ts
+compiler/unusedLocalsOnFunctionDeclarationWithinFunctionExpression1.ts
+compiler/unusedLocalsOnFunctionDeclarationWithinFunctionExpression2.ts
+compiler/unusedLocalsOnFunctionExpressionWithinFunctionDeclaration1.ts
+compiler/unusedLocalsOnFunctionExpressionWithinFunctionDeclaration2.ts
+compiler/unusedLocalsOnFunctionExpressionWithinFunctionExpression1.ts
+compiler/unusedLocalsOnFunctionExpressionWithinFunctionExpression2.ts
+compiler/unusedLocalsStartingWithUnderscore.ts
+compiler/unusedLocalsinConstructor1.ts
+compiler/unusedLocalsinConstructor2.ts
+compiler/unusedMethodsInInterface.ts
+compiler/unusedModuleInModule.ts
+compiler/unusedMultipleParameter1InContructor.ts
+compiler/unusedMultipleParameter1InFunctionExpression.ts
+compiler/unusedMultipleParameter2InContructor.ts
+compiler/unusedMultipleParameter2InFunctionExpression.ts
+compiler/unusedMultipleParameters1InFunctionDeclaration.ts
+compiler/unusedMultipleParameters1InMethodDeclaration.ts
+compiler/unusedMultipleParameters2InFunctionDeclaration.ts
+compiler/unusedMultipleParameters2InMethodDeclaration.ts
+compiler/unusedNamespaceInModule.ts
+compiler/unusedNamespaceInNamespace.ts
+compiler/unusedParameterInCatchClause.ts
+compiler/unusedParameterProperty1.ts
+compiler/unusedParameterProperty2.ts
+compiler/unusedParameterUsedInTypeOf.ts target=es2015
+compiler/unusedParametersInLambda1.ts
+compiler/unusedParametersInLambda2.ts
+compiler/unusedParametersThis.ts
+compiler/unusedParametersWithUnderscore.ts
+compiler/unusedParametersinConstructor1.ts
+compiler/unusedParametersinConstructor2.ts
+compiler/unusedParametersinConstructor3.ts
+compiler/unusedPrivateMembers.ts target=es2015
+compiler/unusedPrivateMethodInClass1.ts
+compiler/unusedPrivateMethodInClass2.ts
+compiler/unusedPrivateMethodInClass3.ts
+compiler/unusedPrivateMethodInClass4.ts
+compiler/unusedPrivateStaticMembers.ts
+compiler/unusedPrivateVariableInClass1.ts
+compiler/unusedPrivateVariableInClass2.ts
+compiler/unusedPrivateVariableInClass3.ts
+compiler/unusedPrivateVariableInClass4.ts
+compiler/unusedPrivateVariableInClass5.ts
+compiler/unusedSemicolonInClass.ts
+compiler/unusedSetterInClass.ts target=es2015
+compiler/unusedSetterInClass2.ts
+compiler/unusedSingleParameterInContructor.ts
+compiler/unusedSingleParameterInFunctionDeclaration.ts
+compiler/unusedSingleParameterInFunctionExpression.ts
+compiler/unusedSingleParameterInMethodDeclaration.ts
+compiler/unusedSwitchStatement.ts
+compiler/unusedTypeParameterInFunction1.ts
+compiler/unusedTypeParameterInFunction2.ts
+compiler/unusedTypeParameterInFunction3.ts
+compiler/unusedTypeParameterInFunction4.ts
+compiler/unusedTypeParameterInInterface1.ts
+compiler/unusedTypeParameterInInterface2.ts
+compiler/unusedTypeParameterInLambda1.ts
+compiler/unusedTypeParameterInLambda2.ts
+compiler/unusedTypeParameterInLambda3.ts
+compiler/unusedTypeParameterInMethod1.ts
+compiler/unusedTypeParameterInMethod2.ts
+compiler/unusedTypeParameterInMethod3.ts
+compiler/unusedTypeParameterInMethod4.ts
+compiler/unusedTypeParameterInMethod5.ts
+compiler/unusedTypeParameterQueryOrder.ts checkorder=default
+compiler/unusedTypeParameters1.ts
+compiler/unusedTypeParameters10.ts
+compiler/unusedTypeParameters2.ts
+compiler/unusedTypeParameters3.ts
+compiler/unusedTypeParameters4.ts
+compiler/unusedTypeParameters5.ts
+compiler/unusedTypeParameters6.ts
+compiler/unusedTypeParameters7.ts
+compiler/unusedTypeParameters8.ts
+compiler/unusedTypeParameters9.ts
+compiler/unusedTypeParametersCheckedByNoUnusedParameters.ts
+compiler/unusedTypeParametersNotCheckedByNoUnusedLocals.ts
+compiler/unusedTypeParametersWithUnderscore.ts
+compiler/unusedTypeParameters_infer.ts
+compiler/unusedVariablesWithUnderscoreInBindingElement.ts
+compiler/unusedVariablesWithUnderscoreInForOfLoop.ts
+compiler/unusedVariablesinBlocks1.ts
+compiler/unusedVariablesinBlocks2.ts
+compiler/unusedVariablesinForLoop.ts
+compiler/unusedVariablesinForLoop2.ts
+compiler/unusedVariablesinForLoop3.ts
+compiler/unusedVariablesinForLoop4.ts
+compiler/unusedVariablesinModules1.ts
+compiler/unusedVariablesinNamespaces1.ts
+compiler/unusedVariablesinNamespaces2.ts
+compiler/unusedVariablesinNamespaces3.ts
 compiler/unwitnessedTypeParameterVariance.ts
 compiler/useBeforeDeclaration.ts
 compiler/useBeforeDeclaration_classDecorators.1.ts
@@ -5883,6 +6035,7 @@ conformance/awaitUsingDeclarations.11.ts
 conformance/awaitUsingDeclarations.12.ts
 conformance/awaitUsingDeclarations.13.ts
 conformance/awaitUsingDeclarations.14.ts
+conformance/awaitUsingDeclarations.15.ts
 conformance/awaitUsingDeclarations.16.ts
 conformance/awaitUsingDeclarations.17.ts
 conformance/awaitUsingDeclarations.2.ts target=es2015
@@ -9000,6 +9153,8 @@ conformance/privateNameInInExpression.ts target=esnext
 conformance/privateNameInInExpressionTransform.ts target=es2020
 conformance/privateNameInInExpressionTransform.ts target=es2022
 conformance/privateNameInInExpressionTransform.ts target=esnext
+conformance/privateNameInInExpressionUnused.ts target=es2022
+conformance/privateNameInInExpressionUnused.ts target=esnext
 conformance/privateNameInLhsReceiverExpression.ts
 conformance/privateNameInObjectLiteral-1.ts
 conformance/privateNameInObjectLiteral-2.ts
@@ -9051,6 +9206,7 @@ conformance/privateNameStaticMethodInStaticFieldInit.ts
 conformance/privateNameStaticsAndStaticMethods.ts target=es2022
 conformance/privateNameStaticsAndStaticMethods.ts target=esnext
 conformance/privateNameUncheckedJsOptionalChain.ts
+conformance/privateNameUnused.ts
 conformance/privateNameWhenNotUseDefineForClassFieldsInEsNext.ts target=es2020
 conformance/privateNameWhenNotUseDefineForClassFieldsInEsNext.ts target=esnext
 conformance/privateNamesAndDecorators.ts
@@ -9974,6 +10130,7 @@ conformance/usingDeclarations.11.ts target=es2015
 conformance/usingDeclarations.12.ts usedefineforclassfields=false
 conformance/usingDeclarations.12.ts usedefineforclassfields=true
 conformance/usingDeclarations.13.ts
+conformance/usingDeclarations.15.ts
 conformance/usingDeclarations.16.ts
 conformance/usingDeclarations.17.ts
 conformance/usingDeclarations.2.ts target=es2015

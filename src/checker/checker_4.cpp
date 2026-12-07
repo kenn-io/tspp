@@ -4174,6 +4174,8 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
       ast::Symbol* prop = getPropertyOfType(apparentObjectType, propName);
       if (prop != nullptr) {
         if (accessExpression != nullptr) {
+          markPropertyAsReferenced(prop, accessExpression,
+                                   isSelfTypeAccess(accessExpression->expression(), objectType->symbol));
           if (isAssignmentToReadonlyEntity(accessExpression, prop, getAssignmentTargetKind(accessExpression))) {
             error(accessExpression->asElementAccessExpression()->argumentExpression,
                   diagnostics::Cannot_assign_to_0_because_it_is_a_read_only_property, {symbolToString(prop)});
