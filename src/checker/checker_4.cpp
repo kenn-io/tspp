@@ -815,10 +815,12 @@ Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* co
   Type* t = getDeclaredTypeOfSymbol(symbol);
   if (t == intrinsicMarkerType_) {
     std::string_view name = symbol->name();
-    if ((name == "Uppercase" || name == "Lowercase" || name == "Capitalize" || name == "Uncapitalize" ||
-         name == "NoInfer") &&
+    if (name == "NoInfer" && typeArguments.size() == 1) {
+      return getNoInferType(typeArguments[0]);
+    }
+    if ((name == "Uppercase" || name == "Lowercase" || name == "Capitalize" || name == "Uncapitalize") &&
         typeArguments.size() == 1) {
-      recordNotPorted(name == "NoInfer" ? "getNoInferType" : "getStringMappingType");
+      recordNotPorted("getStringMappingType");
       return errorType_;
     }
   }

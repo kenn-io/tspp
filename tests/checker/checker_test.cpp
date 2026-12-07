@@ -1709,5 +1709,31 @@ TEST(Checker, ChecksMappedTypes) {
             }));
 }
 
+TEST(Checker, ChecksNoInferTypes) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare function f<T>(a: T, b: NoInfer<T>): T;\n"
+                               "f(\"a\", \"b\");\n"
+                               "f(1, \"x\");\n"
+                               "const x: NoInfer<string> = 123;\n"
+                               "declare function g<T extends string>(vals: T[], d: NoInfer<T>): T;\n"
+                               "g([\"a\", \"b\"], \"c\");\n"
+                               "g([\"a\", \"b\"], \"a\");\n"
+                               "function h<T>(v: NoInfer<T>, w: T) { const z: T = v; return z; }\n"
+                               "type N = NoInfer<number[]>;\n"
+                               "const y: N = [\"s\"];\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2345:Argument of type '\"b\"' is not assignable to parameter of type '\"a\"'.",
+                "/.src/a.ts:2345:Argument of type '\"x\"' is not assignable to parameter of type '1'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2345:Argument of type '\"c\"' is not assignable to parameter of type '\"a\" | \"b\"'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

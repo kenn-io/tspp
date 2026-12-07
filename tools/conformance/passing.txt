@@ -2473,6 +2473,7 @@ compiler/indirectSelfReferenceGeneric.ts
 compiler/indirectTypeParameterReferences.ts
 compiler/inexistentPropertyInsideToStringType.ts
 compiler/inferConditionalConstraintMappedMember.ts
+compiler/inferFromAnnotatedReturn1.ts
 compiler/inferFromGenericFunctionReturnTypes1.ts
 compiler/inferFromGenericFunctionReturnTypes2.ts
 compiler/inferFromNestedSameShapeTuple.ts
@@ -3228,6 +3229,7 @@ compiler/narrowingConstrainedTypeParameter.ts
 compiler/narrowingInCaseClauseAfterCaseClauseWithReturn.ts
 compiler/narrowingIntersection.ts
 compiler/narrowingMutualSubtypes.ts
+compiler/narrowingNoInfer2.ts
 compiler/narrowingOfDottedNames.ts
 compiler/narrowingOfQualifiedNames.ts
 compiler/narrowingOrderIndependent.ts
@@ -3358,6 +3360,7 @@ compiler/noImplicitReturnsWithProtectedBlocks3.ts
 compiler/noImplicitReturnsWithoutReturnExpression.ts
 compiler/noImplicitSymbolToString.ts
 compiler/noImplicitThisFunctions.ts
+compiler/noInferCommonPropertyCheck1.ts
 compiler/noLibAndNoUncheckedIndexedAccessDestructuringArray.ts
 compiler/noMappedGetSet.ts
 compiler/noObjectKeysToKeyofT.ts
