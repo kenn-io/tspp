@@ -77,8 +77,7 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
       return intrinsicMarkerType_;
     case ast::Kind::ThisType:
     case ast::Kind::ThisKeyword:
-      recordNotPorted("getTypeFromThisTypeNode");
-      return errorType_;
+      return getTypeFromThisTypeNode(node);
     case ast::Kind::LiteralType:
       return getTypeFromLiteralTypeNode(node);
     case ast::Kind::TypeReference:
@@ -166,6 +165,31 @@ Type* Checker::getTypeFromTypeLiteralOrFunctionOrConstructorTypeNode(ast::Node* 
     }
   }
   return links->resolvedType;
+}
+
+Type* Checker::getTypeFromThisTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    links->resolvedType = getThisType(node);
+  }
+  return links->resolvedType;
+}
+
+Type* Checker::getThisType(ast::Node* node) {
+  ast::Node* container =
+      ast::getThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
+  if (container != nullptr) {
+    ast::Node* parent = container->parent;
+    if (parent != nullptr && (ast::isClassLike(parent) || ast::isInterfaceDeclaration(parent))) {
+      if (!ast::isStatic(container) &&
+          (!ast::isConstructorDeclaration(container) || ast::isNodeDescendantOf(node, container->body()))) {
+        Type* thisType = getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(parent))->asInterfaceType()->thisType;
+        return thisType != nullptr ? thisType : errorType_;
+      }
+    }
+  }
+  error(node, diagnostics::A_this_type_is_available_only_in_a_non_static_member_of_a_class_or_interface);
+  return errorType_;
 }
 
 Type* Checker::getTypeFromTypeOperatorNode(ast::Node* node) {
@@ -446,8 +470,7 @@ Type* Checker::getTypeFromTypeAliasReference(ast::Node* node, ast::Symbol* symbo
   return errorType_;
 }
 
-Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* const> typeArguments,
-                                         TypeAlias* alias) {
+Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* const> typeArguments, TypeAlias* alias) {
   Type* t = getDeclaredTypeOfSymbol(symbol);
   if (t == intrinsicMarkerType_) {
     std::string_view name = symbol->name();
@@ -465,9 +488,9 @@ Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* co
   if (it != links->instantiations->end()) {
     return it->second;
   }
-  std::vector<Type*> filled = fillMissingTypeArguments(typeArguments, typeParameters,
-                                                       getMinTypeArgumentCount(typeParameters),
-                                                       ast::isInJSFile(symbol->valueDeclaration()));
+  std::vector<Type*> filled =
+      fillMissingTypeArguments(typeArguments, typeParameters, getMinTypeArgumentCount(typeParameters),
+                               ast::isInJSFile(symbol->valueDeclaration()));
   TypeMapper* mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(filled));
   Type* instantiation = instantiateTypeWithAlias(t, mapper, alias);
   (*links->instantiations)[key] = instantiation;
@@ -1739,6 +1762,27 @@ bool repeatsInBaseConstraintWalk(RecursionId identity, TypeId id, const std::vec
 
 }  // namespace
 
+namespace {
+
+// Whether a declaration that owns type parameters has a body or class members with code.
+bool declarationHasCode(ast::Node* owner) {
+  if (owner == nullptr) {
+    return false;
+  }
+  if (ast::isClassLike(owner)) {
+    return std::ranges::any_of(owner->members(), [](ast::Node* m) {
+      return (m->body() != nullptr && !m->body()->statements().empty()) || m->initializer() != nullptr;
+    });
+  }
+  if (ast::isFunctionLike(owner)) {
+    ast::Node* body = owner->body();
+    return body != nullptr && (!ast::isBlock(body) || !body->statements().empty());
+  }
+  return false;
+}
+
+}  // namespace
+
 Type* Checker::getResolvedBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& stack) {
   ConstrainedType* constrained = t->asConstrainedType();
   if (constrained == nullptr) {
@@ -1768,6 +1812,12 @@ Type* Checker::getResolvedBaseConstraint(Type* t, std::vector<BaseConstraintFram
     if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
       ast::Node* errorNode = getConstraintDeclaration(t);
       if (errorNode != nullptr) {
+        // tsgo reports where the cycle originates at the first use that resolves the constraint, for example
+        // `x` in `x.foo()` inside a method body, even when the declaration is checked first. That ordering is not
+        // reproduced, so a circular constraint on a declaration whose body or members contain code is unported.
+        if (declarationHasCode(errorNode->parent->parent)) {
+          recordNotPorted("getResolvedBaseConstraint:circularityOrigin");
+        }
         ast::DiagnosticPtr diagnostic =
             error(errorNode, diagnostics::Type_parameter_0_has_a_circular_constraint, {typeToString(t)});
         if (currentNode_ != nullptr && !ast::isNodeDescendantOf(errorNode, currentNode_) &&

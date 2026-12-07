@@ -2851,6 +2851,9 @@ Type* Checker::getWriteTypeOfSymbol(ast::Symbol* symbol) {
     return removeMissingType(getTypeOfSymbol(symbol), core::hasFlag(symbol->flags(), ast::SymbolFlags::Optional));
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Accessor)) {
+    if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Instantiated)) {
+      return getWriteTypeOfInstantiatedSymbol(symbol);
+    }
     return getWriteTypeOfAccessors(symbol);
   }
   return getTypeOfSymbol(symbol);
@@ -2989,6 +2992,14 @@ bool Checker::isMixinConstructorType(Type* t) {
     }
   }
   return false;
+}
+
+Type* Checker::getWriteTypeOfInstantiatedSymbol(ast::Symbol* symbol) {
+  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+  if (links->getWriteType() == nullptr) {
+    setValueSymbolWriteType(arena_, links, instantiateType(getWriteTypeOfSymbol(links->target), links->mapper));
+  }
+  return links->getWriteType();
 }
 
 Type* Checker::getTypeOfVariableOrParameterOrProperty(ast::Symbol* symbol) {
@@ -3459,6 +3470,12 @@ Type* Checker::createArrayTypeEx(Type* elementType, bool readonly) {
   return createTypeFromGenericGlobalType(readonly ? globalReadonlyArrayType_ : globalArrayType_, args);
 }
 
+bool Checker::isGenericType(Type* t) { return getGenericObjectFlags(t) != ObjectFlags::None; }
+
+bool Checker::isGenericObjectType(Type* t) {
+  return core::hasFlag(getGenericObjectFlags(t), ObjectFlags::IsGenericObjectType);
+}
+
 bool Checker::isGenericIndexType(Type* t) {
   return core::hasFlag(getGenericObjectFlags(t), ObjectFlags::IsGenericIndexType);
 }
@@ -3479,15 +3496,22 @@ ObjectFlags Checker::getGenericObjectFlags(Type* t) {
     }
     return t->objectFlags & ObjectFlags::IsGenericType;
   }
-  if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive) ||
-      (core::hasFlag(t->flags, TypeFlags::Index) &&
-       !core::hasFlag(t->asIndexType()->indexFlags, IndexFlags::StringsOnly))) {
-    return ObjectFlags::IsGenericIndexType | ObjectFlags::IsGenericObjectType;
+  if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive) || isGenericMappedType(t) ||
+      (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic))) {
+    combinedFlags |= ObjectFlags::IsGenericObjectType;
   }
-  if (core::hasFlag(t->flags, TypeFlags::InstantiablePrimitive)) {
-    return isPatternLiteralType(t) ? ObjectFlags::None : ObjectFlags::IsGenericIndexType;
+  if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive | TypeFlags::Index) ||
+      (core::hasFlag(t->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping) && !isPatternLiteralType(t))) {
+    combinedFlags |= ObjectFlags::IsGenericIndexType;
   }
-  return ObjectFlags::None;
+  return combinedFlags;
+}
+
+bool Checker::isGenericMappedType(Type* t) {
+  if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
+    recordNotPorted("isGenericMappedType");
+  }
+  return false;
 }
 
 Type* Checker::getTypeOfPrototypeProperty(ast::Symbol* prototype) {

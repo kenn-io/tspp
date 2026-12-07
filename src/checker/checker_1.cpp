@@ -1450,10 +1450,10 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       node->forEachChild([this](ast::Node* child) { return checkSourceElement(child); });
       break;
     case ast::Kind::ThisType:
-      recordNotPorted("checkThisType");
+      checkThisType(node);
       break;
     case ast::Kind::TypeOperator:
-      recordNotPorted("checkTypeOperator");
+      checkTypeOperator(node);
       break;
     case ast::Kind::ConditionalType:
       recordNotPorted("checkConditionalType");
@@ -5138,6 +5138,13 @@ void Checker::checkTypeReferenceOrImport(ast::Node* node) {
 }
 
 void Checker::checkArrayType(ast::Node* node) { checkSourceElement(node->asArrayTypeNode()->elementType); }
+
+void Checker::checkThisType(ast::Node* node) { getTypeFromThisTypeNode(node); }
+
+void Checker::checkTypeOperator(ast::Node* node) {
+  checkGrammarTypeOperatorNode(node);
+  checkSourceElement(node->type());
+}
 
 void Checker::checkUnionOrIntersectionType(ast::Node* node) {
   node->forEachChild([this](ast::Node* child) { return checkSourceElement(child); });

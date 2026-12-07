@@ -967,7 +967,7 @@ bool Checker::checkGrammarBigIntLiteral(ast::BigIntLiteral* node) {
 
 bool Checker::checkGrammarTypeParameterList(ast::NodeList* typeParameters, ast::SourceFile* file) {
   if (typeParameters != nullptr && typeParameters->nodes.empty()) {
-    int32_t start = typeParameters->pos() - 1;  // len("<")
+    int32_t start = typeParameters->pos() - 1;                                 // len("<")
     int32_t end = scanner::skipTrivia(file->text, typeParameters->end()) + 1;  // len(">")
     return grammarErrorAtPos(file, start, end - start, diagnostics::Type_parameter_list_cannot_be_empty);
   }
@@ -1062,6 +1062,20 @@ bool Checker::checkGrammarArrowFunction(ast::Node* node, ast::SourceFile* file) 
     return false;
   }
   ast::ArrowFunction* arrowFunc = node->asArrowFunction();
+  if (ast::NodeList* typeParameters = arrowFunc->typeParameters; typeParameters != nullptr) {
+    std::span<ast::Node* const> typeParamNodes = typeParameters->nodes;
+    bool hasConstraint =
+        !typeParamNodes.empty() && typeParamNodes[0]->asTypeParameterDeclaration()->constraint != nullptr;
+    if (!(typeParamNodes.size() > 1 || typeParameters->hasTrailingComma() || hasConstraint)) {
+      if (file->fileName().extensionIsOneOf(std::array{tspath::extensionMts, tspath::extensionCts})) {
+        // TODO(danielr): should we return early here?
+        grammarErrorOnNode(
+            typeParameters->nodes[0],
+            diagnostics::
+                This_syntax_is_reserved_in_files_with_the_mts_or_cts_extension_Add_a_trailing_comma_or_explicit_constraint);
+      }
+    }
+  }
   ast::Node* equalsGreaterThanToken = arrowFunc->equalsGreaterThanToken;
   if (equalsGreaterThanToken != nullptr && equalsGreaterThanToken->pos() >= 0 &&
       equalsGreaterThanToken->end() <= static_cast<int32_t>(file->text.size())) {
@@ -1445,6 +1459,59 @@ bool Checker::doesAccessorHaveCorrectParameterCount(ast::Node* accessor) {
   // even if there is a `this` parameter declared.
   return getAccessorThisParameter(accessor) != nullptr ||
          accessor->parameters().size() == (accessor->kind == ast::Kind::GetAccessor ? 0U : 1U);
+}
+
+bool Checker::checkGrammarTypeOperatorNode(ast::Node* node) {
+  ast::TypeOperatorNode* op = node->asTypeOperatorNode();
+  if (op->operator_ == ast::Kind::UniqueKeyword) {
+    ast::Node* innerType = op->type;
+    if (innerType->kind != ast::Kind::SymbolKeyword) {
+      return grammarErrorOnNode(innerType, diagnostics::X_0_expected,
+                                {std::string(scanner::tokenToString(ast::Kind::SymbolKeyword))});
+    }
+    ast::Node* parent = ast::walkUpParenthesizedTypes(node->parent);
+    switch (parent->kind) {
+      case ast::Kind::VariableDeclaration:
+        if (parent->name()->kind != ast::Kind::Identifier) {
+          return grammarErrorOnNode(
+              node, diagnostics::X_unique_symbol_types_may_not_be_used_on_a_variable_declaration_with_a_binding_name);
+        }
+        if (!isVariableDeclarationInVariableStatement(parent)) {
+          return grammarErrorOnNode(
+              node, diagnostics::X_unique_symbol_types_are_only_allowed_on_variables_in_a_variable_statement);
+        }
+        if (!core::hasFlag(parent->parent->flags, ast::NodeFlags::Const)) {
+          return grammarErrorOnNode(parent->name(),
+                                    diagnostics::A_variable_whose_type_is_a_unique_symbol_type_must_be_const);
+        }
+        break;
+      case ast::Kind::PropertyDeclaration:
+        if (!ast::isStatic(parent) || !hasReadonlyModifier(parent)) {
+          return grammarErrorOnNode(
+              parent->name(),
+              diagnostics::A_property_of_a_class_whose_type_is_a_unique_symbol_type_must_be_both_static_and_readonly);
+        }
+        break;
+      case ast::Kind::PropertySignature:
+        if (!ast::hasSyntacticModifier(parent, ast::ModifierFlags::Readonly)) {
+          return grammarErrorOnNode(
+              parent->name(),
+              diagnostics::
+                  A_property_of_an_interface_or_type_literal_whose_type_is_a_unique_symbol_type_must_be_readonly);
+        }
+        break;
+      default:
+        return grammarErrorOnNode(node, diagnostics::X_unique_symbol_types_are_not_allowed_here);
+    }
+  } else if (op->operator_ == ast::Kind::ReadonlyKeyword) {
+    ast::Node* innerType = op->type;
+    if (innerType->kind != ast::Kind::ArrayType && innerType->kind != ast::Kind::TupleType) {
+      return grammarErrorOnFirstToken(
+          node, diagnostics::X_readonly_type_modifier_is_only_permitted_on_array_and_tuple_literal_types,
+          {std::string(scanner::tokenToString(ast::Kind::SymbolKeyword))});
+    }
+  }
+  return false;
 }
 
 bool Checker::checkGrammarMethod(ast::Node* node) {

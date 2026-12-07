@@ -354,6 +354,7 @@ bool isCallChain(const ast::Node* node);
 bool isSuperCall(ast::Node* n);
 ast::Node* getEnclosingContainer(ast::Node* node);
 bool isConstEnumObjectType(const Type* t);
+bool isVariableDeclarationInVariableStatement(ast::Node* node);
 bool hasReadonlyModifier(ast::Node* node);
 bool isStaticPrivateIdentifierProperty(const ast::Symbol* s);
 std::string getNameFromIndexInfo(const IndexInfo* info);
@@ -794,6 +795,8 @@ class Checker {
   void checkTypeReferenceNode(ast::Node* node);
   void checkTypeReferenceOrImport(ast::Node* node);
   void checkArrayType(ast::Node* node);
+  void checkThisType(ast::Node* node);
+  void checkTypeOperator(ast::Node* node);
   void checkUnionOrIntersectionType(ast::Node* node);
   void checkTypeAliasDeclaration(ast::Node* node);
   void checkTypeNameIsReserved(ast::Node* name, const diagnostics::Message& message);
@@ -810,6 +813,11 @@ class Checker {
   void checkExportsOnMergedDeclarations(ast::Node* node);
   void checkExpressionStatement(ast::Node* node);
   Type* getTypeOfExpression(ast::Node* node);
+  Type* getNarrowableTypeForReference(Type* t, ast::Node* reference, CheckMode checkMode);
+  bool isConstraintPosition(Type* t, ast::Node* node);
+  bool isGenericTypeWithUnionConstraint(Type* t);
+  bool isGenericTypeWithoutNullableConstraint(Type* t);
+  bool hasContextualTypeWithNoGenericTypes(ast::Node* node, CheckMode checkMode);
   Type* getQuickTypeOfExpression(ast::Node* node);
   Type* getReturnTypeOfSingleNonGenericSignature(Type* funcType, SignatureKind kind);
   Type* checkNonNullExpression(ast::Node* node);
@@ -1109,6 +1117,7 @@ class Checker {
   Type* removeMissingType(Type* t, bool isOptional);
   Type* getTypeOfFuncClassEnumModule(ast::Symbol* symbol);
   Type* getTypeOfFuncClassEnumModuleWorker(ast::Symbol* symbol);
+  Type* getWriteTypeOfInstantiatedSymbol(ast::Symbol* symbol);
   Type* getTypeOfVariableOrParameterOrProperty(ast::Symbol* symbol);
   Type* getTypeOfVariableOrParameterOrPropertyWorker(ast::Symbol* symbol);
   Type* getWidenedTypeForVariableLikeDeclaration(ast::Node* declaration, bool reportErrors);
@@ -1136,8 +1145,11 @@ class Checker {
   Type* getGlobalStrictFunctionType(std::string_view name);
   Type* createArrayType(Type* elementType);
   Type* createArrayTypeEx(Type* elementType, bool readonly);
+  bool isGenericType(Type* t);
+  bool isGenericObjectType(Type* t);
   bool isGenericIndexType(Type* t);
   ObjectFlags getGenericObjectFlags(Type* t);
+  bool isGenericMappedType(Type* t);
   Type* getTypeOfPrototypeProperty(ast::Symbol* prototype);
   Type* widenTypeForVariableLikeDeclaration(Type* t, ast::Node* declaration, bool reportErrors);
   void reportImplicitAny(ast::Node* declaration, Type* t, WideningKind wideningKind);
@@ -1269,6 +1281,8 @@ class Checker {
   Type* getTypeFromTypeNodeWorker(ast::Node* node);
   Type* getTypeFromLiteralTypeNode(ast::Node* node);
   Type* getTypeFromTypeLiteralOrFunctionOrConstructorTypeNode(ast::Node* node);
+  Type* getTypeFromThisTypeNode(ast::Node* node);
+  Type* getThisType(ast::Node* node);
   Type* getTypeFromTypeOperatorNode(ast::Node* node);
   Type* getESSymbolLikeTypeForNode(ast::Node* node);
   Type* newUniqueESSymbolType(ast::Symbol* symbol, std::string_view name);
@@ -1455,6 +1469,7 @@ class Checker {
   bool checkGrammarStatementInAmbientContext(ast::Node* node);
   void checkGrammarNumericLiteral(ast::NumericLiteral* node);
   bool checkGrammarBigIntLiteral(ast::BigIntLiteral* node);
+  bool checkGrammarTypeOperatorNode(ast::Node* node);
   bool checkGrammarTypeParameterList(ast::NodeList* typeParameters, ast::SourceFile* file);
   bool checkGrammarParameterList(ast::NodeList* parameters);
   bool checkGrammarForUseStrictSimpleParameterList(ast::Node* node);

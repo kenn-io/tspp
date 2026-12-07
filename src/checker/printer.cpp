@@ -227,6 +227,38 @@ std::string quoteDoubleString(std::string_view s) {
 class TypeNodeWriter {
  public:
   explicit TypeNodeWriter(Checker* checker) : c(checker) {}
+  // Whether an annotation names a type or value through an import alias. tsgo keeps a reused name only when it is
+  // accessible where the type is printed; for names reached through an import it printed the type instead (for
+  // example `number` for an imported `T` in an arrow function parameter).
+  static bool referencesAlias(Checker* c, ast::Node* typeNode) {
+    bool found = false;
+    std::function<bool(ast::Node*)> visit = [&](ast::Node* node) -> bool {
+      ast::Node* name = nullptr;
+      ast::SymbolFlags meaning = ast::SymbolFlags::Type;
+      if (ast::isTypeReferenceNode(node)) {
+        name = node->asTypeReferenceNode()->typeName;
+      } else if (ast::isTypeQueryNode(node)) {
+        name = node->asTypeQueryNode()->exprName;
+        meaning = ast::SymbolFlags::Value;
+      }
+      if (name != nullptr) {
+        while (ast::isQualifiedName(name)) {
+          name = name->asQualifiedName()->left;
+        }
+        if (ast::isIdentifier(name)) {
+          ast::Symbol* symbol = c->resolveEntityName(name, meaning | ast::SymbolFlags::Namespace, true /*ignoreErrors*/,
+                                                     true /*dontResolveAlias*/, nullptr);
+          if (symbol != nullptr && core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias)) {
+            found = true;
+            return true;
+          }
+        }
+      }
+      return node->forEachChild(visit);
+    };
+    visit(typeNode);
+    return found;
+  }
 
   std::string write(ast::Node* node) {
     out.clear();
@@ -239,24 +271,6 @@ class TypeNodeWriter {
   std::string out;
 
   void unsupported() { c->recordNotPorted("typeToString:reuseExistingTypeNode"); }
-
-  // tsgo keeps a reused name only when it is accessible where the type is printed, which depends on symbol
-  // accessibility that this writer does not model. Names that resolve through an import alias are where that
-  // matters, so they are left unported.
-  void checkReferencedName(ast::Node* name, ast::SymbolFlags meaning) {
-    while (ast::isQualifiedName(name)) {
-      name = name->asQualifiedName()->left;
-    }
-    if (!ast::isIdentifier(name)) {
-      unsupported();
-      return;
-    }
-    ast::Symbol* symbol = c->resolveEntityName(name, meaning | ast::SymbolFlags::Namespace, true /*ignoreErrors*/,
-                                               true /*dontResolveAlias*/, nullptr);
-    if (symbol != nullptr && core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias)) {
-      unsupported();
-    }
-  }
 
   void writeList(std::span<ast::Node* const> nodes, std::string_view separator,
                  void (TypeNodeWriter::*fn)(ast::Node*)) {
@@ -438,7 +452,6 @@ class TypeNodeWriter {
         out.append("this");
         return;
       case ast::Kind::TypeReference:
-        checkReferencedName(node->asTypeReferenceNode()->typeName, ast::SymbolFlags::Type);
         writeEntityName(node->asTypeReferenceNode()->typeName);
         writeTypeArguments(node->typeArguments());
         return;
@@ -520,7 +533,6 @@ class TypeNodeWriter {
         out.push_back(']');
         return;
       case ast::Kind::TypeQuery:
-        checkReferencedName(node->asTypeQueryNode()->exprName, ast::SymbolFlags::Value);
         out.append("typeof ");
         writeEntityName(node->asTypeQueryNode()->exprName);
         writeTypeArguments(node->typeArguments());
@@ -823,7 +835,8 @@ struct TypePrinter {
       return false;
     }
     Type* annotated = c->getTypeFromTypeNode(typeNode);
-    return t == annotated || (c->strictNullChecks_ && t == c->getOptionalType(annotated, false /*isProperty*/));
+    return (t == annotated || (c->strictNullChecks_ && t == c->getOptionalType(annotated, false /*isProperty*/))) &&
+           !TypeNodeWriter::referencesAlias(c, typeNode);
   }
 
   // Go typeParameterToDeclaration: modifiers, the name, the constraint, and the default.

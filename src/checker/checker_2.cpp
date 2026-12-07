@@ -2944,7 +2944,7 @@ bool Checker::isSelfTypeAccess(ast::Node* name, ast::Symbol* parent) {
 }
 
 Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop, Type* propType,
-                                             ast::Node* /*errorNode*/, CheckMode /*checkMode*/) {
+                                             ast::Node* /*errorNode*/, CheckMode checkMode) {
   AssignmentKind assignmentKind = getAssignmentTargetKind(node);
   if (assignmentKind == AssignmentKind::Definite) {
     return removeMissingType(propType, prop != nullptr && core::hasFlag(prop->flags(), ast::SymbolFlags::Optional));
@@ -2959,6 +2959,7 @@ Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop,
     recordNotPorted("getFlowTypeOfProperty");
     return anyType_;
   }
+  propType = getNarrowableTypeForReference(propType, node, checkMode);
   Type* flowType = getFlowTypeOfReferenceEx(node, propType, propType, nullptr, nullptr);
   if (assignmentKind != AssignmentKind::None) {
     return getBaseTypeOfLiteralType(flowType);
@@ -3881,7 +3882,7 @@ bool Checker::isValidConstAssertionArgument(ast::Node* node) {
   }
 }
 
-Type* Checker::checkIdentifier(ast::Node* node, CheckMode /*checkMode*/) {
+Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   if (ast::isThisInTypeQuery(node)) {
     return checkThisExpression(node);
   }
@@ -3955,9 +3956,7 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode /*checkMode*/) {
   if (declaration == nullptr) {
     return t;
   }
-  if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
-    recordNotPorted("getNarrowableTypeForReference");
-  }
+  t = getNarrowableTypeForReference(t, node, checkMode);
   ast::Node* rootDecl = ast::getRootDeclaration(declaration);
   bool isParameter = rootDecl != nullptr && rootDecl->kind == ast::Kind::Parameter;
   ast::Node* declarationContainer = getControlFlowContainer(declaration);
@@ -4742,6 +4741,74 @@ const diagnostics::Message* Checker::getCannotFindNameDiagnosticForName(ast::Nod
         No_value_exists_in_scope_for_the_shorthand_property_0_Either_declare_one_or_provide_an_initializer;
   }
   return &diagnostics::Cannot_find_name_0;
+}
+
+Type* Checker::getNarrowableTypeForReference(Type* t, ast::Node* reference, CheckMode checkMode) {
+  if (core::hasFlag(t->flags, TypeFlags::Substitution) &&
+      core::hasFlag(t->asSubstitutionType()->constraint->flags, TypeFlags::Unknown)) {
+    // Go isNoInferType: a NoInfer<T> type is a substitution type with an unknown constraint.
+    t = t->asSubstitutionType()->baseType;
+  }
+  // When the type of a reference is or contains an instantiable type with a union type constraint, and
+  // when the reference is in a constraint position (where it is known we'll obtain the apparent type) or
+  // has a contextual type containing no top-level instantiables (meaning constraints will determine
+  // assignability), we substitute constraints for all instantiables in the type of the reference to give
+  // control flow analysis an opportunity to narrow it further. For example, for a reference of a type
+  // parameter type 'T extends string | undefined' with a contextual type 'string', we substitute
+  // 'string | undefined' to give control flow analysis the opportunity to narrow to type 'string'.
+  bool substituteConstraints = !core::hasFlag(checkMode, CheckMode::Inferential) && someType(t, [this](Type* u) {
+    return isGenericTypeWithUnionConstraint(u);
+  }) && (isConstraintPosition(t, reference) || hasContextualTypeWithNoGenericTypes(reference, checkMode));
+  if (substituteConstraints) {
+    return mapType(t, [this](Type* u) { return getBaseConstraintOrType(u); });
+  }
+  return t;
+}
+
+bool Checker::isConstraintPosition(Type* t, ast::Node* node) {
+  ast::Node* parent = node->parent;
+  // In an element access obj[x], we consider obj to be in a constraint position, except when obj is of
+  // a generic type without a nullable constraint and x is a generic type. This is because when both obj
+  // and x are of generic types T and K, we want the resulting type to be T[K].
+  return ast::isPropertyAccessExpression(parent) || ast::isQualifiedName(parent) ||
+         ((ast::isCallExpression(parent) || ast::isNewExpression(parent)) && parent->expression() == node) ||
+         (ast::isElementAccessExpression(parent) && parent->expression() == node &&
+          !(someType(t, [this](Type* u) { return isGenericTypeWithoutNullableConstraint(u); }) &&
+            isGenericIndexType(getTypeOfExpression(parent->asElementAccessExpression()->argumentExpression))));
+}
+
+bool Checker::isGenericTypeWithUnionConstraint(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    return std::ranges::any_of(t->types(), [this](Type* u) { return isGenericTypeWithUnionConstraint(u); });
+  }
+  return core::hasFlag(t->flags, TypeFlags::Instantiable) &&
+         core::hasFlag(getBaseConstraintOrType(t)->flags, TypeFlags::Nullable | TypeFlags::Union);
+}
+
+bool Checker::isGenericTypeWithoutNullableConstraint(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    return std::ranges::any_of(t->types(), [this](Type* u) { return isGenericTypeWithoutNullableConstraint(u); });
+  }
+  return core::hasFlag(t->flags, TypeFlags::Instantiable) &&
+         !maybeTypeOfKind(getBaseConstraintOrType(t), TypeFlags::Nullable);
+}
+
+bool Checker::hasContextualTypeWithNoGenericTypes(ast::Node* node, CheckMode checkMode) {
+  // Computing the contextual type for a child of a JSX element involves resolving the type of the
+  // element's tag name, so we exclude that here to avoid circularities.
+  // If check mode has `CheckMode.RestBindingElement`, we skip binding pattern contextual types,
+  // as we want the type of a rest element to be generic when possible.
+  if ((ast::isIdentifier(node) || ast::isPropertyAccessExpression(node) || ast::isElementAccessExpression(node)) &&
+      !((ast::isJsxOpeningElement(node->parent) || ast::isJsxSelfClosingElement(node->parent)) &&
+        node->parent->tagName() == node)) {
+    Type* contextualType = getContextualType(node, core::hasFlag(checkMode, CheckMode::RestBindingElement)
+                                                       ? ContextFlags::SkipBindingPatterns
+                                                       : ContextFlags::None);
+    if (contextualType != nullptr) {
+      return !isGenericType(contextualType);
+    }
+  }
+  return false;
 }
 
 }  // namespace tspp::checker
