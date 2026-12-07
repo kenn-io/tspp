@@ -413,3 +413,26 @@ produced 734. Their diagnostic output matched byte for byte across all runs.
 The corpus timing covers the whole `tspp-conformance --failures <file>` process. Wall-time ranges overlap on this
 workload. Median user CPU time fell from 41.98 s to 37.98 s. The result lines and failure details matched byte for
 byte, with all 11,363 listed configurations passing, 2,703 blocked by unported checker functions and 1,773 skipped.
+
+### Whole-program check against tsrs and tsgo, 2026-12-07
+
+`tspp --extendedDiagnostics` now reports Go's statistics table, so phase times and type counts compare directly
+with tsgo and tsrs. Each tool checked VS Code `src/tsconfig.json` (`9cf0128b9822`, 10,427 files) with
+`--noEmit --singleThreaded --checkers 1`, pinned to one core of the shared Threadripper PRO 5995WX (load average
+7–18), three runs each in rotation. tspp was the Clang 21 release preset at `3c206170e4b0`. The table gives
+medians.
+
+| Tool | Wall, s | Parse, s | Bind, s | Check, s | Types | Instantiations | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| tspp | 15.87 | 2.09 | 0.71 | 12.79 | 2,542,909 | 3,384,547 | 4.66 GB |
+| tsrs 7.1.0-beta.tsrs9 | 12.08 | 1.30 | 0.60 | 10.05 | 2,246,120 | 3,211,356 | 2.11 GB |
+| tsgo 7.1.0-beta | 48.24 | 5.38 | 1.73 | 33.19 | 2,547,474¹ | 3,390,724¹ | 4.95 GB |
+
+¹ From tsgo at the pin, which has the counts of a faithful port to compare against: tspp's differ from it by under
+0.2%.
+
+All three report the same 359 diagnostics. tspp's output matches `tsgo --singleThreaded` at the pin byte for byte,
+elaborations included; tsgo's default multi-checker run reports 12 more, from the order in which its checkers
+resolve types. tspp is 3.0x faster than tsgo and 1.31x slower than tsrs. tsrs creates 12% fewer types and 5% fewer
+instantiations than tsgo, so part of its lead in check time is algorithmic; its parse and program load are 0.8 s
+faster, and it holds less than half the memory.

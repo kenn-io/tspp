@@ -10,6 +10,7 @@
 #include "core/tristate.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "driver/extendedconfigcache.hpp"
+#include "driver/statistics.hpp"
 
 namespace tspp::driver {
 
@@ -38,7 +39,7 @@ void showConfig(System& sys, const tsoptions::ParsedCommandLine& config, const t
 
 // Go performCompilation and tsc.EmitAndReportStatistics/EmitFilesAndReportErrors for runs without emit.
 ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr& config,
-                              ExtendedConfigCache& extendedConfigCache,
+                              ExtendedConfigCache& extendedConfigCache, CompileTimes& compileTimes,
                               const std::function<void(const ast::DiagnosticPtr&)>& reportDiagnostic) {
   const core::CompilerOptions& options = *config->compilerOptions();
   bool listOnly = core::isTrue(options.listFilesOnly);
@@ -55,10 +56,12 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
                                         [&sys](const diagnostics::Message& message, std::span<const std::string> args) {
                                           sys.write(diagnostics::format(message.text, args) + "\n");
                                         });
+  auto parseStart = std::chrono::steady_clock::now();
   std::unique_ptr<compiler::Program> program = compiler::Program::newProgram(compiler::ProgramOptions{
       .config = config,
       .host = host.get(),
   });
+  compileTimes.parseTime = std::chrono::steady_clock::now() - parseStart;
 
   // Go GetDiagnosticsOfAnyProgram. Config parsing errors alone do not suppress the later stages.
   bool missingDeclarationCheck = false;
@@ -70,11 +73,15 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
   append(program->getSyntacticDiagnostics(nullptr));
   if (allDiagnostics.size() == configFileParsingDiagnosticsLength) {
     append(program->getProgramDiagnostics());
+    auto bindStart = std::chrono::steady_clock::now();
     program->bindSourceFiles();
+    compileTimes.bindTime = std::chrono::steady_clock::now() - bindStart;
     if (!listOnly) {
       append(program->getGlobalDiagnostics());
       if (allDiagnostics.size() == configFileParsingDiagnosticsLength) {
+        auto checkStart = std::chrono::steady_clock::now();
         append(program->getSemanticDiagnostics(nullptr));
+        compileTimes.checkTime = std::chrono::steady_clock::now() - checkStart;
         append(program->getGlobalDiagnostics());
       }
       missingDeclarationCheck = allDiagnostics.size() == configFileParsingDiagnosticsLength &&
@@ -97,6 +104,12 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
     for (ast::SourceFile* file : program->getSourceFiles()) {
       sys.write(file->fileName().asString() + "\n");
     }
+  }
+
+  // Go EmitAndReportStatistics.
+  compileTimes.totalTime = std::chrono::steady_clock::now() - sys.start;
+  if (core::isTrue(options.diagnostics) || core::isTrue(options.extendedDiagnostics)) {
+    statisticsFromProgram(*program, compileTimes).report(sys.write);
   }
 
   if (missingDeclarationCheck || !program->checkerUnportedFunctions().empty()) {
@@ -194,7 +207,9 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
   std::shared_ptr<core::CompilerOptions> compilerOptionsFromCommandLine = commandLine->compilerOptions();
   tsoptions::ParsedCommandLinePtr configForCompilation = commandLine;
   ExtendedConfigCache extendedConfigCache;
+  CompileTimes compileTimes;
   if (!configFileName.empty()) {
+    auto configStart = std::chrono::steady_clock::now();
     tsoptions::AnyMapPtr commandLineRaw;
     if (const tsoptions::AnyMapPtr* raw = commandLine->raw.asMap()) {
       // Wrap command line options in a "compilerOptions" key to match tsconfig.json structure
@@ -205,6 +220,7 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
     tsoptions::DefaultParseConfigHost host(sys.fs);
     auto [configParseResult, errors] = tsoptions::getParsedCommandLineOfConfigFilePath(
         configFileName, path, compilerOptionsFromCommandLine.get(), commandLineRaw, host, &extendedConfigCache);
+    compileTimes.configTime = std::chrono::steady_clock::now() - configStart;
     if (!errors.empty()) {
       // these are unrecoverable errors--exit to report them as diagnostics
       for (const ast::DiagnosticPtr& e : errors) {
@@ -231,7 +247,7 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
   }
   // Go takes performIncrementalCompilation for incremental configs; with --listFilesOnly that reads the build info
   // and lists the same program, so both paths run performCompilation here.
-  return performCompilation(sys, configForCompilation, extendedConfigCache, reportDiagnostic);
+  return performCompilation(sys, configForCompilation, extendedConfigCache, compileTimes, reportDiagnostic);
 }
 
 }  // namespace tspp::driver
