@@ -1071,8 +1071,7 @@ Type* Checker::getCovariantInference(InferenceInfo* inference, Signature* signat
 
 Type* Checker::getContravariantInference(InferenceInfo* inference) {
   if ((inference->priority & InferencePriorityPriorityImpliesCombination) != 0) {
-    recordNotPorted("getIntersectionType");
-    return errorType_;
+    return getIntersectionType(inference->contraCandidates);
   }
   return getCommonSubtype(inference->contraCandidates);
 }
@@ -1135,8 +1134,7 @@ Type* Checker::getTypeFromInference(InferenceInfo* inference) {
     return getUnionTypeEx(inference->candidates, UnionReduction::Subtype, nullptr, nullptr);
   }
   if (!inference->contraCandidates.empty()) {
-    recordNotPorted("getIntersectionType");
-    return errorType_;
+    return getIntersectionType(inference->contraCandidates);
   }
   return nullptr;
 }

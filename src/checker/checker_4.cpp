@@ -95,8 +95,7 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
     case ast::Kind::UnionType:
       return getTypeFromUnionTypeNode(node);
     case ast::Kind::IntersectionType:
-      recordNotPorted("getTypeFromIntersectionTypeNode");
-      return errorType_;
+      return getTypeFromIntersectionTypeNode(node);
     case ast::Kind::NamedTupleMember:
       return getTypeFromNamedTupleTypeNode(node);
     case ast::Kind::ParenthesizedType:
@@ -630,6 +629,34 @@ Type* Checker::getTypeFromUnionTypeNode(ast::Node* node) {
       types.push_back(getTypeFromTypeNode(tn));
     }
     links->resolvedType = getUnionTypeEx(types, UnionReduction::Literal, getAliasForTypeNode(node), nullptr /*origin*/);
+  }
+  return links->resolvedType;
+}
+
+Type* Checker::getTypeFromIntersectionTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    TypeAlias* alias = getAliasForTypeNode(node);
+    auto typeNodes = node->asIntersectionTypeNode()->types->nodes;
+    std::vector<Type*> types;
+    types.reserve(typeNodes.size());
+    for (ast::Node* tn : typeNodes) {
+      types.push_back(getTypeFromTypeNode(tn));
+    }
+    // We perform no supertype reduction for X & {} or {} & X, where X is one of string, number, bigint,
+    // or a pattern literal template type. This enables union types like "a" | "b" | string & {} or
+    // "aa" | "ab" | `a${string}` which preserve the literal types for purposes of statement completion.
+    bool noSupertypeReduction = false;
+    if (types.size() == 2) {
+      auto it = std::ranges::find(types, emptyTypeLiteralType_);
+      if (it != types.end()) {
+        Type* t = types[1 - static_cast<size_t>(it - types.begin())];
+        noSupertypeReduction = core::hasFlag(t->flags, TypeFlags::String | TypeFlags::Number | TypeFlags::BigInt) ||
+                               (core::hasFlag(t->flags, TypeFlags::TemplateLiteral) && isPatternLiteralType(t));
+      }
+    }
+    links->resolvedType = getIntersectionTypeEx(
+        types, noSupertypeReduction ? IntersectionFlags::NoSupertypeReduction : IntersectionFlags::None, alias);
   }
   return links->resolvedType;
 }
@@ -1711,6 +1738,398 @@ void Checker::removeRedundantLiteralTypes(std::vector<Type*>& types, TypeFlags i
   }
 }
 
+Type* Checker::getIntersectionType(std::span<Type* const> types) {
+  return getIntersectionTypeEx(types, IntersectionFlags::None, nullptr /*alias*/);
+}
+
+Type* Checker::getIntersectionTypeEx(std::span<Type* const> types, IntersectionFlags flags, TypeAlias* alias) {
+  std::vector<Type*> typeSet;
+  TypeFlags includes = addTypesToIntersection(typeSet, TypeFlags::None, types);
+  ObjectFlags objectFlags = ObjectFlags::None;
+  // An intersection type is considered empty if it contains
+  // the type never, or
+  // more than one unit type or,
+  // an object type and a nullable type (null or undefined), or
+  // a string-like type and a type known to be non-string-like, or
+  // a number-like type and a type known to be non-number-like, or
+  // a symbol-like type and a type known to be non-symbol-like, or
+  // a void-like type and a type known to be non-void-like, or
+  // a non-primitive type and a type known to be primitive.
+  if (core::hasFlag(includes, TypeFlags::Never)) {
+    if (std::ranges::find(typeSet, silentNeverType_) != typeSet.end()) {
+      return silentNeverType_;
+    }
+    return neverType_;
+  }
+  auto disjoint = [&](TypeFlags domain) {
+    return core::hasFlag(includes, domain) && core::hasFlag(includes, TypeFlags::DisjointDomains & ~domain);
+  };
+  if ((strictNullChecks_ && core::hasFlag(includes, TypeFlags::Nullable) &&
+       core::hasFlag(includes, TypeFlags::Object | TypeFlags::NonPrimitive | TypeFlags::IncludesEmptyObject)) ||
+      disjoint(TypeFlags::NonPrimitive) || disjoint(TypeFlags::StringLike) || disjoint(TypeFlags::NumberLike) ||
+      disjoint(TypeFlags::BigIntLike) || disjoint(TypeFlags::ESSymbolLike) || disjoint(TypeFlags::VoidLike)) {
+    return neverType_;
+  }
+  if (core::hasFlag(includes, TypeFlags::TemplateLiteral | TypeFlags::StringMapping) &&
+      core::hasFlag(includes, TypeFlags::StringLiteral)) {
+    recordNotPorted("extractRedundantTemplateLiterals");
+  }
+  if (core::hasFlag(includes, TypeFlags::Any)) {
+    if (core::hasFlag(includes, TypeFlags::IncludesWildcard)) {
+      return wildcardType_;
+    }
+    if (core::hasFlag(includes, TypeFlags::IncludesError)) {
+      return errorType_;
+    }
+    return anyType_;
+  }
+  if (!strictNullChecks_ && core::hasFlag(includes, TypeFlags::Nullable)) {
+    if (core::hasFlag(includes, TypeFlags::IncludesEmptyObject)) {
+      return neverType_;
+    }
+    if (core::hasFlag(includes, TypeFlags::Undefined)) {
+      return undefinedType_;
+    }
+    return nullType_;
+  }
+  if ((core::hasFlag(includes, TypeFlags::String) &&
+       core::hasFlag(includes, TypeFlags::StringLiteral | TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) ||
+      (core::hasFlag(includes, TypeFlags::Number) && core::hasFlag(includes, TypeFlags::NumberLiteral)) ||
+      (core::hasFlag(includes, TypeFlags::BigInt) && core::hasFlag(includes, TypeFlags::BigIntLiteral)) ||
+      (core::hasFlag(includes, TypeFlags::ESSymbol) && core::hasFlag(includes, TypeFlags::UniqueESSymbol)) ||
+      (core::hasFlag(includes, TypeFlags::Void) && core::hasFlag(includes, TypeFlags::Undefined)) ||
+      (core::hasFlag(includes, TypeFlags::IncludesEmptyObject) &&
+       core::hasFlag(includes, TypeFlags::DefinitelyNonNullable))) {
+    if (!core::hasFlag(flags, IntersectionFlags::NoSupertypeReduction)) {
+      removeRedundantSupertypes(typeSet, includes);
+    }
+  }
+  if (core::hasFlag(includes, TypeFlags::IncludesMissingType)) {
+    *std::ranges::find(typeSet, undefinedType_) = missingType_;
+  }
+  if (typeSet.empty()) {
+    return unknownType_;
+  }
+  if (typeSet.size() == 1) {
+    return typeSet[0];
+  }
+  if (typeSet.size() == 2 && !core::hasFlag(flags, IntersectionFlags::NoConstraintReduction)) {
+    size_t typeVarIndex = core::hasFlag(typeSet[0]->flags, TypeFlags::TypeVariable) ? 0 : 1;
+    Type* typeVariable = typeSet[typeVarIndex];
+    Type* primitiveType = typeSet[1 - typeVarIndex];
+    if (core::hasFlag(typeVariable->flags, TypeFlags::TypeVariable) &&
+        ((core::hasFlag(primitiveType->flags, TypeFlags::Primitive | TypeFlags::NonPrimitive) &&
+          !isGenericStringLikeType(primitiveType)) ||
+         core::hasFlag(includes, TypeFlags::IncludesEmptyObject))) {
+      // We have an intersection T & P or P & T, where T is a type variable and P is a primitive type, the object
+      // type, or {}.
+      Type* constraint = getBaseConstraintOfType(typeVariable);
+      // Check that T's constraint is similarly composed of primitive types, the object type, or {}.
+      if (constraint != nullptr && everyType(constraint, [this](Type* t) {
+            return core::hasFlag(t->flags, TypeFlags::Primitive | TypeFlags::NonPrimitive) ||
+                   isEmptyAnonymousObjectType(t);
+          })) {
+        // If T's constraint is a subtype of P, simply return T. For example, given `T extends "a" | "b"`,
+        // the intersection `T & string` reduces to just T.
+        if (isTypeStrictSubtypeOf(constraint, primitiveType)) {
+          return typeVariable;
+        }
+        if (!(core::hasFlag(constraint->flags, TypeFlags::Union) &&
+              someType(constraint, [&](Type* n) { return isTypeStrictSubtypeOf(n, primitiveType); }))) {
+          // No constituent of T's constraint is a subtype of P. If P is also not a subtype of T's constraint,
+          // then the constraint and P are unrelated, and the intersection reduces to never. For example, given
+          // `T extends "a" | "b"`, the intersection `T & number` reduces to never.
+          if (!isTypeStrictSubtypeOf(primitiveType, constraint)) {
+            return neverType_;
+          }
+        }
+        // Some constituent of T's constraint is a subtype of P, or P is a subtype of T's constraint. Thus,
+        // the intersection further constrains the type variable.
+        objectFlags = ObjectFlags::IsConstrainedTypeVariable;
+      }
+    }
+  }
+  CacheHashKey key = getIntersectionKey(typeSet, flags, alias);
+  if (auto it = intersectionTypes_.find(key); it != intersectionTypes_.end()) {
+    return it->second;
+  }
+  Type* result = nullptr;
+  if (core::hasFlag(includes, TypeFlags::Union)) {
+    bool reduced = intersectUnionsOfPrimitiveTypes(typeSet);
+    auto isUnionWithUndefined = [](Type* t) {
+      return core::hasFlag(t->flags, TypeFlags::Union) && core::hasFlag(t->types()[0]->flags, TypeFlags::Undefined);
+    };
+    auto isUnionWithNull = [](Type* t) {
+      return core::hasFlag(t->flags, TypeFlags::Union) && (core::hasFlag(t->types()[0]->flags, TypeFlags::Null) ||
+                                                           core::hasFlag(t->types()[1]->flags, TypeFlags::Null));
+    };
+    if (reduced) {
+      // When the intersection creates a reduced set (which might mean that *all* union types have
+      // disappeared), we restart the operation to get a new set of combined flags. Once we have
+      // reduced we'll never reduce again, so this occurs at most once.
+      result = getIntersectionTypeEx(typeSet, flags, alias);
+    } else if (std::ranges::all_of(typeSet, isUnionWithUndefined)) {
+      Type* containedUndefinedType = std::ranges::any_of(typeSet, [this](Type* t) { return containsMissingType(t); })
+                                         ? missingType_
+                                         : undefinedType_;
+      for (Type*& t : typeSet) {
+        t = filterType(t, [](Type* m) { return !core::hasFlag(m->flags, TypeFlags::Undefined); });
+      }
+      std::array<Type*, 2> parts = {getIntersectionTypeEx(typeSet, flags, nullptr), containedUndefinedType};
+      result = getUnionTypeEx(parts, UnionReduction::Literal, alias, nullptr);
+    } else if (std::ranges::all_of(typeSet, isUnionWithNull)) {
+      for (Type*& t : typeSet) {
+        t = filterType(t, [](Type* m) { return !core::hasFlag(m->flags, TypeFlags::Null); });
+      }
+      std::array<Type*, 2> parts = {getIntersectionTypeEx(typeSet, flags, nullptr), nullType_};
+      result = getUnionTypeEx(parts, UnionReduction::Literal, alias, nullptr);
+    } else if (typeSet.size() >= 3 && types.size() > 2) {
+      // When we have three or more constituents, more than two inputs (to head off infinite reexpansion), some of
+      // which are unions, we employ a "divide and conquer" strategy where A & B & C & D is processed as
+      // (A & B) & (C & D).
+      size_t middle = typeSet.size() / 2;
+      std::span<Type* const> all = typeSet;
+      std::array<Type*, 2> halves = {getIntersectionTypeEx(all.subspan(0, middle), flags, nullptr),
+                                     getIntersectionTypeEx(all.subspan(middle), flags, nullptr)};
+      result = getIntersectionTypeEx(halves, flags, alias);
+    } else {
+      // We are attempting to construct a type of the form X & (A | B) & (C | D). Transform this into a type of
+      // the form X & A & C | X & A & D | X & B & C | X & B & D. If the estimated size of the resulting union type
+      // exceeds 100000 constituents, report an error.
+      if (!checkCrossProductUnion(typeSet)) {
+        return errorType_;
+      }
+      std::vector<Type*> constituents = getCrossProductIntersections(typeSet, flags);
+      // We attach a denormalized origin type when at least one constituent of the cross-product union is an
+      // intersection (i.e. when the intersection didn't just reduce one or more unions to smaller unions) and
+      // the denormalized origin has fewer constituents than the union itself.
+      Type* origin = nullptr;
+      if (std::ranges::any_of(constituents, [](Type* t) { return core::hasFlag(t->flags, TypeFlags::Intersection); }) &&
+          getConstituentCountOfTypes(constituents) > getConstituentCountOfTypes(typeSet)) {
+        origin = newIntersectionType(ObjectFlags::None, typeSet);
+      }
+      result = getUnionTypeEx(constituents, UnionReduction::Literal, alias, origin);
+    }
+  } else {
+    result = newIntersectionType(objectFlags | getPropagatingFlagsOfTypes(types, TypeFlags::Nullable), typeSet);
+    result->alias = alias;
+  }
+  intersectionTypes_[key] = result;
+  return result;
+}
+
+// Add the given types to the given type set. Order is preserved, freshness is removed from literal
+// types, duplicates are removed, and nested types of the given kind are flattened into the set.
+TypeFlags Checker::addTypesToIntersection(std::vector<Type*>& typeSet, TypeFlags includes,
+                                          std::span<Type* const> types) {
+  for (Type* t : types) {
+    includes = addTypeToIntersection(typeSet, includes, getRegularTypeOfLiteralType(t));
+  }
+  return includes;
+}
+
+TypeFlags Checker::addTypeToIntersection(std::vector<Type*>& typeSet, TypeFlags includes, Type* t) {
+  TypeFlags flags = t->flags;
+  if (core::hasFlag(flags, TypeFlags::Intersection)) {
+    return addTypesToIntersection(typeSet, includes, t->types());
+  }
+  if (isEmptyAnonymousObjectType(t)) {
+    if (!core::hasFlag(includes, TypeFlags::IncludesEmptyObject)) {
+      includes |= TypeFlags::IncludesEmptyObject;
+      typeSet.push_back(t);
+    }
+  } else {
+    if (core::hasFlag(flags, TypeFlags::AnyOrUnknown)) {
+      if (t == wildcardType_) {
+        includes |= TypeFlags::IncludesWildcard;
+      }
+      if (isErrorType(t)) {
+        includes |= TypeFlags::IncludesError;
+      }
+    } else if (strictNullChecks_ || !core::hasFlag(flags, TypeFlags::Nullable)) {
+      if (t == missingType_) {
+        includes |= TypeFlags::IncludesMissingType;
+        t = undefinedType_;
+      }
+      if (std::ranges::find(typeSet, t) == typeSet.end()) {
+        if (core::hasFlag(t->flags, TypeFlags::Unit) && core::hasFlag(includes, TypeFlags::Unit)) {
+          // An enum member is a subtype of the plain literal with the same value.
+          if (core::hasFlag(flags, TypeFlags::EnumLiteral)) {
+            if (Type* literal = getMatchingNonEnumLiteral(t); literal != nullptr) {
+              if (auto it = std::ranges::find(typeSet, literal); it != typeSet.end()) {
+                *it = t;
+                return includes | (flags & TypeFlags::IncludesMask);
+              }
+            }
+          } else if (core::hasFlag(flags, TypeFlags::StringOrNumberLiteral) &&
+                     core::hasFlag(includes, TypeFlags::EnumLiteral)) {
+            for (Type* existing : typeSet) {
+              if (getMatchingNonEnumLiteral(existing) == t) {
+                return includes;
+              }
+            }
+          }
+          // We have seen two distinct unit types which means we should reduce to an
+          // empty intersection. Adding TypeFlags.NonPrimitive causes that to happen.
+          includes |= TypeFlags::NonPrimitive;
+        }
+        typeSet.push_back(t);
+      }
+    }
+    includes |= flags & TypeFlags::IncludesMask;
+  }
+  return includes;
+}
+
+void Checker::removeRedundantSupertypes(std::vector<Type*>& types, TypeFlags includes) {
+  for (size_t i = types.size(); i > 0; --i) {
+    Type* t = types[i - 1];
+    bool remove =
+        (core::hasFlag(t->flags, TypeFlags::String) &&
+         core::hasFlag(includes, TypeFlags::StringLiteral | TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) ||
+        (core::hasFlag(t->flags, TypeFlags::Number) && core::hasFlag(includes, TypeFlags::NumberLiteral)) ||
+        (core::hasFlag(t->flags, TypeFlags::BigInt) && core::hasFlag(includes, TypeFlags::BigIntLiteral)) ||
+        (core::hasFlag(t->flags, TypeFlags::ESSymbol) && core::hasFlag(includes, TypeFlags::UniqueESSymbol)) ||
+        (core::hasFlag(t->flags, TypeFlags::Void) && core::hasFlag(includes, TypeFlags::Undefined)) ||
+        (isEmptyAnonymousObjectType(t) && core::hasFlag(includes, TypeFlags::DefinitelyNonNullable));
+    if (remove) {
+      types.erase(types.begin() + static_cast<ptrdiff_t>(i - 1));
+    }
+  }
+}
+
+// If the given list of types contains more than one union of primitive types, replace the
+// first with a union containing an intersection of those primitive types, then remove the
+// other unions and return true. Otherwise, do nothing and return false.
+bool Checker::intersectUnionsOfPrimitiveTypes(std::vector<Type*>& types) {
+  auto isPrimitiveUnion = [](Type* t) { return core::hasFlag(t->objectFlags, ObjectFlags::PrimitiveUnion); };
+  auto first = std::ranges::find_if(types, isPrimitiveUnion);
+  if (first == types.end()) {
+    return false;
+  }
+  size_t index = static_cast<size_t>(first - types.begin());
+  // Remove all but the first union of primitive types and collect them in
+  // the unionTypes array.
+  std::vector<Type*> unionTypes = {types[index]};
+  size_t i = index + 1;
+  while (i < types.size()) {
+    if (isPrimitiveUnion(types[i])) {
+      unionTypes.push_back(types[i]);
+      types.erase(types.begin() + static_cast<ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+  // Return false if there was only one union of primitive types
+  if (unionTypes.size() == 1) {
+    return false;
+  }
+  // We have more than one union of primitive types, now intersect them. For each
+  // type in each union we check if the type is matched in every union and if so
+  // we include it in the result.
+  std::vector<Type*> checked;
+  std::vector<Type*> result;
+  for (Type* u : unionTypes) {
+    for (Type* t : u->types()) {
+      if (containsType(checked, t)) {
+        continue;
+      }
+      insertType(checked, t);
+      if (eachUnionContains(unionTypes, t)) {
+        // undefinedType/missingType are always sorted first so we leverage that here
+        if (t == undefinedType_ && !result.empty() && result[0] == missingType_) {
+          continue;
+        }
+        if (t == missingType_ && !result.empty() && result[0] == undefinedType_) {
+          result[0] = missingType_;
+          continue;
+        }
+        insertType(result, t);
+      }
+    }
+  }
+  // Finally replace the first union with the result
+  types[index] = getUnionTypeFromSortedList(result, ObjectFlags::PrimitiveUnion, nullptr, nullptr);
+  return true;
+}
+
+// Check that the given type has a match in every union. A given type is matched by
+// an identical type, a literal type by its corresponding primitive type, an enum member
+// by its plain literal, and missingType by undefinedType (and vice versa).
+bool Checker::eachUnionContains(std::span<Type* const> unionTypes, Type* t) {
+  Type* literal = getMatchingNonEnumLiteral(t);
+  for (Type* u : unionTypes) {
+    if (!unionContainsType(u, t, true /*matchSymbol*/) && (literal == nullptr || !containsType(u->types(), literal))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Checker::unionContainsType(Type* unionType, Type* t, bool matchSymbol) {
+  std::span<Type* const> types = unionType->types();
+  if (containsType(types, t)) {
+    return true;
+  }
+  if (t == missingType_) {
+    return containsType(types, undefinedType_);
+  }
+  if (t == undefinedType_) {
+    return containsType(types, missingType_);
+  }
+  Type* primitive = nullptr;
+  if (core::hasFlag(t->flags, TypeFlags::StringLiteral)) {
+    primitive = stringType_;
+  } else if (core::hasFlag(t->flags, TypeFlags::Enum | TypeFlags::NumberLiteral)) {
+    primitive = numberType_;
+  } else if (core::hasFlag(t->flags, TypeFlags::BigIntLiteral)) {
+    primitive = bigintType_;
+  } else if (core::hasFlag(t->flags, TypeFlags::UniqueESSymbol) && matchSymbol) {
+    primitive = esSymbolType_;
+  }
+  return primitive != nullptr && containsType(types, primitive);
+}
+
+std::vector<Type*> Checker::getCrossProductIntersections(std::span<Type* const> types, IntersectionFlags flags) {
+  int64_t count = getCrossProductUnionSize(types);
+  std::vector<Type*> intersections;
+  for (int64_t i = 0; i < count; ++i) {
+    std::vector<Type*> constituents(types.begin(), types.end());
+    int64_t n = i;
+    for (size_t j = types.size(); j > 0; --j) {
+      if (core::hasFlag(types[j - 1]->flags, TypeFlags::Union)) {
+        std::span<Type* const> sourceTypes = types[j - 1]->types();
+        auto length = static_cast<int64_t>(sourceTypes.size());
+        constituents[j - 1] = sourceTypes[static_cast<size_t>(n % length)];
+        n = n / length;
+      }
+    }
+    Type* t = getIntersectionTypeEx(constituents, flags, nullptr);
+    if (!core::hasFlag(t->flags, TypeFlags::Never)) {
+      intersections.push_back(t);
+    }
+  }
+  return intersections;
+}
+
+int32_t getConstituentCount(Type* t) {
+  if (!core::hasFlag(t->flags, TypeFlags::UnionOrIntersection) || t->alias != nullptr) {
+    return 1;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Union) && t->asUnionType()->origin != nullptr) {
+    return getConstituentCount(t->asUnionType()->origin);
+  }
+  return getConstituentCountOfTypes(t->types());
+}
+
+int32_t getConstituentCountOfTypes(std::span<Type* const> types) {
+  int32_t n = 0;
+  for (Type* t : types) {
+    n += getConstituentCount(t);
+  }
+  return n;
+}
+
 bool Checker::isPatternLiteralPlaceholderType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
     bool seenPlaceholder = false;
@@ -1725,6 +2144,10 @@ bool Checker::isPatternLiteralPlaceholderType(Type* t) {
   }
   return core::hasFlag(t->flags, TypeFlags::Any | TypeFlags::String | TypeFlags::Number | TypeFlags::BigInt) ||
          isPatternLiteralType(t);
+}
+
+bool Checker::isGenericStringLikeType(Type* t) {
+  return core::hasFlag(t->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping) && !isPatternLiteralType(t);
 }
 
 bool Checker::isPatternLiteralType(Type* t) {
@@ -1918,8 +2341,7 @@ Type* Checker::computeBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& 
       return getUnionType(constraints);
     }
     if (core::hasFlag(t->flags, TypeFlags::Intersection) && !constraints.empty()) {
-      recordNotPorted("getIntersectionType");
-      return nullptr;
+      return getIntersectionType(constraints);
     }
     return nullptr;
   }
@@ -3027,7 +3449,11 @@ Type* Checker::instantiateInstantiableTypes(Type* t, TypeMapper* mapper) {
     return getUnionTypeEx(types, UnionReduction::None, nullptr, nullptr);
   }
   if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-    recordNotPorted("getIntersectionType");
+    std::vector<Type*> types;
+    for (Type* u : t->types()) {
+      types.push_back(instantiateInstantiableTypes(u, mapper));
+    }
+    return getIntersectionType(types);
   }
   return t;
 }

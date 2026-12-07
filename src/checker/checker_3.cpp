@@ -3667,8 +3667,7 @@ Type* Checker::getElementTypeOfSliceOfTupleType(Type* t, int32_t index, int32_t 
       elementTypes.push_back(e);
     }
     if (writing) {
-      recordNotPorted("getIntersectionType");
-      return errorType_;
+      return getIntersectionType(elementTypes);
     }
     return getUnionTypeEx(elementTypes, noReductions ? UnionReduction::None : UnionReduction::Literal,
                           nullptr /*alias*/, nullptr /*origin*/);
@@ -4473,8 +4472,10 @@ IndexInfo* Checker::findApplicableIndexInfo(std::span<IndexInfo* const> indexInf
   if (applicableTypes.empty()) {
     return applicableInfo;
   }
-  recordNotPorted("getIntersectionType");
-  return newIndexInfo(unknownType_, errorType_, isReadonly, nullptr, {});
+  // When more than one index signature is applicable we create a synthetic IndexInfo. Instead of computing
+  // the intersected key type, we just use unknownType for the key type as nothing actually depends on the
+  // keyType property of the returned IndexInfo.
+  return newIndexInfo(unknownType_, getIntersectionType(applicableTypes), isReadonly, nullptr, {});
 }
 
 bool Checker::isApplicableIndexType(Type* source, Type* target) {
@@ -4503,8 +4504,7 @@ StructuredType* Checker::resolveStructuredTypeMembers(Type* t) {
     } else if (core::hasFlag(t->flags, TypeFlags::Union)) {
       resolveUnionTypeMembers(t);
     } else if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-      recordNotPorted("resolveIntersectionTypeMembers");
-      t->objectFlags |= ObjectFlags::MembersResolved;
+      resolveIntersectionTypeMembers(t);
     } else {
       core::fatal("Unhandled case in resolveStructuredTypeMembers");
     }
@@ -4545,6 +4545,114 @@ void Checker::resolveUnionTypeMembers(Type* t) {
   }
   std::vector<IndexInfo*> indexInfos = getUnionIndexInfos(t->types());
   setStructuredTypeMembers(t, nullptr, {}, {}, indexInfos);
+}
+
+void Checker::resolveIntersectionTypeMembers(Type* t) {
+  // The members and properties collections are empty for intersection types. To get all properties of an
+  // intersection type use getPropertiesOfType (only the language service uses this).
+  std::vector<Signature*> callSignatures;
+  std::vector<Signature*> constructSignatures;
+  std::vector<IndexInfo*> indexInfos;
+  std::span<Type* const> types = t->types();
+  auto [mixinFlags, mixinCount] = findMixins(types);
+  for (size_t i = 0; i < types.size(); ++i) {
+    Type* m = types[i];
+    // When an intersection type contains mixin constructor types, the construct signatures from
+    // those types are discarded and their return types are mixed into the return types of all
+    // other construct signatures in the intersection type. For example, the intersection type
+    // '{ new(...args: any[]) => A } & { new(s: string) => B }' has a single construct signature
+    // 'new(s: string) => A & B'.
+    if (!mixinFlags[i]) {
+      std::span<Signature* const> signatures = getSignaturesOfType(m, SignatureKind::Construct);
+      std::vector<Signature*> adjusted(signatures.begin(), signatures.end());
+      if (!signatures.empty() && mixinCount > 0) {
+        for (Signature*& s : adjusted) {
+          Signature* clone = cloneSignature(s);
+          clone->resolvedReturnType = includeMixinType(getReturnTypeOfSignature(s), types, mixinFlags, i);
+          s = clone;
+        }
+      }
+      appendSignatures(constructSignatures, adjusted);
+    }
+    appendSignatures(callSignatures, getSignaturesOfType(m, SignatureKind::Call));
+    for (IndexInfo* info : getIndexInfosOfType(m)) {
+      appendIndexInfo(indexInfos, info, false /*union*/);
+    }
+  }
+  setStructuredTypeMembers(t, nullptr, arena_.copyArray<Signature*>(callSignatures),
+                           arena_.copyArray<Signature*>(constructSignatures), arena_.copyArray<IndexInfo*>(indexInfos));
+}
+
+void Checker::appendSignatures(std::vector<Signature*>& signatures, std::span<Signature* const> newSignatures) {
+  for (Signature* sig : newSignatures) {
+    if (signatures.empty() || std::ranges::all_of(signatures, [&](Signature* s) {
+          return compareSignaturesIdentical(
+                     s, sig, false /*partialMatch*/, false /*ignoreThisTypes*/, false /*ignoreReturnTypes*/,
+                     [this](Type* a, Type* b) { return compareTypesIdentical(a, b); }) == Ternary::False;
+        })) {
+      signatures.push_back(sig);
+    }
+  }
+}
+
+void Checker::appendIndexInfo(std::vector<IndexInfo*>& indexInfos, IndexInfo* newInfo, bool isUnion) {
+  for (IndexInfo*& info : indexInfos) {
+    if (info->keyType == newInfo->keyType) {
+      Type* valueType = nullptr;
+      bool isReadonly = false;
+      std::array<Type*, 2> parts = {info->valueType, newInfo->valueType};
+      if (isUnion) {
+        valueType = getUnionType(parts);
+        isReadonly = info->isReadonly || newInfo->isReadonly;
+      } else {
+        valueType = getIntersectionType(parts);
+        isReadonly = info->isReadonly && newInfo->isReadonly;
+      }
+      info = newIndexInfo(info->keyType, valueType, isReadonly, nullptr, {});
+      return;
+    }
+  }
+  indexInfos.push_back(newInfo);
+}
+
+std::pair<std::vector<bool>, int32_t> Checker::findMixins(std::span<Type* const> types) {
+  std::vector<bool> mixinFlags;
+  mixinFlags.reserve(types.size());
+  for (Type* t : types) {
+    mixinFlags.push_back(isMixinConstructorType(t));
+  }
+  int32_t constructorTypeCount = 0;
+  int32_t mixinCount = 0;
+  int32_t firstMixinIndex = -1;
+  for (size_t i = 0; i < types.size(); ++i) {
+    if (!getSignaturesOfType(types[i], SignatureKind::Construct).empty()) {
+      constructorTypeCount++;
+    }
+    if (mixinFlags[i]) {
+      if (firstMixinIndex < 0) {
+        firstMixinIndex = static_cast<int32_t>(i);
+      }
+      mixinCount++;
+    }
+  }
+  if (constructorTypeCount > 0 && constructorTypeCount == mixinCount) {
+    mixinFlags[static_cast<size_t>(firstMixinIndex)] = false;
+    mixinCount--;
+  }
+  return {std::move(mixinFlags), mixinCount};
+}
+
+Type* Checker::includeMixinType(Type* t, std::span<Type* const> types, const std::vector<bool>& mixinFlags,
+                                size_t index) {
+  std::vector<Type*> mixedTypes;
+  for (size_t i = 0; i < types.size(); ++i) {
+    if (i == index) {
+      mixedTypes.push_back(t);
+    } else if (mixinFlags[i]) {
+      mixedTypes.push_back(getReturnTypeOfSignature(getSignaturesOfType(types[i], SignatureKind::Construct)[0]));
+    }
+  }
+  return getIntersectionType(mixedTypes);
 }
 
 std::vector<IndexInfo*> Checker::getUnionIndexInfos(std::span<Type* const> types) {

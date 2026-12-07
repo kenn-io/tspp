@@ -343,7 +343,18 @@ Type* Checker::getEffectiveConstraintOfIntersection(std::span<Type* const> types
   // If the target is a union type or if we are intersecting with types belonging to one of the
   // disjoint domains, we may end up producing a constraint that hasn't been examined before.
   if (!constraints.empty() && (targetIsUnion || hasDisjointDomainType)) {
-    recordNotPorted("getEffectiveConstraintOfIntersection:getIntersectionType");
+    if (hasDisjointDomainType) {
+      // We add any types belong to one of the disjoint domains because they might cause the final
+      // intersection operation to reduce the union constraints.
+      for (Type* t : types) {
+        if (core::hasFlag(t->flags, TypeFlags::DisjointDomains) || isEmptyAnonymousObjectType(t)) {
+          constraints.push_back(t);
+        }
+      }
+    }
+    // The source types were normalized; ensure the result is normalized too.
+    return getNormalizedType(getIntersectionTypeEx(constraints, IntersectionFlags::NoConstraintReduction, nullptr),
+                             false /*writing*/);
   }
   return nullptr;
 }

@@ -356,6 +356,8 @@ bool isThisInitializedDeclaration(ast::Node* node);
 bool hasDotDotDotToken(ast::Node* node);
 bool isSpreadIntoCallOrNew(ast::Node* node);
 bool tupleTypesDefinitelyUnrelated(Type* source, Type* target);
+int32_t getConstituentCount(Type* t);
+int32_t getConstituentCountOfTypes(std::span<Type* const> types);
 bool isRestParameter(ast::Node* param);
 bool hasRestParameter(ast::Node* signature);
 bool isPrivateWithinAmbient(ast::Node* node);
@@ -1128,6 +1130,11 @@ class Checker {
   bool isTypeUsableAsIndexSignatureDeclaration(Type* t);
   Type* checkComputedPropertyName(ast::Node* node);
   void resolveUnionTypeMembers(Type* t);
+  void resolveIntersectionTypeMembers(Type* t);
+  void appendSignatures(std::vector<Signature*>& signatures, std::span<Signature* const> newSignatures);
+  void appendIndexInfo(std::vector<IndexInfo*>& indexInfos, IndexInfo* newInfo, bool isUnion);
+  std::pair<std::vector<bool>, int32_t> findMixins(std::span<Type* const> types);
+  Type* includeMixinType(Type* t, std::span<Type* const> types, const std::vector<bool>& mixinFlags, size_t index);
   std::vector<IndexInfo*> getUnionIndexInfos(std::span<Type* const> types);
   ast::Symbol* getTargetOfImportEqualsDeclaration(ast::Node* node);
   Type* resolveExternalModuleTypeByLiteral(ast::Node* name);
@@ -1467,6 +1474,7 @@ class Checker {
   bool mayResolveTypeAlias(ast::Node* node);
   bool checkNoTypeArguments(ast::Node* node, ast::Symbol* symbol);
   Type* getTypeFromUnionTypeNode(ast::Node* node);
+  Type* getTypeFromIntersectionTypeNode(ast::Node* node);
   IndexInfo* newIndexInfo(Type* keyType, Type* valueType, bool isReadonly, ast::Node* declaration,
                           std::span<ast::Node* const> components);
   Type* newType(TypeFlags flags, ObjectFlags objectFlags, Type* t, TypeKind kind);
@@ -1512,6 +1520,16 @@ class Checker {
   std::pair<std::vector<Type*>, TypeFlags> addTypesToUnion(std::span<Type* const> sourceTypes);
   std::vector<Type*> addNamedUnions(std::vector<Type*> namedUnions, std::span<Type* const> types);
   void removeRedundantLiteralTypes(std::vector<Type*>& types, TypeFlags includes, bool reduceVoidUndefined);
+  Type* getIntersectionType(std::span<Type* const> types);
+  Type* getIntersectionTypeEx(std::span<Type* const> types, IntersectionFlags flags, TypeAlias* alias);
+  TypeFlags addTypesToIntersection(std::vector<Type*>& typeSet, TypeFlags includes, std::span<Type* const> types);
+  TypeFlags addTypeToIntersection(std::vector<Type*>& typeSet, TypeFlags includes, Type* t);
+  void removeRedundantSupertypes(std::vector<Type*>& types, TypeFlags includes);
+  bool intersectUnionsOfPrimitiveTypes(std::vector<Type*>& types);
+  bool eachUnionContains(std::span<Type* const> unionTypes, Type* t);
+  bool unionContainsType(Type* unionType, Type* t, bool matchSymbol);
+  std::vector<Type*> getCrossProductIntersections(std::span<Type* const> types, IntersectionFlags flags);
+  bool isGenericStringLikeType(Type* t);
   bool isPatternLiteralPlaceholderType(Type* t);
   bool isPatternLiteralType(Type* t);
   bool isTypeAssignableToKind(Type* source, TypeFlags kind);

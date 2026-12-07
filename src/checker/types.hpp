@@ -1503,6 +1503,7 @@ CacheHashKey getTypeListKey(std::span<Type* const> types);
 CacheHashKey getAliasKey(const TypeAlias* alias);
 CacheHashKey getTupleKey(std::span<TupleElementInfo const> elementInfos, bool readonly);
 CacheHashKey getUnionKey(std::span<Type* const> types, Type* origin, const TypeAlias* alias);
+CacheHashKey getIntersectionKey(std::span<Type* const> types, IntersectionFlags flags, const TypeAlias* alias);
 CacheHashKey getTemplateTypeKey(std::span<std::string_view const> texts, std::span<Type* const> types);
 
 // Inline checked casts for Type (matching types.go).

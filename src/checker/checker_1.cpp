@@ -3279,7 +3279,11 @@ Type* Checker::getTypeWithoutSignatures(Type* t) {
       return result;
     }
   } else if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-    recordNotPorted("getIntersectionType");
+    std::vector<Type*> types;
+    for (Type* m : t->types()) {
+      types.push_back(getTypeWithoutSignatures(m));
+    }
+    return getIntersectionType(types);
   }
   return t;
 }
@@ -4379,11 +4383,11 @@ IterationTypes Checker::getIterationTypesOfIterableSlow(Type* t, const Iteration
       }
     }
     if (!validSignatures.empty()) {
-      if (validSignatures.size() != 1) {
-        recordNotPorted("getIntersectionType");
-        return IterationTypes{};
+      std::vector<Type*> returnTypes;
+      for (Signature* sig : validSignatures) {
+        returnTypes.push_back(getReturnTypeOfSignature(sig));
       }
-      Type* iteratorType = getReturnTypeOfSignature(validSignatures[0]);
+      Type* iteratorType = getIntersectionType(returnTypes);
       return getIterationTypesOfIteratorWorker(iteratorType, r, errorNode, diagnosticOutput);
     }
     if (errorNode != nullptr && !allSignatures.empty()) {
@@ -4539,11 +4543,8 @@ IterationTypes Checker::getIterationTypesOfMethod(Type* t, const IterationTypesR
   Type* methodReturnType = nullptr;
   if (methodReturnTypes.empty()) {
     methodReturnType = neverType_;
-  } else if (methodReturnTypes.size() == 1) {
-    methodReturnType = methodReturnTypes[0];
   } else {
-    recordNotPorted("getIntersectionType");
-    return IterationTypes{};
+    methodReturnType = getIntersectionType(methodReturnTypes);
   }
   Type* resolvedMethodReturnType = resolveIterationType(resolver, methodReturnType, errorNode);
   IterationTypes iterationTypes =
