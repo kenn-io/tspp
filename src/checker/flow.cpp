@@ -847,6 +847,28 @@ bool Checker::isPostSuperFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool 
   }
 }
 
+std::string Checker::getPropertyNameForKnownSymbolName(std::string_view symbolName) {
+  ast::Symbol* ctorType = getGlobalESSymbolConstructorSymbolOrNil();
+  if (ctorType != nullptr) {
+    Type* uniqueType = getTypeOfPropertyOfType(getTypeOfSymbol(ctorType), symbolName);
+    if (uniqueType != nullptr && isTypeUsableAsPropertyName(uniqueType)) {
+      return getPropertyNameFromType(uniqueType);
+    }
+  }
+  return std::string(ast::internalSymbolNamePrefix) + "@" + std::string(symbolName);
+}
+
+Type* Checker::includeUndefinedInIndexSignature(Type* t) {
+  if (t == nullptr) {
+    return nullptr;
+  }
+  if (core::isTrue(compilerOptions_.noUncheckedIndexedAccess)) {
+    std::array<Type*, 2> parts = {t, missingType_};
+    return getUnionType(parts);
+  }
+  return t;
+}
+
 bool Checker::isDestructuringAssignmentTarget(ast::Node* parent) {
   return (ast::isBinaryExpression(parent->parent) && parent->parent->asBinaryExpression()->left == parent) ||
          (ast::isForOfStatement(parent->parent) && parent->parent->initializer() == parent);

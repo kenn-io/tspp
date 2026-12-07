@@ -25,6 +25,7 @@
 #include "core/flags.hpp"
 #include "core/options.gen.hpp"
 #include "core/tristate.gen.hpp"
+#include "diagnostics/diagnostics.hpp"
 #include "jsnum/jsnum.hpp"
 #include "jsnum/pseudobigint.hpp"
 
@@ -1249,6 +1250,73 @@ struct DeclaredTypeLinks {
   bool indexSignaturesChecked = false;
   bool typeParametersChecked = false;
   bool enumChecked = false;
+};
+
+enum class IterationUse : uint32_t {
+  None = 0,
+  AllowsSyncIterablesFlag = 1U << 0,
+  AllowsAsyncIterablesFlag = 1U << 1,
+  AllowsStringInputFlag = 1U << 2,
+  ForOfFlag = 1U << 3,
+  YieldStarFlag = 1U << 4,
+  SpreadFlag = 1U << 5,
+  DestructuringFlag = 1U << 6,
+  PossiblyOutOfBounds = 1U << 7,
+  // Spread, Destructuring, Array element assignment
+  Element = AllowsSyncIterablesFlag,
+  Spread = AllowsSyncIterablesFlag | SpreadFlag,
+  Destructuring = AllowsSyncIterablesFlag | DestructuringFlag,
+  ForOf = AllowsSyncIterablesFlag | AllowsStringInputFlag | ForOfFlag,
+  ForAwaitOf = AllowsSyncIterablesFlag | AllowsAsyncIterablesFlag | AllowsStringInputFlag | ForOfFlag,
+  YieldStar = AllowsSyncIterablesFlag | YieldStarFlag,
+  AsyncYieldStar = AllowsSyncIterablesFlag | AllowsAsyncIterablesFlag | YieldStarFlag,
+  GeneratorReturnType = AllowsSyncIterablesFlag,
+  AsyncGeneratorReturnType = AllowsAsyncIterablesFlag,
+  CacheFlags = AllowsSyncIterablesFlag | AllowsAsyncIterablesFlag | ForOfFlag,
+};
+TSPP_BITMASK(IterationUse)
+
+struct IterationTypes {
+  Type* yieldType = nullptr;
+  Type* returnType = nullptr;
+  Type* nextType = nullptr;
+
+  bool hasTypes() const { return yieldType != nullptr || returnType != nullptr || nextType != nullptr; }
+};
+
+enum class IterationTypeKind : uint8_t {
+  Yield,
+  Return,
+  Next,
+};
+
+// IterationTypesResolver (Go): the global types and diagnostics for sync or async iteration.
+struct IterationTypesResolver {
+  bool isAsync = false;
+  std::string_view iteratorSymbolName;
+  std::string_view iteratorTypeName;
+  std::string_view iterableTypeName;
+  std::string_view iterableIteratorTypeName;
+  std::string_view iteratorObjectTypeName;
+  std::string_view generatorTypeName;
+  std::span<std::string_view const> builtinIteratorTypeNames;
+  const diagnostics::Message* mustHaveANextMethodDiagnostic = nullptr;
+  const diagnostics::Message* mustBeAMethodDiagnostic = nullptr;
+  const diagnostics::Message* mustHaveAValueDiagnostic = nullptr;
+};
+
+struct IterationTypesKey {
+  TypeId typeId = 0;
+  IterationUse use = IterationUse::None;
+
+  friend bool operator==(IterationTypesKey, IterationTypesKey) = default;
+};
+
+struct IterationTypesKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(IterationTypesKey k) const noexcept {
+    return ankerl::unordered_dense::hash<uint64_t>{}((uint64_t{static_cast<uint32_t>(k.use)} << 32) | k.typeId);
+  }
 };
 
 struct ArrayLiteralLinks {

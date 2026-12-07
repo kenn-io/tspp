@@ -411,6 +411,16 @@ Type* Checker::getGlobalType(std::string_view name, size_t arity, bool reportErr
   return arity != 0 ? emptyGenericType_ : emptyObjectType_;
 }
 
+Type* Checker::getGlobalTypeCached(std::string_view name, size_t arity, bool reportErrors) {
+  std::string key = std::string(name) + "/" + std::to_string(arity) + (reportErrors ? "!" : "");
+  if (auto it = globalTypeCache_.find(key); it != globalTypeCache_.end()) {
+    return it->second;
+  }
+  Type* t = getGlobalType(name, arity, reportErrors);
+  globalTypeCache_[key] = t;
+  return t;
+}
+
 ast::Symbol* Checker::getGlobalSymbol(std::string_view name, ast::SymbolFlags meaning,
                                       const diagnostics::Message* diagnostic) {
   return resolveName(nullptr, name, meaning, diagnostic, false /*isUse*/, false /*excludeGlobals*/);
@@ -1507,7 +1517,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       recordNotPorted("checkForInStatement");
       break;
     case ast::Kind::ForOfStatement:
-      recordNotPorted("checkForOfStatement");
+      checkForOfStatement(node);
       break;
     case ast::Kind::ContinueStatement:
     case ast::Kind::BreakStatement:
@@ -2773,6 +2783,46 @@ void Checker::checkForStatement(ast::Node* node) {
   checkSourceElement(data->statement);
 }
 
+void Checker::checkForOfStatement(ast::Node* node) {
+  ast::ForInOrOfStatement* data = node->asForInOrOfStatement();
+  checkGrammarForInOrForOfStatement(data);
+  if (data->awaitModifier != nullptr) {
+    recordNotPorted("checkForOfStatement:await");
+  }
+  // Check the LHS and RHS
+  // If the LHS is a declaration, just check it as a variable declaration, which will in turn check the RHS
+  // via checkRightHandSideOfForOf.
+  // If the LHS is an expression, check the LHS, as a destructuring assignment or as a reference.
+  // Then check that the RHS is assignable to it.
+  if (ast::isVariableDeclarationList(data->initializer)) {
+    checkVariableDeclarationList(data->initializer);
+  } else {
+    ast::Node* varExpr = data->initializer;
+    Type* iteratedType = checkRightHandSideOfForOf(node);
+    // There may be a destructuring assignment on the left side
+    if (ast::isArrayLiteralExpression(varExpr) || ast::isObjectLiteralExpression(varExpr)) {
+      recordNotPorted("checkDestructuringAssignment");
+    } else {
+      Type* leftType = checkExpression(varExpr);
+      checkReferenceExpression(
+          varExpr, diagnostics::The_left_hand_side_of_a_for_of_statement_must_be_a_variable_or_a_property_access,
+          diagnostics::The_left_hand_side_of_a_for_of_statement_may_not_be_an_optional_property_access);
+      // iteratedType will be undefined if the rightType was missing properties/signatures
+      // required to get its iteratedType (like [Symbol.iterator] or next). This may be
+      // because we accessed properties from anyType, or it may have led to an error inside
+      // getElementTypeOfIterable.
+      if (iteratedType != nullptr) {
+        checkTypeAssignableToAndOptionallyElaborate(iteratedType, leftType, varExpr, data->expression, nullptr,
+                                                    nullptr);
+      }
+    }
+  }
+  checkSourceElement(data->statement);
+  if (ast::symbolTableSize(ast::nodeLocals(node)) != 0) {
+    registerForUnusedIdentifiersCheck(node);
+  }
+}
+
 void Checker::checkBreakOrContinueStatement(ast::Node* node) {
   if (!checkGrammarStatementInAmbientContext(node)) {
     checkGrammarBreakOrContinueStatement(node);
@@ -3974,6 +4024,643 @@ void Checker::checkDecorators(ast::Node* node) {
       return;
     }
   }
+}
+
+namespace {
+
+constexpr std::array<std::string_view, 4> kSyncBuiltinIteratorTypeNames = {"ArrayIterator", "MapIterator",
+                                                                           "SetIterator", "StringIterator"};
+
+const IterationTypesResolver kSyncIterationTypesResolver = {
+    false,
+    "iterator",
+    "Iterator",
+    "Iterable",
+    "IterableIterator",
+    "IteratorObject",
+    "Generator",
+    kSyncBuiltinIteratorTypeNames,
+    &diagnostics::An_iterator_must_have_a_next_method,
+    &diagnostics::The_0_property_of_an_iterator_must_be_a_method,
+    &diagnostics::The_type_returned_by_the_0_method_of_an_iterator_must_have_a_value_property,
+};
+
+bool isES2015OrLaterIterable(std::string_view n) {
+  return n == "Float32Array" || n == "Float64Array" || n == "Int16Array" || n == "Int32Array" || n == "Int8Array" ||
+         n == "NodeList" || n == "Uint16Array" || n == "Uint32Array" || n == "Uint8Array" || n == "Uint8ClampedArray";
+}
+
+}  // namespace
+
+Type* Checker::checkIteratedTypeOrElementType(IterationUse use, Type* inputType, Type* sentType, ast::Node* errorNode) {
+  if (isTypeAny(inputType)) {
+    return inputType;
+  }
+  Type* t = getIteratedTypeOrElementType(use, inputType, sentType, errorNode, true /*checkAssignability*/);
+  return t != nullptr ? t : anyType_;
+}
+
+Type* Checker::getIteratedTypeOrElementType(IterationUse use, Type* inputType, Type* sentType, ast::Node* errorNode,
+                                            bool checkAssignability) {
+  bool allowAsyncIterables = core::hasFlag(use, IterationUse::AllowsAsyncIterablesFlag);
+  if (inputType == neverType_) {
+    if (errorNode != nullptr) {
+      reportTypeNotIterableError(errorNode, inputType, allowAsyncIterables);
+    }
+    return nullptr;
+  }
+  bool iterableExists = getGlobalTypeCached("Iterable", 3, false) != emptyGenericType_;
+  bool possibleOutOfBounds =
+      core::isTrue(compilerOptions_.noUncheckedIndexedAccess) && core::hasFlag(use, IterationUse::PossiblyOutOfBounds);
+  if (iterableExists || allowAsyncIterables) {
+    IterationTypes iterationTypes = getIterationTypesOfIterable(inputType, use, iterableExists ? errorNode : nullptr);
+    if (checkAssignability) {
+      if (iterationTypes.nextType != nullptr) {
+        const diagnostics::Message* diagnostic = nullptr;
+        if (core::hasFlag(use, IterationUse::ForOfFlag)) {
+          diagnostic =
+              &diagnostics::
+                  Cannot_iterate_value_because_the_next_method_of_its_iterator_expects_type_1_but_for_of_will_always_send_0;
+        } else if (core::hasFlag(use, IterationUse::SpreadFlag)) {
+          diagnostic =
+              &diagnostics::
+                  Cannot_iterate_value_because_the_next_method_of_its_iterator_expects_type_1_but_array_spread_will_always_send_0;
+        } else if (core::hasFlag(use, IterationUse::DestructuringFlag)) {
+          diagnostic =
+              &diagnostics::
+                  Cannot_iterate_value_because_the_next_method_of_its_iterator_expects_type_1_but_array_destructuring_will_always_send_0;
+        } else if (core::hasFlag(use, IterationUse::YieldStarFlag)) {
+          diagnostic =
+              &diagnostics::
+                  Cannot_delegate_iteration_to_value_because_the_next_method_of_its_iterator_expects_type_1_but_the_containing_generator_will_always_send_0;
+        }
+        if (diagnostic != nullptr) {
+          checkTypeAssignableTo(sentType, iterationTypes.nextType, errorNode, diagnostic);
+        }
+      }
+    }
+    if (iterationTypes.yieldType != nullptr || iterableExists) {
+      if (iterationTypes.yieldType == nullptr) {
+        return nullptr;
+      }
+      if (possibleOutOfBounds) {
+        return includeUndefinedInIndexSignature(iterationTypes.yieldType);
+      }
+      return iterationTypes.yieldType;
+    }
+  }
+  Type* arrayType = inputType;
+  bool hasStringConstituent = false;
+  // If strings are permitted, remove any string-like constituents from the array type.
+  // This allows us to find other non-string element types from an array unioned with
+  // a string.
+  if (core::hasFlag(use, IterationUse::AllowsStringInputFlag)) {
+    if (core::hasFlag(arrayType->flags, TypeFlags::Union)) {
+      // After we remove all types that are StringLike, we will know if there was a string constituent
+      // based on whether the result of filter is a new array.
+      auto arrayTypes = inputType->types();
+      std::vector<Type*> filteredTypes;
+      for (Type* t : arrayTypes) {
+        if (!core::hasFlag(t->flags, TypeFlags::StringLike)) {
+          filteredTypes.push_back(t);
+        }
+      }
+      if (filteredTypes.size() != arrayTypes.size()) {
+        arrayType = getUnionTypeEx(filteredTypes, UnionReduction::Subtype, nullptr, nullptr);
+      }
+    } else if (core::hasFlag(arrayType->flags, TypeFlags::StringLike)) {
+      arrayType = neverType_;
+    }
+    hasStringConstituent = arrayType != inputType;
+    if (hasStringConstituent) {
+      // Now that we've removed all the StringLike types, if no constituents remain, then the entire
+      // arrayOrStringType was a string.
+      if (core::hasFlag(arrayType->flags, TypeFlags::Never)) {
+        if (possibleOutOfBounds) {
+          return includeUndefinedInIndexSignature(stringType_);
+        }
+        return stringType_;
+      }
+    }
+  }
+  if (!isArrayLikeType(arrayType)) {
+    if (errorNode != nullptr) {
+      // Which error we report depends on whether we allow strings or if there was a
+      // string constituent. For example, if the input type is number | string, we
+      // want to say that number is not an array type. But if the input was just
+      // number and string input is allowed, we want to say that number is not an
+      // array type or a string type.
+      bool allowsStrings = core::hasFlag(use, IterationUse::AllowsStringInputFlag) && !hasStringConstituent;
+      auto [defaultDiagnostic, maybeMissingAwait] = getIterationDiagnosticDetails(use, inputType, allowsStrings);
+      errorAndMaybeSuggestAwait(errorNode, maybeMissingAwait && hasAwaitedTypeOfPromise(arrayType), *defaultDiagnostic,
+                                {typeToString(arrayType)});
+    }
+    if (hasStringConstituent) {
+      if (possibleOutOfBounds) {
+        return includeUndefinedInIndexSignature(stringType_);
+      }
+      return stringType_;
+    }
+    return nullptr;
+  }
+  Type* arrayElementType = getIndexTypeOfType(arrayType, numberType_);
+  if (hasStringConstituent && arrayElementType != nullptr) {
+    // This is just an optimization for the case where arrayOrStringType is string | string[]
+    if (core::hasFlag(arrayElementType->flags, TypeFlags::StringLike) &&
+        !core::isTrue(compilerOptions_.noUncheckedIndexedAccess)) {
+      return stringType_;
+    }
+    if (possibleOutOfBounds) {
+      std::array<Type*, 3> parts = {arrayElementType, stringType_, undefinedType_};
+      return getUnionTypeEx(parts, UnionReduction::Subtype, nullptr, nullptr);
+    }
+    std::array<Type*, 2> parts = {arrayElementType, stringType_};
+    return getUnionTypeEx(parts, UnionReduction::Subtype, nullptr, nullptr);
+  }
+  if (core::hasFlag(use, IterationUse::PossiblyOutOfBounds)) {
+    return includeUndefinedInIndexSignature(arrayElementType);
+  }
+  return arrayElementType;
+}
+
+// Gets the requested "iteration type" from an `Iterable`-like or `AsyncIterable`-like type.
+Type* Checker::getIterationTypeOfIterable(IterationUse use, IterationTypeKind typeKind, Type* inputType,
+                                          ast::Node* errorNode) {
+  if (isTypeAny(inputType)) {
+    return nullptr;
+  }
+  IterationTypes iterationTypes = getIterationTypesOfIterable(inputType, use, errorNode);
+  switch (typeKind) {
+    case IterationTypeKind::Yield:
+      return iterationTypes.yieldType;
+    case IterationTypeKind::Return:
+      return iterationTypes.returnType;
+    case IterationTypeKind::Next:
+      return iterationTypes.nextType;
+  }
+  core::fatal("Unhandled case in getType(IterationTypeKind)");
+}
+
+// Gets the *yield*, *return*, and *next* types from an `Iterable`-like or `AsyncIterable`-like type.
+IterationTypes Checker::getIterationTypesOfIterable(Type* t, IterationUse use, ast::Node* errorNode) {
+  t = getReducedType(t);
+  if (isTypeAny(t)) {
+    return IterationTypes{anyType_, anyType_, anyType_};
+  }
+  IterationTypesKey key{t->id, use & IterationUse::CacheFlags};
+  // If we are reporting errors and encounter a cached `noIterationTypes`, we should ignore the cached value and
+  // continue as if nothing was cached. In addition, we should not cache any new results for this call.
+  bool noCache = false;
+  if (auto it = iterationTypesCache_.find(key); it != iterationTypesCache_.end()) {
+    if (errorNode == nullptr || it->second.hasTypes()) {
+      return it->second;
+    }
+    noCache = true;
+  }
+  IterationTypes result = getIterationTypesOfIterableWorker(t, use, errorNode);
+  if (!noCache) {
+    iterationTypesCache_[key] = result;
+  }
+  return result;
+}
+
+IterationTypes Checker::getIterationTypesOfIterableWorker(Type* t, IterationUse use, ast::Node* errorNode) {
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    std::vector<IterationTypes> allIterationTypes;
+    allIterationTypes.reserve(t->types().size());
+    for (Type* constituent : t->types()) {
+      IterationTypes iterationTypes = getIterationTypesOfIterableWorker(constituent, use, nullptr);
+      if (!iterationTypes.hasTypes()) {
+        if (errorNode != nullptr) {
+          bool allowAsync = core::hasFlag(use, IterationUse::AllowsAsyncIterablesFlag);
+          deferredDiagnosticCallbacks_.push_back(
+              [this, errorNode, t, allowAsync]() { reportTypeNotIterableError(errorNode, t, allowAsync); });
+        }
+        return IterationTypes{};
+      }
+      allIterationTypes.push_back(iterationTypes);
+    }
+    return combineIterationTypes(allIterationTypes);
+  }
+  std::vector<ast::DiagnosticPtr> diags;
+  if (core::hasFlag(use, IterationUse::AllowsAsyncIterablesFlag)) {
+    recordNotPorted("getIterationTypesOfIterable:async");
+    return IterationTypes{};
+  }
+  if (core::hasFlag(use, IterationUse::AllowsSyncIterablesFlag)) {
+    IterationTypes iterationTypes = getIterationTypesOfIterableFast(t, kSyncIterationTypesResolver);
+    if (iterationTypes.hasTypes()) {
+      return iterationTypes;
+    }
+    iterationTypes = getIterationTypesOfIterableSlow(t, kSyncIterationTypesResolver, errorNode, &diags);
+    if (iterationTypes.hasTypes()) {
+      for (ast::DiagnosticPtr& d : diags) {
+        addDiagnostic(std::move(d));
+      }
+      return iterationTypes;
+    }
+  }
+  if (errorNode != nullptr) {
+    // We defer the diagnostic because TypeToString may attempt to resolve symbols that are already being
+    // resolved, possibly causing circularities.
+    bool allowAsync = core::hasFlag(use, IterationUse::AllowsAsyncIterablesFlag);
+    auto related = std::make_shared<std::vector<ast::DiagnosticPtr>>(std::move(diags));
+    deferredDiagnosticCallbacks_.push_back([this, errorNode, t, allowAsync, related]() {
+      ast::DiagnosticPtr diagnostic = reportTypeNotIterableError(errorNode, t, allowAsync);
+      for (ast::DiagnosticPtr& d : *related) {
+        diagnostic->addRelatedInfo(d);
+      }
+    });
+  }
+  return IterationTypes{};
+}
+
+IterationTypes Checker::getIterationTypesOfIterableFast(Type* t, const IterationTypesResolver& r) {
+  // As an optimization, if the type is an instantiation of the following global type, then
+  // just grab its related type arguments:
+  // - `Iterable<T, TReturn, TNext>` or `AsyncIterable<T, TReturn, TNext>`
+  // - `IteratorObject<T, TReturn, TNext>` or `AsyncIteratorObject<T, TReturn, TNext>`
+  // - `IterableIterator<T, TReturn, TNext>` or `AsyncIterableIterator<T, TReturn, TNext>`
+  // - `Generator<T, TReturn, TNext>` or `AsyncGenerator<T, TReturn, TNext>`
+  if (isReferenceToType(t, getGlobalTypeCached(r.iterableTypeName, 3, false)) ||
+      isReferenceToType(t, getGlobalTypeCached(r.iteratorObjectTypeName, 3, false)) ||
+      isReferenceToType(t, getGlobalTypeCached(r.iterableIteratorTypeName, 3, false)) ||
+      isReferenceToType(t, getGlobalTypeCached(r.generatorTypeName, 3, false))) {
+    std::span<Type* const> typeArguments = getTypeArguments(t);
+    return getResolvedIterationTypes(r, typeArguments[0], typeArguments[1], typeArguments[2]);
+  }
+  // As an optimization, if the type is an instantiation of one of the following global types, then
+  // just grab the related type argument:
+  // - `ArrayIterator<T>`
+  // - `MapIterator<T>`
+  // - `SetIterator<T>`
+  // - `StringIterator<T>`
+  // - `ReadableStreamAsyncIterator<T>`
+  if (isReferenceToSomeType(t, r.builtinIteratorTypeNames)) {
+    return getResolvedIterationTypes(r, getTypeArguments(t)[0], getBuiltinIteratorReturnType(), unknownType_);
+  }
+  return IterationTypes{};
+}
+
+IterationTypes Checker::getResolvedIterationTypes(const IterationTypesResolver& r, Type* yieldType, Type* returnType,
+                                                  Type* nextType) {
+  Type* resolvedYield = resolveIterationType(r, yieldType, nullptr /*errorNode*/);
+  Type* resolvedReturn = resolveIterationType(r, returnType, nullptr /*errorNode*/);
+  return IterationTypes{resolvedYield != nullptr ? resolvedYield : yieldType,
+                        resolvedReturn != nullptr ? resolvedReturn : returnType, nextType};
+}
+
+Type* Checker::resolveIterationType(const IterationTypesResolver& r, Type* t, ast::Node* /*errorNode*/) {
+  if (r.isAsync) {
+    recordNotPorted("getAwaitedType");
+  }
+  return t;
+}
+
+bool Checker::isReferenceToType(Type* t, Type* target) {
+  return t != nullptr && core::hasFlag(t->objectFlags, ObjectFlags::Reference) && t->target() == target;
+}
+
+bool Checker::isReferenceToSomeType(Type* t, std::span<std::string_view const> targetNames) {
+  if (t == nullptr || !core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
+    return false;
+  }
+  return std::ranges::any_of(targetNames,
+                             [&](std::string_view name) { return t->target() == getGlobalTypeCached(name, 1, false); });
+}
+
+Type* Checker::getBuiltinIteratorReturnType() { return strictBuiltinIteratorReturn_ ? undefinedType_ : anyType_; }
+
+IterationTypes Checker::combineIterationTypes(std::span<IterationTypes const> iterationTypes) {
+  return IterationTypes{
+      getIterationTypeUnion(iterationTypes, &IterationTypes::yieldType),
+      getIterationTypeUnion(iterationTypes, &IterationTypes::returnType),
+      getIterationTypeUnion(iterationTypes, &IterationTypes::nextType),
+  };
+}
+
+Type* Checker::getIterationTypeUnion(std::span<IterationTypes const> iterationTypes, Type* IterationTypes::* field) {
+  std::vector<Type*> types;
+  for (const IterationTypes& t : iterationTypes) {
+    if (t.*field != nullptr) {
+      types.push_back(t.*field);
+    }
+  }
+  if (types.empty()) {
+    return nullptr;
+  }
+  return getUnionType(types);
+}
+
+IterationTypes Checker::getAsyncFromSyncIterationTypes(IterationTypes iterationTypes, ast::Node* /*errorNode*/) {
+  if (!iterationTypes.hasTypes() || (iterationTypes.yieldType == anyType_ && iterationTypes.returnType == anyType_ &&
+                                     iterationTypes.nextType == anyType_)) {
+    return iterationTypes;
+  }
+  recordNotPorted("getAwaitedType");
+  return iterationTypes;
+}
+
+// Gets the *yield*, *return*, and *next* types of an `Iterable`-like or `AsyncIterable`-like
+// type from its members.
+IterationTypes Checker::getIterationTypesOfIterableSlow(Type* t, const IterationTypesResolver& r, ast::Node* errorNode,
+                                                        std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  ast::Symbol* method = getPropertyOfType(t, getPropertyNameForKnownSymbolName(r.iteratorSymbolName));
+  if (method != nullptr && !core::hasFlag(method->flags(), ast::SymbolFlags::Optional)) {
+    Type* methodType = getTypeOfSymbol(method);
+    if (isTypeAny(methodType)) {
+      return IterationTypes{anyType_, anyType_, anyType_};
+    }
+    std::span<Signature* const> allSignatures = getSignaturesOfType(methodType, SignatureKind::Call);
+    std::vector<Signature*> validSignatures;
+    for (Signature* sig : allSignatures) {
+      if (getMinArgumentCount(sig) == 0) {
+        validSignatures.push_back(sig);
+      }
+    }
+    if (!validSignatures.empty()) {
+      if (validSignatures.size() != 1) {
+        recordNotPorted("getIntersectionType");
+        return IterationTypes{};
+      }
+      Type* iteratorType = getReturnTypeOfSignature(validSignatures[0]);
+      return getIterationTypesOfIteratorWorker(iteratorType, r, errorNode, diagnosticOutput);
+    }
+    if (errorNode != nullptr && !allSignatures.empty()) {
+      checkTypeAssignableToEx(t, getGlobalTypeCached(r.iterableTypeName, 3, true), errorNode, nullptr,
+                              diagnosticOutput);
+    }
+  }
+  return IterationTypes{};
+}
+
+// Gets the *yield*, *return*, and *next* types from an `Iterator`-like or `AsyncIterator`-like type.
+IterationTypes Checker::getIterationTypesOfIterator(Type* t, const IterationTypesResolver& r, ast::Node* errorNode,
+                                                    std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  return getIterationTypesOfIteratorWorker(t, r, errorNode, diagnosticOutput);
+}
+
+IterationTypes Checker::getIterationTypesOfIteratorWorker(Type* t, const IterationTypesResolver& r,
+                                                          ast::Node* errorNode,
+                                                          std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  if (isTypeAny(t)) {
+    return IterationTypes{anyType_, anyType_, anyType_};
+  }
+  IterationTypes iterationTypes = getIterationTypesOfIteratorFast(t, r);
+  if (iterationTypes.hasTypes()) {
+    return iterationTypes;
+  }
+  return getIterationTypesOfIteratorSlow(t, r, errorNode, diagnosticOutput);
+}
+
+IterationTypes Checker::getIterationTypesOfIteratorFast(Type* t, const IterationTypesResolver& r) {
+  // As an optimization, if the type is an instantiation of the following global type, then
+  // just grab its related type arguments:
+  // - `Iterable<T, TReturn, TNext>` or `AsyncIterable<T, TReturn, TNext>`
+  // - `IteratorObject<T, TReturn, TNext>` or `AsyncIteratorObject<T, TReturn, TNext>`
+  // - `IterableIterator<T, TReturn, TNext>` or `AsyncIterableIterator<T, TReturn, TNext>`
+  // - `Generator<T, TReturn, TNext>` or `AsyncGenerator<T, TReturn, TNext>`
+  if (isReferenceToType(t, getGlobalTypeCached(r.iteratorTypeName, 3, false)) ||
+      isReferenceToType(t, getGlobalTypeCached(r.iteratorObjectTypeName, 3, false)) ||
+      isReferenceToType(t, getGlobalTypeCached(r.iterableIteratorTypeName, 3, false)) ||
+      isReferenceToType(t, getGlobalTypeCached(r.generatorTypeName, 3, false))) {
+    std::span<Type* const> typeArguments = getTypeArguments(t);
+    return getResolvedIterationTypes(r, typeArguments[0], typeArguments[1], typeArguments[2]);
+  }
+  // As an optimization, if the type is an instantiation of one of the following global types, then
+  // just grab the related type argument:
+  // - `ArrayIterator<T>`
+  // - `MapIterator<T>`
+  // - `SetIterator<T>`
+  // - `StringIterator<T>`
+  // - `ReadableStreamAsyncIterator<T>`
+  if (isReferenceToSomeType(t, r.builtinIteratorTypeNames)) {
+    return getResolvedIterationTypes(r, getTypeArguments(t)[0], getBuiltinIteratorReturnType(), unknownType_);
+  }
+  return IterationTypes{};
+}
+
+IterationTypes Checker::getIterationTypesOfIteratorSlow(Type* t, const IterationTypesResolver& r, ast::Node* errorNode,
+                                                        std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  std::array<IterationTypes, 3> parts = {
+      getIterationTypesOfMethod(t, r, "next", errorNode, diagnosticOutput),
+      getIterationTypesOfMethod(t, r, "return", errorNode, diagnosticOutput),
+      getIterationTypesOfMethod(t, r, "throw", errorNode, diagnosticOutput),
+  };
+  return combineIterationTypes(parts);
+}
+
+IterationTypes Checker::getIterationTypesOfMethod(Type* t, const IterationTypesResolver& resolver,
+                                                  std::string_view methodName, ast::Node* errorNode,
+                                                  std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  ast::Symbol* method = getPropertyOfType(t, methodName);
+  // Ignore 'return' or 'throw' if they are missing.
+  if (method == nullptr && methodName != "next") {
+    return IterationTypes{};
+  }
+  Type* methodType = nullptr;
+  if (method != nullptr && !(methodName == "next" && core::hasFlag(method->flags(), ast::SymbolFlags::Optional))) {
+    if (methodName == "next") {
+      methodType = getTypeOfSymbol(method);
+    } else {
+      methodType = getTypeWithFacts(getTypeOfSymbol(method), TypeFacts::NEUndefinedOrNull);
+    }
+  }
+  if (methodType != nullptr && isTypeAny(methodType)) {
+    return IterationTypes{anyType_, anyType_, anyType_};
+  }
+  // Both async and non-async iterators *must* have a `next` method.
+  std::span<Signature* const> methodSignatures;
+  if (methodType != nullptr) {
+    methodSignatures = getSignaturesOfType(methodType, SignatureKind::Call);
+  }
+  if (methodSignatures.empty()) {
+    if (errorNode != nullptr) {
+      const diagnostics::Message& diagnostic =
+          methodName == "next" ? *resolver.mustHaveANextMethodDiagnostic : *resolver.mustBeAMethodDiagnostic;
+      reportDiagnostic(newDiagnosticForNode(errorNode, diagnostic, {std::string(methodName)}), diagnosticOutput);
+    }
+    return IterationTypes{};
+  }
+  // If the method signature comes exclusively from the global iterator or generator type,
+  // create iteration types from its type arguments like `getIterationTypesOfIteratorFast`
+  // does (so as to remove `undefined` from the next and return types). We arrive here when
+  // a contextual type for a generator was not a direct reference to one of those global types,
+  // but looking up `methodType` referred to one of them (and nothing else). E.g., in
+  // `interface SpecialIterator extends Iterator<number> {}`, `SpecialIterator` is not a
+  // reference to `Iterator`, but its `next` member derives exclusively from `Iterator`.
+  if (methodSignatures.size() == 1 && methodType->symbol != nullptr) {
+    Type* globalGeneratorType = getGlobalTypeCached(resolver.generatorTypeName, 3, false);
+    Type* globalIteratorType = getGlobalTypeCached(resolver.iteratorTypeName, 3, false);
+    bool isGeneratorMethod =
+        globalGeneratorType->symbol != nullptr &&
+        ast::symbolTableGet(globalGeneratorType->symbol->members(), methodName) == methodType->symbol;
+    bool isIteratorMethod =
+        !isGeneratorMethod && globalIteratorType->symbol != nullptr &&
+        ast::symbolTableGet(globalIteratorType->symbol->members(), methodName) == methodType->symbol;
+    if (isGeneratorMethod || isIteratorMethod) {
+      std::span<Type* const> typeParameters =
+          (isGeneratorMethod ? globalGeneratorType : globalIteratorType)->asInterfaceType()->typeParameters();
+      TypeMapper* mapper = methodType->asObjectType()->mapper;
+      Type* nextType = nullptr;
+      if (methodName == "next") {
+        nextType = getMappedType(*this, typeParameters[2], mapper);
+      }
+      return IterationTypes{getMappedType(*this, typeParameters[0], mapper),
+                            getMappedType(*this, typeParameters[1], mapper), nextType};
+    }
+  }
+  // Extract the first parameter and return type of each signature.
+  std::vector<Type*> methodParameterTypes;
+  std::vector<Type*> methodReturnTypes;
+  for (Signature* signature : methodSignatures) {
+    if (methodName != "throw" && !signature->parameters.empty()) {
+      methodParameterTypes.push_back(getTypeAtPosition(signature, 0));
+    }
+    methodReturnTypes.push_back(getReturnTypeOfSignature(signature));
+  }
+  // Resolve the *next* or *return* type from the first parameter of a `next()` or
+  // `return()` method, respectively.
+  std::vector<Type*> returnTypes;
+  Type* nextType = nullptr;
+  if (methodName != "throw") {
+    Type* methodParameterType = !methodParameterTypes.empty() ? getUnionType(methodParameterTypes) : unknownType_;
+    if (methodName == "next") {
+      // The value of `next(value)` is *not* awaited by async generators
+      nextType = methodParameterType;
+    } else if (methodName == "return") {
+      // The value of `return(value)` *is* awaited by async generators
+      Type* resolvedMethodParameterType = resolveIterationType(resolver, methodParameterType, errorNode);
+      returnTypes.push_back(resolvedMethodParameterType != nullptr ? resolvedMethodParameterType : anyType_);
+    }
+  }
+  // Resolve the *yield* and *return* types from the return type of the method (i.e. `IteratorResult`)
+  Type* yieldType = nullptr;
+  Type* methodReturnType = nullptr;
+  if (methodReturnTypes.empty()) {
+    methodReturnType = neverType_;
+  } else if (methodReturnTypes.size() == 1) {
+    methodReturnType = methodReturnTypes[0];
+  } else {
+    recordNotPorted("getIntersectionType");
+    return IterationTypes{};
+  }
+  Type* resolvedMethodReturnType = resolveIterationType(resolver, methodReturnType, errorNode);
+  IterationTypes iterationTypes =
+      getIterationTypesOfIteratorResult(resolvedMethodReturnType != nullptr ? resolvedMethodReturnType : anyType_);
+  if (!iterationTypes.hasTypes()) {
+    if (errorNode != nullptr) {
+      reportDiagnostic(newDiagnosticForNode(errorNode, *resolver.mustHaveAValueDiagnostic, {std::string(methodName)}),
+                       diagnosticOutput);
+    }
+    yieldType = anyType_;
+    returnTypes.push_back(anyType_);
+  } else {
+    yieldType = iterationTypes.yieldType;
+    returnTypes.push_back(iterationTypes.returnType);
+  }
+  return IterationTypes{yieldType, getUnionType(returnTypes), nextType};
+}
+
+// Gets the *yield* and *return* types of an `IteratorResult`-like type.
+IterationTypes Checker::getIterationTypesOfIteratorResult(Type* t) {
+  if (isTypeAny(t)) {
+    return IterationTypes{anyType_, anyType_, anyType_};
+  }
+  // As an optimization, if the type is an instantiation of one of the global `IteratorYieldResult<T>`
+  // or `IteratorReturnResult<TReturn>` types, then just grab its type argument.
+  if (isReferenceToType(t, getGlobalTypeCached("IteratorYieldResult", 1, false))) {
+    return IterationTypes{getTypeArguments(t)[0], nullptr, nullptr};
+  }
+  if (isReferenceToType(t, getGlobalTypeCached("IteratorReturnResult", 1, false))) {
+    return IterationTypes{nullptr, getTypeArguments(t)[0], nullptr};
+  }
+  // Choose any constituents that can produce the requested iteration type.
+  Type* yieldIteratorResult = filterType(t, [this](Type* m) { return isIteratorResult(m, IterationTypeKind::Yield); });
+  Type* yieldType = nullptr;
+  if (yieldIteratorResult != neverType_) {
+    yieldType = getTypeOfPropertyOfType(yieldIteratorResult, "value");
+  }
+  Type* returnIteratorResult =
+      filterType(t, [this](Type* m) { return isIteratorResult(m, IterationTypeKind::Return); });
+  Type* returnType = nullptr;
+  if (returnIteratorResult != neverType_) {
+    returnType = getTypeOfPropertyOfType(returnIteratorResult, "value");
+  }
+  if (yieldType == nullptr && returnType == nullptr) {
+    return IterationTypes{};
+  }
+  // From https://tc39.github.io/ecma262/#sec-iteratorresult-interface
+  // > ... If the iterator does not have a return value, `value` is `undefined`. In that case, the
+  // > `value` property may be absent from the conforming object if it does not inherit an explicit
+  // > `value` property.
+  return IterationTypes{yieldType, returnType != nullptr ? returnType : voidType_, nullptr};
+}
+
+bool Checker::isIteratorResult(Type* t, IterationTypeKind kind) {
+  // From https://tc39.github.io/ecma262/#sec-iteratorresult-interface:
+  // > [done] is the result status of an iterator `next` method call. If the end of the iterator was reached `done`
+  // > is `true`. If the end was not reached `done` is `false` and a value is available. If a `done` property
+  // > (either own or inherited) does not exist, it is consider to have the value `false`.
+  Type* doneType = getTypeOfPropertyOfType(t, "done");
+  if (doneType == nullptr) {
+    doneType = falseType_;
+  }
+  return isTypeAssignableTo(kind == IterationTypeKind::Yield ? falseType_ : trueType_, doneType);
+}
+
+ast::DiagnosticPtr Checker::reportTypeNotIterableError(ast::Node* errorNode, Type* t, bool allowAsyncIterables) {
+  const diagnostics::Message& message =
+      allowAsyncIterables ? diagnostics::Type_0_must_have_a_Symbol_asyncIterator_method_that_returns_an_async_iterator
+                          : diagnostics::Type_0_must_have_a_Symbol_iterator_method_that_returns_an_iterator;
+  bool suggestAwait = hasAwaitedTypeOfPromise(t);
+  if (!suggestAwait && !allowAsyncIterables && ast::isForOfStatement(errorNode->parent) &&
+      errorNode->parent->expression() == errorNode) {
+    Type* asyncIterable = getGlobalTypeCached("AsyncIterable", 3, false);
+    if (asyncIterable != emptyGenericType_) {
+      std::array<Type*, 3> args = {anyType_, anyType_, anyType_};
+      suggestAwait = isTypeAssignableTo(t, createTypeFromGenericGlobalType(asyncIterable, args));
+    }
+  }
+  return errorAndMaybeSuggestAwait(errorNode, suggestAwait, message, {typeToString(t)});
+}
+
+// Reports whether getAwaitedTypeOfPromise(t) would be non-nil. The promise machinery is not ported; the cases it
+// rules out without it (any, primitives, and types with no callable `then`) are answered here.
+bool Checker::hasAwaitedTypeOfPromise(Type* t) {
+  if (isTypeAny(t)) {
+    return false;
+  }
+  if (allTypesAssignableToKindEx(getBaseConstraintOrType(t), TypeFlags::Primitive | TypeFlags::Never, false)) {
+    return false;
+  }
+  Type* thenFunction = getTypeOfPropertyOfType(t, "then");
+  if (thenFunction == nullptr || getSignaturesOfType(thenFunction, SignatureKind::Call).empty()) {
+    return false;
+  }
+  recordNotPorted("getAwaitedTypeOfPromise");
+  return false;
+}
+
+std::pair<const diagnostics::Message*, bool> Checker::getIterationDiagnosticDetails(IterationUse use, Type* inputType,
+                                                                                    bool allowsStrings) {
+  Type* yieldType = getIterationTypeOfIterable(use, IterationTypeKind::Yield, inputType, nullptr /*errorNode*/);
+  if (yieldType != nullptr) {
+    return {
+        &diagnostics::
+            Type_0_can_only_be_iterated_through_when_using_the_downlevelIteration_flag_or_with_a_target_of_es2015_or_higher,
+        false};
+  }
+  if (inputType->symbol != nullptr && isES2015OrLaterIterable(inputType->symbol->name())) {
+    return {
+        &diagnostics::
+            Type_0_can_only_be_iterated_through_when_using_the_downlevelIteration_flag_or_with_a_target_of_es2015_or_higher,
+        true};
+  }
+  if (allowsStrings) {
+    return {&diagnostics::Type_0_is_not_an_array_type_or_a_string_type, true};
+  }
+  return {&diagnostics::Type_0_is_not_an_array_type, true};
 }
 
 void Checker::checkInterfaceDeclaration(ast::Node* node) {

@@ -197,10 +197,10 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
             (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
 
   // A file containing an unported statement records it so the conformance runner never treats it as passing.
-  auto unported = compileFiles({{"/.src/v.ts", "for (const x of [1]) {}\n"}}, {}, nullptr, nullptr,
+  auto unported = compileFiles({{"/.src/v.ts", "for (const x in {}) {}\n"}}, {}, nullptr, nullptr,
                                tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
-  EXPECT_EQ(unported->unported, (std::vector<std::string>{"checkForOfStatement"}));
+  EXPECT_EQ(unported->unported, (std::vector<std::string>{"checkForInStatement"}));
 }
 
 TEST(Checker, ResolvesNamesWithSpellingSuggestionsLibHintsAndBlockScopeTDZ) {
@@ -1213,6 +1213,31 @@ TEST(Checker, ChecksComputedNamesAccessorsAndSpreadsInObjectLiterals) {
           "/.src/a.ts:2388:Function overload must not be static.",
           "/.src/a.ts:2387:Function overload must be static.",
       }));
+}
+
+TEST(Checker, ResolvesIterationTypesForSpreads) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare const nums: number[];\n"
+                               "declare const set: Set<string>;\n"
+                               "const spread = [...set, 1];\n"
+                               "let bad: string = spread;\n"
+                               "const fns: ((n: number) => number)[] = [...[(n: number) => n], n => n.toFixed()];\n"
+                               "declare function iter(): Iterable<boolean>;\n"
+                               "const arr = [...iter()];\n"
+                               "let wrong: number[] = arr;\n"
+                               "const notIterable = [...(5 as number)];\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type '(string | number)[]' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'boolean[]' is not assignable to type 'number[]'.\n"
+                "  Type 'boolean' is not assignable to type 'number'.",
+                "/.src/a.ts:2488:Type 'number' must have a '[Symbol.iterator]()' method that returns an iterator.",
+            }));
 }
 
 }  // namespace

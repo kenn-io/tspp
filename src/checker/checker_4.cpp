@@ -3352,11 +3352,8 @@ Type* Checker::getContextualTypeForElementExpression(Type* t, int32_t index, int
             return propType;
           }
         }
-        if (isTypeAny(m)) {
-          return m;
-        }
-        recordNotPorted("getIteratedTypeOrElementType");
-        return nullptr;
+        return getIteratedTypeOrElementType(IterationUse::Element, m, undefinedType_, nullptr /*errorNode*/,
+                                            false /*checkAssignability*/);
       },
       true /*noReductions*/);
 }

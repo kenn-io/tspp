@@ -629,6 +629,43 @@ class Checker {
   void checkTypeParametersNotReferenced(ast::Node* root, std::span<ast::Node* const> typeParameters, size_t index);
   void registerForUnusedIdentifiersCheck(ast::Node* node);
   void checkDecorators(ast::Node* node);
+  Type* checkIteratedTypeOrElementType(IterationUse use, Type* inputType, Type* sentType, ast::Node* errorNode);
+  Type* getIteratedTypeOrElementType(IterationUse use, Type* inputType, Type* sentType, ast::Node* errorNode,
+                                     bool checkAssignability);
+  Type* getIterationTypeOfIterable(IterationUse use, IterationTypeKind typeKind, Type* inputType, ast::Node* errorNode);
+  IterationTypes getIterationTypesOfIterable(Type* t, IterationUse use, ast::Node* errorNode);
+  IterationTypes getIterationTypesOfIterableWorker(Type* t, IterationUse use, ast::Node* errorNode);
+  IterationTypes getIterationTypesOfIterableFast(Type* t, const IterationTypesResolver& r);
+  IterationTypes getResolvedIterationTypes(const IterationTypesResolver& r, Type* yieldType, Type* returnType,
+                                           Type* nextType);
+  Type* resolveIterationType(const IterationTypesResolver& r, Type* t, ast::Node* errorNode);
+  bool isReferenceToType(Type* t, Type* target);
+  bool isReferenceToSomeType(Type* t, std::span<std::string_view const> targetNames);
+  Type* getBuiltinIteratorReturnType();
+  IterationTypes combineIterationTypes(std::span<IterationTypes const> iterationTypes);
+  Type* getIterationTypeUnion(std::span<IterationTypes const> iterationTypes, Type* IterationTypes::* field);
+  IterationTypes getAsyncFromSyncIterationTypes(IterationTypes iterationTypes, ast::Node* errorNode);
+  IterationTypes getIterationTypesOfIterableSlow(Type* t, const IterationTypesResolver& r, ast::Node* errorNode,
+                                                 std::vector<ast::DiagnosticPtr>* diagnosticOutput);
+  IterationTypes getIterationTypesOfIterator(Type* t, const IterationTypesResolver& r, ast::Node* errorNode,
+                                             std::vector<ast::DiagnosticPtr>* diagnosticOutput);
+  IterationTypes getIterationTypesOfIteratorWorker(Type* t, const IterationTypesResolver& r, ast::Node* errorNode,
+                                                   std::vector<ast::DiagnosticPtr>* diagnosticOutput);
+  IterationTypes getIterationTypesOfIteratorFast(Type* t, const IterationTypesResolver& r);
+  IterationTypes getIterationTypesOfIteratorSlow(Type* t, const IterationTypesResolver& r, ast::Node* errorNode,
+                                                 std::vector<ast::DiagnosticPtr>* diagnosticOutput);
+  IterationTypes getIterationTypesOfMethod(Type* t, const IterationTypesResolver& resolver, std::string_view methodName,
+                                           ast::Node* errorNode, std::vector<ast::DiagnosticPtr>* diagnosticOutput);
+  IterationTypes getIterationTypesOfIteratorResult(Type* t);
+  bool isIteratorResult(Type* t, IterationTypeKind kind);
+  ast::DiagnosticPtr reportTypeNotIterableError(ast::Node* errorNode, Type* t, bool allowAsyncIterables);
+  std::pair<const diagnostics::Message*, bool> getIterationDiagnosticDetails(IterationUse use, Type* inputType,
+                                                                             bool allowsStrings);
+  ast::DiagnosticPtr errorAndMaybeSuggestAwait(ast::Node* location, bool maybeMissingAwait,
+                                               const diagnostics::Message& message, std::vector<std::string> args);
+  bool hasAwaitedTypeOfPromise(Type* t);
+  std::string getPropertyNameForKnownSymbolName(std::string_view symbolName);
+  Type* includeUndefinedInIndexSignature(Type* t);
   bool checkGrammarClassLikeDeclaration(ast::Node* node);
   bool checkGrammarClassDeclarationHeritageClauses(ast::Node* node);
   ast::Symbol* getTargetSymbol(ast::Symbol* s);
@@ -712,6 +749,8 @@ class Checker {
 
   // checker_1.cpp (checker.go lines 1..~5900: init, NameResolver, getSymbol, checkSourceFile, type node checks)
   Type* getGlobalType(std::string_view name, size_t arity, bool reportErrors);
+  // Go getGlobalTypeResolver: resolves a global type once per (name, arity, reportErrors).
+  Type* getGlobalTypeCached(std::string_view name, size_t arity, bool reportErrors);
   ast::Symbol* getGlobalSymbol(std::string_view name, ast::SymbolFlags meaning, const diagnostics::Message* diagnostic);
   void initializeChecker();
   void mergeGlobalSymbol(ast::Symbol* symbol);
@@ -803,6 +842,7 @@ class Checker {
   void checkDoStatement(ast::Node* node);
   void checkWhileStatement(ast::Node* node);
   void checkForStatement(ast::Node* node);
+  void checkForOfStatement(ast::Node* node);
   void checkBreakOrContinueStatement(ast::Node* node);
   void checkReturnStatement(ast::Node* node);
   void checkReturnExpression(ast::Node* container, Type* unwrappedReturnType, ast::Node* node, ast::Node* expr,
@@ -1210,6 +1250,7 @@ class Checker {
   Type* getTypeOfVariableOrParameterOrProperty(ast::Symbol* symbol);
   Type* getTypeOfVariableOrParameterOrPropertyWorker(ast::Symbol* symbol);
   Type* getWidenedTypeForVariableLikeDeclaration(ast::Node* declaration, bool reportErrors);
+  Type* checkRightHandSideOfForOf(ast::Node* statement);
   Type* getTypeForVariableLikeDeclaration(ast::Node* declaration, bool includeOptionality, CheckMode checkMode);
   Type* checkDeclarationInitializer(ast::Node* declaration, CheckMode checkMode);
   Type* widenTypeInferredFromInitializer(ast::Node* declaration, Type* t);
@@ -1600,6 +1641,7 @@ class Checker {
   bool containerAllowsBlockScopedVariable(ast::Node* parent);
   bool checkAmbientInitializer(ast::Node* node);
   bool checkGrammarStatementInAmbientContext(ast::Node* node);
+  bool checkGrammarForInOrForOfStatement(ast::ForInOrOfStatement* forInOrOfStatement);
   void checkGrammarNumericLiteral(ast::NumericLiteral* node);
   bool checkGrammarBigIntLiteral(ast::BigIntLiteral* node);
   bool checkGrammarTypeOperatorNode(ast::Node* node);
@@ -1985,6 +2027,8 @@ class Checker {
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> templateLiteralTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> tupleTypes_;
+  ankerl::unordered_dense::map<std::string, Type*> globalTypeCache_;
+  ankerl::unordered_dense::map<IterationTypesKey, IterationTypes, IterationTypesKeyHash> iterationTypesCache_;
   ankerl::unordered_dense::map<UnionOfUnionKey, Type*, UnionOfUnionKeyHash> unionOfUnionTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> intersectionTypes_;
   ankerl::unordered_dense::map<CachedTypeKey, Type*, CachedTypeKeyHash> cachedTypes_;
