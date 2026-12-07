@@ -3291,5 +3291,55 @@ TEST(Checker, ElidesDefaultTypeArgumentsOfIterables) {
             }));
 }
 
+TEST(Checker, ComparesConstructorVisibilities) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class A { private constructor() {} }\n"
+                               "class B { protected constructor() {} }\n"
+                               "class C { constructor() {} }\n"
+                               "let a: typeof A = C;\n"
+                               "let b: typeof B = A;\n"
+                               "let c: typeof C = B;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'typeof A' is not assignable to type 'typeof B'.\n"
+                "  Cannot assign a 'private' constructor type to a 'protected' constructor type.",
+                "/.src/a.ts:2322:Type 'typeof B' is not assignable to type 'typeof C'.\n"
+                "  Cannot assign a 'protected' constructor type to a 'public' constructor type.",
+            }));
+}
+
+TEST(Checker, ChecksDeclarationSpacesOfAliases) {
+  // allowImportClausesToMergeWithTypes: an import clause merges with an exported interface of the same name.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2015"}, {"module", "commonjs"}};
+  auto result = compileFiles({{"/.src/b.ts", "export const zzz = 123;\nexport default zzz;\n"},
+                              {"/.src/a.ts",
+                               "export default interface zzz {\n"
+                               "    x: string;\n"
+                               "}\n"
+                               "import zzz from \"./b\";\n"
+                               "const x: zzz = { x: \"\" };\n"
+                               "zzz;\n"
+                               "export { zzz as default };\n"},
+                              {"/.src/index.ts",
+                               "import zzz from \"./a\";\n"
+                               "const x: zzz = { x: \"\" };\n"
+                               "zzz;\n"
+                               "import originalZZZ from \"./b\";\n"
+                               "originalZZZ;\n"
+                               "const y: originalZZZ = x;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/index.ts:2749:'originalZZZ' refers to a value, but is being used as a type here. Did you mean "
+                "'typeof originalZZZ'?",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

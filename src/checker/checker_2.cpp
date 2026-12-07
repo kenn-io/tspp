@@ -551,7 +551,7 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
     return;
   }
 
-  auto getDeclarationSpaces = [this](ast::Node* decl) -> DeclarationSpaces {
+  std::function<DeclarationSpaces(ast::Node*)> getDeclarationSpaces = [&](ast::Node* decl) -> DeclarationSpaces {
     switch (decl->kind) {
       case ast::Kind::InterfaceDeclaration:
       case ast::Kind::TypeAliasDeclaration:
@@ -571,6 +571,29 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
         return DeclarationSpaces::ExportType | DeclarationSpaces::ExportValue;
       case ast::Kind::SourceFile:
         return DeclarationSpaces::ExportType | DeclarationSpaces::ExportValue | DeclarationSpaces::ExportNamespace;
+      case ast::Kind::ExportAssignment:
+      case ast::Kind::BinaryExpression: {
+        ast::Node* expression = ast::isExportAssignment(decl) ? decl->expression() : decl->asBinaryExpression()->right;
+        // Export assigned entity name expressions act as aliases and should fall through, otherwise they export
+        // values.
+        if (!ast::isEntityNameExpression(expression) ||
+            !core::hasFlag(getSymbolOfDeclaration(decl)->flags(), ast::SymbolFlags::Alias)) {
+          return DeclarationSpaces::ExportValue;
+        }
+        // The below options all declare an Alias, which is allowed to merge with other values within the importing
+        // module.
+        [[fallthrough]];
+      }
+      case ast::Kind::ImportEqualsDeclaration:
+      case ast::Kind::NamespaceImport:
+      case ast::Kind::ImportClause: {
+        DeclarationSpaces result = DeclarationSpaces::None;
+        ast::Symbol* target = resolveAlias(getSymbolOfDeclaration(decl));
+        for (ast::Node* d : target->declarations()) {
+          result |= getDeclarationSpaces(d);
+        }
+        return result;
+      }
       case ast::Kind::VariableDeclaration:
       case ast::Kind::BindingElement:
       case ast::Kind::FunctionDeclaration:
@@ -580,8 +603,7 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
       case ast::Kind::PropertySignature:
         return DeclarationSpaces::ExportType;
       default:
-        recordNotPorted("getDeclarationSpaces");
-        return DeclarationSpaces::None;
+        core::fatal("Unhandled case in getDeclarationSpaces");
     }
   };
 

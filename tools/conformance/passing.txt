@@ -82,6 +82,7 @@ compiler/aliasUsageInTypeArgumentOfExtendsClause.ts
 compiler/aliasUsageInVarAssignment.ts
 compiler/aliasUsedAsNameValue.ts
 compiler/aliasWithInterfaceExportAssignmentUsedInVarInitializer.ts
+compiler/allowImportClausesToMergeWithTypes.ts
 compiler/allowJsClassThisTypeCrash.ts
 compiler/allowJsCrossMonorepoPackage.ts
 compiler/allowJscheckJsTypeParameterNoCrash.ts
@@ -1067,6 +1068,7 @@ compiler/commentsVarDecl.ts target=es2015
 compiler/commentsVariableStatement1.ts
 compiler/commentsdoNotEmitComments.ts target=es2015
 compiler/commentsemitComments.ts target=es2015
+compiler/commonJsExportTypeDeclarationError.ts target=es2015
 compiler/commonJsImportClassExpression.ts
 compiler/commonJsIsolatedModules.ts
 compiler/commonJsUnusedLocals.ts
@@ -1177,6 +1179,8 @@ compiler/conflictMarkerTrivia1.ts
 compiler/conflictMarkerTrivia2.ts
 compiler/conflictMarkerTrivia3.tsx
 compiler/conflictMarkerTrivia4.ts
+compiler/conflictingDeclarationsImportFromNamespace1.ts
+compiler/conflictingDeclarationsImportFromNamespace2.ts
 compiler/conflictingMemberTypesInBases.ts
 compiler/conflictingTypeAnnotatedVar.ts
 compiler/conflictingTypeParameterSymbolTransfer.ts
@@ -2653,6 +2657,7 @@ compiler/exportAssignmentEnum.ts
 compiler/exportAssignmentError.ts
 compiler/exportAssignmentExpressionIsExpressionNode.ts
 compiler/exportAssignmentFunction.ts
+compiler/exportAssignmentImportMergeNoCrash.ts
 compiler/exportAssignmentInterface.ts
 compiler/exportAssignmentInternalModule.ts
 compiler/exportAssignmentMembersVisibleInAugmentation.ts
@@ -3465,6 +3470,7 @@ compiler/import_unneeded-require-when-referenecing-aliased-type-throug-array.ts
 compiler/import_var-referencing-an-imported-module-alias.ts
 compiler/importedAliasedConditionalTypeInstantiation.ts
 compiler/importedAliasesInTypePositions.ts
+compiler/importedEnumMemberMergedWithExportedAliasIsError.ts
 compiler/importedModuleAddToGlobal.ts
 compiler/importedModuleClassNameClash.ts
 compiler/importedValueInEnumComputedNameNoFlake.ts
@@ -7028,6 +7034,7 @@ compiler/useDefineForClassFieldsFlagDefault.ts target=es2020
 compiler/useDefineForClassFieldsFlagDefault.ts target=esnext
 compiler/useStrictLikePrologueString01.ts target=es2015
 compiler/useUnknownInCatchVariables01.ts
+compiler/usedImportNotElidedInJs.ts
 compiler/usingAsyncDisposable.ts
 compiler/usingDeclarationWithNewline.ts
 compiler/usingDeclarationsHoistedExportOrder.ts
@@ -8035,6 +8042,7 @@ conformance/classAppearsToHaveMembersOfObject.ts
 conformance/classBodyWithStatements.ts
 conformance/classConstructorAccessibility.ts
 conformance/classConstructorAccessibility2.ts
+conformance/classConstructorAccessibility3.ts
 conformance/classConstructorAccessibility4.ts
 conformance/classConstructorAccessibility5.ts
 conformance/classConstructorOverloadsAccessibility.ts
