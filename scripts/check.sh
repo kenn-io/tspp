@@ -69,24 +69,23 @@ fi
 
 cache_dir=$(git rev-parse --path-format=absolute --git-common-dir)/tspp-gate-cache
 mkdir -p "$cache_dir"
-# The front end's inputs: tracked and untracked source outside the checker, the oracle tools, the build
-# configuration and the ts-ref pin.
-frontend=$( (
-  git ls-files -co --exclude-standard -- src tools/oracle tools/dump cmake CMakeLists.txt CMakePresets.json scripts |
-    grep -v -E '^src/(checker|pseudochecker|declarations)/' | sort | xargs -d '\n' sha256sum
-  if [[ -d bench/.work ]]; then
-    for tree in bench/.work/*/; do
-      git -C "$tree" rev-parse HEAD 2>/dev/null || stat -c '%n %Y' "$tree"
-    done
-  fi
-) | sha256sum | cut -c1-32)
-
+# Every file the config, program and real-world stages can read under bench/.work, node_modules included.
 trees=""
 if [[ -d bench/.work ]]; then
   trees=$root/build/gate/trees
   find bench/.work/ -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.mts' -o -name '*.cts' -o -name '*.js' \
     -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.json' \) | sort >"$trees"
 fi
+
+# The front end's inputs: tracked and untracked source outside the checker, the oracle tools, the build
+# configuration and the ts-ref pin, and every bench file by path, size and modification time.
+frontend=$( (
+  git ls-files -co --exclude-standard -- src tools/oracle tools/dump cmake CMakeLists.txt CMakePresets.json scripts |
+    grep -v -E '^src/(checker|pseudochecker|declarations)/' | sort | xargs -d '\n' sha256sum
+  if [[ -n $trees ]]; then
+    xargs -d '\n' stat -c '%n %s %Y' <"$trees"
+  fi
+) | sha256sum | cut -c1-32)
 
 declare -A stage_cmd stage_key
 add_stage() {
