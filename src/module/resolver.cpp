@@ -191,7 +191,6 @@ class Tracer {
 std::string boolText(bool b) { return b ? "true" : "false"; }
 
 bool extensionIsOk(Extensions extensions, std::string_view extension);
-std::vector<std::string> getConditions(const core::CompilerOptions& options, core::ModuleKind resolutionMode);
 NodeResolutionFeatures getNodeResolutionFeatures(const core::CompilerOptions& options);
 
 struct ParsedPatterns {
@@ -213,6 +212,7 @@ class ResolutionState {
                   core::ModuleKind resolutionMode, const core::CompilerOptions& compilerOptions,
                   DefaultResolver& resolver, Tracer* traceBuilder);
 
+  ResolvedModulePtr resolvePackageDirectory();
   std::shared_ptr<ResolvedModule> resolveNodeLike();
   ResolvedTypeReferenceDirectivePtr resolveTypeReferenceDirective(
       std::span<const tspath::RootedDirectoryPath> typeRoots, bool fromConfig, bool fromInferredTypesContainingFile);
@@ -496,6 +496,13 @@ packagejson::InfoCacheEntryPtr DefaultResolver::getPackageScopeForPath(const tsp
   ResolutionState state(std::string(), tspath::RootedDirectoryPath(), false, core::ModuleKind::None,
                         *data_->compilerOptions, *this, nullptr);
   return state.getPackageScopeForPath(directory);
+}
+
+ResolvedModulePtr DefaultResolver::resolvePackageDirectory(const std::string& moduleName,
+                                                           const tspath::RootedFilePath& containingFile,
+                                                           core::ModuleKind mode) {
+  ResolutionState state(moduleName, containingFile.directory(), false, mode, *data_->compilerOptions, *this, nullptr);
+  return state.resolvePackageDirectory();
 }
 
 namespace {
@@ -1340,6 +1347,21 @@ std::vector<tspath::RootedDirectoryPath> ResolutionState::getOutputDirectories()
     candidateDirectories.push_back(compilerOptions_.outDir);
   }
   return candidateDirectories;
+}
+
+ResolvedModulePtr ResolutionState::resolvePackageDirectory() {
+  if (tspath::isExternalModuleNameRelative(name_)) {
+    auto directory = containingDirectory_.resolveDirectory(name_);
+    if (!resolver_.fs().directoryExists(directory)) return {};
+    auto [original, path] = getOriginalAndResolvedFileName(tspath::rootedFilePathFromPath(directory.asPath()));
+    auto result = std::make_shared<Resolved>();
+    result->path = path;
+    result->originalPath = original;
+    return createResolvedModuleHandlingSymlink(result);
+  }
+  resolvePackageDirectoryOnly_ = true;
+  auto resolved = loadModuleFromNearestNodeModulesDirectory(false);
+  return resolved && resolved->isResolved() ? createResolvedModuleHandlingSymlink(resolved) : nullptr;
 }
 
 ResolvedPtr ResolutionState::loadModuleFromNearestNodeModulesDirectory(bool typesScopeOnly) {
@@ -2385,6 +2407,8 @@ packagejson::TraceFunc ResolutionState::getTraceFunc() {
   return nullptr;
 }
 
+}  // namespace
+
 std::vector<std::string> getConditions(const core::CompilerOptions& options, core::ModuleKind resolutionMode) {
   core::ModuleResolutionKind moduleResolution = core::getModuleResolutionKind(options);
   if (resolutionMode == core::ModuleKind::None && moduleResolution == core::ModuleResolutionKind::Bundler) {
@@ -2409,6 +2433,10 @@ std::vector<std::string> getConditions(const core::CompilerOptions& options, cor
   return conditions;
 }
 
+bool matchesAnyPath(const std::shared_ptr<PathsMap>& paths, std::string_view candidate) {
+  return matchPatternOrExact(*tryParsePatterns(paths), candidate).isValid();
+}
+namespace {
 NodeResolutionFeatures getNodeResolutionFeatures(const core::CompilerOptions& options) {
   NodeResolutionFeatures features = NodeResolutionFeatures::None;
   switch (core::getModuleResolutionKind(options)) {

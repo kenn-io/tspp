@@ -14,6 +14,7 @@
 #include "compiler/compiler.hpp"
 #include "core/tristate.hpp"
 #include "driver/extendedconfigcache.hpp"
+#include "modulespecifiers/specifiers.hpp"
 #include "vfs/osvfs/os.hpp"
 
 namespace tspp::dump {
@@ -197,6 +198,22 @@ void dumpProgram(std::string& out, const std::string& config) {
   }
   for (const std::string& trace : traces) {
     out += "trace " + escape(trace) + "\n";
+  }
+  for (auto* from : p->getSourceFiles()) {
+    if (from->isDeclarationFile || p->isSourceFileFromExternalLibrary(from)) continue;
+    modulespecifiers::UserPreferences prefs{modulespecifiers::ImportModuleSpecifierPreference::ProjectRelative};
+    if (p->getDefaultResolutionModeForFile(from) == core::resolutionModeESM)
+      prefs.importModuleSpecifierEnding = modulespecifiers::ImportModuleSpecifierEndingPreference::Js;
+    for (auto* to : p->getSourceFiles()) {
+      if (from == to || p->isSourceFileDefaultLibrary(to->parseOptions.pathKey)) continue;
+      auto target = p->getSourceOfProjectReferenceIfOutputIncluded(to->fileName(), to->parseOptions.pathKey);
+      auto names = modulespecifiers::getModuleSpecifiersForFileWithInfo(from, target, p->options(), *p, prefs);
+      out += "specifiers " + escape(from->fileName().asString()) + " " + escape(to->fileName().asString()) + " " +
+             std::to_string(static_cast<int>(names.kind));
+      for (const auto& name : names.specifiers) out += " " + escape(name.asString());
+      out += "\n";
+    }
+    break;
   }
 }
 

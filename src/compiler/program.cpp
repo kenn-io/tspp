@@ -33,6 +33,26 @@ std::unique_ptr<Program> Program::newProgram(const ProgramOptions& opts) {
   return p;
 }
 
+tspath::RootedDirectoryPath Program::getNearestAncestorDirectoryWithPackageJson(
+    const tspath::RootedDirectoryPath& directory) const {
+  auto entry = newResolver()->getPackageScopeForPath(directory);
+  return packagejson::exists(entry) ? entry->packageDirectory.asDirectoryPath() : tspath::RootedDirectoryPath{};
+}
+packagejson::InfoCacheEntryPtr Program::getPackageJsonInfo(const tspath::RootedFilePath& file) const {
+  auto directory = file.directory();
+  auto entry = newResolver()->getPackageScopeForPath(directory);
+  return packagejson::exists(entry) && entry->packageDirectory.asDirectoryPath() == directory ? entry : nullptr;
+}
+std::shared_ptr<module::DefaultResolver> Program::newResolver() const {
+  CompilerResolutionHost resolutionHost(host(), baseDirectory());
+  return resolutionData_->newResolver(resolutionHost);
+}
+std::span<const tspath::RootedFilePath> Program::getRedirectTargets(const tspath::PathKey& path) const {
+  auto it = processed_.redirectTargetsMap.find(path);
+  if (it == processed_.redirectTargetsMap.end()) return {};
+  return it->second;
+}
+
 tspath::RootedFilePath Program::getSourceOfProjectReferenceIfOutputIncluded(const tspath::RootedFilePath& fileName,
                                                                             const tspath::PathKey& path) const {
   if (auto it = processed_.outputFileToProjectReferenceSource.find(path);
@@ -278,6 +298,7 @@ namespace {
 class ProgramCheckerHost final : public checker::CheckerHost {
  public:
   explicit ProgramCheckerHost(Program& program) : program_(program) {}
+  modulespecifiers::ModuleSpecifierGenerationHost& moduleSpecifierGenerationHost() override { return program_; }
   const core::CompilerOptions& options() const override { return program_.options(); }
   std::span<ast::SourceFile* const> sourceFiles() const override { return program_.getSourceFiles(); }
   void bindSourceFiles() override { program_.bindSourceFiles(); }
@@ -1258,6 +1279,52 @@ core::ModuleKind Program::getEmitSyntaxForUsageLocation(ast::SourceFile* sourceF
   return compiler::getEmitSyntaxForUsageLocationWorker(
       sourceFile->fileName(), getSourceFileMetaData(path), location,
       *processed_.projectReferenceFileMapper->getCompilerOptionsForFile(sourceFile->fileName(), path));
+}
+
+const symlinks::KnownSymlinks& Program::getSymlinkCache() {
+  std::call_once(knownSymlinksOnce_, [this] {
+    auto& links = knownSymlinks_.emplace(caseSensitivity_);
+    auto addResolutions = [&](const auto& cache) {
+      for (const auto& [file, resolutions] : cache)
+        for (const auto& [key, resolution] : resolutions)
+          if (resolution) links.processResolution(resolution->originalPath, resolution->resolvedFileName);
+    };
+    addResolutions(processed_.resolvedModules);
+    addResolutions(processed_.typeResolutionsInFile);
+    auto resolver = newResolver();
+    std::unordered_set<tspath::PathKey> seen;
+    for (const auto& [path, meta] : processed_.sourceFileMetaDatas) {
+      const auto& directory = meta.packageJsonDirectory;
+      auto* file = getSourceFileByPath(path);
+      if (directory.empty() || !file || !sourceFileMayBeEmitted(*file, *this, false, false) ||
+          !seen.insert(caseSensitivity_.pathKey(directory.asPath())).second)
+        continue;
+      auto manifest = directory.resolveFile("package.json");
+      auto info = getPackageJsonInfo(manifest);
+      if (!info) continue;
+      const auto& fields = info->contents->fields;
+      std::unordered_set<std::string> names;
+      for (const auto* field : {&fields.dependencies, &fields.peerDependencies, &fields.optionalDependencies}) {
+        if (auto* deps = field->getValue())
+          for (const auto& dep : *deps) names.insert(dep.first);
+      }
+      auto known = [&](const std::string& dep) {
+        return links.hasDirectory(
+            caseSensitivity_.pathKey(directory.resolveDirectory(tspath::combinePaths("node_modules", dep)).asPath()));
+      };
+      for (const auto& dep : names) {
+        if (known(dep) || (!dep.starts_with("@types") && known("@types/" + module::mangleScopedPackageName(dep))))
+          continue;
+        auto resolution = resolver->resolvePackageDirectory(dep, manifest, core::resolutionModeCommonJS);
+        if (resolution && resolution->isResolved() && !resolution->originalPath.empty()) {
+          links.processResolution(
+              tspath::rootedDirectoryPathFromPath(resolution->originalPath.asPath()).resolveFile("package.json"),
+              tspath::rootedDirectoryPathFromPath(resolution->resolvedFileName.asPath()).resolveFile("package.json"));
+        }
+      }
+    }
+  });
+  return *knownSymlinks_;
 }
 
 tspath::RootedDirectoryPath Program::commonSourceDirectory() {

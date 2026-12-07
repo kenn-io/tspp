@@ -66,6 +66,11 @@ bool forEachEmittedFile(OutputPathsHost& host, const core::CompilerOptions& opti
   return false;
 }
 
+tspath::RootedFilePath getOutputJSFileNameWorker(const tspath::RootedFilePath& inputFileName,
+                                                 const core::CompilerOptions& options, OutputPathsHost& host) {
+  return getOutputFileNameWithoutChangingExtension(inputFileName, options.outDir, host)
+      .changeExtension(getOutputExtensionForFileName(inputFileName, options.jsx));
+}
 tspath::RootedFilePath getOutputDeclarationFileNameWorker(const tspath::RootedFilePath& inputFileName,
                                                           const core::CompilerOptions& options, OutputPathsHost& host) {
   tspath::RootedDirectoryPath dir = options.declarationDir;
