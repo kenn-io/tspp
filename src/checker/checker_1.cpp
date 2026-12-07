@@ -166,7 +166,8 @@ Checker::Checker(CheckerHost& program)
       computedNameLinks_(arena_),
       sourceFileLinks_(arena_),
       varianceLinks_(arena_),
-      markedAssignmentSymbolLinks_(arena_) {
+      markedAssignmentSymbolLinks_(arena_),
+      switchStatementLinks_(arena_) {
   evaluator_ =
       evaluator::newEvaluator([this](ast::Node* expr, ast::Node* location) { return evaluateEntity(expr, location); },
                               ast::OuterExpressionKinds::None);

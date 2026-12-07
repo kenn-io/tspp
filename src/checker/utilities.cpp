@@ -112,7 +112,7 @@ TypeMapperKind comparableMapperKind(TypeMapperKind kind) {
 ast::DiagnosticPtr newDiagnosticForNode(ast::Node* node, const diagnostics::Message& message,
                                         std::vector<std::string> args) {
   ast::SourceFile* file = nullptr;
-  core::TextRange loc = core::undefinedTextRange();
+  core::TextRange loc;
   if (node != nullptr) {
     file = ast::getSourceFileOfNode(node);
     loc = scanner::getErrorRangeForNode(file, node);

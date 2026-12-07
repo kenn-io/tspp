@@ -689,6 +689,7 @@ enum class CachedTypeKind : uint8_t {
   SyntheticType,
   EquivalentBaseType,
   ArrayLiteralType,
+  EvolvingArrayType,
 };
 
 struct CachedTypeKey {
@@ -1317,6 +1318,14 @@ struct IterationTypesKeyHash {
   uint64_t operator()(IterationTypesKey k) const noexcept {
     return ankerl::unordered_dense::hash<uint64_t>{}((uint64_t{static_cast<uint32_t>(k.use)} << 32) | k.typeId);
   }
+};
+
+// Go's switchTypes and witnesses; the typeof witnesses live in Checker::switchClauseTypeOfWitnesses_ so these links
+// stay trivially destructible.
+struct SwitchStatementLinks {
+  ExhaustiveState exhaustiveState = ExhaustiveState::Unknown;
+  bool switchTypesComputed = false;
+  std::span<Type* const> switchTypes;
 };
 
 struct NarrowedTypeKey {

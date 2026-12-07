@@ -20,12 +20,32 @@ ast::FlowList* getBranchLabelAntecedents(ast::FlowNode* flow, std::span<ast::Flo
   return flow->antecedents;
 }
 
-bool isEmptyArrayAssignmentNode(ast::Node* node) {
-  if (ast::isVariableDeclaration(node) && node->initializer() != nullptr && isEmptyArrayLiteral(node->initializer())) {
-    return true;
+std::optional<TypeFacts> typeofNEFacts(std::string_view text) {
+  if (text == "string") {
+    return TypeFacts::TypeofNEString;
   }
-  return !ast::isBindingElement(node) && node->parent != nullptr && ast::isBinaryExpression(node->parent) &&
-         isEmptyArrayLiteral(node->parent->asBinaryExpression()->right);
+  if (text == "number") {
+    return TypeFacts::TypeofNENumber;
+  }
+  if (text == "bigint") {
+    return TypeFacts::TypeofNEBigInt;
+  }
+  if (text == "boolean") {
+    return TypeFacts::TypeofNEBoolean;
+  }
+  if (text == "symbol") {
+    return TypeFacts::TypeofNESymbol;
+  }
+  if (text == "undefined") {
+    return TypeFacts::NEUndefined;
+  }
+  if (text == "object") {
+    return TypeFacts::TypeofNEObject;
+  }
+  if (text == "function") {
+    return TypeFacts::TypeofNEFunction;
+  }
+  return std::nullopt;
 }
 
 ast::Node* getCandidateVariableDeclarationInitializer(ast::Node* node) {
@@ -96,9 +116,16 @@ Type* Checker::getFlowTypeOfReferenceEx(ast::Node* reference, Type* declaredType
   sharedFlows_.resize(f->sharedFlowStart);
   putFlowState(f);
 
-  Type* resultType = evolvedType;
-  if (core::hasFlag(evolvedType->objectFlags, ObjectFlags::EvolvingArray)) {
-    recordNotPorted("finalizeEvolvingArrayType");
+  // When the reference is 'x' in an 'x.length', 'x.push(value)', 'x.unshift(value)' or x[n] = value' operation,
+  // we give type 'any[]' to 'x' instead of using the type determined by control flow analysis such that operations
+  // on empty arrays are possible without implicit any errors and new element types can be inferred without
+  // type mismatch errors.
+  Type* resultType = nullptr;
+  if (core::hasFlag(evolvedType->objectFlags, ObjectFlags::EvolvingArray) &&
+      isEvolvingArrayOperationTarget(reference)) {
+    resultType = autoArrayType_;
+  } else {
+    resultType = finalizeEvolvingArrayType(evolvedType);
   }
   if (resultType == unreachableNeverType_ ||
       (reference->parent != nullptr && ast::isNonNullExpression(reference->parent) &&
@@ -153,60 +180,26 @@ FlowType Checker::getTypeAtFlowNode(FlowState* f, ast::FlowNode* flow) {
     } else if (core::hasFlag(flags, ast::FlowFlags::Condition)) {
       t = getTypeAtFlowCondition(f, flow);
     } else if (core::hasFlag(flags, ast::FlowFlags::SwitchClause)) {
-      recordNotPorted("getTypeAtSwitchClause");
-      t = FlowType{f->declaredType, false};
+      t = getTypeAtSwitchClause(f, flow);
     } else if (core::hasFlag(flags, ast::FlowFlags::BranchLabel)) {
       ast::FlowList* antecedents = getBranchLabelAntecedents(flow, f->reduceLabels);
-      if (antecedents != nullptr && antecedents->next == nullptr) {
+      if (antecedents->next == nullptr) {
         flow = antecedents->flow;
         continue;
       }
-      std::vector<Type*> antecedentTypes;
-      bool subtypeReduction = false;
-      bool seenIncomplete = false;
-      bool shortCircuited = false;
-      for (ast::FlowList* list = antecedents; list != nullptr; list = list->next) {
-        ast::FlowNode* ant = list->flow;
-        if (core::hasFlag(ant->flags, ast::FlowFlags::SwitchClause)) {
-          recordNotPorted("getTypeAtFlowBranchLabel.switch");
-          shortCircuited = true;
-          t = FlowType{f->declaredType, false};
-          break;
-        }
-        FlowType flowType = getTypeAtFlowNode(f, ant);
-        if (flowType.t == f->declaredType && f->declaredType == f->initialType) {
-          shortCircuited = true;
-          t = FlowType{flowType.t, false};
-          break;
-        }
-        if (std::find(antecedentTypes.begin(), antecedentTypes.end(), flowType.t) == antecedentTypes.end()) {
-          antecedentTypes.push_back(flowType.t);
-        }
-        bool isSubset = flowType.t == f->initialType || (core::hasFlag(f->initialType->flags, TypeFlags::Union) &&
-                                                         containsType(f->initialType->types(), flowType.t));
-        if (!isSubset) {
-          subtypeReduction = true;
-        }
-        if (flowType.incomplete) {
-          seenIncomplete = true;
-        }
-      }
-      if (!shortCircuited) {
-        Type* combined = getUnionTypeEx(
-            antecedentTypes, subtypeReduction ? UnionReduction::Subtype : UnionReduction::Literal, nullptr, nullptr);
-        t = newFlowType(combined, seenIncomplete);
-      }
+      t = getTypeAtFlowBranchLabel(f, flow, antecedents);
     } else if (core::hasFlag(flags, ast::FlowFlags::LoopLabel)) {
-      if (flow->antecedents != nullptr && flow->antecedents->next == nullptr) {
+      if (flow->antecedents->next == nullptr) {
         flow = flow->antecedents->flow;
         continue;
       }
-      recordNotPorted("getTypeAtFlowLoopLabel");
-      t = FlowType{f->declaredType, false};
+      t = getTypeAtFlowLoopLabel(f, flow);
     } else if (core::hasFlag(flags, ast::FlowFlags::ArrayMutation)) {
-      recordNotPorted("getTypeAtFlowArrayMutation");
-      flow = flow->antecedent;
-      continue;
+      t = getTypeAtFlowArrayMutation(f, flow);
+      if (t.isNil()) {
+        flow = flow->antecedent;
+        continue;
+      }
     } else if (core::hasFlag(flags, ast::FlowFlags::ReduceLabel)) {
       f->reduceLabels.push_back(ast::asFlowReduceLabelData(flow->node));
       t = getTypeAtFlowNode(f, flow->antecedent);
@@ -233,47 +226,8 @@ FlowType Checker::getTypeAtFlowNode(FlowState* f, ast::FlowNode* flow) {
 
 FlowType Checker::getTypeAtFlowAssignment(FlowState* f, ast::FlowNode* flow) {
   ast::Node* node = flow->node;
-  auto getInitialOrAssignedType = [this](ast::Node* target) -> Type* {
-    if (ast::isVariableDeclaration(target)) {
-      if (target->initializer() != nullptr) {
-        if (typeNodeLinks_.has(target->initializer())) {
-          if (Type* cached = typeNodeLinks_.get(target->initializer())->resolvedType; cached != nullptr) {
-            return cached;
-          }
-        }
-        return getTypeOfExpression(target->initializer());
-      }
-      if (target->parent != nullptr && target->parent->parent != nullptr &&
-          ast::isForInStatement(target->parent->parent)) {
-        return stringType_;
-      }
-      recordNotPorted("getInitialTypeOfVariableDeclaration");
-      return errorType_;
-    }
-    if (ast::isBindingElement(target)) {
-      recordNotPorted("getInitialTypeOfBindingElement");
-      return errorType_;
-    }
-    ast::Node* parent = target->parent;
-    if (parent != nullptr && ast::isBinaryExpression(parent)) {
-      bool isDestructuringDefault = parent->parent != nullptr && (ast::isArrayLiteralExpression(parent->parent) ||
-                                                                  ast::isPropertyAssignment(parent->parent));
-      if (isDestructuringDefault) {
-        recordNotPorted("getAssignedTypeOfBinaryExpression.destructuring");
-        return errorType_;
-      }
-      return getTypeOfExpression(parent->asBinaryExpression()->right);
-    }
-    if (parent != nullptr && ast::isForInStatement(parent)) {
-      return stringType_;
-    }
-    if (parent != nullptr && parent->kind == ast::Kind::DeleteExpression) {
-      return undefinedType_;
-    }
-    recordNotPorted("getAssignedType");
-    return errorType_;
-  };
-
+  // Assignments only narrow the computed type if the declared type is a union type. Thus, we
+  // only need to evaluate the assigned type if the declared type is a union type.
   if (isMatchingReference(f->reference, node)) {
     if (!isReachableFlowNode(flow)) {
       return FlowType{unreachableNeverType_, false};
@@ -283,11 +237,10 @@ FlowType Checker::getTypeAtFlowAssignment(FlowState* f, ast::FlowNode* flow) {
       return newFlowType(getBaseTypeOfLiteralType(flowType.t), flowType.incomplete);
     }
     if (f->declaredType == autoType_ || f->declaredType == autoArrayType_) {
-      if (isEmptyArrayAssignmentNode(node)) {
-        recordNotPorted("getEvolvingArrayType");
-        return FlowType{anyArrayType_, false};
+      if (isEmptyArrayAssignment(node)) {
+        return FlowType{getEvolvingArrayType(neverType_), false};
       }
-      Type* assignedType = getWidenedLiteralType(getInitialOrAssignedType(node));
+      Type* assignedType = getWidenedLiteralType(getInitialOrAssignedType(f, flow));
       if (isTypeAssignableTo(assignedType, f->declaredType)) {
         return FlowType{assignedType, false};
       }
@@ -298,64 +251,50 @@ FlowType Checker::getTypeAtFlowAssignment(FlowState* f, ast::FlowNode* flow) {
       t = getBaseTypeOfLiteralType(t);
     }
     if (core::hasFlag(t->flags, TypeFlags::Union)) {
-      Type* assignedType = getInitialOrAssignedType(node);
-      if (t == assignedType) {
-        return FlowType{t, false};
-      }
-      if (core::hasFlag(assignedType->flags, TypeFlags::Never)) {
-        return FlowType{assignedType, false};
-      }
-      auto typeMaybeAssignableTo = [this](Type* source, Type* target) -> bool {
-        if (!core::hasFlag(source->flags, TypeFlags::Union)) {
-          return isTypeAssignableTo(source, target);
-        }
-        if (containsType(source->types(), target)) {
-          return true;
-        }
-        for (Type* constituent : source->types()) {
-          if (isTypeAssignableTo(constituent, target)) {
-            return true;
-          }
-        }
-        return false;
-      };
-      Type* filteredType = filterType(t, [&](Type* member) { return typeMaybeAssignableTo(assignedType, member); });
-      Type* reducedType = filteredType;
-      if (core::hasFlag(assignedType->flags, TypeFlags::BooleanLiteral) && isFreshLiteralType(assignedType)) {
-        reducedType = mapType(filteredType, [this](Type* m) { return getFreshTypeOfLiteralType(m); });
-      }
-      if (isTypeAssignableTo(assignedType, reducedType)) {
-        return FlowType{reducedType, false};
-      }
-      return FlowType{t, false};
+      return FlowType{getAssignmentReducedType(t, getInitialOrAssignedType(f, flow)), false};
     }
     return FlowType{t, false};
   }
+  // We didn't have a direct match. However, if the reference is a dotted name, this
+  // may be an assignment to a left hand part of the reference. For example, for a
+  // reference 'x.y.z', we may be at an assignment to 'x.y' or 'x'. In that case,
+  // return the declared type.
   if (containsMatchingReference(f->reference, node)) {
     if (!isReachableFlowNode(flow)) {
       return FlowType{unreachableNeverType_, false};
     }
+    // A matching dotted name might also be an expando property on a function *expression*,
+    // in which case we continue control flow analysis back to the function's declaration
     if (ast::isVariableDeclaration(node) && (ast::isInJSFile(node) || ast::isVarConstLike(node))) {
-      ast::Node* init = node->initializer();
-      if (init != nullptr && ast::isFunctionExpressionOrArrowFunction(init)) {
+      if (ast::Node* init = node->initializer(); init != nullptr && ast::isFunctionExpressionOrArrowFunction(init)) {
         return getTypeAtFlowNode(f, flow->antecedent);
       }
     }
     return FlowType{f->declaredType, false};
   }
-  if (ast::isVariableDeclaration(node) && node->parent != nullptr && node->parent->parent != nullptr &&
-      ast::isForInStatement(node->parent->parent)) {
-    recordNotPorted("forInFlowAssignment");
-    return FlowType{f->declaredType, false};
+  // for (const _ in ref) acts as a nonnull on ref
+  if (ast::isVariableDeclaration(node) && ast::isForInStatement(node->parent->parent) &&
+      (isMatchingReference(f->reference, node->parent->parent->expression()) ||
+       optionalChainContainsReference(node->parent->parent->expression(), f->reference))) {
+    return FlowType{getNonNullableTypeIfNeeded(finalizeEvolvingArrayType(getTypeAtFlowNode(f, flow->antecedent).t)),
+                    false};
   }
+  // Assignment doesn't affect reference
   return FlowType{};
 }
 
-Type* Checker::finalizeEvolvingArrayType(Type* t) {
-  if (core::hasFlag(t->objectFlags, ObjectFlags::EvolvingArray)) {
-    recordNotPorted("getFinalArrayType");
+Type* Checker::getInitialOrAssignedType(FlowState* f, ast::FlowNode* flow) {
+  if (ast::isVariableDeclaration(flow->node) || ast::isBindingElement(flow->node)) {
+    return getNarrowableTypeForReference(getInitialType(flow->node), f->reference, CheckMode::Normal);
   }
-  return t;
+  return getNarrowableTypeForReference(getAssignedType(flow->node), f->reference, CheckMode::Normal);
+}
+
+bool Checker::isEmptyArrayAssignment(ast::Node* node) {
+  return (ast::isVariableDeclaration(node) && node->initializer() != nullptr &&
+          isEmptyArrayLiteral(node->initializer())) ||
+         (!ast::isBindingElement(node) && ast::isBinaryExpression(node->parent) &&
+          isEmptyArrayLiteral(node->parent->asBinaryExpression()->right));
 }
 
 ast::Node* Checker::getDiscriminantPropertyAccess(FlowState* f, ast::Node* expr, Type* computedType) {
@@ -419,6 +358,97 @@ ast::Node* Checker::getCandidateDiscriminantPropertyAccess(FlowState* f, ast::No
     }
   }
   return nullptr;
+}
+
+// An evolving array type tracks the element types that have so far been seen in an
+// 'x.push(value)' or 'x[n] = value' operation along the control flow graph. Evolving
+// array types are ultimately converted into manifest array types (using getFinalArrayType)
+// and never escape the getFlowTypeOfReference function.
+Type* Checker::getEvolvingArrayType(Type* elementType) {
+  CachedTypeKey key{CachedTypeKind::EvolvingArrayType, elementType->id};
+  Type*& result = cachedTypes_[key];
+  if (result == nullptr) {
+    Type* t = newObjectType(ObjectFlags::EvolvingArray, nullptr);
+    t->asEvolvingArrayType()->elementType = elementType;
+    result = t;
+  }
+  return result;
+}
+
+Type* Checker::getElementTypeOfEvolvingArrayType(Type* t) {
+  if (core::hasFlag(t->objectFlags, ObjectFlags::EvolvingArray)) {
+    return t->asEvolvingArrayType()->elementType;
+  }
+  return neverType_;
+}
+
+bool isEvolvingArrayTypeList(std::span<Type* const> types) {
+  bool hasEvolvingArrayType = false;
+  for (Type* t : types) {
+    if (!core::hasFlag(t->flags, TypeFlags::Never)) {
+      if (!core::hasFlag(t->objectFlags, ObjectFlags::EvolvingArray)) {
+        return false;
+      }
+      hasEvolvingArrayType = true;
+    }
+  }
+  return hasEvolvingArrayType;
+}
+
+// Return true if the given node is 'x' in an 'x.length', x.push(value)', 'x.unshift(value)' or
+// 'x[n] = value' operation, where 'n' is an expression of type any, undefined, or a number-like type.
+bool Checker::isEvolvingArrayOperationTarget(ast::Node* node) {
+  ast::Node* root = getReferenceRoot(node);
+  ast::Node* parent = root->parent;
+  bool isLengthPushOrUnshift = ast::isPropertyAccessExpression(parent) &&
+                               (parent->name()->text() == "length" ||
+                                (ast::isCallExpression(parent->parent) && ast::isIdentifier(parent->name()) &&
+                                 ast::isPushOrUnshiftIdentifier(parent->name())));
+  bool isElementAssignment =
+      ast::isElementAccessExpression(parent) && parent->expression() == root &&
+      ast::isBinaryExpression(parent->parent) &&
+      parent->parent->asBinaryExpression()->operatorToken->kind == ast::Kind::EqualsToken &&
+      parent->parent->asBinaryExpression()->left == parent && !ast::isAssignmentTarget(parent->parent) &&
+      isTypeAssignableToKind(getTypeOfExpression(parent->asElementAccessExpression()->argumentExpression),
+                             TypeFlags::NumberLike);
+  return isLengthPushOrUnshift || isElementAssignment;
+}
+
+// When adding evolving array element types we do not perform subtype reduction. Instead,
+// we defer subtype reduction until the evolving array type is finalized into a manifest
+// array type.
+Type* Checker::addEvolvingArrayElementType(Type* evolvingArrayType, ast::Node* node) {
+  Type* newElementType = getRegularTypeOfObjectLiteral(getBaseTypeOfLiteralType(getContextFreeTypeOfExpression(node)));
+  Type* elementType = evolvingArrayType->asEvolvingArrayType()->elementType;
+  if (isTypeSubsetOf(newElementType, elementType)) {
+    return evolvingArrayType;
+  }
+  std::array<Type*, 2> parts = {elementType, newElementType};
+  return getEvolvingArrayType(getUnionType(parts));
+}
+
+Type* Checker::finalizeEvolvingArrayType(Type* t) {
+  if (core::hasFlag(t->objectFlags, ObjectFlags::EvolvingArray)) {
+    return getFinalArrayType(t->asEvolvingArrayType());
+  }
+  return t;
+}
+
+Type* Checker::getFinalArrayType(EvolvingArrayType* t) {
+  if (t->finalArrayType == nullptr) {
+    t->finalArrayType = createFinalArrayType(t->elementType);
+  }
+  return t->finalArrayType;
+}
+
+Type* Checker::createFinalArrayType(Type* elementType) {
+  if (core::hasFlag(elementType->flags, TypeFlags::Never)) {
+    return autoArrayType_;
+  }
+  if (core::hasFlag(elementType->flags, TypeFlags::Union)) {
+    return createArrayType(getUnionTypeEx(elementType->types(), UnionReduction::Subtype, nullptr, nullptr));
+  }
+  return createArrayType(elementType);
 }
 
 bool Checker::isMatchingReference(ast::Node* source, ast::Node* target) {
@@ -503,6 +533,95 @@ bool Checker::isMatchingReference(ast::Node* source, ast::Node* target) {
       auto* bin = source->asBinaryExpression();
       return bin->operatorToken->kind == ast::Kind::CommaToken && isMatchingReference(bin->right, target);
     }
+    default:
+      return false;
+  }
+}
+
+CacheHashKey Checker::nonDottedNameCacheKey() {
+  static const CacheHashKey key = [] {
+    KeyBuilder b;
+    b.writeString("?");
+    return b.hash();
+  }();
+  return key;
+}
+
+CacheHashKey Checker::getFlowReferenceKey(FlowState* f) {
+  KeyBuilder b;
+  if (writeFlowCacheKey(b, f->reference, f->declaredType, f->initialType, f->flowContainer)) {
+    return b.hash();
+  }
+  return nonDottedNameCacheKey();  // Reference isn't a dotted name
+}
+
+bool Checker::writeFlowCacheKey(KeyBuilder& b, ast::Node* node, Type* declaredType, Type* initialType,
+                                ast::Node* flowContainer) {
+  switch (node->kind) {
+    case ast::Kind::Identifier:
+      if (!ast::isThisInTypeQuery(node)) {
+        ast::Symbol* symbol = getResolvedSymbol(node);
+        if (symbol == unknownSymbol_) {
+          return false;
+        }
+        b.writeSymbol(symbol);
+      }
+      [[fallthrough]];
+    case ast::Kind::ThisKeyword:
+      b.writeByte(':');
+      b.writeType(declaredType);
+      if (initialType != declaredType) {
+        b.writeByte('=');
+        b.writeType(initialType);
+      }
+      if (flowContainer != nullptr) {
+        b.writeByte('@');
+        b.writeNode(flowContainer);
+      }
+      return true;
+    case ast::Kind::NonNullExpression:
+    case ast::Kind::ParenthesizedExpression:
+      return writeFlowCacheKey(b, node->expression(), declaredType, initialType, flowContainer);
+    case ast::Kind::QualifiedName:
+      if (!writeFlowCacheKey(b, node->asQualifiedName()->left, declaredType, initialType, flowContainer)) {
+        return false;
+      }
+      b.writeByte('.');
+      b.writeString(node->asQualifiedName()->right->text());
+      return true;
+    case ast::Kind::PropertyAccessExpression:
+    case ast::Kind::ElementAccessExpression:
+      if (std::optional<std::string> propName = getAccessedPropertyName(node); propName.has_value()) {
+        if (!writeFlowCacheKey(b, node->expression(), declaredType, initialType, flowContainer)) {
+          return false;
+        }
+        b.writeByte('.');
+        b.writeString(*propName);
+        return true;
+      }
+      if (ast::isElementAccessExpression(node) &&
+          ast::isIdentifier(node->asElementAccessExpression()->argumentExpression)) {
+        ast::Symbol* symbol = getResolvedSymbol(node->asElementAccessExpression()->argumentExpression);
+        if (isConstantVariable(symbol) || (isParameterOrMutableLocalVariable(symbol) && !isSymbolAssigned(symbol))) {
+          if (!writeFlowCacheKey(b, node->expression(), declaredType, initialType, flowContainer)) {
+            return false;
+          }
+          b.writeString(".@");
+          b.writeSymbol(symbol);
+          return true;
+        }
+      }
+      return false;
+    case ast::Kind::ObjectBindingPattern:
+    case ast::Kind::ArrayBindingPattern:
+    case ast::Kind::FunctionDeclaration:
+    case ast::Kind::FunctionExpression:
+    case ast::Kind::ArrowFunction:
+    case ast::Kind::MethodDeclaration:
+      b.writeNode(node);
+      b.writeByte('#');
+      b.writeType(declaredType);
+      return true;
     default:
       return false;
   }
@@ -675,6 +794,18 @@ ast::Node* Checker::getReferenceCandidate(ast::Node* node) {
   return node;
 }
 
+ast::Node* Checker::getReferenceRoot(ast::Node* node) {
+  ast::Node* parent = node->parent;
+  if (ast::isParenthesizedExpression(parent) ||
+      (ast::isBinaryExpression(parent) && parent->asBinaryExpression()->operatorToken->kind == ast::Kind::EqualsToken &&
+       parent->asBinaryExpression()->left == node) ||
+      (ast::isBinaryExpression(parent) && parent->asBinaryExpression()->operatorToken->kind == ast::Kind::CommaToken &&
+       parent->asBinaryExpression()->right == node)) {
+    return getReferenceRoot(parent);
+  }
+  return node;
+}
+
 bool Checker::hasMatchingArgument(ast::Node* expression, ast::Node* reference) {
   for (ast::Node* argument : expression->arguments()) {
     if (isOrContainsMatchingReference(reference, argument) || optionalChainContainsReference(argument, reference)) {
@@ -722,6 +853,118 @@ Type* Checker::replacePrimitivesWithLiterals(Type* typeWithPrimitives, Type* typ
 bool isCoercibleUnderDoubleEquals(Type* source, Type* target) {
   return core::hasFlag(source->flags, TypeFlags::Number | TypeFlags::String | TypeFlags::BooleanLiteral) &&
          core::hasFlag(target->flags, TypeFlags::Number | TypeFlags::String | TypeFlags::Boolean);
+}
+
+bool Checker::isExhaustiveSwitchStatement(ast::Node* node) {
+  SwitchStatementLinks* links = switchStatementLinks_.get(node);
+  if (links->exhaustiveState == ExhaustiveState::Unknown) {
+    // Indicate resolution is in process
+    links->exhaustiveState = ExhaustiveState::Computing;
+    bool isExhaustive = computeExhaustiveSwitchStatement(node);
+    links = switchStatementLinks_.get(node);
+    if (links->exhaustiveState == ExhaustiveState::Computing) {
+      links->exhaustiveState = isExhaustive ? ExhaustiveState::True : ExhaustiveState::False;
+    }
+  } else if (links->exhaustiveState == ExhaustiveState::Computing) {
+    // Resolve circularity to false
+    links->exhaustiveState = ExhaustiveState::False;
+  }
+  return links->exhaustiveState == ExhaustiveState::True;
+}
+
+bool Checker::computeExhaustiveSwitchStatement(ast::Node* node) {
+  if (ast::isTypeOfExpression(node->expression())) {
+    const std::vector<std::string_view>* witnesses = getSwitchClauseTypeOfWitnesses(node);
+    if (witnesses == nullptr) {
+      return false;
+    }
+    Type* operandConstraint = getBaseConstraintOrType(checkExpressionCached(node->expression()->expression()));
+    // Get the not-equal flags for all handled cases.
+    TypeFacts notEqualFacts = getNotEqualFactsFromTypeofSwitch(0, 0, *witnesses);
+    if (core::hasFlag(operandConstraint->flags, TypeFlags::AnyOrUnknown)) {
+      // We special case the top types to be exhaustive when all cases are handled.
+      return (TypeFacts::AllTypeofNE & notEqualFacts) == TypeFacts::AllTypeofNE;
+    }
+    // A missing not-equal flag indicates that the type wasn't handled by some case.
+    return !someType(operandConstraint, [&](Type* t) { return getTypeFacts(t, notEqualFacts) == notEqualFacts; });
+  }
+  Type* t = getBaseConstraintOrType(checkExpressionCached(node->expression()));
+  if (!isLiteralType(t)) {
+    return false;
+  }
+  std::span<Type* const> switchTypes = getSwitchClauseTypes(node);
+  if (switchTypes.empty() || std::ranges::any_of(switchTypes, isNeitherUnitTypeNorNever)) {
+    return false;
+  }
+  return eachTypeContainedIn(mapType(t, [this](Type* m) { return getRegularTypeOfLiteralType(m); }), switchTypes);
+}
+
+bool Checker::eachTypeContainedIn(Type* source, std::span<Type* const> types) {
+  if (core::hasFlag(source->flags, TypeFlags::Union)) {
+    return std::ranges::all_of(source->types(), [&](Type* t) { return std::ranges::find(types, t) != types.end(); });
+  }
+  return std::ranges::find(types, source) != types.end();
+}
+
+// Get the type names from all cases in a switch on `typeof`. The default clause and/or duplicate type names are
+// represented as empty strings. Return nil if one or more case clause expressions are not string literals.
+const std::vector<std::string_view>* Checker::getSwitchClauseTypeOfWitnesses(ast::Node* node) {
+  auto it = switchClauseTypeOfWitnesses_.find(node);
+  if (it == switchClauseTypeOfWitnesses_.end()) {
+    auto clauses = node->asSwitchStatement()->caseBlock->asCaseBlock()->clauses->nodes;
+    std::optional<std::vector<std::string_view>> witnesses(std::in_place, clauses.size());
+    for (size_t i = 0; i < clauses.size(); ++i) {
+      ast::Node* clause = clauses[i];
+      if (clause->kind == ast::Kind::CaseClause) {
+        if (!ast::isStringLiteralLike(clause->expression())) {
+          witnesses.reset();
+          break;
+        }
+        if (std::string_view text = clause->expression()->text();
+            std::ranges::find(*witnesses, text) == witnesses->end()) {
+          (*witnesses)[i] = text;
+        }
+      }
+    }
+    it = switchClauseTypeOfWitnesses_.emplace(node, std::move(witnesses)).first;
+  }
+  return it->second.has_value() ? &*it->second : nullptr;
+}
+
+// Return the combined not-equal type facts for all cases except those between the start and end indices.
+TypeFacts Checker::getNotEqualFactsFromTypeofSwitch(int32_t start, int32_t end,
+                                                    const std::vector<std::string_view>& witnesses) {
+  TypeFacts facts = TypeFacts::None;
+  for (size_t i = 0; i < witnesses.size(); ++i) {
+    int32_t index = static_cast<int32_t>(i);
+    if ((index < start || index >= end) && !witnesses[i].empty()) {
+      facts |= typeofNEFacts(witnesses[i]).value_or(TypeFacts::TypeofNEHostObject);
+    }
+  }
+  return facts;
+}
+
+std::span<Type* const> Checker::getSwitchClauseTypes(ast::Node* node) {
+  SwitchStatementLinks* links = switchStatementLinks_.get(node);
+  if (!links->switchTypesComputed) {
+    auto clauses = node->asSwitchStatement()->caseBlock->asCaseBlock()->clauses->nodes;
+    std::vector<Type*> types;
+    types.reserve(clauses.size());
+    for (ast::Node* clause : clauses) {
+      types.push_back(getTypeOfSwitchClause(clause));
+    }
+    links = switchStatementLinks_.get(node);
+    links->switchTypes = arena_.copyArray<Type*>(types);
+    links->switchTypesComputed = true;
+  }
+  return links->switchTypes;
+}
+
+Type* Checker::getTypeOfSwitchClause(ast::Node* clause) {
+  if (clause->kind == ast::Kind::CaseClause) {
+    return getRegularTypeOfLiteralType(getTypeOfExpression(clause->expression()));
+  }
+  return neverType_;
 }
 
 bool Checker::isReachableFlowNode(ast::FlowNode* flow) {
@@ -783,8 +1026,8 @@ bool Checker::isReachableFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool 
       flow = flow->antecedents->flow;
     } else if (core::hasFlag(flags, ast::FlowFlags::SwitchClause)) {
       ast::FlowSwitchClauseData* data = ast::asFlowSwitchClauseData(flow->node);
-      if (data->clauseStart == data->clauseEnd) {
-        recordNotPorted("isExhaustiveSwitchStatement");
+      if (data->clauseStart == data->clauseEnd && isExhaustiveSwitchStatement(data->switchStatement)) {
+        return false;
       }
       flow = flow->antecedent;
     } else if (core::hasFlag(flags, ast::FlowFlags::ReduceLabel)) {
@@ -1181,29 +1424,10 @@ Type* Checker::narrowTypeByTypeof(FlowState* f, Type* t, ast::Node* typeOfExpr, 
 }
 
 Type* Checker::narrowTypeByLiteralExpression(Type* t, ast::Node* literal, bool assumeTrue) {
-  std::string_view text = literal->text();
   if (assumeTrue) {
-    return narrowTypeByTypeName(t, text);
+    return narrowTypeByTypeName(t, literal->text());
   }
-  TypeFacts facts = TypeFacts::TypeofNEHostObject;
-  if (text == "string") {
-    facts = TypeFacts::TypeofNEString;
-  } else if (text == "number") {
-    facts = TypeFacts::TypeofNENumber;
-  } else if (text == "bigint") {
-    facts = TypeFacts::TypeofNEBigInt;
-  } else if (text == "boolean") {
-    facts = TypeFacts::TypeofNEBoolean;
-  } else if (text == "symbol") {
-    facts = TypeFacts::TypeofNESymbol;
-  } else if (text == "undefined") {
-    facts = TypeFacts::NEUndefined;
-  } else if (text == "object") {
-    facts = TypeFacts::TypeofNEObject;
-  } else if (text == "function") {
-    facts = TypeFacts::TypeofNEFunction;
-  }
-  return getAdjustedTypeWithFacts(t, facts);
+  return getAdjustedTypeWithFacts(t, typeofNEFacts(literal->text()).value_or(TypeFacts::TypeofNEHostObject));
 }
 
 Type* Checker::narrowTypeByTypeName(Type* t, std::string_view typeName) {
@@ -1605,6 +1829,407 @@ Type* Checker::narrowTypeByOptionalChainContainment(FlowState* /*f*/, Type* t, a
   return t;
 }
 
+FlowType Checker::getTypeAtSwitchClause(FlowState* f, ast::FlowNode* flow) {
+  ast::FlowSwitchClauseData* data = ast::asFlowSwitchClauseData(flow->node);
+  ast::Node* expr = ast::skipParentheses(data->switchStatement->expression());
+  FlowType flowType = getTypeAtFlowNode(f, flow->antecedent);
+  Type* t = flowType.t;
+  if (isMatchingReference(f->reference, expr)) {
+    t = narrowTypeBySwitchOnDiscriminant(t, data);
+  } else if (expr->kind == ast::Kind::TypeOfExpression && isMatchingReference(f->reference, expr->expression())) {
+    t = narrowTypeBySwitchOnTypeOf(t, data);
+  } else if (expr->kind == ast::Kind::TrueKeyword) {
+    t = narrowTypeBySwitchOnTrue(f, t, data);
+  } else {
+    if (strictNullChecks_) {
+      if (optionalChainContainsReference(expr, f->reference)) {
+        t = narrowTypeBySwitchOptionalChainContainment(
+            t, data, [](Type* m) { return !core::hasFlag(m->flags, TypeFlags::Undefined | TypeFlags::Never); });
+      } else if (ast::isTypeOfExpression(expr) && optionalChainContainsReference(expr->expression(), f->reference)) {
+        t = narrowTypeBySwitchOptionalChainContainment(t, data, [](Type* m) {
+          return !(core::hasFlag(m->flags, TypeFlags::Never) ||
+                   (core::hasFlag(m->flags, TypeFlags::StringLiteral) && getStringLiteralValue(m) == "undefined"));
+        });
+      }
+    }
+    if (ast::Node* access = getDiscriminantPropertyAccess(f, expr, t); access != nullptr) {
+      t = narrowTypeBySwitchOnDiscriminantProperty(t, access, data);
+    }
+  }
+  return newFlowType(t, flowType.incomplete);
+}
+
+Type* Checker::narrowTypeBySwitchOnDiscriminant(Type* t, ast::FlowSwitchClauseData* data) {
+  // We only narrow if all case expressions specify
+  // values with unit types, except for the case where
+  // `type` is unknown. In this instance we map object
+  // types to the nonPrimitive type and narrow with that.
+  std::span<Type* const> switchTypes = getSwitchClauseTypes(data->switchStatement);
+  if (switchTypes.empty()) {
+    return t;
+  }
+  std::span<Type* const> clauseTypes = switchTypes.subspan(data->clauseStart, data->clauseEnd - data->clauseStart);
+  bool hasDefaultClause =
+      data->clauseStart == data->clauseEnd || std::ranges::find(clauseTypes, neverType_) != clauseTypes.end();
+  if (core::hasFlag(t->flags, TypeFlags::Unknown) && !hasDefaultClause) {
+    std::optional<std::vector<Type*>> groundClauseTypes;
+    for (size_t i = 0; i < clauseTypes.size(); ++i) {
+      Type* s = clauseTypes[i];
+      if (core::hasFlag(s->flags, TypeFlags::Primitive | TypeFlags::NonPrimitive)) {
+        if (groundClauseTypes.has_value()) {
+          groundClauseTypes->push_back(s);
+        }
+      } else if (core::hasFlag(s->flags, TypeFlags::Object)) {
+        if (!groundClauseTypes.has_value()) {
+          groundClauseTypes.emplace(clauseTypes.begin(), clauseTypes.begin() + static_cast<ptrdiff_t>(i));
+        }
+        groundClauseTypes->push_back(nonPrimitiveType_);
+      } else {
+        return t;
+      }
+    }
+    return getUnionType(groundClauseTypes.has_value() ? std::span<Type* const>(*groundClauseTypes) : clauseTypes);
+  }
+  Type* discriminantType = getUnionType(clauseTypes);
+  Type* caseType = nullptr;
+  if (core::hasFlag(discriminantType->flags, TypeFlags::Never)) {
+    caseType = neverType_;
+  } else {
+    if (core::hasFlag(discriminantType->flags, TypeFlags::Primitive) && isUniformUnionType(t)) {
+      Type* regularType = getRegularTypeOfLiteralType(discriminantType);
+      if (unionContainsType(t, regularType, false /*matchSymbol*/)) {
+        caseType = regularType;
+      }
+    }
+    if (caseType == nullptr) {
+      Type* filtered = filterType(t, [&](Type* m) { return areTypesComparable(discriminantType, m); });
+      caseType = replacePrimitivesWithLiterals(filtered, discriminantType);
+    }
+  }
+  if (!hasDefaultClause) {
+    return caseType;
+  }
+  Type* defaultType = filterType(t, [&](Type* m) {
+    if (!isUnitLikeType(m)) {
+      return true;
+    }
+    Type* u = undefinedType_;
+    if (!core::hasFlag(m->flags, TypeFlags::Undefined)) {
+      u = getRegularTypeOfLiteralType(extractUnitType(m));
+    }
+    return std::ranges::none_of(switchTypes, [&](Type* st) { return isUnitType(st) && areTypesComparable(st, u); });
+  });
+  if (core::hasFlag(caseType->flags, TypeFlags::Never)) {
+    return defaultType;
+  }
+  std::array<Type*, 2> parts = {caseType, defaultType};
+  return getUnionType(parts);
+}
+
+Type* Checker::narrowTypeBySwitchOnTypeOf(Type* t, ast::FlowSwitchClauseData* data) {
+  const std::vector<std::string_view>* witnesses = getSwitchClauseTypeOfWitnesses(data->switchStatement);
+  if (witnesses == nullptr) {
+    return t;
+  }
+  auto clauses = data->switchStatement->asSwitchStatement()->caseBlock->asCaseBlock()->clauses->nodes;
+  // Equal start and end denotes implicit fallthrough; undefined marks explicit default clause.
+  auto defaultIt =
+      std::ranges::find_if(clauses, [](ast::Node* clause) { return clause->kind == ast::Kind::DefaultClause; });
+  int32_t defaultIndex = defaultIt == clauses.end() ? -1 : static_cast<int32_t>(defaultIt - clauses.begin());
+  int32_t clauseStart = data->clauseStart;
+  int32_t clauseEnd = data->clauseEnd;
+  bool hasDefaultClause = clauseStart == clauseEnd || (defaultIndex >= clauseStart && defaultIndex < clauseEnd);
+  if (hasDefaultClause) {
+    // In the default clause we filter constituents down to those that are not-equal to all handled cases.
+    TypeFacts notEqualFacts = getNotEqualFactsFromTypeofSwitch(clauseStart, clauseEnd, *witnesses);
+    return filterType(t, [&](Type* m) { return getTypeFacts(m, notEqualFacts) == notEqualFacts; });
+  }
+  // In the non-default cause we create a union of the type narrowed by each of the listed cases.
+  std::vector<Type*> types;
+  for (int32_t i = clauseStart; i < clauseEnd; ++i) {
+    std::string_view text = (*witnesses)[i];
+    types.push_back(!text.empty() ? narrowTypeByTypeName(t, text) : neverType_);
+  }
+  return getUnionType(types);
+}
+
+Type* Checker::narrowTypeBySwitchOnTrue(FlowState* f, Type* t, ast::FlowSwitchClauseData* data) {
+  auto clauses = data->switchStatement->asSwitchStatement()->caseBlock->asCaseBlock()->clauses->nodes;
+  auto defaultIt =
+      std::ranges::find_if(clauses, [](ast::Node* clause) { return clause->kind == ast::Kind::DefaultClause; });
+  int32_t defaultIndex = defaultIt == clauses.end() ? -1 : static_cast<int32_t>(defaultIt - clauses.begin());
+  int32_t clauseStart = data->clauseStart;
+  int32_t clauseEnd = data->clauseEnd;
+  bool hasDefaultClause = clauseStart == clauseEnd || (defaultIndex >= clauseStart && defaultIndex < clauseEnd);
+  // First, narrow away all of the cases that preceded this set of cases.
+  for (int32_t i = 0; i < clauseStart; ++i) {
+    ast::Node* clause = clauses[i];
+    if (clause->kind == ast::Kind::CaseClause) {
+      t = narrowType(f, t, clause->expression(), false /*assumeTrue*/);
+    }
+  }
+  // If our current set has a default, then none the other cases were hit either.
+  // There's no point in narrowing by the other cases in the set, since we can
+  // get here through other paths.
+  if (hasDefaultClause) {
+    for (size_t i = static_cast<size_t>(clauseEnd); i < clauses.size(); ++i) {
+      ast::Node* clause = clauses[i];
+      if (clause->kind == ast::Kind::CaseClause) {
+        t = narrowType(f, t, clause->expression(), false /*assumeTrue*/);
+      }
+    }
+    return t;
+  }
+  // Now, narrow based on the cases in this set.
+  std::vector<Type*> types;
+  for (int32_t i = clauseStart; i < clauseEnd; ++i) {
+    ast::Node* clause = clauses[i];
+    types.push_back(clause->kind == ast::Kind::CaseClause ? narrowType(f, t, clause->expression(), true /*assumeTrue*/)
+                                                          : neverType_);
+  }
+  return getUnionType(types);
+}
+
+Type* Checker::narrowTypeBySwitchOptionalChainContainment(Type* t, ast::FlowSwitchClauseData* data,
+                                                          core::FunctionRef<bool(Type*)> clauseCheck) {
+  bool everyClauseChecks = false;
+  if (data->clauseStart != data->clauseEnd) {
+    std::span<Type* const> clauseTypes =
+        getSwitchClauseTypes(data->switchStatement).subspan(data->clauseStart, data->clauseEnd - data->clauseStart);
+    everyClauseChecks = std::ranges::all_of(clauseTypes, [&](Type* m) { return clauseCheck(m); });
+  }
+  if (everyClauseChecks) {
+    return getTypeWithFacts(t, TypeFacts::NEUndefinedOrNull);
+  }
+  return t;
+}
+
+Type* Checker::narrowTypeBySwitchOnDiscriminantProperty(Type* t, ast::Node* access, ast::FlowSwitchClauseData* data) {
+  if (data->clauseStart < data->clauseEnd && core::hasFlag(t->flags, TypeFlags::Union)) {
+    std::string accessedName = getAccessedPropertyName(access).value_or(std::string());
+    if (!accessedName.empty() && getKeyPropertyName(t) == accessedName) {
+      std::span<Type* const> clauseTypes =
+          getSwitchClauseTypes(data->switchStatement).subspan(data->clauseStart, data->clauseEnd - data->clauseStart);
+      std::vector<Type*> candidates;
+      candidates.reserve(clauseTypes.size());
+      for (Type* s : clauseTypes) {
+        Type* result = getConstituentTypeForKeyType(t, s);
+        candidates.push_back(result != nullptr ? result : unknownType_);
+      }
+      if (Type* candidate = getUnionType(candidates); candidate != unknownType_) {
+        return candidate;
+      }
+    }
+  }
+  return narrowTypeByDiscriminant(t, access, [&](Type* m) { return narrowTypeBySwitchOnDiscriminant(m, data); });
+}
+
+FlowType Checker::getTypeAtFlowBranchLabel(FlowState* f, ast::FlowNode* flow, ast::FlowList* antecedents) {
+  (void)flow;
+  size_t antecedentStart = antecedentTypes_.size();
+  bool subtypeReduction = false;
+  bool seenIncomplete = false;
+  ast::FlowNode* bypassFlow = nullptr;
+  auto seen = [&](Type* t) {
+    return std::find(antecedentTypes_.begin() + static_cast<ptrdiff_t>(antecedentStart), antecedentTypes_.end(), t) !=
+           antecedentTypes_.end();
+  };
+  for (ast::FlowList* list = antecedents; list != nullptr; list = list->next) {
+    ast::FlowNode* antecedent = list->flow;
+    if (bypassFlow == nullptr && core::hasFlag(antecedent->flags, ast::FlowFlags::SwitchClause) &&
+        ast::asFlowSwitchClauseData(antecedent->node)->isEmpty()) {
+      // The antecedent is the bypass branch of a potentially exhaustive switch statement.
+      bypassFlow = antecedent;
+      continue;
+    }
+    FlowType flowType = getTypeAtFlowNode(f, antecedent);
+    // If the type at a particular antecedent path is the declared type and the
+    // reference is known to always be assigned (i.e. when declared and initial types
+    // are the same), there is no reason to process more antecedents since the only
+    // possible outcome is subtypes that will be removed in the final union type anyway.
+    if (flowType.t == f->declaredType && f->declaredType == f->initialType) {
+      antecedentTypes_.resize(antecedentStart);
+      return FlowType{flowType.t, false};
+    }
+    if (!seen(flowType.t)) {
+      antecedentTypes_.push_back(flowType.t);
+    }
+    // If an antecedent type is not a subset of the declared type, we need to perform
+    // subtype reduction. This happens when a "foreign" type is injected into the control
+    // flow using the instanceof operator or a user defined type predicate.
+    if (!isTypeSubsetOf(flowType.t, f->initialType)) {
+      subtypeReduction = true;
+    }
+    if (flowType.incomplete) {
+      seenIncomplete = true;
+    }
+  }
+  if (bypassFlow != nullptr) {
+    FlowType flowType = getTypeAtFlowNode(f, bypassFlow);
+    // If the bypass flow contributes a type we haven't seen yet and the switch statement
+    // isn't exhaustive, process the bypass flow type. Since exhaustiveness checks increase
+    // the risk of circularities, we only want to perform them when they make a difference.
+    if (!core::hasFlag(flowType.t->flags, TypeFlags::Never) && !seen(flowType.t) &&
+        !isExhaustiveSwitchStatement(ast::asFlowSwitchClauseData(bypassFlow->node)->switchStatement)) {
+      if (flowType.t == f->declaredType && f->declaredType == f->initialType) {
+        antecedentTypes_.resize(antecedentStart);
+        return FlowType{flowType.t, false};
+      }
+      antecedentTypes_.push_back(flowType.t);
+      if (!isTypeSubsetOf(flowType.t, f->initialType)) {
+        subtypeReduction = true;
+      }
+      if (flowType.incomplete) {
+        seenIncomplete = true;
+      }
+    }
+  }
+  std::vector<Type*> types(antecedentTypes_.begin() + static_cast<ptrdiff_t>(antecedentStart), antecedentTypes_.end());
+  antecedentTypes_.resize(antecedentStart);
+  return newFlowType(
+      getUnionOrEvolvingArrayType(f, types, subtypeReduction ? UnionReduction::Subtype : UnionReduction::Literal),
+      seenIncomplete);
+}
+
+// At flow control branch or loop junctions, if the type along every antecedent code path
+// is an evolving array type, we construct a combined evolving array type. Otherwise we
+// finalize all evolving array types.
+Type* Checker::getUnionOrEvolvingArrayType(FlowState* f, std::span<Type* const> types,
+                                           UnionReduction subtypeReduction) {
+  if (isEvolvingArrayTypeList(types)) {
+    std::vector<Type*> elementTypes;
+    elementTypes.reserve(types.size());
+    for (Type* t : types) {
+      elementTypes.push_back(getElementTypeOfEvolvingArrayType(t));
+    }
+    return getEvolvingArrayType(getUnionType(elementTypes));
+  }
+  std::vector<Type*> finalized;
+  finalized.reserve(types.size());
+  for (Type* t : types) {
+    finalized.push_back(finalizeEvolvingArrayType(t));
+  }
+  Type* result = recombineUnknownType(getUnionTypeEx(finalized, subtypeReduction, nullptr, nullptr));
+  if (result != f->declaredType && core::hasFlag(result->flags & f->declaredType->flags, TypeFlags::Union) &&
+      std::ranges::equal(result->types(), f->declaredType->types())) {
+    return f->declaredType;
+  }
+  return result;
+}
+
+FlowType Checker::getTypeAtFlowLoopLabel(FlowState* f, ast::FlowNode* flow) {
+  if (f->refKey.isZero()) {
+    f->refKey = getFlowReferenceKey(f);
+  }
+  if (f->refKey == nonDottedNameCacheKey()) {
+    // No cache key is generated when binding patterns are in unnarrowable situations
+    return FlowType{f->declaredType, false};
+  }
+  FlowLoopKey key{flow, f->refKey};
+  // If we have previously computed the control flow type for the reference at
+  // this flow loop junction, return the cached type.
+  if (auto it = flowLoopCache_.find(key); it != flowLoopCache_.end() && it->second != nullptr) {
+    return FlowType{it->second, false};
+  }
+  // If this flow loop junction and reference are already being processed, return
+  // the union of the types computed for each branch so far, marked as incomplete.
+  // It is possible to see an empty array in cases where loops are nested and the
+  // back edge of the outer loop reaches an inner loop that is already being analyzed.
+  // In such cases we restart the analysis of the inner loop, which will then see
+  // a non-empty in-process array for the outer loop and eventually terminate because
+  // the first antecedent of a loop junction is always the non-looping control flow
+  // path that leads to the top.
+  for (const FlowLoopInfo& loopInfo : flowLoopStack_) {
+    if (loopInfo.key == key && !loopInfo.types.empty()) {
+      return newFlowType(getUnionOrEvolvingArrayType(f, loopInfo.types, UnionReduction::Literal), true /*incomplete*/);
+    }
+  }
+  // Add the flow loop junction and reference to the in-process stack and analyze
+  // each antecedent code path.
+  std::vector<Type*> antecedentTypes;
+  antecedentTypes.reserve(4);
+  bool subtypeReduction = false;
+  FlowType firstAntecedentType;
+  for (ast::FlowList* list = flow->antecedents; list != nullptr; list = list->next) {
+    FlowType flowType;
+    if (firstAntecedentType.isNil()) {
+      // The first antecedent of a loop junction is always the non-looping control
+      // flow path that leads to the top.
+      firstAntecedentType = getTypeAtFlowNode(f, list->flow);
+      flowType = firstAntecedentType;
+    } else {
+      // All but the first antecedent are the looping control flow paths that lead
+      // back to the loop junction. We track these on the flow loop stack.
+      flowLoopStack_.push_back(FlowLoopInfo{key, std::vector<Type*>(antecedentTypes)});
+      auto saveFlowTypeCache = std::move(flowTypeCache_);
+      flowTypeCache_.clear();
+      flowType = getTypeAtFlowNode(f, list->flow);
+      flowTypeCache_ = std::move(saveFlowTypeCache);
+      flowLoopStack_.pop_back();
+      // If we see a value appear in the cache it is a sign that control flow analysis
+      // was restarted and completed by checkExpressionCached. We can simply pick up
+      // the resulting type and bail out.
+      if (auto it = flowLoopCache_.find(key); it != flowLoopCache_.end() && it->second != nullptr) {
+        return FlowType{it->second, false};
+      }
+    }
+    if (std::ranges::find(antecedentTypes, flowType.t) == antecedentTypes.end()) {
+      antecedentTypes.push_back(flowType.t);
+    }
+    // If an antecedent type is not a subset of the declared type, we need to perform
+    // subtype reduction. This happens when a "foreign" type is injected into the control
+    // flow using the instanceof operator or a user defined type predicate.
+    if (!isTypeSubsetOf(flowType.t, f->initialType)) {
+      subtypeReduction = true;
+    }
+    // If the type at a particular antecedent path is the declared type there is no
+    // reason to process more antecedents since the only possible outcome is subtypes
+    // that will be removed in the final union type anyway.
+    if (flowType.t == f->declaredType) {
+      break;
+    }
+  }
+  // The result is incomplete if the first antecedent (the non-looping control flow path)
+  // is incomplete.
+  Type* result = getUnionOrEvolvingArrayType(f, antecedentTypes,
+                                             subtypeReduction ? UnionReduction::Subtype : UnionReduction::Literal);
+  if (firstAntecedentType.incomplete) {
+    return newFlowType(result, true /*incomplete*/);
+  }
+  flowLoopCache_[key] = result;
+  return FlowType{result, false};
+}
+
+FlowType Checker::getTypeAtFlowArrayMutation(FlowState* f, ast::FlowNode* flow) {
+  if (f->declaredType == autoType_ || f->declaredType == autoArrayType_) {
+    ast::Node* node = flow->node;
+    ast::Node* expr =
+        ast::isCallExpression(node) ? node->expression()->expression() : node->asBinaryExpression()->left->expression();
+    if (isMatchingReference(f->reference, getReferenceCandidate(expr))) {
+      FlowType flowType = getTypeAtFlowNode(f, flow->antecedent);
+      if (core::hasFlag(flowType.t->objectFlags, ObjectFlags::EvolvingArray)) {
+        Type* evolvedType = flowType.t;
+        if (ast::isCallExpression(node)) {
+          for (ast::Node* arg : node->arguments()) {
+            evolvedType = addEvolvingArrayElementType(evolvedType, arg);
+          }
+        } else {
+          // We must get the context free expression type so as to not recur in an uncached fashion on the LHS (which
+          // causes exponential blowup in compile time)
+          Type* indexType = getContextFreeTypeOfExpression(
+              node->asBinaryExpression()->left->asElementAccessExpression()->argumentExpression);
+          if (isTypeAssignableToKind(indexType, TypeFlags::NumberLike)) {
+            evolvedType = addEvolvingArrayElementType(evolvedType, node->asBinaryExpression()->right);
+          }
+        }
+        return newFlowType(evolvedType, flowType.incomplete);
+      }
+      return flowType;
+    }
+  }
+  return FlowType{};
+}
+
 Signature* Checker::getEffectsSignature(ast::Node* node) {
   SignatureLinks* links = signatureLinks_.get(node);
   Signature* signature = links->effectsSignature;
@@ -1989,6 +2614,118 @@ std::string Checker::getPropertyNameForKnownSymbolName(std::string_view symbolNa
   return std::string(ast::internalSymbolNamePrefix) + "@" + std::string(symbolName);
 }
 
+Type* Checker::getInitialType(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::VariableDeclaration:
+      return getInitialTypeOfVariableDeclaration(node);
+    case ast::Kind::BindingElement:
+      return getInitialTypeOfBindingElement(node);
+    default:
+      core::fatal("Unhandled case in getInitialType");
+  }
+}
+
+Type* Checker::getInitialTypeOfVariableDeclaration(ast::Node* node) {
+  if (node->initializer() != nullptr) {
+    return getTypeOfInitializer(node->initializer());
+  }
+  if (ast::isForInStatement(node->parent->parent)) {
+    return stringType_;
+  }
+  if (ast::isForOfStatement(node->parent->parent)) {
+    if (Type* t = checkRightHandSideOfForOf(node->parent->parent); t != nullptr) {
+      return t;
+    }
+  }
+  return errorType_;
+}
+
+Type* Checker::getTypeOfInitializer(ast::Node* node) {
+  // Return the cached type if one is available. If the type of the variable was inferred
+  // from its initializer, we'll already have cached the type. Otherwise we compute it now
+  // without caching such that transient types are reflected.
+  if (typeNodeLinks_.has(node)) {
+    if (Type* t = typeNodeLinks_.get(node)->resolvedType; t != nullptr) {
+      return t;
+    }
+  }
+  return getTypeOfExpression(node);
+}
+
+Type* Checker::getInitialTypeOfBindingElement(ast::Node* node) {
+  ast::Node* pattern = node->parent;
+  Type* parentType = getInitialType(pattern->parent);
+  Type* t = nullptr;
+  if (ast::isObjectBindingPattern(pattern)) {
+    t = getTypeOfDestructuredProperty(parentType, getBindingElementPropertyName(node));
+  } else if (!hasDotDotDotToken(node)) {
+    auto elements = pattern->elements();
+    t = getTypeOfDestructuredArrayElement(parentType,
+                                          static_cast<int32_t>(std::ranges::find(elements, node) - elements.begin()));
+  } else {
+    t = getTypeOfDestructuredSpreadExpression(parentType);
+  }
+  return getTypeWithDefault(t, node->initializer());
+}
+
+Type* Checker::getAssignedType(ast::Node* node) {
+  ast::Node* parent = node->parent;
+  switch (parent->kind) {
+    case ast::Kind::ForInStatement:
+      return stringType_;
+    case ast::Kind::ForOfStatement:
+      if (Type* t = checkRightHandSideOfForOf(parent); t != nullptr) {
+        return t;
+      }
+      break;
+    case ast::Kind::BinaryExpression:
+      return getAssignedTypeOfBinaryExpression(parent);
+    case ast::Kind::DeleteExpression:
+      return undefinedType_;
+    case ast::Kind::ArrayLiteralExpression:
+      return getAssignedTypeOfArrayLiteralElement(parent, node);
+    case ast::Kind::SpreadElement:
+      return getAssignedTypeOfSpreadExpression(parent);
+    case ast::Kind::PropertyAssignment:
+      return getAssignedTypeOfPropertyAssignment(parent);
+    case ast::Kind::ShorthandPropertyAssignment:
+      return getAssignedTypeOfShorthandPropertyAssignment(parent);
+    default:
+      break;
+  }
+  return errorType_;
+}
+
+Type* Checker::getAssignedTypeOfBinaryExpression(ast::Node* node) {
+  bool isDestructuringDefaultAssignment =
+      (ast::isArrayLiteralExpression(node->parent) && isDestructuringAssignmentTarget(node->parent)) ||
+      (ast::isPropertyAssignment(node->parent) && isDestructuringAssignmentTarget(node->parent->parent));
+  if (isDestructuringDefaultAssignment) {
+    return getTypeWithDefault(getAssignedType(node), node->asBinaryExpression()->right);
+  }
+  return getTypeOfExpression(node->asBinaryExpression()->right);
+}
+
+Type* Checker::getAssignedTypeOfArrayLiteralElement(ast::Node* node, ast::Node* element) {
+  auto elements = node->elements();
+  return getTypeOfDestructuredArrayElement(
+      getAssignedType(node), static_cast<int32_t>(std::ranges::find(elements, element) - elements.begin()));
+}
+
+Type* Checker::getTypeOfDestructuredArrayElement(Type* t, int32_t index) {
+  if (everyType(t, [this](Type* m) { return isTupleLikeType(m); })) {
+    if (Type* elementType = getTupleElementType(t, index); elementType != nullptr) {
+      return elementType;
+    }
+  }
+  if (Type* elementType =
+          checkIteratedTypeOrElementType(IterationUse::Destructuring, t, undefinedType_, nullptr /*errorNode*/);
+      elementType != nullptr) {
+    return includeUndefinedInIndexSignature(elementType);
+  }
+  return errorType_;
+}
+
 Type* Checker::includeUndefinedInIndexSignature(Type* t) {
   if (t == nullptr) {
     return nullptr;
@@ -2000,9 +2737,101 @@ Type* Checker::includeUndefinedInIndexSignature(Type* t) {
   return t;
 }
 
+Type* Checker::getAssignedTypeOfSpreadExpression(ast::Node* node) {
+  return getTypeOfDestructuredSpreadExpression(getAssignedType(node->parent));
+}
+
+Type* Checker::getTypeOfDestructuredSpreadExpression(Type* t) {
+  Type* elementType = checkIteratedTypeOrElementType(IterationUse::Destructuring, t, undefinedType_, nullptr);
+  if (elementType == nullptr) {
+    elementType = errorType_;
+  }
+  return createArrayType(elementType);
+}
+
+Type* Checker::getAssignedTypeOfPropertyAssignment(ast::Node* node) {
+  return getTypeOfDestructuredProperty(getAssignedType(node->parent), node->name());
+}
+
+Type* Checker::getTypeOfDestructuredProperty(Type* t, ast::Node* name) {
+  Type* nameType = getLiteralTypeFromPropertyName(name);
+  if (!isTypeUsableAsPropertyName(nameType)) {
+    return errorType_;
+  }
+  std::string text = getPropertyNameFromType(nameType);
+  if (Type* propType = getTypeOfPropertyOfType(t, text); propType != nullptr) {
+    return propType;
+  }
+  if (IndexInfo* indexInfo = getApplicableIndexInfoForName(t, text); indexInfo != nullptr) {
+    return includeUndefinedInIndexSignature(indexInfo->valueType);
+  }
+  return errorType_;
+}
+
+Type* Checker::getAssignedTypeOfShorthandPropertyAssignment(ast::Node* node) {
+  return getTypeWithDefault(getAssignedTypeOfPropertyAssignment(node),
+                            node->asShorthandPropertyAssignment()->objectAssignmentInitializer);
+}
+
 bool Checker::isDestructuringAssignmentTarget(ast::Node* parent) {
   return (ast::isBinaryExpression(parent->parent) && parent->parent->asBinaryExpression()->left == parent) ||
          (ast::isForOfStatement(parent->parent) && parent->parent->initializer() == parent);
+}
+
+Type* Checker::getTypeWithDefault(Type* t, ast::Node* defaultExpression) {
+  if (defaultExpression != nullptr) {
+    std::array<Type*, 2> parts = {getNonUndefinedType(t), getTypeOfExpression(defaultExpression)};
+    return getUnionType(parts);
+  }
+  return t;
+}
+
+// Remove those constituent types of declaredType to which no constituent type of assignedType is assignable.
+// For example, when a variable of type number | string | boolean is assigned a value of type number | boolean,
+// we remove type string.
+Type* Checker::getAssignmentReducedType(Type* declaredType, Type* assignedType) {
+  if (declaredType == assignedType) {
+    return declaredType;
+  }
+  if (core::hasFlag(assignedType->flags, TypeFlags::Never)) {
+    return assignedType;
+  }
+  uint64_t key = (uint64_t{declaredType->id} << 32) | assignedType->id;
+  if (auto it = assignmentReducedTypes_.find(key); it != assignmentReducedTypes_.end()) {
+    return it->second;
+  }
+  Type* result = getAssignmentReducedTypeWorker(declaredType, assignedType);
+  assignmentReducedTypes_[key] = result;
+  return result;
+}
+
+Type* Checker::getAssignmentReducedTypeWorker(Type* declaredType, Type* assignedType) {
+  Type* filteredType = filterType(declaredType, [&](Type* t) { return typeMaybeAssignableTo(assignedType, t); });
+  // Ensure that we narrow to fresh types if the assignment is a fresh boolean literal type.
+  Type* reducedType = filteredType;
+  if (core::hasFlag(assignedType->flags, TypeFlags::BooleanLiteral) && isFreshLiteralType(assignedType)) {
+    reducedType = mapType(filteredType, [this](Type* m) { return getFreshTypeOfLiteralType(m); });
+  }
+  // Our crude heuristic produces an invalid result in some cases: see GH#26130.
+  // For now, when that happens, we give up and don't narrow at all.  (This also
+  // means we'll never narrow for erroneous assignments where the assigned type
+  // is not assignable to the declared type.)
+  if (isTypeAssignableTo(assignedType, reducedType)) {
+    return reducedType;
+  }
+  return declaredType;
+}
+
+bool Checker::typeMaybeAssignableTo(Type* source, Type* target) {
+  if (!core::hasFlag(source->flags, TypeFlags::Union)) {
+    return isTypeAssignableTo(source, target);
+  }
+  // Quick exit when source union contains the target type
+  if (containsType(source->types(), target)) {
+    return true;
+  }
+  // Otherwise, check if any constituent type of the source union is assignable to the target type
+  return std::ranges::any_of(source->types(), [&](Type* t) { return isTypeAssignableTo(t, target); });
 }
 
 ast::Node* Checker::getTypePredicateArgument(TypePredicate* predicate, ast::Node* callExpression) {
