@@ -37,6 +37,7 @@
 #include "jsnum/string.hpp"
 #include "module/module.hpp"
 #include "printer/emitresolver.hpp"
+#include "pseudochecker/checker.hpp"
 #include "scanner/scanner.hpp"
 #include "tsoptions/tsoptions.hpp"
 
@@ -2502,7 +2503,10 @@ class Checker {
   enum class CopiedName : uint8_t { Reused, Fallback, Unknown };
   CopiedName copyEntityName(ast::Node* typeNode, ast::Node* enclosingDeclaration, std::vector<ast::Node*>& aliases);
   bool typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
+  pseudochecker::PseudoChecker& pseudoChecker();
+  bool pseudoTypeSyntaxSerializesSilently(pseudochecker::PseudoType* t, ast::Node* enclosingDeclaration);
   bool expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
+  bool declarationSyntaxSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration);
   bool functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration, Signature* signature = nullptr);
   bool returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration);
   bool typeSyntaxNamesAnything(ast::Node* declaration);
@@ -3054,6 +3058,8 @@ class Checker {
   ankerl::unordered_dense::map<std::string, Type*> globalTypeCache_;
   ankerl::unordered_dense::map<std::string, ast::Symbol*> globalTypeAliasCache_;
   ankerl::unordered_dense::map<ast::Node*, Type*> contextFreeTypes_;
+  // The declaration builder's pseudochecker, made on first use.
+  std::unique_ptr<pseudochecker::PseudoChecker> pseudoChecker_;
   // hasComputedElementAccessAssignment, per object literal.
   ankerl::unordered_dense::map<ast::Node*, bool> computedElementAccessAssignments_;
   ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;

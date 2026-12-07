@@ -107,32 +107,6 @@ bool isPrivateMethodTypeParameter(checker::EmitResolver& resolver, ast::Node* no
          resolver.getEffectiveDeclarationFlags(node->parent, ast::ModifierFlags::Private) != ast::ModifierFlags::None;
 }
 
-// Go ast.IsPrimitiveLiteralValue.
-bool isPrimitiveLiteralValue(ast::Node* node, bool includeBigInt) {
-  switch (node->kind) {
-    case ast::Kind::TrueKeyword:
-    case ast::Kind::FalseKeyword:
-    case ast::Kind::NumericLiteral:
-    case ast::Kind::StringLiteral:
-    case ast::Kind::NoSubstitutionTemplateLiteral:
-      return true;
-    case ast::Kind::BigIntLiteral:
-      return includeBigInt;
-    case ast::Kind::PrefixUnaryExpression: {
-      auto* unary = node->asPrefixUnaryExpression();
-      if (unary->operator_ == ast::Kind::MinusToken) {
-        return ast::isNumericLiteral(unary->operand) || (includeBigInt && ast::isBigIntLiteral(unary->operand));
-      }
-      if (unary->operator_ == ast::Kind::PlusToken) {
-        return ast::isNumericLiteral(unary->operand);
-      }
-      return false;
-    }
-    default:
-      return false;
-  }
-}
-
 }  // namespace
 
 std::vector<ast::DiagnosticPtr> getDeclarationDiagnostics(checker::EmitResolver& resolver,
@@ -986,7 +960,7 @@ bool DeclarationTransformer::transformExportAssignment(ast::Node* input, ast::No
     return true;
   }
   bool hasInitializer = false;
-  if (isPrimitiveLiteralValue(unwrapParenthesizedExpression(expression), true)) {
+  if (ast::isPrimitiveLiteralValue(unwrapParenthesizedExpression(expression), true)) {
     // Go CreateLiteralConstValue writes the literal.
     hasInitializer = true;
   }
@@ -1388,7 +1362,7 @@ void DeclarationTransformer::ensureParameter(ast::Node* p) {
 void DeclarationTransformer::ensureNoInitializer(ast::Node* node) {
   if (shouldPrintWithInitializer(node)) {
     ast::Node* unwrappedInitializer = unwrapParenthesizedExpression(node->initializer());
-    if (!isPrimitiveLiteralValue(unwrappedInitializer, true)) {
+    if (!ast::isPrimitiveLiteralValue(unwrappedInitializer, true)) {
       printer::SymbolAccessibilityResult accessible;
       accessible.aliasesToMakeVisible = resolver_->createLiteralConstValue(node);
       handleSymbolAccessibilityError(accessible);
