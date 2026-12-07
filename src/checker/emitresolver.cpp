@@ -186,6 +186,19 @@ bool EmitResolver::requiresAddingImplicitUndefined(ast::Node* node, ast::Symbol*
 
 void EmitResolver::recordNotPorted(std::string_view fn) { checker_->recordNotPorted(fn); }
 
+ast::Node* EmitResolver::getReferencedMemberValueDeclaration(ast::Node* node) {
+  // member references are `this.something` or `this[something]`, so should always simply have a resolved symbol
+  ast::Symbol* s = checker_->getResolvedSymbolOrNil(node);
+  if (s == nullptr && ast::nodeSymbol(node) != nullptr) {
+    // might be a declaration instead of a ref, get the merged declaration symbol
+    s = checker_->getMergedSymbol(ast::nodeSymbol(node));
+  }
+  if (s == nullptr) {
+    return nullptr;
+  }
+  return checker_->getExportSymbolOfValueSymbolIfExported(s)->valueDeclaration();
+}
+
 std::vector<ast::Node*> EmitResolver::createTypeOfDeclaration(ast::Node* declaration, ast::Node* enclosingDeclaration) {
   checker_->serializationAliasesToMakeVisible_.clear();
   if (!checker_->typeOfDeclarationSerializesSilently(declaration, enclosingDeclaration)) {
@@ -201,6 +214,39 @@ std::vector<ast::Node*> EmitResolver::createReturnTypeOfSignatureDeclaration(ast
     recordNotPorted("createReturnTypeOfSignatureDeclaration");
   }
   return std::move(checker_->serializationAliasesToMakeVisible_);
+}
+
+// IsThisPropertyAssignmentDeclarationRedundant reports whether a JS `this.<name> = ...` expando assignment should be
+// omitted from declaration emit because the member it would synthesize is already provided by an `extends` base type.
+bool EmitResolver::isThisPropertyAssignmentDeclarationRedundant(ast::Node* node) {
+  if (node == nullptr) {
+    return false;
+  }
+  ast::Symbol* s = checker_->getSymbolOfDeclaration(node);
+  if (s == nullptr || s->parent() == nullptr) {
+    return false;
+  }
+  Type* parentType = checker_->getDeclaredTypeOfSymbol(s->parent());
+  if (parentType == nullptr) {
+    return false;
+  }
+  for (Type* base : checker_->getBaseTypes(parentType)) {
+    ast::Symbol* baseProp = checker_->getPropertyOfType(base, s->name());
+    if (baseProp == nullptr) {
+      continue;
+    }
+    if (core::hasFlag(baseProp->flags(),
+                      ast::SymbolFlags::Accessor | ast::SymbolFlags::Method | ast::SymbolFlags::Function)) {
+      return true;
+    }
+    if (checker_->isReadonlySymbol(baseProp) == checker_->isReadonlySymbol(s) &&
+        core::hasFlag(s->flags(), ast::SymbolFlags::Optional) ==
+            core::hasFlag(baseProp->flags(), ast::SymbolFlags::Optional) &&
+        checker_->isTypeIdenticalTo(checker_->getTypeOfSymbol(s), checker_->getTypeOfSymbol(baseProp))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // The checks behind createTypeOfDeclaration and createReturnTypeOfSignatureDeclaration. Go serializes the type with
@@ -859,6 +905,11 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
       break;
     case ast::Kind::ExportAssignment:
       initializer = declaration->expression();
+      break;
+    case ast::Kind::PropertyAccessExpression:
+    case ast::Kind::ElementAccessExpression:
+    case ast::Kind::BinaryExpression:
+      // Go pseudochecker typeFromExpandoProperty: only a declared type is copied.
       break;
     default:
       return false;

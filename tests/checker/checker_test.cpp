@@ -2965,5 +2965,31 @@ TEST(Checker, DeclarationEmitReusesAnnotationsOfParametersNeedingUndefined) {
                                                   }));
 }
 
+TEST(Checker, DeclaresThisPropertiesOfJavaScriptClasses) {
+  TestConfiguration cfg = {{"strict", "true"},  {"target", "es2022"},    {"allowJs", "true"},
+                           {"checkJs", "true"}, {"declaration", "true"}, {"outDir", "/out"}};
+  auto result = compileFiles({{"/.src/c.js",
+                               "class Base { constructor() { this.b = 1; } }\n"
+                               "export class C extends Base {\n"
+                               "    constructor() {\n"
+                               "        super();\n"
+                               "        this.x = 1;\n"
+                               "        this.b = 2;\n"
+                               "        this[\"y\"] = \"s\";\n"
+                               "        /** @type {string | undefined} */\n"
+                               "        this.z = undefined;\n"
+                               "    }\n"
+                               "    static {\n"
+                               "        this.s = true;\n"
+                               "    }\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

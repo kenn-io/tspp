@@ -33,7 +33,9 @@ class EmitResolver {
   // declaration emit uses: tspp builds no type nodes, so these only establish that serializing the type would report
   // nothing, and record the call unported when they cannot.
   // They return the aliasing statements the tracker paints late.
+  ast::Node* getReferencedMemberValueDeclaration(ast::Node* node);
   std::vector<ast::Node*> createTypeOfDeclaration(ast::Node* declaration, ast::Node* enclosingDeclaration);
+  bool isThisPropertyAssignmentDeclarationRedundant(ast::Node* node);
   std::vector<ast::Node*> createReturnTypeOfSignatureDeclaration(ast::Node* signatureDeclaration,
                                                                  ast::Node* enclosingDeclaration);
   void recordNotPorted(std::string_view fn);

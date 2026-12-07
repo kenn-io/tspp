@@ -68,7 +68,16 @@ class DeclarationTransformer {
   bool transformTopLevelDeclaration(ast::Node* input);
   bool transformModuleDeclaration(ast::Node* input);
   void buildClassMembers(ast::Node* classNode);
-  bool hasThisPropertyAssignments(ast::Node* classNode);
+  struct ThisPropertyAssignmentKey {
+    std::string name;
+    ast::Node* node = nullptr;
+    bool isStatic = false;
+    bool isPrivate = false;
+    bool operator==(const ThisPropertyAssignmentKey&) const = default;
+  };
+  static ThisPropertyAssignmentKey getThisPropertyAssignmentKey(ast::Node* name, ast::Node* node, bool isStatic);
+  bool visitThisPropertyAssignments(ast::Node* node);
+  void collectThisPropertyAssignments(ast::Node* classNode);
   bool transformClassDeclaration(ast::Node* input);
   void walkBindingPattern(ast::Node* pattern, ast::Node* param);
   bool transformVariableStatement(ast::Node* input);
@@ -96,6 +105,7 @@ class DeclarationTransformer {
   // Go lateStatementReplacementMap: whether each late-painted statement was kept (Go stores the replacement, which is
   // nil when the statement was dropped).
   ankerl::unordered_dense::map<ast::Node*, bool> lateStatementReplacementMap_;
+  std::vector<ThisPropertyAssignmentKey> seenProperties_;
 };
 
 }  // namespace tspp::declarations

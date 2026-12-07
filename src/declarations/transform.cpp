@@ -883,23 +883,99 @@ void DeclarationTransformer::buildClassMembers(ast::Node* classNode) {
   visitNodes(classNode->members());
 }
 
-// Whether a JavaScript class declares members by assigning to `this` in its own bodies, which Go's
-// collectThisPropertyAssignments turns into property declarations.
-bool DeclarationTransformer::hasThisPropertyAssignments(ast::Node* classNode) {
-  bool found = false;
-  std::function<bool(ast::Node*)> visit = [&](ast::Node* node) -> bool {
-    if (ast::isBinaryExpression(node) &&
-        ast::getAssignmentDeclarationKind(node) == ast::JSDeclarationKind::ThisProperty &&
-        ast::getThisContainer(node, false, false)->parent == classNode) {
-      found = true;
-      return true;
-    }
-    return node->forEachChild(visit);
-  };
-  for (ast::Node* member : classNode->members()) {
-    member->forEachChild(visit);
+namespace {
+
+// Go isClassExtendingNull.
+bool isClassExtendingNull(ast::Node* node) {
+  ast::Node* extendsClause = ast::getHeritageClause(node, ast::Kind::ExtendsKeyword);
+  if (extendsClause == nullptr) {
+    return false;
   }
-  return found;
+  ast::NodeList* types = extendsClause->asHeritageClause()->types;
+  if (types == nullptr || types->nodes.size() != 1) {
+    return false;
+  }
+  ast::Node* expr = types->nodes[0]->expression();
+  return expr != nullptr && expr->kind == ast::Kind::NullKeyword;
+}
+
+// Go transformers.IsSimpleInlineableExpression.
+bool isSimpleInlineableExpression(ast::Node* expression) {
+  return !ast::isIdentifier(expression) && (ast::isStringLiteralLike(expression) || ast::isNumericLiteral(expression) ||
+                                            ast::isKeyword(expression->kind));
+}
+
+}  // namespace
+
+// Go getThisPropertyAssignmentKey: a member is named by its text when it has one, and by its node otherwise.
+DeclarationTransformer::ThisPropertyAssignmentKey DeclarationTransformer::getThisPropertyAssignmentKey(ast::Node* name,
+                                                                                                       ast::Node* node,
+                                                                                                       bool isStatic) {
+  bool isPrivate = name != nullptr && ast::isPrivateIdentifier(name);
+  if (name != nullptr && !ast::isDynamicName(name)) {
+    if (std::string nameText; ast::tryGetTextOfPropertyName(name, nameText)) {
+      return {std::move(nameText), nullptr, isStatic, isPrivate};
+    }
+  }
+  return {{}, node, isStatic, isPrivate};
+}
+
+// Go visitThisPropertyAssignments: an assignment to `this` in the class's own bodies declares a property, whose
+// type is serialized.
+bool DeclarationTransformer::visitThisPropertyAssignments(ast::Node* node) {
+  ast::Node* thisContainer = ast::getThisContainer(node, false, false);
+  ast::Node* thisTarget = thisContainer->parent;
+  if (thisTarget == nullptr) {
+    return false;  // thisContainer was source file, can't have expando-this
+  }
+  bool isStatic = ast::hasStaticModifier(thisContainer) || ast::isClassStaticBlockDeclaration(thisContainer);
+  if (thisTarget != enclosingDeclaration_) {
+    return false;  // stop searching within new `this` contexts
+  }
+  [&] {
+    if (ast::getAssignmentDeclarationKind(node) != ast::JSDeclarationKind::ThisProperty) {
+      return;
+    }
+    ast::Node* name = ast::getNameOfDeclaration(node);
+    ast::Node* base = resolver_->getReferencedMemberValueDeclaration(node);
+    ThisPropertyAssignmentKey key = getThisPropertyAssignmentKey(name, node, isStatic);
+    if (base == nullptr || std::ranges::find(seenProperties_, key) != seenProperties_.end()) {
+      return;
+    }
+    seenProperties_.push_back(key);
+    // A property the base type provides is skipped; see checkKindsOfPropertyMemberOverrides.
+    if (ast::NodeList* heritage = thisTarget->classLikeData()->heritageClauses;
+        heritage != nullptr && !heritage->nodes.empty() && !isClassExtendingNull(thisTarget)) {
+      if (resolver_->isThisPropertyAssignmentDeclarationRedundant(node)) {
+        return;
+      }
+    }
+    if (ast::hasDynamicName(node)) {
+      if (!isSimpleInlineableExpression(name)) {
+        return;  // Member either becomes an index signature or is a reassignment
+      }
+      checkName(node);
+    }
+    if (ast::getTextOfPropertyName(name) == "constructor") {
+      return;  // `constructor` is a builtin class member, not allowed to redeclare it
+    }
+    ensureType(node, false);
+  }();
+  return node->forEachChild([this](ast::Node* child) { return visitThisPropertyAssignments(child); });
+}
+
+// Go collectThisPropertyAssignments.
+void DeclarationTransformer::collectThisPropertyAssignments(ast::Node* classNode) {
+  seenProperties_.clear();
+  for (ast::Node* member : classNode->members()) {
+    if (member->name() != nullptr) {
+      seenProperties_.push_back(getThisPropertyAssignmentKey(member->name(), member, ast::isStatic(member)));
+    }
+  }
+  for (ast::Node* member : classNode->members()) {
+    member->forEachChild([this](ast::Node* child) { return visitThisPropertyAssignments(child); });
+  }
+  seenProperties_.clear();
 }
 
 bool DeclarationTransformer::transformClassDeclaration(ast::Node* input) {
@@ -908,8 +984,8 @@ bool DeclarationTransformer::transformClassDeclaration(ast::Node* input) {
   errorNameNode_ = input->name();
   fallbackStack_.push_back(input);
   ensureTypeParams(input, input->typeParameterList());
-  if (ast::isInJSFile(input) && hasThisPropertyAssignments(input)) {
-    resolver_->recordNotPorted("declarations:collectThisPropertyAssignments");
+  if (ast::isInJSFile(input)) {
+    collectThisPropertyAssignments(input);
   }
   buildClassMembers(input);
   ast::Node* extendsClause = ast::getClassExtendsHeritageElement(input);

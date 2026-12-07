@@ -164,7 +164,21 @@ compiler/argumentsObjectIterator03_ES5.ts target=es2015
 compiler/argumentsObjectIterator03_ES6.ts
 compiler/argumentsPropertyNameInJsMode1.ts
 compiler/argumentsPropertyNameInJsMode2.ts
+compiler/argumentsReferenceInConstructor1_Js.ts
+compiler/argumentsReferenceInConstructor2_Js.ts
+compiler/argumentsReferenceInConstructor3_Js.ts
+compiler/argumentsReferenceInConstructor4_Js.ts
+compiler/argumentsReferenceInConstructor5_Js.ts
+compiler/argumentsReferenceInConstructor6_Js.ts
+compiler/argumentsReferenceInConstructor7_Js.ts
 compiler/argumentsReferenceInFunction1_Js.ts
+compiler/argumentsReferenceInMethod1_Js.ts
+compiler/argumentsReferenceInMethod2_Js.ts
+compiler/argumentsReferenceInMethod3_Js.ts
+compiler/argumentsReferenceInMethod4_Js.ts
+compiler/argumentsReferenceInMethod5_Js.ts
+compiler/argumentsReferenceInMethod6_Js.ts
+compiler/argumentsReferenceInMethod7_Js.ts
 compiler/argumentsReferenceInObjectLiteral_Js.ts alwaysstrict=true
 compiler/argumentsSpreadRestIterables.tsx target=esnext
 compiler/argumentsUsedInClassFieldInitializerOrStaticInitializationBlock.ts
@@ -1228,6 +1242,7 @@ compiler/constructorOverloads8.ts
 compiler/constructorOverloads9.ts
 compiler/constructorParametersInVariableDeclarations.ts
 compiler/constructorParametersThatShadowExternalNamesInVariableDeclarations.ts
+compiler/constructorPropertyJs.ts
 compiler/constructorReturningAPrimitive.ts
 compiler/constructorReturnsInvalidType.ts
 compiler/constructorStaticParamName.ts
@@ -3844,8 +3859,12 @@ compiler/javascriptDefinePropertyPrototypeNonConstructor.ts
 compiler/javascriptImportDefaultBadExport.ts
 compiler/jqueryInference.ts
 compiler/jsCheckObjectDefineThisNoCrash.ts
+compiler/jsDeclarationEmitDoesNotRenameImport.ts
 compiler/jsDeclarationEmitExportedClassWithExtends.ts
 compiler/jsDeclarationEmitPrivateStaticMethod.ts
+compiler/jsDeclarationEmitThisAssignment.ts
+compiler/jsDeclarationEmitThisAssignmentWithBaseProperty.ts
+compiler/jsDeclarationEmitThisPropertyJSDocModifiers.ts
 compiler/jsDeclarationsInheritedTypes.ts
 compiler/jsDeclarationsWithDefaultAsNamespaceLikeMerge.ts
 compiler/jsDocAugmentsEmptyExtends.ts
@@ -3942,6 +3961,8 @@ compiler/jsFileFunctionOverloads2.ts
 compiler/jsFileFunctionParametersAsOptional.ts
 compiler/jsFileFunctionParametersAsOptional2.ts
 compiler/jsFileImportPreservedWhenUsed.ts
+compiler/jsFileMethodOverloads.ts
+compiler/jsFileMethodOverloads2.ts
 compiler/jsFileMethodOverloads3.ts
 compiler/jsFileMethodOverloads4.ts
 compiler/jsFileMethodOverloads5.ts
@@ -4149,6 +4170,7 @@ compiler/lambdaPropSelf.ts
 compiler/largeControlFlowGraph.ts
 compiler/largeDiscriminantUnionArrayPredicate.ts
 compiler/lastPropertyInLiteralWins.ts
+compiler/lateBoundAssignmentCandidateJS3.ts
 compiler/lateBoundDestructuringImplicitAnyError.ts
 compiler/lateBoundMemberLayoutReentrancy.ts
 compiler/lazyInheritedMemberLookup.ts
@@ -8297,6 +8319,7 @@ conformance/controlFlowInstanceofExtendsFunction.ts
 conformance/controlFlowIteration.ts
 conformance/controlFlowIterationErrors.ts
 conformance/controlFlowIterationErrorsAsync.ts
+conformance/controlFlowJSClassProperty.ts
 conformance/controlFlowNoIntermediateErrors.ts
 conformance/controlFlowNullishCoalesce.ts
 conformance/controlFlowOptionalChain.ts
@@ -9355,6 +9378,7 @@ conformance/genericRestParameters1.ts
 conformance/genericRestParameters2.ts
 conformance/genericRestParameters3.ts
 conformance/genericSetterInClassType.ts
+conformance/genericSetterInClassTypeJsDoc.ts
 conformance/genericTypeAliases.ts
 conformance/genericTypeReferenceWithoutTypeArgument.d.ts
 conformance/genericTypeReferenceWithoutTypeArgument.ts
@@ -9802,6 +9826,7 @@ conformance/jsDeclarationsEnumTag.ts target=es2015
 conformance/jsDeclarationsEnums.ts target=es2015
 conformance/jsDeclarationsExportFormsErr.ts target=es2015
 conformance/jsDeclarationsExportSpecifierNonlocal.ts target=es2015
+conformance/jsDeclarationsFunctionJSDoc.ts target=es2015
 conformance/jsDeclarationsFunctionLikeClasses.ts target=es2015
 conformance/jsDeclarationsGetterSetter.ts
 conformance/jsDeclarationsImportNamespacedType.ts
@@ -9825,6 +9850,7 @@ conformance/jsDeclarationsTypedefFunction.ts
 conformance/jsDeclarationsUniqueSymbolUsage.ts
 conformance/jsOverrideMap.ts
 conformance/jsdocAccessibilityTags.ts
+conformance/jsdocAccessibilityTagsDeclarations.ts
 conformance/jsdocAugmentsMissingType.ts
 conformance/jsdocAugments_errorInExtendsExpression.ts
 conformance/jsdocAugments_nameMismatch.ts
@@ -9841,7 +9867,9 @@ conformance/jsdocDisallowedInTypescript.ts
 conformance/jsdocImplementsTag.ts
 conformance/jsdocImplements_interface.ts
 conformance/jsdocImplements_interface_multiple.ts
+conformance/jsdocImplements_missingType.ts
 conformance/jsdocImplements_namespacedInterface.ts
+conformance/jsdocImplements_properties.ts
 conformance/jsdocImplements_signatures.ts
 conformance/jsdocImportType.ts
 conformance/jsdocImportType2.ts
@@ -9884,6 +9912,7 @@ conformance/jsdocPrivateName1.ts
 conformance/jsdocPrivateName2.ts
 conformance/jsdocPrototypePropertyAccessWithType.ts
 conformance/jsdocReadonly.ts
+conformance/jsdocReadonlyDeclarations.ts
 conformance/jsdocReturnTag1.ts
 conformance/jsdocSignatureOnReturnedFunction.ts
 conformance/jsdocTemplateClass.ts
@@ -9974,6 +10003,8 @@ conformance/lateBoundAssignmentDeclarationSupport4.ts
 conformance/lateBoundAssignmentDeclarationSupport5.ts
 conformance/lateBoundAssignmentDeclarationSupport6.ts
 conformance/lateBoundAssignmentDeclarationSupport7.ts
+conformance/lateBoundClassMemberAssignmentJS.ts
+conformance/lateBoundClassMemberAssignmentJS2.ts
 conformance/lateBoundClassMemberAssignmentJS3.ts
 conformance/leaveOptionalParameterAsWritten.ts
 conformance/legacyDecorators-contextualTypes.ts
@@ -10730,6 +10761,7 @@ conformance/overloadResolution.ts
 conformance/overloadResolutionClassConstructors.ts
 conformance/overloadResolutionConstructors.ts
 conformance/overloadTag1.ts
+conformance/overloadTag2.ts
 conformance/overloadTag3.ts
 conformance/override10.ts
 conformance/override11.ts
@@ -12412,6 +12444,7 @@ conformance/thisInInvalidContextsExternalModule.ts target=es2015
 conformance/thisInObjectLiterals.ts
 conformance/thisMethodCall.ts
 conformance/thisPropertyAssignment.ts
+conformance/thisPropertyAssignmentCircular.ts
 conformance/thisPropertyAssignmentComputed.ts
 conformance/thisPropertyOverridesAccessors.ts
 conformance/thisPrototypeMethodCompoundAssignment.ts
