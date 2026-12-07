@@ -198,8 +198,8 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
 
   // A file containing an unported construct records it so the conformance runner never treats it as passing.
   TestConfiguration jsCfg = {{"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
-  auto unported = compileFiles({{"/.src/v.js", "exports.x = 1;\nexports.x;\n"}}, {}, &jsCfg,
-                               nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  auto unported = compileFiles({{"/.src/v.js", "exports.x = 1;\nexports.x;\n"}}, {}, &jsCfg, nullptr,
+                               tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
   EXPECT_FALSE(unported->unported.empty());
 }
