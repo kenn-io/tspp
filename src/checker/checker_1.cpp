@@ -3987,7 +3987,22 @@ bool Checker::typeHasProtectedAccessibleBase(ast::Symbol* target, Type* t) {
   }
   Type* firstBase = baseTypes[0];
   if (core::hasFlag(firstBase->flags, TypeFlags::Intersection)) {
-    recordNotPorted("typeHasProtectedAccessibleBase:intersection");
+    std::span<Type* const> types = firstBase->types();
+    auto [mixinFlags, mixinCount] = findMixins(types);
+    (void)mixinCount;
+    for (size_t i = 0; i < types.size(); ++i) {
+      Type* intersectionMember = types[i];
+      // We want to ignore mixin ctors
+      if (!mixinFlags[i] &&
+          core::hasFlag(intersectionMember->objectFlags, ObjectFlags::Class | ObjectFlags::Interface)) {
+        if (intersectionMember->symbol == target) {
+          return true;
+        }
+        if (typeHasProtectedAccessibleBase(target, intersectionMember)) {
+          return true;
+        }
+      }
+    }
     return false;
   }
   if (firstBase->symbol == target) {
