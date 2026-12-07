@@ -8,11 +8,11 @@
 #               failing on any sanitizer report
 #   --no-cache  with --full, run every oracle even when its inputs match an earlier passing run
 #
-# The --full stages run at the same time, each logging to build/gate/<stage>.log. The scan, parse, bind, JSDoc,
-# config, program and real-world stages depend only on the front end (everything under src/ except the checker, the
-# pseudochecker and declaration emit) and on the oracle tools. When those inputs hash the same as in an earlier passing
-# run of the same stage, recorded in the repository's common git directory and so shared by its worktrees, the stage is
-# skipped. The conformance ratchet always runs.
+# The --full stages run concurrently, one per 16 CPUs, each logging to build/gate/<stage>.log. The scan, parse, bind
+# and JSDoc stages read only the reference corpus and depend only on the front end (everything under src/ except the
+# checker, the pseudochecker and declaration emit) and the oracle tools. When those inputs hash the same as in an
+# earlier passing run of the stage, recorded in the repository's common git directory and so shared by its worktrees,
+# the stage is skipped. The other stages always run. Interrupting the gate stops everything it started.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -33,6 +33,19 @@ if [[ -d ts-ref && -x scripts/ts-ref.sh ]]; then
   scripts/ts-ref.sh verify
 fi
 
+# Each background job gets its own process group (job control), so an interrupt can stop it and everything it started
+# without touching whatever ran the gate.
+set -m
+jobs_started=()
+stop_jobs() {
+  trap - INT TERM
+  for pid in "${jobs_started[@]}"; do
+    kill -TERM -- "-$pid" 2>/dev/null || true
+  done
+  exit 130
+}
+trap stop_jobs INT TERM
+
 # Both presets build and test at once; each log is printed when its preset fails.
 mkdir -p build/gate
 preset_pids=()
@@ -43,6 +56,7 @@ for preset in dev gcc; do
     ctest --test-dir "build/$preset" --output-on-failure -j "$(nproc)"
   ) >"build/gate/preset-$preset.log" 2>&1 &
   preset_pids+=($!)
+  jobs_started+=($!)
 done
 status=0
 for i in 0 1; do
@@ -69,7 +83,7 @@ fi
 
 cache_dir=$(git rev-parse --path-format=absolute --git-common-dir)/tspp-gate-cache
 mkdir -p "$cache_dir"
-# Every file the config, program and real-world stages can read under bench/.work, node_modules included.
+# The files the real-world stages parse.
 trees=""
 if [[ -d bench/.work ]]; then
   trees=$root/build/gate/trees
@@ -78,19 +92,15 @@ if [[ -d bench/.work ]]; then
 fi
 
 # The front end's inputs: tracked and untracked source outside the checker, the oracle tools, the build
-# configuration and the ts-ref pin; files added to the reference corpus (scripts/ts-ref.sh verify rejects changes to
-# tracked ones); and every file, directory and symlink under bench/.work, whatever its extension (an extended tsconfig
-# may have any, and an empty @types directory changes automatic type inclusion), by type, path, size, modification
-# time and link target. A symlink under bench/.work that leads outside it would make inputs the key cannot see, so it
-# turns the cache off.
+# configuration and the ts-ref pin, and files added to the reference corpus (scripts/ts-ref.sh verify rejects changes
+# to tracked ones). Only the stages that read nothing else (scan, parse, bind, JSDoc) are keyed on them: the config,
+# program and real-world stages also read bench/.work, whose inputs (extended configs anywhere, installed packages)
+# no key covers fully, so they always run.
 frontend=$( (
   git ls-files -co --exclude-standard -- src tools/oracle tools/dump cmake CMakeLists.txt CMakePresets.json scripts |
     grep -v -E '^src/(checker|pseudochecker|declarations)/' | sort | xargs -d '\n' sha256sum
   if [[ -d ts-ref ]]; then
     git -C ts-ref ls-files -o --exclude-standard -- tsc/testdata | sort | (cd ts-ref && xargs -r -d '\n' sha256sum)
-  fi
-  if [[ -n $trees ]]; then
-    find bench/.work/ -printf '%y %p %s %T@ %l\n' | sort
   fi
 ) | sha256sum | cut -c1-32)
 
@@ -114,15 +124,15 @@ run_stage() {
   esac
 }
 # Each stage's cache key; an empty key always runs.
-declare -A stage_key=([scan]=$frontend [parse]=$frontend [bind]=$frontend [jsdoc]=$frontend [config]=$frontend
-  [program]=$frontend [conformance]="")
+declare -A stage_key=([scan]=$frontend [parse]=$frontend [bind]=$frontend [jsdoc]=$frontend [config]=""
+  [program]="" [conformance]="")
 if ((asan)); then
   stage_key[asan]=""
 fi
 if [[ -n $trees ]]; then
-  stage_key[trees-parse]=$frontend
-  stage_key[trees-bind]=$frontend
-  stage_key[trees-jsdoc]=$frontend
+  stage_key[trees-parse]=""
+  stage_key[trees-bind]=""
+  stage_key[trees-jsdoc]=""
 fi
 
 # The stages share oracle binaries; building them first keeps concurrent stages from building the same one.
@@ -130,19 +140,39 @@ for oracle in scan parse config program; do
   scripts/ts-ref.sh go-build "$oracle"
 done
 
-if [[ -n $trees ]] && [[ -n $(find bench/.work/ -type l -print0 | xargs -0 -r realpath -m |
-  grep -v "^$(realpath bench/.work)/" || true) ]]; then
-  echo "check: a symlink under bench/.work leads outside it, so no stage is skipped"
-  cache=0
-fi
-
-declare -A stage_pid stage_start
-for name in "${!stage_key[@]}"; do
+# Each stage runs its own work in parallel across the CPUs this script may use (nproc honors CPU affinity), so only
+# a few stages run at once: one per 16 CPUs. The longest stages start first.
+max_stages=$(($(nproc) / 16))
+max_stages=$((max_stages > 0 ? max_stages : 1))
+order=(program trees-bind trees-parse trees-jsdoc asan conformance scan jsdoc parse bind config)
+declare -A stage_pid=() stage_start=()
+failed=()
+finish_stage() {
+  local name=$1
+  if wait "${stage_pid[$name]}"; then
+    echo "check: $name passed ($(($(cat "build/gate/$name.end") - stage_start[$name]))s): $(tail -1 "build/gate/$name.log" | sed "s/^[a-z-]*: //")"
+    [[ -n ${stage_key[$name]} ]] && touch "$cache_dir/$name-${stage_key[$name]}"
+  else
+    failed+=("$name")
+  fi
+  unset "stage_pid[$name]"
+}
+for name in "${order[@]}"; do
+  [[ -v stage_key[$name] ]] || continue
   key=${stage_key[$name]}
   if ((cache)) && [[ -n $key && -e $cache_dir/$name-$key ]]; then
     echo "check: $name unchanged since a passing run, skipped"
     continue
   fi
+  # Wait for a running stage to finish before starting another past the limit.
+  while ((${#stage_pid[@]} >= max_stages)); do
+    wait -n "${stage_pid[@]}" || true
+    for running in "${!stage_pid[@]}"; do
+      if ! kill -0 "${stage_pid[$running]}" 2>/dev/null; then
+        finish_stage "$running"
+      fi
+    done
+  done
   stage_start[$name]=$SECONDS
   (
     rc=0
@@ -151,16 +181,10 @@ for name in "${!stage_key[@]}"; do
     exit "$rc"
   ) >"build/gate/$name.log" 2>&1 &
   stage_pid[$name]=$!
+  jobs_started+=($!)
 done
-
-failed=()
 for name in "${!stage_pid[@]}"; do
-  if wait "${stage_pid[$name]}"; then
-    echo "check: $name passed ($(($(cat "build/gate/$name.end") - stage_start[$name]))s): $(tail -1 "build/gate/$name.log" | sed "s/^[a-z-]*: //")"
-    [[ -n ${stage_key[$name]} ]] && touch "$cache_dir/$name-${stage_key[$name]}"
-  else
-    failed+=("$name")
-  fi
+  finish_stage "$name"
 done
 for name in "${failed[@]}"; do
   echo "check: $name failed (build/gate/$name.log):" >&2

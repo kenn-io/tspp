@@ -15,8 +15,9 @@ scripts/check.sh --full --asan # also the conformance tests under the gcc preset
 ```
 
 There is no CI. Run `scripts/check.sh --full --asan` on your machine before asking for a merge and say what you ran.
-The `--full` stages run at the same time and log to `build/gate/`. Stages that depend only on the front end are
-skipped when their inputs match an earlier passing run in any worktree of the checkout; `--no-cache` runs them all.
+The `--full` stages run concurrently, one per 16 CPUs, and log to `build/gate/`. The corpus scan, parse, bind and JSDoc
+oracles are skipped when the front end and the corpus match an earlier passing run in any worktree of the checkout;
+`--no-cache` runs them all.
 
 ## Porting rules
 
