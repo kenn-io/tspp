@@ -223,17 +223,17 @@ bool isThislessVariableLikeDeclaration(ast::Node* node) {
   return node->initializer() == nullptr;
 }
 
+// A type parameter is thisless if its constraint is thisless, or if it has no constraint.
+bool isThislessTypeParameter(ast::Node* node) {
+  ast::Node* constraint = node->asTypeParameterDeclaration()->constraint;
+  return constraint == nullptr || isThislessType(constraint);
+}
+
 bool isThislessFunctionLikeDeclaration(ast::Node* node) {
-  ast::Node* typeNode = node->type();
-  if (typeNode == nullptr || !isThislessType(typeNode)) {
-    return false;
-  }
-  for (ast::Node* param : node->parameters()) {
-    if (!isThislessVariableLikeDeclaration(param)) {
-      return false;
-    }
-  }
-  return true;
+  ast::Node* returnType = node->type();
+  return (ast::isConstructorDeclaration(node) || (returnType != nullptr && isThislessType(returnType))) &&
+         std::ranges::all_of(node->parameters(), isThislessVariableLikeDeclaration) &&
+         std::ranges::all_of(node->typeParameters(), isThislessTypeParameter);
 }
 
 bool isThislessSymbol(ast::Symbol* symbol) {
@@ -2866,6 +2866,14 @@ Type* Checker::removeMissingType(Type* t, bool isOptional) {
   return t;
 }
 
+Type* Checker::removeMissingOrUndefinedType(Type* t) {
+  if (exactOptionalPropertyTypes_) {
+    recordNotPorted("removeType");
+    return t;
+  }
+  return getTypeWithFacts(t, TypeFacts::NEUndefined);
+}
+
 Type* Checker::getTypeOfFuncClassEnumModule(ast::Symbol* symbol) {
   ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
   if (links->resolvedType == nullptr) {
@@ -5412,6 +5420,50 @@ bool Checker::isEmptyLiteralType(Type* t) {
   return t == undefinedWideningType_;
 }
 
+bool Checker::isMutableArrayOrTuple(Type* t) {
+  return (isArrayType(t) && !isReadonlyArrayType(t)) || (isTupleType(t) && !t->target()->asTupleType()->readonly);
+}
+
+bool Checker::isMutableArrayLikeType(Type* t) {
+  // A type is mutable-array-like if it is a reference to the global Array type, or if it is not the
+  // any, undefined, null or never type and if it is assignable to Array<any>
+  return isMutableArrayOrTuple(t) ||
+         (!core::hasFlag(t->flags, TypeFlags::Any | TypeFlags::Nullable | TypeFlags::Never) &&
+          isTypeAssignableTo(t, anyArrayType_));
+}
+
+bool Checker::isConstTypeVariable(Type* t, int depth) {
+  if (depth >= 5 || t == nullptr) {
+    return false;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+    return t->symbol != nullptr && std::ranges::any_of(t->symbol->declarations(), [](ast::Node* d) {
+             return ast::hasSyntacticModifier(d, ast::ModifierFlags::Const);
+           });
+  }
+  if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
+    return std::ranges::any_of(t->types(), [&](Type* s) { return isConstTypeVariable(s, depth); });
+  }
+  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
+    return isConstTypeVariable(t->asIndexedAccessType()->objectType, depth + 1);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Conditional) || core::hasFlag(t->objectFlags, ObjectFlags::Mapped) ||
+      (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic))) {
+    recordNotPorted("isConstTypeVariable");
+    return false;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Substitution)) {
+    return isConstTypeVariable(t->asSubstitutionType()->baseType, depth);
+  }
+  return false;
+}
+
+bool Checker::isNoInferType(Type* t) {
+  // A NoInfer<T> type is represented as a substitution type with a TypeFlags.Unknown constraint.
+  return core::hasFlag(t->flags, TypeFlags::Substitution) &&
+         core::hasFlag(t->asSubstitutionType()->constraint->flags, TypeFlags::Unknown);
+}
+
 ast::DiagnosticPtr Checker::elaborateNeverIntersection(ast::DiagnosticPtr chain, ast::Node* /*node*/, Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Intersection) &&
       core::hasFlag(t->objectFlags, ObjectFlags::IsNeverIntersection)) {
@@ -5608,12 +5660,76 @@ ast::Symbol* Checker::instantiateSymbol(ast::Symbol* symbol, TypeMapper* m) {
   return result;
 }
 
+Type* Checker::getOrCreateTypeFromSignature(Signature* sig) {
+  // There are two ways to declare a construct signature, one is by declaring a class constructor
+  // using the constructor keyword, and the other is declaring a bare construct signature in an
+  // object type literal or interface (using the new keyword). Each way of declaring a constructor
+  // will result in a different declaration kind.
+  SignatureExtra* extra = ensureSignatureExtra(sig);
+  if (extra->isolatedSignatureType == nullptr) {
+    ast::Kind kind = sig->declaration != nullptr ? sig->declaration->kind : ast::Kind::Unknown;
+    // If declaration is undefined, it is likely to be the signature of the default constructor.
+    bool isConstructor = kind == ast::Kind::Unknown || kind == ast::Kind::Constructor ||
+                         kind == ast::Kind::ConstructSignature || kind == ast::Kind::ConstructorType;
+    ast::Symbol* symbol = sig->declaration != nullptr ? sig->declaration->declarationData()->symbol : nullptr;
+    Type* t = newObjectType(ObjectFlags::Anonymous | ObjectFlags::SingleSignatureType, symbol);
+    std::array<Signature*, 1> one = {sig};
+    if (isConstructor) {
+      setStructuredTypeMembers(t, nullptr, {}, arena_.copyArray<Signature*>(one), {});
+    } else {
+      setStructuredTypeMembers(t, nullptr, arena_.copyArray<Signature*>(one), {}, {});
+    }
+    extra->isolatedSignatureType = t;
+  }
+  return extra->isolatedSignatureType;
+}
+
 Signature* Checker::getErasedSignature(Signature* signature) {
   if (signature->typeParameters().empty()) {
     return signature;
   }
-  recordNotPorted("getErasedSignature:generic");
-  return signature;
+  CachedSignatureKey key{signature, SignatureKeyKind::Erased};
+  if (auto it = cachedSignatures_.find(key); it != cachedSignatures_.end()) {
+    return it->second;
+  }
+  Signature* erased =
+      instantiateSignatureEx(signature, newArrayToSingleTypeMapper(arena_, signature->typeParameters(), anyType_),
+                             true /*eraseTypeParameters*/);
+  cachedSignatures_[key] = erased;
+  return erased;
+}
+
+Signature* Checker::getBaseSignature(Signature* signature) {
+  std::span<Type* const> typeParameters = signature->typeParameters();
+  if (typeParameters.empty()) {
+    return signature;
+  }
+  CachedSignatureKey key{signature, SignatureKeyKind::Base};
+  if (auto it = cachedSignatures_.find(key); it != cachedSignatures_.end()) {
+    return it->second;
+  }
+  std::vector<Type*> constraints;
+  for (Type* tp : typeParameters) {
+    Type* constraint = getConstraintOfTypeParameter(tp);
+    constraints.push_back(constraint != nullptr ? constraint : unknownType_);
+  }
+  TypeMapper* baseConstraintMapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(constraints));
+  std::vector<Type*> baseConstraintsVector;
+  for (Type* tp : typeParameters) {
+    baseConstraintsVector.push_back(instantiateType(tp, baseConstraintMapper));
+  }
+  std::span<Type* const> baseConstraints = arena_.copyArray<Type*>(baseConstraintsVector);
+  // Run the immediate constraint mapper N-1 times so non-circular interdependent type parameters
+  // resolve to their external dependencies without adding an extra expansion step for self-recursive constraints.
+  for (size_t i = 0; i + 1 < typeParameters.size(); ++i) {
+    baseConstraints = instantiateTypes(baseConstraints, baseConstraintMapper);
+  }
+  // and then apply a type eraser to remove any remaining circularly dependent type parameters
+  baseConstraints = instantiateTypes(baseConstraints, newArrayToSingleTypeMapper(arena_, typeParameters, anyType_));
+  Signature* result = instantiateSignatureEx(signature, newTypeMapper(arena_, typeParameters, baseConstraints),
+                                             true /*eraseTypeParameters*/);
+  cachedSignatures_[key] = result;
+  return result;
 }
 
 Signature* Checker::cloneSignature(Signature* sig) {

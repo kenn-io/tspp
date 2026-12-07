@@ -1,0 +1,1140 @@
+// Port of tsc/internal/checker/inference.go: type inference for generic calls. Mapped types, reverse-mapped types,
+// template literal types, conditional types, and tuples are not ported here.
+
+#include <algorithm>
+#include <ranges>
+
+#include "ast/utilities.hpp"
+#include "checker/checker.hpp"
+#include "checker/mapper.hpp"
+
+namespace tspp::checker {
+
+// Go InferenceState: the state of one inferTypes call.
+struct InferenceState {
+  std::span<InferenceInfo* const> inferences;
+  Type* originalSource = nullptr;
+  Type* originalTarget = nullptr;
+  InferencePriority priority = InferencePriorityNone;
+  InferencePriority inferencePriority = InferencePriorityNone;
+  bool contravariant = false;
+  bool bivariant = false;
+  ExpandingFlags expandingFlags = ExpandingFlags::None;
+  Type* propagationType = nullptr;
+  ankerl::unordered_dense::map<CacheHashKey, InferencePriority, CacheHashKeyHash> visited;
+  std::vector<Type*> sourceStack;
+  std::vector<Type*> targetStack;
+};
+
+namespace {
+
+InferenceInfo* getInferenceInfoForType(InferenceState& n, Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::TypeVariable)) {
+    t = getNonDistributedTypeParameter(t);
+    for (InferenceInfo* inference : n.inferences) {
+      if (t == inference->typeParameter) {
+        return inference;
+      }
+    }
+  }
+  return nullptr;
+}
+
+Type* getSingleTypeVariableFromIntersectionTypes(InferenceState& n, std::span<Type* const> types) {
+  Type* typeVariable = nullptr;
+  for (Type* t : types) {
+    if (!core::hasFlag(t->flags, TypeFlags::Intersection)) {
+      return nullptr;
+    }
+    Type* v = nullptr;
+    for (Type* member : t->types()) {
+      if (getInferenceInfoForType(n, member) != nullptr) {
+        v = member;
+        break;
+      }
+    }
+    if (v == nullptr || (typeVariable != nullptr && v != typeVariable)) {
+      return nullptr;
+    }
+    typeVariable = v;
+  }
+  return typeVariable;
+}
+
+}  // namespace
+
+void Checker::inferTypes(std::span<InferenceInfo* const> inferences, Type* originalSource, Type* originalTarget,
+                         InferencePriority priority, bool contravariant) {
+  InferenceState n;
+  n.inferences = inferences;
+  n.originalSource = originalSource;
+  n.originalTarget = originalTarget;
+  n.priority = priority;
+  n.inferencePriority = InferencePriorityMaxValue;
+  n.contravariant = contravariant;
+  inferFromTypes(n, originalSource, originalTarget);
+}
+
+void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
+  if (!couldContainTypeVariables(target) || isNoInferType(target)) {
+    return;
+  }
+  if (source == wildcardType_ || source == blockedStringType_) {
+    // We are inferring from an 'any' type. We want to infer this type for every type parameter
+    // referenced in the target type, so we record it as the propagation type and infer from the
+    // target to itself. Then, as we find candidates we substitute the propagation type.
+    Type* savePropagationType = n.propagationType;
+    n.propagationType = source;
+    inferFromTypes(n, target, target);
+    n.propagationType = savePropagationType;
+    return;
+  }
+  if (source->alias != nullptr && target->alias != nullptr && source->alias->symbol == target->alias->symbol) {
+    if (!source->alias->typeArguments.empty() || !target->alias->typeArguments.empty()) {
+      invokeOnce(n, source, target, &Checker::inferFromAliasTypeArguments);
+    }
+    // And if there weren't any type arguments, there's no reason to run inference as the types must be the same.
+    return;
+  }
+  if (source == target && core::hasFlag(source->flags, TypeFlags::UnionOrIntersection)) {
+    // When source and target are the same union or intersection type, just relate each constituent
+    // type to itself.
+    for (Type* t : source->types()) {
+      inferFromTypes(n, t, t);
+    }
+    return;
+  }
+  if (core::hasFlag(target->flags, TypeFlags::Union)) {
+    std::vector<Type*> sourceTypes;
+    if (core::hasFlag(source->flags, TypeFlags::Union)) {
+      sourceTypes.assign(source->types().begin(), source->types().end());
+    } else {
+      sourceTypes.push_back(source);
+    }
+    std::vector<Type*> targetTypes(target->types().begin(), target->types().end());
+    // First, infer between identically matching source and target constituents and remove the
+    // matching types.
+    auto [tempSources, tempTargets] =
+        inferFromMatchingTypes(n, sourceTypes, targetTypes, &Checker::isTypeOrBaseIdenticalTo, false /*sort*/);
+    // Next, infer between closely matching source and target constituents and remove
+    // the matching types. Types closely match when they are instantiations of the same
+    // object type or instantiations of the same type alias.
+    auto [sources, targets] =
+        inferFromMatchingTypes(n, tempSources, tempTargets, &Checker::isTypeCloselyMatchedBy, true /*sort*/);
+    if (targets.empty()) {
+      return;
+    }
+    target = getUnionType(targets);
+    if (sources.empty()) {
+      // All source constituents have been matched and there is nothing further to infer from.
+      // However, simply making no inferences is undesirable because it could ultimately mean
+      // inferring a type parameter constraint. Instead, make a lower priority inference from
+      // the full source to whatever remains in the target. For example, when inferring from
+      // string to 'string | T', make a lower priority inference of string for T.
+      inferWithPriority(n, source, target, InferencePriorityNakedTypeVariable);
+      return;
+    }
+    source = getUnionType(sources);
+  } else if (core::hasFlag(target->flags, TypeFlags::Intersection) &&
+             !std::ranges::all_of(target->types(), [this](Type* t) {
+               return core::hasFlag(t->flags, TypeFlags::Object) && !isGenericMappedType(t);
+             })) {
+    // We reduce intersection types unless they're simple combinations of object types.
+    if (!core::hasFlag(source->flags, TypeFlags::Union)) {
+      recordNotPorted("inferFromTypes:intersectionTarget");
+      return;
+    }
+  }
+  if (core::hasFlag(target->flags, TypeFlags::IndexedAccess | TypeFlags::Substitution)) {
+    if (isNoInferType(target)) {
+      return;
+    }
+    recordNotPorted("getActualTypeVariable");
+    return;
+  }
+  if (core::hasFlag(target->flags, TypeFlags::TypeVariable)) {
+    // Skip inference if the source is "blocked", which is used by the language service to
+    // prevent inference on nodes currently being edited.
+    InferenceInfo* inference = getInferenceInfoForType(n, target);
+    if (inference != nullptr) {
+      // If target is a type parameter, make an inference, unless the source type contains
+      // a "non-inferrable" type. Types with this flag set are markers used to prevent inference.
+      if (core::hasFlag(source->objectFlags, ObjectFlags::NonInferrableType) || source == nonInferrableAnyType_) {
+        return;
+      }
+      if (!inference->isFixed) {
+        Type* candidate = n.propagationType != nullptr ? n.propagationType : source;
+        if (candidate == blockedStringType_) {
+          return;
+        }
+        if (n.priority < inference->priority) {
+          inference->candidates.clear();
+          inference->contraCandidates.clear();
+          inference->topLevel = true;
+          inference->priority = n.priority;
+        }
+        if (n.priority == inference->priority) {
+          // We make contravariant inferences only if we are in a pure contravariant position,
+          // i.e. only if we have not descended into a bivariant position.
+          if (n.contravariant && !n.bivariant) {
+            if (std::ranges::find(inference->contraCandidates, candidate) == inference->contraCandidates.end()) {
+              inference->contraCandidates.push_back(candidate);
+              clearCachedInferences(n.inferences);
+            }
+          } else if (std::ranges::find(inference->candidates, candidate) == inference->candidates.end()) {
+            inference->candidates.push_back(candidate);
+            clearCachedInferences(n.inferences);
+          }
+        }
+        if ((n.priority & InferencePriorityReturnType) == 0 && core::hasFlag(target->flags, TypeFlags::TypeParameter) &&
+            inference->topLevel && !isTypeParameterAtTopLevel(n.originalTarget, target, 0)) {
+          inference->topLevel = false;
+          clearCachedInferences(n.inferences);
+        }
+      }
+      n.inferencePriority = std::min(n.inferencePriority, n.priority);
+      return;
+    }
+    // Infer to the simplified version of an indexed access, if possible, to (hopefully) expose more bare type
+    // parameters to the inference engine
+    if (core::hasFlag(target->flags, TypeFlags::IndexedAccess)) {
+      recordNotPorted("inferFromTypes:indexedAccessTarget");
+      return;
+    }
+  }
+  if (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
+      core::hasFlag(target->objectFlags, ObjectFlags::Reference) &&
+      (source->asTypeReference()->target == target->asTypeReference()->target ||
+       (isArrayType(source) && isArrayType(target))) &&
+      !(source->asTypeReference()->node != nullptr && target->asTypeReference()->node != nullptr)) {
+    // If source and target are references to the same generic type, infer from type arguments
+    invokeOnce(n, source, target, &Checker::inferFromReferenceTypeArguments);
+  } else if (core::hasFlag(source->flags, TypeFlags::Index | TypeFlags::IndexedAccess | TypeFlags::StringMapping) ||
+             core::hasFlag(target->flags, TypeFlags::Index | TypeFlags::Conditional | TypeFlags::TemplateLiteral)) {
+    recordNotPorted("inferFromTypes:genericTypes");
+  } else if (core::hasFlag(source->flags, TypeFlags::Substitution)) {
+    recordNotPorted("inferFromTypes:substitutionSource");
+  } else if (core::hasFlag(target->flags, TypeFlags::UnionOrIntersection)) {
+    inferToMultipleTypes(n, source, target->types(), target->flags);
+  } else if (core::hasFlag(source->flags, TypeFlags::Union)) {
+    // Source is a union or intersection type, infer from each constituent type
+    for (Type* sourceType : source->types()) {
+      inferFromTypes(n, sourceType, target);
+    }
+  } else {
+    source = getReducedType(source);
+    if (isGenericMappedType(source) && isGenericMappedType(target)) {
+      recordNotPorted("inferFromGenericMappedTypes");
+    }
+    if (!((n.priority & InferencePriorityNoConstraints) != 0 &&
+          core::hasFlag(source->flags, TypeFlags::Intersection | TypeFlags::Instantiable))) {
+      Type* apparentSource = getApparentType(source);
+      // getApparentType can return _any_ type, since an indexed access or conditional may simplify to any other
+      // type. If that occurs and it doesn't simplify to an object or intersection, we'll need to restart
+      // `inferFromTypes` with the simplified source.
+      if (apparentSource != source &&
+          !core::hasFlag(apparentSource->flags, TypeFlags::Object | TypeFlags::Intersection)) {
+        inferFromTypes(n, apparentSource, target);
+        return;
+      }
+      source = apparentSource;
+    }
+    if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection)) {
+      invokeOnce(n, source, target, &Checker::inferFromObjectTypes);
+    }
+  }
+}
+
+void Checker::inferFromAliasTypeArguments(InferenceState& n, Type* source, Type* target) {
+  // Source and target are types originating in the same generic type alias declaration.
+  // Simply infer from source type arguments to target type arguments, with defaults applied.
+  std::span<Type* const> params = typeAliasLinks_.get(source->alias->symbol)->typeParameters;
+  int32_t minParams = getMinTypeArgumentCount(params);
+  bool nodeIsInJsFile = ast::isInJSFile(source->alias->symbol->valueDeclaration());
+  std::vector<Type*> sourceTypes =
+      fillMissingTypeArguments(source->alias->typeArguments, params, minParams, nodeIsInJsFile);
+  std::vector<Type*> targetTypes =
+      fillMissingTypeArguments(target->alias->typeArguments, params, minParams, nodeIsInJsFile);
+  recordNotPorted("getAliasVariances");
+  inferFromTypeArguments(n, sourceTypes, targetTypes, {});
+}
+
+void Checker::inferFromReferenceTypeArguments(InferenceState& n, Type* source, Type* target) {
+  inferFromTypeArguments(n, getTypeArguments(source), getTypeArguments(target),
+                         getVariances(source->asTypeReference()->target));
+}
+
+void Checker::inferFromTypeArguments(InferenceState& n, std::span<Type* const> sourceTypes,
+                                     std::span<Type* const> targetTypes, std::span<VarianceFlags const> variances) {
+  size_t count = std::min(sourceTypes.size(), targetTypes.size());
+  for (size_t i = 0; i < count; ++i) {
+    if (i < variances.size() && (variances[i] & VarianceFlags::VarianceMask) == VarianceFlags::Contravariant) {
+      inferFromContravariantTypes(n, sourceTypes[i], targetTypes[i]);
+    } else {
+      inferFromTypes(n, sourceTypes[i], targetTypes[i]);
+    }
+  }
+}
+
+void Checker::inferWithPriority(InferenceState& n, Type* source, Type* target, InferencePriority newPriority) {
+  InferencePriority savePriority = n.priority;
+  n.priority |= newPriority;
+  inferFromTypes(n, source, target);
+  n.priority = savePriority;
+}
+
+void Checker::inferFromContravariantTypes(InferenceState& n, Type* source, Type* target) {
+  n.contravariant = !n.contravariant;
+  inferFromTypes(n, source, target);
+  n.contravariant = !n.contravariant;
+}
+
+void Checker::inferFromContravariantTypesIfStrictFunctionTypes(InferenceState& n, Type* source, Type* target) {
+  if (strictFunctionTypes_ || (n.priority & InferencePriorityAlwaysStrict) != 0) {
+    inferFromContravariantTypes(n, source, target);
+  } else {
+    inferFromTypes(n, source, target);
+  }
+}
+
+// Ensure an inference action is performed only once for the given source and target types.
+// This includes two things:
+// Avoiding inferring between the same pair of source and target types,
+// and avoiding circularly inferring between source and target types.
+void Checker::invokeOnce(InferenceState& n, Type* source, Type* target,
+                         void (Checker::*action)(InferenceState&, Type*, Type*)) {
+  CacheHashKey key{(static_cast<uint64_t>(source->id) << 32) | static_cast<uint64_t>(target->id),
+                   (static_cast<uint64_t>(static_cast<uint32_t>(n.priority)) << 2) |
+                       static_cast<uint64_t>(n.contravariant ? 2 : 0) | static_cast<uint64_t>(n.bivariant ? 1 : 0)};
+  if (auto it = n.visited.find(key); it != n.visited.end()) {
+    n.inferencePriority = std::min(n.inferencePriority, it->second);
+    return;
+  }
+  n.visited[key] = InferencePriorityCircularity;
+  InferencePriority saveInferencePriority = n.inferencePriority;
+  n.inferencePriority = InferencePriorityMaxValue;
+  // We stop inferring and report a circularity if we encounter duplicate recursion identities on both
+  // the source side and the target side.
+  ExpandingFlags saveExpandingFlags = n.expandingFlags;
+  n.sourceStack.push_back(source);
+  n.targetStack.push_back(target);
+  if (isDeeplyNestedType(source, n.sourceStack, 2)) {
+    n.expandingFlags |= ExpandingFlags::Source;
+  }
+  if (isDeeplyNestedType(target, n.targetStack, 2)) {
+    n.expandingFlags |= ExpandingFlags::Target;
+  }
+  if (n.expandingFlags != ExpandingFlags::Both) {
+    (this->*action)(n, source, target);
+  } else {
+    n.inferencePriority = InferencePriorityCircularity;
+  }
+  n.targetStack.pop_back();
+  n.sourceStack.pop_back();
+  n.expandingFlags = saveExpandingFlags;
+  n.visited[key] = n.inferencePriority;
+  n.inferencePriority = std::min(n.inferencePriority, saveInferencePriority);
+}
+
+std::pair<std::vector<Type*>, std::vector<Type*>> Checker::inferFromMatchingTypes(
+    InferenceState& n, std::span<Type* const> sources, std::span<Type* const> targets,
+    bool (Checker::*matches)(Type*, Type*), bool sort) {
+  std::vector<Type*> matchedSources;
+  std::vector<Type*> matchedTargets;
+  auto appendIfUnique = [](std::vector<Type*>& list, Type* t) {
+    if (std::ranges::find(list, t) == list.end()) {
+      list.push_back(t);
+    }
+  };
+  for (Type* t : targets) {
+    for (Type* s : sources) {
+      if ((this->*matches)(s, t)) {
+        if (!sort) {
+          inferFromTypes(n, s, t);
+        }
+        appendIfUnique(matchedSources, s);
+        appendIfUnique(matchedTargets, t);
+      }
+    }
+  }
+  if (sort) {
+    // Sort target types by decreasing depth of generic instantiations. Intuitively, a successful
+    // inference from a type argument with deeper nesting is of higher quality because we've stripped
+    // away more layers of type instantiations that otherwise might skew the results.
+    std::ranges::stable_sort(matchedTargets, [this](Type* a, Type* b) { return compareTypesAndDepth(a, b) < 0; });
+    for (Type* t : matchedTargets) {
+      for (Type* s : matchedSources) {
+        if ((this->*matches)(s, t)) {
+          inferFromTypes(n, s, t);
+        }
+      }
+    }
+  }
+  std::vector<Type*> remainingSources;
+  for (Type* s : sources) {
+    if (std::ranges::find(matchedSources, s) == matchedSources.end()) {
+      remainingSources.push_back(s);
+    }
+  }
+  std::vector<Type*> remainingTargets;
+  for (Type* t : targets) {
+    if (std::ranges::find(matchedTargets, t) == matchedTargets.end()) {
+      remainingTargets.push_back(t);
+    }
+  }
+  return {std::move(remainingSources), std::move(remainingTargets)};
+}
+
+// Compare two types first by depth and then by the regular type ordering.
+int Checker::compareTypesAndDepth(Type* t1, Type* t2) {
+  int d1 = getTypeDepth(t1, 3);
+  int d2 = getTypeDepth(t2, 3);
+  if (d1 != d2) {
+    return d2 - d1;  // Largest depth sorts first
+  }
+  return compareTypes(t1, t2);
+}
+
+// Return the depth of the given type up to the given maximum depth. For generic aliased types
+// and type references, the depth is one plus the largest type argument depth. For union and
+// intersection types, the depth is the largest constituent type depth. For all other types,
+// the depth is zero. The maximum depth limits infinite recursion of circular types.
+int Checker::getTypeDepth(Type* t, int maxDepth) {
+  if (maxDepth != 0) {
+    if (t->alias != nullptr && !t->alias->typeArguments.empty()) {
+      return getTypeListDepth(t->alias->typeArguments, maxDepth - 1) + 1;
+    }
+    if (core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
+      if (std::span<Type* const> typeArguments = getTypeArguments(t); !typeArguments.empty()) {
+        return getTypeListDepth(typeArguments, maxDepth - 1) + 1;
+      }
+    }
+    if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
+      return getTypeListDepth(t->types(), maxDepth);
+    }
+  }
+  return 0;
+}
+
+int Checker::getTypeListDepth(std::span<Type* const> types, int maxDepth) {
+  int depth = 0;
+  for (Type* t : types) {
+    depth = std::max(depth, getTypeDepth(t, maxDepth));
+  }
+  return depth;
+}
+
+void Checker::inferToMultipleTypes(InferenceState& n, Type* source, std::span<Type* const> targets,
+                                   TypeFlags targetFlags) {
+  int typeVariableCount = 0;
+  if (core::hasFlag(targetFlags, TypeFlags::Union)) {
+    Type* nakedTypeVariable = nullptr;
+    std::vector<Type*> sources;
+    if (core::hasFlag(source->flags, TypeFlags::Union)) {
+      sources.assign(source->types().begin(), source->types().end());
+    } else {
+      sources.push_back(source);
+    }
+    std::vector<bool> matched(sources.size(), false);
+    bool inferenceCircularity = false;
+    // First infer to types that are not naked type variables. For each source type we
+    // track whether inferences were made from that particular type to some target with
+    // equal priority (i.e. of equal quality) to what we would infer for a naked type
+    // parameter.
+    for (Type* t : targets) {
+      if (getInferenceInfoForType(n, t) != nullptr) {
+        nakedTypeVariable = t;
+        ++typeVariableCount;
+      } else {
+        for (size_t i = 0; i < sources.size(); ++i) {
+          InferencePriority saveInferencePriority = n.inferencePriority;
+          n.inferencePriority = InferencePriorityMaxValue;
+          inferFromTypes(n, sources[i], t);
+          if (n.inferencePriority == n.priority) {
+            matched[i] = true;
+          }
+          inferenceCircularity = inferenceCircularity || n.inferencePriority == InferencePriorityCircularity;
+          n.inferencePriority = std::min(n.inferencePriority, saveInferencePriority);
+        }
+      }
+    }
+    if (typeVariableCount == 0) {
+      // If every target is an intersection of types containing a single naked type variable,
+      // make a lower priority inference to that type variable. This handles inferring from
+      // 'A | B' to 'T & (X | Y)' where we want to infer 'A | B' for T.
+      Type* intersectionTypeVariable = getSingleTypeVariableFromIntersectionTypes(n, targets);
+      if (intersectionTypeVariable != nullptr) {
+        inferWithPriority(n, source, intersectionTypeVariable, InferencePriorityNakedTypeVariable);
+      }
+      return;
+    }
+    // If the target has a single naked type variable and no inference circularities were
+    // encountered above (meaning we explored the types fully), create a union of the source
+    // types from which no inferences have been made so far and infer from that union to the
+    // naked type variable.
+    if (typeVariableCount == 1 && !inferenceCircularity) {
+      std::vector<Type*> unmatched;
+      for (size_t i = 0; i < sources.size(); ++i) {
+        if (!matched[i]) {
+          unmatched.push_back(sources[i]);
+        }
+      }
+      if (!unmatched.empty()) {
+        inferFromTypes(n, getUnionType(unmatched), nakedTypeVariable);
+        return;
+      }
+    }
+  } else {
+    // We infer from types that are not naked type variables first so that inferences we
+    // make from nested naked type variables and given slightly higher priority by virtue
+    // of being first in the candidates array.
+    for (Type* t : targets) {
+      if (getInferenceInfoForType(n, t) != nullptr) {
+        ++typeVariableCount;
+      } else {
+        inferFromTypes(n, source, t);
+      }
+    }
+  }
+  // Inferences directly to naked type variables are given lower priority as they are
+  // less specific. For example, when inferring from Promise<string> to T | Promise<T>,
+  // we want to infer string for T, not Promise<string> | string. For intersection types
+  // we only infer to single naked type variables.
+  if ((core::hasFlag(targetFlags, TypeFlags::Intersection) && typeVariableCount == 1) ||
+      (!core::hasFlag(targetFlags, TypeFlags::Intersection) && typeVariableCount > 0)) {
+    for (Type* t : targets) {
+      if (getInferenceInfoForType(n, t) != nullptr) {
+        inferWithPriority(n, source, t, InferencePriorityNakedTypeVariable);
+      }
+    }
+  }
+}
+
+void Checker::inferFromObjectTypes(InferenceState& n, Type* source, Type* target) {
+  if (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
+      core::hasFlag(target->objectFlags, ObjectFlags::Reference) &&
+      (source->target() == target->target() || (isArrayType(source) && isArrayType(target)))) {
+    // If source and target are references to the same generic type, infer from type arguments
+    inferFromReferenceTypeArguments(n, source, target);
+    return;
+  }
+  if (core::hasFlag(source->objectFlags | target->objectFlags, ObjectFlags::Mapped)) {
+    recordNotPorted("inferFromObjectTypes:mapped");
+    return;
+  }
+  // Infer from the members of source and target only if the two types are possibly related
+  if (typesDefinitelyUnrelated(source, target)) {
+    return;
+  }
+  if (isArrayOrTupleType(source)) {
+    if (isTupleType(target) || isTupleType(source)) {
+      recordNotPorted("inferFromObjectTypes:tuple");
+      return;
+    }
+    if (isArrayType(target)) {
+      inferFromIndexTypes(n, source, target);
+      return;
+    }
+  }
+  inferFromProperties(n, source, target);
+  inferFromSignatures(n, source, target, SignatureKind::Call);
+  inferFromSignatures(n, source, target, SignatureKind::Construct);
+  inferFromIndexTypes(n, source, target);
+}
+
+void Checker::inferFromProperties(InferenceState& n, Type* source, Type* target) {
+  for (ast::Symbol* targetProp : getPropertiesOfObjectType(target)) {
+    ast::Symbol* sourceProp = getPropertyOfType(source, targetProp->name());
+    if (sourceProp != nullptr) {
+      inferFromTypes(n,
+                     removeMissingType(getTypeOfSymbol(sourceProp),
+                                       core::hasFlag(sourceProp->flags(), ast::SymbolFlags::Optional)),
+                     removeMissingType(getTypeOfSymbol(targetProp),
+                                       core::hasFlag(targetProp->flags(), ast::SymbolFlags::Optional)));
+    }
+  }
+}
+
+void Checker::inferFromSignatures(InferenceState& n, Type* source, Type* target, SignatureKind kind) {
+  std::span<Signature* const> sourceSignatures = getSignaturesOfType(source, kind);
+  size_t sourceLen = sourceSignatures.size();
+  if (sourceLen > 0) {
+    // We match source and target signatures from the bottom up, and if the source has fewer signatures
+    // than the target, we infer from the first source signature to the excess target signatures.
+    std::span<Signature* const> targetSignatures = getSignaturesOfType(target, kind);
+    size_t targetLen = targetSignatures.size();
+    for (size_t i = 0; i < targetLen; ++i) {
+      int64_t sourceIndex = std::max<int64_t>(
+          static_cast<int64_t>(sourceLen) - static_cast<int64_t>(targetLen) + static_cast<int64_t>(i), 0);
+      inferFromSignature(n, getBaseSignature(sourceSignatures[static_cast<size_t>(sourceIndex)]),
+                         getErasedSignature(targetSignatures[i]));
+    }
+  }
+}
+
+void Checker::inferFromSignature(InferenceState& n, Signature* source, Signature* target) {
+  if (!core::hasFlag(source->flags, SignatureFlags::IsNonInferrable)) {
+    bool saveBivariant = n.bivariant;
+    ast::Kind kind = target->declaration != nullptr ? target->declaration->kind : ast::Kind::Unknown;
+    // Once we descend into a bivariant signature we remain bivariant for all nested inferences
+    n.bivariant = n.bivariant || kind == ast::Kind::MethodDeclaration || kind == ast::Kind::MethodSignature ||
+                  kind == ast::Kind::Constructor;
+    applyToParameterTypes(source, target,
+                          [&](Type* s, Type* t) { inferFromContravariantTypesIfStrictFunctionTypes(n, s, t); });
+    n.bivariant = saveBivariant;
+  }
+  applyToReturnTypes(source, target, [&](Type* s, Type* t) { inferFromTypes(n, s, t); });
+}
+
+void Checker::applyToParameterTypes(Signature* source, Signature* target,
+                                    const std::function<void(Type*, Type*)>& callback) {
+  int32_t sourceCount = getParameterCount(source);
+  int32_t targetCount = getParameterCount(target);
+  Type* sourceRestType = getEffectiveRestType(source);
+  Type* targetRestType = getEffectiveRestType(target);
+  int32_t targetNonRestCount = targetCount;
+  if (targetRestType != nullptr) {
+    --targetNonRestCount;
+  }
+  int32_t paramCount = targetNonRestCount;
+  if (sourceRestType == nullptr) {
+    paramCount = std::min(sourceCount, targetNonRestCount);
+  }
+  if (Type* sourceThisType = getThisTypeOfSignature(source); sourceThisType != nullptr) {
+    if (Type* targetThisType = getThisTypeOfSignature(target); targetThisType != nullptr) {
+      callback(sourceThisType, targetThisType);
+    }
+  }
+  for (int32_t i = 0; i < paramCount; ++i) {
+    callback(getTypeAtPosition(source, i), getTypeAtPosition(target, i));
+  }
+  if (targetRestType != nullptr) {
+    bool readonly = isConstTypeVariable(targetRestType, 0) &&
+                    !someType(targetRestType, [this](Type* t) { return isMutableArrayLikeType(t); });
+    callback(getRestTypeAtPosition(source, paramCount, readonly), targetRestType);
+  }
+}
+
+void Checker::applyToReturnTypes(Signature* source, Signature* target,
+                                 const std::function<void(Type*, Type*)>& callback) {
+  if ((target->declaration != nullptr && target->declaration->type() != nullptr &&
+       ast::isTypePredicateNode(target->declaration->type()))) {
+    recordNotPorted("getTypePredicateOfSignature");
+  }
+  Type* targetReturnType = getReturnTypeOfSignature(target);
+  if (couldContainTypeVariables(targetReturnType)) {
+    callback(getReturnTypeOfSignature(source), targetReturnType);
+  }
+}
+
+void Checker::inferFromIndexTypes(InferenceState& n, Type* source, Type* target) {
+  // Inferences across mapped type index signatures are pretty much the same a inferences to homomorphic variables
+  InferencePriority priority = InferencePriorityNone;
+  if (core::hasFlag(source->objectFlags & target->objectFlags, ObjectFlags::Mapped)) {
+    priority = InferencePriorityHomomorphicMappedType;
+  }
+  std::span<IndexInfo* const> indexInfos = getIndexInfosOfType(target);
+  if (isObjectTypeWithInferableIndex(source)) {
+    for (IndexInfo* targetInfo : indexInfos) {
+      std::vector<Type*> propTypes;
+      for (ast::Symbol* prop : getPropertiesOfType(source)) {
+        if (isApplicableIndexType(getLiteralTypeFromProperty(prop, TypeFlags::StringOrNumberLiteralOrUnique, false),
+                                  targetInfo->keyType)) {
+          Type* propType = getTypeOfSymbol(prop);
+          if (core::hasFlag(prop->flags(), ast::SymbolFlags::Optional)) {
+            propType = removeMissingOrUndefinedType(propType);
+          }
+          propTypes.push_back(propType);
+        }
+      }
+      for (IndexInfo* info : getIndexInfosOfType(source)) {
+        if (isApplicableIndexType(info->keyType, targetInfo->keyType)) {
+          propTypes.push_back(info->valueType);
+        }
+      }
+      if (!propTypes.empty()) {
+        inferWithPriority(n, getUnionType(propTypes), targetInfo->valueType, priority);
+      }
+    }
+  }
+  for (IndexInfo* targetInfo : indexInfos) {
+    IndexInfo* sourceInfo = getApplicableIndexInfo(source, targetInfo->keyType);
+    if (sourceInfo != nullptr) {
+      inferWithPriority(n, sourceInfo->valueType, targetInfo->valueType, priority);
+    }
+  }
+}
+
+bool Checker::typesDefinitelyUnrelated(Type* source, Type* target) {
+  // Two tuple types with incompatible arities are definitely unrelated.
+  // Two object types that each have a property that is unmatched in the other are definitely unrelated.
+  if (isTupleType(source) && isTupleType(target)) {
+    recordNotPorted("tupleTypesDefinitelyUnrelated");
+    return false;
+  }
+  return getUnmatchedProperty(source, target, false /*requireOptionalProperties*/,
+                              true /*matchDiscriminantProperties*/) != nullptr &&
+         getUnmatchedProperty(target, source, false /*requireOptionalProperties*/,
+                              false /*matchDiscriminantProperties*/) != nullptr;
+}
+
+bool Checker::isTypeOrBaseIdenticalTo(Type* s, Type* t) {
+  if (t == missingType_) {
+    return s == t;
+  }
+  return isTypeIdenticalTo(s, t) ||
+         (core::hasFlag(t->flags, TypeFlags::String) && core::hasFlag(s->flags, TypeFlags::StringLiteral)) ||
+         (core::hasFlag(t->flags, TypeFlags::Number) && core::hasFlag(s->flags, TypeFlags::NumberLiteral));
+}
+
+bool Checker::isTypeCloselyMatchedBy(Type* s, Type* t) {
+  return (core::hasFlag(s->flags, TypeFlags::Object) && core::hasFlag(t->flags, TypeFlags::Object) &&
+          s->symbol != nullptr && s->symbol == t->symbol) ||
+         (s->alias != nullptr && t->alias != nullptr && !s->alias->typeArguments.empty() &&
+          s->alias->symbol == t->alias->symbol);
+}
+
+InferenceContext* Checker::newInferenceContext(std::span<Type* const> typeParameters, Signature* signature,
+                                               InferenceFlags flags, TypeComparer compareTypes) {
+  if (!compareTypes) {
+    compareTypes = [this](Type* s, Type* t, bool reportErrors) { return compareTypesAssignable(s, t, reportErrors); };
+  }
+  std::vector<InferenceInfo*> inferences;
+  for (Type* tp : typeParameters) {
+    inferences.push_back(newInferenceInfo(tp));
+  }
+  return newInferenceContextWorker(std::move(inferences), signature, flags, std::move(compareTypes));
+}
+
+InferenceContext* Checker::cloneInferenceContext(InferenceContext* n, InferenceFlags extraFlags) {
+  if (n == nullptr) {
+    return nullptr;
+  }
+  std::vector<InferenceInfo*> inferences;
+  for (InferenceInfo* info : n->inferences) {
+    inferences.push_back(cloneInferenceInfo(info));
+  }
+  return newInferenceContextWorker(std::move(inferences), n->signature, n->flags | extraFlags, n->compareTypes);
+}
+
+InferenceContext* Checker::cloneInferredPartOfContext(InferenceContext* n) {
+  std::vector<InferenceInfo*> inferences;
+  for (InferenceInfo* info : n->inferences) {
+    if (hasInferenceCandidates(info)) {
+      inferences.push_back(cloneInferenceInfo(info));
+    }
+  }
+  if (inferences.empty()) {
+    return nullptr;
+  }
+  return newInferenceContextWorker(std::move(inferences), n->signature, n->flags, n->compareTypes);
+}
+
+InferenceContext* Checker::newInferenceContextWorker(std::vector<InferenceInfo*> inferences, Signature* signature,
+                                                     InferenceFlags flags, TypeComparer compareTypes) {
+  InferenceContext* n = &inferenceContextStorage_.emplace_back();
+  n->inferences = std::move(inferences);
+  n->signature = signature;
+  n->flags = flags;
+  n->compareTypes = std::move(compareTypes);
+  n->mapper = newInferenceTypeMapper(arena_, n, true /*fixing*/);
+  n->nonFixingMapper = newInferenceTypeMapper(arena_, n, false /*fixing*/);
+  return n;
+}
+
+void Checker::addIntraExpressionInferenceSite(InferenceContext* n, ast::Node* node, Type* t) {
+  n->intraExpressionInferenceSites.push_back(IntraExpressionInferenceSite{node, t});
+}
+
+// We collect intra-expression inference sites within object and array literals to handle cases where
+// inferred types flow between context sensitive element expressions.
+void Checker::inferFromIntraExpressionSites(InferenceContext* n) {
+  if (!n->intraExpressionInferenceSites.empty()) {
+    recordNotPorted("inferFromIntraExpressionSites");
+  }
+  n->intraExpressionInferenceSites.clear();
+}
+
+Type* Checker::getInferredType(InferenceContext* n, size_t index) {
+  InferenceInfo* inference = n->inferences[index];
+  if (inference->inferredType == nullptr) {
+    if (inference->typeParameter == errorType_) {
+      return inference->typeParameter;
+    }
+    Type* inferredType = nullptr;
+    Type* fallbackType = nullptr;
+    if (n->signature != nullptr) {
+      Type* inferredCovariantType = nullptr;
+      if (!inference->candidates.empty()) {
+        inferredCovariantType = getCovariantInference(inference, n->signature);
+      }
+      Type* inferredContravariantType = nullptr;
+      if (!inference->contraCandidates.empty()) {
+        inferredContravariantType = getContravariantInference(inference);
+      }
+      if (inferredCovariantType != nullptr || inferredContravariantType != nullptr) {
+        // If we have both co- and contra-variant inferences, we prefer the co-variant inference if it is not 'never',
+        // all co-variant inferences are assignable to it (i.e. it isn't one of a conflicting set of candidates), it
+        // is assignable to some contra-variant inference, and no other type parameter is constrained to this type
+        // parameter and has inferences that would conflict. Otherwise, we prefer the contra-variant inference.
+        // Similarly ignore co-variant `any` inference when both are available as almost everything is assignable to
+        // it and it would spoil the overall inference.
+        bool preferCovariantType =
+            inferredCovariantType != nullptr &&
+            (inferredContravariantType == nullptr ||
+             (!core::hasFlag(inferredCovariantType->flags, TypeFlags::Never | TypeFlags::Any) &&
+              std::ranges::any_of(inference->contraCandidates,
+                                  [&](Type* t) { return isTypeAssignableTo(inferredCovariantType, t); }) &&
+              std::ranges::all_of(n->inferences, [&](InferenceInfo* other) {
+                return (other != inference &&
+                        getConstraintOfTypeParameter(other->typeParameter) != inference->typeParameter) ||
+                       std::ranges::all_of(other->candidates,
+                                           [&](Type* t) { return isTypeAssignableTo(t, inferredCovariantType); });
+              })));
+        if (preferCovariantType) {
+          inferredType = inferredCovariantType;
+          fallbackType = inferredContravariantType;
+        } else {
+          inferredType = inferredContravariantType;
+          fallbackType = inferredCovariantType;
+        }
+      } else if (core::hasFlag(n->flags, InferenceFlags::NoDefault)) {
+        // We use silentNeverType as the wildcard that signals no inferences.
+        inferredType = silentNeverType_;
+      } else {
+        // Infer either the default or the empty object type when no inferences were
+        // made. It is important to remember that in this case, inference still
+        // succeeds, meaning there is no error for not having inference candidates. An
+        // inference error only occurs when there are *conflicting* candidates, i.e.
+        // candidates with no common supertype.
+        Type* defaultType = getDefaultFromTypeParameter(inference->typeParameter);
+        if (defaultType != nullptr) {
+          // Instantiate the default type. Any forward reference to a type
+          // parameter should be instantiated to the empty object type.
+          inferredType = instantiateType(
+              defaultType, mergeTypeMappers(arena_, newBackreferenceMapper(n, index), n->nonFixingMapper));
+        }
+      }
+    } else {
+      inferredType = getTypeFromInference(inference);
+    }
+    inference->inferredType = inferredType;
+    if (inference->inferredType == nullptr) {
+      inference->inferredType = core::hasFlag(n->flags, InferenceFlags::AnyDefault) ? anyType_ : unknownType_;
+    }
+    Type* constraint = getConstraintOfTypeParameter(inference->typeParameter);
+    if (constraint != nullptr) {
+      Type* instantiatedConstraint = instantiateType(constraint, n->nonFixingMapper);
+      // A pure return type inference is still filtered in a recursive call resolution, whose result can become the
+      // type of the enclosing declaration.
+      if (inferredType != nullptr && (!core::hasFlag(n->flags, InferenceFlags::NoConstraintChecks) ||
+                                      inference->priority == InferencePriorityReturnType)) {
+        Type* constraintWithThis = getTypeWithThisArgument(instantiatedConstraint, inferredType, false);
+        if (n->compareTypes(inferredType, constraintWithThis, false) == Ternary::False) {
+          Type* filteredByConstraint = nullptr;
+          if (inference->priority == InferencePriorityReturnType) {
+            // If we have a pure return type inference, we may succeed by removing constituents of the inferred type
+            // that aren't assignable to the constraint type (pure return type inferences are speculation anyway).
+            filteredByConstraint = mapType(inferredType, [&](Type* t) -> Type* {
+              return n->compareTypes(t, constraintWithThis, false) != Ternary::False ? t : neverType_;
+            });
+          }
+          inferredType =
+              filteredByConstraint != nullptr && !core::hasFlag(filteredByConstraint->flags, TypeFlags::Never)
+                  ? filteredByConstraint
+                  : nullptr;
+        }
+      }
+      if (inferredType == nullptr) {
+        // If the fallback type satisfies the constraint, we pick it. Otherwise, we pick the constraint.
+        inferredType =
+            fallbackType != nullptr &&
+                    n->compareTypes(fallbackType, getTypeWithThisArgument(instantiatedConstraint, fallbackType, false),
+                                    false) != Ternary::False
+                ? fallbackType
+                : instantiatedConstraint;
+      }
+      inference->inferredType = inferredType;
+    }
+    clearActiveMapperCaches();
+  }
+  return inference->inferredType;
+}
+
+std::vector<Type*> Checker::getInferredTypes(InferenceContext* n) {
+  std::vector<Type*> result(n->inferences.size(), nullptr);
+  for (size_t i = 0; i < n->inferences.size(); ++i) {
+    result[i] = getInferredType(n, i);
+  }
+  return result;
+}
+
+TypeMapper* Checker::getMapperFromContext(InferenceContext* n) {
+  if (n == nullptr) {
+    return nullptr;
+  }
+  return n->mapper;
+}
+
+// Return a type mapper that combines the context's return mapper with a mapper that erases any additional type
+// parameters to their inferences at the time of creation.
+TypeMapper* Checker::createOuterReturnMapper(InferenceContext* context) {
+  if (context->outerReturnMapper == nullptr) {
+    TypeMapper* mapper = cloneInferenceContext(context, InferenceFlags::None)->mapper;
+    if (context->returnMapper != nullptr) {
+      mapper = newMergedTypeMapper(arena_, context->returnMapper, mapper);
+    }
+    context->outerReturnMapper = mapper;
+  }
+  return context->outerReturnMapper;
+}
+
+Type* Checker::getCovariantInference(InferenceInfo* inference, Signature* signature) {
+  // Extract all object and array literal types and replace them with a single widened and normalized type.
+  std::vector<Type*> candidates = unionObjectAndArrayLiteralCandidates(inference->candidates);
+  // We widen inferred literal types if
+  // all inferences were made to top-level occurrences of the type parameter, and
+  // the type parameter has no constraint or its constraint includes no primitive or literal types, and
+  // the type parameter was fixed during inference or does not occur at top-level in the return type.
+  bool primitiveConstraint =
+      hasPrimitiveConstraint(inference->typeParameter) || isConstTypeVariable(inference->typeParameter, 0);
+  bool widenLiteralTypes =
+      !primitiveConstraint && inference->topLevel &&
+      (inference->isFixed || !isTypeParameterAtTopLevelInReturnType(signature, inference->typeParameter));
+  std::vector<Type*> baseCandidates;
+  if (primitiveConstraint) {
+    for (Type* t : candidates) {
+      baseCandidates.push_back(getRegularTypeOfLiteralType(t));
+    }
+  } else if (widenLiteralTypes) {
+    for (Type* t : candidates) {
+      baseCandidates.push_back(getWidenedLiteralType(t));
+    }
+  } else {
+    baseCandidates = candidates;
+  }
+  // If all inferences were made from a position that implies a combined result, infer a union type.
+  // Otherwise, infer a common supertype.
+  Type* unwidenedType = nullptr;
+  if ((inference->priority & InferencePriorityPriorityImpliesCombination) != 0) {
+    unwidenedType = getUnionTypeEx(baseCandidates, UnionReduction::Subtype, nullptr, nullptr);
+  } else {
+    unwidenedType = getCommonSupertype(baseCandidates);
+  }
+  return getWidenedType(unwidenedType);
+}
+
+Type* Checker::getContravariantInference(InferenceInfo* inference) {
+  if ((inference->priority & InferencePriorityPriorityImpliesCombination) != 0) {
+    recordNotPorted("getIntersectionType");
+    return errorType_;
+  }
+  return getCommonSubtype(inference->contraCandidates);
+}
+
+std::vector<Type*> Checker::unionObjectAndArrayLiteralCandidates(std::span<Type* const> candidates) {
+  if (candidates.size() > 1) {
+    std::vector<Type*> objectLiterals;
+    std::vector<Type*> nonLiteralTypes;
+    for (Type* t : candidates) {
+      if (isObjectOrArrayLiteralType(t)) {
+        objectLiterals.push_back(t);
+      } else {
+        nonLiteralTypes.push_back(t);
+      }
+    }
+    if (!objectLiterals.empty()) {
+      Type* literalsType = getUnionTypeEx(objectLiterals, UnionReduction::Subtype, nullptr, nullptr);
+      nonLiteralTypes.push_back(literalsType);
+      return nonLiteralTypes;
+    }
+  }
+  return {candidates.begin(), candidates.end()};
+}
+
+bool Checker::hasPrimitiveConstraint(Type* t) {
+  Type* constraint = getConstraintOfTypeParameter(t);
+  if (constraint != nullptr) {
+    if (core::hasFlag(constraint->flags, TypeFlags::Conditional)) {
+      recordNotPorted("getDefaultConstraintOfConditionalType");
+    }
+    return maybeTypeOfKind(
+        constraint, TypeFlags::Primitive | TypeFlags::Index | TypeFlags::TemplateLiteral | TypeFlags::StringMapping);
+  }
+  return false;
+}
+
+bool Checker::isTypeParameterAtTopLevel(Type* t, Type* tp, int depth) {
+  if (t == tp) {
+    return true;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
+    return std::ranges::any_of(t->types(), [&](Type* u) { return isTypeParameterAtTopLevel(u, tp, depth); });
+  }
+  if (depth < 3 && core::hasFlag(t->flags, TypeFlags::Conditional)) {
+    recordNotPorted("isTypeParameterAtTopLevel:conditional");
+  }
+  return false;
+}
+
+bool Checker::isTypeParameterAtTopLevelInReturnType(Signature* signature, Type* typeParameter) {
+  if (signature->declaration != nullptr && signature->declaration->type() != nullptr &&
+      ast::isTypePredicateNode(signature->declaration->type())) {
+    recordNotPorted("getTypePredicateOfSignature");
+  }
+  return isTypeParameterAtTopLevel(getReturnTypeOfSignature(signature), typeParameter, 0);
+}
+
+Type* Checker::getTypeFromInference(InferenceInfo* inference) {
+  if (!inference->candidates.empty()) {
+    return getUnionTypeEx(inference->candidates, UnionReduction::Subtype, nullptr, nullptr);
+  }
+  if (!inference->contraCandidates.empty()) {
+    recordNotPorted("getIntersectionType");
+    return errorType_;
+  }
+  return nullptr;
+}
+
+Type* Checker::getCommonSupertype(std::span<Type* const> types) {
+  if (types.size() == 1) {
+    return types[0];
+  }
+  // Remove nullable types from each of the candidates.
+  std::vector<Type*> primaryTypes(types.begin(), types.end());
+  bool changed = false;
+  if (strictNullChecks_) {
+    for (Type*& t : primaryTypes) {
+      Type* filtered = filterType(t, [](Type* u) { return !core::hasFlag(u->flags, TypeFlags::Nullable); });
+      changed = changed || filtered != t;
+      t = filtered;
+    }
+  }
+  // When the candidate types are all literal types with the same base type, return a union
+  // of those literal types. Otherwise, return the leftmost type for which no type to the
+  // right is a supertype.
+  Type* supertype =
+      literalTypesWithSameBaseType(primaryTypes) ? getUnionType(primaryTypes) : getSingleCommonSupertype(primaryTypes);
+  // Add any nullable types that occurred in the candidates back to the result.
+  if (!changed) {
+    return supertype;
+  }
+  return getNullableType(supertype, getCombinedTypeFlags(types) & TypeFlags::Nullable);
+}
+
+Type* Checker::getSingleCommonSupertype(std::span<Type* const> types) {
+  // First, find the leftmost type for which no type to the right is a strict supertype, and if that
+  // type is a strict supertype of all other candidates, return it. Otherwise, return the leftmost type
+  // for which no type to the right is a (regular) supertype.
+  Type* candidate = findLeftmostType(types, &Checker::isTypeStrictSubtypeOf);
+  if (std::ranges::all_of(types, [&](Type* t) { return t == candidate || isTypeStrictSubtypeOf(t, candidate); })) {
+    return candidate;
+  }
+  return findLeftmostType(types, &Checker::isTypeSubtypeOf);
+}
+
+Type* Checker::findLeftmostType(std::span<Type* const> types, bool (Checker::*f)(Type*, Type*)) {
+  Type* candidate = nullptr;
+  for (Type* t : types) {
+    if (candidate == nullptr || (this->*f)(candidate, t)) {
+      candidate = t;
+    }
+  }
+  return candidate;
+}
+
+// Return the leftmost type for which no type to the right is a subtype.
+Type* Checker::getCommonSubtype(std::span<Type* const> types) {
+  Type* subtype = nullptr;
+  for (Type* t : types) {
+    if (subtype == nullptr || isTypeSubtypeOf(t, subtype)) {
+      subtype = t;
+    }
+  }
+  return subtype;
+}
+
+TypeFlags Checker::getCombinedTypeFlags(std::span<Type* const> types) {
+  TypeFlags flags = TypeFlags::None;
+  for (Type* t : types) {
+    if (core::hasFlag(t->flags, TypeFlags::Union)) {
+      flags |= getCombinedTypeFlags(t->types());
+    } else {
+      flags |= t->flags;
+    }
+  }
+  return flags;
+}
+
+bool Checker::literalTypesWithSameBaseType(std::span<Type* const> types) {
+  Type* commonBaseType = nullptr;
+  for (Type* t : types) {
+    if (!core::hasFlag(t->flags, TypeFlags::Never)) {
+      Type* baseType = getBaseTypeOfLiteralType(t);
+      if (commonBaseType == nullptr) {
+        commonBaseType = baseType;
+      }
+      if (baseType == t || baseType != commonBaseType) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+InferenceInfo* Checker::newInferenceInfo(Type* typeParameter) {
+  InferenceInfo* info = &inferenceInfoStorage_.emplace_back();
+  info->typeParameter = typeParameter;
+  return info;
+}
+
+InferenceInfo* Checker::cloneInferenceInfo(InferenceInfo* info) {
+  InferenceInfo* clone = &inferenceInfoStorage_.emplace_back(*info);
+  return clone;
+}
+
+void clearCachedInferences(std::span<InferenceInfo* const> inferences) {
+  for (InferenceInfo* inference : inferences) {
+    if (!inference->isFixed) {
+      inference->inferredType = nullptr;
+    }
+  }
+}
+
+bool hasInferenceCandidates(const InferenceInfo* info) {
+  return !info->candidates.empty() || !info->contraCandidates.empty();
+}
+
+bool hasInferenceCandidatesOrDefault(const InferenceInfo* info) {
+  return hasInferenceCandidates(info) || hasTypeParameterDefaultDeclaration(info->typeParameter);
+}
+
+bool hasTypeParameterDefaultDeclaration(Type* tp) {
+  if (tp->symbol != nullptr) {
+    for (ast::Node* d : tp->symbol->declarations()) {
+      if (ast::isTypeParameterDeclaration(d) && d->asTypeParameterDeclaration()->defaultType != nullptr) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool hasOverlappingInferences(std::span<InferenceInfo* const> a, std::span<InferenceInfo* const> b) {
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (hasInferenceCandidates(a[i]) && hasInferenceCandidates(b[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void mergeInferences(std::span<InferenceInfo*> target, std::span<InferenceInfo* const> source) {
+  for (size_t i = 0; i < target.size(); ++i) {
+    if (!hasInferenceCandidates(target[i]) && hasInferenceCandidates(source[i])) {
+      target[i] = source[i];
+    }
+  }
+}
+
+}  // namespace tspp::checker

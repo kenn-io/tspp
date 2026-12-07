@@ -22,6 +22,8 @@ Type* TypeMapper::map(Checker& c, Type* t) {
       return castTypeMapper<MergedTypeMapper>(this, TypeMapperKind::Merged)->map(c, t);
     case TypeMapperKind::Composite:
       return castTypeMapper<CompositeTypeMapper>(this, TypeMapperKind::Composite)->map(c, t);
+    case TypeMapperKind::Inference:
+      return castTypeMapper<InferenceTypeMapper>(this, TypeMapperKind::Inference)->map(c, t);
     default:
       core::fatal("Invalid type mapper kind");
   }
@@ -122,6 +124,48 @@ TypeMapper* newCompositeTypeMapper(core::Arena& arena, TypeMapper* m1, TypeMappe
   m->m1 = m1;
   m->m2 = m2;
   return m;
+}
+
+TypeMapper* mergeTypeMappers(core::Arena& arena, TypeMapper* m1, TypeMapper* m2) {
+  if (m1 != nullptr) {
+    return newMergedTypeMapper(arena, m1, m2);
+  }
+  return m2;
+}
+
+TypeMapper* newInferenceTypeMapper(core::Arena& arena, InferenceContext* n, bool fixing) {
+  auto* m = arena.make<InferenceTypeMapper>();
+  m->kind = TypeMapperKind::Inference;
+  m->n = n;
+  m->fixing = fixing;
+  return m;
+}
+
+Type* InferenceTypeMapper::map(Checker& c, Type* t) const {
+  for (size_t i = 0; i < n->inferences.size(); ++i) {
+    InferenceInfo* inference = n->inferences[i];
+    if (t == inference->typeParameter) {
+      if (fixing && !inference->isFixed) {
+        // Before we commit to a particular inference (and thus lock out any further inferences),
+        // we infer from any intra-expression inference sites we have collected.
+        c.inferFromIntraExpressionSites(n);
+        clearCachedInferences(n->inferences);
+        inference->isFixed = true;
+      }
+      return c.getInferredType(n, i);
+    }
+  }
+  return t;
+}
+
+// Maps forward-references to later types parameters to the empty object type.
+// This is used during inference when instantiating type parameter defaults.
+TypeMapper* Checker::newBackreferenceMapper(InferenceContext* context, size_t index) {
+  std::vector<Type*> typeParameters;
+  for (size_t i = index; i < context->inferences.size(); ++i) {
+    typeParameters.push_back(context->inferences[i]->typeParameter);
+  }
+  return newArrayToSingleTypeMapper(arena_, arena_.copyArray<Type*>(typeParameters), unknownType_);
 }
 
 }  // namespace tspp::checker

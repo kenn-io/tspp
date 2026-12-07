@@ -1356,6 +1356,20 @@ ast::ModifierFlags Checker::getTypeParameterModifiers(Type* tp) {
   return flags & (ast::ModifierFlags::In | ast::ModifierFlags::Out | ast::ModifierFlags::Const);
 }
 
+Type* Checker::getRestTypeAtPosition(Signature* source, int32_t pos, bool /*readonly*/) {
+  int32_t parameterCount = getParameterCount(source);
+  Type* restType = getEffectiveRestType(source);
+  if (restType != nullptr && pos >= parameterCount - 1) {
+    if (pos == parameterCount - 1) {
+      return restType;
+    }
+    recordNotPorted("getRestTypeAtPosition:indexedAccess");
+    return anyArrayType_;
+  }
+  recordNotPorted("getRestTypeAtPosition:tuple");
+  return anyArrayType_;
+}
+
 Type* Checker::getNonArrayRestType(Signature* signature) {
   Type* restType = getEffectiveRestType(signature);
   if (restType != nullptr && !isArrayType(restType) && !isTypeAny(restType)) {
@@ -1467,8 +1481,10 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
         (sourceType != targetType || core::hasFlag(checkMode, SignatureCheckMode::StrictArity))) {
       Signature* sourceSig = nullptr;
       Signature* targetSig = nullptr;
-      if (!core::hasFlag(checkMode, SignatureCheckMode::Callback)) {
+      if (!core::hasFlag(checkMode, SignatureCheckMode::Callback) && !isInstantiatedGenericParameter(source, i)) {
         sourceSig = getSingleCallSignature(getNonNullableType(sourceType));
+      }
+      if (!core::hasFlag(checkMode, SignatureCheckMode::Callback) && !isInstantiatedGenericParameter(target, i)) {
         targetSig = getSingleCallSignature(getNonNullableType(targetType));
       }
       bool callbacks = sourceSig != nullptr && targetSig != nullptr &&
@@ -1650,6 +1666,14 @@ Type* Checker::getThisTypeOfSignature(Signature* signature) {
     return getTypeOfSymbol(signature->thisParameter());
   }
   return nullptr;
+}
+
+bool Checker::isInstantiatedGenericParameter(Signature* signature, int32_t pos) {
+  if (signature->target == nullptr) {
+    return false;
+  }
+  Type* t = tryGetTypeAtPosition(signature->target, pos);
+  return t != nullptr && isGenericType(t);
 }
 
 std::string Checker::getParameterNameAtPosition(Signature* signature, int32_t pos) {

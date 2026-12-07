@@ -1056,5 +1056,40 @@ TEST(Checker, RelatesGenericObjectAliasesByVariance) {
             }));
 }
 
+TEST(Checker, InfersTypeArgumentsInCalls) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare function id<T>(x: T): T;\n"
+                               "declare function map<T, U>(xs: T[], f: (x: T) => U): U[];\n"
+                               "declare function same<T>(a: T, b: T): T;\n"
+                               "declare function keyed<T extends { id: number }>(x: T): T;\n"
+                               "let s: string = id(42);\n"
+                               "declare let strs: string[];\n"
+                               "declare let nums: number[];\n"
+                               "let lens: string[] = map(strs, x => x.length);\n"
+                               "let bad = same(1, \"x\");\n"
+                               "let k = keyed({ id: \"no\" });\n"
+                               "declare class Base {\n"
+                               "  check<TProp extends this>(prop: TProp): boolean;\n"
+                               "}\n"
+                               "class Test extends Base {\n"
+                               "  m() {\n"
+                               "    this.check(this);\n"
+                               "  }\n"
+                               "}\n"
+                               "let n: number = map(nums, x => x.toFixed()).length;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'number[]' is not assignable to type 'string[]'.\n"
+                "  Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2345:Argument of type '\"x\"' is not assignable to parameter of type '1'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

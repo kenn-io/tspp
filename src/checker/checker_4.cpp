@@ -2805,6 +2805,21 @@ void Checker::pushContextualType(ast::Node* node, Type* t, bool isCache) {
 
 void Checker::popContextualType() { contextualInfos_.pop_back(); }
 
+void Checker::pushInferenceContext(ast::Node* node, InferenceContext* context) {
+  inferenceContextInfos_.push_back(InferenceContextInfo{node, context});
+}
+
+void Checker::popInferenceContext() { inferenceContextInfos_.pop_back(); }
+
+InferenceContext* Checker::getInferenceContext(ast::Node* node) {
+  for (auto it = inferenceContextInfos_.rbegin(); it != inferenceContextInfos_.rend(); ++it) {
+    if (ast::isNodeDescendantOf(node, it->node)) {
+      return it->context;
+    }
+  }
+  return nullptr;
+}
+
 Type* Checker::getApparentTypeOfContextualType(ast::Node* node, ContextFlags contextFlags) {
   Type* contextualType = nullptr;
   if (ast::isObjectLiteralMethod(node)) {
@@ -2814,23 +2829,79 @@ Type* Checker::getApparentTypeOfContextualType(ast::Node* node, ContextFlags con
   } else {
     contextualType = getContextualType(node, contextFlags);
   }
-  if (contextualType != nullptr && maybeTypeOfKind(contextualType, TypeFlags::Instantiable)) {
-    recordNotPorted("instantiateContextualType");
-  }
-  if (contextualType != nullptr && !(core::hasFlag(contextFlags, ContextFlags::NoConstraints) &&
-                                     core::hasFlag(contextualType->flags, TypeFlags::TypeVariable))) {
-    Type* apparentType = mapType(contextualType, [this](Type* t) -> Type* {
-      if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
-        return t;
-      }
-      return getApparentType(t);
-    });
+  Type* instantiatedType = instantiateContextualType(contextualType, node, contextFlags);
+  if (instantiatedType != nullptr && !(core::hasFlag(contextFlags, ContextFlags::NoConstraints) &&
+                                       core::hasFlag(instantiatedType->flags, TypeFlags::TypeVariable))) {
+    Type* apparentType = mapTypeEx(
+        instantiatedType,
+        [this](Type* t) -> Type* {
+          if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
+            return t;
+          }
+          return getApparentType(t);
+        },
+        true);
     if (core::hasFlag(apparentType->flags, TypeFlags::Union) && ast::isObjectLiteralExpression(node)) {
       recordNotPorted("discriminateContextualTypeByObjectMembers");
     }
     return apparentType;
   }
   return nullptr;
+}
+
+Type* Checker::instantiateContextualType(Type* contextualType, ast::Node* node, ContextFlags contextFlags) {
+  if (contextualType != nullptr && maybeTypeOfKind(contextualType, TypeFlags::Instantiable)) {
+    InferenceContext* inferenceContext = getInferenceContext(node);
+    // If no inferences have been made, and none of the type parameters for which we are inferring
+    // specify default types, nothing is gained from instantiating as type parameters would just be
+    // replaced with their constraints similar to the apparent type.
+    if (inferenceContext != nullptr) {
+      if (core::hasFlag(contextFlags, ContextFlags::Signature) &&
+          std::ranges::any_of(inferenceContext->inferences, hasInferenceCandidatesOrDefault)) {
+        // For contextual signatures we incorporate all inferences made so far, e.g. from return
+        // types as well as arguments to the left in a function call.
+        Type* t = instantiateInstantiableTypes(contextualType, inferenceContext->nonFixingMapper);
+        if (!core::hasFlag(t->flags, TypeFlags::AnyOrUnknown)) {
+          return t;
+        }
+      }
+      if (inferenceContext->returnMapper != nullptr) {
+        // For other purposes (e.g. determining whether to produce literal types) we only
+        // incorporate inferences made from the return type in a function call. We remove
+        // the 'boolean' type from the contextual type such that contextually typed boolean
+        // literals actually end up widening to 'boolean' (see #48363).
+        Type* t = instantiateInstantiableTypes(contextualType, inferenceContext->returnMapper);
+        if (!core::hasFlag(t->flags, TypeFlags::AnyOrUnknown | TypeFlags::Never)) {
+          if (core::hasFlag(t->flags, TypeFlags::Union) && containsType(t->types(), regularFalseType_) &&
+              containsType(t->types(), regularTrueType_)) {
+            return filterType(t, [this](Type* u) { return u != regularFalseType_ && u != regularTrueType_; });
+          }
+          return t;
+        }
+      }
+    }
+  }
+  return contextualType;
+}
+
+// This function is similar to instantiateType, except that (a) it only instantiates types that
+// are classified as instantiable (i.e. it doesn't instantiate object types), and (b) it performs
+// no reductions on instantiated union types.
+Type* Checker::instantiateInstantiableTypes(Type* t, TypeMapper* mapper) {
+  if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
+    return instantiateType(t, mapper);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    std::vector<Type*> types;
+    for (Type* u : t->types()) {
+      types.push_back(instantiateInstantiableTypes(u, mapper));
+    }
+    return getUnionTypeEx(types, UnionReduction::None, nullptr, nullptr);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    recordNotPorted("getIntersectionType");
+  }
+  return t;
 }
 
 Type* Checker::getContextualType(ast::Node* node, ContextFlags contextFlags) {
@@ -3120,8 +3191,22 @@ bool Checker::isLiteralOfContextualType(Type* candidateType, Type* contextualTyp
                                [&](Type* m) { return isLiteralOfContextualType(candidateType, m); });
   }
   if (core::hasFlag(contextualType->flags, TypeFlags::InstantiableNonPrimitive)) {
-    recordNotPorted("isLiteralOfContextualType:instantiable");
-    return false;
+    // If the contextual type is a type variable constrained to a primitive type, consider
+    // this a literal context for literals of that primitive type. For example, given a
+    // type parameter 'T extends string', infer string literal types for T.
+    Type* constraint = getBaseConstraintOfType(contextualType);
+    if (constraint == nullptr) {
+      constraint = unknownType_;
+    }
+    return (maybeTypeOfKind(constraint, TypeFlags::String) &&
+            maybeTypeOfKind(candidateType, TypeFlags::StringLiteral)) ||
+           (maybeTypeOfKind(constraint, TypeFlags::Number) &&
+            maybeTypeOfKind(candidateType, TypeFlags::NumberLiteral)) ||
+           (maybeTypeOfKind(constraint, TypeFlags::BigInt) &&
+            maybeTypeOfKind(candidateType, TypeFlags::BigIntLiteral)) ||
+           (maybeTypeOfKind(constraint, TypeFlags::ESSymbol) &&
+            maybeTypeOfKind(candidateType, TypeFlags::UniqueESSymbol)) ||
+           isLiteralOfContextualType(candidateType, constraint);
   }
   return (core::hasFlag(contextualType->flags, TypeFlags::StringLiteral | TypeFlags::Index |
                                                    TypeFlags::TemplateLiteral | TypeFlags::StringMapping) &&
