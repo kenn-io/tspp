@@ -894,6 +894,14 @@ bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclarat
                 : !typeSyntaxSerializesSilently(typeNode, enclosingDeclaration)) {
           return false;
         }
+      } else if ((ast::isPropertyAssignment(d) || ast::isPropertyDeclaration(d)) && d->initializer() != nullptr &&
+                 !core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated | ast::CheckFlags::Mapped)) {
+        // The builder may copy type syntax from an unannotated member's initializer, as for a variable. tsgo
+        // copies an instantiated member's initializer syntax only when its type still matches; tspp leaves those
+        // to the type walk below.
+        if (!expressionSyntaxSerializesSilently(d->initializer(), enclosingDeclaration)) {
+          return false;
+        }
       }
       if (ast::hasSyntacticModifier(d, ast::ModifierFlags::Private | ast::ModifierFlags::Protected) ||
           (d->name() != nullptr && ast::isPrivateIdentifier(d->name()))) {
