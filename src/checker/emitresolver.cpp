@@ -191,6 +191,7 @@ std::vector<ast::Node*> EmitResolver::createTypeOfDeclaration(ast::Node* declara
   checker_->serializationAliasesToMakeVisible_.clear();
   checker_->serializationLengthEstimate_ = 0;
   checker_->serializationCosts_.clear();
+  checker_->serializationActive_.clear();
   if (!checker_->typeOfDeclarationSerializesSilently(declaration, enclosingDeclaration)) {
     recordNotPorted("createTypeOfDeclaration");
   }
@@ -202,6 +203,7 @@ std::vector<ast::Node*> EmitResolver::createReturnTypeOfSignatureDeclaration(ast
   checker_->serializationAliasesToMakeVisible_.clear();
   checker_->serializationLengthEstimate_ = 0;
   checker_->serializationCosts_.clear();
+  checker_->serializationActive_.clear();
   if (!checker_->returnTypeOfSignatureSerializesSilently(signatureDeclaration, enclosingDeclaration)) {
     recordNotPorted("createReturnTypeOfSignatureDeclaration");
   }
@@ -642,8 +644,12 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
     }
   }
   size_t before = serializationLengthEstimate_;
+  if (first) {
+    serializationActive_.insert(t);
+  }
   bool result = typeSerializesSilentlyWorker(t, enclosingDeclaration, visited);
   if (first) {
+    serializationActive_.erase(t);
     serializationCosts_[t] = serializationLengthEstimate_ - before;
   }
   return result;
@@ -672,8 +678,11 @@ bool Checker::typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclarat
     return false;
   }
   if (!visited.insert(t).second) {
-    // A type met again may print as a reference to itself; an anonymous one is expanded, and so is cyclic.
-    return !(core::hasFlag(t->flags, TypeFlags::Object) && core::hasFlag(t->objectFlags, ObjectFlags::Anonymous));
+    // A type met again may print as a reference to itself; an anonymous one is expanded, and so is cyclic. A
+    // mapped type is expanded too, but only one met again inside its own expansion is cyclic.
+    return !(core::hasFlag(t->flags, TypeFlags::Object) &&
+             (core::hasFlag(t->objectFlags, ObjectFlags::Anonymous) ||
+              (core::hasFlag(t->objectFlags, ObjectFlags::Mapped) && serializationActive_.contains(t))));
   }
   if (t->alias != nullptr) {
     if (!symbolNamesSilently(t->alias->symbol, enclosingDeclaration, ast::SymbolFlags::Type)) {

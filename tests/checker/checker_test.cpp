@@ -2666,6 +2666,18 @@ TEST(Checker, DeclarationEmitLeavesInstantiatedAnnotationsToTheBuilder) {
                                                   }));
 }
 
+TEST(Checker, DeclarationEmitLeavesCyclicMappedTypesToTheBuilder) {
+  // tsgo writes the cycle with an elided member; tspp leaves cyclic structures to the builder.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface I { self: { [K in \"self\"]: I[\"self\"] } }\n"
+                               "declare function make(): { [K in \"self\"]: I[\"self\"] };\n"
+                               "export const value = make();\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{"createTypeOfDeclaration"});
+}
+
 TEST(Checker, DeclarationEmitWritesResolvedMappedTypesByMember) {
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
   auto result =
