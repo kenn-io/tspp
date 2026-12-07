@@ -747,9 +747,13 @@ void Checker::applyToParameterTypes(Signature* source, Signature* target,
 
 void Checker::applyToReturnTypes(Signature* source, Signature* target,
                                  const std::function<void(Type*, Type*)>& callback) {
-  if ((target->declaration != nullptr && target->declaration->type() != nullptr &&
-       ast::isTypePredicateNode(target->declaration->type()))) {
-    recordNotPorted("getTypePredicateOfSignature");
+  if (TypePredicate* targetTypePredicate = getTypePredicateOfSignature(target); targetTypePredicate != nullptr) {
+    TypePredicate* sourceTypePredicate = getTypePredicateOfSignature(source);
+    if (sourceTypePredicate != nullptr && typePredicateKindsMatch(sourceTypePredicate, targetTypePredicate) &&
+        sourceTypePredicate->t != nullptr && targetTypePredicate->t != nullptr) {
+      callback(sourceTypePredicate->t, targetTypePredicate->t);
+      return;
+    }
   }
   Type* targetReturnType = getReturnTypeOfSignature(target);
   if (couldContainTypeVariables(targetReturnType)) {
@@ -1136,9 +1140,8 @@ bool Checker::isTypeParameterAtTopLevel(Type* t, Type* tp, int depth) {
 }
 
 bool Checker::isTypeParameterAtTopLevelInReturnType(Signature* signature, Type* typeParameter) {
-  if (signature->declaration != nullptr && signature->declaration->type() != nullptr &&
-      ast::isTypePredicateNode(signature->declaration->type())) {
-    recordNotPorted("getTypePredicateOfSignature");
+  if (TypePredicate* typePredicate = getTypePredicateOfSignature(signature); typePredicate != nullptr) {
+    return typePredicate->t != nullptr && isTypeParameterAtTopLevel(typePredicate->t, typeParameter, 0);
   }
   return isTypeParameterAtTopLevel(getReturnTypeOfSignature(signature), typeParameter, 0);
 }

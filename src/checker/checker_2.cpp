@@ -2442,6 +2442,26 @@ Type* Checker::checkFunctionExpressionOrObjectLiteralMethod(ast::Node* node, Che
     checkCollisionsForDeclarationName(node, node->name());
   }
   if (core::hasFlag(checkMode, CheckMode::SkipContextSensitive) && isContextSensitive(node)) {
+    // Skip parameters, return signature with return type that retains noncontextual parts so inferences can still be
+    // drawn in an early stage
+    if (node->type() == nullptr && !hasContextSensitiveParameters(node)) {
+      // Return plain anyFunctionType if there is no possibility we'll make inferences from the return type
+      Signature* contextualSignature = getContextualSignature(node);
+      if (contextualSignature != nullptr && couldContainTypeVariables(getReturnTypeOfSignature(contextualSignature))) {
+        if (auto it = contextFreeTypes_.find(node); it != contextFreeTypes_.end()) {
+          return it->second;
+        }
+        Type* returnType = getReturnTypeFromBody(node, checkMode);
+        Signature* returnOnlySignature =
+            newSignature(SignatureFlags::IsNonInferrable, nullptr, {} /*typeParameters*/, nullptr /*thisParameter*/, {},
+                         returnType, nullptr /*resolvedTypePredicate*/, 0);
+        std::array<Signature*, 1> callSignatures = {returnOnlySignature};
+        Type* returnOnlyType = newAnonymousType(ast::nodeSymbol(node), nullptr, callSignatures, {}, {});
+        returnOnlyType->objectFlags |= ObjectFlags::NonInferrableType;
+        contextFreeTypes_[node] = returnOnlyType;
+        return returnOnlyType;
+      }
+    }
     return anyFunctionType_;
   }
   bool hasGrammarError = checkGrammarFunctionLikeDeclaration(node);
@@ -4720,32 +4740,31 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   bool isAutomaticTypeInNonNull =
       typeIsAutomatic && node->parent != nullptr && node->parent->kind == ast::Kind::NonNullExpression;
 
-  while (flowContainer != declarationContainer && flowContainer != nullptr &&
-         (ast::isFunctionExpressionOrArrowFunction(flowContainer) ||
-          ast::isObjectLiteralOrClassExpressionMethodOrAccessor(flowContainer))) {
-    if (isConstantVariable(localOrExportSymbol) && t != autoArrayType_) {
-      flowContainer = getControlFlowContainer(flowContainer);
-    } else if (isParameterOrMutableLocalVariable(localOrExportSymbol)) {
-      recordNotPorted("isPastLastAssignment");
-      break;
-    } else {
-      break;
-    }
+  // When the control flow originates in a function expression, arrow function, method, or accessor, and
+  // we are referencing a closed-over const variable or parameter or mutable local variable past its last
+  // assignment, we extend the origin of the control flow analysis to include the immediately enclosing
+  // control flow container.
+  while (
+      flowContainer != declarationContainer &&
+      (ast::isFunctionExpressionOrArrowFunction(flowContainer) ||
+       ast::isObjectLiteralOrClassExpressionMethodOrAccessor(flowContainer)) &&
+      ((isConstantVariable(localOrExportSymbol) && t != autoArrayType_) ||
+       (isParameterOrMutableLocalVariable(localOrExportSymbol) && isPastLastAssignment(localOrExportSymbol, node)))) {
+    flowContainer = getControlFlowContainer(flowContainer);
   }
 
-  bool isNeverInitialized = false;
-  if (isOuterVariable && immediateDeclaration != nullptr && ast::isVariableDeclaration(immediateDeclaration) &&
-      immediateDeclaration->parent != nullptr && immediateDeclaration->parent->parent != nullptr &&
-      !ast::isForInOrOfStatement(immediateDeclaration->parent->parent) &&
-      immediateDeclaration->initializer() == nullptr &&
-      immediateDeclaration->asVariableDeclaration()->exclamationToken == nullptr &&
-      isMutableLocalVariableDeclaration(immediateDeclaration)) {
-    recordNotPorted("isSymbolAssignedDefinitely");
-  }
-
+  // We only look for uninitialized variables in strict null checking mode, and only when we can analyze
+  // the entire control flow graph from the variable's declaration (i.e. when the flow container and
+  // declaration container are the same).
+  bool isNeverInitialized = immediateDeclaration != nullptr && ast::isVariableDeclaration(immediateDeclaration) &&
+                            !ast::isForInOrOfStatement(immediateDeclaration->parent->parent) &&
+                            immediateDeclaration->initializer() == nullptr &&
+                            immediateDeclaration->asVariableDeclaration()->exclamationToken == nullptr &&
+                            isMutableLocalVariableDeclaration(immediateDeclaration) &&
+                            !isSymbolAssignedDefinitely(symbol);
   bool assumeInitialized =
       isParameter || isAlias || (isOuterVariable && !isNeverInitialized) || isSpreadDestructuringAssignmentTarget ||
-      isModuleExports ||
+      isModuleExports || isSameScopedBindingElement(node, declaration) ||
       (t != autoType_ && t != autoArrayType_ &&
        (!strictNullChecks_ || core::hasFlag(t->flags, TypeFlags::AnyOrUnknown | TypeFlags::Void) ||
         isInTypeQuery(node) || isInAmbientOrTypeNode(node) ||
@@ -4792,6 +4811,14 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
     return getBaseTypeOfLiteralType(flowType);
   }
   return flowType;
+}
+
+bool Checker::isSameScopedBindingElement(ast::Node* node, ast::Node* declaration) {
+  if (ast::isBindingElement(declaration)) {
+    ast::Node* bindingElement = ast::findAncestor(node, [](ast::Node* n) { return ast::isBindingElement(n); });
+    return bindingElement != nullptr && ast::getRootDeclaration(bindingElement) == ast::getRootDeclaration(declaration);
+  }
+  return false;
 }
 
 bool Checker::checkAndReportErrorForExtendingInterface(ast::Node* errorLocation) {
@@ -5254,8 +5281,9 @@ void Checker::checkAssignmentOperator(ast::Node* left, ast::Kind op, ast::Node* 
       return;
     }
   }
+  // getters can be a subtype of setters, so to check for assignability we use the setter's type instead
   if (ast::isCompoundAssignmentOperator(op) && ast::isPropertyAccessExpression(left)) {
-    checkPropertyAccessExpression(left, CheckMode::Normal, true /*writeOnly*/);
+    leftType = checkPropertyAccessExpression(left, CheckMode::Normal, true /*writeOnly*/);
   }
   if (checkReferenceExpression(
           left, diagnostics::The_left_hand_side_of_an_assignment_expression_must_be_a_variable_or_a_property_access,

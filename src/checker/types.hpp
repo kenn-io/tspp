@@ -1319,6 +1319,24 @@ struct IterationTypesKeyHash {
   }
 };
 
+struct NarrowedTypeKey {
+  TypeId t = 0;
+  TypeId candidate = 0;
+  bool assumeTrue = false;
+  bool checkDerived = false;
+
+  friend bool operator==(NarrowedTypeKey, NarrowedTypeKey) = default;
+};
+
+struct NarrowedTypeKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(NarrowedTypeKey k) const noexcept {
+    uint64_t bits = (uint64_t{k.t} << 34) ^ (uint64_t{k.candidate} << 2) ^ (uint64_t{k.assumeTrue} << 1) ^
+                    uint64_t { k.checkDerived };
+    return ankerl::unordered_dense::hash<uint64_t>{}(bits);
+  }
+};
+
 struct ArrayLiteralLinks {
   bool indicesComputed = false;
   int32_t firstSpreadIndex = -1;

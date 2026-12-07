@@ -2937,8 +2937,7 @@ Type* Checker::removeMissingType(Type* t, bool isOptional) {
 
 Type* Checker::removeMissingOrUndefinedType(Type* t) {
   if (exactOptionalPropertyTypes_) {
-    recordNotPorted("removeType");
-    return t;
+    return removeType(t, missingType_);
   }
   return getTypeWithFacts(t, TypeFacts::NEUndefined);
 }
@@ -3044,6 +3043,10 @@ Type* Checker::getBaseConstructorTypeOfClass(Type* t) {
     data->resolvedBaseConstructorType = baseConstructorType;
   }
   return data->resolvedBaseConstructorType;
+}
+
+bool Checker::isFunctionType(Type* t) {
+  return core::hasFlag(t->flags, TypeFlags::Object) && !getSignaturesOfType(t, SignatureKind::Call).empty();
 }
 
 bool Checker::isConstructorType(Type* t) {
@@ -7208,30 +7211,13 @@ std::vector<Type*> Checker::getEffectiveTypeArguments(ast::Node* node, std::span
 }
 
 Type* Checker::getNonNullableType(Type* t) {
-  if (!strictNullChecks_) {
-    return t;
+  if (strictNullChecks_) {
+    return getAdjustedTypeWithFacts(t, TypeFacts::NEUndefinedOrNull);
   }
-  Type* input = core::hasFlag(t->flags, TypeFlags::Unknown) ? unknownUnionType_ : t;
-  Type* reduced = getTypeWithFacts(input, TypeFacts::NEUndefinedOrNull);
-  if (reduced == unknownUnionType_) {
-    reduced = unknownType_;
-  }
-  return mapType(reduced, [this](Type* m) -> Type* {
-    if (hasTypeFacts(m, TypeFacts::EQUndefinedOrNull)) {
-      if (core::hasFlag(m->flags, TypeFlags::Any)) {
-        if (m == wildcardType_) {
-          return wildcardType_;
-        }
-        if (isErrorType(m)) {
-          return errorType_;
-        }
-        return anyType_;
-      }
-      recordNotPorted("getGlobalNonNullableTypeInstantiation");
-    }
-    return m;
-  });
+  return t;
 }
+
+bool Checker::isNullableType(Type* t) { return hasTypeFacts(t, TypeFacts::IsUndefinedOrNull); }
 
 Type* Checker::getOptionalType(Type* t, bool isProperty) {
   TSPP_ASSERT(strictNullChecks_, "getOptionalType requires strictNullChecks");
