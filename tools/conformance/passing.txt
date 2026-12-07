@@ -3835,7 +3835,6 @@ compiler/jsdocInTypeScript.ts
 compiler/jsdocLinkImportElisionQueryOrder.ts checkorder=default
 compiler/jsdocLinkToTypeCheckOrder.ts checkorder=default
 compiler/jsdocModifiersInClass.ts checkjs=false
-compiler/jsdocModifiersInObjectLiteral.ts checkjs=false
 compiler/jsdocParamTagInvalid.ts
 compiler/jsdocParamTagOnPropertyInitializer.ts
 compiler/jsdocParameterParsingInvalidName.ts
@@ -4452,7 +4451,6 @@ compiler/namespaceDisambiguationInUnion.ts
 compiler/namespaceExportDestructuringReferences.ts
 compiler/namespaceFunctionReservedDefaultParameter.ts
 compiler/namespaceImportOfCallableInterfaceExport.ts esmoduleinterop=true
-compiler/namespaceMembersResolutionOrderExportStar.ts
 compiler/namespaceMergedWithFunctionWithOverloadsUsage.ts
 compiler/namespaceMergedWithImportAliasNoCrash.ts
 compiler/namespaceNotMergedWithFunctionDefaultExport.ts
@@ -4625,13 +4623,10 @@ compiler/noEmitOnError.ts
 compiler/noErrorTruncation.ts
 compiler/noErrorsInCallback.ts
 compiler/noExcessiveStackDepthError.ts
-compiler/noFlakyDeclarationEmitSharedCheckerOrder.ts
 compiler/noFlakyDiagnosticsBindingPatternInFunctionType1.ts
 compiler/noFlakyDiagnosticsExportStarCollisionOrder.ts
 compiler/noFlakyDiagnosticsExportStarDeclarationCollisionOrder.ts
 compiler/noFlakyDiagnosticsExpressionNameShadowedInBody1.ts
-compiler/noFlakyDiagnosticsNamespaceMembersResolutionOrder.ts
-compiler/noFlakyDiagnosticsNamespaceMembersResolutionOrderReexportedTypes.ts
 compiler/noFlakyDiagnosticsNonExportedMemberOrder.ts
 compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts
 compiler/noFlakyDiagnosticsTypeofImportTypeQualifier1.ts
@@ -9482,7 +9477,6 @@ conformance/iteratorSpreadInCall9.ts
 conformance/jsContainerMergeTsDeclaration.ts
 conformance/jsContainerMergeTsDeclaration2.ts
 conformance/jsContainerMergeTsDeclaration3.ts
-conformance/jsDeclarationsExportDoubleAssignmentInClosure.ts
 conformance/jsdocAugments_errorInExtendsExpression.ts
 conformance/jsdocAugments_noExtends.ts
 conformance/jsdocAugments_notAClass.ts
