@@ -3075,8 +3075,8 @@ bool Checker::isConstructorType(Type* t) {
     return true;
   }
   if (core::hasFlag(t->flags, TypeFlags::TypeVariable)) {
-    recordNotPorted("getBaseConstraintOfType");
-    return false;
+    Type* constraint = getBaseConstraintOfType(t);
+    return constraint != nullptr && isMixinConstructorType(constraint);
   }
   return false;
 }

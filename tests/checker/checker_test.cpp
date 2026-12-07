@@ -3214,5 +3214,31 @@ TEST(Checker, PassesTheChainedReceiverAsThisInOptionalChains) {
             }));
 }
 
+TEST(Checker, UsesBaseConstraintsOfTypeVariables) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result =
+      compileFiles({{"/.src/a.ts",
+                     "class A { protected p = 1; m<T extends A>(t: T) { return t.p; } }\n"
+                     "class B { protected q = 1; }\n"
+                     "class C extends B { m<T extends B>(t: T) { return t.q; } }\n"
+                     "function tl<T extends string>(t: T): `a${T}` { return `a${t}`; }\n"
+                     "const k: 1 = tl(\"x\");\n"
+                     "type Asserter = { check(v: unknown): asserts v is string };\n"
+                     "declare const asserters: Asserter[];\n"
+                     "for (const a of asserters) { const v: unknown = 1; a.check(v); const s: number = v; }\n"
+                     "function tup<T extends unknown[]>(t: [...T]) { const n: string = t.length; return t; }\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2446:Property 'q' is protected and only accessible through an instance of class 'C'. This "
+                "is an instance of class 'B'.",
+                "/.src/a.ts:2322:Type '\"ax\"' is not assignable to type '1'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

@@ -1721,7 +1721,8 @@ bool Checker::isTemplateLiteralContextualType(Type* t) {
     return true;
   }
   if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive)) {
-    recordNotPorted("getBaseConstraintOfType");
+    Type* constraint = getBaseConstraintOfType(t);
+    return maybeTypeOfKind(constraint != nullptr ? constraint : unknownType_, TypeFlags::StringLike);
   }
   return false;
 }
@@ -4909,8 +4910,7 @@ bool Checker::checkPropertyAccessibilityAtLocation(ast::Node* location, bool isS
     if (containingType->asTypeParameter()->isThisType) {
       containingType = getConstraintOfTypeParameter(containingType);
     } else {
-      recordNotPorted("getBaseConstraintOfType");
-      return true;
+      containingType = getBaseConstraintOfType(containingType);
     }
   }
   if (containingType == nullptr || !hasBaseType(containingType, enclosingClass)) {

@@ -680,6 +680,7 @@ compiler/checkSwitchStatementIfCaseTypeIsString.ts
 compiler/checkTypePredicateForRedundantProperties.ts
 compiler/checkerInitializationCrash.ts
 compiler/checkingObjectWithThisInNamePositionNoCrash.ts
+compiler/circularBaseConstraint.ts
 compiler/circularBaseTypesCheckOrder.ts checkorder=default
 compiler/circularBaseTypesCheckOrder.ts checkorder=reverse
 compiler/circularBaseTypesCheckOrder.ts checkorder=typesfirst
@@ -1799,6 +1800,7 @@ compiler/declarationEmitPropertyNumericStringKey.ts
 compiler/declarationEmitProtectedMembers.ts target=es2015
 compiler/declarationEmitQualifiedName.ts
 compiler/declarationEmitReadonlyAsConst.ts
+compiler/declarationEmitRecursiveConditionalAliasPreserved.ts
 compiler/declarationEmitRedundantTripleSlashModuleAugmentation.ts
 compiler/declarationEmitRelativeModuleError.ts
 compiler/declarationEmitResolveTypesIfNotReusable.ts
@@ -2886,6 +2888,7 @@ compiler/forInStatement7.ts
 compiler/forInStrictNullChecksNoError.ts
 compiler/forLoopEndingMultilineComments.ts
 compiler/forLoopWithDestructuringDoesNotElideFollowingStatement.ts
+compiler/forOfSelfReferentialDottedName.ts
 compiler/forOfStringConstituents.ts
 compiler/forOfTransformsExpression.ts
 compiler/forStatementInnerComments.ts
@@ -3600,6 +3603,7 @@ compiler/inferenceLimit.ts
 compiler/inferenceOfNullableObjectTypesWithCommonBase.ts
 compiler/inferenceOptionalProperties.ts
 compiler/inferenceOptionalPropertiesStrict.ts
+compiler/inferenceOptionalPropertiesToIndexSignatures.ts
 compiler/inferenceOuterResultNotIncorrectlyInstantiatedWithInnerResult.ts
 compiler/inferenceShouldFailOnEvolvingArrays.ts
 compiler/inferenceThroughGenericAliasCallSignature.ts
@@ -4287,6 +4291,7 @@ compiler/lambdaParameterWithTupleArgsHasCorrectAssignability.ts
 compiler/lambdaPropSelf.ts
 compiler/largeControlFlowGraph.ts
 compiler/largeDiscriminantUnionArrayPredicate.ts
+compiler/largeTupleTypes.ts
 compiler/lastPropertyInLiteralWins.ts
 compiler/lateBoundAssignmentCandidateJS1.ts
 compiler/lateBoundAssignmentCandidateJS2.ts
@@ -5006,6 +5011,7 @@ compiler/noImplicitReturnsWithoutReturnExpression.ts
 compiler/noImplicitSymbolToString.ts
 compiler/noImplicitThisFunctions.ts
 compiler/noInferCommonPropertyCheck1.ts
+compiler/noIterationTypeErrorsInCFA.ts
 compiler/noLibAndNoUncheckedIndexedAccessDestructuringArray.ts
 compiler/noMappedGetSet.ts
 compiler/noObjectKeysToKeyofT.ts
@@ -12538,6 +12544,9 @@ conformance/taggedTemplateWithConstructableTag02.ts
 conformance/taggedTemplatesWithTypeArguments1.ts
 conformance/taggedTemplatesWithTypeArguments2.ts
 conformance/templateInsideCallback.ts
+conformance/templateLiteralTypes1.ts
+conformance/templateLiteralTypes2.ts
+conformance/templateLiteralTypes3.ts
 conformance/templateLiteralTypes4.ts
 conformance/templateLiteralTypes5.ts
 conformance/templateLiteralTypes6.ts
@@ -13151,6 +13160,7 @@ conformance/typeParameterAssignability.ts
 conformance/typeParameterAssignability2.ts
 conformance/typeParameterAssignability3.ts
 conformance/typeParameterConstModifiers.ts
+conformance/typeParameterConstModifiersReturnsAndYields.ts
 conformance/typeParameterConstModifiersReverseMappedTypes.ts
 conformance/typeParameterConstModifiersWithIntersection.ts
 conformance/typeParameterDirectlyConstrainedToItself.ts
@@ -13554,6 +13564,8 @@ conformance/validVoidValues.ts
 conformance/valuesMergingAcrossModules.ts
 conformance/varRequireFromJavascript.ts
 conformance/varRequireFromTypescript.ts
+conformance/variadicTuples1.ts
+conformance/variadicTuples2.ts
 conformance/variadicTuples3.ts
 conformance/variance.ts
 conformance/verbatimModuleSyntaxAmbientConstEnum.ts

@@ -2432,8 +2432,13 @@ Type* Checker::getExplicitTypeOfSymbol(ast::Symbol* symbol, ast::DiagnosticPtr d
       }
       if (ast::isVariableDeclaration(declaration) && declaration->parent != nullptr &&
           declaration->parent->parent != nullptr && ast::isForOfStatement(declaration->parent->parent)) {
-        recordNotPorted("getExplicitTypeOfSymbol.forOf");
-        return nullptr;
+        ast::Node* statement = declaration->parent->parent;
+        if (Type* expressionType = getTypeOfDottedName(statement->expression(), nullptr /*diagnostic*/);
+            expressionType != nullptr) {
+          IterationUse use = statement->asForInOrOfStatement()->awaitModifier != nullptr ? IterationUse::ForAwaitOf
+                                                                                         : IterationUse::ForOf;
+          return checkIteratedTypeOrElementType(use, expressionType, undefinedType_, nullptr /*errorNode*/);
+        }
       }
       if (diagnostic != nullptr) {
         diagnostic->addRelatedInfo(newDiagnosticForNode(declaration, diagnostics::X_0_needs_an_explicit_type_annotation,

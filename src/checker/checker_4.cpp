@@ -2972,16 +2972,14 @@ Type* Checker::getBaseConstraintOrType(Type* t) {
 
 Type* Checker::getBaseConstraintOfType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive | TypeFlags::UnionOrIntersection |
-                                  TypeFlags::TemplateLiteral | TypeFlags::StringMapping | TypeFlags::Index)) {
+                                  TypeFlags::TemplateLiteral | TypeFlags::StringMapping | TypeFlags::Index) ||
+      isGenericTupleType(t)) {
     std::vector<BaseConstraintFrame> stack;
     Type* constraint = getResolvedBaseConstraint(t, stack);
     if (constraint != noConstraintType_ && constraint != circularConstraintType_) {
       return constraint;
     }
     return nullptr;
-  }
-  if (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic)) {
-    recordNotPorted("getBaseConstraintOfType:genericTuple");
   }
   return nullptr;
 }
@@ -3174,9 +3172,28 @@ Type* Checker::computeBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& 
     }
     return stringType_;
   }
-  if (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic)) {
-    recordNotPorted("computeBaseConstraint:genericTuple");
-    return nullptr;
+  if (isGenericTupleType(t)) {
+    // We substitute constraints for variadic elements only when the constraints are array types or non-variadic
+    // tuple types as we want to avoid further (possibly unbounded) recursion.
+    std::span<Type* const> elementTypes = getElementTypes(t);
+    TupleType* target = t->target()->asTupleType();
+    std::span<TupleElementInfo const> elementInfos = target->elementInfos;
+    std::vector<Type*> newElements;
+    newElements.reserve(elementTypes.size());
+    for (size_t i = 0; i < elementTypes.size(); ++i) {
+      Type* v = elementTypes[i];
+      Type* newElement = v;
+      if (core::hasFlag(v->flags, TypeFlags::TypeParameter) &&
+          core::hasFlag(elementInfos[i].flags, ElementFlags::Variadic)) {
+        Type* constraint = getNextBaseConstraint(v, stack);
+        if (constraint != nullptr && constraint != v &&
+            everyType(constraint, [this](Type* n) { return isArrayOrTupleType(n) && !isGenericTupleType(n); })) {
+          newElement = constraint;
+        }
+      }
+      newElements.push_back(newElement);
+    }
+    return createTupleTypeEx(newElements, elementInfos, target->readonly);
   }
   return t;
 }
