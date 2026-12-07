@@ -280,48 +280,102 @@ bool isPseudoContextuallyTyped(ast::Node* node) {
 
 }  // namespace
 
-// Type syntax the builder may copy into the declaration: a typeof query is accepted when its name is visible as
-// the builder checks it, and import types, conditional and mapped types, type predicates and this types are not.
-// A name in type syntax the builder copies: the tracker checks it as the declaration transformer does.
-// A name in type syntax the builder copies: the tracker checks it as the declaration transformer does, and paints
-// the aliases it needs late.
-bool Checker::entityNameVisibleSilently(ast::Node* entityName, ast::Node* enclosingDeclaration) {
-  printer::SymbolAccessibilityResult result = isEntityNameVisible(entityName, enclosingDeclaration, true);
-  if (result.accessibility == printer::SymbolAccessibility::NotResolved) {
-    return true;
+// Go's trackExistingEntityName: the builder copies a name when it means the same symbol where the copy is written and
+// that symbol is accessible there, tracking the symbol so its aliases are painted. Otherwise it writes the symbol it
+// resolves where the name was written (serializeTypeName), or, when that is inaccessible too, gives up copying the
+// node and serializes its type, which the type walk checks.
+Checker::CopiedName Checker::copyEntityName(ast::Node* typeNode, ast::Node* enclosingDeclaration,
+                                            std::vector<ast::Node*>& aliases) {
+  bool isTypeOf = ast::isTypeQueryNode(typeNode);
+  ast::Node* node = isTypeOf ? typeNode->asTypeQueryNode()->exprName : typeNode->asTypeReferenceNode()->typeName;
+  ast::Node* leftmost = ast::getFirstIdentifier(node);
+  ast::SymbolFlags meaning = getMeaningOfEntityNameReference(node);
+  if (ast::isThisIdentifier(leftmost)) {
+    ast::Symbol* sym = getSymbolOfDeclaration(ast::getThisContainer(leftmost, false, false));
+    return sym != nullptr && isSymbolAccessible(sym, leftmost, meaning, false).accessibility ==
+                                 printer::SymbolAccessibility::Accessible
+               ? CopiedName::Reused
+               : CopiedName::Unknown;
   }
-  if (result.accessibility != printer::SymbolAccessibility::Accessible) {
-    return false;
-  }
-  for (ast::Node* alias : result.aliasesToMakeVisible) {
-    if (std::ranges::find(serializationAliasesToMakeVisible_, alias) == serializationAliasesToMakeVisible_.end()) {
-      serializationAliasesToMakeVisible_.push_back(alias);
+  bool introducesError = false;
+  ast::Symbol* sym = resolveEntityName(leftmost, meaning, true /*ignoreErrors*/, true /*dontResolveAlias*/, nullptr);
+  if (enclosingDeclaration != nullptr &&
+      !(sym != nullptr && core::hasFlag(sym->flags(), ast::SymbolFlags::TypeParameter))) {
+    sym = getExportSymbolOfValueSymbolIfExported(sym);
+    ast::Symbol* symAtLocation =
+        resolveEntityName(leftmost, meaning, true /*ignoreErrors*/, true /*dontResolveAlias*/, enclosingDeclaration);
+    if (symAtLocation == unknownSymbol_ || (symAtLocation == nullptr && sym != nullptr) ||
+        (symAtLocation != nullptr && sym != nullptr &&
+         getSymbolIfSameReference(getExportSymbolOfValueSymbolIfExported(symAtLocation), sym) == nullptr)) {
+      introducesError = true;
+    } else {
+      sym = symAtLocation;
     }
   }
-  return true;
+  if (!introducesError && sym != nullptr) {
+    if (core::hasFlag(sym->flags(), ast::SymbolFlags::FunctionScopedVariable) && sym->valueDeclaration() != nullptr &&
+        ast::isPartOfParameterDeclaration(sym->valueDeclaration())) {
+      return CopiedName::Reused;
+    }
+    if (core::hasFlag(sym->flags(), ast::SymbolFlags::TypeParameter)) {
+      return CopiedName::Reused;
+    }
+    printer::SymbolAccessibilityResult result = isSymbolAccessible(sym, enclosingDeclaration, meaning, true);
+    if (result.accessibility == printer::SymbolAccessibility::Accessible) {
+      aliases.insert(aliases.end(), result.aliasesToMakeVisible.begin(), result.aliasesToMakeVisible.end());
+      return CopiedName::Reused;
+    }
+    introducesError = true;
+  }
+  if (!introducesError) {
+    return CopiedName::Reused;
+  }
+  // Go serializeTypeName.
+  ast::SymbolFlags nameMeaning = isTypeOf ? ast::SymbolFlags::Value : ast::SymbolFlags::Type;
+  ast::Symbol* symbol = resolveEntityName(node, nameMeaning, true /*ignoreErrors*/, false /*dontResolveAlias*/, node);
+  if (symbol == nullptr || isSymbolAccessible(symbol, enclosingDeclaration, nameMeaning, false).accessibility !=
+                               printer::SymbolAccessibility::Accessible) {
+    return CopiedName::Fallback;
+  }
+  ast::Symbol* resolvedSymbol = core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias) ? resolveAlias(symbol) : symbol;
+  return symbolNamesSilently(resolvedSymbol, enclosingDeclaration, nameMeaning) ? CopiedName::Reused
+                                                                                : CopiedName::Unknown;
 }
 
 bool Checker::typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration) {
-  bool silent = true;
+  std::vector<ast::Node*> aliases;
+  CopiedName outcome = CopiedName::Reused;
   std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
     switch (n->kind) {
-      case ast::Kind::TypeQuery: {
-        if (!entityNameVisibleSilently(n->asTypeQueryNode()->exprName, enclosingDeclaration)) {
-          silent = false;
+      case ast::Kind::TypeQuery:
+      case ast::Kind::TypeReference:
+        outcome = copyEntityName(n, enclosingDeclaration, aliases);
+        if (outcome != CopiedName::Reused) {
           return true;
         }
-        return n->forEachChild(visit);
-      }
+        break;
       case ast::Kind::ImportType:
       case ast::Kind::ThisType:
-        silent = false;
+        outcome = CopiedName::Unknown;
         return true;
       default:
-        return n->forEachChild(visit);
+        break;
     }
+    return n->forEachChild(visit);
   };
   visit(node);
-  return silent;
+  if (outcome == CopiedName::Unknown) {
+    return false;
+  }
+  // A node the builder gives up copying is serialized from its type, and paints nothing it names.
+  if (outcome == CopiedName::Reused) {
+    for (ast::Node* alias : aliases) {
+      if (std::ranges::find(serializationAliasesToMakeVisible_, alias) == serializationAliasesToMakeVisible_.end()) {
+        serializationAliasesToMakeVisible_.push_back(alias);
+      }
+    }
+  }
+  return true;
 }
 
 // The functions below follow Go's pseudochecker, which decides the syntax the declaration builder copies into an
