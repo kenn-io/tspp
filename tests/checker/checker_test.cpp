@@ -3240,5 +3240,24 @@ TEST(Checker, UsesBaseConstraintsOfTypeVariables) {
             }));
 }
 
+TEST(Checker, TakesIndexTypesOfNoInferTypes) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface Svc { publicLog2(eventName: string, data: unknown): void; level: number }\n"
+                               "declare const id: { _brand: Svc };\n"
+                               "declare function stub<T>(service: { _brand: T }, obj: Partial<NoInfer<T>>): T;\n"
+                               "stub(id, { publicLog2(eventName, data) { const n: number = eventName; } });\n"
+                               "type K = keyof NoInfer<Svc>;\n"
+                               "const k: K = \"nope\";\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type '\"nope\"' is not assignable to type 'keyof Svc'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

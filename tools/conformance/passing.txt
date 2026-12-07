@@ -5011,6 +5011,7 @@ compiler/noImplicitReturnsWithoutReturnExpression.ts
 compiler/noImplicitSymbolToString.ts
 compiler/noImplicitThisFunctions.ts
 compiler/noInferCommonPropertyCheck1.ts
+compiler/noInferUnionExcessPropertyCheck1.ts
 compiler/noIterationTypeErrorsInCFA.ts
 compiler/noLibAndNoUncheckedIndexedAccessDestructuringArray.ts
 compiler/noMappedGetSet.ts
@@ -10497,6 +10498,7 @@ conformance/newWithSpreadES5.ts target=es2015
 conformance/newWithSpreadES6.ts
 conformance/noAssertForUnparseableTypedefs.ts
 conformance/noDuplicateJsdoc1.ts
+conformance/noInfer.ts
 conformance/noPropertyAccessFromIndexSignature1.ts
 conformance/noUncheckedIndexedAccess.ts
 conformance/noUncheckedIndexedAccessDestructuring.ts

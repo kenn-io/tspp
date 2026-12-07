@@ -9269,8 +9269,7 @@ Type* Checker::getIndexType(Type* t) { return getIndexTypeEx(t, IndexFlags::None
 Type* Checker::getIndexTypeEx(Type* t, IndexFlags indexFlags) {
   t = getReducedType(t);
   if (isNoInferType(t)) {
-    recordNotPorted("getIndexType:noInfer");
-    return errorType_;
+    return getNoInferType(getIndexTypeEx(t->asSubstitutionType()->baseType, indexFlags));
   }
   if (shouldDeferIndexType(t, indexFlags)) {
     return getIndexTypeForGenericType(t, indexFlags);
