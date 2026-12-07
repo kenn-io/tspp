@@ -2686,7 +2686,8 @@ std::string Checker::getFullyQualifiedName(ast::Symbol* symbol, ast::Node* conta
   if (symbol->parent() != nullptr) {
     return getFullyQualifiedName(symbol->parent(), containingLocation) + "." + symbolToString(symbol);
   }
-  return symbolToStringWithLocation(symbol, containingLocation);
+  return symbolToStringEx(symbol, containingLocation, ast::SymbolFlags::All,
+                          SymbolFormatFlags::DoNotIncludeSymbolChain | SymbolFormatFlags::AllowAnyNodeKind);
 }
 
 ast::Symbol* Checker::resolveAlias(ast::Symbol* symbol) {

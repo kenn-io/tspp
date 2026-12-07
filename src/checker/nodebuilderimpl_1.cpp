@@ -660,7 +660,35 @@ ast::Node* NodeBuilderImpl::createExpressionFromSymbolChain(std::span<ast::Symbo
 }
 
 std::string NodeBuilderImpl::getNameOfSymbolFromNameType(ast::Symbol* symbol) {
-  return ch->getNameOfSymbolFromNameType(symbol);
+  if (ValueSymbolLinks* links = ch->valueSymbolLinks_.tryGet(symbol); links != nullptr) {
+    Type* nameType = links->getNameType();
+    if (nameType == nullptr) {
+      return {};
+    }
+    if (core::hasFlag(nameType->flags, TypeFlags::StringOrNumberLiteral)) {
+      const LiteralValue& value = nameType->asLiteralType()->value;
+      std::string name;
+      evaluator::Value asValue;
+      if (const auto* str = std::get_if<std::string_view>(&value)) {
+        name = std::string(*str);
+        asValue = name;
+      } else if (const auto* num = std::get_if<jsnum::Number>(&value)) {
+        name = num->toString();
+        asValue = *num;
+      }
+      if (!scanner::isIdentifierText(name, core::LanguageVariant::Standard) && !jsnum::isNumericLiteralName(name)) {
+        return ch->valueToString(asValue);
+      }
+      if (jsnum::isNumericLiteralName(name) && name.starts_with('-')) {
+        return "[" + name + "]";
+      }
+      return name;
+    }
+    if (core::hasFlag(nameType->flags, TypeFlags::UniqueESSymbol)) {
+      return "[" + getNameOfSymbolAsWritten(nameType->symbol) + "]";
+    }
+  }
+  return {};
 }
 
 std::string NodeBuilderImpl::getNameOfSymbolAsWritten(ast::Symbol* symbol) {

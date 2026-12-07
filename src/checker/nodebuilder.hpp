@@ -337,6 +337,16 @@ class NodeBuilder {
                             nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
   ast::Node* tryJSTypeNodeToTypeNode(ast::Node* node, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
                                      nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
+  ast::Node* signatureToSignatureDeclaration(Signature* signature, ast::Kind kind, ast::Node* enclosingDeclaration,
+                                             nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
+                                             nodebuilder::SymbolTracker* tracker);
+  ast::Node* typePredicateToTypePredicateNode(TypePredicate* predicate, ast::Node* enclosingDeclaration,
+                                              nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
+                                              nodebuilder::SymbolTracker* tracker);
+
+  printer::EmitContext& emitContext() { return *impl_.emitContext; }
+  // Whether no operation is in progress, so nodes the builder made are no longer referenced from a context.
+  bool idle() const { return impl_.ctx == nullptr; }
 
  private:
   void enterContext(ast::Node* enclosingDeclaration, nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,

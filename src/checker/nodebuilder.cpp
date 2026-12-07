@@ -31,6 +31,21 @@ NodeBuilder& Checker::getNodeBuilder() {
   return *printerNodeBuilder_;
 }
 
+// Go releases the builder's arenas after each use, so its nodes can be freed once no cache holds them. tspp's nodes
+// live in the emit context's arena, which the builder's caches may reference, so the outermost use clears the display
+// type arguments as Go does, and a builder that has made many nodes is replaced, caches and all.
+void Checker::releaseNodeBuilder() {
+  if (printerNodeBuilder_ == nullptr || !printerNodeBuilder_->idle()) {
+    return;
+  }
+  printerEmitContext_->clearDisplayTypeArguments();
+  constexpr int32_t kMaxRetainedNodes = 1 << 16;
+  if (printerEmitContext_->factory().nodeCount() > kMaxRetainedNodes) {
+    printerNodeBuilder_.reset();
+    printerEmitContext_.reset();
+  }
+}
+
 void NodeBuilder::enterContext(ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
                                nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker) {
   auto context = std::make_unique<NodeBuilderContext>();
@@ -152,6 +167,22 @@ ast::Node* NodeBuilder::typeToTypeNode(Type* type, ast::Node* enclosingDeclarati
                                        nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker) {
   enterContext(enclosingDeclaration, flags, internalFlags, tracker);
   return exitContext(impl_.typeToTypeNode(type));
+}
+
+ast::Node* NodeBuilder::signatureToSignatureDeclaration(Signature* signature, ast::Kind kind,
+                                                        ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
+                                                        nodebuilder::InternalFlags internalFlags,
+                                                        nodebuilder::SymbolTracker* tracker) {
+  enterContext(enclosingDeclaration, flags, internalFlags, tracker);
+  return exitContext(impl_.signatureToSignatureDeclarationHelper(signature, kind, nullptr));
+}
+
+ast::Node* NodeBuilder::typePredicateToTypePredicateNode(TypePredicate* predicate, ast::Node* enclosingDeclaration,
+                                                         nodebuilder::Flags flags,
+                                                         nodebuilder::InternalFlags internalFlags,
+                                                         nodebuilder::SymbolTracker* tracker) {
+  enterContext(enclosingDeclaration, flags, internalFlags, tracker);
+  return exitContext(impl_.typePredicateToTypePredicateNode(predicate));
 }
 
 ast::Node* NodeBuilder::tryJSTypeNodeToTypeNode(ast::Node* node, ast::Node* enclosingDeclaration,

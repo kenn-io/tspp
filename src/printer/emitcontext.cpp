@@ -26,11 +26,15 @@ void EmitContext::setOriginalEx(ast::Node* node, ast::Node* original, bool allow
   if (it == original_.end()) {
     original_[node] = original;
     if (auto e = emitNodes_.find(original); e != emitNodes_.end()) {
-      // Go copyFrom: synthesized comments stay with the original.
+      // Go copyFrom: synthesized comments stay with the original. The source is copied before the insertion below,
+      // which can move the map's values.
+      EmitNodeFlags flags = e->second.flags;
+      EmitFlags emitFlags = e->second.emitFlags;
+      core::TextRange commentRange = e->second.commentRange;
       EmitNode& target = emitNodes_[node];
-      target.flags = e->second.flags;
-      target.emitFlags = e->second.emitFlags;
-      target.commentRange = e->second.commentRange;
+      target.flags = flags;
+      target.emitFlags = emitFlags;
+      target.commentRange = commentRange;
     }
     if (auto d = display_.find(original); d != display_.end()) {
       display_[node] = d->second;

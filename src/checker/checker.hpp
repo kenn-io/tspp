@@ -2528,6 +2528,7 @@ class Checker {
 
   // nodebuilder.cpp
   NodeBuilder& getNodeBuilder();
+  void releaseNodeBuilder();
 
   // emitresolver.cpp
   pseudochecker::PseudoChecker& pseudoChecker();
@@ -2663,6 +2664,7 @@ class Checker {
                               std::vector<ast::DiagnosticPtr>* diagnosticOutput);
   std::pair<std::string, std::string> getTypeNamesForErrorDisplay(Type* left, Type* right);
   std::string getTypeNameForErrorDisplay(Type* t);
+  bool symbolValueDeclarationIsContextSensitive(ast::Symbol* symbol);
   bool typeCouldHaveTopLevelSingletonTypes(Type* t);
   Relater* getRelater();
   void putRelater(Relater* r);
@@ -2766,10 +2768,11 @@ class Checker {
 
   // printer.cpp
   std::string typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags);
-  std::string symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* enclosingDeclaration);
+  std::string signatureToStringEx(Signature* signature, ast::Node* enclosingDeclaration, TypeFormatFlags flags);
+  std::string typePredicateToStringEx(TypePredicate* typePredicate, ast::Node* enclosingDeclaration,
+                                      TypeFormatFlags flags);
   std::string symbolToStringEx(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
                                SymbolFormatFlags flags);
-  std::string getNameOfSymbolFromNameType(ast::Symbol* symbol);
   std::string valueToString(const evaluator::Value& value);
   std::vector<ast::Symbol*> getExpandedParameters(Signature* sig);
   std::vector<Type*> formatUnionTypes(std::span<Type* const> types, bool expandingEnum);
