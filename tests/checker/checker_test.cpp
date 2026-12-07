@@ -1450,11 +1450,11 @@ TEST(Checker, ChecksClassExpressionsDeleteInstanceofInAndTypePredicates) {
                                "function bad(x: unknown): y is string { return true; }\n"
                                "declare const A: { [Symbol.hasInstance](value: string): boolean };\n"
                                "declare const B: { [Symbol.hasInstance](value: unknown): number };\n"
-                               "declare const C: { [Symbol.hasInstance](value: unknown): value is Date };\n"
+                               "declare const P: { [Symbol.hasInstance](value: unknown): value is Date };\n"
                                "declare const v: object;\n"
                                "if (v instanceof A) {}\n"
                                "if (v instanceof B) {}\n"
-                               "if (v instanceof C) { const n: number = v; }\n"
+                               "if (v instanceof P) { const n: number = v; }\n"
                                "declare const D: {};\n"
                                "if (v instanceof D) {}\n"}},
                              {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
@@ -1463,7 +1463,6 @@ TEST(Checker, ChecksClassExpressionsDeleteInstanceofInAndTypePredicates) {
   EXPECT_EQ(formatDiagnosticsWithChains(*result),
             (std::vector<std::string>{
                 "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
-                "/.src/a.ts:2451:Cannot redeclare block-scoped variable 'C'.",
                 "/.src/a.ts:2322:Type 'C' is not assignable to type 'string'.",
                 "/.src/a.ts:2704:The operand of a 'delete' operator cannot be a read-only property.",
                 "/.src/a.ts:2790:The operand of a 'delete' operator must be optional.",
@@ -1474,13 +1473,12 @@ TEST(Checker, ChecksClassExpressionsDeleteInstanceofInAndTypePredicates) {
                 "/.src/a.ts:2677:A type predicate's type must be assignable to its parameter's type.\n"
                 "  Type 'string' is not assignable to type 'number'.",
                 "/.src/a.ts:1225:Cannot find parameter 'y'.",
-                "/.src/a.ts:2451:Cannot redeclare block-scoped variable 'C'.",
                 "/.src/a.ts:2860:The left-hand side of an 'instanceof' expression must be assignable to the first "
                 "argument of the right-hand side's '[Symbol.hasInstance]' method.\n"
                 "  Argument of type 'object' is not assignable to parameter of type 'string'.",
                 "/.src/a.ts:2861:An object's '[Symbol.hasInstance]' method must return a boolean value for it to be "
                 "used on the right-hand side of an 'instanceof' expression.",
-                "/.src/a.ts:2322:Type 'C' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'Date' is not assignable to type 'number'.",
                 "/.src/a.ts:2359:The right-hand side of an 'instanceof' expression must be either of type 'any', a "
                 "class, function, or other type assignable to the 'Function' interface type, or an object type with a "
                 "'Symbol.hasInstance' method.",
