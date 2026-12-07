@@ -1,14 +1,19 @@
 #pragma once
 
 // Port of tsc/internal/transformers/declarations/diagnostics.go: the diagnostic a declaration reports when its type
-// uses a name that declaration emit cannot write. The parts ported so far.
+// uses a name that declaration emit cannot write, and the isolatedDeclarations errors.
 
 #include <functional>
 #include <optional>
 
+#include "ast/diagnostic.hpp"
 #include "ast/node.hpp"
 #include "diagnostics/diagnostics.hpp"
 #include "printer/emitresolver.hpp"
+
+namespace tspp::checker {
+class EmitResolver;
+}
 
 namespace tspp::declarations {
 
@@ -23,6 +28,10 @@ using GetSymbolAccessibilityDiagnostic =
 
 GetSymbolAccessibilityDiagnostic createGetSymbolAccessibilityDiagnosticForNodeName(ast::Node* node);
 GetSymbolAccessibilityDiagnostic createGetSymbolAccessibilityDiagnosticForNode(ast::Node* node);
+
+// The isolatedDeclarations error for a node whose type declaration emit would have to infer.
+using GetIsolatedDeclarationError = std::function<ast::DiagnosticPtr(ast::Node*)>;
+GetIsolatedDeclarationError createGetIsolatedDeclarationErrors(checker::EmitResolver& resolver);
 
 // symbolAccessibilityDiagnosticContext describes how to produce a symbol accessibility diagnostic for the declaration
 // currently being emitted. Diagnostics are rarely reported, so for the common node-based contexts the selector closure

@@ -57,11 +57,14 @@ class DeclarationTransformer : public nodebuilder::SymbolTracker {
   bool trackSymbol(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning) override;
 
  private:
+  bool isBoundExpando(ast::Node* node);
+  bool isChildOfBoundExpando(ast::Node* node);
   ast::Node* errorFallbackNode();
   ast::Node* errorLocation();
   std::string errorDeclarationNameWithFallback();
   bool handleSymbolAccessibilityError(const printer::SymbolAccessibilityResult& symbolAccessibilityResult);
   void addDiagnostic(ast::DiagnosticPtr diagnostic) { diagnostics_.push_back(std::move(diagnostic)); }
+  void reportExpandoFunctionErrors(ast::Node* node);
 
   // transform.go
   bool shouldStripInternal(ast::Node* node);
@@ -125,6 +128,7 @@ class DeclarationTransformer : public nodebuilder::SymbolTracker {
   void ensureParameter(ast::Node* p);
   void ensureNoInitializer(ast::Node* node);
   void visitBindingName(ast::Node* node);
+  bool transformImportDeclaration(ast::Node* decl);
   bool transformImportEqualsDeclaration(ast::Node* decl);
 
   checker::EmitResolver* resolver_;
@@ -132,6 +136,8 @@ class DeclarationTransformer : public nodebuilder::SymbolTracker {
   std::vector<ast::DiagnosticPtr> diagnostics_;
 
   // SymbolTrackerSharedState
+  bool isolatedDeclarations_ = false;
+  GetIsolatedDeclarationError getIsolatedDeclarationError_;
   std::vector<ast::Node*> lateMarkedStatements_;
   SymbolAccessibilityDiagnosticContext diagnosticContext_;
   ast::Node* errorNameNode_ = nullptr;

@@ -3,12 +3,14 @@
 // Port of tsc/internal/checker/emitresolver.go: the checker queries declaration emit makes. The parts ported so far.
 
 #include <memory>
+#include <span>
 #include <string_view>
 #include <vector>
 
 #include "ast/modifierflags.gen.hpp"
 #include "ast/node.hpp"
 #include "ast/symbolflags.gen.hpp"
+#include "evaluator/evaluator.hpp"
 #include "nodebuilder/types.hpp"
 #include "printer/emitresolver.hpp"
 
@@ -27,11 +29,15 @@ class EmitResolver {
 
   bool isOptionalParameter(ast::Node* node);
   bool isLateBound(ast::Node* node);
+  evaluator::Result getEnumMemberValue(ast::Node* node);
   bool isDeclarationVisible(ast::Node* node);
   void precalculateDeclarationEmitVisibility(ast::SourceFile* file);
   printer::SymbolAccessibilityResult isEntityNameVisible(ast::Node* entityName, ast::Node* enclosingDeclaration);
   bool isImplementationOfOverload(ast::Node* node);
+  bool isImportRequiredByAugmentation(ast::Node* decl);
+  bool isDefinitelyReferenceToGlobalSymbolObject(ast::Node* node);
   bool isLiteralConstDeclaration(ast::Node* node);
+  bool isExpandoFunctionDeclaration(ast::Node* node);
   printer::SymbolAccessibilityResult isSymbolAccessible(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
                                                         ast::SymbolFlags meaning, bool shouldComputeAliasToMarkVisible);
   ast::ModifierFlags getEffectiveDeclarationFlags(ast::Node* node, ast::ModifierFlags flags);
@@ -58,6 +64,7 @@ class EmitResolver {
                                                          nodebuilder::Flags flags,
                                                          nodebuilder::InternalFlags internalFlags,
                                                          nodebuilder::SymbolTracker* tracker);
+  std::span<ast::Symbol* const> getPropertiesOfContainerFunction(ast::Node* node);
   ast::Node* tryJSTypeNodeToTypeNode(ast::Node* typeNode, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
                                      nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
   bool isThisPropertyAssignmentDeclarationRedundant(ast::Node* node);
