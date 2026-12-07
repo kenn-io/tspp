@@ -492,8 +492,9 @@ bool Checker::functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosi
   return returnSyntaxSerializesSilently(fn, enclosingDeclaration);
 }
 
-// Whether a declaration's type annotations (its signature's, for a function) name something the builder could have
-// to paint or report: names of type parameters and of default library declarations never need either.
+// Whether any syntax of a declaration the builder could copy (annotations, parameter initializers, returned
+// expressions) names something the builder could have to paint or report: names of type parameters and of default
+// library declarations never need either.
 bool Checker::typeSyntaxNamesAnything(ast::Node* declaration) {
   std::function<bool(ast::Node*)> names = [&](ast::Node* n) -> bool {
     if (ast::isImportTypeNode(n) || ast::isThisTypeNode(n)) {
@@ -518,23 +519,9 @@ bool Checker::typeSyntaxNamesAnything(ast::Node* declaration) {
     }
     return n->forEachChild(names);
   };
-  if (ast::isFunctionLike(declaration)) {
-    if (ast::Node* fullSignature = declaration->functionLikeData()->fullSignature;
-        fullSignature != nullptr && names(fullSignature)) {
-      return true;
-    }
-    for (ast::Node* tp : declaration->typeParameters()) {
-      if (names(tp)) {
-        return true;
-      }
-    }
-    for (ast::Node* param : declaration->parameters()) {
-      if (param->type() != nullptr && names(param->type())) {
-        return true;
-      }
-    }
-  }
-  return declaration->type() != nullptr && names(declaration->type());
+  // A function's copyable syntax also includes its parameter initializers and returned expressions, so all of it is
+  // considered.
+  return names(declaration);
 }
 
 bool Checker::returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration) {
@@ -641,8 +628,18 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
   if (t == nullptr) {
     return true;
   }
-  // Every visit is charged, so repeated output (a long tuple of one element type) counts too.
+  // Every visit is charged, so repeated output (a long tuple of one element type) counts too, and so is the text
+  // of a literal type.
   serializationLengthEstimate_ += 4;
+  if (core::hasFlag(t->flags, TypeFlags::StringLiteral)) {
+    if (const auto* text = std::get_if<std::string_view>(&t->asLiteralType()->value)) {
+      serializationLengthEstimate_ += text->size();
+    }
+  } else if (core::hasFlag(t->flags, TypeFlags::TemplateLiteral)) {
+    for (std::string_view text : t->asTemplateLiteralType()->texts) {
+      serializationLengthEstimate_ += text.size();
+    }
+  }
   if (visited.size() > kMaxSerializationWalk || serializationLengthEstimate_ > kMaxSerializationLength) {
     return false;
   }
