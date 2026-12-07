@@ -1058,6 +1058,9 @@ Type* Checker::getJsxPropsTypeFromClassType(Signature* sig, ast::Node* context) 
   Type* apparentAttributesType = attributesType;
   Type* intrinsicClassAttribs = getJsxType(JsxNames::IntrinsicClassAttributes, context);
   if (!isErrorType(intrinsicClassAttribs)) {
+    // Go dereferences the symbol unconditionally and panics when JSX.IntrinsicClassAttributes has none (an alias of
+    // any).
+    TSPP_ASSERT(intrinsicClassAttribs->symbol != nullptr, "JSX.IntrinsicClassAttributes has no symbol");
     std::vector<Type*> typeParams = getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(intrinsicClassAttribs->symbol);
     Type* hostClassType = getReturnTypeOfSignature(sig);
     Type* libraryManagedAttributeType = nullptr;
