@@ -871,9 +871,9 @@ Type* Checker::createJsxAttributesTypeFromAttributesProperty(ast::Node* openingL
       }
     }
   }
-  auto parentHasSemanticJsxChildren = [](ast::Node* openingLikeElement) -> bool {
+  auto parentHasSemanticJsxChildren = [](ast::Node* element) -> bool {
     // Handle children attribute
-    ast::Node* parent = openingLikeElement->parent;
+    ast::Node* parent = element->parent;
     if (parent == nullptr) {
       return false;
     }
@@ -881,11 +881,11 @@ Type* Checker::createJsxAttributesTypeFromAttributesProperty(ast::Node* openingL
     if (ast::isJsxElement(parent)) {
       // We have to check that openingElement of the parent is the one we are visiting as this may not be true for
       // selfClosingElement
-      if (parent->asJsxElement()->openingElement == openingLikeElement) {
+      if (parent->asJsxElement()->openingElement == element) {
         children = parent->children()->nodes;
       }
     } else if (ast::isJsxFragment(parent)) {
-      if (parent->asJsxFragment()->openingFragment == openingLikeElement) {
+      if (parent->asJsxFragment()->openingFragment == element) {
         children = parent->children()->nodes;
       }
     }
