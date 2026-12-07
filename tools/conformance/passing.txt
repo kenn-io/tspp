@@ -1335,6 +1335,7 @@ compiler/contextualTypeBasedOnIntersectionWithAnyInTheMix1.ts
 compiler/contextualTypeBasedOnIntersectionWithAnyInTheMix2.ts
 compiler/contextualTypeBasedOnIntersectionWithAnyInTheMix3.ts
 compiler/contextualTypeBasedOnIntersectionWithAnyInTheMix4.ts
+compiler/contextualTypeBasedOnIntersectionWithAnyInTheMix5.ts
 compiler/contextualTypeCaching.ts
 compiler/contextualTypeForInitalizedVariablesFiltersUndefined.ts
 compiler/contextualTypeFunctionObjectPropertyIntersection.ts
@@ -4757,6 +4758,7 @@ compiler/multipleClassPropertyModifiersErrors.ts
 compiler/multipleExportAssignments.ts
 compiler/multipleExportAssignmentsInAmbientDeclaration.ts
 compiler/multipleExports.ts
+compiler/multipleInferenceContexts.ts
 compiler/multipleInheritance.ts
 compiler/multipleModuleExportsAssignments.ts
 compiler/multivar.ts
@@ -7110,6 +7112,8 @@ compiler/voidOperator1.ts
 compiler/voidReturnIndexUnionInference.ts
 compiler/voidReturnLambdaValue.ts
 compiler/voidUndefinedReduction.ts
+compiler/vueLikeDataAndPropsInference.ts
+compiler/vueLikeDataAndPropsInference2.ts
 compiler/weakType.ts
 compiler/weakTypeAndPrimitiveNarrowing.ts
 compiler/webSocketSendArrayBufferLike.ts
@@ -7942,6 +7946,7 @@ conformance/catchClauseWithTypeAnnotation.ts
 conformance/chained.ts
 conformance/chained2.ts
 conformance/chainedPrototypeAssignment.ts
+conformance/checkExportsObjectAssignPrototypeProperty.ts
 conformance/checkJsdocOnEndOfFile.ts
 conformance/checkJsdocOptionalParamOrder.ts
 conformance/checkJsdocParamOnVariableDeclaredFunctionExpression.ts
@@ -10351,6 +10356,7 @@ conformance/mappedTypeConstraints.ts
 conformance/mappedTypeConstraints2.ts
 conformance/mappedTypeErrors2.ts
 conformance/mappedTypeIndexSignatureModifiers.ts
+conformance/mappedTypeInferenceErrors.ts
 conformance/mappedTypeModifiers.ts
 conformance/mappedTypeOverlappingStringEnumKeys.ts
 conformance/mappedTypeProperties.ts
@@ -10501,6 +10507,7 @@ conformance/nestedPackageJsonRedirect.ts moduleresolution=nodenext
 conformance/nestedPrototypeAssignment.ts
 conformance/neverInference.ts
 conformance/neverIntersectionNotCallable.ts
+conformance/neverReturningFunctions1.ts
 conformance/neverType.ts
 conformance/neverTypeErrors1.ts
 conformance/neverTypeErrors2.ts
@@ -12759,6 +12766,7 @@ conformance/thisTypeInFunctions4.ts
 conformance/thisTypeInFunctionsNegative.ts
 conformance/thisTypeInInterfaces.ts
 conformance/thisTypeInObjectLiterals.ts
+conformance/thisTypeInObjectLiterals2.ts target=es2015
 conformance/thisTypeInTaggedTemplateCall.ts
 conformance/thisTypeInTuples.ts
 conformance/thisTypeInTypePredicate.ts

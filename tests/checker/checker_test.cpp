@@ -3341,5 +3341,23 @@ TEST(Checker, ChecksDeclarationSpacesOfAliases) {
             }));
 }
 
+TEST(Checker, InstantiatesContextualThisTypesOfObjectLiterals) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result =
+      compileFiles({{"/.src/a.ts",
+                     "type Opts<D, M> = { data: D; methods: M & ThisType<D & M> };\n"
+                     "declare function make<D, M>(o: Opts<D, M>): D & M;\n"
+                     "make({ data: { x: 1 }, methods: { m() { const s: string = this.x; return this.m(); } } });\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:7023:'m' implicitly has return type 'any' because it does not have a return type "
+                "annotation and is referenced directly or indirectly in one of its return expressions.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

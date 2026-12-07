@@ -6897,8 +6897,7 @@ Type* Checker::getContextualThisParameterType(ast::Node* fn) {
       Type* contextualType = getApparentTypeOfContextualType(containingLiteral, ContextFlags::None);
       Type* thisType = getThisTypeOfObjectLiteralFromContextualType(containingLiteral, contextualType);
       if (thisType != nullptr) {
-        recordNotPorted("getContextualThisParameterType:inferenceContext");
-        return thisType;
+        return instantiateType(thisType, getMapperFromContext(getInferenceContext(containingLiteral)));
       }
       // There was no contextual ThisType<T> for the containing object literal, so the contextual type
       // for 'this' is the non-null form of the contextual type for the containing object literal or
