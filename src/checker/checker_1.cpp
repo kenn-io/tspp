@@ -4559,9 +4559,9 @@ IterationTypes Checker::getIterationTypesOfMethod(Type* t, const IterationTypesR
     yieldType = iterationTypes.yieldType;
     returnTypes.push_back(iterationTypes.returnType);
   }
-  // An IteratorYieldResult-only `next` or `return` leaves the return type nil. tsgo passes it to getUnionType and
-  // panics; fail the same way instead of dereferencing it.
-  TSPP_ASSERT(std::ranges::find(returnTypes, nullptr) == returnTypes.end(),
+  // An IteratorYieldResult-only method result leaves its return type nil. tsgo's getUnionType returns a single nil
+  // entry unchanged but panics on a nil among several; fail the same way instead of dereferencing it.
+  TSPP_ASSERT(returnTypes.size() < 2 || std::ranges::find(returnTypes, nullptr) == returnTypes.end(),
               "getIterationTypesOfMethod: nil return type");
   return IterationTypes{yieldType, getUnionType(returnTypes), nextType};
 }
