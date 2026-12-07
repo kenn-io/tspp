@@ -11,9 +11,13 @@ cmake --preset dev             # Clang debug; gcc = GCC + ASan/UBSan; release = 
 cmake --build build/dev
 scripts/check.sh               # gate: dev and gcc builds and tests, clang-format, generator freshness
 scripts/check.sh --full        # also the corpus oracles (tools/oracle/run-*.sh) and the conformance ratchet
+scripts/check.sh --full --asan # also the conformance tests under the gcc preset's ASan/UBSan build
 ```
 
-There is no CI. Run `scripts/check.sh --full` on your machine before asking for a merge and say what you ran.
+There is no CI. Run `scripts/check.sh --full --asan` on your machine before asking for a merge and say what you ran.
+The `--full` stages run concurrently, one per 16 CPUs, and log to `build/gate/`. The corpus scan, parse, bind and JSDoc
+oracles are skipped when the front end and the corpus match an earlier passing run in any worktree of the checkout;
+`--no-cache` runs them all.
 
 ## Porting rules
 
