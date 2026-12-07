@@ -2483,7 +2483,7 @@ class Checker {
   CopiedName copyEntityName(ast::Node* typeNode, ast::Node* enclosingDeclaration, std::vector<ast::Node*>& aliases);
   bool typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
   bool expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
-  bool functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration);
+  bool functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration, Signature* signature = nullptr);
   bool returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration);
   bool symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning);
   bool symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
@@ -2978,6 +2978,7 @@ class Checker {
   // The aliasing statements the type serialization checks found to paint late.
   std::vector<ast::Node*> serializationAliasesToMakeVisible_;
   bool allowUniqueESSymbolType_ = false;
+  size_t serializationLengthEstimate_ = 0;
   bool globalESSymbolConstructorTypeSymbolResolved_ = false;
   ast::Symbol* globalESSymbolConstructorTypeSymbol_ = nullptr;
   core::LinkStore<ast::SourceFile*, DeclarationFileLinks> declarationFileLinks_;
