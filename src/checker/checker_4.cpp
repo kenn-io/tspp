@@ -5753,6 +5753,138 @@ void Checker::markExportSpecifierAliasReferenced(ast::Node* location) {
   }
 }
 
+void Checker::checkExternalEmitHelpers(ast::Node* location, ExternalEmitHelpers helpers) {
+  if (!core::isTrue(compilerOptions_.importHelpers)) {
+    return;
+  }
+  ast::SourceFile* sourceFile = ast::getSourceFileOfNode(location);
+  if (!ast::isEffectiveExternalModule(sourceFile, compilerOptions_) ||
+      core::hasFlag(location->flags, ast::NodeFlags::Ambient)) {
+    return;
+  }
+  ast::Symbol* helpersModule = resolveHelpersModule(sourceFile, location);
+  if (helpersModule == unknownSymbol_) {
+    return;
+  }
+  SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
+  if ((links->requestedExternalEmitHelpers & helpers) != helpers) {
+    ExternalEmitHelpers uncheckedHelpers = helpers & ~links->requestedExternalEmitHelpers;
+    for (auto helper = static_cast<uint32_t>(ExternalEmitHelpers::FirstEmitHelper);
+         helper <= static_cast<uint32_t>(ExternalEmitHelpers::LastEmitHelper); helper <<= 1) {
+      if (!core::hasFlag(uncheckedHelpers, static_cast<ExternalEmitHelpers>(helper))) {
+        continue;
+      }
+      for (std::string_view name : getHelperNames(static_cast<ExternalEmitHelpers>(helper))) {
+        ast::Symbol* symbol =
+            resolveSymbol(getSymbol(getExportsOfModule(helpersModule), name, ast::SymbolFlags::Value));
+        if (symbol == nullptr) {
+          error(
+              location,
+              diagnostics::
+                  This_syntax_requires_an_imported_helper_named_1_which_does_not_exist_in_0_Consider_upgrading_your_version_of_0,
+              {std::string(externalHelpersModuleNameText), std::string(name)});
+        } else if (core::hasFlag(static_cast<ExternalEmitHelpers>(helper), ExternalEmitHelpers::ClassPrivateFieldGet)) {
+          if (!hasSignatureWithArityGreaterThan(symbol, 3)) {
+            error(
+                location,
+                diagnostics::
+                    This_syntax_requires_an_imported_helper_named_1_with_2_parameters_which_is_not_compatible_with_the_one_in_0_Consider_upgrading_your_version_of_0,
+                {std::string(externalHelpersModuleNameText), std::string(name), "4"});
+          }
+        } else if (core::hasFlag(static_cast<ExternalEmitHelpers>(helper), ExternalEmitHelpers::ClassPrivateFieldSet)) {
+          if (!hasSignatureWithArityGreaterThan(symbol, 4)) {
+            error(
+                location,
+                diagnostics::
+                    This_syntax_requires_an_imported_helper_named_1_with_2_parameters_which_is_not_compatible_with_the_one_in_0_Consider_upgrading_your_version_of_0,
+                {std::string(externalHelpersModuleNameText), std::string(name), "5"});
+          }
+        } else if (core::hasFlag(static_cast<ExternalEmitHelpers>(helper),
+                                 ExternalEmitHelpers::RewriteRelativeImportExtension)) {
+          // Go checks the helper's arity only when the content mapper rewrites runtime extensions.
+          recordNotPorted("checkExternalEmitHelpers:contentMapperExtensionRewrites");
+        }
+      }
+    }
+  }
+  links->requestedExternalEmitHelpers |= helpers;
+}
+
+bool Checker::hasSignatureWithArityGreaterThan(ast::Symbol* symbol, int32_t arity) {
+  for (Signature* signature : getSignaturesOfSymbol(symbol)) {
+    if (getParameterCount(signature) > arity) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<std::string_view> Checker::getHelperNames(ExternalEmitHelpers helper) {
+  switch (helper) {
+    case ExternalEmitHelpers::Rest:
+      return {"__rest"};
+    case ExternalEmitHelpers::Decorate:
+      if (legacyDecorators_) {
+        return {"__decorate"};
+      }
+      return {"__esDecorate", "__runInitializers"};
+    case ExternalEmitHelpers::Metadata:
+      return {"__metadata"};
+    case ExternalEmitHelpers::Param:
+      return {"__param"};
+    case ExternalEmitHelpers::Awaiter:
+      return {"__awaiter"};
+    case ExternalEmitHelpers::Await:
+      return {"__await"};
+    case ExternalEmitHelpers::AsyncGenerator:
+      return {"__asyncGenerator"};
+    case ExternalEmitHelpers::AsyncDelegator:
+      return {"__asyncDelegator"};
+    case ExternalEmitHelpers::AsyncValues:
+      return {"__asyncValues"};
+    case ExternalEmitHelpers::ExportStar:
+      return {"__exportStar"};
+    case ExternalEmitHelpers::ImportStar:
+      return {"__importStar"};
+    case ExternalEmitHelpers::ImportDefault:
+      return {"__importDefault"};
+    case ExternalEmitHelpers::MakeTemplateObject:
+      return {"__makeTemplateObject"};
+    case ExternalEmitHelpers::ClassPrivateFieldGet:
+      return {"__classPrivateFieldGet"};
+    case ExternalEmitHelpers::ClassPrivateFieldSet:
+      return {"__classPrivateFieldSet"};
+    case ExternalEmitHelpers::ClassPrivateFieldIn:
+      return {"__classPrivateFieldIn"};
+    case ExternalEmitHelpers::SetFunctionName:
+      return {"__setFunctionName"};
+    case ExternalEmitHelpers::PropKey:
+      return {"__propKey"};
+    case ExternalEmitHelpers::AddDisposableResourceAndDisposeResources:
+      return {"__addDisposableResource", "__disposeResources"};
+    case ExternalEmitHelpers::RewriteRelativeImportExtension:
+      return {"__rewriteRelativeImportExtension"};
+    default:
+      core::fatal("Unrecognized helper");
+  }
+}
+
+ast::Symbol* Checker::resolveHelpersModule(ast::SourceFile* file, ast::Node* errorNode) {
+  SourceFileLinks* links = sourceFileLinks_.get(file);
+  if (links->externalHelpersModule == nullptr) {
+    ast::Node* location = program_.getImportHelpersImportSpecifier(file->parseOptions.pathKey);
+    ast::Symbol* helpersModule =
+        resolveExternalModule(location, externalHelpersModuleNameText,
+                              &diagnostics::This_syntax_requires_an_imported_helper_but_module_0_cannot_be_found,
+                              errorNode, false /*isForAugmentation*/, nullptr /*importAttributesType*/);
+    if (helpersModule == nullptr) {
+      helpersModule = unknownSymbol_;
+    }
+    links->externalHelpersModule = helpersModule;
+  }
+  return links->externalHelpersModule;
+}
+
 void Checker::markDecoratorAliasReferenced(ast::Node* node) {
   if (!core::isTrue(compilerOptions_.emitDecoratorMetadata)) {
     return;
@@ -5767,10 +5899,7 @@ void Checker::markDecoratorAliasReferenced(ast::Node* node) {
   if (firstDecorator == nullptr) {
     return;
   }
-  // checkExternalEmitHelpers only reports when importHelpers is set.
-  if (core::isTrue(compilerOptions_.importHelpers)) {
-    recordNotPorted("checkExternalEmitHelpers");
-  }
+  checkExternalEmitHelpers(firstDecorator, ExternalEmitHelpers::Metadata);
   // we only need to perform these checks if we are emitting serialized type metadata for the target of a decorator.
   switch (node->kind) {
     case ast::Kind::ClassDeclaration:

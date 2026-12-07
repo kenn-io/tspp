@@ -67,6 +67,7 @@ class CheckerHost {
   virtual const ankerl::unordered_dense::map<std::string, bool>& getPackagesMap() = 0;
   virtual tspath::RootedDirectoryPath commonSourceDirectory() = 0;
   virtual bool sourceFileMayBeEmitted(const ast::SourceFile* file, bool forceDtsEmit) const = 0;
+  virtual ast::Node* getImportHelpersImportSpecifier(const tspath::PathKey& path) const = 0;
 };
 
 struct EnumMemberLinks {
@@ -2374,6 +2375,10 @@ class Checker {
   void markExportAssignmentAliasReferenced(ast::Node* location);
   void markImportEqualsAliasReferenced(ast::Node* location);
   void markExportSpecifierAliasReferenced(ast::Node* location);
+  void checkExternalEmitHelpers(ast::Node* location, ExternalEmitHelpers helpers);
+  bool hasSignatureWithArityGreaterThan(ast::Symbol* symbol, int32_t arity);
+  std::vector<std::string_view> getHelperNames(ExternalEmitHelpers helper);
+  ast::Symbol* resolveHelpersModule(ast::SourceFile* file, ast::Node* errorNode);
   void markDecoratorAliasReferenced(ast::Node* node);
   ast::Node* getParameterTypeNodeForDecoratorCheck(ast::Node* node);
   void markDecoratorMedataDataTypeNodeAsReferenced(ast::Node* node);

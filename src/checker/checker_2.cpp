@@ -252,8 +252,9 @@ void Checker::checkVariableStatement(ast::Node* node) {
 
 void Checker::checkVariableDeclarationList(ast::Node* node) {
   ast::NodeFlags blockScopeKind = ast::getCombinedNodeFlags(node) & ast::NodeFlags::BlockScoped;
-  if (blockScopeKind == ast::NodeFlags::Using || blockScopeKind == ast::NodeFlags::AwaitUsing) {
-    recordNotPorted("checkVariableDeclarationList.using");
+  if ((blockScopeKind == ast::NodeFlags::Using || blockScopeKind == ast::NodeFlags::AwaitUsing) &&
+      languageVersion_ < languageFeatureMinimumTarget.usingAndAwaitUsing) {
+    checkExternalEmitHelpers(node, ExternalEmitHelpers::AddDisposableResourceAndDisposeResources);
   }
   checkSourceElements(node->asVariableDeclarationList()->declarations->nodes);
 }
@@ -298,8 +299,8 @@ void Checker::checkVariableLikeDeclaration(ast::Node* node) {
       return;
     }
     if (ast::isObjectBindingPattern(node->parent) && hasDotDotDotToken(node) &&
-        core::isTrue(compilerOptions_.importHelpers)) {
-      recordNotPorted("checkExternalEmitHelpers");
+        languageVersion_ < languageFeatureMinimumTarget.objectSpreadRest) {
+      checkExternalEmitHelpers(node, ExternalEmitHelpers::Rest);
     }
     // check computed properties inside property names of binding elements
     if (propName != nullptr && ast::isComputedPropertyName(propName)) {
@@ -385,8 +386,41 @@ void Checker::checkVariableLikeDeclaration(ast::Node* node) {
       checkTypeAssignableToAndOptionallyElaborate(initializerType, t, node, initializer, nullptr /*headMessage*/,
                                                   nullptr);
       ast::NodeFlags blockScopeKind = getCombinedNodeFlagsCached(node) & ast::NodeFlags::BlockScoped;
-      if (blockScopeKind == ast::NodeFlags::AwaitUsing || blockScopeKind == ast::NodeFlags::Using) {
-        recordNotPorted("checkVariableLikeDeclaration.using");
+      if (blockScopeKind == ast::NodeFlags::AwaitUsing) {
+        Type* globalAsyncDisposableType = getGlobalTypeCached("AsyncDisposable", 0, true);
+        Type* globalDisposableType = getGlobalTypeCached("Disposable", 0, true);
+        if (globalAsyncDisposableType != emptyObjectType_ && globalDisposableType != emptyObjectType_) {
+          std::array<Type*, 4> members{globalAsyncDisposableType, globalDisposableType, nullType_, undefinedType_};
+          Type* optionalDisposableType = getUnionType(members);
+          checkTypeAssignableTo(
+              widenTypeForVariableLikeDeclaration(initializerType, node, false), optionalDisposableType, initializer,
+              &diagnostics::
+                  The_initializer_of_an_await_using_declaration_must_be_either_an_object_with_a_Symbol_asyncDispose_or_Symbol_dispose_method_or_be_null_or_undefined);
+        }
+      } else if (blockScopeKind == ast::NodeFlags::Using) {
+        Type* globalDisposableType = getGlobalTypeCached("Disposable", 0, true);
+        if (globalDisposableType != emptyObjectType_) {
+          std::array<Type*, 3> members{globalDisposableType, nullType_, undefinedType_};
+          Type* optionalDisposableType = getUnionType(members);
+          Type* widenedInitializerType = widenTypeForVariableLikeDeclaration(initializerType, node, false);
+          std::vector<ast::DiagnosticPtr> diags;
+          if (!checkTypeAssignableToEx(
+                  widenedInitializerType, optionalDisposableType, initializer,
+                  &diagnostics::
+                      The_initializer_of_a_using_declaration_must_be_either_an_object_with_a_Symbol_dispose_method_or_be_null_or_undefined,
+                  &diags)) {
+            Type* globalAsyncDisposableType = getGlobalTypeCached("AsyncDisposable", 0, true);
+            std::array<Type*, 3> asyncMembers{globalAsyncDisposableType, nullType_, undefinedType_};
+            Type* optionalAsyncDisposableType = getUnionType(asyncMembers);
+            if (globalAsyncDisposableType != emptyObjectType_ &&
+                isTypeAssignableTo(widenedInitializerType, optionalAsyncDisposableType)) {
+              diags[0]->addMessageChain(ast::newDiagnosticChain(
+                  nullptr,
+                  diagnostics::This_initializer_has_a_Symbol_asyncDispose_method_Did_you_mean_to_use_await_using));
+            }
+            addDiagnostic(std::move(diags[0]));
+          }
+        }
       }
     }
     if (symbol->declarations().size() > 1) {
@@ -3335,7 +3369,7 @@ void Checker::checkClassExpressionExternalHelpers(ast::Node* node) {
   if (node->name() != nullptr || !core::isTrue(compilerOptions_.importHelpers)) {
     return;
   }
-  recordNotPorted("checkExternalEmitHelpers");
+  recordNotPorted("checkClassExpressionExternalHelpers");
 }
 
 void Checker::checkClassExpressionDeferred(ast::Node* node) {
@@ -6016,10 +6050,9 @@ Type* Checker::checkYieldExpression(ast::Node* node) {
   bool isAsync = core::hasFlag(functionFlags, ast::FunctionFlags::Async);
   if (node->asYieldExpression()->asteriskToken != nullptr) {
     // Async generator functions prior to ES2018 require the __await, __asyncDelegator,
-    // and __asyncValues helpers; checkExternalEmitHelpers only reports when importHelpers is set.
-    if (isAsync && languageVersion_ < languageFeatureMinimumTarget.asyncGenerators &&
-        core::isTrue(compilerOptions_.importHelpers)) {
-      recordNotPorted("checkExternalEmitHelpers");
+    // and __asyncValues helpers
+    if (isAsync && languageVersion_ < languageFeatureMinimumTarget.asyncGenerators) {
+      checkExternalEmitHelpers(node, ExternalEmitHelpers::AsyncDelegatorIncludes);
     }
   }
   // There is no point in doing an assignability check if the function
@@ -6796,8 +6829,8 @@ Type* Checker::checkObjectLiteralDestructuringPropertyAssignment(ast::Node* node
       error(property, diagnostics::A_rest_element_must_be_last_in_a_destructuring_pattern);
       return nullptr;
     }
-    if (core::isTrue(compilerOptions_.importHelpers)) {
-      recordNotPorted("checkExternalEmitHelpers");
+    if (languageVersion_ < languageFeatureMinimumTarget.objectSpreadRest) {
+      checkExternalEmitHelpers(property, ExternalEmitHelpers::Rest);
     }
     std::vector<ast::Node*> nonRestNames;
     if (allProperties != nullptr) {

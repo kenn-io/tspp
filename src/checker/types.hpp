@@ -178,8 +178,23 @@ enum class ExternalEmitHelpers : uint32_t {
   PropKey = 1U << 17,
   AddDisposableResourceAndDisposeResources = 1U << 18,
   RewriteRelativeImportExtension = 1U << 19,
+  ESDecorateAndRunInitializers = Decorate,
+
+  FirstEmitHelper = Rest,
+  LastEmitHelper = RewriteRelativeImportExtension,
+
+  // Helpers included by ES2017 for..await..of
+  ForAwaitOfIncludes = AsyncValues,
+
+  // Helpers included by ES2017 async generators
+  AsyncGeneratorIncludes = Await | AsyncGenerator,
+
+  // Helpers included by yield* in ES2017 async generators
+  AsyncDelegatorIncludes = Await | AsyncDelegator | AsyncValues,
 };
 TSPP_BITMASK(ExternalEmitHelpers)
+
+inline constexpr std::string_view externalHelpersModuleNameText = "tslib";
 
 enum class CheckMode : uint32_t {
   Normal = 0,

@@ -1875,5 +1875,38 @@ TEST(Checker, ChecksDiscriminatedUnions) {
             }));
 }
 
+TEST(Checker, ChecksUsingDeclarations) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "esnext"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare const d: Disposable;\n"
+                               "declare const ad: AsyncDisposable;\n"
+                               "function f() {\n"
+                               "  using a = d;\n"
+                               "  using b = null;\n"
+                               "  using c = { [Symbol.dispose]() {} };\n"
+                               "  const n: number = a;\n"
+                               "  using z = 42;\n"
+                               "}\n"
+                               "async function g() {\n"
+                               "  await using a = d;\n"
+                               "  await using b = ad;\n"
+                               "  await using c = 42;\n"
+                               "  await using e = \"s\";\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'Disposable' is not assignable to type 'number'.",
+                "/.src/a.ts:2850:The initializer of a 'using' declaration must be either an object with a "
+                "'[Symbol.dispose]()' method, or be 'null' or 'undefined'.",
+                "/.src/a.ts:2851:The initializer of an 'await using' declaration must be either an object with a "
+                "'[Symbol.asyncDispose]()' or '[Symbol.dispose]()' method, or be 'null' or 'undefined'.",
+                "/.src/a.ts:2851:The initializer of an 'await using' declaration must be either an object with a "
+                "'[Symbol.asyncDispose]()' or '[Symbol.dispose]()' method, or be 'null' or 'undefined'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

@@ -1301,6 +1301,7 @@ compiler/crashRegressionTest.ts
 compiler/createArray.ts
 compiler/crossFileOverloadModifierConsistency.ts
 compiler/cssStyleDeclarationCompatibility.ts
+compiler/ctsFileInEsnextHelpers.ts
 compiler/curiousNestedConditionalEvaluationResult.ts
 compiler/customAsyncIterator.ts
 compiler/customEventDetail.ts
@@ -1480,6 +1481,7 @@ compiler/didYouMeanStringLiteral.ts
 compiler/didYouMeanSuggestionErrors.ts
 compiler/differentTypesWithSameName.ts
 compiler/disallowUnerasableAssertion.ts
+compiler/disallowedBlockScopedInPresenceOfParseErrors1.ts
 compiler/discriminableUnionWithIntersectedMembers.ts
 compiler/discriminantElementAccessCheck.ts
 compiler/discriminantNarrowingCouldBeCircular.ts
@@ -1828,6 +1830,7 @@ compiler/es5-commonjs5.ts target=es2015
 compiler/es5-commonjs6.ts target=es2015
 compiler/es5-commonjs7.ts target=es2015
 compiler/es5-commonjs8.ts target=es2015
+compiler/es5-importHelpersAsyncFunctions.ts target=es2015
 compiler/es5-oldStyleOctalLiteralInEnums.ts target=es2015
 compiler/es5-yieldFunctionObjectLiterals.ts target=es2015
 compiler/es5ModuleInternalNamedImports.ts target=es2015
@@ -1890,8 +1893,10 @@ compiler/esModuleInteropDefaultMemberMustBeSyntacticallyDefaultExport.ts
 compiler/esModuleInteropEnablesSyntheticDefaultImports.ts
 compiler/esModuleInteropImportDefaultWhenAllNamedAreDefaultAlias.ts
 compiler/esModuleInteropImportNamespace.ts
+compiler/esModuleInteropImportTSLibHasImport.ts
 compiler/esModuleInteropNamedDefaultImports.ts
 compiler/esModuleInteropPrettyErrorRelatedInformation.ts
+compiler/esModuleInteropTslibHelpers.ts
 compiler/esModuleInteropUsesExportStarWhenDefaultPlusNames.ts
 compiler/esModuleInteropWithExportStar.ts target=es2015
 compiler/esModuleIntersectionCrash.ts
@@ -2574,19 +2579,34 @@ compiler/importElisionEnum.ts
 compiler/importElisionExportNonExportAndDefault.ts
 compiler/importEqualsError45874.ts
 compiler/importExportInternalComments.ts
+compiler/importHelpersBundler.ts
 compiler/importHelpersDeclarations.ts target=es2015
+compiler/importHelpersInAmbientContext.ts target=es2015
+compiler/importHelpersInIsolatedModules.ts target=es2015
+compiler/importHelpersMissingMetadataHelper.ts
+compiler/importHelpersNoEmitHelpersExportDefault.ts target=es2015
+compiler/importHelpersVerbatimModuleSyntax.ts
+compiler/importHelpersWithExportStarAs.ts esmoduleinterop=true,module=commonjs
 compiler/importHelpersWithExportStarAs.ts esmoduleinterop=true,module=es2015
 compiler/importHelpersWithExportStarAs.ts esmoduleinterop=true,module=es2020
+compiler/importHelpersWithImportOrExportDefault.ts esmoduleinterop=true,module=commonjs
 compiler/importHelpersWithImportOrExportDefault.ts esmoduleinterop=true,module=es2015
 compiler/importHelpersWithImportOrExportDefault.ts esmoduleinterop=true,module=es2020
+compiler/importHelpersWithImportOrExportDefaultNoTslib.1.ts esmoduleinterop=true,module=commonjs
 compiler/importHelpersWithImportOrExportDefaultNoTslib.1.ts esmoduleinterop=true,module=es2015
 compiler/importHelpersWithImportOrExportDefaultNoTslib.1.ts esmoduleinterop=true,module=es2020
+compiler/importHelpersWithImportOrExportDefaultNoTslib.2.ts esmoduleinterop=true,module=commonjs
 compiler/importHelpersWithImportOrExportDefaultNoTslib.2.ts esmoduleinterop=true,module=es2015
 compiler/importHelpersWithImportOrExportDefaultNoTslib.2.ts esmoduleinterop=true,module=es2020
+compiler/importHelpersWithImportOrExportDefaultNoTslib.3.ts esmoduleinterop=true,module=commonjs
 compiler/importHelpersWithImportOrExportDefaultNoTslib.3.ts esmoduleinterop=true,module=es2015
 compiler/importHelpersWithImportOrExportDefaultNoTslib.3.ts esmoduleinterop=true,module=es2020
+compiler/importHelpersWithImportStarAs.ts esmoduleinterop=true,module=commonjs
 compiler/importHelpersWithImportStarAs.ts esmoduleinterop=true,module=es2015
 compiler/importHelpersWithImportStarAs.ts esmoduleinterop=true,module=es2020
+compiler/importHelpersWithLocalCollisions.ts module=commonjs
+compiler/importHelpersWithLocalCollisions.ts module=es2015
+compiler/importHelpersWithOriginalSourceFileCollision.ts
 compiler/importInTypePosition.ts
 compiler/importInsideModule.ts
 compiler/importNonExportedMember.ts
@@ -4826,7 +4846,12 @@ compiler/tsconfigExtendsPackageJsonExportsWildcard.ts
 compiler/tsconfigMalformedNonObject.ts
 compiler/tsconfigRootdirInclude.ts
 compiler/tsconfigSimpleTest.ts
+compiler/tslibImportDefaultHelperCommonJS.ts
 compiler/tslibInJs.ts
+compiler/tslibMissingHelper.ts
+compiler/tslibMultipleMissingHelper.ts
+compiler/tslibNotFoundDifferentModules.ts
+compiler/tslibReExportHelpers.ts
 compiler/tsxDefaultImports.ts
 compiler/tupleTooLargeReportedAtUses.ts
 compiler/tupleTypeInference.ts
@@ -5121,6 +5146,8 @@ compiler/useDefineForClassFieldsFlagDefault.ts target=es2020
 compiler/useDefineForClassFieldsFlagDefault.ts target=esnext
 compiler/useStrictLikePrologueString01.ts target=es2015
 compiler/usingDeclarationWithNewline.ts
+compiler/usingDeclarationsHoistedExportOrder.ts
+compiler/usingDeclarationsNestedRest.ts
 compiler/usingModuleWithExportImportInValuePosition.ts
 compiler/validRegexp.ts
 compiler/validUseOfThisInSuper.ts
@@ -5790,7 +5817,54 @@ conformance/awaitClassExpression_es6.ts
 conformance/awaitInheritedPromise_es2017.ts
 conformance/awaitUnion_es5.ts target=es2015
 conformance/awaitUnion_es6.ts
+conformance/awaitUsingDeclarations.1.ts target=es2015
+conformance/awaitUsingDeclarations.1.ts target=es2017
+conformance/awaitUsingDeclarations.1.ts target=es2022
+conformance/awaitUsingDeclarations.1.ts target=esnext
+conformance/awaitUsingDeclarations.10.ts
+conformance/awaitUsingDeclarations.11.ts
+conformance/awaitUsingDeclarations.12.ts
+conformance/awaitUsingDeclarations.13.ts
+conformance/awaitUsingDeclarations.14.ts
+conformance/awaitUsingDeclarations.16.ts
+conformance/awaitUsingDeclarations.17.ts
+conformance/awaitUsingDeclarations.2.ts target=es2015
+conformance/awaitUsingDeclarations.2.ts target=es2017
+conformance/awaitUsingDeclarations.2.ts target=es2022
+conformance/awaitUsingDeclarations.2.ts target=esnext
+conformance/awaitUsingDeclarations.3.ts target=es2015
+conformance/awaitUsingDeclarations.3.ts target=es2017
+conformance/awaitUsingDeclarations.3.ts target=es2022
+conformance/awaitUsingDeclarations.3.ts target=esnext
 conformance/awaitUsingDeclarations.4.ts
+conformance/awaitUsingDeclarations.5.ts
+conformance/awaitUsingDeclarations.6.ts
+conformance/awaitUsingDeclarations.7.ts
+conformance/awaitUsingDeclarations.8.ts
+conformance/awaitUsingDeclarations.9.ts
+conformance/awaitUsingDeclarationsInFor.ts target=es2015
+conformance/awaitUsingDeclarationsInFor.ts target=es2017
+conformance/awaitUsingDeclarationsInFor.ts target=es2022
+conformance/awaitUsingDeclarationsInFor.ts target=esnext
+conformance/awaitUsingDeclarationsInForAwaitOf.2.ts
+conformance/awaitUsingDeclarationsInForAwaitOf.3.ts target=esnext
+conformance/awaitUsingDeclarationsInForAwaitOf.ts target=es2015
+conformance/awaitUsingDeclarationsInForAwaitOf.ts target=es2017
+conformance/awaitUsingDeclarationsInForAwaitOf.ts target=es2022
+conformance/awaitUsingDeclarationsInForAwaitOf.ts target=esnext
+conformance/awaitUsingDeclarationsInForIn.ts
+conformance/awaitUsingDeclarationsInForOf.1.ts target=es2015
+conformance/awaitUsingDeclarationsInForOf.1.ts target=es2017
+conformance/awaitUsingDeclarationsInForOf.1.ts target=es2022
+conformance/awaitUsingDeclarationsInForOf.1.ts target=esnext
+conformance/awaitUsingDeclarationsInForOf.2.ts
+conformance/awaitUsingDeclarationsInForOf.3.ts
+conformance/awaitUsingDeclarationsInForOf.4.ts
+conformance/awaitUsingDeclarationsInForOf.5.ts target=esnext
+conformance/awaitUsingDeclarationsTopLevelOfModule.1.ts module=esnext
+conformance/awaitUsingDeclarationsWithAsyncIteratorObject.ts
+conformance/awaitUsingDeclarationsWithImportHelpers.ts
+conformance/awaitUsingDeclarationsWithIteratorObject.ts
 conformance/await_unaryExpression_es2017.ts
 conformance/await_unaryExpression_es2017_1.ts
 conformance/await_unaryExpression_es2017_2.ts
@@ -6435,6 +6509,7 @@ conformance/decoratorOnImportEquals2.ts
 conformance/decoratorOnInterface.ts
 conformance/decoratorOnInternalModule.ts
 conformance/decoratorOnTypeAlias.ts
+conformance/decoratorOnUsing.ts
 conformance/decoratorOnVar.ts
 conformance/decrementOperatorWithAnyOtherType.ts
 conformance/decrementOperatorWithAnyOtherTypeInvalidOperations.ts
@@ -6901,6 +6976,7 @@ conformance/exportAmbientClassNameWithObject.ts target=es2015
 conformance/exportAndImport-es5.ts target=es2015
 conformance/exportAsNamespace5.ts
 conformance/exportAsNamespace_exportAssignment.ts
+conformance/exportAsNamespace_missingEmitHelpers.ts
 conformance/exportAsNamespace_nonExistent.ts
 conformance/exportAssignDottedName.ts
 conformance/exportAssignImportedIdentifier.ts
@@ -9651,8 +9727,152 @@ conformance/useSharedArrayBuffer3.ts
 conformance/useSharedArrayBuffer4.ts
 conformance/useSharedArrayBuffer5.ts target=es2015
 conformance/useSharedArrayBuffer6.ts target=es2015
+conformance/usingDeclarations.1.ts target=es2015
+conformance/usingDeclarations.1.ts target=es2017
+conformance/usingDeclarations.1.ts target=es2022
+conformance/usingDeclarations.1.ts target=esnext
+conformance/usingDeclarations.10.ts
+conformance/usingDeclarations.11.ts target=es2015
+conformance/usingDeclarations.12.ts usedefineforclassfields=false
+conformance/usingDeclarations.12.ts usedefineforclassfields=true
+conformance/usingDeclarations.13.ts
+conformance/usingDeclarations.16.ts
+conformance/usingDeclarations.17.ts
+conformance/usingDeclarations.2.ts target=es2015
+conformance/usingDeclarations.2.ts target=es2017
+conformance/usingDeclarations.2.ts target=es2022
+conformance/usingDeclarations.2.ts target=esnext
+conformance/usingDeclarations.3.ts target=es2015
+conformance/usingDeclarations.3.ts target=es2017
+conformance/usingDeclarations.3.ts target=es2022
+conformance/usingDeclarations.3.ts target=esnext
 conformance/usingDeclarations.4.ts
+conformance/usingDeclarations.5.ts
+conformance/usingDeclarations.6.ts
+conformance/usingDeclarations.7.ts
+conformance/usingDeclarations.8.ts
+conformance/usingDeclarations.9.ts
+conformance/usingDeclarationsInFor.ts target=es2015
+conformance/usingDeclarationsInFor.ts target=es2017
+conformance/usingDeclarationsInFor.ts target=es2022
+conformance/usingDeclarationsInFor.ts target=esnext
+conformance/usingDeclarationsInForAwaitOf.ts target=es2015
+conformance/usingDeclarationsInForAwaitOf.ts target=es2017
+conformance/usingDeclarationsInForAwaitOf.ts target=es2022
+conformance/usingDeclarationsInForAwaitOf.ts target=esnext
+conformance/usingDeclarationsInForIn.ts
+conformance/usingDeclarationsInForOf.1.ts target=es2015
+conformance/usingDeclarationsInForOf.1.ts target=es2017
+conformance/usingDeclarationsInForOf.1.ts target=es2022
+conformance/usingDeclarationsInForOf.1.ts target=esnext
 conformance/usingDeclarationsInForOf.2.ts
+conformance/usingDeclarationsInForOf.3.ts
+conformance/usingDeclarationsInForOf.4.ts
+conformance/usingDeclarationsNamedEvaluationDecoratorsAndClassFields.ts
+conformance/usingDeclarationsTopLevelOfModule.1.ts module=commonjs
+conformance/usingDeclarationsTopLevelOfModule.1.ts module=esnext
+conformance/usingDeclarationsTopLevelOfModule.2.ts
+conformance/usingDeclarationsTopLevelOfModule.3.ts module=commonjs
+conformance/usingDeclarationsTopLevelOfModule.3.ts module=esnext
+conformance/usingDeclarationsWithESClassDecorators.1.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.1.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.1.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.1.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.10.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.10.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.10.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.10.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.11.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.11.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.11.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.11.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.12.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.12.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.12.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.12.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.2.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.2.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.2.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.2.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.3.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.3.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.3.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.3.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.4.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.4.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.4.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.4.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.5.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.5.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.5.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.5.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.6.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.6.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.6.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.6.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.7.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.7.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.7.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.7.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.8.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.8.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.8.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.8.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.9.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.9.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithESClassDecorators.9.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithESClassDecorators.9.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithImportHelpers.ts
+conformance/usingDeclarationsWithLegacyClassDecorators.1.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.1.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.1.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.1.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.10.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.10.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.10.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.10.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.11.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.11.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.11.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.11.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.12.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.12.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.12.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.12.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.2.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.2.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.2.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.2.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.3.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.3.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.3.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.3.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.4.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.4.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.4.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.4.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.5.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.5.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.5.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.5.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.6.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.6.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.6.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.6.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.7.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.7.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.7.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.7.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.8.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.8.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.8.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.8.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.9.ts module=commonjs,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.9.ts module=commonjs,target=esnext
+conformance/usingDeclarationsWithLegacyClassDecorators.9.ts module=esnext,target=es2015
+conformance/usingDeclarationsWithLegacyClassDecorators.9.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithObjectLiterals2.ts noimplicitany=false
+conformance/usingDeclarationsWithObjectLiterals2.ts noimplicitany=true
 conformance/validBooleanAssignments.ts
 conformance/validEnumAssignments.ts
 conformance/validMultipleVariableDeclarations.ts
