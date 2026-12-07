@@ -24,6 +24,8 @@ Type* TypeMapper::map(Checker& c, Type* t) {
       return castTypeMapper<CompositeTypeMapper>(this, TypeMapperKind::Composite)->map(c, t);
     case TypeMapperKind::Inference:
       return castTypeMapper<InferenceTypeMapper>(this, TypeMapperKind::Inference)->map(c, t);
+    case TypeMapperKind::Deferred:
+      return castTypeMapper<DeferredTypeMapper>(this, TypeMapperKind::Deferred)->map(c, t);
     default:
       core::fatal("Invalid type mapper kind");
   }
@@ -37,6 +39,8 @@ bool TypeMapper::mapsThisOnly() const {
       return castTypeMapper<ArrayTypeMapper>(this, TypeMapperKind::Array)->mapsThisOnly();
     case TypeMapperKind::ArrayToSingle:
       return castTypeMapper<ArrayToSingleTypeMapper>(this, TypeMapperKind::ArrayToSingle)->mapsThisOnly();
+    case TypeMapperKind::Deferred:
+      return castTypeMapper<DeferredTypeMapper>(this, TypeMapperKind::Deferred)->mapsThisOnly();
     default:
       return false;
   }
@@ -166,6 +170,25 @@ TypeMapper* Checker::newBackreferenceMapper(InferenceContext* context, size_t in
     typeParameters.push_back(context->inferences[i]->typeParameter);
   }
   return newArrayToSingleTypeMapper(arena_, arena_.copyArray<Type*>(typeParameters), unknownType_);
+}
+
+Type* DeferredTypeMapper::map(Checker& c, Type* t) const {
+  for (size_t i = 0; i < sources.size(); ++i) {
+    if (t == sources[i]) {
+      return c.getEffectiveTypeArgumentAtIndex(reference, sources, static_cast<int32_t>(i));
+    }
+  }
+  return t;
+}
+
+bool DeferredTypeMapper::mapsThisOnly() const { return sources.size() == 1 && isThisTypeParameter(sources[0]); }
+
+TypeMapper* newDeferredTypeMapper(core::Arena& arena, std::span<Type* const> sources, ast::Node* reference) {
+  auto* m = arena.make<DeferredTypeMapper>();
+  m->kind = TypeMapperKind::Deferred;
+  m->sources = sources;
+  m->reference = reference;
+  return m;
 }
 
 }  // namespace tspp::checker

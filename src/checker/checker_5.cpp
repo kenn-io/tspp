@@ -426,12 +426,30 @@ Type* Checker::instantiateTypeWorker(Type* t, TypeMapper* m, TypeAlias* alias) {
     return errorType_;
   }
   if (core::hasFlag(flags, TypeFlags::Conditional)) {
-    recordNotPorted("getConditionalTypeInstantiation");
-    return errorType_;
+    return getConditionalTypeInstantiation(t, combineTypeMappers(t->asConditionalType()->mapper, m),
+                                           false /*forConstraint*/, alias);
   }
   if (core::hasFlag(flags, TypeFlags::Substitution)) {
-    recordNotPorted("instantiateType:substitution");
-    return errorType_;
+    Type* newBaseType = instantiateType(t->asSubstitutionType()->baseType, m);
+    if (isNoInferType(t)) {
+      return getNoInferType(newBaseType);
+    }
+    Type* newConstraint = instantiateType(t->asSubstitutionType()->constraint, m);
+    // A substitution type originates in the true branch of a conditional type and can be resolved
+    // to just the base type in the same cases as the conditional type resolves to its true branch
+    // (because the base type is then known to satisfy the constraint).
+    if (core::hasFlag(newBaseType->flags, TypeFlags::TypeVariable) && isGenericType(newConstraint)) {
+      return getSubstitutionType(newBaseType, newConstraint);
+    }
+    if (core::hasFlag(newConstraint->flags, TypeFlags::AnyOrUnknown) ||
+        isTypeAssignableTo(getRestrictiveInstantiation(newBaseType), getRestrictiveInstantiation(newConstraint))) {
+      return newBaseType;
+    }
+    if (core::hasFlag(newBaseType->flags, TypeFlags::TypeVariable)) {
+      return getSubstitutionType(newBaseType, newConstraint);
+    }
+    Type* types[] = {newConstraint, newBaseType};
+    return getIntersectionType(types);
   }
   return t;
 }
@@ -935,6 +953,49 @@ TypeMapper* appendTypeMapping(core::Arena& arena, TypeMapper* mapper, Type* sour
   return newMergedTypeMapper(arena, mapper, newSimpleTypeMapper(arena, getNonDistributedTypeParameter(source), target));
 }
 
+Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool forConstraint, TypeAlias* alias) {
+  ConditionalRoot* root = t->asConditionalType()->root;
+  if (!root->outerTypeParameters.empty()) {
+    // We are instantiating a conditional type that has one or more type parameters in scope. Apply the
+    // mapper to the type parameters to produce the effective list of type arguments, and compute the
+    // instantiation cache key from the type IDs of the type arguments.
+    std::vector<Type*> typeArguments;
+    typeArguments.reserve(root->outerTypeParameters.size());
+    for (Type* tp : root->outerTypeParameters) {
+      typeArguments.push_back(mapper->map(*this, tp));
+    }
+    CacheHashKey key = getConditionalTypeKey(typeArguments, alias, forConstraint);
+    auto it = root->instantiations->find(key);
+    Type* result = it != root->instantiations->end() ? it->second : nullptr;
+    if (result == nullptr) {
+      TypeMapper* newMapper = newTypeMapper(arena_, root->outerTypeParameters, arena_.copyArray<Type*>(typeArguments));
+      Type* checkType = root->checkType;
+      Type* distributionType = nullptr;
+      if (root->isDistributive) {
+        distributionType = getReducedType(getMappedType(*this, checkType, newMapper));
+      }
+      // Distributive conditional types are distributed over union types. For example, when the
+      // distributive conditional type T extends U ? X : Y is instantiated with A | B for T, the
+      // result is (A extends U ? X : Y) | (B extends U ? X : Y).
+      if (distributionType != nullptr && checkType != distributionType &&
+          core::hasFlag(distributionType->flags, TypeFlags::Union | TypeFlags::Never)) {
+        result = mapTypeWithAlias(
+            distributionType,
+            [&](Type* d) {
+              return getConditionalType(root, prependTypeMapping(arena_, checkType, d, newMapper), forConstraint,
+                                        nullptr);
+            },
+            alias);
+      } else {
+        result = getConditionalType(root, newMapper, forConstraint, alias);
+      }
+      (*root->instantiations)[key] = result;
+    }
+    return result;
+  }
+  return t;
+}
+
 Type* Checker::cloneTypeParameter(Type* tp) {
   Type* result = newTypeParameter(tp->symbol);
   result->asTypeParameter()->target = tp;
@@ -1016,6 +1077,33 @@ std::span<IndexInfo* const> Checker::instantiateIndexInfos(std::span<IndexInfo* 
   return indexInfos;
 }
 
+Type* Checker::getNonDistributedConditionalType(Type* t) {
+  Type* checkType = t->asConditionalType()->checkType;
+  Type* typeParameter = getNonDistributedTypeParameter(checkType);
+  if (typeParameter == checkType) {
+    return t;
+  }
+  CachedTypeKey key{CachedTypeKind::NonDistributedConditionalType, t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  Type* result = instantiateType(t, newSimpleTypeMapper(arena_, typeParameter, typeParameter));
+  TSPP_ASSERT(core::hasFlag(result->flags, TypeFlags::Conditional),
+              "Identity instantiation of a conditional type should remain deferred");
+  cachedTypes_[key] = result;
+  return result;
+}
+
+Type* Checker::getDistributedTypeParameter(ast::Node* node, Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::TypeParameter) && !t->asTypeParameter()->isDistributed &&
+      isInDistributiveContext(node, t->symbol)) {
+    // If node is contained in a distributive conditional type for the given type parameter,
+    // return the distributed form of the type parameter.
+    return getDistributedTypeFromTypeParameter(t);
+  }
+  return t;
+}
+
 bool Checker::isInDistributiveContext(ast::Node* node, ast::Symbol* symbol) {
   for (ast::Node* n = node; n != nullptr && !ast::isStatement(n); n = n->parent) {
     if (ast::isConditionalTypeNode(n)) {
@@ -1030,6 +1118,16 @@ bool Checker::isInDistributiveContext(ast::Node* node, ast::Symbol* symbol) {
     }
   }
   return false;
+}
+
+Type* Checker::getDistributedTypeFromTypeParameter(Type* t) {
+  TypeParameter* tp = t->asTypeParameter();
+  if (tp->distributedType == nullptr) {
+    tp->distributedType = newTypeParameter(t->symbol);
+    tp->distributedType->asTypeParameter()->isDistributed = true;
+    tp->distributedType->asTypeParameter()->constraint = t;
+  }
+  return tp->distributedType;
 }
 
 bool isSimpleIdentifierTypeReference(ast::Node* node) {
@@ -1059,6 +1157,16 @@ Type* Checker::cloneTypeReference(Type* source) {
   t->asTypeReference()->target = source->asTypeReference()->target;
   setResolvedTypeArguments(t->asTypeReference(), resolvedTypeArguments(source->asTypeReference()));
   return t;
+}
+
+CacheHashKey getConditionalTypeKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool forConstraint) {
+  KeyBuilder b;
+  b.writeTypes(typeArguments);
+  b.writeAlias(alias);
+  if (forConstraint) {
+    b.writeByte('!');
+  }
+  return b.hash();
 }
 
 CacheHashKey getTypeInstantiationKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool singleSignature) {

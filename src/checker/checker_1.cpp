@@ -294,6 +294,8 @@ Checker::Checker(CheckerHost& program)
   reportUnreliableMapper_ = newFunctionTypeMapper(arena_, &Checker::reportUnreliableWorker);
   uniqueLiteralMapper_ = newFunctionTypeMapper(arena_, &Checker::getUniqueLiteralTypeForTypeParameter);
   reportUnmeasurableMapper_ = newFunctionTypeMapper(arena_, &Checker::reportUnmeasurableWorker);
+  restrictiveMapper_ = newFunctionTypeMapper(arena_, &Checker::restrictiveMapperWorker);
+  permissiveMapper_ = newFunctionTypeMapper(arena_, &Checker::permissiveMapperWorker);
   markerSuperType_ = newTypeParameter(nullptr);
   markerSubType_ = newTypeParameter(nullptr);
   markerSubType_->asTypeParameter()->constraint = markerSuperType_;
@@ -1545,10 +1547,10 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkTypeOperator(node);
       break;
     case ast::Kind::ConditionalType:
-      recordNotPorted("checkConditionalType");
+      checkConditionalType(node);
       break;
     case ast::Kind::InferType:
-      recordNotPorted("checkInferType");
+      checkInferType(node);
       break;
     case ast::Kind::TemplateLiteralType:
       recordNotPorted("checkTemplateLiteralType");
@@ -3474,20 +3476,76 @@ void Checker::checkTypeParameterListsIdentical(ast::Symbol* symbol) {
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
   if (!links->typeParametersChecked) {
     links->typeParametersChecked = true;
-    size_t classOrIntfCount = 0;
-    for (ast::Node* d : symbol->declarations()) {
-      if (ast::isClassDeclaration(d) || ast::isInterfaceDeclaration(d)) {
-        classOrIntfCount++;
-      }
-    }
-    if (classOrIntfCount <= 1) {
+    std::vector<ast::Node*> declarations = getClassOrInterfaceDeclarationsOfSymbol(symbol);
+    if (declarations.size() <= 1) {
       return;
     }
     Type* t = getDeclaredTypeOfSymbol(symbol);
-    if (!t->asInterfaceType()->localTypeParameters().empty()) {
-      recordNotPorted("areTypeParametersIdentical");
+    if (!areTypeParametersIdentical(declarations, t->asInterfaceType()->localTypeParameters(), [](ast::Node* n) {
+          auto tps = n->typeParameters();
+          return std::vector<ast::Node*>(tps.begin(), tps.end());
+        })) {
+      // Report an error on every conflicting declaration.
+      std::string name = symbolToString(symbol);
+      for (ast::Node* declaration : declarations) {
+        error(declaration->name(), diagnostics::All_declarations_of_0_must_have_identical_type_parameters, {name});
+      }
     }
   }
+}
+
+std::vector<ast::Node*> Checker::getClassOrInterfaceDeclarationsOfSymbol(ast::Symbol* symbol) {
+  std::vector<ast::Node*> result;
+  for (ast::Node* d : symbol->declarations()) {
+    if (ast::isClassDeclaration(d) || ast::isInterfaceDeclaration(d)) {
+      result.push_back(d);
+    }
+  }
+  return result;
+}
+
+bool Checker::areTypeParametersIdentical(
+    std::span<ast::Node* const> declarations, std::span<Type* const> targetParameters,
+    const std::function<std::vector<ast::Node*>(ast::Node*)>& getTypeParameterDeclarations) {
+  size_t maxTypeArgumentCount = targetParameters.size();
+  int32_t minTypeArgumentCount = getMinTypeArgumentCount(targetParameters);
+  for (ast::Node* declaration : declarations) {
+    // If this declaration has too few or too many type parameters, we report an error
+    std::vector<ast::Node*> sourceParameters = getTypeParameterDeclarations(declaration);
+    if (static_cast<int32_t>(sourceParameters.size()) < minTypeArgumentCount ||
+        sourceParameters.size() > maxTypeArgumentCount) {
+      return false;
+    }
+    for (size_t i = 0; i < sourceParameters.size(); ++i) {
+      ast::Node* source = sourceParameters[i];
+      Type* target = targetParameters[i];
+      // If the type parameter node does not have the same name as the resolved type
+      // parameter at this position, we report an error.
+      if (source->name()->text() != target->symbol->name()) {
+        return false;
+      }
+      // If the type parameter node does not have an identical constraintNode as the resolved
+      // type parameter at this position, we report an error.
+      ast::Node* constraintNode = source->asTypeParameterDeclaration()->constraint;
+      Type* targetConstraint = getConstraintOfTypeParameter(target);
+      // relax check if later interface augmentation has no constraint, it's more broad and is OK to merge with
+      // a more constrained interface (this could be generalized to a full hierarchy check, but that's maybe
+      // overkill)
+      if (constraintNode != nullptr && targetConstraint != nullptr &&
+          !isTypeIdenticalTo(getTypeFromTypeNode(constraintNode), targetConstraint)) {
+        return false;
+      }
+      // If the type parameter node has a default and it is not identical to the default
+      // for the type parameter at this position, we report an error.
+      ast::Node* defaultNode = source->asTypeParameterDeclaration()->defaultType;
+      Type* targetDefault = getDefaultFromTypeParameter(target);
+      if (defaultNode != nullptr && targetDefault != nullptr &&
+          !isTypeIdenticalTo(getTypeFromTypeNode(defaultNode), targetDefault)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 void Checker::checkBaseTypeAccessibility(Type* t, ast::Node* node) {
@@ -6225,6 +6283,46 @@ void Checker::checkThisType(ast::Node* node) { getTypeFromThisTypeNode(node); }
 void Checker::checkTypeOperator(ast::Node* node) {
   checkGrammarTypeOperatorNode(node);
   checkSourceElement(node->type());
+}
+
+void Checker::checkConditionalType(ast::Node* node) {
+  node->forEachChild([this](ast::Node* child) { return checkSourceElement(child); });
+}
+
+void Checker::checkInferType(ast::Node* node) {
+  if (ast::findAncestor(node, [](ast::Node* n) {
+        return n->parent != nullptr && n->parent->kind == ast::Kind::ConditionalType &&
+               n->parent->asConditionalTypeNode()->extendsType == n;
+      }) == nullptr) {
+    grammarErrorOnNode(
+        node, diagnostics::X_infer_declarations_are_only_permitted_in_the_extends_clause_of_a_conditional_type);
+  }
+  ast::Node* typeParameterDeclarationNode = node->asInferTypeNode()->typeParameter;
+  checkSourceElement(typeParameterDeclarationNode);
+  ast::Symbol* symbol = getSymbolOfDeclaration(typeParameterDeclarationNode);
+  if (symbol->declarations().size() > 1) {
+    DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
+    if (!links->typeParametersChecked) {
+      links->typeParametersChecked = true;
+      Type* typeParameter = getDeclaredTypeOfTypeParameter(symbol);
+      std::vector<ast::Node*> declarations;
+      for (ast::Node* d : symbol->declarations()) {
+        if (d->kind == ast::Kind::TypeParameter) {
+          declarations.push_back(d);
+        }
+      }
+      Type* targetParameters[] = {typeParameter};
+      if (!areTypeParametersIdentical(declarations, targetParameters,
+                                      [](ast::Node* decl) { return std::vector<ast::Node*>{decl}; })) {
+        // Report an error on every conflicting declaration.
+        std::string name = symbolToString(symbol);
+        for (ast::Node* declaration : declarations) {
+          error(declaration->name(), diagnostics::All_declarations_of_0_must_have_identical_constraints, {name});
+        }
+      }
+    }
+  }
+  registerForUnusedIdentifiersCheck(node);
 }
 
 void Checker::checkUnionOrIntersectionType(ast::Node* node) {

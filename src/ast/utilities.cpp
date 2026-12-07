@@ -2857,6 +2857,13 @@ bool hasAbstractModifier(Node* node) { return hasSyntacticModifier(node, Modifie
 
 bool hasDecorators(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Decorator); }
 
+Node* skipTypeParentheses(Node* node) {
+  while (isParenthesizedTypeNode(node)) {
+    node = node->type();
+  }
+  return node;
+}
+
 Node* getFirstConstructorWithBody(Node* node) {
   for (Node* member : node->members()) {
     if (isConstructorDeclaration(member) && nodeIsPresent(member->body())) {

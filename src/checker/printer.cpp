@@ -607,6 +607,7 @@ enum class PrintedKind : uint8_t {
   Function,
   Constructor,
   TypeOperator,
+  Conditional,
 };
 
 struct PrintedType {
@@ -621,6 +622,8 @@ struct TypePrinter {
   bool noTruncation = false;
   ankerl::unordered_dense::set<TypeId> visitedTypes;
   std::vector<ast::Symbol*> reverseMappedStack;
+  std::span<Type* const> inferTypeParameters;
+  ankerl::unordered_dense::map<const ast::Node*, int32_t> nodeDepth;
 
   std::string formatImportAttributesSuffix(ast::Symbol* sym) {
     Type* attrsType = c->getTypeOfModuleImportAttributes(sym);
@@ -841,6 +844,14 @@ struct TypePrinter {
            !TypeNodeWriter::referencesAlias(c, typeNode);
   }
 
+  static bool typeNodeTextContainsQuote(ast::Node* typeNode) {
+    ast::SourceFile* file = ast::getSourceFileOfNode(typeNode);
+    return file != nullptr && typeNode->pos() >= 0 &&
+           file->text
+                   .substr(static_cast<size_t>(typeNode->pos()), static_cast<size_t>(typeNode->end() - typeNode->pos()))
+                   .find('\'') != std::string_view::npos;
+  }
+
   // Go typeParameterToDeclaration: modifiers, the name, the constraint, and the default.
   std::string formatTypeParameterDeclaration(Type* typeParameter) {
     std::string out;
@@ -856,27 +867,24 @@ struct TypePrinter {
     }
     out.append(typeParameter->symbol != nullptr ? std::string(typeParameter->symbol->name()) : "?");
     if (Type* constraint = c->getConstraintOfTypeParameter(typeParameter); constraint != nullptr) {
-      if (ast::Node* constraintNode = c->getConstraintDeclaration(typeParameter);
-          constraintNode != nullptr && typeNodeTextContainsQuote(constraintNode)) {
-        // tsgo reuses the constraint as written (typeToTypeNodeHelperWithPossibleReusableTypeNode).
-        c->recordNotPorted("typeToString:reuseExistingTypeNode");
-      }
       out.append(" extends ");
-      out.append(formatType(constraint, false /*inTypeAlias*/).text);
+      // Go typeToTypeNodeHelperWithPossibleReusableTypeNode: the constraint is reused as written when it still
+      // describes the constraint type.
+      if (ast::Node* constraintNode = c->getConstraintDeclaration(typeParameter);
+          constraintNode != nullptr && c->getTypeFromTypeNode(constraintNode) == constraint) {
+        if (typeNodeTextContainsQuote(constraintNode)) {
+          c->recordNotPorted("typeToString:reuseExistingTypeNode");
+        }
+        out.append(TypeNodeWriter(c).write(constraintNode));
+      } else {
+        out.append(formatType(constraint, false /*inTypeAlias*/).text);
+      }
     }
     if (Type* defaultType = c->getDefaultFromTypeParameter(typeParameter); defaultType != nullptr) {
       out.append(" = ");
       out.append(formatType(defaultType, false /*inTypeAlias*/).text);
     }
     return out;
-  }
-
-  static bool typeNodeTextContainsQuote(ast::Node* typeNode) {
-    ast::SourceFile* file = ast::getSourceFileOfNode(typeNode);
-    return file != nullptr && typeNode->pos() >= 0 &&
-           file->text
-                   .substr(static_cast<size_t>(typeNode->pos()), static_cast<size_t>(typeNode->end() - typeNode->pos()))
-                   .find('\'') != std::string_view::npos;
   }
 
   std::string formatSignature(Signature* sig, bool arrowStyle, bool isConstructor, std::string_view methodName = {},
@@ -1022,7 +1030,7 @@ struct TypePrinter {
     }
     elem.append(": ");
     if (usePlaceholder) {
-      elem.append(noTruncation ? "/*elided*/ any" : "...");
+      elem.append(noTruncation ? "any" : "...");
     } else {
       if (propertyIsReverseMapped) {
         reverseMappedStack.push_back(prop);
@@ -1065,6 +1073,35 @@ struct TypePrinter {
 
   // Go createMappedTypeNodeFromType as typeToString emits it (single line, without
   // GenerateNamesForShadowedTypeParams).
+  // Go conditionalTypeToTypeNode as typeToString emits it (without GenerateNamesForShadowedTypeParams).
+  PrintedType formatConditionalType(Type* ty) {
+    ConditionalType* t = ty->asConditionalType();
+    if (visitedTypes.contains(ty->id)) {
+      return {noTruncation ? "any" : "...", PrintedKind::Atomic};
+    }
+    visitedTypes.insert(ty->id);
+    PrintedType checkType = formatType(t->checkType, false /*inTypeAlias*/);
+    std::span<Type* const> saveInferTypeParameters = inferTypeParameters;
+    inferTypeParameters = t->root->inferTypeParameters;
+    PrintedType extendsType = formatType(t->extendsType, false /*inTypeAlias*/);
+    inferTypeParameters = saveInferTypeParameters;
+    PrintedType trueType = formatType(c->getTrueTypeFromConditionalType(ty), false /*inTypeAlias*/);
+    PrintedType falseType = formatType(c->getFalseTypeFromConditionalType(ty), false /*inTypeAlias*/);
+    visitedTypes.erase(ty->id);
+    // The check type prints at Union precedence; in the `extends` clause a conditional type is parenthesized.
+    bool wrapCheck = checkType.kind == PrintedKind::Conditional || checkType.kind == PrintedKind::Function ||
+                     checkType.kind == PrintedKind::Constructor;
+    bool wrapExtends = extendsType.kind == PrintedKind::Conditional;
+    std::string text = wrapCheck ? "(" + checkType.text + ")" : checkType.text;
+    text.append(" extends ");
+    text.append(wrapExtends ? "(" + extendsType.text + ")" : extendsType.text);
+    text.append(" ? ");
+    text.append(trueType.text);
+    text.append(" : ");
+    text.append(falseType.text);
+    return {std::move(text), PrintedKind::Conditional};
+  }
+
   PrintedType formatMappedType(Type* ty) {
     ast::MappedTypeNode* declaration = ty->asMappedType()->declaration->asMappedTypeNode();
     auto modifierToken = [](ast::Node* token, std::string_view text) -> std::string {
@@ -1083,7 +1120,8 @@ struct TypePrinter {
     if (c->isMappedTypeWithKeyofConstraintDeclaration(ty)) {
       PrintedType target = formatType(c->getModifiersTypeFromMappedType(ty), false /*inTypeAlias*/);
       bool wrap = target.kind == PrintedKind::Union || target.kind == PrintedKind::Intersection ||
-                  target.kind == PrintedKind::Function || target.kind == PrintedKind::Constructor;
+                  target.kind == PrintedKind::Function || target.kind == PrintedKind::Constructor ||
+                  target.kind == PrintedKind::Conditional;
       constraint = "keyof " + (wrap ? "(" + target.text + ")" : target.text);
     } else {
       constraint = formatType(c->getConstraintTypeFromMappedType(ty), false /*inTypeAlias*/).text;
@@ -1223,7 +1261,31 @@ struct TypePrinter {
     return {std::move(out), PrintedKind::Atomic};
   }
 
+  // Go visitAndTransformType bounds nesting through a deferred type reference's node or a conditional type's root
+  // node: past depth 10 the type prints as an elided placeholder.
   PrintedType formatType(Type* ty, bool inTypeAlias) {
+    const ast::Node* identity = nullptr;
+    if (ty != nullptr && core::hasFlag(ty->objectFlags, ObjectFlags::Reference) &&
+        ty->asTypeReference()->node != nullptr) {
+      identity = ty->asTypeReference()->node;
+    } else if (ty != nullptr && core::hasFlag(ty->flags, TypeFlags::Conditional)) {
+      identity = ty->asConditionalType()->root->node;
+    }
+    if (identity == nullptr) {
+      return formatTypeWorker(ty, inTypeAlias);
+    }
+    int32_t& depth = nodeDepth[identity];
+    if (depth > 10) {
+      return {noTruncation ? "any" : "...", PrintedKind::Atomic};
+    }
+    int32_t saved = depth;
+    depth = saved + 1;
+    PrintedType result = formatTypeWorker(ty, inTypeAlias);
+    nodeDepth[identity] = saved;
+    return result;
+  }
+
+  PrintedType formatTypeWorker(Type* ty, bool inTypeAlias) {
     if (ty == nullptr) {
       return {"any", PrintedKind::Atomic};
     }
@@ -1466,6 +1528,25 @@ struct TypePrinter {
       }
     }
 
+    if (core::hasFlag(ty->flags, TypeFlags::TypeParameter) &&
+        std::ranges::find(inferTypeParameters, ty) != inferTypeParameters.end()) {
+      std::string text = "infer " + std::string(ty->symbol->name());
+      if (Type* constraint = c->getConstraintOfTypeParameter(ty); constraint != nullptr) {
+        // If the infer type has a constraint that is not the same as the constraint
+        // we would have normally inferred based on b, we emit the constraint
+        // using `infer T extends ?`. We omit inferred constraints from type references
+        // as they may be elided.
+        Type* inferredConstraint = c->getInferredTypeParameterConstraint(ty, true /*omitTypeReferences*/);
+        if (!(inferredConstraint != nullptr && c->isTypeIdenticalTo(constraint, inferredConstraint))) {
+          PrintedType constraintText = formatType(constraint, false /*inTypeAlias*/);
+          bool wrap = constraintText.kind == PrintedKind::Conditional;
+          text.append(" extends ");
+          text.append(wrap ? "(" + constraintText.text + ")" : constraintText.text);
+          return {std::move(text), PrintedKind::Function};
+        }
+      }
+      return {std::move(text), PrintedKind::TypeOperator};
+    }
     if (core::hasFlag(ty->flags, TypeFlags::TypeParameter) ||
         core::hasFlag(ty->objectFlags, ObjectFlags::ClassOrInterface)) {
       if (core::hasFlag(ty->objectFlags, ObjectFlags::ClassOrInterface) &&
@@ -1499,7 +1580,8 @@ struct TypePrinter {
         PrintedType member = formatType(formatted[i], false /*inTypeAlias*/);
         // Go emitUnionTypeConstituent: constituents print at TypeOperator precedence.
         if (member.kind == PrintedKind::Function || member.kind == PrintedKind::Constructor ||
-            member.kind == PrintedKind::Union || member.kind == PrintedKind::Intersection) {
+            member.kind == PrintedKind::Union || member.kind == PrintedKind::Intersection ||
+            member.kind == PrintedKind::Conditional) {
           out.push_back('(');
           out.append(member.text);
           out.push_back(')');
@@ -1523,8 +1605,9 @@ struct TypePrinter {
           out.append(" & ");
         }
         PrintedType member = formatType(members[i], false /*inTypeAlias*/);
+        // Go emitIntersectionTypeConstituent: constituents print at TypeOperator precedence.
         if (member.kind == PrintedKind::Union || member.kind == PrintedKind::Function ||
-            member.kind == PrintedKind::Constructor || member.kind == PrintedKind::TypeOperator) {
+            member.kind == PrintedKind::Constructor || member.kind == PrintedKind::Conditional) {
           out.push_back('(');
           out.append(member.text);
           out.push_back(')');
@@ -1538,7 +1621,8 @@ struct TypePrinter {
     if (core::hasFlag(ty->flags, TypeFlags::Index)) {
       PrintedType operand = formatType(ty->asIndexType()->target, false /*inTypeAlias*/);
       bool wrap = operand.kind == PrintedKind::Union || operand.kind == PrintedKind::Intersection ||
-                  operand.kind == PrintedKind::Function || operand.kind == PrintedKind::Constructor;
+                  operand.kind == PrintedKind::Function || operand.kind == PrintedKind::Constructor ||
+                  operand.kind == PrintedKind::Conditional;
       return {"keyof " + (wrap ? "(" + operand.text + ")" : operand.text), PrintedKind::TypeOperator};
     }
     if (core::hasFlag(ty->flags, TypeFlags::IndexedAccess)) {
@@ -1546,6 +1630,19 @@ struct TypePrinter {
       PrintedType indexType = formatType(ty->asIndexedAccessType()->indexType, false /*inTypeAlias*/);
       bool wrap = objectType.kind != PrintedKind::Atomic;
       return {(wrap ? "(" + objectType.text + ")" : objectType.text) + "[" + indexType.text + "]", PrintedKind::Atomic};
+    }
+    if (core::hasFlag(ty->flags, TypeFlags::Conditional)) {
+      return formatConditionalType(ty);
+    }
+    if (core::hasFlag(ty->flags, TypeFlags::Substitution)) {
+      PrintedType base = formatType(ty->asSubstitutionType()->baseType, false /*inTypeAlias*/);
+      if (!c->isNoInferType(ty)) {
+        return base;
+      }
+      if (ast::Symbol* noInferSymbol = c->getGlobalTypeAliasSymbol("NoInfer", 1, false); noInferSymbol != nullptr) {
+        return {formatSymbolTypeName(noInferSymbol) + "<" + base.text + ">", PrintedKind::Atomic};
+      }
+      return base;
     }
     if (ty == c->emptyObjectType_ || ty == c->emptyTypeLiteralType_ || ty == c->unknownEmptyObjectType_) {
       return {"{}", PrintedKind::Atomic};
@@ -1635,7 +1732,7 @@ std::string Checker::typeToStringEx(Type* t, ast::Node* enclosingDeclaration, Ty
       compilerOptions_.noErrorTruncation == core::Tristate::True || core::hasFlag(flags, TypeFormatFlags::NoTruncation);
   ++serializationLevel_;
 
-  TypePrinter printer{this, enclosingDeclaration, flags, noTruncation, {}, {}};
+  TypePrinter printer{this, enclosingDeclaration, flags, noTruncation, {}, {}, {}, {}};
   std::string result = printer.formatType(t, core::hasFlag(flags, TypeFormatFlags::InTypeAlias)).text;
 
   --serializationLevel_;
@@ -1656,7 +1753,7 @@ std::string Checker::signatureToString(Signature* s) {
   }
   bool noTruncation = compilerOptions_.noErrorTruncation == core::Tristate::True;
   ++serializationLevel_;
-  TypePrinter printer{this, nullptr /*enclosingDeclaration*/, TypeFormatFlags::None, noTruncation, {}, {}};
+  TypePrinter printer{this, nullptr /*enclosingDeclaration*/, TypeFormatFlags::None, noTruncation, {}, {}, {}, {}};
   bool isConstructor = core::hasFlag(s->flags, SignatureFlags::Construct);
   std::string result = printer.formatSignature(s, false /*arrowStyle*/, isConstructor);
   --serializationLevel_;

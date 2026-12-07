@@ -698,6 +698,11 @@ enum class CachedTypeKind : uint8_t {
   DecoratorContextStatic,
   DecoratorContextPrivate,
   DecoratorContextPrivateStatic,
+  PermissiveInstantiation,
+  RestrictiveInstantiation,
+  RestrictiveTypeParameter,
+  SimplifiedConditionalTypeForReading,
+  SimplifiedConditionalTypeForWriting,
 };
 
 struct CachedTypeKey {
@@ -1366,6 +1371,20 @@ struct ReverseMappedTypeKeyHash {
   uint64_t operator()(ReverseMappedTypeKey k) const noexcept {
     uint64_t bits = (uint64_t{k.sourceId} << 42) ^ (uint64_t{k.targetId} << 21) ^ uint64_t { k.constraintId };
     return ankerl::unordered_dense::hash<uint64_t>{}(bits);
+  }
+};
+
+struct SubstitutionTypeKey {
+  TypeId baseId = 0;
+  TypeId constraintId = 0;
+
+  friend bool operator==(SubstitutionTypeKey, SubstitutionTypeKey) = default;
+};
+
+struct SubstitutionTypeKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(SubstitutionTypeKey k) const noexcept {
+    return ankerl::unordered_dense::hash<uint64_t>{}((uint64_t{k.baseId} << 32) ^ uint64_t{k.constraintId});
   }
 };
 

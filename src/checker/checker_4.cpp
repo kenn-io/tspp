@@ -34,7 +34,9 @@ bool isZeroBigInt(Type* t) { return getBigIntLiteralValue(t) == BigIntValue{}; }
 
 }  // namespace
 
-Type* Checker::getTypeFromTypeNode(ast::Node* node) { return getTypeFromTypeNodeWorker(node); }
+Type* Checker::getTypeFromTypeNode(ast::Node* node) {
+  return getConditionalFlowTypeOfType(getTypeFromTypeNodeWorker(node), node);
+}
 
 Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
   switch (node->kind) {
@@ -116,11 +118,9 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
     case ast::Kind::MappedType:
       return getTypeFromMappedTypeNode(node);
     case ast::Kind::ConditionalType:
-      recordNotPorted("getTypeFromConditionalTypeNode");
-      return errorType_;
+      return getTypeFromConditionalTypeNode(node);
     case ast::Kind::InferType:
-      recordNotPorted("getTypeFromInferTypeNode");
-      return errorType_;
+      return getTypeFromInferTypeNode(node);
     case ast::Kind::ImportType:
       recordNotPorted("getTypeFromImportTypeNode");
       return errorType_;
@@ -238,6 +238,327 @@ Type* Checker::getTypeFromMappedTypeNode(ast::Node* node) {
   return typeNodeLinks_.get(node)->resolvedType;
 }
 
+Type* Checker::getTypeFromConditionalTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    ast::ConditionalTypeNode* n = node->asConditionalTypeNode();
+    Type* checkType = getTypeFromTypeNode(n->checkType);
+    TypeAlias* alias = getAliasForTypeNode(node);
+    std::vector<Type*> allOuterTypeParameters = getOuterTypeParameters(node, true /*includeThisTypes*/);
+    std::vector<Type*> outerTypeParameters;
+    if (alias != nullptr && !alias->typeArguments.empty()) {
+      outerTypeParameters = std::move(allOuterTypeParameters);
+    } else {
+      for (Type* tp : allOuterTypeParameters) {
+        if (isTypeParameterPossiblyReferenced(tp, node)) {
+          outerTypeParameters.push_back(tp);
+        }
+      }
+    }
+    ConditionalRoot* root = arena_.make<ConditionalRoot>();
+    root->node = node;
+    root->checkType = checkType;
+    root->extendsType = getTypeFromTypeNode(n->extendsType);
+    root->isDistributive = core::hasFlag(checkType->flags, TypeFlags::TypeParameter);
+    root->inferTypeParameters = arena_.copyArray<Type*>(getInferTypeParameters(node));
+    root->outerTypeParameters = arena_.copyArray<Type*>(outerTypeParameters);
+    root->alias = alias;
+    links->resolvedType = getConditionalType(root, nullptr /*mapper*/, false /*forConstraint*/, nullptr);
+    if (!outerTypeParameters.empty()) {
+      root->instantiations = &instantiationMaps_.emplace_back();
+      // The identity instantiation isn't the declared type itself when the type is declared in a
+      // distributive context, as instantiation maps distributed type parameters back to their
+      // non-distributed form.
+      if (!isInDistributiveContext(node, nullptr /*symbol*/)) {
+        (*root->instantiations)[getConditionalTypeKey(root->outerTypeParameters, nullptr /*alias*/,
+                                                      false /*forConstraint*/)] = links->resolvedType;
+      }
+    }
+  }
+  return links->resolvedType;
+}
+
+Type* Checker::getConditionalType(ConditionalRoot* root, TypeMapper* mapper, bool forConstraint, TypeAlias* alias) {
+  Type* result = nullptr;
+  std::vector<Type*> extraTypes;
+  int32_t tailCount = 0;
+  // We loop here for an immediately nested conditional type in the false position, effectively treating
+  // types of the form 'A extends B ? X : C extends D ? Y : E extends F ? Z : ...' as a single construct for
+  // purposes of resolution. We also loop here when resolution of a conditional type ends in resolution of
+  // another (or, through recursion, possibly the same) conditional type. In the potentially tail-recursive
+  // cases we increment the tail recursion counter and stop after 1000 iterations.
+  while (true) {
+    if (tailCount == 1000) {
+      error(currentNode_, diagnostics::Type_instantiation_is_excessively_deep_and_possibly_infinite);
+      return errorType_;
+    }
+    ast::ConditionalTypeNode* rootNode = root->node->asConditionalTypeNode();
+    Type* checkType = instantiateType(getActualTypeVariable(root->checkType), mapper);
+    Type* extendsType = instantiateType(root->extendsType, mapper);
+    if (checkType == errorType_ || extendsType == errorType_) {
+      return errorType_;
+    }
+    if (checkType == wildcardType_ || extendsType == wildcardType_) {
+      return wildcardType_;
+    }
+    ast::Node* checkTypeNode = ast::skipTypeParentheses(rootNode->checkType);
+    ast::Node* extendsTypeNode = ast::skipTypeParentheses(rootNode->extendsType);
+    // When the check and extends types are simple tuple types of the same arity, we defer resolution of the
+    // conditional type when any tuple elements are generic. This is such that non-distributable conditional
+    // types can be written `[X] extends [Y] ? ...` and be deferred similarly to `X extends Y ? ...`.
+    bool checkTuples = isSimpleTupleType(checkTypeNode) && isSimpleTupleType(extendsTypeNode) &&
+                       checkTypeNode->elements().size() == extendsTypeNode->elements().size();
+    bool checkTypeDeferred = isDeferredType(checkType, checkTuples);
+    TypeMapper* combinedMapper = nullptr;
+    if (!root->inferTypeParameters.empty()) {
+      // When we're looking at making an inference for an infer type, when we get its constraint, it'll
+      // automagically be instantiated with the context, so it doesn't need the mapper for the inference context -
+      // however the constraint may refer to another _root_, _uncloned_ `infer` type parameter, or to something
+      // mapped by `mapper`. So we combine `context.nonFixingMapper` with `mapper` and incorporate all of the
+      // component mappers into the combined mapper for the true and false members.
+      InferenceContext* context =
+          newInferenceContext(root->inferTypeParameters, nullptr /*signature*/, InferenceFlags::None, nullptr);
+      if (mapper != nullptr) {
+        context->nonFixingMapper = combineTypeMappers(context->nonFixingMapper, mapper);
+      }
+      if (!checkTypeDeferred) {
+        // We don't want inferences from constraints as they may cause us to eagerly resolve the
+        // conditional type instead of deferring resolution. Also, we always want strict function
+        // types rules (i.e. proper contravariance) for inferences.
+        inferTypes(context->inferences, checkType, extendsType,
+                   InferencePriorityNoConstraints | InferencePriorityAlwaysStrict, false);
+      }
+      // It's possible for 'infer T' type parameters to be given uninstantiated constraints when the
+      // those type parameters are used in type references (see getInferredTypeParameterConstraint). For
+      // that reason we need context.mapper to be first in the combined mapper. See #42636 for examples.
+      combinedMapper = mapper != nullptr ? combineTypeMappers(context->mapper, mapper) : context->mapper;
+    }
+    // Instantiate the extends type including inferences for 'infer T' type parameters
+    Type* inferredExtendsType =
+        combinedMapper != nullptr ? instantiateType(root->extendsType, combinedMapper) : extendsType;
+    // We attempt to resolve the conditional type only when the check and extends types are non-generic
+    if (!checkTypeDeferred && !isDeferredType(inferredExtendsType, checkTuples)) {
+      // Return falseType for a definitely false extends check. We check an instantiations of the two
+      // types with type parameters mapped to the wildcard type, the most permissive instantiations
+      // possible (the wildcard type is assignable to and from all types). If those are not related,
+      // then no instantiations will be and we can just return the false branch type.
+      if (!core::hasFlag(inferredExtendsType->flags, TypeFlags::AnyOrUnknown) &&
+          (core::hasFlag(checkType->flags, TypeFlags::Any) ||
+           !isTypeAssignableTo(getPermissiveInstantiation(checkType),
+                               getPermissiveInstantiation(inferredExtendsType)))) {
+        // Return union of trueType and falseType for 'any' since it matches anything. Furthermore, for a
+        // distributive conditional type applied to the constraint of a type variable, include trueType if
+        // there are possible values of the check type that are also possible values of the extends type.
+        // We use a reverse assignability check as it is less expensive than the comparable relationship
+        // and avoids false positives of a non-empty intersection check.
+        if (core::hasFlag(checkType->flags, TypeFlags::Any) ||
+            (forConstraint && !core::hasFlag(inferredExtendsType->flags, TypeFlags::Never) &&
+             someType(getPermissiveInstantiation(inferredExtendsType),
+                      [&](Type* t) { return isTypeAssignableTo(t, getPermissiveInstantiation(checkType)); }))) {
+          extraTypes.push_back(instantiateType(getTypeFromTypeNode(rootNode->trueType),
+                                               combinedMapper != nullptr ? combinedMapper : mapper));
+        }
+        // If falseType is an immediately nested conditional type that isn't distributive or has an
+        // identical checkType, switch to that type and loop.
+        Type* falseType = getTypeFromTypeNode(rootNode->falseType);
+        if (core::hasFlag(falseType->flags, TypeFlags::Conditional)) {
+          ConditionalRoot* newRoot = falseType->asConditionalType()->root;
+          if (newRoot->node->parent == root->node &&
+              (!newRoot->isDistributive || newRoot->checkType == root->checkType)) {
+            root = newRoot;
+            continue;
+          }
+          if (auto [tailRoot, tailMapper] = getTailRecursionRoot(falseType, mapper); tailRoot != nullptr) {
+            root = tailRoot;
+            mapper = tailMapper;
+            alias = nullptr;
+            if (tailRoot->alias != nullptr) {
+              tailCount++;
+            }
+            continue;
+          }
+        }
+        result = instantiateType(falseType, mapper);
+        break;
+      }
+      // Return trueType for a definitely true extends check. We check instantiations of the two
+      // types with type parameters mapped to their restrictive form, i.e. a form of the type parameter
+      // that has no constraint. This ensures that, for example, the type
+      //   type Foo<T extends { x: any }> = T extends { x: string } ? string : number
+      // doesn't immediately resolve to 'string' instead of being deferred.
+      if (core::hasFlag(inferredExtendsType->flags, TypeFlags::AnyOrUnknown) ||
+          isTypeAssignableTo(getRestrictiveInstantiation(checkType),
+                             getRestrictiveInstantiation(inferredExtendsType))) {
+        Type* trueType = getTypeFromTypeNode(rootNode->trueType);
+        TypeMapper* trueMapper = combinedMapper != nullptr ? combinedMapper : mapper;
+        if (auto [tailRoot, tailMapper] = getTailRecursionRoot(trueType, trueMapper); tailRoot != nullptr) {
+          root = tailRoot;
+          mapper = tailMapper;
+          alias = nullptr;
+          if (tailRoot->alias != nullptr) {
+            tailCount++;
+          }
+          continue;
+        }
+        result = instantiateType(trueType, trueMapper);
+        break;
+      }
+    }
+    // Return a deferred type for a check that is neither definitely true nor definitely false
+    result = newConditionalType(root, mapper, combinedMapper);
+    result->alias = alias != nullptr ? alias : instantiateTypeAlias(root->alias, mapper);
+    break;
+  }
+  if (!extraTypes.empty()) {
+    extraTypes.push_back(result);
+    return getUnionType(extraTypes);
+  }
+  return result;
+}
+
+// We tail-recurse for generic conditional types that (a) have not already been evaluated and cached, and
+// (b) are non distributive, have a check type that is unaffected by instantiation, or have a non-union check
+// type. Note that recursion is possible only through aliased conditional types, so we only increment the tail
+// recursion counter for those.
+std::pair<ConditionalRoot*, TypeMapper*> Checker::getTailRecursionRoot(Type* newType, TypeMapper* newMapper) {
+  if (core::hasFlag(newType->flags, TypeFlags::Conditional) && newMapper != nullptr) {
+    ConditionalRoot* newRoot = newType->asConditionalType()->root;
+    if (!newRoot->outerTypeParameters.empty()) {
+      TypeMapper* typeParamMapper = combineTypeMappers(newType->asConditionalType()->mapper, newMapper);
+      std::vector<Type*> typeArguments;
+      typeArguments.reserve(newRoot->outerTypeParameters.size());
+      for (Type* tp : newRoot->outerTypeParameters) {
+        typeArguments.push_back(typeParamMapper->map(*this, tp));
+      }
+      TypeMapper* newRootMapper =
+          newTypeMapper(arena_, newRoot->outerTypeParameters, arena_.copyArray<Type*>(typeArguments));
+      Type* newCheckType = nullptr;
+      if (newRoot->isDistributive) {
+        newCheckType = getMappedType(*this, newRoot->checkType, newRootMapper);
+      }
+      if (newCheckType == nullptr || newCheckType == newRoot->checkType ||
+          !core::hasFlag(newCheckType->flags, TypeFlags::Union | TypeFlags::Never)) {
+        return {newRoot, newRootMapper};
+      }
+    }
+  }
+  return {nullptr, nullptr};
+}
+
+bool Checker::isSimpleTupleType(ast::Node* node) {
+  return ast::isTupleTypeNode(node) && !node->elements().empty() &&
+         !std::ranges::any_of(node->elements(), [](ast::Node* e) {
+           return ast::isOptionalTypeNode(e) || ast::isRestTypeNode(e) ||
+                  (ast::isNamedTupleMember(e) &&
+                   (e->questionToken() != nullptr || e->asNamedTupleMember()->dotDotDotToken != nullptr));
+         });
+}
+
+bool Checker::isDeferredType(Type* t, bool checkTuples) {
+  return isGenericType(t) || (checkTuples && isTupleType(t) &&
+                              std::ranges::any_of(getElementTypes(t), [this](Type* e) { return isGenericType(e); }));
+}
+
+Type* Checker::getPermissiveInstantiation(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Primitive | TypeFlags::AnyOrUnknown | TypeFlags::Never)) {
+    return t;
+  }
+  CachedTypeKey key{CachedTypeKind::PermissiveInstantiation, t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  Type* result = instantiateType(t, permissiveMapper_);
+  cachedTypes_[key] = result;
+  return result;
+}
+
+Type* Checker::getRestrictiveInstantiation(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Primitive | TypeFlags::AnyOrUnknown | TypeFlags::Never)) {
+    return t;
+  }
+  CachedTypeKey key{CachedTypeKind::RestrictiveInstantiation, t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  Type* result = instantiateType(t, restrictiveMapper_);
+  cachedTypes_[key] = result;
+  // We set the following so we don't attempt to set the restrictive instance of a restrictive instance
+  // which is redundant - we'll produce new type identities, but all type params have already been mapped.
+  // This also gives us a way to detect restrictive instances upon comparisons and _disable_ the "distributive
+  // constraint" assignability check for them.
+  cachedTypes_[CachedTypeKey{CachedTypeKind::RestrictiveInstantiation, result->id}] = result;
+  return result;
+}
+
+Type* Checker::getRestrictiveTypeParameter(Type* t) {
+  if ((t->asTypeParameter()->constraint == nullptr && getConstraintDeclaration(t) == nullptr) ||
+      t->asTypeParameter()->constraint == noConstraintType_) {
+    return t;
+  }
+  CachedTypeKey key{CachedTypeKind::RestrictiveTypeParameter, t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  Type* result = newTypeParameter(t->symbol);
+  result->asTypeParameter()->constraint = noConstraintType_;
+  cachedTypes_[key] = result;
+  return result;
+}
+
+Type* Checker::restrictiveMapperWorker(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+    return getRestrictiveTypeParameter(t);
+  }
+  return t;
+}
+
+Type* Checker::permissiveMapperWorker(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
+    return wildcardType_;
+  }
+  return t;
+}
+
+Type* Checker::getTrueTypeFromConditionalType(Type* t) {
+  ConditionalType* d = t->asConditionalType();
+  if (d->resolvedTrueType == nullptr) {
+    d->resolvedTrueType =
+        instantiateType(getTypeFromTypeNode(d->root->node->asConditionalTypeNode()->trueType), d->mapper);
+  }
+  return d->resolvedTrueType;
+}
+
+Type* Checker::getFalseTypeFromConditionalType(Type* t) {
+  ConditionalType* d = t->asConditionalType();
+  if (d->resolvedFalseType == nullptr) {
+    d->resolvedFalseType =
+        instantiateType(getTypeFromTypeNode(d->root->node->asConditionalTypeNode()->falseType), d->mapper);
+  }
+  return d->resolvedFalseType;
+}
+
+Type* Checker::getInferredTrueTypeFromConditionalType(Type* t) {
+  ConditionalType* d = t->asConditionalType();
+  if (d->resolvedInferredTrueType == nullptr) {
+    if (d->combinedMapper != nullptr) {
+      d->resolvedInferredTrueType =
+          instantiateType(getTypeFromTypeNode(d->root->node->asConditionalTypeNode()->trueType), d->combinedMapper);
+    } else {
+      d->resolvedInferredTrueType = getTrueTypeFromConditionalType(t);
+    }
+  }
+  return d->resolvedInferredTrueType;
+}
+
+Type* Checker::getTypeFromInferTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    links->resolvedType =
+        getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node->asInferTypeNode()->typeParameter));
+  }
+  return links->resolvedType;
+}
+
 Type* Checker::getESSymbolLikeTypeForNode(ast::Node* node) {
   bool valid = false;
   if (node != nullptr) {
@@ -290,7 +611,8 @@ Type* Checker::getTypeFromTypeReference(ast::Node* node) {
       recordNotPorted("getIntendedTypeFromJSDocTypeReference");
       links->resolvedType = errorType_;
     } else {
-      links->resolvedType = getTypeReferenceType(node, getSymbolFromTypeReference(node));
+      links->resolvedType =
+          getDistributedTypeParameter(node, getTypeReferenceType(node, getSymbolFromTypeReference(node)));
     }
   }
   return links->resolvedType;
@@ -493,10 +815,12 @@ Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* co
   Type* t = getDeclaredTypeOfSymbol(symbol);
   if (t == intrinsicMarkerType_) {
     std::string_view name = symbol->name();
-    if ((name == "Uppercase" || name == "Lowercase" || name == "Capitalize" || name == "Uncapitalize" ||
-         name == "NoInfer") &&
+    if (name == "NoInfer" && typeArguments.size() == 1) {
+      return getNoInferType(typeArguments[0]);
+    }
+    if ((name == "Uppercase" || name == "Lowercase" || name == "Capitalize" || name == "Uncapitalize") &&
         typeArguments.size() == 1) {
-      recordNotPorted(name == "NoInfer" ? "getNoInferType" : "getStringMappingType");
+      recordNotPorted("getStringMappingType");
       return errorType_;
     }
   }
@@ -1054,6 +1378,59 @@ IndexInfo* Checker::newIndexInfo(Type* keyType, Type* valueType, bool isReadonly
   info->components = arena_.copyArray(components);
   return info;
 }
+
+Type* Checker::getConditionalFlowTypeOfType(Type* t, ast::Node* node) {
+  std::vector<Type*> constraints;
+  bool covariant = true;
+  while (node != nullptr && !ast::isStatement(node) && node->kind != ast::Kind::JSDoc) {
+    ast::Node* parent = node->parent;
+    // only consider variance flipped by parameter locations - `keyof` types would usually be considered variance
+    // inverting, but often get used in indexed accesses where they behave sortof invariantly, but our checking is
+    // lax
+    if (ast::isParameterDeclaration(parent)) {
+      covariant = !covariant;
+    }
+    // Always substitute on type parameters, regardless of variance, since even
+    // in contravariant positions, they may rely on substituted constraints to be valid
+    if ((covariant || core::hasFlag(t->flags, TypeFlags::TypeVariable)) && ast::isConditionalTypeNode(parent) &&
+        node == parent->asConditionalTypeNode()->trueType) {
+      if (Type* constraint = getImpliedConstraint(t, parent->asConditionalTypeNode()->checkType,
+                                                  parent->asConditionalTypeNode()->extendsType);
+          constraint != nullptr) {
+        constraints.push_back(constraint);
+      }
+    } else if (core::hasFlag(t->flags, TypeFlags::TypeParameter) && ast::isMappedTypeNode(parent) &&
+               parent->asMappedTypeNode()->nameType == nullptr && node == parent->asMappedTypeNode()->type) {
+      Type* mappedType = getTypeFromTypeNode(parent);
+      if (getTypeParameterFromMappedType(mappedType) == getActualTypeVariable(t)) {
+        if (Type* typeParameter = getHomomorphicTypeVariable(mappedType); typeParameter != nullptr) {
+          Type* constraint = getConstraintOfTypeParameter(typeParameter);
+          if (constraint != nullptr && everyType(constraint, [this](Type* m) { return isArrayOrTupleType(m); })) {
+            Type* types[] = {numberType_, numericStringType_};
+            constraints.push_back(getUnionType(types));
+          }
+        }
+      }
+    }
+    node = parent;
+  }
+  if (!constraints.empty()) {
+    return getSubstitutionType(t, getIntersectionType(constraints));
+  }
+  return t;
+}
+
+Type* Checker::getImpliedConstraint(Type* t, ast::Node* checkNode, ast::Node* extendsNode) {
+  if (isUnaryTupleTypeNode(checkNode) && isUnaryTupleTypeNode(extendsNode)) {
+    return getImpliedConstraint(t, checkNode->elements()[0], extendsNode->elements()[0]);
+  }
+  if (getActualTypeVariable(getTypeFromTypeNode(checkNode)) == getActualTypeVariable(t)) {
+    return getTypeFromTypeNode(extendsNode);
+  }
+  return nullptr;
+}
+
+bool isUnaryTupleTypeNode(ast::Node* node) { return ast::isTupleTypeNode(node) && node->elements().size() == 1; }
 
 Type* Checker::newType(TypeFlags flags, ObjectFlags objectFlags, Type* t, TypeKind kind) {
   typeCount_++;
@@ -2266,6 +2643,43 @@ bool Checker::isTypeAssignableToKindEx(Type* source, TypeFlags kind, bool strict
          (core::hasFlag(kind, TypeFlags::NonPrimitive) && isTypeAssignableTo(source, nonPrimitiveType_));
 }
 
+Type* Checker::getNoInferType(Type* t) {
+  if (isNoInferTargetType(t)) {
+    return getOrCreateSubstitutionType(t, unknownType_);
+  }
+  return t;
+}
+
+bool Checker::isNoInferTargetType(Type* t) {
+  // This is effectively a more conservative and predictable form of couldContainTypeVariables. We want to
+  // preserve NoInfer<T> only for types that could contain type variables, but we don't want to exhaustively
+  // examine all object type members.
+  return (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection) &&
+          std::ranges::any_of(t->types(), [this](Type* m) { return isNoInferTargetType(m); })) ||
+         (core::hasFlag(t->flags, TypeFlags::Substitution) && !isNoInferType(t) &&
+          isNoInferTargetType(t->asSubstitutionType()->baseType)) ||
+         (core::hasFlag(t->flags, TypeFlags::Object) && !isEmptyAnonymousObjectType(t)) ||
+         (core::hasFlag(t->flags, TypeFlags::Instantiable & ~TypeFlags::Substitution) && !isPatternLiteralType(t));
+}
+
+Type* Checker::getSubstitutionType(Type* baseType, Type* constraint) {
+  if (core::hasFlag(constraint->flags, TypeFlags::AnyOrUnknown) || constraint == baseType ||
+      core::hasFlag(baseType->flags, TypeFlags::Any)) {
+    return baseType;
+  }
+  return getOrCreateSubstitutionType(baseType, constraint);
+}
+
+Type* Checker::getOrCreateSubstitutionType(Type* baseType, Type* constraint) {
+  SubstitutionTypeKey key{baseType->id, constraint->id};
+  if (auto it = substitutionTypes_.find(key); it != substitutionTypes_.end()) {
+    return it->second;
+  }
+  Type* result = newSubstitutionType(baseType, constraint);
+  substitutionTypes_[key] = result;
+  return result;
+}
+
 Type* Checker::getBaseConstraintOrType(Type* t) {
   Type* constraint = getBaseConstraintOfType(t);
   if (constraint != nullptr) {
@@ -2445,10 +2859,19 @@ Type* Checker::computeBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& 
                                         nullptr),
         stack);
   }
+  if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
+    if (conditionalConstraintDepth_ >= 100) {
+      return nullptr;
+    }
+    conditionalConstraintDepth_++;
+    Type* constraint = getConstraintFromConditionalType(t);
+    conditionalConstraintDepth_--;
+    return getNextBaseConstraint(constraint, stack);
+  }
   if (core::hasFlag(t->flags, TypeFlags::Substitution)) {
     return getNextBaseConstraint(getSubstitutionIntersection(t), stack);
   }
-  if (core::hasFlag(t->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping | TypeFlags::Conditional)) {
+  if (core::hasFlag(t->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
     recordNotPorted("computeBaseConstraint");
     return nullptr;
   }
@@ -2902,8 +3325,7 @@ Type* Checker::getSimplifiedType(Type* t, bool writing) {
     return getSimplifiedIndexedAccessType(t, writing);
   }
   if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
-    recordNotPorted("getSimplifiedConditionalType");
-    return t;
+    return getSimplifiedConditionalType(t, writing);
   }
   if (core::hasFlag(t->flags, TypeFlags::Index)) {
     return getSimplifiedIndexType(t);
@@ -3014,6 +3436,52 @@ Type* Checker::distributeIndexOverObjectType(Type* objectType, Type* indexType, 
   return nullptr;
 }
 
+Type* Checker::getSimplifiedConditionalType(Type* t, bool writing) {
+  CachedTypeKey key{writing ? CachedTypeKind::SimplifiedConditionalTypeForWriting
+                            : CachedTypeKind::SimplifiedConditionalTypeForReading,
+                    t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end()) {
+    return it->second;
+  }
+  Type* result = getSimplifiedConditionalTypeWorker(t, writing);
+  cachedTypes_[key] = result;
+  return result;
+}
+
+Type* Checker::getSimplifiedConditionalTypeWorker(Type* t, bool writing) {
+  Type* checkType = t->asConditionalType()->checkType;
+  Type* extendsType = t->asConditionalType()->extendsType;
+  Type* trueType = getTrueTypeFromConditionalType(t);
+  Type* falseType = getFalseTypeFromConditionalType(t);
+  // Simplifications for types of the form `T extends U ? T : never` and `T extends U ? never : T`.
+  if (core::hasFlag(falseType->flags, TypeFlags::Never) &&
+      getActualTypeVariable(trueType) == getActualTypeVariable(checkType)) {
+    if (core::hasFlag(checkType->flags, TypeFlags::Any) ||
+        isTypeAssignableTo(getRestrictiveInstantiation(checkType), getRestrictiveInstantiation(extendsType))) {
+      return getSimplifiedType(trueType, writing);
+    }
+    if (isIntersectionEmpty(checkType, extendsType)) {
+      return neverType_;
+    }
+  } else if (core::hasFlag(trueType->flags, TypeFlags::Never) &&
+             getActualTypeVariable(falseType) == getActualTypeVariable(checkType)) {
+    if (!core::hasFlag(checkType->flags, TypeFlags::Any) &&
+        isTypeAssignableTo(getRestrictiveInstantiation(checkType), getRestrictiveInstantiation(extendsType))) {
+      return neverType_;
+    }
+    if (core::hasFlag(checkType->flags, TypeFlags::Any) || isIntersectionEmpty(checkType, extendsType)) {
+      return getSimplifiedType(falseType, writing);
+    }
+  }
+  return t;
+}
+
+// Invokes union simplification logic to determine if an intersection is considered empty as a union constituent
+bool Checker::isIntersectionEmpty(Type* type1, Type* type2) {
+  Type* types[] = {intersectTypes(type1, type2), neverType_};
+  return core::hasFlag(getUnionType(types)->flags, TypeFlags::Never);
+}
+
 Type* Checker::getSimplifiedTypeOrConstraint(Type* t) {
   if (Type* simplified = getSimplifiedType(t, false /*writing*/); simplified != t) {
     return simplified;
@@ -3064,6 +3532,23 @@ Type* Checker::newIndexType(Type* target, IndexFlags indexFlags) {
   data->target = target;
   data->indexFlags = indexFlags;
   return newType(TypeFlags::Index, ObjectFlags::None, data->asType(), TypeKind::Index);
+}
+
+Type* Checker::newConditionalType(ConditionalRoot* root, TypeMapper* mapper, TypeMapper* combinedMapper) {
+  ConditionalType* data = arena_.make<ConditionalType>();
+  data->root = root;
+  data->checkType = instantiateType(root->checkType, mapper);
+  data->extendsType = instantiateType(root->extendsType, mapper);
+  data->mapper = mapper;
+  data->combinedMapper = combinedMapper;
+  return newType(TypeFlags::Conditional, ObjectFlags::None, data->asType(), TypeKind::Conditional);
+}
+
+Type* Checker::newSubstitutionType(Type* baseType, Type* constraint) {
+  SubstitutionType* data = arena_.make<SubstitutionType>();
+  data->baseType = baseType;
+  data->constraint = constraint;
+  return newType(TypeFlags::Substitution, ObjectFlags::None, data->asType(), TypeKind::Substitution);
 }
 
 Type* Checker::getNormalizedUnionOrIntersectionType(Type* t, bool writing) {
@@ -4609,8 +5094,10 @@ Type* Checker::getIndexedMappedTypeSubstitutedTypeOfContextualType(Type* t, std:
 
 bool Checker::isExcludedMappedPropertyName(Type* t, Type* propertyNameType) {
   if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
-    recordNotPorted("isExcludedMappedPropertyName:conditional");
-    return false;
+    return core::hasFlag(getReducedType(getTrueTypeFromConditionalType(t))->flags, TypeFlags::Never) &&
+           getActualTypeVariable(getFalseTypeFromConditionalType(t)) ==
+               getActualTypeVariable(t->asConditionalType()->checkType) &&
+           isTypeAssignableTo(propertyNameType, t->asConditionalType()->extendsType);
   }
   if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
     return std::ranges::any_of(t->types(), [&](Type* m) { return isExcludedMappedPropertyName(m, propertyNameType); });
