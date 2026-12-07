@@ -1338,6 +1338,11 @@ bool isInRightSideOfImportOrExportAssignment(ast::Node* node) {
          (node->parent->kind == ast::Kind::ExportAssignment && node->parent->expression() == node);
 }
 
+bool isJsxIntrinsicTagName(ast::Node* tagName) {
+  return (ast::isIdentifier(tagName) && scanner::isIntrinsicJsxName(tagName->text())) ||
+         ast::isJsxNamespacedName(tagName);
+}
+
 ast::Node* getContainingObjectLiteral(ast::Node* f) {
   if ((f->kind == ast::Kind::MethodDeclaration || f->kind == ast::Kind::GetAccessor ||
        f->kind == ast::Kind::SetAccessor) &&

@@ -1494,12 +1494,17 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::SyntheticExpression:
       return checkSyntheticExpression(node);
     case ast::Kind::JsxExpression:
+      return checkJsxExpression(node, checkMode);
     case ast::Kind::JsxElement:
+      return checkJsxElement(node, checkMode);
     case ast::Kind::JsxSelfClosingElement:
+      return checkJsxSelfClosingElement(node, checkMode);
     case ast::Kind::JsxFragment:
+      return checkJsxFragment(node);
     case ast::Kind::JsxAttributes:
-      recordNotPorted("checkJsxExpression");
-      return anyType_;
+      return checkJsxAttributes(node, checkMode);
+    case ast::Kind::JsxOpeningElement:
+      core::fatal("Should never directly check a JsxOpeningElement");
     default:
       recordNotPorted("checkExpressionWorker");
       return errorType_;
@@ -2158,11 +2163,14 @@ Signature* Checker::resolveSignature(ast::Node* node, std::vector<Signature*>* c
       return resolveTaggedTemplateExpression(node, candidatesOutArray, checkMode);
     case ast::Kind::Decorator:
       return resolveDecorator(node, candidatesOutArray, checkMode);
+    case ast::Kind::JsxOpeningFragment:
+    case ast::Kind::JsxOpeningElement:
+    case ast::Kind::JsxSelfClosingElement:
+      return resolveJsxOpeningLikeElement(node, candidatesOutArray, checkMode);
     case ast::Kind::BinaryExpression:
       return resolveInstanceofExpression(node, candidatesOutArray, checkMode);
     default:
-      recordNotPorted("resolveSignature");
-      return unknownSignature_;
+      core::fatal("Unhandled case in resolveSignature");
   }
 }
 
@@ -2457,6 +2465,8 @@ Signature* Checker::resolveUntypedCall(ast::Node* node) {
   }
   if (node->kind == ast::Kind::TaggedTemplateExpression) {
     checkExpression(node->asTaggedTemplateExpression()->template_);
+  } else if (node->kind == ast::Kind::JsxOpeningElement || node->kind == ast::Kind::JsxSelfClosingElement) {
+    checkExpression(node->attributes());
   } else if (node->kind == ast::Kind::BinaryExpression) {
     checkExpression(node->asBinaryExpression()->left);
   } else if (node->kind == ast::Kind::CallExpression || node->kind == ast::Kind::NewExpression) {
@@ -2587,6 +2597,11 @@ void Checker::invocationErrorRecovery(Type* apparentType, SignatureKind kind, co
 }
 
 std::vector<ast::Node*> Checker::getEffectiveCallArguments(ast::Node* node) {
+  if (ast::isJsxOpeningFragment(node)) {
+    // This attributes Type does not include a children property yet, the same way a fragment created with
+    // <React.Fragment> does not at this stage
+    return {createSyntheticExpression(node, emptyFreshJsxObjectType_, false, nullptr)};
+  }
   if (ast::isBinaryExpression(node)) {
     // Handles instanceof operator
     return {node->asBinaryExpression()->left};
@@ -2607,8 +2622,11 @@ std::vector<ast::Node*> Checker::getEffectiveCallArguments(ast::Node* node) {
     }
     return args;
   }
-  if (ast::isJsxOpeningLikeElement(node) || ast::isJsxOpeningFragment(node)) {
-    recordNotPorted("getEffectiveCallArguments");
+  if (ast::isJsxOpeningLikeElement(node)) {
+    if (!node->attributes()->properties().empty() ||
+        (ast::isJsxOpeningElement(node) && !node->parent->children()->nodes.empty())) {
+      return {node->attributes()};
+    }
     return {};
   }
   auto args = node->arguments();
@@ -3279,6 +3297,9 @@ std::optional<std::vector<Type*>> Checker::checkTypeArguments(Signature* signatu
 
 bool Checker::hasCorrectArity(ast::Node* node, std::span<ast::Node* const> args, Signature* signature,
                               bool signatureHelpTrailingComma) {
+  if (ast::isJsxOpeningFragment(node)) {
+    return true;
+  }
   int32_t effectiveParameterCount = getParameterCount(signature);
   int32_t effectiveMinimumArguments = getMinArgumentCount(signature);
   int32_t argCount = 0;
@@ -3303,6 +3324,16 @@ bool Checker::hasCorrectArity(ast::Node* node, std::span<ast::Node* const> args,
     argCount = getDecoratorArgumentCount(node, signature);
   } else if (ast::isBinaryExpression(node)) {
     argCount = 1;
+  } else if (ast::isJsxOpeningLikeElement(node)) {
+    callIsIncomplete = node->attributes()->end() == node->end();
+    if (callIsIncomplete) {
+      return true;
+    }
+    argCount = effectiveMinimumArguments == 0 ? static_cast<int32_t>(args.size()) : 1;
+    // class may have argumentless ctor functions - still resolve ctor and compare vs props member type
+    effectiveParameterCount = args.empty() ? effectiveParameterCount : 1;
+    // sfc may specify context argument - handled by framework and not typechecked
+    effectiveMinimumArguments = std::min(effectiveMinimumArguments, 1);
   } else if (ast::isNewExpression(node) && node->argumentList() == nullptr) {
     // This only happens when we have something of the form: 'new C'
     return effectiveMinimumArguments == 0;
@@ -3364,6 +3395,10 @@ int32_t Checker::getLegacyDecoratorArgumentCount(ast::Node* node, Signature* sig
 bool Checker::isSignatureApplicable(ast::Node* node, std::span<ast::Node* const> args, Signature* signature,
                                     Relation* relation, CheckMode checkMode, bool reportErrors,
                                     std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  if (ast::isJsxCallLike(node)) {
+    return checkApplicableSignatureForJsxCallLikeElement(node, signature, relation, checkMode, reportErrors,
+                                                         diagnosticOutput);
+  }
   Type* thisType = getThisTypeOfSignature(signature);
   if (thisType != nullptr && thisType != voidType_ &&
       !(ast::isNewExpression(node) || (ast::isCallExpression(node) && ast::isSuperProperty(node->expression())))) {
@@ -3475,8 +3510,7 @@ ast::Node* Checker::getEffectiveCheckNode(ast::Node* argument) {
 std::vector<Type*> Checker::inferTypeArguments(ast::Node* node, Signature* signature, std::span<ast::Node* const> args,
                                                CheckMode checkMode, InferenceContext* context) {
   if (ast::isJsxOpeningLikeElement(node)) {
-    recordNotPorted("inferJsxTypeArguments");
-    return getInferredTypes(context);
+    return inferJsxTypeArguments(node, signature, checkMode, context);
   }
   // If a contextual type is available, infer from that type to the return type of the call expression. For
   // example, given a 'function wrap<T, U>(cb: (x: T) => U): (x: T) => U' and a call expression
@@ -3774,7 +3808,7 @@ std::vector<Type*> Checker::getTypeArgumentsFromNodes(std::span<ast::Node* const
   return typeArguments;
 }
 
-void Checker::reportCallResolutionErrors(ast::Node* /*node*/, CallState& s, std::span<Signature* const> signatures,
+void Checker::reportCallResolutionErrors(ast::Node* node, CallState& s, std::span<Signature* const> signatures,
                                          const diagnostics::Message* headMessage) {
   if (!s.candidatesForArgumentError.empty()) {
     Signature* last = s.candidatesForArgumentError.back();
@@ -3800,7 +3834,7 @@ void Checker::reportCallResolutionErrors(ast::Node* /*node*/, CallState& s, std:
     addDiagnostic(getArgumentArityError(s.node, one, s.args, headMessage));
   } else if (s.candidateForTypeArgumentError != nullptr) {
     checkTypeArguments(s.candidateForTypeArgumentError, s.node->typeArguments(), true /*reportErrors*/, headMessage);
-  } else {
+  } else if (!ast::isJsxOpeningFragment(node)) {
     std::vector<Signature*> matchingTypeArgArity;
     for (Signature* sig : signatures) {
       if (hasCorrectTypeArgumentArity(sig, s.typeArguments)) {
@@ -4445,6 +4479,21 @@ bool Checker::isContextSensitive(ast::Node* node) {
       return isContextSensitive(node->initializer());
     case ast::Kind::ParenthesizedExpression:
       return isContextSensitive(node->expression());
+    case ast::Kind::JsxAttributes:
+      return std::ranges::any_of(node->properties(), [this](ast::Node* p) { return isContextSensitive(p); }) ||
+             (ast::isJsxOpeningElement(node->parent) &&
+              std::ranges::any_of(node->parent->parent->children()->nodes,
+                                  [this](ast::Node* c) { return isContextSensitive(c); }));
+    case ast::Kind::JsxAttribute: {
+      // If there is no initializer, JSX attribute has a boolean value of true which is not context sensitive.
+      ast::Node* initializer = node->initializer();
+      return initializer != nullptr && isContextSensitive(initializer);
+    }
+    case ast::Kind::JsxExpression: {
+      // It is possible to that node.expression is undefined (e.g <div x={} />)
+      ast::Node* expression = node->expression();
+      return expression != nullptr && isContextSensitive(expression);
+    }
     case ast::Kind::YieldExpression: {
       ast::Node* expression = node->expression();
       return expression != nullptr && isContextSensitive(expression);

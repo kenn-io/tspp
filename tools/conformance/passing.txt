@@ -333,6 +333,7 @@ compiler/asyncFunctionsAndStrictNullChecks.ts
 compiler/asyncGeneratorInvalidThenable.ts
 compiler/asyncIIFE.ts
 compiler/asyncImportNestedYield.ts
+compiler/asyncJsxArgumentsAttributeName.ts
 compiler/asyncSuperDefaultParameters.ts
 compiler/asyncYieldStarContextualType.ts
 compiler/augmentArray.ts
@@ -472,6 +473,7 @@ compiler/bom-utf16le.ts
 compiler/bom-utf8.ts
 compiler/booleanAssignment.ts
 compiler/booleanFilterAnyArray.ts
+compiler/booleanLiteralsContextuallyTypedFromUnion.tsx
 compiler/boundedRecursiveTypeInferredThroughClosure.ts
 compiler/braceEscapedSurrogatePairLiteralType.ts
 compiler/breakInIterationOrSwitchStatement1.ts
@@ -927,6 +929,18 @@ compiler/commentsArgumentsOfCallExpression2.ts
 compiler/commentsAtEndOfFile1.ts
 compiler/commentsBeforeFunctionExpression1.ts
 compiler/commentsBeforeVariableStatement1.ts
+compiler/commentsOnJSXExpressionsArePreserved.tsx jsx=preserve,module=commonjs,moduledetection=auto
+compiler/commentsOnJSXExpressionsArePreserved.tsx jsx=preserve,module=commonjs,moduledetection=force
+compiler/commentsOnJSXExpressionsArePreserved.tsx jsx=preserve,module=commonjs,moduledetection=legacy
+compiler/commentsOnJSXExpressionsArePreserved.tsx jsx=react,module=commonjs,moduledetection=auto
+compiler/commentsOnJSXExpressionsArePreserved.tsx jsx=react,module=commonjs,moduledetection=force
+compiler/commentsOnJSXExpressionsArePreserved.tsx jsx=react,module=commonjs,moduledetection=legacy
+compiler/commentsOnJSXExpressionsArePreserved.tsx jsx=react-jsx,module=commonjs,moduledetection=auto
+compiler/commentsOnJSXExpressionsArePreserved.tsx jsx=react-jsx,module=commonjs,moduledetection=force
+compiler/commentsOnJSXExpressionsArePreserved.tsx jsx=react-jsx,module=commonjs,moduledetection=legacy
+compiler/commentsOnJSXExpressionsArePreserved.tsx jsx=react-jsxdev,module=commonjs,moduledetection=auto
+compiler/commentsOnJSXExpressionsArePreserved.tsx jsx=react-jsxdev,module=commonjs,moduledetection=force
+compiler/commentsOnJSXExpressionsArePreserved.tsx jsx=react-jsxdev,module=commonjs,moduledetection=legacy
 compiler/commentsOnObjectLiteral1.ts
 compiler/commentsOnObjectLiteral2.ts
 compiler/commentsOnObjectLiteral3.ts target=es2015
@@ -1028,6 +1042,7 @@ compiler/conflictMarkerDiff3Trivia1.ts
 compiler/conflictMarkerDiff3Trivia2.ts
 compiler/conflictMarkerTrivia1.ts
 compiler/conflictMarkerTrivia2.ts
+compiler/conflictMarkerTrivia3.tsx
 compiler/conflictMarkerTrivia4.ts
 compiler/conflictingMemberTypesInBases.ts
 compiler/conflictingTypeAnnotatedVar.ts
@@ -1242,6 +1257,7 @@ compiler/contextualTypingOfLambdaWithMultipleSignatures.ts
 compiler/contextualTypingOfLambdaWithMultipleSignatures2.ts
 compiler/contextualTypingOfObjectLiterals.ts
 compiler/contextualTypingOfObjectLiterals2.ts
+compiler/contextualTypingOfOptionalMembers.tsx
 compiler/contextualTypingOfTooShortOverloads.ts
 compiler/contextualTypingReturnStatementWithReturnTypeAnnotation.ts
 compiler/contextualTypingTwoInstancesOfSameTypeParameter.ts
@@ -1254,6 +1270,7 @@ compiler/contextuallyTypedByDiscriminableUnion.ts
 compiler/contextuallyTypedByDiscriminableUnion2.ts
 compiler/contextuallyTypedFunctionOptionalAndRest.ts
 compiler/contextuallyTypedGenericAssignment.ts
+compiler/contextuallyTypedJsxAttribute.ts
 compiler/contextuallyTypedOptionalProperty.ts exactoptionalpropertytypes=false
 compiler/contextuallyTypedOptionalProperty.ts exactoptionalpropertytypes=true
 compiler/contextuallyTypedParametersWithInitializers2.ts
@@ -1606,6 +1623,7 @@ compiler/doubleUnderscoreEnumEmit.ts
 compiler/doubleUnderscoreExportStarConflict.ts
 compiler/doubleUnderscoreLabels.ts
 compiler/doubleUnderscoreMappedTypes.ts
+compiler/doubleUnderscoreReactNamespace.ts
 compiler/downlevelLetConst1.ts
 compiler/downlevelLetConst10.ts
 compiler/downlevelLetConst11.ts
@@ -1735,6 +1753,7 @@ compiler/emitOutputPathWithSourceEqualToRootDir.ts
 compiler/emitPinnedCommentsOnTopOfFile.ts
 compiler/emitPostComments.ts
 compiler/emitPreComments.ts
+compiler/emitReactJsxSelfClosingElement.tsx
 compiler/emitSkipsThisWithRestParameter.ts
 compiler/emitSuperCallBeforeEmitParameterPropertyDeclaration1.ts
 compiler/emitSuperCallBeforeEmitParameterPropertyDeclaration1ES6.ts
@@ -1755,6 +1774,7 @@ compiler/emptyFile-souremap.ts target=es2015
 compiler/emptyFile.ts
 compiler/emptyGenericParamList.ts
 compiler/emptyIndexer.ts
+compiler/emptyMappedJsxProps.tsx
 compiler/emptyMappedParserMetadata.ts
 compiler/emptyMemberAccess.ts
 compiler/emptyModuleName.ts
@@ -1846,6 +1866,7 @@ compiler/errorOnInitializerInInterfaceProperty.ts
 compiler/errorOnInitializerInObjectTypeLiteralProperty.ts
 compiler/errorRecoveryInClassDeclaration.ts
 compiler/errorRecoveryWithDotFollowedByNamespaceKeyword.ts
+compiler/errorSpanForUnclosedJsxTag.tsx
 compiler/errorSupression1.ts
 compiler/errorTypesAsTypeArguments.ts
 compiler/errorWithSameNameType.ts
@@ -1984,6 +2005,7 @@ compiler/excessPropertyCheckWithUnions.ts
 compiler/excessPropertyCheckingIntersectionWithConditional.ts
 compiler/excessPropertyChecksWithNestedIntersections.ts
 compiler/excessPropertyErrorForFunctionTypes.ts
+compiler/excessiveStackDepthFlatArray.ts
 compiler/excessivelyDeepConditionalTypes.ts
 compiler/excessivelyLargeTupleSpread.ts checkorder=default
 compiler/excludedNumericLiteralAfterDecrement.ts
@@ -2678,6 +2700,7 @@ compiler/importHelpersDeclarations.ts target=es2015
 compiler/importHelpersES6.ts
 compiler/importHelpersInAmbientContext.ts target=es2015
 compiler/importHelpersInIsolatedModules.ts target=es2015
+compiler/importHelpersInTsx.tsx target=es2015
 compiler/importHelpersMissingMetadataHelper.ts
 compiler/importHelpersNoEmitHelpersExportDefault.ts target=es2015
 compiler/importHelpersVerbatimModuleSyntax.ts
@@ -3176,6 +3199,8 @@ compiler/jsFileCompilationRestParameter.ts
 compiler/jsFileCompilationReturnTypeSyntaxOfFunction.ts
 compiler/jsFileCompilationShortHandProperty.ts
 compiler/jsFileCompilationTypeAliasSyntax.ts
+compiler/jsFileCompilationTypeArgumentSyntaxOfCall.ts
+compiler/jsFileCompilationTypeAssertions.ts
 compiler/jsFileCompilationTypeOfParameter.ts
 compiler/jsFileCompilationTypeParameterSyntaxOfFunction.ts
 compiler/jsFileCompilationTypeSyntaxOfVar.ts
@@ -3197,6 +3222,96 @@ compiler/jsdocParameterParsingInvalidName.ts
 compiler/json.stringify.ts
 compiler/jsonFileImportChecksCallCorrectlyTwice.ts
 compiler/jsonImportMultipleTopLevelObjects.ts
+compiler/jsxAttributeInitializerMultipleElementsNoCrash.tsx jsx=react
+compiler/jsxAttributeInitializerMultipleElementsNoCrash.tsx jsx=react-jsx
+compiler/jsxAttributeMissingInitializer.tsx
+compiler/jsxAttributeValueBinaryExpression.tsx
+compiler/jsxAttributeWithoutExpressionReact.tsx
+compiler/jsxCallbackWithDestructuring.tsx
+compiler/jsxChildWrongType.tsx
+compiler/jsxChildrenArrayWrongType.tsx target=es2015
+compiler/jsxChildrenExcessPropertySuppression.tsx
+compiler/jsxChildrenGenericContextualTypes.tsx
+compiler/jsxChildrenSingleChildConfusableWithMultipleChildrenNoError.tsx
+compiler/jsxChildrenWrongType.tsx
+compiler/jsxClassAttributeResolution.tsx
+compiler/jsxContainsOnlyTriviaWhiteSpacesNotCountedAsChild.tsx
+compiler/jsxElementClassTooManyParams.tsx
+compiler/jsxElementTypeUnexpectedType.tsx
+compiler/jsxElementsAsIdentifierNames.tsx
+compiler/jsxEmitAttributeWithPreserve.tsx
+compiler/jsxEmitWithAttributes.ts
+compiler/jsxEmptyExpressionNotCountedAsChild2.tsx
+compiler/jsxEntityDecoderAfterNonEntityAmpersand.tsx
+compiler/jsxFactoryAndJsxFragmentFactory.tsx
+compiler/jsxFactoryAndJsxFragmentFactoryErrorNotIdentifier.tsx
+compiler/jsxFactoryAndJsxFragmentFactoryNull.tsx
+compiler/jsxFactoryAndReactNamespace.ts
+compiler/jsxFactoryButNoJsxFragmentFactory.tsx
+compiler/jsxFactoryIdentifier.ts
+compiler/jsxFactoryIdentifierAsParameter.ts
+compiler/jsxFactoryIdentifierWithAbsentParameter.ts
+compiler/jsxFactoryMissingErrorInsideAClass.ts
+compiler/jsxFactoryNotIdentifierOrQualifiedName.ts
+compiler/jsxFactoryNotIdentifierOrQualifiedName2.ts
+compiler/jsxFactoryQualifiedName.ts
+compiler/jsxFactoryQualifiedNameResolutionError.ts
+compiler/jsxFactoryQualifiedNameWithEs5.ts target=es2015
+compiler/jsxFragReactReferenceErrors.tsx jsx=preserve
+compiler/jsxFragReactReferenceErrors.tsx jsx=react-native
+compiler/jsxFragmentAndFactoryUsedOnFragmentUse.tsx
+compiler/jsxFragmentFactoryReference.tsx jsx=preserve
+compiler/jsxFragmentFactoryReference.tsx jsx=react
+compiler/jsxFragmentFactoryReference.tsx jsx=react-jsx
+compiler/jsxFragmentFactoryReference.tsx jsx=react-jsxdev
+compiler/jsxFragmentFactoryReference.tsx jsx=react-native
+compiler/jsxFunctionTypeChildren.tsx
+compiler/jsxHasLiteralType.tsx
+compiler/jsxHash.tsx
+compiler/jsxHexEntityUppercaseMarker.tsx
+compiler/jsxImportInAttribute.tsx
+compiler/jsxImportSourceCheckJs.ts
+compiler/jsxImportSourceNonPragmaComment.tsx checkorder=default
+compiler/jsxInExtendsClause.tsx
+compiler/jsxInferenceProducesLiteralAsExpected.tsx
+compiler/jsxIntrinsicDeclaredUsingTemplateLiteralTypeSignatures.tsx
+compiler/jsxIntrinsicElementsExtendsRecord.tsx checkorder=default
+compiler/jsxLibraryManagedAttributesUnexpectedType.tsx
+compiler/jsxLibraryManagedAttributesUnusedGeneric.tsx
+compiler/jsxLocalNamespaceIndexSignatureNoCrash.tsx
+compiler/jsxMultilineAttributeStringValues.tsx
+compiler/jsxMultilineAttributeStringValues2.tsx
+compiler/jsxMultilineAttributeValuesReact.tsx
+compiler/jsxNamesStartingWithHash.tsx jsx=preserve
+compiler/jsxNamesStartingWithHash.tsx jsx=react
+compiler/jsxNamespaceElementChildrenAttributeIgnoredWhenReactJsx.tsx jsx=react-jsx
+compiler/jsxNamespaceElementChildrenAttributeIgnoredWhenReactJsx.tsx jsx=react-jsxdev
+compiler/jsxNamespaceGlobalReexport.tsx
+compiler/jsxNamespaceGlobalReexportMissingAliasTarget.tsx
+compiler/jsxNamespaceImplicitImportJSXNamespace.tsx
+compiler/jsxNamespaceImplicitImportJSXNamespaceFromConfigPickedOverGlobalOne.tsx jsx=preserve
+compiler/jsxNamespaceImplicitImportJSXNamespaceFromConfigPickedOverGlobalOne.tsx jsx=react-jsx
+compiler/jsxNamespaceImplicitImportJSXNamespaceFromPragmaPickedOverGlobalOne.tsx
+compiler/jsxNamespaceNoElementChildrenAttributeReactJsx.tsx jsx=react-jsx
+compiler/jsxNamespaceNoElementChildrenAttributeReactJsx.tsx jsx=react-jsxdev
+compiler/jsxNamespacePrefixInName.tsx
+compiler/jsxNamespacePrefixInNameReact.tsx
+compiler/jsxNamespacePrefixIntrinsics.tsx
+compiler/jsxNamespaceReexports.tsx
+compiler/jsxNestedIndentation.tsx
+compiler/jsxNestedWithinTernaryParsesCorrectly.tsx
+compiler/jsxNumericEntityLoneSurrogate.tsx
+compiler/jsxPragmaAfterTags.tsx
+compiler/jsxPragmaAfterTokenSameLine.tsx
+compiler/jsxPreserveWithJsInput.ts
+compiler/jsxPropsAsIdentifierNames.tsx
+compiler/jsxSpreadFirstUnionNoErrors.tsx
+compiler/jsxSpreadTag.ts target=es2015
+compiler/jsxSpreadTag.ts target=esnext
+compiler/jsxSpreadWithAssertion.tsx
+compiler/jsxTernaryWithObjectInAttribute.tsx
+compiler/jsxViaImport.2.tsx
+compiler/jsxViaImport.tsx
 compiler/keyRemappingKeyofResult.ts
 compiler/keyRemappingKeyofResult2.ts
 compiler/keyofGenericExtendingClassDoubleLayer.ts
@@ -3210,6 +3325,7 @@ compiler/keyofSelfReferentialIndexSignatureCheckOrder.ts checkorder=reverse
 compiler/keyofUnresolvedBaseMembers.ts
 compiler/keywordExpressionInternalComments.ts
 compiler/keywordField.ts
+compiler/keywordInJsxIdentifier.tsx
 compiler/knockout.ts
 compiler/lambdaASIEmit.ts
 compiler/lambdaArgCrash.ts
@@ -3524,6 +3640,7 @@ compiler/moduleNodeImportRequireEmit.ts target=es2020
 compiler/moduleNodeImportRequireEmit.ts target=esnext
 compiler/modulePreserve1.ts
 compiler/modulePreserve2.ts
+compiler/modulePreserve3.ts
 compiler/modulePreserve5.ts
 compiler/modulePreserveTopLevelAwait1.ts target=es2016
 compiler/modulePreserveTopLevelAwait1.ts target=esnext
@@ -3714,6 +3831,7 @@ compiler/nestedBlockScopedBindings6.ts
 compiler/nestedBlockScopedBindings7.ts
 compiler/nestedBlockScopedBindings8.ts
 compiler/nestedBlockScopedBindings9.ts
+compiler/nestedCallContextualTypeCheckOrderJsx.tsx checkorder=default
 compiler/nestedCallbackErrorNotFlattened.ts
 compiler/nestedExcessPropertyChecking.ts
 compiler/nestedFreshLiteral.ts
@@ -4165,10 +4283,19 @@ compiler/parseErrorInHeritageClause1.ts
 compiler/parseErrorIncorrectReturnToken.ts
 compiler/parseGenericArrowRatherThanLeftShift.ts
 compiler/parseInvalidNames.ts
+compiler/parseJsxElementInUnaryExpressionNoCrash1.ts
+compiler/parseJsxElementInUnaryExpressionNoCrash2.ts
+compiler/parseJsxElementInUnaryExpressionNoCrash3.ts
+compiler/parseJsxExtends1.ts
+compiler/parseJsxExtends2.ts
 compiler/parseObjectLiteralsWithoutTypes.ts
 compiler/parseReplacementCharacter.ts
 compiler/parseShortform.ts
 compiler/parseTypes.ts
+compiler/parseUnaryExpressionNoTypeAssertionInJsx1.ts
+compiler/parseUnaryExpressionNoTypeAssertionInJsx2.ts
+compiler/parseUnaryExpressionNoTypeAssertionInJsx3.ts
+compiler/parseUnaryExpressionNoTypeAssertionInJsx4.ts
 compiler/parseUnmatchedTypeAssertion.ts
 compiler/parserConstructorDeclaration12.ts
 compiler/parserIsClassMemberStart.ts
@@ -4241,6 +4368,7 @@ compiler/privateFieldAssignabilityFromUnknown.ts target=es2015
 compiler/privateIdentifierPropertyAccessDestructuringAssignmentES6.ts
 compiler/privateInstanceVisibility.ts
 compiler/privateInterfaceProperties.ts
+compiler/privateNameJsx.tsx
 compiler/privateNameTaggedTemplate.ts
 compiler/privateNameWeakMapCollision.ts
 compiler/privatePropertyInUnion.ts
@@ -4319,6 +4447,7 @@ compiler/qualifiedNameCycleErrorCheckOrder.ts checkorder=default
 compiler/qualifiedName_ImportDeclarations-entity-names-referencing-a-var.ts
 compiler/qualifiedName_entity-name-resolution-does-not-affect-class-heritage.ts
 compiler/qualify.ts
+compiler/quickIntersectionCheckCorrectlyCachesErrors.ts
 compiler/quickinfoTypeAtReturnPositionsInaccurate.ts
 compiler/quotedAccessorName1.ts
 compiler/quotedAccessorName2.ts
@@ -4355,6 +4484,14 @@ compiler/reachabilityChecks9.ts
 compiler/reachabilityChecks9_promoted.ts
 compiler/reachabilityChecksIgnored.ts
 compiler/reachabilityChecksIgnored_promoted.ts
+compiler/reactImportUnusedInNewJSXEmit.tsx jsx=react-jsx
+compiler/reactImportUnusedInNewJSXEmit.tsx jsx=react-jsxdev
+compiler/reactJsxReactResolvedNodeNext.tsx
+compiler/reactJsxReactResolvedNodeNextEsm.tsx
+compiler/reactNamespaceImportPresevation.tsx
+compiler/reactNamespaceInvalidInput.tsx
+compiler/reactNamespaceJSXEmit.tsx
+compiler/reactNamespaceMissingDeclaration.tsx
 compiler/reactReduxLikeDeferredInferenceAllowsAssignment.ts
 compiler/readonlyAssignmentInSubclassOfClassExpression.ts
 compiler/readonlyFloat32ArrayAssignableWithFloat32Array.ts
@@ -5145,7 +5282,18 @@ compiler/tslibMultipleMissingHelper.ts
 compiler/tslibNotFoundDifferentModules.ts
 compiler/tslibReExportHelpers.ts
 compiler/tslibReExportHelpers2.ts
+compiler/tsxAttributeQuickinfoTypesSameAsObjectLiteral.tsx
+compiler/tsxAttributesHasInferrableIndex.tsx
+compiler/tsxDeepAttributeAssignabilityError.tsx
 compiler/tsxDefaultImports.ts
+compiler/tsxDiscriminantPropertyInference.tsx
+compiler/tsxFragmentChildrenCheck.ts
+compiler/tsxInferenceShouldNotYieldAnyOnUnions.tsx
+compiler/tsxNoTypeAnnotatedSFC.tsx
+compiler/tsxResolveExternalModuleExportsTypes.ts
+compiler/tsxSpreadDoesNotReportExcessProps.tsx
+compiler/tsxTypeArgumentPartialDefinitionStillErrors.ts
+compiler/tsxUnionSpread.tsx
 compiler/tupleTooLargeReportedAtUses.ts
 compiler/tupleTypeInference.ts
 compiler/tupleTypeInference2.ts
@@ -5395,6 +5543,7 @@ compiler/unionOfFunctionAndSignatureIsCallable.ts
 compiler/unionPropertyExistence.ts
 compiler/unionPropertyOfProtectedAndIntersectionProperty.ts
 compiler/unionReductionMutualSubtypes.ts
+compiler/unionReductionWithStringMappingAndIdenticalBaseTypeExistsNoCrash.tsx
 compiler/unionRelationshipCheckPasses.ts
 compiler/unionSignaturesWithThisParameter.ts
 compiler/unionSubtypeReductionErrors.ts
@@ -5466,6 +5615,10 @@ compiler/unusedImports1.ts
 compiler/unusedImports10.ts
 compiler/unusedImports11.ts
 compiler/unusedImports12.ts
+compiler/unusedImports13.ts
+compiler/unusedImports14.ts
+compiler/unusedImports15.ts
+compiler/unusedImports16.ts
 compiler/unusedImports2.ts
 compiler/unusedImports3.ts
 compiler/unusedImports4.ts
@@ -5594,6 +5747,7 @@ compiler/useBeforeDeclaration_classDecorators.1.ts
 compiler/useBeforeDeclaration_classDecorators.2.ts experimentaldecorators=false
 compiler/useBeforeDeclaration_classDecorators.2.ts experimentaldecorators=true
 compiler/useBeforeDeclaration_destructuring.ts
+compiler/useBeforeDeclaration_jsx.tsx
 compiler/useBeforeDeclaration_propertyAssignment.ts
 compiler/useBeforeDeclaration_superClass.ts
 compiler/useBeforeDefinitionInDeclarationFiles.ts
@@ -5648,6 +5802,7 @@ compiler/varianceRepeatedlyPropegatesWithUnreliableFlag.ts
 compiler/varianceSupersededMeasurementKeepsOtherComparisons.ts checkorder=default
 compiler/verbatimModuleSyntaxDefaultImportTypeOnlyNamed.ts
 compiler/verbatimModuleSyntaxDefaultValue.ts
+compiler/verbatimModuleSyntaxReactReference.ts
 compiler/veryDeepRelations.ts
 compiler/visSyntax.ts
 compiler/visibilityOfCrossModuleTypeUsage.ts
@@ -6449,6 +6604,25 @@ conformance/canFollowGetSetKeyword.ts
 conformance/catchClauseWithTypeAnnotation.ts
 conformance/chained.ts
 conformance/chained2.ts
+conformance/checkJsxChildrenProperty1.tsx
+conformance/checkJsxChildrenProperty10.tsx
+conformance/checkJsxChildrenProperty11.tsx
+conformance/checkJsxChildrenProperty12.tsx
+conformance/checkJsxChildrenProperty13.tsx
+conformance/checkJsxChildrenProperty14.tsx
+conformance/checkJsxChildrenProperty15.tsx
+conformance/checkJsxChildrenProperty2.tsx
+conformance/checkJsxChildrenProperty3.tsx
+conformance/checkJsxChildrenProperty4.tsx
+conformance/checkJsxChildrenProperty5.tsx
+conformance/checkJsxChildrenProperty6.tsx
+conformance/checkJsxChildrenProperty7.tsx
+conformance/checkJsxChildrenProperty8.tsx
+conformance/checkJsxChildrenProperty9.tsx
+conformance/checkJsxGenericTagHasCorrectInferences.tsx
+conformance/checkJsxIntersectionElementPropsType.tsx
+conformance/checkJsxNamespaceNamesQuestionableForms.tsx
+conformance/checkJsxSubtleSkipContextSensitiveBug.tsx
 conformance/circular1.ts
 conformance/circular2.ts
 conformance/circular3.ts
@@ -6630,6 +6804,7 @@ conformance/commaOperatorWithSecondOperandObjectType.ts
 conformance/commaOperatorWithSecondOperandStringType.ts
 conformance/commaOperatorWithoutOperand.ts
 conformance/commaOperatorsMultipleOperators.ts
+conformance/commentEmittingInPreserveJsx1.tsx
 conformance/commonJSImportAsPrimaryExpression.ts
 conformance/commonJSImportNotAsPrimaryExpression.ts
 conformance/commonJsImportBindingElementNarrowType.ts
@@ -6886,6 +7061,7 @@ conformance/contextuallyTypedFunctionExpressionsAndReturnAnnotations.ts
 conformance/contextuallyTypedIife.ts
 conformance/contextuallyTypedIifeStrict.ts
 conformance/contextuallyTypedObjectLiteralMethodDeclaration01.ts
+conformance/contextuallyTypedStringLiteralsInJsxAttributes02.tsx
 conformance/controlFlowAliasing2.ts
 conformance/controlFlowAliasingCatchVariables.ts useunknownincatchvariables=false
 conformance/controlFlowAliasingCatchVariables.ts useunknownincatchvariables=true
@@ -6927,6 +7103,10 @@ conformance/controlFlowSuperPropertyAccess.ts
 conformance/controlFlowTruthiness.ts
 conformance/controlFlowWhileStatement.ts
 conformance/controlFlowWithTemplateLiterals.ts
+conformance/correctlyMarkAliasAsReferences1.tsx
+conformance/correctlyMarkAliasAsReferences2.tsx
+conformance/correctlyMarkAliasAsReferences3.tsx
+conformance/correctlyMarkAliasAsReferences4.tsx
 conformance/covariantCallbacks.ts
 conformance/customConditions.ts resolvepackagejsonexports=false
 conformance/customConditions.ts resolvepackagejsonexports=true
@@ -8037,6 +8217,11 @@ conformance/initializerReferencingConstructorLocals.ts
 conformance/initializerReferencingConstructorParameters.ts
 conformance/initializersInDeclarations.ts
 conformance/initializersWidened.ts
+conformance/inlineJsxAndJsxFragPragma.tsx
+conformance/inlineJsxAndJsxFragPragmaOverridesCompilerOptions.tsx
+conformance/inlineJsxFactoryDeclarations.tsx
+conformance/inlineJsxFactoryOverridesCompilerOption.tsx
+conformance/inlineJsxFactoryWithFragmentIsError.tsx
 conformance/innerTypeParameterShadowingOuterOne.ts
 conformance/innerTypeParameterShadowingOuterOne2.ts
 conformance/instanceMemberAssignsToClassPrototype.ts
@@ -8213,6 +8398,20 @@ conformance/jsdocTwoLineTypedef.ts
 conformance/jsonParseWithSource.ts
 conformance/jsonRawJSON1.ts
 conformance/jsonRawJSON2.ts
+conformance/jsxAndTypeAssertion.tsx
+conformance/jsxAttributeInitializer.ts jsx=preserve
+conformance/jsxAttributeInitializer.ts jsx=react
+conformance/jsxEsprimaFbTestSuite.tsx
+conformance/jsxInvalidEsprimaTestSuite.tsx
+conformance/jsxParsingError1.tsx
+conformance/jsxParsingError2.tsx
+conformance/jsxParsingError3.tsx
+conformance/jsxParsingError4.tsx strict=false
+conformance/jsxParsingError4.tsx strict=true
+conformance/jsxParsingErrorImmediateSpreadInAttributeValue.tsx
+conformance/jsxReactTestSuite.tsx
+conformance/jsxSpreadOverwritesAttributeStrict.tsx
+conformance/jsxUnclosedParserRecovery.ts
 conformance/keyofAndIndexedAccess2.ts
 conformance/keyofAndIndexedAccessErrors.ts
 conformance/keyofInferenceIntersectsResults.ts
@@ -8371,6 +8570,7 @@ conformance/moduleResolutionWithoutExtension7.ts
 conformance/moduleResolutionWithoutExtension8.ts
 conformance/moduleScoping.ts
 conformance/moduleWithStatementsOfEveryKind.ts
+conformance/multiline.tsx
 conformance/multipleDefaultExports01.ts target=es2015
 conformance/multipleDefaultExports02.ts target=es2015
 conformance/multipleDefaultExports03.ts target=es2015
@@ -10308,8 +10508,160 @@ conformance/ts-expect-error-nocheck-js.ts
 conformance/ts-expect-error-nocheck.ts
 conformance/ts-expect-error.ts
 conformance/ts-ignore.ts
+conformance/tsxAttributeErrors.tsx
+conformance/tsxAttributeInvalidNames.tsx
 conformance/tsxAttributeResolution.tsx
+conformance/tsxAttributeResolution1.tsx
+conformance/tsxAttributeResolution10.tsx
+conformance/tsxAttributeResolution11.tsx
+conformance/tsxAttributeResolution12.tsx
+conformance/tsxAttributeResolution13.tsx
+conformance/tsxAttributeResolution14.tsx
+conformance/tsxAttributeResolution15.tsx
+conformance/tsxAttributeResolution16.tsx
+conformance/tsxAttributeResolution2.tsx
+conformance/tsxAttributeResolution3.tsx
+conformance/tsxAttributeResolution4.tsx
+conformance/tsxAttributeResolution5.tsx
+conformance/tsxAttributeResolution6.tsx
+conformance/tsxAttributeResolution7.tsx
+conformance/tsxAttributeResolution8.tsx
+conformance/tsxAttributeResolution9.tsx
+conformance/tsxCorrectlyParseLessThanComparison1.tsx
+conformance/tsxDefaultAttributesResolution1.tsx
+conformance/tsxDefaultAttributesResolution2.tsx
+conformance/tsxDefaultAttributesResolution3.tsx
+conformance/tsxDynamicTagName1.tsx
+conformance/tsxDynamicTagName2.tsx
+conformance/tsxDynamicTagName3.tsx
+conformance/tsxDynamicTagName4.tsx
+conformance/tsxDynamicTagName5.tsx
+conformance/tsxDynamicTagName6.tsx
+conformance/tsxDynamicTagName7.tsx
+conformance/tsxDynamicTagName8.tsx
+conformance/tsxDynamicTagName9.tsx
+conformance/tsxElementResolution.tsx
+conformance/tsxElementResolution1.tsx
+conformance/tsxElementResolution10.tsx
+conformance/tsxElementResolution11.tsx
+conformance/tsxElementResolution12.tsx
+conformance/tsxElementResolution13.tsx
+conformance/tsxElementResolution14.tsx
+conformance/tsxElementResolution15.tsx
+conformance/tsxElementResolution16.tsx
+conformance/tsxElementResolution17.tsx
+conformance/tsxElementResolution18.tsx
+conformance/tsxElementResolution19.tsx
+conformance/tsxElementResolution2.tsx
+conformance/tsxElementResolution3.tsx
+conformance/tsxElementResolution4.tsx
+conformance/tsxElementResolution5.tsx
+conformance/tsxElementResolution6.tsx
+conformance/tsxElementResolution7.tsx
+conformance/tsxElementResolution8.tsx
+conformance/tsxElementResolution9.tsx
+conformance/tsxEmit1.tsx
+conformance/tsxEmit2.tsx
+conformance/tsxEmit3.tsx
+conformance/tsxEmitSpreadAttribute.ts target=es2015
+conformance/tsxEmitSpreadAttribute.ts target=es2018
+conformance/tsxEmitSpreadAttribute.ts target=esnext
+conformance/tsxErrorRecovery1.tsx
+conformance/tsxErrorRecovery2.tsx
+conformance/tsxErrorRecovery3.tsx
+conformance/tsxExternalModuleEmit1.tsx
+conformance/tsxExternalModuleEmit2.tsx
+conformance/tsxFragmentErrors.tsx
+conformance/tsxFragmentPreserveEmit.tsx
+conformance/tsxFragmentReactEmit.tsx
+conformance/tsxGenericArrowFunctionParsing.tsx
+conformance/tsxGenericAttributesType1.tsx
+conformance/tsxGenericAttributesType2.tsx
+conformance/tsxGenericAttributesType3.tsx
+conformance/tsxGenericAttributesType4.tsx
+conformance/tsxGenericAttributesType5.tsx
+conformance/tsxGenericAttributesType6.tsx
+conformance/tsxGenericAttributesType7.tsx
+conformance/tsxGenericAttributesType8.tsx
+conformance/tsxGenericAttributesType9.tsx
+conformance/tsxInArrowFunction.tsx
+conformance/tsxIntrinsicAttributeErrors.tsx
+conformance/tsxLibraryManagedAttributes.tsx
+conformance/tsxNamespacedAttributeName1.tsx
+conformance/tsxNamespacedAttributeName2.tsx
+conformance/tsxNamespacedTagName1.tsx
+conformance/tsxNamespacedTagName2.tsx
+conformance/tsxNoJsx.tsx
+conformance/tsxOpeningClosingNames.tsx
+conformance/tsxParseTests1.tsx
+conformance/tsxParseTests2.tsx
+conformance/tsxPreserveEmit2.tsx target=es2015
 conformance/tsxPreserveEmit3.tsx
+conformance/tsxReactComponentWithDefaultTypeParameter1.tsx
+conformance/tsxReactComponentWithDefaultTypeParameter2.tsx
+conformance/tsxReactComponentWithDefaultTypeParameter3.tsx
+conformance/tsxReactEmit1.tsx
+conformance/tsxReactEmit2.tsx
+conformance/tsxReactEmit3.tsx
+conformance/tsxReactEmit4.tsx
+conformance/tsxReactEmit5.tsx
+conformance/tsxReactEmit6.tsx
+conformance/tsxReactEmit7.tsx
+conformance/tsxReactEmitEntities.tsx
+conformance/tsxReactEmitNesting.tsx
+conformance/tsxReactEmitWhitespace.tsx
+conformance/tsxReactEmitWhitespace2.tsx
+conformance/tsxSfcReturnNull.tsx
+conformance/tsxSfcReturnNullStrictNullChecks.tsx
+conformance/tsxSfcReturnUndefinedStrictNullChecks.tsx
+conformance/tsxSpreadAttributesResolution1.tsx
+conformance/tsxSpreadAttributesResolution10.tsx
+conformance/tsxSpreadAttributesResolution11.tsx
+conformance/tsxSpreadAttributesResolution12.tsx
+conformance/tsxSpreadAttributesResolution13.tsx
+conformance/tsxSpreadAttributesResolution14.tsx
+conformance/tsxSpreadAttributesResolution15.tsx
+conformance/tsxSpreadAttributesResolution16.tsx
+conformance/tsxSpreadAttributesResolution17.tsx
+conformance/tsxSpreadAttributesResolution2.tsx
+conformance/tsxSpreadAttributesResolution3.tsx
+conformance/tsxSpreadAttributesResolution4.tsx
+conformance/tsxSpreadAttributesResolution5.tsx
+conformance/tsxSpreadAttributesResolution6.tsx
+conformance/tsxSpreadAttributesResolution7.tsx
+conformance/tsxSpreadAttributesResolution8.tsx
+conformance/tsxSpreadAttributesResolution9.tsx
+conformance/tsxSpreadChildren.tsx
+conformance/tsxSpreadChildrenInvalidType.tsx jsx=react,target=es2015
+conformance/tsxSpreadChildrenInvalidType.tsx jsx=react-jsx,target=es2015
+conformance/tsxSpreadInvalidType.tsx
+conformance/tsxStatelessFunctionComponentOverload1.tsx
+conformance/tsxStatelessFunctionComponentOverload2.tsx
+conformance/tsxStatelessFunctionComponentOverload3.tsx
+conformance/tsxStatelessFunctionComponentOverload4.tsx
+conformance/tsxStatelessFunctionComponentOverload5.tsx
+conformance/tsxStatelessFunctionComponentOverload6.tsx
+conformance/tsxStatelessFunctionComponentWithDefaultTypeParameter1.tsx
+conformance/tsxStatelessFunctionComponentWithDefaultTypeParameter2.tsx
+conformance/tsxStatelessFunctionComponents1.tsx
+conformance/tsxStatelessFunctionComponents2.tsx
+conformance/tsxStatelessFunctionComponents3.tsx
+conformance/tsxStatelessFunctionComponentsWithTypeArguments1.tsx
+conformance/tsxStatelessFunctionComponentsWithTypeArguments2.tsx
+conformance/tsxStatelessFunctionComponentsWithTypeArguments3.tsx
+conformance/tsxStatelessFunctionComponentsWithTypeArguments4.tsx
+conformance/tsxStatelessFunctionComponentsWithTypeArguments5.tsx
+conformance/tsxTypeArgumentResolution.tsx
+conformance/tsxTypeArgumentsJsxPreserveOutput.tsx
+conformance/tsxTypeErrors.tsx
+conformance/tsxUnionElementType1.tsx
+conformance/tsxUnionElementType2.tsx
+conformance/tsxUnionElementType3.tsx
+conformance/tsxUnionElementType4.tsx
+conformance/tsxUnionElementType5.tsx
+conformance/tsxUnionElementType6.tsx
+conformance/tsxUnionTypeComponent1.tsx
+conformance/tsxUnionTypeComponent2.tsx
 conformance/tupleElementTypes1.ts
 conformance/tupleElementTypes2.ts
 conformance/tupleElementTypes3.ts
@@ -10546,6 +10898,7 @@ conformance/umd8.ts
 conformance/umd9.ts
 conformance/undefinedAssignableToEveryType.ts
 conformance/undefinedIsSubtypeOfEverything.ts
+conformance/unicodeEscapesInJsxtags.tsx
 conformance/unicodeExtendedEscapesInRegularExpressions01.ts target=es6
 conformance/unicodeExtendedEscapesInRegularExpressions02.ts target=es6
 conformance/unicodeExtendedEscapesInRegularExpressions03.ts target=es6

@@ -333,6 +333,13 @@ class ProgramCheckerHost final : public checker::CheckerHost {
   bool sourceFileMayBeEmitted(const ast::SourceFile* file, bool forceDtsEmit) const override {
     return compiler::sourceFileMayBeEmitted(*file, program_, forceDtsEmit, false /*forceJsEmit*/);
   }
+  std::pair<std::string_view, ast::Node*> getJSXRuntimeImportSpecifier(const tspath::PathKey& path) const override {
+    auto it = program_.processedFiles().jsxRuntimeImportSpecifiers.find(path);
+    if (it != program_.processedFiles().jsxRuntimeImportSpecifiers.end() && it->second != nullptr) {
+      return {it->second->moduleReference, it->second->specifier};
+    }
+    return {};
+  }
   ast::Node* getImportHelpersImportSpecifier(const tspath::PathKey& path) const override {
     auto it = program_.processedFiles().importHelpersImportSpecifiers.find(path);
     return it != program_.processedFiles().importHelpersImportSpecifiers.end() ? it->second : nullptr;

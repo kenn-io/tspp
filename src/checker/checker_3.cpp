@@ -267,7 +267,7 @@ std::string getPropertyNameForPropertyNameNodeLocal(ast::Node* name) {
     case ast::Kind::NumericLiteral:
     case ast::Kind::BigIntLiteral:
     case ast::Kind::JsxNamespacedName:
-      return std::string(name->text());
+      return name->textString();
     case ast::Kind::ComputedPropertyName: {
       ast::Node* nameExpr = name->expression();
       if (ast::isStringOrNumericLiteralLike(nameExpr)) {
@@ -3167,6 +3167,9 @@ Type* Checker::getTypeOfVariableOrParameterOrPropertyWorker(ast::Symbol* symbol)
     case ast::Kind::MethodDeclaration:
       result = checkObjectLiteralMethod(declaration, CheckMode::Normal);
       break;
+    case ast::Kind::JsxAttribute:
+      result = checkJsxAttribute(declaration, CheckMode::Normal);
+      break;
     default:
       recordNotPorted("getTypeOfVariableOrParameterOrPropertyWorker");
       result = errorType_;
@@ -5428,6 +5431,35 @@ std::vector<IndexInfo*> Checker::getApplicableIndexInfos(Type* t, Type* keyType)
     }
   }
   return result;
+}
+
+ast::Symbol* Checker::getApplicableIndexSymbol(Type* t, Type* keyType) {
+  IndexInfo* info = getApplicableIndexInfo(t, keyType);
+  if (info == nullptr || info == anyBaseTypeIndexInfo_) {
+    return nullptr;
+  }
+  if (info->indexSymbol == nullptr) {
+    std::vector<ast::Node*> declarations;
+    if (info->declaration != nullptr) {
+      declarations.push_back(info->declaration);
+    } else {
+      for (IndexInfo* other : getIndexInfosOfType(t)) {
+        if (other->declaration != nullptr && isApplicableIndexType(keyType, other->keyType)) {
+          declarations.push_back(other->declaration);
+        }
+      }
+    }
+    if (!declarations.empty()) {
+      ast::Symbol* symbol = newSymbol(ast::SymbolFlags::Property, ast::internalSymbolNameIndex);
+      symbol->setCheckFlags(symbol->checkFlags() | ast::CheckFlags::IndexSymbol);
+      symbol->setDeclarations(arena_, declarations);
+      symbol->setValueDeclaration(declarations[0]);
+      symbol->setParent(t->symbol);
+      valueSymbolLinks_.get(symbol)->resolvedType = info->valueType;
+      info->indexSymbol = symbol;
+    }
+  }
+  return info->indexSymbol;
 }
 
 IndexInfo* Checker::findApplicableIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType) {
@@ -7731,6 +7763,8 @@ bool Checker::isTupleLikeType(Type* t) {
   }
   return false;
 }
+
+bool Checker::isArrayOrTupleLikeType(Type* t) { return isArrayLikeType(t) || isTupleLikeType(t); }
 
 bool Checker::isMutableArrayOrTuple(Type* t) {
   return (isArrayType(t) && !isReadonlyArrayType(t)) || (isTupleType(t) && !t->target()->asTupleType()->readonly);

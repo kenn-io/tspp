@@ -197,7 +197,8 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
             (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
 
   // A file containing an unported construct records it so the conformance runner never treats it as passing.
-  auto unported = compileFiles({{"/.src/v.tsx", "const x = <div />;\n"}}, {}, nullptr, nullptr,
+  TestConfiguration jsCfg = {{"allowJs", "true"}, {"checkJs", "true"}};
+  auto unported = compileFiles({{"/.src/v.js", "/** @type {number} */\nvar x = 1;\n"}}, {}, &jsCfg, nullptr,
                                tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
   EXPECT_FALSE(unported->unported.empty());
@@ -2232,6 +2233,103 @@ TEST(Checker, InstantiationExpressionKeepsProperties) {
   EXPECT_EQ(formatDiagnosticsWithChains(*result),
             (std::vector<std::string>{
                 "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
+TEST(Checker, PrintsNestedIntersectionOriginsInParentheses) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type TP = { e: false } | { e: true, f: () => void };\n"
+                               "declare function g<T>(t: T): { a?: 1 } & ({ b?: 2 } & ({ c?: 3 } & T));\n"
+                               "declare const tp: TP;\n"
+                               "const z: number = g(tp);\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type '{ a?: 1 | undefined; } & { b?: 2 | undefined; } & ({ c?: 3 | undefined; } & "
+                "TP)' is not assignable to type 'number'.\n"
+                "  Type '{ a?: 1 | undefined; } & { b?: 2 | undefined; } & { c?: 3 | undefined; } & { e: false; }' is "
+                "not assignable to type 'number'.",
+            }));
+}
+
+TEST(Checker, ChecksJsxElementsAttributesChildrenAndIntrinsics) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"jsx", "preserve"}};
+  auto result =
+      compileFiles({{"/.src/a.tsx",
+                     "declare namespace JSX {\n"
+                     "  interface Element { kind: \"element\" }\n"
+                     "  interface ElementClass { render(): Element }\n"
+                     "  interface ElementAttributesProperty { props: {} }\n"
+                     "  interface ElementChildrenAttribute { children: {} }\n"
+                     "  interface IntrinsicAttributes { key?: string }\n"
+                     "  interface IntrinsicElements {\n"
+                     "    div: { id?: string; className?: string; children?: Element | Element[] | string };\n"
+                     "    span: { title: string };\n"
+                     "  }\n"
+                     "}\n"
+                     "function Greeting(props: { name: string; count?: number }): JSX.Element {\n"
+                     "  return <div className={props.name} />;\n"
+                     "}\n"
+                     "class Panel {\n"
+                     "  props!: { label: string; children: JSX.Element };\n"
+                     "  render(): JSX.Element { return <div />; }\n"
+                     "}\n"
+                     "function Single(props: { children: string }) { return <div>{props.children}</div>; }\n"
+                     "const ok1 = <div id=\"a\"><span title=\"t\" /></div>;\n"
+                     "const bad1 = <span />;\n"
+                     "const bad2 = <div id={1} />;\n"
+                     "const bad3 = <blink />;\n"
+                     "const ok2 = <Greeting name=\"w\" />;\n"
+                     "const bad4 = <Greeting name={3} />;\n"
+                     "const bad5 = <Greeting nme=\"w\" />;\n"
+                     "const spread = { name: \"x\", count: 2 };\n"
+                     "const ok3 = <Greeting {...spread} />;\n"
+                     "const bad6 = <Panel label=\"l\" />;\n"
+                     "const ok4 = <Panel label=\"l\"><div /></Panel>;\n"
+                     "const bad7 = <Single>a{\"b\"}</Single>;\n"
+                     "const bad8 = <div class=\"x\" />;\n"
+                     "const bad9 = <div {...1} />;\n"
+                     "const bad10 = <div id=\"a\" id=\"b\" />;\n"
+                     "const frag = <><div /></>;\n"
+                     "const bad11 = <Greeting name=\"a\" name=\"b\" />;\n"
+                     "const bad12 = <Greeting name={x, \"y\"} />;\n"
+                     "declare const x: number;\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.tsx:2741:Property 'title' is missing in type '{}' but required in type '{ title: string; }'.",
+                "/.src/a.tsx:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.tsx:2339:Property 'blink' does not exist on type 'JSX.IntrinsicElements'.",
+                "/.src/a.tsx:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.tsx:2322:Type '{ nme: string; }' is not assignable to type 'IntrinsicAttributes & { name: "
+                "string; count?: number | undefined; }'.\n"
+                "  Property 'nme' does not exist on type 'IntrinsicAttributes & { name: string; count?: number | "
+                "undefined; }'. Did you mean 'name'?",
+                "/.src/a.tsx:2322:Type '{ label: string; }' is not assignable to type 'IntrinsicAttributes & { label: "
+                "string; children: Element; }'.\n"
+                "  Property 'children' is missing in type '{ label: string; }' but required in type '{ label: string; "
+                "children: Element; }'.",
+                "/.src/a.tsx:2322:Type '{ children: string[]; }' is not assignable to type 'IntrinsicAttributes & { "
+                "children: string; }'.\n"
+                "  Type '{ children: string[]; }' is not assignable to type '{ children: string; }'.\n"
+                "    Types of property 'children' are incompatible.\n"
+                "      Type 'string[]' is not assignable to type 'string'.",
+                "/.src/a.tsx:2322:Type '{ class: string; }' is not assignable to type '{ id?: string | undefined; "
+                "className?: string | undefined; children?: string | Element[] | Element | undefined; }'.\n"
+                "  Property 'class' does not exist on type '{ id?: string | undefined; className?: string | undefined; "
+                "children?: string | Element[] | Element | undefined; }'. Did you mean 'className'?",
+                "/.src/a.tsx:2559:Type '1' has no properties in common with type '{ id?: string | undefined; "
+                "className?: string | undefined; children?: string | Element[] | Element | undefined; }'.",
+                "/.src/a.tsx:2698:Spread types may only be created from object types.",
+                "/.src/a.tsx:17001:JSX elements cannot have multiple attributes with the same name.",
+                "/.src/a.tsx:17001:JSX elements cannot have multiple attributes with the same name.",
+                "/.src/a.tsx:2695:Left side of comma operator is unused and has no side effects.",
+                "/.src/a.tsx:18007:JSX expressions may not use the comma operator. Did you mean to write an array?",
             }));
 }
 

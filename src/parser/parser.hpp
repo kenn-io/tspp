@@ -209,5 +209,7 @@ std::unique_ptr<ast::SourceFile> parseSourceFile(const ast::SourceFileParseOptio
 
 // Go ParseIsolatedEntityName, for callers that only check whether text is an entity name (Go returns the name).
 bool parseIsolatedEntityName(std::string_view text);
+// Go ParseIsolatedEntityName: the parsed name, cloned into factory with synthetic positions, or nullptr.
+ast::Node* parseIsolatedEntityName(std::string_view text, ast::NodeFactory& factory);
 
 }  // namespace tspp::parser

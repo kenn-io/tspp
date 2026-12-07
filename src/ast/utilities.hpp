@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "ast/ast_types.hpp"
 #include "ast/functionflags.gen.hpp"
@@ -214,6 +215,7 @@ bool isObjectLiteralOrClassExpressionMethodOrAccessor(Node* node);
 bool isObjectLiteralMethod(Node* node);
 bool isAutoAccessorPropertyDeclaration(Node* node);
 bool isParameterPropertyDeclaration(Node* node, Node* parent);
+bool isJsxAttributeLike(const Node* node);
 bool isDeclarationStatementKind(Kind kind);
 bool isDeclarationStatement(const Node* node);
 bool isBlockOrCatchScoped(Node* declaration);
@@ -330,6 +332,8 @@ bool isTypeOnlyImportDeclaration(Node* node);
 FunctionFlags getFunctionFlags(Node* node);
 bool isLocalsContainer(Node* node);
 std::string_view symbolName(Symbol* symbol);
+bool isCommaExpression(Node* node);
+bool isCommaSequence(Node* node);
 bool isIterationStatement(const Node* node, bool lookInLabeledStatements);
 bool isObjectLiteralElement(const Node* node);
 bool canHaveIllegalModifiers(const Node* node);
@@ -339,11 +343,14 @@ bool isThisParameter(Node* node);
 Node* getClassLikeDeclarationOfSymbol(const Symbol* symbol);
 bool isTypeReferenceType(const Node* node);
 Node* getThisParameter(Node* signature);
+bool isJsxCallLike(const Node* node);
 bool isCallOrNewExpression(const Node* node);
 bool hasModifier(Node* node, ModifierFlags flags);
 bool hasAbstractModifier(Node* node);
 bool isUnterminatedLiteral(Node* node);
 bool hasDecorators(Node* node);
+// Go GetSemanticJsxChildren: the children that are not empty expressions or whitespace-only text.
+std::vector<Node*> getSemanticJsxChildren(std::span<Node* const> children);
 Node* skipTypeParentheses(Node* node);
 Node* getFirstConstructorWithBody(Node* node);
 bool hasAmbientModifier(Node* node);

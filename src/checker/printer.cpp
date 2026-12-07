@@ -1735,8 +1735,9 @@ struct TypePrinter {
         }
         PrintedType& member = printedMembers[i];
         // Go emitIntersectionTypeConstituent: constituents print at TypeOperator precedence.
-        if (member.kind == PrintedKind::Union || member.kind == PrintedKind::Function ||
-            member.kind == PrintedKind::Constructor || member.kind == PrintedKind::Conditional) {
+        if (member.kind == PrintedKind::Union || member.kind == PrintedKind::Intersection ||
+            member.kind == PrintedKind::Function || member.kind == PrintedKind::Constructor ||
+            member.kind == PrintedKind::Conditional) {
           out.push_back('(');
           out.append(member.text);
           out.push_back(')');

@@ -13,9 +13,11 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "ast/ast.hpp"
@@ -67,6 +69,8 @@ class CheckerHost {
   virtual const ankerl::unordered_dense::map<std::string, bool>& getPackagesMap() = 0;
   virtual tspath::RootedDirectoryPath commonSourceDirectory() = 0;
   virtual bool sourceFileMayBeEmitted(const ast::SourceFile* file, bool forceDtsEmit) const = 0;
+  // Go GetJSXRuntimeImportSpecifier: the module reference (empty when none) and its specifier node.
+  virtual std::pair<std::string_view, ast::Node*> getJSXRuntimeImportSpecifier(const tspath::PathKey& path) const = 0;
   virtual ast::Node* getImportHelpersImportSpecifier(const tspath::PathKey& path) const = 0;
 };
 
@@ -456,6 +460,7 @@ bool mayReturnNever(const ast::Node* fn);
 IndexInfo* findIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
 bool nodeHasDecorators(ast::Node* node);
 bool isInRightSideOfImportOrExportAssignment(ast::Node* node);
+bool isJsxIntrinsicTagName(ast::Node* tagName);
 ast::Node* getContainingObjectLiteral(ast::Node* f);
 ast::Node* getSuperContainer(ast::Node* node, bool stopOnFunctions);
 bool isInstancePropertyWithInitializerOrPrivateIdentifierProperty(ast::Node* n);
@@ -1456,6 +1461,7 @@ class Checker {
   int32_t getTypeReferenceArity(Type* t);
   bool isArrayLikeType(Type* t);
   bool isTupleLikeType(Type* t);
+  bool isArrayOrTupleLikeType(Type* t);
   Type* getTupleBaseType(Type* t);
   bool checkCrossProductUnion(std::span<Type* const> types);
   int64_t getCrossProductUnionSize(std::span<Type* const> types);
@@ -1612,6 +1618,7 @@ class Checker {
   Type* getThisTypeFromContextualType(Type* t);
   Type* getThisTypeArgument(Type* t);
   std::vector<IndexInfo*> getApplicableIndexInfos(Type* t, Type* keyType);
+  ast::Symbol* getApplicableIndexSymbol(Type* t, Type* keyType);
   IndexInfo* findApplicableIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
   bool isApplicableIndexType(Type* source, Type* target);
   StructuredType* resolveStructuredTypeMembers(Type* t);
@@ -1882,6 +1889,8 @@ class Checker {
   Type* getContextualTypeForReturnExpression(ast::Node* node, ContextFlags contextFlags);
   Signature* getContextualSignatureForFunctionLikeDeclaration(ast::Node* node);
   Type* getContextualTypeForArgument(ast::Node* callTarget, ast::Node* arg);
+  Type* getContextualTypeForArgumentAtIndex(ast::Node* callTarget, int32_t argIndex);
+  Type* getContextualTypeForSubstitutionExpression(ast::Node* templateNode, ast::Node* substitutionExpression);
   Type* getContextualTypeForObjectLiteralMethod(ast::Node* node, ContextFlags contextFlags);
   Type* getContextualTypeForObjectLiteralElement(ast::Node* element, ContextFlags contextFlags);
   Type* getWidenedLiteralLikeTypeForContextualType(Type* t, Type* contextualType);
@@ -2300,6 +2309,9 @@ class Checker {
   bool checkGrammarForInvalidQuestionMark(ast::Node* postfixToken, const diagnostics::Message& message);
   bool checkGrammarForInvalidExclamationToken(ast::Node* postfixToken, const diagnostics::Message& message);
   bool checkGrammarObjectLiteralExpression(ast::ObjectLiteralExpression* node, bool inDestructuring);
+  bool checkGrammarJsxElement(ast::Node* node);
+  bool checkGrammarJsxName(ast::Node* node);
+  bool checkGrammarJsxExpression(ast::Node* node);
   bool checkGrammarConstructorTypeParameters(ast::Node* node);
   bool checkGrammarConstructorTypeAnnotation(ast::Node* node);
   bool checkGrammarAccessor(ast::Node* accessor);
@@ -2310,6 +2322,87 @@ class Checker {
   bool checkGrammarProperty(ast::Node* node);
   std::optional<std::string> getEffectivePropertyNameForPropertyNameNode(ast::Node* name);
   std::optional<std::string> tryGetNameFromType(Type* t);
+
+  // jsx.cpp
+  struct JsxElaborationElement {
+    ast::Node* errorNode = nullptr;
+    ast::Node* innerExpression = nullptr;
+    Type* nameType = nullptr;
+    // Optional: creates a custom diagnostic for this element
+    std::function<ast::DiagnosticPtr(ast::Node*)> createDiagnostic;
+  };
+  using InvalidTextDiagnostic = std::function<std::pair<const diagnostics::Message*, std::vector<std::string>>()>;
+  Type* checkJsxElement(ast::Node* node, CheckMode checkMode);
+  void checkJsxElementDeferred(ast::Node* node);
+  Type* checkJsxExpression(ast::Node* node, CheckMode checkMode);
+  Type* checkJsxSelfClosingElement(ast::Node* node, CheckMode checkMode);
+  void checkJsxSelfClosingElementDeferred(ast::Node* node);
+  Type* checkJsxFragment(ast::Node* node);
+  Type* checkJsxAttributes(ast::Node* node, CheckMode checkMode);
+  void checkJsxOpeningLikeElementOrOpeningFragment(ast::Node* node);
+  void checkJsxPreconditions(ast::Node* errorNode);
+  void checkJsxReturnAssignableToAppropriateBound(JsxReferenceKind refKind, Type* elemInstanceType,
+                                                  ast::Node* openingLikeElement);
+  std::vector<Type*> inferJsxTypeArguments(ast::Node* node, Signature* signature, CheckMode checkMode,
+                                           InferenceContext* context);
+  Type* getContextualTypeForJsxExpression(ast::Node* node, ContextFlags contextFlags);
+  Type* getContextualTypeForJsxAttribute(ast::Node* attribute, ContextFlags contextFlags);
+  Type* getContextualJsxElementAttributesType(ast::Node* node, ContextFlags contextFlags);
+  Type* getContextualTypeForChildJsxExpression(ast::Node* node, ast::Node* child, ContextFlags contextFlags);
+  Type* discriminateContextualTypeByJSXAttributes(ast::Node* node, Type* contextualType);
+  bool elaborateJsxComponents(ast::Node* node, Type* source, Type* target, Relation* relation,
+                              std::vector<ast::DiagnosticPtr>* diagnosticOutput);
+  std::vector<JsxElaborationElement> generateJsxChildren(ast::Node* node,
+                                                         const InvalidTextDiagnostic& getInvalidTextDiagnostic);
+  JsxElaborationElement getElaborationElementForJsxChild(ast::Node* child, Type* nameType,
+                                                         const InvalidTextDiagnostic& getInvalidTextDiagnostic);
+  bool elaborateIterableOrArrayLikeTargetElementwise(std::span<const JsxElaborationElement> iterator, Type* source,
+                                                     Type* target, Relation* relation,
+                                                     std::vector<ast::DiagnosticPtr>* diagnosticOutput);
+  ast::Symbol* getSuggestedSymbolForNonexistentJSXAttribute(std::string_view name, Type* containingType);
+  Type* getJSXFragmentType(ast::Node* node);
+  Signature* resolveJsxOpeningLikeElement(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
+                                          CheckMode checkMode);
+  ast::Symbol* getSymbolOfJsxTagName(ast::Node* tagName);
+  bool checkApplicableSignatureForJsxCallLikeElement(ast::Node* node, Signature* signature, Relation* relation,
+                                                     CheckMode checkMode, bool reportErrors,
+                                                     std::vector<ast::DiagnosticPtr>* diagnosticOutput);
+  Type* createJsxAttributesTypeFromAttributesProperty(ast::Node* openingLikeElement, CheckMode checkMode);
+  Type* checkJsxAttribute(ast::Node* node, CheckMode checkMode);
+  std::vector<Type*> checkJsxChildren(ast::Node* node, CheckMode checkMode);
+  std::vector<Signature*> getUninstantiatedJsxSignaturesOfType(Type* elementType, ast::Node* caller);
+  Type* getEffectiveFirstArgumentForJsxSignature(Signature* signature, ast::Node* node);
+  Type* getJsxPropsTypeFromCallSignature(Signature* sig, ast::Node* context);
+  Type* getJsxPropsTypeFromClassType(Signature* sig, ast::Node* context);
+  Type* getJsxPropsTypeForSignatureFromMember(Signature* sig, std::string_view forcedLookupLocation);
+  Type* getJsxManagedAttributesFromLocatedAttributes(ast::Node* context, ast::Symbol* ns, Type* attributesType);
+  Type* instantiateAliasOrInterfaceWithDefaults(ast::Symbol* managedSym, std::span<Type* const> typeArguments,
+                                                bool inJavaScript);
+  ast::Symbol* getJsxLibraryManagedAttributes(ast::Symbol* jsxNamespace);
+  ast::Symbol* getJsxElementTypeSymbol(ast::Symbol* jsxNamespace);
+  std::string_view getJsxElementPropertiesName(ast::Symbol* jsxNamespace);
+  std::string_view getJsxElementChildrenPropertyName(ast::Symbol* jsxNamespace);
+  std::string_view getNameFromJsxElementAttributesContainer(std::string_view nameOfAttribPropContainer,
+                                                            ast::Symbol* jsxNamespace);
+  Type* getStaticTypeOfReferencedJsxConstructor(ast::Node* context);
+  Type* getIntrinsicAttributesTypeFromStringLiteralType(Type* t, ast::Node* location);
+  JsxReferenceKind getJsxReferenceKind(ast::Node* node);
+  Signature* createSignatureForJSXIntrinsic(ast::Node* node, Type* result);
+  Type* getIntrinsicAttributesTypeFromJsxOpeningLikeElement(ast::Node* node);
+  ast::Symbol* getIntrinsicTagSymbol(ast::Node* node);
+  Type* getJsxStatelessElementTypeAt(ast::Node* location);
+  Type* getJsxElementClassTypeAt(ast::Node* location);
+  Type* getJsxElementTypeAt(ast::Node* location);
+  Type* getJsxElementTypeTypeAt(ast::Node* location);
+  Type* getJsxType(std::string_view name, ast::Node* location);
+  ast::Symbol* getJsxNamespaceAt(ast::Node* location);
+  std::string getJsxNamespace(ast::Node* location);
+  std::string getLocalJsxNamespace(ast::SourceFile* file);
+  ast::Node* getJsxFactoryEntity(ast::Node* location);
+  ast::Node* getJsxFragmentFactoryEntity(ast::Node* location);
+  ast::Node* parseIsolatedEntityName(std::string_view name);
+  ast::Symbol* getJsxNamespaceContainerForImplicitImport(ast::Node* location);
+  std::pair<std::string_view, ast::Node*> getJSXRuntimeImportSpecifier(ast::SourceFile* file);
 
   // relater.cpp
   bool isTypeIdenticalTo(Type* source, Type* target);
@@ -2349,6 +2442,7 @@ class Checker {
                              std::vector<ast::DiagnosticPtr>* diagnosticOutput);
   bool elaborateElement(Type* source, Type* target, Relation* relation, ast::Node* prop, ast::Node* next,
                         Type* nameType, const diagnostics::Message* errorMessage,
+                        const std::function<ast::DiagnosticPtr(ast::Node*)>& diagnosticFactory,
                         std::vector<ast::DiagnosticPtr>* diagnosticOutput);
   Type* getBestMatchIndexedAccessTypeOrUndefined(Type* source, Type* target, Type* nameType);
   Type* checkExpressionForMutableLocationWithContextualType(ast::Node* next, Type* sourcePropType);
@@ -2473,6 +2567,7 @@ class Checker {
   void markIdentifierAliasReferenced(ast::Node* location);
   void markPropertyAliasReferenced(ast::Node* location, ast::Symbol* propSymbol, Type* parentType);
   void markExportAssignmentAliasReferenced(ast::Node* location);
+  void markJsxAliasReferenced(ast::Node* node);
   void markImportEqualsAliasReferenced(ast::Node* location);
   void markExportSpecifierAliasReferenced(ast::Node* location);
   void checkExternalEmitHelpers(ast::Node* location, ExternalEmitHelpers helpers);
@@ -2699,6 +2794,10 @@ class Checker {
   core::LinkStore<ast::Symbol*, VarianceLinks> varianceLinks_;
   core::LinkStore<ast::Symbol*, MarkedAssignmentSymbolLinks> markedAssignmentSymbolLinks_;
   core::LinkStore<ast::Node*, SwitchStatementLinks> switchStatementLinks_;
+  core::LinkStore<ast::Node*, JsxElementLinks> jsxElementLinks_;
+  // Go _jsxNamespace and _jsxFactoryEntity: the program-wide JSX namespace and factory, computed on first use.
+  std::string jsxNamespace_;
+  ast::Node* jsxFactoryEntity_ = nullptr;
 
   // Relations
   Relation identityRelation_;
@@ -2903,6 +3002,51 @@ class Checker {
   ast::ModifierFlags lastGetCombinedModifierFlagsResult_ = ast::ModifierFlags::None;
   ankerl::unordered_dense::set<ast::Node*> reportedUnreachableNodes_;
   std::vector<std::function<void()>> deferredDiagnosticCallbacks_;
+};
+
+// Go ObjectLiteralDiscriminator: discriminates a contextual union by an object literal's or JSX attributes'
+// properties (props) and the optional members it leaves out (members).
+class ObjectLiteralDiscriminator final : public Discriminator {
+ public:
+  ObjectLiteralDiscriminator(Checker* c, std::span<ast::Node* const> props, std::span<ast::Symbol* const> members)
+      : c_(c), props_(props), members_(members) {}
+  size_t len() const override { return props_.size() + members_.size(); }
+  std::string_view name(size_t index) const override {
+    if (index < props_.size()) {
+      return ast::nodeSymbol(props_[index])->name();
+    }
+    return members_[index - props_.size()]->name();
+  }
+  bool matches(size_t index, Type* t) const override {
+    Type* propType = nullptr;
+    if (index < props_.size()) {
+      ast::Node* prop = props_[index];
+      if (ast::isPropertyAssignment(prop) || ast::isJsxAttribute(prop)) {
+        ast::Node* initializer = prop->initializer();
+        if (initializer != nullptr) {
+          propType = c_->getContextFreeTypeOfExpression(initializer);
+        } else {
+          propType = c_->trueType_;  // JsxAttribute without initializer is always true
+        }
+      } else {
+        propType = c_->getContextFreeTypeOfExpression(prop->name());
+      }
+    } else {
+      propType = c_->undefinedType_;
+    }
+    Type* singleSlot = nullptr;
+    for (Type* s : propType->distributed(singleSlot)) {
+      if (c_->isTypeAssignableTo(s, t)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+ private:
+  Checker* c_;
+  std::span<ast::Node* const> props_;
+  std::span<ast::Symbol* const> members_;
 };
 
 }  // namespace tspp::checker
