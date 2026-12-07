@@ -185,10 +185,54 @@ bool DeclarationTransformer::handleSymbolAccessibilityError(
 // transform.go
 
 bool DeclarationTransformer::shouldStripInternal(ast::Node* node) {
-  if (options_->stripInternal == core::Tristate::True && node != nullptr) {
-    resolver_->recordNotPorted("declarations:stripInternal");
+  return options_->stripInternal == core::Tristate::True && node != nullptr &&
+         isInternalDeclaration(node, currentSourceFile_);
+}
+
+namespace {
+
+bool hasInternalAnnotation(const ast::CommentRange& commentRange, ast::SourceFile* sourceFile) {
+  std::string_view comment = sourceFile->text.substr(static_cast<size_t>(commentRange.pos()),
+                                                     static_cast<size_t>(commentRange.end() - commentRange.pos()));
+  return comment.find("@internal") != std::string_view::npos;
+}
+
+}  // namespace
+
+bool DeclarationTransformer::isInternalDeclaration(ast::Node* node, ast::SourceFile* sourceFile) {
+  if (node == nullptr || core::hasFlag(node->flags, ast::NodeFlags::Synthesized)) {
+    return false;
   }
-  return false;
+  std::string_view text = sourceFile->text;
+  std::vector<ast::CommentRange> commentRanges;
+  auto append = [&](const ast::CommentRange& comment) {
+    commentRanges.push_back(comment);
+    return true;
+  };
+  if (node->kind == ast::Kind::Parameter) {
+    std::span<ast::Node* const> params = node->parent->parameters();
+    auto it = std::ranges::find(params, node);
+    ast::Node* previousSibling = it != params.end() && it != params.begin() ? *(it - 1) : nullptr;
+    scanner::SkipTriviaOptions options{.stopAtComments = true};
+    if (previousSibling != nullptr) {
+      // to handle
+      // ... parameters, /** @internal */
+      // public param: string
+      int32_t trailingPos = scanner::skipTriviaEx(text, previousSibling->end() + 1, &options);
+      scanner::getTrailingCommentRanges(text, trailingPos, append);
+      scanner::getLeadingCommentRanges(text, node->pos(), append);
+    } else {
+      int32_t trailingPos = scanner::skipTriviaEx(text, node->pos(), &options);
+      scanner::getTrailingCommentRanges(text, trailingPos, append);
+    }
+    return !commentRanges.empty() && hasInternalAnnotation(commentRanges.back(), sourceFile);
+  }
+  if (node->kind == ast::Kind::JsxText) {
+    return false;
+  }
+  scanner::getLeadingCommentRanges(text, node->pos(), append);
+  return std::ranges::any_of(commentRanges,
+                             [&](const ast::CommentRange& c) { return hasInternalAnnotation(c, sourceFile); });
 }
 
 bool DeclarationTransformer::visit(ast::Node* node) {

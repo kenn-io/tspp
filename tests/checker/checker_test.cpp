@@ -3380,5 +3380,28 @@ TEST(Checker, ReadsReadonlinessOfDefinePropertyDeclarations) {
             }));
 }
 
+TEST(Checker, StripsInternalDeclarations) {
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}, {"stripInternal", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "{ var hidden = 1; }\n"
+                               "/** @internal */\n"
+                               "export let a: typeof hidden = 1;\n"
+                               "export let b: typeof hidden = 1;\n"
+                               "export class C {\n"
+                               "    constructor(/** @internal */ public p: typeof hidden, public q: typeof hidden) {}\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:4025:Exported variable 'b' has or is using private name 'hidden'.",
+          "/.src/a.ts:4063:Parameter 'p' of constructor from exported class has or is using private name 'hidden'.",
+          "/.src/a.ts:4063:Parameter 'q' of constructor from exported class has or is using private name 'hidden'.",
+      }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

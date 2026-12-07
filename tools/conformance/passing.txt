@@ -1820,6 +1820,8 @@ compiler/declarationEmitSimpleComputedNames1.ts
 compiler/declarationEmitSpreadStringlyKeyedEnum.ts
 compiler/declarationEmitStringEnumUsedInNonlocalSpread.ts
 compiler/declarationEmitStringNamedPropertyConsistency.ts
+compiler/declarationEmitStripInternalExpandoFunction.ts
+compiler/declarationEmitStripInternalTypeAliasRHS.ts
 compiler/declarationEmitSymlinkPaths.ts target=es2015
 compiler/declarationEmitToDeclarationDirWithCompositeOption.ts
 compiler/declarationEmitToDeclarationDirWithDeclarationOption.ts
@@ -6256,6 +6258,7 @@ compiler/stringMatchAll.ts
 compiler/stringPropCodeGen.ts
 compiler/stringRawType.ts
 compiler/stringTrim.ts
+compiler/stripInternal1.ts
 compiler/stripMembersOptionality.ts exactoptionalpropertytypes=false
 compiler/stripMembersOptionality.ts exactoptionalpropertytypes=true
 compiler/stripMembersOptionality2.ts exactoptionalpropertytypes=false
@@ -8547,6 +8550,7 @@ conformance/declarationEmitIdentifierPredicatesWithPrivateName01.ts
 conformance/declarationEmitReadonly.ts
 conformance/declarationEmitThisPredicates01.ts
 conformance/declarationEmitThisPredicatesWithPrivateName01.ts
+conformance/declarationEmitWorkWithInlineComments.ts
 conformance/declarationFileForHtmlFileWithinDeclarationFile.ts
 conformance/declarationFileForHtmlImport.ts allowarbitraryextensions=false
 conformance/declarationFileForHtmlImport.ts allowarbitraryextensions=true

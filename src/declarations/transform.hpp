@@ -42,6 +42,7 @@ class DeclarationTransformer {
 
   // transform.go
   bool shouldStripInternal(ast::Node* node);
+  bool isInternalDeclaration(ast::Node* node, ast::SourceFile* sourceFile);
   bool visit(ast::Node* node);
   void visitNodes(std::span<ast::Node* const> nodes);
   void visitEachChild(ast::Node* node);
