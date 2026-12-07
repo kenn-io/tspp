@@ -4617,6 +4617,10 @@ Type* Checker::getContextualType(ast::Node* node, ContextFlags contextFlags) {
     case ast::Kind::ArrowFunction:
     case ast::Kind::ReturnStatement:
       return getContextualTypeForReturnExpression(node, contextFlags);
+    case ast::Kind::YieldExpression:
+      return getContextualTypeForYieldOperand(parent, contextFlags);
+    case ast::Kind::AwaitExpression:
+      return getContextualTypeForAwaitOperand(parent, contextFlags);
     case ast::Kind::CallExpression:
     case ast::Kind::NewExpression:
       return getContextualTypeForArgument(parent, node);
@@ -4812,32 +4816,166 @@ Type* Checker::getContextualTypeForStaticPropertyDeclaration(ast::Node* declarat
 
 Type* Checker::getContextualTypeForReturnExpression(ast::Node* node, ContextFlags contextFlags) {
   ast::Node* fn = ast::getContainingFunction(node);
-  if (fn == nullptr) {
-    return nullptr;
-  }
-  Type* returnType = getReturnTypeFromAnnotation(fn);
-  if (returnType == nullptr) {
-    Signature* signature = getContextualSignatureForFunctionLikeDeclaration(fn);
-    if (signature != nullptr && !isResolvingReturnTypeOfSignature(signature)) {
-      returnType = getReturnTypeOfSignature(signature);
-    } else if (ast::Node* iife = ast::getImmediatelyInvokedFunctionExpression(fn); iife != nullptr) {
-      returnType = getContextualType(iife, contextFlags);
+  if (fn != nullptr) {
+    Type* contextualReturnType = getContextualReturnType(fn, contextFlags);
+    if (contextualReturnType != nullptr) {
+      ast::FunctionFlags functionFlags = ast::getFunctionFlags(fn);
+      if (core::hasFlag(functionFlags, ast::FunctionFlags::Generator)) {
+        bool isAsyncGenerator = core::hasFlag(functionFlags, ast::FunctionFlags::Async);
+        if (core::hasFlag(contextualReturnType->flags, TypeFlags::Union)) {
+          contextualReturnType = filterType(contextualReturnType, [&](Type* t) {
+            return getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind::Return, t, isAsyncGenerator) !=
+                   nullptr;
+          });
+        }
+        Type* iterationReturnType = getIterationTypeOfGeneratorFunctionReturnType(
+            IterationTypeKind::Return, contextualReturnType, isAsyncGenerator);
+        if (iterationReturnType == nullptr) {
+          return nullptr;
+        }
+        contextualReturnType = iterationReturnType;
+        // falls through to unwrap Promise for AsyncGenerators
+      }
+      if (core::hasFlag(functionFlags, ast::FunctionFlags::Async)) {
+        // Get the awaited type without the `Awaited<T>` alias
+        Type* contextualAwaitedType =
+            mapType(contextualReturnType, [this](Type* t) { return getAwaitedTypeNoAlias(t); });
+        if (contextualAwaitedType == nullptr) {
+          return nullptr;
+        }
+        Type* types[] = {contextualAwaitedType, createPromiseLikeType(contextualAwaitedType)};
+        return getUnionType(types);
+      }
+      // Regular function or Generator function
+      return contextualReturnType;
     }
   }
-  if (returnType != nullptr) {
-    ast::FunctionFlags fnFlags = ast::getFunctionFlags(fn);
-    if (core::hasFlag(fnFlags, ast::FunctionFlags::Generator | ast::FunctionFlags::Async)) {
-      recordNotPorted("getContextualTypeForReturnExpression:asyncOrGenerator");
-      return nullptr;
+  return nullptr;
+}
+
+Type* Checker::getContextualIterationType(IterationTypeKind kind, ast::Node* functionDecl) {
+  bool isAsync = core::hasFlag(ast::getFunctionFlags(functionDecl), ast::FunctionFlags::Async);
+  if (Type* contextualReturnType = getContextualReturnType(functionDecl, ContextFlags::None);
+      contextualReturnType != nullptr) {
+    return getIterationTypeOfGeneratorFunctionReturnType(kind, contextualReturnType, isAsync);
+  }
+  return nullptr;
+}
+
+Type* Checker::getContextualReturnType(ast::Node* functionDecl, ContextFlags contextFlags) {
+  // If the containing function has a return type annotation, is a constructor, or is a get accessor whose
+  // corresponding set accessor has a type annotation, return statements in the function are contextually typed
+  if (Type* returnType = getReturnTypeFromAnnotation(functionDecl); returnType != nullptr) {
+    return returnType;
+  }
+  // Otherwise, if the containing function is contextually typed by a function type with exactly one call signature
+  // and that call signature is non-generic, return statements are contextually typed by the return type of the
+  // signature
+  Signature* signature = getContextualSignatureForFunctionLikeDeclaration(functionDecl);
+  if (signature != nullptr && !isResolvingReturnTypeOfSignature(signature)) {
+    Type* returnType = getReturnTypeOfSignature(signature);
+    ast::FunctionFlags functionFlags = ast::getFunctionFlags(functionDecl);
+    if (core::hasFlag(functionFlags, ast::FunctionFlags::Generator)) {
+      return filterType(returnType, [&](Type* t) {
+        return core::hasFlag(t->flags,
+                             TypeFlags::AnyOrUnknown | TypeFlags::Void | TypeFlags::InstantiableNonPrimitive) ||
+               checkGeneratorInstantiationAssignabilityToReturnType(t, functionFlags, nullptr /*errorNode*/);
+      });
+    }
+    if (core::hasFlag(functionFlags, ast::FunctionFlags::Async)) {
+      return filterType(returnType, [&](Type* t) {
+        return core::hasFlag(t->flags,
+                             TypeFlags::AnyOrUnknown | TypeFlags::Void | TypeFlags::InstantiableNonPrimitive) ||
+               getAwaitedTypeOfPromise(t) != nullptr;
+      });
     }
     return returnType;
   }
+  if (ast::Node* iife = ast::getImmediatelyInvokedFunctionExpression(functionDecl); iife != nullptr) {
+    return getContextualType(iife, contextFlags);
+  }
   return nullptr;
+}
+
+bool Checker::checkGeneratorInstantiationAssignabilityToReturnType(Type* returnType, ast::FunctionFlags functionFlags,
+                                                                   ast::Node* errorNode) {
+  // Naively, one could check that Generator<any, any, any> is assignable to the return type annotation.
+  // However, that would not catch the error in the following case.
+  //
+  //    interface BadGenerator extends Iterable<number>, Iterator<string> { }
+  //    function* g(): BadGenerator { } // Iterable and Iterator have different types!
+  //
+  bool isAsync = core::hasFlag(functionFlags, ast::FunctionFlags::Async);
+  Type* generatorYieldType =
+      getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind::Yield, returnType, isAsync);
+  if (generatorYieldType == nullptr) {
+    generatorYieldType = anyType_;
+  }
+  Type* generatorReturnType =
+      getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind::Return, returnType, isAsync);
+  if (generatorReturnType == nullptr) {
+    generatorReturnType = generatorYieldType;
+  }
+  Type* generatorNextType = getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind::Next, returnType, isAsync);
+  if (generatorNextType == nullptr) {
+    generatorNextType = unknownType_;
+  }
+  Type* generatorInstantiation =
+      createGeneratorType(generatorYieldType, generatorReturnType, generatorNextType, isAsync);
+  return checkTypeAssignableTo(generatorInstantiation, returnType, errorNode, nullptr);
 }
 
 Signature* Checker::getContextualSignatureForFunctionLikeDeclaration(ast::Node* node) {
   if (ast::isFunctionExpressionOrArrowFunction(node) || ast::isObjectLiteralMethod(node)) {
     return getContextualSignature(node);
+  }
+  return nullptr;
+}
+
+Type* Checker::getContextualTypeForYieldOperand(ast::Node* node, ContextFlags contextFlags) {
+  ast::Node* fn = ast::getContainingFunction(node);
+  if (fn != nullptr) {
+    ast::FunctionFlags functionFlags = ast::getFunctionFlags(fn);
+    Type* contextualReturnType = getContextualReturnType(fn, contextFlags);
+    if (contextualReturnType != nullptr) {
+      bool isAsyncGenerator = core::hasFlag(functionFlags, ast::FunctionFlags::Async);
+      bool isYieldStar = node->asYieldExpression()->asteriskToken != nullptr;
+      if (!isYieldStar && core::hasFlag(contextualReturnType->flags, TypeFlags::Union)) {
+        contextualReturnType = filterType(contextualReturnType, [&](Type* t) {
+          return getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind::Return, t, isAsyncGenerator) !=
+                 nullptr;
+        });
+      }
+      if (isYieldStar) {
+        IterationTypes iterationTypes =
+            getIterationTypesOfGeneratorFunctionReturnType(contextualReturnType, isAsyncGenerator);
+        Type* yieldType = iterationTypes.yieldType != nullptr ? iterationTypes.yieldType : silentNeverType_;
+        Type* returnType = getContextualType(node, contextFlags);
+        if (returnType == nullptr) {
+          returnType = silentNeverType_;
+        }
+        Type* nextType = iterationTypes.nextType != nullptr ? iterationTypes.nextType : unknownType_;
+        Type* generatorType = createGeneratorType(yieldType, returnType, nextType, false /*isAsyncGenerator*/);
+        if (isAsyncGenerator) {
+          Type* asyncGeneratorType = createGeneratorType(yieldType, returnType, nextType, true /*isAsyncGenerator*/);
+          Type* types[] = {generatorType, asyncGeneratorType};
+          return getUnionType(types);
+        }
+        return generatorType;
+      }
+      return getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind::Yield, contextualReturnType,
+                                                           isAsyncGenerator);
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::getContextualTypeForAwaitOperand(ast::Node* node, ContextFlags contextFlags) {
+  if (Type* contextualType = getContextualType(node, contextFlags); contextualType != nullptr) {
+    if (Type* contextualAwaitedType = getAwaitedTypeNoAlias(contextualType); contextualAwaitedType != nullptr) {
+      Type* types[] = {contextualAwaitedType, createPromiseLikeType(contextualAwaitedType)};
+      return getUnionType(types);
+    }
   }
   return nullptr;
 }
@@ -5156,14 +5294,53 @@ Type* Checker::getWidenedLiteralLikeTypeForContextualType(Type* t, Type* context
   return getRegularTypeOfLiteralType(t);
 }
 
-Type* Checker::getWidenedLiteralLikeTypeForContextualReturnTypeIfNeeded(Type* t, Type* contextualType, bool isAsync) {
+Type* Checker::getWidenedLiteralLikeTypeForContextualReturnTypeIfNeeded(Type* t, Type* contextualSignatureReturnType,
+                                                                        bool isAsync) {
   if (t != nullptr && isUnitType(t)) {
-    if (isAsync && contextualType != nullptr) {
-      recordNotPorted("getPromisedTypeOfPromise");
+    Type* contextualType = nullptr;
+    if (contextualSignatureReturnType != nullptr) {
+      contextualType =
+          isAsync ? getPromisedTypeOfPromise(contextualSignatureReturnType) : contextualSignatureReturnType;
     }
     t = getWidenedLiteralLikeTypeForContextualType(t, contextualType);
   }
   return t;
+}
+
+Type* Checker::getWidenedLiteralLikeTypeForContextualIterationTypeIfNeeded(Type* t, Type* contextualSignatureReturnType,
+                                                                           IterationTypeKind kind,
+                                                                           bool isAsyncGenerator) {
+  if (t != nullptr && isUnitType(t)) {
+    Type* contextualType = nullptr;
+    if (contextualSignatureReturnType != nullptr) {
+      contextualType =
+          getIterationTypeOfGeneratorFunctionReturnType(kind, contextualSignatureReturnType, isAsyncGenerator);
+    }
+    t = getWidenedLiteralLikeTypeForContextualType(t, contextualType);
+  }
+  return t;
+}
+
+Type* Checker::createGeneratorType(Type* yieldType, Type* returnType, Type* nextType, bool isAsyncGenerator) {
+  const IterationTypesResolver& resolver =
+      isAsyncGenerator ? asyncIterationTypesResolver() : syncIterationTypesResolver();
+  Type* globalGeneratorType = getGlobalTypeCached(resolver.generatorTypeName, 3, false);
+  Type* resolvedYield = resolveIterationType(resolver, yieldType, nullptr /*errorNode*/);
+  yieldType = resolvedYield != nullptr ? resolvedYield : unknownType_;
+  Type* resolvedReturn = resolveIterationType(resolver, returnType, nullptr /*errorNode*/);
+  returnType = resolvedReturn != nullptr ? resolvedReturn : unknownType_;
+  Type* args[] = {yieldType, returnType, nextType};
+  if (globalGeneratorType == emptyGenericType_) {
+    // Fall back to the global IterableIterator type.
+    Type* globalIterableIteratorType = getGlobalTypeCached(resolver.iterableIteratorTypeName, 3, false);
+    if (globalIterableIteratorType != emptyGenericType_) {
+      return createTypeFromGenericGlobalType(globalIterableIteratorType, args);
+    }
+    // The global Generator type doesn't exist, so report an error
+    getGlobalTypeCached(resolver.iterableIteratorTypeName, 3, true);
+    return emptyObjectType_;
+  }
+  return createTypeFromGenericGlobalType(globalGeneratorType, args);
 }
 
 bool Checker::isLiteralOfContextualType(Type* candidateType, Type* contextualType) {

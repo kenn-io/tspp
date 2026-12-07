@@ -642,7 +642,7 @@ Type* Checker::getQuickTypeOfExpression(ast::Node* node) {
   if (ast::isAwaitExpression(expr)) {
     Type* t = getQuickTypeOfExpression(expr->expression());
     if (t != nullptr) {
-      recordNotPorted("getAwaitedType");
+      return getAwaitedType(t);
     }
     return nullptr;
   }
@@ -1098,14 +1098,11 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::DeleteExpression:
       return checkDeleteExpression(node);
     case ast::Kind::AwaitExpression:
-      recordNotPorted("checkAwaitExpression");
-      return anyType_;
+      return checkAwaitExpression(node);
     case ast::Kind::SpreadElement:
-      recordNotPorted("checkSpreadExpression");
-      return anyType_;
+      return checkSpreadExpression(node, checkMode);
     case ast::Kind::YieldExpression:
-      recordNotPorted("checkYieldExpression");
-      return anyType_;
+      return checkYieldExpression(node);
     case ast::Kind::SyntheticExpression:
       return checkSyntheticExpression(node);
     case ast::Kind::JsxExpression:
@@ -1965,6 +1962,8 @@ bool Checker::isUntypedFunctionCall(Type* funcType, Type* apparentType, size_t n
 
 ast::DiagnosticPtr Checker::invocationErrorDetails(ast::Node* errorTarget, Type* apparentType, SignatureKind kind) {
   bool isCall = kind == SignatureKind::Call;
+  Type* awaitedType = getAwaitedType(apparentType);
+  bool maybeMissingAwait = awaitedType != nullptr && !getSignaturesOfType(awaitedType, kind).empty();
   ast::Node* target = errorTarget;
   if (ast::isPropertyAccessExpression(errorTarget) && errorTarget->parent != nullptr &&
       ast::isCallExpression(errorTarget->parent)) {
@@ -2031,6 +2030,9 @@ ast::DiagnosticPtr Checker::invocationErrorDetails(ast::Node* errorTarget, Type*
   ast::DiagnosticPtr diagnostic = newDiagnosticForNode(target, *headMessage);
   if (child != nullptr) {
     diagnostic->addMessageChain(std::move(child));
+  }
+  if (maybeMissingAwait) {
+    diagnostic->addRelatedInfo(newDiagnosticForNode(errorTarget, diagnostics::Did_you_forget_to_use_await));
   }
   return diagnostic;
 }
@@ -2789,11 +2791,26 @@ bool Checker::isSignatureApplicable(ast::Node* node, std::span<ast::Node* const>
       if (!checkTypeRelatedToAndOptionallyElaborate(checkArgType, paramType, relation,
                                                     reportErrors ? effectiveCheckArgumentNode : nullptr,
                                                     effectiveCheckArgumentNode, headMessage, diagnosticOutput)) {
+        maybeAddMissingAwaitInfo(arg, checkArgType, paramType, relation, reportErrors, diagnosticOutput);
         return false;
       }
     }
   }
   return true;
+}
+
+void Checker::maybeAddMissingAwaitInfo(ast::Node* errorNode, Type* source, Type* target, Relation* relation,
+                                       bool reportErrors, std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  if (errorNode != nullptr && reportErrors && diagnosticOutput != nullptr && !diagnosticOutput->empty()) {
+    // Bail if target is Promise-like---something else is wrong
+    if (getAwaitedTypeOfPromise(target) != nullptr) {
+      return;
+    }
+    Type* awaitedTypeOfSource = getAwaitedTypeOfPromise(source);
+    if (awaitedTypeOfSource != nullptr && isTypeRelatedTo(awaitedTypeOfSource, target, relation)) {
+      (*diagnosticOutput)[0]->addRelatedInfo(newDiagnosticForNode(errorNode, diagnostics::Did_you_forget_to_use_await));
+    }
+  }
 }
 
 ast::Node* Checker::getThisArgumentOfCall(ast::Node* node) {
@@ -3236,6 +3253,15 @@ bool Checker::isPromiseResolveArityError(ast::Node* node) {
   return constructorSymbol == globalPromiseSymbol;
 }
 
+ast::Symbol* Checker::getGlobalPromiseConstructorSymbol() {
+  if (!globalPromiseConstructorSymbolCheckedResolved_) {
+    globalPromiseConstructorSymbolChecked_ =
+        getGlobalSymbol("Promise", ast::SymbolFlags::Value, &diagnostics::Cannot_find_global_value_0);
+    globalPromiseConstructorSymbolCheckedResolved_ = true;
+  }
+  return globalPromiseConstructorSymbolChecked_;
+}
+
 ast::Symbol* Checker::getGlobalPromiseConstructorSymbolOrNil() {
   if (!globalPromiseConstructorSymbolResolved_) {
     globalPromiseConstructorSymbol_ = getGlobalSymbol("Promise", ast::SymbolFlags::Value, nullptr);
@@ -3636,7 +3662,9 @@ bool Checker::isContextSensitive(ast::Node* node) {
           }
         }
       }
-      return false;
+      // Go hasContextSensitiveYieldExpression
+      return core::hasFlag(ast::getFunctionFlags(node), ast::FunctionFlags::Generator) && node->body() != nullptr &&
+             forEachYieldExpression(node->body(), [this](ast::Node* expr) { return isContextSensitive(expr); });
     }
     case ast::Kind::ObjectLiteralExpression:
       return std::ranges::any_of(node->properties(), [this](ast::Node* p) { return isContextSensitive(p); });
@@ -3656,6 +3684,10 @@ bool Checker::isContextSensitive(ast::Node* node) {
       return isContextSensitive(node->initializer());
     case ast::Kind::ParenthesizedExpression:
       return isContextSensitive(node->expression());
+    case ast::Kind::YieldExpression: {
+      ast::Node* expression = node->expression();
+      return expression != nullptr && isContextSensitive(expression);
+    }
     default:
       return false;
   }
@@ -4518,13 +4550,12 @@ void Checker::reportNonexistentProperty(ast::Node* propNode, Type* containingTyp
         diagnostics::Property_0_does_not_exist_on_type_1_Did_you_mean_to_access_the_static_member_2_instead,
         {propName, typeName, typeName + "." + propName});
   } else {
-    Type* promisedType = nullptr;
-    if (!isTypeAny(containingType) && getPropertyOfType(containingType, "then") != nullptr) {
-      // Go GetPromisedTypeOfPromise; a type without `then` has no promised type.
-      recordNotPorted("getPromisedTypeOfPromise");
-    }
-    if (promisedType != nullptr) {
-      // Go chains "Property does not exist" with a "Did you forget to use 'await'?" related information here.
+    Type* promisedType = getPromisedTypeOfPromise(containingType);
+    if (promisedType != nullptr && getPropertyOfType(promisedType, propNode->text()) != nullptr) {
+      diagnostic =
+          newDiagnosticChainForNode(diagnostic, propNode, diagnostics::Property_0_does_not_exist_on_type_1,
+                                    {scanner::declarationNameToString(propNode), typeToString(containingType)});
+      diagnostic->addRelatedInfo(newDiagnosticForNode(propNode, diagnostics::Did_you_forget_to_use_await));
     } else {
       std::string missingProperty = scanner::declarationNameToString(propNode);
       std::string container = typeToString(containingType);
@@ -5458,6 +5489,20 @@ Type* Checker::checkVoidExpression(ast::Node* node) {
   return undefinedWideningType_;
 }
 
+Type* Checker::checkAwaitExpression(ast::Node* node) {
+  checkGrammarAwaitOrAwaitUsing(node);
+  Type* operandType = checkExpression(node->expression());
+  Type* awaitedType = checkAwaitedType(
+      operandType, true /*withAlias*/, node,
+      &diagnostics::Type_of_await_operand_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member);
+  if (awaitedType == operandType && !isErrorType(awaitedType) &&
+      !core::hasFlag(operandType->flags, TypeFlags::AnyOrUnknown)) {
+    addErrorOrSuggestion(false,
+                         newDiagnosticForNode(node, diagnostics::X_await_has_no_effect_on_the_type_of_this_expression));
+  }
+  return awaitedType;
+}
+
 Type* Checker::checkPrefixUnaryExpression(ast::Node* node) {
   ast::PrefixUnaryExpression* expr = node->asPrefixUnaryExpression();
   Type* operandType = checkExpression(expr->operand);
@@ -5915,6 +5960,104 @@ bool Checker::isValidConstAssertionArgument(ast::Node* node) {
     default:
       return false;
   }
+}
+
+Type* Checker::checkSpreadExpression(ast::Node* node, CheckMode checkMode) {
+  Type* arrayOrIterableType = checkExpressionEx(node->expression(), checkMode);
+  return checkIteratedTypeOrElementType(IterationUse::Spread, arrayOrIterableType, undefinedType_, node->expression());
+}
+
+Type* Checker::checkYieldExpression(ast::Node* node) {
+  checkGrammarYieldExpression(node);
+  // Always check the operand so its identifiers are resolved even when the yield is
+  // outside a generator, keeping diagnostics stable regardless of traversal order.
+  Type* yieldExpressionType =
+      node->expression() != nullptr ? checkExpression(node->expression()) : undefinedWideningType_;
+  ast::Node* fn = ast::getContainingFunction(node);
+  if (fn == nullptr) {
+    return anyType_;
+  }
+  ast::FunctionFlags functionFlags = ast::getFunctionFlags(fn);
+  if (!core::hasFlag(functionFlags, ast::FunctionFlags::Generator)) {
+    // If the user's code is syntactically correct, the func should always have a star. After all, we are in a yield
+    // context.
+    return anyType_;
+  }
+  bool isAsync = core::hasFlag(functionFlags, ast::FunctionFlags::Async);
+  if (node->asYieldExpression()->asteriskToken != nullptr) {
+    // Async generator functions prior to ES2018 require the __await, __asyncDelegator,
+    // and __asyncValues helpers; checkExternalEmitHelpers only reports when importHelpers is set.
+    if (isAsync && languageVersion_ < languageFeatureMinimumTarget.asyncGenerators &&
+        core::isTrue(compilerOptions_.importHelpers)) {
+      recordNotPorted("checkExternalEmitHelpers");
+    }
+  }
+  // There is no point in doing an assignability check if the function
+  // has no explicit return type because the return type is directly computed
+  // from the yield expressions.
+  Type* returnType = getReturnTypeFromAnnotation(fn);
+  if (returnType != nullptr && core::hasFlag(returnType->flags, TypeFlags::Union)) {
+    returnType = filterType(returnType, [&](Type* t) {
+      return checkGeneratorInstantiationAssignabilityToReturnType(t, functionFlags, nullptr /*errorNode*/);
+    });
+  }
+  IterationTypes iterationTypes;
+  if (returnType != nullptr) {
+    iterationTypes = getIterationTypesOfGeneratorFunctionReturnType(returnType, isAsync);
+  }
+  Type* signatureYieldType = iterationTypes.yieldType != nullptr ? iterationTypes.yieldType : anyType_;
+  Type* signatureNextType = iterationTypes.nextType != nullptr ? iterationTypes.nextType : anyType_;
+  Type* yieldedType = getYieldedTypeOfYieldExpression(node, yieldExpressionType, signatureNextType, isAsync);
+  if (returnType != nullptr && yieldedType != nullptr) {
+    checkTypeAssignableToAndOptionallyElaborate(yieldedType, signatureYieldType,
+                                                node->expression() != nullptr ? node->expression() : node,
+                                                node->expression(), nullptr, nullptr);
+  }
+  if (node->asYieldExpression()->asteriskToken != nullptr) {
+    IterationUse use = isAsync ? IterationUse::AsyncYieldStar : IterationUse::YieldStar;
+    Type* t = getIterationTypeOfIterable(use, IterationTypeKind::Return, yieldExpressionType, node->expression());
+    return t != nullptr ? t : anyType_;
+  }
+  if (returnType != nullptr) {
+    Type* t = getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind::Next, returnType, isAsync);
+    return t != nullptr ? t : anyType_;
+  }
+  Type* t = getContextualIterationType(IterationTypeKind::Next, fn);
+  if (t == nullptr) {
+    t = anyType_;
+    if (noImplicitAny_ && !expressionResultIsUnused(node)) {
+      Type* contextualType = getContextualType(node, ContextFlags::None);
+      if (contextualType == nullptr || isTypeAny(contextualType)) {
+        error(
+            node,
+            diagnostics::
+                X_yield_expression_implicitly_results_in_an_any_type_because_its_containing_generator_lacks_a_return_type_annotation);
+      }
+    }
+  }
+  return t;
+}
+
+Type* Checker::getYieldedTypeOfYieldExpression(ast::Node* node, Type* expressionType, Type* sentType, bool isAsync) {
+  ast::Node* errorNode = node->expression() != nullptr ? node->expression() : node;
+  bool isYieldStar = node->asYieldExpression()->asteriskToken != nullptr;
+  // A `yield*` expression effectively yields everything that its operand yields
+  Type* yieldedType = expressionType;
+  if (isYieldStar) {
+    yieldedType = checkIteratedTypeOrElementType(isAsync ? IterationUse::AsyncYieldStar : IterationUse::YieldStar,
+                                                 expressionType, sentType, errorNode);
+  }
+  if (!isAsync) {
+    return yieldedType;
+  }
+  return getAwaitedTypeEx(
+      yieldedType, errorNode,
+      isYieldStar
+          ? &diagnostics::
+                Type_of_iterated_elements_of_a_yield_Asterisk_operand_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member
+          : &diagnostics::
+                Type_of_yield_operand_in_an_async_generator_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member,
+      {});
 }
 
 Type* Checker::checkSyntheticExpression(ast::Node* node) {
@@ -6495,20 +6638,17 @@ Type* Checker::checkBinaryLikeExpression(ast::Node* left, ast::Node* operatorTok
 
 void Checker::reportOperatorError(Type* leftType, ast::Kind op, Type* rightType, ast::Node* errorNode,
                                   const std::function<bool(Type*, Type*)>& isRelated) {
-  // getAwaitedTypeNoAlias maps over union constituents; an instantiable or thenable constituent needs the unported
-  // promise machinery.
-  auto mayHaveDifferentAwaitedType = [this](Type* t) {
-    return someType(t, [this](Type* u) {
-      return core::hasFlag(u->flags, TypeFlags::Instantiable) ||
-             (core::hasFlag(u->flags, TypeFlags::Object) && getPropertyOfType(u, "then") != nullptr);
-    });
-  };
-  if (isRelated && (mayHaveDifferentAwaitedType(leftType) || mayHaveDifferentAwaitedType(rightType))) {
-    recordNotPorted("getAwaitedTypeNoAlias");
+  bool wouldWorkWithAwait = false;
+  if (isRelated) {
+    Type* awaitedLeftType = getAwaitedTypeNoAlias(leftType);
+    Type* awaitedRightType = getAwaitedTypeNoAlias(rightType);
+    wouldWorkWithAwait = !(awaitedLeftType == leftType && awaitedRightType == rightType) &&
+                         awaitedLeftType != nullptr && awaitedRightType != nullptr &&
+                         isRelated(awaitedLeftType, awaitedRightType);
   }
   Type* effectiveLeft = leftType;
   Type* effectiveRight = rightType;
-  if (isRelated) {
+  if (!wouldWorkWithAwait && isRelated) {
     auto [el, er] = getBaseTypesIfUnrelated(leftType, rightType, isRelated);
     effectiveLeft = el;
     effectiveRight = er;
@@ -6519,13 +6659,15 @@ void Checker::reportOperatorError(Type* leftType, ast::Kind op, Type* rightType,
     case ast::Kind::EqualsEqualsToken:
     case ast::Kind::ExclamationEqualsEqualsToken:
     case ast::Kind::ExclamationEqualsToken:
-      error(errorNode,
-            diagnostics::This_comparison_appears_to_be_unintentional_because_the_types_0_and_1_have_no_overlap,
-            {std::move(leftStr), std::move(rightStr)});
+      errorAndMaybeSuggestAwait(
+          errorNode, wouldWorkWithAwait,
+          diagnostics::This_comparison_appears_to_be_unintentional_because_the_types_0_and_1_have_no_overlap,
+          {std::move(leftStr), std::move(rightStr)});
       break;
     default:
-      error(errorNode, diagnostics::Operator_0_cannot_be_applied_to_types_1_and_2,
-            {std::string(scanner::tokenToString(op)), std::move(leftStr), std::move(rightStr)});
+      errorAndMaybeSuggestAwait(errorNode, wouldWorkWithAwait,
+                                diagnostics::Operator_0_cannot_be_applied_to_types_1_and_2,
+                                {std::string(scanner::tokenToString(op)), std::move(leftStr), std::move(rightStr)});
       break;
   }
 }
@@ -6857,11 +6999,9 @@ ast::Kind Checker::getSuggestedBooleanOperator(ast::Kind op) {
 bool Checker::checkArithmeticOperandType(ast::Node* operand, Type* t, const diagnostics::Message& diagnostic,
                                          bool isAwaitValid) {
   if (!isTypeAssignableTo(t, numberOrBigIntType_)) {
-    if (isAwaitValid && (core::hasFlag(t->flags, TypeFlags::Instantiable) ||
-                         (core::hasFlag(t->flags, TypeFlags::Object) && getPropertyOfType(t, "then") != nullptr))) {
-      recordNotPorted("getAwaitedTypeOfPromise");
-    }
-    error(operand, diagnostic);
+    Type* awaitedType = isAwaitValid ? getAwaitedTypeOfPromise(t) : nullptr;
+    errorAndMaybeSuggestAwait(operand, awaitedType != nullptr && isTypeAssignableTo(awaitedType, numberOrBigIntType_),
+                              diagnostic, {});
     return false;
   }
   return true;
@@ -7057,6 +7197,299 @@ const diagnostics::Message* Checker::getCannotFindNameDiagnosticForName(ast::Nod
         No_value_exists_in_scope_for_the_shorthand_property_0_Either_declare_one_or_provide_an_initializer;
   }
   return &diagnostics::Cannot_find_name_0;
+}
+
+// Gets the "promised type" of a promise: the type of the "value" parameter of the "onfulfilled" callback.
+Type* Checker::getPromisedTypeOfPromise(Type* t) { return getPromisedTypeOfPromiseEx(t, nullptr, nullptr); }
+
+Type* Checker::getPromisedTypeOfPromiseEx(Type* t, ast::Node* errorNode, Type** thisTypeForErrorOut) {
+  //  { // type
+  //      then( // thenFunction
+  //          onfulfilled: ( // onfulfilledParameterType
+  //              value: T // valueParameterType
+  //          ) => any
+  //      ): any;
+  //  }
+  if (isTypeAny(t)) {
+    return nullptr;
+  }
+  CachedTypeKey key{CachedTypeKind::PromisedTypeOfPromise, t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  if (isReferenceToType(t, getGlobalTypeCached("Promise", 1, false))) {
+    Type* result = getTypeArguments(t)[0];
+    cachedTypes_[key] = result;
+    return result;
+  }
+  // primitives with a `{ then() }` won't be unwrapped/adopted.
+  if (allTypesAssignableToKind(getBaseConstraintOrType(t), TypeFlags::Primitive | TypeFlags::Never)) {
+    return nullptr;
+  }
+  Type* thenFunction = getTypeOfPropertyOfType(t, "then");
+  if (thenFunction != nullptr && isTypeAny(thenFunction)) {
+    return nullptr;
+  }
+  std::span<Signature* const> thenSignatures;
+  if (thenFunction != nullptr) {
+    thenSignatures = getSignaturesOfType(thenFunction, SignatureKind::Call);
+  }
+  if (thenSignatures.empty()) {
+    if (errorNode != nullptr) {
+      error(errorNode, diagnostics::A_promise_must_have_a_then_method);
+    }
+    return nullptr;
+  }
+  Type* thisTypeForError = nullptr;
+  std::vector<Signature*> candidates;
+  for (Signature* thenSignature : thenSignatures) {
+    Type* thisType = getThisTypeOfSignature(thenSignature);
+    if (thisType != nullptr && thisType != voidType_ && !isTypeRelatedTo(t, thisType, &subtypeRelation_)) {
+      thisTypeForError = thisType;
+    } else {
+      candidates.push_back(thenSignature);
+    }
+  }
+  if (candidates.empty()) {
+    TSPP_ASSERT(thisTypeForError != nullptr, "expected a this type for the error");
+    if (thisTypeForErrorOut != nullptr) {
+      *thisTypeForErrorOut = thisTypeForError;
+    }
+    if (errorNode != nullptr) {
+      error(errorNode, diagnostics::The_this_context_of_type_0_is_not_assignable_to_method_s_this_of_type_1,
+            {typeToString(t), typeToString(thisTypeForError)});
+    }
+    return nullptr;
+  }
+  std::vector<Type*> firstParameterTypes;
+  for (Signature* candidate : candidates) {
+    firstParameterTypes.push_back(getTypeOfFirstParameterOfSignature(candidate));
+  }
+  Type* onfulfilledParameterType = getTypeWithFacts(getUnionType(firstParameterTypes), TypeFacts::NEUndefinedOrNull);
+  if (isTypeAny(onfulfilledParameterType)) {
+    return nullptr;
+  }
+  std::span<Signature* const> onfulfilledParameterSignatures =
+      getSignaturesOfType(onfulfilledParameterType, SignatureKind::Call);
+  if (onfulfilledParameterSignatures.empty()) {
+    if (errorNode != nullptr) {
+      error(errorNode, diagnostics::The_first_parameter_of_the_then_method_of_a_promise_must_be_a_callback);
+    }
+    return nullptr;
+  }
+  std::vector<Type*> valueTypes;
+  for (Signature* s : onfulfilledParameterSignatures) {
+    valueTypes.push_back(getTypeOfFirstParameterOfSignature(s));
+  }
+  Type* result = getUnionTypeEx(valueTypes, UnionReduction::Subtype, nullptr, nullptr);
+  cachedTypes_[key] = result;
+  return result;
+}
+
+Type* Checker::getTypeOfFirstParameterOfSignature(Signature* signature) {
+  return getTypeOfFirstParameterOfSignatureWithFallback(signature, neverType_);
+}
+
+Type* Checker::getTypeOfFirstParameterOfSignatureWithFallback(Signature* signature, Type* fallbackType) {
+  if (!signature->parameters.empty()) {
+    return getTypeAtPosition(signature, 0);
+  }
+  return fallbackType;
+}
+
+// Gets the "awaited type" of a type, or the error type when it has none. The "awaited type" of an expression is
+// its "promised type" if the expression is a Promise-like type; otherwise, it is the type of the expression. This
+// is used to reflect the runtime behavior of the `await` keyword.
+Type* Checker::checkAwaitedType(Type* t, bool withAlias, ast::Node* errorNode,
+                                const diagnostics::Message* diagnosticMessage) {
+  Type* awaitedType = withAlias ? getAwaitedTypeEx(t, errorNode, diagnosticMessage, {})
+                                : getAwaitedTypeNoAliasEx(t, errorNode, diagnosticMessage, {});
+  return awaitedType != nullptr ? awaitedType : errorType_;
+}
+
+// Gets the "awaited type" of a type. If the "promised type" is itself a Promise-like, the "promised type" is
+// recursively unwrapped until a non-promise type is found.
+Type* Checker::getAwaitedType(Type* t) { return getAwaitedTypeEx(t, nullptr, nullptr, {}); }
+
+Type* Checker::getAwaitedTypeEx(Type* t, ast::Node* errorNode, const diagnostics::Message* diagnosticMessage,
+                                const std::vector<std::string>& args) {
+  Type* awaitedType = getAwaitedTypeNoAliasEx(t, errorNode, diagnosticMessage, args);
+  if (awaitedType != nullptr) {
+    return createAwaitedTypeIfNeeded(awaitedType);
+  }
+  return nullptr;
+}
+
+// Gets the "awaited type" of a type without introducing an `Awaited<T>` wrapper.
+Type* Checker::getAwaitedTypeNoAlias(Type* t) { return getAwaitedTypeNoAliasEx(t, nullptr, nullptr, {}); }
+
+Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diagnostics::Message* diagnosticMessage,
+                                       const std::vector<std::string>& args) {
+  if (isTypeAny(t)) {
+    return t;
+  }
+  // If this is already an `Awaited<T>`, just return it. This avoids `Awaited<Awaited<T>>` in higher-order
+  if (isAwaitedTypeInstantiation(t)) {
+    return t;
+  }
+  // If we've already cached an awaited type, return a possible `Awaited<T>` for it.
+  CachedTypeKey key{CachedTypeKind::AwaitedType, t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  // For a union, get a union of the awaited types of each constituent.
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    if (std::ranges::find(awaitedTypeStack_, t) != awaitedTypeStack_.end()) {
+      if (errorNode != nullptr) {
+        error(
+            errorNode,
+            diagnostics::Type_is_referenced_directly_or_indirectly_in_the_fulfillment_callback_of_its_own_then_method);
+      }
+      return nullptr;
+    }
+    awaitedTypeStack_.push_back(t);
+    Type* mapped = mapType(t, [&](Type* m) { return getAwaitedTypeNoAliasEx(m, errorNode, diagnosticMessage, args); });
+    awaitedTypeStack_.pop_back();
+    cachedTypes_[key] = mapped;
+    return mapped;
+  }
+  // If `type` is generic and should be wrapped in `Awaited<T>`, return it.
+  if (isAwaitedTypeNeeded(t)) {
+    cachedTypes_[key] = t;
+    return t;
+  }
+  Type* thisTypeForError = nullptr;
+  Type* promisedType = getPromisedTypeOfPromiseEx(t, nullptr /*errorNode*/, &thisTypeForError);
+  if (promisedType != nullptr) {
+    if (t == promisedType || std::ranges::find(awaitedTypeStack_, promisedType) != awaitedTypeStack_.end()) {
+      // Verify that we don't have a bad actor in the form of a promise whose promised type is the same as the
+      // promise type, or a mutually recursive promise. If so, we return undefined as we cannot guess the shape.
+      // If this were the actual case in the JavaScript, this Promise would never resolve.
+      if (errorNode != nullptr) {
+        error(
+            errorNode,
+            diagnostics::Type_is_referenced_directly_or_indirectly_in_the_fulfillment_callback_of_its_own_then_method);
+      }
+      return nullptr;
+    }
+    // Keep track of the type we're about to unwrap to avoid bad recursive promise types.
+    awaitedTypeStack_.push_back(t);
+    Type* awaitedType = getAwaitedTypeNoAliasEx(promisedType, errorNode, diagnosticMessage, args);
+    awaitedTypeStack_.pop_back();
+    if (awaitedType == nullptr) {
+      return nullptr;
+    }
+    cachedTypes_[key] = awaitedType;
+    return awaitedType;
+  }
+  // The type was not a promise, so it could not be unwrapped any further. As long as the type does not have a
+  // callable "then" property, it is safe to return the type; otherwise, an error is reported and we return
+  // undefined. The "thenable" does not match the minimal definition for a promise; when a Promise/A+-compatible
+  // or ES6 promise tries to adopt this value, the promise will never settle.
+  if (isThenableType(t)) {
+    if (errorNode != nullptr) {
+      TSPP_ASSERT(diagnosticMessage != nullptr, "expected a diagnostic for a thenable type");
+      ast::DiagnosticPtr diagnostic;
+      if (thisTypeForError != nullptr) {
+        diagnostic = newDiagnosticForNode(
+            errorNode, diagnostics::The_this_context_of_type_0_is_not_assignable_to_method_s_this_of_type_1,
+            {typeToString(t), typeToString(thisTypeForError)});
+      }
+      addDiagnostic(diagnostic != nullptr ? ast::newDiagnosticChain(diagnostic, *diagnosticMessage, args)
+                                          : newDiagnosticForNode(errorNode, *diagnosticMessage, args));
+    }
+    return nullptr;
+  }
+  cachedTypes_[key] = t;
+  return t;
+}
+
+bool Checker::isAwaitedTypeInstantiation(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
+    ast::Symbol* awaitedSymbol = getGlobalTypeAliasSymbolCached("Awaited", 1, false);
+    return awaitedSymbol != nullptr && t->alias != nullptr && t->alias->symbol == awaitedSymbol &&
+           t->alias->typeArguments.size() == 1;
+  }
+  return false;
+}
+
+bool Checker::isAwaitedTypeNeeded(Type* t) {
+  // If this is already an `Awaited<T>`, we shouldn't wrap it. This helps to avoid `Awaited<Awaited<T>>` in
+  // higher-order.
+  if (isTypeAny(t) || isAwaitedTypeInstantiation(t)) {
+    return false;
+  }
+  // We only need `Awaited<T>` if `T` contains possibly non-primitive types.
+  if (isGenericObjectType(t)) {
+    Type* baseConstraint = getBaseConstraintOfType(t);
+    // We only need `Awaited<T>` if `T` is a type variable that has no base constraint, or the base constraint of
+    // `T` is `any`, `unknown`, `{}`, `object`, or is promise-like.
+    if (baseConstraint != nullptr) {
+      return core::hasFlag(baseConstraint->flags, TypeFlags::AnyOrUnknown) || isEmptyObjectType(baseConstraint) ||
+             someType(baseConstraint, [this](Type* m) { return isThenableType(m); });
+    }
+    return maybeTypeOfKind(t, TypeFlags::TypeVariable);
+  }
+  return false;
+}
+
+Type* Checker::createAwaitedTypeIfNeeded(Type* t) {
+  // We wrap type `T` in `Awaited<T>` based on the following conditions:
+  // - `T` is not already an `Awaited<U>`, and
+  // - `T` is generic, and
+  // - One of the following applies:
+  //   - `T` has no base constraint, or
+  //   - The base constraint of `T` is `any`, `unknown`, `object`, or `{}`, or
+  //   - The base constraint of `T` is an object type with a callable `then` method.
+  if (isAwaitedTypeNeeded(t)) {
+    if (Type* awaitedType = tryCreateAwaitedType(t); awaitedType != nullptr) {
+      return awaitedType;
+    }
+  }
+  return t;
+}
+
+Type* Checker::tryCreateAwaitedType(Type* t) {
+  // Nothing to do if `Awaited<T>` doesn't exist
+  if (ast::Symbol* awaitedSymbol = getGlobalTypeAliasSymbolCached("Awaited", 1, true); awaitedSymbol != nullptr) {
+    // Unwrap unions that may contain `Awaited<T>`, otherwise its possible to manufacture an `Awaited<Awaited<T> |
+    // U>` where an `Awaited<T | U>` would suffice.
+    Type* args[] = {unwrapAwaitedType(t)};
+    return getTypeAliasInstantiation(awaitedSymbol, args, nullptr);
+  }
+  return nullptr;
+}
+
+// For a generic `Awaited<T>`, gets `T`.
+Type* Checker::unwrapAwaitedType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    return mapType(t, [this](Type* m) { return unwrapAwaitedType(m); });
+  }
+  if (isAwaitedTypeInstantiation(t)) {
+    return t->alias->typeArguments[0];
+  }
+  return t;
+}
+
+bool Checker::isThenableType(Type* t) {
+  if (allTypesAssignableToKind(getBaseConstraintOrType(t), TypeFlags::Primitive | TypeFlags::Never)) {
+    // primitive types cannot be considered "thenable" since they are not objects.
+    return false;
+  }
+  Type* thenFunction = getTypeOfPropertyOfType(t, "then");
+  return thenFunction != nullptr &&
+         !getSignaturesOfType(getTypeWithFacts(thenFunction, TypeFacts::NEUndefinedOrNull), SignatureKind::Call)
+              .empty();
+}
+
+Type* Checker::getAwaitedTypeOfPromise(Type* t) { return getAwaitedTypeOfPromiseEx(t, nullptr, nullptr, {}); }
+
+Type* Checker::getAwaitedTypeOfPromiseEx(Type* t, ast::Node* errorNode, const diagnostics::Message* diagnosticMessage,
+                                         const std::vector<std::string>& args) {
+  if (Type* promisedType = getPromisedTypeOfPromiseEx(t, errorNode, nullptr); promisedType != nullptr) {
+    return getAwaitedTypeEx(promisedType, errorNode, diagnosticMessage, args);
+  }
+  return nullptr;
 }
 
 Type* Checker::getNarrowableTypeForReference(Type* t, ast::Node* reference, CheckMode checkMode) {

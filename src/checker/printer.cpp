@@ -1003,6 +1003,11 @@ struct TypePrinter {
     bool propertyIsReverseMapped = core::hasFlag(prop->checkFlags(), ast::CheckFlags::ReverseMapped);
     bool usePlaceholder = shouldUsePlaceholderForProperty(prop);
     Type* propType = usePlaceholder ? c->anyType_ : c->getNonMissingTypeOfSymbol(prop);
+    if (!usePlaceholder && c->isErrorType(propType) && prop->declarations().size() > 1) {
+      // Go serializeTypeForDeclaration treats an error type as equivalent to the pseudo type of the property's first
+      // declaration and prints that instead; tspp has no pseudochecker.
+      c->recordNotPorted("typeToString:pseudoTypeOfDeclaration");
+    }
     bool isOptional = core::hasFlag(prop->flags(), ast::SymbolFlags::Optional);
     bool isMethod = core::hasFlag(prop->flags(), ast::SymbolFlags::Method);
     std::string propName = formatPropertyName(prop, isMethod);

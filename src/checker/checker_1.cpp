@@ -1927,9 +1927,16 @@ void Checker::checkSignatureDeclaration(ast::Node* node) {
       break;
   }
   ast::FunctionFlags functionFlags = ast::getFunctionFlags(node);
-  if (core::hasFlag(functionFlags, ast::FunctionFlags::Async | ast::FunctionFlags::Generator) &&
-      !core::hasFlag(functionFlags, ast::FunctionFlags::Invalid)) {
-    recordNotPorted("checkSignatureDeclaration:asyncOrGenerator");
+  if (!core::hasFlag(functionFlags, ast::FunctionFlags::Invalid) && core::isTrue(compilerOptions_.importHelpers)) {
+    // Async generators prior to ES2018 require the __await and __asyncGenerator helpers, and async functions prior
+    // to ES2017 the __awaiter helper; checkExternalEmitHelpers only reports when importHelpers is set.
+    ast::FunctionFlags asyncGenerator = functionFlags & ast::FunctionFlags::AsyncGenerator;
+    if ((asyncGenerator == ast::FunctionFlags::AsyncGenerator &&
+         languageVersion_ < languageFeatureMinimumTarget.asyncGenerators) ||
+        (asyncGenerator == ast::FunctionFlags::Async &&
+         languageVersion_ < languageFeatureMinimumTarget.asyncFunctions)) {
+      recordNotPorted("checkExternalEmitHelpers");
+    }
   }
   checkTypeParameters(node->typeParameters());
   checkSourceElements(node->parameters());
@@ -1953,6 +1960,42 @@ void Checker::checkSignatureDeclaration(ast::Node* node) {
         break;
     }
   }
+  if (returnTypeNode != nullptr) {
+    if ((functionFlags & (ast::FunctionFlags::Invalid | ast::FunctionFlags::Generator)) ==
+        ast::FunctionFlags::Generator) {
+      Type* returnType = getTypeFromTypeNode(returnTypeNode);
+      if (returnType == voidType_) {
+        error(returnTypeNode, diagnostics::A_generator_cannot_have_a_void_type_annotation);
+      } else {
+        checkGeneratorInstantiationAssignabilityToReturnType(returnType, functionFlags, returnTypeNode);
+      }
+    } else if ((functionFlags & ast::FunctionFlags::AsyncGenerator) == ast::FunctionFlags::Async) {
+      checkAsyncFunctionReturnType(node, returnTypeNode);
+    }
+  }
+}
+
+void Checker::checkAsyncFunctionReturnType(ast::Node* node, ast::Node* returnTypeNode) {
+  Type* returnType = getTypeFromTypeNode(returnTypeNode);
+  if (isErrorType(returnType)) {
+    return;
+  }
+  Type* globalPromiseType = getGlobalTypeCached("Promise", 1, true);
+  if (globalPromiseType != emptyGenericType_ && !isReferenceToType(returnType, globalPromiseType)) {
+    // The promise type was not a valid type reference to the global promise type, so we
+    // report an error and return the unknown type.
+    Type* awaited = getAwaitedTypeNoAlias(returnType);
+    error(
+        returnTypeNode,
+        diagnostics::
+            The_return_type_of_an_async_function_or_method_must_be_the_global_Promise_T_type_Did_you_mean_to_write_Promise_0,
+        {typeToString(awaited != nullptr ? awaited : voidType_)});
+    return;
+  }
+  checkAwaitedType(
+      returnType, false /*withAlias*/, node,
+      &diagnostics::
+          The_return_type_of_an_async_function_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member);
 }
 
 void Checker::checkMethodDeclaration(ast::Node* node) {
@@ -2915,8 +2958,14 @@ void Checker::checkTestingKnownTruthyCallableOrAwaitableOrEnumMemberType(ast::No
     if (!hasTypeFacts(t, TypeFacts::Truthy) || isPropExprCast) {
       return;
     }
+    // While it technically should be invalid for any known-truthy value
+    // to be tested, we de-scope to functions and Promises unreferenced in
+    // the block as a heuristic to identify the most common bugs. There
+    // are too many false positives for values sourced from type
+    // definitions without strictNullChecks otherwise.
     auto callSignatures = getSignaturesOfType(t, SignatureKind::Call);
-    if (callSignatures.empty()) {
+    bool isPromise = getAwaitedTypeOfPromise(t) != nullptr;
+    if (callSignatures.empty() && !isPromise) {
       return;
     }
     ast::Node* testedNode = nullptr;
@@ -2926,13 +2975,20 @@ void Checker::checkTestingKnownTruthyCallableOrAwaitableOrEnumMemberType(ast::No
       testedNode = location->name();
     }
     ast::Symbol* testedSymbol = getSimpleSymbolAtLocation(testedNode);
-    if (testedSymbol == nullptr) {
+    if (testedSymbol == nullptr && !isPromise) {
       return;
     }
-    bool isUsed = (expr->parent != nullptr && ast::isBinaryExpression(expr->parent) &&
-                   isSymbolUsedInBinaryChain(expr->parent, testedSymbol)) ||
-                  (body != nullptr && isSymbolUsedInBody(expr, body, testedNode, testedSymbol));
+    bool isUsed =
+        (testedSymbol != nullptr && expr->parent != nullptr && ast::isBinaryExpression(expr->parent) &&
+         isSymbolUsedInBinaryChain(expr->parent, testedSymbol)) ||
+        (testedSymbol != nullptr && body != nullptr && isSymbolUsedInBody(expr, body, testedNode, testedSymbol));
     if (!isUsed) {
+      if (isPromise) {
+        errorAndMaybeSuggestAwait(location, true,
+                                  diagnostics::This_condition_will_always_return_true_since_this_0_is_always_defined,
+                                  {getTypeNameForErrorDisplay(t)});
+        return;
+      }
       error(
           location,
           diagnostics::
@@ -3043,8 +3099,20 @@ Type* Checker::getIndexTypeOrString(Type* t) {
 void Checker::checkForOfStatement(ast::Node* node) {
   ast::ForInOrOfStatement* data = node->asForInOrOfStatement();
   checkGrammarForInOrForOfStatement(data);
+  ast::Node* container = getContainingFunctionOrClassStaticBlock(node);
   if (data->awaitModifier != nullptr) {
-    recordNotPorted("checkForOfStatement:await");
+    if (container != nullptr && ast::isClassStaticBlockDeclaration(container)) {
+      grammarErrorOnNode(data->awaitModifier,
+                         diagnostics::X_for_await_loops_cannot_be_used_inside_a_class_static_block);
+    } else {
+      ast::FunctionFlags functionFlags = ast::getFunctionFlags(container);
+      // for..await..of in an async function or async generator function prior to ESNext requires the
+      // __asyncValues helper; checkExternalEmitHelpers only reports when importHelpers is set.
+      if ((functionFlags & (ast::FunctionFlags::Invalid | ast::FunctionFlags::Async)) == ast::FunctionFlags::Async &&
+          languageVersion_ < languageFeatureMinimumTarget.forAwaitOf && core::isTrue(compilerOptions_.importHelpers)) {
+        recordNotPorted("checkExternalEmitHelpers");
+      }
+    }
   }
   // Check the LHS and RHS
   // If the LHS is a declaration, just check it as a variable declaration, which will in turn check the RHS
@@ -3151,7 +3219,10 @@ void Checker::checkReturnExpression(ast::Node* container, Type* unwrappedReturnT
   }
   bool inReturnStatement = node->kind == ast::Kind::ReturnStatement;
   if (core::hasFlag(functionFlags, ast::FunctionFlags::Async)) {
-    recordNotPorted("checkReturnExpression:async");
+    unwrappedExprType = checkAwaitedType(
+        exprType, false /*withAlias*/, node,
+        &diagnostics::
+            The_return_type_of_an_async_function_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member);
   }
   ast::Node* effectiveExpr = expr != nullptr ? getEffectiveCheckNode(expr) : nullptr;
   ast::Node* errorNode = (inReturnStatement && !inConditionalExpression) ? node : effectiveExpr;
@@ -4448,12 +4519,33 @@ const IterationTypesResolver kSyncIterationTypesResolver = {
     &diagnostics::The_type_returned_by_the_0_method_of_an_iterator_must_have_a_value_property,
 };
 
+constexpr std::array<std::string_view, 1> kAsyncBuiltinIteratorTypeNames = {"ReadableStreamAsyncIterator"};
+
+const IterationTypesResolver kAsyncIterationTypesResolver = {
+    true,
+    "asyncIterator",
+    "AsyncIterator",
+    "AsyncIterable",
+    "AsyncIterableIterator",
+    "AsyncIteratorObject",
+    "AsyncGenerator",
+    kAsyncBuiltinIteratorTypeNames,
+    &diagnostics::An_async_iterator_must_have_a_next_method,
+    &diagnostics::The_0_property_of_an_async_iterator_must_be_a_method,
+    &diagnostics::
+        The_type_returned_by_the_0_method_of_an_async_iterator_must_be_a_promise_for_a_type_with_a_value_property,
+};
+
 bool isES2015OrLaterIterable(std::string_view n) {
   return n == "Float32Array" || n == "Float64Array" || n == "Int16Array" || n == "Int32Array" || n == "Int8Array" ||
          n == "NodeList" || n == "Uint16Array" || n == "Uint32Array" || n == "Uint8Array" || n == "Uint8ClampedArray";
 }
 
 }  // namespace
+
+const IterationTypesResolver& Checker::syncIterationTypesResolver() { return kSyncIterationTypesResolver; }
+
+const IterationTypesResolver& Checker::asyncIterationTypesResolver() { return kAsyncIterationTypesResolver; }
 
 Type* Checker::checkIteratedTypeOrElementType(IterationUse use, Type* inputType, Type* sentType, ast::Node* errorNode) {
   if (isTypeAny(inputType)) {
@@ -4555,8 +4647,8 @@ Type* Checker::getIteratedTypeOrElementType(IterationUse use, Type* inputType, T
       // array type or a string type.
       bool allowsStrings = core::hasFlag(use, IterationUse::AllowsStringInputFlag) && !hasStringConstituent;
       auto [defaultDiagnostic, maybeMissingAwait] = getIterationDiagnosticDetails(use, inputType, allowsStrings);
-      errorAndMaybeSuggestAwait(errorNode, maybeMissingAwait && hasAwaitedTypeOfPromise(arrayType), *defaultDiagnostic,
-                                {typeToString(arrayType)});
+      errorAndMaybeSuggestAwait(errorNode, maybeMissingAwait && getAwaitedTypeOfPromise(arrayType) != nullptr,
+                                *defaultDiagnostic, {typeToString(arrayType)});
     }
     if (hasStringConstituent) {
       if (possibleOutOfBounds) {
@@ -4584,6 +4676,40 @@ Type* Checker::getIteratedTypeOrElementType(IterationUse use, Type* inputType, T
     return includeUndefinedInIndexSignature(arrayElementType);
   }
   return arrayElementType;
+}
+
+// Gets the requested "iteration type" from a type that is either `Iterable`-like, `Iterator`-like,
+// `IterableIterator`-like, or `Generator`-like (for a non-async generator); or `AsyncIterable`-like,
+// `AsyncIterator`-like, `AsyncIterableIterator`-like, or `AsyncGenerator`-like (for an async generator).
+Type* Checker::getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind typeKind, Type* returnType,
+                                                             bool isAsyncGenerator) {
+  if (isTypeAny(returnType)) {
+    return nullptr;
+  }
+  IterationTypes iterationTypes = getIterationTypesOfGeneratorFunctionReturnType(returnType, isAsyncGenerator);
+  switch (typeKind) {
+    case IterationTypeKind::Yield:
+      return iterationTypes.yieldType;
+    case IterationTypeKind::Return:
+      return iterationTypes.returnType;
+    case IterationTypeKind::Next:
+      return iterationTypes.nextType;
+  }
+  core::fatal("Unhandled case in getType(IterationTypeKind)");
+}
+
+IterationTypes Checker::getIterationTypesOfGeneratorFunctionReturnType(Type* t, bool isAsyncGenerator) {
+  if (isTypeAny(t)) {
+    return IterationTypes{anyType_, anyType_, anyType_};
+  }
+  IterationUse use = isAsyncGenerator ? IterationUse::AsyncGeneratorReturnType : IterationUse::GeneratorReturnType;
+  const IterationTypesResolver& resolver =
+      isAsyncGenerator ? kAsyncIterationTypesResolver : kSyncIterationTypesResolver;
+  IterationTypes result = getIterationTypesOfIterable(t, use, nullptr /*errorNode*/);
+  if (result.hasTypes()) {
+    return result;
+  }
+  return getIterationTypesOfIterator(t, resolver, nullptr /*errorNode*/, nullptr /*diagnosticOutput*/);
 }
 
 // Gets the requested "iteration type" from an `Iterable`-like or `AsyncIterable`-like type.
@@ -4647,18 +4773,36 @@ IterationTypes Checker::getIterationTypesOfIterableWorker(Type* t, IterationUse 
   }
   std::vector<ast::DiagnosticPtr> diags;
   if (core::hasFlag(use, IterationUse::AllowsAsyncIterablesFlag)) {
-    recordNotPorted("getIterationTypesOfIterable:async");
-    return IterationTypes{};
+    IterationTypes iterationTypes = getIterationTypesOfIterableFast(t, kAsyncIterationTypesResolver);
+    if (iterationTypes.hasTypes()) {
+      if (core::hasFlag(use, IterationUse::ForOfFlag)) {
+        return getAsyncFromSyncIterationTypes(iterationTypes, errorNode);
+      }
+      return iterationTypes;
+    }
+    iterationTypes = getIterationTypesOfIterableSlow(t, kAsyncIterationTypesResolver, errorNode, &diags);
+    if (iterationTypes.hasTypes()) {
+      for (ast::DiagnosticPtr& d : diags) {
+        addDiagnostic(std::move(d));
+      }
+      return iterationTypes;
+    }
   }
   if (core::hasFlag(use, IterationUse::AllowsSyncIterablesFlag)) {
     IterationTypes iterationTypes = getIterationTypesOfIterableFast(t, kSyncIterationTypesResolver);
     if (iterationTypes.hasTypes()) {
+      if (core::hasFlag(use, IterationUse::AllowsAsyncIterablesFlag)) {
+        return getAsyncFromSyncIterationTypes(iterationTypes, errorNode);
+      }
       return iterationTypes;
     }
     iterationTypes = getIterationTypesOfIterableSlow(t, kSyncIterationTypesResolver, errorNode, &diags);
     if (iterationTypes.hasTypes()) {
       for (ast::DiagnosticPtr& d : diags) {
         addDiagnostic(std::move(d));
+      }
+      if (core::hasFlag(use, IterationUse::AllowsAsyncIterablesFlag)) {
+        return getAsyncFromSyncIterationTypes(iterationTypes, errorNode);
       }
       return iterationTypes;
     }
@@ -4713,9 +4857,12 @@ IterationTypes Checker::getResolvedIterationTypes(const IterationTypesResolver& 
                         resolvedReturn != nullptr ? resolvedReturn : returnType, nextType};
 }
 
-Type* Checker::resolveIterationType(const IterationTypesResolver& r, Type* t, ast::Node* /*errorNode*/) {
+Type* Checker::resolveIterationType(const IterationTypesResolver& r, Type* t, ast::Node* errorNode) {
   if (r.isAsync) {
-    recordNotPorted("getAwaitedType");
+    return getAwaitedTypeEx(
+        t, errorNode,
+        &diagnostics::Type_of_await_operand_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member,
+        {});
   }
   return t;
 }
@@ -4755,13 +4902,19 @@ Type* Checker::getIterationTypeUnion(std::span<IterationTypes const> iterationTy
   return getUnionType(types);
 }
 
-IterationTypes Checker::getAsyncFromSyncIterationTypes(IterationTypes iterationTypes, ast::Node* /*errorNode*/) {
+IterationTypes Checker::getAsyncFromSyncIterationTypes(IterationTypes iterationTypes, ast::Node* errorNode) {
   if (!iterationTypes.hasTypes() || (iterationTypes.yieldType == anyType_ && iterationTypes.returnType == anyType_ &&
                                      iterationTypes.nextType == anyType_)) {
     return iterationTypes;
   }
-  recordNotPorted("getAwaitedType");
-  return iterationTypes;
+  // if we're requesting diagnostics, report errors for a missing `Awaited<T>`.
+  if (errorNode != nullptr) {
+    getGlobalTypeAliasSymbolCached("Awaited", 1, true);
+  }
+  Type* yieldType = getAwaitedTypeEx(iterationTypes.yieldType, errorNode, nullptr, {});
+  Type* returnType = getAwaitedTypeEx(iterationTypes.returnType, errorNode, nullptr, {});
+  return IterationTypes{yieldType != nullptr ? yieldType : anyType_, returnType != nullptr ? returnType : anyType_,
+                        iterationTypes.nextType};
 }
 
 // Gets the *yield*, *return*, and *next* types of an `Iterable`-like or `AsyncIterable`-like
@@ -5017,7 +5170,7 @@ ast::DiagnosticPtr Checker::reportTypeNotIterableError(ast::Node* errorNode, Typ
   const diagnostics::Message& message =
       allowAsyncIterables ? diagnostics::Type_0_must_have_a_Symbol_asyncIterator_method_that_returns_an_async_iterator
                           : diagnostics::Type_0_must_have_a_Symbol_iterator_method_that_returns_an_iterator;
-  bool suggestAwait = hasAwaitedTypeOfPromise(t);
+  bool suggestAwait = getAwaitedTypeOfPromise(t) != nullptr;
   if (!suggestAwait && !allowAsyncIterables && ast::isForOfStatement(errorNode->parent) &&
       errorNode->parent->expression() == errorNode) {
     Type* asyncIterable = getGlobalTypeCached("AsyncIterable", 3, false);
@@ -5027,23 +5180,6 @@ ast::DiagnosticPtr Checker::reportTypeNotIterableError(ast::Node* errorNode, Typ
     }
   }
   return errorAndMaybeSuggestAwait(errorNode, suggestAwait, message, {typeToString(t)});
-}
-
-// Reports whether getAwaitedTypeOfPromise(t) would be non-nil. The promise machinery is not ported; the cases it
-// rules out without it (any, primitives, and types with no callable `then`) are answered here.
-bool Checker::hasAwaitedTypeOfPromise(Type* t) {
-  if (isTypeAny(t)) {
-    return false;
-  }
-  if (allTypesAssignableToKindEx(getBaseConstraintOrType(t), TypeFlags::Primitive | TypeFlags::Never, false)) {
-    return false;
-  }
-  Type* thenFunction = getTypeOfPropertyOfType(t, "then");
-  if (thenFunction == nullptr || getSignaturesOfType(thenFunction, SignatureKind::Call).empty()) {
-    return false;
-  }
-  recordNotPorted("getAwaitedTypeOfPromise");
-  return false;
 }
 
 std::pair<const diagnostics::Message*, bool> Checker::getIterationDiagnosticDetails(IterationUse use, Type* inputType,

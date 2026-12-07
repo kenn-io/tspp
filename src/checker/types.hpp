@@ -703,6 +703,8 @@ enum class CachedTypeKind : uint8_t {
   RestrictiveTypeParameter,
   SimplifiedConditionalTypeForReading,
   SimplifiedConditionalTypeForWriting,
+  AwaitedType,
+  PromisedTypeOfPromise,
 };
 
 struct CachedTypeKey {

@@ -65,6 +65,8 @@ struct CompilationResult {
   std::unique_ptr<vfs::FS> fs;
   std::unique_ptr<compiler::CompilerHost> host;
   std::unique_ptr<compiler::Program> program;
+  // Under checkOrder isolated, the program of each file checked on its own; it owns that file's diagnostics.
+  std::vector<std::unique_ptr<compiler::Program>> isolatedPrograms;
   std::vector<ast::DiagnosticPtr> diagnostics;
   // Unported checker functions reached during checking (D4: any non-empty entry fails the test).
   std::vector<std::string> unported;
