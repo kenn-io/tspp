@@ -3508,8 +3508,19 @@ Signature* Checker::getContextualSignature(ast::Node* node) {
   if (signatureList.size() == 1) {
     return signatureList[0];
   }
-  recordNotPorted("createUnionSignature");
-  return signatureList[0];
+  // Result is union of signatures collected (return type is union of return types of this signature set)
+  return createUnionSignature(signatureList[0], signatureList);
+}
+
+Signature* Checker::createUnionSignature(Signature* sig, std::span<Signature* const> unionSignatures) {
+  Signature* result = cloneSignature(sig);
+  CompositeSignature* composite = arena_.make<CompositeSignature>();
+  composite->isUnion = true;
+  composite->signatures = arena_.copyArray<Signature*>(unionSignatures);
+  ensureSignatureExtra(result)->composite = composite;
+  result->target = nullptr;
+  result->mapper = nullptr;
+  return result;
 }
 
 Signature* Checker::getContextualCallSignature(Type* t, ast::Node* node) {
@@ -3523,10 +3534,24 @@ Signature* Checker::getContextualCallSignature(Type* t, ast::Node* node) {
   if (applicable.size() == 1) {
     return applicable[0];
   }
-  if (applicable.size() > 1 && noImplicitAny_) {
-    recordNotPorted("getIntersectedSignatures");
+  return getIntersectedSignatures(applicable);
+}
+
+Signature* Checker::getIntersectedSignatures(std::span<Signature* const> signatures) {
+  if (!noImplicitAny_) {
+    return nullptr;
   }
-  return nullptr;
+  Signature* combined = nullptr;
+  for (Signature* sig : signatures) {
+    if (combined == sig || combined == nullptr) {
+      combined = sig;
+    } else if (compareTypeParametersIdentical(combined->typeParameters(), sig->typeParameters())) {
+      combined = combineUnionOrIntersectionMemberSignatures(combined, sig, false /*isUnion*/);
+    } else {
+      return nullptr;
+    }
+  }
+  return combined;
 }
 
 bool Checker::isAritySmaller(Signature* signature, ast::Node* target) {
@@ -4222,6 +4247,11 @@ Type* Checker::getConstraintFromTypeParameter(Type* t) {
     return tp->constraint;
   }
   return nullptr;
+}
+
+Type* Checker::getConstraintOrUnknownFromTypeParameter(Type* t) {
+  Type* result = getConstraintFromTypeParameter(t);
+  return result != nullptr ? result : unknownType_;
 }
 
 Type* Checker::getInferredTypeParameterConstraint(Type* t, bool omitTypeReferences) {

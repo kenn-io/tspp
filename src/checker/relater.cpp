@@ -374,6 +374,10 @@ Ternary Checker::compareTypesIdentical(Type* source, Type* target) {
   return isTypeRelatedTo(source, target, &identityRelation_) ? Ternary::True : Ternary::False;
 }
 
+Ternary Checker::compareTypesSubtypeOf(Type* source, Type* target) {
+  return isTypeRelatedTo(source, target, &subtypeRelation_) ? Ternary::True : Ternary::False;
+}
+
 Ternary Checker::compareTypesAssignable(Type* source, Type* target, bool /*reportErrors*/) {
   return isTypeRelatedTo(source, target, &assignableRelation_) ? Ternary::True : Ternary::False;
 }
@@ -2214,6 +2218,61 @@ bool Checker::isResolvingReturnTypeOfSignature(Signature* signature) {
          findResolutionCycleStartIndex(signature, TypeSystemPropertyName::ResolvedReturnType) >= 0;
 }
 
+std::vector<Signature*> Checker::findMatchingSignatures(std::span<const std::span<Signature* const>> signatureLists,
+                                                        Signature* signature, size_t listIndex) {
+  if (!signature->typeParameters().empty()) {
+    // We require an exact match for generic signatures, so we only return signatures from the first
+    // signature list and only if they have exact matches in the other signature lists.
+    if (listIndex > 0) {
+      return {};
+    }
+    for (size_t i = 1; i < signatureLists.size(); ++i) {
+      if (findMatchingSignature(signatureLists[i], signature, false /*partialMatch*/, false /*ignoreThisTypes*/,
+                                false /*ignoreReturnTypes*/) == nullptr) {
+        return {};
+      }
+    }
+    return {signature};
+  }
+  std::vector<Signature*> result;
+  for (size_t i = 0; i < signatureLists.size(); ++i) {
+    // Allow matching non-generic signatures to have excess parameters (as a fallback if exact parameter match is not
+    // found) and different return types. Prefer matching this types if possible.
+    Signature* match = nullptr;
+    if (i == listIndex) {
+      match = signature;
+    } else {
+      match = findMatchingSignature(signatureLists[i], signature, false /*partialMatch*/, false /*ignoreThisTypes*/,
+                                    true /*ignoreReturnTypes*/);
+      if (match == nullptr) {
+        match = findMatchingSignature(signatureLists[i], signature, true /*partialMatch*/, false /*ignoreThisTypes*/,
+                                      true /*ignoreReturnTypes*/);
+      }
+    }
+    if (match == nullptr) {
+      return {};
+    }
+    if (std::ranges::find(result, match) == result.end()) {
+      result.push_back(match);
+    }
+  }
+  return result;
+}
+
+Signature* Checker::findMatchingSignature(std::span<Signature* const> signatureList, Signature* signature,
+                                          bool partialMatch, bool ignoreThisTypes, bool ignoreReturnTypes) {
+  SimpleTypeComparer compareTypes =
+      partialMatch ? SimpleTypeComparer([this](Type* s, Type* t) { return compareTypesSubtypeOf(s, t); })
+                   : SimpleTypeComparer([this](Type* s, Type* t) { return compareTypesIdentical(s, t); });
+  for (Signature* s : signatureList) {
+    if (compareSignaturesIdentical(s, signature, partialMatch, ignoreThisTypes, ignoreReturnTypes, compareTypes) !=
+        Ternary::False) {
+      return s;
+    }
+  }
+  return nullptr;
+}
+
 Ternary Checker::compareSignaturesIdentical(Signature* source, Signature* target, bool partialMatch,
                                             bool ignoreThisTypes, bool ignoreReturnTypes,
                                             const SimpleTypeComparer& compareTypes) {
@@ -2226,9 +2285,21 @@ Ternary Checker::compareSignaturesIdentical(Signature* source, Signature* target
   if (source->typeParameters().size() != target->typeParameters().size()) {
     return Ternary::False;
   }
+  // Check that type parameter constraints and defaults match. If they do, instantiate the source
+  // signature with the type parameters of the target signature and continue the comparison.
   if (!target->typeParameters().empty()) {
-    recordNotPorted("compareSignaturesIdentical.generic");
-    return Ternary::False;
+    TypeMapper* mapper = newTypeMapper(arena_, source->typeParameters(), target->typeParameters());
+    for (size_t i = 0; i < target->typeParameters().size(); ++i) {
+      Type* s = source->typeParameters()[i];
+      Type* t = target->typeParameters()[i];
+      if (!(s == t || (compareTypes(instantiateType(getConstraintOrUnknownFromTypeParameter(s), mapper),
+                                    getConstraintOrUnknownFromTypeParameter(t)) != Ternary::False &&
+                       compareTypes(instantiateType(getDefaultOrUnknownFromTypeParameter(s), mapper),
+                                    getDefaultOrUnknownFromTypeParameter(t)) != Ternary::False))) {
+        return Ternary::False;
+      }
+    }
+    source = instantiateSignatureEx(source, mapper, true /*eraseTypeParameters*/);
   }
   Ternary result = Ternary::True;
   if (!ignoreThisTypes) {
@@ -2281,6 +2352,31 @@ bool Checker::isMatchingSignature(Signature* source, Signature* target, bool par
     return true;
   }
   return false;
+}
+
+bool Checker::compareTypeParametersIdentical(std::span<Type* const> sourceParams, std::span<Type* const> targetParams) {
+  if (sourceParams.size() != targetParams.size()) {
+    return false;
+  }
+  TypeMapper* mapper = newTypeMapper(arena_, targetParams, sourceParams);
+  for (size_t i = 0; i < sourceParams.size(); ++i) {
+    Type* source = sourceParams[i];
+    Type* target = targetParams[i];
+    if (source == target) {
+      continue;
+    }
+    // We instantiate the target type parameter constraints into the source types so we can recognize
+    // `<T, U extends T>` as the same as `<A, B extends A>`
+    Type* sourceConstraint = getConstraintFromTypeParameter(source);
+    Type* targetConstraint = getConstraintFromTypeParameter(target);
+    if (!isTypeIdenticalTo(sourceConstraint != nullptr ? sourceConstraint : unknownType_,
+                           instantiateType(targetConstraint != nullptr ? targetConstraint : unknownType_, mapper))) {
+      return false;
+    }
+    // We don't compare defaults - we just use the type parameter defaults from the first signature that seems to
+    // match.
+  }
+  return true;
 }
 
 Ternary Checker::compareTypePredicatesIdentical(TypePredicate* source, TypePredicate* target,

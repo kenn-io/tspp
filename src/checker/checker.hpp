@@ -655,6 +655,7 @@ class Checker {
                                               std::span<Type* const> typeParameters, int32_t minTypeArgumentCount,
                                               bool isJavaScriptImplicitAny);
   Type* getDefaultTypeArgumentType(bool isInJavaScriptFile);
+  Type* getDefaultOrUnknownFromTypeParameter(Type* t);
   Type* getDefaultFromTypeParameter(Type* t);
   Type* getResolvedTypeParameterDefault(Type* t);
   std::vector<Type*> getTypeArgumentsFromNode(ast::Node* node);
@@ -764,6 +765,7 @@ class Checker {
   Type* getConstraintOfType(Type* t);
   Type* getConstraintOfTypeParameter(Type* typeParameter);
   bool hasNonCircularBaseConstraint(Type* t);
+  Type* getConstraintOrUnknownFromTypeParameter(Type* t);
   Type* getConstraintFromTypeParameter(Type* t);
   Type* getInferredTypeParameterConstraint(Type* t, bool omitTypeReferences);
   std::span<Type* const> getTypeParametersForTypeReferenceOrImport(ast::Node* node);
@@ -1096,7 +1098,9 @@ class Checker {
   void checkFunctionExpressionOrObjectLiteralMethodDeferred(ast::Node* node);
   void inferFromAnnotatedParametersAndReturn(Signature* sig, Signature* context, InferenceContext* inferenceContext);
   Signature* getContextualSignature(ast::Node* node);
+  Signature* createUnionSignature(Signature* sig, std::span<Signature* const> unionSignatures);
   Signature* getContextualCallSignature(Type* t, ast::Node* node);
+  Signature* getIntersectedSignatures(std::span<Signature* const> signatures);
   bool isAritySmaller(Signature* signature, ast::Node* target);
   void assignContextualParameterTypes(Signature* sig, Signature* context);
   void assignNonContextualParameterTypes(Signature* signature);
@@ -1233,6 +1237,15 @@ class Checker {
   bool isTypeUsableAsIndexSignatureDeclaration(Type* t);
   Type* checkComputedPropertyName(ast::Node* node);
   void resolveUnionTypeMembers(Type* t);
+  std::vector<Signature*> getArrayMemberCallSignatures(Type* t);
+  bool isArrayOrTupleSymbol(ast::Symbol* symbol);
+  bool isReadonlyArraySymbol(ast::Symbol* symbol);
+  std::vector<Signature*> getUnionSignatures(std::span<const std::span<Signature* const>> signatureLists);
+  Signature* combineUnionOrIntersectionMemberSignatures(Signature* left, Signature* right, bool isUnion);
+  std::vector<ast::Symbol*> combineUnionOrIntersectionParameters(Signature* left, Signature* right, TypeMapper* mapper,
+                                                                 bool isUnion);
+  ast::Symbol* combineUnionOrIntersectionThisParam(ast::Symbol* left, ast::Symbol* right, TypeMapper* mapper,
+                                                   bool isUnion);
   void resolveIntersectionTypeMembers(Type* t);
   void appendSignatures(std::vector<Signature*>& signatures, std::span<Signature* const> newSignatures);
   void appendIndexInfo(std::vector<IndexInfo*>& indexInfos, IndexInfo* newInfo, bool isUnion);
@@ -2278,6 +2291,11 @@ class Checker {
   Ternary compareSignaturesRelated(Signature* source, Signature* target, SignatureCheckMode checkMode,
                                    bool reportErrors, const ErrorReporter& errorReporter,
                                    const TypeComparer& compareTypes, TypeMapper* reportUnreliableMarkers);
+  std::vector<Signature*> findMatchingSignatures(std::span<const std::span<Signature* const>> signatureLists,
+                                                 Signature* signature, size_t listIndex);
+  Signature* findMatchingSignature(std::span<Signature* const> signatureList, Signature* signature, bool partialMatch,
+                                   bool ignoreThisTypes, bool ignoreReturnTypes);
+  bool compareTypeParametersIdentical(std::span<Type* const> sourceParams, std::span<Type* const> targetParams);
   Ternary compareSignaturesIdentical(Signature* source, Signature* target, bool partialMatch, bool ignoreThisTypes,
                                      bool ignoreReturnTypes, const SimpleTypeComparer& compareTypes);
   bool isMatchingSignature(Signature* source, Signature* target, bool partialMatch);
@@ -2311,6 +2329,7 @@ class Checker {
   bool isArrayOrTupleType(Type* t) const { return isArrayType(t) || isTupleType(t); }
   Type* reportUnreliableWorker(Type* t);
   Type* reportUnmeasurableWorker(Type* t);
+  Ternary compareTypesSubtypeOf(Type* source, Type* target);
   Ternary compareTypesIdentical(Type* s, Type* t);
   Ternary compareTypesAssignable(Type* s, Type* t, bool reportErrors);
   bool containsMissingType(Type* t);

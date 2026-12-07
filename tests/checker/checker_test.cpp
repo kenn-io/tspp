@@ -1786,5 +1786,47 @@ TEST(Checker, ChecksAsyncFunctionsAndGenerators) {
       }));
 }
 
+TEST(Checker, ChecksUnionSignatures) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result =
+      compileFiles({{"/.src/a.ts",
+                     "declare const f: ((a: string) => number) | ((a: string) => boolean);\n"
+                     "const r1: string = f(\"x\");\n"
+                     "f(1);\n"
+                     "declare const g: ((a: string) => void) | ((a: number) => void);\n"
+                     "g(\"x\");\n"
+                     "declare const h: ((a: string, b?: number) => string) | ((a: string) => number);\n"
+                     "const r2: boolean = h(\"a\", 1);\n"
+                     "declare const arr: string[] | number[];\n"
+                     "const r3: string = arr.filter(x => true);\n"
+                     "arr.forEach(x => { const y: boolean = x; });\n"
+                     "declare const C: (new (x: number) => { a: number }) | (new (x: number) => { b: string });\n"
+                     "const r4: number = new C(1);\n"
+                     "declare const o: { (x: string): string; (x: number): number } | ((x: string) => string);\n"
+                     "const r5: number = o(\"s\");\n"
+                     "async function k(p: Promise<() => void> | (() => void)) { p(); }\n"}},
+                   {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number | boolean' is not assignable to type 'string'.\n"
+                "  Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2345:Argument of type 'number' is not assignable to parameter of type 'string'.",
+                "/.src/a.ts:2345:Argument of type '\"x\"' is not assignable to parameter of type 'never'.",
+                "/.src/a.ts:2322:Type 'string | number' is not assignable to type 'boolean'.\n"
+                "  Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2322:Type '(string | number)[]' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string | number' is not assignable to type 'boolean'.\n"
+                "  Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2322:Type '{ a: number; } | { b: string; }' is not assignable to type 'number'.\n"
+                "  Type '{ a: number; }' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2349:This expression is not callable.\n"
+                "  Not all constituents of type 'Promise<() => void> | (() => void)' are callable.\n"
+                "    Type 'Promise<() => void>' has no call signatures.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
