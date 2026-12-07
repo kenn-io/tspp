@@ -2069,6 +2069,13 @@ compiler/didYouMeanElaborationsForExpressionsWhichCouldBeCalled.ts
 compiler/didYouMeanStringLiteral.ts
 compiler/didYouMeanSuggestionErrors.ts
 compiler/differentTypesWithSameName.ts
+compiler/disableDynamicImportExtensionRewriting.ts disabledynamicimportextensionrewriting=false,module=commonjs
+compiler/disableDynamicImportExtensionRewriting.ts disabledynamicimportextensionrewriting=false,module=esnext
+compiler/disableDynamicImportExtensionRewriting.ts disabledynamicimportextensionrewriting=false,module=preserve
+compiler/disableDynamicImportExtensionRewriting.ts disabledynamicimportextensionrewriting=true,module=commonjs
+compiler/disableDynamicImportExtensionRewriting.ts disabledynamicimportextensionrewriting=true,module=esnext
+compiler/disableDynamicImportExtensionRewriting.ts disabledynamicimportextensionrewriting=true,module=preserve
+compiler/disableDynamicImportExtensionRewritingImportHelpers.ts disabledynamicimportextensionrewriting=false
 compiler/disableDynamicImportExtensionRewritingImportHelpers.ts disabledynamicimportextensionrewriting=true
 compiler/disallowUnerasableAssertion.ts
 compiler/disallowedBlockScopedInPresenceOfParseErrors1.ts
@@ -5938,6 +5945,8 @@ compiler/reverseMappedTypePrivateMembers.ts
 compiler/reverseMappedTypeRecursiveInference.ts
 compiler/reverseMappedUnionInference.ts
 compiler/reversedRecusiveTypeInstantiation.ts
+compiler/rewriteRelativeImportExtensionsDynamicImportCjs.ts disabledynamicimportextensionrewriting=false
+compiler/rewriteRelativeImportExtensionsDynamicImportCjs.ts disabledynamicimportextensionrewriting=true
 compiler/routeComponentMetadata.ts
 compiler/sameComputedNameError.ts
 compiler/satisfiesEmit.ts
@@ -8031,6 +8040,9 @@ conformance/circularReference.ts
 conformance/circularTypeAliasForUnionWithClass.ts
 conformance/circularTypeAliasForUnionWithInterface.ts
 conformance/circularTypeofWithVarOrFunc.ts
+conformance/cjsErrors.ts module=node18
+conformance/cjsErrors.ts module=node20
+conformance/cjsErrors.ts module=nodenext
 conformance/cjsImportInES2015.ts
 conformance/classAbstractAccessor.ts target=es2015
 conformance/classAbstractAsIdentifier.ts
@@ -8840,6 +8852,8 @@ conformance/dynamicImportDeferInvalidStandalone.ts
 conformance/elementAccessChain.2.ts
 conformance/elementAccessChain.3.ts
 conformance/elementAccessChain.ts
+conformance/emit.ts jsx=preserve
+conformance/emit.ts jsx=react
 conformance/emitArrowFunction.ts target=es2015
 conformance/emitArrowFunctionAsIs.ts target=es2015
 conformance/emitArrowFunctionAsIsES6.ts
@@ -8927,6 +8941,8 @@ conformance/emitExponentiationOperatorInTemplateString2.ts target=es2015
 conformance/emitExponentiationOperatorInTemplateString2ES6.ts
 conformance/emitExponentiationOperatorInTemplateString3.ts target=es2015
 conformance/emitExponentiationOperatorInTemplateString3ES6.ts
+conformance/emitModuleCommonJS.ts module=commonjs
+conformance/emitModuleCommonJS.ts module=nodenext
 conformance/emitRestParametersFunction.ts target=es2015
 conformance/emitRestParametersFunctionES6.ts
 conformance/emitRestParametersFunctionExpression.ts target=es2015
@@ -10853,6 +10869,9 @@ conformance/nodeModulesTripleSlashReferenceModeOverrideModeError.ts module=node1
 conformance/nodeModulesTripleSlashReferenceModeOverrideModeError.ts module=node20
 conformance/nodeModulesTripleSlashReferenceModeOverrideModeError.ts module=nodenext
 conformance/nodeModulesTripleSlashReferenceModeOverrideOldResolutionError.ts
+conformance/nodeModulesTsFiles.ts module=node18
+conformance/nodeModulesTsFiles.ts module=node20
+conformance/nodeModulesTsFiles.ts module=nodenext
 conformance/nodeModulesTypesVersionPackageExports.ts module=node16
 conformance/nodeModulesTypesVersionPackageExports.ts module=node18
 conformance/nodeModulesTypesVersionPackageExports.ts module=node20
@@ -10886,6 +10905,9 @@ conformance/nonPrimitiveNarrow.ts
 conformance/nonPrimitiveRhsSideOfInExpression.ts
 conformance/nonPrimitiveStrictNull.ts
 conformance/nonPrimitiveUnionIntersection.ts
+conformance/nonTSExtensions.ts module=node18
+conformance/nonTSExtensions.ts module=node20
+conformance/nonTSExtensions.ts module=nodenext
 conformance/nullAssignableToEveryType.ts
 conformance/nullAssignedToUndefined.ts
 conformance/nullIsSubtypeOfEverythingButUndefined.ts
@@ -11121,6 +11143,9 @@ conformance/override_js1.ts
 conformance/override_js2.ts
 conformance/override_js3.ts
 conformance/override_js4.ts
+conformance/packageJsonImportsErrors.ts module=node18
+conformance/packageJsonImportsErrors.ts module=node20
+conformance/packageJsonImportsErrors.ts module=nodenext
 conformance/packageJsonImportsExportsOptionCompat.ts moduleresolution=bundler
 conformance/packageJsonImportsExportsOptionCompat.ts moduleresolution=node16
 conformance/packageJsonImportsExportsOptionCompat.ts moduleresolution=nodenext

@@ -1870,7 +1870,56 @@ ast::Symbol* Checker::resolveExternalModule(ast::Node* location, std::string_vie
                  !core::hasFlag(location->flags, ast::NodeFlags::Ambient) &&
                  !tspath::isDeclarationFileName(moduleReference) && !ast::isLiteralImportTypeNode(location) &&
                  !ast::isPartOfTypeOnlyImportOrExportDeclaration(location)) {
-        recordNotPorted("resolveExternalModule:rewriteRelativeImportExtensions");
+        // tspp runs no content mappers: like tsgo without --runExternalCode, it drops them, so no extension
+        // rewrites apply and a relative specifier is rewritten exactly when it has a TypeScript extension.
+        tspath::CaseSensitivity caseSensitivity = program_.caseSensitivity();
+        bool shouldRewrite = tspath::pathIsRelative(moduleReference) &&
+                             !tspath::isDeclarationFileName(moduleReference) &&
+                             tspath::hasTSFileExtension(moduleReference);
+        bool resolvedUsingRewritableExtension = resolvedModule->resolvedUsingTsExtension;
+        if (!resolvedUsingRewritableExtension && shouldRewrite) {
+          std::string relativeToSourceFile(resolvedModule->resolvedFileName.asString());
+          if (tspath::RelativePath relativePath; caseSensitivity.relativePathFromFile(
+                  importingSourceFile->fileName(), resolvedModule->resolvedFileName, relativePath)) {
+            relativeToSourceFile = std::string(relativePath.asModuleSpecifier().asString());
+          }
+          error(
+              errorNode,
+              diagnostics::
+                  This_relative_import_path_is_unsafe_to_rewrite_because_it_looks_like_a_file_name_but_actually_resolves_to_0,
+              {relativeToSourceFile});
+        } else if (resolvedUsingRewritableExtension && !shouldRewrite &&
+                   program_.sourceFileMayBeEmitted(sourceFile, false)) {
+          std::string extension = tspath::getAnyExtensionFromPath(moduleReference, {}, tspath::caseSensitive);
+          error(
+              errorNode,
+              diagnostics::
+                  This_import_uses_a_0_extension_to_resolve_to_an_input_TypeScript_file_but_will_not_be_rewritten_during_emit_because_it_is_not_a_relative_path,
+              {extension});
+        } else if (resolvedUsingRewritableExtension && shouldRewrite) {
+          if (tsoptions::ParsedCommandLine* redirect = program_.getRedirectForResolution(sourceFile);
+              redirect != nullptr) {
+            tspath::RootedDirectoryPath ownRootDir = program_.commonSourceDirectory();
+            tspath::RootedDirectoryPath otherRootDir = redirect->commonSourceDirectory();
+            tspath::RelativePath rootDirPath;
+            bool rootsCompatible = caseSensitivity.relativePathFromDirectory(
+                ownRootDir, tspath::rootedFilePathFromPath(otherRootDir.asPath()), rootDirPath);
+            // The output directories default to the root directories.
+            tspath::RootedDirectoryPath ownOutDir =
+                compilerOptions_.outDir.empty() ? ownRootDir : compilerOptions_.outDir;
+            tspath::RootedDirectoryPath otherOutDir =
+                redirect->compilerOptions()->outDir.empty() ? otherRootDir : redirect->compilerOptions()->outDir;
+            tspath::RelativePath outDirPath;
+            bool outDirsCompatible = caseSensitivity.relativePathFromDirectory(
+                ownOutDir, tspath::rootedFilePathFromPath(otherOutDir.asPath()), outDirPath);
+            if (!rootsCompatible || !outDirsCompatible || rootDirPath != outDirPath) {
+              error(
+                  errorNode,
+                  diagnostics::
+                      This_import_path_is_unsafe_to_rewrite_because_it_resolves_to_another_project_and_the_relative_path_between_the_projects_output_files_is_not_the_same_as_the_relative_path_between_its_input_files);
+            }
+          }
+        }
       }
     }
 

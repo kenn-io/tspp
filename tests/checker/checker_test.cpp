@@ -3467,5 +3467,25 @@ TEST(Checker, VisitsJSDocTypesInDeclarationEmit) {
                                                   }));
 }
 
+TEST(Checker, ReportsRelativeImportsUnsafeToRewrite) {
+  TestConfiguration cfg = {{"strict", "true"},
+                           {"target", "es2022"},
+                           {"module", "esnext"},
+                           {"moduleResolution", "bundler"},
+                           {"rewriteRelativeImportExtensions", "true"}};
+  auto result = compileFiles({{"/.src/b.ts", "export const x = 1;\n"},
+                              {"/.src/dir.ts/index.ts", "export const y = 1;\n"},
+                              {"/.src/a.ts",
+                               "import { x } from \"./b.ts\";\n"
+                               "import { y } from \"./dir.ts\";\n"
+                               "export { x, y };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{"/.src/a.ts:2876:This relative import path is unsafe to rewrite because it looks "
+                                      "like a file name, but actually resolves to \"./dir.ts/index.ts\"."}));
+}
+
 }  // namespace
 }  // namespace tspp::checker

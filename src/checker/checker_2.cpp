@@ -2091,8 +2091,8 @@ Type* Checker::checkImportCallExpression(ast::Node* node) {
 }
 
 void Checker::checkDynamicImportExtensionRewriting(ast::Node* node) {
-  // Go first reports non-literal import paths a content mapper cannot rewrite; tspp has no content mapper rewrites.
-  recordNotPorted("checkDynamicImportExtensionRewriting");
+  // Go first reports non-literal import paths a content mapper cannot rewrite. tspp drops content mappers, as tsgo
+  // does without --runExternalCode, so there are no such rewrites.
   checkExternalEmitHelpers(node, ExternalEmitHelpers::RewriteRelativeImportExtension);
 }
 

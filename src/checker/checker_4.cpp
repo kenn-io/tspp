@@ -6503,11 +6503,9 @@ void Checker::checkExternalEmitHelpers(ast::Node* location, ExternalEmitHelpers 
                     This_syntax_requires_an_imported_helper_named_1_with_2_parameters_which_is_not_compatible_with_the_one_in_0_Consider_upgrading_your_version_of_0,
                 {std::string(externalHelpersModuleNameText), std::string(name), "5"});
           }
-        } else if (core::hasFlag(static_cast<ExternalEmitHelpers>(helper),
-                                 ExternalEmitHelpers::RewriteRelativeImportExtension)) {
-          // Go checks the helper's arity only when the content mapper rewrites runtime extensions.
-          recordNotPorted("checkExternalEmitHelpers:contentMapperExtensionRewrites");
         }
+        // Go checks the RewriteRelativeImportExtension helper's arity only when a content mapper rewrites runtime
+        // extensions. tspp drops content mappers, as tsgo does without --runExternalCode.
       }
     }
   }
