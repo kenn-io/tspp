@@ -282,7 +282,18 @@ bool isVariableDeclarationInitializedWithRequireHelper(Node* node, bool allowAcc
 bool isExpandoInitializer(Node* declaration, Node* initializer);
 bool isImplicitlyExportedJSDocDeclaration(Node* node);
 bool isPotentiallyExecutableNode(Node* node);
+bool isCallLikeExpression(Node* node);
+bool isDeclaration(Node* node);
+bool isDeclarationName(Node* name);
+bool isDeclarationNameOrImportPropertyName(Node* name);
+bool isLiteralComputedPropertyDeclarationName(Node* node);
+Node* tryGetClassImplementingOrExtendingHeritageClauseElement(Node* node, bool& isImplements);
+bool isExpressionWithTypeArgumentsInClassExtendsClause(Node* node);
+bool isNameOfHeritageClauseTypeReference(Node* node);
+bool isJSDocNameReferenceContext(Node* node);
 bool isTypeDeclaration(Node* node);
+bool isTypeDeclarationName(Node* name);
+Node* getReparsedNodeForNode(Node* node);
 bool isAsyncFunction(Node* node);
 bool isLiteralExpression(const Node* node);
 bool isFunctionLikeDeclaration(const Node* node);

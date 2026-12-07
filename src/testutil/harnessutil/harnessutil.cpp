@@ -543,6 +543,45 @@ class CachedCompilerHost final : public compiler::CompilerHost {
   std::unique_ptr<compiler::CompilerHost> host_;
 };
 
+// queryNodes asks the checker, innermost and last first, for the type, contextual type, symbol and resolved signature
+// of every node of file that has them, as the typesfirst check order does. The answers are discarded; what they
+// leave in the checker's caches is what the order tests.
+void queryNodes(checker::Checker& c, ast::SourceFile* file) {
+  std::vector<ast::Node*> nodes;
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
+    if (!core::hasFlag(n->flags, ast::NodeFlags::Reparsed)) {
+      nodes.push_back(n);
+    }
+    n->forEachChild(visit);
+    return false;
+  };
+  file->forEachChild(visit);
+  for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+    ast::Node* n = *it;
+    if (!(ast::isExpressionNode(n) || n->kind == ast::Kind::Identifier || ast::isDeclarationName(n))) {
+      continue;
+    }
+    // Go fuzzBasicQueryKinds.
+    if (!ast::isOmittedExpression(n)) {
+      c.typeToString(c.getTypeAtLocation(n));
+      if (ast::isExpression(n)) {
+        if (checker::Type* t = c.getContextualType(n, checker::ContextFlags::None); t != nullptr) {
+          c.typeToString(t);
+        }
+      }
+    }
+    if (ast::Symbol* symbol = c.getSymbolAtLocation(n); symbol != nullptr) {
+      c.symbolToString(symbol);
+    }
+    if (ast::isCallLikeExpression(n)) {
+      if (checker::Signature* signature = c.getResolvedSignature(n, nullptr, checker::CheckMode::Normal);
+          signature != nullptr) {
+        c.signatureToString(signature);
+      }
+    }
+  }
+}
+
 // getCheckerDiagnostics returns the semantic and global diagnostics of the program, querying the checker in the
 // given order. Under isolated, each file is checked in a program of its own, kept in compilation.
 std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compilation,
@@ -573,7 +612,16 @@ std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compila
       }
     }
     std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
-  } else if (order.empty() || order == "default" || order == "typesfirst" || order == "editorfirst") {
+  } else if (order == "typesfirst") {
+    std::span<ast::SourceFile* const> files = program.getSourceFiles();
+    for (auto it = files.rbegin(); it != files.rend(); ++it) {
+      if (!program.skipTypeChecking(*it, false)) {
+        queryNodes(program.getTypeChecker(), *it);
+      }
+    }
+    result = program.getSemanticDiagnostics(nullptr);
+    std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
+  } else if (order.empty() || order == "default" || order == "editorfirst") {
     result = program.getSemanticDiagnostics(nullptr);
     std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
   } else {
@@ -732,7 +780,7 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   for (std::string_view fn : result->program->checkerUnportedFunctions()) {
     result->unported.emplace_back(fn);
   }
-  if (result->harnessOptions.checkOrder == "typesfirst" || result->harnessOptions.checkOrder == "editorfirst") {
+  if (result->harnessOptions.checkOrder == "editorfirst") {
     result->unported.emplace_back("checkOrder:" + result->harnessOptions.checkOrder);
   }
   result->diagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(diagnostics));

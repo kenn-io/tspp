@@ -1360,6 +1360,25 @@ bool isInRightSideOfImportOrExportAssignment(ast::Node* node) {
          (node->parent->kind == ast::Kind::ExportAssignment && node->parent->expression() == node);
 }
 
+ast::Node* isImportTypeQualifierPart(ast::Node* node) {
+  ast::Node* parent = node->parent;
+  while (ast::isQualifiedName(parent)) {
+    node = parent;
+    parent = parent->parent;
+  }
+  if (parent != nullptr && parent->kind == ast::Kind::ImportType && parent->asImportTypeNode()->qualifier == node) {
+    return parent;
+  }
+  return nullptr;
+}
+
+bool isInNameOfExpressionWithTypeArgumentsOrHeritageTypeReference(ast::Node* node) {
+  while (node->parent->kind == ast::Kind::PropertyAccessExpression || node->parent->kind == ast::Kind::QualifiedName) {
+    node = node->parent;
+  }
+  return node->parent->kind == ast::Kind::ExpressionWithTypeArguments || ast::isNameOfHeritageClauseTypeReference(node);
+}
+
 bool isJsxIntrinsicTagName(ast::Node* tagName) {
   return (ast::isIdentifier(tagName) && scanner::isIntrinsicJsxName(tagName->text())) ||
          ast::isJsxNamespacedName(tagName);

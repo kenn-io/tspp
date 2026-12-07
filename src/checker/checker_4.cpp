@@ -127,7 +127,12 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
     case ast::Kind::Identifier:
     case ast::Kind::QualifiedName:
     case ast::Kind::PropertyAccessExpression:
-      recordNotPorted("getTypeFromTypeNode:entityName");
+      // These aren't valid TypeNodes, but we treat them as such because `IsPartOfTypeNode` returns `true` for them
+      // when they name a type. Callers should first ensure the node is a type expression by calling
+      // `IsPartOfTypeNode`.
+      if (ast::Symbol* symbol = getSymbolAtLocation(node, false /*ignoreErrors*/); symbol != nullptr) {
+        return getDeclaredTypeOfSymbol(symbol);
+      }
       return errorType_;
     default:
       return errorType_;

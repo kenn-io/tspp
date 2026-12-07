@@ -107,14 +107,6 @@ bool isPrivateMethodTypeParameter(checker::EmitResolver& resolver, ast::Node* no
          resolver.getEffectiveDeclarationFlags(node->parent, ast::ModifierFlags::Private) != ast::ModifierFlags::None;
 }
 
-// Go ast.IsDeclaration.
-bool isDeclaration(ast::Node* node) {
-  if (node->kind == ast::Kind::TypeParameter) {
-    return node->parent != nullptr;
-  }
-  return ast::isDeclarationNode(node);
-}
-
 // Go ast.IsPrimitiveLiteralValue.
 bool isPrimitiveLiteralValue(ast::Node* node, bool includeBigInt) {
   switch (node->kind) {
@@ -416,7 +408,7 @@ void DeclarationTransformer::transformExpandoAssignment(ast::Node* node) {
     return;
   }
   ast::Node* hostRoot = getExpandoHostRoot(declaration);
-  if (isDeclaration(declaration) && isDeclarationAndNotVisible(*resolver_, declaration)) {
+  if (ast::isDeclaration(declaration) && isDeclarationAndNotVisible(*resolver_, declaration)) {
     // The host isn't visible (yet); printing a visible declaration may still late-mark it as visible.
     deferredExpandoAssignments_[hostRoot].push_back(node);
     return;
@@ -577,7 +569,7 @@ bool DeclarationTransformer::visitDeclarationSubtree(ast::Node* input) {
   if (shouldStripInternal(input)) {
     return false;
   }
-  if (isDeclaration(input)) {
+  if (ast::isDeclaration(input)) {
     if (isDeclarationAndNotVisible(*resolver_, input)) {
       return false;
     }
@@ -1020,7 +1012,7 @@ bool DeclarationTransformer::transformTopLevelDeclaration(ast::Node* input) {
     // Go transformImportDeclaration keeps the visible bindings; it reports nothing.
     return true;
   }
-  if (isDeclaration(input) && isDeclarationAndNotVisible(*resolver_, input)) {
+  if (ast::isDeclaration(input) && isDeclarationAndNotVisible(*resolver_, input)) {
     return false;
   }
   if (ast::isFunctionLike(input) && resolver_->isImplementationOfOverload(input)) {

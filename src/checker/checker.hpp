@@ -528,6 +528,8 @@ bool mayReturnNever(const ast::Node* fn);
 IndexInfo* findIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
 bool nodeHasDecorators(ast::Node* node);
 bool isInRightSideOfImportOrExportAssignment(ast::Node* node);
+ast::Node* isImportTypeQualifierPart(ast::Node* node);
+bool isInNameOfExpressionWithTypeArgumentsOrHeritageTypeReference(ast::Node* node);
 bool isJsxIntrinsicTagName(ast::Node* tagName);
 bool nodeStartsNewLexicalEnvironment(ast::Node* node);
 ast::Node* getAnyImportSyntax(ast::Node* node);
@@ -707,6 +709,16 @@ class Checker {
   int compareTypeNames(Type* t1, Type* t2);
   int compareTypeLists(std::span<Type* const> s1, std::span<Type* const> s2);
   int compareTypeMappers(const TypeMapper* m1, const TypeMapper* m2);
+
+  // The checker API the test runner's typesfirst check order queries (Go GetSymbolAtLocation, GetTypeAtLocation,
+  // GetContextualType, GetResolvedSignature and the printers).
+  ast::Symbol* getSymbolAtLocation(ast::Node* node);
+  Type* getTypeAtLocation(ast::Node* node);
+  Type* getContextualType(ast::Node* node, ContextFlags contextFlags);
+  Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
+  std::string typeToString(Type* t, ast::Node* enclosingDeclaration = nullptr);
+  std::string symbolToString(ast::Symbol* symbol);
+  std::string signatureToString(Signature* s);
 
  private:
   friend class Relater;
@@ -1053,6 +1065,7 @@ class Checker {
   void checkImportAttributes(ast::Node* declaration);
   Type* getTypeFromImportAttributes(ast::Node* node);
   Type* checkImportAttributesExpression(ast::Node* node);
+  Type* checkMetaPropertyKeyword(ast::Node* node);
   Type* getImportAttributesTypeForModuleSpecifier(ast::Node* moduleSpecifier);
   void checkImportEqualsDeclaration(ast::Node* node);
   void checkExportDeclaration(ast::Node* node);
@@ -1147,7 +1160,6 @@ class Checker {
   void checkDynamicImportExtensionRewriting(ast::Node* node);
   Type* checkCallExpression(ast::Node* node, CheckMode checkMode);
   bool isSymbolOrSymbolForCall(ast::Node* node);
-  Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Signature* resolveSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Signature* resolveCallExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Signature* resolveNewExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
@@ -1482,6 +1494,7 @@ class Checker {
   void recordMergedSymbol(ast::Symbol* target, ast::Symbol* source);
   ast::Symbol* getExportSymbolOfValueSymbolIfExported(ast::Symbol* symbol);
   ast::Symbol* getSymbolOfDeclaration(ast::Node* node);
+  ast::Symbol* getSymbolOfNode(ast::Node* node);
   ast::Symbol* getLateBoundSymbol(ast::Symbol* symbol);
   ast::Symbol* resolveSymbol(ast::Symbol* symbol);
   ast::Symbol* resolveSymbolEx(ast::Symbol* symbol, bool dontResolveAlias);
@@ -1693,7 +1706,10 @@ class Checker {
   Type* getIndexTypeOfTypeEx(Type* t, Type* keyType, Type* defaultType);
   IndexInfo* getApplicableIndexInfo(Type* t, Type* keyType);
   IndexInfo* getApplicableIndexInfoForName(Type* t, std::string_view name);
+  ast::Symbol* getSymbolAtLocation(ast::Node* node, bool ignoreErrors);
+  ast::Symbol* getSymbolOfNameOrPropertyAccessExpression(ast::Node* name);
   Type* getTypeOfNode(ast::Node* node);
+  Type* getRegularTypeOfExpression(ast::Node* expr);
   Type* getThisTypeOfObjectLiteralFromContextualType(ast::Node* containingLiteral, Type* contextualType);
   Type* getThisTypeFromContextualType(Type* t);
   Type* getThisTypeArgument(Type* t);
@@ -1969,7 +1985,6 @@ class Checker {
   Type* instantiateContextualType(Type* contextualType, ast::Node* node, ContextFlags contextFlags);
   Type* instantiateInstantiableTypes(Type* t, TypeMapper* mapper);
   Type* getApparentTypeOfContextualType(ast::Node* node, ContextFlags contextFlags);
-  Type* getContextualType(ast::Node* node, ContextFlags contextFlags);
   Type* getContextualTypeForInitializerExpression(ast::Node* node, ContextFlags contextFlags);
   Type* getContextualTypeForVariableLikeDeclaration(ast::Node* declaration, ContextFlags contextFlags);
   Type* getContextuallyTypedParameterType(ast::Node* parameter);
@@ -2730,10 +2745,7 @@ class Checker {
   std::string getPropertyNameFromIndex(Type* indexType, ast::Node* accessNode);
 
   // printer.cpp
-  std::string typeToString(Type* t, ast::Node* enclosingDeclaration = nullptr);
   std::string typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags);
-  std::string signatureToString(Signature* s);
-  std::string symbolToString(ast::Symbol* symbol);
   std::string symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* enclosingDeclaration);
   std::string getNameOfSymbolFromNameType(ast::Symbol* symbol);
   std::string valueToString(const evaluator::Value& value);

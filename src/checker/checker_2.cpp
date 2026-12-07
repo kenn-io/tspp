@@ -6549,6 +6549,11 @@ Type* Checker::checkImportMetaProperty(ast::Node* node) {
   return errorType_;
 }
 
+Type* Checker::checkMetaPropertyKeyword(ast::Node* /*node*/) {
+  // !!! This is effectively a helper for GetSymbolAtLocation and GetTypeAtLocation
+  return errorType_;
+}
+
 Type* Checker::checkDeleteExpression(ast::Node* node) {
   checkExpression(node->expression());
   ast::Node* expr = ast::skipParentheses(node->expression());

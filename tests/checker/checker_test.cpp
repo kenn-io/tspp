@@ -3107,5 +3107,26 @@ TEST(Checker, SerializesLateBoundPropertyNames) {
                                                   }));
 }
 
+TEST(Checker, QueriesEveryNodeUnderTheTypesFirstCheckOrder) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"checkOrder", "typesfirst"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "import * as ns from \"./b\";\n"
+                               "namespace N { export type T = number; export const v = 1; }\n"
+                               "interface I extends ns.Base { x: N.T }\n"
+                               "class C implements I { x = N.v; b = \"\"; m(this: C) { return this.x; } }\n"
+                               "const o = { a: 1, f(p: string) { return p.length; } };\n"
+                               "const [d, e] = [o.a, o.f(\"s\")];\n"
+                               "const s: string = new C().m();\n"
+                               "export default C;\n"},
+                              {"/.src/b.ts", "export interface Base { b: string }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
