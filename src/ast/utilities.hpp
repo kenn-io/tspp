@@ -313,6 +313,7 @@ inline FindAncestorResult toFindAncestorResult(bool b) {
 
 Node* findAncestorOrQuit(Node* node, core::FunctionRef<FindAncestorResult(Node*)> callback);
 bool isNodeDescendantOf(const Node* node, const Node* ancestor);
+bool isVarConst(Node* node);
 bool isVarConstLike(Node* node);
 bool isVarLet(Node* node);
 bool isModuleOrEnumDeclaration(const Node* node);
@@ -329,6 +330,7 @@ Node* findConstructorDeclaration(Node* node);
 Node* getFirstIdentifier(Node* node);
 bool isThisInTypeQuery(Node* node);
 bool isVariableLike(const Node* node);
+bool isVariableParameterOrProperty(const Node* node);
 bool isValidTypeOnlyAliasUseSite(Node* useSite);
 bool isRightSideOfQualifiedNameOrPropertyAccess(const Node* node);
 Node* getContainingFunction(Node* node);
@@ -410,6 +412,7 @@ bool isExternalModuleAugmentation(Node* node);
 Node* getNonAugmentationDeclaration(const Symbol* symbol);
 SourceFile* getSourceFileOfModule(const Symbol* module);
 bool isImportOrImportEqualsDeclaration(const Node* node);
+bool isPrimitiveLiteralValue(Node* node, bool includeBigInt);
 bool isImportDeclarationOrJSImportDeclaration(const Node* node);
 bool isInfinityOrNaNString(std::string_view name);
 bool isVariableDeclarationInitializedToBareOrAccessedRequire(Node* node);

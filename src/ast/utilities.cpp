@@ -2383,6 +2383,8 @@ bool isNodeDescendantOf(const Node* node, const Node* ancestor) {
   return false;
 }
 
+bool isVarConst(Node* node) { return (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) == NodeFlags::Const; }
+
 bool isVarConstLike(Node* node) {
   switch (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) {
     case NodeFlags::Const:
@@ -2652,6 +2654,18 @@ bool isVariableLike(const Node* node) {
     case Kind::PropertySignature:
     case Kind::ShorthandPropertyAssignment:
     case Kind::VariableDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isVariableParameterOrProperty(const Node* node) {
+  switch (node->kind) {
+    case Kind::VariableDeclaration:
+    case Kind::Parameter:
+    case Kind::PropertySignature:
+    case Kind::PropertyDeclaration:
       return true;
     default:
       return false;
@@ -3505,6 +3519,31 @@ SourceFile* getSourceFileOfModule(const Symbol* module) {
 
 bool isImportOrImportEqualsDeclaration(const Node* node) {
   return isImportDeclaration(node) || isImportEqualsDeclaration(node);
+}
+
+bool isPrimitiveLiteralValue(Node* node, bool includeBigInt) {
+  switch (node->kind) {
+    case Kind::TrueKeyword:
+    case Kind::FalseKeyword:
+    case Kind::NumericLiteral:
+    case Kind::StringLiteral:
+    case Kind::NoSubstitutionTemplateLiteral:
+      return true;
+    case Kind::BigIntLiteral:
+      return includeBigInt;
+    case Kind::PrefixUnaryExpression: {
+      auto* prefix = node->asPrefixUnaryExpression();
+      if (prefix->operator_ == Kind::MinusToken) {
+        return isNumericLiteral(prefix->operand) || (includeBigInt && isBigIntLiteral(prefix->operand));
+      }
+      if (prefix->operator_ == Kind::PlusToken) {
+        return isNumericLiteral(prefix->operand);
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
 }
 
 bool isImportDeclarationOrJSImportDeclaration(const Node* node) {
