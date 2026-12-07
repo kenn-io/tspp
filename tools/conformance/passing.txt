@@ -103,6 +103,7 @@ compiler/ambientClassDeclarationWithExtends.ts
 compiler/ambientClassDeclaredBeforeBase.ts
 compiler/ambientClassMergesOverloadsWithInterface.ts
 compiler/ambientClassOverloadForFunction.ts
+compiler/ambientConstLiterals.ts
 compiler/ambientEnum1.ts
 compiler/ambientEnumElementInitializer1.ts
 compiler/ambientEnumElementInitializer2.ts
@@ -1113,6 +1114,7 @@ compiler/computedEnumMemberSyntacticallyString.ts isolatedmodules=false
 compiler/computedEnumMemberSyntacticallyString.ts isolatedmodules=true
 compiler/computedEnumMemberSyntacticallyString2.ts isolatedmodules=false
 compiler/computedEnumMemberSyntacticallyString2.ts isolatedmodules=true
+compiler/computedEnumTypeWidening.ts
 compiler/computedMemberNamesNonWidening.ts
 compiler/computedPropertiesInDestructuring1.ts
 compiler/computedPropertiesInDestructuring1_ES6.ts
@@ -1652,6 +1654,7 @@ compiler/declarationEmitComputedPropertyNameEnum1.ts
 compiler/declarationEmitComputedPropertyNameEnum2.ts
 compiler/declarationEmitComputedPropertyNameEnum3.ts
 compiler/declarationEmitConstObjectLiteralGenericMethod1.ts
+compiler/declarationEmitConstantNoWidening.ts
 compiler/declarationEmitConstructorType.ts
 compiler/declarationEmitCrossFileImportTypeOfAmbientModule.ts
 compiler/declarationEmitDefaultExport1.ts
@@ -1688,6 +1691,7 @@ compiler/declarationEmitDetachedComment1.ts target=es2015
 compiler/declarationEmitDetachedComment2.ts target=es2015
 compiler/declarationEmitDuplicateParameterDestructuring.ts
 compiler/declarationEmitEnumNaN.ts
+compiler/declarationEmitEnumReadonlyProperty.ts
 compiler/declarationEmitEnumReferenceViaImportEquals.ts
 compiler/declarationEmitExpandoArrowFunctionParameter.ts
 compiler/declarationEmitExpandoFunction.ts
@@ -2320,6 +2324,7 @@ compiler/enumCodeGenNewLines1.ts
 compiler/enumComputedPropertyDeclarationEmit.ts
 compiler/enumConflictsWithGlobalIdentifier.ts
 compiler/enumDecl1.ts
+compiler/enumDeclarationEmitInitializerHasImport.ts
 compiler/enumExponentiationInt64Boundary.ts
 compiler/enumFromExternalModule.ts
 compiler/enumGenericTypeClash.ts
@@ -2333,6 +2338,7 @@ compiler/enumLiteralUnionNotWidened.ts
 compiler/enumLiteralsSubtypeReduction.ts
 compiler/enumMapBackIntoItself.ts
 compiler/enumMemberListModuleBlock.ts
+compiler/enumMemberNameNonIdentifier.ts
 compiler/enumMemberReduction.ts
 compiler/enumMemberResolution.ts
 compiler/enumMemberTypeCacheConsistency.ts
@@ -3687,6 +3693,7 @@ compiler/inheritedStringIndexersFromDifferentBaseTypes2.ts
 compiler/initializePropertiesWithRenamedLet.ts target=es2015
 compiler/initializedDestructuringAssignmentTypes.ts
 compiler/initializedParameterBeforeNonoptionalNotOptional.ts
+compiler/initializerWithThisPropertyAccess.ts
 compiler/initializersInAmbientEnums.ts
 compiler/inlineConditionalHasSimilarAssignability.ts
 compiler/inlineSourceMap.ts target=es2015
@@ -6178,6 +6185,7 @@ compiler/staticsNotInScopeInClodule.ts
 compiler/stradac.ts
 compiler/strictBestCommonSupertype.ts
 compiler/strictBooleanMemberAssignability.ts
+compiler/strictFunctionTypes1.ts
 compiler/strictFunctionTypesErrors.ts
 compiler/strictModeEnumMemberNameReserved.ts
 compiler/strictModeEvalOrArgumentsInClassName.ts
@@ -10558,6 +10566,10 @@ conformance/nodeModulesAllowJsSynchronousCallErrors.ts module=node16
 conformance/nodeModulesAllowJsSynchronousCallErrors.ts module=node18
 conformance/nodeModulesAllowJsSynchronousCallErrors.ts module=node20
 conformance/nodeModulesAllowJsSynchronousCallErrors.ts module=nodenext
+conformance/nodeModulesAllowJsTopLevelAwait.ts module=node16
+conformance/nodeModulesAllowJsTopLevelAwait.ts module=node18
+conformance/nodeModulesAllowJsTopLevelAwait.ts module=node20
+conformance/nodeModulesAllowJsTopLevelAwait.ts module=nodenext
 conformance/nodeModulesAtTypesPriority.ts
 conformance/nodeModulesCJSEmit1.ts module=node18
 conformance/nodeModulesCJSEmit1.ts module=node20
@@ -10700,6 +10712,10 @@ conformance/nodeModulesSynchronousCallErrors.ts module=node16
 conformance/nodeModulesSynchronousCallErrors.ts module=node18
 conformance/nodeModulesSynchronousCallErrors.ts module=node20
 conformance/nodeModulesSynchronousCallErrors.ts module=nodenext
+conformance/nodeModulesTopLevelAwait.ts module=node16
+conformance/nodeModulesTopLevelAwait.ts module=node18
+conformance/nodeModulesTopLevelAwait.ts module=node20
+conformance/nodeModulesTopLevelAwait.ts module=nodenext
 conformance/nodeModulesTripleSlashReferenceModeDeclarationEmit1.ts module=node16
 conformance/nodeModulesTripleSlashReferenceModeDeclarationEmit1.ts module=node18
 conformance/nodeModulesTripleSlashReferenceModeDeclarationEmit1.ts module=node20

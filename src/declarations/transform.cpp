@@ -1304,8 +1304,9 @@ void DeclarationTransformer::ensureNoInitializer(ast::Node* node) {
   if (shouldPrintWithInitializer(node)) {
     ast::Node* unwrappedInitializer = unwrapParenthesizedExpression(node->initializer());
     if (!isPrimitiveLiteralValue(unwrappedInitializer, true)) {
-      // Go CreateLiteralConstValue writes an enum member or other literal expression and tracks its names.
-      resolver_->recordNotPorted("declarations:createLiteralConstValue");
+      printer::SymbolAccessibilityResult accessible;
+      accessible.aliasesToMakeVisible = resolver_->createLiteralConstValue(node);
+      handleSymbolAccessibilityError(accessible);
     }
   }
 }

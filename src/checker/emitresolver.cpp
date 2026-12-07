@@ -312,6 +312,19 @@ std::vector<ast::Node*> EmitResolver::createLateBoundIndexSignatures(ast::Node* 
   return std::move(c.serializationAliasesToMakeVisible_);
 }
 
+// Go CreateLiteralConstValue: a literal const declaration is written with its value; an enum member value is
+// written by name, which the tracker checks.
+std::vector<ast::Node*> EmitResolver::createLiteralConstValue(ast::Node* node) {
+  Checker& c = *checker_;
+  c.serializationAliasesToMakeVisible_.clear();
+  Type* t = c.getTypeOfSymbol(c.getSymbolOfDeclaration(node));
+  if (t != nullptr && core::hasFlag(t->flags, TypeFlags::EnumLike) &&
+      (t->symbol == nullptr || !c.symbolNamesSilently(t->symbol, node, ast::SymbolFlags::Value))) {
+    recordNotPorted("declarations:createLiteralConstValue");
+  }
+  return std::move(c.serializationAliasesToMakeVisible_);
+}
+
 // IsThisPropertyAssignmentDeclarationRedundant reports whether a JS `this.<name> = ...` expando assignment should be
 // omitted from declaration emit because the member it would synthesize is already provided by an `extends` base type.
 bool EmitResolver::isThisPropertyAssignmentDeclarationRedundant(ast::Node* node) {

@@ -3182,5 +3182,20 @@ TEST(Checker, SerializesLateBoundIndexSignaturesOfClasses) {
                                                   }));
 }
 
+TEST(Checker, WritesEnumMemberValuesOfLiteralConstDeclarations) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "export enum E { A = 1, B }\n"
+                               "export const a = E.A;\n"
+                               "const c = E.B;\n"
+                               "export const d = c;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

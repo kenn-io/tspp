@@ -38,6 +38,7 @@ class EmitResolver {
   ast::Node* getReferencedMemberValueDeclaration(ast::Node* node);
   std::vector<ast::Node*> createTypeOfDeclaration(ast::Node* declaration, ast::Node* enclosingDeclaration);
   std::vector<ast::Node*> createLateBoundIndexSignatures(ast::Node* container, ast::Node* enclosingDeclaration);
+  std::vector<ast::Node*> createLiteralConstValue(ast::Node* node);
   bool isThisPropertyAssignmentDeclarationRedundant(ast::Node* node);
   std::vector<ast::Node*> createReturnTypeOfSignatureDeclaration(ast::Node* signatureDeclaration,
                                                                  ast::Node* enclosingDeclaration);
