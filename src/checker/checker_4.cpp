@@ -122,8 +122,7 @@ Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
     case ast::Kind::InferType:
       return getTypeFromInferTypeNode(node);
     case ast::Kind::ImportType:
-      recordNotPorted("getTypeFromImportTypeNode");
-      return errorType_;
+      return getTypeFromImportTypeNode(node);
     case ast::Kind::Identifier:
     case ast::Kind::QualifiedName:
     case ast::Kind::PropertyAccessExpression:
@@ -557,6 +556,112 @@ Type* Checker::getTypeFromInferTypeNode(ast::Node* node) {
         getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node->asInferTypeNode()->typeParameter));
   }
   return links->resolvedType;
+}
+
+Type* Checker::getTypeFromImportTypeNode(ast::Node* node) {
+  TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (links->resolvedType == nullptr) {
+    ast::ImportTypeNode* n = node->asImportTypeNode();
+    if (!ast::isLiteralImportTypeNode(node)) {
+      error(n->argument, diagnostics::String_literal_expected);
+      symbolNodeLinks_.get(node)->resolvedSymbol = unknownSymbol_;
+      links->resolvedType = errorType_;
+      return links->resolvedType;
+    }
+    ast::SymbolFlags targetMeaning = n->isTypeOf ? ast::SymbolFlags::Value : ast::SymbolFlags::Type;
+    // TODO: Future work: support unions/generics/whatever via a deferred import-type
+    ast::Symbol* innerModuleSymbol =
+        resolveExternalModuleName(node, n->argument->asLiteralTypeNode()->literal, false /*ignoreErrors*/,
+                                  getTypeFromImportAttributes(ast::getImportAttributes(node)));
+    if (innerModuleSymbol == nullptr) {
+      symbolNodeLinks_.get(node)->resolvedSymbol = unknownSymbol_;
+      links->resolvedType = errorType_;
+      return links->resolvedType;
+    }
+    ast::Symbol* moduleSymbol = resolveExternalModuleSymbol(innerModuleSymbol, false /*dontResolveAlias*/);
+    if (!ast::nodeIsMissing(n->qualifier)) {
+      std::vector<ast::Node*> nameChain = getIdentifierChain(n->qualifier);
+      ast::Symbol* currentNamespace = moduleSymbol;
+      for (size_t i = 0; i < nameChain.size(); ++i) {
+        ast::Node* current = nameChain[i];
+        ast::SymbolFlags meaning = i == nameChain.size() - 1 ? targetMeaning : ast::SymbolFlags::Namespace;
+        // typeof a.b.c is normally resolved using `checkExpression` which in turn defers to `checkQualifiedName`
+        // That, in turn, ultimately uses `getPropertyOfType` on the type of the symbol, which differs slightly from
+        // the `exports` lookup process that only looks up namespace members which is used for most type references
+        ast::Symbol* mergedResolvedSymbol = getMergedSymbol(resolveSymbol(currentNamespace));
+        ast::Symbol* symbolFromVariable = nullptr;
+        ast::Symbol* symbolFromModule = nullptr;
+        if (n->isTypeOf) {
+          symbolFromVariable =
+              getPropertyOfTypeEx(getTypeOfSymbol(mergedResolvedSymbol), current->text(),
+                                  false /*skipObjectFunctionPropertyAugment*/, true /*includeTypeOnlyMembers*/);
+        } else {
+          symbolFromModule = getSymbol(getExportsOfSymbol(mergedResolvedSymbol), current->text(), meaning);
+          if (symbolFromModule == nullptr) {
+            // a CommonJS module might have typedefs exported alongside an export=
+            ast::Symbol* immediateModuleSymbol =
+                resolveExternalModuleSymbol(innerModuleSymbol, true /*dontResolveAlias*/);
+            if (immediateModuleSymbol != nullptr &&
+                std::ranges::any_of(immediateModuleSymbol->declarations(), [](ast::Node* d) {
+                  return ast::getAssignmentDeclarationKind(d) == ast::JSDeclarationKind::ModuleExports;
+                })) {
+              symbolFromModule =
+                  getSymbol(getExportsOfSymbol(immediateModuleSymbol->parent()), current->text(), meaning);
+            }
+          }
+        }
+        ast::Symbol* next = symbolFromModule != nullptr ? symbolFromModule : symbolFromVariable;
+        if (next == nullptr) {
+          error(current, diagnostics::Namespace_0_has_no_exported_member_1,
+                {getFullyQualifiedName(currentNamespace, nullptr), scanner::declarationNameToString(current)});
+          links->resolvedType = errorType_;
+          return links->resolvedType;
+        }
+        symbolNodeLinks_.get(current)->resolvedSymbol = next;
+        symbolNodeLinks_.get(current->parent)->resolvedSymbol = next;
+        currentNamespace = next;
+      }
+      links->resolvedType = resolveImportSymbolType(node, currentNamespace, targetMeaning);
+    } else {
+      if (core::hasFlag(getSymbolFlags(moduleSymbol), targetMeaning)) {
+        links->resolvedType = resolveImportSymbolType(node, moduleSymbol, targetMeaning);
+      } else {
+        const diagnostics::Message& message =
+            targetMeaning == ast::SymbolFlags::Value
+                ? diagnostics::Module_0_does_not_refer_to_a_value_but_is_used_as_a_value_here
+                : diagnostics::
+                      Module_0_does_not_refer_to_a_type_but_is_used_as_a_type_here_Did_you_mean_typeof_import_0;
+        error(node, message, {std::string(n->argument->asLiteralTypeNode()->literal->text())});
+        symbolNodeLinks_.get(node)->resolvedSymbol = unknownSymbol_;
+        links->resolvedType = errorType_;
+      }
+    }
+  }
+  return links->resolvedType;
+}
+
+std::vector<ast::Node*> Checker::getIdentifierChain(ast::Node* node) {
+  if (ast::isIdentifier(node)) {
+    return {node};
+  }
+  std::vector<ast::Node*> chain = getIdentifierChain(node->asQualifiedName()->left);
+  chain.push_back(node->asQualifiedName()->right);
+  return chain;
+}
+
+Type* Checker::resolveImportSymbolType(ast::Node* node, ast::Symbol* symbol, ast::SymbolFlags meaning) {
+  ast::Symbol* resolvedSymbol = resolveSymbol(symbol);
+  symbolNodeLinks_.get(node)->resolvedSymbol = resolvedSymbol;
+  if (meaning == ast::SymbolFlags::Value) {
+    // intentionally doesn't use resolved symbol so type is cached as expected on the alias
+    Type* t = getTypeOfSymbol(symbol);
+    if (node->typeArgumentList() != nullptr && !isErrorType(t)) {
+      recordNotPorted("getInstantiationExpressionType");
+    }
+    return t;
+  }
+  // getTypeReferenceType doesn't handle aliases - it must get the resolved symbol
+  return getTypeReferenceType(node, resolvedSymbol);
 }
 
 Type* Checker::getESSymbolLikeTypeForNode(ast::Node* node) {
@@ -3743,14 +3848,21 @@ bool Checker::computeIsUniformUnionType(std::span<Type* const> types) {
   return true;
 }
 
+bool Checker::isEmptyAnonymousObjectType(Type* t) {
+  return core::hasFlag(t->objectFlags, ObjectFlags::Anonymous) &&
+         ((core::hasFlag(t->objectFlags, ObjectFlags::MembersResolved) && isEmptyResolvedType(t->asStructuredType())) ||
+          (t->symbol != nullptr && core::hasFlag(t->symbol->flags(), ast::SymbolFlags::TypeLiteral) &&
+           (getMembersOfSymbol(t->symbol) == nullptr || getMembersOfSymbol(t->symbol)->size() == 0)));
+}
+
+bool Checker::isEmptyResolvedType(StructuredType* t) {
+  return static_cast<Type*>(t) != anyFunctionType_ && !t->hasProperties() && t->getSignatures().empty() &&
+         t->getIndexInfos().empty();
+}
+
 bool Checker::isEmptyObjectType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
-    if (isGenericMappedType(t)) {
-      return false;
-    }
-    StructuredType* resolved = resolveStructuredTypeMembers(t);
-    return t != anyFunctionType_ && !resolved->hasProperties() && resolved->getSignatures().empty() &&
-           resolved->getIndexInfos().empty();
+    return !isGenericMappedType(t) && isEmptyResolvedType(resolveStructuredTypeMembers(t));
   }
   if (core::hasFlag(t->flags, TypeFlags::NonPrimitive)) {
     return true;
@@ -3762,10 +3874,6 @@ bool Checker::isEmptyObjectType(Type* t) {
     return std::ranges::all_of(t->types(), [this](Type* m) { return isEmptyObjectType(m); });
   }
   return false;
-}
-
-bool Checker::isEmptyAnonymousObjectType(Type* t) {
-  return core::hasFlag(t->objectFlags, ObjectFlags::Anonymous) && isEmptyObjectType(t);
 }
 
 TypeFacts Checker::getTypeFacts(Type* t, TypeFacts mask) { return getTypeFactsWorker(t, mask) & mask; }

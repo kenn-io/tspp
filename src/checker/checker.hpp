@@ -911,6 +911,7 @@ class Checker {
   ast::Node* findFirstSuperCall(ast::Node* node);
   void checkTypeQuery(ast::Node* node);
   void checkTypeLiteral(ast::Node* node);
+  void checkImportType(ast::Node* node);
   core::ResolutionMode getResolutionModeOverride(ast::Node* node, bool reportErrors);
   void checkObjectTypeForDuplicateDeclarations(ast::Node* node, bool checkPrivateNames);
   void reportDuplicateMemberErrors(ast::Node* node, std::string_view name, bool checkStatic, bool isStatic,
@@ -1054,6 +1055,8 @@ class Checker {
   Type* checkIndexedAccess(ast::Node* node, CheckMode checkMode);
   Type* checkElementAccessChain(ast::Node* node, CheckMode checkMode);
   Type* checkElementAccessExpression(ast::Node* node, Type* exprType, CheckMode checkMode);
+  Type* checkImportCallExpression(ast::Node* node);
+  void checkDynamicImportExtensionRewriting(ast::Node* node);
   Type* checkCallExpression(ast::Node* node, CheckMode checkMode);
   bool isSymbolOrSymbolForCall(ast::Node* node);
   Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
@@ -1480,6 +1483,9 @@ class Checker {
   Type* getFalseTypeFromConditionalType(Type* t);
   Type* getInferredTrueTypeFromConditionalType(Type* t);
   Type* getTypeFromInferTypeNode(ast::Node* node);
+  Type* getTypeFromImportTypeNode(ast::Node* node);
+  std::vector<ast::Node*> getIdentifierChain(ast::Node* node);
+  Type* resolveImportSymbolType(ast::Node* node, ast::Symbol* symbol, ast::SymbolFlags meaning);
   Type* newConditionalType(ConditionalRoot* root, TypeMapper* mapper, TypeMapper* combinedMapper);
   Type* newSubstitutionType(Type* baseType, Type* constraint);
   Type* getConditionalFlowTypeOfType(Type* t, ast::Node* node);
@@ -1809,6 +1815,7 @@ class Checker {
   bool shouldNormalizeIntersection(Type* t);
   Type* getSingleBaseForNonAugmentingSubtype(Type* t);
   bool isUnknownLikeUnionType(Type* t);
+  bool isEmptyResolvedType(StructuredType* t);
   bool isEmptyObjectType(Type* t);
   bool isEmptyAnonymousObjectType(Type* t);
   TypeFacts getTypeFacts(Type* t, TypeFacts mask);
@@ -2214,6 +2221,7 @@ class Checker {
   bool checkGrammarExportDeclaration(ast::ExportDeclaration* node);
   bool checkGrammarModuleElementContext(ast::Node* node, const diagnostics::Message& errorMessage);
   bool checkGrammarImportClause(ast::ImportClause* node);
+  bool checkGrammarImportCallExpression(ast::Node* node);
   bool checkGrammarImportAttributeValues(ast::ImportAttributes* node);
   bool checkGrammarTypeOnlyNamedImportsOrExports(ast::Node* namedBindings);
   bool checkGrammarImportAttributesType(ast::TypeLiteralNode* attributes);

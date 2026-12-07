@@ -2077,5 +2077,39 @@ TEST(Checker, ChecksTaggedTemplatesAndSpreadArguments) {
             }));
 }
 
+TEST(Checker, ChecksImportCallsAndImportTypes) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"module", "esnext"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare module \"m\" {\n"
+                               "  export const x: number;\n"
+                               "  export interface I { a: string }\n"
+                               "  export namespace N { export type T = boolean }\n"
+                               "}\n"
+                               "const p: number = import(\"m\");\n"
+                               "async function f() {\n"
+                               "  const mod = await import(\"m\");\n"
+                               "  const s: string = mod.x;\n"
+                               "}\n"
+                               "const i: import(\"m\").I = { a: 1 };\n"
+                               "const t: import(\"m\").N.T = \"no\";\n"
+                               "const v: typeof import(\"m\") = 1;\n"
+                               "type Bad = import(\"m\").Missing;\n"
+                               "const q = import(1);\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'Promise<{ x: number; default: typeof import(\"m\"); }>' is not assignable to "
+                "type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'typeof import(\"m\")'.",
+                "/.src/a.ts:2694:Namespace '\"m\"' has no exported member 'Missing'.",
+                "/.src/a.ts:7036:Dynamic import's specifier must be of type 'string', but here has type '1'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

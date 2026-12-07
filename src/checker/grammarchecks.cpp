@@ -2272,4 +2272,67 @@ bool Checker::checkGrammarImportAttributesType(ast::TypeLiteralNode* attributes)
   return false;
 }
 
+bool Checker::checkGrammarImportCallExpression(ast::Node* node) {
+  if (compilerOptions_.verbatimModuleSyntax == core::Tristate::True && moduleKind_ == core::ModuleKind::CommonJS) {
+    return grammarErrorOnNode(node, getVerbatimModuleSyntaxErrorMessage(node));
+  }
+  if (ast::isImportSourceMetaProperty(node->expression())) {
+    if (!core::supportsSourcePhaseImports(moduleKind_)) {
+      return grammarErrorOnNode(
+          node,
+          diagnostics::
+              Source_phase_imports_are_only_supported_when_the_module_option_is_set_to_esnext_nodenext_or_preserve);
+    }
+  } else if (ast::isImportDeferMetaProperty(node->expression())) {
+    if (!core::supportsDeferredImports(moduleKind_)) {
+      return grammarErrorOnNode(
+          node, diagnostics::Deferred_imports_are_only_supported_when_the_module_flag_is_set_to_esnext_or_preserve);
+    }
+  } else if (moduleKind_ == core::ModuleKind::ES2015) {
+    return grammarErrorOnNode(
+        node,
+        diagnostics::
+            Dynamic_imports_are_only_supported_when_the_module_flag_is_set_to_es2020_es2022_esnext_commonjs_amd_system_umd_node16_node18_node20_or_nodenext);
+  }
+  ast::CallExpression* nodeAsCall = node->asCallExpression();
+  if (ast::isSourcePhaseImportCall(node) && nodeAsCall->questionDotToken != nullptr) {
+    return grammarErrorOnNode(nodeAsCall->questionDotToken,
+                              diagnostics::Optional_chaining_cannot_be_used_with_import_source);
+  }
+  if (nodeAsCall->typeArguments != nullptr) {
+    return grammarErrorOnNode(
+        node,
+        diagnostics::
+            This_use_of_import_is_invalid_import_calls_can_be_written_but_they_must_have_parentheses_and_cannot_have_type_arguments);
+  }
+  ast::NodeList* nodeArguments = nodeAsCall->arguments;
+  std::span<ast::Node* const> argumentNodes = nodeArguments->nodes;
+  if (!(core::ModuleKind::Node16 <= moduleKind_ && moduleKind_ <= core::ModuleKind::NodeNext) &&
+      moduleKind_ != core::ModuleKind::ESNext && moduleKind_ != core::ModuleKind::Preserve) {
+    // We are allowed trailing comma after proposal-import-assertions.
+    checkGrammarForDisallowedTrailingComma(nodeArguments, diagnostics::Trailing_comma_not_allowed);
+    if (argumentNodes.size() > 1) {
+      ast::Node* importAttributesArgument = argumentNodes[1];
+      return grammarErrorOnNode(
+          importAttributesArgument,
+          diagnostics::
+              Dynamic_imports_only_support_a_second_argument_when_the_module_option_is_set_to_esnext_node16_node18_node20_nodenext_or_preserve);
+    }
+  }
+  if (argumentNodes.empty() || argumentNodes.size() > 2) {
+    return grammarErrorOnNode(
+        node,
+        diagnostics::Dynamic_imports_can_only_accept_a_module_specifier_and_an_optional_set_of_attributes_as_arguments);
+  }
+  // see: parseArgumentOrArrayLiteralElement...we use this function which parse arguments of callExpression to parse
+  // specifier for dynamic import. parseArgumentOrArrayLiteralElement allows spread element to be in an argument list
+  // which is not allowed as specifier in dynamic import.
+  for (ast::Node* arg : argumentNodes) {
+    if (ast::isSpreadElement(arg)) {
+      return grammarErrorOnNode(arg, diagnostics::Argument_of_dynamic_import_cannot_be_spread_element);
+    }
+  }
+  return false;
+}
+
 }  // namespace tspp::checker

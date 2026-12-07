@@ -1055,7 +1055,7 @@ ast::Symbol* Checker::getSuggestionForSymbolNameLookup(const ast::SymbolTable* s
 
 ast::Symbol* Checker::getSpellingSuggestionForName(std::string_view name, std::span<ast::Symbol* const> symbols,
                                                    ast::SymbolFlags meaning) {
-  auto getCandidateName = [meaning](ast::Symbol* candidate) -> std::string_view {
+  auto getCandidateName = [this, meaning](ast::Symbol* candidate) -> std::string_view {
     std::string_view candidateName = ast::symbolName(candidate);
     if (candidateName.empty() || candidateName[0] == '"' || candidateName[0] == '\xFE') {
       return {};
@@ -1064,8 +1064,10 @@ ast::Symbol* Checker::getSpellingSuggestionForName(std::string_view name, std::s
       return candidateName;
     }
     if (core::hasFlag(candidate->flags(), ast::SymbolFlags::Alias)) {
-      // Alias target check will resolve once resolveAlias is ported.
-      return {};
+      ast::Symbol* alias = tryResolveAlias(candidate);
+      if (alias != nullptr && core::hasFlag(alias->flags(), meaning)) {
+        return candidateName;
+      }
     }
     return {};
   };
@@ -1558,7 +1560,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       recordNotPorted("checkTemplateLiteralType");
       break;
     case ast::Kind::ImportType:
-      recordNotPorted("checkImportType");
+      checkImportType(node);
       break;
     case ast::Kind::NamedTupleMember:
       checkNamedTupleMember(node);
@@ -2330,6 +2332,16 @@ void Checker::checkIndexedAccessType(ast::Node* node) {
 }
 
 void Checker::checkTypeQuery(ast::Node* node) { getTypeFromTypeQueryNode(node); }
+
+void Checker::checkImportType(ast::Node* node) {
+  checkSourceElement(node->asImportTypeNode()->argument);
+  if (ast::Node* attributes = node->asImportTypeNode()->attributes; attributes != nullptr) {
+    checkGrammarImportAttributeValues(attributes->asImportAttributes());
+    getResolutionModeOverride(attributes, true /*reportErrors*/);
+  }
+  checkTypeReferenceOrImport(node);
+  checkImportAttributes(node);
+}
 
 core::ResolutionMode Checker::getResolutionModeOverride(ast::Node* node, bool reportErrors) {
   if (node == nullptr) {
