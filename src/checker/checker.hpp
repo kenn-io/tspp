@@ -2997,6 +2997,7 @@ class Checker {
   bool allowUniqueESSymbolType_ = false;
   size_t serializationLengthEstimate_ = 0;
   ankerl::unordered_dense::map<Type*, size_t> serializationCosts_;
+  ankerl::unordered_dense::set<Type*> serializationActive_;
   bool globalESSymbolConstructorTypeSymbolResolved_ = false;
   ast::Symbol* globalESSymbolConstructorTypeSymbol_ = nullptr;
   core::LinkStore<ast::SourceFile*, DeclarationFileLinks> declarationFileLinks_;
