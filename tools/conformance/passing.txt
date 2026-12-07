@@ -3660,11 +3660,13 @@ compiler/returnValueInSetter.ts
 compiler/reuseInnerModuleMember.ts
 compiler/reverseMappedContravariantInference.ts
 compiler/reverseMappedIntersectionInference1.ts
+compiler/reverseMappedTupleContext.ts
 compiler/reverseMappedTypeContextualTypeNotCircular.ts
 compiler/reverseMappedTypeInferenceWidening2.ts
 compiler/reverseMappedTypeLimitedConstraint.ts
 compiler/reverseMappedTypePrimitiveConstraintProperty.ts
 compiler/reverseMappedTypePrivateMembers.ts
+compiler/reverseMappedUnionInference.ts
 compiler/reversedRecusiveTypeInstantiation.ts
 compiler/satisfiesEmit.ts
 compiler/schemaCallableReturnMetadata.ts

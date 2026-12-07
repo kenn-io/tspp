@@ -1220,15 +1220,11 @@ Type* Checker::checkArrayLiteral(ast::Node* node, CheckMode checkMode) {
   bool inConstContext = isConstContext(node);
   Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::None);
   bool inTupleContext =
-      isSpreadIntoCallOrNew(node) || (contextualType != nullptr && someType(contextualType, [&](Type* t) {
-                                        if (isTupleLikeType(t)) {
-                                          return true;
-                                        }
-                                        if (isGenericMappedType(t)) {
-                                          recordNotPorted("getHomomorphicTypeVariable");
-                                        }
-                                        return false;
-                                      }));
+      isSpreadIntoCallOrNew(node) ||
+      (contextualType != nullptr && someType(contextualType, [&](Type* t) {
+         return isTupleLikeType(t) || (isGenericMappedType(t) && t->asMappedType()->nameType == nullptr &&
+                                       getHomomorphicTypeVariable(t->target() != nullptr ? t->target() : t) != nullptr);
+       }));
   bool hasOmittedExpression = false;
   for (size_t i = 0; i < elements.size(); ++i) {
     ast::Node* e = elements[i];
