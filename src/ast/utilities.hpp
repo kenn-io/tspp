@@ -341,6 +341,22 @@ Node* getThisParameter(Node* signature);
 bool isCallOrNewExpression(const Node* node);
 bool hasModifier(Node* node, ModifierFlags flags);
 bool hasAbstractModifier(Node* node);
+bool hasDecorators(Node* node);
+Node* getFirstConstructorWithBody(Node* node);
+bool hasAmbientModifier(Node* node);
+bool nodeCanBeDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent);
+bool nodeIsDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent);
+
+struct AllAccessorDeclarations {
+  Node* firstAccessor = nullptr;
+  Node* secondAccessor = nullptr;
+  Node* setAccessor = nullptr;
+  Node* getAccessor = nullptr;
+};
+
+AllAccessorDeclarations getAllAccessorDeclarationsForDeclaration(Node* accessor,
+                                                                 std::span<Node* const> declarationsOfSymbol);
+Node* getRestParameterElementType(Node* node);
 bool isSuperProperty(Node* node);
 bool isExpandoPropertyDeclaration(Node* node);
 bool isPrototypeAccess(Node* node);

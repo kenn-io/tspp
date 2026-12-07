@@ -1661,7 +1661,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkGrammarStatementInAmbientContext(node);
       break;
     case ast::Kind::MissingDeclaration:
-      recordNotPorted("checkMissingDeclaration");
+      checkMissingDeclaration(node);
       break;
     case ast::Kind::JSDocNonNullableType:
     case ast::Kind::JSDocNullableType:
@@ -1744,6 +1744,7 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
     switch (node->kind) {
       case ast::Kind::CallExpression:
       case ast::Kind::NewExpression:
+      case ast::Kind::Decorator:
         resolveUntypedCall(node);
         break;
       case ast::Kind::FunctionExpression:
@@ -2414,9 +2415,7 @@ void Checker::checkFunctionDeclaration(ast::Node* node) {
 }
 
 void Checker::checkFunctionOrMethodDeclaration(ast::Node* node) {
-  if (nodeHasDecorators(node)) {
-    recordNotPorted("checkDecorators");
-  }
+  checkDecorators(node);
   checkSignatureDeclaration(node);
   ast::FunctionFlags functionFlags = ast::getFunctionFlags(node);
   if (node->name() != nullptr && ast::isComputedPropertyName(node->name())) {
@@ -4303,12 +4302,73 @@ void Checker::registerForUnusedIdentifiersCheck(ast::Node* node) {
 }
 
 void Checker::checkDecorators(ast::Node* node) {
+  // skip this check for nodes that cannot have decorators. These should have already had an error reported by
+  // checkGrammarModifiers.
+  if (!ast::canHaveDecorators(node) || !ast::hasDecorators(node) ||
+      !ast::nodeCanBeDecorated(legacyDecorators_, node, node->parent, node->parent->parent)) {
+    return;
+  }
+  ast::Node* firstDecorator = nullptr;
   for (ast::Node* modifier : node->modifierNodes()) {
     if (ast::isDecorator(modifier)) {
-      recordNotPorted("checkDecorators");
-      return;
+      firstDecorator = modifier;
+      break;
     }
   }
+  if (firstDecorator == nullptr) {
+    return;
+  }
+  // checkExternalEmitHelpers only reports when importHelpers is set.
+  if ((legacyDecorators_ || languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators) &&
+      core::isTrue(compilerOptions_.importHelpers)) {
+    recordNotPorted("checkExternalEmitHelpers");
+  }
+  markLinkedReferences(node, ReferenceHint::Decorator);
+  for (ast::Node* modifier : node->modifierNodes()) {
+    if (ast::isDecorator(modifier)) {
+      checkDecorator(modifier);
+    }
+  }
+}
+
+void Checker::checkDecorator(ast::Node* node) {
+  checkGrammarDecorator(node->asDecorator());
+  Signature* signature = getResolvedSignature(node, nullptr, CheckMode::Normal);
+  Type* returnType = getReturnTypeOfSignature(signature);
+  if (core::hasFlag(returnType->flags, TypeFlags::Any)) {
+    return;
+  }
+  // if we fail to get a signature and return type here, we will have already reported a grammar error in
+  // `checkDecorators`.
+  Signature* decoratorSignature = getDecoratorCallSignature(node);
+  if (decoratorSignature == nullptr || decoratorSignature->resolvedReturnType == nullptr) {
+    return;
+  }
+  const diagnostics::Message* headMessage = nullptr;
+  Type* expectedReturnType = decoratorSignature->resolvedReturnType;
+  switch (node->parent->kind) {
+    case ast::Kind::ClassDeclaration:
+    case ast::Kind::ClassExpression:
+      headMessage = &diagnostics::Decorator_function_return_type_0_is_not_assignable_to_type_1;
+      break;
+    case ast::Kind::PropertyDeclaration:
+      if (!legacyDecorators_) {
+        headMessage = &diagnostics::Decorator_function_return_type_0_is_not_assignable_to_type_1;
+        break;
+      }
+      [[fallthrough]];
+    case ast::Kind::Parameter:
+      headMessage = &diagnostics::Decorator_function_return_type_is_0_but_is_expected_to_be_void_or_any;
+      break;
+    case ast::Kind::MethodDeclaration:
+    case ast::Kind::GetAccessor:
+    case ast::Kind::SetAccessor:
+      headMessage = &diagnostics::Decorator_function_return_type_0_is_not_assignable_to_type_1;
+      break;
+    default:
+      core::fatal("Unhandled case in checkDecorator");
+  }
+  checkTypeAssignableTo(returnType, expectedReturnType, node->expression(), headMessage);
 }
 
 namespace {

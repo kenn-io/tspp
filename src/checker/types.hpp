@@ -694,6 +694,10 @@ enum class CachedTypeKind : uint8_t {
   StringIndexType,
   IndexedAccessForReading,
   IndexedAccessForWriting,
+  DecoratorContext,
+  DecoratorContextStatic,
+  DecoratorContextPrivate,
+  DecoratorContextPrivateStatic,
 };
 
 struct CachedTypeKey {

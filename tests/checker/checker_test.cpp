@@ -1608,5 +1608,53 @@ TEST(Checker, ChecksMappedTypes) {
             }));
 }
 
+TEST(Checker, ChecksLegacyDecorators) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"experimentaldecorators", "true"}};
+  auto result = compileFiles(
+      {{"/.src/a.ts",
+        "declare function ClassDec(target: abstract new (...args: any[]) => unknown): void;\n"
+        "declare function PropDec(target: object, key: string | symbol): void;\n"
+        "declare function NumDec(target: number, key: string): void;\n"
+        "declare function ParamDec(target: object, key: string | symbol | undefined, index: number): void;\n"
+        "declare function NoArgs(): void;\n"
+        "declare function Returns(target: unknown): number;\n"
+        "declare const notCallable: number[];\n"
+        "@ClassDec\n"
+        "class A {\n"
+        "  @PropDec p = 1;\n"
+        "  @NumDec m() {}\n"
+        "  constructor(@ParamDec x: number) {}\n"
+        "  @NoArgs q = 2;\n"
+        "}\n"
+        "@Returns\n"
+        "class B {}\n"
+        "class C {\n"
+        "  @PropDec get a() { return 1; }\n"
+        "  @PropDec set a(v) {}\n"
+        "  @(PropDec) d: number = 1;\n"
+        "  @(notCallable) e = 1;\n"
+        "}\n"
+        "@ClassDec export @ClassDec class D {}\n"
+        "function f(@ParamDec x: number) {}\n"}},
+      {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:1241:Unable to resolve signature of method decorator when called as an expression.\n"
+                "  Argument of type 'A' is not assignable to parameter of type 'number'.",
+                "/.src/a.ts:1329:'NoArgs' accepts too few arguments to be used as a decorator here. Did you mean to "
+                "call it first and write '@NoArgs()'?",
+                "/.src/a.ts:1270:Decorator function return type 'number' is not assignable to type 'void | typeof B'.",
+                "/.src/a.ts:1207:Decorators cannot be applied to multiple get/set accessors of the same name.",
+                "/.src/a.ts:1240:Unable to resolve signature of property decorator when called as an expression.\n"
+                "  This expression is not callable.\n"
+                "    Type 'number[]' has no call signatures.",
+                "/.src/a.ts:8038:Decorators may not appear after 'export' or 'export default' if they also appear "
+                "before 'export'.",
+                "/.src/a.ts:1206:Decorators are not valid here.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

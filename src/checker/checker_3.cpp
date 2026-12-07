@@ -401,6 +401,18 @@ ast::Symbol* Checker::newSymbolEx(ast::SymbolFlags flags, std::string_view name,
   return result;
 }
 
+ast::Symbol* Checker::newParameter(std::string_view name, Type* t) {
+  ast::Symbol* symbol = newSymbol(ast::SymbolFlags::FunctionScopedVariable, name);
+  valueSymbolLinks_.get(symbol)->resolvedType = t;
+  return symbol;
+}
+
+ast::Symbol* Checker::newProperty(std::string_view name, Type* t) {
+  ast::Symbol* symbol = newSymbol(ast::SymbolFlags::Property, name);
+  valueSymbolLinks_.get(symbol)->resolvedType = t;
+  return symbol;
+}
+
 ast::Symbol* Checker::newSharedDataSymbol(ast::Symbol* source) {
   symbolCount_++;
   ast::Symbol* result = arena_.make<ast::Symbol>();
@@ -5336,6 +5348,14 @@ Type* Checker::getTypeOfNode(ast::Node* node) {
   if (ast::isClassDeclaration(node)) {
     // In this case, we call getSymbolOfDeclaration instead of getSymbolAtLocation because it is a declaration
     return getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node));
+  }
+  // Class members (the declarations decorators reach) take Go's isDeclaration branch.
+  if (ast::isPropertyDeclaration(node) || ast::isMethodDeclaration(node) || ast::isAccessor(node)) {
+    // In this case, we call getSymbolOfDeclaration instead of getSymbolAtLocation because it is a declaration
+    if (ast::Symbol* symbol = getSymbolOfDeclaration(node); symbol != nullptr) {
+      return getTypeOfSymbol(symbol);
+    }
+    return errorType_;
   }
   recordNotPorted("getTypeOfNode");
   return errorType_;
