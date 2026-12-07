@@ -1036,6 +1036,9 @@ class Checker {
   Type* getTypeOfPropertyOfContextualType(Type* t, std::string_view name);
   Type* getTypeOfPropertyOfContextualTypeEx(Type* t, std::string_view name, Type* nameType);
   Type* getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view name, Type* nameType);
+  Type* getTypeOfConcretePropertyOfContextualType(Type* t, std::string_view name);
+  Type* getTypeFromIndexInfosOfContextualType(Type* t, std::string_view name, Type* nameType);
+  void appendContextualPropertyTypeConstituent(std::vector<Type*>& types, Type* t);
   Type* getLiteralTypeFromPropertyName(ast::Node* name);
   Type* getContextualTypeForElementExpression(Type* t, int32_t index, int32_t length, int32_t firstSpreadIndex,
                                               int32_t lastSpreadIndex);

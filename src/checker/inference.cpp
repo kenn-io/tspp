@@ -136,13 +136,27 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
     }
     source = getUnionType(sources);
   } else if (core::hasFlag(target->flags, TypeFlags::Intersection) &&
-             !std::ranges::all_of(target->types(), [this](Type* t) {
-               return core::hasFlag(t->flags, TypeFlags::Object) && !isGenericMappedType(t);
-             })) {
-    // We reduce intersection types unless they're simple combinations of object types.
+             !std::ranges::all_of(target->types(), [this](Type* t) { return isNonGenericObjectType(t); })) {
+    // We reduce intersection types unless they're simple combinations of object types. For example,
+    // when inferring from 'string[] & { extra: any }' to 'string[] & T' we want to remove string[] and
+    // infer { extra: any } for T. But when inferring to 'string[] & Iterable<T>' we want to keep the
+    // string[] on the source side and infer string for T.
     if (!core::hasFlag(source->flags, TypeFlags::Union)) {
-      recordNotPorted("inferFromTypes:intersectionTarget");
-      return;
+      std::vector<Type*> sourceTypes;
+      if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
+        sourceTypes.assign(source->types().begin(), source->types().end());
+      } else {
+        sourceTypes.push_back(source);
+      }
+      std::vector<Type*> targetTypes(target->types().begin(), target->types().end());
+      // Infer between identically matching source and target constituents and remove the matching types.
+      auto [sources, targets] =
+          inferFromMatchingTypes(n, sourceTypes, targetTypes, &Checker::isTypeIdenticalTo, false /*sort*/);
+      if (sources.empty() || targets.empty()) {
+        return;
+      }
+      source = getIntersectionType(sources);
+      target = getIntersectionType(targets);
     }
   }
   if (core::hasFlag(target->flags, TypeFlags::IndexedAccess | TypeFlags::Substitution)) {

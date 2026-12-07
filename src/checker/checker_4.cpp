@@ -3001,18 +3001,8 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
     }
     if (hasPropName) {
       if (core::hasFlag(flags, AccessFlags::Contextual)) {
-        if (core::hasFlag(apparentObjectType->flags, TypeFlags::UnionOrIntersection)) {
-          recordNotPorted("getTypeOfPropertyOfContextualType:unionOrIntersection");
-          return anyType_;
-        }
-        ast::Symbol* prop = getPropertyOfType(apparentObjectType, propName);
-        if (prop != nullptr) {
-          return removeMissingType(getTypeOfSymbol(prop), core::hasFlag(prop->flags(), ast::SymbolFlags::Optional));
-        }
-        if (IndexInfo* info = getApplicableIndexInfoForName(apparentObjectType, propName); info != nullptr) {
-          return info->valueType;
-        }
-        return anyType_;
+        Type* t = getTypeOfPropertyOfContextualType(apparentObjectType, propName);
+        return t != nullptr ? t : anyType_;
       }
       ast::Symbol* prop = getPropertyOfType(apparentObjectType, propName);
       if (prop != nullptr) {
@@ -3266,8 +3256,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
       return nullptr;
     }
     if (core::hasFlag(accessFlags, AccessFlags::Writing)) {
-      recordNotPorted("getIndexedAccessType:unionWritingIntersection");
-      return errorType_;
+      return getIntersectionTypeEx(propTypes, IntersectionFlags::None, alias);
     }
     return getUnionTypeEx(propTypes, UnionReduction::Literal, alias, nullptr);
   }
@@ -3854,8 +3843,38 @@ Type* Checker::getTypeOfPropertyOfContextualTypeEx(Type* t, std::string_view nam
 
 Type* Checker::getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view name, Type* nameType) {
   if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-    recordNotPorted("getTypeOfPropertyOfContextualType:intersection");
-    return nullptr;
+    std::vector<Type*> types;
+    std::vector<Type*> indexInfoCandidates;
+    bool ignoreIndexInfos = false;
+    for (Type* constituentType : t->types()) {
+      if (!core::hasFlag(constituentType->flags, TypeFlags::Object)) {
+        continue;
+      }
+      if (isGenericMappedType(constituentType)) {
+        recordNotPorted("getTypeOfPropertyOfContextualType:mapped");
+        continue;
+      }
+      Type* propertyType = getTypeOfConcretePropertyOfContextualType(constituentType, name);
+      if (propertyType == nullptr) {
+        if (!ignoreIndexInfos) {
+          indexInfoCandidates.push_back(constituentType);
+        }
+        continue;
+      }
+      ignoreIndexInfos = true;
+      indexInfoCandidates.clear();
+      appendContextualPropertyTypeConstituent(types, propertyType);
+    }
+    for (Type* candidate : indexInfoCandidates) {
+      appendContextualPropertyTypeConstituent(types, getTypeFromIndexInfosOfContextualType(candidate, name, nameType));
+    }
+    if (types.empty()) {
+      return nullptr;
+    }
+    if (types.size() == 1) {
+      return types[0];
+    }
+    return getIntersectionType(types);
   }
   if (!core::hasFlag(t->flags, TypeFlags::Object)) {
     return nullptr;
@@ -3864,14 +3883,24 @@ Type* Checker::getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view
     recordNotPorted("getTypeOfPropertyOfContextualType:mapped");
     return nullptr;
   }
-  // Go getTypeOfConcretePropertyOfContextualType.
-  if (ast::Symbol* prop = getPropertyOfType(t, name); prop != nullptr) {
-    if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Mapped)) {
-      recordNotPorted("isCircularMappedProperty");
-    }
-    return removeMissingType(getTypeOfSymbol(prop), core::hasFlag(prop->flags(), ast::SymbolFlags::Optional));
+  if (Type* result = getTypeOfConcretePropertyOfContextualType(t, name); result != nullptr) {
+    return result;
   }
-  // Go getTypeFromIndexInfosOfContextualType.
+  return getTypeFromIndexInfosOfContextualType(t, name, nameType);
+}
+
+Type* Checker::getTypeOfConcretePropertyOfContextualType(Type* t, std::string_view name) {
+  ast::Symbol* prop = getPropertyOfType(t, name);
+  if (prop == nullptr) {
+    return nullptr;
+  }
+  if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Mapped)) {
+    recordNotPorted("isCircularMappedProperty");
+  }
+  return removeMissingType(getTypeOfSymbol(prop), core::hasFlag(prop->flags(), ast::SymbolFlags::Optional));
+}
+
+Type* Checker::getTypeFromIndexInfosOfContextualType(Type* t, std::string_view name, Type* nameType) {
   if (isTupleType(t) && jsnum::isNumericLiteralName(name) && jsnum::fromString(name).value >= 0) {
     Type* restType = getElementTypeOfSliceOfTupleType(t, t->target()->asTupleType()->fixedLength, 0 /*endSkipCount*/,
                                                       false /*writing*/, true /*noReductions*/);
@@ -3879,7 +3908,7 @@ Type* Checker::getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view
       return restType;
     }
   }
-  std::span<IndexInfo* const> indexInfos = getIndexInfosOfType(t);
+  std::span<IndexInfo* const> indexInfos = getIndexInfosOfStructuredType(t);
   if (indexInfos.empty()) {
     return nullptr;
   }
@@ -3891,6 +3920,17 @@ Type* Checker::getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view
     return nullptr;
   }
   return indexInfo->valueType;
+}
+
+void Checker::appendContextualPropertyTypeConstituent(std::vector<Type*>& types, Type* t) {
+  // any doesn't provide any contextual information but could spoil the overall result by nullifying contextual
+  // information provided by other intersection constituents so it gets replaced with `unknown` as `T & unknown` is just
+  // `T` and all types computed based on the contextual information provided by other constituens are still assignable
+  // to any
+  if (t == nullptr) {
+    return;
+  }
+  types.push_back(core::hasFlag(t->flags, TypeFlags::Any) ? unknownType_ : t);
 }
 
 Type* Checker::getWidenedLiteralLikeTypeForContextualType(Type* t, Type* contextualType) {
