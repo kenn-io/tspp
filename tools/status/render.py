@@ -7,7 +7,7 @@ usage: tools/status/render.py --out DIR [--failures FILE] [--summary LINE] [--ch
 ("tspp-conformance: N passed, ..."), and --check-log a `scripts/check.sh --full` log. Each is optional; the page
 shows what it is given. Conformance history comes from tools/conformance/passing.txt on origin/main, completeness
 from comparing Go function names at the pin with C++ definitions in src/, and performance from the "tspp
-measurements" section of docs/research/rust-ports-and-cpp.md.
+measurements" section of docs/research/rust-ports-and-cpp.md and project rounds recorded by bench/dashboard.sh.
 """
 
 import argparse
@@ -20,6 +20,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+import benchmarks
 
 ROOT = Path(__file__).resolve().parents[2]
 GO_ROOT = ROOT / "ts-ref" / "tsc" / "internal"
@@ -286,6 +288,9 @@ def render(args):
                      f'<td>{html.escape(p["subject"])}</td></tr>')
     parts.append("</tbody></table></div></details></section>")
 
+    rounds = benchmarks.read_rounds(args.bench_history) if args.bench_history else []
+    parts.append(benchmarks.section(rounds))
+
     if failures:
         failing, reasons, sole, mismatches = failures
         parts.append('<section><h2>What blocks the rest</h2><p class="lede">Unported code paths reached by failing '
@@ -352,6 +357,8 @@ def render(args):
     (out / "index.html").write_text(page)
     data = {"generated": generated, "main": head, "history": history, "summary": summary,
             "packages": [{k: v for k, v in p.items() if k != "files"} for p in packages]}
+    if rounds:
+        data["benchmarks"] = rounds
     if failures:
         data["unported"] = dict(failures[1].most_common())
         data["mismatches"] = failures[3]
@@ -407,6 +414,28 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .barcol { width: 28%; min-width: 80px; }
 .bar { display: block; height: 12px; margin-top: 5px; background: var(--series); opacity: 0.55; border-radius: 0 4px 4px 0; }
+#benchmarks h3 { margin-top: 28px; }
+#benchmarks h4 { margin: 18px 0 4px; font-size: 14px; }
+.bench-pair { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,360px),1fr)); gap: 12px; }
+.bench-pair caption, .bench-pair figcaption { text-align: left; color: var(--muted); font-size: 13px; padding: 4px 0; }
+.bench-pair th, .bench-pair td { padding: 5px 8px; }
+.bench-pair tbody th { color: var(--text); }
+.bench-pair small { display: block; color: var(--muted); font-size: 11px; }
+.relative { width: 27%; font-variant-numeric: tabular-nums; }
+.ratio { display: block; width: 100%; height: 9px; }
+.ratio rect { fill: var(--series); }
+.ratio line { stroke: var(--text); vector-effect: non-scaling-stroke; }
+.ratio .incomplete { stroke: var(--series); fill: var(--surface); }
+.bench-pair figure { margin: 0; }
+.bench-trend .series-1 { stroke: var(--series); fill: var(--series); stroke-width: 2; }
+.bench-trend .series-16 { stroke: var(--text); fill: var(--text); stroke-width: 2; }
+.bench-trend line.series-16 { stroke-dasharray: 5 3; }
+.bench-trend .incomplete { fill: var(--surface); }
+.legend { font-size: 13px; color: var(--muted); display: flex; gap: 16px; }
+.legend span::before { content: ""; display: inline-block; vertical-align: middle; width: 18px;
+  margin-right: 5px; border-top: 2px solid var(--series); }
+.legend span + span::before { border-top: 2px dashed var(--text); }
+#benchmarks dd { margin: 0 0 6px; overflow-wrap: anywhere; }
 details { margin-top: 10px; }
 summary { cursor: pointer; color: var(--muted); }
 ul { padding-left: 20px; }
@@ -434,6 +463,10 @@ def main():
     parser.add_argument("--summary")
     parser.add_argument("--label", help="what the latest run measured, such as a branch name")
     parser.add_argument("--check-log")
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    history = data_home / "tspp-bench/history.jsonl"
+    parser.add_argument("--bench-history", type=Path, default=history if history.is_file() else None,
+                        help="JSONL from bench/dashboard.sh (defaults to its durable history, if present)")
     render(parser.parse_args())
 
 

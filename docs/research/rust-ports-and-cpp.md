@@ -255,6 +255,22 @@ That rule set is language-neutral, and Bun's comments document it well.
 
 ## tspp measurements
 
+### Project checks, 2026-12-07
+
+Release build of tspp at `34178f03` (TypeScript 7.1.1-rc), against tsgo 7.1.0-beta. Each process had 1 or 16
+CPUs available on a shared machine. This tspp revision loads files in parallel and checks them with one semantic
+checker. Both tspp checks reached unported code and exited with status 5. Error counts were the same at both
+thread counts.
+
+| Project | tspp wall s, 1 / 16 | tsgo wall s, 1 / 16 | tspp / tsgo errors |
+| --- | ---: | ---: | ---: |
+| vscode `src` | 39.61 / 34.07 | 49.46 / 8.10 | 1,000 / 371 |
+| t3code `apps/server` | 13.90 / 11.28 | 29.66 / 11.57 | 734 / 6 |
+
+`bench/dashboard.sh` also measures tsrs, ts-rust and Bun, and times tspp and tsgo separately with
+`--listFilesOnly`. The dashboard reads each round from `$XDG_DATA_HOME/tspp-bench/history.jsonl`
+(default `~/.local/share/tspp-bench/history.jsonl`).
+
 ### Scanner (M1a), 2026-12-05
 
 Release preset (Clang 21, `-O3`, ThinLTO, no PGO), on the same 128-core host with a load average near 40 from
