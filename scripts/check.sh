@@ -78,40 +78,49 @@ if [[ -d bench/.work ]]; then
 fi
 
 # The front end's inputs: tracked and untracked source outside the checker, the oracle tools, the build
-# configuration and the ts-ref pin, and every bench file by path, size and modification time.
+# configuration and the ts-ref pin; files added to the reference corpus (scripts/ts-ref.sh verify rejects changes to
+# tracked ones); and every file and symlink under bench/.work, whatever its extension (an extended tsconfig may have
+# any), by path, size, modification time and link target.
 frontend=$( (
   git ls-files -co --exclude-standard -- src tools/oracle tools/dump cmake CMakeLists.txt CMakePresets.json scripts |
     grep -v -E '^src/(checker|pseudochecker|declarations)/' | sort | xargs -d '\n' sha256sum
+  if [[ -d ts-ref ]]; then
+    git -C ts-ref ls-files -o --exclude-standard -- tsc/testdata | sort | (cd ts-ref && xargs -r -d '\n' sha256sum)
+  fi
   if [[ -n $trees ]]; then
-    xargs -d '\n' stat -c '%n %s %Y' <"$trees"
+    find bench/.work/ \( -type f -o -type l \) -printf '%p %s %T@ %l\n' | sort
   fi
 ) | sha256sum | cut -c1-32)
 
-declare -A stage_cmd stage_key
-add_stage() {
-  local name=$1 key=$2
-  shift 2
-  stage_cmd[$name]=$*
-  stage_key[$name]=$key
+run_stage() {
+  case $1 in
+    scan) tools/oracle/run-scan.sh ;;
+    parse) tools/oracle/run-parse.sh ;;
+    bind) tools/oracle/run-parse.sh --bind ;;
+    jsdoc) tools/oracle/run-parse.sh --jsdoc ;;
+    # Every corpus test with a tsconfig.json or jsconfig.json, and every config under bench/.work when it exists.
+    config) tools/oracle/run-config.sh ;;
+    # Every corpus test's program (from its config or its option directives), and every config under bench/.work.
+    program) tools/oracle/run-program.sh ;;
+    # tsgo's compiler and conformance tests: every configuration in tools/conformance/passing.txt must still pass.
+    conformance) tools/conformance/run.sh ;;
+    asan) tools/conformance/run-asan.sh ;;
+    # Real-world trees, when bench/.work has them (see docs/research/rust-ports-and-cpp.md).
+    trees-parse) tools/oracle/run-parse.sh --files "$trees" ;;
+    trees-bind) tools/oracle/run-parse.sh --bind --files "$trees" ;;
+    trees-jsdoc) tools/oracle/run-parse.sh --jsdoc --files "$trees" ;;
+  esac
 }
-add_stage scan "$frontend" tools/oracle/run-scan.sh
-add_stage parse "$frontend" tools/oracle/run-parse.sh
-add_stage bind "$frontend" tools/oracle/run-parse.sh --bind
-add_stage jsdoc "$frontend" tools/oracle/run-parse.sh --jsdoc
-# Every corpus test with a tsconfig.json or jsconfig.json, and every config under bench/.work when it exists.
-add_stage config "$frontend" tools/oracle/run-config.sh
-# Every corpus test's program (from its config or its option directives), and every config under bench/.work.
-add_stage program "$frontend" tools/oracle/run-program.sh
-# tsgo's compiler and conformance tests: every configuration in tools/conformance/passing.txt must still pass.
-add_stage conformance "" tools/conformance/run.sh
+# Each stage's cache key; an empty key always runs.
+declare -A stage_key=([scan]=$frontend [parse]=$frontend [bind]=$frontend [jsdoc]=$frontend [config]=$frontend
+  [program]=$frontend [conformance]="")
 if ((asan)); then
-  add_stage asan "" tools/conformance/run-asan.sh
+  stage_key[asan]=""
 fi
-# Real-world trees, when bench/.work has them (see docs/research/rust-ports-and-cpp.md).
 if [[ -n $trees ]]; then
-  add_stage trees-parse "$frontend" tools/oracle/run-parse.sh --files "$trees"
-  add_stage trees-bind "$frontend" tools/oracle/run-parse.sh --bind --files "$trees"
-  add_stage trees-jsdoc "$frontend" tools/oracle/run-parse.sh --jsdoc --files "$trees"
+  stage_key[trees-parse]=$frontend
+  stage_key[trees-bind]=$frontend
+  stage_key[trees-jsdoc]=$frontend
 fi
 
 # The stages share oracle binaries; building them first keeps concurrent stages from building the same one.
@@ -120,17 +129,16 @@ for oracle in scan parse config program; do
 done
 
 declare -A stage_pid stage_start
-for name in "${!stage_cmd[@]}"; do
+for name in "${!stage_key[@]}"; do
   key=${stage_key[$name]}
   if ((cache)) && [[ -n $key && -e $cache_dir/$name-$key ]]; then
     echo "check: $name unchanged since a passing run, skipped"
     continue
   fi
   stage_start[$name]=$SECONDS
-  # shellcheck disable=SC2086 # the command is a word list
   (
     rc=0
-    ${stage_cmd[$name]} || rc=$?
+    run_stage "$name" || rc=$?
     echo "$SECONDS" >"build/gate/$name.end"
     exit "$rc"
   ) >"build/gate/$name.log" 2>&1 &
