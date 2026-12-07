@@ -6874,6 +6874,7 @@ compiler/uniqueSymbolAssignmentOnGlobalAugmentationSuceeds.ts
 compiler/uniqueSymbolJs.ts
 compiler/uniqueSymbolJs2.ts
 compiler/uniqueSymbolPropertyDeclarationEmit.ts
+compiler/uniqueSymbolPropertyNameFromReexportedModule.ts
 compiler/unknownAfterTypeofEarlyReturn.ts
 compiler/unknownLikeUnionObjectFlagsNotPropagated.ts
 compiler/unknownPropertiesAreAssignableToObjectUnion.ts

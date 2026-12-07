@@ -87,6 +87,14 @@ std::string mangleScopedPackageName(std::string_view packageName) {
   return std::string(packageName);
 }
 
+std::string getPackageNameFromTypesPackageName(std::string_view name) {
+  if (!name.starts_with("@types/")) return std::string(name);
+  name.remove_prefix(7);
+  auto separator = name.find("__");
+  if (separator == name.npos) return std::string(name);
+  return "@" + std::string(name.substr(0, separator)) + "/" + std::string(name.substr(separator + 2));
+}
+
 int comparePatternKeys(std::string_view a, std::string_view b) {
   size_t aPatternIndex = a.find('*');
   size_t bPatternIndex = b.find('*');
@@ -166,6 +174,16 @@ const diagnostics::Message* getResolutionDiagnostic(const core::CompilerOptions&
     return needResolveJsonModule();
   }
   return needAllowArbitraryExtensions();
+}
+
+std::string_view tryGetJSExtensionForFile(std::string_view name, const core::CompilerOptions& options) {
+  auto ext = tspath::tryGetExtensionFromPath(name);
+  if (ext == ".ts" || ext == ".d.ts") return ".js";
+  if (ext == ".tsx") return options.jsx == core::JsxEmit::Preserve ? ".jsx" : ".js";
+  if (ext == ".js" || ext == ".jsx" || ext == ".json") return ext;
+  if (ext == ".mts" || ext == ".mjs" || ext == ".d.mts") return ".mjs";
+  if (ext == ".cts" || ext == ".cjs" || ext == ".d.cts") return ".cjs";
+  return {};
 }
 
 }  // namespace tspp::module

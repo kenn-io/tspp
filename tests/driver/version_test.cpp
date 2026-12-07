@@ -66,4 +66,22 @@ TEST(Driver, ListFilesOnlyPrintsMessageChains) {
   std::filesystem::remove_all(root);
 }
 
+TEST(Driver, NoEmitReportsSemanticErrorsAndLeavesNoOutputFiles) {
+  std::string pattern = ::testing::TempDir() + "tspp-noemit-XXXXXX";
+  ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
+  std::filesystem::path root = pattern;
+  std::ofstream(root / "tsconfig.json") << R"({ "compilerOptions": { "skipLibCheck": true }, "files": ["a.ts"] })";
+  std::string command = "cd " + root.string() + " && " + std::string(TSPP_BINARY) + " -p . --noEmit --pretty false";
+  std::ofstream(root / "a.ts") << "const x: number = 's';\n";
+  int status = -1;
+  EXPECT_EQ(runAndCapture(command, &status),
+            "a.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.\n");
+  EXPECT_EQ(status, 2);
+  std::ofstream(root / "a.ts") << "const x: number = 1;\n";
+  EXPECT_EQ(runAndCapture(command, &status), "");
+  EXPECT_EQ(status, 0);
+  EXPECT_FALSE(std::filesystem::exists(root / "a.js"));
+  std::filesystem::remove_all(root);
+}
+
 }  // namespace

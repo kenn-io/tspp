@@ -47,6 +47,8 @@ OutputPaths getOutputPathsFor(const ast::SourceFile& sourceFile, const core::Com
 bool forEachEmittedFile(OutputPathsHost& host, const core::CompilerOptions& options,
                         const std::function<bool(const OutputPaths&, const ast::SourceFile&)>& action,
                         std::span<ast::SourceFile* const> sourceFiles, bool forceDtsEmit);
+tspath::RootedFilePath getOutputJSFileNameWorker(const tspath::RootedFilePath& inputFileName,
+                                                 const core::CompilerOptions& options, OutputPathsHost& host);
 tspath::RootedFilePath getOutputDeclarationFileNameWorker(const tspath::RootedFilePath& inputFileName,
                                                           const core::CompilerOptions& options, OutputPathsHost& host);
 std::string_view getOutputExtension(std::string_view fileName, core::JsxEmit jsx);

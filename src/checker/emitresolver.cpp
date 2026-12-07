@@ -389,71 +389,6 @@ constexpr size_t kMaxSerializationWalk = 400;
 // well before that, counting members, so it never accepts a type the builder would refuse.
 constexpr size_t kMaxSerializationLength = 100000;
 
-bool isPrimitiveLiteralValue(ast::Node* node, bool includeBigInt) {
-  switch (node->kind) {
-    case ast::Kind::TrueKeyword:
-    case ast::Kind::FalseKeyword:
-    case ast::Kind::NumericLiteral:
-    case ast::Kind::StringLiteral:
-    case ast::Kind::NoSubstitutionTemplateLiteral:
-      return true;
-    case ast::Kind::BigIntLiteral:
-      return includeBigInt;
-    case ast::Kind::PrefixUnaryExpression: {
-      auto* prefix = node->asPrefixUnaryExpression();
-      if (prefix->operator_ == ast::Kind::MinusToken) {
-        return ast::isNumericLiteral(prefix->operand) || (includeBigInt && ast::isBigIntLiteral(prefix->operand));
-      }
-      if (prefix->operator_ == ast::Kind::PlusToken) {
-        return ast::isNumericLiteral(prefix->operand);
-      }
-      return false;
-    }
-    default:
-      return false;
-  }
-}
-
-// Go pseudochecker isConstContextPropagatingKind and IsInConstContext.
-bool isConstContextPropagatingKind(ast::Kind kind) {
-  switch (kind) {
-    case ast::Kind::ArrayLiteralExpression:
-    case ast::Kind::ObjectLiteralExpression:
-    case ast::Kind::ParenthesizedExpression:
-    case ast::Kind::SpreadElement:
-    case ast::Kind::PropertyAssignment:
-    case ast::Kind::ShorthandPropertyAssignment:
-    case ast::Kind::TemplateSpan:
-    case ast::Kind::PrefixUnaryExpression:
-      return true;
-    default:
-      return false;
-  }
-}
-
-bool isInPseudoConstContext(ast::Node* node) {
-  ast::Node* maybeAssertion = ast::findAncestor(node->parent, [](ast::Node* n) {
-    return ast::isAssertionExpression(n) || !isConstContextPropagatingKind(n->kind);
-  });
-  return maybeAssertion != nullptr && ast::isConstAssertion(maybeAssertion);
-}
-
-// Go pseudochecker isContextuallyTyped: calls and annotated ancestors make local inference unreliable.
-bool isPseudoContextuallyTyped(ast::Node* node) {
-  return ast::findAncestor(node->parent, [](ast::Node* n) {
-           if (ast::isCallExpression(n) || ast::isSatisfiesExpression(n)) {
-             return true;
-           }
-           bool isVariableParameterOrProperty = ast::isVariableDeclaration(n) || ast::isParameterDeclaration(n) ||
-                                                ast::isPropertySignatureDeclaration(n) || ast::isPropertyDeclaration(n);
-           if ((isVariableParameterOrProperty || ast::isAssertionExpression(n)) && n->type() != nullptr &&
-               !ast::isConstAssertion(n)) {
-             return true;
-           }
-           return ast::isJsxElement(n) || ast::isJsxExpression(n);
-         }) != nullptr;
-}
-
 }  // namespace
 
 // Go's trackExistingEntityName: the builder copies a name when it means the same symbol where the copy is written and
@@ -558,79 +493,100 @@ bool Checker::typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosing
   return true;
 }
 
-// The functions below follow Go's pseudochecker, which decides the syntax the declaration builder copies into an
-// inferred type: assertion types, function expression signatures, and the members of object and const array
-// literals. The rest of an expression is implementation, and its syntax never reaches the declaration file.
+// Go's pseudochecker decides the syntax the declaration builder copies into an inferred type: assertion types,
+// function expression signatures, and the members of object and const array literals. The rest of an expression is
+// implementation, and its syntax never reaches the declaration file. These check the type syntax a pseudo-type
+// would have the builder copy.
 
-bool Checker::expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration) {
-  switch (node->kind) {
-    case ast::Kind::ParenthesizedExpression:
-      return expressionSyntaxSerializesSilently(node->expression(), enclosingDeclaration);
-    case ast::Kind::ArrowFunction:
-    case ast::Kind::FunctionExpression:
-      return functionSyntaxSerializesSilently(node, enclosingDeclaration);
-    case ast::Kind::TypeAssertionExpression:
-    case ast::Kind::AsExpression:
-      if (ast::isConstTypeReference(node->type())) {
-        return expressionSyntaxSerializesSilently(node->expression(), enclosingDeclaration);
-      }
-      return typeSyntaxSerializesSilently(node->type(), enclosingDeclaration);
-    case ast::Kind::ArrayLiteralExpression: {
-      if (!isInPseudoConstContext(node)) {
-        return true;
-      }
-      std::span<ast::Node* const> elements = node->elements();
-      if (std::ranges::any_of(elements, [](ast::Node* e) { return ast::isSpreadElement(e); })) {
-        return true;
-      }
-      return std::ranges::all_of(
-          elements, [&](ast::Node* e) { return expressionSyntaxSerializesSilently(e, enclosingDeclaration); });
+pseudochecker::PseudoChecker& Checker::pseudoChecker() {
+  if (pseudoChecker_ == nullptr) {
+    pseudoChecker_ = std::make_unique<pseudochecker::PseudoChecker>(strictNullChecks_, exactOptionalPropertyTypes_);
+  }
+  return *pseudoChecker_;
+}
+
+bool Checker::pseudoTypeSyntaxSerializesSilently(pseudochecker::PseudoType* t, ast::Node* enclosingDeclaration) {
+  using pseudochecker::PseudoTypeKind;
+  auto parametersSerializeSilently = [&](std::span<pseudochecker::PseudoParameter* const> parameters) {
+    return std::ranges::all_of(parameters, [&](pseudochecker::PseudoParameter* p) {
+      return pseudoTypeSyntaxSerializesSilently(p->type, enclosingDeclaration);
+    });
+  };
+  auto typeParametersSerializeSilently = [&](std::span<ast::Node* const> typeParameters) {
+    return std::ranges::all_of(typeParameters,
+                               [&](ast::Node* tp) { return typeSyntaxSerializesSilently(tp, enclosingDeclaration); });
+  };
+  switch (t->kind) {
+    case PseudoTypeKind::Direct:
+      return typeSyntaxSerializesSilently(t->asPseudoTypeDirect()->typeNode, enclosingDeclaration);
+    case PseudoTypeKind::MaybeConstLocation: {
+      auto* location = t->asPseudoTypeMaybeConstLocation();
+      return pseudoTypeSyntaxSerializesSilently(location->constType, enclosingDeclaration) &&
+             pseudoTypeSyntaxSerializesSilently(location->regularType, enclosingDeclaration);
     }
-    case ast::Kind::ObjectLiteralExpression: {
-      std::span<ast::Node* const> properties = node->properties();
-      bool inferred = std::ranges::any_of(properties, [](ast::Node* e) {
-        if (core::hasFlag(e->flags, ast::NodeFlags::ThisNodeHasError) || ast::isShorthandPropertyAssignment(e) ||
-            ast::isSpreadAssignment(e)) {
-          return true;
-        }
-        ast::Node* name = e->name();
-        return core::hasFlag(name->flags, ast::NodeFlags::ThisNodeHasError) || ast::isPrivateIdentifier(name) ||
-               (ast::isComputedPropertyName(name) && !isPrimitiveLiteralValue(name->expression(), false));
+    case PseudoTypeKind::Union:
+      return std::ranges::all_of(t->asPseudoTypeUnion()->types, [&](pseudochecker::PseudoType* member) {
+        return pseudoTypeSyntaxSerializesSilently(member, enclosingDeclaration);
       });
-      if (inferred) {
-        return true;
-      }
-      for (ast::Node* e : properties) {
+    case PseudoTypeKind::SingleCallSignature: {
+      auto* signature = t->asPseudoTypeSingleCallSignature();
+      return typeParametersSerializeSilently(signature->typeParameters) &&
+             parametersSerializeSilently(signature->parameters) &&
+             pseudoTypeSyntaxSerializesSilently(signature->returnType, enclosingDeclaration);
+    }
+    case PseudoTypeKind::Tuple:
+      return std::ranges::all_of(t->asPseudoTypeTuple()->elements, [&](pseudochecker::PseudoType* element) {
+        return pseudoTypeSyntaxSerializesSilently(element, enclosingDeclaration);
+      });
+    case PseudoTypeKind::ObjectLiteral:
+      for (pseudochecker::PseudoObjectElement* e : t->asPseudoTypeObjectLiteral()->elements) {
         switch (e->kind) {
-          case ast::Kind::MethodDeclaration:
-            if (!functionSyntaxSerializesSilently(e, enclosingDeclaration)) {
-              return false;
-            }
-            break;
-          case ast::Kind::PropertyAssignment:
-            if (!expressionSyntaxSerializesSilently(e->initializer(), enclosingDeclaration)) {
-              return false;
-            }
-            break;
-          case ast::Kind::GetAccessor:
-          case ast::Kind::SetAccessor: {
-            ast::Node* typeNode = ast::isGetAccessorDeclaration(e) ? e->type()
-                                  : e->parameters().empty()        ? nullptr
-                                                                   : e->parameters()[0]->type();
-            if (typeNode != nullptr && !typeSyntaxSerializesSilently(typeNode, enclosingDeclaration)) {
+          case pseudochecker::PseudoObjectElementKind::Method: {
+            auto* method = e->asPseudoObjectMethod();
+            if (!typeParametersSerializeSilently(method->typeParameters) ||
+                !parametersSerializeSilently(method->parameters) ||
+                !pseudoTypeSyntaxSerializesSilently(method->returnType, enclosingDeclaration)) {
               return false;
             }
             break;
           }
-          default:
+          case pseudochecker::PseudoObjectElementKind::PropertyAssignment:
+            if (!pseudoTypeSyntaxSerializesSilently(e->asPseudoPropertyAssignment()->type, enclosingDeclaration)) {
+              return false;
+            }
+            break;
+          case pseudochecker::PseudoObjectElementKind::SetAccessor:
+            if (!pseudoTypeSyntaxSerializesSilently(e->asPseudoSetAccessor()->parameter->type, enclosingDeclaration)) {
+              return false;
+            }
+            break;
+          case pseudochecker::PseudoObjectElementKind::GetAccessor:
+            if (!pseudoTypeSyntaxSerializesSilently(e->asPseudoGetAccessor()->type, enclosingDeclaration)) {
+              return false;
+            }
             break;
         }
       }
       return true;
-    }
     default:
+      // Inferred and NoResult types are written from the checker's type, which the type walk checks; primitive and
+      // literal types name nothing.
       return true;
   }
+}
+
+bool Checker::expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration) {
+  return pseudoTypeSyntaxSerializesSilently(pseudoChecker().getTypeOfExpression(node), enclosingDeclaration);
+}
+
+bool Checker::declarationSyntaxSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration) {
+  // An unannotated setter parameter takes the accessor pair's annotation, which may be a getter's `this` type
+  // predicate. Whether the copier accepts its `this` type is not modeled, so it is left to the type walk.
+  if (ast::isParameterDeclaration(declaration) && declaration->type() == nullptr &&
+      declaration->parent->kind == ast::Kind::SetAccessor) {
+    return true;
+  }
+  return pseudoTypeSyntaxSerializesSilently(pseudoChecker().getTypeOfDeclaration(declaration), enclosingDeclaration);
 }
 
 bool Checker::functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration, Signature* signature) {
@@ -649,13 +605,7 @@ bool Checker::functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosi
     }
   }
   for (ast::Node* param : fn->parameters()) {
-    if (param->type() != nullptr) {
-      if (!typeSyntaxSerializesSilently(param->type(), enclosingDeclaration)) {
-        return false;
-      }
-    } else if (param->initializer() != nullptr && ast::isIdentifier(param->name()) &&
-               !isPseudoContextuallyTyped(param) &&
-               !expressionSyntaxSerializesSilently(param->initializer(), enclosingDeclaration)) {
+    if (!declarationSyntaxSerializesSilently(param, enclosingDeclaration)) {
       return false;
     }
   }
@@ -695,42 +645,25 @@ bool Checker::typeSyntaxNamesAnything(ast::Node* declaration) {
 }
 
 bool Checker::returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration) {
-  if (fn->type() != nullptr) {
-    return typeSyntaxSerializesSilently(fn->type(), enclosingDeclaration);
+  switch (fn->kind) {
+    case ast::Kind::GetAccessor:
+    case ast::Kind::MethodDeclaration:
+    case ast::Kind::FunctionDeclaration:
+    case ast::Kind::Constructor:
+    case ast::Kind::MethodSignature:
+    case ast::Kind::CallSignature:
+    case ast::Kind::ConstructSignature:
+    case ast::Kind::SetAccessor:
+    case ast::Kind::IndexSignature:
+    case ast::Kind::FunctionType:
+    case ast::Kind::ConstructorType:
+    case ast::Kind::FunctionExpression:
+    case ast::Kind::ArrowFunction:
+    case ast::Kind::JSDocSignature:
+      return pseudoTypeSyntaxSerializesSilently(pseudoChecker().getReturnTypeOfSignature(fn), enclosingDeclaration);
+    default:
+      return true;
   }
-  bool isValueSignatureDeclaration = ast::isFunctionExpression(fn) || ast::isArrowFunction(fn) ||
-                                     ast::isMethodDeclaration(fn) || ast::isAccessor(fn) ||
-                                     ast::isFunctionDeclaration(fn) || ast::isConstructorDeclaration(fn);
-  ast::Node* body = fn->body();
-  if (!isValueSignatureDeclaration || body == nullptr ||
-      core::hasFlag(ast::getFunctionFlags(fn), ast::FunctionFlags::AsyncGenerator)) {
-    return true;
-  }
-  // Only a function with a single top-level return statement has its returned expression's syntax copied.
-  ast::Node* candidate = nullptr;
-  if (ast::isBlock(body)) {
-    ast::forEachReturnStatement(body, [&](ast::Node* stmt) {
-      if (stmt->parent != body || candidate != nullptr) {
-        candidate = nullptr;
-        return true;
-      }
-      candidate = stmt->expression();
-      return candidate == nullptr;
-    });
-  } else {
-    candidate = body;
-  }
-  if (candidate == nullptr) {
-    return true;
-  }
-  if (isPseudoContextuallyTyped(candidate)) {
-    if (ast::isAssertionExpression(candidate) && !ast::isSatisfiesExpression(candidate) &&
-        !ast::isConstTypeReference(candidate->type())) {
-      return typeSyntaxSerializesSilently(candidate->type(), enclosingDeclaration);
-    }
-    return true;
-  }
-  return expressionSyntaxSerializesSilently(candidate, enclosingDeclaration);
 }
 
 bool Checker::symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning) {
@@ -1182,8 +1115,8 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
   if (t == nullptr) {
     return false;
   }
-  // The builder may copy type syntax from the initializer.
-  ast::Node* initializer = nullptr;
+  // The builder may copy the type syntax the pseudochecker finds for the declaration: its annotation, or its
+  // initializer's.
   switch (declaration->kind) {
     case ast::Kind::VariableDeclaration:
     case ast::Kind::Parameter:
@@ -1191,28 +1124,16 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
     case ast::Kind::PropertySignature:
     case ast::Kind::BindingElement:
     case ast::Kind::PropertyAssignment:
-      initializer = declaration->initializer();
-      break;
     case ast::Kind::ExportAssignment:
-      initializer = declaration->expression();
-      break;
     case ast::Kind::PropertyAccessExpression:
     case ast::Kind::ElementAccessExpression:
     case ast::Kind::BinaryExpression:
-      // Go pseudochecker typeFromExpandoProperty: only a declared type is copied.
+      if (!declarationSyntaxSerializesSilently(declaration, enclosingDeclaration)) {
+        return false;
+      }
       break;
     default:
       return false;
-  }
-  // An annotated declaration (a parameter that needs `| undefined` added, say) reuses its annotation, never its
-  // initializer.
-  if (ast::Node* typeNode = declaration->kind == ast::Kind::ExportAssignment ? nullptr : declaration->type();
-      typeNode != nullptr) {
-    if (!typeSyntaxSerializesSilently(typeNode, enclosingDeclaration)) {
-      return false;
-    }
-  } else if (initializer != nullptr && !expressionSyntaxSerializesSilently(initializer, enclosingDeclaration)) {
-    return false;
   }
   // Go serializeTypeForDeclaration allows `unique symbol` for the declaration's own symbol declared in this file.
   bool saveAllowUniqueESSymbolType = allowUniqueESSymbolType_;

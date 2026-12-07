@@ -28,7 +28,7 @@
 #include "core/options.gen.hpp"
 #include "core/tristate.gen.hpp"
 #include "module/module.hpp"
-#include "outputpaths/outputpaths.hpp"
+#include "modulespecifiers/types.hpp"
 #include "tsoptions/tsoptions.hpp"
 #include "tspath/path.hpp"
 #include "vfs/vfs.hpp"
@@ -261,7 +261,7 @@ class IncludeProcessor {
 
 // The source files, diagnostics and nodes a Program returns point into data the Program owns (as Go's garbage
 // collector would keep them alive); they are valid while it lives.
-class Program final : public outputpaths::OutputPathsHost {
+class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
  public:
   // Go NewProgram. Parses on TBB worker threads; the caller provides their stack size (see core/stack.hpp).
   static std::unique_ptr<Program> newProgram(const ProgramOptions& opts);
@@ -298,7 +298,14 @@ class Program final : public outputpaths::OutputPathsHost {
   void explainFiles(const std::function<void(std::string_view)>& write,
                     const tspath::RootedDirectoryPath& currentDirectory);
 
-  tspath::RootedDirectoryPath baseDirectory() const { return opts_.config->baseDirectory(); }
+  const symlinks::KnownSymlinks& getSymlinkCache() override;
+  tspath::RootedDirectoryPath getGlobalTypingsCacheLocation() const override { return opts_.typingsLocation; }
+  std::span<const tspath::RootedFilePath> getRedirectTargets(const tspath::PathKey& path) const override;
+  bool fileExists(const tspath::RootedFilePath& file) const override { return host().fs().fileExists(file); }
+  tspath::RootedDirectoryPath getNearestAncestorDirectoryWithPackageJson(
+      const tspath::RootedDirectoryPath& directory) const override;
+  packagejson::InfoCacheEntryPtr getPackageJsonInfo(const tspath::RootedFilePath& file) const override;
+  tspath::RootedDirectoryPath baseDirectory() const override { return opts_.config->baseDirectory(); }
   tspath::CaseSensitivity caseSensitivity() const override { return caseSensitivity_; }
   tspath::RootedDirectoryPath commonSourceDirectory() override;
   CompilerHost& host() const { return *opts_.host; }
@@ -309,17 +316,17 @@ class Program final : public outputpaths::OutputPathsHost {
   ast::SourceFileMetaData getSourceFileMetaData(const tspath::PathKey& path) const;
   core::ModuleKind getImpliedNodeFormatForEmit(const tspath::RootedFilePath& fileName,
                                                const tspath::PathKey& path) const;
-  core::ModuleKind getModeForUsageLocation(ast::SourceFile* sourceFile, ast::Node* location) const;
-  core::ModuleKind getDefaultResolutionModeForFile(ast::SourceFile* sourceFile) const;
+  core::ModuleKind getModeForUsageLocation(ast::SourceFile* sourceFile, ast::Node* location) const override;
+  core::ModuleKind getDefaultResolutionModeForFile(ast::SourceFile* sourceFile) const override;
   core::ModuleKind getEmitSyntaxForUsageLocation(ast::SourceFile* sourceFile, ast::Node* location) const;
   module::ResolvedModulePtr getResolvedModule(const tspath::PathKey& file, const std::string& moduleReference,
                                               core::ModuleKind mode) const;
   module::ResolvedModulePtr getResolvedModuleFromModuleSpecifier(ast::SourceFile* file,
-                                                                 ast::Node* moduleSpecifier) const;
+                                                                 ast::Node* moduleSpecifier) const override;
   ast::SourceFile* getSourceFileForResolvedModule(const module::ResolvedModule& resolved) const;
   tspath::RootedFilePath getSourceOfProjectReferenceIfOutputIncluded(const tspath::RootedFilePath& fileName,
-                                                                     const tspath::PathKey& path) const;
-  tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromSource(const tspath::PathKey& path) const;
+                                                                     const tspath::PathKey& path) const override;
+  tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromSource(const tspath::PathKey& path) const override;
   tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromOutputDts(const tspath::PathKey& path) const;
   tsoptions::ParsedCommandLine* getRedirectForResolution(const ast::SourceFile* file) const;
   const ankerl::unordered_dense::map<std::string, bool>& getPackagesMap();
@@ -356,6 +363,9 @@ class Program final : public outputpaths::OutputPathsHost {
   getDiagnosticsWithPrecedingDirectives(ast::SourceFile* sourceFile, std::vector<ast::DiagnosticPtr> diags);
 
   ProgramOptions opts_;
+  std::shared_ptr<module::DefaultResolver> newResolver() const;
+  std::once_flag knownSymlinksOnce_;
+  std::optional<symlinks::KnownSymlinks> knownSymlinks_;
   std::shared_ptr<module::ResolutionData> resolutionData_;
   tspath::CaseSensitivity caseSensitivity_;
   ProcessedFiles processed_;

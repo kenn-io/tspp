@@ -37,8 +37,13 @@
 #include "jsnum/string.hpp"
 #include "module/module.hpp"
 #include "printer/emitresolver.hpp"
+#include "pseudochecker/checker.hpp"
 #include "scanner/scanner.hpp"
 #include "tsoptions/tsoptions.hpp"
+
+namespace tspp::modulespecifiers {
+class ModuleSpecifierGenerationHost;
+}
 
 namespace tspp::checker {
 
@@ -46,6 +51,7 @@ namespace tspp::checker {
 class CheckerHost {
  public:
   virtual ~CheckerHost() = default;
+  virtual modulespecifiers::ModuleSpecifierGenerationHost& moduleSpecifierGenerationHost() = 0;
   virtual const core::CompilerOptions& options() const = 0;
   virtual std::span<ast::SourceFile* const> sourceFiles() const = 0;
   virtual void bindSourceFiles() = 0;
@@ -138,7 +144,7 @@ struct UnionOfUnionKeyHash {
     uint64_t h = (uint64_t{k.id1} << 32) | k.id2;
     h ^= static_cast<uint64_t>(k.reduction) * 0x9e3779b97f4a7c15ULL;
     h ^= CacheHashKeyHash{}(k.aliasKey) * 0xbf58476d1ce4e5b9ULL;
-    return h;
+    return ankerl::unordered_dense::hash<uint64_t>{}(h);
   }
 };
 
@@ -656,6 +662,13 @@ class Checker {
   std::vector<ast::DiagnosticPtr> getSuggestionDiagnostics(ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getGlobalDiagnostics();
 
+  // The specifier and import attributes to name a module from an enclosing declaration.
+  struct ModuleSpecifierResult {
+    tspath::ModuleSpecifier specifier;
+    Type* importAttributesType = nullptr;
+  };
+  ModuleSpecifierResult getSpecifierForModuleSymbol(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
+                                                    core::ModuleKind overrideImportMode = core::ModuleKind::None);
   bool hasUnported() const { return !unportedFunctions_.empty(); }
   std::span<const std::string_view> unportedFunctions() const { return unportedFunctions_; }
 
@@ -2502,7 +2515,10 @@ class Checker {
   enum class CopiedName : uint8_t { Reused, Fallback, Unknown };
   CopiedName copyEntityName(ast::Node* typeNode, ast::Node* enclosingDeclaration, std::vector<ast::Node*>& aliases);
   bool typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
+  pseudochecker::PseudoChecker& pseudoChecker();
+  bool pseudoTypeSyntaxSerializesSilently(pseudochecker::PseudoType* t, ast::Node* enclosingDeclaration);
   bool expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
+  bool declarationSyntaxSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration);
   bool functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration, Signature* signature = nullptr);
   bool returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration);
   bool typeSyntaxNamesAnything(ast::Node* declaration);
@@ -2907,6 +2923,7 @@ class Checker {
 
   uint32_t id_ = 0;
   CheckerHost& program_;
+  ankerl::unordered_dense::map<ast::Symbol*, module::ModeAwareCache<ModuleSpecifierResult>> specifierCache_;
   const core::CompilerOptions& compilerOptions_;
   std::span<ast::SourceFile* const> files_;
   ankerl::unordered_dense::map<const ast::SourceFile*, int32_t> fileIndexMap_;
@@ -3054,6 +3071,8 @@ class Checker {
   ankerl::unordered_dense::map<std::string, Type*> globalTypeCache_;
   ankerl::unordered_dense::map<std::string, ast::Symbol*> globalTypeAliasCache_;
   ankerl::unordered_dense::map<ast::Node*, Type*> contextFreeTypes_;
+  // The declaration builder's pseudochecker, made on first use.
+  std::unique_ptr<pseudochecker::PseudoChecker> pseudoChecker_;
   // hasComputedElementAccessAssignment, per object literal.
   ankerl::unordered_dense::map<ast::Node*, bool> computedElementAccessAssignments_;
   ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;
