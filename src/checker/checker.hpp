@@ -445,6 +445,7 @@ bool isSimpleIdentifierTypeReference(ast::Node* node);
 ast::Node* getLastIdentifierOfEntityName(ast::Node* name);
 ast::Node* getIdentifierFromEntityNameExpression(ast::Node* node);
 bool isHeritageTypeReference(ast::Node* node);
+ast::SymbolFlags getMeaningOfEntityNameReference(ast::Node* entityName);
 bool isModuleWrapperSymbol(ast::Symbol* symbol);
 bool isPrototypeProperty(ast::Symbol* symbol);
 bool isExclamationToken(ast::Node* node);
@@ -2478,7 +2479,8 @@ class Checker {
   bool isRequiredInitializedParameter(ast::Node* parameter, ast::Node* enclosingDeclaration);
 
   // emitresolver.cpp (the type serialization checks behind EmitResolver's node builder entry points)
-  bool entityNameVisibleSilently(ast::Node* entityName, ast::Node* enclosingDeclaration);
+  enum class CopiedName : uint8_t { Reused, Fallback, Unknown };
+  CopiedName copyEntityName(ast::Node* typeNode, ast::Node* enclosingDeclaration, std::vector<ast::Node*>& aliases);
   bool typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
   bool expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
   bool functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration);

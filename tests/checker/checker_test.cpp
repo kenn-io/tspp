@@ -2528,6 +2528,40 @@ TEST(Checker, DeclarationEmitPaintsAssertionTypesOfReturnedExpressions) {
             }));
 }
 
+TEST(Checker, DeclarationEmitTracksNamesInCopiedTypeSyntax) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/c.ts",
+                               "{ var hidden = 1; }\n"
+                               "type T = typeof hidden;\n"
+                               "export let value = 1 as T;\n"},
+                              {"/.src/d.ts", "export class C { #x = 1; m() { return 1 as typeof this.#x; } }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/c.ts:4081:Exported type alias 'T' has or is using private name 'hidden'.",
+            }));
+}
+
+TEST(Checker, DeclarationEmitResolvesCopiedNamesWhereTheyWereWritten) {
+  // tsgo writes `typeof import("./a").local`, not the unrelated `local` of b.ts.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.d.ts",
+                               "declare const local: number;\n"
+                               "export interface I { m(x: typeof local): void; }\n"},
+                              {"/.src/b.ts",
+                               "import { I } from './a';\n"
+                               "declare const i: I;\n"
+                               "{ var hidden = 1; }\n"
+                               "let local: typeof hidden = 1;\n"
+                               "export let f = i.m;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{}));
+}
+
 TEST(Checker, DeclarationEmitDoesNotExpandAccessibleAliases) {
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
   auto result = compileFiles({{"/.src/a.d.ts",

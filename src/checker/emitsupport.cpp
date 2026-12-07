@@ -12,8 +12,6 @@
 
 namespace tspp::checker {
 
-namespace {
-
 ast::SymbolFlags getMeaningOfEntityNameReference(ast::Node* entityName) {
   ast::Node* parent = entityName->parent;
   // get symbol of the first identifier of the entityName
@@ -37,8 +35,6 @@ ast::SymbolFlags getMeaningOfEntityNameReference(ast::Node* entityName) {
   // Type Reference or TypeAlias entity = Identifier
   return ast::SymbolFlags::Type;
 }
-
-}  // namespace
 
 bool Checker::isDeclarationVisible(ast::Node* node) {
   if (node == nullptr || core::hasFlag(node->flags, ast::NodeFlags::Synthesized)) {
