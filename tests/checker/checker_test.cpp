@@ -3011,7 +3011,7 @@ TEST(Checker, DeclarationEmitWritesStaticMethodsWithoutIdentifierNamesStructural
                                                   }));
 }
 
-TEST(Checker, DeclarationEmitLeavesInstantiatedFunctionBodiesToTheBuilder) {
+TEST(Checker, DeclarationEmitPaintsAssertionsInInstantiatedFunctionBodies) {
   // tsgo reports TS4025 for internal, through the assertion the builder copies from the returned expression.
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
   auto result = compileFiles({{"/.src/a.ts",
@@ -3021,10 +3021,14 @@ TEST(Checker, DeclarationEmitLeavesInstantiatedFunctionBodiesToTheBuilder) {
                                "export let f = make<string>();\n"}},
                              {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(result->error, "");
-  EXPECT_EQ(result->unported, std::vector<std::string>{"createTypeOfDeclaration"});
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:4025:Exported variable 'internal' has or is using private name 'hidden'.",
+            }));
 }
 
-TEST(Checker, DeclarationEmitLeavesInstantiatedAnnotationsToTheBuilder) {
+TEST(Checker, DeclarationEmitWritesInstantiatedAnnotations) {
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
   auto result = compileFiles({{"/.src/b.ts",
                                "{ var hidden = 1; }\n"
@@ -3033,8 +3037,8 @@ TEST(Checker, DeclarationEmitLeavesInstantiatedAnnotationsToTheBuilder) {
                                "export let f = make<string>();\n"}},
                              {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(result->error, "");
-  // tsgo writes `(p: string) => void`; whether it copies an instantiated annotation is left to the builder.
-  EXPECT_EQ(result->unported, std::vector<std::string>{"createTypeOfDeclaration"});
+  // tsgo writes `(p: string) => void`, so typeof internal is never named.
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
   EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
 
                                                   }));
@@ -3155,8 +3159,8 @@ TEST(Checker, TypesClassesExtendingTypeVariables) {
             }));
 }
 
-TEST(Checker, DeclarationEmitLeavesCyclicMappedTypesToTheBuilder) {
-  // tsgo writes the cycle with an elided member; tspp leaves cyclic structures to the builder.
+TEST(Checker, DeclarationEmitElidesCyclicMappedTypes) {
+  // tsgo writes the cycle with an elided member and reports nothing.
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
   auto result = compileFiles({{"/.src/a.ts",
                                "interface I { self: { [K in \"self\"]: I[\"self\"] } }\n"
@@ -3164,7 +3168,8 @@ TEST(Checker, DeclarationEmitLeavesCyclicMappedTypesToTheBuilder) {
                                "export const value = make();\n"}},
                              {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(result->error, "");
-  EXPECT_EQ(result->unported, std::vector<std::string>{"createTypeOfDeclaration"});
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
 }
 
 TEST(Checker, DeclarationEmitWritesResolvedMappedTypesByMember) {
@@ -3526,9 +3531,8 @@ TEST(Checker, TypesFunctionsFromJSDocTypeTags) {
                                       "the correct number of arguments."}));
 }
 
-TEST(Checker, DeclarationEmitChargesWrittenNamesToTheLengthEstimate) {
-  // Twenty occurrences of a 6000-character name pass tspp's conservative length estimate, which stands in for the
-  // builder's TS7056 limit, so tspp leaves the type to the builder.
+TEST(Checker, DeclarationEmitWritesLongNamesWithinTheLengthLimit) {
+  // Twenty occurrences of a 6000-character name stay under the builder's TS7056 limit, so tsgo reports nothing.
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
   std::string name(6000, 'N');
   std::string tuple;
@@ -3540,14 +3544,16 @@ TEST(Checker, DeclarationEmitChargesWrittenNamesToTheLengthEstimate) {
                                        name + ">() { return make<" + name + ">(); }\n"}},
                    {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(typeParameter->error, "");
-  EXPECT_EQ(typeParameter->unported, std::vector<std::string>{"createReturnTypeOfSignatureDeclaration"});
+  EXPECT_EQ(typeParameter->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*typeParameter), std::vector<std::string>{});
   auto alias =
       compileFiles({{"/.src/m.ts", "export interface I { x: number }\n"},
                     {"/.src/a.ts", "import { I as " + name + " } from \"./m\";\n" + "declare function make(): [" +
                                        tuple + "];\n" + "export const value = make();\n"}},
                    {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(alias->error, "");
-  EXPECT_EQ(alias->unported, std::vector<std::string>{"createTypeOfDeclaration"});
+  EXPECT_EQ(alias->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*alias), std::vector<std::string>{});
 }
 
 TEST(Checker, DeclarationEmitPaintsAssertionTypesOfMemberInitializers) {
