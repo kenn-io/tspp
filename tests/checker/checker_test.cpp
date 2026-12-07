@@ -1033,5 +1033,28 @@ TEST(Checker, ChecksGenericDeclarationsReferencesAndRelations) {
             }));
 }
 
+TEST(Checker, RelatesGenericObjectAliasesByVariance) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2015"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type Box<T> = { value: T };\n"
+                               "declare let a: Box<string>;\n"
+                               "let b: Box<string | number> = a;\n"
+                               "let c: Box<number> = a;\n"
+                               "type Opt<T, U = string> = { t: T; u: U };\n"
+                               "declare let o: Opt<number>;\n"
+                               "let o2: Opt<number, string | boolean> = o;\n"
+                               "let o3: Opt<number, number> = o;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'Box<string>' is not assignable to type 'Box<number>'.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'Opt<number, string>' is not assignable to type 'Opt<number, number>'.\n"
+                "  Type 'string' is not assignable to type 'number'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

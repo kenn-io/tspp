@@ -1562,6 +1562,7 @@ class Checker {
                                             bool matchDiscriminantProperties, std::vector<ast::Symbol*>* propsOut);
   bool isObjectTypeWithInferableIndex(Type* t);
   std::span<VarianceFlags const> getVariances(Type* t);
+  std::span<VarianceFlags const> getAliasVariances(ast::Symbol* symbol);
   std::span<VarianceFlags const> getVariancesWorker(ast::Symbol* symbol, std::span<Type* const> typeParameters);
   int getVarianceStackIndex(ast::Symbol* symbol);
   Type* createMarkerType(ast::Symbol* symbol, Type* source, Type* target);

@@ -368,6 +368,8 @@ compiler/circularGetAccessor.ts noimplicitany=true
 compiler/circularModuleImports.ts
 compiler/circularReturnTypeThroughUncontextualCallbackArgument.ts checkorder=default
 compiler/circularTypeofWithFunctionModule.ts
+compiler/circularVariance1.ts
+compiler/circularVariance2.ts
 compiler/class2.ts
 compiler/classCannotExtendVar.ts
 compiler/classDeclarationBlockScoping1.ts
@@ -1844,6 +1846,7 @@ compiler/memberAccessOnConstructorType.ts
 compiler/memberOverride.ts
 compiler/memberScope.ts
 compiler/mergeSymbolReexportInterface.ts
+compiler/mergeSymbolReexportedTypeAliasInstantiation.ts
 compiler/mergeSymbolRexportFunction.ts
 compiler/mergeWithImportedNamespace.ts
 compiler/mergeWithImportedType.ts

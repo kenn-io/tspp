@@ -1217,6 +1217,10 @@ std::span<VarianceFlags const> Checker::getVariances(Type* t) {
   return getVariancesWorker(t->symbol, t->asInterfaceType()->typeParameters());
 }
 
+std::span<VarianceFlags const> Checker::getAliasVariances(ast::Symbol* symbol) {
+  return getVariancesWorker(symbol, typeAliasLinks_.get(symbol)->typeParameters);
+}
+
 // Return an array containing the variance of each type parameter. The variance is effectively
 // a digest of the type comparisons that occur for each type argument when instantiations of the
 // generic type are structurally compared. We infer the variance information by comparing
@@ -1331,10 +1335,11 @@ Type* Checker::createMarkerType(ast::Symbol* symbol, Type* source, Type* target)
   }
   Type* result = nullptr;
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias)) {
-    recordNotPorted("createMarkerType:typeAlias");
-    return t;
+    result = getTypeAliasInstantiation(symbol, instantiateTypes(typeAliasLinks_.get(symbol)->typeParameters, mapper),
+                                       nullptr);
+  } else {
+    result = createTypeReference(t, instantiateTypes(t->asInterfaceType()->typeParameters(), mapper));
   }
-  result = createTypeReference(t, instantiateTypes(t->asInterfaceType()->typeParameters(), mapper));
   markerTypes_.insert(result);
   return result;
 }
@@ -2544,8 +2549,22 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
   if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Conditional) && source->alias != nullptr &&
       !source->alias->typeArguments.empty() && target->alias != nullptr &&
       source->alias->symbol == target->alias->symbol && !(c_->isMarkerType(source) || c_->isMarkerType(target))) {
-    c_->recordNotPorted("structuredTypeRelatedTo.aliasVariance");
-    return Ternary::False;
+    std::span<VarianceFlags const> variances = c_->getAliasVariances(source->alias->symbol);
+    if (variances.empty()) {
+      return Ternary::Unknown;
+    }
+    std::span<Type* const> params = c_->typeAliasLinks_.get(source->alias->symbol)->typeParameters;
+    int32_t minParams = c_->getMinTypeArgumentCount(params);
+    bool nodeIsInJsFile = ast::isInJSFile(source->alias->symbol->valueDeclaration());
+    std::vector<Type*> sourceTypes =
+        c_->fillMissingTypeArguments(source->alias->typeArguments, params, minParams, nodeIsInJsFile);
+    std::vector<Type*> targetTypes =
+        c_->fillMissingTypeArguments(target->alias->typeArguments, params, minParams, nodeIsInJsFile);
+    auto [varianceResult, ok] = relateVariances(sourceTypes, targetTypes, variances, reportErrors, intersectionState,
+                                                saveErrorState, varianceCheckFailed, originalErrorChain);
+    if (ok) {
+      return varianceResult;
+    }
   }
   // Mapped types and tuples (including single-element generic tuples) are not ported.
   if (core::hasFlag(target->objectFlags, ObjectFlags::Mapped) ||
