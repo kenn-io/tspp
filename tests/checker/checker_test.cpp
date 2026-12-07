@@ -3197,5 +3197,21 @@ TEST(Checker, WritesEnumMemberValuesOfLiteralConstDeclarations) {
                                                   }));
 }
 
+TEST(Checker, PrintsBindingPatternParameters) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "function f({ a, b: [c, , d] = [1, 2, 3], ...rest }: { a: number; b?: number[]; e: "
+                               "string }, [x, y]: [string, number] = [\"\", 0]) {}\n"
+                               "const n: number = f;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type '({ a, b: [c, , d], ...rest }: { a: number; b?: number[] | undefined; e: string; "
+                "}, [x, y]?: [string, number]) => void' is not assignable to type 'number'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

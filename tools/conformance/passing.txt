@@ -1990,6 +1990,7 @@ compiler/deleteReadonly.ts
 compiler/deleteReadonlyInStrictNullChecks.ts
 compiler/dependencyViaImportAlias.ts
 compiler/dependentDestructuringBindingElementInitializer.ts checkorder=default
+compiler/dependentDestructuringBindingElementInitializer.ts checkorder=typesfirst
 compiler/dependentDestructuringCrossFilePosition.ts
 compiler/dependentDestructuringDeferredCallback.ts
 compiler/deprecatedBool.ts
@@ -2826,6 +2827,8 @@ compiler/fakeInfinity2.ts
 compiler/fakeInfinity3.ts
 compiler/fallFromLastCase1.ts
 compiler/fallFromLastCase2.ts
+compiler/fallbackToBindingPatternForTypeInference.ts checkorder=default
+compiler/fallbackToBindingPatternForTypeInference.ts checkorder=typesfirst
 compiler/fatArrowSelf.ts
 compiler/fatArrowfunctionAsType.ts
 compiler/fatarrowfunctions.ts
@@ -3067,6 +3070,7 @@ compiler/genericAssignmentCompatOfFunctionSignatures1.ts
 compiler/genericAssignmentCompatWithInterfaces1.ts
 compiler/genericBaseClassLiteralProperty.ts
 compiler/genericBaseClassLiteralProperty2.ts
+compiler/genericCallAtYieldExpressionInGenericCall1.ts
 compiler/genericCallAtYieldExpressionInGenericCall2.ts
 compiler/genericCallAtYieldExpressionInGenericCall3.ts
 compiler/genericCallInNegativeTypeofBranch.ts
@@ -3940,6 +3944,7 @@ compiler/isolatedModulesWithDeclarationFile.ts
 compiler/isolatedModules_resolveJsonModule.ts
 compiler/isolatedModules_resolveJsonModule_strict_outDir_commonJs.ts
 compiler/iterableTReturnTNext.ts strictbuiltiniteratorreturn=false
+compiler/iterableTReturnTNext.ts strictbuiltiniteratorreturn=true
 compiler/iterableWithNeverAsUnionMember.ts target=esnext
 compiler/iterationErrorOverNotIterableUnions1.ts
 compiler/iteratorChunks.ts
@@ -4844,6 +4849,7 @@ compiler/nestedBlockScopedBindings6.ts
 compiler/nestedBlockScopedBindings7.ts
 compiler/nestedBlockScopedBindings8.ts
 compiler/nestedBlockScopedBindings9.ts
+compiler/nestedCallContextualTypeCheckOrder.ts checkorder=default
 compiler/nestedCallContextualTypeCheckOrderJsx.tsx checkorder=default
 compiler/nestedCallContextualTypeCheckOrderJsx.tsx checkorder=typesfirst
 compiler/nestedCallbackErrorNotFlattened.ts
@@ -5316,6 +5322,7 @@ compiler/panicForInEmptyDeclarationList.ts
 compiler/panicSatisfiesOnExportEqualsDeclaration.ts
 compiler/paramPropertiesInSignatures.ts
 compiler/parameterBindingDefaultReferencesSiblingThroughCall.ts checkorder=default
+compiler/parameterBindingDefaultReferencesSiblingThroughCall.ts checkorder=typesfirst
 compiler/parameterDecoratorInJsFile.ts checkjs=false
 compiler/parameterDecoratorInJsFile.ts checkjs=true
 compiler/parameterDecoratorsEmitCrash.ts
@@ -8721,6 +8728,7 @@ conformance/destructuringParameterDeclaration10.ts strict=true
 conformance/destructuringParameterDeclaration1ES5.ts
 conformance/destructuringParameterDeclaration1ES5iterable.ts
 conformance/destructuringParameterDeclaration1ES6.ts
+conformance/destructuringParameterDeclaration2.ts
 conformance/destructuringParameterDeclaration3ES5.ts
 conformance/destructuringParameterDeclaration3ES5iterable.ts target=es2015
 conformance/destructuringParameterDeclaration3ES6.ts
@@ -8754,6 +8762,7 @@ conformance/destructuringVariableDeclaration2.ts
 conformance/destructuringVoid.ts
 conformance/destructuringVoidStrictNullChecks.ts
 conformance/destructuringWithLiteralInitializers.ts checkorder=default
+conformance/destructuringWithLiteralInitializers.ts checkorder=typesfirst
 conformance/destructuringWithLiteralInitializers2.ts
 conformance/directDependenceBetweenTypeAliases.ts
 conformance/directReferenceToNull.ts
@@ -9496,6 +9505,7 @@ conformance/generatorTypeCheck60.ts
 conformance/generatorTypeCheck61.ts
 conformance/generatorTypeCheck64.ts
 conformance/generatorTypeCheck7.ts
+conformance/generatorTypeCheck8.ts
 conformance/generatorTypeCheck9.ts
 conformance/generatorYieldContextualType.ts
 conformance/generic.ts

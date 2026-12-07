@@ -840,6 +840,61 @@ struct TypePrinter {
     return std::string(name);
   }
 
+  // Go cloneBindingName: a binding pattern as the single-line printer writes it, without initializers.
+  std::optional<std::string> formatBindingName(ast::Node* n) {
+    switch (n->kind) {
+      case ast::Kind::Identifier:
+        return std::string(n->text());
+      case ast::Kind::ObjectBindingPattern:
+      case ast::Kind::ArrayBindingPattern: {
+        bool isObject = n->kind == ast::Kind::ObjectBindingPattern;
+        std::span<ast::Node* const> elements = n->elements();
+        std::string out = isObject ? (elements.empty() ? "{" : "{ ") : "[";
+        for (size_t i = 0; i < elements.size(); ++i) {
+          if (i > 0) {
+            out.append(", ");
+          }
+          ast::Node* element = elements[i];
+          // A hole in an array pattern is a binding element without a name.
+          if (ast::isOmittedExpression(element) || element->name() == nullptr) {
+            continue;
+          }
+          auto* be = element->asBindingElement();
+          if (be->dotDotDotToken != nullptr) {
+            out.append("...");
+          }
+          if (ast::Node* propertyName = be->propertyName; propertyName != nullptr) {
+            if (ast::isComputedPropertyName(propertyName)) {
+              if (!ast::isIdentifier(propertyName->expression()) &&
+                  !ast::isStringOrNumericLiteralLike(propertyName->expression())) {
+                return std::nullopt;
+              }
+              out.append("[").append(scanner::getTextOfNode(propertyName->expression())).append("]");
+            } else if (ast::isIdentifier(propertyName) || ast::isStringOrNumericLiteralLike(propertyName)) {
+              out.append(scanner::getTextOfNode(propertyName));
+            } else {
+              return std::nullopt;
+            }
+            out.append(": ");
+          }
+          std::optional<std::string> inner = formatBindingName(element->name());
+          if (!inner.has_value()) {
+            return std::nullopt;
+          }
+          out.append(*inner);
+        }
+        if (!isObject && !elements.empty() &&
+            (ast::isOmittedExpression(elements.back()) || elements.back()->name() == nullptr)) {
+          out.append(",");
+        }
+        out.append(isObject ? (elements.empty() ? "}" : " }") : "]");
+        return out;
+      }
+      default:
+        return std::nullopt;
+    }
+  }
+
   std::string formatParameter(ast::Symbol* param) {
     ast::Node* paramDecl = getEffectiveParameterDeclaration(param);
     bool isRest = (paramDecl != nullptr && isRestParameter(paramDecl)) ||
@@ -851,6 +906,10 @@ struct TypePrinter {
       ast::Node* n = paramDecl->name();
       if (ast::isIdentifier(n)) {
         name = std::string(n->text());
+      } else if (ast::isQualifiedName(n)) {
+        name = std::string(n->asQualifiedName()->right->text());
+      } else if (std::optional<std::string> pattern = formatBindingName(n); pattern.has_value()) {
+        name = std::move(*pattern);
       } else {
         c->recordNotPorted("signatureToString.bindingPatternParam");
         name = std::string(param->name());
