@@ -47,6 +47,12 @@ stops passing. When a change makes more pass, add them with `tools/conformance/r
 Performance claims need a benchmark run on the release preset, recorded in `docs/research/rust-ports-and-cpp.md`
 ("tspp measurements"). Unit tests never assert timing.
 
+## Status dashboard
+
+`tools/status/publish.sh DEST` renders conformance history, unported blockers, port completeness, and the recorded
+performance numbers to a static page and copies it to `DEST`; pass a conformance `--failures` file and its
+`--summary` line to include the latest run. Republish after each merge and after each full conformance run.
+
 ## Pull requests
 
 - Work on a feature branch and open a PR against `main`. `wesm/tspp` is private.
