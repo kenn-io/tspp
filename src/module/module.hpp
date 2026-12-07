@@ -145,6 +145,11 @@ std::pair<std::string, std::string> parsePackageName(std::string_view moduleName
 std::string mangleScopedPackageName(std::string_view packageName);
 bool isApplicableVersionedTypesKey(std::string_view key);
 tspath::RootedDirectoryPath nodeModulePackageRootForFile(const tspath::RootedFilePath& resolved);
+std::string getPackageNameFromTypesPackageName(std::string_view name);
+std::string_view tryGetJSExtensionForFile(std::string_view name, const core::CompilerOptions& options);
+std::vector<std::string> getConditions(const core::CompilerOptions& options, core::ModuleKind resolutionMode);
+bool matchesAnyPath(const std::shared_ptr<collections::OrderedMap<std::string, core::Slice<std::string>>>& paths,
+                    std::string_view candidate);
 int comparePatternKeys(std::string_view a, std::string_view b);
 // Go GetResolutionDiagnostic: the message for a resolved module the program will not include because of its
 // extension, or null.
@@ -195,6 +200,8 @@ class DefaultResolver {
       const std::string& moduleName, const tspath::RootedFilePath& containingFile, core::ModuleKind resolutionMode,
       const ResolvedProjectReference* redirectedReference);
 
+  ResolvedModulePtr resolvePackageDirectory(const std::string& moduleName, const tspath::RootedFilePath& containingFile,
+                                            core::ModuleKind mode);
   // Go's unexported resolveConfig.
   std::shared_ptr<ResolvedModule> resolveConfig(std::string_view moduleName,
                                                 const tspath::RootedFilePath& containingFile);

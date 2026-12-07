@@ -48,6 +48,8 @@ const std::vector<std::string_view> supportedTSExtensionsWithJsonFlat = [] {
   return extensions;
 }();
 
+const std::vector<std::string_view> extensionsNotSupportingExtensionlessResolution = {
+    extensionMts, extensionDmts, extensionMjs, extensionCts, extensionDcts, extensionCjs};
 bool extensionIsTs(std::string_view ext) {
   return ext == extensionTs || ext == extensionTsx || ext == extensionDts || ext == extensionMts ||
          ext == extensionDmts || ext == extensionCts || ext == extensionDcts ||
@@ -169,6 +171,13 @@ std::string changeExtension(std::string_view path, std::string_view newExtension
   return changeAnyExtension(path, newExtension, extensionsToRemove, caseSensitive);
 }
 
+std::string changeFullExtension(std::string_view path, std::string_view ext) {
+  auto old = getDeclarationFileExtension(path);
+  if (old.empty()) return changeExtension(path, ext);
+  auto result = removeExtension(path, old);
+  if (!ext.empty() && !ext.starts_with(".")) result += ".";
+  return result + std::string(ext);
+}
 std::vector<std::string> getPossibleOriginalInputExtensionForExtension(std::string_view path) {
   if (fileExtensionIsOneOf(path, std::vector<std::string_view>{extensionDmts, extensionMjs, extensionMts})) {
     return {std::string(extensionMts), std::string(extensionMjs)};

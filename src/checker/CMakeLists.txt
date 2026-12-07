@@ -3,4 +3,4 @@ tspp_add_library(checker SOURCES checker_1.cpp checker_2.cpp checker_3.cpp check
                  nodebuilder.cpp nodebuilderimpl_1.cpp nodebuilderimpl_2.cpp nodebuilderimpl_3.cpp nodebuilderimpl_4.cpp
                  nodebuilderimpl_5.cpp nodebuilderscopes.cpp nodecopy.cpp pseudotypenodebuilder.cpp symboltracker.cpp
                  DEPS tspp_binder tspp_parser tspp_evaluator tspp_pseudochecker tspp_scanner tspp_ast tspp_diagnostics tspp_jsnum tspp_stringutil
-                      tspp_module tspp_tsoptions tspp_tspath tspp_core)
+                      tspp_modulespecifiers tspp_module tspp_tsoptions tspp_tspath tspp_core)

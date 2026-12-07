@@ -41,12 +41,17 @@
 #include "scanner/scanner.hpp"
 #include "tsoptions/tsoptions.hpp"
 
+namespace tspp::modulespecifiers {
+class ModuleSpecifierGenerationHost;
+}
+
 namespace tspp::checker {
 
 // Port of checker.Program interface in checker.go.
 class CheckerHost {
  public:
   virtual ~CheckerHost() = default;
+  virtual modulespecifiers::ModuleSpecifierGenerationHost& moduleSpecifierGenerationHost() = 0;
   virtual const core::CompilerOptions& options() const = 0;
   virtual std::span<ast::SourceFile* const> sourceFiles() const = 0;
   virtual void bindSourceFiles() = 0;
@@ -659,6 +664,13 @@ class Checker {
   std::vector<ast::DiagnosticPtr> getSuggestionDiagnostics(ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getGlobalDiagnostics();
 
+  // The specifier and import attributes to name a module from an enclosing declaration.
+  struct ModuleSpecifierResult {
+    tspath::ModuleSpecifier specifier;
+    Type* importAttributesType = nullptr;
+  };
+  ModuleSpecifierResult getSpecifierForModuleSymbol(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
+                                                    core::ModuleKind overrideImportMode = core::ModuleKind::None);
   bool hasUnported() const { return !unportedFunctions_.empty(); }
   std::span<const std::string_view> unportedFunctions() const { return unportedFunctions_; }
 
@@ -2917,6 +2929,7 @@ class Checker {
 
   uint32_t id_ = 0;
   CheckerHost& program_;
+  ankerl::unordered_dense::map<ast::Symbol*, module::ModeAwareCache<ModuleSpecifierResult>> specifierCache_;
   const core::CompilerOptions& compilerOptions_;
   std::span<ast::SourceFile* const> files_;
   ankerl::unordered_dense::map<const ast::SourceFile*, int32_t> fileIndexMap_;

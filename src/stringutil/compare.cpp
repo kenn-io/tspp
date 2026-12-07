@@ -43,4 +43,11 @@ Comparison compareStringsCaseSensitive(std::string_view a, std::string_view b) {
   return c < 0 ? -1 : (c > 0 ? 1 : 0);
 }
 
+bool hasPrefixAndSuffixWithoutOverlap(std::string_view text, std::string_view prefix, std::string_view suffix,
+                                      bool caseSensitive) {
+  if (prefix.size() + suffix.size() > text.size()) return false;
+  if (caseSensitive) return text.starts_with(prefix) && text.ends_with(suffix);
+  return gostd::strings::equalFold(text.substr(0, prefix.size()), prefix) &&
+         gostd::strings::equalFold(text.substr(text.size() - suffix.size()), suffix);
+}
 }  // namespace tspp::stringutil

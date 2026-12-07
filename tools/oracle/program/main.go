@@ -19,6 +19,7 @@
 //	file <name>                   each source file, in program order
 //	meta <path> <format> <type> <dir>   each file's implied node format, package.json type and directory
 //	module <file> <name> <mode> <result>   each module resolution, sorted by file, then name, then mode
+//	specifiers <from> <to> <kind> <names...>   generated imports from a project source to each other non-library file
 //	typeref <file> <name> <mode> <result>  each type reference resolution, sorted the same way
 //	syntactic <code> <file> <pos> <end>    each syntactic diagnostic, in the order tsc reports them
 //	explain <line>                each line --explainFiles prints, relative to the config's directory
@@ -53,6 +54,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/execute/tsc"
 	"github.com/microsoft/TypeScript/tsc/internal/locale"
 	"github.com/microsoft/TypeScript/tsc/internal/module"
+	"github.com/microsoft/TypeScript/tsc/internal/modulespecifiers"
 	"github.com/microsoft/TypeScript/tsc/internal/testrunner"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
@@ -241,6 +243,29 @@ func program(out *bufio.Writer, config string) {
 	for _, t := range traces {
 		fmt.Fprintf(out, "trace %s\n", escape(t))
 	}
+	// One importer per project keeps large project dumps linear in the file count.
+	for _, from := range p.GetSourceFiles() {
+		if from.IsDeclarationFile || p.IsSourceFileFromExternalLibrary(from) {
+			continue
+		}
+		prefs := modulespecifiers.UserPreferences{ImportModuleSpecifierPreference: modulespecifiers.ImportModuleSpecifierPreferenceProjectRelative}
+		if p.GetDefaultResolutionModeForFile(from) == core.ResolutionModeESM {
+			prefs.ImportModuleSpecifierEnding = modulespecifiers.ImportModuleSpecifierEndingPreferenceJs
+		}
+		for _, to := range p.GetSourceFiles() {
+			if from == to || p.IsSourceFileDefaultLibrary(to.PathKey()) {
+				continue
+			}
+			names, kind := modulespecifiers.GetModuleSpecifiersForFileWithInfo(from, p.GetSourceOfProjectReferenceIfOutputIncluded(to), p.Options(), p, prefs, modulespecifiers.ModuleSpecifierOptions{}, false)
+			fmt.Fprintf(out, "specifiers %s %s %d", escape(from.FileName().AsString()), escape(to.FileName().AsString()), kind)
+			for _, name := range names {
+				fmt.Fprintf(out, " %s", escape(name.AsString()))
+			}
+			fmt.Fprintln(out)
+		}
+		break
+	}
+
 }
 
 var referencesRegex = regexp.MustCompile(`reference\spath`)

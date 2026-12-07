@@ -21,5 +21,6 @@ tspp_add_test(showconfig_test SOURCES driver/showconfig_test.cpp DEPS tspp_drive
 tspp_add_test(listfiles_test SOURCES driver/listfiles_test.cpp DEPS tspp_driver TBB::tbb)
 tspp_add_test(outputpaths_test SOURCES outputpaths/outputpaths_test.cpp DEPS tspp_outputpaths)
 tspp_add_test(module_test SOURCES module/automatic_types_test.cpp DEPS tspp_module)
+tspp_add_test(modulespecifiers_test SOURCES modulespecifiers/specifiers_test.cpp DEPS tspp_modulespecifiers)
 tspp_add_test(vfstest_test SOURCES vfs/vfstest_test.cpp DEPS tspp_vfs)
 tspp_add_test(testrunner_test SOURCES testrunner/testrunner_test.cpp DEPS tspp_testrunner TBB::tbb)

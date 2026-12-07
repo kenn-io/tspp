@@ -86,6 +86,8 @@ std::string getPathFromPathComponents(std::span<const std::string> pathComponent
 std::string normalizeSlashes(std::string_view path);
 std::vector<std::string> reducePathComponents(std::span<const std::string> components);
 std::string resolvePath(std::string_view path, std::initializer_list<std::string_view> paths = {});
+std::string resolvePathWithoutTrailingDirectorySeparator(std::string_view path,
+                                                         std::initializer_list<std::string_view> parts);
 std::vector<std::string> getNormalizedPathComponents(std::string_view path, std::string_view currentDirectory);
 std::string getNormalizedAbsolutePath(std::string_view fileName, const RootedDirectoryPath& currentDirectory);
 std::string getNormalizedAbsolutePathFromDirectory(std::string_view fileName,
@@ -348,6 +350,7 @@ inline constexpr std::string_view extensionDcts = ".d.cts";
 using ExtensionGroups = std::vector<std::vector<std::string_view>>;
 extern const std::vector<std::string_view> supportedDeclarationExtensions;
 extern const std::vector<std::string_view> supportedTSImplementationExtensions;
+extern const std::vector<std::string_view> extensionsNotSupportingExtensionlessResolution;
 extern const ExtensionGroups allSupportedExtensions;
 extern const ExtensionGroups supportedTSExtensions;
 extern const ExtensionGroups allSupportedExtensionsWithJson;
@@ -374,6 +377,7 @@ std::string_view getDeclarationFileExtensionFromNormalized(std::string_view file
 std::string changeAnyExtension(std::string_view path, std::string_view ext,
                                std::span<const std::string_view> extensions, CaseSensitivity caseSensitivity);
 std::string changeExtension(std::string_view path, std::string_view newExtension);
+std::string changeFullExtension(std::string_view path, std::string_view ext);
 std::vector<std::string> getPossibleOriginalInputExtensionForExtension(std::string_view path);
 
 }  // namespace tspp::tspath
