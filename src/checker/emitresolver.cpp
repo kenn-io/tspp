@@ -530,40 +530,76 @@ bool Checker::expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enc
 
 bool Checker::functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration, Signature* signature) {
   // The builder copies an annotation of an instantiated signature only while it still describes the instantiated
-  // type (Go pseudoTypeEquivalentToType); otherwise it serializes the type, which the type walk checks.
-  bool instantiated = signature != nullptr && signature->mapper != nullptr;
-  if (ast::Node* fullSignature = fn->functionLikeData()->fullSignature; fullSignature != nullptr) {
-    return instantiated || typeSyntaxSerializesSilently(fullSignature, enclosingDeclaration);
+  // type (Go pseudoTypeEquivalentToType). The walk does not model that comparison, so an instantiated signature
+  // whose annotations name anything is left to the builder.
+  if (signature != nullptr && signature->mapper != nullptr) {
+    return !typeSyntaxNamesAnything(fn);
   }
-  if (!instantiated) {
-    for (ast::Node* tp : fn->typeParameters()) {
-      if (!typeSyntaxSerializesSilently(tp, enclosingDeclaration)) {
-        return false;
-      }
+  if (ast::Node* fullSignature = fn->functionLikeData()->fullSignature; fullSignature != nullptr) {
+    return typeSyntaxSerializesSilently(fullSignature, enclosingDeclaration);
+  }
+  for (ast::Node* tp : fn->typeParameters()) {
+    if (!typeSyntaxSerializesSilently(tp, enclosingDeclaration)) {
+      return false;
     }
   }
-  std::span<ast::Node* const> parameters = fn->parameters();
-  for (size_t i = 0; i < parameters.size(); ++i) {
-    ast::Node* param = parameters[i];
+  for (ast::Node* param : fn->parameters()) {
     if (param->type() != nullptr) {
-      if (instantiated && (i >= signature->parameters.size() ||
-                           getTypeFromTypeNode(param->type()) != getTypeOfSymbol(signature->parameters[i]))) {
-        continue;
-      }
       if (!typeSyntaxSerializesSilently(param->type(), enclosingDeclaration)) {
         return false;
       }
-    } else if (!instantiated && param->initializer() != nullptr && ast::isIdentifier(param->name()) &&
+    } else if (param->initializer() != nullptr && ast::isIdentifier(param->name()) &&
                !isPseudoContextuallyTyped(param) &&
                !expressionSyntaxSerializesSilently(param->initializer(), enclosingDeclaration)) {
       return false;
     }
   }
-  if (instantiated) {
-    return fn->type() == nullptr || getTypeFromTypeNode(fn->type()) != getReturnTypeOfSignature(signature) ||
-           typeSyntaxSerializesSilently(fn->type(), enclosingDeclaration);
-  }
   return returnSyntaxSerializesSilently(fn, enclosingDeclaration);
+}
+
+// Whether a declaration's type annotations (its signature's, for a function) name something the builder could have
+// to paint or report: names of type parameters and of default library declarations never need either.
+bool Checker::typeSyntaxNamesAnything(ast::Node* declaration) {
+  std::function<bool(ast::Node*)> names = [&](ast::Node* n) -> bool {
+    if (ast::isImportTypeNode(n) || ast::isThisTypeNode(n)) {
+      return true;
+    }
+    if (ast::isTypeQueryNode(n) || ast::isTypeReferenceNode(n)) {
+      ast::Node* name = ast::isTypeQueryNode(n) ? n->asTypeQueryNode()->exprName : n->asTypeReferenceNode()->typeName;
+      ast::Node* leftmost = ast::getFirstIdentifier(name);
+      ast::Symbol* symbol = ast::isThisIdentifier(leftmost)
+                                ? nullptr
+                                : resolveEntityName(leftmost, getMeaningOfEntityNameReference(name),
+                                                    true /*ignoreErrors*/, true /*dontResolveAlias*/, nullptr);
+      bool harmless =
+          symbol != nullptr &&
+          (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeParameter) ||
+           (!symbol->declarations().empty() && std::ranges::all_of(symbol->declarations(), [&](ast::Node* d) {
+             return program_.isSourceFileDefaultLibrary(ast::getSourceFileOfNode(d)->parseOptions.pathKey);
+           })));
+      if (!harmless) {
+        return true;
+      }
+    }
+    return n->forEachChild(names);
+  };
+  if (ast::isFunctionLike(declaration)) {
+    if (ast::Node* fullSignature = declaration->functionLikeData()->fullSignature;
+        fullSignature != nullptr && names(fullSignature)) {
+      return true;
+    }
+    for (ast::Node* tp : declaration->typeParameters()) {
+      if (names(tp)) {
+        return true;
+      }
+    }
+    for (ast::Node* param : declaration->parameters()) {
+      if (param->type() != nullptr && names(param->type())) {
+        return true;
+      }
+    }
+  }
+  return declaration->type() != nullptr && names(declaration->type());
 }
 
 bool Checker::returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration) {
@@ -670,6 +706,8 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
   if (t == nullptr) {
     return true;
   }
+  // Every visit is charged, so repeated output (a long tuple of one element type) counts too.
+  serializationLengthEstimate_ += 4;
   if (visited.size() > kMaxSerializationWalk || serializationLengthEstimate_ > kMaxSerializationLength) {
     return false;
   }
@@ -869,9 +907,13 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
       if (ast::Node* name = ast::getNameOfDeclaration(d); name != nullptr && ast::isComputedPropertyName(name)) {
         return false;
       }
-      if (ast::Node* typeNode = d->type();
-          typeNode != nullptr && !typeSyntaxSerializesSilently(typeNode, enclosingDeclaration)) {
-        return false;
+      if (ast::Node* typeNode = d->type(); typeNode != nullptr) {
+        // An instantiated member's annotation may no longer describe its type (see functionSyntaxSerializesSilently).
+        if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated)
+                ? typeSyntaxNamesAnything(d)
+                : !typeSyntaxSerializesSilently(typeNode, enclosingDeclaration)) {
+          return false;
+        }
       }
       if (ast::hasSyntacticModifier(d, ast::ModifierFlags::Private | ast::ModifierFlags::Protected) ||
           (d->name() != nullptr && ast::isPrivateIdentifier(d->name()))) {
