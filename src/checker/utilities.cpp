@@ -1501,6 +1501,43 @@ bool isThisProperty(ast::Node* node) {
          node->expression()->kind == ast::Kind::ThisKeyword;
 }
 
+bool isValidNumberString(std::string_view s, bool roundTripOnly) {
+  if (s.empty()) {
+    return false;
+  }
+  jsnum::Number n = jsnum::fromString(s);
+  return !n.isNaN() && !n.isInf() && (!roundTripOnly || n.toString() == s);
+}
+
+bool isValidBigIntString(std::string_view s, bool roundTripOnly) {
+  if (s.empty()) {
+    return false;
+  }
+  scanner::Scanner scan;
+  scan.setSkipTrivia(false);
+  bool success = true;
+  scan.setOnError(
+      [&](const diagnostics::Message&, int32_t, int32_t, std::span<const std::string>) { success = false; });
+  std::string text = std::string(s) + "n";
+  scan.setText(text);
+  ast::Kind result = scan.scan();
+  bool negative = result == ast::Kind::MinusToken;
+  if (negative) {
+    result = scan.scan();
+  }
+  ast::TokenFlags flags = scan.tokenFlags();
+  // validate that
+  // * scanning proceeded without error
+  // * a bigint can be scanned, and that when it is scanned, it is
+  // * the full length of the input string (so the scanner is one character beyond the augmented input length)
+  // * it does not contain a numeric separator (the `BigInt` constructor does not accept a numeric separator in its
+  //   input)
+  return success && result == ast::Kind::BigIntLiteral && scan.tokenEnd() == static_cast<int32_t>(s.size()) + 1 &&
+         !core::hasFlag(flags, ast::TokenFlags::ContainsSeparator) &&
+         (!roundTripOnly ||
+          s == jsnum::newPseudoBigInt(jsnum::parsePseudoBigInt(scan.tokenValue()), negative).toString());
+}
+
 bool isClassInstanceProperty(ast::Node* node) {
   if (ast::isInJSFile(node) && ast::isExpandoPropertyDeclaration(node)) {
     ast::Node* left = node->asBinaryExpression()->left;

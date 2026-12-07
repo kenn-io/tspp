@@ -197,7 +197,7 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
             (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
 
   // A file containing an unported construct records it so the conformance runner never treats it as passing.
-  auto unported = compileFiles({{"/.src/v.ts", "type T = `a${string}`;\n"}}, {}, nullptr, nullptr,
+  auto unported = compileFiles({{"/.src/v.tsx", "const x = <div />;\n"}}, {}, nullptr, nullptr,
                                tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
   EXPECT_FALSE(unported->unported.empty());
@@ -2108,6 +2108,44 @@ TEST(Checker, ChecksImportCallsAndImportTypes) {
                 "/.src/a.ts:2322:Type 'number' is not assignable to type 'typeof import(\"m\")'.",
                 "/.src/a.ts:2694:Namespace '\"m\"' has no exported member 'Missing'.",
                 "/.src/a.ts:7036:Dynamic import's specifier must be of type 'string', but here has type '1'.",
+            }));
+}
+
+TEST(Checker, ChecksTemplateLiteralTypes) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles(
+      {{"/.src/a.ts",
+        "type Greeting = `hello ${string}`;\n"
+        "const g1: Greeting = \"hello world\";\n"
+        "const g2: Greeting = \"goodbye\";\n"
+        "type Ev = `on${Capitalize<\"click\" | \"focus\">}`;\n"
+        "const e: Ev = \"onBlur\";\n"
+        "type U = Uppercase<\"abc\">;\n"
+        "const u: U = \"abc\";\n"
+        "type Id = `id-${number}`;\n"
+        "const i1: Id = \"id-42\";\n"
+        "const i2: Id = \"id-x\";\n"
+        "type Parse<S> = S extends `${infer A}-${infer B}` ? [A, B] : never;\n"
+        "const p: Parse<\"a-b\"> = [\"a\", \"c\"];\n"
+        "declare function f<T extends string>(x: `prefix-${T}`): T;\n"
+        "const r: number = f(\"prefix-abc\");\n"
+        "type Num<S> = S extends `${infer N extends number}` ? N : never;\n"
+        "const n: string = null! as Num<\"12\">;\n"
+        "function g<T extends string>(x: T) { const s: `a${T}` = `a${x}`; const t: Uppercase<T> = x; }\n"}},
+      {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type '\"goodbye\"' is not assignable to type '`hello ${string}`'.",
+                "/.src/a.ts:2322:Type '\"onBlur\"' is not assignable to type '\"onClick\" | \"onFocus\"'.",
+                "/.src/a.ts:2322:Type '\"abc\"' is not assignable to type '\"ABC\"'.",
+                "/.src/a.ts:2322:Type '\"id-x\"' is not assignable to type '`id-${number}`'.",
+                "/.src/a.ts:2322:Type '\"c\"' is not assignable to type '\"b\"'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'T' is not assignable to type 'Uppercase<T>'.\n"
+                "  Type 'string' is not assignable to type 'Uppercase<T>'.",
             }));
 }
 

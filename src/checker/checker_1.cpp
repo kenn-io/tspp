@@ -1557,7 +1557,7 @@ void Checker::checkSourceElementWorker(ast::Node* node) {
       checkInferType(node);
       break;
     case ast::Kind::TemplateLiteralType:
-      recordNotPorted("checkTemplateLiteralType");
+      checkTemplateLiteralType(node);
       break;
     case ast::Kind::ImportType:
       checkImportType(node);
@@ -2332,6 +2332,15 @@ void Checker::checkIndexedAccessType(ast::Node* node) {
 }
 
 void Checker::checkTypeQuery(ast::Node* node) { getTypeFromTypeQueryNode(node); }
+
+void Checker::checkTemplateLiteralType(ast::Node* node) {
+  for (ast::Node* span : node->asTemplateLiteralTypeNode()->templateSpans->nodes) {
+    checkSourceElement(span->type());
+    Type* t = getTypeFromTypeNode(span->type());
+    checkTypeAssignableTo(t, templateConstraintType_, span->type(), nullptr);
+  }
+  getTypeFromTypeNode(node);
+}
 
 void Checker::checkImportType(ast::Node* node) {
   checkSourceElement(node->asImportTypeNode()->argument);

@@ -430,8 +430,7 @@ Type* Checker::instantiateTypeWorker(Type* t, TypeMapper* m, TypeAlias* alias) {
     return getTemplateLiteralType(d->texts, instantiateTypes(d->types, m));
   }
   if (core::hasFlag(flags, TypeFlags::StringMapping)) {
-    recordNotPorted("getStringMappingType");
-    return errorType_;
+    return getStringMappingType(t->symbol, instantiateType(t->asStringMappingType()->target, m));
   }
   if (core::hasFlag(flags, TypeFlags::Conditional)) {
     return getConditionalTypeInstantiation(t, combineTypeMappers(t->asConditionalType()->mapper, m),
