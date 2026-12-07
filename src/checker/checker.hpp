@@ -144,7 +144,7 @@ struct UnionOfUnionKeyHash {
     uint64_t h = (uint64_t{k.id1} << 32) | k.id2;
     h ^= static_cast<uint64_t>(k.reduction) * 0x9e3779b97f4a7c15ULL;
     h ^= CacheHashKeyHash{}(k.aliasKey) * 0xbf58476d1ce4e5b9ULL;
-    return h;
+    return ankerl::unordered_dense::hash<uint64_t>{}(h);
   }
 };
 

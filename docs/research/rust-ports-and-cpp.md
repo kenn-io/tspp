@@ -388,3 +388,28 @@ tsconfig and jsconfig in vscode and t3code. The comparison covers the file order
 package.json scope, every module and type reference resolution, the syntactic diagnostics, and the
 `--traceResolution` output. Traced programs are built single-threaded on both sides, because which trace says a
 package.json was cached depends on task order. Clang and GCC with ASan and UBSan both pass.
+
+### Checker cache hashes, 2026-12-07
+
+The inference and active-mapper caches use keys that contain raw type IDs. For an active mapper without an alias,
+only the low 32 bits vary. For union pairs with the same alias and reduction, the high bits of the old hash
+depended only on the first type ID. The dense map uses the high bits to choose where to start probing. Mixing the
+combined key with `ankerl::unordered_dense::hash<uint64_t>` spreads these lookups across the table.
+
+Both builds used the Clang 21 release preset (`-O3`, ThinLTO) at `0c96fe89f64c`. The second included both hash
+changes. The table gives median wall times and ranges over four runs per build. The runs alternated which build
+went first in each pair, on the same 16 physical cores with `CPUQuota=1600%` on a shared Threadripper PRO 5995WX.
+
+| Workload | Before, s (range) | After, s (range) |
+| --- | ---: | ---: |
+| VS Code `src` diagnostics (10,427 files) | 28.94 (28.07–30.24) | 12.89 (12.69–13.26) |
+| t3code `apps/server` diagnostics (2,948 files) | 8.57 (8.54–9.69) | 8.22 (8.05–8.32) |
+| Compiler and conformance runner | 5.79 (5.24–6.26) | 5.65 (5.00–6.04) |
+
+The project driver loaded each tsconfig and bound its files before timing `getSemanticDiagnostics(nullptr)` and
+`getGlobalDiagnostics()` together. VS Code (`9cf0128b9822`) produced 1,000 diagnostics and t3code (`9bd1d8009a6b`)
+produced 734. Their diagnostic output matched byte for byte across all runs.
+
+The corpus timing covers the whole `tspp-conformance --failures <file>` process. Wall-time ranges overlap on this
+workload. Median user CPU time fell from 41.98 s to 37.98 s. The result lines and failure details matched byte for
+byte, with all 11,363 listed configurations passing, 2,703 blocked by unported checker functions and 1,773 skipped.
