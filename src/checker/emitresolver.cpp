@@ -773,8 +773,16 @@ bool Checker::signatureSerializesSilently(Signature* sig, ast::Node* enclosingDe
 }
 
 bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration) {
+  // Go serializeTypeForDeclaration: a declaration without a symbol, such as a variable named by a binding pattern,
+  // has the type its declaration implies.
   ast::Symbol* symbol = getSymbolOfDeclaration(declaration);
-  if (symbol == nullptr) {
+  Type* t = nullptr;
+  if (symbol != nullptr) {
+    t = getTypeOfSymbol(symbol);
+  } else if (ast::isVariableLike(declaration)) {
+    t = getTypeForVariableLikeDeclaration(declaration, false /*includeOptionality*/, CheckMode::Normal);
+  }
+  if (t == nullptr) {
     return false;
   }
   // The builder may copy type syntax from the initializer.
@@ -798,7 +806,7 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
     return false;
   }
   ankerl::unordered_dense::set<Type*> visited;
-  return typeSerializesSilently(getTypeOfSymbol(symbol), enclosingDeclaration, visited);
+  return typeSerializesSilently(t, enclosingDeclaration, visited);
 }
 
 bool Checker::returnTypeOfSignatureSerializesSilently(ast::Node* signatureDeclaration,

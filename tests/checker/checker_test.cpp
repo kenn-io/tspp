@@ -2785,5 +2785,19 @@ TEST(Checker, CollectsDeclarationDiagnosticsOfJavaScriptModules) {
                                                   }));
 }
 
+TEST(Checker, SerializesTypesOfBindingPatternVariables) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "const source = { b: 1, c: \"s\" };\n"
+                               "export var { b } = source;\n"
+                               "export var [c, d] = [1, \"s\"];\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
