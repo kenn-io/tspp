@@ -79,7 +79,10 @@ struct CacheHashKey {
 
 struct CacheHashKeyHash {
   using is_avalanching = void;
-  uint64_t operator()(CacheHashKey k) const noexcept { return k.lo ^ (k.hi * 0x9e3779b97f4a7c15ULL); }
+  uint64_t operator()(CacheHashKey k) const noexcept {
+    // Inference and active mapper keys contain raw type IDs, so mix them before bucket selection.
+    return ankerl::unordered_dense::hash<uint64_t>{}(k.lo ^ (k.hi * 0x9e3779b97f4a7c15ULL));
+  }
 };
 
 using InstantiationMap = ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash>;
