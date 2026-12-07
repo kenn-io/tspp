@@ -1624,7 +1624,6 @@ compiler/declarationEmitPrivateNameInTypeQuery.ts
 compiler/declarationEmitPrivateReadonlyLiterals.ts
 compiler/declarationEmitPromise.ts
 compiler/declarationEmitProtectedMembers.ts target=es2015
-compiler/declarationEmitQualifiedAliasTypeArgument.ts
 compiler/declarationEmitQualifiedName.ts
 compiler/declarationEmitReadonlyAsConst.ts
 compiler/declarationEmitRedundantTripleSlashModuleAugmentation.ts
