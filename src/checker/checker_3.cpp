@@ -5839,13 +5839,25 @@ bool Checker::isConstTypeVariable(Type* t, int depth) {
   if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
     return isConstTypeVariable(t->asIndexedAccessType()->objectType, depth + 1);
   }
-  if (core::hasFlag(t->flags, TypeFlags::Conditional) || core::hasFlag(t->objectFlags, ObjectFlags::Mapped) ||
-      (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic))) {
-    recordNotPorted("isConstTypeVariable");
+  if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
+    recordNotPorted("isConstTypeVariable:conditional");
     return false;
   }
   if (core::hasFlag(t->flags, TypeFlags::Substitution)) {
     return isConstTypeVariable(t->asSubstitutionType()->baseType, depth);
+  }
+  if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
+    recordNotPorted("isConstTypeVariable:mapped");
+    return false;
+  }
+  if (isGenericTupleType(t)) {
+    std::span<Type* const> elementTypes = getElementTypes(t);
+    std::span<TupleElementInfo const> elementInfos = t->target()->asTupleType()->elementInfos;
+    for (size_t i = 0; i < elementTypes.size(); ++i) {
+      if (core::hasFlag(elementInfos[i].flags, ElementFlags::Variadic) && isConstTypeVariable(elementTypes[i], depth)) {
+        return true;
+      }
+    }
   }
   return false;
 }

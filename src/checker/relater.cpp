@@ -714,8 +714,7 @@ bool Checker::elaborateError(ast::Node* node, Type* source, Type* target, Relati
     case ast::Kind::ObjectLiteralExpression:
       return elaborateObjectLiteral(node, source, target, relation, diagnosticOutput);
     case ast::Kind::ArrayLiteralExpression:
-      recordNotPorted("elaborateArrayLiteral");
-      return false;
+      return elaborateArrayLiteral(node, source, target, relation, diagnosticOutput);
     case ast::Kind::ArrowFunction:
       return elaborateArrowFunction(node, source, target, relation, diagnosticOutput);
     case ast::Kind::JsxAttributes:
@@ -792,6 +791,37 @@ bool Checker::elaborateObjectLiteral(ast::Node* node, Type* source, Type* target
       default:
         break;
     }
+  }
+  return reportedError;
+}
+
+bool Checker::elaborateArrayLiteral(ast::Node* node, Type* source, Type* target, Relation* relation,
+                                    std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  if (core::hasFlag(target->flags, TypeFlags::Primitive | TypeFlags::Never)) {
+    return false;
+  }
+  if (!isTupleLikeType(source)) {
+    pushContextualType(node, target, false /*isCache*/);
+    source = checkArrayLiteral(node, CheckMode::Contextual | CheckMode::ForceTuple);
+    popContextualType();
+    if (!isTupleLikeType(source)) {
+      return false;
+    }
+  }
+  bool reportedError = false;
+  std::span<ast::Node* const> elements = node->elements();
+  for (size_t i = 0; i < elements.size(); ++i) {
+    ast::Node* element = elements[i];
+    if (ast::isOmittedExpression(element) ||
+        (isTupleLikeType(target) &&
+         getPropertyOfType(target, jsnum::Number(static_cast<double>(i)).toString()) == nullptr)) {
+      continue;
+    }
+    Type* nameType = getNumberLiteralType(jsnum::Number(static_cast<double>(i)));
+    ast::Node* checkNode = getEffectiveCheckNode(element);
+    reportedError =
+        elaborateElement(source, target, relation, checkNode, checkNode, nameType, nullptr, diagnosticOutput) ||
+        reportedError;
   }
   return reportedError;
 }

@@ -355,6 +355,7 @@ bool isThisInitializedObjectBindingExpression(ast::Node* node);
 bool isThisInitializedDeclaration(ast::Node* node);
 bool hasDotDotDotToken(ast::Node* node);
 bool isSpreadIntoCallOrNew(ast::Node* node);
+bool tupleTypesDefinitelyUnrelated(Type* source, Type* target);
 bool isRestParameter(ast::Node* param);
 bool hasRestParameter(ast::Node* signature);
 bool isPrivateWithinAmbient(ast::Node* node);
@@ -1638,6 +1639,8 @@ class Checker {
                                             std::vector<ast::DiagnosticPtr>* diagnosticOutput);
   bool elaborateObjectLiteral(ast::Node* node, Type* source, Type* target, Relation* relation,
                               std::vector<ast::DiagnosticPtr>* diagnosticOutput);
+  bool elaborateArrayLiteral(ast::Node* node, Type* source, Type* target, Relation* relation,
+                             std::vector<ast::DiagnosticPtr>* diagnosticOutput);
   bool elaborateElement(Type* source, Type* target, Relation* relation, ast::Node* prop, ast::Node* next,
                         Type* nameType, const diagnostics::Message* errorMessage,
                         std::vector<ast::DiagnosticPtr>* diagnosticOutput);
@@ -1801,6 +1804,7 @@ class Checker {
   void applyToReturnTypes(Signature* source, Signature* target, const std::function<void(Type*, Type*)>& callback);
   void inferFromIndexTypes(InferenceState& n, Type* source, Type* target);
   bool typesDefinitelyUnrelated(Type* source, Type* target);
+  bool isTupleTypeStructureMatching(Type* t1, Type* t2);
   bool isTypeOrBaseIdenticalTo(Type* s, Type* t);
   bool isTypeCloselyMatchedBy(Type* s, Type* t);
   InferenceContext* newInferenceContext(std::span<Type* const> typeParameters, Signature* signature,

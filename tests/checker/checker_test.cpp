@@ -1113,5 +1113,58 @@ TEST(Checker, InfersFromConstTypeParametersAndObjectLiteralElements) {
             }));
 }
 
+TEST(Checker, ChecksTupleTypesAndArrayLiterals) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type P = [string, number];\n"
+                               "declare let p: P;\n"
+                               "let q: [number, string] = p;\n"
+                               "let s: [string] = p;\n"
+                               "let v: [x: string, ...rest: boolean[]] = p;\n"
+                               "let z: [string, number?, ...boolean[]] = 1;\n"
+                               "let a = [1, \"x\"];\n"
+                               "let b: number = a;\n"
+                               "let e = [[1], [2, 3]];\n"
+                               "let f: string = e;\n"
+                               "let g: [number, string] = [1, 2];\n"
+                               "let h: readonly [number, ...string[]] = [1, \"a\", 3];\n"
+                               "let i = [1, 2] as const;\n"
+                               "let j: number = i;\n"
+                               "let k: [] = [1];\n"
+                               "declare function first<T>(t: [T, ...unknown[]]): T;\n"
+                               "let l: string = first([1, \"a\"]);\n"
+                               "let fn: (...args: [x: number]) => void = (a: string) => {};\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:2322:Type 'P' is not assignable to type '[number, string]'.\n"
+          "  Type at position 0 in source is not compatible with type at position 0 in target.\n"
+          "    Type 'string' is not assignable to type 'number'.",
+          "/.src/a.ts:2322:Type 'P' is not assignable to type '[string]'.\n"
+          "  Source has 2 element(s) but target allows only 1.",
+          "/.src/a.ts:2322:Type 'P' is not assignable to type '[x: string, ...rest: boolean[]]'.\n"
+          "  Type at position 1 in source is not compatible with type at position 1 in target.\n"
+          "    Type 'number' is not assignable to type 'boolean'.",
+          "/.src/a.ts:2322:Type 'number' is not assignable to type '[string, (number | undefined)?, ...boolean[]]'.",
+          "/.src/a.ts:2322:Type '(string | number)[]' is not assignable to type 'number'.",
+          "/.src/a.ts:2322:Type 'number[][]' is not assignable to type 'string'.",
+          "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2322:Type '[number, string, number]' is not assignable to type 'readonly [number, "
+          "...string[]]'.\n"
+          "  Type at positions 1 through 2 in source is not compatible with type at position 1 in target.\n"
+          "    Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2322:Type 'readonly [1, 2]' is not assignable to type 'number'.",
+          "/.src/a.ts:2322:Type '[number]' is not assignable to type '[]'.\n"
+          "  Source has 1 element(s) but target allows only 0.",
+          "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2322:Type '(a: string) => void' is not assignable to type '(x: number) => void'.\n"
+          "  Types of parameters 'a' and 'x' are incompatible.\n"
+          "    Type 'number' is not assignable to type 'string'.",
+      }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
