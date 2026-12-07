@@ -6663,7 +6663,7 @@ Type* Checker::getInstantiationExpressionType(Type* exprType, ast::Node* node) {
           TSPP_ASSERT(part->symbol != nullptr, "Instantiation expression source type must have a symbol");
           symbol->setDeclarations(arena_, part->symbol->declarations());
           Type* result = newObjectType(ObjectFlags::Anonymous | ObjectFlags::InstantiationExpressionType, symbol);
-          setStructuredTypeMembers(result, resolved->members, callSignatures, constructSignatures,
+          setStructuredTypeMembers(result, structuredGetMembers(resolved), callSignatures, constructSignatures,
                                    resolved->getIndexInfos());
           result->asInstantiationExpressionType()->node = node;
           return result;

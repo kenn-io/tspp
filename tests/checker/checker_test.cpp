@@ -2219,5 +2219,21 @@ TEST(Checker, ProtectedPropertyOfIntersectionChecksEachConstituent) {
             }));
 }
 
+TEST(Checker, InstantiationExpressionKeepsProperties) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "interface F { <T>(x: T): T; tag: number }\n"
+                               "declare const f: F;\n"
+                               "const g = f<number>;\n"
+                               "const n: string = g.tag;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
