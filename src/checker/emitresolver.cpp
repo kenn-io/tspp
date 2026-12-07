@@ -718,6 +718,8 @@ bool Checker::returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosing
 }
 
 bool Checker::symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning) {
+  // The written name counts toward the length estimate at every occurrence.
+  serializationLengthEstimate_ += symbol->name().size();
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeParameter)) {
     return true;
   }
@@ -797,7 +799,8 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
   if (first) {
     serializationActive_.insert(t);
   }
-  bool result = typeSerializesSilentlyWorker(t, enclosingDeclaration, visited);
+  bool result = typeSerializesSilentlyWorker(t, enclosingDeclaration, visited) &&
+                serializationLengthEstimate_ <= kMaxSerializationLength;
   if (first) {
     serializationActive_.erase(t);
     serializationCosts_[t] = serializationLengthEstimate_ - before;
