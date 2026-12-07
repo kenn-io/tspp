@@ -2974,6 +2974,7 @@ class Checker {
   ankerl::unordered_dense::map<ast::Symbol*, std::pair<ThisAssignmentDeclarationKind, ast::Node*>> thisExpandos_;
   // The aliasing statements the type serialization checks found to paint late.
   std::vector<ast::Node*> serializationAliasesToMakeVisible_;
+  bool allowUniqueESSymbolType_ = false;
   bool globalESSymbolConstructorTypeSymbolResolved_ = false;
   ast::Symbol* globalESSymbolConstructorTypeSymbol_ = nullptr;
   core::LinkStore<ast::SourceFile*, DeclarationFileLinks> declarationFileLinks_;

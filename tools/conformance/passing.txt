@@ -1083,6 +1083,7 @@ compiler/computedPropertiesInDestructuring2_ES6.ts
 compiler/computedPropertiesTransformedInOtherwiseNonTSClasses.ts
 compiler/computedPropertiesWithSetterAssignment.ts
 compiler/computedPropertyBindingElementDeclarationNoCrash1.ts
+compiler/computedPropertyNameWithImportedKey.ts
 compiler/computedTypesKeyofNoIndexSignatureType.ts
 compiler/computerPropertiesInES5ShouldBeTransformed.ts target=es2015
 compiler/concatClassAndString.ts
@@ -1379,6 +1380,7 @@ compiler/contextuallyTypedParametersWithInitializers2.ts
 compiler/contextuallyTypedParametersWithInitializers3.ts
 compiler/contextuallyTypedParametersWithInitializers4.ts
 compiler/contextuallyTypedParametersWithQuestionToken.ts
+compiler/contextuallyTypedSymbolNamedProperties.ts
 compiler/contextuallyTypingOrOperator.ts
 compiler/contextuallyTypingOrOperator2.ts
 compiler/contextuallyTypingOrOperator3.ts
@@ -1591,6 +1593,7 @@ compiler/declarationEmitClassPrivateConstructor2.ts target=es2015
 compiler/declarationEmitClassSetAccessorParamNameInJs.ts
 compiler/declarationEmitClassSetAccessorParamNameInJs2.ts
 compiler/declarationEmitClassSetAccessorParamNameInJs3.ts
+compiler/declarationEmitComputedNameCausesImportToBePainted.ts
 compiler/declarationEmitComputedNameWithQuestionToken.ts
 compiler/declarationEmitComputedPropertyNameEnum2.ts
 compiler/declarationEmitComputedPropertyNameEnum3.ts
@@ -1631,6 +1634,8 @@ compiler/declarationEmitDetachedComment2.ts target=es2015
 compiler/declarationEmitDuplicateParameterDestructuring.ts
 compiler/declarationEmitEnumNaN.ts
 compiler/declarationEmitEnumReferenceViaImportEquals.ts
+compiler/declarationEmitExactOptionalPropertyTypesNodeNotReused.ts exactoptionalpropertytypes=false
+compiler/declarationEmitExactOptionalPropertyTypesNodeNotReused.ts exactoptionalpropertytypes=true
 compiler/declarationEmitExportAliasVisibiilityMarking.ts
 compiler/declarationEmitExportAssignment.ts target=es2015
 compiler/declarationEmitExportAssignmentWithTypeExports.ts module=commonjs
@@ -1640,6 +1645,7 @@ compiler/declarationEmitExportDeclaration.ts target=es2015
 compiler/declarationEmitExpressionInExtends.ts
 compiler/declarationEmitExpressionInExtends6.ts
 compiler/declarationEmitExpressionInExtends7.ts
+compiler/declarationEmitExternalModuleContainerIndexDeclarationOrder.ts
 compiler/declarationEmitFBoundedTypeParams.ts
 compiler/declarationEmitFirstTypeArgumentGenericFunctionType.ts
 compiler/declarationEmitForGlobalishSpecifierSymlink2.ts
@@ -1753,6 +1759,7 @@ compiler/declarationEmitTypeParameterNameReusedInOverloads.ts
 compiler/declarationEmitTypeParameterNameShadowedInternally.ts
 compiler/declarationEmitTypeofDefaultExport.ts
 compiler/declarationEmitTypeofIndexedAccessNoParens.ts
+compiler/declarationEmitTypeofRest.ts
 compiler/declarationEmitTypeofThisInClass.ts
 compiler/declarationEmitUnknownImport.ts target=es2015
 compiler/declarationEmitUnknownImport2.ts target=es2015
@@ -3430,6 +3437,7 @@ compiler/indirectGlobalSymbolPartOfObjectType.ts
 compiler/indirectSelfReference.ts
 compiler/indirectSelfReferenceGeneric.ts
 compiler/indirectTypeParameterReferences.ts
+compiler/indirectUniqueSymbolDeclarationEmit.ts
 compiler/inexistentPropertyInsideToStringType.ts
 compiler/inferConditionalConstraintMappedMember.ts
 compiler/inferFromAnnotatedReturn1.ts
@@ -4752,6 +4760,11 @@ compiler/noEmitOnError.ts
 compiler/noErrorTruncation.ts
 compiler/noErrorsInCallback.ts
 compiler/noExcessiveStackDepthError.ts
+compiler/noFlakyDeclarationEmitExportEqualsQualifiedNameOrder.ts
+compiler/noFlakyDeclarationEmitExternalModuleContainerIndexOrder.ts
+compiler/noFlakyDeclarationEmitLateBoundIndexSignatureSiblingsOrder.ts
+compiler/noFlakyDeclarationEmitRenamedExportOrder.ts
+compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts
 compiler/noFlakyDiagnosticsBindingPatternInFunctionType1.ts
 compiler/noFlakyDiagnosticsBindingPatternInFunctionType2.ts
 compiler/noFlakyDiagnosticsExportStarCollisionOrder.ts
@@ -4765,6 +4778,7 @@ compiler/noFlakyDiagnosticsUntypedModule1.ts
 compiler/noFlakyDiagnosticsUntypedModule2.ts
 compiler/noFlakyDiagnosticsUntypedModule3.ts
 compiler/noFlakyExportEqualsWithOtherExportsCheckOrder.ts
+compiler/noFlakyExportEqualsWithOtherExportsImportOrder.ts
 compiler/noImplicitAnyAndPrivateMembersWithoutTypeAnnotations.ts
 compiler/noImplicitAnyDestructuringInPrivateMethod.ts
 compiler/noImplicitAnyDestructuringParameterDeclaration.ts
@@ -9749,6 +9763,7 @@ conformance/jsDeclarationsThisTypes.ts
 conformance/jsDeclarationsTypeReferences4.ts target=es2015
 conformance/jsDeclarationsTypedefDescriptionsPreserved.ts
 conformance/jsDeclarationsTypedefFunction.ts
+conformance/jsDeclarationsUniqueSymbolUsage.ts
 conformance/jsOverrideMap.ts
 conformance/jsdocAccessibilityTags.ts
 conformance/jsdocAugmentsMissingType.ts
@@ -12908,6 +12923,7 @@ conformance/unionTypeWithIndexSignature.ts
 conformance/unionTypesAssignability.ts
 conformance/unionsOfTupleTypes1.ts
 conformance/uniqueSymbols.ts
+conformance/uniqueSymbolsDeclarationsInJs.ts
 conformance/uniqueSymbolsDeclarationsInJsErrors.ts
 conformance/unknownType1.ts
 conformance/unknownType2.ts

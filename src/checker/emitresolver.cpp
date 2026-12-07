@@ -547,7 +547,13 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
   }
   TypeFlags flags = t->flags;
   if (core::hasFlag(flags, TypeFlags::UniqueESSymbol)) {
-    return false;
+    // Go typeToTypeNode: `unique symbol` for the declaration's own symbol, otherwise `typeof s` when s is
+    // accessible; an inaccessible unique symbol is reported.
+    if (allowUniqueESSymbolType_) {
+      return true;
+    }
+    return t->symbol != nullptr && isValueSymbolAccessible(t->symbol, enclosingDeclaration) &&
+           symbolNamesSilently(t->symbol, enclosingDeclaration, ast::SymbolFlags::Value);
   }
   if (core::hasFlag(flags, TypeFlags::EnumLiteral) || core::hasFlag(flags, TypeFlags::Enum)) {
     if (t->symbol == nullptr) {
@@ -633,8 +639,9 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
   if (core::hasFlag(objectFlags, ObjectFlags::ClassOrInterface)) {
     return t->symbol != nullptr && symbolNamesSilently(t->symbol, enclosingDeclaration, ast::SymbolFlags::Type);
   }
-  if (core::hasFlag(objectFlags, ObjectFlags::Mapped)) {
-    // The builder writes the mapped type from its parts, or copies its declaration.
+  if (core::hasFlag(objectFlags, ObjectFlags::Mapped) && (isGenericMappedType(t) || t->asMappedType()->containsError)) {
+    // The builder writes a generic mapped type from its parts, or copies its declaration. It writes the members of
+    // any other mapped type.
     if (Type* nameType = getNameTypeFromMappedType(t);
         nameType != nullptr && !typeSerializesSilently(nameType, enclosingDeclaration, visited)) {
       return false;
@@ -644,7 +651,7 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
            typeSerializesSilently(getTemplateTypeFromMappedType(t), enclosingDeclaration, visited) &&
            (declaration == nullptr || typeSyntaxSerializesSilently(declaration, enclosingDeclaration));
   }
-  if (!core::hasFlag(objectFlags, ObjectFlags::Anonymous) ||
+  if (!core::hasFlag(objectFlags, ObjectFlags::Anonymous | ObjectFlags::Mapped) ||
       core::hasFlag(objectFlags, ObjectFlags::InstantiationExpressionType)) {
     // Reverse mapped and evolving array types.
     return false;
@@ -805,8 +812,20 @@ bool Checker::typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::N
   if (initializer != nullptr && !expressionSyntaxSerializesSilently(initializer, enclosingDeclaration)) {
     return false;
   }
+  // Go serializeTypeForDeclaration allows `unique symbol` for the declaration's own symbol declared in this file.
+  bool saveAllowUniqueESSymbolType = allowUniqueESSymbolType_;
+  ast::SourceFile* enclosingFile =
+      enclosingDeclaration != nullptr ? ast::getSourceFileOfNode(enclosingDeclaration) : nullptr;
+  if (core::hasFlag(t->flags, TypeFlags::UniqueESSymbol) && symbol != nullptr && t->symbol == symbol &&
+      (enclosingDeclaration == nullptr || std::ranges::any_of(symbol->declarations(), [&](ast::Node* d) {
+         return ast::getSourceFileOfNode(d) == enclosingFile;
+       }))) {
+    allowUniqueESSymbolType_ = true;
+  }
   ankerl::unordered_dense::set<Type*> visited;
-  return typeSerializesSilently(t, enclosingDeclaration, visited);
+  bool result = typeSerializesSilently(t, enclosingDeclaration, visited);
+  allowUniqueESSymbolType_ = saveAllowUniqueESSymbolType;
+  return result;
 }
 
 bool Checker::returnTypeOfSignatureSerializesSilently(ast::Node* signatureDeclaration,
