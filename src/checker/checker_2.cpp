@@ -3849,7 +3849,8 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
         if (ast::Symbol* impliedProp = getPropertyOfType(contextualType, member->name()); impliedProp != nullptr) {
           prop->setFlags(prop->flags() | (impliedProp->flags() & ast::SymbolFlags::Optional));
         } else if (getIndexInfoOfType(contextualType, stringType_) == nullptr) {
-          error(memberDecl->name(), diagnostics::Object_literal_may_only_specify_known_properties_and_0_does_not_exist_in_type_1,
+          error(memberDecl->name(),
+                diagnostics::Object_literal_may_only_specify_known_properties_and_0_does_not_exist_in_type_1,
                 {symbolToString(member), typeToString(contextualType)});
         }
       }
@@ -5792,8 +5793,8 @@ Type* Checker::checkArrayLiteralDestructuringElementAssignment(ast::Node* node, 
       if (isArrayLikeType(sourceType)) {
         // We create a synthetic expression so that getIndexedAccessType doesn't get confused
         // when the element is a SyntaxKind.ElementAccessExpression.
-        AccessFlags accessFlags =
-            AccessFlags::ExpressionPosition | (hasDefaultValue(element) ? AccessFlags::AllowMissing : AccessFlags::None);
+        AccessFlags accessFlags = AccessFlags::ExpressionPosition |
+                                  (hasDefaultValue(element) ? AccessFlags::AllowMissing : AccessFlags::None);
         Type* indexedType = getIndexedAccessTypeOrUndefined(
             sourceType, indexType, accessFlags, createSyntheticExpression(element, indexType, false, nullptr), nullptr);
         Type* assignedElementType = indexedType != nullptr ? indexedType : errorType_;

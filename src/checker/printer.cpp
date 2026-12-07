@@ -1251,10 +1251,10 @@ struct TypePrinter {
         PrintedType elemStr = formatType(elem, false);
         bool wrap = elemStr.kind != PrintedKind::Atomic;
         std::string arr = wrap ? "(" + elemStr.text + ")[]" : elemStr.text + "[]";
-        if (ty->target() == c->globalReadonlyArrayType_) {
-          return {"readonly " + arr, PrintedKind::TypeOperator};
+        if (ty->target() == c->globalArrayType_) {
+          return {std::move(arr), PrintedKind::Atomic};
         }
-        return {std::move(arr), PrintedKind::Atomic};
+        return {"readonly " + arr, PrintedKind::TypeOperator};
       }
       if (isTupleType(ty)) {
         // Go arrayOrTupleTypeToNode.

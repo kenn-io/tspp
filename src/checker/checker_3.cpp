@@ -3221,9 +3221,9 @@ Type* Checker::getBindingElementTypeFromParentType(ast::Node* declaration, Type*
              !hasTypeFacts(getTypeOfInitializer(pattern->parent->initializer()), TypeFacts::EQUndefined)) {
     parentType = getTypeWithFacts(parentType, TypeFacts::NEUndefined);
   }
-  AccessFlags accessFlags = AccessFlags::ExpressionPosition | (noTupleBoundsCheck || hasDefaultValue(declaration)
-                                                                   ? AccessFlags::AllowMissing
-                                                                   : AccessFlags::None);
+  AccessFlags accessFlags =
+      AccessFlags::ExpressionPosition |
+      (noTupleBoundsCheck || hasDefaultValue(declaration) ? AccessFlags::AllowMissing : AccessFlags::None);
   Type* t = nullptr;
   switch (pattern->kind) {
     case ast::Kind::ObjectBindingPattern:
@@ -3275,8 +3275,8 @@ Type* Checker::getBindingElementTypeFromParentType(ast::Node* declaration, Type*
         }
       } else if (isArrayLikeType(parentType)) {
         Type* indexType = getNumberLiteralType(jsnum::Number(index));
-        Type* declaredType = getIndexedAccessTypeOrUndefined(parentType, indexType, accessFlags, declaration->name(),
-                                                             nullptr);
+        Type* declaredType =
+            getIndexedAccessTypeOrUndefined(parentType, indexType, accessFlags, declaration->name(), nullptr);
         t = getFlowTypeOfDestructuring(declaration, declaredType != nullptr ? declaredType : errorType_);
       } else {
         t = elementType;
@@ -3300,7 +3300,8 @@ Type* Checker::getBindingElementTypeFromParentType(ast::Node* declaration, Type*
   }
   std::array<Type*, 2> parts = {getNonUndefinedType(t),
                                 checkDeclarationInitializer(declaration, CheckMode::Normal, nullptr)};
-  return widenTypeInferredFromInitializer(declaration, getUnionTypeEx(parts, UnionReduction::Subtype, nullptr, nullptr));
+  return widenTypeInferredFromInitializer(declaration,
+                                          getUnionTypeEx(parts, UnionReduction::Subtype, nullptr, nullptr));
 }
 
 Type* Checker::getRestType(Type* source, std::span<ast::Node* const> properties, ast::Symbol* symbol) {
@@ -3460,8 +3461,8 @@ Type* Checker::getTypeFromObjectBindingPattern(ast::Node* pattern, bool includeP
       continue;
     }
     std::string text = getPropertyNameFromType(exprType);
-    ast::SymbolFlags flags =
-        ast::SymbolFlags::Property | (e->initializer() != nullptr ? ast::SymbolFlags::Optional : ast::SymbolFlags::None);
+    ast::SymbolFlags flags = ast::SymbolFlags::Property |
+                             (e->initializer() != nullptr ? ast::SymbolFlags::Optional : ast::SymbolFlags::None);
     ast::Symbol* symbol = newSymbol(flags, text);
     valueSymbolLinks_.get(symbol)->resolvedType = getTypeFromBindingElement(e, includePatternInType, reportErrors);
     members->set(arena_, symbol->name(), symbol);
@@ -3485,7 +3486,7 @@ Type* Checker::getTypeFromArrayBindingPattern(ast::Node* pattern, bool includePa
   ast::Node* lastElement = elements.empty() ? nullptr : elements.back();
   ast::Node* restElement =
       lastElement != nullptr && ast::isBindingElement(lastElement) && hasDotDotDotToken(lastElement) ? lastElement
-                                                                                                    : nullptr;
+                                                                                                     : nullptr;
   if (elements.empty() || (elements.size() == 1 && restElement != nullptr)) {
     if (languageVersion_ >= core::ScriptTarget::ES2015) {
       return createIterableType(anyType_);
@@ -3533,7 +3534,8 @@ Type* Checker::getTypeFromBindingElement(ast::Node* element, bool includePattern
     // pattern.
     Type* contextualType = unknownType_;
     if (ast::isBindingPattern(element->name())) {
-      contextualType = getTypeFromBindingPattern(element->name(), true /*includePatternInType*/, false /*reportErrors*/);
+      contextualType =
+          getTypeFromBindingPattern(element->name(), true /*includePatternInType*/, false /*reportErrors*/);
     }
     return addOptionality(getWidenedLiteralTypeForInitializer(
         element, checkDeclarationInitializer(element, CheckMode::Normal, contextualType)));

@@ -3174,6 +3174,19 @@ void Checker::insertType(std::vector<Type*>& types, Type* t) {
   }
 }
 
+ast::Node* getIndexNodeForAccessExpression(ast::Node* accessNode) {
+  switch (accessNode->kind) {
+    case ast::Kind::ElementAccessExpression:
+      return accessNode->asElementAccessExpression()->argumentExpression;
+    case ast::Kind::IndexedAccessType:
+      return accessNode->asIndexedAccessTypeNode()->indexType;
+    case ast::Kind::ComputedPropertyName:
+      return accessNode->expression();
+    default:
+      return accessNode;
+  }
+}
+
 void Checker::errorIfWritingToReadonlyIndex(IndexInfo* indexInfo, Type* objectType, ast::Node* accessExpression) {
   if (indexInfo != nullptr && indexInfo->isReadonly && accessExpression != nullptr &&
       (ast::isAssignmentTarget(accessExpression) || isDeleteTarget(accessExpression))) {
@@ -3214,16 +3227,6 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
     recordNotPorted("getIndexedAccessType:deferred");
     return errorType_;
   }
-
-  auto getIndexNode = [](ast::Node* node) -> ast::Node* {
-    if (node->kind == ast::Kind::ElementAccessExpression) {
-      return node->asElementAccessExpression()->argumentExpression;
-    }
-    if (node->kind == ast::Kind::IndexedAccessType) {
-      return node->asIndexedAccessTypeNode()->indexType;
-    }
-    return node;
-  };
 
   auto getPropTypeForIndex = [&](Type* apparentObjectType, Type* singleIndexType, Type* fullIndexType,
                                  AccessFlags flags) -> Type* {
@@ -3274,7 +3277,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
                         return !core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variable);
                       }) &&
             !core::hasFlag(flags, AccessFlags::AllowMissing)) {
-          ast::Node* indexNode = getIndexNode(accessNode);
+          ast::Node* indexNode = getIndexNodeForAccessExpression(accessNode);
           if (isTupleType(apparentObjectType)) {
             if (index.value < 0) {
               error(indexNode, diagnostics::A_tuple_type_cannot_be_indexed_with_a_negative_value);
@@ -3321,7 +3324,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
         }
         if (accessNode != nullptr && indexInfo->keyType == stringType_ &&
             !isTypeAssignableToKind(singleIndexType, TypeFlags::String | TypeFlags::Number)) {
-          error(getIndexNode(accessNode), diagnostics::Type_0_cannot_be_used_as_an_index_type,
+          error(getIndexNodeForAccessExpression(accessNode), diagnostics::Type_0_cannot_be_used_as_an_index_type,
                 {typeToString(singleIndexType)});
           if (core::hasFlag(flags, AccessFlags::IncludeUndefined)) {
             std::array<Type*, 2> parts = {indexInfo->valueType, missingType_};
@@ -3446,7 +3449,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
       return anyType_;
     }
     if (accessNode != nullptr) {
-      ast::Node* indexNode = getIndexNode(accessNode);
+      ast::Node* indexNode = getIndexNodeForAccessExpression(accessNode);
       if (indexNode->kind != ast::Kind::BigIntLiteral &&
           core::hasFlag(singleIndexType->flags, TypeFlags::StringLiteral | TypeFlags::NumberLiteral)) {
         std::string litStr = core::hasFlag(singleIndexType->flags, TypeFlags::StringLiteral)

@@ -1487,5 +1487,43 @@ TEST(Checker, ChecksClassExpressionsDeleteInstanceofInAndTypePredicates) {
             }));
 }
 
+TEST(Checker, ChecksBindingPatternsAndDestructuringAssignments) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type Action = { kind: \"A\"; payload: number } | { kind: \"B\"; payload: string };\n"
+                               "function f({ kind, payload }: Action) {\n"
+                               "    if (kind === \"A\") {\n"
+                               "        const s: string = payload;\n"
+                               "    }\n"
+                               "}\n"
+                               "const { a, b = 1, ...rest } = { a: \"x\", c: true };\n"
+                               "const n: number = a;\n"
+                               "const r: string = rest;\n"
+                               "const [x, , z = \"q\", ...more] = [1, 2, 3, 4];\n"
+                               "const t: string = x;\n"
+                               "let p: number, q: string;\n"
+                               "[p, q] = [1, 2];\n"
+                               "({ p, q } = { p: 1, q: \"s\" });\n"
+                               "function g([first, second]: [number, string]) { const w: boolean = second; }\n"
+                               "const { missing } = { a: 1 };\n"
+                               "function h({ y }) { return y; }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type '{ c: boolean; }' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2339:Property 'missing' does not exist on type '{ a: number; }'.",
+                "/.src/a.ts:2353:Object literal may only specify known properties, and 'a' does not exist in type '{ "
+                "missing: any; }'.",
+                "/.src/a.ts:7031:Binding element 'y' implicitly has an 'any' type.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

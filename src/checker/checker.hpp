@@ -395,6 +395,7 @@ bool isLateBoundName(std::string_view name);
 void setValueSymbolNameType(core::Arena& arena, ValueSymbolLinks* links, Type* t);
 bool isNonNullAccess(ast::Node* node);
 bool isDeleteTarget(ast::Node* node);
+ast::Node* getIndexNodeForAccessExpression(ast::Node* accessNode);
 ast::Node* getBindingElementPropertyName(ast::Node* node);
 bool isCallChain(const ast::Node* node);
 bool isSuperCall(ast::Node* n);
@@ -1772,8 +1773,9 @@ class Checker {
   void assignBindingElementTypes(ast::Node* pattern, Type* parentType);
   Type* checkDestructuringAssignment(ast::Node* node, Type* sourceType, CheckMode checkMode, bool rightIsThis);
   Type* checkObjectLiteralAssignment(ast::Node* node, Type* sourceType, bool rightIsThis);
-  Type* checkObjectLiteralDestructuringPropertyAssignment(ast::Node* node, Type* objectLiteralType, size_t propertyIndex,
-                                                          ast::NodeList* allProperties, bool rightIsThis);
+  Type* checkObjectLiteralDestructuringPropertyAssignment(ast::Node* node, Type* objectLiteralType,
+                                                          size_t propertyIndex, ast::NodeList* allProperties,
+                                                          bool rightIsThis);
   Type* checkArrayLiteralAssignment(ast::Node* node, Type* sourceType, CheckMode checkMode);
   Type* checkArrayLiteralDestructuringElementAssignment(ast::Node* node, Type* sourceType, size_t elementIndex,
                                                         Type* elementType, CheckMode checkMode);
