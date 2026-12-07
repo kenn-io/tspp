@@ -113,6 +113,7 @@ ast::Node* NodeBuilderImpl::arrayOrTupleTypeToNode(Type* t) {
         }
       }
       ast::Node* tupleTypeNode = f->newTupleTypeNode(f->newNodeList(nodes));
+      emitContext->setEmitFlags(tupleTypeNode, printer::EmitFlags::SingleLine);
       if (tuple->readonly) {
         return f->newTypeOperatorNode(ast::Kind::ReadonlyKeyword, tupleTypeNode);
       }
@@ -121,6 +122,7 @@ ast::Node* NodeBuilderImpl::arrayOrTupleTypeToNode(Type* t) {
   }
   if (ctx->encounteredError || core::hasFlag(ctx->flags, nodebuilder::Flags::AllowEmptyTuple)) {
     ast::Node* tupleTypeNode = f->newTupleTypeNode(f->newNodeList({}));
+    emitContext->setEmitFlags(tupleTypeNode, printer::EmitFlags::SingleLine);
     if (tuple->readonly) {
       return f->newTypeOperatorNode(ast::Kind::ReadonlyKeyword, tupleTypeNode);
     }

@@ -279,7 +279,8 @@ ast::NodeList* NodeBuilderImpl::createTypeNodesFromResolvedType(Type* resolvedTy
   StructuredType* resolved = resolvedType->asStructuredType();
   if (checkTruncationLength()) {
     if (core::hasFlag(ctx->flags, nodebuilder::Flags::NoTruncation)) {
-      ast::Node* elements[] = {f->newNotEmittedTypeElement()};
+      ast::Node* elements[] = {emitContext->addSyntheticTrailingComment(
+          f->newNotEmittedTypeElement(), ast::Kind::MultiLineCommentTrivia, "elided", false /*hasTrailingNewLine*/)};
       return f->newNodeList(elements);
     }
     ast::Node* elements[] = {
@@ -326,7 +327,11 @@ ast::NodeList* NodeBuilderImpl::createTypeNodesFromResolvedType(Type* resolvedTy
       }
     }
     if (checkTruncationLength() && (i + 2 < properties.size() - 1)) {
-      if (!core::hasFlag(ctx->flags, nodebuilder::Flags::NoTruncation)) {
+      if (core::hasFlag(ctx->flags, nodebuilder::Flags::NoTruncation)) {
+        typeElements.back() = emitContext->addSyntheticTrailingComment(
+            typeElements.back(), ast::Kind::MultiLineCommentTrivia,
+            "... " + std::to_string(properties.size() - i) + " more elided ...", false /*hasTrailingNewLine*/);
+      } else {
         typeElements.push_back(f->newPropertySignatureDeclaration(
             nullptr, f->newIdentifier("... " + std::to_string(properties.size() - i) + " more ..."), nullptr, nullptr,
             nullptr));
@@ -350,7 +355,9 @@ ast::Node* NodeBuilderImpl::createTypeNodeFromObjectType(Type* t) {
   if (ch->structuredGetProperties(resolved).empty() && resolved->getIndexInfos().empty()) {
     if (callSigs.empty() && ctorSigs.empty()) {
       ctx->approximateLength += 2;
-      return f->newTypeLiteralNode(f->newNodeList({}));
+      ast::Node* result = f->newTypeLiteralNode(f->newNodeList({}));
+      emitContext->setEmitFlags(result, printer::EmitFlags::SingleLine);
+      return result;
     }
     if (callSigs.size() == 1 && ctorSigs.empty()) {
       return signatureToSignatureDeclarationHelper(callSigs[0], ast::Kind::FunctionType, nullptr);
@@ -393,6 +400,9 @@ ast::Node* NodeBuilderImpl::createTypeNodeFromObjectType(Type* t) {
   restoreFlags();
   ast::Node* typeLiteralNode = f->newTypeLiteralNode(members);
   ctx->approximateLength += 2;
+  emitContext->setEmitFlags(typeLiteralNode, core::hasFlag(ctx->flags, nodebuilder::Flags::MultilineObjectLiterals)
+                                                 ? printer::EmitFlags::None
+                                                 : printer::EmitFlags::SingleLine);
   return typeLiteralNode;
 }
 

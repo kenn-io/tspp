@@ -41,13 +41,16 @@
 #include "scanner/scanner.hpp"
 #include "tsoptions/tsoptions.hpp"
 
+namespace tspp::printer {
+class EmitContext;
+}
+
 namespace tspp::modulespecifiers {
 class ModuleSpecifierGenerationHost;
 }
 
 namespace tspp::checker {
 
-class EmitContext;
 class NodeBuilder;
 
 // Port of checker.Program interface in checker.go.
@@ -2528,8 +2531,6 @@ class Checker {
 
   // emitresolver.cpp
   pseudochecker::PseudoChecker& pseudoChecker();
-  // The node builder's factory: the nodes the builder writes live as long as the checker.
-  ast::NodeFactory& nodeBuilderFactory();
 
   // jsdoc.cpp
   void checkUnmatchedJSDocParameters(ast::Node* node);
@@ -3066,9 +3067,8 @@ class Checker {
   ankerl::unordered_dense::map<ast::Node*, Type*> contextFreeTypes_;
   // The declaration builder's pseudochecker, made on first use.
   std::unique_ptr<pseudochecker::PseudoChecker> pseudoChecker_;
-  std::unique_ptr<ast::NodeFactory> nodeBuilderFactory_;
   // Go getNodeBuilder: the builder that names symbols and types in diagnostics.
-  std::unique_ptr<EmitContext> printerEmitContext_;
+  std::unique_ptr<printer::EmitContext> printerEmitContext_;
   std::unique_ptr<NodeBuilder> printerNodeBuilder_;
   // hasComputedElementAccessAssignment, per object literal.
   ankerl::unordered_dense::map<ast::Node*, bool> computedElementAccessAssignments_;

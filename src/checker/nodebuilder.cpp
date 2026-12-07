@@ -7,25 +7,6 @@
 
 namespace tspp::checker {
 
-void EmitContext::setOriginal(ast::Node* node, ast::Node* original) { original_[node] = original; }
-
-ast::Node* EmitContext::original(ast::Node* node) const {
-  if (auto it = original_.find(node); it != original_.end()) {
-    return it->second;
-  }
-  return nullptr;
-}
-
-ast::Node* EmitContext::mostOriginal(ast::Node* node) const {
-  if (node == nullptr) {
-    return nullptr;
-  }
-  for (ast::Node* o = original(node); o != nullptr; o = original(o)) {
-    node = o;
-  }
-  return node;
-}
-
 uint64_t CompositeSymbolIdentityHash::operator()(const CompositeSymbolIdentity& k) const {
   uint64_t h = ankerl::unordered_dense::detail::hash_impl::mix(reinterpret_cast<uintptr_t>(k.symbol),
                                                                reinterpret_cast<uintptr_t>(k.node));
@@ -38,13 +19,13 @@ uint64_t CompositeTypeCacheIdentityHash::operator()(const CompositeTypeCacheIden
   return ankerl::unordered_dense::detail::hash_impl::mix(h, k.inferTypeParameters.lo ^ k.inferTypeParameters.hi);
 }
 
-NodeBuilder::NodeBuilder(Checker* ch, EmitContext* e) : impl_(ch, e) {}
+NodeBuilder::NodeBuilder(Checker* ch, printer::EmitContext* e) : impl_(ch, e) {}
 
 // Go pools builders and releases their nodes after each use; this one builder is reentrant through its context
 // stack, and its nodes live in the checker's builder factory.
 NodeBuilder& Checker::getNodeBuilder() {
   if (printerNodeBuilder_ == nullptr) {
-    printerEmitContext_ = std::make_unique<EmitContext>();
+    printerEmitContext_ = std::make_unique<printer::EmitContext>();
     printerNodeBuilder_ = std::make_unique<NodeBuilder>(this, printerEmitContext_.get());
   }
   return *printerNodeBuilder_;

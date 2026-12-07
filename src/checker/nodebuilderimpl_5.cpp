@@ -35,7 +35,9 @@ ast::Node* NodeBuilderImpl::typeToTypeNode(Type* t) {
                                      mapToTypeNodes(t->alias->typeArguments, false));
     }
     if (t == ch->unresolvedType_) {
-      return f->newKeywordTypeNode(ast::Kind::AnyKeyword);  // Go adds an `/*unresolved*/` comment
+      return emitContext->addSyntheticLeadingComment(f->newKeywordTypeNode(ast::Kind::AnyKeyword),
+                                                     ast::Kind::MultiLineCommentTrivia, "unresolved",
+                                                     false /*hasTrailingNewLine*/);
     }
     ctx->approximateLength += 3;
     return f->newKeywordTypeNode(t == ch->intrinsicMarkerType_ ? ast::Kind::IntrinsicKeyword : ast::Kind::AnyKeyword);
@@ -87,7 +89,9 @@ ast::Node* NodeBuilderImpl::typeToTypeNode(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::StringLiteral)) {
     std::string_view value = getStringLiteralValue(t);
     ctx->approximateLength += static_cast<int>(value.size()) + 2;
-    return f->newLiteralTypeNode(newStringLiteral(value));
+    ast::Node* lit = newStringLiteral(value);
+    emitContext->addEmitFlags(lit, printer::EmitFlags::NoAsciiEscaping);
+    return f->newLiteralTypeNode(lit);
   }
   if (core::hasFlag(t->flags, TypeFlags::NumberLiteral)) {
     jsnum::Number value = getNumberLiteralValue(t);
@@ -252,10 +256,12 @@ ast::Node* NodeBuilderImpl::typeToTypeNode(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::TemplateLiteral)) {
     TemplateLiteralType* tl = t->asTemplateLiteralType();
     ast::Node* templateHead = f->newTemplateHead(tl->texts[0], "", ast::TokenFlags::None);
+    emitContext->addEmitFlags(templateHead, printer::EmitFlags::NoAsciiEscaping);
     std::vector<ast::Node*> spans;
     for (size_t i = 0; i < tl->types.size(); ++i) {
       ast::Node* res = i < tl->types.size() - 1 ? f->newTemplateMiddle(tl->texts[i + 1], "", ast::TokenFlags::None)
                                                 : f->newTemplateTail(tl->texts[i + 1], "", ast::TokenFlags::None);
+      emitContext->addEmitFlags(res, printer::EmitFlags::NoAsciiEscaping);
       spans.push_back(f->newTemplateLiteralTypeSpan(typeToTypeNode(tl->types[i]), res));
     }
     ctx->approximateLength += 2;
@@ -304,12 +310,21 @@ ast::Node* NodeBuilderImpl::newIdentifier(std::string_view text, ast::Symbol* /*
   return f->newIdentifier(text);
 }
 
-// Go records type parameter declarations as display type arguments of the name; the reference gets none then.
-ast::NodeList* NodeBuilderImpl::referenceTypeArguments(ast::Node* /*name*/, ast::NodeList* typeArguments) {
+void NodeBuilderImpl::setDisplayTypeArgumentsIfAny(ast::Node* node, ast::NodeList* typeArguments) {
+  if (typeArguments != nullptr && !typeArguments->nodes.empty()) {
+    emitContext->setDisplayTypeArguments(node, typeArguments);
+  }
+}
+
+// referenceTypeArguments returns typeArguments for a reference to name. A list with type parameter declarations is
+// recorded as display type arguments of name's last identifier, and the reference gets no type arguments.
+ast::NodeList* NodeBuilderImpl::referenceTypeArguments(ast::Node* name, ast::NodeList* typeArguments) {
   if (typeArguments == nullptr ||
       std::ranges::none_of(typeArguments->nodes, [](ast::Node* n) { return ast::isTypeParameterDeclaration(n); })) {
     return typeArguments;
   }
+  emitContext->setDisplayTypeArguments(name->kind == ast::Kind::QualifiedName ? name->asQualifiedName()->right : name,
+                                       typeArguments);
   return nullptr;
 }
 
