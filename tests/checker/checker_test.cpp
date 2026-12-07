@@ -3271,5 +3271,25 @@ TEST(Checker, TakesIndexTypesOfNoInferTypes) {
             }));
 }
 
+TEST(Checker, ElidesDefaultTypeArgumentsOfIterables) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "esnext"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare function g(): Iterable<number>;\n"
+                               "const a: string = g();\n"
+                               "function* h() { yield 1; return \"s\"; }\n"
+                               "const b: number = h()[Symbol.iterator]();\n"
+                               "declare const c: AsyncIterableIterator<string, number>;\n"
+                               "const d: number = c;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'Iterable<number>' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'Generator<number, string, unknown>' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'AsyncIterableIterator<string, number>' is not assignable to type 'number'.",
+            }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

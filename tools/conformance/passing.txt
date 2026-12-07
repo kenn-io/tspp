@@ -526,6 +526,7 @@ compiler/breakTarget3.ts
 compiler/breakTarget4.ts
 compiler/breakTarget5.ts
 compiler/breakTarget6.ts
+compiler/builtinIterator.ts
 compiler/cacheResolutions.ts
 compiler/cachedContextualTypes.ts
 compiler/cachedModuleResolution1.ts
@@ -3502,6 +3503,8 @@ compiler/indexClassByNumber.ts
 compiler/indexIntoArraySubclass.ts
 compiler/indexIntoEnum.ts
 compiler/indexSignatureAndMappedType.ts
+compiler/indexSignatureInOtherFile.ts
+compiler/indexSignatureInOtherFile1.ts
 compiler/indexSignatureMissingType.ts noimplicitany=false
 compiler/indexSignatureMissingType.ts noimplicitany=true
 compiler/indexSignatureMustHaveTypeAnnotation.ts
@@ -4488,6 +4491,7 @@ compiler/methodChainError.ts
 compiler/methodContainingLocalFunction.ts target=es2015
 compiler/methodInAmbientClass1.ts
 compiler/methodOfObjectLiteralInGenericCallCheckOrder.ts checkorder=default
+compiler/methodOfObjectLiteralInGenericCallCheckOrder.ts checkorder=typesfirst
 compiler/methodSignatureDeclarationEmit1.ts
 compiler/methodSignatureHandledDeclarationKindForSymbol.ts
 compiler/mismatchedClassConstructorVariable.ts
@@ -9471,12 +9475,14 @@ conformance/generatorTypeCheck21.ts
 conformance/generatorTypeCheck22.ts
 conformance/generatorTypeCheck23.ts
 conformance/generatorTypeCheck24.ts
+conformance/generatorTypeCheck25.ts
 conformance/generatorTypeCheck26.ts
 conformance/generatorTypeCheck27.ts
 conformance/generatorTypeCheck28.ts
 conformance/generatorTypeCheck29.ts
 conformance/generatorTypeCheck3.ts
 conformance/generatorTypeCheck30.ts
+conformance/generatorTypeCheck31.ts
 conformance/generatorTypeCheck32.ts
 conformance/generatorTypeCheck33.ts
 conformance/generatorTypeCheck34.ts
@@ -9510,6 +9516,8 @@ conformance/generatorTypeCheck59.ts
 conformance/generatorTypeCheck6.ts
 conformance/generatorTypeCheck60.ts
 conformance/generatorTypeCheck61.ts
+conformance/generatorTypeCheck62.ts
+conformance/generatorTypeCheck63.ts
 conformance/generatorTypeCheck64.ts
 conformance/generatorTypeCheck7.ts
 conformance/generatorTypeCheck8.ts
@@ -9977,6 +9985,7 @@ conformance/iterableArrayPattern7.ts
 conformance/iterableArrayPattern8.ts
 conformance/iterableArrayPattern9.ts
 conformance/iterableContextualTyping1.ts
+conformance/iteratorConcat.ts
 conformance/iteratorSpreadInArray.ts
 conformance/iteratorSpreadInArray10.ts
 conformance/iteratorSpreadInArray11.ts
@@ -10349,6 +10358,7 @@ conformance/mappedTypesAndObjects.ts
 conformance/mappedTypesArraysTuples.ts
 conformance/mappedTypesGenericTuples.ts
 conformance/mappedTypesGenericTuples2.ts
+conformance/mathSumPrecise.ts
 conformance/memberFunctionOverloadMixingStaticAndInstance.ts
 conformance/memberFunctionsWithPrivateOverloads.ts
 conformance/memberFunctionsWithPublicOverloads.ts
@@ -13244,7 +13254,9 @@ conformance/typeofThis.ts
 conformance/typeofThisWithImplicitThis.ts
 conformance/typeofTypeParameter.ts
 conformance/types.asyncGenerators.es2018.1.ts
+conformance/types.asyncGenerators.es2018.2.ts
 conformance/types.forAwait.es2018.1.ts
+conformance/types.forAwait.es2018.2.ts
 conformance/types.forAwait.es2018.3.ts
 conformance/typesOnlyExternalModuleStillHasInstance.ts
 conformance/typesVersions.ambientModules.ts

@@ -1747,11 +1747,26 @@ struct TypePrinter {
         if (!typeArguments.empty()) {
           auto typeParams = target->typeParameters();
           size_t typeParameterCount = std::min(typeParams.size(), typeArguments.size());
-          std::string_view targetName = ty->target()->symbol != nullptr ? ty->target()->symbol->name() : "";
-          if (targetName == "Iterable" || targetName == "IterableIterator" || targetName == "AsyncIterable" ||
-              targetName == "AsyncIterableIterator") {
-            // Go elides trailing type arguments equal to their defaults for the global iterable types.
-            c->recordNotPorted("typeToString.iterableDefaults");
+          // Maybe we should do this for more types, but for now we only elide type arguments that are identical to
+          // their associated type parameters' defaults for `Iterable`, `IterableIterator`, `AsyncIterable`, and
+          // `AsyncIterableIterator` to provide backwards-compatible .d.ts emit due to each now having three type
+          // parameters instead of only one.
+          if (c->isReferenceToType(ty, c->getGlobalTypeCached("Iterable", 3, false /*reportErrors*/)) ||
+              c->isReferenceToType(ty, c->getGlobalTypeCached("IterableIterator", 3, false /*reportErrors*/)) ||
+              c->isReferenceToType(ty, c->getGlobalTypeCached("AsyncIterable", 3, false /*reportErrors*/)) ||
+              c->isReferenceToType(ty, c->getGlobalTypeCached("AsyncIterableIterator", 3, false /*reportErrors*/))) {
+            ast::Node* refNode = ty->asTypeReference()->node;
+            if (refNode == nullptr || !ast::isTypeReferenceNode(refNode) ||
+                refNode->typeArguments().size() < typeParameterCount) {
+              while (typeParameterCount > 0) {
+                Type* typeArgument = typeArguments[typeParameterCount - 1];
+                Type* defaultType = c->getDefaultFromTypeParameter(typeParams[typeParameterCount - 1]);
+                if (defaultType == nullptr || !c->isTypeIdenticalTo(typeArgument, defaultType)) {
+                  break;
+                }
+                --typeParameterCount;
+              }
+            }
           }
           if (i < typeParameterCount) {
             text.push_back('<');
