@@ -288,7 +288,7 @@ void Checker::checkVariableLikeDeclaration(ast::Node* node) {
     checkSourceElement(typeNode);
   }
   if (ast::isComputedPropertyName(name)) {
-    recordNotPorted("checkComputedPropertyName");
+    checkComputedPropertyName(name);
     if (initializer != nullptr) {
       checkExpressionCached(initializer);
     }
@@ -1277,14 +1277,8 @@ Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {
     }
   }
   Type* returnType = getReturnTypeOfSignature(signature);
-  if (core::hasFlag(returnType->flags, TypeFlags::ESSymbolLike) && ast::isCallExpression(node)) {
-    ast::Node* left = node->expression();
-    if (ast::isPropertyAccessExpression(left) && left->name()->text() == "for") {
-      left = left->expression();
-    }
-    if (ast::isIdentifier(left) && left->text() == "Symbol") {
-      recordNotPorted("getESSymbolLikeTypeForNode");
-    }
+  if (core::hasFlag(returnType->flags, TypeFlags::ESSymbolLike) && isSymbolOrSymbolForCall(node)) {
+    return getESSymbolLikeTypeForNode(ast::walkUpParenthesizedExpressions(node->parent));
   }
   return returnType;
 }
@@ -3477,6 +3471,7 @@ ast::Symbol* Checker::getSuggestedSymbolForNonexistentProperty(ast::Node* name, 
 Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
   ast::Symbol* nodeSym = node->declarationData() == nullptr ? nullptr : node->declarationData()->symbol;
   auto props = node->properties();
+  // Expando object literals have empty properties but filled exports
   if (props.empty() && nodeSym != nullptr && ast::symbolTableSize(nodeSym->exports()) != 0) {
     Type* result = newAnonymousType(nodeSym, nodeSym->exports(), {}, {}, {});
     if (ast::isInJSFile(node) && !ast::isJsonSourceFile(ast::getSourceFileOfNode(node))) {
@@ -3490,74 +3485,396 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
     recordNotPorted("checkObjectLiteral:destructuring");
     return errorType_;
   }
+  // Grammar checking
   checkGrammarObjectLiteralExpression(node->asObjectLiteralExpression(), inDestructuringPattern);
+  ast::SymbolTable* allPropertiesTable = strictNullChecks_ ? ast::newSymbolTable(arena_) : nullptr;
   ast::SymbolTable* propertiesTable = ast::newSymbolTable(arena_);
+  std::vector<ast::Symbol*> propertiesArray;
+  Type* spread = emptyObjectType_;
   pushCachedContextualType(node);
   Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::None);
   bool inConstContext = isConstContext(node);
   ast::CheckFlags checkFlags = inConstContext ? ast::CheckFlags::Readonly : ast::CheckFlags::None;
   ObjectFlags objectFlags = ObjectFlags::FreshLiteral;
-
+  bool hasComputedStringProperty = false;
+  bool hasComputedNumberProperty = false;
+  bool hasComputedSymbolProperty = false;
+  // Spreads may cause an early bail; ensure computed names are always checked (this is cached)
+  // As otherwise they may not be checked until exports for the type at this position are retrieved,
+  // which may never occur.
+  for (ast::Node* elem : props) {
+    if (elem->name() != nullptr && ast::isComputedPropertyName(elem->name())) {
+      checkComputedPropertyName(elem->name());
+    }
+  }
+  size_t offset = 0;
+  auto createObjectLiteralType = [&]() -> Type* {
+    std::vector<IndexInfo*> indexInfos;
+    bool isReadonly = isConstContext(node);
+    std::span<ast::Symbol* const> tail = std::span<ast::Symbol* const>(propertiesArray).subspan(offset);
+    if (hasComputedStringProperty) {
+      indexInfos.push_back(getObjectLiteralIndexInfo(isReadonly, tail, stringType_));
+    }
+    if (hasComputedNumberProperty) {
+      indexInfos.push_back(getObjectLiteralIndexInfo(isReadonly, tail, numberType_));
+    }
+    if (hasComputedSymbolProperty) {
+      indexInfos.push_back(getObjectLiteralIndexInfo(isReadonly, tail, esSymbolType_));
+    }
+    Type* result = newAnonymousType(nodeSym, propertiesTable, {}, {}, arena_.copyArray<IndexInfo*>(indexInfos));
+    result->objectFlags |= objectFlags | ObjectFlags::ObjectLiteral | ObjectFlags::ContainsObjectOrArrayLiteral;
+    if (contextualType == nullptr && ast::isInJSFile(node) && !ast::isJsonSourceFile(ast::getSourceFileOfNode(node))) {
+      result->objectFlags |= ObjectFlags::JSLiteral;
+    }
+    return result;
+  };
   for (ast::Node* memberDecl : props) {
-    if (memberDecl->name() != nullptr && ast::isComputedPropertyName(memberDecl->name())) {
-      recordNotPorted("checkObjectLiteral:computedProperty");
-      popContextualType();
-      return errorType_;
-    }
-    if (memberDecl->kind == ast::Kind::SpreadAssignment) {
-      recordNotPorted("checkObjectLiteral:spread");
-      popContextualType();
-      return errorType_;
-    }
-    if (memberDecl->kind == ast::Kind::GetAccessor || memberDecl->kind == ast::Kind::SetAccessor) {
-      recordNotPorted("checkObjectLiteral:accessor");
-      popContextualType();
-      return errorType_;
-    }
     ast::Symbol* member = getSymbolOfDeclaration(memberDecl);
-    Type* t = nullptr;
-    switch (memberDecl->kind) {
-      case ast::Kind::PropertyAssignment:
-        t = checkPropertyAssignment(memberDecl, checkMode);
-        break;
-      case ast::Kind::ShorthandPropertyAssignment:
-        t = checkShorthandPropertyAssignment(memberDecl, inDestructuringPattern, checkMode);
-        break;
-      default:
-        t = checkObjectLiteralMethod(memberDecl, checkMode);
-        break;
+    Type* computedNameType = nullptr;
+    if (memberDecl->name() != nullptr && ast::isComputedPropertyName(memberDecl->name())) {
+      computedNameType = checkComputedPropertyName(memberDecl->name());
     }
-    objectFlags |= t->objectFlags & ObjectFlags::PropagatingFlags;
-    ast::Symbol* prop = newSymbolEx(ast::SymbolFlags::Property | member->flags(), member->name(), checkFlags);
-    prop->setDeclarations(arena_, member->declarations());
-    prop->setParent(member->parent());
-    prop->setValueDeclaration(member->valueDeclaration());
-    ValueSymbolLinks* links = valueSymbolLinks_.get(prop);
-    links->resolvedType = t;
-    links->target = member;
-    propertiesTable->set(arena_, prop->name(), prop);
-    if (contextualType != nullptr && core::hasFlag(checkMode, CheckMode::Inferential) &&
-        !core::hasFlag(checkMode, CheckMode::SkipContextSensitive) &&
-        (ast::isPropertyAssignment(memberDecl) || ast::isMethodDeclaration(memberDecl)) &&
-        isContextSensitive(memberDecl)) {
-      InferenceContext* inferenceContext = getInferenceContext(node);
-      // In CheckMode.Inferential we should always have an inference context
-      ast::Node* inferenceNode = ast::isPropertyAssignment(memberDecl) ? memberDecl->initializer() : memberDecl;
-      addIntraExpressionInferenceSite(inferenceContext, inferenceNode, t);
+    if (ast::isPropertyAssignment(memberDecl) || ast::isShorthandPropertyAssignment(memberDecl) ||
+        ast::isObjectLiteralMethod(memberDecl)) {
+      Type* t = nullptr;
+      switch (memberDecl->kind) {
+        case ast::Kind::PropertyAssignment:
+          t = checkPropertyAssignment(memberDecl, checkMode);
+          break;
+        case ast::Kind::ShorthandPropertyAssignment:
+          t = checkShorthandPropertyAssignment(memberDecl, inDestructuringPattern, checkMode);
+          break;
+        default:
+          t = checkObjectLiteralMethod(memberDecl, checkMode);
+          break;
+      }
+      objectFlags |= t->objectFlags & ObjectFlags::PropagatingFlags;
+      Type* nameType =
+          computedNameType != nullptr && isTypeUsableAsPropertyName(computedNameType) ? computedNameType : nullptr;
+      ast::Symbol* prop = nameType != nullptr
+                              ? newSymbolEx(ast::SymbolFlags::Property | member->flags(),
+                                            getPropertyNameFromType(nameType), checkFlags | ast::CheckFlags::Late)
+                              : newSymbolEx(ast::SymbolFlags::Property | member->flags(), member->name(), checkFlags);
+      ValueSymbolLinks* links = valueSymbolLinks_.get(prop);
+      if (nameType != nullptr) {
+        setValueSymbolNameType(arena_, links, nameType);
+      }
+      prop->setDeclarations(arena_, member->declarations());
+      prop->setParent(member->parent());
+      prop->setValueDeclaration(member->valueDeclaration());
+      links->resolvedType = t;
+      links->target = member;
+      member = prop;
+      if (allPropertiesTable != nullptr) {
+        allPropertiesTable->set(arena_, prop->name(), prop);
+      }
+      if (contextualType != nullptr && core::hasFlag(checkMode, CheckMode::Inferential) &&
+          !core::hasFlag(checkMode, CheckMode::SkipContextSensitive) &&
+          (ast::isPropertyAssignment(memberDecl) || ast::isMethodDeclaration(memberDecl)) &&
+          isContextSensitive(memberDecl)) {
+        InferenceContext* inferenceContext = getInferenceContext(node);
+        // In CheckMode.Inferential we should always have an inference context
+        ast::Node* inferenceNode = ast::isPropertyAssignment(memberDecl) ? memberDecl->initializer() : memberDecl;
+        addIntraExpressionInferenceSite(inferenceContext, inferenceNode, t);
+      }
+    } else if (memberDecl->kind == ast::Kind::SpreadAssignment) {
+      if (!propertiesArray.empty()) {
+        spread = getSpreadType(spread, createObjectLiteralType(), nodeSym, objectFlags, inConstContext);
+        propertiesArray.clear();
+        propertiesTable = ast::newSymbolTable(arena_);
+        hasComputedStringProperty = false;
+        hasComputedNumberProperty = false;
+        hasComputedSymbolProperty = false;
+      }
+      Type* t = getReducedType(checkExpressionEx(memberDecl->expression(), checkMode & CheckMode::Inferential));
+      if (isValidSpreadType(t)) {
+        Type* mergedType = tryMergeUnionOfObjectTypeAndEmptyObject(t, inConstContext);
+        if (allPropertiesTable != nullptr) {
+          checkSpreadPropOverrides(mergedType, allPropertiesTable, memberDecl);
+        }
+        offset = propertiesArray.size();
+        if (isErrorType(spread)) {
+          continue;
+        }
+        spread = getSpreadType(spread, mergedType, nodeSym, objectFlags, inConstContext);
+      } else {
+        error(memberDecl, diagnostics::Spread_types_may_only_be_created_from_object_types);
+        spread = errorType_;
+      }
+      continue;
+    } else {
+      // TypeScript 1.0 spec (April 2014)
+      // A get accessor declaration is processed in the same manner as
+      // an ordinary function declaration(section 6.1) with no parameters.
+      // A set accessor declaration is processed in the same manner
+      // as an ordinary function declaration with a single parameter and a Void return type.
+      TSPP_ASSERT(memberDecl->kind == ast::Kind::GetAccessor || memberDecl->kind == ast::Kind::SetAccessor,
+                  "expected an accessor");
+      checkNodeDeferred(memberDecl);
     }
+    if (computedNameType != nullptr &&
+        !core::hasFlag(computedNameType->flags, TypeFlags::StringOrNumberLiteralOrUnique)) {
+      if (isTypeAssignableTo(computedNameType, stringNumberSymbolType_)) {
+        if (isTypeAssignableTo(computedNameType, numberType_)) {
+          hasComputedNumberProperty = true;
+        } else if (isTypeAssignableTo(computedNameType, esSymbolType_)) {
+          hasComputedSymbolProperty = true;
+        } else {
+          hasComputedStringProperty = true;
+        }
+      }
+    } else {
+      propertiesTable->set(arena_, member->name(), member);
+    }
+    propertiesArray.push_back(member);
   }
   popContextualType();
-  Type* result = newAnonymousType(nodeSym, propertiesTable, {}, {}, {});
-  result->objectFlags |= objectFlags | ObjectFlags::ObjectLiteral | ObjectFlags::ContainsObjectOrArrayLiteral;
-  if (contextualType == nullptr && ast::isInJSFile(node) && !ast::isJsonSourceFile(ast::getSourceFileOfNode(node))) {
-    result->objectFlags |= ObjectFlags::JSLiteral;
+  if (isErrorType(spread)) {
+    return errorType_;
   }
+  if (spread != emptyObjectType_) {
+    if (!propertiesArray.empty()) {
+      spread = getSpreadType(spread, createObjectLiteralType(), nodeSym, objectFlags, inConstContext);
+      propertiesArray.clear();
+      propertiesTable = ast::newSymbolTable(arena_);
+      hasComputedStringProperty = false;
+      hasComputedNumberProperty = false;
+    }
+    // remap the raw emptyObjectType fed in at the top into a fresh empty object literal type, unique to this use site
+    return mapType(spread, [&](Type* t) -> Type* {
+      if (t == emptyObjectType_) {
+        return createObjectLiteralType();
+      }
+      return t;
+    });
+  }
+  return createObjectLiteralType();
+}
+
+void Checker::checkSpreadPropOverrides(Type* t, ast::SymbolTable* props, ast::Node* spread) {
+  for (ast::Symbol* right : getPropertiesOfType(t)) {
+    if (!core::hasFlag(right->flags(), ast::SymbolFlags::Optional) &&
+        !core::hasFlag(right->checkFlags(), ast::CheckFlags::Partial)) {
+      if (ast::Symbol* left = props->get(right->name()); left != nullptr) {
+        ast::DiagnosticPtr diagnostic = error(
+            left->valueDeclaration(), diagnostics::X_0_is_specified_more_than_once_so_this_usage_will_be_overwritten,
+            {std::string(left->name())});
+        diagnostic->addRelatedInfo(
+            newDiagnosticForNode(spread, diagnostics::This_spread_always_overwrites_this_property));
+      }
+    }
+  }
+}
+
+// Since the source of spread types are object literals, which are not binary,
+// this function should be called in a left folding style, with left = previous result of getSpreadType
+// and right = the new element to be spread.
+Type* Checker::getSpreadType(Type* left, Type* right, ast::Symbol* symbol, ObjectFlags objectFlags, bool readonly) {
+  if (core::hasFlag(left->flags, TypeFlags::Any) || core::hasFlag(right->flags, TypeFlags::Any)) {
+    return anyType_;
+  }
+  if (core::hasFlag(left->flags, TypeFlags::Unknown) || core::hasFlag(right->flags, TypeFlags::Unknown)) {
+    return unknownType_;
+  }
+  if (core::hasFlag(left->flags, TypeFlags::Never)) {
+    return right;
+  }
+  if (core::hasFlag(right->flags, TypeFlags::Never)) {
+    return left;
+  }
+  left = tryMergeUnionOfObjectTypeAndEmptyObject(left, readonly);
+  if (core::hasFlag(left->flags, TypeFlags::Union)) {
+    std::array<Type*, 2> pair = {left, right};
+    if (checkCrossProductUnion(pair)) {
+      return mapType(left, [&](Type* t) { return getSpreadType(t, right, symbol, objectFlags, readonly); });
+    }
+    return errorType_;
+  }
+  right = tryMergeUnionOfObjectTypeAndEmptyObject(right, readonly);
+  if (core::hasFlag(right->flags, TypeFlags::Union)) {
+    std::array<Type*, 2> pair = {left, right};
+    if (checkCrossProductUnion(pair)) {
+      return mapType(right, [&](Type* t) { return getSpreadType(left, t, symbol, objectFlags, readonly); });
+    }
+    return errorType_;
+  }
+  if (core::hasFlag(right->flags, TypeFlags::BooleanLike | TypeFlags::NumberLike | TypeFlags::BigIntLike |
+                                      TypeFlags::StringLike | TypeFlags::EnumLike | TypeFlags::NonPrimitive |
+                                      TypeFlags::Index)) {
+    return left;
+  }
+  if (isGenericObjectType(left) || isGenericObjectType(right)) {
+    if (isEmptyObjectType(left)) {
+      return right;
+    }
+    // Intersections are not ported.
+    recordNotPorted("getSpreadType:generic");
+    return errorType_;
+  }
+  ast::SymbolTable* members = ast::newSymbolTable(arena_);
+  ankerl::unordered_dense::set<std::string_view> skippedPrivateMembers;
+  std::vector<IndexInfo*> indexInfos;
+  if (left == emptyObjectType_) {
+    auto infos = getIndexInfosOfType(right);
+    indexInfos.assign(infos.begin(), infos.end());
+  } else {
+    std::array<Type*, 2> pair = {left, right};
+    auto infos = getUnionIndexInfos(pair);
+    indexInfos.assign(infos.begin(), infos.end());
+  }
+  for (ast::Symbol* rightProp : getPropertiesOfType(right)) {
+    if (core::hasFlag(getDeclarationModifierFlagsFromSymbol(rightProp),
+                      ast::ModifierFlags::Private | ast::ModifierFlags::Protected)) {
+      skippedPrivateMembers.insert(rightProp->name());
+    } else if (isSpreadableProperty(rightProp)) {
+      members->set(arena_, rightProp->name(), getSpreadSymbol(rightProp, readonly));
+    }
+  }
+  for (ast::Symbol* leftProp : getPropertiesOfType(left)) {
+    if (skippedPrivateMembers.contains(leftProp->name()) || !isSpreadableProperty(leftProp)) {
+      continue;
+    }
+    if (ast::Symbol* rightProp = members->get(leftProp->name()); rightProp != nullptr) {
+      Type* rightType = getTypeOfSymbol(rightProp);
+      if (core::hasFlag(rightProp->flags(), ast::SymbolFlags::Optional)) {
+        std::vector<ast::Node*> declarations(leftProp->declarations().begin(), leftProp->declarations().end());
+        declarations.insert(declarations.end(), rightProp->declarations().begin(), rightProp->declarations().end());
+        ast::SymbolFlags flags = ast::SymbolFlags::Property | (leftProp->flags() & ast::SymbolFlags::Optional);
+        ast::Symbol* result = newSymbol(flags, leftProp->name());
+        ValueSymbolLinks* links = valueSymbolLinks_.get(result);
+        // Optimization: avoid calculating the union type if spreading into the exact same type.
+        // This is common, e.g. spreading one options bag into another where the bags have the
+        // same type, or have properties which overlap. If the unions are large, it may turn out
+        // to be expensive to perform subtype reduction.
+        Type* leftType = getTypeOfSymbol(leftProp);
+        Type* leftTypeWithoutUndefined = removeMissingOrUndefinedType(leftType);
+        Type* rightTypeWithoutUndefined = removeMissingOrUndefinedType(rightType);
+        if (leftTypeWithoutUndefined == rightTypeWithoutUndefined) {
+          links->resolvedType = leftType;
+        } else {
+          std::array<Type*, 2> parts = {leftType, rightTypeWithoutUndefined};
+          links->resolvedType = getUnionTypeEx(parts, UnionReduction::Subtype, nullptr, nullptr);
+        }
+        result->setDeclarations(arena_, declarations);
+        setValueSymbolNameType(arena_, links, valueSymbolLinks_.get(leftProp)->getNameType());
+        members->set(arena_, leftProp->name(), result);
+      }
+    } else {
+      members->set(arena_, leftProp->name(), getSpreadSymbol(leftProp, readonly));
+    }
+  }
+  std::vector<IndexInfo*> spreadIndexInfos;
+  spreadIndexInfos.reserve(indexInfos.size());
+  for (IndexInfo* info : indexInfos) {
+    spreadIndexInfos.push_back(getIndexInfoWithReadonly(info, readonly));
+  }
+  Type* result = newAnonymousType(symbol, members, {}, {}, arena_.copyArray<IndexInfo*>(spreadIndexInfos));
+  result->objectFlags |= ObjectFlags::ObjectLiteral | ObjectFlags::ContainsObjectOrArrayLiteral |
+                         ObjectFlags::ContainsSpread | objectFlags;
   return result;
 }
 
+IndexInfo* Checker::getIndexInfoWithReadonly(IndexInfo* info, bool readonly) {
+  if (info->isReadonly != readonly) {
+    return newIndexInfo(info->keyType, info->valueType, readonly, info->declaration, info->components);
+  }
+  return info;
+}
+
+bool Checker::isValidSpreadType(Type* t) {
+  Type* s = removeDefinitelyFalsyTypes(mapType(t, [this](Type* m) { return getBaseConstraintOrType(m); }));
+  return core::hasFlag(s->flags, TypeFlags::Any | TypeFlags::NonPrimitive | TypeFlags::Object |
+                                     TypeFlags::InstantiableNonPrimitive) ||
+         (core::hasFlag(s->flags, TypeFlags::UnionOrIntersection) &&
+          std::ranges::all_of(s->types(), [this](Type* m) { return isValidSpreadType(m); }));
+}
+
+Type* Checker::tryMergeUnionOfObjectTypeAndEmptyObject(Type* t, bool readonly) {
+  if (!core::hasFlag(t->flags, TypeFlags::Union)) {
+    return t;
+  }
+  auto types = t->types();
+  if (std::ranges::all_of(types, [this](Type* m) { return isEmptyObjectTypeOrSpreadsIntoEmptyObject(m); })) {
+    auto it = std::ranges::find_if(types, [this](Type* m) { return isEmptyObjectType(m); });
+    return it != types.end() ? *it : emptyObjectType_;
+  }
+  auto first = std::ranges::find_if(types, [this](Type* m) { return !isEmptyObjectTypeOrSpreadsIntoEmptyObject(m); });
+  if (first == types.end()) {
+    return t;
+  }
+  Type* firstType = *first;
+  bool hasSecond = std::ranges::any_of(
+      types, [&](Type* m) { return m != firstType && !isEmptyObjectTypeOrSpreadsIntoEmptyObject(m); });
+  if (hasSecond) {
+    return t;
+  }
+  // gets the type as if it had been spread, but where everything in the spread is made optional
+  ast::SymbolTable* members = ast::newSymbolTable(arena_);
+  for (ast::Symbol* prop : getPropertiesOfType(firstType)) {
+    if (core::hasFlag(getDeclarationModifierFlagsFromSymbol(prop),
+                      ast::ModifierFlags::Private | ast::ModifierFlags::Protected)) {
+      // do nothing, skip privates
+    } else if (isSpreadableProperty(prop)) {
+      bool isSetonlyAccessor = core::hasFlag(prop->flags(), ast::SymbolFlags::SetAccessor) &&
+                               !core::hasFlag(prop->flags(), ast::SymbolFlags::GetAccessor);
+      ast::SymbolFlags flags = ast::SymbolFlags::Property | ast::SymbolFlags::Optional;
+      ast::Symbol* result = newSymbolEx(flags, prop->name(),
+                                        (prop->checkFlags() & ast::CheckFlags::Late) |
+                                            (readonly ? ast::CheckFlags::Readonly : ast::CheckFlags::None));
+      ValueSymbolLinks* links = valueSymbolLinks_.get(result);
+      links->resolvedType = isSetonlyAccessor
+                                ? undefinedType_
+                                : addOptionalityEx(getTypeOfSymbol(prop), true /*isProperty*/, true /*isOptional*/);
+      result->setDeclarations(arena_, prop->declarations());
+      setValueSymbolNameType(arena_, links, valueSymbolLinks_.get(prop)->getNameType());
+      members->set(arena_, prop->name(), result);
+    }
+  }
+  Type* spread = newAnonymousType(firstType->symbol, members, {}, {}, getIndexInfosOfType(firstType));
+  spread->objectFlags |= ObjectFlags::ObjectLiteral | ObjectFlags::ContainsObjectOrArrayLiteral;
+  return spread;
+}
+
+// We approximate own properties as non-methods plus methods that are inside the object literal
+bool Checker::isSpreadableProperty(ast::Symbol* prop) {
+  auto declarations = prop->declarations();
+  return (!std::ranges::any_of(declarations, ast::isPrivateIdentifierClassElementDeclaration) &&
+          !core::hasFlag(prop->flags(),
+                         ast::SymbolFlags::Method | ast::SymbolFlags::GetAccessor | ast::SymbolFlags::SetAccessor)) ||
+         !std::ranges::any_of(declarations,
+                              [](ast::Node* d) { return d->parent != nullptr && ast::isClassLike(d->parent); });
+}
+
+ast::Symbol* Checker::getSpreadSymbol(ast::Symbol* prop, bool readonly) {
+  bool isSetonlyAccessor = core::hasFlag(prop->flags(), ast::SymbolFlags::SetAccessor) &&
+                           !core::hasFlag(prop->flags(), ast::SymbolFlags::GetAccessor);
+  if (!isSetonlyAccessor && readonly == isReadonlySymbol(prop)) {
+    return prop;
+  }
+  ast::SymbolFlags flags = ast::SymbolFlags::Property | (prop->flags() & ast::SymbolFlags::Optional);
+  ast::Symbol* result = newSymbolEx(
+      flags, prop->name(),
+      (prop->checkFlags() & ast::CheckFlags::Late) | (readonly ? ast::CheckFlags::Readonly : ast::CheckFlags::None));
+  ValueSymbolLinks* links = valueSymbolLinks_.get(result);
+  links->resolvedType = isSetonlyAccessor ? undefinedType_ : getTypeOfSymbol(prop);
+  result->setDeclarations(arena_, prop->declarations());
+  setValueSymbolNameType(arena_, links, valueSymbolLinks_.get(prop)->getNameType());
+  return result;
+}
+
+bool Checker::isEmptyObjectTypeOrSpreadsIntoEmptyObject(Type* t) {
+  return isEmptyObjectType(t) ||
+         core::hasFlag(t->flags, TypeFlags::Null | TypeFlags::Undefined | TypeFlags::BooleanLike |
+                                     TypeFlags::NumberLike | TypeFlags::BigIntLike | TypeFlags::StringLike |
+                                     TypeFlags::EnumLike | TypeFlags::NonPrimitive | TypeFlags::Index);
+}
+
 Type* Checker::checkPropertyAssignment(ast::Node* node, CheckMode checkMode) {
+  // Do not use hasDynamicName here, because that returns false for well known symbols.
+  // We want to perform checkComputedPropertyName for all computed properties, including
+  // well known symbols.
   if (ast::isComputedPropertyName(node->name())) {
-    recordNotPorted("checkComputedPropertyName");
+    checkComputedPropertyName(node->name());
   }
   Type* initializerType = checkExpressionForMutableLocation(node->initializer(), checkMode);
   if (node->type() != nullptr) {
@@ -3587,8 +3904,11 @@ Type* Checker::checkShorthandPropertyAssignment(ast::Node* node, bool inDestruct
 
 Type* Checker::checkObjectLiteralMethod(ast::Node* node, CheckMode checkMode) {
   checkGrammarMethod(node);
+  // Do not use hasDynamicName here, because that returns false for well known symbols.
+  // We want to perform checkComputedPropertyName for all computed properties, including
+  // well known symbols.
   if (ast::isComputedPropertyName(node->name())) {
-    recordNotPorted("checkComputedPropertyName");
+    checkComputedPropertyName(node->name());
   }
   return checkFunctionExpressionOrObjectLiteralMethod(node, checkMode);
 }
@@ -4358,8 +4678,9 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   ast::Node* declarationContainer = getControlFlowContainer(declaration);
   ast::Node* flowContainer = getControlFlowContainer(node);
   bool isOuterVariable = flowContainer != declarationContainer;
-  bool isSpreadDestructuringAssignmentTarget =
-      node->parent != nullptr && node->parent->parent != nullptr && ast::isSpreadAssignment(node->parent);
+  bool isSpreadDestructuringAssignmentTarget = node->parent != nullptr && node->parent->parent != nullptr &&
+                                               ast::isSpreadAssignment(node->parent) &&
+                                               isDestructuringAssignmentTarget(node->parent->parent);
   bool isModuleExports = core::hasFlag(symbol->flags(), ast::SymbolFlags::ModuleExports);
   bool typeIsAutomatic = t == autoType_ || t == autoArrayType_;
   bool isAutomaticTypeInNonNull =

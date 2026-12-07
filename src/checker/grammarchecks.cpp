@@ -1280,7 +1280,31 @@ std::optional<std::string> Checker::getEffectivePropertyNameForPropertyNameNode(
     return text;
   }
   if (ast::isComputedPropertyName(name)) {
-    recordNotPorted("getEffectivePropertyNameForPropertyNameNode:computed");
+    // This is cached so `getTypeOfExpression` isn't constantly reinvoked for every property name lookup
+    ComputedNameNodeLinks* links = computedNameLinks_.get(name);
+    if (links->hasName != core::Tristate::Unknown) {
+      if (links->hasName == core::Tristate::True) {
+        return std::string(links->name);
+      }
+      return std::nullopt;
+    }
+    std::optional<std::string> result = tryGetNameFromType(getTypeOfExpression(name->expression()));
+    links->name = result.has_value() ? arena_.copyString(*result) : std::string_view{};
+    links->hasName = result.has_value() ? core::Tristate::True : core::Tristate::False;
+    return result;
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> Checker::tryGetNameFromType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::UniqueESSymbol)) {
+    return std::string(t->asUniqueESSymbolType()->name);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::StringLiteral)) {
+    return std::string(getStringLiteralValue(t));
+  }
+  if (core::hasFlag(t->flags, TypeFlags::NumberLiteral)) {
+    return getNumberLiteralValue(t).toString();
   }
   return std::nullopt;
 }
@@ -1514,6 +1538,19 @@ bool Checker::checkGrammarTypeOperatorNode(ast::Node* node) {
   return false;
 }
 
+bool Checker::checkGrammarForInvalidDynamicName(ast::Node* node, const diagnostics::Message& message) {
+  if (!isNonBindableDynamicName(node)) {
+    return false;
+  }
+  ast::Node* expression = ast::isElementAccessExpression(node)
+                              ? ast::skipParentheses(node->asElementAccessExpression()->argumentExpression)
+                              : node->expression();
+  if (!ast::isEntityNameExpression(expression)) {
+    return grammarErrorOnNode(node, message);
+  }
+  return false;
+}
+
 bool Checker::checkGrammarMethod(ast::Node* node) {
   if (checkGrammarFunctionLikeDeclaration(node)) {
     return true;
@@ -1540,8 +1577,34 @@ bool Checker::checkGrammarMethod(ast::Node* node) {
       return true;
     }
   }
-  if (node->name() != nullptr && ast::isComputedPropertyName(node->name())) {
-    recordNotPorted("checkGrammarForInvalidDynamicName");
+  if (ast::isClassLike(node->parent)) {
+    // Technically, computed properties in ambient contexts is disallowed
+    // for property declarations and accessors too, not just methods.
+    // However, property declarations disallow computed names in general,
+    // and accessors are not allowed in ambient contexts in general,
+    // so this error only really matters for methods.
+    if (core::hasFlag(node->flags, ast::NodeFlags::Ambient)) {
+      return checkGrammarForInvalidDynamicName(
+          node->name(),
+          diagnostics::
+              A_computed_property_name_in_an_ambient_context_must_refer_to_an_expression_whose_type_is_a_literal_type_or_a_unique_symbol_type);
+    }
+    if (node->kind == ast::Kind::MethodDeclaration && node->body() == nullptr) {
+      return checkGrammarForInvalidDynamicName(
+          node->name(),
+          diagnostics::
+              A_computed_property_name_in_a_method_overload_must_refer_to_an_expression_whose_type_is_a_literal_type_or_a_unique_symbol_type);
+    }
+  } else if (node->parent->kind == ast::Kind::InterfaceDeclaration) {
+    return checkGrammarForInvalidDynamicName(
+        node->name(),
+        diagnostics::
+            A_computed_property_name_in_an_interface_must_refer_to_an_expression_whose_type_is_a_literal_type_or_a_unique_symbol_type);
+  } else if (node->parent->kind == ast::Kind::TypeLiteral) {
+    return checkGrammarForInvalidDynamicName(
+        node->name(),
+        diagnostics::
+            A_computed_property_name_in_a_type_literal_must_refer_to_an_expression_whose_type_is_a_literal_type_or_a_unique_symbol_type);
   }
   return false;
 }
@@ -1622,12 +1685,15 @@ bool Checker::checkGrammarProperty(ast::Node* node) {
     return grammarErrorOnNode(node->parent->members()[0],
                               diagnostics::A_mapped_type_may_not_declare_properties_or_methods);
   }
-  if (propertyName != nullptr && ast::isComputedPropertyName(propertyName)) {
-    recordNotPorted("checkGrammarForInvalidDynamicName");
-  }
   if (ast::isClassLike(node->parent)) {
     if (propertyName != nullptr && ast::isStringLiteral(propertyName) && propertyName->text() == "constructor") {
       return grammarErrorOnNode(propertyName, diagnostics::Classes_may_not_have_a_field_named_constructor);
+    }
+    if (checkGrammarForInvalidDynamicName(
+            propertyName,
+            diagnostics::
+                A_computed_property_name_in_a_class_property_declaration_must_have_a_simple_literal_type_or_a_unique_symbol_type)) {
+      return true;
     }
     if (ast::isAutoAccessorPropertyDeclaration(node) &&
         checkGrammarForInvalidQuestionMark(node->postfixToken(),
@@ -1635,10 +1701,22 @@ bool Checker::checkGrammarProperty(ast::Node* node) {
       return true;
     }
   } else if (ast::isInterfaceDeclaration(node->parent)) {
+    if (checkGrammarForInvalidDynamicName(
+            propertyName,
+            diagnostics::
+                A_computed_property_name_in_an_interface_must_refer_to_an_expression_whose_type_is_a_literal_type_or_a_unique_symbol_type)) {
+      return true;
+    }
     if (node->initializer() != nullptr) {
       return grammarErrorOnNode(node->initializer(), diagnostics::An_interface_property_cannot_have_an_initializer);
     }
   } else if (ast::isTypeLiteralNode(node->parent)) {
+    if (checkGrammarForInvalidDynamicName(
+            node->name(),
+            diagnostics::
+                A_computed_property_name_in_a_type_literal_must_refer_to_an_expression_whose_type_is_a_literal_type_or_a_unique_symbol_type)) {
+      return true;
+    }
     if (node->initializer() != nullptr) {
       return grammarErrorOnNode(node->initializer(), diagnostics::A_type_literal_property_cannot_have_an_initializer);
     }

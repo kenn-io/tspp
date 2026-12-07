@@ -847,4 +847,9 @@ bool Checker::isPostSuperFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool 
   }
 }
 
+bool Checker::isDestructuringAssignmentTarget(ast::Node* parent) {
+  return (ast::isBinaryExpression(parent->parent) && parent->parent->asBinaryExpression()->left == parent) ||
+         (ast::isForOfStatement(parent->parent) && parent->parent->initializer() == parent);
+}
+
 }  // namespace tspp::checker

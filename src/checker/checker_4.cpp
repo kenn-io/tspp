@@ -1742,6 +1742,14 @@ bool Checker::isTypeAssignableToKind(Type* source, TypeFlags kind) {
   return isTypeAssignableToKindEx(source, kind, false /*strict*/);
 }
 
+bool Checker::allTypesAssignableToKindEx(Type* source, TypeFlags kind, bool strict) {
+  if (core::hasFlag(source->flags, TypeFlags::Union)) {
+    return std::ranges::all_of(source->types(),
+                               [&](Type* subType) { return allTypesAssignableToKindEx(subType, kind, strict); });
+  }
+  return isTypeAssignableToKindEx(source, kind, strict);
+}
+
 bool Checker::isTypeAssignableToKindEx(Type* source, TypeFlags kind, bool strict) {
   if (core::hasFlag(source->flags, kind)) {
     return true;
@@ -3257,49 +3265,40 @@ Type* Checker::getContextualTypeForObjectLiteralElement(ast::Node* element, Cont
   }
   ast::Node* objectLiteral = element->parent;
   Type* t = getApparentTypeOfContextualType(objectLiteral, contextFlags);
-  if (t == nullptr) {
-    return nullptr;
-  }
-  if (!hasBindableName(element)) {
-    return nullptr;
-  }
-  ast::Symbol* symbol = getSymbolOfDeclaration(element);
-  if (symbol == nullptr) {
-    return nullptr;
-  }
-  auto lookupOnType = [&](Type* cur) -> Type* {
-    if (core::hasFlag(cur->flags, TypeFlags::Intersection)) {
-      recordNotPorted("getTypeOfPropertyOfContextualType:intersection");
-      return nullptr;
+  if (t != nullptr) {
+    if (hasBindableName(element)) {
+      // For a (non-symbol) computed property, there is no reason to look up the name
+      // in the type. It will just be "__computed", which does not appear in any
+      // SymbolTable.
+      ast::Symbol* symbol = getSymbolOfDeclaration(element);
+      return getTypeOfPropertyOfContextualTypeEx(t, symbol->name(), valueSymbolLinks_.get(symbol)->getNameType());
     }
-    if (!core::hasFlag(cur->flags, TypeFlags::Object)) {
-      return nullptr;
+    if (ast::hasDynamicName(element)) {
+      ast::Node* name = ast::getNameOfDeclaration(element);
+      if (name != nullptr && ast::isComputedPropertyName(name)) {
+        Type* exprType = checkExpression(name->expression());
+        if (isTypeUsableAsPropertyName(exprType)) {
+          if (Type* propType = getTypeOfPropertyOfContextualType(t, getPropertyNameFromType(exprType));
+              propType != nullptr) {
+            return propType;
+          }
+        }
+      }
     }
-    if (core::hasFlag(cur->objectFlags, ObjectFlags::Mapped)) {
-      recordNotPorted("getTypeOfPropertyOfContextualType:mapped");
-      return nullptr;
-    }
-    if (ast::Symbol* prop = getPropertyOfType(cur, symbol->name()); prop != nullptr) {
-      return removeMissingType(getTypeOfSymbol(prop), core::hasFlag(prop->flags(), ast::SymbolFlags::Optional));
-    }
-    if (IndexInfo* info = getApplicableIndexInfoForName(cur, symbol->name()); info != nullptr) {
-      return info->valueType;
-    }
-    return nullptr;
-  };
-  if (!core::hasFlag(t->flags, TypeFlags::Union)) {
-    return core::hasFlag(t->flags, TypeFlags::Never) ? t : lookupOnType(t);
-  }
-  std::vector<Type*> parts;
-  for (Type* member : t->types()) {
-    if (Type* m = lookupOnType(member); m != nullptr) {
-      parts.push_back(m);
+    if (element->name() != nullptr) {
+      Type* nameType = getLiteralTypeFromPropertyName(element->name());
+      // We avoid calling getApplicableIndexInfo here because it performs potentially expensive intersection
+      // reduction.
+      return mapTypeEx(
+          t,
+          [&](Type* m) -> Type* {
+            IndexInfo* indexInfo = findApplicableIndexInfo(getIndexInfosOfStructuredType(m), nameType);
+            return indexInfo != nullptr ? indexInfo->valueType : nullptr;
+          },
+          true /*noReductions*/);
     }
   }
-  if (parts.empty()) {
-    return nullptr;
-  }
-  return getUnionTypeEx(parts, UnionReduction::None, nullptr, nullptr);
+  return nullptr;
 }
 
 Type* Checker::getContextualTypeForElementExpression(Type* t, int32_t index, int32_t length, int32_t firstSpreadIndex,
@@ -3384,17 +3383,22 @@ std::pair<int32_t, int32_t> Checker::getSpreadIndices(ast::Node* node) {
 }
 
 Type* Checker::getTypeOfPropertyOfContextualType(Type* t, std::string_view name) {
+  return getTypeOfPropertyOfContextualTypeEx(t, name, nullptr);
+}
+
+Type* Checker::getTypeOfPropertyOfContextualTypeEx(Type* t, std::string_view name, Type* nameType) {
   if (!core::hasFlag(t->flags, TypeFlags::Union)) {
     // Handle non-union types directly to avoid allocating a closure for mapTypeEx.
     if (core::hasFlag(t->flags, TypeFlags::Never)) {
       return t;
     }
-    return getTypeOfPropertyOfContextualTypeWorker(t, name);
+    return getTypeOfPropertyOfContextualTypeWorker(t, name, nameType);
   }
-  return mapTypeEx(t, [&](Type* m) { return getTypeOfPropertyOfContextualTypeWorker(m, name); }, true /*noReductions*/);
+  return mapTypeEx(
+      t, [&](Type* m) { return getTypeOfPropertyOfContextualTypeWorker(m, name, nameType); }, true /*noReductions*/);
 }
 
-Type* Checker::getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view name) {
+Type* Checker::getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view name, Type* nameType) {
   if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
     recordNotPorted("getTypeOfPropertyOfContextualType:intersection");
     return nullptr;
@@ -3425,7 +3429,10 @@ Type* Checker::getTypeOfPropertyOfContextualTypeWorker(Type* t, std::string_view
   if (indexInfos.empty()) {
     return nullptr;
   }
-  IndexInfo* indexInfo = findApplicableIndexInfo(indexInfos, getStringLiteralType(name));
+  if (nameType == nullptr) {
+    nameType = getStringLiteralType(name);
+  }
+  IndexInfo* indexInfo = findApplicableIndexInfo(indexInfos, nameType);
   if (indexInfo == nullptr) {
     return nullptr;
   }

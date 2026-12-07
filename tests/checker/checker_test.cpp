@@ -1166,5 +1166,54 @@ TEST(Checker, ChecksTupleTypesAndArrayLiterals) {
       }));
 }
 
+TEST(Checker, ChecksComputedNamesAccessorsAndSpreadsInObjectLiterals) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "const o = {\n"
+                               "  get a(): number { return 1; },\n"
+                               "  set a(v: number) {},\n"
+                               "  get b() { return \"x\"; },\n"
+                               "};\n"
+                               "let n: string = o.a;\n"
+                               "o.b = \"y\";\n"
+                               "const s = Symbol();\n"
+                               "const p = { [s]: 1, [\"lit\"]: true };\n"
+                               "let q: string = p[s];\n"
+                               "declare const key: string;\n"
+                               "const dyn = { [key]: 1, x: \"a\" };\n"
+                               "let t: boolean = dyn.foo;\n"
+                               "var unassigned: { a: number };\n"
+                               "const copied = { ...unassigned };\n"
+                               "const base = { x: 1, y: \"s\" };\n"
+                               "const over = { x: \"over\", ...base };\n"
+                               "const bad = { ...1 };\n"
+                               "interface I { [key]: number; }\n"
+                               "type K = \"x\" | \"y\";\n"
+                               "type T = { [K]: number };\n"
+                               "class C {\n"
+                               "  [s](x: string): string;\n"
+                               "  static [s](x: number): number;\n"
+                               "  [s](x: any) { return x; }\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2540:Cannot assign to 'b' because it is a read-only property.",
+          "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2322:Type 'string | number' is not assignable to type 'boolean'.\n"
+          "  Type 'string' is not assignable to type 'boolean'.",
+          "/.src/a.ts:2454:Variable 'unassigned' is used before being assigned.",
+          "/.src/a.ts:2783:'x' is specified more than once, so this usage will be overwritten.",
+          "/.src/a.ts:2698:Spread types may only be created from object types.",
+          "/.src/a.ts:2690:'K' only refers to a type, but is being used as a value here. Did you mean to use 'P in K'?",
+          "/.src/a.ts:2388:Function overload must not be static.",
+          "/.src/a.ts:2387:Function overload must be static.",
+      }));
+}
+
 }  // namespace
 }  // namespace tspp::checker
