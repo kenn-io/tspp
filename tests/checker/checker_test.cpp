@@ -2639,5 +2639,34 @@ TEST(Checker, DeclarationEmitReusesAnnotationsOfParametersNeedingUndefined) {
                                                   }));
 }
 
+TEST(Checker, DeclarationEmitWritesStaticMethodsWithoutIdentifierNamesStructurally) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "{ var hidden = 1; }\n"
+                               "class C { static \"x-y\"() { return 1; } bad: typeof hidden = 1; }\n"
+                               "export const f = C[\"x-y\"];\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
+TEST(Checker, DeclarationEmitIgnoresAnnotationsOfInstantiatedSignatures) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto result = compileFiles({{"/.src/b.ts",
+                               "{ var hidden = 1; }\n"
+                               "let internal: typeof hidden = 1;\n"
+                               "declare function make<T>(): (p: T extends string ? string : typeof internal) => void;\n"
+                               "export let f = make<string>();\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{
+
+                                                  }));
+}
+
 }  // namespace
 }  // namespace tspp::checker

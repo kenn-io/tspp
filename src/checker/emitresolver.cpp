@@ -11,6 +11,7 @@
 #include "ast/casts.gen.hpp"
 #include "ast/utilities.hpp"
 #include "checker/checker.hpp"
+#include "scanner/utilities.hpp"
 
 namespace tspp::checker {
 
@@ -188,6 +189,7 @@ void EmitResolver::recordNotPorted(std::string_view fn) { checker_->recordNotPor
 
 std::vector<ast::Node*> EmitResolver::createTypeOfDeclaration(ast::Node* declaration, ast::Node* enclosingDeclaration) {
   checker_->serializationAliasesToMakeVisible_.clear();
+  checker_->serializationLengthEstimate_ = 0;
   if (!checker_->typeOfDeclarationSerializesSilently(declaration, enclosingDeclaration)) {
     recordNotPorted("createTypeOfDeclaration");
   }
@@ -197,6 +199,7 @@ std::vector<ast::Node*> EmitResolver::createTypeOfDeclaration(ast::Node* declara
 std::vector<ast::Node*> EmitResolver::createReturnTypeOfSignatureDeclaration(ast::Node* signatureDeclaration,
                                                                              ast::Node* enclosingDeclaration) {
   checker_->serializationAliasesToMakeVisible_.clear();
+  checker_->serializationLengthEstimate_ = 0;
   if (!checker_->returnTypeOfSignatureSerializesSilently(signatureDeclaration, enclosingDeclaration)) {
     recordNotPorted("createReturnTypeOfSignatureDeclaration");
   }
@@ -212,6 +215,9 @@ std::vector<ast::Node*> EmitResolver::createReturnTypeOfSignatureDeclaration(ast
 namespace {
 
 constexpr size_t kMaxSerializationWalk = 400;
+// Go reports TS7056 when a declaration's type takes more than a million characters to write. The walk gives up
+// well before that, counting members, so it never accepts a type the builder would refuse.
+constexpr size_t kMaxSerializationLength = 100000;
 
 bool isPrimitiveLiteralValue(ast::Node* node, bool includeBigInt) {
   switch (node->kind) {
@@ -457,25 +463,40 @@ bool Checker::expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enc
   }
 }
 
-bool Checker::functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration) {
+bool Checker::functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration, Signature* signature) {
+  // The builder copies an annotation of an instantiated signature only while it still describes the instantiated
+  // type (Go pseudoTypeEquivalentToType); otherwise it serializes the type, which the type walk checks.
+  bool instantiated = signature != nullptr && signature->mapper != nullptr;
   if (ast::Node* fullSignature = fn->functionLikeData()->fullSignature; fullSignature != nullptr) {
-    return typeSyntaxSerializesSilently(fullSignature, enclosingDeclaration);
+    return instantiated || typeSyntaxSerializesSilently(fullSignature, enclosingDeclaration);
   }
-  for (ast::Node* tp : fn->typeParameters()) {
-    if (!typeSyntaxSerializesSilently(tp, enclosingDeclaration)) {
-      return false;
+  if (!instantiated) {
+    for (ast::Node* tp : fn->typeParameters()) {
+      if (!typeSyntaxSerializesSilently(tp, enclosingDeclaration)) {
+        return false;
+      }
     }
   }
-  for (ast::Node* param : fn->parameters()) {
+  std::span<ast::Node* const> parameters = fn->parameters();
+  for (size_t i = 0; i < parameters.size(); ++i) {
+    ast::Node* param = parameters[i];
     if (param->type() != nullptr) {
+      if (instantiated && (i >= signature->parameters.size() ||
+                           getTypeFromTypeNode(param->type()) != getTypeOfSymbol(signature->parameters[i]))) {
+        continue;
+      }
       if (!typeSyntaxSerializesSilently(param->type(), enclosingDeclaration)) {
         return false;
       }
-    } else if (param->initializer() != nullptr && ast::isIdentifier(param->name()) &&
+    } else if (!instantiated && param->initializer() != nullptr && ast::isIdentifier(param->name()) &&
                !isPseudoContextuallyTyped(param) &&
                !expressionSyntaxSerializesSilently(param->initializer(), enclosingDeclaration)) {
       return false;
     }
+  }
+  if (instantiated) {
+    return fn->type() == nullptr || getTypeFromTypeNode(fn->type()) != getReturnTypeOfSignature(signature) ||
+           typeSyntaxSerializesSilently(fn->type(), enclosingDeclaration);
   }
   return returnSyntaxSerializesSilently(fn, enclosingDeclaration);
 }
@@ -584,7 +605,7 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
   if (t == nullptr) {
     return true;
   }
-  if (visited.size() > kMaxSerializationWalk) {
+  if (visited.size() > kMaxSerializationWalk || serializationLengthEstimate_ > kMaxSerializationLength) {
     return false;
   }
   if (!visited.insert(t).second) {
@@ -643,6 +664,7 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
       return false;
     }
     for (Type* member : t->types()) {
+      serializationLengthEstimate_ += 3;
       if (!typeSerializesSilently(member, enclosingDeclaration, visited)) {
         return false;
       }
@@ -725,9 +747,13 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
     if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Function | ast::SymbolFlags::Method)) {
       // Go shouldWriteTypeOfFunctionSymbol: a static method or a non-local function prints as `typeof f` when f is
       // accessible as a value, and is written out structurally otherwise.
+      // `typeof C.name` can only be written when the member name is a valid identifier.
       bool isStaticMethodSymbol =
           core::hasFlag(symbol->flags(), ast::SymbolFlags::Method) &&
-          std::ranges::any_of(symbol->declarations(), [](ast::Node* d) { return ast::isStatic(d); });
+          scanner::isIdentifierText(symbol->name(), core::LanguageVariant::Standard) &&
+          std::ranges::any_of(symbol->declarations(), [this](ast::Node* d) {
+            return ast::isStatic(d) && !isLateBindableIndexSignature(ast::getNameOfDeclaration(d));
+          });
       bool isNonLocalFunctionSymbol = false;
       ast::Symbol* typeofSymbol = symbol;
       if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Function)) {
@@ -763,6 +789,7 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
   }
   StructuredType* resolved = resolveStructuredTypeMembers(t);
   for (ast::Symbol* prop : getPropertiesOfType(t)) {
+    serializationLengthEstimate_ += prop->name().size() + 4;
     if (isLateBoundName(prop->name()) || core::hasFlag(prop->checkFlags(), ast::CheckFlags::Late)) {
       return false;
     }
@@ -802,7 +829,7 @@ bool Checker::typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration,
 bool Checker::signatureSerializesSilently(Signature* sig, ast::Node* enclosingDeclaration,
                                           ankerl::unordered_dense::set<Type*>& visited) {
   if (sig->declaration != nullptr && ast::isFunctionLike(sig->declaration) &&
-      !functionSyntaxSerializesSilently(sig->declaration, enclosingDeclaration)) {
+      !functionSyntaxSerializesSilently(sig->declaration, enclosingDeclaration, sig)) {
     return false;
   }
   for (Type* tp : sig->typeParameters()) {
