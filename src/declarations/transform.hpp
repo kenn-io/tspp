@@ -140,6 +140,8 @@ class DeclarationTransformer : public nodebuilder::SymbolTracker {
 
   ast::Node* enclosingDeclaration_ = nullptr;
   bool suppressNewDiagnosticContexts_ = false;
+  // true when serializing members of a class expression kept as a class declaration
+  bool inClassExpressionDeclaration_ = false;
   bool needsDeclare_ = false;
   // Go lateStatementReplacementMap: whether each late-painted statement was kept (Go stores the replacement, which is
   // nil when the statement was dropped).

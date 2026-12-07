@@ -18,6 +18,19 @@ namespace tspp::declarations {
 
 namespace {
 
+constexpr nodebuilder::Flags kDeclarationEmitNodeBuilderFlags =
+    nodebuilder::Flags::MultilineObjectLiterals | nodebuilder::Flags::WriteClassExpressionAsTypeLiteral |
+    nodebuilder::Flags::UseTypeOfFunction | nodebuilder::Flags::UseStructuralFallback |
+    nodebuilder::Flags::AllowEmptyTuple | nodebuilder::Flags::GenerateNamesForShadowedTypeParams |
+    nodebuilder::Flags::NoTruncation;
+
+constexpr nodebuilder::InternalFlags kDeclarationEmitInternalNodeBuilderFlags =
+    nodebuilder::InternalFlags::AllowUnresolvedNames | nodebuilder::InternalFlags::RewriteModuleSpecifiers;
+
+}  // namespace
+
+namespace {
+
 // util.go
 
 bool canHaveLiteralInitializer(checker::EmitResolver& resolver, ast::Node* node) {
@@ -1103,8 +1116,7 @@ bool DeclarationTransformer::transformExportAssignment(ast::Node* input, ast::No
   }
   bool hasInitializer = false;
   if (ast::isPrimitiveLiteralValue(unwrapParenthesizedExpression(expression), true)) {
-    // Go CreateLiteralConstValue writes the literal.
-    hasInitializer = true;
+    hasInitializer = resolver_->createLiteralConstValue(assignment, this) != nullptr;
   }
   if (!hasInitializer) {
     ensureType(assignment, false);
@@ -1126,8 +1138,22 @@ void DeclarationTransformer::ensureType(ast::Node* node, bool ignorePrivate) {
   if (!ast::isExportAssignment(node) && !ast::isBindingElement(node) && node->type() != nullptr &&
       (!ast::isParameterDeclaration(node) ||
        !resolver_->requiresAddingImplicitUndefined(node, nullptr, enclosingDeclaration_))) {
-    visit(node->type());
-    return;
+    if (currentSourceFile_->isJS()) {
+      // JS types have a heap of constructs we can't directly emit into .d.ts files; the node builder contains logic
+      // to remap those where possible, so we invoke it here
+      nodebuilder::Flags jsFlags = kDeclarationEmitNodeBuilderFlags;
+      if (inClassExpressionDeclaration_) {
+        jsFlags &= ~nodebuilder::Flags::WriteClassExpressionAsTypeLiteral;
+      }
+      if (resolver_->tryJSTypeNodeToTypeNode(node->type(), enclosingDeclaration_, jsFlags,
+                                             kDeclarationEmitInternalNodeBuilderFlags, this) != nullptr) {
+        return;
+      }
+      // otherwise, fall back to full serialization
+    } else {
+      visit(node->type());
+      return;
+    }
   }
   ast::Node* oldErrorNameNode = errorNameNode_;
   errorNameNode_ = node->name();
@@ -1138,18 +1164,19 @@ void DeclarationTransformer::ensureType(ast::Node* node, bool ignorePrivate) {
       diagnosticContext_ = diagnosticContextForNode(node);
     }
   }
-  std::vector<ast::Node*> aliases;
+  nodebuilder::Flags flags = kDeclarationEmitNodeBuilderFlags;
+  if (inClassExpressionDeclaration_) {
+    flags &= ~nodebuilder::Flags::WriteClassExpressionAsTypeLiteral;
+  }
   if (ast::hasInferredType(node)) {
-    aliases = resolver_->createTypeOfDeclaration(node, enclosingDeclaration_);
+    resolver_->createTypeOfDeclaration(node, enclosingDeclaration_, flags, kDeclarationEmitInternalNodeBuilderFlags,
+                                       this);
   } else if (ast::isFunctionLike(node)) {
-    aliases = resolver_->createReturnTypeOfSignatureDeclaration(node, enclosingDeclaration_);
+    resolver_->createReturnTypeOfSignatureDeclaration(node, enclosingDeclaration_, flags,
+                                                      kDeclarationEmitInternalNodeBuilderFlags, this);
   } else {
     core::fatal("ensureType: unexpected node");
   }
-  // Go's tracker adds the aliases each tracked symbol makes visible to the late-painted statements.
-  printer::SymbolAccessibilityResult accessible;
-  accessible.aliasesToMakeVisible = std::move(aliases);
-  handleSymbolAccessibilityError(accessible);
   errorNameNode_ = oldErrorNameNode;
   if (!suppressNewDiagnosticContexts_) {
     diagnosticContext_ = oldDiag;
@@ -1281,11 +1308,8 @@ void DeclarationTransformer::buildClassMembers(ast::Node* classNode) {
     }
     diagnosticContext_ = oldDiag;
   }
-  {
-    printer::SymbolAccessibilityResult accessible;
-    accessible.aliasesToMakeVisible = resolver_->createLateBoundIndexSignatures(classNode, enclosingDeclaration_);
-    handleSymbolAccessibilityError(accessible);
-  }
+  resolver_->createLateBoundIndexSignatures(classNode, enclosingDeclaration_, kDeclarationEmitNodeBuilderFlags,
+                                            kDeclarationEmitInternalNodeBuilderFlags, this);
   visitNodes(classNode->members());
 }
 
@@ -1388,6 +1412,8 @@ void DeclarationTransformer::collectThisPropertyAssignments(ast::Node* classNode
 void DeclarationTransformer::transformClassExpressionToDeclaration(ast::Node* classExpr) {
   ast::Node* previousEnclosingDeclaration = enclosingDeclaration_;
   enclosingDeclaration_ = classExpr;
+  bool previousInClassExpressionDeclaration = inClassExpressionDeclaration_;
+  inClassExpressionDeclaration_ = true;
   if (ast::isInJSFile(classExpr)) {
     collectThisPropertyAssignments(classExpr);
   }
@@ -1397,6 +1423,7 @@ void DeclarationTransformer::transformClassExpressionToDeclaration(ast::Node* cl
     visitNodes(heritage->nodes);
   }
   enclosingDeclaration_ = previousEnclosingDeclaration;
+  inClassExpressionDeclaration_ = previousInClassExpressionDeclaration;
 }
 
 bool DeclarationTransformer::transformClassDeclaration(ast::Node* input) {
@@ -1420,9 +1447,8 @@ bool DeclarationTransformer::transformClassDeclaration(ast::Node* input) {
               extendsClause, &diagnostics::X_extends_clause_of_exported_class_0_has_or_is_using_private_name_1,
               input->name()};
         });
-    printer::SymbolAccessibilityResult accessible;
-    accessible.aliasesToMakeVisible = resolver_->createTypeOfExpression(extendsClause->expression(), input);
-    handleSymbolAccessibilityError(accessible);
+    resolver_->createTypeOfExpression(extendsClause->expression(), input, kDeclarationEmitNodeBuilderFlags,
+                                      kDeclarationEmitInternalNodeBuilderFlags, this);
     visitNodes(extendsClause->typeArguments());
     for (ast::Node* clause : input->asClassDeclaration()->heritageClauses->nodes) {
       if (clause->asHeritageClause()->token != ast::Kind::ExtendsKeyword) {
@@ -1474,8 +1500,22 @@ void DeclarationTransformer::ensureTypeParams(ast::Node* node, ast::NodeList* pa
     // Go uses the visited list when it is non-nil.
     return;
   }
+  ast::Node* oldErrorNameNode = errorNameNode_;
+  errorNameNode_ = node->name();
+  SymbolAccessibilityDiagnosticContext oldDiag;
+  if (!suppressNewDiagnosticContexts_) {
+    oldDiag = diagnosticContext_;
+    if (canProduceDiagnostics(node)) {
+      diagnosticContext_ = diagnosticContextForNode(node);
+    }
+  }
   if (node->functionLikeData() != nullptr && node->functionLikeData()->fullSignature != nullptr) {
-    resolver_->recordNotPorted("declarations:createTypeParametersOfSignatureDeclaration");
+    resolver_->createTypeParametersOfSignatureDeclaration(node, enclosingDeclaration_, kDeclarationEmitNodeBuilderFlags,
+                                                          kDeclarationEmitInternalNodeBuilderFlags, this);
+  }
+  errorNameNode_ = oldErrorNameNode;
+  if (!suppressNewDiagnosticContexts_) {
+    diagnosticContext_ = oldDiag;
   }
 }
 
@@ -1505,10 +1545,9 @@ void DeclarationTransformer::ensureNoInitializer(ast::Node* node) {
   if (shouldPrintWithInitializer(node)) {
     ast::Node* unwrappedInitializer = unwrapParenthesizedExpression(node->initializer());
     if (!ast::isPrimitiveLiteralValue(unwrappedInitializer, true)) {
-      printer::SymbolAccessibilityResult accessible;
-      accessible.aliasesToMakeVisible = resolver_->createLiteralConstValue(node);
-      handleSymbolAccessibilityError(accessible);
+      reportInferenceFallback(node);
     }
+    resolver_->createLiteralConstValue(node, this);
   }
 }
 

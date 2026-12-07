@@ -2522,30 +2522,10 @@ class Checker {
   bool isOptionalUninitializedParameterProperty(ast::Node* parameter);
   bool isRequiredInitializedParameter(ast::Node* parameter, ast::Node* enclosingDeclaration);
 
-  // emitresolver.cpp (the type serialization checks behind EmitResolver's node builder entry points)
-  enum class CopiedName : uint8_t { Reused, Fallback, Unknown };
-  CopiedName copyEntityName(ast::Node* typeNode, ast::Node* enclosingDeclaration, std::vector<ast::Node*>& aliases);
-  bool typeSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
+  // emitresolver.cpp
   pseudochecker::PseudoChecker& pseudoChecker();
   // The node builder's factory: the nodes the builder writes live as long as the checker.
   ast::NodeFactory& nodeBuilderFactory();
-  bool pseudoTypeSyntaxSerializesSilently(pseudochecker::PseudoType* t, ast::Node* enclosingDeclaration);
-  bool expressionSyntaxSerializesSilently(ast::Node* node, ast::Node* enclosingDeclaration);
-  bool declarationSyntaxSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration);
-  bool functionSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration, Signature* signature = nullptr);
-  bool returnSyntaxSerializesSilently(ast::Node* fn, ast::Node* enclosingDeclaration);
-  bool typeSyntaxNamesAnything(ast::Node* declaration);
-  bool lateBoundNameSerializesSilently(ast::Symbol* prop, ast::Node* enclosingDeclaration);
-  bool symbolNamesSilently(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning);
-  bool symbolNameableWithoutImportType(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
-                                       int depth);
-  bool typeSerializesSilently(Type* t, ast::Node* enclosingDeclaration, ankerl::unordered_dense::set<Type*>& visited);
-  bool typeSerializesSilentlyWorker(Type* t, ast::Node* enclosingDeclaration,
-                                    ankerl::unordered_dense::set<Type*>& visited);
-  bool signatureSerializesSilently(Signature* sig, ast::Node* enclosingDeclaration,
-                                   ankerl::unordered_dense::set<Type*>& visited);
-  bool typeOfDeclarationSerializesSilently(ast::Node* declaration, ast::Node* enclosingDeclaration);
-  bool returnTypeOfSignatureSerializesSilently(ast::Node* signatureDeclaration, ast::Node* enclosingDeclaration);
 
   // jsdoc.cpp
   void checkUnmatchedJSDocParameters(ast::Node* node);
@@ -3027,12 +3007,6 @@ class Checker {
   core::LinkStore<ast::Symbol*, ContainingSymbolLinks> containingSymbolLinks_;
   core::LinkStore<ast::Node*, DeclarationLinks> declarationLinks_;
   ankerl::unordered_dense::map<ast::Symbol*, std::pair<ThisAssignmentDeclarationKind, ast::Node*>> thisExpandos_;
-  // The aliasing statements the type serialization checks found to paint late.
-  std::vector<ast::Node*> serializationAliasesToMakeVisible_;
-  bool allowUniqueESSymbolType_ = false;
-  size_t serializationLengthEstimate_ = 0;
-  ankerl::unordered_dense::map<Type*, size_t> serializationCosts_;
-  ankerl::unordered_dense::set<Type*> serializationActive_;
   bool globalESSymbolConstructorTypeSymbolResolved_ = false;
   ast::Symbol* globalESSymbolConstructorTypeSymbol_ = nullptr;
   core::LinkStore<ast::SourceFile*, DeclarationFileLinks> declarationFileLinks_;

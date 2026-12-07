@@ -339,6 +339,8 @@ class NodeBuilder {
                                                             nodebuilder::SymbolTracker* tracker);
   ast::Node* typeToTypeNode(Type* type, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
                             nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
+  ast::Node* tryJSTypeNodeToTypeNode(ast::Node* node, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
+                                     nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
 
  private:
   void enterContext(ast::Node* enclosingDeclaration, nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
