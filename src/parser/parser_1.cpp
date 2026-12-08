@@ -264,7 +264,7 @@ ParserState Parser::mark() {
   };
 }
 
-void Parser::rewind(ParserState state) {
+void Parser::rewind(ParserState&& state) {
   scanner->rewind(std::move(state.scannerState));
   token = scanner->token();
   contextFlags = state.contextFlags;
