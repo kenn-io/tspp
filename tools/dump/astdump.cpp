@@ -404,37 +404,60 @@ std::optional<std::string> runIsolated(const std::function<std::string()>& produ
   return std::nullopt;
 }
 
-// Prints, for every byte position of file and its end, the token that each astnav lookup finds there, as
-// tools/oracle/parse/astnav.go does: "panic" where a lookup aborts, as Go's panics.
-void astnavLookups(ast::SourceFile* file) {
+// tools/oracle/parse/astnav.go astnavStride: 1 for files up to 4096 bytes, and about 2048 positions in larger ones.
+int32_t astnavStride(int32_t length) { return length <= 4096 ? 1 : length / 2048; }
+
+// Whether the oracle compares the lookups at pos.
+bool astnavCompared(ast::SourceFile* file, int32_t pos) {
   int32_t end = static_cast<int32_t>(file->text.size());
-  auto allLookups = [&] {
-    std::string out;
-    for (int32_t pos = 0; pos <= end; pos++) {
-      out += std::to_string(pos);
-      for (size_t i = 0; i < std::size(astnavLookupFns); i++) {
-        out += i == 0 ? " " : " | ";
-        out += describe(astnavLookupFns[i](file, pos));
-      }
-      out += '\n';
+  return pos % astnavStride(end) == 0 || pos == end;
+}
+
+// The lines for the compared positions in [begin, end) of file: "<pos> <lookup> | <lookup> | <lookup> | <lookup>".
+std::string astnavLines(ast::SourceFile* file, int32_t begin, int32_t end) {
+  std::string out;
+  for (int32_t pos = begin; pos < end; pos++) {
+    if (!astnavCompared(file, pos)) {
+      continue;
     }
-    return out;
-  };
-  std::optional<std::string> out = runIsolated(allLookups);
-  if (!out) {
-    // Some lookup aborted: redo the unit one lookup at a time to find which.
-    out.emplace();
-    for (int32_t pos = 0; pos <= end; pos++) {
-      *out += std::to_string(pos);
-      for (size_t i = 0; i < std::size(astnavLookupFns); i++) {
-        *out += i == 0 ? " " : " | ";
-        std::optional<std::string> one = runIsolated([&] { return describe(astnavLookupFns[i](file, pos)); });
-        *out += one ? *one : "panic";
-      }
-      *out += '\n';
+    out += std::to_string(pos);
+    for (size_t i = 0; i < std::size(astnavLookupFns); i++) {
+      out += i == 0 ? " " : " | ";
+      out += describe(astnavLookupFns[i](file, pos));
     }
+    out += '\n';
   }
-  std::fwrite(out->data(), 1, out->size(), stdout);
+  return out;
+}
+
+// The lines for positions [begin, end), each computed in a child process. A range whose child aborts is split in
+// half until one position remains, whose lookups then run one child each; an aborting lookup prints "panic".
+std::string astnavLinesIsolated(ast::SourceFile* file, int32_t begin, int32_t end) {
+  if (std::optional<std::string> out = runIsolated([&] { return astnavLines(file, begin, end); })) {
+    return *out;
+  }
+  if (end - begin > 1) {
+    int32_t mid = begin + (end - begin) / 2;
+    return astnavLinesIsolated(file, begin, mid) + astnavLinesIsolated(file, mid, end);
+  }
+  if (!astnavCompared(file, begin)) {
+    return "";
+  }
+  std::string out = std::to_string(begin);
+  for (size_t i = 0; i < std::size(astnavLookupFns); i++) {
+    out += i == 0 ? " " : " | ";
+    std::optional<std::string> one = runIsolated([&] { return describe(astnavLookupFns[i](file, begin)); });
+    out += one ? *one : "panic";
+  }
+  out += '\n';
+  return out;
+}
+
+// Prints, for the compared positions of file (every one in a file up to 4096 bytes), the token that each astnav
+// lookup finds there, as tools/oracle/parse/astnav.go does: "panic" where a lookup aborts, as Go's panics.
+void astnavLookups(ast::SourceFile* file) {
+  std::string out = astnavLinesIsolated(file, 0, static_cast<int32_t>(file->text.size()) + 1);
+  std::fwrite(out.data(), 1, out.size(), stdout);
 }
 
 }  // namespace

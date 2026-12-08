@@ -8,8 +8,8 @@
 #               failing on any sanitizer report
 #   --no-cache  with --full, run every oracle even when its inputs match an earlier passing run
 #
-# The --full stages run concurrently, one per 16 CPUs, each logging to build/gate/<stage>.log. The scan, parse, bind
-# and JSDoc stages read only the reference corpus and depend only on the front end (everything under src/ except the
+# The --full stages run concurrently, one per 16 CPUs, each logging to build/gate/<stage>.log. The scan, parse, bind,
+# JSDoc and astnav stages read only the reference corpus and depend only on the front end (everything under src/ except the
 # checker, the pseudochecker and declaration emit) and the oracle tools. When those inputs hash the same as in an
 # earlier passing run of the stage, recorded in the repository's common git directory and so shared by its worktrees,
 # the stage is skipped. The other stages always run. Interrupting the gate stops everything it started.
@@ -119,6 +119,7 @@ run_stage() {
     parse) tools/oracle/run-parse.sh ;;
     bind) tools/oracle/run-parse.sh --bind ;;
     jsdoc) tools/oracle/run-parse.sh --jsdoc ;;
+    astnav) tools/oracle/run-parse.sh --astnav ;;
     # Every corpus test with a tsconfig.json or jsconfig.json, and every config under bench/.work when it exists.
     config) tools/oracle/run-config.sh ;;
     # Every corpus test's program (from its config or its option directives), and every config under bench/.work.
@@ -133,7 +134,8 @@ run_stage() {
   esac
 }
 # Each stage's cache key; an empty key always runs.
-declare -A stage_key=([scan]=$frontend [parse]=$frontend [bind]=$frontend [jsdoc]=$frontend [config]=""
+declare -A stage_key=([scan]=$frontend [parse]=$frontend [bind]=$frontend [jsdoc]=$frontend [astnav]=$frontend
+  [config]=""
   [program]="" [conformance]="")
 if ((asan)); then
   stage_key[asan]=""
@@ -153,7 +155,7 @@ done
 # a few stages run at once: one per 16 CPUs. The longest stages start first.
 max_stages=$(($(nproc) / 16))
 max_stages=$((max_stages > 0 ? max_stages : 1))
-order=(program trees-bind trees-parse trees-jsdoc asan conformance scan jsdoc parse bind config)
+order=(program trees-bind trees-parse trees-jsdoc asan conformance astnav scan jsdoc parse bind config)
 declare -A stage_pid=() stage_start=()
 failed=()
 finish_stage() {
