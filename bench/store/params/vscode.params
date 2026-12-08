@@ -3,9 +3,9 @@
 # log-normal sigma 2.04, no circularities (a temporary census in the checker).
 #
 # Repeated work fitted to tsrs 7.1.0-beta.tsrs9 with private checkers (default mode: tsgo's file assignment, no
-# sharing), counted exactly by callgrind with the front end subtracted: 1.30x the single-checker instructions at
-# 16 checkers (64.7G to 84.3G). This workload's computed-result ratios (calibrate.sh): 1.20x at 4 threads, 1.26x
-# at 8, 1.31x at 16, with 4.22M results and an 18.8 s serial run.
+# sharing), counted exactly by callgrind with the front end subtracted: 1.10x the single-checker instructions at
+# 4 checkers, 1.17x at 8, 1.30x at 16 (64.7G to 84.3G). This workload's computed-result ratios (calibrate.sh):
+# 1.20x, 1.26x, 1.31x, matched at 16 threads and high at 4 and 8, with 4.22M results and an 18.8 s serial run.
 files = 9399
 statementsPerFile = 336
 queriesPerStatement = 4
