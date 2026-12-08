@@ -3,6 +3,7 @@
 // Port of the parts of tsc/internal/execute/tsc.go that tspp runs so far: parsing the command line, finding and
 // parsing the config, --showConfig, --listFilesOnly, and non-incremental --noEmit checking.
 
+#include <chrono>
 #include <functional>
 #include <span>
 #include <string>
@@ -32,6 +33,8 @@ struct System {
   std::string versionBanner;
   // Receives text tsc writes to its output.
   std::function<void(std::string_view)> write;
+  // When the process started, for the total time --diagnostics reports.
+  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 };
 
 // Go tscCompilation for the command lines tspp handles.

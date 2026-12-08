@@ -1269,6 +1269,38 @@ std::vector<ast::DiagnosticPtr> sortAndDeduplicateDiagnostics(std::vector<ast::D
   return compactAndMergeRelatedInfos(std::move(diagnostics));
 }
 
+int64_t Program::lineCount() const {
+  int64_t count = 0;
+  for (ast::SourceFile* file : processed_.files) {
+    count += static_cast<int64_t>(file->ecmaLineMap().size());
+  }
+  return count;
+}
+
+int64_t Program::identifierCount() const {
+  int64_t count = 0;
+  for (ast::SourceFile* file : processed_.files) {
+    count += file->identifierCount;
+  }
+  return count;
+}
+
+// Go sums the counts of every checker; tspp has one, which exists once checking starts.
+int64_t Program::symbolCount() const {
+  int64_t count = 0;
+  for (ast::SourceFile* file : processed_.files) {
+    count += file->symbolCount;
+  }
+  if (checker_ != nullptr) {
+    count += checker_->symbolCount();
+  }
+  return count;
+}
+
+int64_t Program::typeCount() const { return checker_ != nullptr ? checker_->typeCount() : 0; }
+
+int64_t Program::instantiationCount() const { return checker_ != nullptr ? checker_->totalInstantiationCount() : 0; }
+
 ast::SourceFileMetaData Program::getSourceFileMetaData(const tspath::PathKey& path) const {
   auto it = processed_.sourceFileMetaDatas.find(path);
   return it == processed_.sourceFileMetaDatas.end() ? ast::SourceFileMetaData{} : it->second;

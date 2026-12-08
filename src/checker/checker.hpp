@@ -680,6 +680,7 @@ class Checker {
 
   uint32_t typeCount() const { return typeCount_; }
   uint32_t symbolCount() const { return symbolCount_; }
+  uint32_t totalInstantiationCount() const { return totalInstantiationCount_; }
   uint32_t signatureCount() const { return signatureCount_; }
   const ast::SymbolTable* globals() const { return globals_; }
 
