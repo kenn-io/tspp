@@ -16,6 +16,7 @@
 #include "jsnum/jsnum.hpp"
 #include "jsnum/string.hpp"
 #include "scanner/utilities.hpp"
+#include "stringutil/js_case.hpp"
 #include "stringutil/util.hpp"
 
 namespace tspp::checker {
@@ -3405,31 +3406,17 @@ Type* Checker::getStringMappingType(ast::Symbol* symbol, Type* t) {
 
 std::string Checker::applyStringMapping(ast::Symbol* symbol, std::string_view str) {
   std::string_view name = symbol->name();
-  auto ascii = [&](bool upper, std::string_view s) -> std::string {
-    std::string result(s);
-    for (char& ch : result) {
-      if (static_cast<unsigned char>(ch) >= 0x80) {
-        // Go maps non-ASCII text with the JavaScript case tables (stringutil.ToUpperJS/ToLowerJS).
-        recordNotPorted("applyStringMapping:nonASCII");
-        return result;
-      }
-      if (upper && ch >= 'a' && ch <= 'z') {
-        ch = static_cast<char>(ch - ('a' - 'A'));
-      } else if (!upper && ch >= 'A' && ch <= 'Z') {
-        ch = static_cast<char>(ch + ('a' - 'A'));
-      }
-    }
-    return result;
-  };
   if (name == "Uppercase") {
-    return ascii(true, str);
+    return stringutil::toUpperJS(str);
   }
   if (name == "Lowercase") {
-    return ascii(false, str);
+    return stringutil::toLowerJS(str);
   }
   if (name == "Capitalize" || name == "Uncapitalize") {
-    size_t size = str.empty() ? 0 : static_cast<size_t>(stringutil::decodeJSStringRune(str).size);
-    return ascii(name == "Capitalize", str.substr(0, size)) + std::string(str.substr(size));
+    auto size = static_cast<size_t>(stringutil::decodeJSStringRune(str).size);
+    std::string first =
+        name == "Capitalize" ? stringutil::toUpperJS(str.substr(0, size)) : stringutil::toLowerJS(str.substr(0, size));
+    return first + std::string(str.substr(size));
   }
   return std::string(str);
 }

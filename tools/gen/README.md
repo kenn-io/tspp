@@ -7,6 +7,7 @@ C++ files ending in `.gen.hpp` or `.gen.cpp`. Run from the repository root with 
 | Generator | Reads | Writes |
 | --- | --- | --- |
 | `identifier-parts.ts` | `stringutil/identifier_parts_generated.go` | `src/stringutil/identifier_parts.gen.cpp` |
+| `js-case.ts` | `stringutil/js_case_generated.go` | `src/stringutil/js_case.gen.cpp` |
 | `ast-kinds.ts` | `tools/scripts/tsc/ast.json`, checked against `ast/kind_generated.go` | `src/ast/kind.gen.{hpp,cpp}` |
 | `diagnostics.ts` | `diagnostics/diagnostics_generated.go` | `src/diagnostics/messages.gen.{hpp,cpp}` |
 | `ast-nodes.ts` | `tools/scripts/tsc/ast.json` through tsgo's `schema.ts` | `src/ast/{forward,nodes,casts}.gen.hpp`, `src/ast/{node_methods,factory_methods}.gen.inc`, `src/ast/ast.gen.cpp` |

@@ -4024,6 +4024,7 @@ compiler/intersectionsAndReadonlyProperties.ts
 compiler/intersectionsOfLargeUnions.ts
 compiler/intersectionsOfLargeUnions2.ts
 compiler/intraBindingPatternReferences.ts
+compiler/intrinsicStringMappingLoneSurrogate.ts
 compiler/intrinsics.ts
 compiler/invalidConstraint1.ts
 compiler/invalidContinueInDownlevelAsync.ts
@@ -6458,6 +6459,7 @@ compiler/stringLiteralObjectLiteralDeclaration1.ts
 compiler/stringLiteralPropertyNameWithLineContinuation1.ts
 compiler/stringLiteralsErrors.ts
 compiler/stringMappingAssignability.ts
+compiler/stringMappingSpecialCasing.ts
 compiler/stringMatchAll.ts
 compiler/stringPropCodeGen.ts
 compiler/stringRawType.ts
