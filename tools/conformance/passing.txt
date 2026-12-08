@@ -662,6 +662,12 @@ compiler/checkOrderAwaitedCycle.ts checkorder=default
 compiler/checkOrderAwaitedCycle.ts checkorder=isolated
 compiler/checkOrderAwaitedCycle.ts checkorder=reverse
 compiler/checkOrderAwaitedCycle.ts checkorder=typesfirst
+compiler/checkOrderCircularConstraint.ts checkorder=default
+compiler/checkOrderCircularConstraint.ts checkorder=isolated
+compiler/checkOrderCircularConstraint.ts checkorder=reverse
+compiler/checkOrderCircularConstraint.ts checkorder=typesfirst
+compiler/checkOrderEmitBeforeCheck.ts checkorder=default
+compiler/checkOrderEmitBeforeCheck.ts checkorder=isolated
 compiler/checkOrderEnumComputedMember.ts checkorder=default
 compiler/checkOrderEnumComputedMember.ts checkorder=isolated
 compiler/checkOrderEnumComputedMember.ts checkorder=reverse
@@ -697,7 +703,10 @@ compiler/checkTypePredicateForRedundantProperties.ts
 compiler/checkerInitializationCrash.ts
 compiler/checkingObjectDefinePropertyOnFunctionNonexistentPropertyNoCrash1.ts
 compiler/checkingObjectWithThisInNamePositionNoCrash.ts
+compiler/circularAccessorAnnotations.ts checkorder=default
+compiler/circularAccessorAnnotations.ts checkorder=typesfirst
 compiler/circularBaseConstraint.ts
+compiler/circularBaseTypes.ts
 compiler/circularBaseTypesCheckOrder.ts checkorder=default
 compiler/circularBaseTypesCheckOrder.ts checkorder=reverse
 compiler/circularBaseTypesCheckOrder.ts checkorder=typesfirst
@@ -3270,6 +3279,7 @@ compiler/genericConstructorFunction1.ts
 compiler/genericContextualComposition.ts
 compiler/genericContextualTypingSpecialization.ts
 compiler/genericDefaults.ts
+compiler/genericDefaultsErrors.ts
 compiler/genericDefaultsJs.ts
 compiler/genericDerivedTypeWithSpecializedBase.ts
 compiler/genericDerivedTypeWithSpecializedBase2.ts
@@ -3637,6 +3647,7 @@ compiler/incompleteDottedExpressionAtEOF.ts
 compiler/incompleteObjectLiteral1.ts
 compiler/incorrectClassOverloadChain.ts
 compiler/incorrectNumberOfTypeArgumentsDuringErrorReporting.ts
+compiler/incorrectRecursiveMappedTypeConstraint.ts
 compiler/incrementOnNullAssertion.ts
 compiler/incrementOnTypeParameter.ts
 compiler/incrementalConcurrentSafeAliasFollowing.ts
@@ -5888,6 +5899,7 @@ compiler/recursiveConditionalCrash3.ts
 compiler/recursiveConditionalCrash4.ts
 compiler/recursiveConditionalCrash5.ts
 compiler/recursiveConditionalEvaluationNonInfinite.ts
+compiler/recursiveConditionalTypes.ts
 compiler/recursiveConditionalTypes2.ts
 compiler/recursiveContainerDeclarationSerialization.ts
 compiler/recursiveExcessPropertyChecks.ts
@@ -6887,10 +6899,13 @@ compiler/typeParameterFixingWithContextSensitiveArguments2.ts
 compiler/typeParameterFixingWithContextSensitiveArguments3.ts
 compiler/typeParameterFixingWithContextSensitiveArguments4.ts
 compiler/typeParameterFixingWithContextSensitiveArguments5.ts
+compiler/typeParameterHasSelfAsConstraint.ts checkorder=default
+compiler/typeParameterHasSelfAsConstraint.ts checkorder=typesfirst
 compiler/typeParameterInConstraint1.ts
 compiler/typeParameterLeak.ts
 compiler/typeParameterListWithTrailingComma1.ts
 compiler/typeParameterOrderReversal.ts
+compiler/typeParameterWithInvalidConstraintType.ts
 compiler/typeParametersAndParametersInComputedNames.ts
 compiler/typeParametersInStaticAccessors.ts
 compiler/typeParametersInStaticMethods.ts
@@ -8243,6 +8258,7 @@ conformance/circular2.ts
 conformance/circular3.ts
 conformance/circular4.ts
 conformance/circularImportAlias.ts
+conformance/circularIndexedAccessErrors.ts
 conformance/circularMultipleAssignmentDeclaration.ts
 conformance/circularReference.ts
 conformance/circularTypeAliasForUnionWithClass.ts
@@ -8940,7 +8956,11 @@ conformance/deleteOperatorWithBooleanType.ts
 conformance/deleteOperatorWithEnumType.ts
 conformance/deleteOperatorWithNumberType.ts
 conformance/deleteOperatorWithStringType.ts
+conformance/dependentDestructuredVariables.ts
 conformance/dependentDestructuredVariablesFromNestedPatterns.ts
+conformance/dependentDestructuredVariablesNoCrash1.ts
+conformance/dependentDestructuredVariablesNoCrash2.ts
+conformance/dependentDestructuredVariablesNoCrash3.ts
 conformance/dependentDestructuredVariablesReferenceInDeclaration1.ts checkorder=default
 conformance/dependentDestructuredVariablesReferenceInDeclaration1.ts checkorder=typesfirst
 conformance/dependentDestructuredVariablesWithExport.ts
@@ -10660,6 +10680,7 @@ conformance/mappedTypeAsClauseRelationships.ts
 conformance/mappedTypeAsClauses.ts
 conformance/mappedTypeConstraints.ts
 conformance/mappedTypeConstraints2.ts
+conformance/mappedTypeErrors.ts
 conformance/mappedTypeErrors2.ts
 conformance/mappedTypeIndexSignatureModifiers.ts
 conformance/mappedTypeInferenceErrors.ts
@@ -10794,6 +10815,7 @@ conformance/nameDelimitedBySlashes.ts
 conformance/nameWithFileExtension.ts
 conformance/nameWithRelativePaths.ts
 conformance/namedTupleMembers.ts
+conformance/namedTupleMembersErrors.ts
 conformance/namespaceAssignmentToRequireAlias.ts
 conformance/namespaceImportTypeQuery.ts
 conformance/namespaceImportTypeQuery2.ts
@@ -12532,6 +12554,7 @@ conformance/readonlyRestParameters.ts
 conformance/recurringTypeParamForContainerOfBase01.ts
 conformance/recursiveInitializer.ts
 conformance/recursiveIntersectionTypes.ts
+conformance/recursiveMappedTypes.ts
 conformance/recursiveTypeInGenericConstraint.ts
 conformance/recursiveTypeReferences1.ts
 conformance/recursiveTypeReferences2.ts
@@ -13987,6 +14010,7 @@ conformance/variadicTuples2.ts
 conformance/variadicTuples3.ts
 conformance/variance.ts
 conformance/varianceAnnotations.ts
+conformance/varianceAnnotationsWithCircularlyReferencesError.ts
 conformance/verbatimModuleSyntaxAmbientConstEnum.ts
 conformance/verbatimModuleSyntaxConstEnum.ts
 conformance/verbatimModuleSyntaxConstEnumUsage.ts
