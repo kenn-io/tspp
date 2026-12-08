@@ -793,39 +793,6 @@ ast::FlowNode* getFlowNodeOfNode(ast::Node* node) {
   return data != nullptr ? data->flowNode : nullptr;
 }
 
-bool nodeHasDecorators(ast::Node* node) {
-  if (node == nullptr) {
-    return false;
-  }
-  for (ast::Node* mod : node->modifierNodes()) {
-    if (mod->kind == ast::Kind::Decorator) {
-      return true;
-    }
-  }
-  return false;
-}
-
-namespace {
-
-bool classOrConstructorParameterIsDecorated(ast::Node* node) {
-  if (nodeHasDecorators(node)) {
-    return true;
-  }
-  for (ast::Node* member : node->members()) {
-    if (member->kind == ast::Kind::Constructor && member->body() != nullptr) {
-      for (ast::Node* param : member->parameters()) {
-        if (nodeHasDecorators(param)) {
-          return true;
-        }
-      }
-      break;
-    }
-  }
-  return false;
-}
-
-}  // namespace
-
 ast::ModifierFlags getDeclarationModifierFlagsFromSymbol(ast::Symbol* s) {
   return getDeclarationModifierFlagsFromSymbolEx(s, false /*isWrite*/);
 }
@@ -1097,7 +1064,7 @@ bool Checker::isUncheckedJSSuggestion(ast::Node* node, ast::Symbol* suggestion, 
           suggestion == nullptr || suggestion->valueDeclaration() == nullptr ||
           !ast::isClassLike(suggestion->valueDeclaration()) ||
           !ast::getExtendsHeritageClauseElements(suggestion->valueDeclaration()).empty() ||
-          classOrConstructorParameterIsDecorated(suggestion->valueDeclaration());
+          ast::classOrConstructorParameterIsDecorated(false, suggestion->valueDeclaration());
       return !(file != declarationFile && declarationFile != nullptr && ast::isGlobalSourceFile(declarationFile)) &&
              !(excludeClasses && suggestion != nullptr && core::hasFlag(suggestion->flags(), ast::SymbolFlags::Class) &&
                suggestionHasNoExtendsOrDecorators) &&

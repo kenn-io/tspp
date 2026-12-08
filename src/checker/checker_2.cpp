@@ -1528,7 +1528,6 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::JsxOpeningElement:
       core::fatal("Should never directly check a JsxOpeningElement");
     default:
-      recordNotPorted("checkExpressionWorker");
       return errorType_;
   }
 }
@@ -4146,13 +4145,68 @@ Type* Checker::checkClassExpression(ast::Node* node) {
   return getTypeOfSymbol(getSymbolOfDeclaration(node));
 }
 
+ast::Node* Checker::getFirstTransformableStaticClassElement(ast::Node* node) {
+  bool willTransformStaticElementsOfDecoratedClass =
+      !legacyDecorators_ && languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators &&
+      ast::classOrConstructorParameterIsDecorated(false, node);
+  bool willTransformPrivateElementsOrClassStaticBlocks =
+      languageVersion_ < languageFeatureMinimumTarget.privateNamesAndClassStaticBlocks ||
+      languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators;
+  bool willTransformInitializers = !emitStandardClassFields_;
+  if (willTransformStaticElementsOfDecoratedClass || willTransformPrivateElementsOrClassStaticBlocks) {
+    for (ast::Node* member : node->members()) {
+      if (willTransformStaticElementsOfDecoratedClass &&
+          ast::classElementOrClassElementParameterIsDecorated(false, member, node)) {
+        for (ast::Node* modifier : node->modifierNodes()) {
+          if (ast::isDecorator(modifier)) {
+            return modifier;
+          }
+        }
+        return node;
+      }
+      if (willTransformPrivateElementsOrClassStaticBlocks) {
+        if (ast::isClassStaticBlockDeclaration(member)) {
+          return member;
+        }
+        if (ast::isStatic(member) && (ast::isPrivateIdentifierClassElementDeclaration(member) ||
+                                      (willTransformInitializers && ast::isInitializedProperty(member)))) {
+          return member;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
 void Checker::checkClassExpressionExternalHelpers(ast::Node* node) {
-  // Every helper this function requests goes through checkExternalEmitHelpers, which does nothing without
-  // importHelpers.
-  if (node->name() != nullptr || !core::isTrue(compilerOptions_.importHelpers)) {
+  if (node->name() != nullptr) {
     return;
   }
-  recordNotPorted("checkClassExpressionExternalHelpers");
+  ast::Node* parent = walkUpOuterExpressions(node);
+  if (!ast::isNamedEvaluationSource(parent)) {
+    return;
+  }
+  bool willTransformESDecorators =
+      !legacyDecorators_ && languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators;
+  ast::Node* location = nullptr;
+  if (willTransformESDecorators && ast::classOrConstructorParameterIsDecorated(false, node)) {
+    location = node;
+    for (ast::Node* modifier : node->modifierNodes()) {
+      if (ast::isDecorator(modifier)) {
+        location = modifier;
+        break;
+      }
+    }
+  } else {
+    location = getFirstTransformableStaticClassElement(node);
+  }
+  if (location != nullptr) {
+    checkExternalEmitHelpers(location, ExternalEmitHelpers::SetFunctionName);
+    if ((ast::isPropertyAssignment(parent) || ast::isPropertyDeclaration(parent) || ast::isBindingElement(parent)) &&
+        ast::isComputedPropertyName(parent->name())) {
+      checkExternalEmitHelpers(location, ExternalEmitHelpers::PropKey);
+    }
+  }
 }
 
 void Checker::checkClassExpressionDeferred(ast::Node* node) {

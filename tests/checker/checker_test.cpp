@@ -2172,6 +2172,103 @@ TEST(Checker, ChecksTemplateLiteralTypes) {
             }));
 }
 
+TEST(Checker, RelatesStringMappingTypesByIdentity) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "function f<T extends string>() {\n"
+                               "  var x: Uppercase<T>; var x: Uppercase<T>;\n"
+                               "  var y: Uppercase<T>; var y: Lowercase<T>;\n"
+                               "  var z: Uppercase<T>; var z: Uppercase<`a${T}`>;\n"
+                               "}\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2403:Subsequent variable declarations must have the same type.  Variable 'y' must be of "
+                "type 'Uppercase<T>', but here has type 'Lowercase<T>'.",
+                "/.src/a.ts:2403:Subsequent variable declarations must have the same type.  Variable 'z' must be of "
+                "type 'Uppercase<T>', but here has type '`A${Uppercase<T>}`'.",
+            }));
+}
+
+TEST(Checker, SuggestsConstructorConstraintForTypeParameterBaseClass) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts", "function g<U>(c: U) { class E extends c {} }\n"}}, {}, &cfg, nullptr,
+                             tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  ASSERT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{"/.src/a.ts:2507:Type 'U' is not a constructor function type."}));
+  ASSERT_EQ(result->diagnostics[0]->relatedInformation().size(), 1U);
+  EXPECT_EQ(result->diagnostics[0]->relatedInformation()[0]->toString(),
+            "Did you mean for 'U' to be constrained to type 'new (...args: any[]) => unknown'?");
+}
+
+TEST(Checker, RequestsSetFunctionNameForClassesWithTransformedStaticElements) {
+  TestConfiguration cfg = {
+      {"importHelpers", "true"}, {"target", "es2015"}, {"module", "esnext"}, {"moduleResolution", "bundler"}};
+  // A decorated class with a name needs __setFunctionName only for a static element it transforms.
+  std::string a =
+      "export {};\ndeclare function dec(...args: any[]): any;\n@dec class E { m() {} }\n"
+      "@dec class C { static x = 1; }\n";
+  // An anonymous class expression given a name by its variable needs it for the same elements.
+  std::string b = "export {};\nconst F = class { y = 1; };\nconst D = class { static y = 1; };\n";
+  // A decorated member of a decorated class transforms the class's static elements.
+  std::string c = "export {};\ndeclare function dec(...args: any[]): any;\n@dec class G { @dec m() {} }\n";
+  auto result =
+      compileFiles({{"/.src/a.ts", a}, {"/.src/b.ts", b}, {"/.src/c.ts", c}},
+                   {{"/.src/node_modules/tslib/package.json", "{\"name\":\"tslib\",\"types\":\"index.d.ts\"}"},
+                    {"/.src/node_modules/tslib/index.d.ts",
+                     "export declare function __esDecorate(...args: any[]): any;\n"
+                     "export declare function __runInitializers(...args: any[]): any;\n"}},
+                   &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  std::vector<std::string> found;
+  for (const ast::DiagnosticPtr& d : result->diagnostics) {
+    found.push_back(d->file()->fileName().asString() + ":" + std::to_string(d->code()) + "@" +
+                    std::to_string(d->pos()));
+  }
+  auto at = [](const std::string& text, const char* what) { return std::to_string(text.find(what)); };
+  EXPECT_EQ(found, (std::vector<std::string>{"/.src/a.ts:2343@" + at(a, "@dec class C"),
+                                             "/.src/b.ts:2343@" + std::to_string(b.find("static y") + 7),
+                                             "/.src/c.ts:2343@" + at(c, "@dec class G")}));
+}
+
+TEST(Checker, IgnoresExpressionKindsTsgoHasNoCheckFor) {
+  // tsgo's checkExpressionWorker gives the import keyword of an instantiation expression the error type.
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts", "import<T>\nconst a = import<string, number>\n"}}, {}, &cfg, nullptr,
+                             tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:1326:This use of 'import' is invalid. 'import()' calls can be written, but they must have "
+                "parentheses and cannot have type arguments.",
+                "/.src/a.ts:2304:Cannot find name 'T'.",
+                "/.src/a.ts:1326:This use of 'import' is invalid. 'import()' calls can be written, but they must have "
+                "parentheses and cannot have type arguments.",
+            }));
+
+  // A fragment whose children do not fit React.Fragment defers its opening fragment, which tsgo's checkDeferredNode
+  // has no case for.
+  TestConfiguration jsxCfg = {{"jsx", "react"},     {"strict", "true"},   {"skipLibCheck", "true"},
+                              {"target", "es2017"}, {"module", "esnext"}, {"esModuleInterop", "true"}};
+  auto jsx = compileFiles({{"/.src/a.tsx",
+                            "/// <reference path=\"/.lib/react18/react18.d.ts\" />\n"
+                            "/// <reference path=\"/.lib/react18/global.d.ts\" />\n"
+                            "const test = () => \"asd\";\n"
+                            "const jsxWithJsxFragment = <>{test}</>;\n"}},
+                          {}, &jsxCfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(jsx->error, "");
+  EXPECT_EQ(jsx->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnostics(*jsx),
+            (std::vector<std::string>{"/.src/a.tsx:2322:Type '{ children: () => string; }' is not assignable to type "
+                                      "'{ children?: ReactNode; }'."}));
+}
+
 TEST(Checker, ChecksOverridesMetaPropertiesInstantiationExpressionsAndVariance) {
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"module", "esnext"}};
   auto result = compileFiles({{"/.src/a.ts",

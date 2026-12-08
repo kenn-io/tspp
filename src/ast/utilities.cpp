@@ -3069,6 +3069,11 @@ bool isUnterminatedLiteral(Node* node) {
   }
 }
 
+// Whether a class element is a static or instance property declaration with an initializer.
+bool isInitializedProperty(Node* member) {
+  return member->kind == Kind::PropertyDeclaration && member->initializer() != nullptr;
+}
+
 bool hasDecorators(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Decorator); }
 
 bool hasInferredType(Node* node) {
@@ -3221,8 +3226,72 @@ bool nodeCanBeDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node
   }
 }
 
+bool classOrConstructorParameterIsDecorated(bool useLegacyDecorators, Node* node) {
+  if (nodeIsDecorated(useLegacyDecorators, node, nullptr, nullptr)) {
+    return true;
+  }
+  Node* constructor = getFirstConstructorWithBody(node);
+  return constructor != nullptr && childIsDecorated(useLegacyDecorators, constructor, node);
+}
+
+bool classElementOrClassElementParameterIsDecorated(bool useLegacyDecorators, Node* node, Node* parent) {
+  NodeList* parameters = nullptr;
+  if (isAccessor(node)) {
+    AllAccessorDeclarations decls = getAllAccessorDeclarations(parent->members(), node);
+    Node* firstAccessorWithDecorators = nullptr;
+    if (hasDecorators(decls.firstAccessor)) {
+      firstAccessorWithDecorators = decls.firstAccessor;
+    } else if (decls.secondAccessor != nullptr && hasDecorators(decls.secondAccessor)) {
+      firstAccessorWithDecorators = decls.secondAccessor;
+    }
+    if (firstAccessorWithDecorators == nullptr || node != firstAccessorWithDecorators) {
+      return false;
+    }
+    if (decls.setAccessor != nullptr) {
+      parameters = decls.setAccessor->parameterList();
+    }
+  } else if (isMethodDeclaration(node)) {
+    parameters = node->parameterList();
+  }
+  if (nodeIsDecorated(useLegacyDecorators, node, parent, nullptr)) {
+    return true;
+  }
+  if (parameters != nullptr) {
+    for (Node* parameter : parameters->nodes) {
+      if (isThisParameter(parameter)) {
+        continue;
+      }
+      if (nodeIsDecorated(useLegacyDecorators, parameter, node, parent)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool nodeIsDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent) {
   return hasDecorators(node) && nodeCanBeDecorated(useLegacyDecorators, node, parent, grandparent);
+}
+
+bool nodeOrChildIsDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent) {
+  return nodeIsDecorated(useLegacyDecorators, node, parent, grandparent) ||
+         childIsDecorated(useLegacyDecorators, node, parent);
+}
+
+bool childIsDecorated(bool useLegacyDecorators, Node* node, Node* parent) {
+  switch (node->kind) {
+    case Kind::ClassDeclaration:
+    case Kind::ClassExpression:
+      return std::ranges::any_of(node->members(),
+                                 [&](Node* m) { return nodeOrChildIsDecorated(useLegacyDecorators, m, node, parent); });
+    case Kind::MethodDeclaration:
+    case Kind::SetAccessor:
+    case Kind::Constructor:
+      return std::ranges::any_of(node->parameters(),
+                                 [&](Node* p) { return nodeIsDecorated(useLegacyDecorators, p, node, parent); });
+    default:
+      return false;
+  }
 }
 
 AllAccessorDeclarations getAllAccessorDeclarationsForDeclaration(Node* accessor,
@@ -3260,6 +3329,26 @@ AllAccessorDeclarations getAllAccessorDeclarationsForDeclaration(Node* accessor,
   return result;
 }
 
+AllAccessorDeclarations getAllAccessorDeclarations(std::span<Node* const> parentDeclarations, Node* accessor) {
+  if (hasDynamicName(accessor)) {
+    // Dynamic names can only be matched up by the checker's symbol lookup, so the result holds just this accessor.
+    std::array<Node*, 1> self{accessor};
+    return getAllAccessorDeclarationsForDeclaration(accessor, self);
+  }
+  std::string accessorName = getPropertyNameForPropertyNameNode(accessor->name());
+  bool accessorStatic = isStatic(accessor);
+  std::vector<Node*> matches;
+  for (Node* member : parentDeclarations) {
+    if (!isAccessor(member) || isStatic(member) != accessorStatic) {
+      continue;
+    }
+    if (getPropertyNameForPropertyNameNode(member->name()) == accessorName) {
+      matches.push_back(member);
+    }
+  }
+  return getAllAccessorDeclarationsForDeclaration(accessor, matches);
+}
+
 Node* getRestParameterElementType(Node* node) {
   if (node == nullptr) {
     return node;
@@ -3280,6 +3369,44 @@ bool isSuperProperty(Node* node) {
   return (node->kind == Kind::PropertyAccessExpression || node->kind == Kind::ElementAccessExpression) &&
          node->expression()->kind == Kind::SuperKeyword;
 }
+
+// Whether node is a potential source of an assigned name for a class, function or arrow function.
+bool isNamedEvaluationSource(Node* node) {
+  switch (node->kind) {
+    case Kind::PropertyAssignment:
+      return !isProtoSetter(node->name());
+    case Kind::ShorthandPropertyAssignment:
+      return node->asShorthandPropertyAssignment()->objectAssignmentInitializer != nullptr;
+    case Kind::VariableDeclaration:
+      return isIdentifier(node->name()) && node->initializer() != nullptr;
+    case Kind::Parameter:
+      return isIdentifier(node->name()) && node->initializer() != nullptr &&
+             node->asParameterDeclaration()->dotDotDotToken == nullptr;
+    case Kind::BindingElement:
+      return isIdentifier(node->name()) && node->initializer() != nullptr &&
+             node->asBindingElement()->dotDotDotToken == nullptr;
+    case Kind::PropertyDeclaration:
+      return node->initializer() != nullptr;
+    case Kind::BinaryExpression:
+      switch (node->asBinaryExpression()->operatorToken->kind) {
+        case Kind::EqualsToken:
+        case Kind::AmpersandAmpersandEqualsToken:
+        case Kind::BarBarEqualsToken:
+        case Kind::QuestionQuestionEqualsToken:
+          return isIdentifier(node->asBinaryExpression()->left);
+        default:
+          break;
+      }
+      break;
+    case Kind::ExportAssignment:
+      return true;
+    default:
+      break;
+  }
+  return false;
+}
+
+bool isProtoSetter(Node* node) { return (isIdentifier(node) || isStringLiteral(node)) && node->text() == "__proto__"; }
 
 Node* walkUpBindingElementsAndPatterns(Node* binding) {
   Node* node = binding->parent;

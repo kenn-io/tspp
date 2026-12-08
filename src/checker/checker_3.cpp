@@ -3124,10 +3124,23 @@ Type* Checker::getBaseConstructorTypeOfClass(Type* t) {
   }
   if (!core::hasFlag(baseConstructorType->flags, TypeFlags::Any) && baseConstructorType != nullWideningType_ &&
       !isConstructorType(baseConstructorType)) {
-    error(baseTypeNode->expression(), diagnostics::Type_0_is_not_a_constructor_function_type,
-          {typeToString(baseConstructorType)});
+    ast::DiagnosticPtr err = error(baseTypeNode->expression(), diagnostics::Type_0_is_not_a_constructor_function_type,
+                                   {typeToString(baseConstructorType)});
     if (core::hasFlag(baseConstructorType->flags, TypeFlags::TypeParameter)) {
-      recordNotPorted("getConstraintFromTypeParameter");
+      Type* constraint = getConstraintFromTypeParameter(baseConstructorType);
+      Type* ctorReturn = unknownType_;
+      if (constraint != nullptr) {
+        auto ctorSigs = getSignaturesOfType(constraint, SignatureKind::Construct);
+        if (!ctorSigs.empty()) {
+          ctorReturn = getReturnTypeOfSignature(ctorSigs[0]);
+        }
+      }
+      if (!baseConstructorType->symbol->declarations().empty()) {
+        err->addRelatedInfo(
+            newDiagnosticForNode(baseConstructorType->symbol->declarations()[0],
+                                 diagnostics::Did_you_mean_for_0_to_be_constrained_to_type_new_args_Colon_any_1,
+                                 {symbolToString(baseConstructorType->symbol), typeToString(ctorReturn)}));
+      }
     }
     if (data->resolvedBaseConstructorType == nullptr) {
       data->resolvedBaseConstructorType = errorType_;
