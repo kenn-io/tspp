@@ -12,6 +12,7 @@ cmake --build build/dev
 scripts/check.sh               # gate: dev and gcc builds and tests, clang-format, generator freshness
 scripts/check.sh --full        # also the corpus oracles (tools/oracle/run-*.sh) and the conformance ratchet
 scripts/check.sh --full --asan # also the conformance tests under the gcc preset's ASan/UBSan build
+scripts/pgo.sh [tsconfig...]   # GCC -O3 LTO build trained on the conformance suite (and the configs): build/pgo
 ```
 
 There is no CI. Run `scripts/check.sh --full --asan` on your machine before asking for a merge and say what you ran.
@@ -49,7 +50,8 @@ tsgo's own compiler and conformance tests run through a port of its test runner 
 stops passing. When a change makes more pass, add them with `tools/conformance/run.sh --update` in the same PR.
 
 Performance claims need a benchmark run on the release preset, recorded in `docs/research/rust-ports-and-cpp.md`
-("tspp measurements"). Unit tests never assert timing.
+("tspp measurements"). Compare with tsrs using the profile-guided build from `scripts/pgo.sh`, since tsrs ships one.
+Unit tests never assert timing.
 
 ## Pull requests
 

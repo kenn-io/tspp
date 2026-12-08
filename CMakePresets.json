@@ -44,6 +44,35 @@
       }
     },
     {
+      "name": "pgo-base",
+      "hidden": true,
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_BUILD_TYPE": "Release",
+        "TSPP_WERROR": "OFF"
+      }
+    },
+    {
+      "name": "pgo-generate",
+      "inherits": "pgo-base",
+      "displayName": "GCC instrumented for profile-guided optimization (scripts/pgo.sh trains it)",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG -fprofile-generate -fprofile-update=prefer-atomic -fprofile-dir=${sourceDir}/build/pgo-profile -fprofile-prefix-path=${sourceDir}/build/pgo-generate",
+        "CMAKE_EXE_LINKER_FLAGS": "-fprofile-generate"
+      }
+    },
+    {
+      "name": "pgo",
+      "inherits": "pgo-base",
+      "displayName": "GCC optimized with LTO and the profile scripts/pgo.sh trained",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG -flto=auto -fprofile-use -fprofile-partial-training -Wno-missing-profile -Wno-coverage-mismatch -fprofile-dir=${sourceDir}/build/pgo-profile -fprofile-prefix-path=${sourceDir}/build/pgo",
+        "CMAKE_EXE_LINKER_FLAGS": "-flto=auto"
+      }
+    },
+    {
       "name": "gcc",
       "inherits": "base",
       "displayName": "GCC debug with ASan and UBSan",
