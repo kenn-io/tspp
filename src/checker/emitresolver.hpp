@@ -45,6 +45,8 @@ class EmitResolver {
                                                         ast::SymbolFlags meaning, bool shouldComputeAliasToMarkVisible);
   ast::ModifierFlags getEffectiveDeclarationFlags(ast::Node* node, ast::ModifierFlags flags);
   bool requiresAddingImplicitUndefined(ast::Node* node, ast::Symbol* symbol, ast::Node* enclosingDeclaration);
+  // Go MarkLinkedReferencesRecursively: marks the aliases every node of file references, as import elision needs.
+  void markLinkedReferencesRecursively(ast::SourceFile* file);
   std::string getElementAccessExpressionName(ast::Node* expression);
   ast::Node* getReferencedValueDeclaration(ast::Node* node);
   ast::Node* getReferencedMemberValueDeclaration(ast::Node* node);
@@ -67,6 +69,7 @@ class EmitResolver {
                                                          nodebuilder::Flags flags,
                                                          nodebuilder::InternalFlags internalFlags,
                                                          nodebuilder::SymbolTracker* tracker);
+  evaluator::Value getConstantValue(ast::Node* node);
   std::span<ast::Symbol* const> getPropertiesOfContainerFunction(ast::Node* node);
   ast::Node* tryJSTypeNodeToTypeNode(ast::Node* typeNode, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
                                      nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);

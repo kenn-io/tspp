@@ -123,15 +123,6 @@ bool isLateBindableAST(ast::Node* node) {
   return expr != nullptr && ast::isEntityNameExpression(expr);
 }
 
-bool isInvalidComputedPropertyName(ast::Node* node) {
-  return node->parent != nullptr && node->parent->parent != nullptr &&
-         (ast::isTypeLiteralNode(node->parent->parent) || ast::isClassLike(node->parent->parent) ||
-          ast::isInterfaceDeclaration(node->parent->parent)) &&
-         ast::isBinaryExpression(node->expression()) &&
-         node->expression()->asBinaryExpression()->operatorToken->kind == ast::Kind::InKeyword &&
-         !ast::isAccessor(node->parent);
-}
-
 bool isNotReplaceableByMethod(ast::Node* decl) {
   ast::Symbol* sym = decl->declarationData() != nullptr ? decl->declarationData()->symbol : nullptr;
   return sym == nullptr || !core::hasFlag(sym->flags(), ast::SymbolFlags::ReplaceableByMethod);
@@ -287,6 +278,15 @@ std::string getPropertyNameForPropertyNameNodeLocal(ast::Node* name) {
 }
 
 }  // namespace
+
+bool isInvalidComputedPropertyName(ast::Node* node) {
+  return node->parent != nullptr && node->parent->parent != nullptr &&
+         (ast::isTypeLiteralNode(node->parent->parent) || ast::isClassLike(node->parent->parent) ||
+          ast::isInterfaceDeclaration(node->parent->parent)) &&
+         ast::isBinaryExpression(node->expression()) &&
+         node->expression()->asBinaryExpression()->operatorToken->kind == ast::Kind::InKeyword &&
+         !ast::isAccessor(node->parent);
+}
 
 void setValueSymbolNameType(core::Arena& arena, ValueSymbolLinks* links, Type* t) {
   if (t == nullptr && links->extra == nullptr) {

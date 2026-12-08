@@ -1335,6 +1335,25 @@ Node* findAncestor(Node* node, core::FunctionRef<bool(Node*)> callback) {
   return nullptr;
 }
 
+std::vector<Node*> findManyAncestors(Node* node, std::span<bool (*const)(const Node*)> callbacks) {
+  std::vector<Node*> ancestors(callbacks.size(), nullptr);
+  size_t found = 0;
+  while (node != nullptr) {
+    for (size_t i = 0; i < callbacks.size(); i++) {
+      if (ancestors[i] == nullptr && callbacks[i](node)) {
+        ancestors[i] = node;
+        found++;
+        if (found == callbacks.size()) {
+          return ancestors;
+        }
+        break;
+      }
+    }
+    node = node->parent;
+  }
+  return ancestors;
+}
+
 bool hasAccessorModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Accessor); }
 
 bool hasStaticModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Static); }
@@ -3518,6 +3537,8 @@ bool isAliasSymbolDeclaration(Node* node) {
       return false;
   }
 }
+
+bool isParseTreeNode(const Node* node) { return !core::hasFlag(node->flags, NodeFlags::Synthesized); }
 
 bool isTypeOnlyExportDeclaration(Node* node) {
   switch (node->kind) {
