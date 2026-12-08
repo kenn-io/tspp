@@ -98,6 +98,16 @@ TEST(Driver, OrderedWriteNeedsEarlierFilesFinalBeforeTheTaskStarted) {
   EXPECT_TRUE(late.needsLastRound());
 }
 
+TEST(DriverDeathTest, CommitRefusesATaskThatNeedsTheLastRound) {
+  Program program = files(3);
+  OrderedTable table(program, 12);
+  Task task(program);
+  task.beginFile(2);
+  task.write(table, 0, 1, 42);
+  ASSERT_TRUE(task.needsLastRound());
+  EXPECT_DEATH(task.commit(), "");
+}
+
 TEST(Driver, LastRoundIsNeverDiscarded) {
   Program program = files(4);
   OrderedTable table(program, 16);
@@ -138,6 +148,44 @@ TEST(Driver, RecheckAfterRejectedCommitSucceeds) {
   Task reader(program);
   reader.beginFile(4);
   EXPECT_EQ(reader.read(table, 3, 12), 4u);
+}
+
+TEST(Driver, RecheckDoesNotStarveOtherFiles) {
+  // File 0 waits for file 1 on one thread: its retries must let file 1 run.
+  Program program = files(2);
+  std::atomic<bool> file1Checked{false};
+  int file0Attempts = 0;
+  runProgram(program, 1, [&](Task& task, FileId file) {
+    task.beginFile(file);
+    if (file == 1) {
+      file1Checked = true;
+      return FileOutcome::Done;
+    }
+    file0Attempts++;
+    return file1Checked ? FileOutcome::Done : FileOutcome::Recheck;
+  });
+  EXPECT_EQ(file0Attempts, 2);
+  EXPECT_EQ(program.finalPrefix(), 2u);
+}
+
+TEST(Driver, CheckerRechecksAreBounded) {
+  Program program = files(2);
+  DriverStats stats = runProgram(program, 2, [](Task& task, FileId file) {
+    task.beginFile(file);
+    return file == 0 && !task.lastRound() ? FileOutcome::Recheck : FileOutcome::Done;
+  });
+  EXPECT_EQ(program.finalPrefix(), 2u);
+  EXPECT_EQ(stats.lastRoundFiles, 1u);
+}
+
+TEST(DriverDeathTest, LastRoundMustComplete) {
+  Program program = files(1);
+  EXPECT_DEATH(runProgram(program, 1,
+                          [](Task& task, FileId file) {
+                            task.beginFile(file);
+                            return task.lastRound() ? FileOutcome::Recheck : FileOutcome::LastRound;
+                          }),
+               "");
 }
 
 TEST(Driver, FilesStartInProgramOrderWithoutWeight) {

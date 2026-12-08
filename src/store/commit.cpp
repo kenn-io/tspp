@@ -6,6 +6,7 @@
 namespace tspp::store {
 
 CommitResult Task::commit(const Validator& validator) {
+  TSPP_ASSERT(!needsLastRound_ || lastRound_, "store: a task that needs the last round cannot commit");
   // 1. Prepare, without the lock: the logged entries with their values, and which slots are still empty.
   std::vector<PreparedEntry> prepared;
   std::vector<size_t> candidates;        // indexes into log_ of entries whose slot was empty
@@ -24,6 +25,7 @@ CommitResult Task::commit(const Validator& validator) {
   for (size_t i = 0; i < recordLog_.size(); i++) {
     const RecordLogEntry& entry = recordLog_[i];
     recordValues.push_back(local_.find(localKey(*entry.table, entry.id))->second.value);
+    prepared.push_back(PreparedEntry{.value = recordValues.back(), .recordTable = entry.table, .record = entry.id});
     if (cellValue(entry.table->load(entry.id)) == 0) {
       recordCandidates.push_back(i);
     }
@@ -74,6 +76,9 @@ CommitResult Task::commit(const Validator& validator) {
     const RecordLogEntry& entry = recordLog_[i];
     entry.table->cells_.at(entry.id).store(packCell(recordValues[i], number), std::memory_order_release);
     publishDiagnostics(entry.firstDiagnostic, entry.diagnosticCount);
+    if (program_.hooks_.afterRecordStore) {
+      program_.hooks_.afterRecordStore(*this);
+    }
   }
   for (size_t i : winners) {
     const LogEntry& entry = log_[i];

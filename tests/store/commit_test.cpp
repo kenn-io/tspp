@@ -115,7 +115,8 @@ TEST(Commit, ValidatorRejectsSecondWriter) {
   b.write(table, 1, 9, 2, std::span(&db, 1));
   b.write(table, 1, 10, 3);
   Validator rejectFilled = [](std::span<const PreparedEntry> entries) {
-    return std::ranges::none_of(entries, [](const PreparedEntry& e) { return cellValue(e.table->load(e.key)) != 0; });
+    return std::ranges::none_of(
+        entries, [](const PreparedEntry& e) { return e.table != nullptr && cellValue(e.table->load(e.key)) != 0; });
   };
   EXPECT_EQ(a.commit(rejectFilled), CommitResult::Committed);
   EXPECT_EQ(b.commit(rejectFilled), CommitResult::Rejected);
@@ -123,6 +124,19 @@ TEST(Commit, ValidatorRejectsSecondWriter) {
   c.beginFile(0);
   EXPECT_EQ(c.read(table, 1, 10), 0u);
   EXPECT_FALSE(hasDiagnostic(program, 200));
+}
+
+TEST(Commit, ProvisionalWritePinsTheWrittenFilesSnapshot) {
+  // A recursive read must see the placeholder even if another task commits the same key meanwhile.
+  Program program = twoFiles();
+  SharedTable table(program, 16);
+  Task a(program), b(program);
+  a.beginFile(0);
+  b.beginFile(1);
+  a.writeProvisional(table, 1, 9, 7);
+  b.write(table, 1, 9, 42);
+  ASSERT_EQ(b.commit(), CommitResult::Committed);
+  EXPECT_EQ(a.read(table, 1, 9), 7u);
 }
 
 TEST(Commit, FileDiagnosticsPublishWithFileCommit) {

@@ -28,12 +28,17 @@ struct Diagnostic {
   }
 };
 
-// A logged entry with its value, as the validator sees it.
+class RecordTable;
+
+// A logged entry with its value, as the validator sees it: a node- or symbol-keyed entry (table, file, key) or a
+// record-keyed one (recordTable, record).
 struct PreparedEntry {
-  const SharedTable* table;
-  FileId file;
-  Key key;
-  uint32_t value;
+  const SharedTable* table = nullptr;
+  FileId file = 0;
+  Key key = 0;
+  uint32_t value = 0;
+  const RecordTable* recordTable = nullptr;
+  RecordId record = 0;
 };
 
 // Decides under the commit mutex whether a commit is valid. A null validator accepts every commit.
@@ -47,6 +52,8 @@ struct CommitHooks {
   std::function<void(const Task&)> afterPrepare;
   // Under the mutex, after the winners are decided and before anything is stored.
   std::function<void(const Task&)> afterDecide;
+  // Under the mutex, after each record-keyed entry is stored.
+  std::function<void(const Task&)> afterRecordStore;
   // Under the mutex, after every entry is stored and before the commit's number is announced.
   std::function<void(const Task&)> beforeAnnounce;
 };

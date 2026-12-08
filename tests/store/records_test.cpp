@@ -50,30 +50,56 @@ TEST(Records, LocalRecordsStayLocal) {
 }
 
 TEST(Records, RecordKeyedEntriesVisibleInLogOrder) {
+  // Paused after the first record-keyed store: a reader finds the first entry, not the second, and no stamped entry
+  // of the same commit.
   Program program = oneFile();
   RecordTable table(program, 64);
+  SharedTable stamped(program, 8);
   Task a(program);
   a.beginFile(0);
   const std::array<uint32_t, 1> w1{1}, w2{2};
   RecordId r1 = a.intern(w1, false), r2 = a.intern(w2, false);
   a.write(table, r1, 11);
   a.write(table, r2, 22);
-  std::latch stored(1), release(1);
-  program.setHooksForTest(CommitHooks{.beforeAnnounce = [&](const Task&) {
-    stored.count_down();
-    release.wait();
+  a.write(stamped, 0, 3, 33);
+  std::latch firstStored(1), release(1);
+  int stores = 0;
+  program.setHooksForTest(CommitHooks{.afterRecordStore = [&](const Task&) {
+    if (++stores == 1) {
+      firstStored.count_down();
+      release.wait();
+    }
   }});
   std::thread ta([&] { a.commit(); });
-  stored.wait();
+  firstStored.wait();
   Task c(program);
   c.beginFile(0);
-  if (c.read(table, r2) != 0) {
-    EXPECT_EQ(c.read(table, r1), 11u);
-  }
+  EXPECT_EQ(c.read(table, r1), 11u);
+  EXPECT_EQ(c.read(table, r2), 0u);
+  EXPECT_EQ(c.read(stamped, 0, 3), 0u);
   release.count_down();
   ta.join();
-  EXPECT_EQ(c.read(table, r1), 11u);
+  c.endStatement();
   EXPECT_EQ(c.read(table, r2), 22u);
+}
+
+TEST(Records, ValidatorSeesRecordKeyedEntries) {
+  Program program = oneFile();
+  RecordTable table(program, 64);
+  Task a(program);
+  a.beginFile(0);
+  RecordId r = a.intern(std::array<uint32_t, 1>{5}, false);
+  a.write(table, r, 9);
+  size_t seen = 0;
+  a.commit([&](std::span<const PreparedEntry> entries) {
+    for (const PreparedEntry& e : entries) {
+      if (e.recordTable == &table && e.record == r && e.value == 9) {
+        seen++;
+      }
+    }
+    return true;
+  });
+  EXPECT_EQ(seen, 1u);
 }
 
 TEST(Records, PublishedDataOutlivesWriter) {

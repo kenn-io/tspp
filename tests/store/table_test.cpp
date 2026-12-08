@@ -39,6 +39,13 @@ TEST(Table, LargeTableTouchesOnlyWrittenPages) {
   EXPECT_EQ(cells.at(0).load(), 0u);
 }
 
+TEST(Table, ZeroCapacityTableIsUsable) {
+  // A program with no keys still has tables; they hold nothing and map no memory.
+  CellArray cells(0);
+  EXPECT_EQ(cells.capacity(), 0u);
+  FrozenTable table(0);
+}
+
 TEST(TableDeathTest, OutOfRangeKeyAsserts) {
   FrozenTable table(4);
   EXPECT_DEATH(table.get(4), "");

@@ -18,6 +18,8 @@ inline uint64_t packCell(uint32_t value, CommitNumber stamp) { return (uint64_t{
 inline uint32_t cellValue(uint64_t cell) { return static_cast<uint32_t>(cell); }
 inline CommitNumber cellStamp(uint64_t cell) { return static_cast<CommitNumber>(cell >> 32); }
 
+// Cells are plain 64-bit integers, accessed through std::atomic_ref: zero-filled anonymous memory holds valid
+// integers without constructing anything, which std::atomic objects would need.
 class CellArray {
  public:
   explicit CellArray(size_t capacity);
@@ -25,18 +27,14 @@ class CellArray {
   CellArray& operator=(const CellArray&) = delete;
   ~CellArray();
 
-  std::atomic<uint64_t>& at(size_t index) {
+  std::atomic_ref<uint64_t> at(size_t index) const {
     TSPP_ASSERT(index < capacity_, "store cell index out of range");
-    return cells_[index];
-  }
-  const std::atomic<uint64_t>& at(size_t index) const {
-    TSPP_ASSERT(index < capacity_, "store cell index out of range");
-    return cells_[index];
+    return std::atomic_ref<uint64_t>(cells_[index]);
   }
   size_t capacity() const { return capacity_; }
 
  private:
-  std::atomic<uint64_t>* cells_;
+  uint64_t* cells_ = nullptr;
   size_t capacity_;
 };
 

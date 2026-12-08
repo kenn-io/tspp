@@ -99,7 +99,10 @@ class Task {
   FileId visited_ = kNoFile;
   CommitNumber visitedSnapshot_ = 0;
   uint32_t prefixAtStart_ = 0;
-  ankerl::unordered_dense::map<FileId, CommitNumber> snapshots_;
+  // Per file, the snapshot taken in the current epoch: (epoch << 32) | commit number. A new statement or file starts
+  // a new epoch, which drops every snapshot without touching the array.
+  std::vector<uint64_t> snapshots_;
+  uint64_t epoch_ = 1;
   ankerl::unordered_dense::map<uint64_t, Local> local_;
   bool needsLastRound_ = false;
   bool lastRound_ = false;

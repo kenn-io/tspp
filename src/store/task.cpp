@@ -9,20 +9,23 @@ void Task::beginFile(FileId file) {
   // snapshot, and every later one, includes their entries.
   prefixAtStart_ = program_.finalPrefix();
   visitedSnapshot_ = program_.lastStored();
-  snapshots_.clear();
+  epoch_++;
 }
 
-void Task::endStatement() { snapshots_.clear(); }
+void Task::endStatement() { epoch_++; }
 
 CommitNumber Task::snapshotOf(FileId file) {
   if (file == visited_) {
     return visitedSnapshot_;
   }
-  auto [it, inserted] = snapshots_.try_emplace(file, 0);
-  if (inserted) {
-    it->second = program_.lastStored();
+  if (snapshots_.empty()) {
+    snapshots_.resize(program_.fileCount(), 0);
   }
-  return it->second;
+  uint64_t& slot = snapshots_[file];
+  if ((slot >> 32) != epoch_) {
+    slot = (epoch_ << 32) | program_.lastStored();
+  }
+  return static_cast<CommitNumber>(slot);
 }
 
 void Task::checkKey(FileId file, Key key) const {
@@ -55,6 +58,7 @@ void Task::clearLog() {
 
 void Task::write(SharedTable& table, FileId file, Key key, uint32_t value, std::span<const Diagnostic> diagnostics) {
   checkKey(file, key);
+  snapshotOf(file);  // pins the file's snapshot, so a commit of the same key cannot replace this value mid-statement
   checkValue(table.kind(), value);
   Local& local = local_[localKey(table, key)];
   TSPP_ASSERT(!local.logged, "store: a key is written once per task");
@@ -70,6 +74,7 @@ void Task::write(SharedTable& table, FileId file, Key key, uint32_t value, std::
 
 void Task::writeProvisional(SharedTable& table, FileId file, Key key, uint32_t value) {
   checkKey(file, key);
+  snapshotOf(file);  // pins the file's snapshot, so a recursive read sees this placeholder
   Local& local = local_[localKey(table, key)];
   TSPP_ASSERT(!local.logged, "store: a provisional value cannot replace a written one");
   local = Local{.value = value, .logged = false};

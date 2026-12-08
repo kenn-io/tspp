@@ -21,7 +21,8 @@ enum class FileOutcome {
   LastRound,
 };
 
-// Checks one file with a fresh task. It calls task.beginFile(file) first.
+// Checks one file with a fresh task. It calls task.beginFile(file) first. In the last round (task.lastRound()) it
+// must return Done.
 using FileChecker = std::function<FileOutcome(Task&, FileId)>;
 
 struct DriverStats {
@@ -30,7 +31,7 @@ struct DriverStats {
   uint64_t rechecks = 0;
   uint64_t lastRoundFiles = 0;
   double lockWaitSeconds = 0;
-  double discardedSeconds = 0;
+  double discardedSeconds = 0;  // thread CPU time of discarded attempts
   double lastRoundSeconds = 0;
 };
 
