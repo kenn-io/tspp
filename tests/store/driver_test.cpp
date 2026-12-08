@@ -104,10 +104,10 @@ TEST(DriverDeathTest, CommitRefusesATaskThatNeedsTheLastRound) {
   EXPECT_DEATH(task.commit(), "");
 }
 
-TEST(Driver, LastRoundIsNeverDiscarded) {
+TEST(Driver, ConcurrentOrderedWritesKeepTheSerialAnswer) {
   Program program = files(4);
   OrderedTable table(program, 16);
-  DriverStats stats = runProgram(program, 4, [&](Task& task, FileId file) {
+  runProgram(program, 4, [&](Task& task, FileId file) {
     task.beginFile(file);
     if (task.read(table, 0, 0) == 0) {
       task.write(table, 0, 0, file + 1);
@@ -119,7 +119,30 @@ TEST(Driver, LastRoundIsNeverDiscarded) {
   Task reader(program);
   reader.beginFile(3);
   EXPECT_EQ(reader.read(table, 0, 0), 1u);
-  EXPECT_LE(stats.lastRoundFiles, 3u);
+}
+
+TEST(Driver, LastRoundIsNeverDiscarded) {
+  // A validator that rejects every commit discards each file until it waits for the last round, whose commits
+  // bypass the validator: every file still ends final with its results.
+  Program program = files(3);
+  SharedTable table(program, 12);
+  Validator rejectAll = [](std::span<const PreparedEntry>) { return false; };
+  DriverStats stats = runProgram(
+      program, 2,
+      [&](Task& task, FileId file) {
+        task.beginFile(file);
+        task.write(table, file, file * 4, file + 1);
+        return FileOutcome::Done;
+      },
+      rejectAll);
+  EXPECT_EQ(program.finalPrefix(), 3u);
+  EXPECT_EQ(stats.lastRoundFiles, 3u);
+  EXPECT_EQ(stats.rejected, 9u);
+  Task reader(program);
+  reader.beginFile(2);
+  for (FileId file = 0; file < 3; file++) {
+    EXPECT_EQ(reader.read(table, file, file * 4), file + 1);
+  }
 }
 
 TEST(Driver, RecheckAfterRejectedCommitSucceeds) {

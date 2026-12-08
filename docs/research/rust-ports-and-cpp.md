@@ -488,7 +488,9 @@ VS Code's 4- and 8-checker counts subtract a front end of 13.5G, between the mea
 13.54G at 16. A small project repeats far more: each of t3code's checkers resolves much of the same library and
 framework types, while VS Code's files mostly depend on their neighbors.
 
-The workloads are fitted at 16 threads and to tspp's single-threaded check times (8.8 s and 19.0 s). The design asks
+The workloads are fitted at 16 threads and to tspp's single-threaded check times (8.8 s and 19.0 s). On the idle
+machine below, the serial runs take 7.52 s and 16.48 s, about 14% under those targets; the fit was not redone. The
+design asks
 the private executor's CPU ratios to match tsrs's at 4, 8 and 16 threads; in the runs below they do not:
 
 | Private CPU over one thread | 4 | 8 | 16 |
@@ -552,7 +554,8 @@ The store's wall time over the private stores' in the same round (median, with t
 | 32 | 0.448 (0.335-0.461) | 0.549 (0.524-0.553) |
 
 Per operation, one thread (`store-sim --microbench`): shared read 4.4 ns (hit) and 4.5 ns (miss), task write 40 ns,
-commit 31 ns per entry, record intern 768 ns (new) and 309 ns (existing).
+commit 31 ns per entry, record intern 768 ns (new) and 309 ns (existing). The miss runs on a task with an empty local
+map; a miss in the workload also probes a populated one, so 4.5 ns is a lower bound.
 
 Against the design's goals:
 
@@ -562,8 +565,10 @@ Against the design's goals:
   - A task-local record result dropped its diagnostics.
 - Goal 3, one thread within 10% of private stores. On t3code the paired ratio is 1.039, but one of five rounds
   gave 1.122, so the range straddles the limit. A previous idle run gave 1.001 to 1.071. callgrind counts 65.09G
-  instructions for the store against 63.62G for the private store (+2.3%). Likely met, but by the design's rule
-  inconclusive.
+  instructions for the store against 63.62G for the private store (+2.3%). This holds only at the workload's
+  density: each result costs about 3.8 µs of work, so the store's task write and commit (about 71 ns) add about 2%.
+  The real checker reads and writes results far more often per unit of work, and its overhead follows from the
+  per-operation costs above, not from this ratio. By the design's rule, inconclusive.
 - Goal 4, on t3code at 16 threads. The store's CPU is 1.61x its one-thread CPU (limit 2x). Its wall time is 0.489x
   the private stores' in every round (0.489-0.494; limit 0.5x): met. On VS Code it is 0.536x (0.533-0.541): no
   worse, as required.
@@ -579,7 +584,8 @@ rule, the workload is recalibrated, or trace replay is built, before deciding.
 What the measurements already settle for M4:
 
 1. **In-flight sharing.** On t3code's shape at 16 threads, the store computes 2.94M results against the serial
-   run's 1.98M (1.48x); private stores compute 6.19M. No commit was rejected. Only 1,462 of the 0.96M extra
+   run's 1.98M (1.48x); private stores compute 6.19M. (The benchmark installs no validator, so no commit can be
+   rejected.) Only 1,462 of the 0.96M extra
    computations missed an entry that another task had already published after the reader's snapshot. The rest were
    computed by two tasks before either published. So fresher snapshots would not help. Publishing completed
    record-keyed results early (Bun's held-back counter), or claiming in-progress work, would.

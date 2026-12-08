@@ -112,6 +112,9 @@ DriverStats runProgram(Program& program, int threads, const FileChecker& checker
     commits.fetch_add(1, std::memory_order_relaxed);
     program.markFinal(file);
   }
+  // Every file was committed, either by a worker or in the last round. A file lost between the queues would leave
+  // the program unfinished and its diagnostics missing.
+  TSPP_ASSERT(program.finalPrefix() == program.fileCount(), "store: a file was neither committed nor held");
 
   return DriverStats{
       .commits = commits.load(),
