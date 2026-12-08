@@ -46,22 +46,30 @@ stop_jobs() {
 }
 trap stop_jobs INT TERM
 
-# Both presets build and test at once; each log is printed when its preset fails.
+# The presets build and test at once; each log is printed when its preset fails. The tsan preset builds and runs
+# only the store's and its workload's tests, whose concurrency ThreadSanitizer checks.
 mkdir -p build/gate
+presets=(dev gcc tsan)
 preset_pids=()
-for preset in dev gcc; do
+for preset in "${presets[@]}"; do
   (
     cmake --preset "$preset" >/dev/null
-    cmake --build "build/$preset"
-    ctest --test-dir "build/$preset" --output-on-failure -j "$(nproc)"
+    if [[ $preset == tsan ]]; then
+      cmake --build "build/$preset" --target store_test store_workload_test
+      "build/$preset/tests/store_test"
+      "build/$preset/tests/store_workload_test"
+    else
+      cmake --build "build/$preset"
+      ctest --test-dir "build/$preset" --output-on-failure -j "$(nproc)"
+    fi
   ) >"build/gate/preset-$preset.log" 2>&1 &
   preset_pids+=($!)
   jobs_started+=($!)
 done
 status=0
-for i in 0 1; do
+for i in "${!presets[@]}"; do
   if ! wait "${preset_pids[$i]}"; then
-    preset=$([[ $i -eq 0 ]] && echo dev || echo gcc)
+    preset=${presets[$i]}
     echo "check: the $preset preset failed (build/gate/preset-$preset.log):" >&2
     tail -60 "build/gate/preset-$preset.log" >&2
     status=1

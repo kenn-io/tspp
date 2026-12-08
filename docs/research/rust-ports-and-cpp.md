@@ -463,3 +463,134 @@ Cachegrind (simulated caches, same VS Code check) shows where the rest of the ga
 build executed 81.4G instructions against tsrs's 78.4G (+4%), but made 33.2G data references against 26.6G (+25%)
 and 126M last-level cache misses against 78M (+62%), most of them writes of newly allocated memory, spread over
 every allocation site. A smaller footprint, not fewer instructions, is the remaining lever.
+
+### Store prototype (M4a), 2026-12-07
+
+M4a built the shared store (`src/store`) and a synthetic workload (`bench/store`) to decide, before porting the
+checker onto the store, whether sharing results between threads pays for itself
+(`docs/superpowers/specs/2026-12-07-m4a-store-prototype-design.md`). The workload's shape comes from a temporary
+census in tspp's checker: checked files, statements per file, distinct cached results, and how unevenly check time
+falls on files. Neither project had a circularity, so the order-dependent kind is off.
+
+**How much work private checkers repeat.** The census also counted which files need each cached result, but it
+undercounts: caches it did not hook break the chains of results a first computation requests. It gave t3code's
+`apps/server` 1.28x at 16 threads, where tsrs, which runs under valgrind, executes 3.12x. The workloads are fitted
+to tsrs instead: tsrs 7.1.0-beta.tsrs9 in its default mode (tsgo's file assignment to private checkers, nothing
+shared), callgrind instruction counts with `--noEmit`, the front end (the same run with `--listFilesOnly`) subtracted,
+identical diagnostics at every checker count:
+
+| Project | 1 checker | 4 | 8 | 16 |
+| --- | ---: | ---: | ---: | ---: |
+| t3code `apps/server` | 39.3G | 76.1G (1.93x) | 100.9G (2.57x) | 122.9G (3.12x) |
+| VS Code `src` | 64.7G | 71.3G (1.10x) | 75.8G (1.17x) | 84.3G (1.30x) |
+
+VS Code's 4- and 8-checker counts subtract a front end of 13.5G, between the measured 13.46G at one checker and
+13.54G at 16. A small project repeats far more: each of t3code's checkers resolves much of the same library and
+framework types, while VS Code's files mostly depend on their neighbors.
+
+The workloads are fitted at 16 threads and to tspp's single-threaded check times (8.8 s and 19.0 s). On the idle
+machine below, the serial runs take 7.52 s and 16.48 s, about 14% under those targets; the fit was not redone. The
+design asks
+the private executor's CPU ratios to match tsrs's at 4, 8 and 16 threads; in the runs below they do not:
+
+| Private CPU over one thread | 4 | 8 | 16 |
+| --- | ---: | ---: | ---: |
+| t3code workload | 1.59x (tsrs 1.93x) | 2.32x (2.57x) | 3.19x (3.12x) |
+| VS Code workload | 1.18x (tsrs 1.10x) | 1.35x (1.17x) | 1.40x (1.30x) |
+
+The results computed by `calibrate.sh`, which are deterministic, have the same shape: t3code 1.63x, 2.25x, 3.12x;
+VS Code 1.20x, 1.26x, 1.31x. One generator does not fit both curves. t3code's duplication rises faster at low thread
+counts than the generator's, and VS Code's rises more slowly. CPU also exceeds the result count on VS Code (1.40x
+against 1.31x), because a result count weighs every miss alike and leaves out memory effects. The private executor
+also differs from tsgo's checkers in two ways that cut opposite ways. Its flat-array lookups favor it, and its
+contiguous file ranges hurt it against tsgo's assignment by import affinity and load (compiler/checkerpool.go).
+
+Release preset, `systemd-run ... -p CPUQuota=3200% taskset -c 96-127`, five rotated fresh processes per
+configuration, on an otherwise idle machine, medians with ranges. Every report matched the serial one. Runs beside
+other jobs on this shared machine gave one-thread ratios up to 1.25, and 16-thread ones up to 0.55, so these
+timings need an idle machine.
+
+t3code-shaped (`bench/store/params/t3code-server.params`):
+
+| Executor | Threads | Wall, s | CPU, s | Peak RSS, GB |
+| --- | ---: | ---: | ---: | ---: |
+| serial | 1 | 7.52 (7.42-7.84) | 7.52 (7.42-7.84) | 0.69 (0.68-0.69) |
+| private | 1 | 7.56 (7.46-7.61) | 7.55 (7.45-7.60) | 0.66 (0.66-0.67) |
+| private | 4 | 3.05 (2.96-3.22) | 12.04 (11.59-12.58) | 0.75 (0.75-0.75) |
+| private | 8 | 2.33 (2.32-2.35) | 17.53 (17.50-17.57) | 0.89 (0.89-0.90) |
+| private | 16 | 1.71 (1.70-1.71) | 24.05 (24.02-24.06) | 1.00 (0.97-1.03) |
+| private | 32 | 1.31 (1.27-1.74) | 32.97 (32.93-33.01) | 1.32 (1.23-1.37) |
+| store | 1 | 7.85 (7.80-8.37) | 7.85 (7.79-8.36) | 0.69 (0.69-0.69) |
+| store | 4 | 2.19 (2.17-2.33) | 8.62 (8.54-9.17) | 0.73 (0.73-0.74) |
+| store | 8 | 1.36 (1.35-1.36) | 10.53 (10.49-10.58) | 0.88 (0.77-0.88) |
+| store | 16 | 0.84 (0.83-0.84) | 12.67 (12.62-12.71) | 0.99 (0.97-1.06) |
+| store | 32 | 0.58 (0.58-0.59) | 16.81 (16.70-16.96) | 1.18 (1.15-1.18) |
+
+VS Code-shaped (`vscode.params`):
+
+| Executor | Threads | Wall, s | CPU, s | Peak RSS, GB |
+| --- | ---: | ---: | ---: | ---: |
+| serial | 1 | 16.48 (16.45-17.11) | 16.47 (16.44-17.10) | 1.45 (1.42-1.45) |
+| private | 1 | 16.67 (16.64-16.81) | 16.66 (16.62-16.80) | 1.38 (1.38-1.39) |
+| private | 4 | 5.97 (5.94-6.03) | 19.58 (19.49-19.86) | 1.47 (1.47-1.48) |
+| private | 8 | 4.06 (4.05-4.12) | 22.45 (22.38-22.57) | 1.61 (1.59-1.62) |
+| private | 16 | 2.52 (2.51-2.53) | 23.38 (23.36-23.43) | 1.69 (1.67-1.72) |
+| private | 32 | 1.42 (1.39-1.53) | 24.22 (24.22-24.27) | 2.41 (2.39-2.42) |
+| store | 1 | 17.72 (17.54-18.25) | 17.70 (17.53-18.23) | 1.46 (1.46-1.46) |
+| store | 4 | 4.68 (4.44-4.80) | 18.33 (17.42-18.81) | 1.49 (1.48-1.50) |
+| store | 8 | 2.54 (2.54-2.56) | 19.42 (19.38-19.46) | 1.52 (1.51-1.52) |
+| store | 16 | 1.35 (1.34-1.37) | 19.53 (19.52-19.63) | 1.64 (1.62-1.65) |
+| store | 32 | 0.77 (0.76-0.80) | 19.87 (19.83-19.93) | 1.84 (1.83-1.89) |
+
+The store's wall time over the private stores' in the same round (median, with the range over five rounds):
+
+| Threads | t3code | VS Code |
+| ---: | ---: | ---: |
+| 1 | 1.039 (1.036-1.122) | 1.065 (1.044-1.086) |
+| 2 | 0.893 (0.885-0.918) | 0.931 (0.924-0.979) |
+| 4 | 0.712 (0.678-0.768) | 0.776 (0.744-0.796) |
+| 8 | 0.586 (0.579-0.586) | 0.625 (0.616-0.634) |
+| 16 | 0.489 (0.489-0.494) | 0.536 (0.533-0.541) |
+| 32 | 0.448 (0.335-0.461) | 0.549 (0.524-0.553) |
+
+Per operation, one thread (`store-sim --microbench`): shared read 4.4 ns (hit) and 4.5 ns (miss), task write 40 ns,
+commit 31 ns per entry, record intern 768 ns (new) and 309 ns (existing). The miss runs on a task with an empty local
+map; a miss in the workload also probes a populated one, so 4.5 ns is a lower bound.
+
+Against the design's goals:
+
+- Deterministic report and API fit: met. This covers the report tests, TSan and the three checker patterns. A
+  review then reproduced two ways the public API could break the store's contract, both now fixed with tests:
+  - An ordered table passed as a shared table skipped its rank and trust rules. OrderedTable is now a private base.
+  - A task-local record result dropped its diagnostics.
+- Goal 3, one thread within 10% of private stores. On t3code the paired ratio is 1.039, but one of five rounds
+  gave 1.122, so the range straddles the limit. A previous idle run gave 1.001 to 1.071. callgrind counts 65.09G
+  instructions for the store against 63.62G for the private store (+2.3%). This holds only at the workload's
+  density: each result costs about 3.8 µs of work, so the store's task write and commit (about 71 ns) add about 2%.
+  The real checker reads and writes results far more often per unit of work, and its overhead follows from the
+  per-operation costs above, not from this ratio. By the design's rule, inconclusive.
+- Goal 4, on t3code at 16 threads. The store's CPU is 1.61x its one-thread CPU (limit 2x). Its wall time is 0.489x
+  the private stores' in every round (0.489-0.494; limit 0.5x): met. On VS Code it is 0.536x (0.533-0.541): no
+  worse, as required.
+- Goal 5, peak RSS within 1.1x from 1 to 16 threads on t3code: 1.43x (0.69 to 0.99 GB), **not met**. Freed pages
+  the allocator keeps are a plausible part: in a shorter run, `MIMALLOC_PURGE_DELAY=0` cut the growth from 1.26x to
+  1.14x. Nothing has measured what makes up the rest: concurrent task maps, commit buffers, and the report's
+  copied strings.
+
+Decision: **inconclusive.** Goal 4 passes and memory fails, which alone would let M4 start. But the private baseline
+reproduces tsrs's duplicate-work curve only near 16 threads, and goal 3's range straddles its limit. By the design's
+rule, the workload is recalibrated, or trace replay is built, before deciding.
+
+What the measurements already settle for M4:
+
+1. **In-flight sharing.** On t3code's shape at 16 threads, the store computes 2.94M results against the serial
+   run's 1.98M (1.48x); private stores compute 6.19M. (The benchmark installs no validator, so no commit can be
+   rejected.) Only 1,462 of the 0.96M extra
+   computations missed an entry that another task had already published after the reader's snapshot. The rest were
+   computed by two tasks before either published. So fresher snapshots would not help. Publishing completed
+   record-keyed results early (Bun's held-back counter), or claiming in-progress work, would.
+2. **Memory.** Measure peak RSS by component before choosing a fix. Then compare with tsgo's per-checker copies on
+   the real checker.
+3. **Calibration.** Either fit the generator's duplication curve to tsrs at every thread count, with tsgo's
+   file assignment in the private executor, or replay a recorded trace of the real checker's queries.
+4. **The real check.** Byte equality with `tsgo --singleThreaded` on real projects stays the gate.
