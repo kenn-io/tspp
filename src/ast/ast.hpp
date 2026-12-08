@@ -28,6 +28,8 @@ bool visitNodeList(Visitor v, NodeList* nodeList);
 bool visitModifiers(Visitor v, ModifierList* modifiers);
 std::optional<core::ModuleKind> getResolutionModeOverride(Node* importAttributes);
 inline bool isDeclarationNode(Node* node) { return node->declarationData() != nullptr; }
+// Go ast.go GetDeclarationName.
+std::string_view getDeclarationName(Node* declaration);
 inline Symbol* nodeSymbol(Node* node) {
   DeclarationBase* data = node->declarationData();
   return data != nullptr ? data->symbol : nullptr;

@@ -166,6 +166,7 @@ bool isJsxOpeningLikeElement(const Node* node);
 int compareNodePositions(const Node* n1, const Node* n2);
 bool isKeyword(Kind token);
 bool tagNamesAreEquivalent(Node* lhs, Node* rhs);
+bool isTagName(Node* node);
 
 // Binder utilities (utilities.go, ast.go, symbol.go)
 uint64_t getNodeId(Node* node);
@@ -216,6 +217,7 @@ bool isExpressionOfOptionalChainRoot(Node* node);
 bool isNullishCoalesce(Node* node);
 bool isFunctionLikeOrClassStaticBlockDeclaration(const Node* node);
 bool isClassLike(const Node* node);
+bool isClassOrInterfaceLike(const Node* node);
 bool isClassElement(const Node* node);
 bool isMethodOrAccessor(const Node* node);
 bool isPrivateIdentifierClassElementDeclaration(Node* node);
@@ -238,11 +240,14 @@ std::vector<Node*> findManyAncestors(Node* node, std::span<bool (*const)(const N
 bool hasAccessorModifier(Node* node);
 bool hasStaticModifier(Node* node);
 bool isStatic(Node* node);
+bool canHaveSymbol(const Node* node);
 bool isFunctionOrModuleBlock(const Node* node);
 bool isFunctionExpressionOrArrowFunction(const Node* node);
 Node* getRootDeclaration(Node* node);
 ModifierFlags getCombinedModifierFlags(Node* node);
 NodeFlags getCombinedNodeFlags(Node* node);
+bool isVarAwaitUsing(Node* node);
+bool isVarUsing(Node* node);
 Node* getNameOfDeclaration(Node* declaration);
 Node* getNonAssignedNameOfDeclaration(Node* declaration);
 Node* getAssignedName(Node* node);
@@ -296,6 +301,7 @@ bool isVariableDeclarationInitializedToRequire(Node* node);
 bool isVariableDeclarationInitializedWithRequireHelper(Node* node, bool allowAccessedRequire);
 bool isExpandoInitializer(Node* declaration, Node* initializer);
 bool isImplicitlyExportedJSDocDeclaration(Node* node);
+bool hasContextSensitiveParameters(Node* node);
 bool isPotentiallyExecutableNode(Node* node);
 bool isCallLikeExpression(Node* node);
 bool isDeclaration(Node* node);
@@ -361,6 +367,19 @@ Node* getEnclosingBlockScopeContainer(Node* node);
 bool isAssertionExpression(const Node* node);
 bool isEffectiveExternalModule(const SourceFile* node, const core::CompilerOptions& compilerOptions);
 bool isPropertyAccessOrQualifiedName(const Node* node);
+enum class SemanticMeaning : int32_t {
+  None = 0,
+  Value = 1 << 0,
+  Type = 1 << 1,
+  Namespace = 1 << 2,
+  All = Value | Type | Namespace,
+};
+TSPP_BITMASK(SemanticMeaning)
+
+bool isLabelName(Node* node);
+bool isLabelOfLabeledStatement(Node* node);
+bool isJumpStatementTarget(Node* node);
+bool isBreakOrContinueStatement(const Node* node);
 bool isTypeOnlyImportDeclaration(Node* node);
 FunctionFlags getFunctionFlags(Node* node);
 bool isLocalsContainer(Node* node);
@@ -379,6 +398,7 @@ Node* getThisParameter(Node* signature);
 bool isJsxCallLike(const Node* node);
 bool isCallLikeOrFunctionLikeExpression(Node* node);
 Node* getInvokedExpression(Node* node);
+int indexOfNode(std::span<Node* const> nodes, Node* node);
 bool isCallOrNewExpression(const Node* node);
 bool hasModifier(Node* node, ModifierFlags flags);
 bool hasAbstractModifier(Node* node);
@@ -441,6 +461,9 @@ bool isPartOfTypeOnlyImportOrExportDeclaration(Node* node);
 bool isEmittableImport(Node* node);
 bool isResolutionModeOverrideHost(const Node* node);
 bool hasResolutionModeOverride(Node* node);
+bool isStringTextContainingNode(const Node* node);
+bool isTemplateLiteralKind(Kind kind);
+bool isTemplateLiteralToken(const Node* node);
 bool isExternalModuleAugmentation(Node* node);
 Node* getNonAugmentationDeclaration(const Symbol* symbol);
 SourceFile* getSourceFileOfModule(const Symbol* module);

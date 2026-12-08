@@ -708,6 +708,7 @@ compiler/circularAccessorAnnotations.ts checkorder=typesfirst
 compiler/circularBaseConstraint.ts
 compiler/circularBaseTypes.ts
 compiler/circularBaseTypesCheckOrder.ts checkorder=default
+compiler/circularBaseTypesCheckOrder.ts checkorder=editorfirst
 compiler/circularBaseTypesCheckOrder.ts checkorder=reverse
 compiler/circularBaseTypesCheckOrder.ts checkorder=typesfirst
 compiler/circularConstrainedMappedTypeNoCrash.ts
@@ -736,6 +737,7 @@ compiler/circularReferenceInReturnType.ts
 compiler/circularReferenceInReturnType2.ts
 compiler/circularResolvedSignature.ts
 compiler/circularReturnThroughThisNarrowingCheckOrder.ts checkorder=default
+compiler/circularReturnThroughThisNarrowingCheckOrder.ts checkorder=editorfirst
 compiler/circularReturnThroughThisNarrowingCheckOrder.ts checkorder=typesfirst
 compiler/circularReturnTypeSubtypeReductionOrder.ts
 compiler/circularReturnTypeThroughCallArgumentRelation.ts checkorder=default
@@ -1361,6 +1363,7 @@ compiler/contextualSignatureInstatiationContravariance.ts
 compiler/contextualSignatureInstatiationCovariance.ts
 compiler/contextualSignature_objectLiteralMethodMayReturnNever.ts
 compiler/contextualThisAssertionCheckOrder.ts checkorder=default
+compiler/contextualThisAssertionCheckOrder.ts checkorder=editorfirst
 compiler/contextualThisAssertionCheckOrder.ts checkorder=typesfirst
 compiler/contextualTupleTypeParameterReadonly.ts
 compiler/contextualTypeAny.ts
@@ -2811,6 +2814,7 @@ compiler/exportAssignmentMerging7.ts
 compiler/exportAssignmentMerging8.ts
 compiler/exportAssignmentMerging9.ts
 compiler/exportAssignmentNestedVisibilityQueryOrder.ts checkorder=default
+compiler/exportAssignmentNestedVisibilityQueryOrder.ts checkorder=editorfirst
 compiler/exportAssignmentOfDeclaredExternalModule.ts
 compiler/exportAssignmentOfGenericType1.ts
 compiler/exportAssignmentVariable.ts
@@ -3408,6 +3412,7 @@ compiler/getterControlFlowStrictNull.ts target=es2015
 compiler/getterErrorMessageNotDuplicated.ts
 compiler/getterMissingReturnError.ts
 compiler/getterReturnTypeQueryOrder.ts checkorder=default
+compiler/getterReturnTypeQueryOrder.ts checkorder=editorfirst
 compiler/getterSetterNonAccessor.ts
 compiler/getterSetterSubtypeAssignment.ts
 compiler/getterThatThrowsShouldNotNeedReturn.ts
@@ -4189,6 +4194,7 @@ compiler/jsDocPrivateConstructor.ts
 compiler/jsDocTypedefTagNamespace.ts
 compiler/jsDocTypedefWithThisTag.ts
 compiler/jsElementAccessAssignmentChainCheckOrder.ts checkorder=default
+compiler/jsElementAccessAssignmentChainCheckOrder.ts checkorder=editorfirst
 compiler/jsElementAccessAssignmentChainCheckOrder.ts checkorder=typesfirst
 compiler/jsElementAccessNoContextualTypeCrash.ts
 compiler/jsEmitIntersectionProperty.ts
@@ -4313,7 +4319,9 @@ compiler/jsdocImportTypeNodeNamespace.ts
 compiler/jsdocImportTypeResolution.ts
 compiler/jsdocInTypeScript.ts
 compiler/jsdocLinkImportElisionQueryOrder.ts checkorder=default
+compiler/jsdocLinkImportElisionQueryOrder.ts checkorder=editorfirst
 compiler/jsdocLinkToTypeCheckOrder.ts checkorder=default
+compiler/jsdocLinkToTypeCheckOrder.ts checkorder=editorfirst
 compiler/jsdocLinkToTypeCheckOrder.ts checkorder=typesfirst
 compiler/jsdocModifiersInClass.ts checkjs=false
 compiler/jsdocModifiersInClass.ts checkjs=true
@@ -4699,6 +4707,7 @@ compiler/methodChainError.ts
 compiler/methodContainingLocalFunction.ts target=es2015
 compiler/methodInAmbientClass1.ts
 compiler/methodOfObjectLiteralInGenericCallCheckOrder.ts checkorder=default
+compiler/methodOfObjectLiteralInGenericCallCheckOrder.ts checkorder=editorfirst
 compiler/methodOfObjectLiteralInGenericCallCheckOrder.ts checkorder=typesfirst
 compiler/methodSignatureDeclarationEmit1.ts
 compiler/methodSignatureHandledDeclarationKindForSymbol.ts
@@ -4742,6 +4751,7 @@ compiler/mixedStaticAndInstanceClassMembers.ts
 compiler/mixedTypeEnumComparison.ts
 compiler/mixinIntersectionIsValidbaseType.ts
 compiler/mixinMethodsReferringToAppliedClassCheckOrder.ts checkorder=default
+compiler/mixinMethodsReferringToAppliedClassCheckOrder.ts checkorder=editorfirst
 compiler/mixinMethodsReferringToAppliedClassCheckOrder.ts checkorder=typesfirst
 compiler/mixinOverMappedTypeNoCrash.ts
 compiler/mixinPrivateAndProtected.ts
@@ -5648,6 +5658,7 @@ compiler/performanceComparisonOfStructurallyIdenticalInterfacesWithGenericSignat
 compiler/pickOfLargeObjectUnionWorks.ts
 compiler/pinnedComments1.ts
 compiler/pipeCallbackInferenceCheckOrder.ts checkorder=default
+compiler/pipeCallbackInferenceCheckOrder.ts checkorder=editorfirst
 compiler/pipeCallbackInferenceCheckOrder.ts checkorder=typesfirst
 compiler/potentiallyUnassignedVariableInCatch.ts
 compiler/potentiallyUncalledDecorators.ts
@@ -6016,6 +6027,7 @@ compiler/relationComplexityError.ts checkorder=typesfirst
 compiler/relationComplexitySharedCheckOrder.ts checkorder=default
 compiler/relationComplexitySharedCheckOrder.ts checkorder=typesfirst
 compiler/relationCycleNonMonotoneCheckOrder.ts checkorder=default
+compiler/relationCycleNonMonotoneCheckOrder.ts checkorder=editorfirst
 compiler/relationCycleNonMonotoneCheckOrder.ts checkorder=typesfirst
 compiler/relationDeeplyNestedCheckOrder.ts
 compiler/relationDepthSharedCheckOrder.ts checkorder=default
@@ -6226,11 +6238,15 @@ compiler/signatureCombiningRestParameters3.ts
 compiler/signatureCombiningRestParameters4.ts
 compiler/signatureCombiningRestParameters5.ts
 compiler/signatureHelpForCallInLoopCheckOrder.ts checkorder=default
+compiler/signatureHelpForCallInLoopCheckOrder.ts checkorder=editorfirst
 compiler/signatureHelpForCallInLoopCheckOrder.ts checkorder=typesfirst
 compiler/signatureHelpInNestedCallbackCheckOrder.ts checkorder=default
+compiler/signatureHelpInNestedCallbackCheckOrder.ts checkorder=editorfirst
 compiler/signatureHelpInNestedCallbackCheckOrder.ts checkorder=typesfirst
 compiler/signatureHelpInferenceQueryOrder.ts checkorder=default
+compiler/signatureHelpInferenceQueryOrder.ts checkorder=editorfirst
 compiler/signatureHelpReverseMappedArgumentCheckOrder.ts checkorder=default
+compiler/signatureHelpReverseMappedArgumentCheckOrder.ts checkorder=editorfirst
 compiler/signatureHelpReverseMappedArgumentCheckOrder.ts checkorder=typesfirst
 compiler/signatureInstantiationWithRecursiveConstraints.ts
 compiler/signatureLengthMismatchCall.ts
@@ -7236,6 +7252,7 @@ compiler/unusedTypeParameterInMethod3.ts
 compiler/unusedTypeParameterInMethod4.ts
 compiler/unusedTypeParameterInMethod5.ts
 compiler/unusedTypeParameterQueryOrder.ts checkorder=default
+compiler/unusedTypeParameterQueryOrder.ts checkorder=editorfirst
 compiler/unusedTypeParameters1.ts
 compiler/unusedTypeParameters10.ts
 compiler/unusedTypeParameters2.ts
@@ -7320,6 +7337,7 @@ compiler/varianceCycleEnteredAfterCanonicalEntry.ts checkorder=default
 compiler/varianceCycleEnteredAfterCanonicalEntry.ts checkorder=typesfirst
 compiler/varianceCycleEntryOrder.ts
 compiler/varianceCycleMeasuredFromAliasCheckOrder.ts checkorder=default
+compiler/varianceCycleMeasuredFromAliasCheckOrder.ts checkorder=editorfirst
 compiler/varianceCycleMeasuredFromAliasCheckOrder.ts checkorder=typesfirst
 compiler/varianceCycleRedoKeepsDiscardLog.ts
 compiler/varianceCycleStructuralFallback.ts

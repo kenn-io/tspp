@@ -926,6 +926,10 @@ bool tagNamesAreEquivalent(Node* lhs, Node* rhs) {
   }
 }
 
+bool isTagName(Node* node) {
+  return node->parent != nullptr && isJSDocTag(node->parent) && node->parent->tagName() == node;
+}
+
 bool isJsxOpeningLikeElement(const Node* node) { return isJsxOpeningElement(node) || isJsxSelfClosingElement(node); }
 
 bool isImportMeta(Node* node) {
@@ -1253,6 +1257,11 @@ bool isClassLike(const Node* node) {
   return node->kind == Kind::ClassDeclaration || node->kind == Kind::ClassExpression;
 }
 
+bool isClassOrInterfaceLike(const Node* node) {
+  return node->kind == Kind::ClassDeclaration || node->kind == Kind::ClassExpression ||
+         node->kind == Kind::InterfaceDeclaration;
+}
+
 bool isClassElement(const Node* node) {
   switch (node->kind) {
     case Kind::Constructor:
@@ -1404,6 +1413,70 @@ bool isStatic(Node* node) {
   return (isClassElement(node) && hasStaticModifier(node)) || isClassStaticBlockDeclaration(node);
 }
 
+bool canHaveSymbol(const Node* node) {
+  switch (node->kind) {
+    case Kind::ArrowFunction:
+    case Kind::BinaryExpression:
+    case Kind::BindingElement:
+    case Kind::CallExpression:
+    case Kind::CallSignature:
+    case Kind::ClassDeclaration:
+    case Kind::ClassExpression:
+    case Kind::ClassStaticBlockDeclaration:
+    case Kind::Constructor:
+    case Kind::ConstructorType:
+    case Kind::ConstructSignature:
+    case Kind::ElementAccessExpression:
+    case Kind::EnumDeclaration:
+    case Kind::EnumMember:
+    case Kind::ExportAssignment:
+    case Kind::ExportDeclaration:
+    case Kind::ExportSpecifier:
+    case Kind::FunctionDeclaration:
+    case Kind::FunctionExpression:
+    case Kind::FunctionType:
+    case Kind::GetAccessor:
+    case Kind::ImportClause:
+    case Kind::ImportEqualsDeclaration:
+    case Kind::ImportSpecifier:
+    case Kind::IndexSignature:
+    case Kind::InterfaceDeclaration:
+    case Kind::JSTypeAliasDeclaration:
+    case Kind::JsxAttribute:
+    case Kind::JsxAttributes:
+    case Kind::JsxSpreadAttribute:
+    case Kind::MappedType:
+    case Kind::MethodDeclaration:
+    case Kind::MethodSignature:
+    case Kind::ModuleDeclaration:
+    case Kind::NamedTupleMember:
+    case Kind::NamespaceExport:
+    case Kind::NamespaceExportDeclaration:
+    case Kind::NamespaceImport:
+    case Kind::NewExpression:
+    case Kind::NoSubstitutionTemplateLiteral:
+    case Kind::NumericLiteral:
+    case Kind::ObjectLiteralExpression:
+    case Kind::Parameter:
+    case Kind::PropertyAccessExpression:
+    case Kind::PropertyAssignment:
+    case Kind::PropertyDeclaration:
+    case Kind::PropertySignature:
+    case Kind::SetAccessor:
+    case Kind::ShorthandPropertyAssignment:
+    case Kind::SourceFile:
+    case Kind::SpreadAssignment:
+    case Kind::StringLiteral:
+    case Kind::TypeAliasDeclaration:
+    case Kind::TypeLiteral:
+    case Kind::TypeParameter:
+    case Kind::VariableDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool isFunctionOrModuleBlock(const Node* node) {
   return isSourceFile(node) || isModuleBlock(node) || (isBlock(node) && isFunctionLike(node->parent));
 }
@@ -1450,6 +1523,12 @@ NodeFlags getCombinedNodeFlags(Node* node) {
   }
   return flags;
 }
+
+bool isVarAwaitUsing(Node* node) {
+  return (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) == NodeFlags::AwaitUsing;
+}
+
+bool isVarUsing(Node* node) { return (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) == NodeFlags::Using; }
 
 Node* getNameOfDeclaration(Node* declaration) {
   if (declaration == nullptr) {
@@ -2087,6 +2166,28 @@ bool isImplicitlyExportedJSDocDeclaration(Node* node) {
   // A reparsed ModuleDeclaration synthesized from a JSDoc @typedef/@callback dotted name should also be treated as
   // implicitly exported in modules.
   return isModuleDeclaration(node) && core::hasFlag(node->flags, NodeFlags::Reparsed);
+}
+
+bool hasContextSensitiveParameters(Node* node) {
+  // Functions with type parameters are not context sensitive.
+  if (node->typeParameterList() == nullptr) {
+    // Functions with any parameters that lack type annotations are context sensitive.
+    for (Node* p : node->parameters()) {
+      if (p->type() == nullptr) {
+        return true;
+      }
+    }
+    if (!isArrowFunction(node)) {
+      // If the first parameter is not an explicit this parameter, then the function has an implicit this
+      // parameter which is subject to contextual typing.
+      std::span<Node* const> parameters = node->parameters();
+      Node* parameter = parameters.empty() ? nullptr : parameters[0];
+      if (parameter == nullptr || !isThisParameter(parameter)) {
+        return core::hasFlag(node->flags, NodeFlags::ContainsThis);
+      }
+    }
+  }
+  return false;
 }
 
 bool isPotentiallyExecutableNode(Node* node) {
@@ -2919,6 +3020,32 @@ bool isPropertyAccessOrQualifiedName(const Node* node) {
   return node->kind == Kind::PropertyAccessExpression || node->kind == Kind::QualifiedName;
 }
 
+bool isLabelName(Node* node) { return isLabelOfLabeledStatement(node) || isJumpStatementTarget(node); }
+
+bool isLabelOfLabeledStatement(Node* node) {
+  if (!isIdentifier(node)) {
+    return false;
+  }
+  if (!isLabeledStatement(node->parent)) {
+    return false;
+  }
+  return node == node->parent->label();
+}
+
+bool isJumpStatementTarget(Node* node) {
+  if (!isIdentifier(node)) {
+    return false;
+  }
+  if (!isBreakOrContinueStatement(node->parent)) {
+    return false;
+  }
+  return node == node->parent->label();
+}
+
+bool isBreakOrContinueStatement(const Node* node) {
+  return node->kind == Kind::BreakStatement || node->kind == Kind::ContinueStatement;
+}
+
 bool isTypeOnlyImportDeclaration(Node* node) {
   switch (node->kind) {
     case Kind::ImportSpecifier:
@@ -3143,6 +3270,15 @@ Node* getInvokedExpression(Node* node) {
     default:
       return node->expression();
   }
+}
+
+int indexOfNode(std::span<Node* const> nodes, Node* node) {
+  auto it = std::lower_bound(nodes.begin(), nodes.end(), node,
+                             [](Node* a, Node* b) { return compareNodePositions(a, b) < 0; });
+  if (it != nodes.end() && compareNodePositions(*it, node) == 0) {
+    return static_cast<int>(it - nodes.begin());
+  }
+  return -1;
 }
 
 bool isCallOrNewExpression(const Node* node) {
@@ -3768,6 +3904,14 @@ bool hasResolutionModeOverride(Node* node) {
   }
   return attributes != nullptr && getResolutionModeOverride(attributes).has_value();
 }
+
+bool isStringTextContainingNode(const Node* node) {
+  return node->kind == Kind::StringLiteral || isTemplateLiteralKind(node->kind);
+}
+
+bool isTemplateLiteralKind(Kind kind) { return FirstTemplateToken <= kind && kind <= LastTemplateToken; }
+
+bool isTemplateLiteralToken(const Node* node) { return isTemplateLiteralKind(node->kind); }
 
 bool isExternalModuleAugmentation(Node* node) { return isAmbientModule(node) && isModuleAugmentationExternal(node); }
 

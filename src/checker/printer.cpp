@@ -46,65 +46,81 @@ std::string getModuleSpecifierTextNoEnclosing(ast::Symbol* sym) {
 
 }  // namespace
 
-std::vector<ast::Symbol*> Checker::getExpandedParameters(Signature* sig) {
-  std::vector<ast::Symbol*> result(sig->parameters.begin(), sig->parameters.end());
-  if (!signatureHasRestParameter(sig)) {
-    return result;
-  }
-  size_t restIndex = sig->parameters.size() - 1;
-  ast::Symbol* restSymbol = sig->parameters[restIndex];
-  Type* restType = getTypeOfSymbol(restSymbol);
-  if (!isTupleType(restType)) {
-    return result;
-  }
-  std::span<TupleElementInfo const> elementInfos = restType->target()->asTupleType()->elementInfos;
-  std::vector<std::string> names;
-  names.reserve(elementInfos.size());
-  for (size_t i = 0; i < elementInfos.size(); ++i) {
-    names.push_back(getTupleElementLabel(elementInfos[i], restSymbol, static_cast<int32_t>(i)));
-  }
-  if (!names.empty()) {
-    std::vector<size_t> duplicates;
-    ankerl::unordered_dense::set<std::string> uniqueNames;
-    for (size_t i = 0; i < names.size(); ++i) {
-      if (!uniqueNames.insert(names[i]).second) {
-        duplicates.push_back(i);
+std::vector<std::vector<ast::Symbol*>> Checker::getExpandedParameters(Signature* sig, bool skipUnionExpanding) {
+  if (signatureHasRestParameter(sig)) {
+    size_t restIndex = sig->parameters.size() - 1;
+    ast::Symbol* restSymbol = sig->parameters[restIndex];
+    Type* restType = getTypeOfSymbol(restSymbol);
+    auto getUniqAssociatedNamesFromTupleType = [&](Type* t, ast::Symbol* rest) {
+      std::span<TupleElementInfo const> elementInfos = t->target()->asTupleType()->elementInfos;
+      std::vector<std::string> names;
+      names.reserve(elementInfos.size());
+      for (size_t i = 0; i < elementInfos.size(); ++i) {
+        names.push_back(getTupleElementLabel(elementInfos[i], rest, static_cast<int32_t>(i)));
       }
-    }
-    ankerl::unordered_dense::map<std::string, int> counters;
-    for (size_t i : duplicates) {
-      auto it = counters.find(names[i]);
-      int counter = it == counters.end() ? 1 : it->second;
-      std::string name;
-      for (;;) {
-        name = names[i] + "_" + std::to_string(counter);
-        if (uniqueNames.contains(name)) {
-          counter++;
-          continue;
+      if (!names.empty()) {
+        std::vector<size_t> duplicates;
+        ankerl::unordered_dense::set<std::string> uniqueNames;
+        for (size_t i = 0; i < names.size(); ++i) {
+          if (!uniqueNames.insert(names[i]).second) {
+            duplicates.push_back(i);
+          }
         }
-        uniqueNames.insert(name);
-        break;
+        ankerl::unordered_dense::map<std::string, int> counters;
+        for (size_t i : duplicates) {
+          auto it = counters.find(names[i]);
+          int counter = it == counters.end() ? 1 : it->second;
+          std::string name;
+          for (;;) {
+            name = names[i] + "_" + std::to_string(counter);
+            if (uniqueNames.contains(name)) {
+              counter++;
+              continue;
+            }
+            uniqueNames.insert(name);
+            break;
+          }
+          names[i] = name;
+          counters[names[i]] = counter + 1;
+        }
       }
-      names[i] = name;
-      counters[names[i]] = counter + 1;
+      return names;
+    };
+    auto expandSignatureParametersWithTupleMembers = [&](Type* t, size_t index, ast::Symbol* rest) {
+      std::span<Type* const> elementTypes = getTypeArguments(t);
+      std::vector<std::string> associatedNames = getUniqAssociatedNamesFromTupleType(t, rest);
+      std::vector<ast::Symbol*> result(sig->parameters.begin(), sig->parameters.begin() + index);
+      for (size_t i = 0; i < elementTypes.size(); ++i) {
+        // Lookup the label from the individual tuple passed in before falling back to the signature `rest` parameter
+        // name
+        ElementFlags flags = t->target()->asTupleType()->elementInfos[i].flags;
+        ast::CheckFlags checkFlags = ast::CheckFlags::None;
+        if (core::hasFlag(flags, ElementFlags::Variable)) {
+          checkFlags = ast::CheckFlags::RestParameter;
+        } else if (core::hasFlag(flags, ElementFlags::Optional)) {
+          checkFlags = ast::CheckFlags::OptionalParameter;
+        }
+        ast::Symbol* symbol = newSymbolEx(ast::SymbolFlags::FunctionScopedVariable, associatedNames[i], checkFlags);
+        valueSymbolLinks_.get(symbol)->resolvedType =
+            core::hasFlag(flags, ElementFlags::Rest) ? createArrayType(elementTypes[i]) : elementTypes[i];
+        result.push_back(symbol);
+      }
+      return result;
+    };
+
+    if (isTupleType(restType)) {
+      return {expandSignatureParametersWithTupleMembers(restType, restIndex, restSymbol)};
+    }
+    if (!skipUnionExpanding && core::hasFlag(restType->flags, TypeFlags::Union) &&
+        std::ranges::all_of(restType->types(), [](Type* t) { return isTupleType(t); })) {
+      std::vector<std::vector<ast::Symbol*>> lists;
+      for (Type* t : restType->types()) {
+        lists.push_back(expandSignatureParametersWithTupleMembers(t, restIndex, restSymbol));
+      }
+      return lists;
     }
   }
-  std::span<Type* const> elementTypes = getTypeArguments(restType);
-  result.resize(restIndex);
-  for (size_t i = 0; i < elementTypes.size(); ++i) {
-    ElementFlags flags = elementInfos[i].flags;
-    ast::CheckFlags checkFlags = ast::CheckFlags::None;
-    if (core::hasFlag(flags, ElementFlags::Variable)) {
-      checkFlags = ast::CheckFlags::RestParameter;
-    } else if (core::hasFlag(flags, ElementFlags::Optional)) {
-      checkFlags = ast::CheckFlags::OptionalParameter;
-    }
-    ast::Symbol* symbol = newSymbolEx(ast::SymbolFlags::FunctionScopedVariable, names[i], checkFlags);
-    valueSymbolLinks_.get(symbol)->resolvedType =
-        core::hasFlag(flags, ElementFlags::Rest) ? createArrayType(elementTypes[i]) : elementTypes[i];
-    result.push_back(symbol);
-  }
-  return result;
+  return {std::vector<ast::Symbol*>(sig->parameters.begin(), sig->parameters.end())};
 }
 
 std::string Checker::typeToString(Type* t, ast::Node* enclosingDeclaration) {
@@ -442,6 +458,32 @@ std::vector<Type*> Checker::formatUnionTypes(std::span<Type* const> types, bool 
     result.push_back(undefinedType_);
   }
   return result;
+}
+
+namespace {
+
+// Go's hoverOnlyNodeBuilderFlags: flags that affect only printed hover text. These entry points return syntax trees,
+// so they clear the flags.
+constexpr nodebuilder::Flags hoverOnlyNodeBuilderFlags =
+    nodebuilder::Flags::WriteTypeArgumentsOfSignature | nodebuilder::Flags::UseInstantiationExpressions;
+
+}  // namespace
+
+// Go's TypeToTypeNode builds with a node builder of its own in a new emit context; the caller passes that context
+// here, so the nodes live while the caller prints them.
+ast::Node* Checker::typeToTypeNode(Type* t, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
+                                   printer::EmitContext& emitContext) {
+  flags &= ~hoverOnlyNodeBuilderFlags;
+  NodeBuilder nodeBuilder(this, &emitContext);
+  return nodeBuilder.typeToTypeNode(t, enclosingDeclaration, flags, nodebuilder::InternalFlags::None, nullptr);
+}
+
+// Go's TypePredicateToTypePredicateNode; the caller owns the emit context, as for typeToTypeNode.
+ast::Node* Checker::typePredicateToTypePredicateNode(TypePredicate* t, ast::Node* enclosingDeclaration,
+                                                     nodebuilder::Flags flags, printer::EmitContext& emitContext) {
+  NodeBuilder nodeBuilder(this, &emitContext);
+  return nodeBuilder.typePredicateToTypePredicateNode(t, enclosingDeclaration, flags, nodebuilder::InternalFlags::None,
+                                                      nullptr);
 }
 
 }  // namespace tspp::checker

@@ -1273,6 +1273,23 @@ Node* SourceFile::getOrCreateToken(Kind kind, int32_t pos, int32_t end, Node* pa
   return token;
 }
 
+std::string_view getDeclarationName(Node* declaration) {
+  Node* name = getNonAssignedNameOfDeclaration(declaration);
+  if (name != nullptr) {
+    if (isComputedPropertyName(name)) {
+      if (isStringOrNumericLiteralLike(name->expression())) {
+        return name->expression()->text();
+      }
+      if (isPropertyAccessExpression(name->expression())) {
+        return name->expression()->name()->text();
+      }
+    } else if (isPropertyName(name)) {
+      return name->text();
+    }
+  }
+  return "";
+}
+
 Node* NodeFactory::newNode(Kind kind, Node* node) {
   nodeCount_++;
   node->loc = core::undefinedTextRange();
