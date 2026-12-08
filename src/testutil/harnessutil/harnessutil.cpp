@@ -795,16 +795,16 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   // checks, so an error that depends on the order types resolve in can land elsewhere.
   bool suggestionsUnported = false;
   auto collectDiagnostics = [&](compiler::Program& program, bool suggestionsBeforeDeclarations) {
-    std::vector<ast::DiagnosticPtr> errors = program.getConfigFileParsingDiagnostics();
-    std::ranges::move(program.getProgramDiagnostics(), std::back_inserter(errors));
-    std::ranges::move(program.getSyntacticDiagnostics(nullptr), std::back_inserter(errors));
+    std::vector<ast::DiagnosticPtr> collected = program.getConfigFileParsingDiagnostics();
+    std::ranges::move(program.getProgramDiagnostics(), std::back_inserter(collected));
+    std::ranges::move(program.getSyntacticDiagnostics(nullptr), std::back_inserter(collected));
     std::ranges::move(getCheckerDiagnostics(*result, program, config, result->harnessOptions.checkOrder),
-                      std::back_inserter(errors));
+                      std::back_inserter(collected));
     auto suggestions = [&] {
       if (!result->harnessOptions.captureSuggestions) {
         return;
       }
-      std::ranges::move(program.getSuggestionDiagnostics(nullptr), std::back_inserter(errors));
+      std::ranges::move(program.getSuggestionDiagnostics(nullptr), std::back_inserter(collected));
       // tsgo suggests against uses of @deprecated declarations; tspp does not report those suggestions yet.
       suggestionsUnported =
           suggestionsUnported || std::ranges::any_of(program.getSourceFiles(), [&](ast::SourceFile* f) {
@@ -816,7 +816,7 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
       suggestions();
     }
     if (core::getEmitDeclarations(program.options())) {
-      std::ranges::move(program.getDeclarationDiagnostics(nullptr), std::back_inserter(errors));
+      std::ranges::move(program.getDeclarationDiagnostics(nullptr), std::back_inserter(collected));
     }
     if (!suggestionsBeforeDeclarations) {
       suggestions();
@@ -824,7 +824,7 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
     for (std::string_view fn : program.checkerUnportedFunctions()) {
       result->unported.emplace_back(fn);
     }
-    return compiler::sortAndDeduplicateDiagnostics(std::move(errors));
+    return compiler::sortAndDeduplicateDiagnostics(std::move(collected));
   };
   result->preProgram =
       compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*result->host});
