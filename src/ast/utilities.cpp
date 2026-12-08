@@ -28,6 +28,17 @@ bool nodeIsPresent(const Node* node) { return !nodeIsMissing(node); }
 
 bool nodeIsSynthesized(const Node* node) { return node->loc.pos() < 0 || node->loc.end() < 0; }
 
+Node* findLastVisibleNode(std::span<Node* const> nodes) {
+  size_t fromEnd = 1;
+  while (fromEnd <= nodes.size() && core::hasFlag(nodes[nodes.size() - fromEnd]->flags, NodeFlags::Reparsed)) {
+    fromEnd++;
+  }
+  if (fromEnd <= nodes.size()) {
+    return nodes[nodes.size() - fromEnd];
+  }
+  return nullptr;
+}
+
 bool isModifier(const Node* node) { return isModifierKind(node->kind); }
 
 bool isAssignmentExpression(Node* node, bool excludeCompoundAssignment) {
@@ -229,6 +240,8 @@ bool isTypeNodeKind(Kind kind) {
 }
 
 bool isTypeNode(const Node* node) { return isTypeNodeKind(node->kind); }
+
+bool isJSDocKind(Kind kind) { return FirstJSDocNode <= kind && kind <= LastJSDocNode; }
 
 bool isJSDocTypeAssertion(Node* node) {
   if (node == nullptr || !isParenthesizedExpression(node) || !isInJSFile(node)) {
@@ -662,6 +675,12 @@ bool tryGetTextOfPropertyName(Node* name, std::string& text) {
   return false;
 }
 
+bool isNonWhitespaceToken(Node* node) { return isTokenKind(node->kind) && !isWhitespaceOnlyJsxText(node); }
+
+bool isWhitespaceOnlyJsxText(Node* node) {
+  return node->kind == Kind::JsxText && node->asJsxText()->containsOnlyTriviaWhiteSpaces;
+}
+
 Node* getNodeAtPosition(SourceFile* file, int32_t position, bool includeJSDoc) {
   Node* current = file;
   for (;;) {
@@ -862,6 +881,15 @@ bool isClassMemberModifier(Kind token) {
 
 bool isParameterPropertyModifier(Kind kind) {
   return core::hasFlag(modifierToFlag(kind), ModifierFlags::ParameterPropertyModifier);
+}
+
+bool forEachChildAndJSDoc(Node* node, SourceFile* sourceFile, Visitor v) {
+  for (Node* jsdoc : node->jsDoc(sourceFile)) {
+    if (v(jsdoc)) {
+      return true;
+    }
+  }
+  return node->forEachChild(v);
 }
 
 bool shouldTransformImportCall(const tspath::RootedFilePath& /*fileName*/, const core::CompilerOptions& options,
@@ -1272,6 +1300,19 @@ bool isAutoAccessorPropertyDeclaration(Node* node) { return isPropertyDeclaratio
 bool isParameterPropertyDeclaration(Node* node, Node* parent) {
   return isParameterDeclaration(node) && hasSyntacticModifier(node, ModifierFlags::ParameterPropertyModifier) &&
          parent->kind == Kind::Constructor;
+}
+
+bool isJsxChild(const Node* node) {
+  switch (node->kind) {
+    case Kind::JsxElement:
+    case Kind::JsxExpression:
+    case Kind::JsxSelfClosingElement:
+    case Kind::JsxText:
+    case Kind::JsxFragment:
+      return true;
+    default:
+      return false;
+  }
 }
 
 bool isJsxAttributeLike(const Node* node) { return isJsxAttribute(node) || isJsxSpreadAttribute(node); }
@@ -2630,6 +2671,8 @@ bool isJSDocLinkLike(const Node* node) {
   return node->kind == Kind::JSDocLink || node->kind == Kind::JSDocLinkCode || node->kind == Kind::JSDocLinkPlain;
 }
 
+bool isJSDocTag(const Node* node) { return node->kind >= FirstJSDocTagNode && node->kind <= LastJSDocTagNode; }
+
 bool isConstAssertion(Node* node) {
   switch (node->kind) {
     case Kind::AsExpression:
@@ -3082,6 +3125,10 @@ bool isJsxCallLike(const Node* node) {
   }
 }
 
+bool isCallLikeOrFunctionLikeExpression(Node* node) {
+  return isCallLikeExpression(node) || isFunctionExpressionOrArrowFunction(node);
+}
+
 Node* getInvokedExpression(Node* node) {
   switch (node->kind) {
     case Kind::TaggedTemplateExpression:
@@ -3229,6 +3276,38 @@ std::vector<Node*> getSemanticJsxChildren(std::span<Node* const> children) {
     }
   }
   return result;
+}
+
+// Returns true if the node kind has a comment property.
+bool hasComment(Kind kind) {
+  switch (kind) {
+    case Kind::JSDoc:
+    case Kind::JSDocUnknownTag:
+    case Kind::JSDocAugmentsTag:
+    case Kind::JSDocImplementsTag:
+    case Kind::JSDocDeprecatedTag:
+    case Kind::JSDocPublicTag:
+    case Kind::JSDocPrivateTag:
+    case Kind::JSDocProtectedTag:
+    case Kind::JSDocReadonlyTag:
+    case Kind::JSDocOverrideTag:
+    case Kind::JSDocCallbackTag:
+    case Kind::JSDocOverloadTag:
+    case Kind::JSDocParameterTag:
+    case Kind::JSDocPropertyTag:
+    case Kind::JSDocReturnTag:
+    case Kind::JSDocThisTag:
+    case Kind::JSDocTypeTag:
+    case Kind::JSDocTemplateTag:
+    case Kind::JSDocTypedefTag:
+    case Kind::JSDocSeeTag:
+    case Kind::JSDocThrowsTag:
+    case Kind::JSDocSatisfiesTag:
+    case Kind::JSDocImportTag:
+      return true;
+    default:
+      return false;
+  }
 }
 
 Node* skipTypeParentheses(Node* node) {
@@ -3774,6 +3853,31 @@ Node* getClassExtendsHeritageElement(Node* node) {
     return heritageElements[0];
   }
   return nullptr;
+}
+
+bool isJSDocSingleCommentNodeList(NodeList* nodeList) {
+  if (nodeList == nullptr || nodeList->nodes.empty()) {
+    return false;
+  }
+  Node* parent = nodeList->nodes[0]->parent;
+  if (parent == nullptr) {
+    return false;
+  }
+  return isJSDocSingleCommentNode(parent) && nodeList == parent->commentList();
+}
+
+// See `isJSDocSingleCommentNode`.
+bool isJSDocSingleCommentNodeComment(Node* node) {
+  if (node == nullptr || node->parent == nullptr) {
+    return false;
+  }
+  return isJSDocSingleCommentNode(node->parent) && node == node->parent->commentList()->nodes[0];
+}
+
+// In Strada, if a JSDoc node has a single comment, that comment is represented as a string property as a
+// simplification, and therefore that comment is not visited by `forEachChild`.
+bool isJSDocSingleCommentNode(Node* node) {
+  return hasComment(node->kind) && node->commentList() != nullptr && node->commentList()->nodes.size() == 1;
 }
 
 bool isPrototypeAccess(Node* node) {

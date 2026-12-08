@@ -55,6 +55,104 @@ bool NodeBuilderImpl::checkTruncationLength() {
   return ctx->truncating;
 }
 
+// Reports whether t has a named representation that could be inlined as its structural form during hover expansion.
+// Filters out lib types. When isAlias is true, checks whether t's alias symbol is from user code (not lib).
+bool NodeBuilderImpl::isExpandableType(Type* t, bool isAlias) {
+  if (isAlias) {
+    return !ch->isLibSymbolForHoverVerbosity(t->alias->symbol);
+  }
+  if (ch->isLibTypeForHoverVerbosity(t)) {
+    return false;
+  }
+  ObjectFlags objectFlags = t->objectFlags;
+  if (core::hasFlag(t->flags, TypeFlags::EnumLike) || core::hasFlag(objectFlags, ObjectFlags::Reference) ||
+      core::hasFlag(objectFlags, ObjectFlags::ClassOrInterface)) {
+    return true;
+  }
+  if (core::hasFlag(objectFlags, ObjectFlags::Anonymous) && t->symbol != nullptr &&
+      core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Class | ast::SymbolFlags::Enum |
+                                            ast::SymbolFlags::ValueModule | ast::SymbolFlags::Function |
+                                            ast::SymbolFlags::Method)) {
+    return true;
+  }
+  return false;
+}
+
+// Reports whether t is already being processed in the current expansion, excluding the last element (which is the
+// type currently being serialized by typeToTypeNode).
+bool NodeBuilderImpl::isTypeOnStack(Type* t) {
+  for (size_t i = 0; i + 1 < ctx->typeStack.size(); i++) {
+    if (ctx->typeStack[i] == t) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Decides whether to expand this type at the current depth. Returns true when depth < maxExpansionDepth (expand
+// now). At the boundary (depth == maxExpansionDepth), sets canIncreaseExpansionDepth to signal that a higher
+// verbosity level would reveal more detail. Returns false when expansion is disabled (maxExpansionDepth < 0), the
+// type is not expandable, or the type is cyclic.
+bool NodeBuilderImpl::shouldExpandType(Type* t, bool isAlias) {
+  if (ctx->maxExpansionDepth < 0) {
+    return false;
+  }
+  if (!isExpandableType(t, isAlias)) {
+    return false;
+  }
+  if (isTypeOnStack(t)) {
+    return false;
+  }
+  if (ctx->depth < ctx->maxExpansionDepth) {
+    return true;
+  }
+  ctx->canIncreaseExpansionDepth = true;
+  return false;
+}
+
+// Reports whether the current depth is below maxExpansionDepth, meaning type-node reuse should be skipped so
+// typeToTypeNode can expand named types.
+bool NodeBuilderImpl::isActivelyExpanding() {
+  return ctx->maxExpansionDepth > 0 && ctx->depth < ctx->maxExpansionDepth;
+}
+
+// Probes whether a type (or its type arguments) could be expanded, for use after type-node reuse where
+// shouldExpandType was never called. Delegates to shouldExpandType for the actual check, then recurses into type
+// arguments of reference types (e.g., Apple inside Promise<Apple>).
+void NodeBuilderImpl::checkTypeExpandability(Type* t) {
+  if (ctx->maxExpansionDepth < 0 || t == nullptr || ctx->canIncreaseExpansionDepth) {
+    return;
+  }
+  // Push t onto the type stack so shouldExpandType's cycle detection works correctly.
+  ctx->typeStack.push_back(t);
+  struct Pop {
+    NodeBuilderContext* c;
+    ~Pop() { c->typeStack.pop_back(); }
+  } pop{ctx};
+  // If t is an ancestor in the current expansion, return early to avoid unbounded recursion.
+  if (isTypeOnStack(t)) {
+    return;
+  }
+  if (t->alias != nullptr) {
+    shouldExpandType(t, true);
+  }
+  if (!ctx->canIncreaseExpansionDepth) {
+    shouldExpandType(t, false);
+  }
+  if (ctx->canIncreaseExpansionDepth) {
+    return;
+  }
+  // Recurse into type arguments (e.g., check Apple in Promise<Apple>).
+  if (core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
+    for (Type* arg : ch->getTypeArguments(t)) {
+      checkTypeExpandability(arg);
+      if (ctx->canIncreaseExpansionDepth) {
+        return;
+      }
+    }
+  }
+}
+
 namespace {
 
 ast::Node* getLastIdentifier(ast::Node* name) {

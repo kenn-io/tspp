@@ -1,11 +1,19 @@
 #include "astdump.hpp"
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <optional>
 #include <sstream>
+#include <string>
 #include <vector>
 
+#include "astnav/tokens.hpp"
 #include "binder/binder.hpp"
 #include "core/stack.hpp"
 #include "parser/parser.hpp"
@@ -345,7 +353,93 @@ void AstDumper::binderResults(ast::SourceFile* f) {
   }
 }
 
-int dumpAst(std::string_view manifest, bool bind, bool lazyJSDoc) {
+namespace {
+
+using AstnavLookup = ast::Node* (*)(ast::SourceFile*, int32_t);
+constexpr AstnavLookup astnavLookupFns[] = {astnav::getTouchingPropertyName, astnav::getTouchingToken,
+                                            astnav::getTokenAtPosition, astnav::findPrecedingToken};
+
+// Runs produce in a forked child and returns what it printed, or nothing if the child did not exit normally. Go's
+// lookups panic on some inputs, which tspp turns into an abort; the child keeps an abort from ending the dump.
+std::optional<std::string> runIsolated(const std::function<std::string()>& produce) {
+  int fds[2];
+  if (pipe(fds) != 0) {
+    std::perror("tspp-dump: pipe");
+    std::exit(1);
+  }
+  std::fflush(stdout);
+  pid_t pid = fork();
+  if (pid < 0) {
+    std::perror("tspp-dump: fork");
+    std::exit(1);
+  }
+  if (pid == 0) {
+    close(fds[0]);
+    // The abort's message is expected; keep it off the comparison's stderr.
+    if (FILE* devNull = std::freopen("/dev/null", "w", stderr); devNull == nullptr) {
+      _exit(2);
+    }
+    std::string out = produce();
+    for (size_t written = 0; written < out.size();) {
+      ssize_t n = write(fds[1], out.data() + written, out.size() - written);
+      if (n <= 0) {
+        _exit(2);
+      }
+      written += static_cast<size_t>(n);
+    }
+    _exit(0);
+  }
+  close(fds[1]);
+  std::string out;
+  char buf[65536];
+  for (ssize_t n; (n = read(fds[0], buf, sizeof buf)) > 0;) {
+    out.append(buf, static_cast<size_t>(n));
+  }
+  close(fds[0]);
+  int status = 0;
+  waitpid(pid, &status, 0);
+  if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+    return out;
+  }
+  return std::nullopt;
+}
+
+// Prints, for every byte position of file and its end, the token that each astnav lookup finds there, as
+// tools/oracle/parse/astnav.go does: "panic" where a lookup aborts, as Go's panics.
+void astnavLookups(ast::SourceFile* file) {
+  int32_t end = static_cast<int32_t>(file->text.size());
+  auto allLookups = [&] {
+    std::string out;
+    for (int32_t pos = 0; pos <= end; pos++) {
+      out += std::to_string(pos);
+      for (size_t i = 0; i < std::size(astnavLookupFns); i++) {
+        out += i == 0 ? " " : " | ";
+        out += describe(astnavLookupFns[i](file, pos));
+      }
+      out += '\n';
+    }
+    return out;
+  };
+  std::optional<std::string> out = runIsolated(allLookups);
+  if (!out) {
+    // Some lookup aborted: redo the unit one lookup at a time to find which.
+    out.emplace();
+    for (int32_t pos = 0; pos <= end; pos++) {
+      *out += std::to_string(pos);
+      for (size_t i = 0; i < std::size(astnavLookupFns); i++) {
+        *out += i == 0 ? " " : " | ";
+        std::optional<std::string> one = runIsolated([&] { return describe(astnavLookupFns[i](file, pos)); });
+        *out += one ? *one : "panic";
+      }
+      *out += '\n';
+    }
+  }
+  std::fwrite(out->data(), 1, out->size(), stdout);
+}
+
+}  // namespace
+
+int dumpAst(std::string_view manifest, bool bind, bool lazyJSDoc, bool astnavMode) {
   std::ifstream in{std::string(manifest)};
   if (!in) {
     std::fprintf(stderr, "tspp-dump: cannot read %s\n", std::string(manifest).c_str());
@@ -377,6 +471,10 @@ int dumpAst(std::string_view manifest, bool bind, bool lazyJSDoc) {
     core::callWithStack(core::goMaxStackSize, [&] {
       std::unique_ptr<ast::SourceFile> sourceFile =
           parser::parseSourceFile(opts, text, static_cast<core::ScriptKind>(std::stoi(fields[1])));
+      if (astnavMode) {
+        astnavLookups(sourceFile.get());
+        return;
+      }
       AstDumper d(stdout, sourceFile.get());
       d.setLazyJSDoc(lazyJSDoc);
       BinderState binderState;

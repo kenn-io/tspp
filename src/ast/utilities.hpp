@@ -26,11 +26,14 @@ namespace tspp::ast {
 
 struct Node;
 struct SourceFile;
+struct NodeList;
+using Visitor = core::FunctionRef<bool(Node*)>;
 struct Symbol;
 class SymbolTable;
 
 bool nodeIsMissing(const Node* node);
 bool nodeIsSynthesized(const Node* node);
+Node* findLastVisibleNode(std::span<Node* const> nodes);
 bool nodeIsPresent(const Node* node);
 bool isModifier(const Node* node);
 bool isAssignmentExpression(Node* node, bool excludeCompoundAssignment);
@@ -47,6 +50,7 @@ bool isFunctionLike(const Node* node);
 bool isFunctionOrSourceFile(const Node* node);
 bool isTypeNodeKind(Kind kind);
 bool isTypeNode(const Node* node);
+bool isJSDocKind(Kind kind);
 bool isJSDocTypeAssertion(Node* node);
 
 enum class OuterExpressionKinds : uint16_t {
@@ -137,6 +141,8 @@ bool isQuestionToken(const Node* node);
 std::string getTextOfPropertyName(Node* name);
 // Go TryGetTextOfPropertyName: sets text and returns true when name has static text.
 bool tryGetTextOfPropertyName(Node* name, std::string& text);
+bool isNonWhitespaceToken(Node* node);
+bool isWhitespaceOnlyJsxText(Node* node);
 Node* getNodeAtPosition(SourceFile* file, int32_t position, bool includeJSDoc);
 bool nodeContainsPosition(const Node* node, int32_t position);
 bool forEachDynamicImportOrRequireCall(SourceFile* file, bool includeTypeSpaceImports,
@@ -153,6 +159,7 @@ bool isPlainJSFile(const SourceFile* file, core::Tristate checkJs);
 bool isExclusivelyTypeOnlyImportOrExport(Node* node);
 bool isClassMemberModifier(Kind token);
 bool isParameterPropertyModifier(Kind kind);
+bool forEachChildAndJSDoc(Node* node, SourceFile* sourceFile, Visitor v);
 bool shouldTransformImportCall(const tspath::RootedFilePath& fileName, const core::CompilerOptions& options,
                                core::ModuleKind impliedNodeFormatForEmit);
 bool isJsxOpeningLikeElement(const Node* node);
@@ -216,6 +223,7 @@ bool isObjectLiteralOrClassExpressionMethodOrAccessor(Node* node);
 bool isObjectLiteralMethod(Node* node);
 bool isAutoAccessorPropertyDeclaration(Node* node);
 bool isParameterPropertyDeclaration(Node* node, Node* parent);
+bool isJsxChild(const Node* node);
 bool isJsxAttributeLike(const Node* node);
 bool isDeclarationStatementKind(Kind kind);
 bool isDeclarationStatement(const Node* node);
@@ -249,6 +257,9 @@ Node* getContainingClass(Node* node);
 std::span<Node* const> getExtendsHeritageClauseElements(Node* node);
 std::span<Node* const> getImplementsHeritageClauseElements(Node* node);
 Node* getClassExtendsHeritageElement(Node* node);
+bool isJSDocSingleCommentNodeList(NodeList* nodeList);
+bool isJSDocSingleCommentNodeComment(Node* node);
+bool isJSDocSingleCommentNode(Node* node);
 std::span<Node* const> getHeritageElements(Node* node, Kind kind);
 Node* getHeritageClauseElementName(Node* node);
 Node* getHeritageClause(Node* node, Kind kind);
@@ -330,6 +341,7 @@ bool isExpressionNode(Node* node);
 bool isInExpressionContext(Node* node);
 bool isPartOfTypeNode(Node* node);
 bool isJSDocLinkLike(const Node* node);
+bool isJSDocTag(const Node* node);
 bool isConstAssertion(Node* node);
 bool isConstTypeReference(Node* node);
 bool isGlobalSourceFile(const Node* node);
@@ -365,6 +377,7 @@ Node* getClassLikeDeclarationOfSymbol(const Symbol* symbol);
 bool isTypeReferenceType(const Node* node);
 Node* getThisParameter(Node* signature);
 bool isJsxCallLike(const Node* node);
+bool isCallLikeOrFunctionLikeExpression(Node* node);
 Node* getInvokedExpression(Node* node);
 bool isCallOrNewExpression(const Node* node);
 bool hasModifier(Node* node, ModifierFlags flags);
@@ -381,6 +394,7 @@ Node* getHostSignatureFromJSDoc(Node* node);
 Node* getNextJSDocCommentLocation(Node* node);
 // Go GetSemanticJsxChildren: the children that are not empty expressions or whitespace-only text.
 std::vector<Node*> getSemanticJsxChildren(std::span<Node* const> children);
+bool hasComment(Kind kind);
 Node* skipTypeParentheses(Node* node);
 Node* getFirstConstructorWithBody(Node* node);
 bool hasAmbientModifier(Node* node);

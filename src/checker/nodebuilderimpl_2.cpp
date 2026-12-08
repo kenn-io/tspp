@@ -140,8 +140,9 @@ ast::Node* NodeBuilderImpl::typeToTypeNodeHelperWithPossibleReusableTypeNode(Typ
   if (t == nullptr) {
     return f->newKeywordTypeNode(ast::Kind::AnyKeyword);
   }
-  if (typeNode != nullptr && getTypeFromTypeNode(typeNode, false) == t) {
+  if (!isActivelyExpanding() && typeNode != nullptr && getTypeFromTypeNode(typeNode, false) == t) {
     if (ast::Node* reused = tryReuseExistingNodeHelper(typeNode); reused != nullptr) {
+      checkTypeExpandability(t);
       return reused;
     }
   }
@@ -453,8 +454,8 @@ ast::Node* NodeBuilderImpl::serializeReturnTypeForSignature(Signature* signature
     returnType = ch->getReturnTypeOfSignature(signature);
   }
   if (!(suppressAny && isTypeAny(returnType))) {
-    if (tryReuse && ctx->enclosingDeclaration != nullptr && signature->declaration != nullptr &&
-        !ast::nodeIsSynthesized(signature->declaration)) {
+    if (!isActivelyExpanding() && tryReuse && ctx->enclosingDeclaration != nullptr &&
+        signature->declaration != nullptr && !ast::nodeIsSynthesized(signature->declaration)) {
       ast::Symbol* declarationSymbol = ch->getSymbolOfDeclaration(signature->declaration);
       std::function<void()> restore = addSymbolTypeToContext(declarationSymbol, returnType);
       pseudochecker::PseudoType* pt = pc->getReturnTypeOfSignature(signature->declaration);
@@ -621,7 +622,7 @@ ast::Node* NodeBuilderImpl::serializeTypeForDeclaration(ast::Node* declaration, 
   }
   ast::Node* result = nullptr;
   bool reportedInferenceFallback = false;
-  if (tryReuse && ctx->enclosingDeclaration != nullptr && declaration != nullptr &&
+  if (!isActivelyExpanding() && tryReuse && ctx->enclosingDeclaration != nullptr && declaration != nullptr &&
       (ast::isAccessor(declaration) || (ast::hasInferredType(declaration) && !ast::nodeIsSynthesized(declaration) &&
                                         !core::hasFlag(t->objectFlags, ObjectFlags::RequiresWidening)))) {
     std::function<void()> remove;

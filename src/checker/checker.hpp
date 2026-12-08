@@ -52,6 +52,7 @@ class ModuleSpecifierGenerationHost;
 namespace tspp::checker {
 
 class NodeBuilder;
+struct VerbosityContext;
 
 // Port of checker.Program interface in checker.go.
 class CheckerHost {
@@ -563,12 +564,18 @@ ast::Node* getAliasDeclarationFromName(ast::Node* node);
 ast::Node* getContainingQualifiedNameNode(ast::Node* node);
 bool isSideEffectImport(ast::Node* node);
 ast::Node* getExternalModuleRequireArgument(ast::Node* node);
+bool isRightSideOfAccessExpression(ast::Node* node);
 bool isTopLevelInExternalModuleAugmentation(ast::Node* node);
 bool isSyntacticDefault(ast::Node* node);
 bool hasExportAssignmentSymbol(ast::Symbol* moduleSymbol);
 ast::Node* getModuleSpecifierFromNode(ast::Node* node);
 bool isContainedByNamespace(ast::Node* node);
 const diagnostics::Message& getVerbatimModuleSyntaxErrorMessage(ast::Node* node);
+
+// Go exports.go IsDistributedTypeParameter.
+inline bool isDistributedTypeParameter(Type* t) {
+  return core::hasFlag(t->flags, TypeFlags::TypeParameter) && t->asTypeParameter()->isDistributed;
+}
 
 inline bool isTupleType(Type* t) {
   return t != nullptr && core::hasFlag(t->objectFlags, ObjectFlags::Reference) &&
@@ -749,7 +756,50 @@ class Checker {
   std::string symbolToString(ast::Symbol* symbol);
   std::string signatureToString(Signature* s);
 
+  // The checker API the language service's hover, signature help and inlay hints use (Go's exported methods in
+  // exports.go, services.go, checker.go and printer.go).
+  ast::Symbol* getUnknownSymbol() const { return unknownSymbol_; }                     // Go exports.go GetUnknownSymbol
+  ast::Symbol* getAliasedSymbol(ast::Symbol* symbol) { return resolveAlias(symbol); }  // Go checker.go
+  // Go checker.go GetTypeAliasTypeParameters.
+  std::span<Type* const> getTypeAliasTypeParameters(ast::Symbol* symbol) {
+    TSPP_ASSERT(core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias),
+                "Attempted to fetch type alias parameters for non-type-alias symbol");
+    getDeclaredTypeOfSymbol(symbol);
+    return typeAliasLinks_.get(symbol)->typeParameters;
+  }
+  Type* getTypeOfSymbolAtLocation(ast::Symbol* symbol, ast::Node* location);
+  // Go checker.go ResolveAlias: the alias's target, and whether it resolved to a known symbol.
+  std::pair<ast::Symbol*, bool> resolveAliasExported(ast::Symbol* symbol) {
+    if (symbol == nullptr) {
+      return {nullptr, false};
+    }
+    ast::Symbol* resolved = resolveAlias(symbol);
+    return {resolved, resolved != unknownSymbol_};
+  }
+  std::vector<ast::Node*> getIndexSignaturesAtLocation(ast::Node* node);
+  std::span<Signature* const> getCallSignatures(Type* t);
+  // Go's exported GetContextualType, which also honors IgnoreNodeInferences. Named apart from the internal
+  // getContextualType, which takes the same parameters.
+  Type* getContextualTypeExported(ast::Node* node, ContextFlags contextFlags);
+  std::pair<Signature*, std::vector<Signature*>> getResolvedSignatureForSignatureHelp(ast::Node* node,
+                                                                                      int argumentCount);
+  std::vector<ast::Symbol*> getRootSymbols(ast::Symbol* symbol);
+  bool isTypeInvalidDueToUnionDiscriminant(Type* contextualType, ast::Node* obj);
+  std::vector<ast::Symbol*> getPropertySymbolsFromContextualType(ast::Node* node, Type* contextualType,
+                                                                 bool unionSymbolOk);
+  bool isLibSymbolForHoverVerbosity(ast::Symbol* symbol);
+  bool isLibTypeForHoverVerbosity(Type* t);
+
  private:
+  template <class F>
+  std::invoke_result_t<F> runWithInferenceBlockedFromSourceNode(ast::Node* node, F&& fn);
+  template <class F>
+  std::invoke_result_t<F> runWithoutResolvedSignatureCaching(ast::Node* node, F&& fn);
+  std::vector<ast::Symbol*> getImmediateRootSymbols(ast::Symbol* symbol);
+  ast::Symbol* tryGetTarget(ast::Symbol* symbol);
+  std::pair<Signature*, std::vector<Signature*>> getResolvedSignatureWorker(ast::Node* node, CheckMode checkMode,
+                                                                            int argumentCount);
+
   friend class Relater;
   friend class ObjectLiteralDiscriminator;
   friend class TypeDiscriminator;
@@ -2790,8 +2840,10 @@ class Checker {
   std::string getPropertyNameFromIndex(Type* indexType, ast::Node* accessNode);
 
   // printer.cpp
-  std::string typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags);
-  std::string signatureToStringEx(Signature* signature, ast::Node* enclosingDeclaration, TypeFormatFlags flags);
+  std::string typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags,
+                             VerbosityContext* vc = nullptr);
+  std::string signatureToStringEx(Signature* signature, ast::Node* enclosingDeclaration, TypeFormatFlags flags,
+                                  VerbosityContext* vc = nullptr);
   std::string typePredicateToStringEx(TypePredicate* typePredicate, ast::Node* enclosingDeclaration,
                                       TypeFormatFlags flags);
   std::string symbolToStringEx(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
@@ -2908,6 +2960,7 @@ class Checker {
   TypeFlags getCombinedTypeFlags(std::span<Type* const> types);
   bool literalTypesWithSameBaseType(std::span<Type* const> types);
   bool isFromInferenceBlockedSource(Type* t);
+  bool isSkipDirectInferenceNode(ast::Node* node);
   InferenceInfo* newInferenceInfo(Type* typeParameter);
   void inferToMultipleTypesWithPriority(InferenceState& n, Type* source, std::span<Type* const> targets,
                                         TypeFlags targetFlags, InferencePriority newPriority);
@@ -2999,6 +3052,13 @@ class Checker {
   ast::Symbol* argumentsSymbol_ = nullptr;
   ast::Symbol* requireSymbol_ = nullptr;
   ast::Symbol* unknownSymbol_ = nullptr;
+  // Go's apparentArgumentCount: set while signature help resolves a call, so the longest candidate is picked for the
+  // number of arguments the editor shows rather than the number parsed.
+  std::optional<int32_t> apparentArgumentCount_;
+  // Go's isInferencePartiallyBlocked and skipDirectInferenceNodes: set while the language service asks for a
+  // contextual type that ignores inferences from the node being edited (runWithInferenceBlockedFromSourceNode).
+  bool isInferencePartiallyBlocked_ = false;
+  ankerl::unordered_dense::set<ast::Node*> skipDirectInferenceNodes_;
   ast::Symbol* globalThisSymbol_ = nullptr;
   ast::Symbol* globalNaNSymbol_ = nullptr;
   bool globalNaNSymbolResolved_ = false;
@@ -3022,6 +3082,7 @@ class Checker {
   core::LinkStore<ast::Symbol*, LateBoundLinks> lateBoundLinks_;
   core::LinkStore<ast::Symbol*, TypeAliasLinks> typeAliasLinks_;
   core::LinkStore<ast::Symbol*, DeclaredTypeLinks> declaredTypeLinks_;
+  core::LinkStore<ast::Symbol*, SpreadLinks> spreadLinks_;
   SymbolLinkStore<MembersAndExportsLinks> membersAndExportsLinks_;
   SymbolLinkStore<DeferredSymbolLinks> deferredSymbolLinks_;
   SymbolLinkStore<MappedSymbolLinks> mappedSymbolLinks_;

@@ -50,7 +50,15 @@ void Checker::releaseNodeBuilder() {
 
 void NodeBuilder::enterContext(ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
                                nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker) {
+  int verbosityLevel = -1;
+  int maxTruncationLength = 0;
+  if (verbosity != nullptr) {
+    verbosityLevel = verbosity->level;
+    maxTruncationLength = verbosity->maxTruncationLength;
+  }
   auto context = std::make_unique<NodeBuilderContext>();
+  context->maxExpansionDepth = verbosityLevel;
+  context->maxTruncationLength = maxTruncationLength;
   context->flags = flags;
   context->internalFlags = internalFlags;
   context->enclosingDeclaration = enclosingDeclaration;
@@ -61,12 +69,25 @@ void NodeBuilder::enterContext(ast::Node* enclosingDeclaration, nodebuilder::Fla
   ctxStack_.push_back(std::move(context));
 }
 
+void NodeBuilder::propagateVerbosityOut() {
+  if (verbosity != nullptr) {
+    // Only set to true, never clear: multiple calls share the same VerbosityContext.
+    if (impl_.ctx->canIncreaseExpansionDepth) {
+      verbosity->canIncreaseVerbosity = true;
+    }
+    if (impl_.ctx->expansionTruncated) {
+      verbosity->truncated = true;
+    }
+  }
+}
+
 void NodeBuilder::popContext() {
   ctxStack_.pop_back();
   impl_.ctx = ctxStack_.empty() ? nullptr : ctxStack_.back().get();
 }
 
 ast::Node* NodeBuilder::exitContext(ast::Node* result) {
+  propagateVerbosityOut();
   exitContextCheck();
   bool encounteredError = impl_.ctx->encounteredError;
   popContext();
@@ -74,6 +95,7 @@ ast::Node* NodeBuilder::exitContext(ast::Node* result) {
 }
 
 std::vector<ast::Node*> NodeBuilder::exitContextSlice(std::vector<ast::Node*> result) {
+  propagateVerbosityOut();
   exitContextCheck();
   bool encounteredError = impl_.ctx->encounteredError;
   popContext();
@@ -156,6 +178,13 @@ ast::Node* NodeBuilder::symbolToNode(ast::Symbol* symbol, ast::SymbolFlags meani
   return exitContext(impl_.symbolToNode(symbol, meaning));
 }
 
+ast::Node* NodeBuilder::symbolToParameterDeclaration(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
+                                                     nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
+                                                     nodebuilder::SymbolTracker* tracker) {
+  enterContext(enclosingDeclaration, flags, internalFlags, tracker);
+  return exitContext(impl_.symbolToParameterDeclaration(symbol, false));
+}
+
 std::vector<ast::Node*> NodeBuilder::symbolToTypeParameterDeclarations(ast::Symbol* symbol,
                                                                        ast::Node* enclosingDeclaration,
                                                                        nodebuilder::Flags flags,
@@ -163,6 +192,13 @@ std::vector<ast::Node*> NodeBuilder::symbolToTypeParameterDeclarations(ast::Symb
                                                                        nodebuilder::SymbolTracker* tracker) {
   enterContext(enclosingDeclaration, flags, internalFlags, tracker);
   return exitContextSlice(impl_.symbolToTypeParameterDeclarations(symbol));
+}
+
+ast::Node* NodeBuilder::typeParameterToDeclaration(Type* parameter, ast::Node* enclosingDeclaration,
+                                                   nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
+                                                   nodebuilder::SymbolTracker* tracker) {
+  enterContext(enclosingDeclaration, flags, internalFlags, tracker);
+  return exitContext(impl_.typeParameterToDeclaration(parameter));
 }
 
 ast::Node* NodeBuilder::typeToTypeNode(Type* type, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,

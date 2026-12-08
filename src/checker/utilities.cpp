@@ -1537,6 +1537,12 @@ ast::Node* getExternalModuleRequireArgument(ast::Node* node) {
   return nullptr;
 }
 
+bool isRightSideOfAccessExpression(ast::Node* node) {
+  return node->parent != nullptr && ((ast::isPropertyAccessExpression(node->parent) && node->parent->name() == node) ||
+                                     (ast::isElementAccessExpression(node->parent) &&
+                                      node->parent->asElementAccessExpression()->argumentExpression == node));
+}
+
 bool isTopLevelInExternalModuleAugmentation(ast::Node* node) {
   return node != nullptr && node->parent != nullptr && ast::isModuleBlock(node->parent) &&
          ast::isExternalModuleAugmentation(node->parent->parent);

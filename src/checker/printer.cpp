@@ -130,7 +130,8 @@ nodebuilder::Flags toNodeBuilderFlags(TypeFormatFlags flags) {
 
 }  // namespace
 
-std::string Checker::typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags) {
+std::string Checker::typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags,
+                                    VerbosityContext* vc) {
   // Serialization of types can lead to (lazy) resolution of members, which can cause diagnostics that again require
   // serialization of types. This can potentially result in infinite recursion and stack overflows. To prevent that,
   // after a certain number of recursive invocations the function simply returns "?".
@@ -139,16 +140,20 @@ std::string Checker::typeToStringEx(Type* t, ast::Node* enclosingDeclaration, Ty
   }
   printer::TextWriter writer(core::hasFlag(flags, TypeFormatFlags::MultilineObjectLiterals) ? "\n" : "", 0);
   bool noTruncation =
-      compilerOptions_.noErrorTruncation == core::Tristate::True || core::hasFlag(flags, TypeFormatFlags::NoTruncation);
+      ((vc == nullptr || vc->maxTruncationLength == 0) && compilerOptions_.noErrorTruncation == core::Tristate::True) ||
+      core::hasFlag(flags, TypeFormatFlags::NoTruncation);
   nodebuilder::Flags combinedFlags = toNodeBuilderFlags(flags) | nodebuilder::Flags::IgnoreErrors;
   if (noTruncation) {
     combinedFlags |= nodebuilder::Flags::NoTruncation;
   }
   NodeBuilder& nodeBuilder = getNodeBuilder();
+  VerbosityContext* oldVerbosity = nodeBuilder.verbosity;
+  nodeBuilder.verbosity = vc;
   ++serializationLevel_;
   ast::Node* typeNode =
       nodeBuilder.typeToTypeNode(t, enclosingDeclaration, combinedFlags, nodebuilder::InternalFlags::None, nullptr);
   --serializationLevel_;
+  nodeBuilder.verbosity = oldVerbosity;
   TSPP_ASSERT(typeNode != nullptr, "should always get typenode");
   // The unresolved type gets a synthesized comment on `any` to hint to users that it's not a plain `any`. Otherwise,
   // we always strip comments out.
@@ -161,16 +166,29 @@ std::string Checker::typeToStringEx(Type* t, ast::Node* enclosingDeclaration, Ty
   }
   std::string result = writer.string();
   releaseNodeBuilder();
-  size_t maxLength = noTruncation ? kNoTruncationMaximumTruncationLength * 2 : kDefaultMaximumTruncationLength * 2;
+  size_t maxLength = kDefaultMaximumTruncationLength * 2;
+  if (vc != nullptr && vc->maxTruncationLength > 0) {
+    maxLength =
+        static_cast<size_t>(vc->maxTruncationLength) * 10;  // hard cutoff matching Strada's absoluteMaximumLength
+  }
+  if (noTruncation) {
+    maxLength = kNoTruncationMaximumTruncationLength * 2;
+  }
   if (maxLength > 0 && !result.empty() && result.size() >= maxLength) {
+    if (vc != nullptr) {
+      vc->truncated = true;
+    }
     return result.substr(0, maxLength - 3) + "...";
   }
   return result;
 }
 
-std::string Checker::signatureToString(Signature* s) { return signatureToStringEx(s, nullptr, TypeFormatFlags::None); }
+std::string Checker::signatureToString(Signature* s) {
+  return signatureToStringEx(s, nullptr, TypeFormatFlags::None, nullptr);
+}
 
-std::string Checker::signatureToStringEx(Signature* signature, ast::Node* enclosingDeclaration, TypeFormatFlags flags) {
+std::string Checker::signatureToStringEx(Signature* signature, ast::Node* enclosingDeclaration, TypeFormatFlags flags,
+                                         VerbosityContext* vc) {
   bool isConstructor = core::hasFlag(signature->flags, SignatureFlags::Construct) &&
                        !core::hasFlag(flags, TypeFormatFlags::WriteCallStyleSignature);
   ast::Kind sigOutput;
@@ -180,10 +198,13 @@ std::string Checker::signatureToStringEx(Signature* signature, ast::Node* enclos
     sigOutput = isConstructor ? ast::Kind::ConstructSignature : ast::Kind::CallSignature;
   }
   NodeBuilder& nodeBuilder = getNodeBuilder();
+  VerbosityContext* oldVerbosity = nodeBuilder.verbosity;
+  nodeBuilder.verbosity = vc;
   nodebuilder::Flags combinedFlags = toNodeBuilderFlags(flags) | nodebuilder::Flags::IgnoreErrors |
                                      nodebuilder::Flags::WriteTypeParametersInQualifiedName;
   ast::Node* sig = nodeBuilder.signatureToSignatureDeclaration(
       signature, sigOutput, enclosingDeclaration, combinedFlags, nodebuilder::InternalFlags::None, nullptr);
+  nodeBuilder.verbosity = oldVerbosity;
   printer::Printer p(
       printer::PrinterOptions{.removeComments = true, .omitTrailingSemicolon = true, .neverAsciiEscape = true},
       &nodeBuilder.emitContext());

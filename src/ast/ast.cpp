@@ -1217,6 +1217,62 @@ std::span<Node* const> SourceFile::resolveJSDoc(Node* n) {
   return result;
 }
 
+// `kind` should be a token kind.
+static Node* createToken(Kind kind, NodeFactory& factory, std::string_view fileText, int32_t pos, int32_t end,
+                         TokenFlags flags) {
+  std::string_view text = fileText.substr(pos, end - pos);
+  switch (kind) {
+    case Kind::NumericLiteral:
+      return factory.newNumericLiteral(text, flags);
+    case Kind::BigIntLiteral:
+      return factory.newBigIntLiteral(text, flags);
+    case Kind::StringLiteral:
+      return factory.newStringLiteral(text, flags);
+    case Kind::JsxText:
+    case Kind::JsxTextAllWhiteSpaces:
+      return factory.newJsxText(text, kind == Kind::JsxTextAllWhiteSpaces);
+    case Kind::RegularExpressionLiteral:
+      return factory.newRegularExpressionLiteral(text, flags);
+    case Kind::NoSubstitutionTemplateLiteral:
+      return factory.newNoSubstitutionTemplateLiteral(text, flags);
+    case Kind::TemplateHead:
+      return factory.newTemplateHead(text, "" /*rawText*/, flags);
+    case Kind::TemplateMiddle:
+      return factory.newTemplateMiddle(text, "" /*rawText*/, flags);
+    case Kind::TemplateTail:
+      return factory.newTemplateTail(text, "" /*rawText*/, flags);
+    case Kind::Identifier:
+      return factory.newIdentifier(text);
+    case Kind::PrivateIdentifier:
+      return factory.newPrivateIdentifier(text);
+    default:  // Punctuation and keywords
+      return factory.newToken(kind);
+  }
+}
+
+Node* SourceFile::getOrCreateToken(Kind kind, int32_t pos, int32_t end, Node* parent, TokenFlags flags) {
+  std::lock_guard lock(tokenCacheMu_);
+  TokenCacheKey key{parent, pos, end};
+  if (auto it = tokenCache_.find(key); it != tokenCache_.end()) {
+    if (it->second->kind != kind) {
+      core::fatal("Token cache mismatch: " + std::string(kindName(it->second->kind)) +
+                  " != " + std::string(kindName(kind)));
+    }
+    return it->second;
+  }
+  if (core::hasFlag(parent->flags, NodeFlags::Reparsed)) {
+    core::fatal("Cannot create token from reparsed node of kind " + std::string(kindName(parent->kind)));
+  }
+  if (tokenFactory_ == nullptr) {
+    tokenFactory_ = std::make_unique<NodeFactory>();
+  }
+  Node* token = createToken(kind, *tokenFactory_, text, pos, end, flags);
+  token->loc = core::TextRange(pos, end);
+  token->parent = parent;
+  tokenCache_[key] = token;
+  return token;
+}
+
 Node* NodeFactory::newNode(Kind kind, Node* node) {
   nodeCount_++;
   node->loc = core::undefinedTextRange();
@@ -1314,8 +1370,14 @@ bool forEachChildJSDocParameterOrPropertyTag(JSDocParameterOrPropertyTag* node, 
          visitNodeList(v, node->comment);
 }
 
-Node* visitEachChildSourceFile(SourceFile* /*node*/, NodeVisitor& /*v*/) {
-  core::fatal("SourceFile.VisitEachChild is not ported yet (no caller in the parser)");
+Node* visitEachChildSourceFile(SourceFile* node, NodeVisitor& v) {
+  NodeList* statements = requiredChild(node->statements, v.visitTopLevelStatements(node->statements));
+  Node* endOfFileToken = requiredChild(node->endOfFileToken, v.visitToken(node->endOfFileToken));
+  // Go's UpdateSourceFile. Rebuilding a file is not ported: astnav, the only caller, visits without changing it.
+  if (statements != node->statements || endOfFileToken != node->endOfFileToken) {
+    core::fatal("UpdateSourceFile is not ported yet (no caller changes a source file)");
+  }
+  return node;
 }
 
 Node* visitEachChildJSDocParameterOrPropertyTag(JSDocParameterOrPropertyTag* node, NodeVisitor& v) {

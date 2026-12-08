@@ -168,6 +168,9 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
   if (core::hasFlag(target->flags, TypeFlags::TypeVariable)) {
     // Skip inference if the source is "blocked", which is used by the language service to
     // prevent inference on nodes currently being edited.
+    if (isFromInferenceBlockedSource(source)) {
+      return;
+    }
     InferenceInfo* inference = getInferenceInfoForType(n, target);
     if (inference != nullptr) {
       // If target is a type parameter, make an inference, unless the source type contains
@@ -1757,8 +1760,12 @@ bool Checker::literalTypesWithSameBaseType(std::span<Type* const> types) {
   return true;
 }
 
-// skipDirectInferenceNodes is only populated by the language service, so no source is blocked when checking.
-bool Checker::isFromInferenceBlockedSource(Type* /*t*/) { return false; }
+bool Checker::isFromInferenceBlockedSource(Type* t) {
+  return t->symbol != nullptr && std::ranges::any_of(t->symbol->declarations(),
+                                                     [&](ast::Node* node) { return isSkipDirectInferenceNode(node); });
+}
+
+bool Checker::isSkipDirectInferenceNode(ast::Node* node) { return skipDirectInferenceNodes_.contains(node); }
 
 InferenceInfo* Checker::newInferenceInfo(Type* typeParameter) {
   InferenceInfo* info = &inferenceInfoStorage_.emplace_back();

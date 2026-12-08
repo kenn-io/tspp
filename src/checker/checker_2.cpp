@@ -3092,7 +3092,7 @@ Type* Checker::getClassElementPropertyKeyType(ast::Node* element) {
 Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> signatures,
                                 std::vector<Signature*>* candidatesOutArray, CheckMode checkMode,
                                 SignatureFlags callChainFlags, const diagnostics::Message* headMessage) {
-  bool reportErrors = candidatesOutArray == nullptr;
+  bool reportErrors = !isInferencePartiallyBlocked_ && candidatesOutArray == nullptr;
   CallState s;
   s.node = node;
   if (!isSuperCall(node) && callLikeExpressionMayHaveTypeArguments(node)) {
@@ -3805,6 +3805,9 @@ Signature* Checker::pickLongestCandidateSignature(ast::Node* node, std::span<Sig
   //     declare function f<T>(k: keyof T);
   //     f<Foo>("
   int32_t argCount = static_cast<int32_t>(args.size());
+  if (apparentArgumentCount_.has_value()) {
+    argCount = *apparentArgumentCount_;
+  }
   size_t bestIndex = static_cast<size_t>(getLongestCandidateIndex(candidates, argCount));
   Signature* candidate = candidates[bestIndex];
   std::span<Type* const> typeParameters = candidate->typeParameters();
@@ -6159,6 +6162,8 @@ Type* Checker::getSpreadType(Type* left, Type* right, ast::Symbol* symbol, Objec
           std::array<Type*, 2> parts = {leftType, rightTypeWithoutUndefined};
           links->resolvedType = getUnionTypeEx(parts, UnionReduction::Subtype, nullptr, nullptr);
         }
+        spreadLinks_.get(result)->leftSpread = leftProp;
+        spreadLinks_.get(result)->rightSpread = rightProp;
         result->setDeclarations(arena_, declarations);
         setValueSymbolNameType(arena_, links, valueSymbolLinks_.get(leftProp)->getNameType());
         members->set(arena_, leftProp->name(), result);
