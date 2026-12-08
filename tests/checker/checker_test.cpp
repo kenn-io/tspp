@@ -2268,8 +2268,6 @@ TEST(Checker, IgnoresExpressionKindsTsgoHasNoCheckFor) {
                                       "'{ children?: ReactNode; }'."}));
 }
 
-||||||| parent of b8b2968 (Discard diagnostics reported two type printings deep, as tsgo does)
-
 TEST(Checker, DiscardsDiagnosticsReportedWhilePrintingNestedTypes) {
   // Typing `properties` prints its own type into an error while its members are still being widened; tsgo
   // discards the diagnostics reported at that depth.
