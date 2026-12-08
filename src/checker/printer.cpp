@@ -20,7 +20,6 @@ namespace tspp::checker {
 
 namespace {
 
-constexpr int32_t kMaxSerializationLevel = 2;
 constexpr size_t kDefaultMaximumTruncationLength = 160;
 constexpr size_t kNoTruncationMaximumTruncationLength = 1'000'000;
 
@@ -135,7 +134,7 @@ std::string Checker::typeToStringEx(Type* t, ast::Node* enclosingDeclaration, Ty
   // Serialization of types can lead to (lazy) resolution of members, which can cause diagnostics that again require
   // serialization of types. This can potentially result in infinite recursion and stack overflows. To prevent that,
   // after a certain number of recursive invocations the function simply returns "?".
-  if (serializationLevel_ >= kMaxSerializationLevel) {
+  if (serializationLevel_ >= maxSerializationLevel) {
     return "?";
   }
   printer::TextWriter writer(core::hasFlag(flags, TypeFormatFlags::MultilineObjectLiterals) ? "\n" : "", 0);

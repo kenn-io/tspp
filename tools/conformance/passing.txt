@@ -4176,6 +4176,8 @@ compiler/jsDocOverloadNamedDefaultExport.ts
 compiler/jsDocPrivateConstructor.ts
 compiler/jsDocTypedefTagNamespace.ts
 compiler/jsDocTypedefWithThisTag.ts
+compiler/jsElementAccessAssignmentChainCheckOrder.ts checkorder=default
+compiler/jsElementAccessAssignmentChainCheckOrder.ts checkorder=typesfirst
 compiler/jsElementAccessNoContextualTypeCrash.ts
 compiler/jsEmitIntersectionProperty.ts
 compiler/jsEnumCrossFileExport.ts
@@ -12484,6 +12486,7 @@ conformance/propertyAccessWidening.ts
 conformance/propertyAndAccessorWithSameName.ts
 conformance/propertyAndFunctionWithSameName.ts
 conformance/propertyAssignmentOnImportedSymbol.ts
+conformance/propertyAssignmentOnParenthesizedNumber.ts
 conformance/propertyAssignmentOnUnresolvedImportedSymbol.ts
 conformance/propertyAssignmentUseParentType1.ts
 conformance/propertyAssignmentUseParentType2.ts

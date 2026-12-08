@@ -267,6 +267,9 @@ struct ResolvingObjectType {
   ast::SymbolTable* resolvedMembers = nullptr;
 };
 
+// The depth of nested typeToString calls at which printing stops and reported diagnostics are discarded.
+inline constexpr int32_t maxSerializationLevel = 2;
+
 struct InferenceContextInfo {
   ast::Node* node = nullptr;
   InferenceContext* context = nullptr;
@@ -1857,8 +1860,6 @@ class Checker {
   Type* getTypeFromTypeOperatorNode(ast::Node* node);
   Type* getESSymbolLikeTypeForNode(ast::Node* node);
   bool isGlobalSymbolConstructor(ast::Node* node);
-  bool hasComputedElementAccessAssignment(ast::Node* objectLiteral);
-  bool hasComputedElementAccessAssignmentWorker(ast::Node* objectLiteral);
   Type* getWidenedTypeForAssignmentDeclaration(ast::Symbol* symbol);
   Type* getAssignmentDeclarationInitializerType(ast::Node* node);
   bool hasParentWithTypeAnnotation(ast::Symbol* symbol);
@@ -3079,8 +3080,6 @@ class Checker {
   std::unique_ptr<printer::EmitContext> printerEmitContext_;
   std::unique_ptr<printer::EmitContext> declarationEmitContext_;
   std::unique_ptr<NodeBuilder> printerNodeBuilder_;
-  // hasComputedElementAccessAssignment, per object literal.
-  ankerl::unordered_dense::map<ast::Node*, bool> computedElementAccessAssignments_;
   ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;
   ankerl::unordered_dense::map<PropertiesTypesKey, Type*, PropertiesTypesKeyHash> propertiesTypes_;
   ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> indexedAccessTypes_;

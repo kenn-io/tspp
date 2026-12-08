@@ -24,8 +24,6 @@ namespace tspp::checker {
 
 namespace {
 
-constexpr int32_t maxSerializationLevel = 10;
-
 ast::Node* getAdjustedNodeForError(ast::Node* node) {
   ast::Node* name = ast::getNameOfDeclaration(node);
   return name != nullptr ? name : node;
@@ -4487,53 +4485,7 @@ Type* Checker::getTypeOfPrototypeProperty(ast::Symbol* prototype) {
   return classType;
 }
 
-// Whether the variable an object literal initializes is assigned through an element access with a computed key in
-// the same container.
-// Each object literal's container is scanned once; every expando member of the literal asks again.
-bool Checker::hasComputedElementAccessAssignment(ast::Node* objectLiteral) {
-  if (auto it = computedElementAccessAssignments_.find(objectLiteral); it != computedElementAccessAssignments_.end()) {
-    return it->second;
-  }
-  bool found = hasComputedElementAccessAssignmentWorker(objectLiteral);
-  computedElementAccessAssignments_.emplace(objectLiteral, found);
-  return found;
-}
-
-bool Checker::hasComputedElementAccessAssignmentWorker(ast::Node* objectLiteral) {
-  ast::Node* declaration = objectLiteral->parent;
-  if (!ast::isVariableDeclaration(declaration) || !ast::isIdentifier(declaration->name())) {
-    return false;
-  }
-  std::string_view name = declaration->name()->text();
-  ast::Node* container = ast::getEnclosingBlockScopeContainer(declaration);
-  bool found = false;
-  std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
-    if (ast::isBinaryExpression(n) && n->asBinaryExpression()->operatorToken->kind == ast::Kind::EqualsToken) {
-      ast::Node* left = n->asBinaryExpression()->left;
-      if (ast::isElementAccessExpression(left) && ast::isIdentifier(left->expression()) &&
-          left->expression()->text() == name &&
-          !ast::isStringOrNumericLiteralLike(left->asElementAccessExpression()->argumentExpression)) {
-        found = true;
-        return true;
-      }
-    }
-    return n->forEachChild(visit);
-  };
-  if (container != nullptr) {
-    container->forEachChild(visit);
-  }
-  return found;
-}
-
 Type* Checker::getWidenedTypeForAssignmentDeclaration(ast::Symbol* symbol) {
-  // An expando member of a JavaScript object literal that is also assigned through computed element accesses
-  // reports implicit anys in an order tspp does not reproduce yet (jsElementAccessAssignmentChainCheckOrder).
-  if (ast::Symbol* parent = symbol->parent(); parent != nullptr && parent->valueDeclaration() != nullptr &&
-                                              ast::isObjectLiteralExpression(parent->valueDeclaration()) &&
-                                              hasComputedElementAccessAssignment(parent->valueDeclaration())) {
-    recordNotPorted("getWidenedTypeForAssignmentDeclaration:objectLiteralExpando");
-    return errorType_;
-  }
   Type* t = nullptr;
   auto [kind, location] = isConstructorDeclaredThisProperty(symbol);
   switch (kind) {
