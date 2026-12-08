@@ -17,6 +17,7 @@ struct Counters {
   uint64_t computed = 0;
   uint64_t hits = 0;
   uint64_t misses = 0;
+  uint64_t recordProperties = 0;  // record properties computed
   DriverStats driver;
 };
 

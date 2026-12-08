@@ -153,6 +153,7 @@ Workload generate(const Parameters& p) {
   Workload w;
   w.workPerComputation = p.workPerComputation;
   size_t sharedSoFar = 0;
+  std::vector<Key> recordKeys;  // the Record keys created so far
   for (uint32_t f = 0; f < n; f++) {
     FileId file = w.addFile();
     for (uint32_t i = 0; i < sharedCount[f]; i++, sharedSoFar++) {
@@ -177,7 +178,16 @@ Workload generate(const Parameters& p) {
           }
         }
       }
-      w.addKey(file, kind, std::move(deps), unit(rng) < p.diagnosticFraction);
+      // Half of the record share asks for a property of a recently interned record instead, cached by the record.
+      if (kind == KeyKind::Record && !recordKeys.empty() && u >= p.orderedFraction + p.recordFraction / 2) {
+        size_t recent = std::min<size_t>(recordKeys.size(), 64);
+        w.addKey(file, KeyKind::RecordProperty, {recordKeys[recordKeys.size() - 1 - pick(recent)]});
+        continue;
+      }
+      Key key = w.addKey(file, kind, std::move(deps), unit(rng) < p.diagnosticFraction);
+      if (kind == KeyKind::Record) {
+        recordKeys.push_back(key);
+      }
     }
     Key nextLocal = static_cast<Key>(w.keys.size());
     for (uint32_t i = 0; i < localCount[f]; i++) {

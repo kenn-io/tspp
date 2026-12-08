@@ -27,6 +27,50 @@ std::function<uint64_t(FileId)> firstFile(FileId first) {
   return [first](FileId f) { return f == first ? uint64_t{1} : uint64_t{0}; };
 }
 
+TEST(Workload, QueryFreeProgramCommitsAndMatchesSerial) {
+  Workload w;
+  FileId f = w.addFile();
+  w.files[f].statements.push_back(Statement{});
+  Counters counters;
+  Report serial = runSerial(w, counters);
+  EXPECT_EQ(runStore(w, 2, counters), serial);
+  EXPECT_EQ(counters.driver.commits, 1u);
+}
+
+TEST(Workload, RecordPropertiesAreComputedOncePerRecord) {
+  // Two files reach equal records through different keys, so the record is interned once and its property, keyed by
+  // the record, is computed once, by whichever file gets there first.
+  Workload w;
+  w.workPerComputation = 10;
+  FileId f0 = w.addFile();
+  Key base = w.addKey(f0, KeyKind::Plain, {});
+  Key r0 = w.addKey(f0, KeyKind::Record, {base});
+  Key p0 = w.addKey(f0, KeyKind::RecordProperty, {r0});
+  w.files[f0].statements.push_back(Statement{.queries = {p0}});
+  FileId f1 = w.addFile();
+  Key r1 = w.addKey(f1, KeyKind::Record, {base});
+  Key p1 = w.addKey(f1, KeyKind::RecordProperty, {r1});
+  w.files[f1].statements.push_back(Statement{.queries = {p1}});
+  Counters serialCounters, storeCounters;
+  Report serial = runSerial(w, serialCounters);
+  EXPECT_EQ(runStore(w, 1, storeCounters), serial);
+  EXPECT_EQ(storeCounters.recordProperties, 1u);
+  EXPECT_EQ(serialCounters.recordProperties, 1u);
+}
+
+TEST(Workload, ReportWritesRecordContents) {
+  Workload w;
+  w.workPerComputation = 10;
+  FileId f0 = w.addFile();
+  Key r = w.addKey(f0, KeyKind::Record, {});
+  w.files[f0].statements.push_back(Statement{.queries = {r}});
+  Counters counters;
+  Report report = runSerial(w, counters);
+  ASSERT_FALSE(report.lines.empty());
+  // A record's value is its contents, the values of its dependencies: none here.
+  EXPECT_EQ(report.lines[0], "0.0: " + std::to_string(r) + "=[]");
+}
+
 TEST(Workload, DiamondGivesOneReportInBothCommitOrders) {
   Workload w = diamond();
   Counters counters;

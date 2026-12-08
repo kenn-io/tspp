@@ -18,7 +18,8 @@ struct Parameters {
   uint32_t queriesPerStatement = 4;
   // Share of queries that request a shared result directly; the rest request a local result that depends on some.
   double sharedFraction = 0.3;
-  // Shares of shared results that intern a record, or whose answer depends on program order.
+  // Shares of shared results that involve records (half intern one, half ask a property of a recent one), or whose
+  // answer depends on program order.
   double recordFraction = 0.3;
   double orderedFraction = 0.01;
   // Share of results, and of statements, that report a diagnostic.
@@ -46,7 +47,10 @@ struct Parameters {
 // One `name = value` per line; `#` starts a comment.
 Parameters loadParameters(const std::string& path);
 
-enum class KeyKind : uint8_t { Local, Plain, Record, Ordered };
+// Local: about one file's expressions. Plain, Record and Ordered: shared results; a Record result interns a record.
+// RecordProperty: a property of the record its one dependency (a Record key) interns, cached by the record, so keys
+// that reach the same record share it.
+enum class KeyKind : uint8_t { Local, Plain, Record, Ordered, RecordProperty };
 
 struct KeyInfo {
   FileId file;

@@ -150,7 +150,12 @@ int main(int argc, char** argv) {
   } else if (executor == "private") {
     report = runPrivate(w, threads, counters);
   } else if (executor == "store") {
-    report = runStore(w, threads, counters);
+    // Heaviest files first, by statement count, as the design schedules them.
+    report =
+        runStore(w,
+                 StoreOptions{.threads = threads,
+                              .weight = [&w](FileId f) { return static_cast<uint64_t>(w.files[f].statements.size()); }},
+                 counters);
   } else {
     return usage();
   }

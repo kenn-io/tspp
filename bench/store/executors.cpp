@@ -52,11 +52,39 @@ struct Evaluator {
     return raw;
   }
 
-  uint32_t evaluate(Key key) {
+  // The value as the report writes it: a record's contents, or the number.
+  std::string reportValue(Key key, uint32_t raw) {
+    if (w.keys[key].kind != KeyKind::Record) {
+      return std::to_string(raw);
+    }
+    std::string text = "[";
+    for (uint32_t word : ctx.contents(raw)) {
+      text += (text.size() > 1 ? "," : "") + std::to_string(word);
+    }
+    return text + "]";
+  }
+
+  uint32_t evaluate(Key key) { return canonical(key, evaluateRaw(key)); }
+
+  // The stored value: a record id for Record keys, the value itself otherwise.
+  uint32_t evaluateRaw(Key key) {
     const KeyInfo& info = w.keys[key];
+    if (info.kind == KeyKind::RecordProperty) {
+      RecordId record = evaluateRaw(info.deps.at(0));
+      if (uint32_t property = ctx.lookupProperty(record); property != 0) {
+        ctx.hit();
+        return property;
+      }
+      ctx.miss();
+      uint32_t property = finish(mix(work(hashWords(ctx.contents(record)), w.workPerComputation), 0x5bd1e995));
+      ctx.storeProperty(record, property);
+      ctx.computed();
+      ctx.recordProperty();
+      return property;
+    }
     if (uint32_t raw = ctx.lookup(key, info); raw != 0) {
       ctx.hit();
-      return canonical(key, raw);
+      return raw;
     }
     ctx.miss();
     std::vector<uint32_t> deps;
@@ -77,11 +105,13 @@ struct Evaluator {
       case KeyKind::Ordered:
         raw = finish(mix(h, ctx.rank() + 1));
         break;
-      case KeyKind::Record: {
-        deps.push_back(key);
+      case KeyKind::Record:
+        // A record is its inputs, not the key that asked for it, as an instantiation is its target and arguments:
+        // keys that compute equal inputs get one record.
         raw = ctx.intern(deps);
         break;
-      }
+      case KeyKind::RecordProperty:
+        break;
     }
     ctx.computed();
     uint32_t value = canonical(key, raw);
@@ -91,7 +121,7 @@ struct Evaluator {
     } else {
       ctx.store(key, info, raw, {});
     }
-    return value;
+    return raw;
   }
 
   // Checks one file: its statements' report lines, and its walk's diagnostics through the context.
@@ -103,9 +133,9 @@ struct Evaluator {
       std::string line = std::to_string(file) + "." + std::to_string(s) + ":";
       uint64_t h = 0;
       for (Key key : statement.queries) {
-        uint32_t value = evaluate(key);
-        line += " " + std::to_string(key) + "=" + std::to_string(value);
-        h = mix(h, value);
+        uint32_t raw = evaluateRaw(key);
+        line += " " + std::to_string(key) + "=" + reportValue(key, raw);
+        h = mix(h, canonical(key, raw));
       }
       if (statement.fileDiagnostic) {
         ctx.reportInFile(Diagnostic{.file = file, .statement = s, .code = 1000, .payload = finish(h)});
@@ -124,8 +154,9 @@ struct PlainContext {
   ankerl::unordered_dense::map<std::string, RecordId> recordIds;
   std::vector<std::vector<uint32_t>> records;
   std::vector<Diagnostic> diagnostics;
+  ankerl::unordered_dense::map<RecordId, uint32_t> properties;
   FileId visited = 0;
-  uint64_t hits = 0, misses = 0, computedCount = 0;
+  uint64_t hits = 0, misses = 0, computedCount = 0, recordPropertyCount = 0;
 
   explicit PlainContext(const Workload& workload) : w(workload), values(workload.keys.size(), 0) {}
 
@@ -144,6 +175,12 @@ struct PlainContext {
     return it->second;
   }
   std::span<const uint32_t> contents(RecordId id) const { return records[id - kFirstRecordId]; }
+  uint32_t lookupProperty(RecordId record) const {
+    auto it = properties.find(record);
+    return it == properties.end() ? 0 : it->second;
+  }
+  void storeProperty(RecordId record, uint32_t value) { properties[record] = value; }
+  void recordProperty() { recordPropertyCount++; }
   uint32_t rank() const { return visited; }
   void reportInFile(Diagnostic d) { diagnostics.push_back(d); }
   void endStatement() {}
@@ -158,9 +195,10 @@ struct StoreContext {
   SharedTable& plain;
   SharedTable& recordResults;
   OrderedTable& ordered;
+  RecordTable& properties;
   TaskLocalTable local;
   FileId visited;
-  uint64_t hits = 0, misses = 0, computedCount = 0;
+  uint64_t hits = 0, misses = 0, computedCount = 0, recordPropertyCount = 0;
 
   uint32_t lookup(Key key, const KeyInfo& info) {
     switch (info.kind) {
@@ -172,6 +210,8 @@ struct StoreContext {
         return task.read(recordResults, info.file, key);
       case KeyKind::Ordered:
         return task.read(ordered, info.file, key);
+      case KeyKind::RecordProperty:
+        break;
     }
     return 0;
   }
@@ -193,10 +233,15 @@ struct StoreContext {
       case KeyKind::Ordered:
         task.write(ordered, info.file, key, raw, d);
         return;
+      case KeyKind::RecordProperty:
+        return;
     }
   }
   RecordId intern(std::span<const uint32_t> words) { return task.intern(words, false); }
   std::span<const uint32_t> contents(RecordId id) const { return task.contents(id); }
+  uint32_t lookupProperty(RecordId record) { return task.read(properties, record); }
+  void storeProperty(RecordId record, uint32_t value) { task.write(properties, record, value); }
+  void recordProperty() { recordPropertyCount++; }
   uint32_t rank() const { return visited; }
   void reportInFile(Diagnostic d) { task.reportInFile(d); }
   void endStatement() { task.endStatement(); }
@@ -218,13 +263,14 @@ Report runSerial(const Workload& w, Counters& counters) {
   counters.computed += ctx.computedCount;
   counters.hits += ctx.hits;
   counters.misses += ctx.misses;
+  counters.recordProperties += ctx.recordPropertyCount;
   return makeReport(fileLines, ctx.diagnostics);
 }
 
 Report runPrivate(const Workload& w, int threads, Counters& counters) {
   std::vector<std::vector<std::string>> fileLines(w.files.size());
   std::vector<std::vector<Diagnostic>> threadDiagnostics(static_cast<size_t>(threads));
-  std::atomic<uint64_t> computed{0}, hits{0}, misses{0};
+  std::atomic<uint64_t> computed{0}, hits{0}, misses{0}, recordProperties{0};
   // bounds[t]..bounds[t + 1] are thread t's files.
   uint64_t totalWeight = 0;
   for (const FileSpec& file : w.files) {
@@ -255,6 +301,7 @@ Report runPrivate(const Workload& w, int threads, Counters& counters) {
       computed += ctx.computedCount;
       hits += ctx.hits;
       misses += ctx.misses;
+      recordProperties += ctx.recordPropertyCount;
     });
   });
   std::set<Diagnostic> unique;
@@ -264,6 +311,7 @@ Report runPrivate(const Workload& w, int threads, Counters& counters) {
   counters.computed += computed;
   counters.hits += hits;
   counters.misses += misses;
+  counters.recordProperties += recordProperties;
   return makeReport(fileLines, std::vector<Diagnostic>(unique.begin(), unique.end()));
 }
 
@@ -277,25 +325,33 @@ Report runStore(const Workload& w, const StoreOptions& options, Counters& counte
   SharedTable plain(program, w.keys.size());
   SharedTable recordResults(program, w.keys.size(), ValueKind::Record);
   OrderedTable ordered(program, w.keys.size());
+  RecordTable properties(program, size_t{1} << 26);
   std::vector<std::vector<std::string>> fileLines(w.files.size());
-  std::atomic<uint64_t> computed{0}, hits{0}, misses{0};
+  std::atomic<uint64_t> computed{0}, hits{0}, misses{0}, recordProperties{0};
 
   FileChecker checker = [&](Task& task, FileId file) {
     task.beginFile(file);
-    StoreContext ctx{
-        .task = task, .plain = plain, .recordResults = recordResults, .ordered = ordered, .local = {}, .visited = file};
+    StoreContext ctx{.task = task,
+                     .plain = plain,
+                     .recordResults = recordResults,
+                     .ordered = ordered,
+                     .properties = properties,
+                     .local = {},
+                     .visited = file};
     Evaluator<StoreContext> evaluator{w, ctx};
     // Attempts at one file never overlap, so the last attempt's lines, which are the committed one's, stay.
     fileLines[file] = evaluator.checkFile(file);
     computed += ctx.computedCount;
     hits += ctx.hits;
     misses += ctx.misses;
+    recordProperties += ctx.recordPropertyCount;
     return FileOutcome::Done;
   };
   counters.driver = runProgram(program, options.threads, checker, options.validator, options.weight);
   counters.computed += computed;
   counters.hits += hits;
   counters.misses += misses;
+  counters.recordProperties += recordProperties;
   return makeReport(fileLines, program.diagnostics());
 }
 
