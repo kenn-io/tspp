@@ -23,7 +23,10 @@ Report makeReport(const std::vector<std::vector<std::string>>& fileLines, std::v
   for (const auto& lines : fileLines) {
     report.lines.insert(report.lines.end(), lines.begin(), lines.end());
   }
+  // Identical diagnostics count once, as tsgo's sortAndDeduplicateDiagnostics counts them, whichever checker or
+  // result produced them.
   std::ranges::sort(diagnostics);
+  diagnostics.erase(std::unique(diagnostics.begin(), diagnostics.end()), diagnostics.end());
   for (const Diagnostic& d : diagnostics) {
     char buf[96];
     std::snprintf(buf, sizeof buf, "diagnostic %u.%u code=%u payload=%llu", d.file, d.statement, d.code,

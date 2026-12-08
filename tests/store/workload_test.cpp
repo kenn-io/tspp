@@ -136,6 +136,25 @@ TEST(Workload, DeterministicAcrossThreadCounts) {
   EXPECT_EQ(runStore(tiny, 64, c), runSerial(tiny, c));
 }
 
+TEST(Workload, IdenticalDiagnosticsFromDistinctResultsCountOnce) {
+  // Keys 0 and 997 have the same diagnostic code, and record results with no dependencies have the same value, so
+  // their diagnostics are identical. Every executor reports it once, as tsgo deduplicates identical diagnostics.
+  Workload w;
+  w.workPerComputation = 1;
+  FileId f0 = w.addFile();
+  for (Key k = 0; k < 998; k++) {
+    w.addKey(f0, k == 0 || k == 997 ? KeyKind::Record : KeyKind::Plain, {}, k == 0 || k == 997);
+  }
+  w.files[f0].statements.push_back(Statement{.queries = {0, 997}});
+  Counters c;
+  Report serial = runSerial(w, c);
+  EXPECT_EQ(std::ranges::count_if(serial.lines, [](const std::string& l) { return l.starts_with("diagnostic"); }), 1);
+  EXPECT_EQ(runPrivate(w, 1, c), serial);
+  EXPECT_EQ(runStore(w, StoreOptions{.threads = 2}, c), serial);
+}
+
+// Ordered results are off: private checkers answer them from their own first requester, as tsgo's private checkers
+// do, so they can differ from the serial order.
 TEST(Workload, PrivateEqualsSerial) {
   Parameters p = small(50);
   p.orderedFraction = 0;

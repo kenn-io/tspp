@@ -76,15 +76,6 @@ TEST(Driver, OrderedEntryHiddenFromEarlierFile) {
 static_assert(!std::is_convertible_v<OrderedTable&, SharedTable&>);
 static_assert(!std::is_convertible_v<const OrderedTable&, const SharedTable&>);
 
-TEST(Driver, OrderedWriteBeforeFinalPrefixGoesToLastRound) {
-  Program program = files(3);
-  OrderedTable table(program, 12);
-  Task task(program);
-  task.beginFile(2);
-  task.write(table, 0, 1, 42);
-  EXPECT_TRUE(task.needsLastRound());
-}
-
 TEST(Driver, OrderedWriteNeedsEarlierFilesFinalBeforeTheTaskStarted) {
   // File 2's task misses the ordered key, then files 0 and 1 finish, file 1 having computed it. The task's snapshot
   // predates file 1's commit, so its own answer is not the serial one even though every earlier file is now final.

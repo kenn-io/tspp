@@ -48,12 +48,15 @@ for line in open(sys.argv[1]):
     r['digest'].add(f['digest'])
 def cell(values, fmt='%.2f'):
     return (fmt + ' (' + fmt + '-' + fmt + ')') % (statistics.median(values), min(values), max(values))
-print('| Executor | Threads | Wall, s | CPU, s | Peak RSS, GB | Lock wait, s | Discarded, s | Last round, s | Digests |')
+serial = rows.get(('serial', 1), {'digest': set()})['digest']
+def report(digests):
+    return 'same as serial' if digests == serial and len(digests) == 1 else 'differs: ' + ' '.join(sorted(digests))
+print('| Executor | Threads | Wall, s | CPU, s | Peak RSS, GB | Lock wait, s | Discarded, s | Last round, s | Report |')
 print('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |')
 for (executor, threads), r in sorted(rows.items(), key=lambda kv: (['serial', 'private', 'store'].index(kv[0][0]), kv[0][1])):
     print('| %s | %d | %s | %s | %s | %.2f | %.2f | %.2f | %s |' % (
         executor, threads, cell(r['wall']), cell(r['cpu']), cell(r['rss']), statistics.median(r['lock']),
-        statistics.median(r['discarded']), statistics.median(r['last']), ' '.join(sorted(r['digest']))))
+        statistics.median(r['discarded']), statistics.median(r['last']), report(r['digest'])))
 # Each round runs every configuration once, so the i-th runs of two configurations share a round.
 print()
 print('| Threads | Store / private wall, same round |')

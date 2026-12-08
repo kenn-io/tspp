@@ -5,7 +5,6 @@
 
 #include <atomic>
 #include <cstdio>
-#include <set>
 #include <string>
 #include <string_view>
 
@@ -304,15 +303,15 @@ Report runPrivate(const Workload& w, int threads, Counters& counters) {
       recordProperties += ctx.recordPropertyCount;
     });
   });
-  std::set<Diagnostic> unique;
-  for (const auto& diagnostics : threadDiagnostics) {
-    unique.insert(diagnostics.begin(), diagnostics.end());
+  std::vector<Diagnostic> diagnostics;
+  for (const auto& threadDiagnostic : threadDiagnostics) {
+    diagnostics.insert(diagnostics.end(), threadDiagnostic.begin(), threadDiagnostic.end());
   }
   counters.computed += computed;
   counters.hits += hits;
   counters.misses += misses;
   counters.recordProperties += recordProperties;
-  return makeReport(fileLines, std::vector<Diagnostic>(unique.begin(), unique.end()));
+  return makeReport(fileLines, std::move(diagnostics));
 }
 
 Report runStore(const Workload& w, const StoreOptions& options, Counters& counters) {

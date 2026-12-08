@@ -11,7 +11,6 @@
 #include <chrono>
 #include <mutex>
 #include <numeric>
-#include <thread>
 #include <vector>
 
 namespace tspp::store {
@@ -51,9 +50,8 @@ DriverStats runProgram(Program& program, int threads, const FileChecker& checker
   // Workers take files in `order` through one atomic index, so files start in that order on any number of threads
   // (a task group would run the most recently spawned first). Resubmitted files wait behind fresh ones.
   std::atomic<size_t> nextIndex{0};
-  std::atomic<size_t> outstanding{order.size()};  // files neither committed nor held for the last round
   tbb::concurrent_queue<FileId> retry;
-  // Checks `file` once. Returns true when the file is settled: committed, or held for the last round.
+  // Checks `file` once: it is committed, held for the last round, or resubmitted.
   auto attempt = [&](FileId file) {
     uint64_t cpuStart = threadCpuNanos();
     Task task(program);
@@ -66,7 +64,7 @@ DriverStats runProgram(Program& program, int threads, const FileChecker& checker
       if (task.commit(validator) == CommitResult::Committed) {
         commits.fetch_add(1, std::memory_order_relaxed);
         program.markFinal(file);
-        return true;
+        return;
       }
       rejected.fetch_add(1, std::memory_order_relaxed);
       outcome = FileOutcome::Recheck;
@@ -78,28 +76,26 @@ DriverStats runProgram(Program& program, int threads, const FileChecker& checker
     if (outcome == FileOutcome::Recheck) {
       rechecks.fetch_add(1, std::memory_order_relaxed);
       retry.push(file);
-      return false;
+      return;
     }
     std::lock_guard lock(heldMutex);
     held.push_back(file);
-    return true;
   };
   tbb::task_arena arena(threads);
   arena.execute([&] {
     tbb::parallel_for(0, threads, [&](int) {
-      while (outstanding.load(std::memory_order_acquire) > 0) {
+      // A worker stops when no fresh file or retry is left, rather than wait for the others: a file is only
+      // resubmitted by the worker that just attempted it, which then takes it from the queue itself.
+      while (true) {
         // Fresh files come before retries, so a file waiting on another cannot keep it from running.
         FileId file;
         size_t i = nextIndex.load(std::memory_order_relaxed) < order.size() ? nextIndex.fetch_add(1) : order.size();
         if (i < order.size()) {
           file = order[i];
         } else if (!retry.try_pop(file)) {
-          std::this_thread::yield();  // another worker's attempt may still resubmit its file
-          continue;
+          return;
         }
-        if (attempt(file)) {
-          outstanding.fetch_sub(1, std::memory_order_release);
-        }
+        attempt(file);
       }
     });
   });
