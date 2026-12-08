@@ -194,7 +194,7 @@ std::optional<SignatureHelp> LanguageService::provideSignatureHelp(ast::SourceFi
 }
 
 std::optional<SignatureHelp> LanguageService::getSignatureHelpItems(int32_t position, ast::SourceFile* sourceFile) {
-  Checker* typeChecker = &program_->getTypeChecker();
+  Checker* typeChecker = &program_->getTypeCheckerForFile(sourceFile);
 
   // Decide whether to show signature help
   Node* startingToken = astnav::findPrecedingToken(sourceFile, position);

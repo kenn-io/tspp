@@ -219,10 +219,12 @@ CompilerTestResult runSingleConfigTest(std::string testName, std::string_view su
                                        const std::string& localRoot) {
   CompilerTestResult result{.testName = std::move(testName)};
   std::string basename = tspath::getBaseFileName(test.filename);
-  for (const auto& [name, message] : concurrentSkippedTests) {
-    if (basename == name) {
-      result.skipped = "Skipping in concurrent mode: " + std::string(message);
-      return result;
+  if (!testutil::harnessutil::testProgramIsSingleThreaded()) {
+    for (const auto& [name, message] : concurrentSkippedTests) {
+      if (basename == name) {
+        result.skipped = "Skipping in concurrent mode: " + std::string(message);
+        return result;
+      }
     }
   }
 

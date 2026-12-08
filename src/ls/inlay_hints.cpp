@@ -89,7 +89,7 @@ std::vector<InlayHint> LanguageService::provideInlayHint(ast::SourceFile* file) 
   }
   // The request's range is the whole file.
   InlayHintState state(core::TextRange(0, static_cast<int32_t>(file->text.size())), inlayHintPreferences, file,
-                       &program_->getTypeChecker());
+                       &program_->getTypeCheckerForFile(file));
   state.visit(file);
   return std::move(state.result);
 }

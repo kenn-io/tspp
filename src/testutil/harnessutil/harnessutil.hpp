@@ -78,6 +78,10 @@ struct CompilationResult {
   std::string error;
 };
 
+// Go testutil.TestProgramIsSingleThreaded: whether test programs check on one checker (TS_TEST_PROGRAM_SINGLE_THREADED,
+// true by default).
+bool testProgramIsSingleThreaded();
+
 std::unique_ptr<CompilationResult> compileFiles(const std::vector<TestFile>& inputFiles,
                                                 const std::vector<TestFile>& otherFiles,
                                                 const TestConfiguration* testConfig,

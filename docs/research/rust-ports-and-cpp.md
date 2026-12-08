@@ -464,6 +464,49 @@ build executed 81.4G instructions against tsrs's 78.4G (+4%), but made 33.2G dat
 and 126M last-level cache misses against 78M (+62%), most of them writes of newly allocated memory, spread over
 every allocation site. A smaller footprint, not fewer instructions, is the remaining lever.
 
+### Checker pool, 2026-12-08
+
+tspp now checks on a pool of checkers, ported from tsgo's `compiler/checkerpool.go`: four by default, with files
+assigned to checkers by the same weighted partition of the import graph. With N checkers its diagnostics match tsgo's
+at the pin with N checkers byte for byte, on VS Code `src` and t3code `apps/server` at 1, 4 and 16 checkers
+(`tools/oracle/run-check.sh`, now in the gate). This gives tspp the parallelism tsgo has by default, and gives M4 a
+real private-checker baseline to beat.
+
+Each tool checked each project with `--noEmit --incremental false --checkers N` (Bun: `--threads=N`), pinned to 32
+cores of the Threadripper PRO 5995WX (cores 96–127, otherwise idle), three rounds in rotated order; medians, with CPU
+as user plus system time. tspp was the plain Clang 21 release preset at `7ec299f`, **without** the PGO and BOLT
+build above, which took 25% off its single-threaded VS Code check: the LLVM profile tools were not installed for
+this run. tsgo was built at the pin; tsrs was 7.1.0-beta.tsrs9 and Bun 1.4.5.
+
+VS Code `src`, wall s (CPU s, peak RSS GB):
+
+| Threads | tspp | tsgo (pin) | tsrs | Bun |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 12.81 (15.7, 5.1) | 22.45 (37.7, 3.7) | 9.64 (12.0, 2.0) | 17.31 (17.5, 1.5) |
+| 4 | 4.80 (17.4, 5.6) | 8.01 (41.8, 4.2) | 3.24 (13.3, 2.3) | 4.66 (18.4, 1.6) |
+| 8 | 3.38 (19.1, 5.9) | 5.43 (44.6, 4.6) | 2.12 (14.5, 2.5) | 2.69 (20.6, 1.7) |
+| 16 | 2.64 (21.1, 6.5) | 4.33 (53.7, 5.2) | 1.59 (16.4, 2.8) | 1.52 (22.0, 1.9) |
+
+t3code `apps/server`:
+
+| Threads | tspp | tsgo (pin) | tsrs | Bun |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 7.70 (9.0, 2.8) | 11.81 (18.3, 1.7) | 4.93 (5.8, 1.1) | 7.66 (7.7, 0.8) |
+| 4 | 5.33 (14.8, 4.0) | 7.88 (29.8, 2.6) | 2.92 (10.0, 1.8) | 2.32 (9.0, 0.9) |
+| 8 | 4.68 (23.2, 5.3) | 6.60 (43.4, 3.8) | 2.48 (13.5, 2.3) | 1.51 (11.4, 0.9) |
+| 16 | 4.16 (24.5, 6.0) | 6.23 (51.3, 4.3) | 2.16 (16.5, 2.8) | 1.26 (14.9, 1.0) |
+
+tspp's pool is 1.4–1.75x faster than tsgo's at every count and holds more memory. It trails tsrs by 1.3–1.9x and,
+at 16 threads, Bun by 1.7x on VS Code and 3.3x on t3code. Three gaps, in the order they bound the result:
+
+- **Per-thread speed.** At one checker tsrs is 1.33x faster on VS Code and 1.56x on t3code. Before this run tsrs was
+  measured single-threaded on one core (12.1 s), so `--checkers 1` with parallel parsing on 32 cores (9.6 s)
+  favors it more than the earlier comparison suggested. The PGO and BOLT build is needed before concluding.
+- **Duplicated work.** tspp's CPU grows 1.35x from 1 to 16 checkers on VS Code and 2.7x on t3code; Bun's grows 1.26x
+  and 1.93x while sharing results between threads. On t3code, where checkers rebuild the same library and
+  framework types, this is the shared store's case.
+- **Memory.** tspp holds 2.1–2.5x the peak RSS of tsrs and grows with each checker's private caches.
+
 ### Store prototype (M4a), 2026-12-07
 
 M4a built the shared store (`src/store`) and a synthetic workload (`bench/store`) to decide, before porting the
