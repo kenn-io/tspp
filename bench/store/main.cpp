@@ -171,12 +171,14 @@ int main(int argc, char** argv) {
   const DriverStats& d = counters.driver;
   std::printf(
       "executor=%s threads=%d wall=%.3f user=%.3f sys=%.3f digest=%s computed=%llu hits=%llu misses=%llu "
-      "commits=%llu rejected=%llu rechecks=%llu lastRoundFiles=%llu lockWait=%.3f discarded=%.3f lastRound=%.3f\n",
+      "commits=%llu rejected=%llu rechecks=%llu lastRoundFiles=%llu lockWait=%.3f discarded=%.3f lastRound=%.3f "
+      "hiddenMisses=%llu\n",
       executor.c_str(), threads, wall, cpuSeconds(after.ru_utime) - cpuSeconds(before.ru_utime),
       cpuSeconds(after.ru_stime) - cpuSeconds(before.ru_stime), report.digest().c_str(),
       static_cast<unsigned long long>(counters.computed), static_cast<unsigned long long>(counters.hits),
       static_cast<unsigned long long>(counters.misses), static_cast<unsigned long long>(d.commits),
       static_cast<unsigned long long>(d.rejected), static_cast<unsigned long long>(d.rechecks),
-      static_cast<unsigned long long>(d.lastRoundFiles), d.lockWaitSeconds, d.discardedSeconds, d.lastRoundSeconds);
+      static_cast<unsigned long long>(d.lastRoundFiles), d.lockWaitSeconds, d.discardedSeconds, d.lastRoundSeconds,
+      static_cast<unsigned long long>(d.hiddenMisses));
   return 0;
 }

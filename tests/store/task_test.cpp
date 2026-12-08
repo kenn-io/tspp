@@ -66,5 +66,19 @@ TEST(Task, VisitedFileSnapshotHeldUntilNextFile) {
   EXPECT_EQ(task.read(table, 0, 2), 5u);
 }
 
+TEST(Task, CountsMissesOnEntriesItsSnapshotHides) {
+  Program program = twoFiles();
+  SharedTable table(program, 16);
+  Task task(program);
+  task.beginFile(0);
+  EXPECT_EQ(task.read(table, 1, 10), 0u);  // empty: not counted
+  table.publishForTest(10, 5, 1);
+  program.advanceForTest(1);
+  EXPECT_EQ(task.read(table, 1, 10), 0u);  // published after the snapshot: counted
+  task.write(table, 1, 10, 6);
+  EXPECT_EQ(task.read(table, 1, 10), 6u);  // the task's own answer: not a miss
+  EXPECT_EQ(task.hiddenMisses(), 1u);
+}
+
 }  // namespace
 }  // namespace tspp::store

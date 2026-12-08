@@ -41,7 +41,11 @@ uint32_t Task::read(const SharedTable& table, FileId file, Key key) {
     return cellValue(cell);
   }
   auto it = local_.find(localKey(table, key));
-  return it == local_.end() ? 0 : it->second.value;
+  if (it != local_.end()) {
+    return it->second.value;
+  }
+  hiddenMisses_ += cellValue(cell) != 0 ? 1 : 0;
+  return 0;
 }
 
 void Task::checkValue(ValueKind kind, uint32_t value) {
@@ -88,7 +92,11 @@ uint32_t Task::read(const OrderedTable& table, FileId file, Key key) {
     return cellValue(cell);
   }
   auto it = local_.find(localKey(table, key));
-  return it == local_.end() ? 0 : it->second.value;
+  if (it != local_.end()) {
+    return it->second.value;
+  }
+  hiddenMisses_ += cellValue(cell) != 0 && cellStamp(cell) > snapshot ? 1 : 0;
+  return 0;
 }
 
 void Task::write(OrderedTable& table, FileId file, Key key, uint32_t value, std::span<const Diagnostic> diagnostics) {
@@ -137,8 +145,10 @@ void Task::write(RecordTable& table, RecordId id, uint32_t value, std::span<cons
   Local& local = local_[localKey(table, id)];
   TSPP_ASSERT(!local.logged, "store: a key is written once per task");
   if (isLocal(id)) {
-    // Results about a task-local record stay in the task, so its kind does not restrict them.
+    // Results about a task-local record stay in the task, so its kind does not restrict them. Only this file can
+    // reach the record, so the result's diagnostics are the file's own.
     local = Local{.value = value, .logged = false};
+    fileDiagnostics_.insert(fileDiagnostics_.end(), diagnostics.begin(), diagnostics.end());
     return;
   }
   checkValue(table.kind(), value);

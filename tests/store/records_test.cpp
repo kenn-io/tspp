@@ -49,6 +49,21 @@ TEST(Records, LocalRecordsStayLocal) {
   EXPECT_TRUE(std::ranges::equal(task.contents(id), words));
 }
 
+TEST(Records, DiagnosticOfALocalRecordResultPublishesWithItsFile) {
+  Program program = oneFile();
+  RecordTable table(program, 8);
+  Task task(program);
+  task.beginFile(0);
+  const std::array<uint32_t, 2> words{7, 8};
+  RecordId id = task.intern(words, true);
+  Diagnostic diagnostic{.file = 0, .statement = 0, .code = 300, .payload = 0};
+  task.write(table, id, 5, std::span(&diagnostic, 1));
+  ASSERT_EQ(task.commit(), CommitResult::Committed);
+  std::vector<Diagnostic> published = program.diagnostics();
+  ASSERT_EQ(published.size(), 1u);
+  EXPECT_EQ(published[0].code, 300u);
+}
+
 TEST(Records, RecordKeyedEntriesVisibleInLogOrder) {
   // Paused after the first record-keyed store: a reader finds the first entry, not the second, and no stamped entry
   // of the same commit.

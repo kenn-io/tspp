@@ -10,8 +10,9 @@
 namespace tspp::store {
 
 // A shared table that also records, per entry, the rank of the file whose task computed it. A task checking an
-// earlier file does not use the entry, and a task may publish one only when every earlier file is final.
-class OrderedTable : public SharedTable {
+// earlier file does not use the entry, and a task may publish one only when every earlier file is final. It is not
+// a SharedTable to callers, so code written for shared tables cannot read or write it without those rules.
+class OrderedTable : private SharedTable {
  public:
   OrderedTable(Program& program, size_t keys) : SharedTable(program, keys), ranks_(keys) {}
 

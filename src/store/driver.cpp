@@ -42,7 +42,7 @@ DriverStats runProgram(Program& program, int threads, const FileChecker& checker
     std::ranges::stable_sort(order, [&](FileId a, FileId b) { return weight(a) > weight(b); });
   }
 
-  std::atomic<uint64_t> commits{0}, rejected{0}, rechecks{0};
+  std::atomic<uint64_t> commits{0}, rejected{0}, rechecks{0}, hiddenMisses{0};
   std::atomic<uint64_t> discardedNanos{0};
   std::mutex heldMutex;
   std::vector<FileId> held;  // files waiting for the last round
@@ -58,6 +58,7 @@ DriverStats runProgram(Program& program, int threads, const FileChecker& checker
     uint64_t cpuStart = threadCpuNanos();
     Task task(program);
     FileOutcome outcome = checker(task, file);
+    hiddenMisses.fetch_add(task.hiddenMisses(), std::memory_order_relaxed);
     if (outcome == FileOutcome::Done && task.needsLastRound()) {
       outcome = FileOutcome::LastRound;
     }
@@ -124,6 +125,7 @@ DriverStats runProgram(Program& program, int threads, const FileChecker& checker
       .lockWaitSeconds = static_cast<double>(program.lockWaitNanos()) / 1e9,
       .discardedSeconds = static_cast<double>(discardedNanos.load()) / 1e9,
       .lastRoundSeconds = secondsSince(lastRoundStart),
+      .hiddenMisses = hiddenMisses.load(),
   };
 }
 

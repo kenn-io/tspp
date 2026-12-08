@@ -63,6 +63,8 @@ class Task {
   bool lastRound() const { return lastRound_; }
 
   size_t loggedCount() const { return log_.size() + recordLog_.size(); }
+  // Reads that missed although another task had published the entry, because this task's snapshot predates it.
+  uint64_t hiddenMisses() const { return hiddenMisses_; }
 
  private:
   struct Local {
@@ -112,6 +114,7 @@ class Task {
   std::vector<std::vector<uint32_t>> localRecords_;
   ankerl::unordered_dense::map<std::string, RecordId> localRecordIds_;
   std::vector<Diagnostic> fileDiagnostics_;
+  uint64_t hiddenMisses_ = 0;
 };
 
 }  // namespace tspp::store

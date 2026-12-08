@@ -2,7 +2,8 @@
 # Measures one parameter set: the serial reference, private stores and the shared store at 1, 2, 4, 8, 16 and 32
 # threads, each configuration run ROUNDS times (default 5) in rotation as a fresh process. Prints, per configuration,
 # medians with min-max of wall time, CPU (user + sys) and peak RSS, and the store's commit-lock wait, discarded work
-# and last-round time. Pin and bound it from outside, for example:
+# and last-round time; then, per thread count, the store's wall time over the private stores' in the same round.
+# Pin and bound it from outside, for example:
 #
 #   systemd-run --user --scope -p CPUQuota=3200% taskset -c 96-127 bench/store/measure.sh bench/store/params/vscode.params
 #
@@ -53,4 +54,12 @@ for (executor, threads), r in sorted(rows.items(), key=lambda kv: (['serial', 'p
     print('| %s | %d | %s | %s | %s | %.2f | %.2f | %.2f | %s |' % (
         executor, threads, cell(r['wall']), cell(r['cpu']), cell(r['rss']), statistics.median(r['lock']),
         statistics.median(r['discarded']), statistics.median(r['last']), ' '.join(sorted(r['digest']))))
+# Each round runs every configuration once, so the i-th runs of two configurations share a round.
+print()
+print('| Threads | Store / private wall, same round |')
+print('| ---: | ---: |')
+for threads in sorted(t for e, t in rows if e == 'store'):
+    if ('private', threads) in rows:
+        ratios = [s / p for s, p in zip(rows[('store', threads)]['wall'], rows[('private', threads)]['wall'])]
+        print('| %d | %s |' % (threads, cell(ratios, '%.3f')))
 EOF

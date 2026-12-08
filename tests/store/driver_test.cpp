@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <type_traits>
 
 namespace tspp::store {
 namespace {
@@ -70,6 +71,10 @@ TEST(Driver, OrderedEntryHiddenFromEarlierFile) {
   same.beginFile(2);
   EXPECT_EQ(same.read(table, 0, 1), 42u);
 }
+
+// Code written against SharedTable cannot reach an ordered table, so no helper can skip its rank and trust rules.
+static_assert(!std::is_convertible_v<OrderedTable&, SharedTable&>);
+static_assert(!std::is_convertible_v<const OrderedTable&, const SharedTable&>);
 
 TEST(Driver, OrderedWriteBeforeFinalPrefixGoesToLastRound) {
   Program program = files(3);

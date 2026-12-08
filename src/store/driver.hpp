@@ -33,6 +33,7 @@ struct DriverStats {
   double lockWaitSeconds = 0;
   double discardedSeconds = 0;  // thread CPU time of discarded attempts
   double lastRoundSeconds = 0;
+  uint64_t hiddenMisses = 0;  // Task::hiddenMisses over every attempt
 };
 
 // Checks every file of `program` on `threads` threads. `weight` orders the first attempts, heaviest first; without
