@@ -25,10 +25,11 @@ class RecordStore {
   RecordStore(const RecordStore&) = delete;
   RecordStore& operator=(const RecordStore&) = delete;
 
-  // Returns the id of the published record with these contents, publishing it if no task has. Ids count up from 1.
+  // Returns the id of the published record with these contents, publishing it if no task has. Ids count up from
+  // kFirstRecordId.
   RecordId intern(std::span<const uint32_t> words);
   std::span<const uint32_t> contents(RecordId id) const;
-  size_t size() const { return next_.load(std::memory_order_relaxed) - 1; }
+  size_t size() const { return next_.load(std::memory_order_relaxed) - kFirstRecordId; }
 
  private:
   struct Hash {
@@ -55,7 +56,7 @@ class RecordStore {
 
   // Each slot points to the record's block in its shard's arena: the length, then the words.
   CellArray slots_;
-  std::atomic<RecordId> next_{1};
+  std::atomic<RecordId> next_{kFirstRecordId};
   std::array<std::unique_ptr<Shard>, kShards> shards_;
 };
 

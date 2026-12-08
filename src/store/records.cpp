@@ -21,7 +21,7 @@ bool RecordStore::Equal::operator()(std::span<const uint32_t> words, RecordId id
 }
 
 std::span<const uint32_t> RecordStore::contents(RecordId id) const {
-  TSPP_ASSERT(!isLocal(id) && id != 0, "store: not a published record");
+  TSPP_ASSERT(!isLocal(id) && id >= kFirstRecordId, "store: not a published record");
   // Acquire: pairs with intern's release store, so the block's words are visible.
   auto* block = reinterpret_cast<const uint32_t*>(slots_.at(id).load(std::memory_order_acquire));
   TSPP_ASSERT(block != nullptr, "store: record id not published");
