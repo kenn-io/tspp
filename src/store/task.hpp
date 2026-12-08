@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "store/commit.hpp"
 #include "store/ids.hpp"
 #include "store/program.hpp"
 #include "store/table.hpp"
@@ -28,8 +29,14 @@ class Task {
   void endStatement();
 
   uint32_t read(const SharedTable& table, FileId file, Key key);
-  // Stores `value` for this task and logs it for the next commit. A key is written once per task.
-  void write(SharedTable& table, FileId file, Key key, uint32_t value);
+  // Stores `value` for this task and logs it for the next commit. A key is written once per task. `diagnostics` were
+  // reported while evaluating it; they are published only if this entry wins its key.
+  void write(SharedTable& table, FileId file, Key key, uint32_t value, std::span<const Diagnostic> diagnostics = {});
+  // Reports a diagnostic of the visited file's own walk, published by the commit that ends the file.
+  void reportInFile(Diagnostic diagnostic) { fileDiagnostics_.push_back(diagnostic); }
+  // Publishes what this task logged since its last commit. On rejection nothing is stored, and the caller discards
+  // the task.
+  CommitResult commit(const Validator& validator = {});
   // Stores a placeholder this task reads until it writes the answer, such as a circularity marker set before
   // recursing. Never logged.
   void writeProvisional(SharedTable& table, FileId file, Key key, uint32_t value);
@@ -45,6 +52,9 @@ class Task {
     SharedTable* table;
     FileId file;
     Key key;
+    // The entry's diagnostics are entryDiagnostics_[firstDiagnostic, firstDiagnostic + diagnosticCount).
+    uint32_t firstDiagnostic;
+    uint32_t diagnosticCount;
   };
 
   static uint64_t localKey(const SharedTable& table, Key key) { return (uint64_t{table.index()} << 32) | key; }
@@ -58,6 +68,8 @@ class Task {
   ankerl::unordered_dense::map<FileId, CommitNumber> snapshots_;
   ankerl::unordered_dense::map<uint64_t, Local> local_;
   std::vector<LogEntry> log_;
+  std::vector<Diagnostic> entryDiagnostics_;
+  std::vector<Diagnostic> fileDiagnostics_;
 };
 
 }  // namespace tspp::store

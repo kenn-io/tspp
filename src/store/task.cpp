@@ -38,13 +38,18 @@ uint32_t Task::read(const SharedTable& table, FileId file, Key key) {
   return it == local_.end() ? 0 : it->second.value;
 }
 
-void Task::write(SharedTable& table, FileId file, Key key, uint32_t value) {
+void Task::write(SharedTable& table, FileId file, Key key, uint32_t value, std::span<const Diagnostic> diagnostics) {
   checkKey(file, key);
   TSPP_ASSERT(value != 0, "store: 0 means not computed");
   Local& local = local_[localKey(table, key)];
   TSPP_ASSERT(!local.logged, "store: a key is written once per task");
   local = Local{.value = value, .logged = true};
-  log_.push_back(LogEntry{.table = &table, .file = file, .key = key});
+  log_.push_back(LogEntry{.table = &table,
+                          .file = file,
+                          .key = key,
+                          .firstDiagnostic = static_cast<uint32_t>(entryDiagnostics_.size()),
+                          .diagnosticCount = static_cast<uint32_t>(diagnostics.size())});
+  entryDiagnostics_.insert(entryDiagnostics_.end(), diagnostics.begin(), diagnostics.end());
 }
 
 void Task::writeProvisional(SharedTable& table, FileId file, Key key, uint32_t value) {

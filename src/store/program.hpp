@@ -3,12 +3,15 @@
 // The state every task of one program shares: the files in program order, the commit counter, and the tables'
 // registry.
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <utility>
 #include <vector>
 
 #include "core/assert.hpp"
+#include "store/commit.hpp"
 #include "store/ids.hpp"
 
 namespace tspp::store {
@@ -42,12 +45,28 @@ class Program {
   // Gives each table an index, which keys its entries in a task's task-local part.
   uint32_t registerTable() { return tables_++; }
 
+  // Every published diagnostic, in program order.
+  std::vector<Diagnostic> diagnostics() const {
+    std::lock_guard lock(commitMutex_);
+    std::vector<Diagnostic> sorted = diagnostics_;
+    std::ranges::sort(sorted);
+    return sorted;
+  }
+
 #ifdef TSPP_STORE_TESTING
+  void setHooksForTest(CommitHooks hooks) { hooks_ = std::move(hooks); }
   void advanceForTest(CommitNumber number) { lastStored_.store(number, std::memory_order_release); }
 #endif
 
  private:
+  friend class Task;
+
   std::vector<FileLayout> files_;
+  // Serializes commits. Guards lastCommit_ and diagnostics_.
+  mutable std::mutex commitMutex_;
+  CommitNumber lastCommit_ = 0;
+  std::vector<Diagnostic> diagnostics_;
+  CommitHooks hooks_;
   std::atomic<CommitNumber> lastStored_{0};
   uint32_t tables_ = 0;
 };
