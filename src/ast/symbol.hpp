@@ -119,10 +119,14 @@ class SymbolTable {
   void buildIndex(core::Arena& arena);
 
   Symbol** entries_ = nullptr;
-  size_t size_ = 0;
-  size_t capacity_ = 0;
+  uint32_t size_ = 0;
+  uint32_t capacity_ = 0;
   int32_t* index_ = nullptr;  // open addressing table of entry positions plus one (0 is empty), only past linearMax
-  size_t indexSize_ = 0;
+  uint32_t indexSize_ = 0;
+  // A Bloom filter of the keys of a table without an index, two bits per key. Most lookups in small tables miss (a
+  // property lookup walks the apparent type's tables down to Object's), and the filter answers most misses without
+  // reading the entries, each of which is two dependent loads away from its name.
+  uint64_t filter_ = 0;
 };
 
 SymbolTable* newSymbolTable(core::Arena& arena);
