@@ -38,9 +38,21 @@ uint32_t Task::read(const SharedTable& table, FileId file, Key key) {
   return it == local_.end() ? 0 : it->second.value;
 }
 
+void Task::checkValue(ValueKind kind, uint32_t value) {
+  TSPP_ASSERT(value != 0, "store: 0 means not computed");
+  TSPP_ASSERT(kind != ValueKind::Record || !isLocal(value), "store: a task-local record id cannot be published");
+}
+
+void Task::clearLog() {
+  log_.clear();
+  recordLog_.clear();
+  entryDiagnostics_.clear();
+  fileDiagnostics_.clear();
+}
+
 void Task::write(SharedTable& table, FileId file, Key key, uint32_t value, std::span<const Diagnostic> diagnostics) {
   checkKey(file, key);
-  TSPP_ASSERT(value != 0, "store: 0 means not computed");
+  checkValue(table.kind(), value);
   Local& local = local_[localKey(table, key)];
   TSPP_ASSERT(!local.logged, "store: a key is written once per task");
   local = Local{.value = value, .logged = true};
@@ -57,6 +69,53 @@ void Task::writeProvisional(SharedTable& table, FileId file, Key key, uint32_t v
   Local& local = local_[localKey(table, key)];
   TSPP_ASSERT(!local.logged, "store: a provisional value cannot replace a written one");
   local = Local{.value = value, .logged = false};
+}
+
+RecordId Task::intern(std::span<const uint32_t> words, bool refersToLocal) {
+  if (!refersToLocal) {
+    return program_.records().intern(words);
+  }
+  std::string bytes(reinterpret_cast<const char*>(words.data()), words.size_bytes());
+  auto [it, inserted] = localRecordIds_.try_emplace(std::move(bytes), 0);
+  if (inserted) {
+    it->second = kLocalBit | static_cast<RecordId>(localRecords_.size());
+    localRecords_.emplace_back(words.begin(), words.end());
+  }
+  return it->second;
+}
+
+std::span<const uint32_t> Task::contents(RecordId id) const {
+  if (isLocal(id)) {
+    return localRecords_.at(id & ~kLocalBit);
+  }
+  return program_.records().contents(id);
+}
+
+uint32_t Task::read(const RecordTable& table, RecordId id) {
+  if (!isLocal(id)) {
+    if (uint32_t value = cellValue(table.load(id)); value != 0) {
+      return value;
+    }
+  }
+  auto it = local_.find(localKey(table, id));
+  return it == local_.end() ? 0 : it->second.value;
+}
+
+void Task::write(RecordTable& table, RecordId id, uint32_t value, std::span<const Diagnostic> diagnostics) {
+  Local& local = local_[localKey(table, id)];
+  TSPP_ASSERT(!local.logged, "store: a key is written once per task");
+  if (isLocal(id)) {
+    // Results about a task-local record stay in the task, so its kind does not restrict them.
+    local = Local{.value = value, .logged = false};
+    return;
+  }
+  checkValue(table.kind(), value);
+  local = Local{.value = value, .logged = true};
+  recordLog_.push_back(RecordLogEntry{.table = &table,
+                                      .id = id,
+                                      .firstDiagnostic = static_cast<uint32_t>(entryDiagnostics_.size()),
+                                      .diagnosticCount = static_cast<uint32_t>(diagnostics.size())});
+  entryDiagnostics_.insert(entryDiagnostics_.end(), diagnostics.begin(), diagnostics.end());
 }
 
 }  // namespace tspp::store

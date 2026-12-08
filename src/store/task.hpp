@@ -6,6 +6,8 @@
 #include <ankerl/unordered_dense.h>
 
 #include <cstdint>
+#include <span>
+#include <string>
 #include <vector>
 
 #include "store/commit.hpp"
@@ -41,12 +43,26 @@ class Task {
   // recursing. Never logged.
   void writeProvisional(SharedTable& table, FileId file, Key key, uint32_t value);
 
-  size_t loggedCount() const { return log_.size(); }
+  // Interns a record. A record whose words refer to a task-local record stays in this task with a kLocalBit id;
+  // any other is published at once.
+  RecordId intern(std::span<const uint32_t> words, bool refersToLocal);
+  std::span<const uint32_t> contents(RecordId id) const;
+
+  uint32_t read(const RecordTable& table, RecordId id);
+  void write(RecordTable& table, RecordId id, uint32_t value, std::span<const Diagnostic> diagnostics = {});
+
+  size_t loggedCount() const { return log_.size() + recordLog_.size(); }
 
  private:
   struct Local {
     uint32_t value;
     bool logged;
+  };
+  struct RecordLogEntry {
+    RecordTable* table;
+    RecordId id;
+    uint32_t firstDiagnostic;
+    uint32_t diagnosticCount;
   };
   struct LogEntry {
     SharedTable* table;
@@ -58,6 +74,9 @@ class Task {
   };
 
   static uint64_t localKey(const SharedTable& table, Key key) { return (uint64_t{table.index()} << 32) | key; }
+  static uint64_t localKey(const RecordTable& table, RecordId id) { return (uint64_t{table.index()} << 32) | id; }
+  static void checkValue(ValueKind kind, uint32_t value);
+  void clearLog();
   CommitNumber snapshotOf(FileId file);
   void checkKey(FileId file, Key key) const;
 
@@ -68,7 +87,10 @@ class Task {
   ankerl::unordered_dense::map<FileId, CommitNumber> snapshots_;
   ankerl::unordered_dense::map<uint64_t, Local> local_;
   std::vector<LogEntry> log_;
+  std::vector<RecordLogEntry> recordLog_;
   std::vector<Diagnostic> entryDiagnostics_;
+  std::vector<std::vector<uint32_t>> localRecords_;
+  ankerl::unordered_dense::map<std::string, RecordId> localRecordIds_;
   std::vector<Diagnostic> fileDiagnostics_;
 };
 

@@ -13,6 +13,7 @@
 #include "core/assert.hpp"
 #include "store/commit.hpp"
 #include "store/ids.hpp"
+#include "store/records.hpp"
 
 namespace tspp::store {
 
@@ -42,6 +43,9 @@ class Program {
   // the entries stamped with it.
   CommitNumber lastStored() const { return lastStored_.load(std::memory_order_acquire); }
 
+  RecordStore& records() { return records_; }
+  const RecordStore& records() const { return records_; }
+
   // Gives each table an index, which keys its entries in a task's task-local part.
   uint32_t registerTable() { return tables_++; }
 
@@ -67,6 +71,7 @@ class Program {
   CommitNumber lastCommit_ = 0;
   std::vector<Diagnostic> diagnostics_;
   CommitHooks hooks_;
+  RecordStore records_;
   std::atomic<CommitNumber> lastStored_{0};
   uint32_t tables_ = 0;
 };

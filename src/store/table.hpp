@@ -13,6 +13,10 @@
 
 namespace tspp::store {
 
+// What a table's values are. Values of a Record table are record ids, and a task-local (kLocalBit) id never
+// reaches shared storage, since in another task the same number names a different record.
+enum class ValueKind { Plain, Record };
+
 // Filled before tasks start and only read afterwards, so its reads need no stamp.
 class FrozenTable {
  public:
@@ -45,9 +49,11 @@ class TaskLocalTable {
 // stored it.
 class SharedTable {
  public:
-  SharedTable(Program& program, size_t keys) : cells_(keys), index_(program.registerTable()) {}
+  SharedTable(Program& program, size_t keys, ValueKind kind = ValueKind::Plain)
+      : cells_(keys), index_(program.registerTable()), kind_(kind) {}
 
   uint32_t index() const { return index_; }
+  ValueKind kind() const { return kind_; }
   uint64_t load(Key key) const { return cells_.at(key).load(std::memory_order_acquire); }
 
 #ifdef TSPP_STORE_TESTING
@@ -60,6 +66,25 @@ class SharedTable {
   friend class Task;
   CellArray cells_;
   uint32_t index_;
+  ValueKind kind_;
+};
+
+// Results keyed by a published record. A commit stores them in log order with release stores and no stamp, so a
+// task that finds one also finds every entry stored before it. Results about a task-local record stay in the task.
+class RecordTable {
+ public:
+  RecordTable(Program& program, size_t capacity, ValueKind kind = ValueKind::Plain)
+      : cells_(capacity), index_(program.registerTable()), kind_(kind) {}
+
+  uint32_t index() const { return index_; }
+  ValueKind kind() const { return kind_; }
+  uint64_t load(RecordId id) const { return cells_.at(id).load(std::memory_order_acquire); }
+
+ private:
+  friend class Task;
+  CellArray cells_;
+  uint32_t index_;
+  ValueKind kind_;
 };
 
 }  // namespace tspp::store

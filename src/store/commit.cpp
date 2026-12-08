@@ -7,7 +7,9 @@ namespace tspp::store {
 CommitResult Task::commit(const Validator& validator) {
   // 1. Prepare, without the lock: the logged entries with their values, and which slots are still empty.
   std::vector<PreparedEntry> prepared;
-  std::vector<size_t> candidates;  // indexes into log_ of entries whose slot was empty
+  std::vector<size_t> candidates;        // indexes into log_ of entries whose slot was empty
+  std::vector<size_t> recordCandidates;  // the same for recordLog_
+  std::vector<uint32_t> recordValues;
   prepared.reserve(log_.size());
   for (size_t i = 0; i < log_.size(); i++) {
     const LogEntry& entry = log_[i];
@@ -15,6 +17,14 @@ CommitResult Task::commit(const Validator& validator) {
     prepared.push_back(PreparedEntry{.table = entry.table, .file = entry.file, .key = entry.key, .value = value});
     if (cellValue(entry.table->load(entry.key)) == 0) {
       candidates.push_back(i);
+    }
+  }
+  recordValues.reserve(recordLog_.size());
+  for (size_t i = 0; i < recordLog_.size(); i++) {
+    const RecordLogEntry& entry = recordLog_[i];
+    recordValues.push_back(local_.find(localKey(*entry.table, entry.id))->second.value);
+    if (cellValue(entry.table->load(entry.id)) == 0) {
+      recordCandidates.push_back(i);
     }
   }
   if (program_.hooks_.afterPrepare) {
@@ -25,9 +35,7 @@ CommitResult Task::commit(const Validator& validator) {
   // 2. Decide: validate against the current shared state, then recheck each slot prepare found empty, since a
   // commit that took the lock first may have filled it.
   if (validator && !validator(prepared)) {
-    log_.clear();
-    entryDiagnostics_.clear();
-    fileDiagnostics_.clear();
+    clearLog();
     return CommitResult::Rejected;
   }
   CommitNumber number = program_.lastCommit_ + 1;
@@ -38,17 +46,33 @@ CommitResult Task::commit(const Validator& validator) {
       winners.push_back(i);
     }
   }
+  std::vector<size_t> recordWinners;
+  recordWinners.reserve(recordCandidates.size());
+  for (size_t i : recordCandidates) {
+    if (cellValue(recordLog_[i].table->load(recordLog_[i].id)) == 0) {
+      recordWinners.push_back(i);
+    }
+  }
   if (program_.hooks_.afterDecide) {
     program_.hooks_.afterDecide(*this);
   }
 
-  // 3. Publish: the stamped entries, then the diagnostics of the winners and of the file's walk, and last the
-  // commit's number, after which its entries become visible all at once.
+  // 3. Publish. Record-keyed entries first, in log order, each with a release store: a reader that finds one also
+  // finds everything stored before it. Then the stamped entries, the diagnostics of the winners and of the file's
+  // walk, and last the commit's number, after which the stamped entries become visible all at once.
+  auto publishDiagnostics = [&](uint32_t first, uint32_t count) {
+    auto begin = entryDiagnostics_.begin() + first;
+    program_.diagnostics_.insert(program_.diagnostics_.end(), begin, begin + count);
+  };
+  for (size_t i : recordWinners) {
+    const RecordLogEntry& entry = recordLog_[i];
+    entry.table->cells_.at(entry.id).store(packCell(recordValues[i], number), std::memory_order_release);
+    publishDiagnostics(entry.firstDiagnostic, entry.diagnosticCount);
+  }
   for (size_t i : winners) {
     const LogEntry& entry = log_[i];
     entry.table->cells_.at(entry.key).store(packCell(prepared[i].value, number), std::memory_order_release);
-    auto first = entryDiagnostics_.begin() + entry.firstDiagnostic;
-    program_.diagnostics_.insert(program_.diagnostics_.end(), first, first + entry.diagnosticCount);
+    publishDiagnostics(entry.firstDiagnostic, entry.diagnosticCount);
   }
   program_.diagnostics_.insert(program_.diagnostics_.end(), fileDiagnostics_.begin(), fileDiagnostics_.end());
   if (program_.hooks_.beforeAnnounce) {
@@ -57,9 +81,7 @@ CommitResult Task::commit(const Validator& validator) {
   program_.lastCommit_ = number;
   program_.lastStored_.store(number, std::memory_order_release);
 
-  log_.clear();
-  entryDiagnostics_.clear();
-  fileDiagnostics_.clear();
+  clearLog();
   return CommitResult::Committed;
 }
 
