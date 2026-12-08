@@ -241,7 +241,8 @@ ast::Node* NodeBuilderImpl::visitAndTransformType(Type* t, ast::Node* (NodeBuild
   if (!ctx->inferTypeParameters.empty()) {
     key.inferTypeParameters = getTypeListKey(ctx->inferTypeParameters);
   }
-  bool canUseCache = !core::hasFlag(ctx->flags, displayFlags);
+  // Don't rely on the type cache when expanding a type, because canIncreaseExpansionDepth must be computed.
+  bool canUseCache = ctx->maxExpansionDepth < 0 && !core::hasFlag(ctx->flags, displayFlags);
   if (canUseCache && ctx->enclosingDeclaration != nullptr) {
     if (auto linksIt = links_.find(ctx->enclosingDeclaration); linksIt != links_.end()) {
       if (auto it = linksIt->second.serializedTypes.find(key); it != linksIt->second.serializedTypes.end()) {

@@ -3,7 +3,163 @@
 #include "ast/utilities.hpp"
 #include "checker/checker.hpp"
 
+#include <algorithm>
+
 namespace tspp::checker {
+
+std::span<Signature* const> Checker::getCallSignatures(Type* t) { return getSignaturesOfType(t, SignatureKind::Call); }
+
+Type* Checker::getContextualTypeExported(ast::Node* node, ContextFlags contextFlags) {
+  if (core::hasFlag(contextFlags, ContextFlags::IgnoreNodeInferences)) {
+    return runWithInferenceBlockedFromSourceNode(node, [&] { return getContextualType(node, contextFlags); });
+  }
+  return getContextualType(node, contextFlags);
+}
+
+template <class F>
+std::invoke_result_t<F> Checker::runWithInferenceBlockedFromSourceNode(ast::Node* node, F&& fn) {
+  ast::Node* containingCall = ast::findAncestor(node, ast::isCallLikeExpression);
+  if (containingCall != nullptr) {
+    ast::Node* toMarkSkip = node;
+    while (true) {
+      skipDirectInferenceNodes_.insert(toMarkSkip);
+      toMarkSkip = toMarkSkip->parent;
+      if (toMarkSkip == nullptr || toMarkSkip == containingCall) {
+        break;
+      }
+    }
+  }
+
+  isInferencePartiallyBlocked_ = true;
+  std::invoke_result_t<F> result = runWithoutResolvedSignatureCaching(node, std::forward<F>(fn));
+  isInferencePartiallyBlocked_ = false;
+
+  skipDirectInferenceNodes_.clear();
+  return result;
+}
+
+// Go's free function GetResolvedSignatureForSignatureHelp, a member here for the checker's private state.
+std::pair<Signature*, std::vector<Signature*>> Checker::getResolvedSignatureForSignatureHelp(ast::Node* node,
+                                                                                             int argumentCount) {
+  return runWithoutResolvedSignatureCaching(
+      node, [&] { return getResolvedSignatureWorker(node, CheckMode::IsForSignatureHelp, argumentCount); });
+}
+
+template <class F>
+std::invoke_result_t<F> Checker::runWithoutResolvedSignatureCaching(ast::Node* node, F&& fn) {
+  ast::Node* ancestorNode = ast::findAncestor(node, ast::isCallLikeOrFunctionLikeExpression);
+  if (ancestorNode != nullptr) {
+    std::vector<std::pair<SignatureLinks*, Signature*>> cachedResolvedSignatures;
+    std::vector<std::pair<ValueSymbolLinks*, Type*>> cachedTypes;
+    while (ancestorNode != nullptr) {
+      SignatureLinks* signatureLinks = signatureLinks_.get(ancestorNode);
+      cachedResolvedSignatures.emplace_back(signatureLinks, signatureLinks->resolvedSignature);
+      signatureLinks->resolvedSignature = nullptr;
+      if (ast::isFunctionExpressionOrArrowFunction(ancestorNode)) {
+        ValueSymbolLinks* symbolLinks = valueSymbolLinks_.get(getSymbolOfDeclaration(ancestorNode));
+        cachedTypes.emplace_back(symbolLinks, symbolLinks->resolvedType);
+        symbolLinks->resolvedType = nullptr;
+      }
+      ancestorNode = ast::findAncestor(ancestorNode->parent, ast::isCallLikeOrFunctionLikeExpression);
+    }
+    std::invoke_result_t<F> result = fn();
+    for (auto [signatureLinks, resolvedSignature] : cachedResolvedSignatures) {
+      signatureLinks->resolvedSignature = resolvedSignature;
+    }
+    for (auto [symbolLinks, resolvedType] : cachedTypes) {
+      symbolLinks->resolvedType = resolvedType;
+    }
+    return result;
+  }
+  return fn();
+}
+
+std::vector<ast::Symbol*> Checker::getRootSymbols(ast::Symbol* symbol) {
+  std::vector<ast::Symbol*> roots = getImmediateRootSymbols(symbol);
+  if (roots.empty()) {
+    return {symbol};
+  }
+  std::vector<ast::Symbol*> result;
+  for (ast::Symbol* root : roots) {
+    std::vector<ast::Symbol*> rootSymbols = getRootSymbols(root);
+    result.insert(result.end(), rootSymbols.begin(), rootSymbols.end());
+  }
+  return result;
+}
+
+std::vector<ast::Symbol*> Checker::getImmediateRootSymbols(ast::Symbol* symbol) {
+  if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Synthetic)) {
+    std::vector<ast::Symbol*> result;
+    for (Type* t : valueSymbolLinks_.get(symbol)->getContainingType()->types()) {
+      if (ast::Symbol* prop = getPropertyOfType(t, symbol->name()); prop != nullptr) {
+        result.push_back(prop);
+      }
+    }
+    return result;
+  }
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Transient)) {
+    if (spreadLinks_.has(symbol)) {
+      ast::Symbol* leftSpread = spreadLinks_.get(symbol)->leftSpread;
+      ast::Symbol* rightSpread = spreadLinks_.get(symbol)->rightSpread;
+      if (leftSpread != nullptr) {
+        return {leftSpread, rightSpread};
+      }
+    }
+    if (mappedSymbolLinks_.has(symbol)) {
+      if (ast::Symbol* syntheticOrigin = mappedSymbolLinks_.get(symbol)->syntheticOrigin; syntheticOrigin != nullptr) {
+        return {syntheticOrigin};
+      }
+    }
+    if (ast::Symbol* target = tryGetTarget(symbol); target != nullptr) {
+      return {target};
+    }
+  }
+  return {};
+}
+
+ast::Symbol* Checker::tryGetTarget(ast::Symbol* symbol) {
+  ast::Symbol* target = nullptr;
+  ast::Symbol* next = symbol;
+  while (true) {
+    if (valueSymbolLinks_.has(next)) {
+      next = valueSymbolLinks_.get(next)->target;
+    } else if (exportTypeLinks_.has(next)) {
+      next = exportTypeLinks_.get(next)->target;
+    } else {
+      next = nullptr;
+    }
+    if (next == nullptr) {
+      break;
+    }
+    target = next;
+  }
+  return target;
+}
+
+bool Checker::isTypeInvalidDueToUnionDiscriminant(Type* contextualType, ast::Node* obj) {
+  for (ast::Node* property : obj->properties()) {
+    Type* nameType = nullptr;
+    if (ast::Node* propertyName = property->name(); propertyName != nullptr) {
+      if (ast::isJsxNamespacedName(propertyName)) {
+        nameType = getStringLiteralType(propertyName->textString());
+      } else {
+        nameType = getLiteralTypeFromPropertyName(propertyName);
+      }
+    }
+    std::string name;
+    if (nameType != nullptr && isTypeUsableAsPropertyName(nameType)) {
+      name = getPropertyNameFromType(nameType);
+    }
+    Type* expected = nullptr;
+    if (!name.empty()) {
+      expected = getTypeOfPropertyOfType(contextualType, name);
+    }
+    if (expected != nullptr && isLiteralType(expected) && !isTypeAssignableTo(getTypeOfNode(property), expected)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 evaluator::Value Checker::getConstantValue(ast::Node* node) {
   if (node->kind == ast::Kind::EnumMember) {
@@ -25,6 +181,91 @@ evaluator::Value Checker::getConstantValue(ast::Node* node) {
     }
   }
   return {};
+}
+
+std::pair<Signature*, std::vector<Signature*>> Checker::getResolvedSignatureWorker(ast::Node* node, CheckMode checkMode,
+                                                                                   int argumentCount) {
+  apparentArgumentCount_ = argumentCount;
+  std::vector<Signature*> candidatesOutArray;
+  Signature* res = nullptr;
+  if (node != nullptr && ast::isParseTreeNode(node)) {
+    res = getResolvedSignature(node, &candidatesOutArray, checkMode);
+  }
+  apparentArgumentCount_.reset();
+  return {res, std::move(candidatesOutArray)};
+}
+
+// Gets all symbols for one property. Does not get symbols for every property.
+std::vector<ast::Symbol*> Checker::getPropertySymbolsFromContextualType(ast::Node* node, Type* contextualType,
+                                                                        bool unionSymbolOk) {
+  std::string name = ast::getTextOfPropertyName(node->name());
+  if (name.empty()) {
+    return {};
+  }
+  if (!core::hasFlag(contextualType->flags, TypeFlags::Union)) {
+    if (ast::Symbol* symbol = getPropertyOfType(contextualType, name); symbol != nullptr) {
+      return {symbol};
+    }
+    return {};
+  }
+  std::vector<Type*> filteredTypes(contextualType->types().begin(), contextualType->types().end());
+  if (ast::isObjectLiteralExpression(node->parent) || ast::isJsxAttributes(node->parent)) {
+    std::erase_if(filteredTypes, [&](Type* t) { return isTypeInvalidDueToUnionDiscriminant(t, node->parent); });
+  }
+  std::vector<ast::Symbol*> discriminatedPropertySymbols;
+  for (Type* t : filteredTypes) {
+    if (ast::Symbol* prop = getPropertyOfType(t, name); prop != nullptr) {
+      discriminatedPropertySymbols.push_back(prop);
+    }
+  }
+  if (unionSymbolOk &&
+      (discriminatedPropertySymbols.empty() || discriminatedPropertySymbols.size() == contextualType->types().size())) {
+    if (ast::Symbol* symbol = getPropertyOfType(contextualType, name); symbol != nullptr) {
+      return {symbol};
+    }
+  }
+  if (filteredTypes.empty() && discriminatedPropertySymbols.empty()) {
+    // Bad discriminant -- do again without discriminating
+    std::vector<ast::Symbol*> result;
+    for (Type* t : contextualType->types()) {
+      if (ast::Symbol* prop = getPropertyOfType(t, name); prop != nullptr) {
+        result.push_back(prop);
+      }
+    }
+    return result;
+  }
+  // by eliminating duplicates we might even end up with a single symbol that helps with displaying better quick
+  // infos on properties of union types
+  std::vector<ast::Symbol*> result;
+  for (ast::Symbol* symbol : discriminatedPropertySymbols) {
+    if (std::ranges::find(result, symbol) == result.end()) {
+      result.push_back(symbol);
+    }
+  }
+  return result;
+}
+
+bool Checker::isLibSymbolForHoverVerbosity(ast::Symbol* symbol) {
+  if (symbol == nullptr) {
+    return false;
+  }
+  for (ast::Node* decl : symbol->declarations()) {
+    ast::SourceFile* sf = ast::getSourceFileOfNode(decl);
+    if (sf != nullptr && program_.isSourceFileDefaultLibrary(sf->parseOptions.pathKey)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Returns true if a type is declared in a lib file. Don't expand types like Array or Promise, instead treating them
+// as opaque.
+bool Checker::isLibTypeForHoverVerbosity(Type* t) {
+  ast::Symbol* symbol = core::hasFlag(t->objectFlags, ObjectFlags::Reference) ? t->target()->symbol : t->symbol;
+  if (isLibSymbolForHoverVerbosity(symbol)) {
+    return true;
+  }
+  return isTupleType(t);
 }
 
 }  // namespace tspp::checker

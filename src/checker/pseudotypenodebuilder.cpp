@@ -170,7 +170,7 @@ ast::Node* NodeBuilderImpl::pseudoTypeToNode(PseudoType* t) {
     case PseudoTypeKind::SingleCallSignature: {
       auto* d = t->asPseudoTypeSingleCallSignature();
       Signature* signature = ch->getSignatureFromDeclaration(d->signature);
-      std::vector<ast::Symbol*> expandedParams = ch->getExpandedParameters(signature);
+      std::vector<ast::Symbol*> expandedParams = ch->getExpandedParameters(signature, true /*skipUnionExpanding*/)[0];
       std::function<void()> cleanup = enterNewScope(d->signature, expandedParams, signature->typeParameters(),
                                                     signature->parameters, signature->mapper);
       ast::NodeList* typeParams = nullptr;
@@ -221,7 +221,8 @@ ast::Node* NodeBuilderImpl::pseudoTypeToNode(PseudoType* t) {
         std::function<void()> cleanup;
         if (e->kind != PseudoObjectElementKind::PropertyAssignment) {
           Signature* signature = ch->getSignatureFromDeclaration(e->signature());
-          std::vector<ast::Symbol*> expandedParams = ch->getExpandedParameters(signature);
+          std::vector<ast::Symbol*> expandedParams =
+              ch->getExpandedParameters(signature, true /*skipUnionExpanding*/)[0];
           cleanup = enterNewScope(e->signature(), expandedParams, signature->typeParameters(), signature->parameters,
                                   signature->mapper);
         }

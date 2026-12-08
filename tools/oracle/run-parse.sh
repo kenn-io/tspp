@@ -4,10 +4,11 @@
 # results (format in tools/oracle/parse/main.go). Prints the first difference in each differing batch of 64 units
 # and exits 1 if any batch differs.
 #
-# Usage: tools/oracle/run-parse.sh [--build <dir>] [--bind | --jsdoc] [--files] [list]
+# Usage: tools/oracle/run-parse.sh [--build <dir>] [--bind | --jsdoc | --astnav] [--files] [list]
 #   --build <dir>  CMake build directory holding tools/dump/tspp-dump (default: build/dev)
 #   --bind         also bind each unit and compare its symbols, flow graph and binder diagnostics
 #   --jsdoc        compare every node's JSDoc, which TypeScript files parse on first use
+#   --astnav       compare the token each astnav lookup finds at every position (tools/oracle/parse/astnav.go)
 #   --files        list names plain source files (any tree) to compare as they are, not tests to split
 #   list           newline-separated test files (or, with --files, source files) instead of the whole corpus
 set -euo pipefail
@@ -26,6 +27,10 @@ if [[ ${1:-} == --bind ]]; then
 elif [[ ${1:-} == --jsdoc ]]; then
   mode=jsdoc
   dumpMode=jsdoc
+  shift
+elif [[ ${1:-} == --astnav ]]; then
+  mode=astnav
+  dumpMode=astnav
   shift
 fi
 plain=0

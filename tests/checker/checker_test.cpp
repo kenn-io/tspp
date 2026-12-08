@@ -2343,6 +2343,22 @@ std::string lineAndColumn(std::string_view text, int32_t pos) {
 }
 
 // The suggestions tsgo's harness reports for uses of @deprecated declarations, as the pinned Go harness gives them.
+TEST(Checker, EmptyTypeParameterListLeavesAFunctionContextSensitive) {
+  // tsgo's parser gives `<>` no type parameters, so the function is still context sensitive and `x` is contextually
+  // typed. tsgo's test runner reports only the empty list (TS1098); a non-contextual `x` would add an implicit any.
+  TestConfiguration cfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare function f(cb: (x: number) => void): void;\n"
+                               "f(function <>(x) { return x; });\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  std::vector<int32_t> codes;
+  for (const ast::DiagnosticPtr& d : result->diagnostics) {
+    codes.push_back(d->code());
+  }
+  EXPECT_EQ(codes, std::vector<int32_t>{1098});
+}
+
 TEST(Checker, SuggestsAgainstUsesOfDeprecatedDeclarations) {
   TestConfiguration cfg = {{"strict", "true"},
                            {"target", "es2022"},

@@ -25,6 +25,21 @@ ast::Node* NodeBuilderImpl::typeToTypeNode(Type* t) {
   }
 
   t = getNonDistributedTypeParameter(t);
+
+  // Push type onto typeStack for expansion depth tracking
+  struct PopTypeStack {
+    NodeBuilderContext* c;
+    ~PopTypeStack() {
+      if (c != nullptr) {
+        c->typeStack.pop_back();
+      }
+    }
+  } popTypeStack{nullptr};
+  if (ctx->maxExpansionDepth >= 0) {
+    ctx->typeStack.push_back(t);
+    popTypeStack.c = ctx;
+  }
+
   if (!core::hasFlag(ctx->flags, nodebuilder::Flags::NoTypeReduction)) {
     t = ch->getReducedType(t);
   }
@@ -83,8 +98,10 @@ ast::Node* NodeBuilderImpl::typeToTypeNode(Type* t) {
       }
       core::fatal("Unhandled type node kind returned from `symbolToTypeNode`.");
     }
-    // Without hover expansion, an enum is always written by name.
-    return symbolToTypeNode(t->symbol, ast::SymbolFlags::Type, nullptr);
+    if (!core::hasFlag(t->flags, TypeFlags::Union) || !shouldExpandType(t, false /*isAlias*/)) {
+      return symbolToTypeNode(t->symbol, ast::SymbolFlags::Type, nullptr);
+    }
+    expandingEnum = true;
   }
   if (core::hasFlag(t->flags, TypeFlags::StringLiteral)) {
     std::string_view value = getStringLiteralValue(t);
@@ -162,23 +179,45 @@ ast::Node* NodeBuilderImpl::typeToTypeNode(Type* t) {
     return f->newThisTypeNode();
   }
 
+  // Go defers the depth decrement of an expanded alias to the function's return.
+  struct RestoreDepth {
+    NodeBuilderContext* c;
+    ~RestoreDepth() {
+      if (c != nullptr) {
+        c->depth--;
+      }
+    }
+  } aliasDepth{nullptr};
   if (!inTypeAlias && t->alias != nullptr &&
       (core::hasFlag(ctx->flags, nodebuilder::Flags::UseAliasDefinedOutsideCurrentScope) ||
        ch->isTypeSymbolAccessible(t->alias->symbol, ctx->enclosingDeclaration))) {
-    ast::Symbol* sym = t->alias->symbol;
-    ast::NodeList* typeArgumentNodes = mapToTypeNodes(t->alias->typeArguments, false);
-    if (isReservedMemberName(sym->name()) && !core::hasFlag(sym->flags(), ast::SymbolFlags::Class)) {
-      return f->newTypeReferenceNode(f->newIdentifier(""), typeArgumentNodes);
+    // If we should expand this type alias, skip the alias and fall through to expand the underlying type
+    if (!shouldExpandType(t, true /*isAlias*/)) {
+      ast::Symbol* sym = t->alias->symbol;
+      ast::NodeList* typeArgumentNodes = mapToTypeNodes(t->alias->typeArguments, false);
+      if (isReservedMemberName(sym->name()) && !core::hasFlag(sym->flags(), ast::SymbolFlags::Class)) {
+        return f->newTypeReferenceNode(f->newIdentifier(""), typeArgumentNodes);
+      }
+      if (typeArgumentNodes != nullptr && typeArgumentNodes->nodes.size() == 1 && sym == ch->globalArrayType_->symbol) {
+        return f->newArrayTypeNode(typeArgumentNodes->nodes[0]);
+      }
+      return symbolToTypeNode(sym, ast::SymbolFlags::Type, typeArgumentNodes);
     }
-    if (typeArgumentNodes != nullptr && typeArgumentNodes->nodes.size() == 1 && sym == ch->globalArrayType_->symbol) {
-      return f->newArrayTypeNode(typeArgumentNodes->nodes[0]);
-    }
-    return symbolToTypeNode(sym, ast::SymbolFlags::Type, typeArgumentNodes);
+    // Expanding: increment depth and process the underlying type
+    ctx->depth++;
+    aliasDepth.c = ctx;
   }
 
   ObjectFlags objectFlags = t->objectFlags;
   if (core::hasFlag(objectFlags, ObjectFlags::Reference)) {
     TSPP_ASSERT(core::hasFlag(t->flags, TypeFlags::Object), "typeToTypeNode: a reference that is not an object");
+    // When expanding, expand type references to their structural form
+    if (shouldExpandType(t, false /*isAlias*/)) {
+      ctx->depth++;
+      ast::Node* result = createAnonymousTypeNodeEx(t, true /*forceClassExpansion*/, true /*forceExpansion*/);
+      ctx->depth--;
+      return result;
+    }
     if (ch->isArrayOrTupleType(t)) {
       return visitAndTransformType(t, &NodeBuilderImpl::arrayOrTupleTypeToNode);
     }
@@ -188,6 +227,13 @@ ast::Node* NodeBuilderImpl::typeToTypeNode(Type* t) {
     return typeReferenceToTypeNode(t);
   }
   if (core::hasFlag(t->flags, TypeFlags::TypeParameter) || core::hasFlag(objectFlags, ObjectFlags::ClassOrInterface)) {
+    // When expanding class or interface types, show their structural form
+    if (core::hasFlag(objectFlags, ObjectFlags::ClassOrInterface) && shouldExpandType(t, false /*isAlias*/)) {
+      ctx->depth++;
+      ast::Node* result = createAnonymousTypeNodeEx(t, true /*forceClassExpansion*/, true /*forceExpansion*/);
+      ctx->depth--;
+      return result;
+    }
     if (core::hasFlag(t->flags, TypeFlags::TypeParameter) &&
         std::ranges::find(ctx->inferTypeParameters, t) != ctx->inferTypeParameters.end()) {
       ctx->approximateLength += static_cast<int>(ast::symbolName(t->symbol).size()) + 6;

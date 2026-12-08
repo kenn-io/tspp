@@ -5,8 +5,9 @@
 // cannot write portably through a symbol tracker. Declaration emit uses it for inferred types; tspp builds the nodes
 // only for the tracker's reports and the checker queries they make, as it emits no declaration files.
 //
-// Not ported: hover expansion (Go's VerbosityContext and nodebuilder_hover.go), which only the language service
-// uses. The builder runs with expansion off, as Go's non-hover callers do.
+// Hover verbosity (Go's VerbosityContext) is ported: hover runs the builder with expansion on, which probes whether a
+// type could expand and bypasses the serialized-type cache. Not ported: nodebuilder_hover.go's declaration expansion
+// (ExpandSymbolForHover), which hover reaches only above verbosity level 0, and the language service only asks at 0.
 
 #include <functional>
 #include <span>
@@ -122,6 +123,10 @@ struct NodeBuilderContext {
   nodebuilder::Flags flags = nodebuilder::Flags::None;
   nodebuilder::InternalFlags internalFlags = nodebuilder::InternalFlags::None;
   int depth = 0;
+  int maxExpansionDepth = -1;  // -1 means no expansion, 0+ = verbosity levels
+  std::vector<Type*> typeStack;
+  bool canIncreaseExpansionDepth = false;
+  bool expansionTruncated = false;
   ast::Node* enclosingDeclaration = nullptr;
   ast::SourceFile* enclosingFile = nullptr;
   std::vector<Type*> inferTypeParameters;
@@ -154,6 +159,9 @@ struct SignatureToSignatureDeclarationOptions {
 };
 
 // Go NodeBuilderImpl. Method names and order follow Go's files.
+// Go nodebuilder_hover.go's isExpanding: whether the builder runs in hover-expansion mode.
+inline bool isExpanding(const NodeBuilderContext* ctx) { return ctx->maxExpansionDepth != -1; }
+
 class NodeBuilderImpl {
  public:
   NodeBuilderImpl(Checker* ch, printer::EmitContext* e);
@@ -164,6 +172,11 @@ class NodeBuilderImpl {
   // nodebuilderimpl.go
   std::function<void()> saveRestoreFlags();
   bool checkTruncationLength();
+  bool isExpandableType(Type* t, bool isAlias);
+  bool isTypeOnStack(Type* t);
+  bool shouldExpandType(Type* t, bool isAlias);
+  bool isActivelyExpanding();
+  void checkTypeExpandability(Type* t);
   ast::Node* appendReferenceToType(ast::Node* root, ast::Node* ref);
   ast::Node* createElidedInformationPlaceholder();
   ast::NodeList* mapToTypeNodes(std::span<Type* const> list, bool isBareList);
@@ -301,9 +314,21 @@ class NodeBuilderImpl {
 };
 
 // Go NodeBuilder (nodebuilder.go): the builder's entry points, each run in a context of its own.
+// Go's VerbosityContext: controls hover expansion in the node builder. A null VerbosityContext means no expansion
+// (non-hover callers). Level 0 is default hover (maxExpansionDepth = 0; detects expandability without expanding);
+// level 1+ enables expansion (maxExpansionDepth = level).
+struct VerbosityContext {
+  int level = 0;                      // 0 = default (no expansion), 1+ = expansion depth
+  int maxTruncationLength = 0;        // 0 = use default
+  bool canIncreaseVerbosity = false;  // output: whether increasing level would reveal more
+  bool truncated = false;             // output: whether output was truncated
+};
+
 class NodeBuilder {
  public:
   NodeBuilder(Checker* ch, printer::EmitContext* e);
+
+  VerbosityContext* verbosity = nullptr;  // null for non-hover callers
 
   ast::Node* indexInfoToIndexSignatureDeclaration(IndexInfo* info, ast::Node* enclosingDeclaration,
                                                   nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
@@ -329,10 +354,15 @@ class NodeBuilder {
   ast::Node* symbolToNode(ast::Symbol* symbol, ast::SymbolFlags meaning, ast::Node* enclosingDeclaration,
                           nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
                           nodebuilder::SymbolTracker* tracker);
+  ast::Node* symbolToParameterDeclaration(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
+                                          nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
+                                          nodebuilder::SymbolTracker* tracker);
   std::vector<ast::Node*> symbolToTypeParameterDeclarations(ast::Symbol* symbol, ast::Node* enclosingDeclaration,
                                                             nodebuilder::Flags flags,
                                                             nodebuilder::InternalFlags internalFlags,
                                                             nodebuilder::SymbolTracker* tracker);
+  ast::Node* typeParameterToDeclaration(Type* parameter, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
+                                        nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
   ast::Node* typeToTypeNode(Type* type, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
                             nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
   ast::Node* tryJSTypeNodeToTypeNode(ast::Node* node, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
@@ -351,6 +381,8 @@ class NodeBuilder {
  private:
   void enterContext(ast::Node* enclosingDeclaration, nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
                     nodebuilder::SymbolTracker* tracker);
+  // Copies expansion signals from the context to the VerbosityContext output.
+  void propagateVerbosityOut();
   void popContext();
   ast::Node* exitContext(ast::Node* result);
   std::vector<ast::Node*> exitContextSlice(std::vector<ast::Node*> result);

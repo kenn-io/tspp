@@ -313,6 +313,9 @@ ast::NodeList* NodeBuilderImpl::createTypeNodesFromResolvedType(Type* resolvedTy
   }
   size_t i = 0;
   for (ast::Symbol* propertySymbol : properties) {
+    if (isExpanding(ctx) && core::hasFlag(propertySymbol->flags(), ast::SymbolFlags::Prototype)) {
+      continue;
+    }
     ++i;
     if (core::hasFlag(ctx->flags, nodebuilder::Flags::WriteClassExpressionAsTypeLiteral)) {
       if (core::hasFlag(propertySymbol->flags(), ast::SymbolFlags::Prototype)) {
@@ -519,7 +522,11 @@ ast::Node* NodeBuilderImpl::createAnonymousTypeNodeEx(Type* t, bool forceClassEx
     if (auto [ok, emitSymbol] =
             shouldEmitTypeOfSymbol(forceExpansion, forceClassExpansion, isInstanceType, symbol, typeId);
         ok) {
-      return symbolToTypeNode(emitSymbol, isInstanceType, nullptr);
+      if (shouldExpandType(t, false /*isAlias*/)) {
+        ctx->depth++;
+      } else {
+        return symbolToTypeNode(emitSymbol, isInstanceType, nullptr);
+      }
     }
     if (ctx->visitedTypes.contains(typeId)) {
       // An anonymous type literal in a type alias declaration is written as the alias's name.

@@ -3078,6 +3078,45 @@ Type* Checker::getWriteTypeOfSymbol(ast::Symbol* symbol) {
   return getTypeOfSymbol(symbol);
 }
 
+Type* Checker::getTypeOfSymbolAtLocation(ast::Symbol* symbol, ast::Node* location) {
+  symbol = getExportSymbolOfValueSymbolIfExported(symbol);
+  if (location != nullptr) {
+    // If we have an identifier or a property access at the given location, if the location is an dotted name
+    // expression, and if the location is not an assignment target, obtain the type of the expression (which will
+    // reflect control flow analysis). If the expression indeed resolved to the given symbol, return the narrowed type.
+    if ((ast::isIdentifier(location) || ast::isPrivateIdentifier(location)) &&
+        !(ast::isJsxTagName(location) || ast::isJsxAttribute(location->parent) ||
+          ast::isJsxNamespacedName(location->parent))) {
+      if (ast::isRightSideOfQualifiedNameOrPropertyAccess(location)) {
+        location = location->parent;
+      }
+      if (ast::isExpressionNode(location) && (!ast::isAssignmentTarget(location) || ast::isWriteAccess(location))) {
+        Type* t;
+        if (ast::isWriteAccess(location) && location->kind == ast::Kind::PropertyAccessExpression) {
+          t = checkPropertyAccessExpression(location, CheckMode::Normal, true /*writeOnly*/);
+        } else {
+          t = getTypeOfExpression(location);
+        }
+        if (getExportSymbolOfValueSymbolIfExported(symbolNodeLinks_.get(location)->resolvedSymbol) == symbol) {
+          return removeOptionalTypeMarker(t);
+        }
+      }
+    }
+    if (ast::isDeclarationName(location) && ast::isSetAccessorDeclaration(location->parent) &&
+        getAnnotatedAccessorTypeNode(location->parent) != nullptr) {
+      return getWriteTypeOfAccessors(ast::nodeSymbol(location->parent));
+    }
+    // The location isn't a reference to the given symbol, meaning we're being asked a hypothetical question of what
+    // type the symbol would have if there was a reference to it at the given location. Since we have no control flow
+    // information for the hypothetical reference (control flow information is created and attached by the binder),
+    // we simply return the declared type of the symbol.
+    if (isRightSideOfAccessExpression(location) && ast::isWriteAccess(location->parent)) {
+      return getWriteTypeOfSymbol(symbol);
+    }
+  }
+  return getNonMissingTypeOfSymbol(symbol);
+}
+
 Type* Checker::removeMissingType(Type* t, bool isOptional) {
   if (exactOptionalPropertyTypes_ && isOptional) {
     return filterType(t, [this](Type* m) { return m != missingType_; });
@@ -5932,6 +5971,23 @@ ast::Symbol* Checker::getSymbolAtLocation(ast::Node* node, bool ignoreErrors) {
     default:
       return nullptr;
   }
+}
+
+std::vector<ast::Node*> Checker::getIndexSignaturesAtLocation(ast::Node* node) {
+  std::vector<ast::Node*> signatures;
+  if (ast::isIdentifier(node) && ast::isPropertyAccessExpression(node->parent) && node->parent->name() == node) {
+    Type* keyType = getLiteralTypeFromPropertyName(node);
+    Type* objectType = getTypeOfExpression(node->parent->expression());
+    Type* singleSlot = nullptr;
+    for (Type* t : objectType->distributed(singleSlot)) {
+      for (IndexInfo* info : getApplicableIndexInfos(t, keyType)) {
+        if (info->declaration != nullptr && std::ranges::find(signatures, info->declaration) == signatures.end()) {
+          signatures.push_back(info->declaration);
+        }
+      }
+    }
+  }
+  return signatures;
 }
 
 ast::Symbol* Checker::getSymbolOfNameOrPropertyAccessExpression(ast::Node* name) {

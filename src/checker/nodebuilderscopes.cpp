@@ -48,7 +48,7 @@ std::function<void()> NodeBuilderImpl::addSymbolTypeToContext(ast::Symbol* symbo
 
 std::function<void()> NodeBuilderImpl::enterSignatureScope(Signature* signature,
                                                            std::vector<ast::Symbol*>* expandedParamsOut) {
-  std::vector<ast::Symbol*> expandedParams = ch->getExpandedParameters(signature);
+  std::vector<ast::Symbol*> expandedParams = ch->getExpandedParameters(signature, true /*skipUnionExpanding*/)[0];
   std::function<void()> cleanup = enterNewScope(signature->declaration, expandedParams, signature->typeParameters(),
                                                 signature->parameters, signature->mapper);
   if (expandedParamsOut != nullptr) {

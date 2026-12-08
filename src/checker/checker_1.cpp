@@ -157,6 +157,7 @@ Checker::Checker(CheckerHost& program)
       lateBoundLinks_(arena_),
       typeAliasLinks_(arena_),
       declaredTypeLinks_(arena_),
+      spreadLinks_(arena_),
       membersAndExportsLinks_(arena_),
       deferredSymbolLinks_(arena_),
       mappedSymbolLinks_(arena_),

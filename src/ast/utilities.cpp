@@ -28,6 +28,17 @@ bool nodeIsPresent(const Node* node) { return !nodeIsMissing(node); }
 
 bool nodeIsSynthesized(const Node* node) { return node->loc.pos() < 0 || node->loc.end() < 0; }
 
+Node* findLastVisibleNode(std::span<Node* const> nodes) {
+  size_t fromEnd = 1;
+  while (fromEnd <= nodes.size() && core::hasFlag(nodes[nodes.size() - fromEnd]->flags, NodeFlags::Reparsed)) {
+    fromEnd++;
+  }
+  if (fromEnd <= nodes.size()) {
+    return nodes[nodes.size() - fromEnd];
+  }
+  return nullptr;
+}
+
 bool isModifier(const Node* node) { return isModifierKind(node->kind); }
 
 bool isAssignmentExpression(Node* node, bool excludeCompoundAssignment) {
@@ -229,6 +240,8 @@ bool isTypeNodeKind(Kind kind) {
 }
 
 bool isTypeNode(const Node* node) { return isTypeNodeKind(node->kind); }
+
+bool isJSDocKind(Kind kind) { return FirstJSDocNode <= kind && kind <= LastJSDocNode; }
 
 bool isJSDocTypeAssertion(Node* node) {
   if (node == nullptr || !isParenthesizedExpression(node) || !isInJSFile(node)) {
@@ -662,6 +675,12 @@ bool tryGetTextOfPropertyName(Node* name, std::string& text) {
   return false;
 }
 
+bool isNonWhitespaceToken(Node* node) { return isTokenKind(node->kind) && !isWhitespaceOnlyJsxText(node); }
+
+bool isWhitespaceOnlyJsxText(Node* node) {
+  return node->kind == Kind::JsxText && node->asJsxText()->containsOnlyTriviaWhiteSpaces;
+}
+
 Node* getNodeAtPosition(SourceFile* file, int32_t position, bool includeJSDoc) {
   Node* current = file;
   for (;;) {
@@ -864,6 +883,15 @@ bool isParameterPropertyModifier(Kind kind) {
   return core::hasFlag(modifierToFlag(kind), ModifierFlags::ParameterPropertyModifier);
 }
 
+bool forEachChildAndJSDoc(Node* node, SourceFile* sourceFile, Visitor v) {
+  for (Node* jsdoc : node->jsDoc(sourceFile)) {
+    if (v(jsdoc)) {
+      return true;
+    }
+  }
+  return node->forEachChild(v);
+}
+
 bool shouldTransformImportCall(const tspath::RootedFilePath& /*fileName*/, const core::CompilerOptions& options,
                                core::ModuleKind impliedNodeFormatForEmit) {
   core::ModuleKind moduleKind = core::getEmitModuleKind(options);
@@ -896,6 +924,10 @@ bool tagNamesAreEquivalent(Node* lhs, Node* rhs) {
     default:
       core::fatal("Unhandled case in TagNamesAreEquivalent");
   }
+}
+
+bool isTagName(Node* node) {
+  return node->parent != nullptr && isJSDocTag(node->parent) && node->parent->tagName() == node;
 }
 
 bool isJsxOpeningLikeElement(const Node* node) { return isJsxOpeningElement(node) || isJsxSelfClosingElement(node); }
@@ -1225,6 +1257,11 @@ bool isClassLike(const Node* node) {
   return node->kind == Kind::ClassDeclaration || node->kind == Kind::ClassExpression;
 }
 
+bool isClassOrInterfaceLike(const Node* node) {
+  return node->kind == Kind::ClassDeclaration || node->kind == Kind::ClassExpression ||
+         node->kind == Kind::InterfaceDeclaration;
+}
+
 bool isClassElement(const Node* node) {
   switch (node->kind) {
     case Kind::Constructor:
@@ -1272,6 +1309,19 @@ bool isAutoAccessorPropertyDeclaration(Node* node) { return isPropertyDeclaratio
 bool isParameterPropertyDeclaration(Node* node, Node* parent) {
   return isParameterDeclaration(node) && hasSyntacticModifier(node, ModifierFlags::ParameterPropertyModifier) &&
          parent->kind == Kind::Constructor;
+}
+
+bool isJsxChild(const Node* node) {
+  switch (node->kind) {
+    case Kind::JsxElement:
+    case Kind::JsxExpression:
+    case Kind::JsxSelfClosingElement:
+    case Kind::JsxText:
+    case Kind::JsxFragment:
+      return true;
+    default:
+      return false;
+  }
 }
 
 bool isJsxAttributeLike(const Node* node) { return isJsxAttribute(node) || isJsxSpreadAttribute(node); }
@@ -1363,6 +1413,70 @@ bool isStatic(Node* node) {
   return (isClassElement(node) && hasStaticModifier(node)) || isClassStaticBlockDeclaration(node);
 }
 
+bool canHaveSymbol(const Node* node) {
+  switch (node->kind) {
+    case Kind::ArrowFunction:
+    case Kind::BinaryExpression:
+    case Kind::BindingElement:
+    case Kind::CallExpression:
+    case Kind::CallSignature:
+    case Kind::ClassDeclaration:
+    case Kind::ClassExpression:
+    case Kind::ClassStaticBlockDeclaration:
+    case Kind::Constructor:
+    case Kind::ConstructorType:
+    case Kind::ConstructSignature:
+    case Kind::ElementAccessExpression:
+    case Kind::EnumDeclaration:
+    case Kind::EnumMember:
+    case Kind::ExportAssignment:
+    case Kind::ExportDeclaration:
+    case Kind::ExportSpecifier:
+    case Kind::FunctionDeclaration:
+    case Kind::FunctionExpression:
+    case Kind::FunctionType:
+    case Kind::GetAccessor:
+    case Kind::ImportClause:
+    case Kind::ImportEqualsDeclaration:
+    case Kind::ImportSpecifier:
+    case Kind::IndexSignature:
+    case Kind::InterfaceDeclaration:
+    case Kind::JSTypeAliasDeclaration:
+    case Kind::JsxAttribute:
+    case Kind::JsxAttributes:
+    case Kind::JsxSpreadAttribute:
+    case Kind::MappedType:
+    case Kind::MethodDeclaration:
+    case Kind::MethodSignature:
+    case Kind::ModuleDeclaration:
+    case Kind::NamedTupleMember:
+    case Kind::NamespaceExport:
+    case Kind::NamespaceExportDeclaration:
+    case Kind::NamespaceImport:
+    case Kind::NewExpression:
+    case Kind::NoSubstitutionTemplateLiteral:
+    case Kind::NumericLiteral:
+    case Kind::ObjectLiteralExpression:
+    case Kind::Parameter:
+    case Kind::PropertyAccessExpression:
+    case Kind::PropertyAssignment:
+    case Kind::PropertyDeclaration:
+    case Kind::PropertySignature:
+    case Kind::SetAccessor:
+    case Kind::ShorthandPropertyAssignment:
+    case Kind::SourceFile:
+    case Kind::SpreadAssignment:
+    case Kind::StringLiteral:
+    case Kind::TypeAliasDeclaration:
+    case Kind::TypeLiteral:
+    case Kind::TypeParameter:
+    case Kind::VariableDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool isFunctionOrModuleBlock(const Node* node) {
   return isSourceFile(node) || isModuleBlock(node) || (isBlock(node) && isFunctionLike(node->parent));
 }
@@ -1409,6 +1523,12 @@ NodeFlags getCombinedNodeFlags(Node* node) {
   }
   return flags;
 }
+
+bool isVarAwaitUsing(Node* node) {
+  return (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) == NodeFlags::AwaitUsing;
+}
+
+bool isVarUsing(Node* node) { return (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) == NodeFlags::Using; }
 
 Node* getNameOfDeclaration(Node* declaration) {
   if (declaration == nullptr) {
@@ -2048,6 +2168,29 @@ bool isImplicitlyExportedJSDocDeclaration(Node* node) {
   return isModuleDeclaration(node) && core::hasFlag(node->flags, NodeFlags::Reparsed);
 }
 
+bool hasContextSensitiveParameters(Node* node) {
+  // Functions with type parameters are not context sensitive. Go's TypeParameters() is nil for an empty `<>` list
+  // too: the parser's arena clones an empty slice as nil.
+  if (node->typeParameters().empty()) {
+    // Functions with any parameters that lack type annotations are context sensitive.
+    for (Node* p : node->parameters()) {
+      if (p->type() == nullptr) {
+        return true;
+      }
+    }
+    if (!isArrowFunction(node)) {
+      // If the first parameter is not an explicit this parameter, then the function has an implicit this
+      // parameter which is subject to contextual typing.
+      std::span<Node* const> parameters = node->parameters();
+      Node* parameter = parameters.empty() ? nullptr : parameters[0];
+      if (parameter == nullptr || !isThisParameter(parameter)) {
+        return core::hasFlag(node->flags, NodeFlags::ContainsThis);
+      }
+    }
+  }
+  return false;
+}
+
 bool isPotentiallyExecutableNode(Node* node) {
   if (FirstStatement <= node->kind && node->kind <= LastStatement) {
     if (isVariableStatement(node)) {
@@ -2630,6 +2773,8 @@ bool isJSDocLinkLike(const Node* node) {
   return node->kind == Kind::JSDocLink || node->kind == Kind::JSDocLinkCode || node->kind == Kind::JSDocLinkPlain;
 }
 
+bool isJSDocTag(const Node* node) { return node->kind >= FirstJSDocTagNode && node->kind <= LastJSDocTagNode; }
+
 bool isConstAssertion(Node* node) {
   switch (node->kind) {
     case Kind::AsExpression:
@@ -2876,6 +3021,32 @@ bool isPropertyAccessOrQualifiedName(const Node* node) {
   return node->kind == Kind::PropertyAccessExpression || node->kind == Kind::QualifiedName;
 }
 
+bool isLabelName(Node* node) { return isLabelOfLabeledStatement(node) || isJumpStatementTarget(node); }
+
+bool isLabelOfLabeledStatement(Node* node) {
+  if (!isIdentifier(node)) {
+    return false;
+  }
+  if (!isLabeledStatement(node->parent)) {
+    return false;
+  }
+  return node == node->parent->label();
+}
+
+bool isJumpStatementTarget(Node* node) {
+  if (!isIdentifier(node)) {
+    return false;
+  }
+  if (!isBreakOrContinueStatement(node->parent)) {
+    return false;
+  }
+  return node == node->parent->label();
+}
+
+bool isBreakOrContinueStatement(const Node* node) {
+  return node->kind == Kind::BreakStatement || node->kind == Kind::ContinueStatement;
+}
+
 bool isTypeOnlyImportDeclaration(Node* node) {
   switch (node->kind) {
     case Kind::ImportSpecifier:
@@ -3082,6 +3253,10 @@ bool isJsxCallLike(const Node* node) {
   }
 }
 
+bool isCallLikeOrFunctionLikeExpression(Node* node) {
+  return isCallLikeExpression(node) || isFunctionExpressionOrArrowFunction(node);
+}
+
 Node* getInvokedExpression(Node* node) {
   switch (node->kind) {
     case Kind::TaggedTemplateExpression:
@@ -3096,6 +3271,15 @@ Node* getInvokedExpression(Node* node) {
     default:
       return node->expression();
   }
+}
+
+int indexOfNode(std::span<Node* const> nodes, Node* node) {
+  auto it = std::lower_bound(nodes.begin(), nodes.end(), node,
+                             [](Node* a, Node* b) { return compareNodePositions(a, b) < 0; });
+  if (it != nodes.end() && compareNodePositions(*it, node) == 0) {
+    return static_cast<int>(it - nodes.begin());
+  }
+  return -1;
 }
 
 bool isCallOrNewExpression(const Node* node) {
@@ -3229,6 +3413,38 @@ std::vector<Node*> getSemanticJsxChildren(std::span<Node* const> children) {
     }
   }
   return result;
+}
+
+// Returns true if the node kind has a comment property.
+bool hasComment(Kind kind) {
+  switch (kind) {
+    case Kind::JSDoc:
+    case Kind::JSDocUnknownTag:
+    case Kind::JSDocAugmentsTag:
+    case Kind::JSDocImplementsTag:
+    case Kind::JSDocDeprecatedTag:
+    case Kind::JSDocPublicTag:
+    case Kind::JSDocPrivateTag:
+    case Kind::JSDocProtectedTag:
+    case Kind::JSDocReadonlyTag:
+    case Kind::JSDocOverrideTag:
+    case Kind::JSDocCallbackTag:
+    case Kind::JSDocOverloadTag:
+    case Kind::JSDocParameterTag:
+    case Kind::JSDocPropertyTag:
+    case Kind::JSDocReturnTag:
+    case Kind::JSDocThisTag:
+    case Kind::JSDocTypeTag:
+    case Kind::JSDocTemplateTag:
+    case Kind::JSDocTypedefTag:
+    case Kind::JSDocSeeTag:
+    case Kind::JSDocThrowsTag:
+    case Kind::JSDocSatisfiesTag:
+    case Kind::JSDocImportTag:
+      return true;
+    default:
+      return false;
+  }
 }
 
 Node* skipTypeParentheses(Node* node) {
@@ -3690,6 +3906,14 @@ bool hasResolutionModeOverride(Node* node) {
   return attributes != nullptr && getResolutionModeOverride(attributes).has_value();
 }
 
+bool isStringTextContainingNode(const Node* node) {
+  return node->kind == Kind::StringLiteral || isTemplateLiteralKind(node->kind);
+}
+
+bool isTemplateLiteralKind(Kind kind) { return FirstTemplateToken <= kind && kind <= LastTemplateToken; }
+
+bool isTemplateLiteralToken(const Node* node) { return isTemplateLiteralKind(node->kind); }
+
 bool isExternalModuleAugmentation(Node* node) { return isAmbientModule(node) && isModuleAugmentationExternal(node); }
 
 Node* getNonAugmentationDeclaration(const Symbol* symbol) {
@@ -3774,6 +3998,31 @@ Node* getClassExtendsHeritageElement(Node* node) {
     return heritageElements[0];
   }
   return nullptr;
+}
+
+bool isJSDocSingleCommentNodeList(NodeList* nodeList) {
+  if (nodeList == nullptr || nodeList->nodes.empty()) {
+    return false;
+  }
+  Node* parent = nodeList->nodes[0]->parent;
+  if (parent == nullptr) {
+    return false;
+  }
+  return isJSDocSingleCommentNode(parent) && nodeList == parent->commentList();
+}
+
+// See `isJSDocSingleCommentNode`.
+bool isJSDocSingleCommentNodeComment(Node* node) {
+  if (node == nullptr || node->parent == nullptr) {
+    return false;
+  }
+  return isJSDocSingleCommentNode(node->parent) && node == node->parent->commentList()->nodes[0];
+}
+
+// In Strada, if a JSDoc node has a single comment, that comment is represented as a string property as a
+// simplification, and therefore that comment is not visited by `forEachChild`.
+bool isJSDocSingleCommentNode(Node* node) {
+  return hasComment(node->kind) && node->commentList() != nullptr && node->commentList()->nodes.size() == 1;
 }
 
 bool isPrototypeAccess(Node* node) {

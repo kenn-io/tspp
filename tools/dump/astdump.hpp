@@ -82,6 +82,6 @@ std::string escape(std::string_view s);
 // Parses each unit listed in a manifest (see tools/oracle/parse/main.go) and dumps it to stdout.
 // With bind, binds each unit and dumps its symbols and flow graph too. With lazyJSDoc, dumps every node's JSDoc,
 // parsing it on first use in TypeScript files.
-int dumpAst(std::string_view manifest, bool bind, bool lazyJSDoc = false);
+int dumpAst(std::string_view manifest, bool bind, bool lazyJSDoc = false, bool astnavMode = false);
 
 }  // namespace tspp::dump

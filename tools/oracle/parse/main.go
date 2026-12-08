@@ -13,6 +13,8 @@
 //	                                               graph (bind.go)
 //	tspp-oracle-parse jsdoc <manifest>            parse and dump every unit with every node's JSDoc, parsing the
 //	                                               JSDoc that TypeScript files parse on first use
+//	tspp-oracle-parse astnav <manifest>           parse every unit and print the tokens astnav finds at each of
+//	                                               its positions (astnav.go)
 //
 // A manifest line is "<path>\t<scriptKind>\t<jsx>\t<force>": the unit's file, its ScriptKind, and the
 // ExternalModuleIndicatorOptions the parser gets (0 or 1 each).
@@ -314,7 +316,7 @@ func files(listFile string) {
 	}
 }
 
-func dump(manifest string, bind bool, lazy bool) {
+func dump(manifest string, bind bool, lazy bool, nav bool) {
 	data, err := os.ReadFile(manifest)
 	if err != nil {
 		fail(err)
@@ -341,6 +343,10 @@ func dump(manifest string, bind bool, lazy bool) {
 		}
 		file := parser.ParseSourceFile(opts, string(text), core.ScriptKind(kind))
 		fmt.Fprintf(out, "# %s\n", path)
+		if nav {
+			astnavLookups(out, file)
+			continue
+		}
 		d := &dumper{out: out, file: file, lazy: lazy}
 		if bind {
 			binder.BindSourceFile(file)
@@ -363,17 +369,21 @@ func main() {
 		return
 	}
 	if len(os.Args) == 3 && os.Args[1] == "dump" {
-		dump(os.Args[2], false, false)
+		dump(os.Args[2], false, false, false)
 		return
 	}
 	if len(os.Args) == 3 && os.Args[1] == "bind" {
-		dump(os.Args[2], true, false)
+		dump(os.Args[2], true, false, false)
 		return
 	}
 	if len(os.Args) == 3 && os.Args[1] == "jsdoc" {
-		dump(os.Args[2], false, true)
+		dump(os.Args[2], false, true, false)
 		return
 	}
-	fmt.Fprintln(os.Stderr, "usage: tspp-oracle-parse split <test-list> <outdir> | files <file-list> | dump <manifest> | bind <manifest> | jsdoc <manifest>")
+	if len(os.Args) == 3 && os.Args[1] == "astnav" {
+		dump(os.Args[2], false, false, true)
+		return
+	}
+	fmt.Fprintln(os.Stderr, "usage: tspp-oracle-parse split <test-list> <outdir> | files <file-list> | dump <manifest> | bind <manifest> | jsdoc <manifest> | astnav <manifest>")
 	os.Exit(2)
 }

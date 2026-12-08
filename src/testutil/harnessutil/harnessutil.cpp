@@ -13,6 +13,8 @@
 #include "core/assert.hpp"
 #include "core/core.hpp"
 #include "gostd/strings.hpp"
+#include "ls/languageservice.hpp"
+#include "lsutil/userpreferences.hpp"
 #include "parser/parser.hpp"
 #include "repo/repo.hpp"
 #include "vfs/vfstest/vfstest.hpp"
@@ -582,6 +584,67 @@ void queryNodes(checker::Checker& c, ast::SourceFile* file) {
   }
 }
 
+// Go checkorderfuzz.go fuzzNodes: the nodes of file that queryNodes queries.
+std::vector<ast::Node*> fuzzNodes(ast::SourceFile* file) {
+  std::vector<ast::Node*> nodes;
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
+    if (!core::hasFlag(n->flags, ast::NodeFlags::Reparsed) &&
+        (ast::isExpressionNode(n) || n->kind == ast::Kind::Identifier || ast::isDeclarationName(n))) {
+      nodes.push_back(n);
+    }
+    n->forEachChild(visit);
+    return false;
+  };
+  file->forEachChild(visit);
+  return nodes;
+}
+
+// Go checkorderfuzz_ls.go fuzzLanguageService: a language service for program, with the preferences of Go's
+// fuzzLSHost. Requests take the byte offsets Go converts to LSP positions and back. Go skips a file whose name a
+// document URI does not preserve; no editorfirst test has one, and that check is not ported.
+ls::LanguageService fuzzLanguageService(compiler::Program& program) {
+  lsutil::UserPreferences preferences;
+  preferences.inlayHintsPreferences = lsutil::InlayHintsPreferences{
+      .includeInlayParameterNameHints = lsutil::IncludeInlayParameterNameHints::All,
+      .includeInlayFunctionParameterTypeHints = core::Tristate::True,
+      .includeInlayVariableTypeHints = core::Tristate::True,
+      .includeInlayPropertyDeclarationTypeHints = core::Tristate::True,
+      .includeInlayFunctionLikeReturnTypeHints = core::Tristate::True,
+      .includeInlayEnumMemberValueHints = core::Tristate::True,
+  };
+  return ls::LanguageService(&program, preferences);
+}
+
+// makeEditorRequests asks for signature help at every argument of each of files, its inlay hints, then hover over
+// every name, innermost and last first. The answers are discarded; what the requests leave in the checker's caches
+// is what the editorfirst order tests.
+void makeEditorRequests(compiler::Program& program, std::span<ast::SourceFile* const> files) {
+  ls::LanguageService lang = fuzzLanguageService(program);
+  for (auto fileIt = files.rbegin(); fileIt != files.rend(); ++fileIt) {
+    ast::SourceFile* file = *fileIt;
+    std::vector<ast::Node*> nodes;
+    for (ast::Node* n : fuzzNodes(file)) {
+      if (!ast::positionIsSynthesized(n->pos())) {
+        nodes.push_back(n);
+      }
+    }
+    for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+      ast::Node* n = *it;
+      if (ast::Node* parent = n->parent;
+          parent != nullptr && ast::isCallOrNewExpression(parent) && n != parent->expression()) {
+        lang.provideSignatureHelp(file, scanner::getTokenPosOfNode(n, file, false));
+      }
+    }
+    lang.provideInlayHint(file);
+    for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+      ast::Node* n = *it;
+      if (ast::isIdentifier(n)) {
+        lang.provideHover(file, scanner::getTokenPosOfNode(n, file, false));
+      }
+    }
+  }
+}
+
 // getCheckerDiagnostics returns the semantic and global diagnostics of program, querying the checker in the given
 // order. Under isolated, each file is checked in a program of its own, kept in compilation.
 std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compilation, compiler::Program& program,
@@ -620,7 +683,17 @@ std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compila
     }
     result = program.getSemanticDiagnostics(nullptr);
     std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
-  } else if (order.empty() || order == "default" || order == "editorfirst") {
+  } else if (order == "editorfirst") {
+    std::vector<ast::SourceFile*> files;
+    for (ast::SourceFile* file : program.getSourceFiles()) {
+      if (!program.skipTypeChecking(file, false)) {
+        files.push_back(file);
+      }
+    }
+    makeEditorRequests(program, files);
+    result = program.getSemanticDiagnostics(nullptr);
+    std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
+  } else if (order.empty() || order == "default") {
     result = program.getSemanticDiagnostics(nullptr);
     std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
   } else {
@@ -650,7 +723,13 @@ void emitInOrder(CompilationResult& compilation, compiler::Program& program,
     return;
   }
   if (order == "editorfirst") {
-    // Go makes its editor requests first; recorded unported by the caller.
+    std::vector<ast::SourceFile*> checked;
+    for (ast::SourceFile* file : files) {
+      if (!program.skipTypeChecking(file, false)) {
+        checked.push_back(file);
+      }
+    }
+    makeEditorRequests(program, checked);
     program.emit(nullptr);
     return;
   }
@@ -852,9 +931,6 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
     std::vector<ast::DiagnosticPtr> withExcess = std::move(shorterErrors);
     withExcess.push_back(std::move(diag));
     reported = std::move(withExcess);
-  }
-  if (result->harnessOptions.checkOrder == "editorfirst") {
-    result->unported.emplace_back("checkOrder:" + result->harnessOptions.checkOrder);
   }
   // Both programs reach the same unported code; list each function once, in the order first reached.
   std::vector<std::string> unported;

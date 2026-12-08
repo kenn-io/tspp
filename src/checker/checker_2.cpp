@@ -35,23 +35,6 @@ ast::ModifierFlags getSelectedModifierFlags(ast::Node* node, ast::ModifierFlags 
   return node->modifierFlags() & flags;
 }
 
-bool hasContextSensitiveParameters(ast::Node* node) {
-  if (node->typeParameters().empty()) {
-    for (ast::Node* p : node->parameters()) {
-      if (p->type() == nullptr) {
-        return true;
-      }
-    }
-    if (!ast::isArrowFunction(node)) {
-      auto params = node->parameters();
-      if (params.empty() || !ast::isThisParameter(params[0])) {
-        return core::hasFlag(node->flags, ast::NodeFlags::ContainsThis);
-      }
-    }
-  }
-  return false;
-}
-
 ast::Node* getErrorNodeForCallNode(ast::Node* node) {
   if (ast::isCallExpression(node)) {
     node = node->expression();
@@ -3092,7 +3075,7 @@ Type* Checker::getClassElementPropertyKeyType(ast::Node* element) {
 Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> signatures,
                                 std::vector<Signature*>* candidatesOutArray, CheckMode checkMode,
                                 SignatureFlags callChainFlags, const diagnostics::Message* headMessage) {
-  bool reportErrors = candidatesOutArray == nullptr;
+  bool reportErrors = !isInferencePartiallyBlocked_ && candidatesOutArray == nullptr;
   CallState s;
   s.node = node;
   if (!isSuperCall(node) && callLikeExpressionMayHaveTypeArguments(node)) {
@@ -3805,6 +3788,9 @@ Signature* Checker::pickLongestCandidateSignature(ast::Node* node, std::span<Sig
   //     declare function f<T>(k: keyof T);
   //     f<Foo>("
   int32_t argCount = static_cast<int32_t>(args.size());
+  if (apparentArgumentCount_.has_value()) {
+    argCount = *apparentArgumentCount_;
+  }
   size_t bestIndex = static_cast<size_t>(getLongestCandidateIndex(candidates, argCount));
   Signature* candidate = candidates[bestIndex];
   std::span<Type* const> typeParameters = candidate->typeParameters();
@@ -4250,7 +4236,7 @@ Type* Checker::checkFunctionExpressionOrObjectLiteralMethod(ast::Node* node, Che
   if (core::hasFlag(checkMode, CheckMode::SkipContextSensitive) && isContextSensitive(node)) {
     // Skip parameters, return signature with return type that retains noncontextual parts so inferences can still be
     // drawn in an early stage
-    if (node->type() == nullptr && !hasContextSensitiveParameters(node)) {
+    if (node->type() == nullptr && !ast::hasContextSensitiveParameters(node)) {
       // Return plain anyFunctionType if there is no possibility we'll make inferences from the return type
       Signature* contextualSignature = getContextualSignature(node);
       if (contextualSignature != nullptr && couldContainTypeVariables(getReturnTypeOfSignature(contextualSignature))) {
@@ -4571,7 +4557,7 @@ bool Checker::isContextSensitive(ast::Node* node) {
     case ast::Kind::ArrowFunction:
     case ast::Kind::MethodDeclaration:
     case ast::Kind::FunctionDeclaration: {
-      if (hasContextSensitiveParameters(node)) {
+      if (ast::hasContextSensitiveParameters(node)) {
         return true;
       }
       if (node->typeParameters().empty() && node->type() == nullptr && node->body() != nullptr) {
@@ -5696,6 +5682,9 @@ void Checker::reportNonexistentProperty(ast::Node* propNode, Type* containingTyp
     return;
   }
   links->flags |= NodeCheckFlags::TypeChecked;
+  if (ast::isJSDocNameReferenceContext(propNode)) {
+    return;
+  }
   ast::DiagnosticPtr diagnostic;
   if (!ast::isPrivateIdentifier(propNode) && core::hasFlag(containingType->flags, TypeFlags::Union) &&
       !core::hasFlag(containingType->flags, TypeFlags::Primitive)) {
@@ -6159,6 +6148,8 @@ Type* Checker::getSpreadType(Type* left, Type* right, ast::Symbol* symbol, Objec
           std::array<Type*, 2> parts = {leftType, rightTypeWithoutUndefined};
           links->resolvedType = getUnionTypeEx(parts, UnionReduction::Subtype, nullptr, nullptr);
         }
+        spreadLinks_.get(result)->leftSpread = leftProp;
+        spreadLinks_.get(result)->rightSpread = rightProp;
         result->setDeclarations(arena_, declarations);
         setValueSymbolNameType(arena_, links, valueSymbolLinks_.get(leftProp)->getNameType());
         members->set(arena_, leftProp->name(), result);
