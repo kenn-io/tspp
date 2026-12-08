@@ -1,6 +1,7 @@
 // Port of tsc/internal/compiler/program.go (the functions ported so far).
 
 #include <algorithm>
+#include <atomic>
 #include <ranges>
 
 #include "binder/binder.hpp"
@@ -1333,38 +1334,26 @@ int64_t Program::identifierCount() const {
   return count;
 }
 
-// Go sums the counts of every checker that exists.
-int64_t Program::symbolCount() const {
-  int64_t count = 0;
+// Go creates every checker of the pool and sums their counts.
+int64_t Program::symbolCount() {
+  std::atomic<int64_t> count = 0;
   for (ast::SourceFile* file : processed_.files) {
     count += file->symbolCount;
   }
-  if (checkerPool_ != nullptr) {
-    for (const std::unique_ptr<checker::Checker>& c : checkerPool_->createdCheckers()) {
-      count += c->symbolCount();
-    }
-  }
-  return count;
+  checkerPool().forEachCheckerParallel([&](size_t, checker::Checker& c) { count += c.symbolCount(); });
+  return count.load();
 }
 
-int64_t Program::typeCount() const {
-  int64_t count = 0;
-  if (checkerPool_ != nullptr) {
-    for (const std::unique_ptr<checker::Checker>& c : checkerPool_->createdCheckers()) {
-      count += c->typeCount();
-    }
-  }
-  return count;
+int64_t Program::typeCount() {
+  std::atomic<int64_t> count = 0;
+  checkerPool().forEachCheckerParallel([&](size_t, checker::Checker& c) { count += c.typeCount(); });
+  return count.load();
 }
 
-int64_t Program::instantiationCount() const {
-  int64_t count = 0;
-  if (checkerPool_ != nullptr) {
-    for (const std::unique_ptr<checker::Checker>& c : checkerPool_->createdCheckers()) {
-      count += c->totalInstantiationCount();
-    }
-  }
-  return count;
+int64_t Program::instantiationCount() {
+  std::atomic<int64_t> count = 0;
+  checkerPool().forEachCheckerParallel([&](size_t, checker::Checker& c) { count += c.totalInstantiationCount(); });
+  return count.load();
 }
 
 // Go returns a pointer into the program's table; callers read it many times per file during checking, so copying its

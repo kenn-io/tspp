@@ -666,6 +666,10 @@ compiler/checkOrderCircularConstraint.ts checkorder=default
 compiler/checkOrderCircularConstraint.ts checkorder=isolated
 compiler/checkOrderCircularConstraint.ts checkorder=reverse
 compiler/checkOrderCircularConstraint.ts checkorder=typesfirst
+compiler/checkOrderCircularDefaults.ts checkorder=default
+compiler/checkOrderCircularDefaults.ts checkorder=isolated
+compiler/checkOrderCircularDefaults.ts checkorder=reverse
+compiler/checkOrderCircularDefaults.ts checkorder=typesfirst
 compiler/checkOrderEmitBeforeCheck.ts checkorder=default
 compiler/checkOrderEmitBeforeCheck.ts checkorder=isolated
 compiler/checkOrderEnumComputedMember.ts checkorder=default
@@ -688,6 +692,13 @@ compiler/checkOrderRecursiveIndexedAccess.ts checkorder=default
 compiler/checkOrderRecursiveIndexedAccess.ts checkorder=isolated
 compiler/checkOrderRecursiveIndexedAccess.ts checkorder=reverse
 compiler/checkOrderRecursiveIndexedAccess.ts checkorder=typesfirst
+compiler/checkOrderSpreadCycle.ts checkorder=default
+compiler/checkOrderSpreadCycle.ts checkorder=isolated
+compiler/checkOrderSpreadCycle.ts checkorder=reverse
+compiler/checkOrderSpreadCycle.ts checkorder=typesfirst
+compiler/checkOrderStableInstantiationErrors.ts checkorder=default
+compiler/checkOrderStableInstantiationErrors.ts checkorder=reverse
+compiler/checkOrderStableInstantiationErrors.ts checkorder=typesfirst
 compiler/checkSuperCallBeforeThisAccess.ts
 compiler/checkSuperCallBeforeThisAccessing1.ts
 compiler/checkSuperCallBeforeThisAccessing2.ts

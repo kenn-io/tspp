@@ -311,9 +311,9 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   // The counts --diagnostics and --extendedDiagnostics report.
   int64_t lineCount() const;
   int64_t identifierCount() const;
-  int64_t symbolCount() const;
-  int64_t typeCount() const;
-  int64_t instantiationCount() const;
+  int64_t symbolCount();
+  int64_t typeCount();
+  int64_t instantiationCount();
   // Go ExplainFiles (--explainFiles): each file, relative to currentDirectory, with why it is in the program.
   void explainFiles(const std::function<void(std::string_view)>& write,
                     const tspath::RootedDirectoryPath& currentDirectory);
