@@ -1808,7 +1808,6 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
         }
         break;
       default:
-        recordNotPorted("checkDeferredNode");
         break;
     }
     currentNode_ = saveCurrentNode;
@@ -4461,6 +4460,14 @@ bool isPrototypeProperty(ast::Symbol* symbol) {
 
 bool isExclamationToken(ast::Node* node) { return node != nullptr && node->kind == ast::Kind::ExclamationToken; }
 
+ast::Node* walkUpOuterExpressions(ast::Node* node) {
+  ast::Node* parent = node->parent;
+  while (parent != nullptr && ast::isOuterExpression(parent, ast::OuterExpressionKinds::All)) {
+    parent = parent->parent;
+  }
+  return parent;
+}
+
 ast::Node* getSetAccessorValueParameter(ast::Node* accessor) {
   std::span<ast::Node* const> parameters = accessor->parameters();
   if (!parameters.empty()) {
@@ -4615,11 +4622,8 @@ void Checker::checkDecorators(ast::Node* node) {
   } else if (languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators) {
     checkExternalEmitHelpers(firstDecorator, ExternalEmitHelpers::ESDecorateAndRunInitializers);
     if (ast::isClassDeclaration(node)) {
-      if (node->name() == nullptr) {
+      if (node->name() == nullptr || getFirstTransformableStaticClassElement(node) != nullptr) {
         checkExternalEmitHelpers(firstDecorator, ExternalEmitHelpers::SetFunctionName);
-      } else if (core::isTrue(compilerOptions_.importHelpers)) {
-        // Go also requests __setFunctionName when getFirstTransformableStaticClassElement finds an element.
-        recordNotPorted("getFirstTransformableStaticClassElement");
       }
     } else if (!ast::isClassExpression(node)) {
       ast::Node* name = node->name();

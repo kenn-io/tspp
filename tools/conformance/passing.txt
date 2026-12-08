@@ -354,6 +354,7 @@ compiler/assignmentNonObjectTypeConstraints.ts
 compiler/assignmentRestElementWithErrorSourceType.ts
 compiler/assignmentStricterConstraints.ts
 compiler/assignmentToAnyArrayRestParameters.ts
+compiler/assignmentToConditionalBrandedStringTemplateOrMapping.ts
 compiler/assignmentToExpandingArrayType.ts
 compiler/assignmentToFunction.ts
 compiler/assignmentToInstantiationExpression.ts
@@ -451,6 +452,7 @@ compiler/baseCheck.ts
 compiler/baseClassImprovedMismatchErrors.ts
 compiler/baseConstraintDepthCheckOrder.ts checkorder=default
 compiler/baseConstraintDepthCheckOrder.ts checkorder=typesfirst
+compiler/baseConstraintOfDecorator.ts
 compiler/baseExpressionTypeParameters.ts
 compiler/baseIndexSignatureResolution.ts
 compiler/baseTypeAfterDerivedType.ts
@@ -4389,6 +4391,7 @@ compiler/jsxFragmentFactoryReference.tsx jsx=react
 compiler/jsxFragmentFactoryReference.tsx jsx=react-jsx
 compiler/jsxFragmentFactoryReference.tsx jsx=react-jsxdev
 compiler/jsxFragmentFactoryReference.tsx jsx=react-native
+compiler/jsxFragmentWrongType.tsx
 compiler/jsxFunctionTypeChildren.tsx
 compiler/jsxFunctionTypeChildren_promoted.tsx
 compiler/jsxGenericComponentWithSpreadingResultOfGenericFunction.tsx
@@ -4853,6 +4856,7 @@ compiler/modulePreserve2.ts
 compiler/modulePreserve3.ts
 compiler/modulePreserve4.ts
 compiler/modulePreserve5.ts
+compiler/modulePreserveImportHelpers.ts
 compiler/modulePreserveRequireDestructuring.ts
 compiler/modulePreserveTopLevelAwait1.ts target=es2016
 compiler/modulePreserveTopLevelAwait1.ts target=esnext
@@ -10057,6 +10061,7 @@ conformance/importTypeLocalMissing.ts
 conformance/importTypeNested.ts
 conformance/importTypeNestedNoRef.ts
 conformance/importTypeNonString.ts
+conformance/importWithTypeArguments.ts
 conformance/importingExportingTypes.ts
 conformance/importsImplicitlyReadonly.ts
 conformance/inOperatorWithInvalidOperands.ts

@@ -3702,7 +3702,10 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
         }
       }
     } else if (core::hasFlag(source->flags, TypeFlags::StringMapping)) {
-      c_->recordNotPorted("structuredTypeRelatedTo.identity");
+      if (source->symbol == target->symbol) {
+        return isRelatedTo(source->asStringMappingType()->target, target->asStringMappingType()->target,
+                           RecursionFlags::Both, false /*reportErrors*/);
+      }
     }
     if (!core::hasFlag(source->flags, TypeFlags::Object)) {
       return Ternary::False;

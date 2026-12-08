@@ -362,6 +362,7 @@ bool isCallOrNewExpression(const Node* node);
 bool hasModifier(Node* node, ModifierFlags flags);
 bool hasAbstractModifier(Node* node);
 bool isUnterminatedLiteral(Node* node);
+bool isInitializedProperty(Node* member);
 bool hasDecorators(Node* node);
 bool hasInferredType(Node* node);
 Node* getJSDocRoot(Node* node);
@@ -376,7 +377,11 @@ Node* skipTypeParentheses(Node* node);
 Node* getFirstConstructorWithBody(Node* node);
 bool hasAmbientModifier(Node* node);
 bool nodeCanBeDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent);
+bool classOrConstructorParameterIsDecorated(bool useLegacyDecorators, Node* node);
+bool classElementOrClassElementParameterIsDecorated(bool useLegacyDecorators, Node* node, Node* parent);
 bool nodeIsDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent);
+bool nodeOrChildIsDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent);
+bool childIsDecorated(bool useLegacyDecorators, Node* node, Node* parent);
 
 struct AllAccessorDeclarations {
   Node* firstAccessor = nullptr;
@@ -387,8 +392,12 @@ struct AllAccessorDeclarations {
 
 AllAccessorDeclarations getAllAccessorDeclarationsForDeclaration(Node* accessor,
                                                                  std::span<Node* const> declarationsOfSymbol);
+// Go GetAllAccessorDeclarations: the accessors among parentDeclarations that pair with accessor by name and staticness.
+AllAccessorDeclarations getAllAccessorDeclarations(std::span<Node* const> parentDeclarations, Node* accessor);
 Node* getRestParameterElementType(Node* node);
 bool isSuperProperty(Node* node);
+bool isNamedEvaluationSource(Node* node);
+bool isProtoSetter(Node* node);
 bool isExpandoPropertyDeclaration(Node* node);
 bool isPrototypeAccess(Node* node);
 Node* walkUpBindingElementsAndPatterns(Node* binding);
