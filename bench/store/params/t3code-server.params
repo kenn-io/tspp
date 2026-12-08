@@ -1,11 +1,11 @@
-# Shaped like tspp's single-threaded check of t3code's apps/server/tsconfig.json, measured by a temporary census in
-# the checker (tspp d42579b, t3code 9bd1d800). See docs/research/rust-ports-and-cpp.md, "Store prototype (M4a)".
+# Shaped like t3code's apps/server/tsconfig.json (t3code 9bd1d800) checked by tspp single-threaded (tspp d42579b):
+# 1,518 checked files, 301 statements per file, 8.8 s of checking, file-time log-normal sigma 1.72, no
+# circularities (a temporary census in the checker).
 #
-# Census: 1,518 checked files, 301 statements per file, 2.22M distinct cached results, 8.8 s of checking (about
-# 4 us per result), file-time log-normal sigma 1.72, no circularities. Repeated work of private checkers given
-# contiguous ranges of files, from the results each file needs including what they requested when first computed:
-# 1.085x at 4 threads, 1.182x at 8, 1.284x at 16. This workload's computed-result ratios (calibrate.sh): 1.115x,
-# 1.198x, 1.305x, with 1.86M results.
+# Repeated work fitted to tsrs 7.1.0-beta.tsrs9 with private checkers (default mode: tsgo's file assignment, no
+# sharing), counted exactly by callgrind with the front end subtracted: 1.93x the single-checker instructions at
+# 4 checkers, 2.57x at 8, 3.12x at 16. This workload's computed-result ratios (calibrate.sh): 1.63x, 2.25x,
+# 3.12x, matched at 16 threads and about 15% low at 4 and 8.
 files = 1518
 statementsPerFile = 300
 queriesPerStatement = 24
@@ -13,12 +13,12 @@ sharedFraction = 0.85
 recordFraction = 0.3
 orderedFraction = 0
 diagnosticFraction = 0.01
-dependencyDepth = 2
+dependencyDepth = 3
 sharedKeys = 520000
-readersPerSharedKey = 2
-importSkew = 1
-importLocality = 0.95
+readersPerSharedKey = 60
+importSkew = 2
+importLocality = 0.3
 neighborWindow = 32
-workPerComputation = 33500
+workPerComputation = 28600
 fileCostSkew = 1.72
 seed = 1

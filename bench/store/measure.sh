@@ -40,7 +40,7 @@ for line in open(sys.argv[1]):
     r = rows.setdefault(key, {'wall': [], 'cpu': [], 'rss': [], 'lock': [], 'discarded': [], 'last': [], 'digest': set()})
     r['wall'].append(float(f['wall']))
     r['cpu'].append(float(f['user']) + float(f['sys']))
-    r['rss'].append(int(f['rss']) / 1e6)
+    r['rss'].append(int(f['rss']) * 1024 / 1e9)  # time's %M is KiB
     r['lock'].append(float(f['lockWait']))
     r['discarded'].append(float(f['discarded']))
     r['last'].append(float(f['lastRound']))

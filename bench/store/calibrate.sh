@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prints how much more work private executors repeat at 4, 8 and 16 threads than one thread does: the ratio of
-# results computed (deterministic) and of CPU (user + sys). Compare the computed ratio with the census duplication
+# results computed (deterministic) and of CPU (user + sys). Compare the computed ratio with the measured duplication
 # named in the parameter file's header.
 #
 # Usage: bench/store/calibrate.sh <params> [store-sim]
