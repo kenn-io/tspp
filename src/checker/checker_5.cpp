@@ -912,7 +912,7 @@ Type* Checker::getApparentMappedTypeKeys(Type* nameType, Type* targetType) {
 }
 
 void Checker::forEachMappedTypePropertyKeyTypeAndIndexSignatureKeyType(Type* t, TypeFlags include, bool stringsOnly,
-                                                                       const std::function<void(Type*)>& cb) {
+                                                                       core::FunctionRef<void(Type*)> cb) {
   for (ast::Symbol* prop : getPropertiesOfType(t)) {
     cb(getLiteralTypeFromProperty(prop, include, false));
   }

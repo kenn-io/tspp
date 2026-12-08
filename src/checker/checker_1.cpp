@@ -3737,7 +3737,7 @@ std::vector<ast::Node*> Checker::getClassOrInterfaceDeclarationsOfSymbol(ast::Sy
 
 bool Checker::areTypeParametersIdentical(
     std::span<ast::Node* const> declarations, std::span<Type* const> targetParameters,
-    const std::function<std::vector<ast::Node*>(ast::Node*)>& getTypeParameterDeclarations) {
+    core::FunctionRef<std::vector<ast::Node*>(ast::Node*)> getTypeParameterDeclarations) {
   size_t maxTypeArgumentCount = targetParameters.size();
   int32_t minTypeArgumentCount = getMinTypeArgumentCount(targetParameters);
   for (ast::Node* declaration : declarations) {

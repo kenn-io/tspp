@@ -1709,7 +1709,7 @@ bool expressionResultIsUnused(ast::Node* node) {
   }
 }
 
-bool forEachYieldExpression(ast::Node* body, const std::function<bool(ast::Node*)>& visitor) {
+bool forEachYieldExpression(ast::Node* body, core::FunctionRef<bool(ast::Node*)> visitor) {
   std::function<bool(ast::Node*)> traverse = [&](ast::Node* node) -> bool {
     switch (node->kind) {
       case ast::Kind::YieldExpression: {

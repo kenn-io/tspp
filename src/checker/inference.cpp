@@ -953,7 +953,7 @@ void Checker::inferFromSignature(InferenceState& n, Signature* source, Signature
 }
 
 void Checker::applyToParameterTypes(Signature* source, Signature* target,
-                                    const std::function<void(Type*, Type*)>& callback) {
+                                    core::FunctionRef<void(Type*, Type*)> callback) {
   int32_t sourceCount = getParameterCount(source);
   int32_t targetCount = getParameterCount(target);
   Type* sourceRestType = getEffectiveRestType(source);
@@ -981,8 +981,7 @@ void Checker::applyToParameterTypes(Signature* source, Signature* target,
   }
 }
 
-void Checker::applyToReturnTypes(Signature* source, Signature* target,
-                                 const std::function<void(Type*, Type*)>& callback) {
+void Checker::applyToReturnTypes(Signature* source, Signature* target, core::FunctionRef<void(Type*, Type*)> callback) {
   if (TypePredicate* targetTypePredicate = getTypePredicateOfSignature(target); targetTypePredicate != nullptr) {
     TypePredicate* sourceTypePredicate = getTypePredicateOfSignature(source);
     if (sourceTypePredicate != nullptr && typePredicateKindsMatch(sourceTypePredicate, targetTypePredicate) &&

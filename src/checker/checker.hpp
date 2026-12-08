@@ -61,11 +61,11 @@ class CheckerHost {
   virtual const core::CompilerOptions& options() const = 0;
   virtual std::span<ast::SourceFile* const> sourceFiles() const = 0;
   virtual void bindSourceFiles() = 0;
-  virtual ast::SourceFileMetaData getSourceFileMetaData(const tspath::PathKey& path) const = 0;
+  virtual const ast::SourceFileMetaData& getSourceFileMetaData(const tspath::PathKey& path) const = 0;
   virtual core::ModuleKind getEmitModuleFormatOfFile(const ast::SourceFile* file) const = 0;
   virtual bool isSourceFileDefaultLibrary(const tspath::PathKey& path) const = 0;
   virtual bool isSourceFileFromExternalLibrary(const ast::SourceFile* file) const = 0;
-  virtual module::ResolvedModulePtr getResolvedModule(ast::SourceFile* file, const std::string& moduleReference,
+  virtual module::ResolvedModulePtr getResolvedModule(ast::SourceFile* file, std::string_view moduleReference,
                                                       core::ModuleKind mode) const = 0;
   virtual ast::SourceFile* getSourceFileForResolvedModule(const module::ResolvedModule& resolved) const = 0;
   virtual core::ModuleKind getModeForUsageLocation(ast::SourceFile* file, ast::Node* location) const = 0;
@@ -409,7 +409,7 @@ bool isLocalTypeAlias(ast::Symbol* symbol);
 bool isTypeAlias(const ast::Node* node);
 bool isUnaryTupleTypeNode(ast::Node* node);
 bool expressionResultIsUnused(ast::Node* node);
-bool forEachYieldExpression(ast::Node* body, const std::function<bool(ast::Node*)>& visitor);
+bool forEachYieldExpression(ast::Node* body, core::FunctionRef<bool(ast::Node*)> visitor);
 bool hasTypeParameterByName(std::span<Type* const> typeParameters, std::string_view name);
 std::string getUniqueTypeParameterName(std::span<Type* const> typeParameters, std::string_view baseName);
 CacheHashKey getConditionalTypeKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool forConstraint);
@@ -423,7 +423,7 @@ bool isIdentifierThatStartsWithUnderscore(ast::Node* node);
 ast::Node* importClauseFromImported(ast::Node* node);
 core::TextRange rangeOfTypeParameters(ast::SourceFile* sourceFile, ast::NodeList* typeParameters);
 bool allDeclarationsInSameSourceFile(ast::Symbol* symbol);
-bool someSignature(std::span<Signature* const> signatures, const std::function<bool(Signature*)>& f);
+bool someSignature(std::span<Signature* const> signatures, core::FunctionRef<bool(Signature*)> f);
 bool isSpreadArgument(const ast::Node* arg);
 bool isValidNumberString(std::string_view s, bool roundTripOnly);
 bool isValidBigIntString(std::string_view s, bool roundTripOnly);
@@ -908,11 +908,11 @@ class Checker {
   bool symbolHasNonMethodDeclaration(ast::Symbol* symbol);
   bool isNodeUsedDuringClassInitialization(ast::Node* node);
   bool isNodeWithinClass(ast::Node* node, ast::Node* classDeclaration);
-  bool forEachEnclosingClass(ast::Node* node, const std::function<bool(ast::Node*)>& callback);
+  bool forEachEnclosingClass(ast::Node* node, core::FunctionRef<bool(ast::Node*)> callback);
   Type* getDeclaringClass(ast::Symbol* prop);
   bool isClassDerivedFromDeclaringClasses(Type* checkClass, ast::Symbol* prop, bool writing);
   Type* getEnclosingClassFromThisParameter(ast::Node* node);
-  bool forEachProperty(ast::Symbol* prop, const std::function<bool(ast::Symbol*)>& callback);
+  bool forEachProperty(ast::Symbol* prop, core::FunctionRef<bool(ast::Symbol*)> callback);
   bool isValidOverrideOf(ast::Symbol* sourceProp, ast::Symbol* targetProp);
   bool isPropertyInClassDerivedFrom(ast::Symbol* prop, Type* baseClass);
   bool isThisPropertyAccessInConstructor(ast::Node* node, ast::Symbol* prop);
@@ -1652,9 +1652,8 @@ class Checker {
   void checkConditionalType(ast::Node* node);
   void checkInferType(ast::Node* node);
   std::vector<ast::Node*> getClassOrInterfaceDeclarationsOfSymbol(ast::Symbol* symbol);
-  bool areTypeParametersIdentical(
-      std::span<ast::Node* const> declarations, std::span<Type* const> targetParameters,
-      const std::function<std::vector<ast::Node*>(ast::Node*)>& getTypeParameterDeclarations);
+  bool areTypeParametersIdentical(std::span<ast::Node* const> declarations, std::span<Type* const> targetParameters,
+                                  core::FunctionRef<std::vector<ast::Node*>(ast::Node*)> getTypeParameterDeclarations);
   Type* getOptionalExpressionType(Type* exprType, ast::Node* expression);
   Type* removeOptionalTypeMarker(Type* t);
   Type* propagateOptionalTypeMarker(Type* t, ast::Node* node, bool wasOptional);
@@ -1681,7 +1680,7 @@ class Checker {
   ast::Node* getConstraintDeclarationForMappedType(Type* t);
   Type* getApparentMappedTypeKeys(Type* nameType, Type* targetType);
   void forEachMappedTypePropertyKeyTypeAndIndexSignatureKeyType(Type* t, TypeFlags include, bool stringsOnly,
-                                                                const std::function<void(Type*)>& cb);
+                                                                core::FunctionRef<void(Type*)> cb);
   Type* getTypeOfPrototypeProperty(ast::Symbol* prototype);
   Type* widenTypeForVariableLikeDeclaration(Type* t, ast::Node* declaration, bool reportErrors);
   void reportImplicitAny(ast::Node* declaration, Type* t, WideningKind wideningKind);
@@ -1974,10 +1973,10 @@ class Checker {
   std::pair<std::vector<std::string>, std::vector<Type*>> applyTemplateStringMapping(
       ast::Symbol* symbol, std::span<std::string_view const> texts, std::span<Type* const> types);
   Type* getStringMappingTypeForGenericType(ast::Symbol* symbol, Type* t);
-  Type* mapTypeWithAlias(Type* t, const std::function<Type*(Type*)>& f, TypeAlias* alias);
-  Type* mapType(Type* t, const std::function<Type*(Type*)>& mapper);
-  Type* mapTypeEx(Type* t, const std::function<Type*(Type*)>& mapper, bool noReductions);
-  Type* filterType(Type* t, const std::function<bool(Type*)>& predicate);
+  Type* mapTypeWithAlias(Type* t, core::FunctionRef<Type*(Type*)> f, TypeAlias* alias);
+  Type* mapType(Type* t, core::FunctionRef<Type*(Type*)> mapper);
+  Type* mapTypeEx(Type* t, core::FunctionRef<Type*(Type*)> mapper, bool noReductions);
+  Type* filterType(Type* t, core::FunctionRef<bool(Type*)> predicate);
   Type* extractTypesOfKind(Type* t, TypeFlags kind);
   Type* convertAutoToAny(Type* t);
   Type* getNormalizedType(Type* t, bool writing);
@@ -2003,7 +2002,7 @@ class Checker {
   std::string getSuggestionForNonexistentIndexSignature(Type* objectType, ast::Node* expr, Type* keyedType);
   Ternary compareProperties(ast::Symbol* sourceProp, ast::Symbol* targetProp, const SimpleTypeComparer& compareTypes);
   Type* getRegularTypeOfObjectLiteral(Type* t);
-  ast::SymbolTable* transformTypeOfMembers(Type* t, const std::function<Type*(Type*)>& f);
+  ast::SymbolTable* transformTypeOfMembers(Type* t, core::FunctionRef<Type*(Type*)> f);
   // Contextual typing (checker.go lines ~30497..~31250)
   int32_t findContextualNode(ast::Node* node, bool includeCaches) const;
   void pushCachedContextualType(ast::Node* node);
@@ -2097,7 +2096,7 @@ class Checker {
   Type* narrowTypeByTypeName(Type* t, std::string_view typeName);
   Type* narrowTypeByTypeFacts(Type* t, Type* impliedType, TypeFacts facts);
   Type* narrowTypeByDiscriminantProperty(Type* t, ast::Node* access, ast::Kind op, ast::Node* value, bool assumeTrue);
-  Type* narrowTypeByDiscriminant(Type* t, ast::Node* access, const std::function<Type*(Type*)>& narrow);
+  Type* narrowTypeByDiscriminant(Type* t, ast::Node* access, core::FunctionRef<Type*(Type*)> narrow);
   bool isMatchingConstructorReference(FlowState* f, ast::Node* expr);
   Type* narrowTypeByConstructor(Type* t, ast::Kind op, ast::Node* identifier, bool assumeTrue);
   bool isConstructedBy(Type* source, Type* target);
@@ -2407,7 +2406,7 @@ class Checker {
   bool checkGrammarImportAttributesType(ast::TypeLiteralNode* attributes);
   bool checkGrammarPrivateIdentifierExpression(ast::Node* privId);
   bool checkGrammarMappedType(ast::MappedTypeNode* node);
-  void reportTopLevelAwaitModuleOrTarget(ast::SourceFile* sourceFile, const std::function<core::TextRange()>& getSpan,
+  void reportTopLevelAwaitModuleOrTarget(ast::SourceFile* sourceFile, core::FunctionRef<core::TextRange()> getSpan,
                                          const diagnostics::Message& message, bool useNodeRange, ast::Node* node);
   bool checkGrammarAwaitOrAwaitUsing(ast::Node* node);
   bool checkGrammarYieldExpression(ast::Node* node);
@@ -2857,8 +2856,8 @@ class Checker {
   void inferFromProperties(InferenceState& n, Type* source, Type* target);
   void inferFromSignatures(InferenceState& n, Type* source, Type* target, SignatureKind kind);
   void inferFromSignature(InferenceState& n, Signature* source, Signature* target);
-  void applyToParameterTypes(Signature* source, Signature* target, const std::function<void(Type*, Type*)>& callback);
-  void applyToReturnTypes(Signature* source, Signature* target, const std::function<void(Type*, Type*)>& callback);
+  void applyToParameterTypes(Signature* source, Signature* target, core::FunctionRef<void(Type*, Type*)> callback);
+  void applyToReturnTypes(Signature* source, Signature* target, core::FunctionRef<void(Type*, Type*)> callback);
   void inferFromIndexTypes(InferenceState& n, Type* source, Type* target);
   bool typesDefinitelyUnrelated(Type* source, Type* target);
   bool isTupleTypeStructureMatching(Type* t1, Type* t2);

@@ -1556,7 +1556,7 @@ Type* Checker::narrowTypeByDiscriminantProperty(Type* t, ast::Node* access, ast:
   return narrowTypeByDiscriminant(t, access, [&](Type* m) { return narrowTypeByEquality(m, op, value, assumeTrue); });
 }
 
-Type* Checker::narrowTypeByDiscriminant(Type* t, ast::Node* access, const std::function<Type*(Type*)>& narrow) {
+Type* Checker::narrowTypeByDiscriminant(Type* t, ast::Node* access, core::FunctionRef<Type*(Type*)> narrow) {
   std::optional<std::string> propName = getAccessedPropertyName(access);
   if (!propName.has_value()) {
     return t;

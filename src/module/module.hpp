@@ -40,12 +40,31 @@ struct ModeAwareCacheKey {
   friend bool operator==(const ModeAwareCacheKey&, const ModeAwareCacheKey&) = default;
 };
 
+// A key for looking up a ModeAwareCache without copying the name into a std::string.
+struct ModeAwareCacheKeyView {
+  std::string_view name;
+  core::ModuleKind mode = core::ModuleKind::None;
+};
+
 struct ModeAwareCacheKeyHash {
   using is_avalanching = void;
-  size_t operator()(const ModeAwareCacheKey& key) const noexcept {
+  using is_transparent = void;
+  size_t operator()(const ModeAwareCacheKeyView& key) const noexcept {
     return ankerl::unordered_dense::hash<std::string_view>{}(key.name) ^
            (static_cast<size_t>(key.mode) * 0x9e3779b97f4a7c15ULL);
   }
+  size_t operator()(const ModeAwareCacheKey& key) const noexcept {
+    return (*this)(ModeAwareCacheKeyView{.name = key.name, .mode = key.mode});
+  }
+};
+
+struct ModeAwareCacheKeyEqual {
+  using is_transparent = void;
+  bool operator()(const ModeAwareCacheKey& a, const ModeAwareCacheKey& b) const noexcept { return a == b; }
+  bool operator()(const ModeAwareCacheKeyView& a, const ModeAwareCacheKey& b) const noexcept {
+    return a.mode == b.mode && a.name == b.name;
+  }
+  bool operator()(const ModeAwareCacheKey& a, const ModeAwareCacheKeyView& b) const noexcept { return (*this)(b, a); }
 };
 
 // Go ResolvedProjectReference: a project reference whose options apply to files of that project.
@@ -114,7 +133,8 @@ using ResolvedTypeReferenceDirectivePtr = std::shared_ptr<ResolvedTypeReferenceD
 
 // Go ModeAwareCache[T].
 template <class T>
-using ModeAwareCache = ankerl::unordered_dense::map<ModeAwareCacheKey, T, ModeAwareCacheKeyHash>;
+using ModeAwareCache =
+    ankerl::unordered_dense::map<ModeAwareCacheKey, T, ModeAwareCacheKeyHash, ModeAwareCacheKeyEqual>;
 
 enum class Extensions : int32_t {
   None = 0,

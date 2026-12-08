@@ -327,19 +327,22 @@ ast::SourceFile* Parser::parseSourceFileWorker() {
     contextFlags |= NodeFlags::Ambient;
   }
   int32_t pos = nodePos();
-  std::vector<Node*> statements =
-      parseListIndex(PCSourceElements, [this](int32_t i) { return parseToplevelStatement(i); });
+  NodeListBuilder statements(listStack);
+  parseListIndex(statements, PCSourceElements, [this](int32_t i) { return parseToplevelStatement(i); });
   int32_t end = nodePos();
   JsdocScannerInfo endJSDoc = jsdocScannerInfo();
   Node* eof = parseTokenNode();
   withJSDoc(eof, endJSDoc);
   TSPP_ASSERT(eof->kind == Kind::EndOfFile, "Expected end of file token from scanner.");
   if (!reparseList.empty()) {
-    statements.insert(statements.end(), reparseList.begin(), reparseList.end());
+    for (Node* e : reparseList) {
+      statements.push_back(e);
+    }
     reparseList.clear();
   }
   Node* node = finishNode(
-      factory->newSourceFile(opts, sourceText, newNodeList(core::newTextRange(pos, end), statements), eof), pos);
+      factory->newSourceFile(opts, sourceText, newNodeList(core::newTextRange(pos, end), statements.nodes()), eof),
+      pos);
   ast::SourceFile* result = node->asSourceFile();
   finishSourceFile(result, isDeclarationFile);
   if (!result->isDeclarationFile && result->externalModuleIndicator != nullptr && !possibleAwaitSpans.empty()) {
@@ -564,13 +567,11 @@ Node* Parser::reparseTopLevelAwait(ast::SourceFile* sourceFile) {
   return result;
 }
 
-std::vector<Node*> Parser::parseListIndex(ParsingContext kind, ParseElementIndex parseElement) {
+void Parser::parseListIndex(NodeListBuilder& list, ParsingContext kind, ParseElementIndex parseElement) {
   ParsingContexts saveParsingContexts = parsingContexts;
   parsingContexts |= 1 << kind;
   std::vector<Node*> outerReparseList = std::move(reparseList);
   reparseList.clear();
-  std::vector<Node*> list;
-  list.reserve(16);
   while (!isListTerminator(kind)) {
     if (isListElement(kind, false /*inErrorRecovery*/)) {
       Node* elt = parseElement(static_cast<int32_t>(list.size()));
@@ -595,13 +596,13 @@ std::vector<Node*> Parser::parseListIndex(ParsingContext kind, ParseElementIndex
   }
   reparseList = std::move(outerReparseList);
   parsingContexts = saveParsingContexts;
-  return list;
 }
 
 NodeList* Parser::parseList(ParsingContext kind, ParseElement parseElement) {
   int32_t pos = nodePos();
-  std::vector<Node*> nodes = parseListIndex(kind, [&parseElement](int32_t) { return parseElement(); });
-  return newNodeList(core::newTextRange(pos, nodePos()), nodes);
+  NodeListBuilder nodes(listStack);
+  parseListIndex(nodes, kind, [&parseElement](int32_t) { return parseElement(); });
+  return newNodeList(core::newTextRange(pos, nodePos()), nodes.nodes());
 }
 
 // Return a non-null (but possibly empty) list if parsing was successful, or null if parseElement returned null
@@ -609,8 +610,7 @@ NodeList* Parser::parseDelimitedList(ParsingContext kind, ParseElement parseElem
   int32_t pos = nodePos();
   ParsingContexts saveParsingContexts = parsingContexts;
   parsingContexts |= 1 << kind;
-  std::vector<Node*> list;
-  list.reserve(16);
+  NodeListBuilder list(listStack);
   for (;;) {
     if (isListElement(kind, false /*inErrorRecovery*/)) {
       int32_t startPos = nodePos();
@@ -660,7 +660,7 @@ NodeList* Parser::parseDelimitedList(ParsingContext kind, ParseElement parseElem
     }
   }
   parsingContexts = saveParsingContexts;
-  return newNodeList(core::newTextRange(pos, nodePos()), list);
+  return newNodeList(core::newTextRange(pos, nodePos()), list.nodes());
 }
 
 // Return a non-null (but possibly empty) list if parsing was successful, a missing list if the opening token

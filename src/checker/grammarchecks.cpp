@@ -1010,7 +1010,7 @@ bool Checker::checkGrammarVariableDeclarationList(ast::VariableDeclarationList* 
 // await needs a module kind that supports it and ES2017 or later. CommonJS files under the node module kinds get
 // their own error.
 void Checker::reportTopLevelAwaitModuleOrTarget(ast::SourceFile* sourceFile,
-                                                const std::function<core::TextRange()>& getSpan,
+                                                core::FunctionRef<core::TextRange()> getSpan,
                                                 const diagnostics::Message& message, bool useNodeRange,
                                                 ast::Node* node) {
   auto report = [&](const diagnostics::Message& m) {
@@ -1025,7 +1025,7 @@ void Checker::reportTopLevelAwaitModuleOrTarget(ast::SourceFile* sourceFile,
     case core::ModuleKind::Node18:
     case core::ModuleKind::Node20:
     case core::ModuleKind::NodeNext: {
-      ast::SourceFileMetaData meta = program_.getSourceFileMetaData(sourceFile->parseOptions.pathKey);
+      const ast::SourceFileMetaData& meta = program_.getSourceFileMetaData(sourceFile->parseOptions.pathKey);
       if (meta.impliedNodeFormat == core::ModuleKind::CommonJS) {
         report(diagnostics::The_current_file_is_a_CommonJS_module_and_cannot_use_await_at_the_top_level);
         return;
@@ -1070,7 +1070,7 @@ bool Checker::checkGrammarAwaitOrAwaitUsing(ast::Node* node) {
                         X_await_using_statements_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module));
           hasError = true;
         }
-        ast::SourceFileMetaData meta = program_.getSourceFileMetaData(sourceFile->parseOptions.pathKey);
+        const ast::SourceFileMetaData& meta = program_.getSourceFileMetaData(sourceFile->parseOptions.pathKey);
         bool commonJS = (moduleKind_ == core::ModuleKind::Node16 || moduleKind_ == core::ModuleKind::Node18 ||
                          moduleKind_ == core::ModuleKind::Node20 || moduleKind_ == core::ModuleKind::NodeNext) &&
                         meta.impliedNodeFormat == core::ModuleKind::CommonJS;

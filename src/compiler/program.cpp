@@ -125,10 +125,10 @@ std::vector<ast::DiagnosticPtr> Program::getConfigFileParsingDiagnostics() const
   return result;
 }
 
-module::ResolvedModulePtr Program::getResolvedModule(const tspath::PathKey& file, const std::string& moduleReference,
+module::ResolvedModulePtr Program::getResolvedModule(const tspath::PathKey& file, std::string_view moduleReference,
                                                      core::ModuleKind mode) const {
   if (auto resolutions = processed_.resolvedModules.find(file); resolutions != processed_.resolvedModules.end()) {
-    if (auto resolved = resolutions->second.find(module::ModeAwareCacheKey{.name = moduleReference, .mode = mode});
+    if (auto resolved = resolutions->second.find(module::ModeAwareCacheKeyView{.name = moduleReference, .mode = mode});
         resolved != resolutions->second.end()) {
       return resolved->second;
     }
@@ -143,7 +143,7 @@ module::ResolvedModulePtr Program::getResolvedModuleFromModuleSpecifier(ast::Sou
     return nullptr;
   }
   core::ModuleKind mode = getModeForUsageLocation(file, moduleSpecifier);
-  return getResolvedModule(file->parseOptions.pathKey, std::string(moduleSpecifier->text()), mode);
+  return getResolvedModule(file->parseOptions.pathKey, moduleSpecifier->text(), mode);
 }
 
 bool Program::singleThreaded() const {
@@ -324,7 +324,7 @@ class ProgramCheckerHost final : public checker::CheckerHost {
   const core::CompilerOptions& options() const override { return program_.options(); }
   std::span<ast::SourceFile* const> sourceFiles() const override { return program_.getSourceFiles(); }
   void bindSourceFiles() override { program_.bindSourceFiles(); }
-  ast::SourceFileMetaData getSourceFileMetaData(const tspath::PathKey& path) const override {
+  const ast::SourceFileMetaData& getSourceFileMetaData(const tspath::PathKey& path) const override {
     return program_.getSourceFileMetaData(path);
   }
   core::ModuleKind getEmitModuleFormatOfFile(const ast::SourceFile* file) const override {
@@ -337,7 +337,7 @@ class ProgramCheckerHost final : public checker::CheckerHost {
   bool isSourceFileFromExternalLibrary(const ast::SourceFile* file) const override {
     return program_.isSourceFileFromExternalLibrary(file);
   }
-  module::ResolvedModulePtr getResolvedModule(ast::SourceFile* file, const std::string& moduleReference,
+  module::ResolvedModulePtr getResolvedModule(ast::SourceFile* file, std::string_view moduleReference,
                                               core::ModuleKind mode) const override {
     return program_.getResolvedModule(file->parseOptions.pathKey, moduleReference, mode);
   }
@@ -1301,9 +1301,12 @@ int64_t Program::typeCount() const { return checker_ != nullptr ? checker_->type
 
 int64_t Program::instantiationCount() const { return checker_ != nullptr ? checker_->totalInstantiationCount() : 0; }
 
-ast::SourceFileMetaData Program::getSourceFileMetaData(const tspath::PathKey& path) const {
+// Go returns a pointer into the program's table; callers read it many times per file during checking, so copying its
+// strings per call is a measurable cost.
+const ast::SourceFileMetaData& Program::getSourceFileMetaData(const tspath::PathKey& path) const {
+  static const ast::SourceFileMetaData empty;
   auto it = processed_.sourceFileMetaDatas.find(path);
-  return it == processed_.sourceFileMetaDatas.end() ? ast::SourceFileMetaData{} : it->second;
+  return it == processed_.sourceFileMetaDatas.end() ? empty : it->second;
 }
 
 core::ModuleKind Program::getImpliedNodeFormatForEmit(const tspath::RootedFilePath& fileName,

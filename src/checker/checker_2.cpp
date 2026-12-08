@@ -236,7 +236,7 @@ bool isTemplateLiteralContextNode(ast::Node* node) {
 
 }  // namespace
 
-bool someSignature(std::span<Signature* const> signatures, const std::function<bool(Signature*)>& f) {
+bool someSignature(std::span<Signature* const> signatures, core::FunctionRef<bool(Signature*)> f) {
   for (Signature* sig : signatures) {
     CompositeSignature* composite = sig->extra != nullptr ? sig->extra->composite : nullptr;
     if ((composite != nullptr && composite->isUnion && std::ranges::any_of(composite->signatures, f)) ||
@@ -5273,7 +5273,7 @@ bool Checker::isNodeWithinClass(ast::Node* node, ast::Node* classDeclaration) {
   return forEachEnclosingClass(node, [&](ast::Node* n) { return n == classDeclaration; });
 }
 
-bool Checker::forEachEnclosingClass(ast::Node* node, const std::function<bool(ast::Node*)>& callback) {
+bool Checker::forEachEnclosingClass(ast::Node* node, core::FunctionRef<bool(ast::Node*)> callback) {
   for (ast::Node* containingClass = ast::getContainingClass(node); containingClass != nullptr;
        containingClass = ast::getContainingClass(containingClass)) {
     if (callback(containingClass)) {
@@ -5336,7 +5336,7 @@ ast::Node* getThisParameterFromNodeContext(ast::Node* node) {
   return nullptr;
 }
 
-bool Checker::forEachProperty(ast::Symbol* prop, const std::function<bool(ast::Symbol*)>& callback) {
+bool Checker::forEachProperty(ast::Symbol* prop, core::FunctionRef<bool(ast::Symbol*)> callback) {
   if (!core::hasFlag(prop->checkFlags(), ast::CheckFlags::Synthetic)) {
     return callback(prop);
   }
@@ -6559,7 +6559,7 @@ Type* Checker::checkNewTargetMetaProperty(ast::Node* node) {
 
 Type* Checker::checkImportMetaProperty(ast::Node* node) {
   if (core::ModuleKind::Node16 <= moduleKind_ && moduleKind_ <= core::ModuleKind::NodeNext) {
-    ast::SourceFileMetaData sourceFileMetaData =
+    const ast::SourceFileMetaData& sourceFileMetaData =
         program_.getSourceFileMetaData(ast::getSourceFileOfNode(node)->parseOptions.pathKey);
     if (sourceFileMetaData.impliedNodeFormat != core::ModuleKind::ESNext) {
       error(node,
