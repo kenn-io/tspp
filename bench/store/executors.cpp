@@ -225,13 +225,29 @@ Report runPrivate(const Workload& w, int threads, Counters& counters) {
   std::vector<std::vector<std::string>> fileLines(w.files.size());
   std::vector<std::vector<Diagnostic>> threadDiagnostics(static_cast<size_t>(threads));
   std::atomic<uint64_t> computed{0}, hits{0}, misses{0};
+  // bounds[t]..bounds[t + 1] are thread t's files.
+  uint64_t totalWeight = 0;
+  for (const FileSpec& file : w.files) {
+    totalWeight += file.statements.size();
+  }
+  std::vector<FileId> bounds(static_cast<size_t>(threads) + 1, static_cast<FileId>(w.files.size()));
+  bounds[0] = 0;
+  uint64_t weight = 0;
+  size_t next = 1;
+  for (FileId f = 0; f < w.files.size() && next < static_cast<size_t>(threads); f++) {
+    weight += w.files[f].statements.size();
+    if (weight * static_cast<uint64_t>(threads) >= totalWeight * next) {
+      bounds[next++] = f + 1;
+    }
+  }
   tbb::task_arena arena(threads);
   arena.execute([&] {
     tbb::parallel_for(0, threads, [&](int t) {
-      // A private checker: its own storage, and every threads-th file in program order, as tsgo assigns them.
+      // A private checker: its own storage, and a contiguous range of files in program order with about a
+      // threads-th of the statements, standing in for tsgo's clustering of files that import each other.
       PlainContext ctx(w);
       Evaluator<PlainContext> evaluator{w, ctx};
-      for (FileId f = static_cast<FileId>(t); f < w.files.size(); f += static_cast<FileId>(threads)) {
+      for (FileId f = bounds[static_cast<size_t>(t)]; f < bounds[static_cast<size_t>(t) + 1]; f++) {
         ctx.visited = f;
         fileLines[f] = evaluator.checkFile(f);
       }

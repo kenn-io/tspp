@@ -28,6 +28,14 @@ struct Parameters {
   uint32_t sharedKeys = 2000;
   // Average number of distinct files that request a shared result.
   double readersPerSharedKey = 4;
+  // How strongly a file's imports favor the most popular shared results: an import is the shared key at index
+  // floor(sharedKeys * u^importSkew) for uniform u, with library results first. 1 is uniform; larger values make a
+  // hot core most files need, as real programs have.
+  double importSkew = 1;
+  // Share of a file's imports taken from shared results declared in the neighborWindow files before it, as a module
+  // imports its neighbors; the rest follow importSkew over all shared results.
+  double importLocality = 0;
+  uint32_t neighborWindow = 32;
   // Iterations of busy work per computed result.
   uint64_t workPerComputation = 200;
   // Spread of statements per file (log-normal sigma); 0 makes every file the same size.

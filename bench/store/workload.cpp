@@ -1,5 +1,6 @@
 #include "workload.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <random>
@@ -52,6 +53,12 @@ Parameters loadParameters(const std::string& path) {
       p.sharedKeys = u32();
     else if (name == "readersPerSharedKey")
       p.readersPerSharedKey = std::stod(value);
+    else if (name == "importSkew")
+      p.importSkew = std::stod(value);
+    else if (name == "importLocality")
+      p.importLocality = std::stod(value);
+    else if (name == "neighborWindow")
+      p.neighborWindow = static_cast<uint32_t>(std::stoul(value));
     else if (name == "workPerComputation")
       p.workPerComputation = std::stoull(value);
     else if (name == "fileCostSkew")
@@ -108,28 +115,37 @@ Workload generate(const Parameters& p) {
 
   // Key numbering: each file's shared keys, then its local keys.
   std::vector<Key> firstKey(n);
-  std::vector<Key> sharedKeys, libraryKeys;
+  std::vector<Key> sharedKeys;
   Key next = 0;
   for (uint32_t f = 0; f < n; f++) {
     firstKey[f] = next;
     for (uint32_t i = 0; i < sharedCount[f]; i++) {
       sharedKeys.push_back(next + i);
-      if (f < libraryFiles) {
-        libraryKeys.push_back(next + i);
-      }
     }
     next += sharedCount[f] + localCount[f];
   }
 
-  // Each file imports a set of shared keys, mostly from library files, so a shared key has readersPerSharedKey
-  // readers on average.
+  // Each file imports a set of shared keys, favoring popular ones by importSkew, so a shared key has
+  // readersPerSharedKey readers on average.
   auto importsPerFile = std::max<uint32_t>(
       1, static_cast<uint32_t>(std::lround(p.sharedKeys * p.readersPerSharedKey / static_cast<double>(n))));
   std::vector<std::vector<Key>> imports(n);
   for (uint32_t f = 0; f < n; f++) {
     for (uint32_t i = 0; i < importsPerFile; i++) {
-      imports[f].push_back(unit(rng) < 0.7 && !libraryKeys.empty() ? libraryKeys[pick(libraryKeys.size())]
-                                                                   : sharedKeys[pick(sharedKeys.size())]);
+      // A neighbor's result: one declared in the neighborWindow files before this one.
+      uint32_t lo = f > p.neighborWindow ? f - p.neighborWindow : 0;
+      Key from = firstKey[lo], to = firstKey[f] + sharedCount[f];
+      size_t first =
+          static_cast<size_t>(std::lower_bound(sharedKeys.begin(), sharedKeys.end(), from) - sharedKeys.begin());
+      size_t last =
+          static_cast<size_t>(std::lower_bound(sharedKeys.begin(), sharedKeys.end(), to) - sharedKeys.begin());
+      if (last > first && unit(rng) < p.importLocality) {
+        imports[f].push_back(sharedKeys[first + pick(last - first)]);
+        continue;
+      }
+      // Shared keys are in declaration order, library files first, which is also their popularity order.
+      auto index = static_cast<size_t>(static_cast<double>(sharedKeys.size()) * std::pow(unit(rng), p.importSkew));
+      imports[f].push_back(sharedKeys[std::min(index, sharedKeys.size() - 1)]);
     }
   }
 
@@ -146,8 +162,19 @@ Workload generate(const Parameters& p) {
                                                                 : KeyKind::Plain;
       std::vector<Key> deps;
       if (sharedSoFar > 0) {
+        // Like imports, a result mostly depends on results declared nearby, and otherwise on the popular core.
+        uint32_t lo = f > p.neighborWindow ? f - p.neighborWindow : 0;
+        size_t nearby = static_cast<size_t>(
+            std::lower_bound(sharedKeys.begin(), sharedKeys.begin() + static_cast<std::ptrdiff_t>(sharedSoFar),
+                             firstKey[lo]) -
+            sharedKeys.begin());
         for (size_t d = pick(p.dependencyDepth + 1); d > 0; d--) {
-          deps.push_back(sharedKeys[pick(sharedSoFar)]);
+          if (sharedSoFar > nearby && unit(rng) < p.importLocality) {
+            deps.push_back(sharedKeys[nearby + pick(sharedSoFar - nearby)]);
+          } else {
+            auto index = static_cast<size_t>(static_cast<double>(sharedSoFar) * std::pow(unit(rng), p.importSkew));
+            deps.push_back(sharedKeys[std::min(index, sharedSoFar - 1)]);
+          }
         }
       }
       w.addKey(file, kind, std::move(deps), unit(rng) < p.diagnosticFraction);
