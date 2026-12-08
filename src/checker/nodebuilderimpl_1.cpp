@@ -24,8 +24,8 @@ constexpr int noTruncationMaximumTruncationLength = 1'000'000;
 
 }  // namespace
 
-NodeBuilderImpl::NodeBuilderImpl(Checker* checker, EmitContext* emitContext_)
-    : ch(checker), f(&checker->nodeBuilderFactory()), emitContext(emitContext_), pc(&checker->pseudoChecker()) {}
+NodeBuilderImpl::NodeBuilderImpl(Checker* checker, printer::EmitContext* emitContext_)
+    : ch(checker), f(&emitContext_->factory()), emitContext(emitContext_), pc(&checker->pseudoChecker()) {}
 
 std::function<void()> NodeBuilderImpl::saveRestoreFlags() {
   nodebuilder::Flags flags = ctx->flags;
@@ -57,6 +57,13 @@ bool NodeBuilderImpl::checkTruncationLength() {
 
 namespace {
 
+ast::Node* getLastIdentifier(ast::Node* name) {
+  if (ast::isQualifiedName(name)) {
+    return name->asQualifiedName()->right;
+  }
+  return name;
+}
+
 std::vector<ast::Node*> getAccessStack(ast::Node* ref) {
   ast::Node* state = ref->asTypeReferenceNode()->typeName;
   std::vector<ast::Node*> ids;
@@ -73,7 +80,6 @@ std::vector<ast::Node*> getAccessStack(ast::Node* ref) {
 
 ast::Node* NodeBuilderImpl::appendReferenceToType(ast::Node* root, ast::Node* ref) {
   if (ast::isImportTypeNode(root)) {
-    // Go: nested type arguments are elided, as the old emitter's identifier type arguments are not ported.
     auto* imprt = root->asImportTypeNode();
     ast::Node* qualifier = imprt->qualifier;
     for (ast::Node* id : getAccessStack(ref)) {
@@ -83,7 +89,13 @@ ast::Node* NodeBuilderImpl::appendReferenceToType(ast::Node* root, ast::Node* re
                                 ref->typeArgumentList());
   }
   if (ast::isTypeReferenceNode(root)) {
-    ast::Node* typeName = root->asTypeReferenceNode()->typeName;
+    auto* typeRef = root->asTypeReferenceNode();
+    ast::Node* typeName = typeRef->typeName;
+    if (core::hasFlag(ctx->flags, nodebuilder::Flags::UseInstantiationExpressions) &&
+        typeRef->typeArguments != nullptr && !typeRef->typeArguments->nodes.empty()) {
+      // The root's type arguments belong to its last name, ahead of the appended names.
+      emitContext->setDisplayTypeArguments(getLastIdentifier(typeName), typeRef->typeArguments);
+    }
     for (ast::Node* id : getAccessStack(ref)) {
       typeName = f->newQualifiedName(typeName, id);
     }
@@ -104,8 +116,9 @@ ast::Node* NodeBuilderImpl::createElidedInformationPlaceholder() {
   if (!core::hasFlag(ctx->flags, nodebuilder::Flags::NoTruncation)) {
     return f->newTypeReferenceNode(f->newIdentifier("..."), nullptr);
   }
-  // Go adds an `/*elided*/` comment, which only printing sees.
-  return f->newKeywordTypeNode(ast::Kind::AnyKeyword);
+  return emitContext->addSyntheticLeadingComment(f->newKeywordTypeNode(ast::Kind::AnyKeyword),
+                                                 ast::Kind::MultiLineCommentTrivia, "elided",
+                                                 false /*hasTrailingNewLine*/);
 }
 
 namespace {
@@ -127,7 +140,9 @@ ast::NodeList* NodeBuilderImpl::mapToTypeNodes(std::span<Type* const> list, bool
   if (checkTruncationLength()) {
     if (!isBareList) {
       ast::Node* node = core::hasFlag(ctx->flags, nodebuilder::Flags::NoTruncation)
-                            ? f->newKeywordTypeNode(ast::Kind::AnyKeyword)
+                            ? emitContext->addSyntheticLeadingComment(f->newKeywordTypeNode(ast::Kind::AnyKeyword),
+                                                                      ast::Kind::MultiLineCommentTrivia, "elided",
+                                                                      false /*hasTrailingNewLine*/)
                             : f->newTypeReferenceNode(f->newIdentifier("..."), nullptr);
       ast::Node* nodes[] = {node};
       return f->newNodeList(nodes);
@@ -135,7 +150,9 @@ ast::NodeList* NodeBuilderImpl::mapToTypeNodes(std::span<Type* const> list, bool
     if (list.size() > 2) {
       ast::Node* nodes[3] = {typeToTypeNode(list[0]), nullptr, typeToTypeNode(list.back())};
       if (core::hasFlag(ctx->flags, nodebuilder::Flags::NoTruncation)) {
-        nodes[1] = f->newKeywordTypeNode(ast::Kind::AnyKeyword);
+        nodes[1] = emitContext->addSyntheticLeadingComment(
+            f->newKeywordTypeNode(ast::Kind::AnyKeyword), ast::Kind::MultiLineCommentTrivia,
+            "... " + std::to_string(list.size() - 2) + " more elided ...", false /*hasTrailingNewLine*/);
       } else {
         nodes[1] =
             f->newTypeReferenceNode(f->newIdentifier("... " + std::to_string(list.size() - 2) + " more ..."), nullptr);
@@ -157,7 +174,9 @@ ast::NodeList* NodeBuilderImpl::mapToTypeNodes(std::span<Type* const> list, bool
     size_t displayIndex = i + 1;
     if (checkTruncationLength() && (displayIndex + 2 < list.size() - 1)) {
       if (core::hasFlag(ctx->flags, nodebuilder::Flags::NoTruncation)) {
-        result.push_back(f->newKeywordTypeNode(ast::Kind::AnyKeyword));
+        result.push_back(emitContext->addSyntheticLeadingComment(
+            f->newKeywordTypeNode(ast::Kind::AnyKeyword), ast::Kind::MultiLineCommentTrivia,
+            "... " + std::to_string(list.size() - displayIndex) + " more elided ...", false /*hasTrailingNewLine*/));
       } else {
         result.push_back(f->newTypeReferenceNode(
             f->newIdentifier("... " + std::to_string(list.size() - displayIndex) + " more ..."), nullptr));
@@ -218,8 +237,12 @@ ast::Node* NodeBuilderImpl::serializeTypeName(ast::Node* node, bool isTypeOf, as
   return symbolToTypeNode(resolvedSymbol, meaning, typeArguments);
 }
 
-// Go copies comments to the node for declaration emit; tspp prints no declarations.
-void NodeBuilderImpl::setCommentRange(ast::Node* /*node*/, ast::Node* /*range*/) {}
+void NodeBuilderImpl::setCommentRange(ast::Node* node, ast::Node* range) {
+  if (range != nullptr && ctx->enclosingFile != nullptr && ctx->enclosingFile == ast::getSourceFileOfNode(range)) {
+    // Copy comments to node for declaration emit
+    emitContext->assignCommentRange(node, range);
+  }
+}
 
 bool NodeBuilderImpl::typeNodeIsEquivalentToType(ast::Node* annotatedDeclaration, Type* t, Type* typeFromTypeNode) {
   if (typeFromTypeNode == t) {
@@ -355,6 +378,7 @@ ast::Node* NodeBuilderImpl::createEntityNameFromSymbolChain(std::span<ast::Symbo
     ctx->flags ^= nodebuilder::Flags::InInitialEntityName;
   }
   ast::Node* identifier = newIdentifier(symbolName, symbol);
+  emitContext->addEmitFlags(identifier, printer::EmitFlags::NoAsciiEscaping);
   if (index > 0) {
     return f->newQualifiedName(createEntityNameFromSymbolChain(chain, index - 1), identifier);
   }
@@ -537,8 +561,14 @@ ast::Node* NodeBuilderImpl::createAccessFromSymbolChain(std::span<ast::Symbol* c
   }
 
   ast::Node* identifier = newIdentifier(symbolName, symbol);
+  emitContext->addEmitFlags(identifier, printer::EmitFlags::NoAsciiEscaping);
   if (index > stopper) {
     ast::Node* lhs = createAccessFromSymbolChain(chain, index - 1, stopper, overrideTypeArguments);
+    if (core::hasFlag(ctx->flags, nodebuilder::Flags::UseInstantiationExpressions) &&
+        index < static_cast<int>(chain.size()) - 1 && typeParameterNodes != nullptr &&
+        !typeParameterNodes->nodes.empty()) {
+      emitContext->setDisplayTypeArguments(identifier, typeParameterNodes);
+    }
     return f->newQualifiedName(lhs, identifier);
   }
   return identifier;
@@ -578,6 +608,7 @@ bool isDefaultBindingContext(ast::Node* location) {
 }  // namespace
 
 ast::Node* NodeBuilderImpl::createExpressionFromSymbolChain(std::span<ast::Symbol* const> chain, int index) {
+  ast::NodeList* typeParameterNodes = lookupExpressionChainTypeArgumentNodes(chain, index);
   ast::Symbol* symbol = chain[static_cast<size_t>(index)];
   if (index == 0) {
     ctx->flags |= nodebuilder::Flags::InInitialEntityName;
@@ -594,10 +625,14 @@ ast::Node* NodeBuilderImpl::createExpressionFromSymbolChain(std::span<ast::Symbo
   }
   if (index == 0 || canUsePropertyAccess(symbolName)) {
     ast::Node* identifier = newIdentifier(symbolName, symbol);
+    emitContext->addEmitFlags(identifier, printer::EmitFlags::NoAsciiEscaping);
     ctx->approximateLength += 1 + static_cast<int>(symbolName.size());
+    setDisplayTypeArgumentsIfAny(identifier, typeParameterNodes);
     if (index > 0) {
-      return f->newPropertyAccessExpression(createExpressionFromSymbolChain(chain, index - 1), nullptr, identifier,
-                                            ast::NodeFlags::None);
+      ast::Node* result = f->newPropertyAccessExpression(createExpressionFromSymbolChain(chain, index - 1), nullptr,
+                                                         identifier, ast::NodeFlags::None);
+      emitContext->addEmitFlags(result, printer::EmitFlags::NoIndentation);
+      return result;
     }
     return identifier;
   }
@@ -616,6 +651,8 @@ ast::Node* NodeBuilderImpl::createExpressionFromSymbolChain(std::span<ast::Symbo
   if (expression == nullptr) {
     ctx->approximateLength += static_cast<int>(symbolName.size());
     expression = newIdentifier(symbolName, symbol);
+    emitContext->addEmitFlags(expression, printer::EmitFlags::NoAsciiEscaping);
+    setDisplayTypeArgumentsIfAny(expression, typeParameterNodes);
   }
   ctx->approximateLength += 2;  // []
   return f->newElementAccessExpression(createExpressionFromSymbolChain(chain, index - 1), nullptr, expression,
@@ -623,7 +660,35 @@ ast::Node* NodeBuilderImpl::createExpressionFromSymbolChain(std::span<ast::Symbo
 }
 
 std::string NodeBuilderImpl::getNameOfSymbolFromNameType(ast::Symbol* symbol) {
-  return ch->getNameOfSymbolFromNameType(symbol);
+  if (ValueSymbolLinks* links = ch->valueSymbolLinks_.tryGet(symbol); links != nullptr) {
+    Type* nameType = links->getNameType();
+    if (nameType == nullptr) {
+      return {};
+    }
+    if (core::hasFlag(nameType->flags, TypeFlags::StringOrNumberLiteral)) {
+      const LiteralValue& value = nameType->asLiteralType()->value;
+      std::string name;
+      evaluator::Value asValue;
+      if (const auto* str = std::get_if<std::string_view>(&value)) {
+        name = std::string(*str);
+        asValue = name;
+      } else if (const auto* num = std::get_if<jsnum::Number>(&value)) {
+        name = num->toString();
+        asValue = *num;
+      }
+      if (!scanner::isIdentifierText(name, core::LanguageVariant::Standard) && !jsnum::isNumericLiteralName(name)) {
+        return ch->valueToString(asValue);
+      }
+      if (jsnum::isNumericLiteralName(name) && name.starts_with('-')) {
+        return "[" + name + "]";
+      }
+      return name;
+    }
+    if (core::hasFlag(nameType->flags, TypeFlags::UniqueESSymbol)) {
+      return "[" + getNameOfSymbolAsWritten(nameType->symbol) + "]";
+    }
+  }
+  return {};
 }
 
 std::string NodeBuilderImpl::getNameOfSymbolAsWritten(ast::Symbol* symbol) {
@@ -888,16 +953,36 @@ ast::Node* NodeBuilderImpl::typeParameterToDeclarationWithConstraint(Type* typeP
 // Go setTextRange: copies a node that is synthesized or from another file so it has no position, and records its
 // original. Positions only matter to printing; the original is kept.
 ast::Node* NodeBuilderImpl::setTextRange(ast::Node* range, ast::Node* location) {
-  if (range == nullptr || range == location || location == nullptr) {
+  if (range == nullptr) {
     return range;
   }
+  if (!ast::nodeIsSynthesized(range) || !core::hasFlag(range->flags, ast::NodeFlags::Synthesized) ||
+      ctx->enclosingFile == nullptr ||
+      ctx->enclosingFile != ast::getSourceFileOfNode(emitContext->mostOriginal(range))) {
+    // if `range` is synthesized or originates in another file, copy it so it definitely has synthetic positions
+    range = range->clone(*f);
+    range->loc = core::TextRange(-1, -1);
+  }
+  if (range == location || location == nullptr) {
+    return range;
+  }
+  // Don't overwrite the original node if `range` has an `original` node that points either directly or indirectly to
+  // `location`
   ast::Node* original = emitContext->original(range);
   while (original != nullptr && original != location) {
     original = emitContext->original(original);
   }
   if (original == nullptr) {
-    emitContext->setOriginal(range, location);
+    emitContext->setOriginalEx(range, location, true);
   }
+  // only set positions if range comes from the same file since copying text across files isn't supported by the
+  // emitter
+  if (ctx->enclosingFile != nullptr &&
+      ctx->enclosingFile == ast::getSourceFileOfNode(emitContext->mostOriginal(location))) {
+    range->loc = location->loc;
+    return range;
+  }
+  range->loc = core::TextRange(-1, -1);
   return range;
 }
 

@@ -51,7 +51,40 @@ enum class OperatorPrecedence : int32_t {
   Invalid = -1,
 };
 
+OperatorPrecedence getExpressionPrecedence(Node* expression);
+
+enum class OperatorPrecedenceFlags : uint8_t {
+  None = 0,
+  NewWithoutArguments = 1 << 0,
+  OptionalChain = 1 << 1,
+};
+
+OperatorPrecedence getOperatorPrecedence(Kind nodeKind, Kind operatorKind, OperatorPrecedenceFlags flags);
 OperatorPrecedence getBinaryOperatorPrecedence(Kind operatorKind);
 Node* getLeftmostExpression(Node* node, bool stopAtCallExpressions);
+
+enum class TypePrecedence : int32_t {
+  // Conditional precedence (lowest)
+  Conditional,
+  // JSDoc precedence (optional and variadic types)
+  JSDoc,
+  // Function precedence
+  Function,
+  // Union precedence
+  Union,
+  // Intersection precedence
+  Intersection,
+  // TypeOperator precedence
+  TypeOperator,
+  // Postfix precedence
+  Postfix,
+  // NonArray precedence (highest)
+  NonArray,
+  Lowest = Conditional,
+  Highest = NonArray,
+};
+
+// Gets the precedence of a TypeNode
+TypePrecedence getTypeNodePrecedence(Node* n);
 
 }  // namespace tspp::ast

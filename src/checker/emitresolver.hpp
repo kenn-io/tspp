@@ -14,10 +14,13 @@
 #include "nodebuilder/types.hpp"
 #include "printer/emitresolver.hpp"
 
+namespace tspp::printer {
+class EmitContext;
+}
+
 namespace tspp::checker {
 
 class Checker;
-class EmitContext;
 class NodeBuilder;
 
 class EmitResolver {
@@ -78,7 +81,8 @@ class EmitResolver {
   NodeBuilder& nodeBuilder();
 
   Checker* checker_;
-  std::unique_ptr<EmitContext> emitContext_;
+  // Checker-owned, so the nodes built for one file outlive its resolver; see Checker::declarationEmitContext.
+  printer::EmitContext* emitContext_;
   std::unique_ptr<NodeBuilder> requestNodeBuilder_;
 };
 

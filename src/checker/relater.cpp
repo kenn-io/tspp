@@ -1854,8 +1854,12 @@ Type* Checker::filterPrimitivesIfContainsNonPrimitive(Type* unionType) {
 }
 
 std::pair<std::string, std::string> Checker::getTypeNamesForErrorDisplay(Type* left, Type* right) {
-  std::string leftStr = typeToString(left);
-  std::string rightStr = typeToString(right);
+  std::string leftStr = symbolValueDeclarationIsContextSensitive(left->symbol)
+                            ? typeToString(left, left->symbol->valueDeclaration())
+                            : typeToString(left);
+  std::string rightStr = symbolValueDeclarationIsContextSensitive(right->symbol)
+                             ? typeToString(right, right->symbol->valueDeclaration())
+                             : typeToString(right);
   if (leftStr == rightStr) {
     leftStr = getTypeNameForErrorDisplay(left);
     rightStr = getTypeNameForErrorDisplay(right);
@@ -1865,6 +1869,11 @@ std::pair<std::string, std::string> Checker::getTypeNamesForErrorDisplay(Type* l
 
 std::string Checker::getTypeNameForErrorDisplay(Type* t) {
   return typeToStringEx(t, nullptr /*enclosingDeclaration*/, TypeFormatFlags::UseFullyQualifiedType);
+}
+
+bool Checker::symbolValueDeclarationIsContextSensitive(ast::Symbol* symbol) {
+  return symbol != nullptr && symbol->valueDeclaration() != nullptr && ast::isExpression(symbol->valueDeclaration()) &&
+         !isContextSensitive(symbol->valueDeclaration());
 }
 
 std::span<VarianceFlags const> Checker::getVariances(Type* t) {

@@ -22,6 +22,7 @@
 #include "checker/types.hpp"
 #include "core/compileroptions.hpp"
 #include "nodebuilder/types.hpp"
+#include "printer/emitcontext.hpp"
 #include "pseudochecker/checker.hpp"
 
 namespace tspp::checker {
@@ -34,18 +35,6 @@ PropertyNameNodeKind classifyPropertyName(std::string_view name, bool stringName
 bool isStructuralPseudoType(pseudochecker::PseudoType* t);
 bool isClassInstanceSide(Checker* c, Type* t);
 ast::Symbol* getTypeAliasForTypeLiteral(Checker* c, Type* t);
-
-// Go printer.EmitContext, reduced to what the builder reads back: each synthesized node's original. Emit flags,
-// comments and display type arguments only affect printing, which tspp does not do.
-class EmitContext {
- public:
-  void setOriginal(ast::Node* node, ast::Node* original);
-  ast::Node* original(ast::Node* node) const;
-  ast::Node* mostOriginal(ast::Node* node) const;
-
- private:
-  ankerl::unordered_dense::map<ast::Node*, ast::Node*> original_;
-};
 
 struct CompositeSymbolIdentity {
   bool isConstructorNode = false;
@@ -167,7 +156,7 @@ struct SignatureToSignatureDeclarationOptions {
 // Go NodeBuilderImpl. Method names and order follow Go's files.
 class NodeBuilderImpl {
  public:
-  NodeBuilderImpl(Checker* ch, EmitContext* e);
+  NodeBuilderImpl(Checker* ch, printer::EmitContext* e);
 
   // The context of the outermost builder call in progress.
   NodeBuilderContext* ctx = nullptr;
@@ -264,6 +253,7 @@ class NodeBuilderImpl {
   ast::Node* newStringLiteral(std::string_view text);
   ast::Node* newStringLiteralEx(std::string_view text, bool isSingleQuote);
   ast::Node* newIdentifier(std::string_view text, ast::Symbol* symbol);
+  void setDisplayTypeArgumentsIfAny(ast::Node* node, ast::NodeList* typeArguments);
   ast::NodeList* referenceTypeArguments(ast::Node* name, ast::NodeList* typeArguments);
   ast::NodeList* lookupInstantiatedTypeArgumentNodes(std::span<ast::Symbol* const> chain, int index);
   ast::NodeList* lookupExpressionChainTypeArgumentNodes(std::span<ast::Symbol* const> chain, int index);
@@ -301,7 +291,7 @@ class NodeBuilderImpl {
 
   Checker* ch;
   ast::NodeFactory* f;
-  EmitContext* emitContext;
+  printer::EmitContext* emitContext;
   pseudochecker::PseudoChecker* pc;
 
  private:
@@ -313,7 +303,7 @@ class NodeBuilderImpl {
 // Go NodeBuilder (nodebuilder.go): the builder's entry points, each run in a context of its own.
 class NodeBuilder {
  public:
-  NodeBuilder(Checker* ch, EmitContext* e);
+  NodeBuilder(Checker* ch, printer::EmitContext* e);
 
   ast::Node* indexInfoToIndexSignatureDeclaration(IndexInfo* info, ast::Node* enclosingDeclaration,
                                                   nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
@@ -347,6 +337,16 @@ class NodeBuilder {
                             nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
   ast::Node* tryJSTypeNodeToTypeNode(ast::Node* node, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
                                      nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker);
+  ast::Node* signatureToSignatureDeclaration(Signature* signature, ast::Kind kind, ast::Node* enclosingDeclaration,
+                                             nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
+                                             nodebuilder::SymbolTracker* tracker);
+  ast::Node* typePredicateToTypePredicateNode(TypePredicate* predicate, ast::Node* enclosingDeclaration,
+                                              nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,
+                                              nodebuilder::SymbolTracker* tracker);
+
+  printer::EmitContext& emitContext() { return *impl_.emitContext; }
+  // Whether no operation is in progress, so nodes the builder made are no longer referenced from a context.
+  bool idle() const { return impl_.ctx == nullptr; }
 
  private:
   void enterContext(ast::Node* enclosingDeclaration, nodebuilder::Flags flags, nodebuilder::InternalFlags internalFlags,

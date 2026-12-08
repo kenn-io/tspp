@@ -35,13 +35,13 @@ bool isCommonJSModuleExports(ast::Node* node) {
 
 }  // namespace
 
-EmitResolver::EmitResolver(Checker& checker) : checker_(&checker), emitContext_(std::make_unique<EmitContext>()) {}
+EmitResolver::EmitResolver(Checker& checker) : checker_(&checker), emitContext_(&checker.declarationEmitContext()) {}
 
 EmitResolver::~EmitResolver() = default;
 
 NodeBuilder& EmitResolver::nodeBuilder() {
   if (requestNodeBuilder_ == nullptr) {
-    requestNodeBuilder_ = std::make_unique<NodeBuilder>(checker_, emitContext_.get());
+    requestNodeBuilder_ = std::make_unique<NodeBuilder>(checker_, emitContext_);
   }
   return *requestNodeBuilder_;
 }
@@ -331,7 +331,7 @@ ast::Node* EmitResolver::createLiteralConstValue(ast::Node* node, nodebuilder::S
   if (t == nullptr) {
     return nullptr;
   }
-  ast::NodeFactory& f = c.nodeBuilderFactory();
+  ast::NodeFactory& f = emitContext_->factory();
   ast::Node* enumResult = nullptr;
   if (core::hasFlag(t->flags, TypeFlags::EnumLike)) {
     enumResult = nodeBuilder().symbolToExpression(t->symbol, ast::SymbolFlags::Value, node, nodebuilder::Flags::None,
@@ -391,7 +391,7 @@ std::vector<ast::Node*> EmitResolver::createLateBoundIndexSignatures(ast::Node* 
                                                                      nodebuilder::InternalFlags internalFlags,
                                                                      nodebuilder::SymbolTracker* tracker) {
   Checker& c = *checker_;
-  ast::NodeFactory& f = c.nodeBuilderFactory();
+  ast::NodeFactory& f = emitContext_->factory();
   ast::Symbol* sym = ast::nodeSymbol(container);
   std::vector<IndexInfo*> staticInfos;
   for (IndexInfo* info : c.getIndexInfosOfType(c.getTypeOfSymbol(sym))) {
@@ -529,15 +529,7 @@ bool EmitResolver::isThisPropertyAssignmentDeclarationRedundant(ast::Node* node)
   return false;
 }
 
-// The node builder's factory and pseudochecker, which the checker owns so that the nodes they make live as long
-// as the checker.
-
-ast::NodeFactory& Checker::nodeBuilderFactory() {
-  if (nodeBuilderFactory_ == nullptr) {
-    nodeBuilderFactory_ = std::make_unique<ast::NodeFactory>();
-  }
-  return *nodeBuilderFactory_;
-}
+// The node builder's pseudochecker, which the checker owns.
 
 pseudochecker::PseudoChecker& Checker::pseudoChecker() {
   if (pseudoChecker_ == nullptr) {

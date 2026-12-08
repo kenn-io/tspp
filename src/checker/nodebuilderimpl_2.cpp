@@ -82,6 +82,7 @@ ast::Node* NodeBuilderImpl::createMappedTypeNodeFromType(Type* t) {
   ast::Node* result = f->newMappedTypeNode(readonlyToken, typeParameterDeclarationNode, nameTypeNode, questionToken,
                                            templateTypeNode, nullptr);
   ctx->approximateLength += 10;
+  emitContext->addEmitFlags(result, printer::EmitFlags::SingleLine);
 
   if (core::hasFlag(ctx->flags, nodebuilder::Flags::GenerateNamesForShadowedTypeParams) &&
       isHomomorphicMappedTypeWithNonHomomorphicInstantiation(t)) {
@@ -127,6 +128,7 @@ ast::Node* NodeBuilderImpl::typePredicateToTypePredicateNode(TypePredicate* pred
   ast::Node* parameterName = nullptr;
   if (predicate->kind == TypePredicateKind::Identifier || predicate->kind == TypePredicateKind::AssertsIdentifier) {
     parameterName = f->newIdentifier(predicate->parameterName);
+    emitContext->addEmitFlags(parameterName, printer::EmitFlags::NoAsciiEscaping);
   } else {
     parameterName = f->newThisTypeNode();
   }
@@ -229,10 +231,16 @@ ast::Node* NodeBuilderImpl::parameterToParameterDeclarationName(ast::Symbol* par
   }
   ast::Node* name = parameterDeclaration->name();
   switch (name->kind) {
-    case ast::Kind::Identifier:
-      return f->deepCloneNode(name);
-    case ast::Kind::QualifiedName:
-      return f->deepCloneNode(name->asQualifiedName()->right);
+    case ast::Kind::Identifier: {
+      ast::Node* cloned = f->deepCloneNode(name);
+      emitContext->setEmitFlags(cloned, printer::EmitFlags::NoAsciiEscaping);
+      return cloned;
+    }
+    case ast::Kind::QualifiedName: {
+      ast::Node* cloned = f->deepCloneNode(name->asQualifiedName()->right);
+      emitContext->setEmitFlags(cloned, printer::EmitFlags::NoAsciiEscaping);
+      return cloned;
+    }
     default:
       return cloneBindingName(name);
   }
@@ -250,6 +258,10 @@ ast::Node* NodeBuilderImpl::cloneBindingName(ast::Node* node) {
     visited = f->newBindingElement(bindingElement->dotDotDotToken, bindingElement->propertyName, bindingElement->name(),
                                    nullptr /*initializer*/);
   }
+  if (!ast::nodeIsSynthesized(visited)) {
+    visited = f->deepCloneNode(visited);
+  }
+  emitContext->setEmitFlags(visited, printer::EmitFlags::SingleLine | printer::EmitFlags::NoAsciiEscaping);
   return visited;
 }
 
@@ -285,6 +297,7 @@ ast::Node* NodeBuilderImpl::typePredicateToTypePredicateNodeHelper(TypePredicate
   if (typePredicate->kind == TypePredicateKind::Identifier ||
       typePredicate->kind == TypePredicateKind::AssertsIdentifier) {
     parameterName = newIdentifier(typePredicate->parameterName, nullptr);
+    emitContext->setEmitFlags(parameterName, printer::EmitFlags::NoAsciiEscaping);
   } else {
     parameterName = f->newThisTypeNode();
   }
@@ -403,7 +416,10 @@ ast::Node* NodeBuilderImpl::signatureToSignatureDeclarationHelper(
     default:
       core::fatal("Unhandled kind in signatureToSignatureDeclarationHelper");
   }
-  // Go sets the type arguments for printing in place of the type parameters.
+  if (!typeArguments.empty()) {
+    // The printer shows these in place of the type parameters.
+    emitContext->setDisplayTypeArguments(node, f->newNodeList(typeArguments));
+  }
   cleanup();
   return node;
 }

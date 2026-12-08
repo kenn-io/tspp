@@ -174,7 +174,9 @@ ast::Node* NodeBuilderImpl::tryReuseExistingNodeHelper(ast::Node* existing) {
         if (name == nullptr) {
           name = newIdentifier(n->text(), sym);
         }
-        return setTextRange(name, n);
+        name = setTextRange(name, n);
+        emitContext->addEmitFlags(name, printer::EmitFlags::NoAsciiEscaping);
+        return name;
       }
       return setTextRange(vis.visitEachChild(n), n);
     };
@@ -507,6 +509,35 @@ ast::Node* NodeBuilderImpl::tryReuseExistingNodeHelper(ast::Node* existing) {
       ast::Node* falseType = visitor->visitNode(conditional->falseType);
       return f->updateConditionalTypeNode(conditional, checkType, extendsType, trueType, falseType);
     }
+
+    // style applications
+    if (ast::isTupleTypeNode(node) ||
+        (!core::hasFlag(ctx->flags, nodebuilder::Flags::MultilineObjectLiterals) && ast::isTypeLiteralNode(node)) ||
+        ast::isMappedTypeNode(node)) {
+      // make tuples/types/mappedtypes single line
+      ast::Node* res = visitor->visitEachChild(node);
+      if (res == node) {
+        res = res->clone(*f);
+        res = setTextRange(res, node);
+      }
+      emitContext->addEmitFlags(res, printer::EmitFlags::SingleLine);
+      return res;
+    }
+
+    if (ast::isStringLiteralLike(node)) {
+      // Preserve the original characters of the literal (e.g. emojis) in declaration emit rather than escaping them
+      // as ASCII Unicode escapes.
+      ast::Node* c = node->clone(*f);
+      if (ast::isStringLiteral(node) &&
+          core::hasFlag(ctx->flags, nodebuilder::Flags::UseSingleQuotesForStringLiteralType) &&
+          !core::hasFlag(node->asStringLiteral()->tokenFlags, ast::TokenFlags::SingleQuote)) {
+        // set single quote on string literals
+        c->asStringLiteral()->tokenFlags ^= ast::TokenFlags::SingleQuote;
+      }
+      emitContext->addEmitFlags(c, printer::EmitFlags::NoAsciiEscaping);
+      return c;
+    }
+
     return visitor->visitEachChild(node);
   };
 

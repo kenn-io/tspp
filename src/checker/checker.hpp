@@ -41,13 +41,16 @@
 #include "scanner/scanner.hpp"
 #include "tsoptions/tsoptions.hpp"
 
+namespace tspp::printer {
+class EmitContext;
+}
+
 namespace tspp::modulespecifiers {
 class ModuleSpecifierGenerationHost;
 }
 
 namespace tspp::checker {
 
-class EmitContext;
 class NodeBuilder;
 
 // Port of checker.Program interface in checker.go.
@@ -2526,11 +2529,14 @@ class Checker {
 
   // nodebuilder.cpp
   NodeBuilder& getNodeBuilder();
+  // The emit context of declaration emit's builders. Go makes one per file and frees its nodes once nothing references
+  // them; checker caches such as the symbol chain cache key on node addresses, so tspp keeps one for the checker's
+  // lifetime.
+  printer::EmitContext& declarationEmitContext();
+  void releaseNodeBuilder();
 
   // emitresolver.cpp
   pseudochecker::PseudoChecker& pseudoChecker();
-  // The node builder's factory: the nodes the builder writes live as long as the checker.
-  ast::NodeFactory& nodeBuilderFactory();
 
   // jsdoc.cpp
   void checkUnmatchedJSDocParameters(ast::Node* node);
@@ -2663,6 +2669,7 @@ class Checker {
                               std::vector<ast::DiagnosticPtr>* diagnosticOutput);
   std::pair<std::string, std::string> getTypeNamesForErrorDisplay(Type* left, Type* right);
   std::string getTypeNameForErrorDisplay(Type* t);
+  bool symbolValueDeclarationIsContextSensitive(ast::Symbol* symbol);
   bool typeCouldHaveTopLevelSingletonTypes(Type* t);
   Relater* getRelater();
   void putRelater(Relater* r);
@@ -2766,10 +2773,11 @@ class Checker {
 
   // printer.cpp
   std::string typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags);
-  std::string symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* enclosingDeclaration);
+  std::string signatureToStringEx(Signature* signature, ast::Node* enclosingDeclaration, TypeFormatFlags flags);
+  std::string typePredicateToStringEx(TypePredicate* typePredicate, ast::Node* enclosingDeclaration,
+                                      TypeFormatFlags flags);
   std::string symbolToStringEx(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
                                SymbolFormatFlags flags);
-  std::string getNameOfSymbolFromNameType(ast::Symbol* symbol);
   std::string valueToString(const evaluator::Value& value);
   std::vector<ast::Symbol*> getExpandedParameters(Signature* sig);
   std::vector<Type*> formatUnionTypes(std::span<Type* const> types, bool expandingEnum);
@@ -3067,9 +3075,9 @@ class Checker {
   ankerl::unordered_dense::map<ast::Node*, Type*> contextFreeTypes_;
   // The declaration builder's pseudochecker, made on first use.
   std::unique_ptr<pseudochecker::PseudoChecker> pseudoChecker_;
-  std::unique_ptr<ast::NodeFactory> nodeBuilderFactory_;
   // Go getNodeBuilder: the builder that names symbols and types in diagnostics.
-  std::unique_ptr<EmitContext> printerEmitContext_;
+  std::unique_ptr<printer::EmitContext> printerEmitContext_;
+  std::unique_ptr<printer::EmitContext> declarationEmitContext_;
   std::unique_ptr<NodeBuilder> printerNodeBuilder_;
   // hasComputedElementAccessAssignment, per object literal.
   ankerl::unordered_dense::map<ast::Node*, bool> computedElementAccessAssignments_;

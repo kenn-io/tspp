@@ -3057,6 +3057,18 @@ TEST(Checker, DeclarationEmitWritesThisInCommonJSClassExpressionsSilently) {
   EXPECT_EQ(formatDiagnosticsWithChains(*result), std::vector<std::string>{});
 }
 
+TEST(Checker, KeepsUnportedMarkersBuiltWhilePrinting) {
+  // The printer does not write call expressions; the marker naming that is built at run time and must outlive it.
+  TestConfiguration cfg = {{"strict", "false"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare function key(): \"a\";\n"
+                               "const fn = (param: string) => undefined;\n"
+                               "fn(({ [key()]: c }) => undefined);\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{"typeToString:printer:expression"});
+}
+
 TEST(Checker, IsolatedDeclarationsReportImportsKeptOnlyForAugmentationsAsTsgoDoes) {
   // tsgo reports TS9026 for an import kept only for augmentations when its bindings are named imports, even if a
   // later declaration uses them, and says nothing for default and namespace imports, which it drops before checking.

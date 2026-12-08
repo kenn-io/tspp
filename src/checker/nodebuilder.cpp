@@ -7,25 +7,6 @@
 
 namespace tspp::checker {
 
-void EmitContext::setOriginal(ast::Node* node, ast::Node* original) { original_[node] = original; }
-
-ast::Node* EmitContext::original(ast::Node* node) const {
-  if (auto it = original_.find(node); it != original_.end()) {
-    return it->second;
-  }
-  return nullptr;
-}
-
-ast::Node* EmitContext::mostOriginal(ast::Node* node) const {
-  if (node == nullptr) {
-    return nullptr;
-  }
-  for (ast::Node* o = original(node); o != nullptr; o = original(o)) {
-    node = o;
-  }
-  return node;
-}
-
 uint64_t CompositeSymbolIdentityHash::operator()(const CompositeSymbolIdentity& k) const {
   uint64_t h = ankerl::unordered_dense::detail::hash_impl::mix(reinterpret_cast<uintptr_t>(k.symbol),
                                                                reinterpret_cast<uintptr_t>(k.node));
@@ -38,16 +19,33 @@ uint64_t CompositeTypeCacheIdentityHash::operator()(const CompositeTypeCacheIden
   return ankerl::unordered_dense::detail::hash_impl::mix(h, k.inferTypeParameters.lo ^ k.inferTypeParameters.hi);
 }
 
-NodeBuilder::NodeBuilder(Checker* ch, EmitContext* e) : impl_(ch, e) {}
+NodeBuilder::NodeBuilder(Checker* ch, printer::EmitContext* e) : impl_(ch, e) {}
 
 // Go pools builders and releases their nodes after each use; this one builder is reentrant through its context
 // stack, and its nodes live in the checker's builder factory.
 NodeBuilder& Checker::getNodeBuilder() {
   if (printerNodeBuilder_ == nullptr) {
-    printerEmitContext_ = std::make_unique<EmitContext>();
+    printerEmitContext_ = std::make_unique<printer::EmitContext>();
     printerNodeBuilder_ = std::make_unique<NodeBuilder>(this, printerEmitContext_.get());
   }
   return *printerNodeBuilder_;
+}
+
+printer::EmitContext& Checker::declarationEmitContext() {
+  if (declarationEmitContext_ == nullptr) {
+    declarationEmitContext_ = std::make_unique<printer::EmitContext>();
+  }
+  return *declarationEmitContext_;
+}
+
+// Go releases the builder's arenas after each use, so its nodes can be freed once nothing references them. tspp's
+// nodes stay in the emit context's arena while the checker lives: the checker's caches may hold their addresses, such
+// as the symbol chains found from a signature's fake scope. The outermost use clears display type arguments, as Go's
+// does.
+void Checker::releaseNodeBuilder() {
+  if (printerNodeBuilder_ != nullptr && printerNodeBuilder_->idle()) {
+    printerEmitContext_->clearDisplayTypeArguments();
+  }
 }
 
 void NodeBuilder::enterContext(ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
@@ -171,6 +169,22 @@ ast::Node* NodeBuilder::typeToTypeNode(Type* type, ast::Node* enclosingDeclarati
                                        nodebuilder::InternalFlags internalFlags, nodebuilder::SymbolTracker* tracker) {
   enterContext(enclosingDeclaration, flags, internalFlags, tracker);
   return exitContext(impl_.typeToTypeNode(type));
+}
+
+ast::Node* NodeBuilder::signatureToSignatureDeclaration(Signature* signature, ast::Kind kind,
+                                                        ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
+                                                        nodebuilder::InternalFlags internalFlags,
+                                                        nodebuilder::SymbolTracker* tracker) {
+  enterContext(enclosingDeclaration, flags, internalFlags, tracker);
+  return exitContext(impl_.signatureToSignatureDeclarationHelper(signature, kind, nullptr));
+}
+
+ast::Node* NodeBuilder::typePredicateToTypePredicateNode(TypePredicate* predicate, ast::Node* enclosingDeclaration,
+                                                         nodebuilder::Flags flags,
+                                                         nodebuilder::InternalFlags internalFlags,
+                                                         nodebuilder::SymbolTracker* tracker) {
+  enterContext(enclosingDeclaration, flags, internalFlags, tracker);
+  return exitContext(impl_.typePredicateToTypePredicateNode(predicate));
 }
 
 ast::Node* NodeBuilder::tryJSTypeNodeToTypeNode(ast::Node* node, ast::Node* enclosingDeclaration,

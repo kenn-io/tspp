@@ -50,6 +50,7 @@ compiler/accessorDeclarationEmitJs.ts
 compiler/accessorDeclarationEmitVisibilityErrors.ts
 compiler/accessorDeclarationOrder.ts
 compiler/accessorInAmbientContextES5.ts target=es2015
+compiler/accessorInferredReturnTypeErrorInReturnStatement.ts
 compiler/accessorParameterAccessibilityModifier.ts target=es2015
 compiler/accessorWithInitializer.ts target=es2015
 compiler/accessorWithLineTerminator.ts target=es2015
@@ -69,6 +70,8 @@ compiler/aliasDoesNotDuplicateSignatures.ts
 compiler/aliasErrors.ts
 compiler/aliasInaccessibleModule.ts
 compiler/aliasInaccessibleModule2.ts
+compiler/aliasInstantiationExpressionGenericIntersectionNoCrash1.ts
+compiler/aliasInstantiationExpressionGenericIntersectionNoCrash2.ts
 compiler/aliasOfGenericFunctionWithRestBehavedSameAsUnaliased.ts
 compiler/aliasOnMergedModuleInterface.ts
 compiler/aliasUsageInAccessorsOfClass.ts target=es2015
@@ -375,6 +378,7 @@ compiler/asyncFunctionsAndStrictNullChecks.ts
 compiler/asyncGeneratorInvalidThenable.ts
 compiler/asyncIIFE.ts
 compiler/asyncImportNestedYield.ts
+compiler/asyncIteratorExtraParameters.ts
 compiler/asyncJsxArgumentsAttributeName.ts
 compiler/asyncSuperDefaultParameters.ts
 compiler/asyncYieldStarContextualType.ts
@@ -433,6 +437,7 @@ compiler/awaitUnionPromise.ts
 compiler/awaitedType.ts
 compiler/awaitedTypeCrash.ts
 compiler/awaitedTypeJQuery.ts
+compiler/awaitedTypeNoLib.ts
 compiler/awaitedTypeStrictNull.ts
 compiler/backslashBeforeNonSpecialChar.ts
 compiler/badArrayIndex.ts
@@ -464,6 +469,7 @@ compiler/bigIntWithTargetLessThanES2016.ts
 compiler/bigint64ArraySubarray.ts
 compiler/bigintAmbientMinimal.ts target=es2015
 compiler/bigintArbirtraryIdentifier.ts checkorder=default
+compiler/bigintArbirtraryIdentifier.ts checkorder=typesfirst
 compiler/bigintIndex.ts
 compiler/bigintPropertyName.ts
 compiler/bigintWithLib.ts
@@ -1202,6 +1208,7 @@ compiler/conflictingTypeAnnotatedVar.ts
 compiler/conflictingTypeParameterSymbolTransfer.ts
 compiler/consistentAliasVsNonAliasRecordBehavior.ts
 compiler/constAssertionBindingPatternQueryOrder.ts checkorder=default
+compiler/constAssertionBindingPatternQueryOrder.ts checkorder=typesfirst
 compiler/constAssertionInLoop.ts
 compiler/constDeclarationShadowedByVarDeclaration.ts
 compiler/constDeclarationShadowedByVarDeclaration2.ts
@@ -1531,6 +1538,7 @@ compiler/corrupted.ts
 compiler/couldNotSelectGenericOverload.ts
 compiler/covariance1.ts
 compiler/crashDeclareGlobalTypeofExport.ts
+compiler/crashInEmitTokenWithComment.ts
 compiler/crashInGetTextOfComputedPropertyName.ts
 compiler/crashInResolveInterface.ts
 compiler/crashInYieldStarInAsyncFunction.ts
@@ -2530,6 +2538,7 @@ compiler/errorSpanForUnclosedJsxTag.tsx
 compiler/errorSupression1.ts
 compiler/errorTypesAsTypeArguments.ts
 compiler/errorWithSameNameType.ts
+compiler/errorWithTruncatedType.ts
 compiler/errorsForCallAndAssignmentAreSimilar.ts
 compiler/errorsInGenericTypeReference.ts
 compiler/errorsOnImportedSymbol.ts target=es2015
@@ -2730,6 +2739,7 @@ compiler/excessPropertyErrorForFunctionTypes.ts
 compiler/excessiveStackDepthFlatArray.ts
 compiler/excessivelyDeepConditionalTypes.ts
 compiler/excessivelyLargeTupleSpread.ts checkorder=default
+compiler/excessivelyLargeTupleSpread.ts checkorder=typesfirst
 compiler/excludedNumericLiteralAfterDecrement.ts
 compiler/exhaustiveSwitchCheckCircularity.ts checkorder=default
 compiler/exhaustiveSwitchCheckCircularity.ts checkorder=typesfirst
@@ -3886,6 +3896,7 @@ compiler/instantiationDepthSharedCheckOrder.ts checkorder=typesfirst
 compiler/instantiationExpressionConstraintCycleCheckOrder.ts checkorder=default
 compiler/instantiationExpressionConstraintCycleCheckOrder.ts checkorder=typesfirst
 compiler/instantiationExpressionConstraintInStaticClassExpression.ts
+compiler/instantiationExpressionErrorNoCrash.ts
 compiler/instantiationLimitsCheckOrder.ts
 compiler/instantiationStackLimitCheckOrder.ts checkorder=default
 compiler/instantiationStackLimitCheckOrder.ts checkorder=typesfirst
@@ -4118,6 +4129,7 @@ compiler/iterableWithNeverAsUnionMember.ts target=esnext
 compiler/iterationErrorOverNotIterableUnions1.ts
 compiler/iteratorChunks.ts
 compiler/iteratorConstructorAugmentation.ts
+compiler/iteratorExtraParameters.ts
 compiler/iteratorIncludes.ts
 compiler/iteratorJoin.ts
 compiler/iteratorResultNullishValueAssignment.ts
@@ -4467,6 +4479,7 @@ compiler/lambdaParameterWithTupleArgsHasCorrectAssignability.ts
 compiler/lambdaPropSelf.ts
 compiler/largeControlFlowGraph.ts
 compiler/largeDiscriminantUnionArrayPredicate.ts
+compiler/largeStringLiteralUnionSuggestion.ts
 compiler/largeTupleTypes.ts
 compiler/lastPropertyInLiteralWins.ts
 compiler/lateBoundAssignmentCandidateJS1.ts
@@ -4606,9 +4619,11 @@ compiler/mappedTypeOverArrayWithBareAnyRestCanBeUsedAsRestParam1.ts
 compiler/mappedTypeParameterConstraint.ts
 compiler/mappedTypePartialConstraints.ts
 compiler/mappedTypePartialNonHomomorphicBaseConstraint.ts
+compiler/mappedTypeRecursiveInference.ts
 compiler/mappedTypeRecursiveInference2.ts
 compiler/mappedTypeTupleConstraintAssignability.ts
 compiler/mappedTypeUnionConstrainTupleTreatedAsArrayLike.ts
+compiler/mappedTypeWithAsClauseAndLateBoundProperty.ts
 compiler/mappedTypeWithAsClauseAndLateBoundProperty2.ts
 compiler/mappedTypeWithCombinedTypeMappers.ts
 compiler/mappedTypeWithNameClauseAppliedToArrayType.ts
@@ -4708,7 +4723,10 @@ compiler/mixedExports.ts
 compiler/mixedStaticAndInstanceClassMembers.ts
 compiler/mixedTypeEnumComparison.ts
 compiler/mixinIntersectionIsValidbaseType.ts
+compiler/mixinMethodsReferringToAppliedClassCheckOrder.ts checkorder=default
+compiler/mixinMethodsReferringToAppliedClassCheckOrder.ts checkorder=typesfirst
 compiler/mixinOverMappedTypeNoCrash.ts
+compiler/mixinPrivateAndProtected.ts
 compiler/mixingApparentTypeOverrides.ts
 compiler/mixingFunctionAndAmbientModule1.ts
 compiler/mixingStaticAndInstanceOverloads.ts
@@ -5037,6 +5055,7 @@ compiler/nestedBlockScopedBindings7.ts
 compiler/nestedBlockScopedBindings8.ts
 compiler/nestedBlockScopedBindings9.ts
 compiler/nestedCallContextualTypeCheckOrder.ts checkorder=default
+compiler/nestedCallContextualTypeCheckOrder.ts checkorder=typesfirst
 compiler/nestedCallContextualTypeCheckOrderJsx.tsx checkorder=default
 compiler/nestedCallContextualTypeCheckOrderJsx.tsx checkorder=typesfirst
 compiler/nestedCallbackErrorNotFlattened.ts
@@ -5610,6 +5629,7 @@ compiler/performanceComparisonOfStructurallyIdenticalInterfacesWithGenericSignat
 compiler/pickOfLargeObjectUnionWorks.ts
 compiler/pinnedComments1.ts
 compiler/pipeCallbackInferenceCheckOrder.ts checkorder=default
+compiler/pipeCallbackInferenceCheckOrder.ts checkorder=typesfirst
 compiler/potentiallyUnassignedVariableInCatch.ts
 compiler/potentiallyUncalledDecorators.ts
 compiler/predicateSemantics.ts
@@ -5768,6 +5788,7 @@ compiler/publicMemberImplementedAsPrivateInDerivedClass.ts
 compiler/pushTypeGetTypeOfAlias.ts
 compiler/qualifiedModuleLocals.ts
 compiler/qualifiedNameCycleErrorCheckOrder.ts checkorder=default
+compiler/qualifiedNameCycleErrorCheckOrder.ts checkorder=typesfirst
 compiler/qualifiedName_ImportDeclarations-entity-names-referencing-a-var.ts
 compiler/qualifiedName_entity-name-resolution-does-not-affect-class-heritage.ts
 compiler/qualify.ts
@@ -5808,6 +5829,7 @@ compiler/reachabilityChecks9.ts
 compiler/reachabilityChecks9_promoted.ts
 compiler/reachabilityChecksIgnored.ts
 compiler/reachabilityChecksIgnored_promoted.ts
+compiler/reachabilityChecksNoCrash1.ts
 compiler/reactDefaultPropsInferenceSuccess.tsx
 compiler/reactHOCSpreadprops.tsx
 compiler/reactImportDropped.ts
@@ -6541,6 +6563,7 @@ compiler/symbolLinkDeclarationEmitModuleNamesRootDir.ts
 compiler/symbolLinkDeclarationEmitModuleNamesRootDir_promoted.ts
 compiler/symbolMergeValueAndImportedType.ts
 compiler/symbolObserverMismatchingPolyfillsWorkTogether.ts
+compiler/symbolToNodeBoundaryNoStackOverflow.ts
 compiler/symlinkedPackageReachedRelativelyIsNotExternalLibrary.ts
 compiler/symlinkedWorkspaceDependenciesNoDirectLinkGeneratesDeepNonrelativeName.ts
 compiler/symlinkedWorkspaceDependenciesNoDirectLinkGeneratesNonrelativeName.ts
@@ -6993,6 +7016,7 @@ compiler/unicodeSpellingSuggestions.ts
 compiler/unicodeStringLiteral.ts
 compiler/unicodeSurrogatesInStringLiterals.ts
 compiler/unionCallMixedTypeParameterPresence.ts
+compiler/unionElementErrorTruncation.ts
 compiler/unionErrorMessageOnMatchingDiscriminant.ts
 compiler/unionExcessPropertyCheckNoApparentPropTypeMismatchErrors.ts
 compiler/unionExcessPropsWithPartialMember.ts
@@ -7704,6 +7728,7 @@ conformance/assignFromBooleanInterface2.ts
 conformance/assignFromNumberInterface.ts
 conformance/assignFromNumberInterface2.ts
 conformance/assignFromStringInterface.ts
+conformance/assignFromStringInterface2.ts
 conformance/assignObjectToNonPrimitive.ts
 conformance/assignParameterPropertyToPropertyDeclarationES2022.ts
 conformance/assignParameterPropertyToPropertyDeclarationESNext.ts
@@ -8255,6 +8280,7 @@ conformance/classAndInterfaceWithSameName.ts
 conformance/classAndVariableWithSameName.ts
 conformance/classAppearsToHaveMembersOfObject.ts
 conformance/classBodyWithStatements.ts
+conformance/classCanExtendConstructorFunction.ts
 conformance/classConstructorAccessibility.ts
 conformance/classConstructorAccessibility2.ts
 conformance/classConstructorAccessibility3.ts
@@ -9604,6 +9630,7 @@ conformance/for-of25.ts
 conformance/for-of26.ts
 conformance/for-of27.ts
 conformance/for-of28.ts
+conformance/for-of29.ts
 conformance/for-of3.ts
 conformance/for-of30.ts
 conformance/for-of31.ts
@@ -10043,6 +10070,7 @@ conformance/incrementOperatorWithUnsupportedBooleanType.ts
 conformance/incrementOperatorWithUnsupportedStringType.ts
 conformance/independentPropertyVariance.ts
 conformance/indexSignatureTypeInference.ts
+conformance/indexSignatures1.ts
 conformance/indexerWithTuple.ts
 conformance/indexersInClassType.ts
 conformance/inferFromBindingPattern.ts
@@ -10105,6 +10133,7 @@ conformance/instantiateGenericClassWithZeroTypeArguments.ts
 conformance/instantiateNonGenericTypeWithTypeArguments.ts
 conformance/instantiateTemplateTagTypeParameterOnVariableStatement.ts
 conformance/instantiatedModule.ts
+conformance/instantiationExpressionErrors.ts
 conformance/instantiationExpressions.ts
 conformance/interfaceDoesNotDependOnBaseTypes.ts
 conformance/interfaceExtendingClass.ts
@@ -10683,6 +10712,7 @@ conformance/mixinAbstractClassesReturnTypeInference.ts
 conformance/mixinAccessModifiers.ts
 conformance/mixinAccessors1.ts
 conformance/mixinAccessors2.ts
+conformance/mixinAccessors3.ts
 conformance/mixinAccessors4.ts
 conformance/mixinAccessors5.ts
 conformance/mixinClassesAnnotated.ts
@@ -12798,6 +12828,7 @@ conformance/symbolProperty18.ts
 conformance/symbolProperty19.ts
 conformance/symbolProperty2.ts
 conformance/symbolProperty20.ts
+conformance/symbolProperty21.ts
 conformance/symbolProperty22.ts
 conformance/symbolProperty23.ts
 conformance/symbolProperty24.ts
@@ -12856,6 +12887,7 @@ conformance/symbolType16.ts
 conformance/symbolType17.ts
 conformance/symbolType18.ts
 conformance/symbolType19.ts
+conformance/symbolType2.ts
 conformance/symbolType20.ts
 conformance/symbolType3.ts
 conformance/symbolType4.ts
@@ -13339,6 +13371,7 @@ conformance/typeArgumentInferenceConstructSignatures.ts
 conformance/typeArgumentInferenceErrors.ts
 conformance/typeArgumentInferenceTransitiveConstraints.ts
 conformance/typeArgumentInferenceWithClassExpression1.ts
+conformance/typeArgumentInferenceWithClassExpression2.ts
 conformance/typeArgumentInferenceWithClassExpression3.ts
 conformance/typeArgumentInferenceWithConstraints.ts
 conformance/typeArgumentInferenceWithObjectLiteral.ts
@@ -13923,6 +13956,7 @@ conformance/usingDeclarationsWithLegacyClassDecorators.9.ts module=commonjs,targ
 conformance/usingDeclarationsWithLegacyClassDecorators.9.ts module=commonjs,target=esnext
 conformance/usingDeclarationsWithLegacyClassDecorators.9.ts module=esnext,target=es2015
 conformance/usingDeclarationsWithLegacyClassDecorators.9.ts module=esnext,target=esnext
+conformance/usingDeclarationsWithObjectLiterals1.ts
 conformance/usingDeclarationsWithObjectLiterals2.ts noimplicitany=false
 conformance/usingDeclarationsWithObjectLiterals2.ts noimplicitany=true
 conformance/validBooleanAssignments.ts

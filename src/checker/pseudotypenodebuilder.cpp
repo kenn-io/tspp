@@ -193,12 +193,16 @@ ast::Node* NodeBuilderImpl::pseudoTypeToNode(PseudoType* t) {
         res.push_back(pseudoTypeToNode(e));
       }
       // Pseudo-tuples come from `as const`, so they are readonly.
-      return f->newTypeOperatorNode(ast::Kind::ReadonlyKeyword, f->newTupleTypeNode(f->newNodeList(res)));
+      ast::Node* result = f->newTupleTypeNode(f->newNodeList(res));
+      emitContext->addEmitFlags(result, printer::EmitFlags::SingleLine);
+      return f->newTypeOperatorNode(ast::Kind::ReadonlyKeyword, result);
     }
     case PseudoTypeKind::ObjectLiteral: {
       std::span<pseudochecker::PseudoObjectElement* const> elements = t->asPseudoTypeObjectLiteral()->elements;
       if (elements.empty()) {
-        return f->newTypeLiteralNode(f->newNodeList({}));
+        ast::Node* result = f->newTypeLiteralNode(f->newNodeList({}));
+        emitContext->addEmitFlags(result, printer::EmitFlags::SingleLine);
+        return result;
       }
       // The checker's isConstContext, unlike the pseudochecker's, also marks objects contextually typed by const
       // type parameters readonly, which a syntactic emitter could not know.
@@ -262,13 +266,20 @@ ast::Node* NodeBuilderImpl::pseudoTypeToNode(PseudoType* t) {
                                                    pseudoTypeToNode(e->asPseudoGetAccessor()->type), nullptr, nullptr);
             break;
         }
+        if (ctx->enclosingFile == ast::getSourceFileOfNode(e->name)) {
+          emitContext->setCommentRange(newProp, e->name->parent->loc);
+        }
         newElements.push_back(newProp);
         if (cleanup) {
           cleanup();
         }
       }
       restoreObjectLiteralFlags();
-      return f->newTypeLiteralNode(f->newNodeList(newElements));
+      ast::Node* result = f->newTypeLiteralNode(f->newNodeList(newElements));
+      if (!core::hasFlag(ctx->flags, nodebuilder::Flags::MultilineObjectLiterals)) {
+        emitContext->addEmitFlags(result, printer::EmitFlags::SingleLine);
+      }
+      return result;
     }
     case PseudoTypeKind::StringLiteral:
     case PseudoTypeKind::NumericLiteral:
