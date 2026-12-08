@@ -155,17 +155,17 @@ int dumpTokens(std::span<char*> args) {
           auto state = s.mark();
           s.reScanSlashToken(true);
           print("R ");
-          s.rewind(state);
+          s.rewind(std::move(state));
         } else if (kind == Kind::CloseBraceToken) {
           auto state = s.mark();
           s.reScanTemplateToken(false);
           print("R ");
-          s.rewind(state);
+          s.rewind(std::move(state));
         } else if (kind == Kind::GreaterThanToken) {
           auto state = s.mark();
           s.reScanGreaterThanToken();
           print("R ");
-          s.rewind(state);
+          s.rewind(std::move(state));
         }
       }
       if (kind == Kind::EndOfFile) {

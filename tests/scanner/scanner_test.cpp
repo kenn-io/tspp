@@ -114,7 +114,7 @@ TEST(Scanner, RewindDropsDirectivesScannedAfterMark) {
   ScannerState saved = s.mark();
   s.scan();
   EXPECT_EQ(s.commentDirectives().size(), 1u);
-  s.rewind(saved);
+  s.rewind(std::move(saved));
   EXPECT_EQ(s.commentDirectives().size(), 0u);
 }
 
