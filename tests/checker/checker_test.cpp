@@ -219,9 +219,8 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
             (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
 
   // A file containing an unported construct records it so the conformance runner never treats it as passing.
-  TestConfiguration jsCfg = {{"allowJs", "true"}, {"checkJs", "true"}, {"noEmit", "true"}};
-  auto unported = compileFiles({{"/.src/v.js", "let k = \"a\";\nconst o = {};\no[k] = 1;\no.x = 1;\no.x;\n"}}, {},
-                               &jsCfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  auto unported = compileFiles({{"/.src/v.ts", "function f<T extends T>(x: T) { return x; }\n"}}, {}, nullptr, nullptr,
+                               tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
   EXPECT_FALSE(unported->unported.empty());
 }
@@ -2267,6 +2266,40 @@ TEST(Checker, IgnoresExpressionKindsTsgoHasNoCheckFor) {
   EXPECT_EQ(formatDiagnostics(*jsx),
             (std::vector<std::string>{"/.src/a.tsx:2322:Type '{ children: () => string; }' is not assignable to type "
                                       "'{ children?: ReactNode; }'."}));
+}
+
+||||||| parent of b8b2968 (Discard diagnostics reported two type printings deep, as tsgo does)
+
+TEST(Checker, DiscardsDiagnosticsReportedWhilePrintingNestedTypes) {
+  // Typing `properties` prints its own type into an error while its members are still being widened; tsgo
+  // discards the diagnostics reported at that depth.
+  TestConfiguration cfg = {
+      {"strict", "true"}, {"noEmit", "true"}, {"allowJs", "true"}, {"checkJs", "true"}, {"target", "esnext"}};
+  auto result = compileFiles(
+      {{"/.src/bubble.js",
+        "export class C {\n"
+        "  /** @param {any} iScale @param {any} vScale @param {boolean} reset */\n"
+        "  updateElements(iScale, vScale, reset) {\n"
+        "    const iAxis = iScale.axis;\n"
+        "    const vAxis = vScale.axis;\n"
+        "    const properties = {};\n"
+        "    const iPixel = properties[iAxis] = reset ? iScale.getPixelForDecimal(0.5) : iScale.getPixelForValue(1);\n"
+        "    const vPixel = properties[vAxis] = reset ? vScale.getBasePixel() : vScale.getPixelForValue(2);\n"
+        "    properties.skip = isNaN(iPixel) || isNaN(vPixel);\n"
+        "  }\n"
+        "}\n"}},
+      {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{
+                "/.src/bubble.js:7022:'iPixel' implicitly has type 'any' because it does not have a type annotation "
+                "and is referenced directly or indirectly in its own initializer.",
+                "/.src/bubble.js:7053:Element implicitly has an 'any' type because expression of type 'any' can't be "
+                "used to index type '{ skip: any; }'.",
+                "/.src/bubble.js:7053:Element implicitly has an 'any' type because expression of type 'any' can't be "
+                "used to index type '{ skip: boolean; }'.",
+            }));
 }
 
 TEST(Checker, ChecksOverridesMetaPropertiesInstantiationExpressionsAndVariance) {
