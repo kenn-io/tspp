@@ -7,9 +7,6 @@
 
 namespace tspp::stringutil {
 
-namespace {
-
-// Go unicode.Is for a table of {lo, hi, stride} ranges sorted by lo.
 bool isInTable(std::span<const UnicodeRange> table, Rune ch) {
   if (ch < 0) {
     return false;
@@ -23,8 +20,6 @@ bool isInTable(std::span<const UnicodeRange> table, Rune ch) {
   const UnicodeRange& range = *--it;
   return u <= range.hi && (range.stride == 1 || (u - range.lo) % range.stride == 0);
 }
-
-}  // namespace
 
 bool isUnicodeIdentifierStart(Rune ch) { return isInTable(unicodeESNextIdentifierStart, ch); }
 
