@@ -1,6 +1,7 @@
 // Port of tsc/internal/compiler/program.go (the functions ported so far).
 
 #include <algorithm>
+#include <ranges>
 
 #include "binder/binder.hpp"
 #include "checker/emitresolver.hpp"
@@ -308,6 +309,30 @@ std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnosticsForFile(ast::S
   std::lock_guard<std::mutex> lock(checkerMu_);
   checker::EmitResolver resolver(getTypeChecker());
   return declarations::getDeclarationDiagnostics(resolver, options(), sourceFile);
+}
+
+EmitResult Program::emit(const std::vector<ast::SourceFile*>* targetSourceFiles) {
+  if (std::optional<EmitResult> result = handleNoEmitOptions(*this, targetSourceFiles)) {
+    return *std::move(result);
+  }
+  std::vector<ast::SourceFile*> sourceFiles;
+  if (targetSourceFiles == nullptr) {
+    sourceFiles = getSourceFilesToEmit(*this, false /*forceDtsEmit*/, false /*forceJsEmit*/);
+  } else {
+    std::ranges::copy_if(*targetSourceFiles, std::back_inserter(sourceFiles), [&](ast::SourceFile* file) {
+      return sourceFileMayBeEmitted(*file, *this, false /*forceDtsEmit*/, false /*forceJsEmit*/);
+    });
+  }
+  EmitResult result;
+  // Go transforms the files of one checker in reverse program order: the order in which a single-threaded work
+  // group, which runs the most recently queued task first, transforms them. Transforming resolves types, so the order
+  // decides where order-dependent errors land.
+  for (ast::SourceFile* sourceFile : std::views::reverse(sourceFiles)) {
+    std::lock_guard<std::mutex> lock(checkerMu_);
+    checker::EmitResolver resolver(getTypeChecker());
+    result.emitSkipped = emitTransform(*this, resolver, sourceFile) || result.emitSkipped;
+  }
+  return result;
 }
 
 std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnostics(ast::SourceFile* sourceFile) {
@@ -1609,5 +1634,53 @@ const std::unordered_set<int32_t>& plainJSErrors() {
 }
 
 }  // namespace
+
+std::optional<EmitResult> handleNoEmitOptions(Program& program, const std::vector<ast::SourceFile*>* files) {
+  const core::CompilerOptions& options = program.options();
+  if (!core::isTrue(options.noEmit)) {
+    if (!core::isTrue(options.noEmitOnError)) {
+      return std::nullopt;  // neither noEmit nor noEmitOnError: emit normally
+    }
+    std::vector<ast::DiagnosticPtr> diagnostics = getDiagnosticsOfAnyProgram(program, files, true);
+    if (diagnostics.empty()) {
+      return std::nullopt;  // noEmitOnError, but no errors
+    }
+    return EmitResult{.emitSkipped = true, .diagnostics = std::move(diagnostics)};
+  }
+  return EmitResult{.emitSkipped = true, .diagnostics = {}};
+}
+
+std::vector<ast::DiagnosticPtr> getDiagnosticsOfAnyProgram(Program& program, const std::vector<ast::SourceFile*>* files,
+                                                           bool skipNoEmitCheckForDtsDiagnostics) {
+  std::vector<ast::DiagnosticPtr> allDiagnostics = program.getConfigFileParsingDiagnostics();
+  size_t configFileParsingDiagnosticsLength = allDiagnostics.size();
+  auto appendForAllFiles = [&](std::vector<ast::DiagnosticPtr>& diagnostics, auto getDiagnostics) {
+    if (files == nullptr) {
+      std::ranges::move(getDiagnostics(nullptr), std::back_inserter(diagnostics));
+      return;
+    }
+    for (ast::SourceFile* file : *files) {
+      std::ranges::move(getDiagnostics(file), std::back_inserter(diagnostics));
+    }
+  };
+  appendForAllFiles(allDiagnostics, [&](ast::SourceFile* f) { return program.getSyntacticDiagnostics(f); });
+  // Without syntactic errors, also the program (option), global and semantic errors.
+  if (allDiagnostics.size() == configFileParsingDiagnosticsLength) {
+    std::ranges::move(program.getProgramDiagnostics(), std::back_inserter(allDiagnostics));
+    program.bindSourceFiles();
+    if (!core::isTrue(program.options().listFilesOnly)) {
+      std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(allDiagnostics));
+      if (allDiagnostics.size() == configFileParsingDiagnosticsLength) {
+        appendForAllFiles(allDiagnostics, [&](ast::SourceFile* f) { return program.getSemanticDiagnostics(f); });
+        std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(allDiagnostics));
+      }
+      if ((skipNoEmitCheckForDtsDiagnostics || core::isTrue(program.options().noEmit)) &&
+          core::getEmitDeclarations(program.options()) && allDiagnostics.size() == configFileParsingDiagnosticsLength) {
+        appendForAllFiles(allDiagnostics, [&](ast::SourceFile* f) { return program.getDeclarationDiagnostics(f); });
+      }
+    }
+  }
+  return allDiagnostics;
+}
 
 }  // namespace tspp::compiler

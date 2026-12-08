@@ -224,6 +224,9 @@ bool isCatchClauseVariableDeclarationOrBindingElement(Node* declaration);
 bool isPrologueDirective(Node* node);
 SourceFile* getSourceFileOfNode(Node* node);
 Node* findAncestor(Node* node, core::FunctionRef<bool(Node*)> callback);
+// Go FindManyAncestors: for each callback, the nearest ancestor-or-self it matches; a node fills only the first
+// unfilled slot it matches.
+std::vector<Node*> findManyAncestors(Node* node, std::span<bool (*const)(const Node*)> callbacks);
 bool hasAccessorModifier(Node* node);
 bool hasStaticModifier(Node* node);
 bool isStatic(Node* node);
@@ -411,6 +414,7 @@ bool isExternalModuleImportEqualsDeclaration(Node* node);
 Node* getExternalModuleImportEqualsDeclarationExpression(Node* node);
 Node* getNamespaceDeclarationNode(Node* node);
 bool isAliasSymbolDeclaration(Node* node);
+bool isParseTreeNode(const Node* node);
 bool isTypeOnlyExportDeclaration(Node* node);
 bool isTypeOnlyImportOrExportDeclaration(Node* node);
 std::string getPropertyNameForPropertyNameNode(Node* name);

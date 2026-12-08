@@ -547,6 +547,7 @@ bool mayReturnNever(const ast::Node* fn);
 IndexInfo* findIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
 bool isInRightSideOfImportOrExportAssignment(ast::Node* node);
 ast::Node* isImportTypeQualifierPart(ast::Node* node);
+bool isInvalidComputedPropertyName(ast::Node* node);
 bool isInNameOfExpressionWithTypeArgumentsOrHeritageTypeReference(ast::Node* node);
 bool isJsxIntrinsicTagName(ast::Node* tagName);
 bool nodeStartsNewLexicalEnvironment(ast::Node* node);
@@ -739,6 +740,8 @@ class Checker {
   // The checker API the test runner's typesfirst check order queries (Go GetSymbolAtLocation, GetTypeAtLocation,
   // GetContextualType, GetResolvedSignature and the printers).
   ast::Symbol* getSymbolAtLocation(ast::Node* node);
+  // Go GetConstantValue: the value an enum member or a const enum member access inlines to, or none.
+  evaluator::Value getConstantValue(ast::Node* node);
   Type* getTypeAtLocation(ast::Node* node);
   Type* getContextualType(ast::Node* node, ContextFlags contextFlags);
   Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);

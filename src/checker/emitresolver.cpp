@@ -267,6 +267,24 @@ bool EmitResolver::requiresAddingImplicitUndefined(ast::Node* node, ast::Symbol*
 
 void EmitResolver::recordNotPorted(std::string_view fn) { checker_->recordNotPorted(fn); }
 
+void EmitResolver::markLinkedReferencesRecursively(ast::SourceFile* file) {
+  if (!ast::isParseTreeNode(file)) {
+    return;
+  }
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* n) {
+    if (ast::isImportEqualsDeclaration(n) && !core::hasFlag(n->modifierFlags(), ast::ModifierFlags::Export)) {
+      return false;  // These are deferred and marked in a chain when referenced.
+    }
+    if (ast::isImportDeclaration(n)) {
+      return false;  // Likewise, these are what marking other nodes ultimately marks.
+    }
+    checker_->markLinkedReferences(n, ReferenceHint::Unspecified, nullptr /*propSymbol*/, nullptr /*parentType*/);
+    n->forEachChild(visit);
+    return false;
+  };
+  file->forEachChild(visit);
+}
+
 std::string EmitResolver::getElementAccessExpressionName(ast::Node* expression) {
   return checker_->tryGetElementAccessExpressionName(expression).value_or(std::string());
 }
@@ -478,6 +496,8 @@ std::vector<ast::Node*> EmitResolver::createLateBoundIndexSignatures(ast::Node* 
   }
   return result;
 }
+
+evaluator::Value EmitResolver::getConstantValue(ast::Node* node) { return checker_->getConstantValue(node); }
 
 std::span<ast::Symbol* const> EmitResolver::getPropertiesOfContainerFunction(ast::Node* node) {
   if (node == nullptr) {

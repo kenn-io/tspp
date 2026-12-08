@@ -582,12 +582,11 @@ void queryNodes(checker::Checker& c, ast::SourceFile* file) {
   }
 }
 
-// getCheckerDiagnostics returns the semantic and global diagnostics of the program, querying the checker in the
-// given order. Under isolated, each file is checked in a program of its own, kept in compilation.
-std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compilation,
+// getCheckerDiagnostics returns the semantic and global diagnostics of program, querying the checker in the given
+// order. Under isolated, each file is checked in a program of its own, kept in compilation.
+std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compilation, compiler::Program& program,
                                                       const tsoptions::ParsedCommandLinePtr& config,
                                                       std::string_view order) {
-  compiler::Program& program = *compilation.program;
   std::vector<ast::DiagnosticPtr> result;
   if (order == "isolated") {
     for (ast::SourceFile* file : program.getSourceFiles()) {
@@ -628,6 +627,53 @@ std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compila
     core::fatal("unknown check order " + std::string(order));
   }
   return compiler::sortAndDeduplicateDiagnostics(std::move(result));
+}
+
+// emitInOrder emits program, querying the checker in the given order: each file emitted separately, in reverse or
+// in a program of its own, or after querying every node of every file in reverse.
+void emitInOrder(CompilationResult& compilation, compiler::Program& program,
+                 const tsoptions::ParsedCommandLinePtr& config, std::string_view order) {
+  const core::CompilerOptions& options = program.options();
+  if (order.empty() || order == "default" || !options.outFile.empty() || core::isTrue(options.noEmitOnError)) {
+    // Emitting files separately would change what a bundle or an emit blocked by errors contains.
+    program.emit(nullptr);
+    return;
+  }
+  std::span<ast::SourceFile* const> files = program.getSourceFiles();
+  if (order == "typesfirst") {
+    for (auto it = files.rbegin(); it != files.rend(); ++it) {
+      if (!program.skipTypeChecking(*it, false)) {
+        queryNodes(program.getTypeChecker(), *it);
+      }
+    }
+    program.emit(nullptr);
+    return;
+  }
+  if (order == "editorfirst") {
+    // Go makes its editor requests first; recorded unported by the caller.
+    program.emit(nullptr);
+    return;
+  }
+  if (order == "reverse") {
+    for (auto it = files.rbegin(); it != files.rend(); ++it) {
+      std::vector<ast::SourceFile*> target{*it};
+      program.emit(&target);
+    }
+  } else if (order == "isolated") {
+    for (ast::SourceFile* file : files) {
+      std::unique_ptr<compiler::Program> isolated =
+          compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*compilation.host});
+      std::vector<ast::SourceFile*> target{
+          isolated->getSourceFileByPath(isolated->pathKeyForFileName(file->fileName()))};
+      isolated->emit(&target);
+      for (std::string_view fn : isolated->checkerUnportedFunctions()) {
+        compilation.unported.emplace_back(fn);
+      }
+      compilation.isolatedPrograms.push_back(std::move(isolated));
+    }
+  } else {
+    core::fatal("unknown check order " + std::string(order));
+  }
 }
 
 }  // namespace
@@ -744,46 +790,91 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   result->host = std::make_unique<CachedCompilerHost>(
       compiler::newCompilerHost(*result->fs, bundled::libPath(), nullptr, nullptr));
 
-  // Go compiles twice, comparing the diagnostics before and after emit, which can add checker errors. tspp has no
-  // emit, so one program gives both.
+  // Go checks one program, then emits a fresh one before checking it, and reports the second program's diagnostics
+  // when the two agree in number. Emit queries the checker (aliases, enum values, declaration types) before it
+  // checks, so an error that depends on the order types resolve in can land elsewhere.
+  bool suggestionsUnported = false;
+  auto collectDiagnostics = [&](compiler::Program& program, bool suggestionsBeforeDeclarations) {
+    std::vector<ast::DiagnosticPtr> collected = program.getConfigFileParsingDiagnostics();
+    std::ranges::move(program.getProgramDiagnostics(), std::back_inserter(collected));
+    std::ranges::move(program.getSyntacticDiagnostics(nullptr), std::back_inserter(collected));
+    std::ranges::move(getCheckerDiagnostics(*result, program, config, result->harnessOptions.checkOrder),
+                      std::back_inserter(collected));
+    auto suggestions = [&] {
+      if (!result->harnessOptions.captureSuggestions) {
+        return;
+      }
+      std::ranges::move(program.getSuggestionDiagnostics(nullptr), std::back_inserter(collected));
+      // tsgo suggests against uses of @deprecated declarations; tspp does not report those suggestions yet.
+      suggestionsUnported =
+          suggestionsUnported || std::ranges::any_of(program.getSourceFiles(), [&](ast::SourceFile* f) {
+            return !program.isSourceFileDefaultLibrary(f->parseOptions.pathKey) &&
+                   f->text.find("@deprecated") != std::string_view::npos;
+          });
+    };
+    if (suggestionsBeforeDeclarations) {
+      suggestions();
+    }
+    if (core::getEmitDeclarations(program.options())) {
+      std::ranges::move(program.getDeclarationDiagnostics(nullptr), std::back_inserter(collected));
+    }
+    if (!suggestionsBeforeDeclarations) {
+      suggestions();
+    }
+    for (std::string_view fn : program.checkerUnportedFunctions()) {
+      result->unported.emplace_back(fn);
+    }
+    return compiler::sortAndDeduplicateDiagnostics(std::move(collected));
+  };
+  result->preProgram =
+      compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*result->host});
+  std::vector<ast::DiagnosticPtr> preErrors = collectDiagnostics(*result->preProgram, true);
   result->program = compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*result->host});
-  std::vector<ast::DiagnosticPtr> diagnostics = result->program->getConfigFileParsingDiagnostics();
-  std::ranges::move(result->program->getProgramDiagnostics(), std::back_inserter(diagnostics));
-  std::ranges::move(result->program->getSyntacticDiagnostics(nullptr), std::back_inserter(diagnostics));
-  std::ranges::move(getCheckerDiagnostics(*result, config, result->harnessOptions.checkOrder),
-                    std::back_inserter(diagnostics));
-  if (result->harnessOptions.captureSuggestions) {
-    std::ranges::move(result->program->getSuggestionDiagnostics(nullptr), std::back_inserter(diagnostics));
-    // tsgo suggests against uses of @deprecated declarations; tspp does not report those suggestions yet.
-    if (std::ranges::any_of(result->program->getSourceFiles(), [&](ast::SourceFile* f) {
-          return !result->program->isSourceFileDefaultLibrary(f->parseOptions.pathKey) &&
-                 f->text.find("@deprecated") != std::string_view::npos;
-        })) {
-      result->unported.emplace_back("suggestions:deprecated");
-    }
+  emitInOrder(*result, *result->program, config, result->harnessOptions.checkOrder);
+  std::vector<ast::DiagnosticPtr> postErrors = collectDiagnostics(*result->program, false);
+  if (suggestionsUnported) {
+    result->unported.emplace_back("suggestions:deprecated");
   }
-  if (core::getEmitDeclarations(*config->compilerOptions())) {
-    // Go's baseline comes from a program that emits before it is checked. Declaration emit resolves the types it
-    // serializes first, so an error that depends on resolution order (a circularity, an excessively deep
-    // instantiation) can land on another node. tspp checks first and builds no type nodes, so it records those
-    // unported.
-    constexpr std::array<int32_t, 14> orderDependentCodes = {2313, 2456, 2502, 2506, 2577, 2589, 2615,
-                                                             2716, 2751, 4109, 4110, 7022, 7023, 7024};
-    if (config->compilerOptions()->noEmit != core::Tristate::True &&
-        std::ranges::any_of(diagnostics, [&](const ast::DiagnosticPtr& d) {
-          return std::ranges::find(orderDependentCodes, d->code()) != orderDependentCodes.end();
-        })) {
-      result->unported.emplace_back("declarations:emitBeforeCheck");
+  std::vector<ast::DiagnosticPtr> reported = std::move(postErrors);
+  if (reported.size() != preErrors.size()) {
+    std::vector<ast::DiagnosticPtr>& longerErrors = reported.size() > preErrors.size() ? reported : preErrors;
+    std::vector<ast::DiagnosticPtr>& shorterErrors = reported.size() > preErrors.size() ? preErrors : reported;
+    static constexpr diagnostics::Message adHoc{.code = -1,
+                                                .category = diagnostics::Category::Error,
+                                                .key = "-1",
+                                                .text = "{0}",
+                                                .reportsUnnecessary = false,
+                                                .elidedInCompatibilityPyramid = false,
+                                                .reportsDeprecated = false};
+    ast::DiagnosticPtr diag = ast::newCompilerDiagnostic(
+        adHoc,
+        {"Pre-emit (" + std::to_string(preErrors.size()) + ") and post-emit (" + std::to_string(reported.size()) +
+         ") diagnostic counts do not match! This can indicate that a semantic _error_ was added by the emit "
+         "resolver - such an error may not be reflected on the command line or in the editor, but may be "
+         "captured in a baseline here!"});
+    diag->addRelatedInfo(ast::newCompilerDiagnostic(adHoc, {"The excess diagnostics are:"}));
+    for (const ast::DiagnosticPtr& d : longerErrors) {
+      if (std::ranges::none_of(shorterErrors,
+                               [&](const ast::DiagnosticPtr& d2) { return ast::compareDiagnostics(*d, *d2) == 0; })) {
+        diag->addRelatedInfo(d);
+      }
     }
-    std::ranges::move(result->program->getDeclarationDiagnostics(nullptr), std::back_inserter(diagnostics));
-  }
-  for (std::string_view fn : result->program->checkerUnportedFunctions()) {
-    result->unported.emplace_back(fn);
+    std::vector<ast::DiagnosticPtr> withExcess = std::move(shorterErrors);
+    withExcess.push_back(std::move(diag));
+    reported = std::move(withExcess);
   }
   if (result->harnessOptions.checkOrder == "editorfirst") {
     result->unported.emplace_back("checkOrder:" + result->harnessOptions.checkOrder);
   }
-  result->diagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(diagnostics));
+  // Both programs reach the same unported code; list each function once, in the order first reached.
+  std::vector<std::string> unported;
+  for (std::string& fn : result->unported) {
+    if (std::ranges::find(unported, fn) == unported.end()) {
+      unported.push_back(std::move(fn));
+    }
+  }
+  result->unported = std::move(unported);
+  result->diagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(reported));
   result->options = config->compilerOptions();
   return result;
 }

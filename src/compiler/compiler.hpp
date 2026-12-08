@@ -24,6 +24,7 @@
 
 #include "ast/ast.hpp"
 #include "checker/checker.hpp"
+#include "checker/emitresolver.hpp"
 #include "collections/syncmap.hpp"
 #include "core/options.gen.hpp"
 #include "core/tristate.gen.hpp"
@@ -261,6 +262,12 @@ class IncludeProcessor {
 
 // The source files, diagnostics and nodes a Program returns point into data the Program owns (as Go's garbage
 // collector would keep them alive); they are valid while it lives.
+// Go EmitResult, without the written files: tspp runs the part of emit that queries the checker and prints nothing.
+struct EmitResult {
+  bool emitSkipped = false;
+  std::vector<ast::DiagnosticPtr> diagnostics;
+};
+
 class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
  public:
   // Go NewProgram. Parses on TBB worker threads; the caller provides their stack size (see core/stack.hpp).
@@ -341,6 +348,10 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   bool isSourceFileFromExternalLibrary(const ast::SourceFile* file) const;
   bool isEmitBlocked(const tspath::RootedFilePath& emitFileName) const;
   IncludeProcessor& includeProcessor() { return includeProcessor_; }
+  // Go Emit, for every file to emit or for targetSourceFiles when given: runs each file's script and declaration
+  // transforms as far as they query the checker (emitter.go's transform), in file order, after Go's noEmit and
+  // noEmitOnError handling.
+  EmitResult emit(const std::vector<ast::SourceFile*>* targetSourceFiles);
 
  private:
   Program() = default;
@@ -393,6 +404,15 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
 bool sourceFileMayBeEmitted(const ast::SourceFile& sourceFile, const Program& host, bool forceDtsEmit,
                             bool forceJsEmit);
 std::vector<ast::SourceFile*> getSourceFilesToEmit(const Program& host, bool forceDtsEmit, bool forceJsEmit);
+// emitter.go's transform, for the part that queries the checker; returns whether an output's emit was skipped.
+bool emitTransform(Program& program, checker::EmitResolver& resolver, ast::SourceFile* sourceFile);
+
+// program.go
+// Go HandleNoEmitOptions: a result when noEmit, or noEmitOnError with errors, stops emit; nullopt to proceed.
+std::optional<EmitResult> handleNoEmitOptions(Program& program, const std::vector<ast::SourceFile*>* files);
+// Go GetDiagnosticsOfAnyProgram with the program's own bind and semantic diagnostics.
+std::vector<ast::DiagnosticPtr> getDiagnosticsOfAnyProgram(Program& program, const std::vector<ast::SourceFile*>* files,
+                                                           bool skipNoEmitCheckForDtsDiagnostics);
 
 std::vector<ast::DiagnosticPtr> sortAndDeduplicateDiagnostics(std::vector<ast::DiagnosticPtr> diagnostics);
 

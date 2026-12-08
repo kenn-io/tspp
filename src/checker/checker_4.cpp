@@ -3004,27 +3004,6 @@ bool repeatsInBaseConstraintWalk(RecursionId identity, TypeId id, const std::vec
 
 }  // namespace
 
-namespace {
-
-// Whether a declaration that owns type parameters has a body or class members with code.
-bool declarationHasCode(ast::Node* owner) {
-  if (owner == nullptr) {
-    return false;
-  }
-  if (ast::isClassLike(owner)) {
-    return std::ranges::any_of(owner->members(), [](ast::Node* m) {
-      return (m->body() != nullptr && !m->body()->statements().empty()) || m->initializer() != nullptr;
-    });
-  }
-  if (ast::isFunctionLike(owner)) {
-    ast::Node* body = owner->body();
-    return body != nullptr && (!ast::isBlock(body) || !body->statements().empty());
-  }
-  return false;
-}
-
-}  // namespace
-
 Type* Checker::getResolvedBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& stack) {
   ConstrainedType* constrained = t->asConstrainedType();
   if (constrained == nullptr) {
@@ -3054,12 +3033,6 @@ Type* Checker::getResolvedBaseConstraint(Type* t, std::vector<BaseConstraintFram
     if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
       ast::Node* errorNode = getConstraintDeclaration(t);
       if (errorNode != nullptr) {
-        // tsgo reports where the cycle originates at the first use that resolves the constraint, for example
-        // `x` in `x.foo()` inside a method body, even when the declaration is checked first. That ordering is not
-        // reproduced, so a circular constraint on a declaration whose body or members contain code is unported.
-        if (declarationHasCode(errorNode->parent->parent)) {
-          recordNotPorted("getResolvedBaseConstraint:circularityOrigin");
-        }
         ast::DiagnosticPtr diagnostic =
             error(errorNode, diagnostics::Type_parameter_0_has_a_circular_constraint, {typeToString(t)});
         if (currentNode_ != nullptr && !ast::isNodeDescendantOf(errorNode, currentNode_) &&
@@ -6291,8 +6264,129 @@ void Checker::markLinkedReferences(ast::Node* location, ReferenceHint hint, ast:
     case ReferenceHint::Jsx:
       markJsxAliasReferenced(location);
       break;
-    case ReferenceHint::Unspecified:
-      break;
+    case ReferenceHint::Unspecified: {
+      if (core::hasFlag(location->flags, ast::NodeFlags::InWithStatement)) {
+        // Semantic questions cannot be answered within a with block.
+        return;
+      }
+      if (ast::isJsxTagName(location) && isJsxIntrinsicTagName(location)) {
+        return;  // Built-in JSX tag names are expressions but not references.
+      }
+      if (ast::isIdentifier(location)) {
+        // A shorthand property with an object-assignment initializer outside a destructuring assignment is checked
+        // through its initializer only; resolving its name would report a spurious diagnostic.
+        if (ast::Node* parent = location->parent;
+            ast::isShorthandPropertyAssignment(parent) && parent->name() == location &&
+            parent->asShorthandPropertyAssignment()->objectAssignmentInitializer != nullptr &&
+            !ast::isAssignmentTarget(parent->parent)) {
+          return;
+        }
+        static constexpr std::array<bool (*)(const ast::Node*), 5> ancestorKinds = {
+            ast::isMetaProperty, ast::isDecorator, ast::isForInOrOfStatement, ast::isComputedPropertyName,
+            ast::isHeritageClause};
+        std::vector<ast::Node*> res = ast::findManyAncestors(location, ancestorKinds);
+        ast::Node* metaProperty = res[0];
+        ast::Node* decorator = res[1];
+        ast::Node* forNode = res[2];
+        ast::Node* computedName = res[3];
+        ast::Node* heritageClause = res[4];
+        if (metaProperty != nullptr) {
+          return;  // Identifiers in meta properties are expressions but are never resolved.
+        }
+        if (decorator != nullptr) {
+          // A decorator on a node that cannot be decorated is never resolved by checking.
+          ast::Node* decorated = decorator->parent;
+          if (decorated != nullptr &&
+              !ast::nodeCanBeDecorated(legacyDecorators_, decorated, decorated->parent, decorated->parent->parent)) {
+            return;
+          }
+        }
+        // The right side of a for-in or for-of whose initializer is an empty variable declaration list (a grammar
+        // error) is never checked.
+        if (forNode != nullptr) {
+          ast::Node* initializer = forNode->asForInOrOfStatement()->initializer;
+          ast::Node* expression = forNode->asForInOrOfStatement()->expression;
+          if (ast::isVariableDeclarationList(initializer) &&
+              initializer->asVariableDeclarationList()->declarations->nodes.empty() && expression != nullptr &&
+              (location == expression || ast::isNodeDescendantOf(location, expression))) {
+            return;
+          }
+        }
+        if (computedName != nullptr && isInvalidComputedPropertyName(computedName)) {
+          return;
+        }
+        if (heritageClause != nullptr) {
+          // An interface's extends clause is not an expression and is unchecked.
+          if (ast::isInterfaceDeclaration(heritageClause->parent)) {
+            return;
+          }
+          // Only a class's first extends type is resolved as a value; any other is a grammar error.
+          if (ast::isClassLike(heritageClause->parent) &&
+              heritageClause->asHeritageClause()->token == ast::Kind::ExtendsKeyword) {
+            if (ast::Node* firstExtends = ast::getClassExtendsHeritageElement(heritageClause->parent);
+                firstExtends != nullptr && location != firstExtends &&
+                !ast::isNodeDescendantOf(location, firstExtends)) {
+              return;
+            }
+          }
+        }
+        // Identifiers in expression contexts are emitted, so the aliases they reference are marked. Some other
+        // identifiers count too, such as `a` in `b = {a}` or `q` in `import r = q`.
+        if ((ast::isExpressionNode(location) || ast::isShorthandPropertyAssignment(location->parent)) &&
+            shouldMarkIdentifierAliasReferenced(location)) {
+          if (ast::isPropertyAccessOrQualifiedName(location->parent)) {
+            ast::Node* left = ast::isPropertyAccessExpression(location->parent)
+                                  ? location->parent->expression()
+                                  : location->parent->asQualifiedName()->left;
+            if (left != location) {
+              return;  // Only the left side is marked; the right is a property lookup.
+            }
+          }
+          markIdentifierAliasReferenced(location);
+          return;
+        }
+      }
+      if (ast::isPropertyAccessOrQualifiedName(location)) {
+        ast::Node* topProp = location;
+        while (ast::isPropertyAccessOrQualifiedName(topProp)) {
+          // Names in an import type's qualifier are exports of the imported module, not references to imports.
+          if (ast::isPartOfTypeNode(topProp) || isImportTypeQualifierPart(topProp) != nullptr) {
+            return;
+          }
+          topProp = topProp->parent;
+        }
+        markPropertyAliasReferenced(location, nullptr, nullptr);
+        return;
+      }
+      if (ast::isExportAssignment(location)) {
+        markExportAssignmentAliasReferenced(location);
+        return;
+      }
+      if (ast::isJsxOpeningLikeElement(location) || ast::isJsxOpeningFragment(location)) {
+        markJsxAliasReferenced(location);
+        return;
+      }
+      if (ast::isImportEqualsDeclaration(location)) {
+        if (ast::isInternalModuleImportEqualsDeclaration(location) ||
+            checkExternalImportOrExportDeclaration(location)) {
+          markImportEqualsAliasReferenced(location);
+        }
+        return;
+      }
+      if (ast::isExportSpecifier(location)) {
+        markExportSpecifierAliasReferenced(location);
+        return;
+      }
+      if (!core::isTrue(compilerOptions_.emitDecoratorMetadata)) {
+        return;
+      }
+      if (!ast::canHaveDecorators(location) || !ast::hasDecorators(location) || location->modifierNodes().empty() ||
+          !ast::nodeCanBeDecorated(legacyDecorators_, location, location->parent, location->parent->parent)) {
+        return;
+      }
+      markDecoratorAliasReferenced(location);
+      return;
+    }
   }
 }
 

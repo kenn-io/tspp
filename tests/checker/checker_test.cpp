@@ -219,8 +219,11 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
             (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
 
   // A file containing an unported construct records it so the conformance runner never treats it as passing.
-  auto unported = compileFiles({{"/.src/v.ts", "function f<T extends T>(x: T) { return x; }\n"}}, {}, nullptr, nullptr,
-                               tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  auto unported = compileFiles({{"/.src/v.ts",
+                                 "declare function key(): \"a\";\n"
+                                 "const fn = (param: string) => undefined;\n"
+                                 "fn(({ [key()]: c }) => undefined);\n"}},
+                               {}, nullptr, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
   EXPECT_FALSE(unported->unported.empty());
 }
@@ -2300,6 +2303,30 @@ TEST(Checker, DiscardsDiagnosticsReportedWhilePrintingNestedTypes) {
             }));
 }
 
+TEST(Checker, ReportsTheDiagnosticsOfTheProgramEmittedBeforeItIsChecked) {
+  // Go's harness emits a second program before checking it and reports that program's diagnostics. Import elision
+  // marks `x` in `x.foo()` before the class is checked, so the circularity originates there.
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class A<T extends T> {\n"
+                               "  foo() {\n"
+                               "    var x!: T;\n"
+                               "    var a = x.foo();\n"
+                               "  }\n"
+                               "}\n"}},
+                             {}, nullptr, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  ASSERT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{"/.src/a.ts:2313:Type parameter 'T' has a circular constraint.",
+                                      "/.src/a.ts:2339:Property 'foo' does not exist on type 'T'."}));
+  ASSERT_EQ(result->diagnostics[0]->relatedInformation().size(), 1U);
+  const ast::Diagnostic& origin = *result->diagnostics[0]->relatedInformation()[0];
+  EXPECT_EQ(origin.code(), 2751);
+  EXPECT_EQ(origin.pos(), static_cast<int32_t>(std::string_view("class A<T extends T> {\n  foo() {\n    var x!: T;\n"
+                                                                "    var a = ")
+                                                   .size()));
+}
+
 TEST(Checker, ChecksOverridesMetaPropertiesInstantiationExpressionsAndVariance) {
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"module", "esnext"}};
   auto result = compileFiles({{"/.src/a.ts",
@@ -3221,9 +3248,19 @@ TEST(Checker, IsolatedDeclarationsReportImportsKeptOnlyForAugmentationsAsTsgoDoe
   }
   auto named = compile("import { z } from \"./b\";\nexport interface A { x: number }\n");
   EXPECT_EQ(formatDiagnosticsWithChains(*named), std::vector<std::string>{ts9026});
+  // A later use of the binding reports TS9026 in the program checked first. The program emitted first reports it
+  // during emit, which makes the binding visible, so its declaration diagnostics have none; Go's harness reports the
+  // mismatch with TS9026 as the excess.
   auto usedLater =
       compile("import { B } from \"./b\";\nexport interface A { x: number }\nexport const v: B = null!;\n");
-  EXPECT_EQ(formatDiagnosticsWithChains(*usedLater), std::vector<std::string>{ts9026});
+  ASSERT_EQ(usedLater->diagnostics.size(), 1u);
+  const ast::Diagnostic& mismatch = *usedLater->diagnostics[0];
+  EXPECT_EQ(mismatch.code(), -1);
+  EXPECT_TRUE(mismatch.toString().starts_with("Pre-emit (1) and post-emit (0) diagnostic counts do not match!"));
+  ASSERT_EQ(mismatch.relatedInformation().size(), 2u);
+  const ast::Diagnostic& excess = *mismatch.relatedInformation()[1];
+  EXPECT_EQ(excess.file()->fileName().asString() + ":" + std::to_string(excess.code()) + ":" + excess.toString(),
+            ts9026);
 }
 
 TEST(Checker, IsolatedDeclarationsLeaveDefaultExportedClassExpressionsExtendsUnreported) {
