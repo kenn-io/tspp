@@ -48,28 +48,27 @@
       "hidden": true,
       "inherits": "base",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "gcc",
-        "CMAKE_CXX_COMPILER": "g++",
-        "CMAKE_BUILD_TYPE": "Release",
-        "TSPP_WERROR": "OFF"
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_BUILD_TYPE": "Release"
       }
     },
     {
       "name": "pgo-generate",
       "inherits": "pgo-base",
-      "displayName": "GCC instrumented for profile-guided optimization (scripts/pgo.sh trains it)",
+      "displayName": "Clang instrumented for profile-guided optimization (scripts/pgo.sh trains it)",
       "cacheVariables": {
-        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG -fprofile-generate -fprofile-update=prefer-atomic -fprofile-dir=${sourceDir}/build/pgo-profile -fprofile-prefix-path=${sourceDir}/build/pgo-generate",
-        "CMAKE_EXE_LINKER_FLAGS": "-fprofile-generate"
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG -flto=thin -fprofile-generate=${sourceDir}/build/pgo-profile/raw",
+        "CMAKE_EXE_LINKER_FLAGS": "-flto=thin -fprofile-generate=${sourceDir}/build/pgo-profile/raw"
       }
     },
     {
       "name": "pgo",
       "inherits": "pgo-base",
-      "displayName": "GCC optimized with LTO and the profile scripts/pgo.sh trained",
+      "displayName": "Clang optimized with ThinLTO and the profile scripts/pgo.sh trained, linked for BOLT",
       "cacheVariables": {
-        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG -flto=auto -fprofile-use -fprofile-partial-training -Wno-missing-profile -Wno-coverage-mismatch -fprofile-dir=${sourceDir}/build/pgo-profile -fprofile-prefix-path=${sourceDir}/build/pgo",
-        "CMAKE_EXE_LINKER_FLAGS": "-flto=auto"
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG -flto=thin -fprofile-use=${sourceDir}/build/pgo-profile/tspp.profdata -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date",
+        "CMAKE_EXE_LINKER_FLAGS": "-flto=thin -fprofile-use=${sourceDir}/build/pgo-profile/tspp.profdata -Wl,--emit-relocs"
       }
     },
     {

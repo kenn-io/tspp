@@ -437,25 +437,29 @@ resolve types. tspp is 3.0x faster than tsgo and 1.31x slower than tsrs. tsrs cr
 instantiations than tsgo, so part of its lead in check time is algorithmic; its parse and program load are 0.8 s
 faster, and it holds less than half the memory.
 
-### Profile-guided build, 2026-12-07
+### Profile-guided and BOLT build, 2026-12-07
 
-tsrs's published numbers come from its profile-guided build (notes/perf-pgo.md in tsrs: PGO cuts its CPU time by
-7–14%), so the table above compared tsrs's optimized release with tspp's plain one. `scripts/pgo.sh` builds the same
-kind of binary for tspp: GCC 15 at `-O3` with LTO, using a profile from an instrumented build of the same sources.
-GCC alone is no faster than Clang here: without a profile, a GCC `-O3` LTO build checked VS Code in 16.4 s and the
-Clang release preset in 16.7 s, so the gain below is the profile's. Clang's PGO needs `llvm-profdata`, which this
-machine lacks.
-
-The profile came from the conformance suite and t3code's `apps/server/tsconfig.json`. VS Code, which the profile
-never saw, was checked as above (`--noEmit --singleThreaded --checkers 1`, one core, five runs in rotation, load
-average 14–20) at `7138ee7`. The table gives medians.
+tsrs's published numbers come from its profile-guided build with BOLT on Linux (notes/perf-pgo.md in tsrs: PGO cuts
+its CPU time by 7–14%), so the table above compared tsrs's optimized release with tspp's plain one.
+`scripts/pgo.sh` builds the same kind of binary for tspp: Clang 21 at `-O3` with ThinLTO from the profile of an
+instrumented build, then BOLT's code layout from the profile of an instrumented copy of that binary. Both profiles
+came from the conformance suite (PGO only) and t3code's `apps/server/tsconfig.json`; VS Code, which neither profile
+saw, was checked as above (`--noEmit --singleThreaded --checkers 1`, one core, five runs in rotation, load average
+9–33) at `7138ee7`. The table gives medians.
 
 | Build | Wall, s | User, s | Parse, s | Bind, s | Check, s | Peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| tspp, Clang 21 release preset | 16.03 | 15.59 | 2.10 | 0.71 | 12.93 | 4.66 GB |
-| tspp, `scripts/pgo.sh` | 14.03 | 13.61 | 1.94 | 0.67 | 11.06 | 4.66 GB |
-| tsrs 7.1.0-beta.tsrs9 | 12.52 | 11.92 | 1.37 | 0.61 | 10.33 | 2.10 GB |
+| tspp, Clang 21 release preset | 15.57 | 15.15 | 2.10 | 0.70 | 12.46 | 4.66 GB |
+| tspp, PGO | 12.80 | 12.33 | 1.93 | 0.58 | 9.85 | 4.66 GB |
+| tspp, PGO and BOLT (`scripts/pgo.sh`) | 11.60 | 11.19 | 1.87 | 0.59 | 8.85 | 4.67 GB |
+| tsrs 7.1.0-beta.tsrs9 | 12.20 | 11.63 | 1.36 | 0.60 | 10.10 | 2.11 GB |
 
-The profile takes 12% off the wall time and the output is byte for byte the same. tspp is now 1.12x slower than
-tsrs. A profile from the conformance suite alone took 10% off (13.1 s against 14.7 s in a separate three-run
-comparison). Training on VS Code itself took 20% off; that number overstates what other projects gain.
+All outputs are byte for byte the same. With both profiles tspp checks VS Code 5% faster than tsrs, 12% faster in
+the check phase; it still parses 0.5 s slower and holds more than twice the memory. GCC 15's PGO was tried first and
+took only 12% off (14.7 s against Clang's 12.9 s in the same rotation), because its profile tools ship with the
+compiler; Clang's need llvm-profdata and llvm-bolt.
+
+Cachegrind (simulated caches, same VS Code check) shows where the rest of the gap was before BOLT: tspp's GCC PGO
+build executed 81.4G instructions against tsrs's 78.4G (+4%), but made 33.2G data references against 26.6G (+25%)
+and 126M last-level cache misses against 78M (+62%), most of them writes of newly allocated memory, spread over
+every allocation site. A smaller footprint, not fewer instructions, is the remaining lever.
