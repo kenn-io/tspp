@@ -72,6 +72,20 @@
       }
     },
     {
+      "name": "tsan",
+      "inherits": "base",
+      "displayName": "GCC with ThreadSanitizer, for the store's tests",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -g",
+        "CMAKE_C_FLAGS": "-fsanitize=thread -g",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread",
+        "TSPP_ALLOCATOR": "system"
+      }
+    },
+    {
       "name": "gcc",
       "inherits": "base",
       "displayName": "GCC debug with ASan and UBSan",

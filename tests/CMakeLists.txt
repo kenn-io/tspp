@@ -25,3 +25,4 @@ tspp_add_test(module_test SOURCES module/automatic_types_test.cpp DEPS tspp_modu
 tspp_add_test(modulespecifiers_test SOURCES modulespecifiers/specifiers_test.cpp DEPS tspp_modulespecifiers)
 tspp_add_test(vfstest_test SOURCES vfs/vfstest_test.cpp DEPS tspp_vfs)
 tspp_add_test(testrunner_test SOURCES testrunner/testrunner_test.cpp DEPS tspp_testrunner TBB::tbb)
+tspp_add_test(store_test SOURCES store/table_test.cpp DEPS tspp_store)
