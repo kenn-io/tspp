@@ -5,6 +5,7 @@
 
 #include "binder/binder.hpp"
 #include "checker/emitresolver.hpp"
+#include "compiler/checkerpool.hpp"
 #include "compiler/loader.hpp"
 #include "core/assert.hpp"
 #include "core/compileroptions.hpp"
@@ -168,21 +169,25 @@ std::vector<ast::DiagnosticPtr> Program::collectDiagnostics(
 }
 
 std::vector<ast::DiagnosticPtr> Program::collectCheckerDiagnostics(
-    ast::SourceFile* sourceFile, const std::function<std::vector<ast::DiagnosticPtr>(ast::SourceFile*)>& collect) {
+    ast::SourceFile* sourceFile,
+    const std::function<std::vector<ast::DiagnosticPtr>(checker::Checker&, ast::SourceFile*)>& collect) {
   if (sourceFile != nullptr) {
     if (skipTypeChecking(sourceFile, false)) {
       return {};
     }
-    return sortAndDeduplicateDiagnostics(collect(sourceFile));
+    auto [c, lock] = getTypeCheckerForFileExclusive(sourceFile);
+    return sortAndDeduplicateDiagnostics(collect(*c, sourceFile));
   }
-  // Go checks the files on its checkers in parallel. Without a checker, binding is all the work, and it runs here.
+  // Go collectCheckerDiagnosticsFromFiles: one task per checker, each checking its files in program order.
+  std::span<ast::SourceFile* const> files = processed_.files;
+  std::vector<std::vector<ast::DiagnosticPtr>> diagnostics(files.size());
+  checkerPool().forEachCheckerGroupDo(
+      files, singleThreaded(),
+      [&](checker::Checker& c, size_t fileIndex, ast::SourceFile* file) { diagnostics[fileIndex] = collect(c, file); });
   std::vector<ast::DiagnosticPtr> result;
-  for (ast::SourceFile* file : processed_.files) {
-    if (skipTypeChecking(file, false)) {
-      continue;
-    }
-    std::vector<ast::DiagnosticPtr> diagnostics = collect(file);
-    result.insert(result.end(), diagnostics.begin(), diagnostics.end());
+  for (std::vector<ast::DiagnosticPtr>& fileDiagnostics : diagnostics) {
+    result.insert(result.end(), std::make_move_iterator(fileDiagnostics.begin()),
+                  std::make_move_iterator(fileDiagnostics.end()));
   }
   return sortAndDeduplicateDiagnostics(std::move(result));
 }
@@ -287,8 +292,9 @@ std::vector<ast::DiagnosticPtr> compactAndMergeRelatedInfos(std::vector<ast::Dia
 }  // namespace
 
 std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile* sourceFile) {
-  return collectCheckerDiagnostics(sourceFile,
-                                   [this](ast::SourceFile* file) { return getSemanticDiagnosticsWithChecker(file); });
+  return collectCheckerDiagnostics(sourceFile, [this](checker::Checker& c, ast::SourceFile* file) {
+    return getSemanticDiagnosticsWithChecker(c, file);
+  });
 }
 
 std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnostics(ast::SourceFile* sourceFile) {
@@ -306,8 +312,8 @@ std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnosticsForFile(ast::S
       ast::isJsonSourceFile(sourceFile)) {
     return {};
   }
-  std::lock_guard<std::mutex> lock(checkerMu_);
-  checker::EmitResolver resolver(getTypeChecker());
+  auto [c, lock] = getTypeCheckerForFileExclusive(sourceFile);
+  checker::EmitResolver resolver(*c);
   return declarations::getDeclarationDiagnostics(resolver, options(), sourceFile);
 }
 
@@ -328,16 +334,17 @@ EmitResult Program::emit(const std::vector<ast::SourceFile*>* targetSourceFiles)
   // group, which runs the most recently queued task first, transforms them. Transforming resolves types, so the order
   // decides where order-dependent errors land.
   for (ast::SourceFile* sourceFile : std::views::reverse(sourceFiles)) {
-    std::lock_guard<std::mutex> lock(checkerMu_);
-    checker::EmitResolver resolver(getTypeChecker());
+    auto [c, lock] = getTypeCheckerForFileExclusive(sourceFile);
+    checker::EmitResolver resolver(*c);
     result.emitSkipped = emitTransform(*this, resolver, sourceFile) || result.emitSkipped;
   }
   return result;
 }
 
 std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnostics(ast::SourceFile* sourceFile) {
-  return collectCheckerDiagnostics(sourceFile,
-                                   [this](ast::SourceFile* file) { return getSuggestionDiagnosticsWithChecker(file); });
+  return collectCheckerDiagnostics(sourceFile, [this](checker::Checker& c, ast::SourceFile* file) {
+    return getSuggestionDiagnosticsWithChecker(c, file);
+  });
 }
 
 namespace {
@@ -436,12 +443,23 @@ void Program::bindSourceFiles() {
   });
 }
 
-checker::Checker& Program::getTypeChecker() {
-  std::call_once(checkerOnce_, [this] {
+CheckerPool& Program::checkerPool() {
+  std::call_once(checkerPoolOnce_, [this] {
     checkerHost_ = std::make_unique<ProgramCheckerHost>(*this);
-    checker_ = std::make_unique<checker::Checker>(*checkerHost_);
+    checkerPool_ = std::make_unique<CheckerPool>(*this, *checkerHost_);
   });
-  return *checker_;
+  return *checkerPool_;
+}
+
+checker::Checker& Program::getTypeChecker() { return checkerPool().getCheckerNonExclusive(); }
+
+checker::Checker& Program::getTypeCheckerForFile(ast::SourceFile* file) {
+  return checkerPool().getCheckerForFileNonExclusive(file);
+}
+
+std::pair<checker::Checker*, std::unique_lock<std::mutex>> Program::getTypeCheckerForFileExclusive(
+    ast::SourceFile* file) {
+  return checkerPool().getCheckerForFileExclusive(file);
 }
 
 std::vector<ast::DiagnosticPtr> Program::getGlobalDiagnostics() {
@@ -449,17 +467,22 @@ std::vector<ast::DiagnosticPtr> Program::getGlobalDiagnostics() {
     return {};
   }
   bindSourceFiles();
-  std::lock_guard<std::mutex> lock(checkerMu_);
-  return getTypeChecker().getGlobalDiagnostics();
+  return checkerPool().getGlobalDiagnostics();
 }
 
 std::vector<std::string_view> Program::checkerUnportedFunctions() {
-  std::lock_guard<std::mutex> lock(checkerMu_);
-  if (checker_ == nullptr) {
-    return {};
+  std::vector<std::string_view> result;
+  if (checkerPool_ == nullptr) {
+    return result;
   }
-  std::span<const std::string_view> fns = checker_->unportedFunctions();
-  return {fns.begin(), fns.end()};
+  for (const std::unique_ptr<checker::Checker>& c : checkerPool_->createdCheckers()) {
+    for (std::string_view fn : c->unportedFunctions()) {
+      if (std::ranges::find(result, fn) == result.end()) {
+        result.push_back(fn);
+      }
+    }
+  }
+  return result;
 }
 
 std::vector<ast::DiagnosticPtr> Program::getProgramDiagnostics() {
@@ -1176,25 +1199,27 @@ bool emitModuleKindIsNonNodeESM(core::ModuleKind moduleKind) {
 
 }  // namespace
 
-std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithChecker(ast::SourceFile* sourceFile) {
+std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithChecker(checker::Checker& c,
+                                                                           ast::SourceFile* sourceFile) {
   std::vector<ast::DiagnosticPtr> result =
-      filterNoEmitSemanticDiagnostics(getBindAndCheckDiagnosticsWithChecker(sourceFile), options());
+      filterNoEmitSemanticDiagnostics(getBindAndCheckDiagnosticsWithChecker(c, sourceFile), options());
   std::vector<ast::DiagnosticPtr> include = getIncludeProcessorDiagnostics(sourceFile);
   result.insert(result.end(), include.begin(), include.end());
   return result;
 }
 
-std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnosticsWithChecker(ast::SourceFile* sourceFile) {
+std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnosticsWithChecker(checker::Checker& c,
+                                                                             ast::SourceFile* sourceFile) {
   if (skipTypeChecking(sourceFile, false)) {
     return {};
   }
-  std::lock_guard<std::mutex> lock(checkerMu_);
-  return getTypeChecker().getSuggestionDiagnostics(sourceFile);
+  return c.getSuggestionDiagnostics(sourceFile);
 }
 
 // getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file, including bind diagnostics,
 // checker diagnostics, and handling of @ts-ignore/@ts-expect-error directives.
-std::vector<ast::DiagnosticPtr> Program::getBindAndCheckDiagnosticsWithChecker(ast::SourceFile* sourceFile) {
+std::vector<ast::DiagnosticPtr> Program::getBindAndCheckDiagnosticsWithChecker(checker::Checker& fileChecker,
+                                                                               ast::SourceFile* sourceFile) {
   const core::CompilerOptions& compilerOptions = options();
   if (skipTypeChecking(sourceFile, false)) {
     return {};
@@ -1202,9 +1227,7 @@ std::vector<ast::DiagnosticPtr> Program::getBindAndCheckDiagnosticsWithChecker(a
 
   std::vector<ast::DiagnosticPtr> diags;
   {
-    std::lock_guard<std::mutex> lock(checkerMu_);
     // Checker creation forces binding, so bind diagnostics will be populated.
-    checker::Checker& fileChecker = getTypeChecker();
     diags = sourceFile->bindDiagnostics;
     std::vector<ast::DiagnosticPtr> checkDiags = fileChecker.getDiagnostics(sourceFile);
     diags.insert(diags.end(), std::make_move_iterator(checkDiags.begin()), std::make_move_iterator(checkDiags.end()));
@@ -1310,21 +1333,39 @@ int64_t Program::identifierCount() const {
   return count;
 }
 
-// Go sums the counts of every checker; tspp has one, which exists once checking starts.
+// Go sums the counts of every checker that exists.
 int64_t Program::symbolCount() const {
   int64_t count = 0;
   for (ast::SourceFile* file : processed_.files) {
     count += file->symbolCount;
   }
-  if (checker_ != nullptr) {
-    count += checker_->symbolCount();
+  if (checkerPool_ != nullptr) {
+    for (const std::unique_ptr<checker::Checker>& c : checkerPool_->createdCheckers()) {
+      count += c->symbolCount();
+    }
   }
   return count;
 }
 
-int64_t Program::typeCount() const { return checker_ != nullptr ? checker_->typeCount() : 0; }
+int64_t Program::typeCount() const {
+  int64_t count = 0;
+  if (checkerPool_ != nullptr) {
+    for (const std::unique_ptr<checker::Checker>& c : checkerPool_->createdCheckers()) {
+      count += c->typeCount();
+    }
+  }
+  return count;
+}
 
-int64_t Program::instantiationCount() const { return checker_ != nullptr ? checker_->totalInstantiationCount() : 0; }
+int64_t Program::instantiationCount() const {
+  int64_t count = 0;
+  if (checkerPool_ != nullptr) {
+    for (const std::unique_ptr<checker::Checker>& c : checkerPool_->createdCheckers()) {
+      count += c->totalInstantiationCount();
+    }
+  }
+  return count;
+}
 
 // Go returns a pointer into the program's table; callers read it many times per file during checking, so copying its
 // strings per call is a measurable cost.

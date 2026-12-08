@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -545,6 +546,25 @@ class CachedCompilerHost final : public compiler::CompilerHost {
   std::unique_ptr<compiler::CompilerHost> host_;
 };
 
+// Go testutil.TestProgramIsSingleThreaded: test programs check on one checker unless TS_TEST_PROGRAM_SINGLE_THREADED
+// says otherwise. (Go also uses its checker pool under the race detector.)
+core::Tristate testProgramSingleThreaded() {
+  static const bool singleThreaded = [] {
+    const char* v = std::getenv("TS_TEST_PROGRAM_SINGLE_THREADED");
+    if (v != nullptr && *v != '\0') {
+      std::string_view value(v);
+      if (value == "0" || value == "false" || value == "f" || value == "F" || value == "FALSE" || value == "False") {
+        return false;
+      }
+      if (value == "1" || value == "true" || value == "t" || value == "T" || value == "TRUE" || value == "True") {
+        return true;
+      }
+    }
+    return true;
+  }();
+  return singleThreaded ? core::Tristate::True : core::Tristate::False;
+}
+
 // queryNodes asks the checker, innermost and last first, for the type, contextual type, symbol and resolved signature
 // of every node of file that has them, as the typesfirst check order does. The answers are discarded; what they
 // leave in the checker's caches is what the order tests.
@@ -656,8 +676,8 @@ std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compila
       if (program.skipTypeChecking(file, false)) {
         continue;
       }
-      std::unique_ptr<compiler::Program> isolated =
-          compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*compilation.host});
+      std::unique_ptr<compiler::Program> isolated = compiler::Program::newProgram(compiler::ProgramOptions{
+          .config = config, .singleThreaded = testProgramSingleThreaded(), .host = &*compilation.host});
       ast::SourceFile* isolatedFile = isolated->getSourceFileByPath(isolated->pathKeyForFileName(file->fileName()));
       std::ranges::move(isolated->getSemanticDiagnostics(isolatedFile), std::back_inserter(result));
       std::ranges::move(isolated->getGlobalDiagnostics(), std::back_inserter(result));
@@ -678,7 +698,7 @@ std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compila
     std::span<ast::SourceFile* const> files = program.getSourceFiles();
     for (auto it = files.rbegin(); it != files.rend(); ++it) {
       if (!program.skipTypeChecking(*it, false)) {
-        queryNodes(program.getTypeChecker(), *it);
+        queryNodes(program.getTypeCheckerForFile(*it), *it);
       }
     }
     result = program.getSemanticDiagnostics(nullptr);
@@ -716,7 +736,7 @@ void emitInOrder(CompilationResult& compilation, compiler::Program& program,
   if (order == "typesfirst") {
     for (auto it = files.rbegin(); it != files.rend(); ++it) {
       if (!program.skipTypeChecking(*it, false)) {
-        queryNodes(program.getTypeChecker(), *it);
+        queryNodes(program.getTypeCheckerForFile(*it), *it);
       }
     }
     program.emit(nullptr);
@@ -740,8 +760,8 @@ void emitInOrder(CompilationResult& compilation, compiler::Program& program,
     }
   } else if (order == "isolated") {
     for (ast::SourceFile* file : files) {
-      std::unique_ptr<compiler::Program> isolated =
-          compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*compilation.host});
+      std::unique_ptr<compiler::Program> isolated = compiler::Program::newProgram(compiler::ProgramOptions{
+          .config = config, .singleThreaded = testProgramSingleThreaded(), .host = &*compilation.host});
       std::vector<ast::SourceFile*> target{
           isolated->getSourceFileByPath(isolated->pathKeyForFileName(file->fileName()))};
       isolated->emit(&target);
@@ -898,10 +918,11 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
     }
     return compiler::sortAndDeduplicateDiagnostics(std::move(collected));
   };
-  result->preProgram =
-      compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*result->host});
+  result->preProgram = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = config, .singleThreaded = testProgramSingleThreaded(), .host = &*result->host});
   std::vector<ast::DiagnosticPtr> preErrors = collectDiagnostics(*result->preProgram, true);
-  result->program = compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*result->host});
+  result->program = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = config, .singleThreaded = testProgramSingleThreaded(), .host = &*result->host});
   emitInOrder(*result, *result->program, config, result->harnessOptions.checkOrder);
   std::vector<ast::DiagnosticPtr> postErrors = collectDiagnostics(*result->program, false);
   std::vector<ast::DiagnosticPtr> reported = std::move(postErrors);

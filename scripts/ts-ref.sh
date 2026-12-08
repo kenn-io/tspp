@@ -4,6 +4,7 @@
 #   scripts/ts-ref.sh setup            clone ts-ref/ (sparse) at the pin
 #   scripts/ts-ref.sh verify           fail unless ts-ref/ is at the pin and unmodified
 #   scripts/ts-ref.sh go-build <name>  build tools/oracle/<name>/*.go against ts-ref into build/oracle/
+#   scripts/ts-ref.sh tsgo-build       build tsgo itself (ts-ref's cmd/tsc) at the pin into build/oracle/tsgo
 #   scripts/ts-ref.sh gen-deps         install the one npm package tsgo's AST schema module imports (tinyexec), at the
 #                                      version ts-ref's package-lock.json pins, into ts-ref/node_modules
 #
@@ -70,6 +71,17 @@ cmd_go_build() {
   mv "$bin.tmp" "$bin"
 }
 
+cmd_tsgo_build() {
+  local bin=$root/build/oracle/tsgo
+  # Skip the build when the binary is newer than the pin, so concurrent gate runs share it.
+  if [[ -x $bin && $bin -nt $pin_file ]]; then
+    return
+  fi
+  mkdir -p "$root/build/oracle"
+  (cd "$ref/tsc" && GOTOOLCHAIN=auto GOWORK=off go build -o "$bin.tmp" ./cmd/tsc)
+  mv "$bin.tmp" "$bin"
+}
+
 cmd_gen_deps() {
   local version
   version=$(node -e 'console.log(require(process.argv[1]).packages["node_modules/tinyexec"].version)' \
@@ -90,6 +102,7 @@ case ${1:-} in
   setup) cmd_setup ;;
   verify) cmd_verify ;;
   go-build) cmd_go_build "${2:-}" ;;
+  tsgo-build) cmd_tsgo_build ;;
   gen-deps) cmd_gen_deps ;;
   *)
     echo "usage: ts-ref.sh setup|verify|go-build <name>|gen-deps" >&2

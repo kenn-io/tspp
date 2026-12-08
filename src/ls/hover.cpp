@@ -100,7 +100,7 @@ std::optional<Hover> LanguageService::provideHover(ast::SourceFile* file, int32_
     // Avoid giving quickInfo for the sourceFile as a whole or inside the comment of a/**/.b
     return std::nullopt;
   }
-  Checker* c = &program_->getTypeChecker();
+  Checker* c = &program_->getTypeCheckerForFile(file);
   Node* rangeNode = getNodeForQuickInfo(node);
   ast::Symbol* symbol = getSymbolAtLocationForQuickInfo(c, rangeNode);
 

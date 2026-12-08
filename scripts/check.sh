@@ -131,6 +131,8 @@ run_stage() {
     trees-parse) tools/oracle/run-parse.sh --files "$trees" ;;
     trees-bind) tools/oracle/run-parse.sh --bind --files "$trees" ;;
     trees-jsdoc) tools/oracle/run-parse.sh --jsdoc --files "$trees" ;;
+    # Full checks of the bench projects against tsgo at the pin, on one checker and on 4 and 16.
+    trees-check) tools/oracle/run-check.sh ;;
   esac
 }
 # Each stage's cache key; an empty key always runs.
@@ -144,18 +146,20 @@ if [[ -n $trees ]]; then
   stage_key[trees-parse]=""
   stage_key[trees-bind]=""
   stage_key[trees-jsdoc]=""
+  stage_key[trees-check]=""
 fi
 
 # The stages share oracle binaries; building them first keeps concurrent stages from building the same one.
 for oracle in scan parse config program; do
   scripts/ts-ref.sh go-build "$oracle"
 done
+scripts/ts-ref.sh tsgo-build
 
 # Each stage runs its own work in parallel across the CPUs this script may use (nproc honors CPU affinity), so only
 # a few stages run at once: one per 16 CPUs. The longest stages start first.
 max_stages=$(($(nproc) / 16))
 max_stages=$((max_stages > 0 ? max_stages : 1))
-order=(program trees-bind trees-parse trees-jsdoc asan conformance astnav scan jsdoc parse bind config)
+order=(program trees-check trees-bind trees-parse trees-jsdoc asan conformance astnav scan jsdoc parse bind config)
 declare -A stage_pid=() stage_start=()
 failed=()
 finish_stage() {

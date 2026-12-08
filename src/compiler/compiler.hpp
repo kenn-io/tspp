@@ -204,6 +204,7 @@ struct ProgramOptions {
 };
 
 class Program;
+class CheckerPool;
 
 // fileInclude.go: where a referenced file's reason points in its source file.
 struct ReferenceFileLocation {
@@ -293,9 +294,15 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::vector<ast::DiagnosticPtr> getGlobalDiagnostics();
   // Binds every source file in the program once.
   void bindSourceFiles();
-  // The single M3 type checker for this program, created on first use.
+  // Go GetTypeChecker: the pool's first checker, without locking.
   checker::Checker& getTypeChecker();
-  // Unported checker functions hit so far, if a checker was created.
+  // Go GetTypeCheckerForFile: the checker the pool assigned the file to, without locking.
+  checker::Checker& getTypeCheckerForFile(ast::SourceFile* file);
+  // Go GetTypeCheckerForFileExclusive: the file's checker, locked until the returned lock is released.
+  std::pair<checker::Checker*, std::unique_lock<std::mutex>> getTypeCheckerForFileExclusive(ast::SourceFile* file);
+  // The program's checkers (checkerpool.go), created on first use.
+  CheckerPool& checkerPool();
+  // Unported checker functions hit so far, by any created checker.
   std::vector<std::string_view> checkerUnportedFunctions();
   // The option and file-inclusion diagnostics, sorted and deduplicated.
   std::vector<ast::DiagnosticPtr> getProgramDiagnostics();
@@ -366,14 +373,16 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::vector<ast::DiagnosticPtr> collectDiagnostics(
       ast::SourceFile* sourceFile,
       const std::function<std::vector<ast::DiagnosticPtr>(ast::SourceFile*)>& collect) const;
-  // Go collectCheckerDiagnostics, without checkers to group the files by.
+  // Go collectCheckerDiagnostics: one file on its checker, or every file grouped by checker, one task per checker.
   std::vector<ast::DiagnosticPtr> collectCheckerDiagnostics(
-      ast::SourceFile* sourceFile, const std::function<std::vector<ast::DiagnosticPtr>(ast::SourceFile*)>& collect);
+      ast::SourceFile* sourceFile,
+      const std::function<std::vector<ast::DiagnosticPtr>(checker::Checker&, ast::SourceFile*)>& collect);
   bool canIncludeBindAndCheckDiagnostics(const ast::SourceFile* sourceFile) const;
-  std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithChecker(ast::SourceFile* sourceFile);
-  std::vector<ast::DiagnosticPtr> getSuggestionDiagnosticsWithChecker(ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithChecker(checker::Checker& c, ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getSuggestionDiagnosticsWithChecker(checker::Checker& c, ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getDeclarationDiagnosticsForFile(ast::SourceFile* sourceFile);
-  std::vector<ast::DiagnosticPtr> getBindAndCheckDiagnosticsWithChecker(ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getBindAndCheckDiagnosticsWithChecker(checker::Checker& c,
+                                                                        ast::SourceFile* sourceFile);
   // The diagnostics no comment directive suppresses, and the directives by line, with the used ones turned into
   // @ts-ignore.
   std::pair<std::vector<ast::DiagnosticPtr>, std::map<int32_t, ast::CommentDirective>>
@@ -394,10 +403,9 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   ankerl::unordered_dense::map<std::string, bool> packagesMap_;
   std::once_flag packagesMapOnce_;
   std::once_flag bindOnce_;
-  std::once_flag checkerOnce_;
-  std::mutex checkerMu_;
+  std::once_flag checkerPoolOnce_;
   std::unique_ptr<checker::CheckerHost> checkerHost_;
-  std::unique_ptr<checker::Checker> checker_;
+  std::unique_ptr<CheckerPool> checkerPool_;
 };
 
 // emitter.go
