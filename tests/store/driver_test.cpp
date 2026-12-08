@@ -80,6 +80,24 @@ TEST(Driver, OrderedWriteBeforeFinalPrefixGoesToLastRound) {
   EXPECT_TRUE(task.needsLastRound());
 }
 
+TEST(Driver, OrderedWriteNeedsEarlierFilesFinalBeforeTheTaskStarted) {
+  // File 2's task misses the ordered key, then files 0 and 1 finish, file 1 having computed it. The task's snapshot
+  // predates file 1's commit, so its own answer is not the serial one even though every earlier file is now final.
+  Program program = files(3);
+  OrderedTable table(program, 12);
+  Task late(program);
+  late.beginFile(2);
+  EXPECT_EQ(late.read(table, 0, 1), 0u);
+  program.markFinal(0);
+  Task first(program);
+  first.beginFile(1);
+  first.write(table, 0, 1, 11);
+  ASSERT_EQ(first.commit(), CommitResult::Committed);
+  program.markFinal(1);
+  late.write(table, 0, 1, 22);
+  EXPECT_TRUE(late.needsLastRound());
+}
+
 TEST(Driver, LastRoundIsNeverDiscarded) {
   Program program = files(4);
   OrderedTable table(program, 16);
@@ -120,6 +138,31 @@ TEST(Driver, RecheckAfterRejectedCommitSucceeds) {
   Task reader(program);
   reader.beginFile(4);
   EXPECT_EQ(reader.read(table, 3, 12), 4u);
+}
+
+TEST(Driver, FilesStartInProgramOrderWithoutWeight) {
+  Program program = files(6);
+  std::vector<FileId> started;
+  runProgram(program, 1, [&](Task& task, FileId file) {
+    task.beginFile(file);
+    started.push_back(file);
+    return FileOutcome::Done;
+  });
+  EXPECT_EQ(started, (std::vector<FileId>{0, 1, 2, 3, 4, 5}));
+}
+
+TEST(Driver, OneThreadNeverNeedsTheLastRound) {
+  // In program order on one thread, every earlier file is final when a file computes an ordered result.
+  Program program = files(6);
+  OrderedTable table(program, 24);
+  DriverStats stats = runProgram(program, 1, [&](Task& task, FileId file) {
+    task.beginFile(file);
+    if (task.read(table, 0, 0) == 0) {
+      task.write(table, 0, 0, file + 1);
+    }
+    return FileOutcome::Done;
+  });
+  EXPECT_EQ(stats.lastRoundFiles, 0u);
 }
 
 }  // namespace

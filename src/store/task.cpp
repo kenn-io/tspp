@@ -5,6 +5,9 @@ namespace tspp::store {
 void Task::beginFile(FileId file) {
   TSPP_ASSERT(file < program_.fileCount(), "store: file out of range");
   visited_ = file;
+  // The final prefix is read before the snapshot: the files it counts committed before they became final, so the
+  // snapshot, and every later one, includes their entries.
+  prefixAtStart_ = program_.finalPrefix();
   visitedSnapshot_ = program_.lastStored();
   snapshots_.clear();
 }
@@ -83,12 +86,14 @@ uint32_t Task::read(const OrderedTable& table, FileId file, Key key) {
   return it == local_.end() ? 0 : it->second.value;
 }
 
-void Task::write(OrderedTable& table, FileId file, Key key, uint32_t value) {
+void Task::write(OrderedTable& table, FileId file, Key key, uint32_t value, std::span<const Diagnostic> diagnostics) {
   TSPP_ASSERT(visited_ != kNoFile, "store: an ordered result needs the file it is computed for");
-  write(static_cast<SharedTable&>(table), file, key, value);
+  write(static_cast<SharedTable&>(table), file, key, value, diagnostics);
   uint32_t rank = program_.rankOf(visited_);
   log_.back().rank = rank;
-  if (!lastRound_ && program_.finalPrefix() < rank) {
+  // Trusted only if every earlier file was final when this task started: a file that became final later may have
+  // committed this result after the task's snapshot, and the task would not have seen it.
+  if (!lastRound_ && prefixAtStart_ < rank) {
     needsLastRound_ = true;
   }
 }

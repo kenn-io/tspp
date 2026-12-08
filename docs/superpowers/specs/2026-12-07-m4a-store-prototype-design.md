@@ -173,8 +173,9 @@ and of the rank of the first file in program order that requests it, directly or
   such an entry if it was computed for a file later than A: an earlier file must compute it in its own context, as
   the serial run does. This mirrors Bun's rule that tasks ignore later files' entries where the first file to get
   there decides the result.
-- A task may publish an entry of this kind only when every file before its own is final. Otherwise it is discarded
-  and its file waits for the last round.
+- A task may publish an entry of this kind only when every file before its own was final when the task started.
+  Finality at write time is not enough: a file that became final after the task's snapshot may have committed the
+  same result, unseen by the task. Otherwise the task is discarded and its file waits for the last round.
 - The last round runs in program order and is trusted: it is never discarded, so it always ends.
 
 ### Discard and recheck

@@ -53,9 +53,10 @@ class Task {
   void write(RecordTable& table, RecordId id, uint32_t value, std::span<const Diagnostic> diagnostics = {});
 
   // Order-dependent results. A read ignores an entry computed for a file later than the visited one. A write marks
-  // the task as needing the last round unless every earlier file is final or this is the last-round task.
+  // the task as needing the last round unless every earlier file was final when the task started, or this is the
+  // last-round task.
   uint32_t read(const OrderedTable& table, FileId file, Key key);
-  void write(OrderedTable& table, FileId file, Key key, uint32_t value);
+  void write(OrderedTable& table, FileId file, Key key, uint32_t value, std::span<const Diagnostic> diagnostics = {});
   bool needsLastRound() const { return needsLastRound_; }
   // The last-round task checks files in program order while nothing else runs; it is never discarded.
   void setLastRound() { lastRound_ = true; }
@@ -97,6 +98,7 @@ class Task {
   static constexpr FileId kNoFile = ~FileId{0};
   FileId visited_ = kNoFile;
   CommitNumber visitedSnapshot_ = 0;
+  uint32_t prefixAtStart_ = 0;
   ankerl::unordered_dense::map<FileId, CommitNumber> snapshots_;
   ankerl::unordered_dense::map<uint64_t, Local> local_;
   bool needsLastRound_ = false;

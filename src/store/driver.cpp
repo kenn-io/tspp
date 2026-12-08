@@ -1,13 +1,15 @@
 #include "store/driver.hpp"
 
+#include <oneapi/tbb/concurrent_queue.h>
+#include <oneapi/tbb/parallel_for.h>
 #include <oneapi/tbb/task_arena.h>
-#include <oneapi/tbb/task_group.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <mutex>
 #include <numeric>
+#include <thread>
 #include <vector>
 
 namespace tspp::store {
@@ -37,10 +39,13 @@ DriverStats runProgram(Program& program, int threads, const FileChecker& checker
   std::vector<FileId> held;  // files waiting for the last round
   std::vector<std::atomic<int>> rejections(program.fileCount());
 
-  tbb::task_arena arena(threads);
-  tbb::task_group group;
-  // Checks `file` once; resubmits it or holds it for the last round when the attempt is discarded.
-  std::function<void(FileId)> attempt = [&](FileId file) {
+  // Workers take files in `order` through one atomic index, so files start in that order on any number of threads
+  // (a task group would run the most recently spawned first). Resubmitted files come first.
+  std::atomic<size_t> nextIndex{0};
+  std::atomic<size_t> outstanding{order.size()};  // files neither committed nor held for the last round
+  tbb::concurrent_queue<FileId> retry;
+  // Checks `file` once. Returns true when the file is settled: committed, or held for the last round.
+  auto attempt = [&](FileId file) {
     auto start = std::chrono::steady_clock::now();
     Task task(program);
     FileOutcome outcome = checker(task, file);
@@ -51,7 +56,7 @@ DriverStats runProgram(Program& program, int threads, const FileChecker& checker
       if (task.commit(validator) == CommitResult::Committed) {
         commits.fetch_add(1, std::memory_order_relaxed);
         program.markFinal(file);
-        return;
+        return true;
       }
       rejected.fetch_add(1, std::memory_order_relaxed);
       outcome = rejections[file].fetch_add(1) + 1 >= kMaxRejections ? FileOutcome::LastRound : FileOutcome::Recheck;
@@ -59,17 +64,31 @@ DriverStats runProgram(Program& program, int threads, const FileChecker& checker
     discardedNanos.fetch_add(static_cast<uint64_t>(secondsSince(start) * 1e9), std::memory_order_relaxed);
     if (outcome == FileOutcome::Recheck) {
       rechecks.fetch_add(1, std::memory_order_relaxed);
-      group.run([&attempt, file] { attempt(file); });
-      return;
+      retry.push(file);
+      return false;
     }
     std::lock_guard lock(heldMutex);
     held.push_back(file);
+    return true;
   };
+  tbb::task_arena arena(threads);
   arena.execute([&] {
-    for (FileId file : order) {
-      group.run([&attempt, file] { attempt(file); });
-    }
-    group.wait();
+    tbb::parallel_for(0, threads, [&](int) {
+      while (outstanding.load(std::memory_order_acquire) > 0) {
+        FileId file;
+        if (!retry.try_pop(file)) {
+          size_t i = nextIndex.load(std::memory_order_relaxed) < order.size() ? nextIndex.fetch_add(1) : order.size();
+          if (i >= order.size()) {
+            std::this_thread::yield();  // another worker's attempt may still resubmit its file
+            continue;
+          }
+          file = order[i];
+        }
+        if (attempt(file)) {
+          outstanding.fetch_sub(1, std::memory_order_release);
+        }
+      }
+    });
   });
 
   // The last round: one trusted task per file, in program order, while nothing else runs.
