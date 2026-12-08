@@ -2169,8 +2169,9 @@ bool isImplicitlyExportedJSDocDeclaration(Node* node) {
 }
 
 bool hasContextSensitiveParameters(Node* node) {
-  // Functions with type parameters are not context sensitive.
-  if (node->typeParameterList() == nullptr) {
+  // Functions with type parameters are not context sensitive. Go's TypeParameters() is nil for an empty `<>` list
+  // too: the parser's arena clones an empty slice as nil.
+  if (node->typeParameters().empty()) {
     // Functions with any parameters that lack type annotations are context sensitive.
     for (Node* p : node->parameters()) {
       if (p->type() == nullptr) {

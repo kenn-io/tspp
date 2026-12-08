@@ -4,6 +4,7 @@
 // declaration (getInlayHintLabelParts, getNodeDisplayPart and getLiteralText); that rendering reads the node alone
 // and is not ported.
 
+#include <algorithm>
 #include <string>
 
 #include "ast/ast.hpp"
@@ -102,7 +103,8 @@ bool InlayHintState::visit(Node* node) {
 
   // Go checks for cancellation at declarations here; requests are not cancelled.
 
-  if (!(span_.pos() < node->end() && node->pos() < span_.end())) {  // Go's span.Intersects(node.Loc)
+  // Go's span.Intersects(node.Loc), which treats touching ranges as intersecting.
+  if (std::max(span_.pos(), node->pos()) > std::min(span_.end(), node->end())) {
     return false;
   }
 
