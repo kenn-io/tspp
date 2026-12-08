@@ -307,7 +307,7 @@ std::string_view slice(std::string_view s, int32_t start, int32_t end) {
 
 void Scanner::reset() { *this = Scanner(); }
 
-void Scanner::rewind(ScannerState state) { state_ = std::move(state); }
+void Scanner::rewind(ScannerState&& state) { state_ = std::move(state); }
 
 void Scanner::resetPos(int32_t pos) {
   TSPP_ASSERT(pos >= 0, "Cannot reset token state to negative position");

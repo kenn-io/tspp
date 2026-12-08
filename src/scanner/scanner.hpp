@@ -94,7 +94,7 @@ class Scanner {
   }
 
   ScannerState mark() const { return state_; }
-  void rewind(ScannerState state);
+  void rewind(ScannerState&& state);
   void resetPos(int32_t pos);
   void resetTokenState(int32_t pos);
   void setSkipJSDocLeadingAsterisks(bool skip);

@@ -11,7 +11,7 @@ void scanError(const diagnostics::Message& message, int32_t pos, int32_t length,
 ast::DiagnosticPtr parseErrorAtRange(core::TextRange loc, const diagnostics::Message& message,
                                      std::vector<std::string> args);
 ParserState mark();
-void rewind(ParserState state);
+void rewind(ParserState&& state);
 Kind nextToken();
 Kind nextTokenWithoutCheck();
 Kind nextTokenJSDoc();
