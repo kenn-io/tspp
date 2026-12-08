@@ -2196,7 +2196,9 @@ std::pair<std::vector<Type*>, TypeFlags> Checker::addTypesToUnion(std::span<Type
     }
   }
   if (types.size() >= 2) {
-    std::stable_sort(types.begin(), types.end(), [this](Type* a, Type* b) { return compareTypes(a, b) < 0; });
+    // compareTypes ends with the type ids, so only a type compares equal to itself and an unstable sort gives the
+    // same order without std::stable_sort's temporary buffer.
+    std::sort(types.begin(), types.end(), [this](Type* a, Type* b) { return compareTypes(a, b) < 0; });
     size_t unique = 1;
     for (size_t i = 1; i < types.size(); ++i) {
       if (types[i] != types[unique - 1]) {
@@ -3584,7 +3586,7 @@ Type* Checker::getTypeOfPropertyOrIndexSignatureOfType(Type* t, std::string_view
   return nullptr;
 }
 
-Type* Checker::mapTypeWithAlias(Type* t, const std::function<Type*(Type*)>& f, TypeAlias* alias) {
+Type* Checker::mapTypeWithAlias(Type* t, core::FunctionRef<Type*(Type*)> f, TypeAlias* alias) {
   if (core::hasFlag(t->flags, TypeFlags::Union) && alias != nullptr) {
     std::vector<Type*> types;
     types.reserve(t->types().size());
@@ -3596,11 +3598,11 @@ Type* Checker::mapTypeWithAlias(Type* t, const std::function<Type*(Type*)>& f, T
   return mapType(t, f);
 }
 
-Type* Checker::mapType(Type* t, const std::function<Type*(Type*)>& mapper) {
+Type* Checker::mapType(Type* t, core::FunctionRef<Type*(Type*)> mapper) {
   return mapTypeEx(t, mapper, false /*noReductions*/);
 }
 
-Type* Checker::mapTypeEx(Type* t, const std::function<Type*(Type*)>& mapper, bool noReductions) {
+Type* Checker::mapTypeEx(Type* t, core::FunctionRef<Type*(Type*)> mapper, bool noReductions) {
   if (core::hasFlag(t->flags, TypeFlags::Never)) {
     return t;
   }
@@ -3662,7 +3664,7 @@ int64_t Checker::getCrossProductUnionSize(std::span<Type* const> types) {
   return size;
 }
 
-Type* Checker::filterType(Type* t, const std::function<bool(Type*)>& predicate) {
+Type* Checker::filterType(Type* t, core::FunctionRef<bool(Type*)> predicate) {
   if (core::hasFlag(t->flags, TypeFlags::Union)) {
     auto members = t->types();
     std::vector<Type*> filtered;
@@ -4946,7 +4948,7 @@ Type* Checker::getRegularTypeOfObjectLiteral(Type* t) {
   return regular;
 }
 
-ast::SymbolTable* Checker::transformTypeOfMembers(Type* t, const std::function<Type*(Type*)>& f) {
+ast::SymbolTable* Checker::transformTypeOfMembers(Type* t, core::FunctionRef<Type*(Type*)> f) {
   ast::SymbolTable* members = ast::newSymbolTable(arena_);
   for (ast::Symbol* property : getPropertiesOfObjectType(t)) {
     Type* original = getTypeOfSymbol(property);

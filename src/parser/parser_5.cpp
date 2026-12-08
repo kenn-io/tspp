@@ -286,13 +286,13 @@ Node* Parser::parseUnionOrIntersectionType(Kind operator_, ParseElement parseCon
     typeNode = parseConstituentType();
   }
   if (token == operator_ || hasLeadingOperator) {
-    std::vector<Node*> types;
-    types.reserve(8);
+    NodeListBuilder types(listStack);
     types.push_back(typeNode);
     while (parseOptional(operator_)) {
       types.push_back(parseFunctionOrConstructorTypeToError(isUnionType, parseConstituentType));
     }
-    typeNode = createUnionOrIntersectionTypeNode(operator_, newNodeList(core::newTextRange(pos, nodePos()), types));
+    typeNode =
+        createUnionOrIntersectionTypeNode(operator_, newNodeList(core::newTextRange(pos, nodePos()), types.nodes()));
     finishNode(typeNode, pos);
   }
   return typeNode;

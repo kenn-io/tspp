@@ -108,11 +108,11 @@ class Relater {
                               std::span<const std::string_view> excludedProperties, bool optionalsOnly,
                               IntersectionState intersectionState);
   Ternary propertyRelatedTo(Type* source, Type* target, ast::Symbol* sourceProp, ast::Symbol* targetProp,
-                            const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty, bool reportErrors,
+                            core::FunctionRef<Type*(ast::Symbol*)> getTypeOfSourceProperty, bool reportErrors,
                             IntersectionState intersectionState, bool skipOptional);
   Ternary isPropertySymbolTypeRelated(ast::Symbol* sourceProp, ast::Symbol* targetProp,
-                                      const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty,
-                                      bool reportErrors, IntersectionState intersectionState);
+                                      core::FunctionRef<Type*(ast::Symbol*)> getTypeOfSourceProperty, bool reportErrors,
+                                      IntersectionState intersectionState);
   bool tryElaborateArrayLikeErrors(Type* source, Type* target, bool reportErrors);
   void reportUnmatchedProperty(Type* source, Type* target, ast::Symbol* unmatchedProperty,
                                bool requireOptionalProperties);
@@ -4767,7 +4767,7 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
 }
 
 Ternary Relater::propertyRelatedTo(Type* source, Type* target, ast::Symbol* sourceProp, ast::Symbol* targetProp,
-                                   const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty, bool reportErrors,
+                                   core::FunctionRef<Type*(ast::Symbol*)> getTypeOfSourceProperty, bool reportErrors,
                                    IntersectionState intersectionState, bool skipOptional) {
   ast::ModifierFlags sourcePropFlags = getDeclarationModifierFlagsFromSymbol(sourceProp);
   ast::ModifierFlags targetPropFlags = getDeclarationModifierFlagsFromSymbol(targetProp);
@@ -4832,7 +4832,7 @@ Ternary Relater::propertyRelatedTo(Type* source, Type* target, ast::Symbol* sour
 }
 
 Ternary Relater::isPropertySymbolTypeRelated(ast::Symbol* sourceProp, ast::Symbol* targetProp,
-                                             const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty,
+                                             core::FunctionRef<Type*(ast::Symbol*)> getTypeOfSourceProperty,
                                              bool reportErrors, IntersectionState intersectionState) {
   bool targetIsOptional = c_->strictNullChecks_ && core::hasFlag(targetProp->checkFlags(), ast::CheckFlags::Partial);
   Type* effectiveTarget =

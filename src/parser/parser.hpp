@@ -119,6 +119,27 @@ struct ParserState {
   bool jsdocHasCommonJSConstruct;
 };
 
+// The elements of a list being parsed. Go builds each list in a slice that usually stays on the goroutine's stack.
+// The port keeps every list under construction on one parser-owned stack instead: a nested list's elements sit above
+// its parent's and are popped before the parent's next element is pushed, so a list costs no heap allocation.
+class NodeListBuilder {
+ public:
+  explicit NodeListBuilder(std::vector<Node*>& stack) : stack_(stack), base_(stack.size()) {}
+  NodeListBuilder(const NodeListBuilder&) = delete;
+  NodeListBuilder& operator=(const NodeListBuilder&) = delete;
+  ~NodeListBuilder() { stack_.resize(base_); }
+
+  void push_back(Node* node) { stack_.push_back(node); }
+  size_t size() const { return stack_.size() - base_; }
+  bool empty() const { return stack_.size() == base_; }
+  // Valid until the next push onto the stack.
+  std::span<Node* const> nodes() const { return {stack_.data() + base_, size()}; }
+
+ private:
+  std::vector<Node*>& stack_;
+  size_t base_;
+};
+
 using ast::stringifyArg;
 
 class Parser {
@@ -195,6 +216,7 @@ class Parser {
   std::vector<std::string> jsdocTagCommentsSpace;
   std::vector<Node*> jsdocTagCommentsPartsSpace;
   std::vector<Node*> reparseList;
+  std::vector<Node*> listStack;  // see NodeListBuilder
 
   Node* currentParent = nullptr;
   std::vector<Node*> reparsedClones;

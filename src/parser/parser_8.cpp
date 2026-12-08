@@ -249,7 +249,7 @@ std::string_view Parser::getTemplateLiteralRawText(int32_t endLength) {
 
 NodeList* Parser::parseTemplateTypeSpans() {
   int32_t pos = nodePos();
-  std::vector<Node*> list;
+  NodeListBuilder list(listStack);
   for (;;) {
     Node* span = parseTemplateTypeSpan();
     list.push_back(span);
@@ -257,7 +257,7 @@ NodeList* Parser::parseTemplateTypeSpans() {
       break;
     }
   }
-  return newNodeList(core::newTextRange(pos, nodePos()), list);
+  return newNodeList(core::newTextRange(pos, nodePos()), list.nodes());
 }
 
 Node* Parser::parseTemplateTypeSpan() {

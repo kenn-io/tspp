@@ -115,7 +115,7 @@ NodeList* Parser::parseJsxChildren(Node* openingTag) {
   int32_t pos = nodePos();
   ParsingContexts saveParsingContexts = parsingContexts;
   parsingContexts |= 1 << PCJsxChildren;
-  std::vector<Node*> list;
+  NodeListBuilder list(listStack);
   for (;;) {
     Kind currentToken = scanner->reScanJsxToken(true /*allowMultilineJsxText*/);
     Node* child = parseJsxChild(openingTag, currentToken);
@@ -132,7 +132,7 @@ NodeList* Parser::parseJsxChildren(Node* openingTag) {
     }
   }
   parsingContexts = saveParsingContexts;
-  return newNodeList(core::newTextRange(pos, nodePos()), list);
+  return newNodeList(core::newTextRange(pos, nodePos()), list.nodes());
 }
 
 // Go names the second parameter token, which would shadow Parser::token here.
@@ -901,7 +901,7 @@ Node* Parser::parseTemplateExpression(bool isTaggedTemplate) {
 
 NodeList* Parser::parseTemplateSpans(bool isTaggedTemplate) {
   int32_t pos = nodePos();
-  std::vector<Node*> list;
+  NodeListBuilder list(listStack);
   for (;;) {
     Node* span = parseTemplateSpan(isTaggedTemplate);
     list.push_back(span);
@@ -909,7 +909,7 @@ NodeList* Parser::parseTemplateSpans(bool isTaggedTemplate) {
       break;
     }
   }
-  return newNodeList(core::newTextRange(pos, nodePos()), list);
+  return newNodeList(core::newTextRange(pos, nodePos()), list.nodes());
 }
 
 Node* Parser::parseTemplateSpan(bool isTaggedTemplate) {

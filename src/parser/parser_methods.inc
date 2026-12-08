@@ -25,7 +25,7 @@ Node* checkCommonJSModuleIndicator(Node* node);
 std::unordered_map<Node*, std::span<Node* const>> createJSDocCache();
 Node* parseToplevelStatement(int32_t i);
 Node* reparseTopLevelAwait(ast::SourceFile* sourceFile);
-std::vector<Node*> parseListIndex(ParsingContext kind, ParseElementIndex parseElement);
+void parseListIndex(NodeListBuilder& list, ParsingContext kind, ParseElementIndex parseElement);
 NodeList* parseList(ParsingContext kind, ParseElement parseElement);
 NodeList* parseDelimitedList(ParsingContext kind, ParseElement parseElement);
 NodeList* parseBracketedList(ParsingContext kind, ParseElement parseElement, Kind opening, Kind closing);

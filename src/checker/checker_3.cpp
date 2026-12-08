@@ -1839,8 +1839,7 @@ ast::Symbol* Checker::resolveExternalModule(ast::Node* location, std::string_vie
                                   ? program_.getModeForUsageLocation(importingSourceFile, contextSpecifier)
                                   : program_.getDefaultResolutionModeForFile(importingSourceFile);
 
-  module::ResolvedModulePtr resolvedModule =
-      program_.getResolvedModule(importingSourceFile, std::string(moduleReference), mode);
+  module::ResolvedModulePtr resolvedModule = program_.getResolvedModule(importingSourceFile, moduleReference, mode);
 
   const diagnostics::Message* resolutionDiagnostic = nullptr;
   if (errorNode != nullptr && resolvedModule != nullptr && resolvedModule->isResolved()) {
@@ -2245,7 +2244,7 @@ ast::DiagnosticPtr Checker::createModeMismatchDetails(ast::SourceFile* sourceFil
   std::string_view ext = sourceFile->fileName().extension();
   std::string_view targetExt =
       ext == tspath::extensionTs ? tspath::extensionMts : (ext == tspath::extensionJs ? tspath::extensionMjs : "");
-  ast::SourceFileMetaData meta = program_.getSourceFileMetaData(sourceFile->parseOptions.pathKey);
+  const ast::SourceFileMetaData& meta = program_.getSourceFileMetaData(sourceFile->parseOptions.pathKey);
   if (!meta.packageJsonDirectory.empty() && meta.packageJsonType.empty()) {
     std::string pkgJson = meta.packageJsonDirectory.resolveFile("package.json").asString();
     if (!targetExt.empty()) {

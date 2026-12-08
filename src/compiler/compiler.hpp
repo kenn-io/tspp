@@ -319,13 +319,13 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
     return caseSensitivity_.pathKey(fileName.asPath());
   }
   ast::SourceFile* getSourceFileByPath(const tspath::PathKey& path) const;
-  ast::SourceFileMetaData getSourceFileMetaData(const tspath::PathKey& path) const;
+  const ast::SourceFileMetaData& getSourceFileMetaData(const tspath::PathKey& path) const;
   core::ModuleKind getImpliedNodeFormatForEmit(const tspath::RootedFilePath& fileName,
                                                const tspath::PathKey& path) const;
   core::ModuleKind getModeForUsageLocation(ast::SourceFile* sourceFile, ast::Node* location) const override;
   core::ModuleKind getDefaultResolutionModeForFile(ast::SourceFile* sourceFile) const override;
   core::ModuleKind getEmitSyntaxForUsageLocation(ast::SourceFile* sourceFile, ast::Node* location) const;
-  module::ResolvedModulePtr getResolvedModule(const tspath::PathKey& file, const std::string& moduleReference,
+  module::ResolvedModulePtr getResolvedModule(const tspath::PathKey& file, std::string_view moduleReference,
                                               core::ModuleKind mode) const;
   module::ResolvedModulePtr getResolvedModuleFromModuleSpecifier(ast::SourceFile* file,
                                                                  ast::Node* moduleSpecifier) const override;
