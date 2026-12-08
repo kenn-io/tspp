@@ -56,6 +56,14 @@ TEST(JSCasing, MatchesStringPrototypeCasing) {
 }
 
 // Invalid UTF-8 is not a code point and has no mapping; it is written as Go's WriteRune writes U+FFFD.
+// A sigma after a cased letter is final only if no cased letter follows, skipping case-ignorable ones.
+TEST(JSCasing, SigmaInsideAWordIsNotFinal) {
+  EXPECT_EQ(toLowerJS("AΣA"), "aσa");
+  EXPECT_EQ(toLowerJS("AΣⅠ"), "aσⅰ");
+  EXPECT_EQ(toLowerJS("AΣ\u0345A"), "aσ\u0345a");
+  EXPECT_EQ(toLowerJS("AΣ\u0345"), "aς\u0345");
+}
+
 TEST(JSCasing, InvalidBytesBecomeReplacementCharacter) {
   EXPECT_EQ(toUpperJS("a\xFF"), "A�");
   EXPECT_EQ(toLowerJS("AΣ\xFF"), "aς�");
