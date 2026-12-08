@@ -1,6 +1,7 @@
 // Port of tsc/internal/compiler/program.go (the functions ported so far).
 
 #include <algorithm>
+#include <ranges>
 
 #include "binder/binder.hpp"
 #include "checker/emitresolver.hpp"
@@ -323,7 +324,10 @@ EmitResult Program::emit(const std::vector<ast::SourceFile*>* targetSourceFiles)
     });
   }
   EmitResult result;
-  for (ast::SourceFile* sourceFile : sourceFiles) {
+  // Go transforms the files of one checker in reverse program order: the order in which a single-threaded work
+  // group, which runs the most recently queued task first, transforms them. Transforming resolves types, so the order
+  // decides where order-dependent errors land.
+  for (ast::SourceFile* sourceFile : std::views::reverse(sourceFiles)) {
     std::lock_guard<std::mutex> lock(checkerMu_);
     checker::EmitResolver resolver(getTypeChecker());
     result.emitSkipped = emitTransform(*this, resolver, sourceFile) || result.emitSkipped;

@@ -866,6 +866,14 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   if (result->harnessOptions.checkOrder == "editorfirst") {
     result->unported.emplace_back("checkOrder:" + result->harnessOptions.checkOrder);
   }
+  // Both programs reach the same unported code; list each function once, in the order first reached.
+  std::vector<std::string> unported;
+  for (std::string& fn : result->unported) {
+    if (std::ranges::find(unported, fn) == unported.end()) {
+      unported.push_back(std::move(fn));
+    }
+  }
+  result->unported = std::move(unported);
   result->diagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(reported));
   result->options = config->compilerOptions();
   return result;

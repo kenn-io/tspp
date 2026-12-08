@@ -3004,27 +3004,6 @@ bool repeatsInBaseConstraintWalk(RecursionId identity, TypeId id, const std::vec
 
 }  // namespace
 
-namespace {
-
-// Whether a declaration that owns type parameters has a body or class members with code.
-bool declarationHasCode(ast::Node* owner) {
-  if (owner == nullptr) {
-    return false;
-  }
-  if (ast::isClassLike(owner)) {
-    return std::ranges::any_of(owner->members(), [](ast::Node* m) {
-      return (m->body() != nullptr && !m->body()->statements().empty()) || m->initializer() != nullptr;
-    });
-  }
-  if (ast::isFunctionLike(owner)) {
-    ast::Node* body = owner->body();
-    return body != nullptr && (!ast::isBlock(body) || !body->statements().empty());
-  }
-  return false;
-}
-
-}  // namespace
-
 Type* Checker::getResolvedBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& stack) {
   ConstrainedType* constrained = t->asConstrainedType();
   if (constrained == nullptr) {
@@ -3054,12 +3033,6 @@ Type* Checker::getResolvedBaseConstraint(Type* t, std::vector<BaseConstraintFram
     if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
       ast::Node* errorNode = getConstraintDeclaration(t);
       if (errorNode != nullptr) {
-        // tsgo reports where the cycle originates at the first use that resolves the constraint, for example
-        // `x` in `x.foo()` inside a method body, even when the declaration is checked first. That ordering is not
-        // reproduced, so a circular constraint on a declaration whose body or members contain code is unported.
-        if (declarationHasCode(errorNode->parent->parent)) {
-          recordNotPorted("getResolvedBaseConstraint:circularityOrigin");
-        }
         ast::DiagnosticPtr diagnostic =
             error(errorNode, diagnostics::Type_parameter_0_has_a_circular_constraint, {typeToString(t)});
         if (currentNode_ != nullptr && !ast::isNodeDescendantOf(errorNode, currentNode_) &&

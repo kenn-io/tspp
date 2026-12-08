@@ -219,8 +219,11 @@ TEST(Checker, ReportsAmbientStatementGrammarErrorAndRecordsUnportedStatements) {
             (std::vector<std::string>{"/.src/amb.d.ts:1036:Statements are not allowed in ambient contexts."}));
 
   // A file containing an unported construct records it so the conformance runner never treats it as passing.
-  auto unported = compileFiles({{"/.src/v.ts", "function f<T extends T>(x: T) { return x; }\n"}}, {}, nullptr, nullptr,
-                               tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  auto unported = compileFiles({{"/.src/v.ts",
+                                 "declare function key(): \"a\";\n"
+                                 "const fn = (param: string) => undefined;\n"
+                                 "fn(({ [key()]: c }) => undefined);\n"}},
+                               {}, nullptr, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
   ASSERT_EQ(unported->error, "");
   EXPECT_FALSE(unported->unported.empty());
 }
@@ -2298,6 +2301,30 @@ TEST(Checker, DiscardsDiagnosticsReportedWhilePrintingNestedTypes) {
                 "/.src/bubble.js:7053:Element implicitly has an 'any' type because expression of type 'any' can't be "
                 "used to index type '{ skip: boolean; }'.",
             }));
+}
+
+TEST(Checker, ReportsTheDiagnosticsOfTheProgramEmittedBeforeItIsChecked) {
+  // Go's harness emits a second program before checking it and reports that program's diagnostics. Import elision
+  // marks `x` in `x.foo()` before the class is checked, so the circularity originates there.
+  auto result = compileFiles({{"/.src/a.ts",
+                               "class A<T extends T> {\n"
+                               "  foo() {\n"
+                               "    var x!: T;\n"
+                               "    var a = x.foo();\n"
+                               "  }\n"
+                               "}\n"}},
+                             {}, nullptr, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  ASSERT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{"/.src/a.ts:2313:Type parameter 'T' has a circular constraint.",
+                                      "/.src/a.ts:2339:Property 'foo' does not exist on type 'T'."}));
+  ASSERT_EQ(result->diagnostics[0]->relatedInformation().size(), 1U);
+  const ast::Diagnostic& origin = *result->diagnostics[0]->relatedInformation()[0];
+  EXPECT_EQ(origin.code(), 2751);
+  EXPECT_EQ(origin.pos(), static_cast<int32_t>(std::string_view("class A<T extends T> {\n  foo() {\n    var x!: T;\n"
+                                                                "    var a = ")
+                                                   .size()));
 }
 
 TEST(Checker, ChecksOverridesMetaPropertiesInstantiationExpressionsAndVariance) {
