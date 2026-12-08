@@ -2107,6 +2107,7 @@ Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {
   if (signature == resolvingSignature_) {
     return silentNeverType_;
   }
+  checkDeprecatedSignature(signature, node);
   if (node->expression()->kind == ast::Kind::SuperKeyword) {
     return voidType_;
   }
@@ -2140,6 +2141,28 @@ Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {
     }
   }
   return returnType;
+}
+
+void Checker::checkDeprecatedSignature(Signature* sig, ast::Node* node) {
+  if (core::hasFlag(sig->flags, SignatureFlags::IsSignatureCandidateForOverloadFailure)) {
+    return;
+  }
+  if (sig->declaration != nullptr && isDeprecatedDeclaration(sig->declaration)) {
+    ast::Node* suggestionNode = getDeprecatedSuggestionNode(node);
+    std::string name = tryGetPropertyAccessOrIdentifierToString(ast::getInvokedExpression(node));
+    addDeprecatedSuggestionWithSignature(suggestionNode, sig->declaration, name, signatureToString(sig));
+  }
+}
+
+ast::DiagnosticPtr Checker::addDeprecatedSuggestionWithSignature(ast::Node* location, ast::Node* declaration,
+                                                                 std::string_view deprecatedEntity,
+                                                                 const std::string& signatureString) {
+  const diagnostics::Message& message =
+      !deprecatedEntity.empty() ? diagnostics::The_signature_0_of_1_is_deprecated : diagnostics::X_0_is_deprecated;
+  ast::DiagnosticPtr diagnostic =
+      newDiagnosticForNode(location, message, {signatureString, std::string(deprecatedEntity)});
+  std::array<ast::Node*, 1> declarations{declaration};
+  return addDeprecatedSuggestionWorker(declarations, std::move(diagnostic));
 }
 
 bool Checker::isSymbolOrSymbolForCall(ast::Node* node) {
@@ -4135,6 +4158,7 @@ Type* Checker::checkTaggedTemplateExpression(ast::Node* node) {
     checkGrammarTypeArguments(node, node->typeArgumentList());
   }
   Signature* signature = getResolvedSignature(node, nullptr, CheckMode::Normal);
+  checkDeprecatedSignature(signature, node);
   return getReturnTypeOfSignature(signature);
 }
 
@@ -4747,8 +4771,16 @@ Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast
       error(right, diagnostics::Property_0_comes_from_an_index_signature_so_it_must_be_accessed_with_0,
             {std::string(right->text())});
     }
+    if (indexInfo->declaration != nullptr && isDeprecatedDeclaration(indexInfo->declaration)) {
+      std::array<ast::Node*, 1> declarations{indexInfo->declaration};
+      addDeprecatedSuggestion(right, declarations, right->text());
+    }
   } else {
-    resolveAliasWithDeprecationCheck(prop, right);
+    ast::Symbol* targetPropSymbol = resolveAliasWithDeprecationCheck(prop, right);
+    if (isDeprecatedSymbol(targetPropSymbol) && isUncalledFunctionReference(node, targetPropSymbol) &&
+        !targetPropSymbol->declarations().empty()) {
+      addDeprecatedSuggestion(right, targetPropSymbol->declarations(), right->text());
+    }
     checkPropertyNotUsedBeforeDeclaration(prop, node, right);
     markPropertyAsReferenced(prop, node, isSelfTypeAccess(left, parentSymbol));
     symbolNodeLinks_.get(node)->resolvedSymbol = prop;
@@ -4788,6 +4820,21 @@ bool Checker::isInPropertyInitializerOrClassStaticBlock(ast::Node* node, bool ig
                return ast::FindAncestorResult::False;
            }
          }) != nullptr;
+}
+
+bool Checker::isUncalledFunctionReference(ast::Node* node, ast::Symbol* symbol) {
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Function | ast::SymbolFlags::Method)) {
+    ast::Node* parent = ast::findAncestor(node->parent, [](ast::Node* n) { return !ast::isAccessExpression(n); });
+    if (parent == nullptr) {
+      parent = node->parent;
+    }
+    if (ast::isCallLikeExpression(parent)) {
+      return ast::isCallOrNewExpression(parent) && ast::isIdentifier(node) && hasMatchingArgument(parent, node);
+    }
+    return std::ranges::all_of(symbol->declarations(),
+                               [&](ast::Node* d) { return !ast::isFunctionLike(d) || isDeprecatedDeclaration(d); });
+  }
+  return true;
 }
 
 void Checker::checkPropertyNotUsedBeforeDeclaration(ast::Symbol* prop, ast::Node* node, ast::Node* right) {
@@ -5971,6 +6018,30 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
     });
   }
   return createObjectLiteralType();
+}
+
+void Checker::checkContextualDeprecations(ast::Node* node) {
+  Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::None);
+  for (ast::Node* property : node->properties()) {
+    if (property->name() != nullptr && !ast::isComputedPropertyName(property->name())) {
+      checkDeprecatedProperty(property->name(), contextualType);
+    }
+  }
+}
+
+void Checker::checkDeprecatedProperty(ast::Node* name, Type* contextualType) {
+  if (contextualType == nullptr) {
+    return;
+  }
+  // A JSX attribute's name may be namespaced (`a:b`), whose text Go builds by concatenation.
+  std::string text = name->textString();
+  ast::Symbol* prop = getPropertyOfType(contextualType, text);
+  if (prop == nullptr || prop->declarations().empty()) {
+    return;
+  }
+  if (isDeprecatedSymbol(prop)) {
+    addDeprecatedSuggestion(name, prop->declarations(), text);
+  }
 }
 
 void Checker::checkSpreadPropOverrides(Type* t, ast::SymbolTable* props, ast::Node* spread) {
@@ -7361,7 +7432,11 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
     markLinkedReferences(node, ReferenceHint::Identifier, nullptr /*propSymbol*/, nullptr /*parentType*/);
   }
   ast::Symbol* localOrExportSymbol = getExportSymbolOfValueSymbolIfExported(symbol);
-  resolveAliasWithDeprecationCheck(localOrExportSymbol, node);
+  ast::Symbol* targetSymbol = resolveAliasWithDeprecationCheck(localOrExportSymbol, node);
+  if (!targetSymbol->declarations().empty() && isDeprecatedSymbol(targetSymbol) &&
+      isUncalledFunctionReference(node, targetSymbol)) {
+    addDeprecatedSuggestion(node, targetSymbol->declarations(), node->text());
+  }
   ast::Node* declaration = localOrExportSymbol->valueDeclaration();
   ast::Node* immediateDeclaration = declaration;
   // If the identifier is declared in a binding pattern for which we're currently computing the implied type and the

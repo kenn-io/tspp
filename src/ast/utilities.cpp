@@ -2404,6 +2404,32 @@ bool isNodeDescendantOf(const Node* node, const Node* ancestor) {
   return false;
 }
 
+Node* getJSDocDeprecatedTag(Node* node) {
+  for (Node* jsdoc : node->jsDoc(nullptr)) {
+    if (NodeList* tags = jsdoc->asJSDoc()->tags; tags != nullptr) {
+      for (Node* tag : tags->nodes) {
+        if (isJSDocDeprecatedTag(tag)) {
+          return tag;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+bool isDeprecatedDeclarationWithCachedFlags(Node* declaration, NodeFlags combinedFlags) {
+  if (!core::hasFlag(combinedFlags, NodeFlags::PossiblyContainsDeprecatedTag)) {
+    return false;
+  }
+  // The JSDoc is attached to the node that has the flag, such as a VariableStatement rather than its declaration.
+  for (Node* n = declaration; n != nullptr; n = n->parent) {
+    if (core::hasFlag(n->flags, NodeFlags::PossiblyContainsDeprecatedTag)) {
+      return getJSDocDeprecatedTag(n) != nullptr;
+    }
+  }
+  return false;
+}
+
 bool isVarConst(Node* node) { return (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) == NodeFlags::Const; }
 
 bool isVarConstLike(Node* node) {
@@ -3053,6 +3079,22 @@ bool isJsxCallLike(const Node* node) {
       return true;
     default:
       return false;
+  }
+}
+
+Node* getInvokedExpression(Node* node) {
+  switch (node->kind) {
+    case Kind::TaggedTemplateExpression:
+      return node->asTaggedTemplateExpression()->tag;
+    case Kind::JsxOpeningElement:
+    case Kind::JsxSelfClosingElement:
+      return node->tagName();
+    case Kind::BinaryExpression:
+      return node->asBinaryExpression()->right;
+    case Kind::JsxOpeningFragment:
+      return node;
+    default:
+      return node->expression();
   }
 }
 

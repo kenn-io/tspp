@@ -317,6 +317,10 @@ inline FindAncestorResult toFindAncestorResult(bool b) {
 
 Node* findAncestorOrQuit(Node* node, core::FunctionRef<FindAncestorResult(Node*)> callback);
 bool isNodeDescendantOf(const Node* node, const Node* ancestor);
+// Go GetJSDocDeprecatedTag: the first @deprecated tag of node's JSDoc, or nullptr.
+Node* getJSDocDeprecatedTag(Node* node);
+// Go IsDeprecatedDeclarationWithCachedFlags, given declaration's combined node flags.
+bool isDeprecatedDeclarationWithCachedFlags(Node* declaration, NodeFlags combinedFlags);
 bool isVarConst(Node* node);
 bool isVarConstLike(Node* node);
 bool isVarLet(Node* node);
@@ -361,6 +365,7 @@ Node* getClassLikeDeclarationOfSymbol(const Symbol* symbol);
 bool isTypeReferenceType(const Node* node);
 Node* getThisParameter(Node* signature);
 bool isJsxCallLike(const Node* node);
+Node* getInvokedExpression(Node* node);
 bool isCallOrNewExpression(const Node* node);
 bool hasModifier(Node* node, ModifierFlags flags);
 bool hasAbstractModifier(Node* node);

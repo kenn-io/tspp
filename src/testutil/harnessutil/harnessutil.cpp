@@ -793,7 +793,6 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   // Go checks one program, then emits a fresh one before checking it, and reports the second program's diagnostics
   // when the two agree in number. Emit queries the checker (aliases, enum values, declaration types) before it
   // checks, so an error that depends on the order types resolve in can land elsewhere.
-  bool suggestionsUnported = false;
   auto collectDiagnostics = [&](compiler::Program& program, bool suggestionsBeforeDeclarations) {
     std::vector<ast::DiagnosticPtr> collected = program.getConfigFileParsingDiagnostics();
     std::ranges::move(program.getProgramDiagnostics(), std::back_inserter(collected));
@@ -805,12 +804,6 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
         return;
       }
       std::ranges::move(program.getSuggestionDiagnostics(nullptr), std::back_inserter(collected));
-      // tsgo suggests against uses of @deprecated declarations; tspp does not report those suggestions yet.
-      suggestionsUnported =
-          suggestionsUnported || std::ranges::any_of(program.getSourceFiles(), [&](ast::SourceFile* f) {
-            return !program.isSourceFileDefaultLibrary(f->parseOptions.pathKey) &&
-                   f->text.find("@deprecated") != std::string_view::npos;
-          });
     };
     if (suggestionsBeforeDeclarations) {
       suggestions();
@@ -832,9 +825,6 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   result->program = compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*result->host});
   emitInOrder(*result, *result->program, config, result->harnessOptions.checkOrder);
   std::vector<ast::DiagnosticPtr> postErrors = collectDiagnostics(*result->program, false);
-  if (suggestionsUnported) {
-    result->unported.emplace_back("suggestions:deprecated");
-  }
   std::vector<ast::DiagnosticPtr> reported = std::move(postErrors);
   if (reported.size() != preErrors.size()) {
     std::vector<ast::DiagnosticPtr>& longerErrors = reported.size() > preErrors.size() ? reported : preErrors;

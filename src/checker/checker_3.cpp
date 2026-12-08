@@ -383,6 +383,42 @@ void Checker::addErrorOrSuggestion(bool isError, ast::DiagnosticPtr diagnostic) 
   }
 }
 
+bool Checker::isDeprecatedDeclaration(ast::Node* declaration) {
+  return ast::isDeprecatedDeclarationWithCachedFlags(declaration, getCombinedNodeFlagsCached(declaration));
+}
+
+ast::DiagnosticPtr Checker::addDeprecatedSuggestion(ast::Node* location, std::span<ast::Node* const> declarations,
+                                                    std::string_view deprecatedEntity) {
+  ast::DiagnosticPtr diagnostic =
+      newDiagnosticForNode(location, diagnostics::X_0_is_deprecated, {std::string(deprecatedEntity)});
+  return addDeprecatedSuggestionWorker(declarations, std::move(diagnostic));
+}
+
+ast::DiagnosticPtr Checker::addDeprecatedSuggestionWorker(std::span<ast::Node* const> declarations,
+                                                          ast::DiagnosticPtr diagnostic) {
+  for (ast::Node* declaration : declarations) {
+    if (ast::Node* deprecatedTag = ast::getJSDocDeprecatedTag(declaration); deprecatedTag != nullptr) {
+      diagnostic->addRelatedInfo(
+          newDiagnosticForNode(deprecatedTag, diagnostics::The_declaration_was_marked_as_deprecated_here));
+      break;
+    }
+  }
+  return addSuggestionDiagnostic(std::move(diagnostic));
+}
+
+bool Checker::isDeprecatedSymbol(ast::Symbol* symbol) {
+  ast::Symbol* parentSymbol = getParentOfSymbol(symbol);
+  auto deprecated = [this](ast::Node* d) { return isDeprecatedDeclaration(d); };
+  if (parentSymbol != nullptr && symbol->declarations().size() > 1) {
+    if (core::hasFlag(parentSymbol->flags(), ast::SymbolFlags::Interface)) {
+      return std::ranges::any_of(symbol->declarations(), deprecated);
+    }
+    return std::ranges::all_of(symbol->declarations(), deprecated);
+  }
+  return (symbol->valueDeclaration() != nullptr && isDeprecatedDeclaration(symbol->valueDeclaration())) ||
+         (!symbol->declarations().empty() && std::ranges::all_of(symbol->declarations(), deprecated));
+}
+
 bool Checker::hasParseDiagnostics(const ast::SourceFile* sourceFile) const { return !sourceFile->diagnostics.empty(); }
 
 ast::Symbol* Checker::newSymbol(ast::SymbolFlags flags, std::string_view name) {
@@ -2728,11 +2764,32 @@ ast::Symbol* Checker::tryResolveAlias(ast::Symbol* symbol) {
   return nullptr;
 }
 
-ast::Symbol* Checker::resolveAliasWithDeprecationCheck(ast::Symbol* symbol, ast::Node* /*location*/) {
-  if (!core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias) || getDeclarationOfAliasSymbol(symbol) == nullptr) {
+ast::Symbol* Checker::resolveAliasWithDeprecationCheck(ast::Symbol* symbol, ast::Node* location) {
+  if (!core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias) || isDeprecatedSymbol(symbol) ||
+      getDeclarationOfAliasSymbol(symbol) == nullptr) {
     return symbol;
   }
-  return resolveAlias(symbol);
+  ast::Symbol* targetSymbol = resolveAlias(symbol);
+  if (targetSymbol == unknownSymbol_) {
+    return targetSymbol;
+  }
+  while (core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias)) {
+    ast::Symbol* target = getImmediateAliasedSymbol(symbol);
+    if (target == nullptr || target == targetSymbol) {
+      break;
+    }
+    if (!target->declarations().empty()) {
+      if (isDeprecatedSymbol(target)) {
+        addDeprecatedSuggestion(location, target->declarations(), target->name());
+        break;
+      }
+      if (symbol == targetSymbol) {
+        break;
+      }
+      symbol = target;
+    }
+  }
+  return targetSymbol;
 }
 
 ast::SymbolFlags Checker::getSymbolFlags(ast::Symbol* symbol) {

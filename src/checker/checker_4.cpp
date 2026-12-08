@@ -4573,6 +4573,15 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
       }
       ast::Symbol* prop = getPropertyOfType(apparentObjectType, propName);
       if (prop != nullptr) {
+        if (core::hasFlag(flags, AccessFlags::ReportDeprecated) && accessNode != nullptr &&
+            !prop->declarations().empty() && isDeprecatedSymbol(prop) &&
+            isUncalledFunctionReference(accessNode, prop)) {
+          ast::Node* deprecatedNode =
+              accessExpression != nullptr ? accessExpression->asElementAccessExpression()->argumentExpression
+              : ast::isIndexedAccessTypeNode(accessNode) ? accessNode->asIndexedAccessTypeNode()->indexType
+                                                         : accessNode;
+          addDeprecatedSuggestion(deprecatedNode, prop->declarations(), propName);
+        }
         if (accessExpression != nullptr) {
           markPropertyAsReferenced(prop, accessExpression,
                                    isSelfTypeAccess(accessExpression->expression(), objectType->symbol));

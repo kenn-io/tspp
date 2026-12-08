@@ -92,7 +92,7 @@ void Checker::checkJsxOpeningLikeElementOrOpeningFragment(ast::Node* node) {
   checkJsxPreconditions(node);
   markJsxAliasReferenced(node);
   Signature* sig = getResolvedSignature(node, nullptr, CheckMode::Normal);
-  // Go checkDeprecatedSignature only adds suggestion diagnostics, which tspp does not report.
+  checkDeprecatedSignature(sig, node);
   if (isNodeOpeningLikeElement) {
     Type* elementTypeConstraint = getJsxElementTypeTypeAt(node);
     if (elementTypeConstraint != nullptr) {

@@ -1785,6 +1785,7 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
         break;
       case ast::Kind::ObjectLiteralExpression:
       case ast::Kind::JsxAttributes:
+        checkContextualDeprecations(node);
         break;
       case ast::Kind::TypeAssertionExpression:
       case ast::Kind::AsExpression:
@@ -4444,6 +4445,35 @@ bool Checker::checkTypeArgumentConstraints(ast::Node* node, std::span<Type* cons
   return result;
 }
 
+ast::Node* Checker::getDeprecatedSuggestionNode(ast::Node* node) {
+  node = ast::skipParentheses(node);
+  switch (node->kind) {
+    case ast::Kind::CallExpression:
+    case ast::Kind::Decorator:
+    case ast::Kind::NewExpression:
+      return getDeprecatedSuggestionNode(node->expression());
+    case ast::Kind::TaggedTemplateExpression:
+      return getDeprecatedSuggestionNode(node->asTaggedTemplateExpression()->tag);
+    case ast::Kind::JsxOpeningElement:
+    case ast::Kind::JsxSelfClosingElement:
+      return getDeprecatedSuggestionNode(node->tagName());
+    case ast::Kind::ElementAccessExpression:
+      return node->asElementAccessExpression()->argumentExpression;
+    case ast::Kind::PropertyAccessExpression:
+      return node->name();
+    case ast::Kind::TypeReference: {
+      ast::Node* typeName = node->asTypeReferenceNode()->typeName;
+      if (ast::isQualifiedName(typeName)) {
+        return typeName->asQualifiedName()->right;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  return node;
+}
+
 ast::Symbol* Checker::getTargetSymbol(ast::Symbol* s) {
   // if symbol is instantiated its flags are not copied from the 'target'
   // so we'll need to get back original 'target' symbol to work with correct set of flags
@@ -4647,6 +4677,7 @@ void Checker::checkDecorators(ast::Node* node) {
 void Checker::checkDecorator(ast::Node* node) {
   checkGrammarDecorator(node->asDecorator());
   Signature* signature = getResolvedSignature(node, nullptr, CheckMode::Normal);
+  checkDeprecatedSignature(signature, node);
   Type* returnType = getReturnTypeOfSignature(signature);
   if (core::hasFlag(returnType->flags, TypeFlags::Any)) {
     return;
@@ -6492,6 +6523,12 @@ void Checker::checkAliasSymbol(ast::Node* node) {
       }
     }
   }
+  if (ast::isImportSpecifier(node)) {
+    ast::Symbol* targetSymbol = resolveAliasWithDeprecationCheck(symbol, node);
+    if (isDeprecatedSymbol(targetSymbol) && !targetSymbol->declarations().empty()) {
+      addDeprecatedSuggestion(node, targetSymbol->declarations(), targetSymbol->name());
+    }
+  }
 }
 
 void Checker::checkTypeAliasDeclaration(ast::Node* node) {
@@ -6556,6 +6593,12 @@ void Checker::checkTypeReferenceOrImport(ast::Node* node) {
       std::span<Type* const> typeParameters = getTypeParametersForTypeReferenceOrImport(node);
       if (!typeParameters.empty()) {
         checkTypeArgumentConstraints(node, typeParameters);
+      }
+    }
+    if (ast::Symbol* symbol = getResolvedSymbolOrNil(node); symbol != nullptr) {
+      if (std::ranges::any_of(symbol->declarations(),
+                              [&](ast::Node* d) { return ast::isTypeDeclaration(d) && isDeprecatedDeclaration(d); })) {
+        addDeprecatedSuggestion(getDeprecatedSuggestionNode(node), symbol->declarations(), symbol->name());
       }
     }
   }

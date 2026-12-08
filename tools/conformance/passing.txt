@@ -2129,6 +2129,7 @@ compiler/deprecatedCompilerOptions3.ts
 compiler/deprecatedCompilerOptions4.ts
 compiler/deprecatedCompilerOptions5.ts
 compiler/deprecatedCompilerOptions6.ts
+compiler/deprecatedReferenceInEnumComputedNameNoFlake.ts
 compiler/derivedClassConstructorWithExplicitReturns01.ts target=es2015
 compiler/derivedClassOverridesPrivateFunction1.ts
 compiler/derivedClasses.ts
