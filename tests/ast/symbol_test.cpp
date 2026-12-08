@@ -127,5 +127,39 @@ TEST(SymbolTable, StoresAProxyWhenTheKeyIsNotTheName) {
   EXPECT_EQ(table->get("original"), nullptr);
 }
 
+TEST(SymbolTable, SmallTablesFindEveryKeyAndNothingElse) {
+  core::Arena arena;
+  SymbolTable* table = newSymbolTable(arena);
+  // Keys with the same length and the same first and last bytes, so a filter built from those collides on them.
+  std::vector<Symbol*> symbols;
+  for (const char* name : {"aXz", "aYz", "aZz", "", "a", "length", "__proto__"}) {
+    symbols.push_back(named(arena, name));
+    table->set(arena, name, symbols.back());
+  }
+  ASSERT_LE(table->size(), SymbolTable::linearMax);
+  for (Symbol* symbol : symbols) {
+    EXPECT_EQ(table->get(symbol->name()), symbol) << symbol->name();
+  }
+  for (const char* missing : {"aWz", "b", "lengths", "__proto_", "az"}) {
+    EXPECT_EQ(table->get(missing), nullptr) << missing;
+  }
+
+  table->erase("aYz");
+  EXPECT_EQ(table->get("aYz"), nullptr);
+  EXPECT_EQ(table->get("aZz"), symbols[2]);
+
+  SymbolTable* copy = table->clone(arena);
+  EXPECT_EQ(copy->get("length"), symbols[5]);
+  EXPECT_EQ(copy->get("aYz"), nullptr);
+
+  table->clear();
+  EXPECT_EQ(table->get("aXz"), nullptr);
+  Symbol* again = named(arena, "aXz");
+  table->set(arena, "aXz", again);
+  EXPECT_EQ(table->get("aXz"), again);
+  EXPECT_EQ(table->get("aZz"), nullptr);
+  EXPECT_EQ(copy->get("aZz"), symbols[2]);
+}
+
 }  // namespace
 }  // namespace tspp::ast
