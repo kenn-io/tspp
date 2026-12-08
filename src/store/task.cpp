@@ -60,7 +60,8 @@ void Task::write(SharedTable& table, FileId file, Key key, uint32_t value, std::
                           .file = file,
                           .key = key,
                           .firstDiagnostic = static_cast<uint32_t>(entryDiagnostics_.size()),
-                          .diagnosticCount = static_cast<uint32_t>(diagnostics.size())});
+                          .diagnosticCount = static_cast<uint32_t>(diagnostics.size()),
+                          .rank = kNoRank});
   entryDiagnostics_.insert(entryDiagnostics_.end(), diagnostics.begin(), diagnostics.end());
 }
 
@@ -69,6 +70,27 @@ void Task::writeProvisional(SharedTable& table, FileId file, Key key, uint32_t v
   Local& local = local_[localKey(table, key)];
   TSPP_ASSERT(!local.logged, "store: a provisional value cannot replace a written one");
   local = Local{.value = value, .logged = false};
+}
+
+uint32_t Task::read(const OrderedTable& table, FileId file, Key key) {
+  checkKey(file, key);
+  CommitNumber snapshot = snapshotOf(file);
+  uint64_t cell = table.load(key);
+  if (cellValue(cell) != 0 && cellStamp(cell) <= snapshot && table.rankAt(key) <= program_.rankOf(visited_)) {
+    return cellValue(cell);
+  }
+  auto it = local_.find(localKey(table, key));
+  return it == local_.end() ? 0 : it->second.value;
+}
+
+void Task::write(OrderedTable& table, FileId file, Key key, uint32_t value) {
+  TSPP_ASSERT(visited_ != kNoFile, "store: an ordered result needs the file it is computed for");
+  write(static_cast<SharedTable&>(table), file, key, value);
+  uint32_t rank = program_.rankOf(visited_);
+  log_.back().rank = rank;
+  if (!lastRound_ && program_.finalPrefix() < rank) {
+    needsLastRound_ = true;
+  }
 }
 
 RecordId Task::intern(std::span<const uint32_t> words, bool refersToLocal) {

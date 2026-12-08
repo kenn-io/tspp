@@ -43,6 +43,22 @@ class Program {
   // the entries stamped with it.
   CommitNumber lastStored() const { return lastStored_.load(std::memory_order_acquire); }
 
+  // The number of leading files in program order whose results are final.
+  uint32_t finalPrefix() const { return finalPrefix_.load(std::memory_order_acquire); }
+  void markFinal(FileId file) {
+    std::lock_guard lock(finalMutex_);
+    TSPP_ASSERT(file < files_.size(), "store: file out of range");
+    final_.resize(files_.size(), false);
+    final_[file] = true;
+    uint32_t prefix = finalPrefix_.load(std::memory_order_relaxed);
+    while (prefix < final_.size() && final_[prefix]) {
+      prefix++;
+    }
+    finalPrefix_.store(prefix, std::memory_order_release);
+  }
+  // Total time tasks waited for the commit mutex.
+  uint64_t lockWaitNanos() const { return lockWaitNanos_.load(std::memory_order_relaxed); }
+
   RecordStore& records() { return records_; }
   const RecordStore& records() const { return records_; }
 
@@ -72,6 +88,10 @@ class Program {
   std::vector<Diagnostic> diagnostics_;
   CommitHooks hooks_;
   RecordStore records_;
+  std::mutex finalMutex_;
+  std::vector<bool> final_;
+  std::atomic<uint32_t> finalPrefix_{0};
+  std::atomic<uint64_t> lockWaitNanos_{0};
   std::atomic<CommitNumber> lastStored_{0};
   uint32_t tables_ = 0;
 };

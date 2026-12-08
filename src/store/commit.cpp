@@ -1,3 +1,4 @@
+#include <chrono>
 #include <vector>
 
 #include "store/task.hpp"
@@ -31,7 +32,12 @@ CommitResult Task::commit(const Validator& validator) {
     program_.hooks_.afterPrepare(*this);
   }
 
+  auto waitStart = std::chrono::steady_clock::now();
   std::lock_guard lock(program_.commitMutex_);
+  program_.lockWaitNanos_.fetch_add(
+      static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - waitStart).count()),
+      std::memory_order_relaxed);
   // 2. Decide: validate against the current shared state, then recheck each slot prepare found empty, since a
   // commit that took the lock first may have filled it.
   if (validator && !validator(prepared)) {
@@ -71,6 +77,10 @@ CommitResult Task::commit(const Validator& validator) {
   }
   for (size_t i : winners) {
     const LogEntry& entry = log_[i];
+    if (entry.rank != kNoRank) {
+      // The rank is read after the value's acquire load, so a relaxed store before the value's release suffices.
+      static_cast<OrderedTable*>(entry.table)->ranks_.at(entry.key).store(entry.rank, std::memory_order_relaxed);
+    }
     entry.table->cells_.at(entry.key).store(packCell(prepared[i].value, number), std::memory_order_release);
     publishDiagnostics(entry.firstDiagnostic, entry.diagnosticCount);
   }

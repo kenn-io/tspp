@@ -12,6 +12,7 @@
 
 #include "store/commit.hpp"
 #include "store/ids.hpp"
+#include "store/ordered.hpp"
 #include "store/program.hpp"
 #include "store/table.hpp"
 
@@ -51,6 +52,15 @@ class Task {
   uint32_t read(const RecordTable& table, RecordId id);
   void write(RecordTable& table, RecordId id, uint32_t value, std::span<const Diagnostic> diagnostics = {});
 
+  // Order-dependent results. A read ignores an entry computed for a file later than the visited one. A write marks
+  // the task as needing the last round unless every earlier file is final or this is the last-round task.
+  uint32_t read(const OrderedTable& table, FileId file, Key key);
+  void write(OrderedTable& table, FileId file, Key key, uint32_t value);
+  bool needsLastRound() const { return needsLastRound_; }
+  // The last-round task checks files in program order while nothing else runs; it is never discarded.
+  void setLastRound() { lastRound_ = true; }
+  bool lastRound() const { return lastRound_; }
+
   size_t loggedCount() const { return log_.size() + recordLog_.size(); }
 
  private:
@@ -71,7 +81,10 @@ class Task {
     // The entry's diagnostics are entryDiagnostics_[firstDiagnostic, firstDiagnostic + diagnosticCount).
     uint32_t firstDiagnostic;
     uint32_t diagnosticCount;
+    // For an OrderedTable entry, the rank of the file it was computed for; kNoRank otherwise.
+    uint32_t rank;
   };
+  static constexpr uint32_t kNoRank = ~uint32_t{0};
 
   static uint64_t localKey(const SharedTable& table, Key key) { return (uint64_t{table.index()} << 32) | key; }
   static uint64_t localKey(const RecordTable& table, RecordId id) { return (uint64_t{table.index()} << 32) | id; }
@@ -86,6 +99,8 @@ class Task {
   CommitNumber visitedSnapshot_ = 0;
   ankerl::unordered_dense::map<FileId, CommitNumber> snapshots_;
   ankerl::unordered_dense::map<uint64_t, Local> local_;
+  bool needsLastRound_ = false;
+  bool lastRound_ = false;
   std::vector<LogEntry> log_;
   std::vector<RecordLogEntry> recordLog_;
   std::vector<Diagnostic> entryDiagnostics_;
