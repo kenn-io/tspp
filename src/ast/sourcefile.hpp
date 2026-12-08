@@ -95,7 +95,7 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
 
   // Go GetOrCreateToken: the token of kind at [pos, end) under parent, which the parser keeps no node for. The
   // language service makes these while it navigates tokens; the file caches them so that each is made once.
-  Node* getOrCreateToken(Kind kind, int32_t pos, int32_t end, Node* parent, TokenFlags flags);
+  Node* getOrCreateToken(Kind tokenKind, int32_t pos, int32_t end, Node* tokenParent, TokenFlags tokenFlags);
 
   // Go BindOnce: runs bind the first time any thread asks, and makes later callers wait for it.
   template <class F>

@@ -306,7 +306,7 @@ Node* findRightmostValidToken(int32_t endPos, SourceFile* sourceFile, Node* cont
   if (position == -1) {
     position = containingNode->end();
   }
-  std::function<Node*(Node*, int32_t)> find = [&](Node* n, int32_t endPos) -> Node* {
+  std::function<Node*(Node*, int32_t)> find = [&](Node* n, int32_t rangeEnd) -> Node* {
     if (n == nullptr) {
       return nullptr;
     }
@@ -319,7 +319,7 @@ Node* findRightmostValidToken(int32_t endPos, SourceFile* sourceFile, Node* cont
     bool hasChildren = false;
     auto shouldVisitNode = [&](Node* node) {
       // Node is synthetic or out of the desired range: don't visit it.
-      return !(isReparsed(node) || node->end() > endPos ||
+      return !(isReparsed(node) || node->end() > rangeEnd ||
                getStartOfNode(node, sourceFile, !excludeJSDoc /*includeJSDoc*/) >= position);
     };
     auto visitNode = [&](Node* node, NodeVisitor&) -> Node* {
@@ -342,7 +342,7 @@ Node* findRightmostValidToken(int32_t endPos, SourceFile* sourceFile, Node* cont
         hasChildren = true;
         std::span<Node* const> nodes = nodeList->nodes;
         auto [index, _] = core::binarySearchUniqueFunc(nodes, [&](int, Node* node) -> int {
-          if (node->end() > endPos) {
+          if (node->end() > rangeEnd) {
             return comparisonGreaterThan;
           }
           return comparisonLessThan;
@@ -399,10 +399,10 @@ Node* findRightmostValidToken(int32_t endPos, SourceFile* sourceFile, Node* cont
         s->scan();
       }
       // Trailing tokens after last visited node.
-      while (startPos < std::min(endPos, position)) {
+      while (startPos < std::min(rangeEnd, position)) {
         Kind token = scanNavigationToken(*s, n);
         int32_t tokenStart = s->tokenStart();
-        if (tokenStart >= std::min(endPos, position)) {
+        if (tokenStart >= std::min(rangeEnd, position)) {
           break;
         }
         int32_t tokenFullStart = s->tokenFullStart();
@@ -430,9 +430,9 @@ Node* findRightmostValidToken(int32_t endPos, SourceFile* sourceFile, Node* cont
     }
     // Case 1: recur on rightmostValidNode.
     if (rightmostValidNode != nullptr) {
-      endPos = rightmostValidNode->end();
+      rangeEnd = rightmostValidNode->end();
     }
-    return find(rightmostValidNode, endPos);
+    return find(rightmostValidNode, rangeEnd);
   };
 
   return find(containingNode, endPos);

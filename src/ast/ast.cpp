@@ -1250,25 +1250,25 @@ static Node* createToken(Kind kind, NodeFactory& factory, std::string_view fileT
   }
 }
 
-Node* SourceFile::getOrCreateToken(Kind kind, int32_t pos, int32_t end, Node* parent, TokenFlags flags) {
+Node* SourceFile::getOrCreateToken(Kind tokenKind, int32_t pos, int32_t end, Node* tokenParent, TokenFlags tokenFlags) {
   std::lock_guard lock(tokenCacheMu_);
-  TokenCacheKey key{parent, pos, end};
+  TokenCacheKey key{tokenParent, pos, end};
   if (auto it = tokenCache_.find(key); it != tokenCache_.end()) {
-    if (it->second->kind != kind) {
+    if (it->second->kind != tokenKind) {
       core::fatal("Token cache mismatch: " + std::string(kindName(it->second->kind)) +
-                  " != " + std::string(kindName(kind)));
+                  " != " + std::string(kindName(tokenKind)));
     }
     return it->second;
   }
-  if (core::hasFlag(parent->flags, NodeFlags::Reparsed)) {
-    core::fatal("Cannot create token from reparsed node of kind " + std::string(kindName(parent->kind)));
+  if (core::hasFlag(tokenParent->flags, NodeFlags::Reparsed)) {
+    core::fatal("Cannot create token from reparsed node of kind " + std::string(kindName(tokenParent->kind)));
   }
   if (tokenFactory_ == nullptr) {
     tokenFactory_ = std::make_unique<NodeFactory>();
   }
-  Node* token = createToken(kind, *tokenFactory_, text, pos, end, flags);
+  Node* token = createToken(tokenKind, *tokenFactory_, text, pos, end, tokenFlags);
   token->loc = core::TextRange(pos, end);
-  token->parent = parent;
+  token->parent = tokenParent;
   tokenCache_[key] = token;
   return token;
 }
