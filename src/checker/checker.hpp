@@ -884,6 +884,7 @@ class Checker {
   bool typeHasProtectedAccessibleBase(ast::Symbol* target, Type* t);
   bool isNonBindableDynamicName(ast::Node* node);
   bool checkTypeArgumentConstraints(ast::Node* node, std::span<Type* const> typeParameters);
+  ast::Node* getDeprecatedSuggestionNode(ast::Node* node);
   void checkCollisionWithGlobalPromiseInGeneratedCode(ast::Node* node, ast::Node* name);
   void setNodeLinksForPrivateIdentifierScope(ast::Node* node);
   void recordPotentialCollisionWithWeakMapSetInGeneratedCode(ast::Node* node, ast::Node* name);
@@ -894,6 +895,7 @@ class Checker {
   bool typeHasStaticProperty(std::string_view propName, Type* containingType);
   bool containerSeemsToBeEmptyDomElement(Type* containingType);
   bool isInPropertyInitializerOrClassStaticBlock(ast::Node* node, bool ignoreArrowFunctions);
+  bool isUncalledFunctionReference(ast::Node* node, ast::Symbol* symbol);
   void checkPropertyNotUsedBeforeDeclaration(ast::Symbol* prop, ast::Node* node, ast::Node* right);
   bool isOptionalPropertyDeclaration(ast::Node* node);
   bool isPropertyDeclaredInAncestorClass(ast::Symbol* prop);
@@ -1193,6 +1195,10 @@ class Checker {
   Type* checkImportCallExpression(ast::Node* node);
   void checkDynamicImportExtensionRewriting(ast::Node* node);
   Type* checkCallExpression(ast::Node* node, CheckMode checkMode);
+  void checkDeprecatedSignature(Signature* sig, ast::Node* node);
+  ast::DiagnosticPtr addDeprecatedSuggestionWithSignature(ast::Node* location, ast::Node* declaration,
+                                                          std::string_view deprecatedEntity,
+                                                          const std::string& signatureString);
   bool isSymbolOrSymbolForCall(ast::Node* node);
   Signature* resolveSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Signature* resolveCallExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
@@ -1282,6 +1288,8 @@ class Checker {
   std::string_view getSuggestedLibForNonExistentProperty(std::string_view missingProperty, Type* containingType);
   ast::Symbol* getSuggestedSymbolForNonexistentProperty(ast::Node* name, Type* containingType);
   Type* checkObjectLiteral(ast::Node* node, CheckMode checkMode);
+  void checkContextualDeprecations(ast::Node* node);
+  void checkDeprecatedProperty(ast::Node* name, Type* contextualType);
   void checkSpreadPropOverrides(Type* t, ast::SymbolTable* props, ast::Node* spread);
   Type* getSpreadType(Type* left, Type* right, ast::Symbol* symbol, ObjectFlags objectFlags, bool readonly);
   IndexInfo* getIndexInfoWithReadonly(IndexInfo* info, bool readonly);
@@ -1385,6 +1393,12 @@ class Checker {
   void errorOrSuggestion(bool isError, ast::Node* location, const diagnostics::Message& message,
                          std::vector<std::string> args = {});
   void addErrorOrSuggestion(bool isError, ast::DiagnosticPtr diagnostic);
+  bool isDeprecatedDeclaration(ast::Node* declaration);
+  ast::DiagnosticPtr addDeprecatedSuggestion(ast::Node* location, std::span<ast::Node* const> declarations,
+                                             std::string_view deprecatedEntity);
+  ast::DiagnosticPtr addDeprecatedSuggestionWorker(std::span<ast::Node* const> declarations,
+                                                   ast::DiagnosticPtr diagnostic);
+  bool isDeprecatedSymbol(ast::Symbol* symbol);
   bool hasParseDiagnostics(const ast::SourceFile* sourceFile) const;
   ast::Symbol* newSymbol(ast::SymbolFlags flags, std::string_view name);
   ast::Symbol* newSymbolEx(ast::SymbolFlags flags, std::string_view name, ast::CheckFlags checkFlags);

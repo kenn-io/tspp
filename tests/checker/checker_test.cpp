@@ -2327,6 +2327,105 @@ TEST(Checker, ReportsTheDiagnosticsOfTheProgramEmittedBeforeItIsChecked) {
                                                    .size()));
 }
 
+// Line and column (1-based) of a byte offset in text.
+std::string lineAndColumn(std::string_view text, int32_t pos) {
+  int line = 1;
+  int column = 1;
+  for (int32_t i = 0; i < pos; i++) {
+    if (text[static_cast<size_t>(i)] == '\n') {
+      line++;
+      column = 1;
+    } else {
+      column++;
+    }
+  }
+  return std::to_string(line) + ":" + std::to_string(column);
+}
+
+// The suggestions tsgo's harness reports for uses of @deprecated declarations, as the pinned Go harness gives them.
+TEST(Checker, SuggestsAgainstUsesOfDeprecatedDeclarations) {
+  TestConfiguration cfg = {{"strict", "true"},
+                           {"target", "es2022"},
+                           {"captureSuggestions", "true"},
+                           {"module", "esnext"},
+                           {"moduleResolution", "bundler"},
+                           {"jsx", "preserve"}};
+  auto suggestions = [&](std::vector<testutil::harnessutil::TestFile> files) {
+    auto result = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+    EXPECT_EQ(result->error, "");
+    EXPECT_EQ(result->unported, std::vector<std::string>{});
+    std::vector<std::string> out;
+    for (const ast::DiagnosticPtr& d : result->diagnostics) {
+      std::string_view text = d->file()->text;
+      std::string line = d->file()->fileName().asString() + ":" + lineAndColumn(text, d->pos()) + ":" +
+                         std::to_string(d->code()) + ":" + d->toString();
+      for (const ast::DiagnosticPtr& related : d->relatedInformation()) {
+        line += " -> " + lineAndColumn(related->file()->text, related->pos()) + ":" + std::to_string(related->code());
+      }
+      out.push_back(line);
+    }
+    return out;
+  };
+  EXPECT_EQ(suggestions({{"/.src/a.ts",
+                          "/** @deprecated */ declare const oldValue: { value: number };\n"
+                          "oldValue.value;\n"}}),
+            (std::vector<std::string>{"/.src/a.ts:2:1:6385:'oldValue' is deprecated."}));
+  EXPECT_EQ(suggestions({{"/.src/a.ts", "/** @deprecated use g */ declare function f(): void;\nf();\nconst r = f;\n"}}),
+            (std::vector<std::string>{
+                "/.src/a.ts:2:1:6387:The signature '(): void' of 'f' is deprecated. -> 1:5:2798",
+                "/.src/a.ts:3:11:6385:'f' is deprecated. -> 1:5:2798",
+            }));
+  EXPECT_EQ(suggestions({{"/.src/a.ts",
+                          "declare function h(x: string): void;\n"
+                          "/** @deprecated */ declare function h(x: number): void;\nh(1);\nh(\"a\");\n"}}),
+            (std::vector<std::string>{
+                "/.src/a.ts:3:1:6387:The signature '(x: number): void' of 'h' is deprecated. -> 2:5:2798"}));
+  EXPECT_EQ(suggestions({{"/.src/a.ts", "/** @deprecated */ interface Old {}\nlet x: Old;\n"}}),
+            (std::vector<std::string>{"/.src/a.ts:2:8:6385:'Old' is deprecated. -> 1:5:2798"}));
+  EXPECT_EQ(suggestions({{"/.src/b.ts", "/** @deprecated */ export const dep = 1; export const ok = 2;\n"},
+                         {"/.src/a.ts", "import { dep, ok } from \"./b\"; dep; ok;\n"}}),
+            (std::vector<std::string>{"/.src/a.ts:1:10:6385:'dep' is deprecated.",
+                                      "/.src/a.ts:1:32:6385:'dep' is deprecated."}));
+  EXPECT_EQ(suggestions({{"/.src/a.ts", "declare const idx: { /** @deprecated */ [k: string]: number };\nidx.foo;\n"}}),
+            std::vector<std::string>{});
+  EXPECT_EQ(suggestions({{"/.src/a.ts",
+                          "/** @deprecated */ declare function tag(s: TemplateStringsArray): void;\n"
+                          "tag`x`;\n"}}),
+            (std::vector<std::string>{"/.src/a.ts:2:1:6387:The signature '(s: TemplateStringsArray): void' of 'tag' "
+                                      "is deprecated. -> 1:5:2798"}));
+  EXPECT_EQ(suggestions({{"/.src/a.ts", "/** @deprecated */ declare const D: new () => object;\nnew D();\n"}}),
+            (std::vector<std::string>{"/.src/a.ts:2:5:6385:'D' is deprecated."}));
+  // The cases below were checked against tsgo's test runner, which reports the same suggestions. A re-export of a
+  // deprecated declaration is deprecated at the import and at each use.
+  EXPECT_EQ(
+      suggestions({{"/.src/b.ts", "/** @deprecated */ export const v = 1;\n"},
+                   {"/.src/c.ts", "export { v as x } from \"./b\";\n"},
+                   {"/.src/a.ts", "import { x } from \"./c\";\nx;\n"}}),
+      (std::vector<std::string>{"/.src/a.ts:1:10:6385:'v' is deprecated.", "/.src/a.ts:2:1:6385:'x' is deprecated."}));
+  // tsgo reports nothing for deprecated members reached through an element access, a contextually typed object
+  // literal, a qualified type name or an uncalled method reference.
+  EXPECT_EQ(suggestions({{"/.src/a.ts",
+                          "interface Opts { /** @deprecated */ a?: number }\n"
+                          "declare function f(o: Opts): void;\nf({ a: 1 });\n"
+                          "interface O { /** @deprecated */ dep: number }\ndeclare const o: O;\no[\"dep\"];\n"
+                          "namespace NS { /** @deprecated */ export interface Old {} }\nexport let y: NS.Old;\n"
+                          "class K { /** @deprecated */ meth() {} }\ndeclare const k: K;\nk.meth;\nk.meth();\n"}}),
+            std::vector<std::string>{});
+  EXPECT_EQ(
+      suggestions({{"/.src/a.ts",
+                    "/** @deprecated */ declare function dec(t: any, c: any): void;\n@dec class C {}\nexport {};\n"}}),
+      (std::vector<std::string>{
+          "/.src/a.ts:2:2:6387:The signature '(t: any, c: any): void' of 'dec' is deprecated. -> 1:5:2798",
+          "/.src/a.ts:2:12:6196:'C' is declared but never used."}));
+  EXPECT_EQ(
+      suggestions({{"/.src/d.tsx",
+                    "declare namespace JSX { interface Element {} interface IntrinsicElements { [k: string]: any } }\n"
+                    "/** @deprecated */ declare function Comp(p: {}): JSX.Element;\n"
+                    "const e = <Comp />;\nconst g = <></>;\n"}}),
+      (std::vector<std::string>{
+          "/.src/d.tsx:3:12:6387:The signature '(p: {}): Element' of 'Comp' is deprecated. -> 2:5:2798"}));
+}
+
 TEST(Checker, ChecksOverridesMetaPropertiesInstantiationExpressionsAndVariance) {
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}, {"module", "esnext"}};
   auto result = compileFiles({{"/.src/a.ts",
