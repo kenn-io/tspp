@@ -116,7 +116,7 @@ def section(rounds):
     latest = rounds[-1]
     intro = (f'<section id="benchmarks"><h2>Checker benchmarks</h2><p class="lede">'
              f'{escape(latest["date"][:16].replace("T", " "))} UTC · tspp <code>{escape(latest["tspp_commit"][:8])}</code>. '
-             'Each tool runs once with 1 or 16 CPUs available. Shorter bars mean less wall time. The mark is tsgo at the same '
+             'Each tool runs once with 1 or 16 CPUs available. The mark is tsgo at the same '
              'thread count and phase. Outlined marks show partial checks that reached unported code.</p>')
     parts = [intro]
     for project, info in latest["projects"].items():

@@ -155,8 +155,10 @@ def markdown_to_html(markdown):
     i = 0
     while i < len(lines):
         line = lines[i]
-        if line.startswith("### "):
-            out.append(f"<h3>{inline(line[4:])}</h3>")
+        if heading := re.match(r"(#{1,6}) (.*)", line):
+            # The page's own headings are h1 and h2, so the measurements section starts at h3.
+            level = max(3, len(heading.group(1)))
+            out.append(f"<h{level}>{inline(heading.group(2))}</h{level}>")
             i += 1
         elif line.startswith("|"):
             rows = []
@@ -183,8 +185,11 @@ def markdown_to_html(markdown):
             i += 1
             out.append(f"<pre>{html.escape(chr(10).join(block))}</pre>")
         else:
-            para = []
-            while i < len(lines) and lines[i].strip() and not lines[i].startswith(("|", "#", "```")):
+            # The first line is text whatever it starts with (no other branch took it), so every pass advances.
+            para = [line]
+            i += 1
+            while i < len(lines) and lines[i].strip() and not lines[i].startswith(("|", "```")) and \
+                    not re.match(r"#{1,6} ", lines[i]):
                 para.append(lines[i])
                 i += 1
             joined = " ".join(para)
@@ -236,7 +241,6 @@ def history_chart(points):
         label = html.escape(f"{p['date']} · {p['passing']:,} passing · {p['subject']}")
         dots.append(f'<g class="pt"><circle class="hit" cx="{x:.1f}" cy="{y:.1f}" r="12"><title>{label}</title></circle>'
                     f'<circle class="dot" cx="{x:.1f}" cy="{y:.1f}" r="4"/></g>')
-    last_x, last_y = xs[-1], ys[-1]
     first = points[0]["date"]
     last = points[-1]["date"]
     return f'''<svg class="chart" viewBox="0 0 {width} {height}" role="img" aria-label="Passing conformance configurations per merged change">
@@ -246,7 +250,6 @@ def history_chart(points):
 <text class="tick" x="{width - right}" y="{height - 10}" text-anchor="end">{last}</text>
 <path class="line" d="{path}"/>
 {''.join(dots)}
-<text class="direct" x="{last_x - 8:.1f}" y="{last_y - 12:.1f}" text-anchor="end">{values[-1]:,}</text>
 </svg>'''
 
 
@@ -261,7 +264,7 @@ def render(args):
 
     passing_main = history[-1]["passing"] if history else 0
     checked = summary.get("passed", 0) + summary.get("failed", 0)
-    tiles = [("Passing on main", f"{passing_main:,}", f"configurations in passing.txt at {head}")]
+    tiles = [("Passing on main", f"{passing_main:,}", "configurations in passing.txt")]
     if summary:
         tiles.append(("Latest run", f"{summary.get('passed', 0):,}",
                       f"{args.label or 'run'}: passing of {checked:,} checked; {summary.get('skipped', 0):,} skipped"))
@@ -309,9 +312,8 @@ def render(args):
                          "".join(f"<li>{html.escape(m)}</li>" for m in mismatches) + "</ul>")
         parts.append("</section>")
 
-    parts.append('<section><h2>Port completeness</h2><p class="lede">Go functions at the pin, per package, that have a '
-                 'C++ definition with the same name. Functions are ported only when something uses them, so 100% is '
-                 'not the goal; it shows where the port stands.</p><div class="table-wrap"><table><thead><tr><th>Package</th>'
+    parts.append('<section><h2>Port completeness</h2><p class="lede">Go functions in the pinned version with matching '
+                 'C++ definitions, by package. Only functions in use are ported, so 100% is not the goal.</p><div class="table-wrap"><table><thead><tr><th>Package</th>'
                  '<th class="num">Ported</th><th class="num">Go functions</th><th class="num">Share</th><th class="barcol"></th></tr></thead><tbody>')
     for p in sorted(packages, key=lambda r: -r["total"]):
         share = 100 * p["ported"] / p["total"]
@@ -331,7 +333,7 @@ def render(args):
     parts.append("</section>")
 
     if stages:
-        parts.append('<section><h2>Front-end oracles</h2><p class="lede">Latest <code>scripts/check.sh --full</code> '
+        parts.append('<section><h2>Compiler comparisons</h2><p class="lede">Latest <code>scripts/check.sh --full</code> '
                      'comparison of each stage\'s output with tsgo over the corpus.</p><ul class="mono">' +
                      "".join(f"<li><strong>{html.escape(s)}</strong>: {html.escape(r)}</li>" for s, r in stages) + "</ul></section>")
 
@@ -405,7 +407,6 @@ code, .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size:
 .chart .dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
 .chart .hit { fill: transparent; }
 .chart .pt:hover .dot { r: 6; }
-.chart .direct { fill: var(--text); font-size: 13px; font-weight: 600; }
 .table-wrap { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; background: var(--surface); border: 1px solid var(--rule);
   border-radius: 10px; overflow: hidden; font-size: 14px; }
@@ -439,7 +440,6 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 details { margin-top: 10px; }
 summary { cursor: pointer; color: var(--muted); }
 ul { padding-left: 20px; }
-footer { margin-top: 48px; color: var(--muted); font-size: 12px; }
 </style>
 </head>
 <body>
@@ -449,7 +449,6 @@ footer { margin-top: 48px; color: var(--muted); font-size: 12px; }
 <p>C++20 port of the TypeScript 7 type checker. Main at <code>{{head}}</code>, generated {{generated}}.</p>
 </header>
 {{body}}
-<footer>Rendered by <code>tools/status/render.py</code>.</footer>
 </main>
 </body>
 </html>

@@ -90,6 +90,8 @@ if [[ -x tools/gen/check.sh ]]; then
   tools/gen/check.sh
 fi
 
+python3 -B -m unittest discover -s tools/status -p '*_test.py'
+
 ((full)) || exit 0
 
 cache_dir=$(git rev-parse --path-format=absolute --git-common-dir)/tspp-gate-cache
