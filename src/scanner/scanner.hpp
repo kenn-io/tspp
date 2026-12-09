@@ -59,10 +59,33 @@ using ErrorCallback = std::function<void(const diagnostics::Message& message, in
 // stays valid as long as the scanned text, so copies of the state (mark and rewind) stay valid too.
 class TokenValue {
  public:
+  TokenValue() = default;
+  // The parser copies the scanner state at every lookahead (mark), so a copy of a slice copies only the slice.
+  TokenValue(const TokenValue& other) : slice_(other.slice_), isSlice_(other.isSlice_) {
+    if (!isSlice_) {
+      owned_ = other.owned_;
+    }
+  }
+  TokenValue& operator=(const TokenValue& other) {
+    if (this != &other) {
+      slice_ = other.slice_;
+      isSlice_ = other.isSlice_;
+      if (isSlice_) {
+        owned_.clear();
+      } else {
+        owned_ = other.owned_;
+      }
+    }
+    return *this;
+  }
+  TokenValue(TokenValue&&) noexcept = default;
+  TokenValue& operator=(TokenValue&&) noexcept = default;
+
   // Points at text, which must outlive every copy of this value.
   void setSlice(std::string_view text) {
     slice_ = text;
     isSlice_ = true;
+    owned_.clear();  // keeps the capacity for the next owned value
   }
   TokenValue& operator=(std::string value) {
     owned_ = std::move(value);
