@@ -895,6 +895,7 @@ bool Checker::checkTypeRelatedToEx(Type* source, Type* target, Relation* relatio
     CacheHashKey id =
         getRelationKey(source, target, IntersectionState::None, relation == &identityRelation_, false).first;
     relation->set(id, RelationComparisonResult::Failed | RelationComparisonResult::ComplexityOverflow);
+    TSPP_CENSUS_RECORD(RelationComplexity);
     ast::Node* node = errorNode != nullptr ? errorNode : currentNode_;
     reportDiagnostic(newDiagnosticForNode(node, diagnostics::Excessive_complexity_comparing_types_0_and_1,
                                           {typeToString(source), typeToString(target)}),
@@ -1324,8 +1325,19 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
       RecursionId identity = getRecursionIdentityFromTarget(target);
       size_t count = 0;
       TypeId lastTypeId = 0;
+#ifdef TSPP_CENSUS
+      size_t censusMatches = 0;
+      bool censusRecorded = false;
+#endif
       for (Type* s : stack) {
         if (hasMatchingRecursionIdentity(s, identity)) {
+#ifdef TSPP_CENSUS
+          // Once the matches alone reach maxDepth, the id test decides the result.
+          if (++censusMatches >= maxDepth && !censusRecorded) {
+            TSPP_CENSUS_RECORD(NestingIdTest);
+            censusRecorded = true;
+          }
+#endif
           // We only count occurrences with a higher type id than the previous occurrence, since higher
           // type ids are an indicator of newer instantiations caused by recursion.
           if (s->id >= lastTypeId) {
@@ -1959,6 +1971,7 @@ std::span<VarianceFlags const> Checker::getVariancesWorker(ast::Symbol* symbol, 
         resolutionStart_ = saveResolutionStart;
       }
     } else {
+      TSPP_CENSUS_RECORD(VarianceRestart);
       // We've detected a circularity. Since we may compute different variances depending on where
       // we enter a circularity, we find the generic type with the "smallest" symbol in the circular
       // region of the variance stack and restart the computation from there if necessary. This
@@ -3487,6 +3500,11 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
     } else {
       c_->reliabilityFlags_ |=
           entry & (RelationComparisonResult::ReportsUnmeasurable | RelationComparisonResult::ReportsUnreliable);
+#ifdef TSPP_CENSUS
+      if (core::hasFlag(entry, RelationComparisonResult::Overflow)) {
+        ::tspp::checker::census::record(::tspp::checker::census::Event::RelationOverflowReplay, c_->censusFile_);
+      }
+#endif
       if (reportErrors && core::hasFlag(entry, RelationComparisonResult::Overflow)) {
         reportError(&diagnostics::Excessive_complexity_comparing_types_0_and_1,
                     {c_->typeToString(source), c_->typeToString(target)});
@@ -3515,6 +3533,9 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
     }
   }
   if (sourceStack_.size() == 100 || targetStack_.size() == 100) {
+#ifdef TSPP_CENSUS
+    ::tspp::checker::census::record(::tspp::checker::census::Event::RelationDepth, c_->censusFile_);
+#endif
     // We stop relating if we reach 100 levels of nesting. This is a backstop to catch infinite recursion
     // that wasn't caught by isDeeplyNestedType. It will also stop relating types that truly are over 100
     // levels deep, but those are exceedingly rare.

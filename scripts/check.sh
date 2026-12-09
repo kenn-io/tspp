@@ -47,14 +47,17 @@ stop_jobs() {
 trap stop_jobs INT TERM
 
 # The presets build and test at once; each log is printed when its preset fails. The tsan preset builds and runs
-# only the store's and its workload's tests, whose concurrency ThreadSanitizer checks.
+# only the store's and its workload's tests, whose concurrency ThreadSanitizer checks. The census preset only has to
+# compile, so the counters behind TSPP_CENSUS keep building.
 mkdir -p build/gate
-presets=(dev gcc tsan)
+presets=(dev gcc tsan census)
 preset_pids=()
 for preset in "${presets[@]}"; do
   (
     cmake --preset "$preset" >/dev/null
-    if [[ $preset == tsan ]]; then
+    if [[ $preset == census ]]; then
+      cmake --build "build/$preset" --target tspp
+    elif [[ $preset == tsan ]]; then
       cmake --build "build/$preset" --target store_test store_workload_test
       "build/$preset/tests/store_test"
       "build/$preset/tests/store_workload_test"

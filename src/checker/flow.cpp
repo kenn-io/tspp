@@ -144,6 +144,7 @@ Type* Checker::getFlowTypeOfReferenceEx(ast::Node* reference, Type* declaredType
 
 FlowType Checker::getTypeAtFlowNode(FlowState* f, ast::FlowNode* flow) {
   if (f->depth == 2000) {
+    TSPP_CENSUS_RECORD(FlowDepth);
     flowAnalysisDisabled_ = true;
     ast::Node* block = ast::findAncestor(f->reference, [](ast::Node* n) { return ast::isFunctionOrModuleBlock(n); });
     if (block != nullptr && block->statementList() != nullptr) {

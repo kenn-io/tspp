@@ -8505,6 +8505,9 @@ bool TupleNormalizer::normalize(Checker* c, std::span<Type* const> elementTypes,
           // currentNode is null when declaration emit resolves a type through the emit
           // resolver. There is no location to report against, and a diagnostic raised
           // during emit would never be shown on the command line or in the editor.
+#ifdef TSPP_CENSUS
+          ::tspp::checker::census::record(::tspp::checker::census::Event::TypeTooLarge, c->censusFile_);
+#endif
           if (c->currentNode_ != nullptr) {
             c->error(c->currentNode_,
                      ast::isPartOfTypeNode(c->currentNode_)
@@ -8827,6 +8830,7 @@ Type* Checker::getResolvedTypeParameterDefault(Type* t) {
       }
     }
   } else if (d->resolvedDefaultType == resolvingDefaultType_) {
+    TSPP_CENSUS_RECORD(DefaultTypeCycle);
     // If we are called recursively for this type parameter, mark the default as circular.
     d->resolvedDefaultType = circularConstraintType_;
   }
@@ -9696,6 +9700,7 @@ int Checker::findResolutionCycleStartIndex(TypeSystemEntity target, TypeSystemPr
       return -1;
     }
     if (resolution.target == target && resolution.propertyName == propertyName) {
+      TSPP_CENSUS_RECORD(ResolutionCycle);
       return i;
     }
   }

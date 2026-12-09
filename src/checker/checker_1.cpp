@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#ifdef TSPP_CENSUS
+#include <chrono>
+#endif
 #include <utility>
 
 #include "ast/ast.hpp"
@@ -1434,6 +1437,26 @@ ast::DiagnosticPtr Checker::addTypeOnlyDeclarationRelatedInfo(ast::DiagnosticPtr
 }
 
 void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
+#ifdef TSPP_CENSUS
+  if (censusStartupTypeCount_ == 0) {
+    censusStartupTypeCount_ = typeCount_;
+  }
+  const ast::SourceFile* censusSaved = censusFile_;
+  censusFile_ = sourceFile;
+  auto censusStart = std::chrono::steady_clock::now();
+  struct CensusScope {
+    Checker* c;
+    const ast::SourceFile* saved;
+    const ast::SourceFile* file;
+    std::chrono::steady_clock::time_point start;
+    ~CensusScope() {
+      census::recordCheckTime(
+          file,
+          std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+      c->censusFile_ = saved;
+    }
+  } censusScope{this, censusSaved, sourceFile, censusStart};
+#endif
   SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
   if (!links->typeChecked) {
     checkGrammarSourceFile(sourceFile);
@@ -1866,6 +1889,11 @@ ast::Symbol* Checker::resolveJSDocMemberName(ast::Node* name) {
 
 void Checker::checkNodeDeferred(ast::Node* node) {
   ast::SourceFile* file = ast::getSourceFileOfNode(node);
+#ifdef TSPP_CENSUS
+  if (file != censusFile_) {
+    TSPP_CENSUS_RECORD(CrossFileDeferral);
+  }
+#endif
   SourceFileLinks* links = sourceFileLinks_.get(file);
   if (links->deferredNodesSet.insert(node).second) {
     links->deferredNodes.push_back(node);
