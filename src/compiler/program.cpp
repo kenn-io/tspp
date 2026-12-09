@@ -452,6 +452,7 @@ void Program::bindSourceFiles() {
       }
       wg.runAndWait();
     });
+    bound_.store(true, std::memory_order_release);
   });
 }
 
@@ -1348,8 +1349,12 @@ int64_t Program::identifierCount() const {
 // Go creates every checker of the pool and sums their counts.
 int64_t Program::symbolCount() {
   std::atomic<int64_t> count = 0;
-  for (ast::SourceFile* file : processed_.files) {
-    count += file->symbolCount;
+  // tsgo binds files only in bindSourceFiles, which the driver skips when there are syntactic or option errors; then
+  // every file's count is 0. The loader here binds every file early, so count files only once the program has bound.
+  if (bound_.load(std::memory_order_acquire)) {
+    for (ast::SourceFile* file : processed_.files) {
+      count += file->symbolCount;
+    }
   }
   checkerPool().forEachCheckerParallel([&](size_t, checker::Checker& c) { count += c.symbolCount(); });
   return count.load();

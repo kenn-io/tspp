@@ -136,6 +136,30 @@ TEST_F(ListFilesTest, DisableFreeKeepsResults) {
   EXPECT_EQ(diagnostics, std::vector<std::string>{"2322 Type 'string' is not assignable to type 'number'."});
 }
 
+// The symbol count --diagnostics reports, as tsgo reports it for the same project. With a syntax error the program
+// never binds, so tsgo counts only the checker's symbols; tspp binds files while loading them and must not count them.
+TEST_F(ListFilesTest, DiagnosticsCountsSymbolsOfBoundProgramsOnly) {
+  write("proj/tsconfig.json", R"({ "compilerOptions": { "noLib": true, "noEmit": true }, "files": ["a.ts", "b.ts"] })");
+  write("proj/b.ts", "export function f(a: number) { return a; }\nclass C { m() {} }\n");
+  // The count only: the table's padding depends on the widest value in other rows, such as memory used.
+  auto symbols = [&] {
+    std::string output;
+    std::vector<std::string> diagnostics;
+    run({"-p", "tsconfig.json", "--diagnostics"}, output, diagnostics);
+    std::istringstream lines(output);
+    for (std::string line; std::getline(lines, line);) {
+      if (line.starts_with("Symbols:")) {
+        return std::stoi(line.substr(line.find_first_not_of(' ', std::string_view("Symbols:").size())));
+      }
+    }
+    return -1;
+  };
+  write("proj/a.ts", "export const x = 1;\nlet y = ;\n");
+  EXPECT_EQ(symbols(), 12);
+  write("proj/a.ts", "let y = 2;\n");
+  EXPECT_EQ(symbols(), 20);
+}
+
 // --quiet reports no diagnostics, here a syntax error; the file list and exit status are as without it.
 TEST_F(ListFilesTest, QuietReportsNoDiagnostics) {
   write("proj/tsconfig.json", R"({ "compilerOptions": { "noLib": true }, "files": ["a.ts"] })");
