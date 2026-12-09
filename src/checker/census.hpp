@@ -1,6 +1,6 @@
 #pragma once
 
-// Not in tsgo. M4 step 0 (docs/superpowers/specs/2026-12-08-m4-parallel-checker-design.md): counts, per checked file,
+// Not in tsgo. M4 step 0 (docs/design/parallel-checker.md): counts, per checked file,
 // the events whose result depends on the order in which a checker computes things. A parallel checker cannot trust
 // such a result unless every earlier file is final, so these counts decide how much of a check the serial last
 // round would take. Compiled in only when TSPP_CENSUS is defined; otherwise every hook is empty.

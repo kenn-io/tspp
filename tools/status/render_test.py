@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Tests for the dashboard's Markdown subset. Run: python3 -m unittest discover -s tools/status -p '*_test.py'"""
+"""Tests for the tspp.kenn.io static site generator. Run: python3 -m unittest discover -s tools/status -p '*_test.py'"""
 
+import json
 import re
 import tempfile
 import unittest
+from pathlib import Path
 
 import benchmarks
 import render
@@ -18,7 +20,18 @@ class MarkdownToHtmlTest(unittest.TestCase):
 
     def test_a_paragraph_stops_at_a_table(self):
         out = render.markdown_to_html("Before.\n| a |\n| ---: |\n| 1 |")
-        self.assertTrue(out.startswith("<p>Before.</p>\n<div class=\"table-wrap\">"), out)
+        self.assertTrue(out.startswith('<p>Before.</p>\n<div class="table-wrap">'), out)
+
+    def test_links_and_inline_code_render_without_corrupting_code(self):
+        out = render.markdown_to_html("See [parallel](parallel-checker.md) and `*not italic*` and **bold**.")
+        self.assertIn('<a href="architecture.html#shared-store-parallel-checker">parallel</a>', out)
+        self.assertIn("<code>*not italic*</code>", out)
+        self.assertIn("<strong>bold</strong>", out)
+
+    def test_ordered_lists_and_heading_ids(self):
+        out = render.markdown_to_html("## Goals & scope\n\n1. First item\n2. Second item", min_heading=2, add_ids=True)
+        self.assertIn('<h2 id="goals-scope">Goals &amp; scope</h2>', out)
+        self.assertIn("<ol><li>First item</li><li>Second item</li></ol>", out)
 
 
 class ParseCheckLogTest(unittest.TestCase):
@@ -70,6 +83,70 @@ class BenchmarkTrendLogScaleTest(unittest.TestCase):
         # 1s, 10s, 100s span two equal decades across [132, 24] -> y = 132, 78, 24.
         cy_values = [float(m) for m in re.findall(r'cy="([0-9.]+)"', svg)]
         self.assertEqual(cy_values, [24.0, 78.0, 78.0, 132.0])
+
+    def test_comparison_includes_cpu_and_peak_rss(self):
+        rows = [
+            {"tool": "tspp", "threads": 16, "status": "ok", "wall_s": 2.0, "user_s": 15.0, "sys_s": 1.0,
+             "rss_kib": 5 * 1024 * 1024, "errors": 6},
+            {"tool": "tsgo", "threads": 16, "status": "ok", "wall_s": 10.0, "user_s": 70.0, "sys_s": 5.0,
+             "rss_kib": 7 * 1024 * 1024, "errors": 6},
+        ]
+        html_out = benchmarks.comparison(rows)
+        self.assertIn("CPU (s)", html_out)
+        self.assertIn("RSS (GiB)", html_out)
+        self.assertIn("16.00", html_out)
+        self.assertIn("5.00", html_out)
+
+
+class MultiPageSiteRenderTest(unittest.TestCase):
+    def test_renders_all_pages_for_tspp_kenn_io(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "site"
+            render.main(["--out", str(out), "--bench-history", ""])
+            for name in ("index.html", "architecture.html", "benchmarks.html", "status.html",
+                         "style.css", "icon.svg", "status.json"):
+                self.assertTrue((out / name).is_file(), f"missing {name}")
+                self.assertGreater((out / name).stat().st_size, 0, f"empty {name}")
+            index_html = (out / "index.html").read_text()
+            self.assertIn('rel="canonical" href="https://tspp.kenn.io/"', index_html)
+            arch_html = (out / "architecture.html").read_text()
+            self.assertIn('id="shared-store-parallel-checker"', arch_html)
+            status_data = json.loads((out / "status.json").read_text())
+            self.assertEqual(status_data["site"], "https://tspp.kenn.io/")
+            self.assertGreater(status_data["history"][-1]["passing"], 0)
+
+    def test_renders_live_charts_when_bench_history_provided(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hist = root / "history.jsonl"
+            sample_round = {
+                "date": "2026-12-09T14:48:47+00:00",
+                "tspp_commit": "b5b4821af8236a16",
+                "tspp_build": "PGO and BOLT",
+                "versions": {"tspp": "0.0.0", "tsgo": "7.1.0-beta"},
+                "projects": {"vscode": {"config": "src/tsconfig.json", "commit": "9cf0128b"}},
+                "results": [
+                    {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 1, "status": "ok",
+                     "wall_s": 13.1, "user_s": 12.7, "sys_s": 0.4, "rss_kib": 4487905, "errors": 359},
+                    {"project": "vscode", "phase": "check", "tool": "tsgo", "threads": 1, "status": "ok",
+                     "wall_s": 39.8, "user_s": 36.4, "sys_s": 3.4, "rss_kib": 4991221, "errors": 371},
+                    {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 16, "status": "ok",
+                     "wall_s": 1.71, "user_s": 17.0, "sys_s": 1.0, "rss_kib": 6291456, "errors": 359},
+                    {"project": "vscode", "phase": "check", "tool": "tsgo", "threads": 16, "status": "ok",
+                     "wall_s": 5.69, "user_s": 53.5, "sys_s": 5.2, "rss_kib": 6920601, "errors": 371},
+                ],
+            }
+            hist.write_text(json.dumps(sample_round) + "\n")
+            out = root / "site"
+            render.main(["--out", str(out), "--bench-history", str(hist)])
+            index_html = (out / "index.html").read_text()
+            self.assertIn("class=\"chart hbars\"", index_html)
+            self.assertIn("1.71s", index_html)
+            bench_html = (out / "benchmarks.html").read_text()
+            self.assertIn("id=\"live-benchmarks\"", bench_html)
+            self.assertIn("RSS (GiB)", bench_html)
+            status_data = json.loads((out / "status.json").read_text())
+            self.assertEqual(len(status_data["benchmarks"]), 1)
 
 
 if __name__ == "__main__":

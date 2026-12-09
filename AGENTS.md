@@ -1,7 +1,8 @@
 # tspp agent guide
 
 tspp is a C++20 port of the TypeScript 7 type checker (Microsoft's Go compiler, "tsgo"), built for many-core
-machines. Read [the design](docs/superpowers/specs/2026-12-05-tspp-design.md) before changing architecture.
+machines. Read [the architecture guide](docs/design/architecture.md) and
+[the shared-store parallel checker design](docs/design/parallel-checker.md) before changing architecture.
 
 ## Build and gate
 
@@ -53,10 +54,10 @@ Performance claims need a benchmark run on the release preset, recorded in `docs
 ("tspp measurements"). Compare with tsrs using the PGO and BOLT build from `scripts/pgo.sh`, since tsrs ships one.
 Unit tests never assert timing.
 
-## Status dashboard
+## Site and status dashboard
 
-`tools/status/publish.sh DEST` renders conformance history, unported blockers, port completeness, and the recorded
-performance numbers to a static page and copies it to `DEST`; pass a conformance `--failures` file and its
+`tools/status/publish.sh DEST` renders the `tspp.kenn.io` static site (overview, architecture, benchmarks, conformance
+history, unported blockers, and port completeness) and copies it to `DEST`; pass a conformance `--failures` file and its
 `--summary` line to include the latest run. Republish after each merge and after each full conformance run.
 
 ## Pull requests

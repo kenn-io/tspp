@@ -1,4 +1,5 @@
 node_modules/
 bench/.work/
+bench/.train/
 build/
 ts-ref/

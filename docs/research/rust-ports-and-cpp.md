@@ -645,7 +645,7 @@ At 16 checkers:
 - **t3code:** the checkers spend 3.0x the check time and create 3.6x the types. The slowest checker finishes 1.3 s
   after the mean, against 0.39 s for a perfect split.
 
-The M4 design (`docs/superpowers/specs/2026-12-08-m4-parallel-checker-design.md`) starts from these numbers. In the
+The M4 design (`docs/design/parallel-checker.md`) starts from these numbers. In the
 dashboard round at the same commit (16 cores), Bun checked t3code in 1.30 s and VS Code in 1.62 s, against tspp's
 2.94 s and 2.22 s.
 
@@ -911,7 +911,7 @@ Hardware cycle counts (`perf stat -e instructions,cycles`, single-threaded) impr
 
 M4a built the shared store (`src/store`) and a synthetic workload (`bench/store`) to decide, before porting the
 checker onto the store, whether sharing results between threads pays for itself
-(`docs/superpowers/specs/2026-12-07-m4a-store-prototype-design.md`). The workload's shape comes from a temporary
+(`docs/design/parallel-checker.md`). The workload's shape comes from a temporary
 census in tspp's checker: checked files, statements per file, distinct cached results, and how unevenly check time
 falls on files. Neither project had a circularity, so the order-dependent kind is off.
 

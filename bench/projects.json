@@ -1,0 +1,27 @@
+{
+  "projects": {
+    "vscode": {
+      "repo": "https://github.com/microsoft/vscode.git",
+      "commit": "9cf0128b9822dcd8a533f08ef7312956a4390301",
+      "config": "src/tsconfig.json",
+      "install": ["npm", "ci", "--ignore-scripts"],
+      "description": "VS Code source tree (~10,427 TypeScript files)"
+    },
+    "t3code": {
+      "repo": "https://github.com/pingdotgg/t3code.git",
+      "commit": "9bd1d8009a6b7c50f9dd9458e2bf27d481ff3b43",
+      "config": "apps/server/tsconfig.json",
+      "install": ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"],
+      "description": "t3code server (~2,948 TypeScript files, Effect-heavy generic types)"
+    }
+  },
+  "train": {
+    "typescript": {
+      "repo": "https://github.com/microsoft/TypeScript.git",
+      "commit": "c63de15a992d37f0d6cec03ac7631872838602cb",
+      "config": "src/compiler/tsconfig.json",
+      "install": ["npm", "ci", "--ignore-scripts"],
+      "description": "Held-out TypeScript compiler checkout for PGO + BOLT training"
+    }
+  }
+}

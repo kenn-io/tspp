@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""Self-serve reproducible benchmark runner for tspp and other TypeScript 7 checkers.
+
+Builds tspp (release preset by default) and runs rotated rounds across available
+compilers (tspp, tsgo, tsrs, tsc-rs, bun) on pinned public projects prepared by
+bench/setup.sh or on any user-specified tsconfig.
+
+Examples:
+    bench/setup.sh
+    python3 bench/run.py --rounds 3
+    python3 bench/run.py --tspp-bin build/pgo/tspp --threads 1,16 --rounds 3
+    python3 bench/run.py --dir /path/to/repo --config tsconfig.json --tools tspp,tsgo
+"""
+
+import argparse
+import datetime
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+BENCH = Path(__file__).resolve().parent
+ROOT = BENCH.parent
+MANIFEST = BENCH / "projects.json"
+
+ALL_TOOLS = ("tspp", "tsgo", "tsrs", "tsc-rs", "bun")
+DIAGNOSTIC_RE = re.compile(rb"^(?:.*\(\d+,\d+\): )?error TS\d+:")
+
+
+def available_cpus():
+    if hasattr(os, "sched_getaffinity"):
+        return sorted(os.sched_getaffinity(0))
+    count = os.cpu_count() or 1
+    return list(range(count))
+
+
+def cpu_model():
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        for line in cpuinfo.read_text(errors="replace").splitlines():
+            if line.startswith("model name") and ":" in line:
+                return line.split(":", 1)[1].strip()
+    return platform.processor() or platform.machine()
+
+
+def safe_output(cmd, cwd=None):
+    try:
+        return subprocess.check_output(cmd, cwd=cwd, stderr=subprocess.STDOUT, text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def resolve_npm_binary(bench_dir, package_glob, rel_exe, fallback_bin):
+    """Find a native platform binary under bench/node_modules, falling back to .bin."""
+    node_modules = bench_dir / "node_modules"
+    matches = sorted(node_modules.glob(package_glob))
+    for pkg_dir in matches:
+        exe = pkg_dir / rel_exe
+        if exe.is_file() and os.access(exe, os.X_OK):
+            pkg_json = pkg_dir / "package.json"
+            version = None
+            if pkg_json.is_file():
+                try:
+                    version = json.loads(pkg_json.read_text()).get("version")
+                except json.JSONDecodeError:
+                    pass
+            return exe, version
+    fallback = node_modules / ".bin" / fallback_bin
+    if fallback.is_file() and os.access(fallback, os.X_OK):
+        return fallback, None
+    return None, None
+
+
+def detect_tools(bench_dir, tspp_bin, requested):
+    """Return {tool_name: (executable_path, version_string)} for available requested tools."""
+    found = {}
+    for name in requested:
+        if name == "tspp":
+            if tspp_bin and tspp_bin.is_file() and os.access(tspp_bin, os.X_OK):
+                ver = safe_output([str(tspp_bin), "--version"])
+                found["tspp"] = (tspp_bin, ver or str(tspp_bin))
+        elif name == "tsgo":
+            exe, pkg_ver = resolve_npm_binary(bench_dir, "@typescript/typescript-*", "lib/tsc", "tsc")
+            if exe:
+                cli_ver = safe_output([str(exe), "--version"])
+                label = f"{pkg_ver} ({cli_ver})" if pkg_ver and cli_ver else (cli_ver or pkg_ver or str(exe))
+                found["tsgo"] = (exe, label)
+        elif name == "tsrs":
+            exe, pkg_ver = resolve_npm_binary(bench_dir, "@tsrs/*", "tsrs", "tsrs")
+            if exe:
+                cli_ver = safe_output([str(exe), "--version"])
+                label = f"{pkg_ver} ({cli_ver})" if pkg_ver and cli_ver else (cli_ver or pkg_ver or str(exe))
+                found["tsrs"] = (exe, label)
+        elif name == "tsc-rs":
+            exe, pkg_ver = resolve_npm_binary(bench_dir, "@tsc-rs/*", "lib/tsc", "tsc-rs")
+            if exe:
+                cli_ver = safe_output([str(exe), "--version"])
+                label = f"{pkg_ver} ({cli_ver})" if pkg_ver and cli_ver else (cli_ver or pkg_ver or str(exe))
+                found["tsc-rs"] = (exe, label)
+        elif name == "bun":
+            bun = shutil.which("bun")
+            if bun:
+                ver = safe_output([bun, "--version"])
+                found["bun"] = (Path(bun), ver or "bun")
+    return found
+
+
+def build_command(tool, binary, config, phase, threads):
+    if tool == "bun":
+        return [str(binary), "check", "--no-script", "--all", "--no-pretty",
+                f"--threads={threads}", "-p", config]
+    mode = "--listFilesOnly" if phase == "listFilesOnly" else "--noEmit"
+    return [
+        str(binary),
+        "-p", config,
+        "--pretty", "false",
+        "--incremental", "false",
+        "--singleThreaded", "true" if threads == 1 else "false",
+        "--checkers", str(threads),
+        mode,
+    ]
+
+
+def measure_once(cmd, cwd, cpus=None, timeout_s=300):
+    """Run one command and return wall, user+sys CPU, peak RSS (KiB), status, and error count."""
+    full_cmd = list(cmd)
+    if cpus and shutil.which("taskset"):
+        full_cmd = ["taskset", "-c", ",".join(map(str, cpus)), *full_cmd]
+
+    timed_out = False
+    start = time.perf_counter()
+    proc = subprocess.Popen(
+        full_cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
+    def kill_group():
+        nonlocal timed_out
+        timed_out = True
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    timer = threading.Timer(timeout_s, kill_group)
+    timer.start()
+    errors = 0
+    incomplete = False
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if DIAGNOSTIC_RE.match(line):
+                errors += 1
+            elif line.rstrip() == b"tspp: checking reached unported code":
+                incomplete = True
+        proc.stdout.close()
+        _, wait_status, rusage = os.wait4(proc.pid, 0)
+    finally:
+        timer.cancel()
+
+    wall = time.perf_counter() - start
+    code = os.waitstatus_to_exitcode(wait_status)
+    proc.returncode = code
+    # Linux reports ru_maxrss in KiB; macOS reports bytes.
+    rss_kib = int(rusage.ru_maxrss // 1024) if sys.platform == "darwin" else int(rusage.ru_maxrss)
+    user_s = round(rusage.ru_utime, 3)
+    sys_s = round(rusage.ru_stime, 3)
+
+    if timed_out:
+        status = "timeout"
+    elif code == 5 and incomplete:
+        status = "incomplete"
+    elif code == 0 or (code in (1, 2) and errors > 0):
+        status = "ok"
+    else:
+        status = f"exit {code}"
+
+    return {
+        "status": status,
+        "exit": code,
+        "wall_s": round(wall, 4),
+        "user_s": user_s,
+        "sys_s": sys_s,
+        "cpu_s": round(user_s + sys_s, 3),
+        "rss_kib": rss_kib,
+        "errors": errors if status in ("ok", "incomplete") else None,
+    }
+
+
+def summarize_samples(samples):
+    """Return median and min-max stats across rounds for one (project, phase, tool, threads) cell."""
+    ok = [s for s in samples if s["status"] == "ok"]
+    if not ok:
+        return {
+            "status": samples[-1]["status"] if samples else "missing",
+            "rounds": len(samples),
+            "samples": samples,
+        }
+    walls = [s["wall_s"] for s in ok]
+    cpus = [s["cpu_s"] for s in ok]
+    rss_gib = [s["rss_kib"] / (1024 * 1024) for s in ok]
+    return {
+        "status": "ok",
+        "rounds": len(ok),
+        "wall_median_s": round(statistics.median(walls), 4),
+        "wall_min_s": round(min(walls), 4),
+        "wall_max_s": round(max(walls), 4),
+        "cpu_median_s": round(statistics.median(cpus), 3),
+        "rss_median_gib": round(statistics.median(rss_gib), 2),
+        "errors": ok[-1]["errors"],
+        "samples": samples,
+    }
+
+
+def format_markdown_table(summary_rows, project_name, phase, thread_counts, tool_order):
+    """Render a clean Markdown comparison table for one project and phase."""
+    by_key = {(r["tool"], r["threads"]): r for r in summary_rows}
+    lines = [
+        f"### {project_name} ({phase})",
+        "",
+        "| Tool | Threads | Wall median (s) | Wall range (s) | CPU user+sys (s) | Peak RSS (GiB) | Diagnostics | vs tsgo |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for threads in thread_counts:
+        tsgo_row = by_key.get(("tsgo", threads))
+        tsgo_wall = tsgo_row.get("wall_median_s") if tsgo_row and tsgo_row.get("status") == "ok" else None
+        for tool in tool_order:
+            row = by_key.get((tool, threads))
+            if not row:
+                continue
+            if row["status"] != "ok":
+                lines.append(f"| {tool} | {threads} | {row['status']} | - | - | - | - | - |")
+                continue
+            ratio = f"{row['wall_median_s'] / tsgo_wall:.2f}x" if tsgo_wall else "-"
+            wall_range = (
+                f"{row['wall_min_s']:.2f}-{row['wall_max_s']:.2f}"
+                if row["rounds"] > 1 else "-"
+            )
+            errs = "-" if row["errors"] is None else f"{row['errors']:,}"
+            lines.append(
+                f"| {tool} | {threads} | {row['wall_median_s']:.2f} | {wall_range} | "
+                f"{row['cpu_median_s']:.2f} | {row['rss_median_gib']:.2f} | {errs} | {ratio} |"
+            )
+    return "\n".join(lines)
+
+
+def load_projects(manifest_path, bench_dir, selected_names, custom_dir, custom_config):
+    if custom_dir:
+        if not custom_config:
+            raise ValueError("--config is required with --dir")
+        cwd = Path(custom_dir).resolve()
+        if not (cwd / custom_config).is_file():
+            raise FileNotFoundError(cwd / custom_config)
+        return {cwd.name: {"dir": cwd, "config": custom_config, "commit": safe_output(["git", "rev-parse", "HEAD"], cwd=cwd)}}
+
+    manifest = json.loads(Path(manifest_path).read_text())
+    entries = manifest.get("projects", {})
+    names = selected_names or list(entries.keys())
+    selected = {}
+    for name in names:
+        if name not in entries:
+            raise ValueError(f"unknown project '{name}' (known: {', '.join(entries)})")
+        cwd = bench_dir / ".work" / name
+        cfg = entries[name]["config"]
+        if not (cwd / cfg).is_file():
+            raise FileNotFoundError(
+                f"{cwd / cfg} not found; run 'bench/setup.sh --projects {name}' first"
+            )
+        selected[name] = {
+            "dir": cwd,
+            "config": cfg,
+            "commit": safe_output(["git", "rev-parse", "HEAD"], cwd=cwd),
+        }
+    return selected
+
+
+def parse_csv(value):
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def default_threads(cpus):
+    n = len(cpus)
+    if n >= 16:
+        return [1, 16]
+    if n >= 4:
+        return [1, n]
+    return [1]
+
+
+def build_tspp_release(root, jobs):
+    subprocess.run(["cmake", "--preset", "release"], cwd=root, check=True)
+    subprocess.run(["cmake", "--build", "build/release", "--target", "tspp", f"-j{jobs}"], cwd=root, check=True)
+    return root / "build/release/src/driver/tspp"
+
+
+def main(argv=None):
+    cpus = available_cpus()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--projects", help="comma-separated project names from bench/projects.json")
+    parser.add_argument("--dir", type=Path, help="benchmark a custom project checkout instead of bench/.work")
+    parser.add_argument("--config", help="tsconfig path relative to --dir (for example tsconfig.json)")
+    parser.add_argument("--tools", default=",".join(ALL_TOOLS),
+                        help="comma-separated tools to compare (default: all available)")
+    parser.add_argument("--threads", help="comma-separated thread counts (default: 1,16 when >=16 CPUs exist)")
+    parser.add_argument("--rounds", type=int, default=3, help="rotated rounds per configuration (default: 3)")
+    parser.add_argument("--phase", choices=("check", "listFilesOnly", "both"), default="check")
+    parser.add_argument("--tspp-bin", type=Path, help="path to an existing tspp binary (skips building release)")
+    parser.add_argument("--no-build", action="store_true", help="do not invoke cmake to build tspp")
+    parser.add_argument("--pin-cpus", action="store_true",
+                        help="pin each run to the first N CPUs via taskset (Linux)")
+    parser.add_argument("--allow-oversubscribe", action="store_true",
+                        help="allow thread counts greater than available CPUs")
+    parser.add_argument("--timeout", type=int, default=300, help="per-run timeout in seconds (default: 300)")
+    parser.add_argument("--bench-dir", type=Path, default=BENCH)
+    parser.add_argument("--json-out", type=Path, help="write full machine-readable results to this path")
+    args = parser.parse_args(argv)
+
+    if args.rounds < 1:
+        parser.error("--rounds must be >= 1")
+
+    requested_tools = parse_csv(args.tools)
+    unknown_tools = [t for t in requested_tools if t not in ALL_TOOLS]
+    if unknown_tools:
+        parser.error(f"unknown tools: {', '.join(unknown_tools)} (valid: {', '.join(ALL_TOOLS)})")
+
+    thread_counts = [int(t) for t in parse_csv(args.threads)] if args.threads else default_threads(cpus)
+    if any(t < 1 for t in thread_counts):
+        parser.error("--threads values must be >= 1")
+    if not args.allow_oversubscribe:
+        too_high = [t for t in thread_counts if t > len(cpus)]
+        if too_high:
+            parser.error(f"requested threads {too_high} exceed {len(cpus)} available CPUs "
+                         "(pass --threads or --allow-oversubscribe)")
+
+    bench_dir = args.bench_dir.resolve()
+    tspp_bin = args.tspp_bin.resolve() if args.tspp_bin else ROOT / "build/release/src/driver/tspp"
+    if "tspp" in requested_tools and not args.tspp_bin and not args.no_build:
+        print("==> Building tspp (release preset)", file=sys.stderr)
+        tspp_bin = build_tspp_release(ROOT, min(len(cpus), 16))
+
+    tools = detect_tools(bench_dir, tspp_bin, requested_tools)
+    if not tools:
+        parser.error("no requested tools found; run bench/setup.sh or build tspp first")
+    missing = [t for t in requested_tools if t not in tools]
+    if missing:
+        print(f"Skipping unavailable tools: {', '.join(missing)}", file=sys.stderr)
+
+    selected_names = parse_csv(args.projects) if args.projects else None
+    try:
+        projects = load_projects(MANIFEST, bench_dir, selected_names, args.dir, args.config)
+    except (ValueError, FileNotFoundError) as exc:
+        parser.error(str(exc))
+
+    phases = ("check", "listFilesOnly") if args.phase == "both" else (args.phase,)
+    tool_names = [t for t in requested_tools if t in tools]
+
+    meta = {
+        "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "platform": platform.platform(),
+        "cpu": cpu_model(),
+        "available_cpus": len(cpus),
+        "pinned_cpus": bool(args.pin_cpus and shutil.which("taskset")),
+        "rounds": args.rounds,
+        "tspp_commit": safe_output(["git", "rev-parse", "HEAD"], cwd=ROOT),
+        "versions": {name: ver for name, (_, ver) in tools.items()},
+        "projects": {name: {"config": p["config"], "commit": p["commit"]} for name, p in projects.items()},
+    }
+
+    print(f"# tspp benchmark run ({meta['date']})")
+    print(f"Host: {meta['cpu']} ({meta['available_cpus']} CPUs), {meta['platform']}")
+    print(f"Rounds: {args.rounds} (rotated tool order), CPU pinning: {'on' if meta['pinned_cpus'] else 'off'}")
+    for name in tool_names:
+        print(f"- {name}: {tools[name][1]}")
+    print()
+
+    all_summaries = []
+    for proj_name, proj in projects.items():
+        for phase in phases:
+            phase_tools = [t for t in tool_names if phase == "check" or t in ("tspp", "tsgo")]
+            if not phase_tools:
+                continue
+            samples_by_key = {(t, k): [] for t in phase_tools for k in thread_counts}
+            for round_idx in range(args.rounds):
+                # Rotate tool order each round to reduce thermal or load drift bias.
+                rotated = phase_tools[round_idx % len(phase_tools):] + phase_tools[:round_idx % len(phase_tools)]
+                for threads in thread_counts:
+                    pin = cpus[:threads] if args.pin_cpus else None
+                    for tool in rotated:
+                        cmd = build_command(tool, tools[tool][0], proj["config"], phase, threads)
+                        sample = measure_once(cmd, proj["dir"], cpus=pin, timeout_s=args.timeout)
+                        samples_by_key[(tool, threads)].append(sample)
+                        print(
+                            f"[{proj_name} {phase} r{round_idx + 1}/{args.rounds}] "
+                            f"{tool:6s} t={threads:2d} wall={sample['wall_s']:.2f}s "
+                            f"cpu={sample['cpu_s']:.2f}s rss={sample['rss_kib'] / (1024 * 1024):.2f}GiB "
+                            f"errs={sample['errors']} ({sample['status']})",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+            phase_summaries = []
+            for threads in thread_counts:
+                for tool in phase_tools:
+                    summary = summarize_samples(samples_by_key[(tool, threads)])
+                    summary.update(project=proj_name, phase=phase, tool=tool, threads=threads)
+                    phase_summaries.append(summary)
+            all_summaries.extend(phase_summaries)
+            print(format_markdown_table(phase_summaries, proj_name, phase, thread_counts, phase_tools))
+            print()
+
+    if args.json_out:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"metadata": meta, "results": all_summaries}
+        args.json_out.write_text(json.dumps(payload, indent=2) + "\n")
+        print(f"Wrote JSON results to {args.json_out}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
