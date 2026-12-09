@@ -167,7 +167,7 @@ its type ids (1..K) are the same in every checker.
   `numberLiteralTypes_`, `bigintLiteralTypes_`, `unionTypes_` and `templateLiteralTypes_`.
 - **Built-in signatures, index infos and the no-type-predicate sentinel** (`checker_1.cpp:296-320`).
 - **Function mappers.** `reportUnreliableMapper_`, `uniqueLiteralMapper_`, `reportUnmeasurableMapper_`,
-  `restrictiveMapper_` and `permissiveMapper_` (`checker_1.cpp:285-289`). They are `FunctionTypeMapper`s over
+  `restrictiveMapper_` and `permissiveMapper_` (`checker_1.cpp:300-304`). They are `FunctionTypeMapper`s over
   `Checker` member functions (`src/checker/mapper.hpp`). Frozen, but they dispatch into the calling task's checker,
   and two of them set `reliabilityFlags_`, which is task state.
 - **Global symbols.** `globals_`, `undefinedSymbol_`, `argumentsSymbol_`, `requireSymbol_`, `unknownSymbol_`,
@@ -368,7 +368,7 @@ everything evaluated inside it.
 #### H. Recursion, resolution and limit state: task-local, order-dependent
 
 - `typeResolutions_` and `resolutionStart_` (3163-3164): `pushTypeResolution`, `popTypeResolution` and
-  `findResolutionCycleStartIndex` (`checker_3.cpp:9674-9705`). `typeResolutionHasProperty` (9707-9734) reads ten
+  `findResolutionCycleStartIndex` (`checker_3.cpp:9674-9705`). `typeResolutionHasProperty` (9705-9730) reads ten
   kinds of link or field (`TypeSystemPropertyName`, `types.hpp:596-604`). These ten kinds are the natural query
   frames.
 - `instantiationStack_`, `instantiationCount_` (reset per statement in `checkSourceElement` and per deferred node and checked expression, `checker_1.cpp:1476,1763`, `checker_2.cpp:1241`),
@@ -452,7 +452,7 @@ and undercounted (research doc "Store prototype (M4a)").
 | 3 | `compareSymbols` symbol-id tie-break `utilities.cpp:155`; unique-symbol names `__@x@<id>` `checker_4.cpp:712` | lazily assigned global ids, so timing decides them under threads | dense `Sym` = (file, id). No `.errors.txt` baseline in `ts-ref/tsc/testdata/baselines/reference` contains `__@name@<digits>` (grep), so dense keys should not change output. Verify. |
 | 4 | Instantiation depth and count `checker_5.cpp:202`, conditional constraint depth `checker_4.cpp:3119`, union size and cross product `checker_4.cpp:2398,3603`, relation depth and complexity `relater.cpp:899,3491,3517`, flow depth `flow.cpp:146`, serialization level | how far a computation starts from a limit depends on what was cached earlier, and the error lands at `currentNode_` | `note_gave_up` (`mod.rs:5210-5222`): the task is discarded and the file waits for the last round. `note_limit_for_every_caller` (`mod.rs:4545-4560`): trusted if first in order. Results cut short never leave the task: `constraints_of_this_task`, `relations_of_this_task`, `relations_cut_short`, `instantiations_up_to_a_limit` (`mod.rs:1895+` fields). |
 | 5 | Resolution cycles `checker_3.cpp:9674-9705` | the cycle's entry point decides which member gets `errorType`/`anyType` and where the circularity error goes | `close_ring_from` (`mod.rs:3458`), `Task::close_cycle` (`task.rs:391`): trusted only if every earlier file is final. Cycle commits are announced (`commit.rs:375-388`) and checked against what tasks logged (`commit.rs:907-955`). A recheck happens once the cycle is resolved (`commit.rs:787`, driver `lib.rs:5594-5655`). |
-| 6 | Placeholders: `resolvingSignature_`, `circularConstraintType_`, `resolvingDefaultType_`, the alias resolving marker, the variance computed-empty marker; and `getResolvedSignature` not caching under `flowLoopStack_` (`checker_2.cpp:2194-2197`) | a recursive read sees the placeholder | `store::Task::writeProvisional` covers it (porting pattern 1). The "not cached in a flow loop" case is never logged. Bun: `Provisional` (`mod.rs:138-160`), `hold_back` (`task.rs:584`). |
+| 6 | Placeholders: `resolvingSignature_`, `circularConstraintType_`, `resolvingDefaultType_`, the alias resolving marker, the variance computed-empty marker; and `getResolvedSignature` not caching under `flowLoopStack_` (`checker_2.cpp:2196-2199`) | a recursive read sees the placeholder | `store::Task::writeProvisional` covers it (porting pattern 1). The "not cached in a flow loop" case is never logged. Bun: `Provisional` (`mod.rs:138-160`), `hold_back` (`task.rs:584`). |
 | 7 | Saves and restores of links (`checker_4.cpp:5271-5282`); the inner result wins (`checker_2.cpp:2189-2193`) | a link is written more than once | store `write` asserts once per task (`src/store/task.cpp:68`). These need provisional writes, or one final write. |
 | 8 | Variances `relater.cpp:1897-1960` | a restarted measurement; `Unmeasurable`/`Unreliable` depend on the path | `Claims`: one thread measures and others wait (`commit.rs:613-660`, `claim_variances` 689, `share_variances` 719). A commit with conflicting variances is invalid (`Program::is_invalid` `commit.rs:807-818`) and the file is rechecked at once. |
 | 9 | Relation entries with overflow or reports | depend on depth | kept in the task (as in #4) |
