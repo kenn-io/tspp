@@ -268,10 +268,16 @@ void Parser::rewind(ParserState&& state) {
   scanner->rewind(std::move(state.scannerState));
   token = scanner->token();
   contextFlags = state.contextFlags;
-  diagnostics.resize(state.diagnosticsLen);
-  jsDiagnostics.resize(state.jsDiagnosticsLen);
-  jsdocInfos.resize(state.jsdocInfosLen);
-  reparsedClones.resize(state.reparsedClonesLen);
+  // Lookahead rarely adds to these, so most rewinds leave them as they are.
+  auto truncate = [](auto& v, size_t n) {
+    if (v.size() != n) {
+      v.resize(n);
+    }
+  };
+  truncate(diagnostics, state.diagnosticsLen);
+  truncate(jsDiagnostics, state.jsDiagnosticsLen);
+  truncate(jsdocInfos, state.jsdocInfosLen);
+  truncate(reparsedClones, state.reparsedClonesLen);
   statementHasAwaitIdentifier = state.statementHasAwaitIdentifier;
   hasParseError = state.hasParseError;
   commonJSModuleIndicator = state.commonJSModuleIndicator;

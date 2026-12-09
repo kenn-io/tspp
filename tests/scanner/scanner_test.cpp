@@ -55,6 +55,30 @@ std::string encodeJS(Rune r) {
   return s;
 }
 
+// A token value is a slice of the text when it is the token's own text, and owned when the scanner cooks it. Either
+// kind survives mark and rewind across later tokens of the other kind.
+TEST(Scanner, TokenValuesSurviveMarkAndRewind) {
+  Scanner s;
+  s.setText("foo f\\u006fo 0x1F bar");
+  EXPECT_EQ(s.scan(), Kind::Identifier);
+  EXPECT_EQ(s.tokenValue(), "foo");
+  EXPECT_EQ(s.tokenValue().data(), s.text().data());  // a slice, not a copy
+  ScannerState plain = s.mark();
+  EXPECT_EQ(s.scan(), Kind::Identifier);
+  EXPECT_EQ(s.tokenValue(), "foo");  // cooked from the escape
+  ScannerState escaped = s.mark();
+  EXPECT_EQ(s.scan(), Kind::NumericLiteral);
+  EXPECT_EQ(s.tokenValue(), "31");
+  EXPECT_EQ(s.scan(), Kind::Identifier);
+  EXPECT_EQ(s.tokenValue(), "bar");
+  s.rewind(std::move(escaped));
+  EXPECT_EQ(s.tokenValue(), "foo");
+  s.rewind(std::move(plain));
+  EXPECT_EQ(s.tokenValue(), "foo");
+  EXPECT_EQ(s.scan(), Kind::Identifier);
+  EXPECT_EQ(s.tokenValue(), "foo");
+}
+
 TEST(Scanner, ScansAndNormalizesAHexLiteral) {
   Scanned scanned = scanAll("let x = 0x1F;");
   std::vector<Kind> kinds;
