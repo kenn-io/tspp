@@ -3120,12 +3120,10 @@ class Checker {
   SymbolLinkStore<ast::Symbol*> mergedSymbols_;
   SymbolLinkStore<SymbolReferenceLinks> symbolReferenceLinks_;
   core::LinkStore<ast::Node*, NodeLinks> nodeLinks_;
-  // Inline pages save memory as well as a load once most of a page fills: 65% of these slots on VS Code.
-  NodeLinkStore<SignatureLinks, core::LinkPages::Inline> signatureLinks_;
+  NodeLinkStore<SignatureLinks> signatureLinks_;
   NodeLinkStore<SymbolNodeLinks> symbolNodeLinks_;
   NodeLinkStore<TypeNodeLinks> typeNodeLinks_;
-  // Nearly every symbol the checker sees gets value links: 95% of these slots on VS Code.
-  SymbolLinkStore<ValueSymbolLinks, core::LinkPages::Inline> valueSymbolLinks_;
+  SymbolLinkStore<ValueSymbolLinks> valueSymbolLinks_;
   SymbolLinkStore<AliasSymbolLinks> aliasSymbolLinks_;
   core::LinkStore<ast::Symbol*, LateBoundLinks> lateBoundLinks_;
   core::LinkStore<ast::Symbol*, TypeAliasLinks> typeAliasLinks_;
