@@ -40,12 +40,37 @@ class BenchmarkRunHelpersTest(unittest.TestCase):
         summary = bench_run.summarize_samples(samples)
         self.assertEqual(summary["status"], "ok")
         self.assertEqual(summary["rounds"], 3)
+        self.assertEqual(summary["attempted"], 3)
+        self.assertEqual(summary["failed"], 0)
         self.assertEqual(summary["wall_median_s"], 2.2)
         self.assertEqual(summary["wall_min_s"], 2.0)
         self.assertEqual(summary["wall_max_s"], 2.4)
         self.assertEqual(summary["cpu_median_s"], 15.5)
         self.assertEqual(summary["rss_median_gib"], 2.0)
         self.assertEqual(summary["errors"], 6)
+
+    def test_summarize_samples_marks_mixed_outcomes_partial(self):
+        samples = [
+            {"status": "ok", "wall_s": 2.2, "cpu_s": 15.5, "rss_kib": 2 * 1024 * 1024, "errors": 6},
+            {"status": "timeout", "wall_s": 300.0, "cpu_s": 0.0, "rss_kib": 0, "errors": None},
+            {"status": "exit 137", "wall_s": 1.0, "cpu_s": 0.0, "rss_kib": 0, "errors": None},
+        ]
+        summary = bench_run.summarize_samples(samples)
+        self.assertEqual(summary["status"], "partial")
+        self.assertEqual(summary["rounds"], 1)
+        self.assertEqual(summary["attempted"], 3)
+        self.assertEqual(summary["failed"], 2)
+        self.assertEqual(summary["failure_statuses"], ["exit 137", "timeout"])
+        self.assertEqual(summary["wall_median_s"], 2.2)
+
+        rows = [
+            {"tool": "tspp", "threads": 16, **summary},
+            {"tool": "tsgo", "threads": 16, "status": "ok", "rounds": 3, "attempted": 3, "failed": 0,
+             "failure_statuses": [], "wall_median_s": 10.0, "wall_min_s": 9.8, "wall_max_s": 10.2,
+             "cpu_median_s": 75.0, "rss_median_gib": 6.8, "errors": 6},
+        ]
+        table = bench_run.format_markdown_table(rows, "t3code", "check", [16], ["tspp", "tsgo"])
+        self.assertIn("| tspp | 16 | 1/3 (exit 137, timeout) | 2.20 | - | 15.50 | 2.00 | 6 | - |", table)
 
     def test_measure_once_counts_diagnostics_and_exits(self):
         script = 'import sys; print("a.ts(1,1): error TS2322: bad"); print("b.ts(2,3): error TS2304: missing"); sys.exit(2)'
@@ -114,14 +139,16 @@ class BenchmarkRunHelpersTest(unittest.TestCase):
 
     def test_format_markdown_table_includes_tsgo_ratio(self):
         rows = [
-            {"tool": "tspp", "threads": 16, "status": "ok", "rounds": 3, "wall_median_s": 2.0,
-             "wall_min_s": 1.9, "wall_max_s": 2.1, "cpu_median_s": 16.0, "rss_median_gib": 5.5, "errors": 6},
-            {"tool": "tsgo", "threads": 16, "status": "ok", "rounds": 3, "wall_median_s": 10.0,
-             "wall_min_s": 9.8, "wall_max_s": 10.2, "cpu_median_s": 75.0, "rss_median_gib": 6.8, "errors": 6},
+            {"tool": "tspp", "threads": 16, "status": "ok", "rounds": 3, "attempted": 3, "failed": 0,
+             "failure_statuses": [], "wall_median_s": 2.0, "wall_min_s": 1.9, "wall_max_s": 2.1,
+             "cpu_median_s": 16.0, "rss_median_gib": 5.5, "errors": 6},
+            {"tool": "tsgo", "threads": 16, "status": "ok", "rounds": 3, "attempted": 3, "failed": 0,
+             "failure_statuses": [], "wall_median_s": 10.0, "wall_min_s": 9.8, "wall_max_s": 10.2,
+             "cpu_median_s": 75.0, "rss_median_gib": 6.8, "errors": 6},
         ]
         table = bench_run.format_markdown_table(rows, "t3code", "check", [16], ["tspp", "tsgo"])
-        self.assertIn("| tspp | 16 | 2.00 | 1.90-2.10 | 16.00 | 5.50 | 6 | 0.20x |", table)
-        self.assertIn("| tsgo | 16 | 10.00 | 9.80-10.20 | 75.00 | 6.80 | 6 | 1.00x |", table)
+        self.assertIn("| tspp | 16 | 3/3 | 2.00 | 1.90-2.10 | 16.00 | 5.50 | 6 | 0.20x |", table)
+        self.assertIn("| tsgo | 16 | 3/3 | 10.00 | 9.80-10.20 | 75.00 | 6.80 | 6 | 1.00x |", table)
 
     def test_load_projects_custom_dir(self):
         with tempfile.TemporaryDirectory() as tmp:

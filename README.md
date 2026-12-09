@@ -42,7 +42,8 @@ See [bench/README.md](bench/README.md) for PGO + BOLT training, CPU pinning, cus
 
 ## Static site
 
-`tools/status/render.py` generates the static `tspp.kenn.io` site using Python 3 standard library only:
+`tools/status/render.py` generates the static `tspp.kenn.io` site using Python 3 standard library only (backed by
+`tools/status/data/site-data.json` when `ts-ref/` or local benchmark history is absent, as in `vercel.json` builds):
 
 ```sh
 python3 tools/status/render.py --out build/site

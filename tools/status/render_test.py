@@ -2,10 +2,12 @@
 """Tests for the tspp.kenn.io static site generator. Run: python3 -m unittest discover -s tools/status -p '*_test.py'"""
 
 import json
+import os
 import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import benchmarks
 import render
@@ -102,13 +104,16 @@ class MultiPageSiteRenderTest(unittest.TestCase):
     def test_renders_all_pages_for_tspp_kenn_io(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "site"
-            render.main(["--out", str(out), "--bench-history", ""])
+            render.main(["--out", str(out), "--bench-history", "", "--site-data", ""])
             for name in ("index.html", "architecture.html", "benchmarks.html", "status.html",
                          "style.css", "icon.svg", "status.json"):
                 self.assertTrue((out / name).is_file(), f"missing {name}")
                 self.assertGreater((out / name).stat().st_size, 0, f"empty {name}")
             index_html = (out / "index.html").read_text()
             self.assertIn('rel="canonical" href="https://tspp.kenn.io/"', index_html)
+            # Without live bar charts, the fallback table carries both 1t and 16t times so benchmark tiles are omitted.
+            self.assertNotIn("VS Code src (16t)", index_html)
+            self.assertNotIn("t3code server (1t / 16t)", index_html)
             arch_html = (out / "architecture.html").read_text()
             self.assertIn('id="shared-store-parallel-checker"', arch_html)
             status_data = json.loads((out / "status.json").read_text())
@@ -138,15 +143,61 @@ class MultiPageSiteRenderTest(unittest.TestCase):
             }
             hist.write_text(json.dumps(sample_round) + "\n")
             out = root / "site"
-            render.main(["--out", str(out), "--bench-history", str(hist)])
+            render.main(["--out", str(out), "--bench-history", str(hist), "--site-data", ""])
             index_html = (out / "index.html").read_text()
-            self.assertIn("class=\"chart hbars\"", index_html)
+            self.assertIn('class="chart hbars"', index_html)
             self.assertIn("1.71s", index_html)
+            # Tiles show 1-thread times only, not duplicating the 16-thread bar chart.
+            self.assertIn("VS Code src (1t)", index_html)
+            self.assertNotIn("VS Code src (16t)", index_html)
             bench_html = (out / "benchmarks.html").read_text()
-            self.assertIn("id=\"live-benchmarks\"", bench_html)
+            self.assertIn('id="live-benchmarks"', bench_html)
             self.assertIn("RSS (GiB)", bench_html)
             status_data = json.loads((out / "status.json").read_text())
             self.assertEqual(len(status_data["benchmarks"]), 1)
+
+    def test_falls_back_to_checked_in_site_data_in_shallow_ci_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snap = root / "site-data.json"
+            snap.write_text(json.dumps({
+                "main": "0c9b615",
+                "history": [
+                    {"sha": "aaa1111", "date": "2026-12-06", "subject": "early", "passing": 100},
+                    {"sha": "bbb2222", "date": "2026-12-08", "subject": "full", "passing": 14077},
+                ],
+                "packages": [
+                    {"package": "checker", "total": 3000, "ported": 2520,
+                     "files": [{"file": "checker.go", "total": 3000, "ported": 2520}]},
+                ],
+                "benchmarks": [{
+                    "date": "2026-12-09T14:48:47+00:00",
+                    "tspp_commit": "b5b4821af8236a16",
+                    "tspp_build": "PGO and BOLT",
+                    "versions": {"tspp": "0.0.0", "tsgo": "7.1.0-beta"},
+                    "projects": {"vscode": {"config": "src/tsconfig.json", "commit": "9cf0128b"}},
+                    "results": [
+                        {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 16, "status": "ok",
+                         "wall_s": 1.71, "user_s": 17.0, "sys_s": 1.0, "rss_kib": 6291456, "errors": 359},
+                        {"project": "vscode", "phase": "check", "tool": "tsgo", "threads": 16, "status": "ok",
+                         "wall_s": 5.69, "user_s": 53.5, "sys_s": 5.2, "rss_kib": 6920601, "errors": 371},
+                    ],
+                }],
+            }))
+            out = root / "site"
+            missing_go = root / "no-ts-ref"
+            empty_xdg = root / "empty-xdg"
+            with mock.patch.object(render, "GO_ROOT", missing_go), \
+                 mock.patch.object(render, "git", side_effect=OSError("no git")), \
+                 mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(empty_xdg)}):
+                render.main(["--out", str(out), "--site-data", str(snap)])
+            status_data = json.loads((out / "status.json").read_text())
+            self.assertEqual(status_data["main"], "0c9b615")
+            self.assertEqual(len(status_data["history"]), 2)
+            self.assertEqual(status_data["packages"][0]["package"], "checker")
+            self.assertEqual(len(status_data["benchmarks"]), 1)
+            self.assertIn("84%", (out / "index.html").read_text())
+            self.assertIn("1.71s", (out / "index.html").read_text())
 
 
 if __name__ == "__main__":

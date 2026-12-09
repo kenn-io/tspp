@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Render the tspp.kenn.io static site: overview, architecture, benchmarks, and port status.
 
-usage: tools/status/render.py --out DIR [--failures FILE] [--summary LINE] [--check-log FILE]
-                              [--bench-history FILE] [--site-url URL]
+usage: tools/status/render.py [--out DIR] [--update-data] [--failures FILE] [--summary LINE]
+                              [--check-log FILE] [--bench-history FILE] [--site-data FILE] [--site-url URL]
 
 Zero external dependencies (Python 3 standard library only). Outputs index.html,
 architecture.html, benchmarks.html, status.html, style.css, icon.svg, and status.json.
@@ -25,6 +25,7 @@ import benchmarks
 ROOT = Path(__file__).resolve().parents[2]
 GO_ROOT = ROOT / "ts-ref" / "tsc" / "internal"
 PASSING = "tools/conformance/passing.txt"
+DEFAULT_SITE_DATA = ROOT / "tools/status/data/site-data.json"
 DEFAULT_SITE_URL = "https://tspp.kenn.io/"
 
 # Map repository-relative Markdown links into static site pages when rendering docs.
@@ -56,24 +57,50 @@ def read_pin():
     return (ver.group(1) if ver else "7.1.1-rc"), (sha.group(1) if sha else "")
 
 
-def conformance_history():
-    ref = "origin/main"
-    try:
-        git("rev-parse", "--verify", ref)
-    except subprocess.CalledProcessError:
-        ref = "HEAD"
+def load_site_data(path):
+    if not path:
+        return {}
+    p = Path(path)
+    if not p.is_file():
+        return {}
+    return json.loads(p.read_text())
+
+
+def merge_history(live_points, fallback_points):
+    if not fallback_points:
+        return live_points
+    if len(live_points) >= len(fallback_points):
+        return live_points
+    merged = list(fallback_points)
+    seen = {p["sha"] for p in merged}
+    for point in live_points:
+        if point["sha"] not in seen:
+            merged.append(point)
+            seen.add(point["sha"])
+    return merged
+
+
+def conformance_history(fallback=None):
     points = []
-    for line in git("log", "--first-parent", "--format=%H %cs %s", ref, "--", PASSING).splitlines():
-        sha, date, subject = line.split(" ", 2)
-        count = sum(1 for entry in git("show", f"{sha}:{PASSING}").splitlines() if entry.strip())
-        points.append({"sha": sha[:7], "date": date, "subject": subject, "passing": count})
-    points.reverse()
-    # The passing list counted syntax and binding diagnostics until the checker skeleton made every configuration
-    # that reaches unported checker code fail; the history starts there, at its lowest point.
-    if points:
-        start = min(range(len(points)), key=lambda k: points[k]["passing"])
-        points = points[start:]
-    return points
+    try:
+        ref = "origin/main"
+        try:
+            git("rev-parse", "--verify", ref)
+        except subprocess.CalledProcessError:
+            ref = "HEAD"
+        for line in git("log", "--first-parent", "--format=%H %cs %s", ref, "--", PASSING).splitlines():
+            sha, date, subject = line.split(" ", 2)
+            count = sum(1 for entry in git("show", f"{sha}:{PASSING}").splitlines() if entry.strip())
+            points.append({"sha": sha[:7], "date": date, "subject": subject, "passing": count})
+        points.reverse()
+        # The passing list counted syntax and binding diagnostics until the checker skeleton made every configuration
+        # that reaches unported checker code fail; the history starts there, at its lowest point.
+        if points:
+            start = min(range(len(points)), key=lambda k: points[k]["passing"])
+            points = points[start:]
+    except (OSError, subprocess.CalledProcessError):
+        points = []
+    return merge_history(points, fallback)
 
 
 def parse_failures(path):
@@ -134,9 +161,9 @@ def lower_first(name):
     return name[:1].lower() + name[1:]
 
 
-def completeness():
+def completeness(fallback=None):
     if not GO_ROOT.is_dir():
-        return []
+        return list(fallback) if fallback else []
     rows = []
     for src_dir in sorted(p for p in (ROOT / "src").iterdir() if p.is_dir()):
         go_dir = GO_ROOT / src_dir.name
@@ -415,28 +442,25 @@ def page_shell(*, title, description, active, body, head, generated, site_url, c
 def build_overview_page(history, packages, rounds, ts_version, ts_commit):
     passing_main = history[-1]["passing"] if history else 0
     checker = next((p for p in packages if p["package"] == "checker"), None)
-    vscode_16 = latest_metric(rounds, "vscode", 16, "tspp")
-    vscode_go_16 = latest_metric(rounds, "vscode", 16, "tsgo")
-    t3_1 = latest_metric(rounds, "t3code", 1, "tspp")
-    t3_go_1 = latest_metric(rounds, "t3code", 1, "tsgo")
-    t3_16 = latest_metric(rounds, "t3code", 16, "tspp")
+    bars = benchmarks.overview_bars(rounds[-1]) if rounds else ""
 
     tiles = [
         ("Conformance baselines", f"{passing_main:,}", "compiler and conformance configs matching tsgo"),
     ]
-    if vscode_16 and vscode_go_16:
-        speedup = vscode_go_16["wall_s"] / vscode_16["wall_s"]
-        tiles.append(("VS Code src (16t)", f"{vscode_16['wall_s']:.2f} s",
-                      f"{speedup:.1f}x faster than tsgo ({vscode_go_16['wall_s']:.2f} s)"))
-    else:
-        tiles.append(("VS Code src (16t)", "1.71 s", "3.3x faster than tsgo (PGO + BOLT, b5b4821a)"))
-
-    if t3_1 and t3_16 and t3_go_1:
-        speedup1 = t3_go_1["wall_s"] / t3_1["wall_s"]
-        tiles.append(("t3code server (1t / 16t)", f"{t3_1['wall_s']:.2f} / {t3_16['wall_s']:.2f} s",
-                      f"{speedup1:.1f}x faster than tsgo on 1 thread"))
-    else:
-        tiles.append(("t3code server (1t / 16t)", "5.12 / 2.17 s", "4.7x / 5.0x faster than tsgo (PGO + BOLT)"))
+    if bars:
+        # The 16-thread chart below shows 16-thread times and memory; tiles show 1-thread times only.
+        vscode_1 = latest_metric(rounds, "vscode", 1, "tspp")
+        vscode_go_1 = latest_metric(rounds, "vscode", 1, "tsgo")
+        if vscode_1 and vscode_go_1:
+            speedup = vscode_go_1["wall_s"] / vscode_1["wall_s"]
+            tiles.append(("VS Code src (1t)", f"{vscode_1['wall_s']:.2f} s",
+                          f"{speedup:.1f}x faster than tsgo ({vscode_go_1['wall_s']:.2f} s)"))
+        t3_1 = latest_metric(rounds, "t3code", 1, "tspp")
+        t3_go_1 = latest_metric(rounds, "t3code", 1, "tsgo")
+        if t3_1 and t3_go_1:
+            speedup1 = t3_go_1["wall_s"] / t3_1["wall_s"]
+            tiles.append(("t3code server (1t)", f"{t3_1['wall_s']:.2f} s",
+                          f"{speedup1:.1f}x faster than tsgo ({t3_go_1['wall_s']:.2f} s)"))
 
     if checker:
         tiles.append(("Checker port", f"{100 * checker['ported'] / checker['total']:.0f}%",
@@ -450,17 +474,15 @@ def build_overview_page(history, packages, rounds, ts_version, ts_commit):
     ) + "</section>"
 
     bench_block = ""
-    if rounds:
-        bars = benchmarks.overview_bars(rounds[-1])
-        if bars:
-            latest = rounds[-1]
-            bench_block = (
-                '<section><h2>16-thread snapshot</h2>'
-                f'<p class="lede">Latest recorded run (<code>{html.escape(latest["tspp_commit"][:8])}</code>, '
-                f'{html.escape(latest.get("tspp_build", "release build"))}). '
-                '<a href="benchmarks.html">Full tables, memory breakdown, and caveats</a>.</p>'
-                f'{bars}</section>'
-            )
+    if bars:
+        latest = rounds[-1]
+        bench_block = (
+            '<section><h2>16-thread snapshot</h2>'
+            f'<p class="lede">Latest recorded run (<code>{html.escape(latest["tspp_commit"][:8])}</code>, '
+            f'{html.escape(latest.get("tspp_build", "release build"))}). '
+            '<a href="benchmarks.html">Full tables, memory breakdown, and caveats</a>.</p>'
+            f'{bars}</section>'
+        )
 
     if not bench_block:
         bench_block = (
@@ -963,17 +985,47 @@ summary { cursor: pointer; color: var(--accent); font-weight: 500; font-size: 14
 
 
 def render(args):
-    history = conformance_history()
+    site_data = load_site_data(args.site_data)
+    history = conformance_history(fallback=site_data.get("history"))
     summary = parse_summary(args.summary) if args.summary else {}
     failures = parse_failures(args.failures) if args.failures else None
     stages = parse_check_log(args.check_log) if args.check_log else []
-    packages = completeness()
-    rounds = benchmarks.read_rounds(args.bench_history) if args.bench_history else []
+    packages = completeness(fallback=site_data.get("packages"))
+    if args.bench_history == "":
+        rounds = []
+    elif args.bench_history is not None:
+        rounds = benchmarks.read_rounds(args.bench_history)
+    else:
+        data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        local_history = data_home / "tspp-bench/history.jsonl"
+        if local_history.is_file():
+            rounds = benchmarks.read_rounds(local_history)
+        else:
+            rounds = list(site_data.get("benchmarks", []))
     ts_version, ts_commit = read_pin()
     try:
-        head = git("rev-parse", "--short", "origin/main").strip()
-    except subprocess.CalledProcessError:
-        head = git("rev-parse", "--short", "HEAD").strip()
+        try:
+            head = git("rev-parse", "--short", "origin/main").strip()
+        except subprocess.CalledProcessError:
+            head = git("rev-parse", "--short", "HEAD").strip()
+    except (OSError, subprocess.CalledProcessError):
+        head = site_data.get("main", "unknown")
+
+    if args.update_data:
+        target = Path(args.site_data) if args.site_data else DEFAULT_SITE_DATA
+        target.parent.mkdir(parents=True, exist_ok=True)
+        snapshot = {
+            "main": head,
+            "typescript_pin": {"version": ts_version, "commit": ts_commit},
+            "history": history,
+            "packages": packages,
+            "benchmarks": rounds,
+        }
+        target.write_text(json.dumps(snapshot, indent=1) + "\n")
+
+    if not args.out:
+        return
+
     generated = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     site_url = args.site_url
 
@@ -1049,19 +1101,23 @@ def render(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--out", required=True)
+    parser.add_argument("--out")
+    parser.add_argument("--update-data", action="store_true",
+                        help="refresh checked-in site data snapshot from local git, ts-ref, and benchmark history")
     parser.add_argument("--failures")
     parser.add_argument("--summary")
     parser.add_argument("--label", help="what the latest run measured, such as a branch name")
     parser.add_argument("--check-log")
     parser.add_argument("--site-url", default=DEFAULT_SITE_URL,
                         help=f"Public URL (default: {DEFAULT_SITE_URL})")
-    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    history = data_home / "tspp-bench/history.jsonl"
-    parser.add_argument("--bench-history", type=lambda s: Path(s) if s else None,
-                        default=history if history.is_file() else None,
-                        help="JSONL from bench/dashboard.sh (defaults to its durable history, if present)")
-    render(parser.parse_args(argv))
+    parser.add_argument("--site-data", default=str(DEFAULT_SITE_DATA),
+                        help="checked-in JSON fallback for shallow or CI builds (pass '' to disable)")
+    parser.add_argument("--bench-history", default=None,
+                        help="JSONL from bench/dashboard.sh (defaults to local durable history or site-data.json; pass '' to disable)")
+    args = parser.parse_args(argv)
+    if not args.out and not args.update_data:
+        parser.error("--out or --update-data is required")
+    render(args)
 
 
 if __name__ == "__main__":

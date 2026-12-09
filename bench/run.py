@@ -215,19 +215,29 @@ def measure_once(cmd, cwd, cpus=None, timeout_s=300):
 
 def summarize_samples(samples):
     """Return median and min-max stats across rounds for one (project, phase, tool, threads) cell."""
+    attempted = len(samples)
     ok = [s for s in samples if s["status"] == "ok"]
+    failed = [s for s in samples if s["status"] != "ok"]
+    failure_statuses = sorted({s["status"] for s in failed})
     if not ok:
+        status = failure_statuses[0] if len(failure_statuses) == 1 else (", ".join(failure_statuses) or "missing")
         return {
-            "status": samples[-1]["status"] if samples else "missing",
-            "rounds": len(samples),
+            "status": status,
+            "rounds": 0,
+            "attempted": attempted,
+            "failed": len(failed),
+            "failure_statuses": failure_statuses,
             "samples": samples,
         }
     walls = [s["wall_s"] for s in ok]
     cpus = [s["cpu_s"] for s in ok]
     rss_gib = [s["rss_kib"] / (1024 * 1024) for s in ok]
     return {
-        "status": "ok",
+        "status": "ok" if not failed else "partial",
         "rounds": len(ok),
+        "attempted": attempted,
+        "failed": len(failed),
+        "failure_statuses": failure_statuses,
         "wall_median_s": round(statistics.median(walls), 4),
         "wall_min_s": round(min(walls), 4),
         "wall_max_s": round(max(walls), 4),
@@ -244,8 +254,8 @@ def format_markdown_table(summary_rows, project_name, phase, thread_counts, tool
     lines = [
         f"### {project_name} ({phase})",
         "",
-        "| Tool | Threads | Wall median (s) | Wall range (s) | CPU user+sys (s) | Peak RSS (GiB) | Diagnostics | vs tsgo |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Tool | Threads | Rounds | Wall median (s) | Wall range (s) | CPU user+sys (s) | Peak RSS (GiB) | Diagnostics | vs tsgo |",
+        "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for threads in thread_counts:
         tsgo_row = by_key.get(("tsgo", threads))
@@ -254,17 +264,21 @@ def format_markdown_table(summary_rows, project_name, phase, thread_counts, tool
             row = by_key.get((tool, threads))
             if not row:
                 continue
-            if row["status"] != "ok":
-                lines.append(f"| {tool} | {threads} | {row['status']} | - | - | - | - | - |")
+            attempted = row.get("attempted", row.get("rounds", 0))
+            ok_rounds = row.get("rounds", 0)
+            failures = row.get("failure_statuses") or ([] if row["status"] == "ok" else [row["status"]])
+            rounds_cell = f"{ok_rounds}/{attempted}" if not failures else f"{ok_rounds}/{attempted} ({', '.join(failures)})"
+            if row["status"] not in ("ok", "partial"):
+                lines.append(f"| {tool} | {threads} | {rounds_cell} | - | - | - | - | - | - |")
                 continue
-            ratio = f"{row['wall_median_s'] / tsgo_wall:.2f}x" if tsgo_wall else "-"
+            ratio = f"{row['wall_median_s'] / tsgo_wall:.2f}x" if (tsgo_wall and row["status"] == "ok") else "-"
             wall_range = (
                 f"{row['wall_min_s']:.2f}-{row['wall_max_s']:.2f}"
-                if row["rounds"] > 1 else "-"
+                if ok_rounds > 1 else "-"
             )
             errs = "-" if row["errors"] is None else f"{row['errors']:,}"
             lines.append(
-                f"| {tool} | {threads} | {row['wall_median_s']:.2f} | {wall_range} | "
+                f"| {tool} | {threads} | {rounds_cell} | {row['wall_median_s']:.2f} | {wall_range} | "
                 f"{row['cpu_median_s']:.2f} | {row['rss_median_gib']:.2f} | {errs} | {ratio} |"
             )
     return "\n".join(lines)

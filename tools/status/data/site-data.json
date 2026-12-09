@@ -1,0 +1,3524 @@
+{
+ "main": "2a1de35",
+ "typescript_pin": {
+  "version": "7.1.1-rc",
+  "commit": "75280642094620aaa7fa01077be1f456d0178655"
+ },
+ "history": [
+  {
+   "sha": "2295e4f",
+   "date": "2026-12-06",
+   "subject": "Add the M3 checker skeleton and wire it into Program and conformance (#13)",
+   "passing": 74
+  },
+  {
+   "sha": "e05ca7c",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 2: name resolution, variables, core expressions, and type relations (#16)",
+   "passing": 596
+  },
+  {
+   "sha": "716b22a",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 3: control flow, functions, interfaces, objects, calls, and structural relations (#17)",
+   "passing": 1683
+  },
+  {
+   "sha": "3d27abd",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 4: modules, imports and exports, enums, type queries and assertions (#18)",
+   "passing": 2933
+  },
+  {
+   "sha": "beff80e",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 5: classes, this-expressions, and type instantiation (#19)",
+   "passing": 4007
+  },
+  {
+   "sha": "df12665",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 6: constructors, super, static blocks, and accessors (#20)",
+   "passing": 4589
+  },
+  {
+   "sha": "d86c898",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 7: generic declarations, references, and relations (#21)",
+   "passing": 5375
+  },
+  {
+   "sha": "3270631",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 8: type argument inference (#22)",
+   "passing": 5609
+  },
+  {
+   "sha": "9ed6926",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 9: tuple types and array literals (#23)",
+   "passing": 5889
+  },
+  {
+   "sha": "ddb7596",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 10: computed property names, object literal accessors and spreads (#24)",
+   "passing": 6261
+  },
+  {
+   "sha": "e0c3765",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 11: sync iteration types, for-of, and iterable spreads (#25)",
+   "passing": 6397
+  },
+  {
+   "sha": "cc6a4f6",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 12: intersection types and union and intersection properties (#26)",
+   "passing": 6545
+  },
+  {
+   "sha": "6115fa2",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 13: flow narrowing, type predicates, and assignment marking (#28)",
+   "passing": 6818
+  },
+  {
+   "sha": "c8047cf",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 14: switch clauses, loop labels, evolving arrays, and assigned types (#29)",
+   "passing": 7029
+  },
+  {
+   "sha": "e91d15f",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slices 15-17: expressions, binding patterns, and index types (#30)",
+   "passing": 7853
+  },
+  {
+   "sha": "f3b2d02",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 18: mapped types and reverse mapped inference (#31)",
+   "passing": 8066
+  },
+  {
+   "sha": "31be3e8",
+   "date": "2026-12-06",
+   "subject": "Port M3 checker slice 19: decorators (#32)",
+   "passing": 8374
+  },
+  {
+   "sha": "85a6764",
+   "date": "2026-12-07",
+   "subject": "Port M3 checker slice 20: conditional types and generic functions as arguments (#33)",
+   "passing": 8796
+  },
+  {
+   "sha": "66f7b00",
+   "date": "2026-12-07",
+   "subject": "Port M3 checker slice 21: async functions, await, generators, and awaited types (#34)",
+   "passing": 9257
+  },
+  {
+   "sha": "ebcd19f",
+   "date": "2026-12-07",
+   "subject": "Port M3 checker slices 22-26: union signatures, discriminated unions, using, private names, optional chains (#35)",
+   "passing": 10157
+  },
+  {
+   "sha": "b7d4b9f",
+   "date": "2026-12-07",
+   "subject": "Port M3 checker slices 27-28: unused identifiers, tagged templates, spread arguments (#36)",
+   "passing": 10497
+  },
+  {
+   "sha": "4246b04",
+   "date": "2026-12-07",
+   "subject": "Port M3 checker slices 29-30: import calls, import types, template literal and string mapping types (#37)",
+   "passing": 10666
+  },
+  {
+   "sha": "3233b50",
+   "date": "2026-12-07",
+   "subject": "Port M3 checker slice 31: subtype reduction, overload failure signatures, protected overrides, meta properties, instantiation expressions, variance (#38)",
+   "passing": 10854
+  },
+  {
+   "sha": "3ca65d7",
+   "date": "2026-12-07",
+   "subject": "Port M3 checker slice 32: JSX elements, attributes, children and factories (#39)",
+   "passing": 11207
+  },
+  {
+   "sha": "0c96fe8",
+   "date": "2026-12-07",
+   "subject": "Port M3 checker slice 33: JSDoc links, unmatched @param tags, JS assignment contexts (#40)",
+   "passing": 11363
+  },
+  {
+   "sha": "282f925",
+   "date": "2026-12-07",
+   "subject": "Port M3 slice 34: declaration emit diagnostics and symbol accessibility (#41)",
+   "passing": 12452
+  },
+  {
+   "sha": "5da01ca",
+   "date": "2026-12-07",
+   "subject": "Port M3 slices 35-38: JavaScript declaration emit, typesfirst queries, and printing (#46)",
+   "passing": 13736
+  },
+  {
+   "sha": "52b7a2a",
+   "date": "2026-12-07",
+   "subject": "Generate module specifiers for checker diagnostics (#44)",
+   "passing": 13737
+  },
+  {
+   "sha": "1d87cd8",
+   "date": "2026-12-07",
+   "subject": "Serialize declaration emit types with a port of tsgo's node builder (#50)",
+   "passing": 13951
+  },
+  {
+   "sha": "3c20617",
+   "date": "2026-12-07",
+   "subject": "Report isolatedDeclarations errors from declaration emit (#51)",
+   "passing": 13979
+  },
+  {
+   "sha": "f7ab722",
+   "date": "2026-12-07",
+   "subject": "Write types in diagnostics through the node builder and a port of Go's printer (#52)",
+   "passing": 14013
+  },
+  {
+   "sha": "6805e7f",
+   "date": "2026-12-07",
+   "subject": "Map non-ASCII text in Uppercase, Lowercase, Capitalize and Uncapitalize (#58)",
+   "passing": 14015
+  },
+  {
+   "sha": "a90b53b",
+   "date": "2026-12-08",
+   "subject": "Port four checker paths that stopped conformance tests as unported (#59)",
+   "passing": 14020
+  },
+  {
+   "sha": "6d34746",
+   "date": "2026-12-08",
+   "subject": "Discard diagnostics reported two type printings deep, as tsgo does (#60)",
+   "passing": 14023
+  },
+  {
+   "sha": "08f7032",
+   "date": "2026-12-08",
+   "subject": "Check the emitted program, as tsgo's harness does (#62)",
+   "passing": 14047
+  },
+  {
+   "sha": "e3f14bf",
+   "date": "2026-12-08",
+   "subject": "Suggest against uses of @deprecated declarations, as tsgo does (#63)",
+   "passing": 14048
+  },
+  {
+   "sha": "7611d75",
+   "date": "2026-12-08",
+   "subject": "Make editor requests before checking under editorfirst, as tsgo does (#64)",
+   "passing": 14066
+  },
+  {
+   "sha": "1ef0c1a",
+   "date": "2026-12-08",
+   "subject": "Check on a pool of checkers, as tsgo does by default (#65)",
+   "passing": 14077
+  }
+ ],
+ "packages": [
+  {
+   "package": "ast",
+   "total": 2273,
+   "ported": 1910,
+   "files": [
+    {
+     "file": "ast.go",
+     "total": 275,
+     "ported": 104
+    },
+    {
+     "file": "ast_generated.go",
+     "total": 1411,
+     "ported": 1369
+    },
+    {
+     "file": "deepclone.go",
+     "total": 4,
+     "ported": 4
+    },
+    {
+     "file": "diagnostic.go",
+     "total": 54,
+     "ported": 20
+    },
+    {
+     "file": "flow.go",
+     "total": 3,
+     "ported": 2
+    },
+    {
+     "file": "functionflags.go",
+     "total": 1,
+     "ported": 1
+    },
+    {
+     "file": "kind_stringer_generated.go",
+     "total": 2,
+     "ported": 0
+    },
+    {
+     "file": "parseoptions.go",
+     "total": 10,
+     "ported": 10
+    },
+    {
+     "file": "positionmap.go",
+     "total": 4,
+     "ported": 0
+    },
+    {
+     "file": "precedence.go",
+     "total": 6,
+     "ported": 6
+    },
+    {
+     "file": "subtreefacts.go",
+     "total": 7,
+     "ported": 0
+    },
+    {
+     "file": "symbol.go",
+     "total": 52,
+     "ported": 29
+    },
+    {
+     "file": "utilities.go",
+     "total": 425,
+     "ported": 348
+    },
+    {
+     "file": "visitor.go",
+     "total": 19,
+     "ported": 17
+    }
+   ]
+  },
+  {
+   "package": "astnav",
+   "total": 21,
+   "ported": 17,
+   "files": [
+    {
+     "file": "tokens.go",
+     "total": 21,
+     "ported": 17
+    }
+   ]
+  },
+  {
+   "package": "binder",
+   "total": 196,
+   "ported": 174,
+   "files": [
+    {
+     "file": "binder.go",
+     "total": 168,
+     "ported": 161
+    },
+    {
+     "file": "nameresolver.go",
+     "total": 13,
+     "ported": 12
+    },
+    {
+     "file": "referenceresolver.go",
+     "total": 15,
+     "ported": 1
+    }
+   ]
+  },
+  {
+   "package": "bundled",
+   "total": 33,
+   "ported": 8,
+   "files": [
+    {
+     "file": "bundled.go",
+     "total": 3,
+     "ported": 2
+    },
+    {
+     "file": "embed.go",
+     "total": 23,
+     "ported": 4
+    },
+    {
+     "file": "generate.go",
+     "total": 5,
+     "ported": 0
+    },
+    {
+     "file": "noembed.go",
+     "total": 2,
+     "ported": 2
+    }
+   ]
+  },
+  {
+   "package": "checker",
+   "total": 3014,
+   "ported": 2528,
+   "files": [
+    {
+     "file": "checker.go",
+     "total": 1539,
+     "ported": 1437
+    },
+    {
+     "file": "clearablemap.go",
+     "total": 5,
+     "ported": 0
+    },
+    {
+     "file": "emitresolver.go",
+     "total": 55,
+     "ported": 37
+    },
+    {
+     "file": "emitsupport.go",
+     "total": 11,
+     "ported": 10
+    },
+    {
+     "file": "exports.go",
+     "total": 105,
+     "ported": 75
+    },
+    {
+     "file": "flow.go",
+     "total": 130,
+     "ported": 126
+    },
+    {
+     "file": "grammarchecks.go",
+     "total": 79,
+     "ported": 79
+    },
+    {
+     "file": "inference.go",
+     "total": 79,
+     "ported": 77
+    },
+    {
+     "file": "jsdoc.go",
+     "total": 3,
+     "ported": 3
+    },
+    {
+     "file": "jsx.go",
+     "total": 59,
+     "ported": 58
+    },
+    {
+     "file": "links.go",
+     "total": 6,
+     "ported": 0
+    },
+    {
+     "file": "mapper.go",
+     "total": 34,
+     "ported": 32
+    },
+    {
+     "file": "nodebuilder.go",
+     "total": 29,
+     "ported": 22
+    },
+    {
+     "file": "nodebuilder_hover.go",
+     "total": 18,
+     "ported": 1
+    },
+    {
+     "file": "nodebuilderimpl.go",
+     "total": 117,
+     "ported": 105
+    },
+    {
+     "file": "nodebuilderscopes.go",
+     "total": 4,
+     "ported": 0
+    },
+    {
+     "file": "nodecopy.go",
+     "total": 28,
+     "ported": 20
+    },
+    {
+     "file": "printer.go",
+     "total": 34,
+     "ported": 26
+    },
+    {
+     "file": "pseudotypenodebuilder.go",
+     "total": 9,
+     "ported": 9
+    },
+    {
+     "file": "relater.go",
+     "total": 192,
+     "ported": 176
+    },
+    {
+     "file": "services.go",
+     "total": 67,
+     "ported": 20
+    },
+    {
+     "file": "stringer_generated.go",
+     "total": 2,
+     "ported": 0
+    },
+    {
+     "file": "symbolaccessibility.go",
+     "total": 41,
+     "ported": 40
+    },
+    {
+     "file": "symboltracker.go",
+     "total": 14,
+     "ported": 13
+    },
+    {
+     "file": "tracer.go",
+     "total": 38,
+     "ported": 3
+    },
+    {
+     "file": "types.go",
+     "total": 155,
+     "ported": 59
+    },
+    {
+     "file": "utilities.go",
+     "total": 161,
+     "ported": 100
+    }
+   ]
+  },
+  {
+   "package": "collections",
+   "total": 85,
+   "ported": 0,
+   "files": [
+    {
+     "file": "cow.go",
+     "total": 8,
+     "ported": 0
+    },
+    {
+     "file": "multimap.go",
+     "total": 11,
+     "ported": 0
+    },
+    {
+     "file": "ordered_map.go",
+     "total": 24,
+     "ported": 0
+    },
+    {
+     "file": "ordered_set.go",
+     "total": 8,
+     "ported": 0
+    },
+    {
+     "file": "set.go",
+     "total": 15,
+     "ported": 0
+    },
+    {
+     "file": "syncmap.go",
+     "total": 10,
+     "ported": 0
+    },
+    {
+     "file": "syncset.go",
+     "total": 9,
+     "ported": 0
+    }
+   ]
+  },
+  {
+   "package": "compiler",
+   "total": 368,
+   "ported": 185,
+   "files": [
+    {
+     "file": "checkerpool.go",
+     "total": 20,
+     "ported": 16
+    },
+    {
+     "file": "emitHost.go",
+     "total": 27,
+     "ported": 14
+    },
+    {
+     "file": "emitter.go",
+     "total": 24,
+     "ported": 4
+    },
+    {
+     "file": "fileInclude.go",
+     "total": 14,
+     "ported": 9
+    },
+    {
+     "file": "fileloader.go",
+     "total": 45,
+     "ported": 26
+    },
+    {
+     "file": "filesparser.go",
+     "total": 13,
+     "ported": 9
+    },
+    {
+     "file": "host.go",
+     "total": 9,
+     "ported": 2
+    },
+    {
+     "file": "includeprocessor.go",
+     "total": 7,
+     "ported": 6
+    },
+    {
+     "file": "processingDiagnostic.go",
+     "total": 4,
+     "ported": 2
+    },
+    {
+     "file": "program.go",
+     "total": 159,
+     "ported": 77
+    },
+    {
+     "file": "projectreferencedtsfakinghost.go",
+     "total": 21,
+     "ported": 0
+    },
+    {
+     "file": "projectreferencefilemapper.go",
+     "total": 19,
+     "ported": 16
+    },
+    {
+     "file": "projectreferenceparser.go",
+     "total": 6,
+     "ported": 4
+    }
+   ]
+  },
+  {
+   "package": "contentmapper",
+   "total": 89,
+   "ported": 2,
+   "files": [
+    {
+     "file": "contentmapper.go",
+     "total": 9,
+     "ported": 2
+    },
+    {
+     "file": "filematcher.go",
+     "total": 8,
+     "ported": 0
+    },
+    {
+     "file": "host.go",
+     "total": 10,
+     "ported": 0
+    },
+    {
+     "file": "hostimpl.go",
+     "total": 56,
+     "ported": 0
+    },
+    {
+     "file": "protocol_generated.go",
+     "total": 2,
+     "ported": 0
+    },
+    {
+     "file": "transform.go",
+     "total": 4,
+     "ported": 0
+    }
+   ]
+  },
+  {
+   "package": "core",
+   "total": 191,
+   "ported": 53,
+   "files": [
+    {
+     "file": "arena.go",
+     "total": 5,
+     "ported": 0
+    },
+    {
+     "file": "bfs.go",
+     "total": 6,
+     "ported": 0
+    },
+    {
+     "file": "binarysearch.go",
+     "total": 1,
+     "ported": 1
+    },
+    {
+     "file": "compileroptions.go",
+     "total": 32,
+     "ported": 27
+    },
+    {
+     "file": "context.go",
+     "total": 4,
+     "ported": 0
+    },
+    {
+     "file": "core.go",
+     "total": 67,
+     "ported": 8
+    },
+    {
+     "file": "languagevariant_stringer_generated.go",
+     "total": 2,
+     "ported": 0
+    },
+    {
+     "file": "linkstore.go",
+     "total": 6,
+     "ported": 0
+    },
+    {
+     "file": "modulekind_stringer_generated.go",
+     "total": 2,
+     "ported": 0
+    },
+    {
+     "file": "nodemodules.go",
+     "total": 1,
+     "ported": 0
+    },
+    {
+     "file": "options_generated.go",
+     "total": 4,
+     "ported": 0
+    },
+    {
+     "file": "pattern.go",
+     "total": 5,
+     "ported": 2
+    },
+    {
+     "file": "projectreference.go",
+     "total": 2,
+     "ported": 2
+    },
+    {
+     "file": "scriptkind_stringer_generated.go",
+     "total": 2,
+     "ported": 0
+    },
+    {
+     "file": "scripttarget_stringer_generated.go",
+     "total": 2,
+     "ported": 0
+    },
+    {
+     "file": "semaphore.go",
+     "total": 5,
+     "ported": 0
+    },
+    {
+     "file": "stack.go",
+     "total": 4,
+     "ported": 0
+    },
+    {
+     "file": "text.go",
+     "total": 15,
+     "ported": 4
+    },
+    {
+     "file": "textchange.go",
+     "total": 2,
+     "ported": 0
+    },
+    {
+     "file": "tristate.go",
+     "total": 9,
+     "ported": 7
+    },
+    {
+     "file": "tristate_stringer_generated.go",
+     "total": 2,
+     "ported": 0
+    },
+    {
+     "file": "typeacquisition.go",
+     "total": 1,
+     "ported": 0
+    },
+    {
+     "file": "version.go",
+     "total": 2,
+     "ported": 2
+    },
+    {
+     "file": "workgroup.go",
+     "total": 10,
+     "ported": 0
+    }
+   ]
+  },
+  {
+   "package": "diagnostics",
+   "total": 26,
+   "ported": 1,
+   "files": [
+    {
+     "file": "diagnostics.go",
+     "total": 15,
+     "ported": 1
+    },
+    {
+     "file": "generate.go",
+     "total": 8,
+     "ported": 0
+    },
+    {
+     "file": "loc_generated.go",
+     "total": 1,
+     "ported": 0
+    },
+    {
+     "file": "stringer_generated.go",
+     "total": 2,
+     "ported": 0
+    }
+   ]
+  },
+  {
+   "package": "diagnosticwriter",
+   "total": 41,
+   "ported": 17,
+   "files": [
+    {
+     "file": "diagnosticwriter.go",
+     "total": 41,
+     "ported": 17
+    }
+   ]
+  },
+  {
+   "package": "evaluator",
+   "total": 5,
+   "ported": 4,
+   "files": [
+    {
+     "file": "evaluator.go",
+     "total": 5,
+     "ported": 4
+    }
+   ]
+  },
+  {
+   "package": "jsnum",
+   "total": 41,
+   "ported": 27,
+   "files": [
+    {
+     "file": "jsnum.go",
+     "total": 20,
+     "ported": 9
+    },
+    {
+     "file": "pseudobigint.go",
+     "total": 6,
+     "ported": 5
+    },
+    {
+     "file": "string.go",
+     "total": 15,
+     "ported": 13
+    }
+   ]
+  },
+  {
+   "package": "ls",
+   "total": 1046,
+   "ported": 138,
+   "files": [
+    {
+     "file": "api.go",
+     "total": 3,
+     "ported": 0
+    },
+    {
+     "file": "autoinsert.go",
+     "total": 3,
+     "ported": 0
+    },
+    {
+     "file": "callhierarchy.go",
+     "total": 34,
+     "ported": 0
+    },
+    {
+     "file": "codeactions.go",
+     "total": 14,
+     "ported": 0
+    },
+    {
+     "file": "codeactions_fixclassincorrectlyimplementsinterface.go",
+     "total": 10,
+     "ported": 0
+    },
+    {
+     "file": "codeactions_fixmissingtypeannotation.go",
+     "total": 40,
+     "ported": 0
+    },
+    {
+     "file": "codeactions_importfixes.go",
+     "total": 13,
+     "ported": 0
+    },
+    {
+     "file": "codeactions_missingmemberfixer.go",
+     "total": 18,
+     "ported": 0
+    },
+    {
+     "file": "codelens.go",
+     "total": 6,
+     "ported": 0
+    },
+    {
+     "file": "completions.go",
+     "total": 196,
+     "ported": 1
+    },
+    {
+     "file": "crossproject.go",
+     "total": 8,
+     "ported": 0
+    },
+    {
+     "file": "definition.go",
+     "total": 20,
+     "ported": 3
+    },
+    {
+     "file": "diagnostics.go",
+     "total": 6,
+     "ported": 0
+    },
+    {
+     "file": "displaypartswriter.go",
+     "total": 33,
+     "ported": 0
+    },
+    {
+     "file": "documenthighlights.go",
+     "total": 32,
+     "ported": 0
+    },
+    {
+     "file": "file_rename.go",
+     "total": 16,
+     "ported": 0
+    },
+    {
+     "file": "findallreferences.go",
+     "total": 101,
+     "ported": 0
+    },
+    {
+     "file": "folding.go",
+     "total": 27,
+     "ported": 0
+    },
+    {
+     "file": "format.go",
+     "total": 10,
+     "ported": 1
+    },
+    {
+     "file": "hover.go",
+     "total": 27,
+     "ported": 25
+    },
+    {
+     "file": "hovericon.go",
+     "total": 3,
+     "ported": 0
+    },
+    {
+     "file": "importTracker.go",
+     "total": 20,
+     "ported": 0
+    },
+    {
+     "file": "inlay_hints.go",
+     "total": 29,
+     "ported": 26
+    },
+    {
+     "file": "jsdoc.go",
+     "total": 12,
+     "ported": 7
+    },
+    {
+     "file": "jsdoc_snippet.go",
+     "total": 31,
+     "ported": 0
+    },
+    {
+     "file": "languageservice.go",
+     "total": 15,
+     "ported": 0
+    },
+    {
+     "file": "linkedediting.go",
+     "total": 1,
+     "ported": 0
+    },
+    {
+     "file": "organizeimports.go",
+     "total": 18,
+     "ported": 0
+    },
+    {
+     "file": "rename.go",
+     "total": 20,
+     "ported": 0
+    },
+    {
+     "file": "selectionranges.go",
+     "total": 9,
+     "ported": 0
+    },
+    {
+     "file": "semantictokens.go",
+     "total": 16,
+     "ported": 0
+    },
+    {
+     "file": "signaturehelp.go",
+     "total": 43,
+     "ported": 43
+    },
+    {
+     "file": "source_map.go",
+     "total": 13,
+     "ported": 0
+    },
+    {
+     "file": "sourcedefinition.go",
+     "total": 30,
+     "ported": 0
+    },
+    {
+     "file": "string_completions.go",
+     "total": 68,
+     "ported": 0
+    },
+    {
+     "file": "symbols.go",
+     "total": 22,
+     "ported": 0
+    },
+    {
+     "file": "utilities.go",
+     "total": 79,
+     "ported": 32
+    }
+   ]
+  },
+  {
+   "package": "module",
+   "total": 151,
+   "ported": 99,
+   "files": [
+    {
+     "file": "cache.go",
+     "total": 9,
+     "ported": 2
+    },
+    {
+     "file": "resolver.go",
+     "total": 114,
+     "ported": 84
+    },
+    {
+     "file": "staticresolver.go",
+     "total": 9,
+     "ported": 3
+    },
+    {
+     "file": "types.go",
+     "total": 6,
+     "ported": 1
+    },
+    {
+     "file": "util.go",
+     "total": 13,
+     "ported": 9
+    }
+   ]
+  },
+  {
+   "package": "modulespecifiers",
+   "total": 55,
+   "ported": 38,
+   "files": [
+    {
+     "file": "compare.go",
+     "total": 1,
+     "ported": 1
+    },
+    {
+     "file": "preferences.go",
+     "total": 7,
+     "ported": 5
+    },
+    {
+     "file": "specifiers.go",
+     "total": 25,
+     "ported": 20
+    },
+    {
+     "file": "util.go",
+     "total": 22,
+     "ported": 12
+    }
+   ]
+  },
+  {
+   "package": "outputpaths",
+   "total": 27,
+   "ported": 18,
+   "files": [
+    {
+     "file": "commonsourcedirectory.go",
+     "total": 3,
+     "ported": 3
+    },
+    {
+     "file": "outputpaths.go",
+     "total": 24,
+     "ported": 15
+    }
+   ]
+  },
+  {
+   "package": "packagejson",
+   "total": 46,
+   "ported": 19,
+   "files": [
+    {
+     "file": "cache.go",
+     "total": 20,
+     "ported": 9
+    },
+    {
+     "file": "expected.go",
+     "total": 7,
+     "ported": 0
+    },
+    {
+     "file": "exportsorimports.go",
+     "total": 7,
+     "ported": 5
+    },
+    {
+     "file": "jsonvalue.go",
+     "total": 8,
+     "ported": 4
+    },
+    {
+     "file": "packagejson.go",
+     "total": 4,
+     "ported": 1
+    }
+   ]
+  },
+  {
+   "package": "parser",
+   "total": 525,
+   "ported": 515,
+   "files": [
+    {
+     "file": "jsdoc.go",
+     "total": 53,
+     "ported": 52
+    },
+    {
+     "file": "parser.go",
+     "total": 441,
+     "ported": 432
+    },
+    {
+     "file": "references.go",
+     "total": 2,
+     "ported": 2
+    },
+    {
+     "file": "reparser.go",
+     "total": 23,
+     "ported": 23
+    },
+    {
+     "file": "utilities.go",
+     "total": 6,
+     "ported": 6
+    }
+   ]
+  },
+  {
+   "package": "printer",
+   "total": 777,
+   "ported": 263,
+   "files": [
+    {
+     "file": "changetrackerwriter.go",
+     "total": 36,
+     "ported": 17
+    },
+    {
+     "file": "emitcontext.go",
+     "total": 88,
+     "ported": 17
+    },
+    {
+     "file": "factory.go",
+     "total": 92,
+     "ported": 0
+    },
+    {
+     "file": "generatedidentifierflags.go",
+     "total": 9,
+     "ported": 0
+    },
+    {
+     "file": "helpers.go",
+     "total": 1,
+     "ported": 0
+    },
+    {
+     "file": "namegenerator.go",
+     "total": 25,
+     "ported": 0
+    },
+    {
+     "file": "printer.go",
+     "total": 383,
+     "ported": 157
+    },
+    {
+     "file": "semicolon_writer.go",
+     "total": 28,
+     "ported": 18
+    },
+    {
+     "file": "singlelinestringwriter.go",
+     "total": 27,
+     "ported": 17
+    },
+    {
+     "file": "syntheticfile.go",
+     "total": 2,
+     "ported": 0
+    },
+    {
+     "file": "textwriter.go",
+     "total": 33,
+     "ported": 20
+    },
+    {
+     "file": "utilities.go",
+     "total": 53,
+     "ported": 17
+    }
+   ]
+  },
+  {
+   "package": "pseudochecker",
+   "total": 72,
+   "ported": 67,
+   "files": [
+    {
+     "file": "checker.go",
+     "total": 1,
+     "ported": 0
+    },
+    {
+     "file": "lookup.go",
+     "total": 36,
+     "ported": 36
+    },
+    {
+     "file": "type.go",
+     "total": 35,
+     "ported": 31
+    }
+   ]
+  },
+  {
+   "package": "repo",
+   "total": 2,
+   "ported": 2,
+   "files": [
+    {
+     "file": "paths.go",
+     "total": 2,
+     "ported": 2
+    }
+   ]
+  },
+  {
+   "package": "scanner",
+   "total": 161,
+   "ported": 131,
+   "files": [
+    {
+     "file": "regexp.go",
+     "total": 34,
+     "ported": 30
+    },
+    {
+     "file": "scanner.go",
+     "total": 115,
+     "ported": 90
+    },
+    {
+     "file": "utilities.go",
+     "total": 12,
+     "ported": 11
+    }
+   ]
+  },
+  {
+   "package": "semver",
+   "total": 25,
+   "ported": 19,
+   "files": [
+    {
+     "file": "version.go",
+     "total": 11,
+     "ported": 9
+    },
+    {
+     "file": "version_range.go",
+     "total": 14,
+     "ported": 10
+    }
+   ]
+  },
+  {
+   "package": "stringutil",
+   "total": 48,
+   "ported": 32,
+   "files": [
+    {
+     "file": "compare.go",
+     "total": 11,
+     "ported": 5
+    },
+    {
+     "file": "identifier.go",
+     "total": 2,
+     "ported": 2
+    },
+    {
+     "file": "js_case.go",
+     "total": 8,
+     "ported": 8
+    },
+    {
+     "file": "util.go",
+     "total": 27,
+     "ported": 17
+    }
+   ]
+  },
+  {
+   "package": "symlinks",
+   "total": 13,
+   "ported": 3,
+   "files": [
+    {
+     "file": "knownsymlinks.go",
+     "total": 13,
+     "ported": 3
+    }
+   ]
+  },
+  {
+   "package": "testrunner",
+   "total": 38,
+   "ported": 13,
+   "files": [
+    {
+     "file": "compiler_runner.go",
+     "total": 20,
+     "ported": 7
+    },
+    {
+     "file": "compiler_test_filter.go",
+     "total": 3,
+     "ported": 0
+    },
+    {
+     "file": "runner.go",
+     "total": 1,
+     "ported": 0
+    },
+    {
+     "file": "test_case_parser.go",
+     "total": 5,
+     "ported": 4
+    },
+    {
+     "file": "transpile_runner.go",
+     "total": 9,
+     "ported": 2
+    }
+   ]
+  },
+  {
+   "package": "testutil",
+   "total": 4,
+   "ported": 0,
+   "files": [
+    {
+     "file": "testutil.go",
+     "total": 4,
+     "ported": 0
+    }
+   ]
+  },
+  {
+   "package": "tsoptions",
+   "total": 224,
+   "ported": 139,
+   "files": [
+    {
+     "file": "commandlineoption.go",
+     "total": 8,
+     "ported": 5
+    },
+    {
+     "file": "commandlineparser.go",
+     "total": 15,
+     "ported": 10
+    },
+    {
+     "file": "contentmappers.go",
+     "total": 3,
+     "ported": 0
+    },
+    {
+     "file": "diagnostics.go",
+     "total": 1,
+     "ported": 0
+    },
+    {
+     "file": "enummaps.go",
+     "total": 3,
+     "ported": 3
+    },
+    {
+     "file": "errors.go",
+     "total": 9,
+     "ported": 9
+    },
+    {
+     "file": "namemap.go",
+     "total": 4,
+     "ported": 3
+    },
+    {
+     "file": "options_generated.go",
+     "total": 13,
+     "ported": 8
+    },
+    {
+     "file": "parsedbuildcommandline.go",
+     "total": 2,
+     "ported": 0
+    },
+    {
+     "file": "parsedcommandline.go",
+     "total": 45,
+     "ported": 10
+    },
+    {
+     "file": "parsedoptions.go",
+     "total": 1,
+     "ported": 0
+    },
+    {
+     "file": "parsinghelpers.go",
+     "total": 30,
+     "ported": 24
+    },
+    {
+     "file": "rawcompileroptions.go",
+     "total": 4,
+     "ported": 0
+    },
+    {
+     "file": "showconfig.go",
+     "total": 9,
+     "ported": 8
+    },
+    {
+     "file": "tsconfigparsing.go",
+     "total": 75,
+     "ported": 59
+    },
+    {
+     "file": "wildcarddirectories.go",
+     "total": 2,
+     "ported": 0
+    }
+   ]
+  },
+  {
+   "package": "tspath",
+   "total": 293,
+   "ported": 196,
+   "files": [
+    {
+     "file": "dynamic.go",
+     "total": 30,
+     "ported": 22
+    },
+    {
+     "file": "extension.go",
+     "total": 20,
+     "ported": 18
+    },
+    {
+     "file": "extensionrewrite.go",
+     "total": 7,
+     "ported": 0
+    },
+    {
+     "file": "file_spec.go",
+     "total": 4,
+     "ported": 0
+    },
+    {
+     "file": "ignoredpaths.go",
+     "total": 4,
+     "ported": 0
+    },
+    {
+     "file": "module_specifier.go",
+     "total": 9,
+     "ported": 1
+    },
+    {
+     "file": "path.go",
+     "total": 73,
+     "ported": 58
+    },
+    {
+     "file": "pathkey.go",
+     "total": 19,
+     "ported": 9
+    },
+    {
+     "file": "relative_path.go",
+     "total": 17,
+     "ported": 10
+    },
+    {
+     "file": "rooted_path.go",
+     "total": 104,
+     "ported": 76
+    },
+    {
+     "file": "source_map_location.go",
+     "total": 6,
+     "ported": 2
+    }
+   ]
+  },
+  {
+   "package": "vfs",
+   "total": 12,
+   "ported": 0,
+   "files": [
+    {
+     "file": "walkdir.go",
+     "total": 12,
+     "ported": 0
+    }
+   ]
+  }
+ ],
+ "benchmarks": [
+  {
+   "date": "2026-12-07T15:02:12+00:00",
+   "tspp_commit": "34178f033213db8406756dc28847348394b368ef",
+   "versions": {
+    "tspp": "tspp 0.0.0 (TypeScript 7.1.1-rc, microsoft/TypeScript@7528064209)",
+    "tsgo": "7.1.0-beta (Version 7.1.0-beta)",
+    "tsrs": "7.1.0-beta.tsrs9 (Version 7.1.0-beta (tsrs 7.1.0-beta.tsrs9, microsoft/TypeScript@3e9236361fa9))",
+    "tsc-rs": "0.8.0 (Version 7.1.0-dev)",
+    "bun": "1.4.5"
+   },
+   "projects": {
+    "vscode": {
+     "config": "src/tsconfig.json",
+     "commit": "9cf0128b9822dcd8a533f08ef7312956a4390301"
+    },
+    "t3code": {
+     "config": "apps/server/tsconfig.json",
+     "commit": "9bd1d8009a6b7c50f9dd9458e2bf27d481ff3b43"
+    }
+   },
+   "results": [
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "incomplete",
+     "exit": 5,
+     "wall_s": 39.6117,
+     "user_s": 38.93,
+     "sys_s": 0.61,
+     "rss_kib": 4681260,
+     "errors": 1000
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "incomplete",
+     "exit": 5,
+     "wall_s": 34.0663,
+     "user_s": 36.13,
+     "sys_s": 1.7,
+     "rss_kib": 4963088,
+     "errors": 1000
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 49.4608,
+     "user_s": 45.29,
+     "sys_s": 4.13,
+     "rss_kib": 4972532,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 8.0971,
+     "user_s": 79.24,
+     "sys_s": 7.21,
+     "rss_kib": 6945892,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 17.9332,
+     "user_s": 17.17,
+     "sys_s": 0.75,
+     "rss_kib": 2127312,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.4084,
+     "user_s": 22.93,
+     "sys_s": 1.21,
+     "rss_kib": 2902524,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 30.0184,
+     "user_s": 29.21,
+     "sys_s": 0.69,
+     "rss_kib": 4659900,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 3.6894,
+     "user_s": 34.42,
+     "sys_s": 1.83,
+     "rss_kib": 6399476,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 1,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 30.0083,
+     "user_s": 28.2,
+     "sys_s": 1.58,
+     "rss_kib": 1565840,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 16,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 3.446,
+     "user_s": 33.03,
+     "sys_s": 2.5,
+     "rss_kib": 1959348,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 15.6784,
+     "user_s": 13.05,
+     "sys_s": 2.57,
+     "rss_kib": 2270500,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 3.6647,
+     "user_s": 13.52,
+     "sys_s": 2.98,
+     "rss_kib": 2411828,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 5.7366,
+     "user_s": 4.99,
+     "sys_s": 0.68,
+     "rss_kib": 2860536,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 2.4727,
+     "user_s": 5.95,
+     "sys_s": 0.77,
+     "rss_kib": 3161444,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "incomplete",
+     "exit": 5,
+     "wall_s": 13.9013,
+     "user_s": 13.55,
+     "sys_s": 0.26,
+     "rss_kib": 2229356,
+     "errors": 734
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "incomplete",
+     "exit": 5,
+     "wall_s": 11.2834,
+     "user_s": 12.42,
+     "sys_s": 0.44,
+     "rss_kib": 2592132,
+     "errors": 734
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 29.6555,
+     "user_s": 27.71,
+     "sys_s": 1.92,
+     "rss_kib": 2605308,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 11.5747,
+     "user_s": 75.22,
+     "sys_s": 5.42,
+     "rss_kib": 7376616,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 5.8614,
+     "user_s": 5.55,
+     "sys_s": 0.3,
+     "rss_kib": 1070188,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.2894,
+     "user_s": 16.21,
+     "sys_s": 0.93,
+     "rss_kib": 2903056,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 13.8741,
+     "user_s": 13.62,
+     "sys_s": 0.24,
+     "rss_kib": 2577296,
+     "errors": 60
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 3.8206,
+     "user_s": 28.26,
+     "sys_s": 0.96,
+     "rss_kib": 5734712,
+     "errors": 60
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 1,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 8.7282,
+     "user_s": 7.91,
+     "sys_s": 0.6,
+     "rss_kib": 856820,
+     "errors": 5
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 16,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 1.315,
+     "user_s": 13.54,
+     "sys_s": 1.62,
+     "rss_kib": 1071328,
+     "errors": 5
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 2.5589,
+     "user_s": 2.07,
+     "sys_s": 0.47,
+     "rss_kib": 751936,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.4556,
+     "user_s": 2.6,
+     "sys_s": 0.73,
+     "rss_kib": 792832,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.9891,
+     "user_s": 0.85,
+     "sys_s": 0.12,
+     "rss_kib": 953268,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.3936,
+     "user_s": 1.08,
+     "sys_s": 0.25,
+     "rss_kib": 1312872,
+     "errors": 0
+    }
+   ]
+  },
+  {
+   "date": "2026-12-09T01:33:29+00:00",
+   "tspp_commit": "1695a76bdd47b8c36842c03489639f902f3da73a",
+   "versions": {
+    "tspp": "tspp 0.0.0 (TypeScript 7.1.1-rc, microsoft/TypeScript@7528064209)",
+    "tsgo": "7.1.0-beta (Version 7.1.0-beta)",
+    "tsrs": "7.1.0-beta.tsrs9 (Version 7.1.0-beta (tsrs 7.1.0-beta.tsrs9, microsoft/TypeScript@3e9236361fa9))",
+    "tsc-rs": "0.8.0 (Version 7.1.0-dev)",
+    "bun": "1.4.5"
+   },
+   "projects": {
+    "vscode": {
+     "config": "src/tsconfig.json",
+     "commit": "9cf0128b9822dcd8a533f08ef7312956a4390301"
+    },
+    "t3code": {
+     "config": "apps/server/tsconfig.json",
+     "commit": "9bd1d8009a6b7c50f9dd9458e2bf27d481ff3b43"
+    }
+   },
+   "results": [
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 19.8363,
+     "user_s": 19.41,
+     "sys_s": 0.41,
+     "rss_kib": 4680032,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 3.1993,
+     "user_s": 36.9,
+     "sys_s": 1.07,
+     "rss_kib": 6541292,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 41.5057,
+     "user_s": 37.75,
+     "sys_s": 3.69,
+     "rss_kib": 4942256,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 5.8406,
+     "user_s": 56.09,
+     "sys_s": 5.35,
+     "rss_kib": 6975440,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 12.3195,
+     "user_s": 11.74,
+     "sys_s": 0.56,
+     "rss_kib": 2104780,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 1.5936,
+     "user_s": 16.54,
+     "sys_s": 0.88,
+     "rss_kib": 2899392,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 19.0183,
+     "user_s": 18.48,
+     "sys_s": 0.48,
+     "rss_kib": 4616788,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.5415,
+     "user_s": 25.4,
+     "sys_s": 1.36,
+     "rss_kib": 6363348,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 1,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 18.6314,
+     "user_s": 17.47,
+     "sys_s": 1.14,
+     "rss_kib": 1592296,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 16,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 1.6258,
+     "user_s": 20.06,
+     "sys_s": 2.11,
+     "rss_kib": 1980720,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 7.3347,
+     "user_s": 5.91,
+     "sys_s": 1.41,
+     "rss_kib": 2304812,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 1.6304,
+     "user_s": 7.83,
+     "sys_s": 1.88,
+     "rss_kib": 2400476,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 2.7692,
+     "user_s": 2.45,
+     "sys_s": 0.3,
+     "rss_kib": 2827964,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.5882,
+     "user_s": 2.9,
+     "sys_s": 0.6,
+     "rss_kib": 3100160,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 8.2502,
+     "user_s": 8.05,
+     "sys_s": 0.18,
+     "rss_kib": 2228476,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 4.0432,
+     "user_s": 24.63,
+     "sys_s": 0.6,
+     "rss_kib": 5903004,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 24.3265,
+     "user_s": 22.79,
+     "sys_s": 1.51,
+     "rss_kib": 2469992,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 10.9073,
+     "user_s": 71.88,
+     "sys_s": 5.21,
+     "rss_kib": 7317904,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 6.2325,
+     "user_s": 5.91,
+     "sys_s": 0.31,
+     "rss_kib": 1064916,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.3395,
+     "user_s": 16.89,
+     "sys_s": 0.87,
+     "rss_kib": 2893792,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 14.9546,
+     "user_s": 14.67,
+     "sys_s": 0.26,
+     "rss_kib": 2560848,
+     "errors": 60
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 3.2984,
+     "user_s": 27.95,
+     "sys_s": 0.96,
+     "rss_kib": 5714100,
+     "errors": 60
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 1,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 8.8019,
+     "user_s": 8.19,
+     "sys_s": 0.59,
+     "rss_kib": 856096,
+     "errors": 5
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 16,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 1.3251,
+     "user_s": 13.94,
+     "sys_s": 1.58,
+     "rss_kib": 1065916,
+     "errors": 5
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 2.4986,
+     "user_s": 1.97,
+     "sys_s": 0.52,
+     "rss_kib": 771372,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.4276,
+     "user_s": 2.66,
+     "sys_s": 0.71,
+     "rss_kib": 787656,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.9423,
+     "user_s": 0.83,
+     "sys_s": 0.1,
+     "rss_kib": 942312,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.2002,
+     "user_s": 1.15,
+     "sys_s": 0.27,
+     "rss_kib": 1294708,
+     "errors": 0
+    }
+   ]
+  },
+  {
+   "date": "2026-12-09T02:19:04+00:00",
+   "tspp_commit": "129d4789a7550e5f0de795a5925716408a857266",
+   "versions": {
+    "tspp": "tspp 0.0.0 (TypeScript 7.1.1-rc, microsoft/TypeScript@7528064209)",
+    "tsgo": "7.1.0-beta (Version 7.1.0-beta)",
+    "tsrs": "7.1.0-beta.tsrs9 (Version 7.1.0-beta (tsrs 7.1.0-beta.tsrs9, microsoft/TypeScript@3e9236361fa9))",
+    "tsc-rs": "0.8.0 (Version 7.1.0-dev)",
+    "bun": "1.4.5"
+   },
+   "projects": {
+    "vscode": {
+     "config": "src/tsconfig.json",
+     "commit": "9cf0128b9822dcd8a533f08ef7312956a4390301"
+    },
+    "t3code": {
+     "config": "apps/server/tsconfig.json",
+     "commit": "9bd1d8009a6b7c50f9dd9458e2bf27d481ff3b43"
+    }
+   },
+   "results": [
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 16.8523,
+     "user_s": 16.4,
+     "sys_s": 0.41,
+     "rss_kib": 4691896,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.2195,
+     "user_s": 21.0,
+     "sys_s": 0.94,
+     "rss_kib": 6534176,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 41.3839,
+     "user_s": 38.06,
+     "sys_s": 3.22,
+     "rss_kib": 4809024,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 6.6277,
+     "user_s": 61.95,
+     "sys_s": 6.07,
+     "rss_kib": 7129444,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 13.4954,
+     "user_s": 12.89,
+     "sys_s": 0.55,
+     "rss_kib": 2104444,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 1.6103,
+     "user_s": 15.72,
+     "sys_s": 0.9,
+     "rss_kib": 2884932,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 18.9849,
+     "user_s": 18.5,
+     "sys_s": 0.46,
+     "rss_kib": 4617116,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.9001,
+     "user_s": 27.0,
+     "sys_s": 1.43,
+     "rss_kib": 6357904,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 1,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 19.923,
+     "user_s": 18.68,
+     "sys_s": 1.23,
+     "rss_kib": 1603320,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 16,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 1.6224,
+     "user_s": 20.63,
+     "sys_s": 1.95,
+     "rss_kib": 1973644,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 7.4916,
+     "user_s": 5.93,
+     "sys_s": 1.55,
+     "rss_kib": 2308488,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 1.1379,
+     "user_s": 8.26,
+     "sys_s": 1.87,
+     "rss_kib": 2356448,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 2.7868,
+     "user_s": 2.45,
+     "sys_s": 0.32,
+     "rss_kib": 2829944,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.4523,
+     "user_s": 2.97,
+     "sys_s": 0.6,
+     "rss_kib": 3108488,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 7.5486,
+     "user_s": 7.34,
+     "sys_s": 0.19,
+     "rss_kib": 2229248,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.9441,
+     "user_s": 20.88,
+     "sys_s": 0.65,
+     "rss_kib": 5887736,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 24.702,
+     "user_s": 23.02,
+     "sys_s": 1.65,
+     "rss_kib": 2549732,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 11.1521,
+     "user_s": 72.58,
+     "sys_s": 5.12,
+     "rss_kib": 7179344,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 6.0139,
+     "user_s": 5.71,
+     "sys_s": 0.29,
+     "rss_kib": 1064872,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.3863,
+     "user_s": 16.75,
+     "sys_s": 0.85,
+     "rss_kib": 2895616,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 13.1956,
+     "user_s": 12.96,
+     "sys_s": 0.21,
+     "rss_kib": 2560940,
+     "errors": 60
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 3.2706,
+     "user_s": 26.82,
+     "sys_s": 0.95,
+     "rss_kib": 5716280,
+     "errors": 60
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 1,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 8.5849,
+     "user_s": 7.95,
+     "sys_s": 0.62,
+     "rss_kib": 855748,
+     "errors": 5
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 16,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 1.3012,
+     "user_s": 13.51,
+     "sys_s": 1.64,
+     "rss_kib": 1075368,
+     "errors": 5
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 2.7129,
+     "user_s": 2.22,
+     "sys_s": 0.48,
+     "rss_kib": 746804,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.4595,
+     "user_s": 3.09,
+     "sys_s": 0.66,
+     "rss_kib": 801996,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.9205,
+     "user_s": 0.8,
+     "sys_s": 0.11,
+     "rss_kib": 948396,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.1756,
+     "user_s": 1.06,
+     "sys_s": 0.25,
+     "rss_kib": 1278456,
+     "errors": 0
+    }
+   ]
+  },
+  {
+   "date": "2026-12-09T04:36:17+00:00",
+   "tspp_commit": "b054cb864ce3ef908bbf25a1d98ba1883fd410f8",
+   "versions": {
+    "tspp": "tspp 0.0.0 (TypeScript 7.1.1-rc, microsoft/TypeScript@7528064209)",
+    "tsgo": "7.1.0-beta (Version 7.1.0-beta)",
+    "tsrs": "7.1.0-beta.tsrs9 (Version 7.1.0-beta (tsrs 7.1.0-beta.tsrs9, microsoft/TypeScript@3e9236361fa9))",
+    "tsc-rs": "0.8.0 (Version 7.1.0-dev)",
+    "bun": "1.4.5"
+   },
+   "projects": {
+    "vscode": {
+     "config": "src/tsconfig.json",
+     "commit": "9cf0128b9822dcd8a533f08ef7312956a4390301"
+    },
+    "t3code": {
+     "config": "apps/server/tsconfig.json",
+     "commit": "9bd1d8009a6b7c50f9dd9458e2bf27d481ff3b43"
+    }
+   },
+   "results": [
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 18.5052,
+     "user_s": 18.05,
+     "sys_s": 0.44,
+     "rss_kib": 4527820,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.1949,
+     "user_s": 23.81,
+     "sys_s": 1.01,
+     "rss_kib": 6391976,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 40.8315,
+     "user_s": 37.25,
+     "sys_s": 3.55,
+     "rss_kib": 4998220,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 6.6356,
+     "user_s": 61.87,
+     "sys_s": 5.68,
+     "rss_kib": 7031992,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 15.583,
+     "user_s": 14.92,
+     "sys_s": 0.64,
+     "rss_kib": 2103604,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.0963,
+     "user_s": 19.58,
+     "sys_s": 0.96,
+     "rss_kib": 2889148,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 23.8011,
+     "user_s": 23.22,
+     "sys_s": 0.56,
+     "rss_kib": 4617132,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.6512,
+     "user_s": 25.15,
+     "sys_s": 1.25,
+     "rss_kib": 6362004,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 1,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 17.8449,
+     "user_s": 16.67,
+     "sys_s": 1.16,
+     "rss_kib": 1602852,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 16,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 1.6425,
+     "user_s": 20.27,
+     "sys_s": 1.96,
+     "rss_kib": 1972060,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 7.2131,
+     "user_s": 5.73,
+     "sys_s": 1.47,
+     "rss_kib": 2308184,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 1.2907,
+     "user_s": 8.03,
+     "sys_s": 1.99,
+     "rss_kib": 2359988,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 2.4094,
+     "user_s": 2.13,
+     "sys_s": 0.27,
+     "rss_kib": 2664908,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.4716,
+     "user_s": 2.62,
+     "sys_s": 0.54,
+     "rss_kib": 2954920,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 6.6756,
+     "user_s": 6.49,
+     "sys_s": 0.17,
+     "rss_kib": 2185472,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.8747,
+     "user_s": 19.86,
+     "sys_s": 0.63,
+     "rss_kib": 5846776,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 23.53,
+     "user_s": 21.88,
+     "sys_s": 1.62,
+     "rss_kib": 2645184,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 12.3855,
+     "user_s": 82.95,
+     "sys_s": 5.32,
+     "rss_kib": 6969524,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 6.4215,
+     "user_s": 6.09,
+     "sys_s": 0.32,
+     "rss_kib": 1064944,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.5696,
+     "user_s": 17.73,
+     "sys_s": 0.91,
+     "rss_kib": 2896076,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 14.1991,
+     "user_s": 13.92,
+     "sys_s": 0.26,
+     "rss_kib": 2561012,
+     "errors": 60
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 3.2443,
+     "user_s": 26.98,
+     "sys_s": 0.99,
+     "rss_kib": 5717208,
+     "errors": 60
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 1,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 9.045,
+     "user_s": 8.43,
+     "sys_s": 0.6,
+     "rss_kib": 857468,
+     "errors": 5
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 16,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 1.2484,
+     "user_s": 13.01,
+     "sys_s": 1.39,
+     "rss_kib": 1077900,
+     "errors": 5
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 2.5742,
+     "user_s": 2.05,
+     "sys_s": 0.51,
+     "rss_kib": 773524,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.6061,
+     "user_s": 2.97,
+     "sys_s": 0.67,
+     "rss_kib": 805096,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.8456,
+     "user_s": 0.73,
+     "sys_s": 0.1,
+     "rss_kib": 905356,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.1765,
+     "user_s": 0.92,
+     "sys_s": 0.21,
+     "rss_kib": 1269156,
+     "errors": 0
+    }
+   ]
+  },
+  {
+   "date": "2026-12-09T14:48:47+00:00",
+   "tspp_commit": "b5b4821af8236a16cbb2553f7b98f384ba78f553",
+   "tspp_build": "PGO and BOLT, trained on the conformance suite and .train/typescript/src/compiler/tsconfig.json",
+   "versions": {
+    "tspp": "tspp 0.0.0 (TypeScript 7.1.1-rc, microsoft/TypeScript@7528064209), built with PGO and BOLT, trained on the conformance suite and .train/typescript/src/compiler/tsconfig.json",
+    "tsgo": "7.1.0-beta (Version 7.1.0-beta)",
+    "tsrs": "7.1.0-beta.tsrs9 (Version 7.1.0-beta (tsrs 7.1.0-beta.tsrs9, microsoft/TypeScript@3e9236361fa9))",
+    "tsc-rs": "0.8.0 (Version 7.1.0-dev)",
+    "bun": "1.4.5"
+   },
+   "projects": {
+    "vscode": {
+     "config": "src/tsconfig.json",
+     "commit": "9cf0128b9822dcd8a533f08ef7312956a4390301"
+    },
+    "t3code": {
+     "config": "apps/server/tsconfig.json",
+     "commit": "9bd1d8009a6b7c50f9dd9458e2bf27d481ff3b43"
+    }
+   },
+   "results": [
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 13.0951,
+     "user_s": 12.7,
+     "sys_s": 0.38,
+     "rss_kib": 4484920,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 1.7109,
+     "user_s": 17.06,
+     "sys_s": 0.99,
+     "rss_kib": 6290864,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 39.8335,
+     "user_s": 36.44,
+     "sys_s": 3.37,
+     "rss_kib": 4990800,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 5.6904,
+     "user_s": 53.48,
+     "sys_s": 5.21,
+     "rss_kib": 6919304,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 11.183,
+     "user_s": 10.63,
+     "sys_s": 0.54,
+     "rss_kib": 2104852,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 1.8009,
+     "user_s": 15.64,
+     "sys_s": 0.9,
+     "rss_kib": 2887488,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 17.0893,
+     "user_s": 16.64,
+     "sys_s": 0.42,
+     "rss_kib": 4617032,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.7126,
+     "user_s": 24.89,
+     "sys_s": 1.28,
+     "rss_kib": 6365532,
+     "errors": 371
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 1,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 17.549,
+     "user_s": 16.43,
+     "sys_s": 1.1,
+     "rss_kib": 1599732,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 16,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 1.5537,
+     "user_s": 20.16,
+     "sys_s": 2.14,
+     "rss_kib": 1967372,
+     "errors": 359
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 7.3448,
+     "user_s": 5.86,
+     "sys_s": 1.47,
+     "rss_kib": 2307296,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 1.2804,
+     "user_s": 7.92,
+     "sys_s": 1.82,
+     "rss_kib": 2358300,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 2.0164,
+     "user_s": 1.73,
+     "sys_s": 0.27,
+     "rss_kib": 2662900,
+     "errors": 0
+    },
+    {
+     "project": "vscode",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.3647,
+     "user_s": 2.16,
+     "sys_s": 0.65,
+     "rss_kib": 2962368,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 5.1249,
+     "user_s": 4.94,
+     "sys_s": 0.17,
+     "rss_kib": 2181572,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.1704,
+     "user_s": 15.68,
+     "sys_s": 0.7,
+     "rss_kib": 5802208,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 24.1981,
+     "user_s": 22.54,
+     "sys_s": 1.63,
+     "rss_kib": 2634212,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 10.8915,
+     "user_s": 70.87,
+     "sys_s": 5.14,
+     "rss_kib": 7220152,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 5.2973,
+     "user_s": 5.0,
+     "sys_s": 0.28,
+     "rss_kib": 1064896,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsrs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 2.3191,
+     "user_s": 16.43,
+     "sys_s": 0.93,
+     "rss_kib": 2897980,
+     "errors": 6
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 1,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 12.6635,
+     "user_s": 12.4,
+     "sys_s": 0.25,
+     "rss_kib": 2563032,
+     "errors": 60
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "tsc-rs",
+     "threads": 16,
+     "status": "ok",
+     "exit": 2,
+     "wall_s": 3.4463,
+     "user_s": 27.88,
+     "sys_s": 1.02,
+     "rss_kib": 5722448,
+     "errors": 60
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 1,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 8.9732,
+     "user_s": 8.31,
+     "sys_s": 0.65,
+     "rss_kib": 851192,
+     "errors": 5
+    },
+    {
+     "project": "t3code",
+     "phase": "check",
+     "tool": "bun",
+     "threads": 16,
+     "status": "ok",
+     "exit": 1,
+     "wall_s": 1.5309,
+     "user_s": 16.29,
+     "sys_s": 1.5,
+     "rss_kib": 1061868,
+     "errors": 5
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 2.5707,
+     "user_s": 2.11,
+     "sys_s": 0.45,
+     "rss_kib": 747836,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tsgo",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.4082,
+     "user_s": 2.67,
+     "sys_s": 0.64,
+     "rss_kib": 789732,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 1,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.7533,
+     "user_s": 0.64,
+     "sys_s": 0.1,
+     "rss_kib": 910584,
+     "errors": 0
+    },
+    {
+     "project": "t3code",
+     "phase": "listFilesOnly",
+     "tool": "tspp",
+     "threads": 16,
+     "status": "ok",
+     "exit": 0,
+     "wall_s": 0.156,
+     "user_s": 0.88,
+     "sys_s": 0.24,
+     "rss_kib": 1269364,
+     "errors": 0
+    }
+   ]
+  }
+ ]
+}

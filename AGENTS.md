@@ -56,9 +56,11 @@ Unit tests never assert timing.
 
 ## Site and status dashboard
 
-`tools/status/publish.sh DEST` renders the `tspp.kenn.io` static site (overview, architecture, benchmarks, conformance
-history, unported blockers, and port completeness) and copies it to `DEST`; pass a conformance `--failures` file and its
-`--summary` line to include the latest run. Republish after each merge and after each full conformance run.
+`tools/status/render.py --update-data` refreshes `tools/status/data/site-data.json` (conformance history, package
+completeness, and benchmark rounds) for self-contained static site builds (`vercel.json`).
+`tools/status/publish.sh DEST` renders the `tspp.kenn.io` static site and copies it to `DEST`; pass a conformance
+`--failures` file and its `--summary` line to include the latest run. Republish or refresh the snapshot after each
+merge and after each full conformance or benchmark run.
 
 ## Pull requests
 
