@@ -2342,7 +2342,6 @@ std::string lineAndColumn(std::string_view text, int32_t pos) {
   return std::to_string(line) + ":" + std::to_string(column);
 }
 
-// The suggestions tsgo's harness reports for uses of @deprecated declarations, as the pinned Go harness gives them.
 // A flow walk passes long runs of unrelated declarations without looking at each one. It must still stop at the
 // declarations of the reference and of its access chain's roots, here past 40 others: a wrong skip would leave `v`
 // and `w` at their declared unions and `o` possibly undefined.
@@ -2377,6 +2376,35 @@ TEST(Checker, FlowWalksFindNarrowingDeclarationsPastLongRuns) {
                       }));
 }
 
+// A long flow walk also passes calls once they are known to have no effect, but must still visit an assertion call,
+// and a call whose effects are not computed yet. The first walk computes the effects of the `noop()` calls; the
+// second passes them. A wrong skip of the assertion would leave `u` unknown.
+TEST(Checker, FlowWalksStopAtCallsThatMayHaveEffects) {
+  TestConfiguration cfg = {{"strict", "true"}};
+  std::string unrelated;
+  for (int i = 0; i < 20; i++) {
+    unrelated += "noop();\nconst a" + std::to_string(i) + " = " + std::to_string(i) + ";\n";
+  }
+  auto result = compileFiles({{"/.src/a.ts",
+                               "declare function assertIsString(x: unknown): asserts x is string;\n"
+                               "declare function noop(x?: unknown): void;\n"
+                               "let u: unknown = 0;\n"
+                               "assertIsString(u);\n" +
+                                   unrelated +
+                                   "{ const u = 1; }\n"
+                                   "const t1: string = u;\n"
+                                   "const t2: string = u;\n"
+                                   "const t3: number = u;\n"
+                                   "export {};\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  std::vector<std::string> messages;
+  for (const ast::DiagnosticPtr& d : result->diagnostics) {
+    messages.push_back(std::to_string(d->code()) + " " + d->toString());
+  }
+  EXPECT_EQ(messages, (std::vector<std::string>{"2322 Type 'string' is not assignable to type 'number'."}));
+}
+
 TEST(Checker, EmptyTypeParameterListLeavesAFunctionContextSensitive) {
   // tsgo's parser gives `<>` no type parameters, so the function is still context sensitive and `x` is contextually
   // typed. tsgo's test runner reports only the empty list (TS1098); a non-contextual `x` would add an implicit any.
@@ -2393,6 +2421,7 @@ TEST(Checker, EmptyTypeParameterListLeavesAFunctionContextSensitive) {
   EXPECT_EQ(codes, std::vector<int32_t>{1098});
 }
 
+// The suggestions tsgo's harness reports for uses of @deprecated declarations, as the pinned Go harness gives them.
 TEST(Checker, SuggestsAgainstUsesOfDeprecatedDeclarations) {
   TestConfiguration cfg = {{"strict", "true"},
                            {"target", "es2022"},
