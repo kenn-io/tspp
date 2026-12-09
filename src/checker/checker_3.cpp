@@ -9674,6 +9674,7 @@ bool Checker::containsUndefinedType(Type* t) {
 bool Checker::pushTypeResolution(TypeSystemEntity target, TypeSystemPropertyName propertyName) {
   int cycleStart = findResolutionCycleStartIndex(target, propertyName);
   if (cycleStart >= 0) {
+    TSPP_CENSUS_RECORD(ResolutionCycle);
     for (size_t i = static_cast<size_t>(cycleStart); i < typeResolutions_.size(); ++i) {
       typeResolutions_[i].result = false;
     }

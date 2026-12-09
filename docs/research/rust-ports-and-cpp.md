@@ -633,6 +633,45 @@ The M4 design (`docs/superpowers/specs/2026-12-08-m4-parallel-checker-design.md`
 dashboard round at the same commit (16 cores), Bun checked t3code in 1.30 s and VS Code in 1.62 s, against tspp's
 2.94 s and 2.22 s.
 
+### M4 step 0: order-dependent events, 2026-12-08
+
+The census (`src/checker/census.hpp`, compiled in with `-DTSPP_CENSUS=ON`) counts, per checked file, the events
+whose result depends on the order in which a checker computes things. Each file's check time is recorded with its
+counts. Single-threaded run at `db8a533` on cores 64-95 (busy machine). The share is the check time of the files
+with at least one such event:
+
+| Event | VS Code `src` | t3code `apps/server` |
+| --- | ---: | ---: |
+| `compareTypes` broke a tie between distinct types by creation id | 82.2% (388,637 events) | 89.7% (41,778) |
+| `isDeeplyNestedType` skipped a match because its id was older | 63.5% (26,914) | 83.2% (30,015) |
+| `compareSymbols` broke a tie by symbol id | 0.0% (2) | 0 |
+| Variance computation found in progress | 0.8% (44) | 0.7% (3) |
+| `checkNodeDeferred` into another file | 0.8% (1,924) | 0.7% (332) |
+| Instantiation, conditional, union, relation and flow limits; resolution cycles | 0 | 0 |
+| Any event | 87.2% | 95.4% |
+| Any event except the three id tests | 1.5% (40 files) | 1.4% (10 files) |
+
+Not yet counted: check-once flags, diagnostics reported into earlier files, serialization drops, and work duplicated
+across pool checkers.
+
+The id tests dominate. tsgo keeps a union's members sorted with `CompareTypes` (`insertType`), which falls back on
+creation ids for types that are otherwise equal. So creation order decides member order everywhere: printed
+messages, union identity, and the order in which relations try members. Sending every file with an id tie to the
+last round would leave almost nothing for parallel tasks.
+
+How much output depends on creation order: with `TSPP_REVERSE_ID_TIES` set in a census build, `compareTypes` and
+`compareSymbols` break ties by reverse creation order instead.
+- **Conformance:** 4 of 14,077 passing configurations change, all from `compiler/destructuringFromUnionSpread.ts`.
+- **VS Code `src`:** unchanged.
+- **t3code `apps/server`:** one diagnostic is added, a failed assignability check in `GitLabCli.ts`.
+
+Creation order rarely reaches output, but where it does it can change a result, not only how a union prints. Bun
+uses a content order and reports 5 errors on t3code against tsgo's 6.
+
+For M4 this settles what the design left open. Conservative trust for id ties is not viable. Step 4 needs a
+deterministic order that does not depend on which task created a type, and its effect on output has to be shown on
+the corpus, in a serial run first, before parallel tasks depend on it.
+
 ### Store prototype (M4a), 2026-12-07
 
 M4a built the shared store (`src/store`) and a synthetic workload (`bench/store`) to decide, before porting the

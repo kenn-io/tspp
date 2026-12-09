@@ -895,6 +895,7 @@ bool Checker::checkTypeRelatedToEx(Type* source, Type* target, Relation* relatio
     CacheHashKey id =
         getRelationKey(source, target, IntersectionState::None, relation == &identityRelation_, false).first;
     relation->set(id, RelationComparisonResult::Failed | RelationComparisonResult::ComplexityOverflow);
+    TSPP_CENSUS_RECORD(RelationComplexity);
     ast::Node* node = errorNode != nullptr ? errorNode : currentNode_;
     reportDiagnostic(newDiagnosticForNode(node, diagnostics::Excessive_complexity_comparing_types_0_and_1,
                                           {typeToString(source), typeToString(target)}),
@@ -1333,6 +1334,8 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
             if (count >= maxDepth) {
               return true;
             }
+          } else {
+            TSPP_CENSUS_RECORD(NestingIdTest);
           }
           lastTypeId = s->id;
         }
@@ -1959,6 +1962,7 @@ std::span<VarianceFlags const> Checker::getVariancesWorker(ast::Symbol* symbol, 
         resolutionStart_ = saveResolutionStart;
       }
     } else {
+      TSPP_CENSUS_RECORD(VarianceRestart);
       // We've detected a circularity. Since we may compute different variances depending on where
       // we enter a circularity, we find the generic type with the "smallest" symbol in the circular
       // region of the variance stack and restart the computation from there if necessary. This
@@ -3515,6 +3519,9 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
     }
   }
   if (sourceStack_.size() == 100 || targetStack_.size() == 100) {
+#ifdef TSPP_CENSUS
+    ::tspp::checker::census::record(::tspp::checker::census::Event::RelationDepth, c_->censusFile_);
+#endif
     // We stop relating if we reach 100 levels of nesting. This is a backstop to catch infinite recursion
     // that wasn't caught by isDeeplyNestedType. It will also stop relating types that truly are over 100
     // levels deep, but those are exceedingly rare.

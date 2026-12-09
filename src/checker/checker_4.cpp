@@ -2395,6 +2395,7 @@ bool Checker::removeSubtypes(std::vector<Type*>& types, bool hasObjectTypes) {
             // caps union types at 1000 unique object types.
             size_t estimatedCount = (count / (length - i)) * length;
             if (estimatedCount > 1000000) {
+              TSPP_CENSUS_RECORD(UnionTooComplex);
               error(currentNode_, diagnostics::Expression_produces_a_union_type_that_is_too_complex_to_represent);
               return false;
             }
@@ -3117,6 +3118,7 @@ Type* Checker::computeBaseConstraint(Type* t, std::vector<BaseConstraintFrame>& 
   }
   if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
     if (conditionalConstraintDepth_ >= 100) {
+      TSPP_CENSUS_RECORD(ConditionalDepth);
       return nullptr;
     }
     conditionalConstraintDepth_++;
@@ -3601,6 +3603,7 @@ Type* Checker::mapTypeEx(Type* t, core::FunctionRef<Type*(Type*)> mapper, bool n
 bool Checker::checkCrossProductUnion(std::span<Type* const> types) {
   int64_t size = getCrossProductUnionSize(types);
   if (size >= 100'000) {
+    TSPP_CENSUS_RECORD(UnionTooComplex);
     error(currentNode_, diagnostics::Expression_produces_a_union_type_that_is_too_complex_to_represent);
     return false;
   }

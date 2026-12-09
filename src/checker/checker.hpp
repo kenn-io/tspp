@@ -22,6 +22,7 @@
 
 #include "ast/ast.hpp"
 #include "binder/nameresolver.hpp"
+#include "checker/census.hpp"
 #include "checker/links.hpp"
 #include "checker/mapper.hpp"
 #include "checker/types.hpp"
@@ -3060,6 +3061,10 @@ class Checker {
   Relater* freeRelater_ = nullptr;
 
   uint32_t typeCount_ = 0;
+#ifdef TSPP_CENSUS
+  // The file whose check is running, for census::record.
+  const ast::SourceFile* censusFile_ = nullptr;
+#endif
   uint32_t symbolCount_ = 0;
   uint32_t signatureCount_ = 0;
   uint32_t instantiationCount_ = 0;

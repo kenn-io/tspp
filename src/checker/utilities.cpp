@@ -154,6 +154,14 @@ int Checker::compareSymbols(ast::Symbol* s1, ast::Symbol* s2) {
   }
   uint64_t id1 = ast::getSymbolId(s1);
   uint64_t id2 = ast::getSymbolId(s2);
+  if (s1 != s2) {
+    TSPP_CENSUS_RECORD(SymbolIdTieBreak);
+  }
+#ifdef TSPP_CENSUS
+  if (census::reverseIdTies()) {
+    std::swap(id1, id2);
+  }
+#endif
   return id1 < id2 ? -1 : (id1 > id2 ? 1 : 0);
 }
 
@@ -375,6 +383,14 @@ int Checker::compareTypes(Type* t1, Type* t2) {
       return c;
     }
   }
+  if (t1 != t2) {
+    TSPP_CENSUS_RECORD(TypeIdTieBreak);
+  }
+#ifdef TSPP_CENSUS
+  if (census::reverseIdTies()) {
+    return t2->id < t1->id ? -1 : (t2->id > t1->id ? 1 : 0);
+  }
+#endif
   return t1->id < t2->id ? -1 : (t1->id > t2->id ? 1 : 0);
 }
 
