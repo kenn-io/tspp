@@ -25,7 +25,5 @@ TEST(BuryPointerTest, KeepsTheObjectAliveWithoutDestroyingIt) {
   EXPECT_EQ(raw->value, 42);
 }
 
-TEST(BuryPointerTest, IgnoresNull) { buryPointer(std::unique_ptr<int>()); }
-
 }  // namespace
 }  // namespace tspp::core

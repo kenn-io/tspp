@@ -4,6 +4,8 @@
 #include <atomic>
 #include <ranges>
 
+#include <tbb/task_arena.h>
+
 #include "binder/binder.hpp"
 #include "checker/emitresolver.hpp"
 #include "compiler/checkerpool.hpp"
@@ -439,13 +441,17 @@ std::vector<ast::DiagnosticPtr> filterNoEmitSemanticDiagnostics(std::vector<ast:
 
 void Program::bindSourceFiles() {
   std::call_once(bindOnce_, [this] {
-    core::WorkGroup wg(singleThreaded());
-    for (ast::SourceFile* file : processed_.files) {
-      if (!file->isBound()) {
-        wg.queue([file] { binder::bindSourceFile(file); });
+    // Checker constructors call this from parallel tasks. Isolated, a thread waiting for the bind tasks runs only
+    // those, never a queued constructor that would enter this call_once again on the same thread and deadlock.
+    tbb::this_task_arena::isolate([this] {
+      core::WorkGroup wg(singleThreaded());
+      for (ast::SourceFile* file : processed_.files) {
+        if (!file->isBound()) {
+          wg.queue([file] { binder::bindSourceFile(file); });
+        }
       }
-    }
-    wg.runAndWait();
+      wg.runAndWait();
+    });
   });
 }
 
