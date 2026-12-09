@@ -141,22 +141,23 @@ TEST_F(ListFilesTest, DisableFreeKeepsResults) {
 TEST_F(ListFilesTest, DiagnosticsCountsSymbolsOfBoundProgramsOnly) {
   write("proj/tsconfig.json", R"({ "compilerOptions": { "noLib": true, "noEmit": true }, "files": ["a.ts", "b.ts"] })");
   write("proj/b.ts", "export function f(a: number) { return a; }\nclass C { m() {} }\n");
-  auto symbolsLine = [&] {
+  // The count only: the table's padding depends on the widest value in other rows, such as memory used.
+  auto symbols = [&] {
     std::string output;
     std::vector<std::string> diagnostics;
     run({"-p", "tsconfig.json", "--diagnostics"}, output, diagnostics);
     std::istringstream lines(output);
     for (std::string line; std::getline(lines, line);) {
       if (line.starts_with("Symbols:")) {
-        return line;
+        return std::stoi(line.substr(line.find_first_not_of(' ', std::string_view("Symbols:").size())));
       }
     }
-    return std::string();
+    return -1;
   };
   write("proj/a.ts", "export const x = 1;\nlet y = ;\n");
-  EXPECT_EQ(symbolsLine(), "Symbols:            12");
+  EXPECT_EQ(symbols(), 12);
   write("proj/a.ts", "let y = 2;\n");
-  EXPECT_EQ(symbolsLine(), "Symbols:            20");
+  EXPECT_EQ(symbols(), 20);
 }
 
 // --quiet reports no diagnostics, here a syntax error; the file list and exit status are as without it.
