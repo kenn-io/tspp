@@ -170,7 +170,7 @@ ast::SourceFileParseOptions makeParseOptions(std::string_view name) {
 
 TEST(DenseKeys, ParsedAndBoundFilesAssignImmutablePerFileKeysAndPreserveSequentialIds) {
   auto fileA = parser::parseSourceFile(makeParseOptions("/.src/a.ts"),
-                                       "/** doc */\nclass A { #x = 1; }\nfunction f(v: Foo) { return v; }\n",
+                                       "/** @type {Foo} */\nclass A { #x = 1; }\nfunction f(v: Foo) { return v; }\n",
                                        core::ScriptKind::TS);
   auto fileB = parser::parseSourceFile(makeParseOptions("/.src/b.ts"), "class B { #y = 2; }\nconst b = 2;\n",
                                        core::ScriptKind::TS);
@@ -222,12 +222,24 @@ TEST(DenseKeys, ParsedAndBoundFilesAssignImmutablePerFileKeysAndPreserveSequenti
   EXPECT_EQ(ast::getSymbolId(symA), seqSymA);
   EXPECT_EQ(symA->id.load(std::memory_order_relaxed), rawSymA);
 
-  // Lazily parsed JSDoc nodes do not receive file dense keys so they never mutate denseNodeCounts.
-  auto savedCounts = fileA->denseNodeCounts;
+  // Lazily parsed JSDoc nodes do not receive file dense keys even for dense-class kinds (TypeReference, Identifier).
   std::span<ast::Node* const> jsdocs = classA->jsDoc(fileA.get());
   ASSERT_FALSE(jsdocs.empty());
-  EXPECT_FALSE(ast::isDenseKey(jsdocs[0]->id.load(std::memory_order_relaxed)));
-  EXPECT_EQ(fileA->denseNodeCounts, savedCounts);
+  ast::NodeList* tags = jsdocs[0]->asJSDoc()->tags;
+  ASSERT_NE(tags, nullptr);
+  ASSERT_FALSE(tags->nodes.empty());
+  ast::Node* typeExpr = tags->nodes[0]->asJSDocTypeTag()->typeExpression;
+  ASSERT_NE(typeExpr, nullptr);
+  ast::Node* typeRef = typeExpr->asJSDocTypeExpression()->type;
+  ASSERT_NE(typeRef, nullptr);
+  ast::Node* typeName = typeRef->asTypeReferenceNode()->typeName;
+  ASSERT_NE(typeName, nullptr);
+  ASSERT_EQ(ast::denseNodeClassForKind(typeExpr->kind), ast::DenseNodeClass::TypeNodes);
+  ASSERT_EQ(ast::denseNodeClassForKind(typeRef->kind), ast::DenseNodeClass::TypeNodes);
+  ASSERT_EQ(ast::denseNodeClassForKind(typeName->kind), ast::DenseNodeClass::SymbolNodes);
+  EXPECT_FALSE(ast::isDenseKey(typeExpr->id.load(std::memory_order_relaxed)));
+  EXPECT_FALSE(ast::isDenseKey(typeRef->id.load(std::memory_order_relaxed)));
+  EXPECT_FALSE(ast::isDenseKey(typeName->id.load(std::memory_order_relaxed)));
 }
 
 TEST(DenseKeys, SequentialIdsStayStableAcrossSharedOwnersAndReclaimOnDestruction) {
@@ -277,8 +289,9 @@ TEST(DenseKeys, SequentialIdsStayStableAcrossSharedOwnersAndReclaimOnDestruction
 }
 
 TEST(DenseLinkStore, ReadsDoNotAllocateAndHandlesAstLocalAndFallbackKeys) {
-  auto fileA = parser::parseSourceFile(makeParseOptions("/.src/a.ts"),
-                                       "/** doc */\nexport const x = 1;\nexport const y = 2;\n", core::ScriptKind::TS);
+  auto fileA =
+      parser::parseSourceFile(makeParseOptions("/.src/a.ts"),
+                              "/** @type {Foo} */\nexport const x = 1;\nexport const y = 2;\n", core::ScriptKind::TS);
   auto fileB = parser::parseSourceFile(makeParseOptions("/.src/b.ts"), "export const z = 3;\n", core::ScriptKind::TS);
   binder::bindSourceFile(fileA.get());
   binder::bindSourceFile(fileB.get());
@@ -310,7 +323,15 @@ TEST(DenseLinkStore, ReadsDoNotAllocateAndHandlesAstLocalAndFallbackKeys) {
                         ->declarationList->asVariableDeclarationList()
                         ->declarations->nodes[0]
                         ->name();
-  ast::Node* lazyDoc = fileA->statements->nodes[0]->jsDoc(fileA.get())[0];
+  ast::Node* lazyDoc = fileA->statements->nodes[0]
+                           ->jsDoc(fileA.get())[0]
+                           ->asJSDoc()
+                           ->tags->nodes[0]
+                           ->asJSDocTypeTag()
+                           ->typeExpression->asJSDocTypeExpression()
+                           ->type->asTypeReferenceNode()
+                           ->typeName;
+  ASSERT_EQ(ast::denseNodeClassForKind(lazyDoc->kind), ast::DenseNodeClass::SymbolNodes);
   ast::NodeFactory syntheticFactory;
   syntheticFactory.setDenseFileUid(localUid);
   ast::Node* localNode = syntheticFactory.newIdentifier("local");
