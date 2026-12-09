@@ -86,11 +86,15 @@ def parse_summary(line):
 
 
 def parse_check_log(path):
+    """The result of each --full stage, from the summary line scripts/check.sh prints for it."""
     stages = []
     for line in Path(path).read_text(errors="replace").splitlines():
-        match = re.match(r"^(scan|parse|bind|jsdoc|config|program):\s+(.*)$", line.strip())
-        if match:
-            stages.append((match.group(1), match.group(2)))
+        if match := re.match(r"^check: ([a-z-]+) passed \([^)]*\): (.*)$", line):
+            stages.append((match.group(1), f"passed: {match.group(2)}"))
+        elif match := re.match(r"^check: ([a-z-]+) unchanged since a passing run", line):
+            stages.append((match.group(1), "unchanged since a passing run"))
+        elif match := re.match(r"^check: ([a-z-]+) failed \(", line):
+            stages.append((match.group(1), "failed"))
     return stages
 
 
@@ -280,9 +284,9 @@ def render(args):
         f'<div class="tile"><div class="tile-label">{html.escape(a)}</div><div class="tile-value">{html.escape(b)}</div>'
         f'<div class="tile-note">{html.escape(c)}</div></div>' for a, b, c in tiles) + "</section>")
 
-    parts.append('<section><h2>Conformance over time</h2><p class="lede">Configurations of tsgo\'s compiler and '
-                 'conformance tests whose error baseline matches tsgo byte for byte, at each change merged to main, '
-                 'since the checker skeleton made every configuration that reaches unported code fail.</p>')
+    parts.append('<section><h2>Conformance over time</h2><p class="lede">tsgo compiler and conformance test '
+                 'configurations whose errors match tsgo exactly, at each merge to main since tests reaching '
+                 'unfinished code began counting as failures.</p>')
     parts.append(history_chart(history))
     parts.append('<details><summary>Table view</summary><div class="table-wrap"><table><thead><tr><th>Date</th>'
                  '<th>Commit</th><th class="num">Passing</th><th>Change</th></tr></thead><tbody>')

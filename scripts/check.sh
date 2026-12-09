@@ -91,6 +91,7 @@ if [[ -x tools/gen/check.sh ]]; then
 fi
 
 python3 -B -m unittest discover -s tools/status -p '*_test.py'
+python3 -B -m unittest discover -s bench -p '*_test.py'
 
 ((full)) || exit 0
 

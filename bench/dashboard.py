@@ -35,6 +35,12 @@ def projects(work):
     return configs
 
 
+def measured_training(work, configs, train):
+    """The training configurations that lie inside a measured checkout, wherever symlinks lead."""
+    measured = [(work / name).resolve() for name in configs]
+    return [config for config in train if any(config.resolve().is_relative_to(m) for m in measured)]
+
+
 def measure(command, cwd, cpus, scratch):
     stats = scratch / "time"
     log = scratch / "output"
@@ -80,9 +86,8 @@ def main():
     if len(cpus) < 16:
         parser.error("the 16-thread benchmark needs 16 available CPUs")
     configs = projects(bench / ".work")
-    for config in args.pgo_train:
-        if config.resolve().is_relative_to(bench / ".work"):
-            parser.error(f"{config}: a measured project must not train the build")
+    for config in measured_training(bench / ".work", configs, args.pgo_train):
+        parser.error(f"{config}: a measured project must not train the build")
     if output("git", "status", "--porcelain", "--", "CMakeLists.txt", "CMakePresets.json", "cmake", "assets", "src",
               cwd=root):
         parser.error("commit the tspp build inputs so its commit identifies the measured code")

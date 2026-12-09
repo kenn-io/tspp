@@ -5,7 +5,7 @@ from html import escape
 import json
 from pathlib import Path
 
-PHASES = {"check": "Type checking", "listFilesOnly": "Front end · list files"}
+PHASES = {"check": "Type checking", "listFilesOnly": "File listing"}
 TOOLS = {"tspp": "tspp", "tsgo": "tsgo", "tsrs": "tsrs", "tsc-rs": "ts-rust (tsc-rs)", "bun": "bun check"}
 
 
