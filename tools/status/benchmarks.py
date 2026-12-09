@@ -3,6 +3,7 @@
 from datetime import datetime
 from html import escape
 import json
+import math
 from pathlib import Path
 
 PHASES = {"check": "Type checking", "listFilesOnly": "File listing"}
@@ -59,6 +60,32 @@ def comparison(rows):
     return f'<div class="bench-pair">{"".join(panels)}</div>'
 
 
+def log_ticks(low, high):
+    """Choose clean logarithmic grid ticks spanning [low, high] (both > 0)."""
+    ticks = []
+    for steps in ((1, 2, 5), (1, 5), (1,)):
+        min_exp = math.floor(math.log10(low)) - 1
+        max_exp = math.ceil(math.log10(high)) + 1
+        candidates = [round(m * (10.0 ** e), max(0, -e)) for e in range(min_exp, max_exp + 1) for m in steps]
+        lo_i = max(i for i, v in enumerate(candidates) if v <= low * (1 + 1e-9))
+        hi_i = min(i for i, v in enumerate(candidates) if v >= high * (1 - 1e-9))
+        if lo_i == hi_i:
+            lo_i = max(0, lo_i - 1)
+            hi_i = min(len(candidates) - 1, hi_i + 1)
+        ticks = candidates[lo_i : hi_i + 1]
+        if len(ticks) <= 6 or steps == (1,):
+            return ticks
+    return ticks
+
+
+def format_tick(seconds):
+    if seconds >= 1 and seconds == int(seconds):
+        return f"{int(seconds)}s"
+    if seconds >= 1e-4:
+        return f"{seconds:.6f}".rstrip("0").rstrip(".") + "s"
+    return f"{seconds:g}s"
+
+
 def trend(rounds, project, phase):
     series = {1: [], 16: []}
     for run in rounds:
@@ -74,13 +101,19 @@ def trend(rounds, project, phase):
     dates = [p[0] for points in series.values() for p in points]
     first, last = min(dates), max(dates)
     span = (last - first).total_seconds()
-    peak = max(p[2]["wall_s"] for p in samples)
+    walls = [p[2]["wall_s"] for p in samples]
+    ticks = log_ticks(min(walls), max(walls))
+    log_lo, log_hi = math.log10(ticks[0]), math.log10(ticks[-1])
+
+    def y_of(wall_s):
+        return 132 - 108 * (math.log10(wall_s) - log_lo) / (log_hi - log_lo)
+
     # A dot also represents the first round, before there is a line to draw.
     svg = []
-    for fraction in (0, 0.5, 1):
-        y = 132 - 108 * fraction
-        svg.append(f'<line class="grid" x1="52" x2="404" y1="{y}" y2="{y}"/>'
-                   f'<text class="tick" x="46" y="{y+4}" text-anchor="end">{peak*fraction:.2f}s</text>')
+    for tick in ticks:
+        y = y_of(tick)
+        svg.append(f'<line class="grid" x1="52" x2="404" y1="{y:.2f}" y2="{y:.2f}"/>'
+                   f'<text class="tick" x="46" y="{y + 4:.2f}" text-anchor="end">{format_tick(tick)}</text>')
     labels = [(52, "start", first.strftime("%b %d %H:%M"))]
     if span:
         labels.append((404, "end", last.strftime("%b %d %H:%M")))
@@ -93,7 +126,7 @@ def trend(rounds, project, phase):
                 previous = None
                 continue
             x = 52 + 352 * (date - first).total_seconds() / span if span else 52
-            y = 132 - 108 * row["wall_s"] / peak
+            y = y_of(row["wall_s"])
             status = row["status"]
             if previous and previous[2] == status:
                 svg.append(f'<line class="series-{threads}" x1="{previous[0]:.2f}" y1="{previous[1]:.2f}" '
@@ -106,7 +139,7 @@ def trend(rounds, project, phase):
             previous = (x, y, status)
     name = PHASES[phase]
     return (f'<figure><figcaption>{name}</figcaption><svg class="chart bench-trend" viewBox="0 0 424 164" '
-            f'role="img" aria-label="{escape(project)} tspp {name.lower()} wall time in seconds">'
+            f'role="img" aria-label="{escape(project)} tspp {name.lower()} wall time in seconds (log scale)">'
             f'{"".join(svg)}</svg></figure>')
 
 
@@ -128,7 +161,7 @@ def section(rounds):
                 parts.append(f'<h4>{name}</h4>{comparison(rows)}')
         charts = "".join(trend(rounds, project, phase) for phase in PHASES)
         if charts:
-            parts.append('<h4>tspp timing history</h4><div class="legend"><span>1 thread</span>'
+            parts.append('<h4>tspp timing history (log scale)</h4><div class="legend"><span>1 thread</span>'
                          f'<span>16 threads</span></div><div class="bench-pair">{charts}</div>')
     parts.append('<details><summary>Versions and project revisions</summary><dl>')
     for name, version in latest["versions"].items():
