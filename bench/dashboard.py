@@ -69,6 +69,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bench-dir", type=Path, default=BENCH, help="contains .work checkouts and node_modules")
     parser.add_argument("--tspp-root", type=Path, default=BENCH.parent, help="checkout to build with the release preset")
+    parser.add_argument("--pgo-train", type=Path, action="append", default=[], metavar="TSCONFIG",
+                        help="build tspp with scripts/pgo.sh, trained on the conformance suite and this project "
+                             "(repeatable), instead of the release preset")
     parser.add_argument("--history", type=Path, default=data_home / "tspp-bench/history.jsonl")
     args = parser.parse_args()
     bench = args.bench_dir.resolve()
@@ -77,16 +80,28 @@ def main():
     if len(cpus) < 16:
         parser.error("the 16-thread benchmark needs 16 available CPUs")
     configs = projects(bench / ".work")
+    for config in args.pgo_train:
+        if config.resolve().is_relative_to(bench / ".work"):
+            parser.error(f"{config}: a measured project must not train the build")
     if output("git", "status", "--porcelain", "--", "CMakeLists.txt", "CMakePresets.json", "cmake", "assets", "src",
               cwd=root):
         parser.error("commit the tspp build inputs so its commit identifies the measured code")
     subprocess.run([root / "scripts/ts-ref.sh", "verify"], cwd=root, check=True)
     commit = output("git", "rev-parse", "HEAD", cwd=root)
-    subprocess.run(["cmake", "--preset", "release"], cwd=root, check=True)
-    subprocess.run(["cmake", "--build", "build/release", "--target", "tspp", "-j16"], cwd=root, check=True)
-
-    binaries = {"tspp": root / "build/release/src/driver/tspp"}
-    versions = {"tspp": output(binaries["tspp"], "--version")}
+    if args.pgo_train:
+        # tsrs ships a PGO and BOLT build; this gives tspp the same kind of binary.
+        train = [str(config.resolve()) for config in args.pgo_train]
+        subprocess.run([root / "scripts/pgo.sh", *train], cwd=root, check=True, env={**os.environ, "JOBS": "16"})
+        binaries = {"tspp": root / "build/pgo/tspp"}
+        build = "PGO and BOLT, trained on the conformance suite and " + ", ".join(
+            str(config.resolve().relative_to(bench)) if config.resolve().is_relative_to(bench) else str(config)
+            for config in args.pgo_train)
+    else:
+        subprocess.run(["cmake", "--preset", "release"], cwd=root, check=True)
+        subprocess.run(["cmake", "--build", "build/release", "--target", "tspp", "-j16"], cwd=root, check=True)
+        binaries = {"tspp": root / "build/release/src/driver/tspp"}
+        build = "the release preset"
+    versions = {"tspp": f'{output(binaries["tspp"], "--version")}, built with {build}'}
     for name, (package, exe) in TOOLS.items():
         directory = bench / "node_modules" / package
         binaries[name] = directory / exe
@@ -130,7 +145,7 @@ def main():
                         results.append(row)
                         print(project, phase, name, threads, row["status"], row.get("wall_s"), row.get("errors"))
 
-    record = dict(date=date, tspp_commit=commit, versions=versions, projects=revisions, results=results)
+    record = dict(date=date, tspp_commit=commit, tspp_build=build, versions=versions, projects=revisions, results=results)
     args.history.parent.mkdir(parents=True, exist_ok=True)
     with args.history.open("a") as history:
         history.write(json.dumps(record, separators=(",", ":")) + "\n")
