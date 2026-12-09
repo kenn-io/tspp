@@ -301,8 +301,7 @@ def render(args):
     if failures:
         failing, reasons, sole, mismatches = failures
         parts.append('<section><h2>What blocks the rest</h2><p class="lede">Unported code paths reached by failing '
-                     'configurations in the latest run. "Only blocker" counts configurations for which porting that '
-                     'one path is the last thing missing.</p><div class="table-wrap"><table><thead><tr><th>Unported path</th>'
+                     'configurations in the latest run.</p><div class="table-wrap"><table><thead><tr><th>Unported path</th>'
                      '<th class="num">Configurations</th><th class="barcol"></th><th class="num">Only blocker</th></tr></thead><tbody>')
         top = max(reasons.values()) if reasons else 1
         for name, count in reasons.most_common(30):
