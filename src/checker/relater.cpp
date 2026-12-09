@@ -50,6 +50,11 @@ class Relater {
     maybeKeysSet_.clear();
     sourceStack_.clear();
     targetStack_.clear();
+#ifdef TSPP_CENSUS
+    sourcePushSerials_.clear();
+    targetPushSerials_.clear();
+    nextPushSerial_ = 0;
+#endif
     expandingFlags_ = ExpandingFlags::None;
     overflow_ = false;
     relationCount_ = 0;
@@ -152,6 +157,11 @@ class Relater {
   ankerl::unordered_dense::set<CacheHashKey, CacheHashKeyHash> maybeKeysSet_;
   std::vector<Type*> sourceStack_;
   std::vector<Type*> targetStack_;
+#ifdef TSPP_CENSUS
+  std::vector<uint32_t> sourcePushSerials_;
+  std::vector<uint32_t> targetPushSerials_;
+  uint32_t nextPushSerial_ = 0;
+#endif
   ExpandingFlags expandingFlags_ = ExpandingFlags::None;
   bool overflow_ = false;
   int64_t relationCount_ = 0;
@@ -160,7 +170,11 @@ class Relater {
 
 void RelaterDeleter::operator()(Relater* r) const { delete r; }
 
-Checker::~Checker() = default;
+Checker::~Checker() {
+#ifdef TSPP_CENSUS
+  census::unregisterDupStats(&censusDup_);
+#endif
+}
 
 namespace {
 
@@ -1313,6 +1327,11 @@ bool Checker::isKnownProperty(Type* targetType, std::string_view name, bool isCo
 }
 
 bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth) {
+#ifdef TSPP_CENSUS
+  if (census::useNestingOrder()) {
+    return isDeeplyNestedTypeWithOrder(t, stack, {}, {}, {}, maxDepth);
+  }
+#endif
   if (stack.size() >= maxDepth) {
     Type* target = getRecursionIdentityTarget(t);
     if (core::hasFlag(target->flags, TypeFlags::Intersection)) {
@@ -1353,6 +1372,71 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
   }
   return false;
 }
+
+#ifdef TSPP_CENSUS
+bool Checker::isDeeplyNestedTypeWithOrder(Type* t, std::span<Type* const> stack, std::span<const uint32_t> stackSerials,
+                                          std::span<Type* const> otherStack, std::span<const uint32_t> otherSerials,
+                                          size_t maxDepth) {
+  if (stack.size() < maxDepth) {
+    return false;
+  }
+  Type* target = getRecursionIdentityTarget(t);
+  if (core::hasFlag(target->flags, TypeFlags::Intersection)) {
+    for (Type* member : target->types()) {
+      if (isDeeplyNestedTypeWithOrder(member, stack, stackSerials, otherStack, otherSerials, maxDepth)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  RecursionId identity = getRecursionIdentityFromTarget(target);
+  auto firstPush = [&](Type* needle) -> uint32_t {
+    uint32_t best = UINT32_MAX;
+    for (size_t i = 0; i < stack.size(); ++i) {
+      if (stack[i] == needle) {
+        best = std::min(best, i < stackSerials.size() ? stackSerials[i] : static_cast<uint32_t>(i * 2 + 1));
+        break;
+      }
+    }
+    for (size_t i = 0; i < otherStack.size(); ++i) {
+      if (otherStack[i] == needle) {
+        best = std::min(best, i < otherSerials.size() ? otherSerials[i] : static_cast<uint32_t>(i * 2));
+        break;
+      }
+    }
+    return best;
+  };
+  auto isAtLeastAsNew = [&](Type* cur, Type* prev) -> bool {
+    if (cur == prev) {
+      return true;
+    }
+    uint32_t hCur = getCensusTypeRank(cur).height;
+    uint32_t hPrev = getCensusTypeRank(prev).height;
+    if (hCur > hPrev) {
+      return true;
+    }
+    if (hCur == hPrev) {
+      return firstPush(cur) >= firstPush(prev);
+    }
+    return cur->kind == TypeKind::Conditional && prev->kind == TypeKind::Conditional &&
+           firstPush(cur) > firstPush(prev) && !isCensusTypeBuiltFrom(prev, cur);
+  };
+  size_t count = 0;
+  Type* last = nullptr;
+  for (Type* s : stack) {
+    if (hasMatchingRecursionIdentity(s, identity)) {
+      if (maxDepth >= 10 || last == nullptr || isAtLeastAsNew(s, last)) {
+        ++count;
+        if (count >= maxDepth) {
+          return true;
+        }
+      }
+      last = s;
+    }
+  }
+  return false;
+}
+#endif
 
 bool Checker::hasMatchingRecursionIdentity(Type* t, RecursionId identity) {
   Type* target = getRecursionIdentityTarget(t);
@@ -1911,6 +1995,7 @@ std::span<VarianceFlags const> Checker::getVariancesWorker(ast::Symbol* symbol, 
   if (!links->computed) {
     int stackIndex = getVarianceStackIndex(symbol);
     if (stackIndex < 0) {
+      TSPP_CENSUS_SYMBOL_MISS(Variance, symbol);
       size_t saveResolutionStart = resolutionStart_;
       if (varianceStack_.empty()) {
         resolutionStart_ = typeResolutions_.size();
@@ -3545,6 +3630,36 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
   maybeKeys_.push_back(id);
   maybeKeysSet_.insert(id);
   ExpandingFlags saveExpandingFlags = expandingFlags_;
+#ifdef TSPP_CENSUS
+  uint32_t targetSerial = nextPushSerial_++;
+  uint32_t sourceSerial = nextPushSerial_++;
+  if (core::hasFlag(recursionFlags, RecursionFlags::Source)) {
+    sourceStack_.push_back(source);
+    sourcePushSerials_.push_back(sourceSerial);
+  }
+  if (core::hasFlag(recursionFlags, RecursionFlags::Target)) {
+    targetStack_.push_back(target);
+    targetPushSerials_.push_back(targetSerial);
+  }
+  if (core::hasFlag(recursionFlags, RecursionFlags::Source) &&
+      !core::hasFlag(expandingFlags_, ExpandingFlags::Source)) {
+    bool deep = census::useNestingOrder() ? c_->isDeeplyNestedTypeWithOrder(source, sourceStack_, sourcePushSerials_,
+                                                                            targetStack_, targetPushSerials_, 3)
+                                          : c_->isDeeplyNestedType(source, sourceStack_, 3);
+    if (deep) {
+      expandingFlags_ |= ExpandingFlags::Source;
+    }
+  }
+  if (core::hasFlag(recursionFlags, RecursionFlags::Target) &&
+      !core::hasFlag(expandingFlags_, ExpandingFlags::Target)) {
+    bool deep = census::useNestingOrder() ? c_->isDeeplyNestedTypeWithOrder(target, targetStack_, targetPushSerials_,
+                                                                            sourceStack_, sourcePushSerials_, 3)
+                                          : c_->isDeeplyNestedType(target, targetStack_, 3);
+    if (deep) {
+      expandingFlags_ |= ExpandingFlags::Target;
+    }
+  }
+#else
   if (core::hasFlag(recursionFlags, RecursionFlags::Source)) {
     sourceStack_.push_back(source);
     if (!core::hasFlag(expandingFlags_, ExpandingFlags::Source) && c_->isDeeplyNestedType(source, sourceStack_, 3)) {
@@ -3557,10 +3672,14 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
       expandingFlags_ |= ExpandingFlags::Target;
     }
   }
+#endif
   RelationComparisonResult saveReliabilityFlags = c_->reliabilityFlags_;
   c_->reliabilityFlags_ = RelationComparisonResult::None;
   Ternary result = Ternary::False;
   if (expandingFlags_ == ExpandingFlags::Both) {
+#ifdef TSPP_CENSUS
+    ::tspp::checker::census::record(::tspp::checker::census::Event::RelationCutShort, c_->censusFile_);
+#endif
     result = Ternary::Maybe;
   } else {
     result = structuredTypeRelatedTo(source, target, reportErrors, intersectionState);
@@ -3569,9 +3688,15 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
   c_->reliabilityFlags_ |= saveReliabilityFlags;
   if (core::hasFlag(recursionFlags, RecursionFlags::Source)) {
     sourceStack_.pop_back();
+#ifdef TSPP_CENSUS
+    sourcePushSerials_.pop_back();
+#endif
   }
   if (core::hasFlag(recursionFlags, RecursionFlags::Target)) {
     targetStack_.pop_back();
+#ifdef TSPP_CENSUS
+    targetPushSerials_.pop_back();
+#endif
   }
   expandingFlags_ = saveExpandingFlags;
 
@@ -3590,7 +3715,13 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
     if (result == Ternary::True || (sourceStack_.empty() && targetStack_.empty())) {
       // If result is definitely true, record all maybe keys as having succeeded. Also, record Ternary.Maybe
       // results as having succeeded once we reach depth 0, but never record Ternary.Unknown results.
-      resetMaybeStack(result == Ternary::True || result == Ternary::Maybe);
+      bool markSucceeded = result == Ternary::True || result == Ternary::Maybe;
+#ifdef TSPP_CENSUS
+      if (markSucceeded && propagatingVarianceFlags != RelationComparisonResult::None) {
+        ::tspp::checker::census::record(::tspp::checker::census::Event::RelationUnreliable, c_->censusFile_);
+      }
+#endif
+      resetMaybeStack(markSucceeded);
     }
     // Note: it's intentional that we don't reset in the else case;
     // we leave them on the stack such that when we hit depth zero
@@ -3598,6 +3729,11 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
   } else {
     // A false result goes straight into global cache (when something is false under
     // assumptions it will also be false without assumptions)
+#ifdef TSPP_CENSUS
+    if (propagatingVarianceFlags != RelationComparisonResult::None) {
+      ::tspp::checker::census::record(::tspp::checker::census::Event::RelationUnreliable, c_->censusFile_);
+    }
+#endif
     relation_->set(id, RelationComparisonResult::Failed | propagatingVarianceFlags);
     --relationCount_;
     resetMaybeStack(false);

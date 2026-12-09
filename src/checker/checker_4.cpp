@@ -38,7 +38,23 @@ bool isZeroBigInt(Type* t) { return getBigIntLiteralValue(t) == BigIntValue{}; }
 }  // namespace
 
 Type* Checker::getTypeFromTypeNode(ast::Node* node) {
+#ifdef TSPP_CENSUS
+  bool censusTypeNodeMiss = false;
+  if (census::dupEnabled()) {
+    TypeNodeLinks* existing = typeNodeLinks_.tryGet(node);
+    censusTypeNodeMiss = existing == nullptr || existing->resolvedType == nullptr;
+  }
+  Type* result = getConditionalFlowTypeOfType(getTypeFromTypeNodeWorker(node), node);
+  if (censusTypeNodeMiss) {
+    TypeNodeLinks* after = typeNodeLinks_.tryGet(node);
+    if (after != nullptr && after->resolvedType != nullptr) {
+      TSPP_CENSUS_NODE_MISS(TypeNode, node);
+    }
+  }
+  return result;
+#else
   return getConditionalFlowTypeOfType(getTypeFromTypeNodeWorker(node), node);
+#endif
 }
 
 Type* Checker::getTypeFromTypeNodeWorker(ast::Node* node) {
@@ -963,6 +979,7 @@ Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* co
   if (it != links->instantiations->end()) {
     return it->second;
   }
+  TSPP_CENSUS_TYPE_MISS(TypeAliasInstantiation);
   std::vector<Type*> filled =
       fillMissingTypeArguments(typeArguments, typeParameters, getMinTypeArgumentCount(typeParameters),
                                ast::isInJSFile(symbol->valueDeclaration()));
@@ -1671,6 +1688,7 @@ Type* Checker::createTypeReferenceEx(Type* target, std::span<Type* const> typeAr
   if (auto it = inst.find(id); it != inst.end()) {
     return it->second;
   }
+  TSPP_CENSUS_TYPE_MISS(TypeReference);
   Type* t =
       newObjectType(ObjectFlags::Reference | objectFlags | getPropagatingFlagsOfTypes(typeArguments, TypeFlags::None),
                     target->symbol);

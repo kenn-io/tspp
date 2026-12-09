@@ -373,12 +373,23 @@ void Checker::invokeOnce(InferenceState& n, Type* source, Type* target,
   ExpandingFlags saveExpandingFlags = n.expandingFlags;
   n.sourceStack.push_back(source);
   n.targetStack.push_back(target);
+#ifdef TSPP_CENSUS
+  if (census::useNestingOrder() ? isDeeplyNestedTypeWithOrder(source, n.sourceStack, {}, n.targetStack, {}, 2)
+                                : isDeeplyNestedType(source, n.sourceStack, 2)) {
+    n.expandingFlags |= ExpandingFlags::Source;
+  }
+  if (census::useNestingOrder() ? isDeeplyNestedTypeWithOrder(target, n.targetStack, {}, n.sourceStack, {}, 2)
+                                : isDeeplyNestedType(target, n.targetStack, 2)) {
+    n.expandingFlags |= ExpandingFlags::Target;
+  }
+#else
   if (isDeeplyNestedType(source, n.sourceStack, 2)) {
     n.expandingFlags |= ExpandingFlags::Source;
   }
   if (isDeeplyNestedType(target, n.targetStack, 2)) {
     n.expandingFlags |= ExpandingFlags::Target;
   }
+#endif
   if (n.expandingFlags != ExpandingFlags::Both) {
     (this->*action)(n, source, target);
   } else {
@@ -1178,12 +1189,25 @@ Type* Checker::inferReverseMappedType(Type* source, Type* target, Type* constrai
   reverseMappedSourceStack_.push_back(source);
   reverseMappedTargetStack_.push_back(target);
   ExpandingFlags saveExpandingFlags = reverseExpandingFlags_;
+#ifdef TSPP_CENSUS
+  if (census::useNestingOrder()
+          ? isDeeplyNestedTypeWithOrder(source, reverseMappedSourceStack_, {}, reverseMappedTargetStack_, {}, 2)
+          : isDeeplyNestedType(source, reverseMappedSourceStack_, 2)) {
+    reverseExpandingFlags_ |= ExpandingFlags::Source;
+  }
+  if (census::useNestingOrder()
+          ? isDeeplyNestedTypeWithOrder(target, reverseMappedTargetStack_, {}, reverseMappedSourceStack_, {}, 2)
+          : isDeeplyNestedType(target, reverseMappedTargetStack_, 2)) {
+    reverseExpandingFlags_ |= ExpandingFlags::Target;
+  }
+#else
   if (isDeeplyNestedType(source, reverseMappedSourceStack_, 2)) {
     reverseExpandingFlags_ |= ExpandingFlags::Source;
   }
   if (isDeeplyNestedType(target, reverseMappedTargetStack_, 2)) {
     reverseExpandingFlags_ |= ExpandingFlags::Target;
   }
+#endif
   Type* t = nullptr;
   if (reverseExpandingFlags_ != ExpandingFlags::Both) {
     t = inferReverseMappedTypeWorker(source, target, constraint);

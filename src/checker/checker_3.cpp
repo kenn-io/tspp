@@ -334,15 +334,23 @@ ast::DiagnosticPtr Checker::addDiagnostic(ast::DiagnosticPtr diagnostic) {
   TSPP_ASSERT(diagnostic->category() != diagnostics::Category::Message,
               "Cannot report a Message-category diagnostic as an error.");
   if (serializationLevel_ < maxSerializationLevel) {
+#ifdef TSPP_CENSUS
+    censusCheckDiagnostic(diagnostic);
+#endif
     return diagnostics_.add(std::move(diagnostic));
   }
+  TSPP_CENSUS_RECORD(SerializationDrop);
   return diagnostic;
 }
 
 ast::DiagnosticPtr Checker::addSuggestionDiagnostic(ast::DiagnosticPtr diagnostic) {
   if (serializationLevel_ < maxSerializationLevel) {
+#ifdef TSPP_CENSUS
+    censusCheckDiagnostic(diagnostic);
+#endif
     return suggestionDiagnostics_.add(std::move(diagnostic));
   }
+  TSPP_CENSUS_RECORD(SerializationDrop);
   return diagnostic;
 }
 
@@ -489,6 +497,7 @@ ast::SymbolTable* Checker::getResolvedMembersOrExportsOfSymbol(ast::Symbol* symb
   MembersAndExportsLinks* links = membersAndExportsLinks_.get(symbol);
   size_t idx = static_cast<size_t>(resolutionKind);
   if (links->tables[idx] == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(MembersAndExports, symbol);
     bool isStatic = resolutionKind == MembersOrExportsResolutionKind::ResolvedExports;
     ast::SymbolTable* earlySymbols = symbol->exports();
     if (!isStatic) {
@@ -2727,6 +2736,7 @@ ast::Symbol* Checker::resolveAlias(ast::Symbol* symbol) {
   TSPP_ASSERT(core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias), "Should only get alias here");
   AliasSymbolLinks* links = aliasSymbolLinks_.get(symbol);
   if (links->aliasTarget == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(AliasTarget, symbol);
     if (!pushTypeResolution(symbol, TypeSystemPropertyName::AliasTarget)) {
       return unknownSymbol_;
     }
@@ -2974,6 +2984,27 @@ Type* Checker::getTypeOfAlias(ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeOfSymbol(ast::Symbol* symbol) {
+#ifdef TSPP_CENSUS
+  bool censusValueMiss = false;
+  if (census::dupEnabled()) {
+    ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
+    censusValueMiss = existing == nullptr || existing->resolvedType == nullptr;
+  }
+  struct CensusValueScope {
+    Checker* c;
+    ast::Symbol* sym;
+    bool wasMiss;
+    ~CensusValueScope() {
+      if (wasMiss) {
+        ValueSymbolLinks* after = c->valueSymbolLinks_.tryGet(sym);
+        if (after != nullptr && after->resolvedType != nullptr) {
+          c->censusDup_.recordKeyedMiss(census::Table::ValueSymbol, reinterpret_cast<uintptr_t>(sym),
+                                        core::hasFlag(sym->flags(), ast::SymbolFlags::Transient));
+        }
+      }
+    }
+  } censusValueScope{this, symbol, censusValueMiss};
+#endif
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::DeferredType)) {
     return getTypeOfSymbolWithDeferredType(symbol);
   }
@@ -4042,6 +4073,7 @@ Type* Checker::tryGetTypeFromTypeNode(ast::Node* declaration) {
 Type* Checker::getDeclaredTypeOfClassOrInterface(ast::Symbol* symbol) {
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
   if (links->declaredType == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
     ObjectFlags kind =
         core::hasFlag(symbol->flags(), ast::SymbolFlags::Class) ? ObjectFlags::Class : ObjectFlags::Interface;
     Type* t = newObjectType(kind, symbol);
@@ -4274,6 +4306,7 @@ std::vector<Type*> Checker::appendTypeParameters(std::vector<Type*> typeParamete
 Type* Checker::getDeclaredTypeOfTypeParameter(ast::Symbol* symbol) {
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
   if (links->declaredType == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
     links->declaredType = newTypeParameter(symbol);
   }
   return links->declaredType;
@@ -5072,6 +5105,7 @@ ast::Symbol* Checker::getUndefinedProperty(ast::Symbol* prop) {
 Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
   TypeAliasLinks* links = typeAliasLinks_.get(symbol);
   if (links->declaredType == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(TypeAlias, symbol);
     if (!pushTypeResolution(symbol, TypeSystemPropertyName::DeclaredType)) {
       return errorType_;
     }
@@ -6373,6 +6407,7 @@ bool Checker::isApplicableIndexType(Type* source, Type* target) {
 
 StructuredType* Checker::resolveStructuredTypeMembers(Type* t) {
   if (!core::hasFlag(t->objectFlags, ObjectFlags::MembersResolved)) {
+    TSPP_CENSUS_TYPE_MISS(StructuredMembers);
     if (core::hasFlag(t->flags, TypeFlags::Object)) {
       if (core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) {
         resolveObjectTypeMembers(t);

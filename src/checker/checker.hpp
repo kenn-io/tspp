@@ -2792,6 +2792,11 @@ class Checker {
   bool hasCommonProperties(Type* source, Type* target, bool isComparingJsxAttributes);
   bool isKnownProperty(Type* targetType, std::string_view name, bool isComparingJsxAttributes);
   bool isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth);
+#ifdef TSPP_CENSUS
+  bool isDeeplyNestedTypeWithOrder(Type* t, std::span<Type* const> stack, std::span<const uint32_t> stackSerials,
+                                   std::span<Type* const> otherStack, std::span<const uint32_t> otherSerials,
+                                   size_t maxDepth);
+#endif
   bool hasMatchingRecursionIdentity(Type* t, RecursionId identity);
   RecursionId getRecursionIdentity(Type* t);
   Type* getRecursionIdentityTarget(Type* t);
@@ -3062,10 +3067,22 @@ class Checker {
 
   uint32_t typeCount_ = 0;
 #ifdef TSPP_CENSUS
+  struct CensusTypeRank {
+    uint32_t height = 0;
+    uint64_t lastSyntax = 0;
+    uint64_t contentHash = 0;
+  };
   // The file whose check is running, for census::record.
   const ast::SourceFile* censusFile_ = nullptr;
   // Types with ids up to this one were made before the first file's check started.
   uint32_t censusStartupTypeCount_ = 0;
+  census::CheckerDupStats censusDup_;
+  ankerl::unordered_dense::map<TypeId, CensusTypeRank> censusTypeRanks_;
+  std::vector<TypeId> censusRankVisiting_;
+  void censusCheckOnceSymbol(ast::Symbol* symbol) const;
+  void censusCheckDiagnostic(const ast::DiagnosticPtr& diagnostic) const;
+  CensusTypeRank getCensusTypeRank(Type* t);
+  bool isCensusTypeBuiltFrom(Type* whole, Type* part);
 #endif
   uint32_t symbolCount_ = 0;
   uint32_t signatureCount_ = 0;

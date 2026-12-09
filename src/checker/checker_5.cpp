@@ -537,6 +537,7 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
     result = it->second;
   }
   if (result == nullptr) {
+    TSPP_CENSUS_TYPE_MISS(ObjectInstantiation);
     TypeMapper* newMapper = newTypeMapper(arena_, typeParameters, typeArguments);
     if (core::hasFlag(target->objectFlags, ObjectFlags::SingleSignatureType) && m != nullptr) {
       newMapper = combineTypeMappers(newMapper, m);
@@ -976,6 +977,7 @@ Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool
     auto it = root->instantiations->find(key);
     Type* result = it != root->instantiations->end() ? it->second : nullptr;
     if (result == nullptr) {
+      TSPP_CENSUS_TYPE_MISS(ConditionalInstantiation);
       TypeMapper* newMapper = newTypeMapper(arena_, root->outerTypeParameters, arena_.copyArray<Type*>(typeArguments));
       Type* checkType = root->checkType;
       Type* distributionType = nullptr;

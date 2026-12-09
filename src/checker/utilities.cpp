@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 
 #include "ast/casts.gen.hpp"
 #include "ast/utilities.hpp"
@@ -388,6 +390,19 @@ int Checker::compareTypes(Type* t1, Type* t2) {
   } else {
     TSPP_CENSUS_RECORD(TypeIdTieBreak);
   }
+  if (census::useContentOrder()) {
+    CensusTypeRank r1 = getCensusTypeRank(t1);
+    CensusTypeRank r2 = getCensusTypeRank(t2);
+    if (r1.height != r2.height) {
+      return r1.height < r2.height ? -1 : 1;
+    }
+    if (r1.lastSyntax != r2.lastSyntax) {
+      return r1.lastSyntax < r2.lastSyntax ? -1 : 1;
+    }
+    if (r1.contentHash != r2.contentHash) {
+      return r1.contentHash < r2.contentHash ? -1 : 1;
+    }
+  }
   if (census::idTieSeed() != 0) {
     uint64_t k1 = census::seededTieKey(t1->id);
     uint64_t k2 = census::seededTieKey(t2->id);
@@ -396,6 +411,488 @@ int Checker::compareTypes(Type* t1, Type* t2) {
 #endif
   return t1->id < t2->id ? -1 : (t1->id > t2->id ? 1 : 0);
 }
+
+#ifdef TSPP_CENSUS
+namespace {
+
+uint64_t mixRankHash(uint64_t h, uint64_t v) {
+  h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+  return h;
+}
+
+uint64_t splitmix64(uint64_t x) {
+  x += 0x9e3779b97f4a7c15ULL;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+  return x ^ (x >> 31);
+}
+
+uint64_t hashStringRank(uint64_t h, std::string_view s) {
+  return mixRankHash(h, ankerl::unordered_dense::hash<std::string_view>{}(s));
+}
+
+}  // namespace
+
+Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
+  if (t == nullptr) {
+    return {};
+  }
+  if (auto it = censusTypeRanks_.find(t->id); it != censusTypeRanks_.end()) {
+    return it->second;
+  }
+  if (std::ranges::find(censusRankVisiting_, t->id) != censusRankVisiting_.end()) {
+    return {};
+  }
+  censusRankVisiting_.push_back(t->id);
+
+  uint32_t maxChildHeight = 0;
+  uint64_t lastSyntax = 0;
+  uint64_t h = splitmix64(static_cast<uint64_t>(t->kind));
+  constexpr TypeFlags definingTypeFlags =
+      TypeFlags::Any | TypeFlags::Unknown | TypeFlags::String | TypeFlags::Number | TypeFlags::Boolean |
+      TypeFlags::Enum | TypeFlags::BigInt | TypeFlags::StringLiteral | TypeFlags::NumberLiteral |
+      TypeFlags::BooleanLiteral | TypeFlags::EnumLiteral | TypeFlags::BigIntLiteral | TypeFlags::ESSymbol |
+      TypeFlags::UniqueESSymbol | TypeFlags::Void | TypeFlags::Undefined | TypeFlags::Null | TypeFlags::Never |
+      TypeFlags::TypeParameter | TypeFlags::Object | TypeFlags::Union | TypeFlags::Intersection | TypeFlags::Index |
+      TypeFlags::IndexedAccess | TypeFlags::Conditional | TypeFlags::Substitution | TypeFlags::NonPrimitive |
+      TypeFlags::TemplateLiteral | TypeFlags::StringMapping;
+  constexpr ObjectFlags definingObjectFlags =
+      ObjectFlags::Class | ObjectFlags::Interface | ObjectFlags::Reference | ObjectFlags::Tuple |
+      ObjectFlags::Anonymous | ObjectFlags::Mapped | ObjectFlags::Instantiated | ObjectFlags::ObjectLiteral |
+      ObjectFlags::EvolvingArray | ObjectFlags::JsxAttributes | ObjectFlags::FreshLiteral | ObjectFlags::ReverseMapped |
+      ObjectFlags::InstantiationExpressionType | ObjectFlags::SingleSignatureType | ObjectFlags::NonInferrableType |
+      ObjectFlags::ContainsWideningType;
+  h = mixRankHash(h, static_cast<uint64_t>(t->flags & definingTypeFlags));
+  h = mixRankHash(h, static_cast<uint64_t>(t->objectFlags & definingObjectFlags));
+
+  auto noteNode = [&](ast::Node* n) {
+    if (n == nullptr || core::hasFlag(n->flags, ast::NodeFlags::Synthesized) || n->pos() < 0) {
+      return;
+    }
+    ast::SourceFile* sf = ast::getSourceFileOfNode(n);
+    uint64_t fileIdx = 0;
+    if (sf != nullptr) {
+      if (auto it = fileIndexMap_.find(sf); it != fileIndexMap_.end()) {
+        fileIdx = static_cast<uint64_t>(it->second) + 1;
+      }
+    }
+    uint64_t syn = (fileIdx << 32) | static_cast<uint32_t>(n->pos());
+    lastSyntax = std::max(lastSyntax, syn);
+    h = mixRankHash(h, syn);
+  };
+
+  auto noteSymbol = [&](ast::Symbol* sym) {
+    if (sym == nullptr) {
+      return;
+    }
+    h = hashStringRank(h, sym->name());
+    h = mixRankHash(h, static_cast<uint64_t>(sym->flags()));
+    if (sym->valueDeclaration() != nullptr) {
+      noteNode(sym->valueDeclaration());
+    } else if (!sym->declarations().empty()) {
+      noteNode(sym->declarations()[0]);
+    }
+  };
+
+  auto noteChild = [&](Type* child) {
+    if (child == nullptr || child == t) {
+      return;
+    }
+    CensusTypeRank cr = getCensusTypeRank(child);
+    maxChildHeight = std::max(maxChildHeight, cr.height);
+    lastSyntax = std::max(lastSyntax, cr.lastSyntax);
+    h = mixRankHash(h, cr.contentHash);
+  };
+
+  auto noteUnorderedChildren = [&](std::span<Type* const> children) {
+    uint64_t acc = 0;
+    for (Type* child : children) {
+      if (child == nullptr || child == t) {
+        continue;
+      }
+      CensusTypeRank cr = getCensusTypeRank(child);
+      maxChildHeight = std::max(maxChildHeight, cr.height);
+      lastSyntax = std::max(lastSyntax, cr.lastSyntax);
+      acc ^= splitmix64(cr.contentHash);
+    }
+    h = mixRankHash(h, acc);
+  };
+
+  std::function<void(TypeMapper*)> noteMapper = [&](TypeMapper* m) {
+    if (m == nullptr) {
+      return;
+    }
+    h = mixRankHash(h, static_cast<uint64_t>(m->kind));
+    switch (m->kind) {
+      case TypeMapperKind::Simple: {
+        auto* sm = static_cast<SimpleTypeMapper*>(m);
+        noteChild(sm->source);
+        noteChild(sm->target);
+        break;
+      }
+      case TypeMapperKind::Array: {
+        auto* am = static_cast<ArrayTypeMapper*>(m);
+        for (Type* s : am->sources) {
+          noteChild(s);
+        }
+        for (Type* tgt : am->targets) {
+          noteChild(tgt);
+        }
+        break;
+      }
+      case TypeMapperKind::ArrayToSingle: {
+        auto* asm_ = static_cast<ArrayToSingleTypeMapper*>(m);
+        for (Type* s : asm_->sources) {
+          noteChild(s);
+        }
+        noteChild(asm_->target);
+        break;
+      }
+      case TypeMapperKind::Merged: {
+        auto* mm = static_cast<MergedTypeMapper*>(m);
+        noteMapper(mm->m1);
+        noteMapper(mm->m2);
+        break;
+      }
+      case TypeMapperKind::Composite: {
+        auto* cm = static_cast<CompositeTypeMapper*>(m);
+        noteMapper(cm->m1);
+        noteMapper(cm->m2);
+        break;
+      }
+      case TypeMapperKind::Deferred: {
+        auto* dm = static_cast<DeferredTypeMapper*>(m);
+        for (Type* s : dm->sources) {
+          noteChild(s);
+        }
+        noteNode(dm->reference);
+        break;
+      }
+      case TypeMapperKind::Function:
+      case TypeMapperKind::Inference:
+      case TypeMapperKind::Unknown:
+        break;
+    }
+  };
+
+  noteSymbol(t->symbol);
+  if (t->alias != nullptr) {
+    noteSymbol(t->alias->symbol);
+    for (Type* arg : t->alias->typeArguments) {
+      noteChild(arg);
+    }
+  }
+
+  switch (t->kind) {
+    case TypeKind::Intrinsic:
+      h = hashStringRank(h, t->asIntrinsicType()->intrinsicName);
+      break;
+    case TypeKind::Literal: {
+      const LiteralValue& val = t->asLiteralType()->value;
+      h = mixRankHash(h, static_cast<uint64_t>(val.index()));
+      if (const auto* s = std::get_if<std::string_view>(&val)) {
+        h = hashStringRank(h, *s);
+      } else if (const auto* n = std::get_if<jsnum::Number>(&val)) {
+        uint64_t bits = 0;
+        std::memcpy(&bits, &n->value, sizeof(bits));
+        h = mixRankHash(h, bits);
+      } else if (const auto* b = std::get_if<bool>(&val)) {
+        h = mixRankHash(h, *b ? 1ULL : 0ULL);
+      } else if (const auto* bi = std::get_if<BigIntValue>(&val)) {
+        h = mixRankHash(h, bi->negative ? 1ULL : 0ULL);
+        h = hashStringRank(h, bi->base10Value);
+      }
+      break;
+    }
+    case TypeKind::UniqueESSymbol:
+      break;
+    case TypeKind::TypeParameter: {
+      auto* tp = t->asTypeParameter();
+      h = mixRankHash(h, (tp->isThisType ? 1ULL : 0ULL) | (tp->isDistributed ? 2ULL : 0ULL));
+      noteChild(tp->target);
+      noteMapper(tp->mapper);
+      break;
+    }
+    case TypeKind::Index: {
+      auto* idx = t->asIndexType();
+      h = mixRankHash(h, static_cast<uint64_t>(idx->indexFlags));
+      noteChild(idx->target);
+      break;
+    }
+    case TypeKind::IndexedAccess: {
+      auto* ia = t->asIndexedAccessType();
+      h = mixRankHash(h, static_cast<uint64_t>(ia->accessFlags));
+      noteChild(ia->objectType);
+      noteChild(ia->indexType);
+      break;
+    }
+    case TypeKind::TemplateLiteral: {
+      auto* tl = t->asTemplateLiteralType();
+      for (std::string_view txt : tl->texts) {
+        h = hashStringRank(h, txt);
+      }
+      for (Type* child : tl->types) {
+        noteChild(child);
+      }
+      break;
+    }
+    case TypeKind::StringMapping:
+      noteChild(t->asStringMappingType()->target);
+      break;
+    case TypeKind::Substitution:
+      noteChild(t->asSubstitutionType()->baseType);
+      noteChild(t->asSubstitutionType()->constraint);
+      break;
+    case TypeKind::Conditional: {
+      auto* c = t->asConditionalType();
+      if (c->root != nullptr) {
+        noteNode(c->root->node);
+      }
+      noteChild(c->checkType);
+      noteChild(c->extendsType);
+      noteMapper(c->mapper);
+      break;
+    }
+    case TypeKind::Object:
+    case TypeKind::Interface:
+    case TypeKind::Tuple:
+    case TypeKind::TypeReference:
+    case TypeKind::InstantiationExpression: {
+      auto* obj = t->asObjectType();
+      noteChild(obj->target);
+      noteMapper(obj->mapper);
+      if (auto* ref = t->asTypeReference(); ref != nullptr) {
+        noteNode(ref->node);
+        for (Type* arg : ref->resolvedTypeArguments) {
+          noteChild(arg);
+        }
+      }
+      if (t->kind == TypeKind::InstantiationExpression) {
+        noteNode(t->asInstantiationExpressionType()->node);
+      }
+      if (t->kind == TypeKind::Tuple) {
+        auto* tup = t->asTupleType();
+        h = mixRankHash(h, tup->readonly ? 1ULL : 0ULL);
+        h = mixRankHash(h, static_cast<uint64_t>(tup->combinedFlags));
+        for (const TupleElementInfo& info : tup->elementInfos) {
+          h = mixRankHash(h, static_cast<uint64_t>(info.flags));
+          noteNode(info.labeledDeclaration);
+        }
+      }
+      break;
+    }
+    case TypeKind::Mapped: {
+      auto* mt = t->asMappedType();
+      noteNode(mt->declaration);
+      noteChild(mt->target);
+      noteMapper(mt->mapper);
+      break;
+    }
+    case TypeKind::ReverseMapped: {
+      auto* rm = t->asReverseMappedType();
+      noteChild(rm->source);
+      noteChild(rm->mappedType);
+      noteChild(rm->constraintType);
+      break;
+    }
+    case TypeKind::EvolvingArray:
+      noteChild(t->asEvolvingArrayType()->elementType);
+      break;
+    case TypeKind::Union: {
+      auto* u = t->asUnionType();
+      noteUnorderedChildren(u->types);
+      if (u->origin != nullptr) {
+        noteChild(u->origin);
+      }
+      break;
+    }
+    case TypeKind::Intersection:
+      for (Type* member : t->asIntersectionType()->types) {
+        noteChild(member);
+      }
+      break;
+  }
+
+  censusRankVisiting_.pop_back();
+  CensusTypeRank rank{.height = maxChildHeight + 1, .lastSyntax = lastSyntax, .contentHash = h};
+  censusTypeRanks_[t->id] = rank;
+  return rank;
+}
+
+bool Checker::isCensusTypeBuiltFrom(Type* whole, Type* part) {
+  if (whole == nullptr || part == nullptr) {
+    return false;
+  }
+  uint32_t floor = getCensusTypeRank(part).height;
+  ankerl::unordered_dense::set<TypeId> visited;
+  std::vector<Type*> work;
+  work.push_back(whole);
+  visited.insert(whole->id);
+
+  auto pushChild = [&](Type* c) -> bool {
+    if (c == part) {
+      return true;
+    }
+    if (c != nullptr && getCensusTypeRank(c).height > floor && visited.insert(c->id).second) {
+      work.push_back(c);
+    }
+    return false;
+  };
+
+  std::function<bool(TypeMapper*)> visitMapper = [&](TypeMapper* m) -> bool {
+    if (m == nullptr) {
+      return false;
+    }
+    switch (m->kind) {
+      case TypeMapperKind::Simple: {
+        auto* sm = static_cast<SimpleTypeMapper*>(m);
+        return pushChild(sm->source) || pushChild(sm->target);
+      }
+      case TypeMapperKind::Array: {
+        auto* am = static_cast<ArrayTypeMapper*>(m);
+        for (Type* s : am->sources) {
+          if (pushChild(s)) {
+            return true;
+          }
+        }
+        for (Type* tgt : am->targets) {
+          if (pushChild(tgt)) {
+            return true;
+          }
+        }
+        return false;
+      }
+      case TypeMapperKind::ArrayToSingle: {
+        auto* asm_ = static_cast<ArrayToSingleTypeMapper*>(m);
+        for (Type* s : asm_->sources) {
+          if (pushChild(s)) {
+            return true;
+          }
+        }
+        return pushChild(asm_->target);
+      }
+      case TypeMapperKind::Merged: {
+        auto* mm = static_cast<MergedTypeMapper*>(m);
+        return visitMapper(mm->m1) || visitMapper(mm->m2);
+      }
+      case TypeMapperKind::Composite: {
+        auto* cm = static_cast<CompositeTypeMapper*>(m);
+        return visitMapper(cm->m1) || visitMapper(cm->m2);
+      }
+      case TypeMapperKind::Deferred: {
+        auto* dm = static_cast<DeferredTypeMapper*>(m);
+        for (Type* s : dm->sources) {
+          if (pushChild(s)) {
+            return true;
+          }
+        }
+        return false;
+      }
+      default:
+        return false;
+    }
+  };
+
+  while (!work.empty()) {
+    Type* cur = work.back();
+    work.pop_back();
+    if (cur->alias != nullptr) {
+      for (Type* arg : cur->alias->typeArguments) {
+        if (pushChild(arg)) {
+          return true;
+        }
+      }
+    }
+    switch (cur->kind) {
+      case TypeKind::TypeParameter:
+        if (pushChild(cur->asTypeParameter()->target) || visitMapper(cur->asTypeParameter()->mapper)) {
+          return true;
+        }
+        break;
+      case TypeKind::Index:
+        if (pushChild(cur->asIndexType()->target)) {
+          return true;
+        }
+        break;
+      case TypeKind::IndexedAccess:
+        if (pushChild(cur->asIndexedAccessType()->objectType) || pushChild(cur->asIndexedAccessType()->indexType)) {
+          return true;
+        }
+        break;
+      case TypeKind::TemplateLiteral:
+        for (Type* child : cur->asTemplateLiteralType()->types) {
+          if (pushChild(child)) {
+            return true;
+          }
+        }
+        break;
+      case TypeKind::StringMapping:
+        if (pushChild(cur->asStringMappingType()->target)) {
+          return true;
+        }
+        break;
+      case TypeKind::Substitution:
+        if (pushChild(cur->asSubstitutionType()->baseType) || pushChild(cur->asSubstitutionType()->constraint)) {
+          return true;
+        }
+        break;
+      case TypeKind::Conditional: {
+        auto* c = cur->asConditionalType();
+        if (pushChild(c->checkType) || pushChild(c->extendsType) || visitMapper(c->mapper)) {
+          return true;
+        }
+        break;
+      }
+      case TypeKind::Object:
+      case TypeKind::Interface:
+      case TypeKind::Tuple:
+      case TypeKind::TypeReference:
+      case TypeKind::InstantiationExpression: {
+        auto* obj = cur->asObjectType();
+        if (pushChild(obj->target) || visitMapper(obj->mapper)) {
+          return true;
+        }
+        if (auto* ref = cur->asTypeReference(); ref != nullptr) {
+          for (Type* arg : ref->resolvedTypeArguments) {
+            if (pushChild(arg)) {
+              return true;
+            }
+          }
+        }
+        break;
+      }
+      case TypeKind::Mapped:
+        if (pushChild(cur->asMappedType()->target) || visitMapper(cur->asMappedType()->mapper)) {
+          return true;
+        }
+        break;
+      case TypeKind::ReverseMapped: {
+        auto* rm = cur->asReverseMappedType();
+        if (pushChild(rm->source) || pushChild(rm->mappedType) || pushChild(rm->constraintType)) {
+          return true;
+        }
+        break;
+      }
+      case TypeKind::EvolvingArray:
+        if (pushChild(cur->asEvolvingArrayType()->elementType)) {
+          return true;
+        }
+        break;
+      case TypeKind::Union:
+      case TypeKind::Intersection:
+        for (Type* m : cur->types()) {
+          if (pushChild(m)) {
+            return true;
+          }
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  return false;
+}
+#endif
 
 int Checker::compareTypeNames(Type* t1, Type* t2) {
   ast::Symbol* s1 = getTypeNameSymbol(t1);

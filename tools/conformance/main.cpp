@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "checker/census.hpp"
 #include "core/cpuprofile.hpp"
 #include "core/stack.hpp"
 #include "testrunner/testrunner.hpp"
@@ -158,5 +159,8 @@ int main(int argc, char** argv) {
   // Parsing recurses as deep as the input nests; every worker gets a stack as large as Go's limit.
   tbb::global_control stack(tbb::global_control::thread_stack_size, tspp::core::goMaxStackSize);
   tspp::core::callWithStack(tspp::core::goMaxStackSize, [&] { status = run(argc, argv); });
+#ifdef TSPP_CENSUS
+  tspp::checker::census::writeReport();
+#endif
   return status;
 }

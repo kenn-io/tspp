@@ -346,7 +346,46 @@ Checker::Checker(CheckerHost& program)
   }
 
   initializeChecker();
+#ifdef TSPP_CENSUS
+  censusDup_.snapshotMaps = [this](census::CheckerDupStats& stats) {
+    stats.tables[static_cast<size_t>(census::Table::UnionType)].totalMisses = static_cast<int64_t>(unionTypes_.size());
+    stats.tables[static_cast<size_t>(census::Table::IntersectionType)].totalMisses =
+        static_cast<int64_t>(intersectionTypes_.size());
+    stats.tables[static_cast<size_t>(census::Table::CachedType)].totalMisses =
+        static_cast<int64_t>(cachedTypes_.size());
+    stats.tables[static_cast<size_t>(census::Table::Relation)].totalMisses =
+        static_cast<int64_t>(identityRelation_.size() + subtypeRelation_.size() + strictSubtypeRelation_.size() +
+                             assignableRelation_.size() + comparableRelation_.size());
+    stats.tables[static_cast<size_t>(census::Table::SignatureInstantiation)].totalMisses =
+        static_cast<int64_t>(signatureInstantiations_.size());
+  };
+  census::registerDupStats(&censusDup_);
+#endif
 }
+
+#ifdef TSPP_CENSUS
+void Checker::censusCheckOnceSymbol(ast::Symbol* symbol) const {
+  if (censusFile_ == nullptr || symbol == nullptr || symbol->declarations().empty()) {
+    return;
+  }
+  ast::SourceFile* declFile = ast::getSourceFileOfNode(symbol->declarations()[0]);
+  if (declFile != nullptr && declFile != censusFile_) {
+    TSPP_CENSUS_RECORD(CheckOnceCrossFile);
+  }
+}
+
+void Checker::censusCheckDiagnostic(const ast::DiagnosticPtr& diagnostic) const {
+  if (censusFile_ == nullptr || diagnostic == nullptr || diagnostic->file() == nullptr ||
+      diagnostic->file() == censusFile_) {
+    return;
+  }
+  auto curIt = fileIndexMap_.find(censusFile_);
+  auto diagIt = fileIndexMap_.find(diagnostic->file());
+  if (curIt != fileIndexMap_.end() && diagIt != fileIndexMap_.end() && diagIt->second < curIt->second) {
+    TSPP_CENSUS_RECORD(EarlierFileDiagnostic);
+  }
+}
+#endif
 
 void Checker::recordNotPorted(std::string_view fn) {
   if (!unportedSet_.contains(fn)) {
@@ -2674,6 +2713,9 @@ void Checker::checkFunctionOrMethodDeclaration(ast::Node* node) {
 
 void Checker::checkFunctionOrConstructorSymbol(ast::Symbol* symbol) {
   if (constructorOrFunctionChecked_.insert(symbol).second) {
+#ifdef TSPP_CENSUS
+    censusCheckOnceSymbol(symbol);
+#endif
     checkFunctionOrConstructorSymbolWorker(symbol);
   }
 }
@@ -3736,6 +3778,9 @@ void Checker::checkTypeParameterListsIdentical(ast::Symbol* symbol) {
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
   if (!links->typeParametersChecked) {
     links->typeParametersChecked = true;
+#ifdef TSPP_CENSUS
+    censusCheckOnceSymbol(symbol);
+#endif
     std::vector<ast::Node*> declarations = getClassOrInterfaceDeclarationsOfSymbol(symbol);
     if (declarations.size() <= 1) {
       return;
@@ -4345,9 +4390,13 @@ void Checker::checkIndexConstraintForIndexSignature(Type* t, IndexInfo* checkInf
 }
 
 void Checker::checkClassOrInterfaceForDuplicateIndexSignatures(ast::Node* node) {
-  DeclaredTypeLinks* links = declaredTypeLinks_.get(getSymbolOfDeclaration(node));
+  ast::Symbol* sym = getSymbolOfDeclaration(node);
+  DeclaredTypeLinks* links = declaredTypeLinks_.get(sym);
   if (!links->indexSignaturesChecked) {
     links->indexSignaturesChecked = true;
+#ifdef TSPP_CENSUS
+    censusCheckOnceSymbol(sym);
+#endif
     checkTypeForDuplicateIndexSignatures(node);
   }
 }
@@ -5462,6 +5511,9 @@ void Checker::checkInterfaceDeclaration(ast::Node* node) {
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
   if (!links->interfaceChecked) {
     links->interfaceChecked = true;
+#ifdef TSPP_CENSUS
+    censusCheckOnceSymbol(symbol);
+#endif
     ast::Node* firstInterfaceDeclaration = ast::getDeclarationOfKind(symbol, ast::Kind::InterfaceDeclaration);
     Type* t = getDeclaredTypeOfSymbol(symbol);
     Type* typeWithThis = getTypeWithThisArgument(t, nullptr, false);
@@ -5572,6 +5624,9 @@ void Checker::checkEnumDeclaration(ast::Node* node) {
   DeclaredTypeLinks* links = declaredTypeLinks_.get(enumSymbol);
   if (!links->enumChecked) {
     links->enumChecked = true;
+#ifdef TSPP_CENSUS
+    censusCheckOnceSymbol(enumSymbol);
+#endif
     if (enumSymbol->declarations().size() > 1) {
       ast::Node* firstEnumDeclaration = ast::getDeclarationOfKind(enumSymbol, ast::Kind::EnumDeclaration);
       bool enumIsConst = firstEnumDeclaration != nullptr && ast::isEnumConst(firstEnumDeclaration);
@@ -6316,6 +6371,9 @@ void Checker::checkExternalModuleExports(ast::Node* node) {
   }
   ModuleSymbolLinks* links = moduleSymbolLinks_.get(moduleSymbol);
   if (!links->exportsChecked) {
+#ifdef TSPP_CENSUS
+    censusCheckOnceSymbol(moduleSymbol);
+#endif
     ast::Symbol* exportEqualsSymbol = ast::symbolTableGet(moduleSymbol->exports(), ast::internalSymbolNameExportEquals);
     if (exportEqualsSymbol != nullptr &&
         (hasExportedMembersOfKind(moduleSymbol, ast::SymbolFlags::Value) || hasShadowedNamespace(exportEqualsSymbol))) {
@@ -6699,6 +6757,9 @@ void Checker::checkInferType(ast::Node* node) {
     DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
     if (!links->typeParametersChecked) {
       links->typeParametersChecked = true;
+#ifdef TSPP_CENSUS
+      censusCheckOnceSymbol(symbol);
+#endif
       Type* typeParameter = getDeclaredTypeOfTypeParameter(symbol);
       std::vector<ast::Node*> declarations;
       for (ast::Node* d : symbol->declarations()) {

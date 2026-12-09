@@ -533,6 +533,9 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
   if (symbol->declarations().size() < 2 || !mergedExportsChecked_.insert(symbol).second) {
     return;
   }
+#ifdef TSPP_CENSUS
+  censusCheckOnceSymbol(symbol);
+#endif
 
   std::function<DeclarationSpaces(ast::Node*)> getDeclarationSpaces = [&](ast::Node* decl) -> DeclarationSpaces {
     switch (decl->kind) {
@@ -1173,6 +1176,7 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
   }
   TypeNodeLinks* links = typeNodeLinks_.get(node);
   if (links->resolvedType == nullptr) {
+    TSPP_CENSUS_NODE_MISS(ExprType, node);
     // When computing a type that we're going to cache, we need to ignore any ongoing control flow
     // analysis because variables may have transient types in indeterminable states. Moving flowLoopStart
     // to the top of the stack ensures all transient types are computed from a known point.
@@ -1527,6 +1531,7 @@ Type* Checker::checkPrivateIdentifierExpression(ast::Node* node) {
 ast::Symbol* Checker::getSymbolForPrivateIdentifierExpression(ast::Node* node) {
   SymbolNodeLinks* links = symbolNodeLinks_.get(node);
   if (links->resolvedSymbol == nullptr) {
+    TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
     links->resolvedSymbol = lookupSymbolForPrivateIdentifierDeclaration(node->text(), node);
   }
   return links->resolvedSymbol;
@@ -2174,6 +2179,9 @@ Signature* Checker::getResolvedSignature(ast::Node* node, std::vector<Signature*
   Signature* cached = links->resolvedSignature;
   if (cached != nullptr && cached != resolvingSignature_ && candidatesOutArray == nullptr) {
     return cached;
+  }
+  if (cached == nullptr) {
+    TSPP_CENSUS_NODE_MISS(ResolvedSignature, node);
   }
   size_t saveResolutionStart = resolutionStart_;
   if (cached == nullptr) {
@@ -5678,6 +5686,14 @@ void Checker::reportNonexistentProperty(ast::Node* propNode, Type* containingTyp
   if (!nonExistentProperties_.insert(key).second) {
     return;
   }
+#ifdef TSPP_CENSUS
+  if (censusFile_ != nullptr) {
+    ast::SourceFile* propFile = ast::getSourceFileOfNode(propNode);
+    if (propFile != nullptr && propFile != censusFile_) {
+      TSPP_CENSUS_RECORD(CheckOnceCrossFile);
+    }
+  }
+#endif
   NodeLinks* links = nodeLinks_.get(propNode);
   if (core::hasFlag(links->flags, NodeCheckFlags::TypeChecked)) {
     return;
@@ -8517,6 +8533,7 @@ bool Checker::checkReferenceExpression(ast::Node* expr, const diagnostics::Messa
 ast::Symbol* Checker::getResolvedSymbol(ast::Node* node) {
   SymbolNodeLinks* links = symbolNodeLinks_.get(node);
   if (links->resolvedSymbol == nullptr) {
+    TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
     ast::Symbol* symbol = nullptr;
     if (!ast::nodeIsMissing(node)) {
       symbol = resolveName(node, node->text(), ast::SymbolFlags::Value | ast::SymbolFlags::ExportValue,
