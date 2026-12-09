@@ -395,6 +395,17 @@ CacheHashKey getUnionKey(std::span<Type* const> types, Type* origin, const TypeA
   return b.hash();
 }
 
+CacheHashKey getIntersectionKey(std::span<Type* const> types, IntersectionFlags flags, const TypeAlias* alias) {
+  KeyBuilder b;
+  b.writeTypes(types);
+  if (!core::hasFlag(flags, IntersectionFlags::NoConstraintReduction)) {
+    b.writeAlias(alias);
+  } else {
+    b.writeByte('*');
+  }
+  return b.hash();
+}
+
 CacheHashKey getTupleKey(std::span<TupleElementInfo const> elementInfos, bool readonly) {
   KeyBuilder b;
   for (const TupleElementInfo& e : elementInfos) {
@@ -414,6 +425,15 @@ CacheHashKey getTupleKey(std::span<TupleElementInfo const> elementInfos, bool re
   if (readonly) {
     b.writeByte('!');
   }
+  return b.hash();
+}
+
+CacheHashKey getIndexedAccessKey(Type* objectType, Type* indexType, AccessFlags accessFlags, const TypeAlias* alias) {
+  KeyBuilder b;
+  b.writeType(objectType);
+  b.writeType(indexType);
+  b.writeUint32(static_cast<uint32_t>(accessFlags));
+  b.writeAlias(alias);
   return b.hash();
 }
 

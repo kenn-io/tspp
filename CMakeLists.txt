@@ -7,6 +7,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(TSPP_WERROR "Treat warnings as errors" ON)
+# M4 step 0: count order-dependent checker events per file (src/checker/census.hpp). Off in every preset.
+option(TSPP_CENSUS "Compile in the M4 census counters" OFF)
+if(TSPP_CENSUS)
+  add_compile_definitions(TSPP_CENSUS)
+endif()
 
 include(cmake/Pin.cmake)
 include(cmake/Dependencies.cmake)
@@ -37,3 +42,4 @@ add_subdirectory(tests)
 add_subdirectory(tools/dump)
 add_subdirectory(tools/conformance)
 add_subdirectory(bench/micro)
+add_subdirectory(bench/store)

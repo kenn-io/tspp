@@ -136,25 +136,41 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
     }
     source = getUnionType(sources);
   } else if (core::hasFlag(target->flags, TypeFlags::Intersection) &&
-             !std::ranges::all_of(target->types(), [this](Type* t) {
-               return core::hasFlag(t->flags, TypeFlags::Object) && !isGenericMappedType(t);
-             })) {
-    // We reduce intersection types unless they're simple combinations of object types.
+             !std::ranges::all_of(target->types(), [this](Type* t) { return isNonGenericObjectType(t); })) {
+    // We reduce intersection types unless they're simple combinations of object types. For example,
+    // when inferring from 'string[] & { extra: any }' to 'string[] & T' we want to remove string[] and
+    // infer { extra: any } for T. But when inferring to 'string[] & Iterable<T>' we want to keep the
+    // string[] on the source side and infer string for T.
     if (!core::hasFlag(source->flags, TypeFlags::Union)) {
-      recordNotPorted("inferFromTypes:intersectionTarget");
-      return;
+      std::vector<Type*> sourceTypes;
+      if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
+        sourceTypes.assign(source->types().begin(), source->types().end());
+      } else {
+        sourceTypes.push_back(source);
+      }
+      std::vector<Type*> targetTypes(target->types().begin(), target->types().end());
+      // Infer between identically matching source and target constituents and remove the matching types.
+      auto [sources, targets] =
+          inferFromMatchingTypes(n, sourceTypes, targetTypes, &Checker::isTypeIdenticalTo, false /*sort*/);
+      if (sources.empty() || targets.empty()) {
+        return;
+      }
+      source = getIntersectionType(sources);
+      target = getIntersectionType(targets);
     }
   }
   if (core::hasFlag(target->flags, TypeFlags::IndexedAccess | TypeFlags::Substitution)) {
     if (isNoInferType(target)) {
       return;
     }
-    recordNotPorted("getActualTypeVariable");
-    return;
+    target = getActualTypeVariable(target);
   }
   if (core::hasFlag(target->flags, TypeFlags::TypeVariable)) {
     // Skip inference if the source is "blocked", which is used by the language service to
     // prevent inference on nodes currently being edited.
+    if (isFromInferenceBlockedSource(source)) {
+      return;
+    }
     InferenceInfo* inference = getInferenceInfoForType(n, target);
     if (inference != nullptr) {
       // If target is a type parameter, make an inference, unless the source type contains
@@ -197,9 +213,23 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
     }
     // Infer to the simplified version of an indexed access, if possible, to (hopefully) expose more bare type
     // parameters to the inference engine
-    if (core::hasFlag(target->flags, TypeFlags::IndexedAccess)) {
-      recordNotPorted("inferFromTypes:indexedAccessTarget");
-      return;
+    // Infer to the simplified version of an indexed access, if possible, to (hopefully) expose more bare type
+    // parameters to the inference engine
+    if (Type* simplified = getSimplifiedType(target, false /*writing*/); simplified != target) {
+      inferFromTypes(n, source, simplified);
+    } else if (core::hasFlag(target->flags, TypeFlags::IndexedAccess)) {
+      Type* indexType = getSimplifiedType(target->asIndexedAccessType()->indexType, false /*writing*/);
+      // Generally simplifications of instantiable indexes are avoided to keep relationship checking correct, however
+      // if our target is an access, we can consider that key of that access to be "instantiated", since we're looking
+      // to find the infernce goal in any way we can.
+      if (core::hasFlag(indexType->flags, TypeFlags::Instantiable)) {
+        Type* distributed = distributeIndexOverObjectType(
+            getSimplifiedType(target->asIndexedAccessType()->objectType, false /*writing*/), indexType,
+            false /*writing*/);
+        if (distributed != nullptr && distributed != target) {
+          inferFromTypes(n, source, distributed);
+        }
+      }
     }
   }
   if (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
@@ -209,11 +239,27 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
       !(source->asTypeReference()->node != nullptr && target->asTypeReference()->node != nullptr)) {
     // If source and target are references to the same generic type, infer from type arguments
     invokeOnce(n, source, target, &Checker::inferFromReferenceTypeArguments);
-  } else if (core::hasFlag(source->flags, TypeFlags::Index | TypeFlags::IndexedAccess | TypeFlags::StringMapping) ||
-             core::hasFlag(target->flags, TypeFlags::Index | TypeFlags::Conditional | TypeFlags::TemplateLiteral)) {
-    recordNotPorted("inferFromTypes:genericTypes");
+  } else if (core::hasFlag(source->flags, TypeFlags::Index) && core::hasFlag(target->flags, TypeFlags::Index)) {
+    inferFromContravariantTypes(n, source->asIndexType()->target, target->asIndexType()->target);
+  } else if ((isLiteralType(source) || core::hasFlag(source->flags, TypeFlags::String)) &&
+             core::hasFlag(target->flags, TypeFlags::Index)) {
+    Type* empty = createEmptyObjectTypeFromStringLiteral(source);
+    inferFromContravariantTypesWithPriority(n, empty, target->asIndexType()->target, InferencePriorityLiteralKeyof);
+  } else if (core::hasFlag(source->flags, TypeFlags::IndexedAccess) &&
+             core::hasFlag(target->flags, TypeFlags::IndexedAccess)) {
+    inferFromTypes(n, source->asIndexedAccessType()->objectType, target->asIndexedAccessType()->objectType);
+    inferFromTypes(n, source->asIndexedAccessType()->indexType, target->asIndexedAccessType()->indexType);
+  } else if (core::hasFlag(source->flags, TypeFlags::StringMapping) &&
+             core::hasFlag(target->flags, TypeFlags::StringMapping)) {
+    if (source->symbol == target->symbol) {
+      inferFromTypes(n, source->asStringMappingType()->target, target->asStringMappingType()->target);
+    }
   } else if (core::hasFlag(source->flags, TypeFlags::Substitution)) {
-    recordNotPorted("inferFromTypes:substitutionSource");
+    inferFromTypes(n, source->asSubstitutionType()->baseType, target);
+    // Make substitute inference at a lower priority
+    inferWithPriority(n, getSubstitutionIntersection(source), target, InferencePrioritySubstituteSource);
+  } else if (core::hasFlag(target->flags, TypeFlags::Conditional)) {
+    invokeOnce(n, source, target, &Checker::inferToConditionalType);
   } else if (core::hasFlag(target->flags, TypeFlags::UnionOrIntersection)) {
     inferToMultipleTypes(n, source, target->types(), target->flags);
   } else if (core::hasFlag(source->flags, TypeFlags::Union)) {
@@ -221,10 +267,12 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
     for (Type* sourceType : source->types()) {
       inferFromTypes(n, sourceType, target);
     }
+  } else if (core::hasFlag(target->flags, TypeFlags::TemplateLiteral)) {
+    inferToTemplateLiteralType(n, source, target->asTemplateLiteralType());
   } else {
     source = getReducedType(source);
     if (isGenericMappedType(source) && isGenericMappedType(target)) {
-      recordNotPorted("inferFromGenericMappedTypes");
+      invokeOnce(n, source, target, &Checker::inferFromGenericMappedTypes);
     }
     if (!((n.priority & InferencePriorityNoConstraints) != 0 &&
           core::hasFlag(source->flags, TypeFlags::Intersection | TypeFlags::Instantiable))) {
@@ -294,6 +342,14 @@ void Checker::inferFromContravariantTypesIfStrictFunctionTypes(InferenceState& n
   } else {
     inferFromTypes(n, source, target);
   }
+}
+
+void Checker::inferFromContravariantTypesWithPriority(InferenceState& n, Type* source, Type* target,
+                                                      InferencePriority newPriority) {
+  InferencePriority savePriority = n.priority;
+  n.priority |= newPriority;
+  inferFromContravariantTypes(n, source, target);
+  n.priority = savePriority;
 }
 
 // Ensure an inference action is performed only once for the given source and target types.
@@ -509,6 +565,197 @@ void Checker::inferToMultipleTypes(InferenceState& n, Type* source, std::span<Ty
   }
 }
 
+void Checker::inferToMultipleTypesWithPriority(InferenceState& n, Type* source, std::span<Type* const> targets,
+                                               TypeFlags targetFlags, InferencePriority newPriority) {
+  InferencePriority savePriority = n.priority;
+  n.priority |= newPriority;
+  inferToMultipleTypes(n, source, targets, targetFlags);
+  n.priority = savePriority;
+}
+
+void Checker::inferToConditionalType(InferenceState& n, Type* source, Type* target) {
+  if (core::hasFlag(source->flags, TypeFlags::Conditional)) {
+    Type* s = getNonDistributedConditionalType(source);
+    inferFromTypes(n, s->asConditionalType()->checkType, target->asConditionalType()->checkType);
+    inferFromTypes(n, s->asConditionalType()->extendsType, target->asConditionalType()->extendsType);
+    inferFromTypes(n, getTrueTypeFromConditionalType(s), getTrueTypeFromConditionalType(target));
+    inferFromTypes(n, getFalseTypeFromConditionalType(s), getFalseTypeFromConditionalType(target));
+  } else {
+    Type* targetTypes[] = {getTrueTypeFromConditionalType(target), getFalseTypeFromConditionalType(target)};
+    inferToMultipleTypesWithPriority(n, source, targetTypes, target->flags,
+                                     n.contravariant ? InferencePriorityContravariantConditional : 0);
+  }
+}
+
+void Checker::inferToTemplateLiteralType(InferenceState& n, Type* source, TemplateLiteralType* target) {
+  std::optional<std::vector<Type*>> matches = inferTypesFromTemplateLiteralType(
+      source, target, [this](Type* s, Type* t, bool report) { return compareTypesAssignable(s, t, report); });
+  std::span<Type* const> types = target->types;
+  // When the target template literal contains only placeholders (meaning that inference is intended to extract
+  // single characters and remainder strings) and inference fails to produce matches, we want to infer 'never' for
+  // each placeholder such that instantiation with the inferred value(s) produces 'never', a type for which an
+  // assignment check will fail. If we make no inferences, we'll likely end up with the constraint 'string' which,
+  // upon instantiation, would collapse all the placeholders to just 'string', and an assignment check might
+  // succeed. That would be a pointless and confusing outcome.
+  bool hasMatches = matches.has_value() && !matches->empty();
+  if (hasMatches || std::ranges::all_of(target->texts, [](std::string_view s) { return s.empty(); })) {
+    for (size_t i = 0; i < types.size(); ++i) {
+      Type* targetType = types[i];
+      Type* sourceType = hasMatches ? (*matches)[i] : neverType_;
+      // If we are inferring from a string literal type to a type variable whose constraint includes one of the
+      // allowed template literal placeholder types, infer from a literal type corresponding to the constraint.
+      if (core::hasFlag(sourceType->flags, TypeFlags::StringLiteral) &&
+          core::hasFlag(targetType->flags, TypeFlags::TypeVariable)) {
+        if (InferenceInfo* inferenceContext = getInferenceInfoForType(n, targetType); inferenceContext != nullptr) {
+          Type* constraint = getBaseConstraintOfType(inferenceContext->typeParameter);
+          if (constraint != nullptr && !isTypeAny(constraint)) {
+            TypeFlags allTypeFlags = TypeFlags::None;
+            Type* singleSlot = nullptr;
+            for (Type* t : constraint->distributed(singleSlot)) {
+              allTypeFlags |= t->flags;
+            }
+            // If the constraint contains `string`, we don't need to look for a more preferred type
+            if (!core::hasFlag(allTypeFlags, TypeFlags::String)) {
+              std::string_view str = getStringLiteralValue(sourceType);
+              // If the type contains `number` or a number literal and the string isn't a valid number, exclude
+              // numbers
+              if (core::hasFlag(allTypeFlags, TypeFlags::NumberLike) && !isValidNumberString(str, true)) {
+                allTypeFlags = allTypeFlags & ~TypeFlags::NumberLike;
+              }
+              // If the type contains `bigint` or a bigint literal and the string isn't a valid bigint, exclude
+              // bigints
+              if (core::hasFlag(allTypeFlags, TypeFlags::BigIntLike) && !isValidBigIntString(str, true)) {
+                allTypeFlags = allTypeFlags & ~TypeFlags::BigIntLike;
+              }
+              auto choose = [&](Type* left, Type* right) -> Type* {
+                if (!core::hasFlag(right->flags, allTypeFlags)) {
+                  return left;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::String)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::String)) {
+                  return sourceType;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::TemplateLiteral)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::TemplateLiteral) &&
+                    isTypeMatchedByTemplateLiteralType(
+                        sourceType, right->asTemplateLiteralType(),
+                        [this](Type* s, Type* t, bool report) { return compareTypesAssignable(s, t, report); })) {
+                  return sourceType;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::StringMapping)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::StringMapping) &&
+                    str == applyStringMapping(right->symbol, str)) {
+                  return sourceType;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::StringLiteral)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::StringLiteral) && getStringLiteralValue(right) == str) {
+                  return right;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::Number)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::Number)) {
+                  return getNumberLiteralType(jsnum::fromString(str));
+                }
+                if (core::hasFlag(left->flags, TypeFlags::Enum)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::Enum)) {
+                  return getNumberLiteralType(jsnum::fromString(str));
+                }
+                if (core::hasFlag(left->flags, TypeFlags::NumberLiteral)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::NumberLiteral) &&
+                    getNumberLiteralValue(right) == jsnum::fromString(str)) {
+                  return right;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::BigInt)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::BigInt)) {
+                  jsnum::PseudoBigInt bi = jsnum::parseValidBigInt(str);
+                  return getBigIntLiteralType(BigIntValue{bi.negative, bi.base10Value});
+                }
+                if (core::hasFlag(left->flags, TypeFlags::BigIntLiteral)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::BigIntLiteral) &&
+                    getBigIntLiteralValue(right).toPseudoBigInt().toString() == str) {
+                  return right;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::Boolean)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::Boolean)) {
+                  if (str == "true") {
+                    return trueType_;
+                  }
+                  if (str == "false") {
+                    return falseType_;
+                  }
+                  return booleanType_;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::BooleanLiteral)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::BooleanLiteral) &&
+                    (getBooleanLiteralValue(right) ? "true" : "false") == str) {
+                  return right;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::Undefined)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::Undefined) &&
+                    right->asIntrinsicType()->intrinsicName == str) {
+                  return right;
+                }
+                if (core::hasFlag(left->flags, TypeFlags::Null)) {
+                  return left;
+                }
+                if (core::hasFlag(right->flags, TypeFlags::Null) && right->asIntrinsicType()->intrinsicName == str) {
+                  return right;
+                }
+                return left;
+              };
+              Type* matchingType = neverType_;
+              Type* slot = nullptr;
+              for (Type* t : constraint->distributed(slot)) {
+                matchingType = choose(matchingType, t);
+              }
+              if (!core::hasFlag(matchingType->flags, TypeFlags::Never)) {
+                inferFromTypes(n, matchingType, targetType);
+                continue;
+              }
+            }
+          }
+        }
+      }
+      inferFromTypes(n, sourceType, targetType);
+    }
+  }
+}
+
+void Checker::inferFromGenericMappedTypes(InferenceState& n, Type* source, Type* target) {
+  // The source and target types are generic types { [P in S]: X } and { [P in T]: Y }, so we infer
+  // from S to T and from X to Y.
+  inferFromTypes(n, getConstraintTypeFromMappedType(source), getConstraintTypeFromMappedType(target));
+  inferFromTypes(n, getTemplateTypeFromMappedType(source), getTemplateTypeFromMappedType(target));
+  Type* sourceNameType = getNameTypeFromMappedType(source);
+  Type* targetNameType = getNameTypeFromMappedType(target);
+  if (sourceNameType != nullptr && targetNameType != nullptr) {
+    inferFromTypes(n, sourceNameType, targetNameType);
+  }
+}
+
 void Checker::inferFromObjectTypes(InferenceState& n, Type* source, Type* target) {
   if (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
       core::hasFlag(target->objectFlags, ObjectFlags::Reference) &&
@@ -517,9 +764,15 @@ void Checker::inferFromObjectTypes(InferenceState& n, Type* source, Type* target
     inferFromReferenceTypeArguments(n, source, target);
     return;
   }
-  if (core::hasFlag(source->objectFlags | target->objectFlags, ObjectFlags::Mapped)) {
-    recordNotPorted("inferFromObjectTypes:mapped");
-    return;
+  if (isGenericMappedType(source) && isGenericMappedType(target)) {
+    inferFromGenericMappedTypes(n, source, target);
+  }
+  if (core::hasFlag(target->objectFlags, ObjectFlags::Mapped) &&
+      target->asMappedType()->declaration->asMappedTypeNode()->nameType == nullptr) {
+    Type* constraintType = getConstraintTypeFromMappedType(target);
+    if (inferToMappedType(n, source, target, constraintType)) {
+      return;
+    }
   }
   // Infer from the members of source and target only if the two types are possibly related
   if (typesDefinitelyUnrelated(source, target)) {
@@ -703,7 +956,7 @@ void Checker::inferFromSignature(InferenceState& n, Signature* source, Signature
 }
 
 void Checker::applyToParameterTypes(Signature* source, Signature* target,
-                                    const std::function<void(Type*, Type*)>& callback) {
+                                    core::FunctionRef<void(Type*, Type*)> callback) {
   int32_t sourceCount = getParameterCount(source);
   int32_t targetCount = getParameterCount(target);
   Type* sourceRestType = getEffectiveRestType(source);
@@ -731,11 +984,14 @@ void Checker::applyToParameterTypes(Signature* source, Signature* target,
   }
 }
 
-void Checker::applyToReturnTypes(Signature* source, Signature* target,
-                                 const std::function<void(Type*, Type*)>& callback) {
-  if ((target->declaration != nullptr && target->declaration->type() != nullptr &&
-       ast::isTypePredicateNode(target->declaration->type()))) {
-    recordNotPorted("getTypePredicateOfSignature");
+void Checker::applyToReturnTypes(Signature* source, Signature* target, core::FunctionRef<void(Type*, Type*)> callback) {
+  if (TypePredicate* targetTypePredicate = getTypePredicateOfSignature(target); targetTypePredicate != nullptr) {
+    TypePredicate* sourceTypePredicate = getTypePredicateOfSignature(source);
+    if (sourceTypePredicate != nullptr && typePredicateKindsMatch(sourceTypePredicate, targetTypePredicate) &&
+        sourceTypePredicate->t != nullptr && targetTypePredicate->t != nullptr) {
+      callback(sourceTypePredicate->t, targetTypePredicate->t);
+      return;
+    }
   }
   Type* targetReturnType = getReturnTypeOfSignature(target);
   if (couldContainTypeVariables(targetReturnType)) {
@@ -779,6 +1035,287 @@ void Checker::inferFromIndexTypes(InferenceState& n, Type* source, Type* target)
       inferWithPriority(n, sourceInfo->valueType, targetInfo->valueType, priority);
     }
   }
+}
+
+bool Checker::inferToMappedType(InferenceState& n, Type* source, Type* target, Type* constraintType) {
+  if (core::hasFlag(constraintType->flags, TypeFlags::Union) ||
+      core::hasFlag(constraintType->flags, TypeFlags::Intersection)) {
+    bool result = false;
+    for (Type* t : constraintType->types()) {
+      result = inferToMappedType(n, source, target, t) || result;
+    }
+    return result;
+  }
+  if (core::hasFlag(constraintType->flags, TypeFlags::Index)) {
+    // We're inferring from some source type S to a homomorphic mapped type { [P in keyof T]: X },
+    // where T is a type variable. Use inferTypeForHomomorphicMappedType to infer a suitable source
+    // type and then make a secondary inference from that type to T. We make a secondary inference
+    // such that direct inferences to T get priority over inferences to Partial<T>, for example.
+    InferenceInfo* inference = getInferenceInfoForType(n, constraintType->asIndexType()->target);
+    if (inference != nullptr && !inference->isFixed && !isFromInferenceBlockedSource(source)) {
+      if (Type* inferredType = inferTypeForHomomorphicMappedType(source, target, constraintType);
+          inferredType != nullptr) {
+        // We assign a lower priority to inferences made from types containing non-inferrable
+        // types because we may only have a partial result (i.e. we may have failed to make
+        // reverse inferences for some properties).
+        inferWithPriority(n, inferredType, inference->typeParameter,
+                          core::hasFlag(source->objectFlags, ObjectFlags::NonInferrableType)
+                              ? InferencePriorityPartialHomomorphicMappedType
+                              : InferencePriorityHomomorphicMappedType);
+      }
+    }
+    return true;
+  }
+  if (core::hasFlag(constraintType->flags, TypeFlags::TypeParameter)) {
+    // We're inferring from some source type S to a mapped type { [P in K]: X }, where K is a type
+    // parameter. First infer from 'keyof S' to K.
+    inferWithPriority(
+        n, getIndexTypeEx(source, patternForType_.contains(source) ? IndexFlags::NoIndexSignatures : IndexFlags::None),
+        constraintType, InferencePriorityMappedTypeConstraint);
+    // If K is constrained to a type C, also infer to C. Thus, for a mapped type { [P in K]: X },
+    // where K extends keyof T, we make the same inferences as for a homomorphic mapped type
+    // { [P in keyof T]: X }. This enables us to make meaningful inferences when the target is a
+    // Pick<T, K>.
+    Type* extendedConstraint = getConstraintOfType(constraintType);
+    if (extendedConstraint != nullptr && inferToMappedType(n, source, target, extendedConstraint)) {
+      return true;
+    }
+    // If no inferences can be made to K's constraint, infer from a union of the property types
+    // in the source to the template type X.
+    std::vector<Type*> types;
+    for (ast::Symbol* prop : getPropertiesOfType(source)) {
+      types.push_back(getTypeOfSymbol(prop));
+    }
+    for (IndexInfo* info : getIndexInfosOfType(source)) {
+      types.push_back(info != enumNumberIndexInfo_ ? info->valueType : neverType_);
+    }
+    inferFromTypes(n, getUnionType(types), getTemplateTypeFromMappedType(target));
+    return true;
+  }
+  return false;
+}
+
+// Infer a suitable input type for a homomorphic mapped type { [P in keyof T]: X }. We construct
+// an object type with the same set of properties as the source type, where the type of each
+// property is computed by inferring from the source property type to X for the type
+// variable T[P] (i.e. we treat the type T[P] as the type variable we're inferring for).
+Type* Checker::inferTypeForHomomorphicMappedType(Type* source, Type* target, Type* constraint) {
+  ReverseMappedTypeKey key{source->id, target->id, constraint->id};
+  if (auto it = reverseHomomorphicMappedCache_.find(key);
+      it != reverseHomomorphicMappedCache_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  Type* t = createReverseMappedType(source, target, constraint);
+  reverseHomomorphicMappedCache_[key] = t;
+  return t;
+}
+
+Type* Checker::createReverseMappedType(Type* source, Type* target, Type* constraint) {
+  // We consider a source type reverse mappable if it has a string index signature or if
+  // it has one or more properties and is of a partially inferable type.
+  if (!(getIndexInfoOfType(source, stringType_) != nullptr ||
+        (!getPropertiesOfType(source).empty() && isPartiallyInferableType(source)))) {
+    return nullptr;
+  }
+  // For arrays and tuples we infer new arrays and tuples where the reverse mapping has been
+  // applied to the element type(s).
+  if (isArrayType(source)) {
+    Type* elementType = inferReverseMappedType(getTypeArguments(source)[0], target, constraint);
+    if (elementType == nullptr) {
+      return nullptr;
+    }
+    return createArrayTypeEx(elementType, isReadonlyArrayType(source));
+  }
+  if (isTupleType(source)) {
+    std::vector<Type*> elementTypes;
+    for (Type* t : getElementTypes(source)) {
+      Type* reversed = inferReverseMappedType(t, target, constraint);
+      if (reversed == nullptr) {
+        return nullptr;
+      }
+      elementTypes.push_back(reversed);
+    }
+    std::span<TupleElementInfo const> elementInfos = source->target()->asTupleType()->elementInfos;
+    std::vector<TupleElementInfo> requiredInfos;
+    if (core::hasFlag(getMappedTypeModifiers(target), MappedTypeModifiers::IncludeOptional)) {
+      requiredInfos.assign(elementInfos.begin(), elementInfos.end());
+      for (TupleElementInfo& info : requiredInfos) {
+        if (core::hasFlag(info.flags, ElementFlags::Optional)) {
+          info = TupleElementInfo{ElementFlags::Required, info.labeledDeclaration};
+        }
+      }
+      elementInfos = requiredInfos;
+    }
+    return createTupleTypeEx(elementTypes, elementInfos, source->target()->asTupleType()->readonly);
+  }
+  // For all other object types we infer a new object type where the reverse mapping has been
+  // applied to the type of each property.
+  Type* reversed = newObjectType(ObjectFlags::ReverseMapped | ObjectFlags::Anonymous, nullptr /*symbol*/);
+  reversed->asReverseMappedType()->source = source;
+  reversed->asReverseMappedType()->mappedType = target;
+  reversed->asReverseMappedType()->constraintType = constraint;
+  return reversed;
+}
+
+// We consider a type to be partially inferable if it isn't marked non-inferable or if it is
+// an object literal type with at least one property of an inferable type. For example, an object
+// literal { a: 123, b: x => true } is marked non-inferable because it contains a context sensitive
+// arrow function, but is considered partially inferable because property 'a' has an inferable type.
+bool Checker::isPartiallyInferableType(Type* t) {
+  return !core::hasFlag(t->objectFlags, ObjectFlags::NonInferrableType) ||
+         (isObjectLiteralType(t) &&
+          std::ranges::any_of(getPropertiesOfType(t),
+                              [this](ast::Symbol* prop) { return isPartiallyInferableType(getTypeOfSymbol(prop)); })) ||
+         (isTupleType(t) &&
+          std::ranges::any_of(getElementTypes(t), [this](Type* e) { return isPartiallyInferableType(e); }));
+}
+
+Type* Checker::inferReverseMappedType(Type* source, Type* target, Type* constraint) {
+  ReverseMappedTypeKey key{source->id, target->id, constraint->id};
+  if (auto it = reverseMappedCache_.find(key); it != reverseMappedCache_.end()) {
+    return it->second != nullptr ? it->second : unknownType_;
+  }
+  reverseMappedSourceStack_.push_back(source);
+  reverseMappedTargetStack_.push_back(target);
+  ExpandingFlags saveExpandingFlags = reverseExpandingFlags_;
+  if (isDeeplyNestedType(source, reverseMappedSourceStack_, 2)) {
+    reverseExpandingFlags_ |= ExpandingFlags::Source;
+  }
+  if (isDeeplyNestedType(target, reverseMappedTargetStack_, 2)) {
+    reverseExpandingFlags_ |= ExpandingFlags::Target;
+  }
+  Type* t = nullptr;
+  if (reverseExpandingFlags_ != ExpandingFlags::Both) {
+    t = inferReverseMappedTypeWorker(source, target, constraint);
+  }
+  reverseMappedSourceStack_.pop_back();
+  reverseMappedTargetStack_.pop_back();
+  reverseExpandingFlags_ = saveExpandingFlags;
+  reverseMappedCache_[key] = t;
+  return t;
+}
+
+Type* Checker::inferReverseMappedTypeWorker(Type* source, Type* target, Type* constraint) {
+  Type* typeParameter = getIndexedAccessType(constraint->asIndexType()->target, getTypeParameterFromMappedType(target));
+  Type* templateType = getTemplateTypeFromMappedType(target);
+  InferenceInfo* inference = newInferenceInfo(typeParameter);
+  InferenceInfo* inferences[] = {inference};
+  inferTypes(inferences, source, templateType, InferencePriorityNone, false);
+  Type* inferred = getTypeFromInference(inference);
+  return getWidenedType(inferred != nullptr ? inferred : unknownType_);
+}
+
+void Checker::resolveReverseMappedTypeMembers(Type* t) {
+  ReverseMappedType* r = t->asReverseMappedType();
+  IndexInfo* indexInfo = getIndexInfoOfType(r->source, stringType_);
+  MappedTypeModifiers modifiers = getMappedTypeModifiers(r->mappedType);
+  bool readonlyMask = !core::hasFlag(modifiers, MappedTypeModifiers::IncludeReadonly);
+  ast::SymbolFlags optionalMask = core::hasFlag(modifiers, MappedTypeModifiers::IncludeOptional)
+                                      ? ast::SymbolFlags::None
+                                      : ast::SymbolFlags::Optional;
+  std::vector<IndexInfo*> indexInfos;
+  if (indexInfo != nullptr) {
+    Type* valueType = inferReverseMappedType(indexInfo->valueType, r->mappedType, r->constraintType);
+    indexInfos.push_back(newIndexInfo(stringType_, valueType != nullptr ? valueType : unknownType_,
+                                      readonlyMask && indexInfo->isReadonly, nullptr, {}));
+  }
+  ast::SymbolTable* members = ast::newSymbolTable(arena_);
+  Type* limitedConstraint = getLimitedConstraint(t);
+  for (ast::Symbol* prop : getPropertiesOfType(r->source)) {
+    // Private and protected properties are never produced by keyof, so they have no counterpart in a
+    // reverse mapped type. Copying them would surface them as public properties of the inferred type.
+    if (core::hasFlag(getDeclarationModifierFlagsFromSymbol(prop),
+                      ast::ModifierFlags::NonPublicAccessibilityModifier)) {
+      continue;
+    }
+    // In case of a reverse mapped type with an intersection constraint, if we were able to
+    // extract the filtering type literals we skip those properties that are not assignable to them,
+    // because the extra properties wouldn't get through the application of the mapped type anyway
+    if (limitedConstraint != nullptr) {
+      Type* propertyNameType = getLiteralTypeFromProperty(prop, TypeFlags::StringOrNumberLiteralOrUnique, false);
+      if (!isTypeAssignableTo(propertyNameType, limitedConstraint)) {
+        continue;
+      }
+    }
+    ast::CheckFlags checkFlags =
+        ast::CheckFlags::ReverseMapped |
+        (readonlyMask && isReadonlySymbol(prop) ? ast::CheckFlags::Readonly : ast::CheckFlags::None);
+    ast::Symbol* inferredProp =
+        newSymbolEx(ast::SymbolFlags::Property | (prop->flags() & optionalMask), prop->name(), checkFlags);
+    inferredProp->setDeclarations(arena_, prop->declarations());
+    setValueSymbolNameType(arena_, valueSymbolLinks_.get(inferredProp), valueSymbolLinks_.get(prop)->getNameType());
+    ReverseMappedSymbolLinks* links = reverseMappedSymbolLinks_.get(inferredProp);
+    links->propertyType = getTypeOfSymbol(prop);
+    Type* constraintTarget = r->constraintType->asIndexType()->target;
+    if (core::hasFlag(constraintTarget->flags, TypeFlags::IndexedAccess) &&
+        core::hasFlag(constraintTarget->asIndexedAccessType()->objectType->flags, TypeFlags::TypeParameter) &&
+        core::hasFlag(constraintTarget->asIndexedAccessType()->indexType->flags, TypeFlags::TypeParameter)) {
+      // A reverse mapping of `{[K in keyof T[K_1]]: T[K_1]}` is the same as that of `{[K in keyof T]: T}`, since all
+      // we care about is inferring to the "type parameter" (or indexed access) shared by the constraint and template.
+      // So, to reduce the number of type identities produced, we simplify such indexed access occurrences
+      Type* newTypeParam = constraintTarget->asIndexedAccessType()->objectType;
+      Type* newMappedType = replaceIndexedAccess(r->mappedType, constraintTarget, newTypeParam);
+      links->mappedType = newMappedType;
+      links->constraintType = getIndexType(newTypeParam);
+    } else {
+      links->mappedType = r->mappedType;
+      links->constraintType = r->constraintType;
+    }
+    members->set(arena_, prop->name(), inferredProp);
+  }
+  setStructuredTypeMembers(t, members, {}, {}, arena_.copyArray<IndexInfo*>(indexInfos));
+}
+
+Type* Checker::getTypeOfReverseMappedSymbol(ast::Symbol* symbol) {
+  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+  if (links->resolvedType == nullptr) {
+    ReverseMappedSymbolLinks* reverseLinks = reverseMappedSymbolLinks_.get(symbol);
+    Type* t =
+        inferReverseMappedType(reverseLinks->propertyType, reverseLinks->mappedType, reverseLinks->constraintType);
+    links->resolvedType = t != nullptr ? t : unknownType_;
+  }
+  return links->resolvedType;
+}
+
+// If the original mapped type had an intersection constraint we extract its components,
+// and we make an attempt to do so even if the intersection has been reduced to a union.
+// This entire process allows us to possibly retrieve the filtering type literals.
+// e.g. { [K in keyof U & ("a" | "b") ] } -> "a" | "b"
+Type* Checker::getLimitedConstraint(Type* t) {
+  Type* constraint = getConstraintTypeFromMappedType(t->asReverseMappedType()->mappedType);
+  if (!(core::hasFlag(constraint->flags, TypeFlags::Union) ||
+        core::hasFlag(constraint->flags, TypeFlags::Intersection))) {
+    return nullptr;
+  }
+  Type* origin = constraint;
+  if (core::hasFlag(constraint->flags, TypeFlags::Union)) {
+    origin = constraint->asUnionType()->origin;
+  }
+  if (origin == nullptr || !core::hasFlag(origin->flags, TypeFlags::Intersection)) {
+    return nullptr;
+  }
+  Type* constraintType = t->asReverseMappedType()->constraintType;
+  std::vector<Type*> types;
+  for (Type* m : origin->types()) {
+    if (m != constraintType) {
+      types.push_back(m);
+    }
+  }
+  Type* limitedConstraint = getIntersectionType(types);
+  if (limitedConstraint != neverType_) {
+    return limitedConstraint;
+  }
+  return nullptr;
+}
+
+Type* Checker::replaceIndexedAccess(Type* instantiable, Type* t, Type* replacement) {
+  // map type.indexType to 0
+  // map type.objectType to `[TReplacement]`
+  // thus making the indexed access `[TReplacement][0]` or `TReplacement`
+  Type* replacements[] = {replacement};
+  Type* sources[] = {t->asIndexedAccessType()->indexType, t->asIndexedAccessType()->objectType};
+  Type* targets[] = {getNumberLiteralType(jsnum::Number(0)), createTupleType(replacements)};
+  return instantiateType(instantiable, newTypeMapper(arena_, sources, targets));
 }
 
 bool Checker::typesDefinitelyUnrelated(Type* source, Type* target) {
@@ -1071,8 +1608,7 @@ Type* Checker::getCovariantInference(InferenceInfo* inference, Signature* signat
 
 Type* Checker::getContravariantInference(InferenceInfo* inference) {
   if ((inference->priority & InferencePriorityPriorityImpliesCombination) != 0) {
-    recordNotPorted("getIntersectionType");
-    return errorType_;
+    return getIntersectionType(inference->contraCandidates);
   }
   return getCommonSubtype(inference->contraCandidates);
 }
@@ -1101,7 +1637,7 @@ bool Checker::hasPrimitiveConstraint(Type* t) {
   Type* constraint = getConstraintOfTypeParameter(t);
   if (constraint != nullptr) {
     if (core::hasFlag(constraint->flags, TypeFlags::Conditional)) {
-      recordNotPorted("getDefaultConstraintOfConditionalType");
+      constraint = getDefaultConstraintOfConditionalType(constraint);
     }
     return maybeTypeOfKind(
         constraint, TypeFlags::Primitive | TypeFlags::Index | TypeFlags::TemplateLiteral | TypeFlags::StringMapping);
@@ -1116,16 +1652,14 @@ bool Checker::isTypeParameterAtTopLevel(Type* t, Type* tp, int depth) {
   if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
     return std::ranges::any_of(t->types(), [&](Type* u) { return isTypeParameterAtTopLevel(u, tp, depth); });
   }
-  if (depth < 3 && core::hasFlag(t->flags, TypeFlags::Conditional)) {
-    recordNotPorted("isTypeParameterAtTopLevel:conditional");
-  }
-  return false;
+  return depth < 3 && core::hasFlag(t->flags, TypeFlags::Conditional) &&
+         (isTypeParameterAtTopLevel(getTrueTypeFromConditionalType(t), tp, depth + 1) ||
+          isTypeParameterAtTopLevel(getFalseTypeFromConditionalType(t), tp, depth + 1));
 }
 
 bool Checker::isTypeParameterAtTopLevelInReturnType(Signature* signature, Type* typeParameter) {
-  if (signature->declaration != nullptr && signature->declaration->type() != nullptr &&
-      ast::isTypePredicateNode(signature->declaration->type())) {
-    recordNotPorted("getTypePredicateOfSignature");
+  if (TypePredicate* typePredicate = getTypePredicateOfSignature(signature); typePredicate != nullptr) {
+    return typePredicate->t != nullptr && isTypeParameterAtTopLevel(typePredicate->t, typeParameter, 0);
   }
   return isTypeParameterAtTopLevel(getReturnTypeOfSignature(signature), typeParameter, 0);
 }
@@ -1135,8 +1669,7 @@ Type* Checker::getTypeFromInference(InferenceInfo* inference) {
     return getUnionTypeEx(inference->candidates, UnionReduction::Subtype, nullptr, nullptr);
   }
   if (!inference->contraCandidates.empty()) {
-    recordNotPorted("getIntersectionType");
-    return errorType_;
+    return getIntersectionType(inference->contraCandidates);
   }
   return nullptr;
 }
@@ -1227,6 +1760,13 @@ bool Checker::literalTypesWithSameBaseType(std::span<Type* const> types) {
   return true;
 }
 
+bool Checker::isFromInferenceBlockedSource(Type* t) {
+  return t->symbol != nullptr && std::ranges::any_of(t->symbol->declarations(),
+                                                     [&](ast::Node* node) { return isSkipDirectInferenceNode(node); });
+}
+
+bool Checker::isSkipDirectInferenceNode(ast::Node* node) { return skipDirectInferenceNodes_.contains(node); }
+
 InferenceInfo* Checker::newInferenceInfo(Type* typeParameter) {
   InferenceInfo* info = &inferenceInfoStorage_.emplace_back();
   info->typeParameter = typeParameter;
@@ -1280,6 +1820,29 @@ void mergeInferences(std::span<InferenceInfo*> target, std::span<InferenceInfo* 
       target[i] = source[i];
     }
   }
+}
+
+Type* Checker::createEmptyObjectTypeFromStringLiteral(Type* t) {
+  ast::SymbolTable* members = ast::newSymbolTable(arena_);
+  Type* slot = nullptr;
+  for (Type* m : t->distributed(slot)) {
+    if (!core::hasFlag(m->flags, TypeFlags::StringLiteral)) {
+      continue;
+    }
+    std::string_view name = getStringLiteralValue(m);
+    ast::Symbol* literalProp = newSymbol(ast::SymbolFlags::Property, name);
+    valueSymbolLinks_.get(literalProp)->resolvedType = anyType_;
+    if (m->symbol != nullptr) {
+      literalProp->setDeclarations(arena_, m->symbol->declarations());
+      literalProp->setValueDeclaration(m->symbol->valueDeclaration());
+    }
+    members->set(arena_, literalProp->name(), literalProp);
+  }
+  std::vector<IndexInfo*> indexInfos;
+  if (core::hasFlag(t->flags, TypeFlags::String)) {
+    indexInfos.push_back(newIndexInfo(stringType_, emptyObjectType_, false /*isReadonly*/, nullptr, {}));
+  }
+  return newAnonymousType(nullptr, members, {}, {}, arena_.copyArray<IndexInfo*>(indexInfos));
 }
 
 }  // namespace tspp::checker

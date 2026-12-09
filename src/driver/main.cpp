@@ -11,6 +11,7 @@
 #include <tbb/global_control.h>
 
 #include "bundled/bundled.hpp"
+#include "checker/census.hpp"
 #include "core/cpuprofile.hpp"
 #include "core/stack.hpp"
 #include "driver/tsc.hpp"
@@ -93,10 +94,14 @@ int main(int argc, char** argv) {
           },
       .versionBanner = versionBanner(),
       .write = [](std::string_view text) { std::fwrite(text.data(), 1, text.size(), stdout); },
+      .disableFree = true,
   };
   auto status = tspp::driver::ExitStatus::Success;
   // Parsing recurses as deep as the input nests; every worker gets a stack as large as Go's limit.
   tbb::global_control stack(tbb::global_control::thread_stack_size, tspp::core::goMaxStackSize);
   tspp::core::callWithStack(tspp::core::goMaxStackSize, [&] { status = tspp::driver::tscCompilation(sys, args); });
+#ifdef TSPP_CENSUS
+  tspp::checker::census::writeReport();
+#endif
   return static_cast<int>(status);
 }

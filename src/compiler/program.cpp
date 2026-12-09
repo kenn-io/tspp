@@ -1,12 +1,20 @@
 // Port of tsc/internal/compiler/program.go (the functions ported so far).
 
 #include <algorithm>
+#include <atomic>
+#include <ranges>
+
+#include <tbb/task_arena.h>
 
 #include "binder/binder.hpp"
+#include "checker/emitresolver.hpp"
+#include "compiler/checkerpool.hpp"
 #include "compiler/loader.hpp"
 #include "core/assert.hpp"
 #include "core/compileroptions.hpp"
 #include "core/tristate.hpp"
+#include "core/workgroup.hpp"
+#include "declarations/transform.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "gostd/json.hpp"
 #include "parser/parser.hpp"
@@ -31,6 +39,26 @@ std::unique_ptr<Program> Program::newProgram(const ProgramOptions& opts) {
   // arise, since tspp runs no content mappers.
   p->verifyCompilerOptions();
   return p;
+}
+
+tspath::RootedDirectoryPath Program::getNearestAncestorDirectoryWithPackageJson(
+    const tspath::RootedDirectoryPath& directory) const {
+  auto entry = newResolver()->getPackageScopeForPath(directory);
+  return packagejson::exists(entry) ? entry->packageDirectory.asDirectoryPath() : tspath::RootedDirectoryPath{};
+}
+packagejson::InfoCacheEntryPtr Program::getPackageJsonInfo(const tspath::RootedFilePath& file) const {
+  auto directory = file.directory();
+  auto entry = newResolver()->getPackageScopeForPath(directory);
+  return packagejson::exists(entry) && entry->packageDirectory.asDirectoryPath() == directory ? entry : nullptr;
+}
+std::shared_ptr<module::DefaultResolver> Program::newResolver() const {
+  CompilerResolutionHost resolutionHost(host(), baseDirectory());
+  return resolutionData_->newResolver(resolutionHost);
+}
+std::span<const tspath::RootedFilePath> Program::getRedirectTargets(const tspath::PathKey& path) const {
+  auto it = processed_.redirectTargetsMap.find(path);
+  if (it == processed_.redirectTargetsMap.end()) return {};
+  return it->second;
 }
 
 tspath::RootedFilePath Program::getSourceOfProjectReferenceIfOutputIncluded(const tspath::RootedFilePath& fileName,
@@ -103,10 +131,10 @@ std::vector<ast::DiagnosticPtr> Program::getConfigFileParsingDiagnostics() const
   return result;
 }
 
-module::ResolvedModulePtr Program::getResolvedModule(const tspath::PathKey& file, const std::string& moduleReference,
+module::ResolvedModulePtr Program::getResolvedModule(const tspath::PathKey& file, std::string_view moduleReference,
                                                      core::ModuleKind mode) const {
   if (auto resolutions = processed_.resolvedModules.find(file); resolutions != processed_.resolvedModules.end()) {
-    if (auto resolved = resolutions->second.find(module::ModeAwareCacheKey{.name = moduleReference, .mode = mode});
+    if (auto resolved = resolutions->second.find(module::ModeAwareCacheKeyView{.name = moduleReference, .mode = mode});
         resolved != resolutions->second.end()) {
       return resolved->second;
     }
@@ -121,7 +149,7 @@ module::ResolvedModulePtr Program::getResolvedModuleFromModuleSpecifier(ast::Sou
     return nullptr;
   }
   core::ModuleKind mode = getModeForUsageLocation(file, moduleSpecifier);
-  return getResolvedModule(file->parseOptions.pathKey, std::string(moduleSpecifier->text()), mode);
+  return getResolvedModule(file->parseOptions.pathKey, moduleSpecifier->text(), mode);
 }
 
 bool Program::singleThreaded() const {
@@ -145,21 +173,25 @@ std::vector<ast::DiagnosticPtr> Program::collectDiagnostics(
 }
 
 std::vector<ast::DiagnosticPtr> Program::collectCheckerDiagnostics(
-    ast::SourceFile* sourceFile, const std::function<std::vector<ast::DiagnosticPtr>(ast::SourceFile*)>& collect) {
+    ast::SourceFile* sourceFile,
+    const std::function<std::vector<ast::DiagnosticPtr>(checker::Checker&, ast::SourceFile*)>& collect) {
   if (sourceFile != nullptr) {
     if (skipTypeChecking(sourceFile, false)) {
       return {};
     }
-    return sortAndDeduplicateDiagnostics(collect(sourceFile));
+    auto [c, lock] = getTypeCheckerForFileExclusive(sourceFile);
+    return sortAndDeduplicateDiagnostics(collect(*c, sourceFile));
   }
-  // Go checks the files on its checkers in parallel. Without a checker, binding is all the work, and it runs here.
+  // Go collectCheckerDiagnosticsFromFiles: one task per checker, each checking its files in program order.
+  std::span<ast::SourceFile* const> files = processed_.files;
+  std::vector<std::vector<ast::DiagnosticPtr>> diagnostics(files.size());
+  checkerPool().forEachCheckerGroupDo(
+      files, singleThreaded(),
+      [&](checker::Checker& c, size_t fileIndex, ast::SourceFile* file) { diagnostics[fileIndex] = collect(c, file); });
   std::vector<ast::DiagnosticPtr> result;
-  for (ast::SourceFile* file : processed_.files) {
-    if (skipTypeChecking(file, false)) {
-      continue;
-    }
-    std::vector<ast::DiagnosticPtr> diagnostics = collect(file);
-    result.insert(result.end(), diagnostics.begin(), diagnostics.end());
+  for (std::vector<ast::DiagnosticPtr>& fileDiagnostics : diagnostics) {
+    result.insert(result.end(), std::make_move_iterator(fileDiagnostics.begin()),
+                  std::make_move_iterator(fileDiagnostics.end()));
   }
   return sortAndDeduplicateDiagnostics(std::move(result));
 }
@@ -264,13 +296,59 @@ std::vector<ast::DiagnosticPtr> compactAndMergeRelatedInfos(std::vector<ast::Dia
 }  // namespace
 
 std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile* sourceFile) {
-  return collectCheckerDiagnostics(sourceFile,
-                                   [this](ast::SourceFile* file) { return getSemanticDiagnosticsWithChecker(file); });
+  return collectCheckerDiagnostics(sourceFile, [this](checker::Checker& c, ast::SourceFile* file) {
+    return getSemanticDiagnosticsWithChecker(c, file);
+  });
+}
+
+std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnostics(ast::SourceFile* sourceFile) {
+  // Go collectDiagnostics: every file, whether or not it is type checked.
+  return collectDiagnostics(sourceFile,
+                            [this](ast::SourceFile* file) { return getDeclarationDiagnosticsForFile(file); });
+}
+
+std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnosticsForFile(ast::SourceFile* sourceFile) {
+  if (sourceFile->isDeclarationFile) {
+    return {};
+  }
+  // Go getDeclarationDiagnostics: only a file declaration emit would write has declaration diagnostics.
+  if (!sourceFileMayBeEmitted(*sourceFile, *this, false /*forceDtsEmit*/, false /*forceJsEmit*/) ||
+      ast::isJsonSourceFile(sourceFile)) {
+    return {};
+  }
+  auto [c, lock] = getTypeCheckerForFileExclusive(sourceFile);
+  checker::EmitResolver resolver(*c);
+  return declarations::getDeclarationDiagnostics(resolver, options(), sourceFile);
+}
+
+EmitResult Program::emit(const std::vector<ast::SourceFile*>* targetSourceFiles) {
+  if (std::optional<EmitResult> result = handleNoEmitOptions(*this, targetSourceFiles)) {
+    return *std::move(result);
+  }
+  std::vector<ast::SourceFile*> sourceFiles;
+  if (targetSourceFiles == nullptr) {
+    sourceFiles = getSourceFilesToEmit(*this, false /*forceDtsEmit*/, false /*forceJsEmit*/);
+  } else {
+    std::ranges::copy_if(*targetSourceFiles, std::back_inserter(sourceFiles), [&](ast::SourceFile* file) {
+      return sourceFileMayBeEmitted(*file, *this, false /*forceDtsEmit*/, false /*forceJsEmit*/);
+    });
+  }
+  EmitResult result;
+  // Go transforms the files of one checker in reverse program order: the order in which a single-threaded work
+  // group, which runs the most recently queued task first, transforms them. Transforming resolves types, so the order
+  // decides where order-dependent errors land.
+  for (ast::SourceFile* sourceFile : std::views::reverse(sourceFiles)) {
+    auto [c, lock] = getTypeCheckerForFileExclusive(sourceFile);
+    checker::EmitResolver resolver(*c);
+    result.emitSkipped = emitTransform(*this, resolver, sourceFile) || result.emitSkipped;
+  }
+  return result;
 }
 
 std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnostics(ast::SourceFile* sourceFile) {
-  return collectCheckerDiagnostics(sourceFile,
-                                   [this](ast::SourceFile* file) { return getSuggestionDiagnosticsWithChecker(file); });
+  return collectCheckerDiagnostics(sourceFile, [this](checker::Checker& c, ast::SourceFile* file) {
+    return getSuggestionDiagnosticsWithChecker(c, file);
+  });
 }
 
 namespace {
@@ -278,10 +356,11 @@ namespace {
 class ProgramCheckerHost final : public checker::CheckerHost {
  public:
   explicit ProgramCheckerHost(Program& program) : program_(program) {}
+  modulespecifiers::ModuleSpecifierGenerationHost& moduleSpecifierGenerationHost() override { return program_; }
   const core::CompilerOptions& options() const override { return program_.options(); }
   std::span<ast::SourceFile* const> sourceFiles() const override { return program_.getSourceFiles(); }
   void bindSourceFiles() override { program_.bindSourceFiles(); }
-  ast::SourceFileMetaData getSourceFileMetaData(const tspath::PathKey& path) const override {
+  const ast::SourceFileMetaData& getSourceFileMetaData(const tspath::PathKey& path) const override {
     return program_.getSourceFileMetaData(path);
   }
   core::ModuleKind getEmitModuleFormatOfFile(const ast::SourceFile* file) const override {
@@ -294,7 +373,7 @@ class ProgramCheckerHost final : public checker::CheckerHost {
   bool isSourceFileFromExternalLibrary(const ast::SourceFile* file) const override {
     return program_.isSourceFileFromExternalLibrary(file);
   }
-  module::ResolvedModulePtr getResolvedModule(ast::SourceFile* file, const std::string& moduleReference,
+  module::ResolvedModulePtr getResolvedModule(ast::SourceFile* file, std::string_view moduleReference,
                                               core::ModuleKind mode) const override {
     return program_.getResolvedModule(file->parseOptions.pathKey, moduleReference, mode);
   }
@@ -333,6 +412,17 @@ class ProgramCheckerHost final : public checker::CheckerHost {
   bool sourceFileMayBeEmitted(const ast::SourceFile* file, bool forceDtsEmit) const override {
     return compiler::sourceFileMayBeEmitted(*file, program_, forceDtsEmit, false /*forceJsEmit*/);
   }
+  std::pair<std::string_view, ast::Node*> getJSXRuntimeImportSpecifier(const tspath::PathKey& path) const override {
+    auto it = program_.processedFiles().jsxRuntimeImportSpecifiers.find(path);
+    if (it != program_.processedFiles().jsxRuntimeImportSpecifiers.end() && it->second != nullptr) {
+      return {it->second->moduleReference, it->second->specifier};
+    }
+    return {};
+  }
+  ast::Node* getImportHelpersImportSpecifier(const tspath::PathKey& path) const override {
+    auto it = program_.processedFiles().importHelpersImportSpecifiers.find(path);
+    return it != program_.processedFiles().importHelpersImportSpecifiers.end() ? it->second : nullptr;
+  }
 
  private:
   Program& program_;
@@ -351,18 +441,38 @@ std::vector<ast::DiagnosticPtr> filterNoEmitSemanticDiagnostics(std::vector<ast:
 
 void Program::bindSourceFiles() {
   std::call_once(bindOnce_, [this] {
-    for (ast::SourceFile* file : processed_.files) {
-      binder::bindSourceFile(file);
-    }
+    // Checker constructors call this from parallel tasks. Isolated, a thread waiting for the bind tasks runs only
+    // those, never a queued constructor that would enter this call_once again on the same thread and deadlock.
+    tbb::this_task_arena::isolate([this] {
+      core::WorkGroup wg(singleThreaded());
+      for (ast::SourceFile* file : processed_.files) {
+        if (!file->isBound()) {
+          wg.queue([file] { binder::bindSourceFile(file); });
+        }
+      }
+      wg.runAndWait();
+    });
+    bound_.store(true, std::memory_order_release);
   });
 }
 
-checker::Checker& Program::getTypeChecker() {
-  std::call_once(checkerOnce_, [this] {
+CheckerPool& Program::checkerPool() {
+  std::call_once(checkerPoolOnce_, [this] {
     checkerHost_ = std::make_unique<ProgramCheckerHost>(*this);
-    checker_ = std::make_unique<checker::Checker>(*checkerHost_);
+    checkerPool_ = std::make_unique<CheckerPool>(*this, *checkerHost_);
   });
-  return *checker_;
+  return *checkerPool_;
+}
+
+checker::Checker& Program::getTypeChecker() { return checkerPool().getCheckerNonExclusive(); }
+
+checker::Checker& Program::getTypeCheckerForFile(ast::SourceFile* file) {
+  return checkerPool().getCheckerForFileNonExclusive(file);
+}
+
+std::pair<checker::Checker*, std::unique_lock<std::mutex>> Program::getTypeCheckerForFileExclusive(
+    ast::SourceFile* file) {
+  return checkerPool().getCheckerForFileExclusive(file);
 }
 
 std::vector<ast::DiagnosticPtr> Program::getGlobalDiagnostics() {
@@ -370,17 +480,22 @@ std::vector<ast::DiagnosticPtr> Program::getGlobalDiagnostics() {
     return {};
   }
   bindSourceFiles();
-  std::lock_guard<std::mutex> lock(checkerMu_);
-  return getTypeChecker().getGlobalDiagnostics();
+  return checkerPool().getGlobalDiagnostics();
 }
 
 std::vector<std::string_view> Program::checkerUnportedFunctions() {
-  std::lock_guard<std::mutex> lock(checkerMu_);
-  if (checker_ == nullptr) {
-    return {};
+  std::vector<std::string_view> result;
+  if (checkerPool_ == nullptr) {
+    return result;
   }
-  std::span<const std::string_view> fns = checker_->unportedFunctions();
-  return {fns.begin(), fns.end()};
+  for (const std::unique_ptr<checker::Checker>& c : checkerPool_->createdCheckers()) {
+    for (std::string_view fn : c->unportedFunctions()) {
+      if (std::ranges::find(result, fn) == result.end()) {
+        result.push_back(fn);
+      }
+    }
+  }
+  return result;
 }
 
 std::vector<ast::DiagnosticPtr> Program::getProgramDiagnostics() {
@@ -1097,25 +1212,27 @@ bool emitModuleKindIsNonNodeESM(core::ModuleKind moduleKind) {
 
 }  // namespace
 
-std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithChecker(ast::SourceFile* sourceFile) {
+std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithChecker(checker::Checker& c,
+                                                                           ast::SourceFile* sourceFile) {
   std::vector<ast::DiagnosticPtr> result =
-      filterNoEmitSemanticDiagnostics(getBindAndCheckDiagnosticsWithChecker(sourceFile), options());
+      filterNoEmitSemanticDiagnostics(getBindAndCheckDiagnosticsWithChecker(c, sourceFile), options());
   std::vector<ast::DiagnosticPtr> include = getIncludeProcessorDiagnostics(sourceFile);
   result.insert(result.end(), include.begin(), include.end());
   return result;
 }
 
-std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnosticsWithChecker(ast::SourceFile* sourceFile) {
+std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnosticsWithChecker(checker::Checker& c,
+                                                                             ast::SourceFile* sourceFile) {
   if (skipTypeChecking(sourceFile, false)) {
     return {};
   }
-  std::lock_guard<std::mutex> lock(checkerMu_);
-  return getTypeChecker().getSuggestionDiagnostics(sourceFile);
+  return c.getSuggestionDiagnostics(sourceFile);
 }
 
 // getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file, including bind diagnostics,
 // checker diagnostics, and handling of @ts-ignore/@ts-expect-error directives.
-std::vector<ast::DiagnosticPtr> Program::getBindAndCheckDiagnosticsWithChecker(ast::SourceFile* sourceFile) {
+std::vector<ast::DiagnosticPtr> Program::getBindAndCheckDiagnosticsWithChecker(checker::Checker& fileChecker,
+                                                                               ast::SourceFile* sourceFile) {
   const core::CompilerOptions& compilerOptions = options();
   if (skipTypeChecking(sourceFile, false)) {
     return {};
@@ -1123,9 +1240,7 @@ std::vector<ast::DiagnosticPtr> Program::getBindAndCheckDiagnosticsWithChecker(a
 
   std::vector<ast::DiagnosticPtr> diags;
   {
-    std::lock_guard<std::mutex> lock(checkerMu_);
     // Checker creation forces binding, so bind diagnostics will be populated.
-    checker::Checker& fileChecker = getTypeChecker();
     diags = sourceFile->bindDiagnostics;
     std::vector<ast::DiagnosticPtr> checkDiags = fileChecker.getDiagnostics(sourceFile);
     diags.insert(diags.end(), std::make_move_iterator(checkDiags.begin()), std::make_move_iterator(checkDiags.end()));
@@ -1215,9 +1330,54 @@ std::vector<ast::DiagnosticPtr> sortAndDeduplicateDiagnostics(std::vector<ast::D
   return compactAndMergeRelatedInfos(std::move(diagnostics));
 }
 
-ast::SourceFileMetaData Program::getSourceFileMetaData(const tspath::PathKey& path) const {
+int64_t Program::lineCount() const {
+  int64_t count = 0;
+  for (ast::SourceFile* file : processed_.files) {
+    count += static_cast<int64_t>(file->ecmaLineMap().size());
+  }
+  return count;
+}
+
+int64_t Program::identifierCount() const {
+  int64_t count = 0;
+  for (ast::SourceFile* file : processed_.files) {
+    count += file->identifierCount;
+  }
+  return count;
+}
+
+// Go creates every checker of the pool and sums their counts.
+int64_t Program::symbolCount() {
+  std::atomic<int64_t> count = 0;
+  // tsgo binds files only in bindSourceFiles, which the driver skips when there are syntactic or option errors; then
+  // every file's count is 0. The loader here binds every file early, so count files only once the program has bound.
+  if (bound_.load(std::memory_order_acquire)) {
+    for (ast::SourceFile* file : processed_.files) {
+      count += file->symbolCount;
+    }
+  }
+  checkerPool().forEachCheckerParallel([&](size_t, checker::Checker& c) { count += c.symbolCount(); });
+  return count.load();
+}
+
+int64_t Program::typeCount() {
+  std::atomic<int64_t> count = 0;
+  checkerPool().forEachCheckerParallel([&](size_t, checker::Checker& c) { count += c.typeCount(); });
+  return count.load();
+}
+
+int64_t Program::instantiationCount() {
+  std::atomic<int64_t> count = 0;
+  checkerPool().forEachCheckerParallel([&](size_t, checker::Checker& c) { count += c.totalInstantiationCount(); });
+  return count.load();
+}
+
+// Go returns a pointer into the program's table; callers read it many times per file during checking, so copying its
+// strings per call is a measurable cost.
+const ast::SourceFileMetaData& Program::getSourceFileMetaData(const tspath::PathKey& path) const {
+  static const ast::SourceFileMetaData empty;
   auto it = processed_.sourceFileMetaDatas.find(path);
-  return it == processed_.sourceFileMetaDatas.end() ? ast::SourceFileMetaData{} : it->second;
+  return it == processed_.sourceFileMetaDatas.end() ? empty : it->second;
 }
 
 core::ModuleKind Program::getImpliedNodeFormatForEmit(const tspath::RootedFilePath& fileName,
@@ -1247,6 +1407,52 @@ core::ModuleKind Program::getEmitSyntaxForUsageLocation(ast::SourceFile* sourceF
   return compiler::getEmitSyntaxForUsageLocationWorker(
       sourceFile->fileName(), getSourceFileMetaData(path), location,
       *processed_.projectReferenceFileMapper->getCompilerOptionsForFile(sourceFile->fileName(), path));
+}
+
+const symlinks::KnownSymlinks& Program::getSymlinkCache() {
+  std::call_once(knownSymlinksOnce_, [this] {
+    auto& links = knownSymlinks_.emplace(caseSensitivity_);
+    auto addResolutions = [&](const auto& cache) {
+      for (const auto& [file, resolutions] : cache)
+        for (const auto& [key, resolution] : resolutions)
+          if (resolution) links.processResolution(resolution->originalPath, resolution->resolvedFileName);
+    };
+    addResolutions(processed_.resolvedModules);
+    addResolutions(processed_.typeResolutionsInFile);
+    auto resolver = newResolver();
+    std::unordered_set<tspath::PathKey> seen;
+    for (const auto& [path, meta] : processed_.sourceFileMetaDatas) {
+      const auto& directory = meta.packageJsonDirectory;
+      auto* file = getSourceFileByPath(path);
+      if (directory.empty() || !file || !sourceFileMayBeEmitted(*file, *this, false, false) ||
+          !seen.insert(caseSensitivity_.pathKey(directory.asPath())).second)
+        continue;
+      auto manifest = directory.resolveFile("package.json");
+      auto info = getPackageJsonInfo(manifest);
+      if (!info) continue;
+      const auto& fields = info->contents->fields;
+      std::unordered_set<std::string> names;
+      for (const auto* field : {&fields.dependencies, &fields.peerDependencies, &fields.optionalDependencies}) {
+        if (auto* deps = field->getValue())
+          for (const auto& dep : *deps) names.insert(dep.first);
+      }
+      auto known = [&](const std::string& dep) {
+        return links.hasDirectory(
+            caseSensitivity_.pathKey(directory.resolveDirectory(tspath::combinePaths("node_modules", dep)).asPath()));
+      };
+      for (const auto& dep : names) {
+        if (known(dep) || (!dep.starts_with("@types") && known("@types/" + module::mangleScopedPackageName(dep))))
+          continue;
+        auto resolution = resolver->resolvePackageDirectory(dep, manifest, core::resolutionModeCommonJS);
+        if (resolution && resolution->isResolved() && !resolution->originalPath.empty()) {
+          links.processResolution(
+              tspath::rootedDirectoryPathFromPath(resolution->originalPath.asPath()).resolveFile("package.json"),
+              tspath::rootedDirectoryPathFromPath(resolution->resolvedFileName.asPath()).resolveFile("package.json"));
+        }
+      }
+    }
+  });
+  return *knownSymlinks_;
 }
 
 tspath::RootedDirectoryPath Program::commonSourceDirectory() {
@@ -1474,5 +1680,53 @@ const std::unordered_set<int32_t>& plainJSErrors() {
 }
 
 }  // namespace
+
+std::optional<EmitResult> handleNoEmitOptions(Program& program, const std::vector<ast::SourceFile*>* files) {
+  const core::CompilerOptions& options = program.options();
+  if (!core::isTrue(options.noEmit)) {
+    if (!core::isTrue(options.noEmitOnError)) {
+      return std::nullopt;  // neither noEmit nor noEmitOnError: emit normally
+    }
+    std::vector<ast::DiagnosticPtr> diagnostics = getDiagnosticsOfAnyProgram(program, files, true);
+    if (diagnostics.empty()) {
+      return std::nullopt;  // noEmitOnError, but no errors
+    }
+    return EmitResult{.emitSkipped = true, .diagnostics = std::move(diagnostics)};
+  }
+  return EmitResult{.emitSkipped = true, .diagnostics = {}};
+}
+
+std::vector<ast::DiagnosticPtr> getDiagnosticsOfAnyProgram(Program& program, const std::vector<ast::SourceFile*>* files,
+                                                           bool skipNoEmitCheckForDtsDiagnostics) {
+  std::vector<ast::DiagnosticPtr> allDiagnostics = program.getConfigFileParsingDiagnostics();
+  size_t configFileParsingDiagnosticsLength = allDiagnostics.size();
+  auto appendForAllFiles = [&](std::vector<ast::DiagnosticPtr>& diagnostics, auto getDiagnostics) {
+    if (files == nullptr) {
+      std::ranges::move(getDiagnostics(nullptr), std::back_inserter(diagnostics));
+      return;
+    }
+    for (ast::SourceFile* file : *files) {
+      std::ranges::move(getDiagnostics(file), std::back_inserter(diagnostics));
+    }
+  };
+  appendForAllFiles(allDiagnostics, [&](ast::SourceFile* f) { return program.getSyntacticDiagnostics(f); });
+  // Without syntactic errors, also the program (option), global and semantic errors.
+  if (allDiagnostics.size() == configFileParsingDiagnosticsLength) {
+    std::ranges::move(program.getProgramDiagnostics(), std::back_inserter(allDiagnostics));
+    program.bindSourceFiles();
+    if (!core::isTrue(program.options().listFilesOnly)) {
+      std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(allDiagnostics));
+      if (allDiagnostics.size() == configFileParsingDiagnosticsLength) {
+        appendForAllFiles(allDiagnostics, [&](ast::SourceFile* f) { return program.getSemanticDiagnostics(f); });
+        std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(allDiagnostics));
+      }
+      if ((skipNoEmitCheckForDtsDiagnostics || core::isTrue(program.options().noEmit)) &&
+          core::getEmitDeclarations(program.options()) && allDiagnostics.size() == configFileParsingDiagnosticsLength) {
+        appendForAllFiles(allDiagnostics, [&](ast::SourceFile* f) { return program.getDeclarationDiagnostics(f); });
+      }
+    }
+  }
+  return allDiagnostics;
+}
 
 }  // namespace tspp::compiler

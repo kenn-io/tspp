@@ -1,0 +1,24 @@
+# Shaped like VS Code's src/tsconfig.json (VS Code 9cf0128b9822) checked by tspp single-threaded (tspp d42579b):
+# 9,399 checked files, 336 statements per file, 4.53M distinct cached results, 19.0 s of checking, file-time
+# log-normal sigma 2.04, no circularities (a temporary census in the checker).
+#
+# Repeated work fitted to tsrs 7.1.0-beta.tsrs9 with private checkers (default mode: tsgo's file assignment, no
+# sharing), counted exactly by callgrind with the front end subtracted: 1.10x the single-checker instructions at
+# 4 checkers, 1.17x at 8, 1.30x at 16 (64.7G to 84.3G). This workload's computed-result ratios (calibrate.sh):
+# 1.20x, 1.26x, 1.31x, matched at 16 threads and high at 4 and 8, with 4.22M results and an 18.8 s serial run.
+files = 9399
+statementsPerFile = 336
+queriesPerStatement = 4
+sharedFraction = 0.8
+recordFraction = 0.3
+orderedFraction = 0
+diagnosticFraction = 0.01
+dependencyDepth = 1
+sharedKeys = 3000000
+readersPerSharedKey = 6
+importSkew = 1
+importLocality = 0.8
+neighborWindow = 32
+workPerComputation = 31100
+fileCostSkew = 2.04
+seed = 1

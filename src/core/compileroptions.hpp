@@ -24,6 +24,7 @@ bool allowImportingTsExtensionsFrom(const CompilerOptions& options, const tspath
 bool getResolveJsonModule(const CompilerOptions& options);
 bool shouldPreserveConstEnums(const CompilerOptions& options);
 bool getAllowJS(const CompilerOptions& options);
+bool getJSXTransformEnabled(const CompilerOptions& options);
 bool getStrictOptionValue(const CompilerOptions& options, Tristate value);
 // Go GetEffectiveTypeRoots: the type roots and whether they came from the typeRoots option.
 std::pair<std::vector<tspath::RootedDirectoryPath>, bool> getEffectiveTypeRoots(

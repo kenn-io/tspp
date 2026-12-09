@@ -24,11 +24,12 @@
 
 #include "ast/ast.hpp"
 #include "checker/checker.hpp"
+#include "checker/emitresolver.hpp"
 #include "collections/syncmap.hpp"
 #include "core/options.gen.hpp"
 #include "core/tristate.gen.hpp"
 #include "module/module.hpp"
-#include "outputpaths/outputpaths.hpp"
+#include "modulespecifiers/types.hpp"
 #include "tsoptions/tsoptions.hpp"
 #include "tspath/path.hpp"
 #include "vfs/vfs.hpp"
@@ -203,6 +204,7 @@ struct ProgramOptions {
 };
 
 class Program;
+class CheckerPool;
 
 // fileInclude.go: where a referenced file's reason points in its source file.
 struct ReferenceFileLocation {
@@ -261,7 +263,13 @@ class IncludeProcessor {
 
 // The source files, diagnostics and nodes a Program returns point into data the Program owns (as Go's garbage
 // collector would keep them alive); they are valid while it lives.
-class Program final : public outputpaths::OutputPathsHost {
+// Go EmitResult, without the written files: tspp runs the part of emit that queries the checker and prints nothing.
+struct EmitResult {
+  bool emitSkipped = false;
+  std::vector<ast::DiagnosticPtr> diagnostics;
+};
+
+class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
  public:
   // Go NewProgram. Parses on TBB worker threads; the caller provides their stack size (see core/stack.hpp).
   static std::unique_ptr<Program> newProgram(const ProgramOptions& opts);
@@ -280,23 +288,44 @@ class Program final : public outputpaths::OutputPathsHost {
   // suppresses.
   std::vector<ast::DiagnosticPtr> getSemanticDiagnostics(ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getSuggestionDiagnostics(ast::SourceFile* sourceFile);
+  // Of one file, or of every file when sourceFile is null: the diagnostics declaration emit reports.
+  std::vector<ast::DiagnosticPtr> getDeclarationDiagnostics(ast::SourceFile* sourceFile);
   // Checker global diagnostics (for example missing global types under --noLib).
   std::vector<ast::DiagnosticPtr> getGlobalDiagnostics();
   // Binds every source file in the program once.
   void bindSourceFiles();
-  // The single M3 type checker for this program, created on first use.
+  // Go GetTypeChecker: the pool's first checker, without locking.
   checker::Checker& getTypeChecker();
-  // Unported checker functions hit so far, if a checker was created.
+  // Go GetTypeCheckerForFile: the checker the pool assigned the file to, without locking.
+  checker::Checker& getTypeCheckerForFile(ast::SourceFile* file);
+  // Go GetTypeCheckerForFileExclusive: the file's checker, locked until the returned lock is released.
+  std::pair<checker::Checker*, std::unique_lock<std::mutex>> getTypeCheckerForFileExclusive(ast::SourceFile* file);
+  // The program's checkers (checkerpool.go), created on first use.
+  CheckerPool& checkerPool();
+  // Unported checker functions hit so far, by any created checker.
   std::vector<std::string_view> checkerUnportedFunctions();
   // The option and file-inclusion diagnostics, sorted and deduplicated.
   std::vector<ast::DiagnosticPtr> getProgramDiagnostics();
   std::vector<ast::DiagnosticPtr> getIncludeProcessorDiagnostics(ast::SourceFile* sourceFile);
   bool skipTypeChecking(const ast::SourceFile* sourceFile, bool ignoreNoCheck) const;
+  // The counts --diagnostics and --extendedDiagnostics report.
+  int64_t lineCount() const;
+  int64_t identifierCount() const;
+  int64_t symbolCount();
+  int64_t typeCount();
+  int64_t instantiationCount();
   // Go ExplainFiles (--explainFiles): each file, relative to currentDirectory, with why it is in the program.
   void explainFiles(const std::function<void(std::string_view)>& write,
                     const tspath::RootedDirectoryPath& currentDirectory);
 
-  tspath::RootedDirectoryPath baseDirectory() const { return opts_.config->baseDirectory(); }
+  const symlinks::KnownSymlinks& getSymlinkCache() override;
+  tspath::RootedDirectoryPath getGlobalTypingsCacheLocation() const override { return opts_.typingsLocation; }
+  std::span<const tspath::RootedFilePath> getRedirectTargets(const tspath::PathKey& path) const override;
+  bool fileExists(const tspath::RootedFilePath& file) const override { return host().fs().fileExists(file); }
+  tspath::RootedDirectoryPath getNearestAncestorDirectoryWithPackageJson(
+      const tspath::RootedDirectoryPath& directory) const override;
+  packagejson::InfoCacheEntryPtr getPackageJsonInfo(const tspath::RootedFilePath& file) const override;
+  tspath::RootedDirectoryPath baseDirectory() const override { return opts_.config->baseDirectory(); }
   tspath::CaseSensitivity caseSensitivity() const override { return caseSensitivity_; }
   tspath::RootedDirectoryPath commonSourceDirectory() override;
   CompilerHost& host() const { return *opts_.host; }
@@ -304,20 +333,20 @@ class Program final : public outputpaths::OutputPathsHost {
     return caseSensitivity_.pathKey(fileName.asPath());
   }
   ast::SourceFile* getSourceFileByPath(const tspath::PathKey& path) const;
-  ast::SourceFileMetaData getSourceFileMetaData(const tspath::PathKey& path) const;
+  const ast::SourceFileMetaData& getSourceFileMetaData(const tspath::PathKey& path) const;
   core::ModuleKind getImpliedNodeFormatForEmit(const tspath::RootedFilePath& fileName,
                                                const tspath::PathKey& path) const;
-  core::ModuleKind getModeForUsageLocation(ast::SourceFile* sourceFile, ast::Node* location) const;
-  core::ModuleKind getDefaultResolutionModeForFile(ast::SourceFile* sourceFile) const;
+  core::ModuleKind getModeForUsageLocation(ast::SourceFile* sourceFile, ast::Node* location) const override;
+  core::ModuleKind getDefaultResolutionModeForFile(ast::SourceFile* sourceFile) const override;
   core::ModuleKind getEmitSyntaxForUsageLocation(ast::SourceFile* sourceFile, ast::Node* location) const;
-  module::ResolvedModulePtr getResolvedModule(const tspath::PathKey& file, const std::string& moduleReference,
+  module::ResolvedModulePtr getResolvedModule(const tspath::PathKey& file, std::string_view moduleReference,
                                               core::ModuleKind mode) const;
   module::ResolvedModulePtr getResolvedModuleFromModuleSpecifier(ast::SourceFile* file,
-                                                                 ast::Node* moduleSpecifier) const;
+                                                                 ast::Node* moduleSpecifier) const override;
   ast::SourceFile* getSourceFileForResolvedModule(const module::ResolvedModule& resolved) const;
   tspath::RootedFilePath getSourceOfProjectReferenceIfOutputIncluded(const tspath::RootedFilePath& fileName,
-                                                                     const tspath::PathKey& path) const;
-  tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromSource(const tspath::PathKey& path) const;
+                                                                     const tspath::PathKey& path) const override;
+  tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromSource(const tspath::PathKey& path) const override;
   tsoptions::SourceOutputAndProjectReference* getProjectReferenceFromOutputDts(const tspath::PathKey& path) const;
   tsoptions::ParsedCommandLine* getRedirectForResolution(const ast::SourceFile* file) const;
   const ankerl::unordered_dense::map<std::string, bool>& getPackagesMap();
@@ -326,6 +355,10 @@ class Program final : public outputpaths::OutputPathsHost {
   bool isSourceFileFromExternalLibrary(const ast::SourceFile* file) const;
   bool isEmitBlocked(const tspath::RootedFilePath& emitFileName) const;
   IncludeProcessor& includeProcessor() { return includeProcessor_; }
+  // Go Emit, for every file to emit or for targetSourceFiles when given: runs each file's script and declaration
+  // transforms as far as they query the checker (emitter.go's transform), in file order, after Go's noEmit and
+  // noEmitOnError handling.
+  EmitResult emit(const std::vector<ast::SourceFile*>* targetSourceFiles);
 
  private:
   Program() = default;
@@ -340,19 +373,25 @@ class Program final : public outputpaths::OutputPathsHost {
   std::vector<ast::DiagnosticPtr> collectDiagnostics(
       ast::SourceFile* sourceFile,
       const std::function<std::vector<ast::DiagnosticPtr>(ast::SourceFile*)>& collect) const;
-  // Go collectCheckerDiagnostics, without checkers to group the files by.
+  // Go collectCheckerDiagnostics: one file on its checker, or every file grouped by checker, one task per checker.
   std::vector<ast::DiagnosticPtr> collectCheckerDiagnostics(
-      ast::SourceFile* sourceFile, const std::function<std::vector<ast::DiagnosticPtr>(ast::SourceFile*)>& collect);
+      ast::SourceFile* sourceFile,
+      const std::function<std::vector<ast::DiagnosticPtr>(checker::Checker&, ast::SourceFile*)>& collect);
   bool canIncludeBindAndCheckDiagnostics(const ast::SourceFile* sourceFile) const;
-  std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithChecker(ast::SourceFile* sourceFile);
-  std::vector<ast::DiagnosticPtr> getSuggestionDiagnosticsWithChecker(ast::SourceFile* sourceFile);
-  std::vector<ast::DiagnosticPtr> getBindAndCheckDiagnosticsWithChecker(ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithChecker(checker::Checker& c, ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getSuggestionDiagnosticsWithChecker(checker::Checker& c, ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getDeclarationDiagnosticsForFile(ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getBindAndCheckDiagnosticsWithChecker(checker::Checker& c,
+                                                                        ast::SourceFile* sourceFile);
   // The diagnostics no comment directive suppresses, and the directives by line, with the used ones turned into
   // @ts-ignore.
   std::pair<std::vector<ast::DiagnosticPtr>, std::map<int32_t, ast::CommentDirective>>
   getDiagnosticsWithPrecedingDirectives(ast::SourceFile* sourceFile, std::vector<ast::DiagnosticPtr> diags);
 
   ProgramOptions opts_;
+  std::shared_ptr<module::DefaultResolver> newResolver() const;
+  std::once_flag knownSymlinksOnce_;
+  std::optional<symlinks::KnownSymlinks> knownSymlinks_;
   std::shared_ptr<module::ResolutionData> resolutionData_;
   tspath::CaseSensitivity caseSensitivity_;
   ProcessedFiles processed_;
@@ -364,16 +403,26 @@ class Program final : public outputpaths::OutputPathsHost {
   ankerl::unordered_dense::map<std::string, bool> packagesMap_;
   std::once_flag packagesMapOnce_;
   std::once_flag bindOnce_;
-  std::once_flag checkerOnce_;
-  std::mutex checkerMu_;
+  // Whether bindSourceFiles has run, for symbolCount.
+  std::atomic<bool> bound_ = false;
+  std::once_flag checkerPoolOnce_;
   std::unique_ptr<checker::CheckerHost> checkerHost_;
-  std::unique_ptr<checker::Checker> checker_;
+  std::unique_ptr<CheckerPool> checkerPool_;
 };
 
 // emitter.go
 bool sourceFileMayBeEmitted(const ast::SourceFile& sourceFile, const Program& host, bool forceDtsEmit,
                             bool forceJsEmit);
 std::vector<ast::SourceFile*> getSourceFilesToEmit(const Program& host, bool forceDtsEmit, bool forceJsEmit);
+// emitter.go's transform, for the part that queries the checker; returns whether an output's emit was skipped.
+bool emitTransform(Program& program, checker::EmitResolver& resolver, ast::SourceFile* sourceFile);
+
+// program.go
+// Go HandleNoEmitOptions: a result when noEmit, or noEmitOnError with errors, stops emit; nullopt to proceed.
+std::optional<EmitResult> handleNoEmitOptions(Program& program, const std::vector<ast::SourceFile*>* files);
+// Go GetDiagnosticsOfAnyProgram with the program's own bind and semantic diagnostics.
+std::vector<ast::DiagnosticPtr> getDiagnosticsOfAnyProgram(Program& program, const std::vector<ast::SourceFile*>* files,
+                                                           bool skipNoEmitCheckForDtsDiagnostics);
 
 std::vector<ast::DiagnosticPtr> sortAndDeduplicateDiagnostics(std::vector<ast::DiagnosticPtr> diagnostics);
 

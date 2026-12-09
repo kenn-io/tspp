@@ -3,6 +3,7 @@
 
 #include <algorithm>
 
+#include "binder/binder.hpp"
 #include "compiler/loader.hpp"
 #include "core/assert.hpp"
 #include "core/compileroptions.hpp"
@@ -184,8 +185,10 @@ void FilesParser::start(FileLoader& loader, std::vector<std::unique_ptr<ParseTas
 
       for (auto& [fileName, taskByFileName] : data->tasks) {
         bool loadSubTasks = startSubtasks;
+        bool loadedHere = false;
         if (!taskByFileName->loaded) {
           taskByFileName->load(loader);
+          loadedHere = true;
           if (taskByFileName->redirectedParseTask != nullptr) {
             // Always load redirected task
             loadSubTasks = true;
@@ -195,6 +198,12 @@ void FilesParser::start(FileLoader& loader, std::vector<std::unique_ptr<ParseTas
         if (loadSubTasks && (lowered || !taskByFileName->startedSubTasks)) {
           taskByFileName->startedSubTasks = true;
           start(loader, taskByFileName->subTasks, data->lowestDepth);
+        }
+        // Not in tsgo, which binds every file in a later pass. Binding here, on the thread that just parsed the file
+        // and after its imports are queued, walks a tree that is still in cache without delaying the files it
+        // imports. The binder reads only the file, so the result is the same.
+        if (loadedHere && taskByFileName->file != nullptr) {
+          binder::bindSourceFile(taskByFileName->file);
         }
       }
     });

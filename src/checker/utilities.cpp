@@ -112,7 +112,7 @@ TypeMapperKind comparableMapperKind(TypeMapperKind kind) {
 ast::DiagnosticPtr newDiagnosticForNode(ast::Node* node, const diagnostics::Message& message,
                                         std::vector<std::string> args) {
   ast::SourceFile* file = nullptr;
-  core::TextRange loc = core::undefinedTextRange();
+  core::TextRange loc;
   if (node != nullptr) {
     file = ast::getSourceFileOfNode(node);
     loc = scanner::getErrorRangeForNode(file, node);
@@ -154,6 +154,13 @@ int Checker::compareSymbols(ast::Symbol* s1, ast::Symbol* s2) {
   }
   uint64_t id1 = ast::getSymbolId(s1);
   uint64_t id2 = ast::getSymbolId(s2);
+#ifdef TSPP_CENSUS
+  TSPP_CENSUS_RECORD(SymbolIdTieBreak);
+  if (census::idTieSeed() != 0) {
+    id1 = census::seededTieKey(id1);
+    id2 = census::seededTieKey(id2);
+  }
+#endif
   return id1 < id2 ? -1 : (id1 > id2 ? 1 : 0);
 }
 
@@ -375,6 +382,18 @@ int Checker::compareTypes(Type* t1, Type* t2) {
       return c;
     }
   }
+#ifdef TSPP_CENSUS
+  if (t1->id <= censusStartupTypeCount_ && t2->id <= censusStartupTypeCount_) {
+    TSPP_CENSUS_RECORD(StartupTypeIdTieBreak);
+  } else {
+    TSPP_CENSUS_RECORD(TypeIdTieBreak);
+  }
+  if (census::idTieSeed() != 0) {
+    uint64_t k1 = census::seededTieKey(t1->id);
+    uint64_t k2 = census::seededTieKey(t2->id);
+    return k1 < k2 ? -1 : (k1 > k2 ? 1 : 0);
+  }
+#endif
   return t1->id < t2->id ? -1 : (t1->id > t2->id ? 1 : 0);
 }
 
@@ -457,6 +476,25 @@ bool isReservedMemberName(std::string_view name) {
   return name.size() >= 2 && name[0] == '\xFE' && name[1] != '@' && name[1] != '#';
 }
 
+ast::Node* getContainingClassExcludingClassDecorators(ast::Node* node) {
+  ast::Node* decorator = ast::findAncestorOrQuit(node->parent, [](ast::Node* n) {
+    if (ast::isClassLike(n)) {
+      return ast::FindAncestorResult::Quit;
+    }
+    if (ast::isDecorator(n)) {
+      return ast::FindAncestorResult::True;
+    }
+    return ast::FindAncestorResult::False;
+  });
+  if (decorator != nullptr && ast::isClassLike(decorator->parent)) {
+    return ast::getContainingClass(decorator->parent);
+  }
+  if (decorator != nullptr) {
+    return ast::getContainingClass(decorator);
+  }
+  return ast::getContainingClass(node);
+}
+
 bool isThisTypeParameter(const Type* t) {
   return core::hasFlag(t->flags, TypeFlags::TypeParameter) && static_cast<const TypeParameter*>(t)->isThisType;
 }
@@ -464,8 +502,8 @@ bool isThisTypeParameter(const Type* t) {
 Type* getNonDistributedTypeParameter(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
     TypeParameter* tp = t->asTypeParameter();
-    if (tp->isDistributed && tp->target != nullptr) {
-      return tp->target;
+    if (tp->isDistributed) {
+      return tp->constraint;
     }
   }
   return t;
@@ -531,6 +569,14 @@ AssignmentKind getAssignmentTargetKind(ast::Node* node) {
   }
 }
 
+bool isDeleteTarget(ast::Node* node) {
+  if (!ast::isAccessExpression(node)) {
+    return false;
+  }
+  ast::Node* parent = ast::walkUpParenthesizedExpressions(node->parent);
+  return parent != nullptr && parent->kind == ast::Kind::DeleteExpression;
+}
+
 bool isInCompoundLikeAssignment(ast::Node* node) {
   ast::Node* target = ast::getAssignmentTarget(node);
   if (target == nullptr || !ast::isAssignmentExpression(target, true /*excludeCompoundAssignment*/)) {
@@ -593,6 +639,12 @@ bool isEmptyArrayLiteral(ast::Node* node) {
   return node != nullptr && ast::isArrayLiteralExpression(node) && node->elements().empty();
 }
 
+core::TextRange rangeOfTypeParameters(ast::SourceFile* sourceFile, ast::NodeList* typeParameters) {
+  return core::TextRange(typeParameters->pos() - 1,
+                         std::min(static_cast<int32_t>(sourceFile->text.size()),
+                                  scanner::skipTrivia(sourceFile->text, typeParameters->end()) + 1));
+}
+
 std::string tryGetPropertyAccessOrIdentifierToString(ast::Node* expr) {
   if (ast::isPropertyAccessExpression(expr)) {
     std::string baseStr = tryGetPropertyAccessOrIdentifierToString(expr->expression());
@@ -611,6 +663,21 @@ std::string tryGetPropertyAccessOrIdentifierToString(ast::Node* expr) {
     return entityNameToString(expr);
   }
   return "";
+}
+
+bool allDeclarationsInSameSourceFile(ast::Symbol* symbol) {
+  if (symbol->declarations().size() > 1) {
+    ast::SourceFile* sourceFile = nullptr;
+    for (size_t i = 0; i < symbol->declarations().size(); ++i) {
+      ast::Node* d = symbol->declarations()[i];
+      if (i == 0) {
+        sourceFile = ast::getSourceFileOfNode(d);
+      } else if (ast::getSourceFileOfNode(d) != sourceFile) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 std::string entityNameToString(ast::Node* node) {
@@ -745,39 +812,6 @@ ast::FlowNode* getFlowNodeOfNode(ast::Node* node) {
   return data != nullptr ? data->flowNode : nullptr;
 }
 
-bool nodeHasDecorators(ast::Node* node) {
-  if (node == nullptr) {
-    return false;
-  }
-  for (ast::Node* mod : node->modifierNodes()) {
-    if (mod->kind == ast::Kind::Decorator) {
-      return true;
-    }
-  }
-  return false;
-}
-
-namespace {
-
-bool classOrConstructorParameterIsDecorated(ast::Node* node) {
-  if (nodeHasDecorators(node)) {
-    return true;
-  }
-  for (ast::Node* member : node->members()) {
-    if (member->kind == ast::Kind::Constructor && member->body() != nullptr) {
-      for (ast::Node* param : member->parameters()) {
-        if (nodeHasDecorators(param)) {
-          return true;
-        }
-      }
-      break;
-    }
-  }
-  return false;
-}
-
-}  // namespace
-
 ast::ModifierFlags getDeclarationModifierFlagsFromSymbol(ast::Symbol* s) {
   return getDeclarationModifierFlagsFromSymbolEx(s, false /*isWrite*/);
 }
@@ -834,6 +868,20 @@ ast::ModifierFlags getDeclarationModifierFlagsFromSymbolEx(ast::Symbol* s, bool 
   return ast::ModifierFlags::None;
 }
 
+bool hasOnlyExpressionInitializer(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::VariableDeclaration:
+    case ast::Kind::Parameter:
+    case ast::Kind::BindingElement:
+    case ast::Kind::PropertyDeclaration:
+    case ast::Kind::PropertyAssignment:
+    case ast::Kind::EnumMember:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool hasDotDotDotToken(ast::Node* node) {
   switch (node->kind) {
     case ast::Kind::Parameter:
@@ -887,6 +935,12 @@ std::string getPropertyNameFromType(Type* t) {
 }
 
 bool isLateBoundName(std::string_view name) { return name.size() >= 2 && name[0] == '\xfe' && name[1] == '@'; }
+
+bool isNonNullAccess(ast::Node* node) {
+  return ast::isAccessExpression(node) && ast::isNonNullExpression(node->expression());
+}
+
+ast::Node* getBindingElementPropertyName(ast::Node* node) { return node->propertyNameOrName(); }
 
 bool isCallChain(const ast::Node* node) {
   return ast::isCallExpression(node) && core::hasFlag(node->flags, ast::NodeFlags::OptionalChain);
@@ -994,6 +1048,28 @@ IndexInfo* findIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType) 
   return nullptr;
 }
 
+bool Checker::isJSLiteralType(Type* t) {
+  if (noImplicitAny_) {
+    return false;
+    // Flag is meaningless under `noImplicitAny` mode
+  }
+  if (core::hasFlag(t->objectFlags, ObjectFlags::JSLiteral)) {
+    return true;
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    return std::ranges::all_of(t->types(), [this](Type* u) { return isJSLiteralType(u); });
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
+    return std::ranges::any_of(t->types(), [this](Type* u) { return isJSLiteralType(u); });
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
+    std::vector<BaseConstraintFrame> stack;
+    Type* constraint = getResolvedBaseConstraint(t, stack);
+    return constraint != t && isJSLiteralType(constraint);
+  }
+  return false;
+}
+
 bool Checker::isUncheckedJSSuggestion(ast::Node* node, ast::Symbol* suggestion, bool excludeClasses) {
   ast::SourceFile* file = node != nullptr ? ast::getSourceFileOfNode(node) : nullptr;
   if (file != nullptr) {
@@ -1007,7 +1083,7 @@ bool Checker::isUncheckedJSSuggestion(ast::Node* node, ast::Symbol* suggestion, 
           suggestion == nullptr || suggestion->valueDeclaration() == nullptr ||
           !ast::isClassLike(suggestion->valueDeclaration()) ||
           !ast::getExtendsHeritageClauseElements(suggestion->valueDeclaration()).empty() ||
-          classOrConstructorParameterIsDecorated(suggestion->valueDeclaration());
+          ast::classOrConstructorParameterIsDecorated(false, suggestion->valueDeclaration());
       return !(file != declarationFile && declarationFile != nullptr && ast::isGlobalSourceFile(declarationFile)) &&
              !(excludeClasses && suggestion != nullptr && core::hasFlag(suggestion->flags(), ast::SymbolFlags::Class) &&
                suggestionHasNoExtendsOrDecorators) &&
@@ -1058,6 +1134,28 @@ bool Checker::isConstantVariable(ast::Symbol* symbol) {
          core::hasFlag(declFlags, ast::NodeFlags::Constant);
 }
 
+// An Object.defineProperty declaration is readonly when its descriptor has a value and no `writable: true`, or
+// neither a value nor a setter.
+bool Checker::isReadonlyAssignmentDeclaration(ast::Node* node) {
+  if (!ast::isCallExpression(node)) {
+    return false;
+  }
+  Type* propertyDescriptorType = checkExpressionCached(node->arguments()[2]);
+  if (Type* valueType = getTypeOfPropertyOfType(propertyDescriptorType, "value"); valueType != nullptr) {
+    if (ast::Symbol* writableProp = getPropertyOfType(propertyDescriptorType, "writable"); writableProp != nullptr) {
+      Type* writableType = nullptr;
+      if (writableProp->valueDeclaration() != nullptr && ast::isPropertyAssignment(writableProp->valueDeclaration())) {
+        writableType = checkExpression(writableProp->valueDeclaration()->initializer());
+      } else {
+        writableType = getTypeOfSymbol(writableProp);
+      }
+      return core::hasFlag(writableType->flags, TypeFlags::BooleanLiteral) && !getBooleanLiteralValue(writableType);
+    }
+    return true;
+  }
+  return getTypeOfPropertyOfType(propertyDescriptorType, "set") == nullptr;
+}
+
 bool Checker::isReadonlySymbol(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Readonly)) {
     return true;
@@ -1081,13 +1179,8 @@ bool Checker::isReadonlySymbol(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::EnumMember)) {
     return true;
   }
-  for (ast::Node* decl : symbol->declarations()) {
-    if (ast::isCallExpression(decl)) {
-      recordNotPorted("isReadonlyAssignmentDeclaration");
-      return false;
-    }
-  }
-  return false;
+  return std::ranges::any_of(symbol->declarations(),
+                             [this](ast::Node* decl) { return isReadonlyAssignmentDeclaration(decl); });
 }
 
 bool Checker::isAssignmentToReadonlyEntity(ast::Node* expr, ast::Symbol* symbol, AssignmentKind assignmentKind) {
@@ -1270,6 +1363,87 @@ bool isInRightSideOfImportOrExportAssignment(ast::Node* node) {
          (node->parent->kind == ast::Kind::ExportAssignment && node->parent->expression() == node);
 }
 
+ast::Node* isImportTypeQualifierPart(ast::Node* node) {
+  ast::Node* parent = node->parent;
+  while (ast::isQualifiedName(parent)) {
+    node = parent;
+    parent = parent->parent;
+  }
+  if (parent != nullptr && parent->kind == ast::Kind::ImportType && parent->asImportTypeNode()->qualifier == node) {
+    return parent;
+  }
+  return nullptr;
+}
+
+bool isInNameOfExpressionWithTypeArgumentsOrHeritageTypeReference(ast::Node* node) {
+  while (node->parent->kind == ast::Kind::PropertyAccessExpression || node->parent->kind == ast::Kind::QualifiedName) {
+    node = node->parent;
+  }
+  return node->parent->kind == ast::Kind::ExpressionWithTypeArguments || ast::isNameOfHeritageClauseTypeReference(node);
+}
+
+bool isJsxIntrinsicTagName(ast::Node* tagName) {
+  return (ast::isIdentifier(tagName) && scanner::isIntrinsicJsxName(tagName->text())) ||
+         ast::isJsxNamespacedName(tagName);
+}
+
+bool containsNonMissingUndefinedType(Checker* c, Type* t) {
+  Type* candidate = core::hasFlag(t->flags, TypeFlags::Union) ? t->types()[0] : t;
+  return core::hasFlag(candidate->flags, TypeFlags::Undefined) && candidate != c->missingType_;
+}
+
+ast::Node* getAnyImportSyntax(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ImportEqualsDeclaration:
+      return node;
+    case ast::Kind::ImportClause:
+      return node->parent;
+    case ast::Kind::NamespaceImport:
+      return node->parent->parent;
+    case ast::Kind::ImportSpecifier:
+      return node->parent->parent->parent;
+    default:
+      return nullptr;
+  }
+}
+
+// Go ast.IsLateVisibilityPaintedStatement.
+bool isLateVisibilityPaintedStatement(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ImportDeclaration:
+    case ast::Kind::JSImportDeclaration:
+    case ast::Kind::ImportEqualsDeclaration:
+    case ast::Kind::VariableStatement:
+    case ast::Kind::ClassDeclaration:
+    case ast::Kind::FunctionDeclaration:
+    case ast::Kind::ModuleDeclaration:
+    case ast::Kind::TypeAliasDeclaration:
+    case ast::Kind::JSTypeAliasDeclaration:
+    case ast::Kind::InterfaceDeclaration:
+    case ast::Kind::EnumDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool nodeStartsNewLexicalEnvironment(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::Constructor:
+    case ast::Kind::FunctionExpression:
+    case ast::Kind::FunctionDeclaration:
+    case ast::Kind::ArrowFunction:
+    case ast::Kind::MethodDeclaration:
+    case ast::Kind::GetAccessor:
+    case ast::Kind::SetAccessor:
+    case ast::Kind::ModuleDeclaration:
+    case ast::Kind::SourceFile:
+      return true;
+    default:
+      return false;
+  }
+}
+
 ast::Node* getContainingObjectLiteral(ast::Node* f) {
   if ((f->kind == ast::Kind::MethodDeclaration || f->kind == ast::Kind::GetAccessor ||
        f->kind == ast::Kind::SetAccessor) &&
@@ -1382,6 +1556,12 @@ ast::Node* getExternalModuleRequireArgument(ast::Node* node) {
   return nullptr;
 }
 
+bool isRightSideOfAccessExpression(ast::Node* node) {
+  return node->parent != nullptr && ((ast::isPropertyAccessExpression(node->parent) && node->parent->name() == node) ||
+                                     (ast::isElementAccessExpression(node->parent) &&
+                                      node->parent->asElementAccessExpression()->argumentExpression == node));
+}
+
 bool isTopLevelInExternalModuleAugmentation(ast::Node* node) {
   return node != nullptr && node->parent != nullptr && ast::isModuleBlock(node->parent) &&
          ast::isExternalModuleAugmentation(node->parent->parent);
@@ -1433,6 +1613,43 @@ bool isThisProperty(ast::Node* node) {
          node->expression()->kind == ast::Kind::ThisKeyword;
 }
 
+bool isValidNumberString(std::string_view s, bool roundTripOnly) {
+  if (s.empty()) {
+    return false;
+  }
+  jsnum::Number n = jsnum::fromString(s);
+  return !n.isNaN() && !n.isInf() && (!roundTripOnly || n.toString() == s);
+}
+
+bool isValidBigIntString(std::string_view s, bool roundTripOnly) {
+  if (s.empty()) {
+    return false;
+  }
+  scanner::Scanner scan;
+  scan.setSkipTrivia(false);
+  bool success = true;
+  scan.setOnError(
+      [&](const diagnostics::Message&, int32_t, int32_t, std::span<const std::string>) { success = false; });
+  std::string text = std::string(s) + "n";
+  scan.setText(text);
+  ast::Kind result = scan.scan();
+  bool negative = result == ast::Kind::MinusToken;
+  if (negative) {
+    result = scan.scan();
+  }
+  ast::TokenFlags flags = scan.tokenFlags();
+  // validate that
+  // * scanning proceeded without error
+  // * a bigint can be scanned, and that when it is scanned, it is
+  // * the full length of the input string (so the scanner is one character beyond the augmented input length)
+  // * it does not contain a numeric separator (the `BigInt` constructor does not accept a numeric separator in its
+  //   input)
+  return success && result == ast::Kind::BigIntLiteral && scan.tokenEnd() == static_cast<int32_t>(s.size()) + 1 &&
+         !core::hasFlag(flags, ast::TokenFlags::ContainsSeparator) &&
+         (!roundTripOnly ||
+          s == jsnum::newPseudoBigInt(jsnum::parsePseudoBigInt(scan.tokenValue()), negative).toString());
+}
+
 bool isClassInstanceProperty(ast::Node* node) {
   if (ast::isInJSFile(node) && ast::isExpandoPropertyDeclaration(node)) {
     ast::Node* left = node->asBinaryExpression()->left;
@@ -1454,6 +1671,71 @@ bool isThisInitializedObjectBindingExpression(ast::Node* node) {
 bool isThisInitializedDeclaration(ast::Node* node) {
   return node != nullptr && ast::isVariableDeclaration(node) && node->initializer() != nullptr &&
          node->initializer()->kind == ast::Kind::ThisKeyword;
+}
+
+bool expressionResultIsUnused(ast::Node* node) {
+  while (true) {
+    ast::Node* parent = node->parent;
+    // walk up parenthesized expressions, but keep a pointer to the top-most parenthesized expression
+    if (ast::isParenthesizedExpression(parent)) {
+      node = parent;
+      continue;
+    }
+    // result is unused in an expression statement, `void` expression, or the initializer or incrementer of a `for`
+    // loop
+    if (ast::isExpressionStatement(parent) || ast::isVoidExpression(parent) ||
+        (ast::isForStatement(parent) &&
+         (parent->initializer() == node || parent->asForStatement()->incrementor == node))) {
+      return true;
+    }
+    if (ast::isBinaryExpression(parent) && parent->asBinaryExpression()->operatorToken->kind == ast::Kind::CommaToken) {
+      // left side of comma is always unused
+      if (node == parent->asBinaryExpression()->left) {
+        return true;
+      }
+      // right side of comma is unused if parent is unused
+      node = parent;
+      continue;
+    }
+    return false;
+  }
+}
+
+bool forEachYieldExpression(ast::Node* body, core::FunctionRef<bool(ast::Node*)> visitor) {
+  std::function<bool(ast::Node*)> traverse = [&](ast::Node* node) -> bool {
+    switch (node->kind) {
+      case ast::Kind::YieldExpression: {
+        if (visitor(node)) {
+          return true;
+        }
+        ast::Node* operand = node->expression();
+        if (operand == nullptr) {
+          return false;
+        }
+        return traverse(operand);
+      }
+      case ast::Kind::EnumDeclaration:
+      case ast::Kind::InterfaceDeclaration:
+      case ast::Kind::ModuleDeclaration:
+      case ast::Kind::TypeAliasDeclaration:
+        // These are not allowed inside a generator now, but eventually they may be allowed
+        // as local types. Regardless, skip them to avoid the work.
+        return false;
+      default:
+        if (ast::isFunctionLike(node)) {
+          if (node->name() != nullptr && ast::isComputedPropertyName(node->name())) {
+            // Note that we will not include methods/accessors of a class because they would require
+            // first descending into the class. This is by design.
+            return traverse(node->name()->expression());
+          }
+        } else if (!ast::isPartOfTypeNode(node)) {
+          // This is the general case, which should include mostly expressions and statements.
+          return node->forEachChild([&](ast::Node* child) { return traverse(child); });
+        }
+        return false;
+    }
+  };
+  return traverse(body);
 }
 
 }  // namespace tspp::checker

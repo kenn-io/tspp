@@ -335,6 +335,13 @@ std::vector<std::string> getNormalizedPathComponentsFromCombined(std::string_vie
 
 }  // namespace
 
+std::string resolvePathWithoutTrailingDirectorySeparator(std::string_view path,
+                                                         std::initializer_list<std::string_view> parts) {
+  auto resolved = resolvePath(path, parts);
+  if (resolved.size() > static_cast<size_t>(getRootLength(resolved)))
+    resolved.resize(removeTrailingDirectorySeparator(resolved).size());
+  return resolved;
+}
 std::vector<std::string> getNormalizedPathComponents(std::string_view path, std::string_view currentDirectory) {
   std::string combined = combinePaths(currentDirectory, path);
   return getNormalizedPathComponentsFromCombined(combined);

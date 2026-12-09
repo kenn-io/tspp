@@ -46,7 +46,7 @@ ast::ModifierList* Parser::parseModifiersEx(bool allowDecorators, bool permitCon
   // errors for any other leading modifiers in the checker. It is illegal to have both leadingDecorators and
   // trailingDecorators, but we will report that as a grammar check in the checker. parse leading decorators
   int32_t pos = nodePos();
-  std::vector<Node*> list;
+  NodeListBuilder list(listStack);
   for (;;) {
     if (allowDecorators && token == Kind::AtToken && !hasTrailingModifier) {
       Node* decorator = parseDecorator();
@@ -71,7 +71,7 @@ ast::ModifierList* Parser::parseModifiersEx(bool allowDecorators, bool permitCon
     }
   }
   if (!list.empty()) {
-    return newModifierList(core::newTextRange(pos, nodePos()), list);
+    return newModifierList(core::newTextRange(pos, nodePos()), list.nodes());
   }
   return nullptr;
 }

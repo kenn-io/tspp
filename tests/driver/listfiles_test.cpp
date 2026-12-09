@@ -36,7 +36,8 @@ class ListFilesTest : public ::testing::Test {
   }
 
   // Runs tsc with args from the project directory; returns the exit status and fills output and diagnostics.
-  ExitStatus run(std::vector<std::string> args, std::string& output, std::vector<std::string>& diagnostics) {
+  ExitStatus run(std::vector<std::string> args, std::string& output, std::vector<std::string>& diagnostics,
+                 bool disableFree = false) {
     std::unique_ptr<vfs::FS> fs = bundled::wrapFS(vfs::osvfs::fs());
     System sys{
         .fs = *fs,
@@ -47,6 +48,7 @@ class ListFilesTest : public ::testing::Test {
               diagnostics.push_back(std::to_string(d->code()) + " " + d->toString());
             },
         .write = [&](std::string_view text) { output += text; },
+        .disableFree = disableFree,
     };
     ExitStatus status = ExitStatus::Success;
     tbb::global_control stack(tbb::global_control::thread_stack_size, core::goMaxStackSize);
@@ -120,6 +122,42 @@ TEST_F(ListFilesTest, ReportsSyntaxErrors) {
             ExitStatus::DiagnosticsPresentOutputsSkipped);
   EXPECT_EQ(diagnostics, std::vector<std::string>{"1109 Expression expected."});
   EXPECT_EQ(output, (root_ / "proj/a.ts").string() + "\n");
+}
+
+// With disableFree the program outlives the compilation, as the command line runs it; the results are the same, and
+// in sanitizer builds the leak checker does not report the program at exit.
+TEST_F(ListFilesTest, DisableFreeKeepsResults) {
+  write("proj/tsconfig.json", R"({ "compilerOptions": { "lib": ["es2020"], "noEmit": true }, "files": ["a.ts"] })");
+  write("proj/a.ts", "const n: number = \"s\";\nexport {};\n");
+  std::string output;
+  std::vector<std::string> diagnostics;
+  EXPECT_EQ(run({"-p", "tsconfig.json"}, output, diagnostics, /*disableFree=*/true),
+            ExitStatus::DiagnosticsPresentOutputsGenerated);
+  EXPECT_EQ(diagnostics, std::vector<std::string>{"2322 Type 'string' is not assignable to type 'number'."});
+}
+
+// The symbol count --diagnostics reports, as tsgo reports it for the same project. With a syntax error the program
+// never binds, so tsgo counts only the checker's symbols; tspp binds files while loading them and must not count them.
+TEST_F(ListFilesTest, DiagnosticsCountsSymbolsOfBoundProgramsOnly) {
+  write("proj/tsconfig.json", R"({ "compilerOptions": { "noLib": true, "noEmit": true }, "files": ["a.ts", "b.ts"] })");
+  write("proj/b.ts", "export function f(a: number) { return a; }\nclass C { m() {} }\n");
+  // The count only: the table's padding depends on the widest value in other rows, such as memory used.
+  auto symbols = [&] {
+    std::string output;
+    std::vector<std::string> diagnostics;
+    run({"-p", "tsconfig.json", "--diagnostics"}, output, diagnostics);
+    std::istringstream lines(output);
+    for (std::string line; std::getline(lines, line);) {
+      if (line.starts_with("Symbols:")) {
+        return std::stoi(line.substr(line.find_first_not_of(' ', std::string_view("Symbols:").size())));
+      }
+    }
+    return -1;
+  };
+  write("proj/a.ts", "export const x = 1;\nlet y = ;\n");
+  EXPECT_EQ(symbols(), 12);
+  write("proj/a.ts", "let y = 2;\n");
+  EXPECT_EQ(symbols(), 20);
 }
 
 // --quiet reports no diagnostics, here a syntax error; the file list and exit status are as without it.

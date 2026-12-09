@@ -64,13 +64,23 @@ struct CompilationResult {
   std::unique_ptr<vfs::FS> testFS;
   std::unique_ptr<vfs::FS> fs;
   std::unique_ptr<compiler::CompilerHost> host;
+  // The program checked before it is emitted; its diagnostics are reported when they are the shorter list.
+  std::unique_ptr<compiler::Program> preProgram;
+  // The program emitted before it is checked, as Go's harness reports.
   std::unique_ptr<compiler::Program> program;
+  // Under checkOrder isolated, the program of each file checked or emitted on its own; it owns that file's
+  // diagnostics.
+  std::vector<std::unique_ptr<compiler::Program>> isolatedPrograms;
   std::vector<ast::DiagnosticPtr> diagnostics;
   // Unported checker functions reached during checking (D4: any non-empty entry fails the test).
   std::vector<std::string> unported;
   // Why the compilation could not run (Go's t.Fatalf), or empty.
   std::string error;
 };
+
+// Go testutil.TestProgramIsSingleThreaded: whether test programs check on one checker (TS_TEST_PROGRAM_SINGLE_THREADED,
+// true by default).
+bool testProgramIsSingleThreaded();
 
 std::unique_ptr<CompilationResult> compileFiles(const std::vector<TestFile>& inputFiles,
                                                 const std::vector<TestFile>& otherFiles,

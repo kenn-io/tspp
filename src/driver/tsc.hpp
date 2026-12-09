@@ -1,8 +1,9 @@
 #pragma once
 
 // Port of the parts of tsc/internal/execute/tsc.go that tspp runs so far: parsing the command line, finding and
-// parsing the config, --showConfig, and building the program for --listFilesOnly.
+// parsing the config, --showConfig, --listFilesOnly, and non-incremental --noEmit checking.
 
+#include <chrono>
 #include <functional>
 #include <span>
 #include <string>
@@ -32,10 +33,14 @@ struct System {
   std::string versionBanner;
   // Receives text tsc writes to its output.
   std::function<void(std::string_view)> write;
+  // When the process started, for the total time --diagnostics reports.
+  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+  // Leave the program allocated when the compilation returns, for a process that exits right after it, as tsgo's tsc
+  // does. Freeing a large program object by object takes a noticeable share of a parallel run.
+  bool disableFree = false;
 };
 
-// Go tscCompilation, for the command lines tspp handles: --showConfig and --listFilesOnly. Anything else reports that
-// it is not implemented. --listFilesOnly does not yet report the program's option and file-inclusion diagnostics.
+// Go tscCompilation for the command lines tspp handles.
 ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineArgs);
 
 }  // namespace tspp::driver

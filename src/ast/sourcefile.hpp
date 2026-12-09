@@ -93,6 +93,10 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
   // Go resolveJSDoc: the JSDoc of n, parsed on first use and cached.
   std::span<Node* const> resolveJSDoc(Node* n);
 
+  // Go GetOrCreateToken: the token of kind at [pos, end) under parent, which the parser keeps no node for. The
+  // language service makes these while it navigates tokens; the file caches them so that each is made once.
+  Node* getOrCreateToken(Kind tokenKind, int32_t pos, int32_t end, Node* tokenParent, TokenFlags tokenFlags);
+
   // Go BindOnce: runs bind the first time any thread asks, and makes later callers wait for it.
   template <class F>
   void bindOnce(F&& bind) {
@@ -108,6 +112,22 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
   std::atomic<bool> isBound_{false};
   core::ECMALineStarts ecmaLineMap_;
   std::once_flag ecmaLineMapOnce_;
+  struct TokenCacheKey {
+    Node* parent;
+    int32_t pos;
+    int32_t end;
+    bool operator==(const TokenCacheKey&) const = default;
+  };
+  struct TokenCacheKeyHash {
+    size_t operator()(const TokenCacheKey& k) const {
+      return std::hash<const void*>{}(k.parent) ^ (static_cast<size_t>(k.pos) * 0x9E3779B97F4A7C15ULL) ^
+             (static_cast<size_t>(static_cast<uint32_t>(k.end)) << 32);
+    }
+  };
+  std::mutex tokenCacheMu_;
+  std::unordered_map<TokenCacheKey, Node*, TokenCacheKeyHash> tokenCache_;
+  // Owns the tokens in tokenCache_.
+  std::unique_ptr<NodeFactory> tokenFactory_;
 };
 
 // Go SetParseJSDocForNode: the parser registers the function that parses a node's JSDoc lazily. It allocates the new

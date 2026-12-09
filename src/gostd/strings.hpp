@@ -42,4 +42,36 @@ std::string map(F&& mapping, std::string_view s) {
   return out;
 }
 
+// Go strings.TrimRightFunc: without the trailing runes for which f is true.
+template <class F>
+std::string_view trimRightFunc(std::string_view s, F&& f) {
+  while (!s.empty()) {
+    auto [r, size] = utf8::decodeLastRuneInString(s);
+    if (!f(r)) {
+      break;
+    }
+    s.remove_suffix(static_cast<size_t>(size));
+  }
+  return s;
+}
+
+// Go strings.TrimLeftFunc: without the leading runes for which f is true.
+template <class F>
+std::string_view trimLeftFunc(std::string_view s, F&& f) {
+  while (!s.empty()) {
+    auto [r, size] = utf8::decodeRuneInString(s);
+    if (!f(r)) {
+      break;
+    }
+    s.remove_prefix(static_cast<size_t>(size));
+  }
+  return s;
+}
+
+// Go strings.TrimFunc: without the leading and trailing runes for which f is true.
+template <class F>
+std::string_view trimFunc(std::string_view s, F&& f) {
+  return trimRightFunc(trimLeftFunc(s, f), f);
+}
+
 }  // namespace tspp::gostd::strings

@@ -77,6 +77,24 @@ bool Checker::grammarErrorOnNodeSkippedOnNoEmit(ast::Node* node, const diagnosti
   return false;
 }
 
+ast::Node* getLastIdentifierOfEntityName(ast::Node* name) {
+  if (ast::isQualifiedName(name)) {
+    return name->asQualifiedName()->right;
+  }
+  return name;
+}
+
+ast::Node* getIdentifierFromEntityNameExpression(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::Identifier:
+      return node;
+    case ast::Kind::PropertyAccessExpression:
+      return node->asPropertyAccessExpression()->name();
+    default:
+      return nullptr;
+  }
+}
+
 bool Checker::checkGrammarRegularExpressionLiteral(ast::RegularExpressionLiteral* node) {
   ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
   if (!hasParseDiagnostics(sourceFile)) {
@@ -112,6 +130,96 @@ bool Checker::checkGrammarRegularExpressionLiteral(ast::RegularExpressionLiteral
   return false;
 }
 
+bool Checker::checkGrammarPrivateIdentifierExpression(ast::Node* privId) {
+  if (ast::getContainingClass(privId) == nullptr) {
+    return grammarErrorOnNode(privId, diagnostics::Private_identifiers_are_not_allowed_outside_class_bodies);
+  }
+  if (!ast::isForInStatement(privId->parent)) {
+    if (!ast::isExpressionNode(privId)) {
+      return grammarErrorOnNode(
+          privId,
+          diagnostics::
+              Private_identifiers_are_only_allowed_in_class_bodies_and_may_only_be_used_as_part_of_a_class_member_declaration_property_access_or_on_the_left_hand_side_of_an_in_expression);
+    }
+    bool isInOperation = ast::isBinaryExpression(privId->parent) &&
+                         privId->parent->asBinaryExpression()->operatorToken->kind == ast::Kind::InKeyword;
+    if (getSymbolForPrivateIdentifierExpression(privId) == nullptr && !isInOperation) {
+      return grammarErrorOnNode(privId, diagnostics::Cannot_find_name_0, {std::string(privId->text())});
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarMappedType(ast::MappedTypeNode* node) {
+  if (node->members != nullptr && !node->members->nodes.empty()) {
+    return grammarErrorOnNode(node->members->nodes[0],
+                              diagnostics::A_mapped_type_may_not_declare_properties_or_methods);
+  }
+  return false;
+}
+
+bool Checker::checkGrammarDecorator(ast::Decorator* decorator) {
+  ast::SourceFile* sourceFile = ast::getSourceFileOfNode(decorator);
+  if (!hasParseDiagnostics(sourceFile)) {
+    ast::Node* node = decorator->expression;
+    // DecoratorParenthesizedExpression :
+    //   `(` Expression `)`
+    if (ast::isParenthesizedExpression(node)) {
+      return false;
+    }
+    bool canHaveCallExpression = true;
+    ast::Node* errorNode = nullptr;
+    while (true) {
+      // Allow TS syntax such as non-null assertions and instantiation expressions
+      if (ast::isExpressionWithTypeArguments(node) || ast::isNonNullExpression(node)) {
+        node = node->expression();
+        continue;
+      }
+      // DecoratorCallExpression :
+      //   DecoratorMemberExpression Arguments
+      if (ast::isCallExpression(node)) {
+        ast::CallExpression* callExpr = node->asCallExpression();
+        if (!canHaveCallExpression) {
+          errorNode = node;
+        }
+        if (callExpr->questionDotToken != nullptr) {
+          // Even if we already have an error node, error at the `?.` token since it appears earlier.
+          errorNode = callExpr->questionDotToken;
+        }
+        node = callExpr->expression;
+        canHaveCallExpression = false;
+        continue;
+      }
+      // DecoratorMemberExpression :
+      //   IdentifierReference
+      //   DecoratorMemberExpression `.` IdentifierName
+      //   DecoratorMemberExpression `.` PrivateIdentifier
+      if (ast::isPropertyAccessExpression(node)) {
+        ast::PropertyAccessExpression* propertyAccessExpr = node->asPropertyAccessExpression();
+        if (propertyAccessExpr->questionDotToken != nullptr) {
+          // Even if we already have an error node, error at the `?.` token since it appears earlier.
+          errorNode = propertyAccessExpr->questionDotToken;
+        }
+        node = propertyAccessExpr->expression;
+        canHaveCallExpression = false;
+        continue;
+      }
+      if (!ast::isIdentifier(node)) {
+        // Even if we already have an error node, error at this node since it appears earlier.
+        errorNode = node;
+      }
+      break;
+    }
+    if (errorNode != nullptr) {
+      ast::DiagnosticPtr err = error(decorator->expression,
+                                     diagnostics::Expression_must_be_enclosed_in_parentheses_to_be_used_as_a_decorator);
+      err->addRelatedInfo(newDiagnosticForNode(errorNode, diagnostics::Invalid_syntax_in_decorator));
+      return true;
+    }
+  }
+  return false;
+}
+
 bool Checker::checkGrammarModifiers(ast::Node* node) {
   if (node->modifiers() == nullptr) {
     return false;
@@ -138,15 +246,49 @@ bool Checker::checkGrammarModifiers(ast::Node* node) {
   bool hasLeadingDecorators = false;
   for (ast::Node* modifier : node->modifierNodes()) {
     if (ast::isDecorator(modifier)) {
-      recordNotPorted("checkGrammarModifiers:decorator");
-      if (firstDecorator == nullptr) {
-        firstDecorator = modifier;
+      if (!ast::nodeCanBeDecorated(legacyDecorators_, node, node->parent, node->parent->parent)) {
+        if (node->kind == ast::Kind::MethodDeclaration && !ast::nodeIsPresent(node->body())) {
+          return grammarErrorOnFirstToken(
+              node, diagnostics::A_decorator_can_only_decorate_a_method_implementation_not_an_overload);
+        }
+        return grammarErrorOnFirstToken(node, diagnostics::Decorators_are_not_valid_here);
+      }
+      if (legacyDecorators_ && (node->kind == ast::Kind::GetAccessor || node->kind == ast::Kind::SetAccessor)) {
+        ast::AllAccessorDeclarations accessors =
+            ast::getAllAccessorDeclarationsForDeclaration(node, getSymbolOfDeclaration(node)->declarations());
+        if (ast::hasDecorators(accessors.firstAccessor) && node == accessors.secondAccessor) {
+          return grammarErrorOnFirstToken(
+              node, diagnostics::Decorators_cannot_be_applied_to_multiple_get_Slashset_accessors_of_the_same_name);
+        }
+      }
+      // if we've seen any modifiers aside from `export`, `default`, or another decorator, then this is an invalid
+      // position
+      if (core::hasFlag(flags, ~(ast::ModifierFlags::ExportDefault | ast::ModifierFlags::Decorator))) {
+        return grammarErrorOnNode(modifier, diagnostics::Decorators_are_not_valid_here);
+      }
+      // if we've already seen leading decorators and leading modifiers, then trailing decorators are an invalid
+      // position
+      if (hasLeadingDecorators && core::hasFlag(flags, ast::ModifierFlags::Modifier)) {
+        TSPP_ASSERT(firstDecorator != nullptr, "Expected firstDecorator to be set");
+        ast::SourceFile* sourceFile = ast::getSourceFileOfNode(modifier);
+        if (!hasParseDiagnostics(sourceFile)) {
+          ast::DiagnosticPtr err = error(
+              modifier,
+              diagnostics::Decorators_may_not_appear_after_export_or_export_default_if_they_also_appear_before_export);
+          err->addRelatedInfo(newDiagnosticForNode(firstDecorator, diagnostics::Decorator_used_before_export_here));
+          return true;
+        }
+        return false;
       }
       flags |= ast::ModifierFlags::Decorator;
+      // if we have not yet seen a modifier, then these are leading decorators
       if (!core::hasFlag(flags, ast::ModifierFlags::Modifier)) {
         hasLeadingDecorators = true;
       } else if (core::hasFlag(flags, ast::ModifierFlags::Export)) {
         sawExportBeforeDecorators = true;
+      }
+      if (firstDecorator == nullptr) {
+        firstDecorator = modifier;
       }
       continue;
     }
@@ -487,7 +629,6 @@ bool Checker::checkGrammarModifiers(ast::Node* node) {
         break;
     }
   }
-  (void)hasLeadingDecorators;
 
   if (node->kind == ast::Kind::Constructor) {
     if (core::hasFlag(flags, ast::ModifierFlags::Static)) {
@@ -651,9 +792,31 @@ bool Checker::checkGrammarForAtLeastOneTypeArgument(ast::Node* node, ast::NodeLi
   return false;
 }
 
+bool Checker::checkGrammarTaggedTemplateChain(ast::Node* node) {
+  if (node->asTaggedTemplateExpression()->questionDotToken != nullptr ||
+      core::hasFlag(node->flags, ast::NodeFlags::OptionalChain)) {
+    return grammarErrorOnNode(node->asTaggedTemplateExpression()->template_,
+                              diagnostics::Tagged_template_expressions_are_not_permitted_in_an_optional_chain);
+  }
+  return false;
+}
+
 bool Checker::checkGrammarTypeArguments(ast::Node* node, ast::NodeList* typeArguments) {
   return checkGrammarForDisallowedTrailingComma(typeArguments, diagnostics::Trailing_comma_not_allowed) ||
          checkGrammarForAtLeastOneTypeArgument(node, typeArguments);
+}
+
+bool Checker::isInitializerSimpleLiteralEnumReference(ast::Node* expr) {
+  if (ast::isPropertyAccessExpression(expr)) {
+    return core::hasFlag(checkExpressionCached(expr)->flags, TypeFlags::EnumLike);
+  }
+  if (ast::isElementAccessExpression(expr)) {
+    auto* elementAccess = expr->asElementAccessExpression();
+    return isInitializerStringOrNumberLiteralExpression(elementAccess->argumentExpression) &&
+           ast::isEntityNameExpression(elementAccess->expression) &&
+           core::hasFlag(checkExpressionCached(expr)->flags, TypeFlags::EnumLike);
+  }
+  return false;
 }
 
 bool Checker::checkGrammarTopLevelElementForRequiredDeclareModifier(ast::Node* node) {
@@ -686,6 +849,27 @@ bool Checker::checkGrammarTopLevelElementsForRequiredDeclareModifier(ast::Source
 bool Checker::checkGrammarSourceFile(ast::SourceFile* node) {
   return core::hasFlag(node->flags, ast::NodeFlags::Ambient) &&
          checkGrammarTopLevelElementsForRequiredDeclareModifier(node);
+}
+
+bool Checker::checkGrammarBindingElement(ast::Node* node) {
+  ast::BindingElement* element = node->asBindingElement();
+  if (element->dotDotDotToken != nullptr) {
+    ast::NodeList* elements = node->parent->elementList();
+    if (node != elements->nodes.back()) {
+      return grammarErrorOnNode(node, diagnostics::A_rest_element_must_be_last_in_a_destructuring_pattern);
+    }
+    checkGrammarForDisallowedTrailingComma(
+        elements, diagnostics::A_rest_parameter_or_binding_pattern_may_not_have_a_trailing_comma);
+    if (element->propertyName != nullptr) {
+      return grammarErrorOnNode(node->name(), diagnostics::A_rest_element_cannot_have_a_property_name);
+    }
+  }
+  if (element->dotDotDotToken != nullptr && element->initializer != nullptr) {
+    // Error on equals token which immediately precedes the initializer
+    return grammarErrorAtPos(node, element->initializer->pos() - 1, 1,
+                             diagnostics::A_rest_element_cannot_have_an_initializer);
+  }
+  return false;
 }
 
 bool Checker::checkGrammarVariableDeclaration(ast::VariableDeclaration* node) {
@@ -816,10 +1000,143 @@ bool Checker::checkGrammarVariableDeclarationList(ast::VariableDeclarationList* 
   }
 
   if (blockScopeFlags == ast::NodeFlags::AwaitUsing) {
-    recordNotPorted("checkGrammarAwaitOrAwaitUsing");
+    return checkGrammarAwaitOrAwaitUsing(declarationList);
   }
 
   return false;
+}
+
+// The module/target part of Go checkGrammarAwaitOrAwaitUsing and checkGrammarForInOrForOfStatement: a top-level
+// await needs a module kind that supports it and ES2017 or later. CommonJS files under the node module kinds get
+// their own error.
+void Checker::reportTopLevelAwaitModuleOrTarget(ast::SourceFile* sourceFile,
+                                                core::FunctionRef<core::TextRange()> getSpan,
+                                                const diagnostics::Message& message, bool useNodeRange,
+                                                ast::Node* node) {
+  auto report = [&](const diagnostics::Message& m) {
+    if (useNodeRange) {
+      addDiagnostic(newDiagnosticForNode(node, m));
+    } else {
+      addDiagnostic(ast::newDiagnostic(sourceFile, getSpan(), m));
+    }
+  };
+  switch (moduleKind_) {
+    case core::ModuleKind::Node16:
+    case core::ModuleKind::Node18:
+    case core::ModuleKind::Node20:
+    case core::ModuleKind::NodeNext: {
+      const ast::SourceFileMetaData& meta = program_.getSourceFileMetaData(sourceFile->parseOptions.pathKey);
+      if (meta.impliedNodeFormat == core::ModuleKind::CommonJS) {
+        report(diagnostics::The_current_file_is_a_CommonJS_module_and_cannot_use_await_at_the_top_level);
+        return;
+      }
+      [[fallthrough]];
+    }
+    case core::ModuleKind::ES2022:
+    case core::ModuleKind::ESNext:
+    case core::ModuleKind::Preserve:
+    case core::ModuleKind::System:
+      if (languageVersion_ >= core::ScriptTarget::ES2017) {
+        return;
+      }
+      [[fallthrough]];
+    default:
+      report(message);
+  }
+}
+
+bool Checker::checkGrammarAwaitOrAwaitUsing(ast::Node* node) {
+  // Grammar checking
+  bool hasError = false;
+  ast::Node* container = getContainingFunctionOrClassStaticBlock(node);
+  if (container != nullptr && ast::isClassStaticBlockDeclaration(container)) {
+    // NOTE: We report this regardless as to whether there are parse diagnostics.
+    error(node, ast::isAwaitExpression(node)
+                    ? diagnostics::X_await_expression_cannot_be_used_inside_a_class_static_block
+                    : diagnostics::X_await_using_statements_cannot_be_used_inside_a_class_static_block);
+    hasError = true;
+  } else if (!core::hasFlag(node->flags, ast::NodeFlags::AwaitContext)) {
+    if (ast::isInTopLevelContext(node)) {
+      ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
+      if (!hasParseDiagnostics(sourceFile)) {
+        auto span = [&]() { return scanner::getRangeOfTokenAtPosition(sourceFile, node->pos()); };
+        if (!ast::isEffectiveExternalModule(sourceFile, compilerOptions_)) {
+          addDiagnostic(ast::newDiagnostic(
+              sourceFile, span(),
+              ast::isAwaitExpression(node)
+                  ? diagnostics::
+                        X_await_expressions_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module
+                  : diagnostics::
+                        X_await_using_statements_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module));
+          hasError = true;
+        }
+        const ast::SourceFileMetaData& meta = program_.getSourceFileMetaData(sourceFile->parseOptions.pathKey);
+        bool commonJS = (moduleKind_ == core::ModuleKind::Node16 || moduleKind_ == core::ModuleKind::Node18 ||
+                         moduleKind_ == core::ModuleKind::Node20 || moduleKind_ == core::ModuleKind::NodeNext) &&
+                        meta.impliedNodeFormat == core::ModuleKind::CommonJS;
+        bool supported = !commonJS &&
+                         (moduleKind_ == core::ModuleKind::Node16 || moduleKind_ == core::ModuleKind::Node18 ||
+                          moduleKind_ == core::ModuleKind::Node20 || moduleKind_ == core::ModuleKind::NodeNext ||
+                          moduleKind_ == core::ModuleKind::ES2022 || moduleKind_ == core::ModuleKind::ESNext ||
+                          moduleKind_ == core::ModuleKind::Preserve || moduleKind_ == core::ModuleKind::System) &&
+                         languageVersion_ >= core::ScriptTarget::ES2017;
+        if (commonJS) {
+          addDiagnostic(ast::newDiagnostic(
+              sourceFile, span(),
+              diagnostics::The_current_file_is_a_CommonJS_module_and_cannot_use_await_at_the_top_level));
+          hasError = true;
+        } else if (!supported) {
+          addDiagnostic(ast::newDiagnostic(
+              sourceFile, span(),
+              ast::isAwaitExpression(node)
+                  ? diagnostics::
+                        Top_level_await_expressions_are_only_allowed_when_the_module_option_is_set_to_es2022_esnext_system_node16_node18_node20_nodenext_or_preserve_and_the_target_option_is_set_to_es2017_or_higher
+                  : diagnostics::
+                        Top_level_await_using_statements_are_only_allowed_when_the_module_option_is_set_to_es2022_esnext_system_node16_node18_node20_nodenext_or_preserve_and_the_target_option_is_set_to_es2017_or_higher));
+          hasError = true;
+        }
+      }
+    } else {
+      // use of 'await' in non-async function
+      ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
+      if (!hasParseDiagnostics(sourceFile)) {
+        core::TextRange span = scanner::getRangeOfTokenAtPosition(sourceFile, node->pos());
+        ast::DiagnosticPtr diagnostic = ast::newDiagnostic(
+            sourceFile, span,
+            ast::isAwaitExpression(node)
+                ? diagnostics::
+                      X_await_expressions_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules
+                : diagnostics::
+                      X_await_using_statements_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules);
+        if (container != nullptr && container->kind != ast::Kind::Constructor &&
+            !ast::hasSyntacticModifier(container, ast::ModifierFlags::Async)) {
+          diagnostic->addRelatedInfo(
+              newDiagnosticForNode(container, diagnostics::Did_you_mean_to_mark_this_function_as_async));
+        }
+        addDiagnostic(std::move(diagnostic));
+        hasError = true;
+      }
+    }
+  }
+  if (ast::isAwaitExpression(node) && isInParameterInitializerBeforeContainingFunction(node)) {
+    // NOTE: We report this regardless as to whether there are parse diagnostics.
+    error(node, diagnostics::X_await_expressions_cannot_be_used_in_a_parameter_initializer);
+    hasError = true;
+  }
+  return hasError;
+}
+
+bool Checker::checkGrammarYieldExpression(ast::Node* node) {
+  bool hasError = false;
+  if (!core::hasFlag(node->flags, ast::NodeFlags::YieldContext)) {
+    grammarErrorOnFirstToken(node, diagnostics::A_yield_expression_is_only_allowed_in_a_generator_body);
+    hasError = true;
+  }
+  if (isInParameterInitializerBeforeContainingFunction(node)) {
+    error(node, diagnostics::X_yield_expressions_cannot_be_used_in_a_parameter_initializer);
+    hasError = true;
+  }
+  return hasError;
 }
 
 bool Checker::checkGrammarForDisallowedBlockScopedVariableStatement(ast::VariableStatement* node) {
@@ -888,10 +1205,7 @@ bool Checker::checkAmbientInitializer(ast::Node* node) {
   }
 
   if (initializer != nullptr) {
-    bool isEnumRef = false;
-    if (ast::isPropertyAccessExpression(initializer) || ast::isElementAccessExpression(initializer)) {
-      recordNotPorted("isInitializerSimpleLiteralEnumReference");
-    }
+    bool isEnumRef = isInitializerSimpleLiteralEnumReference(initializer);
     bool isInvalidInitializer =
         !(isInitializerStringOrNumberLiteralExpression(initializer) || isEnumRef ||
           initializer->kind == ast::Kind::TrueKeyword || initializer->kind == ast::Kind::FalseKeyword ||
@@ -1431,6 +1745,48 @@ bool Checker::checkGrammarObjectLiteralExpression(ast::ObjectLiteralExpression* 
   return false;
 }
 
+bool Checker::checkGrammarJsxElement(ast::Node* node) {
+  checkGrammarJsxName(node->tagName());
+  checkGrammarTypeArguments(node, node->typeArgumentList());
+  ankerl::unordered_dense::set<std::string> seen;
+  for (ast::Node* attrNode : node->attributes()->properties()) {
+    if (attrNode->kind == ast::Kind::JsxSpreadAttribute) {
+      continue;
+    }
+    ast::Node* name = attrNode->name();
+    ast::Node* initializer = attrNode->asJsxAttribute()->initializer;
+    if (!seen.insert(name->textString()).second) {
+      return grammarErrorOnNode(name, diagnostics::JSX_elements_cannot_have_multiple_attributes_with_the_same_name);
+    }
+    if (initializer != nullptr && initializer->kind == ast::Kind::JsxExpression &&
+        initializer->expression() == nullptr) {
+      return grammarErrorOnNode(initializer, diagnostics::JSX_attributes_must_only_be_assigned_a_non_empty_expression);
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarJsxName(ast::Node* node) {
+  if (ast::isPropertyAccessExpression(node) && ast::isJsxNamespacedName(node->expression())) {
+    return grammarErrorOnNode(node->expression(),
+                              diagnostics::JSX_property_access_expressions_cannot_include_JSX_namespace_names);
+  }
+  if (ast::isJsxNamespacedName(node) && core::getJSXTransformEnabled(compilerOptions_) &&
+      !scanner::isIntrinsicJsxName(node->asJsxNamespacedName()->namespace_->text())) {
+    return grammarErrorOnNode(node, diagnostics::React_components_cannot_include_JSX_namespace_names);
+  }
+  return false;
+}
+
+bool Checker::checkGrammarJsxExpression(ast::Node* node) {
+  ast::Node* expression = node->asJsxExpression()->expression;
+  if (expression != nullptr && ast::isCommaSequence(expression)) {
+    return grammarErrorOnNode(
+        expression, diagnostics::JSX_expressions_may_not_use_the_comma_operator_Did_you_mean_to_write_an_array);
+  }
+  return false;
+}
+
 bool Checker::checkGrammarForInOrForOfStatement(ast::ForInOrOfStatement* forInOrOfStatement) {
   ast::Node* asNode = forInOrOfStatement;
   if (checkGrammarStatementInAmbientContext(asNode)) {
@@ -1438,7 +1794,39 @@ bool Checker::checkGrammarForInOrForOfStatement(ast::ForInOrOfStatement* forInOr
   }
   if (asNode->kind == ast::Kind::ForOfStatement && forInOrOfStatement->awaitModifier != nullptr) {
     if (!core::hasFlag(asNode->flags, ast::NodeFlags::AwaitContext)) {
-      recordNotPorted("checkGrammarForInOrForOfStatement:await");
+      ast::SourceFile* sourceFile = ast::getSourceFileOfNode(asNode);
+      ast::Node* awaitModifier = forInOrOfStatement->awaitModifier;
+      if (ast::isInTopLevelContext(asNode)) {
+        if (!hasParseDiagnostics(sourceFile)) {
+          if (!ast::isEffectiveExternalModule(sourceFile, compilerOptions_)) {
+            addDiagnostic(newDiagnosticForNode(
+                awaitModifier,
+                diagnostics::
+                    X_for_await_loops_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module));
+          }
+          reportTopLevelAwaitModuleOrTarget(
+              sourceFile, [&]() { return awaitModifier->loc; },
+              diagnostics::
+                  Top_level_for_await_loops_are_only_allowed_when_the_module_option_is_set_to_es2022_esnext_system_node16_node18_node20_nodenext_or_preserve_and_the_target_option_is_set_to_es2017_or_higher,
+              true /*useNodeRange*/, awaitModifier);
+        }
+      } else {
+        // use of 'for-await-of' in non-async function
+        if (!hasParseDiagnostics(sourceFile)) {
+          ast::DiagnosticPtr diagnostic = newDiagnosticForNode(
+              awaitModifier,
+              diagnostics::X_for_await_loops_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules);
+          ast::Node* containingFunc = ast::getContainingFunction(asNode);
+          if (containingFunc != nullptr && containingFunc->kind != ast::Kind::Constructor) {
+            TSPP_ASSERT(!core::hasFlag(ast::getFunctionFlags(containingFunc), ast::FunctionFlags::Async),
+                        "Enclosing function should never be an async function.");
+            diagnostic->addRelatedInfo(
+                newDiagnosticForNode(containingFunc, diagnostics::Did_you_mean_to_mark_this_function_as_async));
+          }
+          addDiagnostic(std::move(diagnostic));
+          return true;
+        }
+      }
     }
   }
   if (ast::isForOfStatement(asNode) && !core::hasFlag(asNode->flags, ast::NodeFlags::AwaitContext) &&
@@ -1949,6 +2337,100 @@ bool Checker::checkGrammarImportAttributesType(ast::TypeLiteralNode* attributes)
     if (!ast::isLiteralTypeNode(typeNode) || !ast::isStringLiteral(typeNode->asLiteralTypeNode()->literal)) {
       return grammarErrorOnNode(typeNode,
                                 diagnostics::An_import_attributes_property_must_have_a_string_literal_type_annotation);
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarMetaProperty(ast::Node* node) {
+  ast::Node* nodeName = node->name();
+  std::string nameText(nodeName->text());
+  ast::Kind keywordToken = node->asMetaProperty()->keywordToken;
+  if (keywordToken == ast::Kind::NewKeyword) {
+    if (nameText != "target") {
+      return grammarErrorOnNode(nodeName, diagnostics::X_0_is_not_a_valid_meta_property_for_keyword_1_Did_you_mean_2,
+                                {nameText, std::string(scanner::tokenToString(keywordToken)), "target"});
+    }
+  } else if (keywordToken == ast::Kind::ImportKeyword) {
+    if (nameText != "meta") {
+      bool isCallee = ast::isCallExpression(node->parent) && node->parent->expression() == node;
+      if (ast::isImportPhaseMetaProperty(node)) {
+        if (!isCallee) {
+          return grammarErrorAtPos(node, node->end(), 0, diagnostics::X_0_expected, {"("});
+        }
+      } else {
+        if (isCallee) {
+          return grammarErrorOnNode(
+              nodeName,
+              diagnostics::X_0_is_not_a_valid_meta_property_for_keyword_import_Did_you_mean_meta_defer_or_source,
+              {nameText});
+        }
+        return grammarErrorOnNode(nodeName, diagnostics::X_0_is_not_a_valid_meta_property_for_keyword_1_Did_you_mean_2,
+                                  {nameText, std::string(scanner::tokenToString(keywordToken)), "meta"});
+      }
+    }
+  }
+  return false;
+}
+
+bool Checker::checkGrammarImportCallExpression(ast::Node* node) {
+  if (compilerOptions_.verbatimModuleSyntax == core::Tristate::True && moduleKind_ == core::ModuleKind::CommonJS) {
+    return grammarErrorOnNode(node, getVerbatimModuleSyntaxErrorMessage(node));
+  }
+  if (ast::isImportSourceMetaProperty(node->expression())) {
+    if (!core::supportsSourcePhaseImports(moduleKind_)) {
+      return grammarErrorOnNode(
+          node,
+          diagnostics::
+              Source_phase_imports_are_only_supported_when_the_module_option_is_set_to_esnext_nodenext_or_preserve);
+    }
+  } else if (ast::isImportDeferMetaProperty(node->expression())) {
+    if (!core::supportsDeferredImports(moduleKind_)) {
+      return grammarErrorOnNode(
+          node, diagnostics::Deferred_imports_are_only_supported_when_the_module_flag_is_set_to_esnext_or_preserve);
+    }
+  } else if (moduleKind_ == core::ModuleKind::ES2015) {
+    return grammarErrorOnNode(
+        node,
+        diagnostics::
+            Dynamic_imports_are_only_supported_when_the_module_flag_is_set_to_es2020_es2022_esnext_commonjs_amd_system_umd_node16_node18_node20_or_nodenext);
+  }
+  ast::CallExpression* nodeAsCall = node->asCallExpression();
+  if (ast::isSourcePhaseImportCall(node) && nodeAsCall->questionDotToken != nullptr) {
+    return grammarErrorOnNode(nodeAsCall->questionDotToken,
+                              diagnostics::Optional_chaining_cannot_be_used_with_import_source);
+  }
+  if (nodeAsCall->typeArguments != nullptr) {
+    return grammarErrorOnNode(
+        node,
+        diagnostics::
+            This_use_of_import_is_invalid_import_calls_can_be_written_but_they_must_have_parentheses_and_cannot_have_type_arguments);
+  }
+  ast::NodeList* nodeArguments = nodeAsCall->arguments;
+  std::span<ast::Node* const> argumentNodes = nodeArguments->nodes;
+  if (!(core::ModuleKind::Node16 <= moduleKind_ && moduleKind_ <= core::ModuleKind::NodeNext) &&
+      moduleKind_ != core::ModuleKind::ESNext && moduleKind_ != core::ModuleKind::Preserve) {
+    // We are allowed trailing comma after proposal-import-assertions.
+    checkGrammarForDisallowedTrailingComma(nodeArguments, diagnostics::Trailing_comma_not_allowed);
+    if (argumentNodes.size() > 1) {
+      ast::Node* importAttributesArgument = argumentNodes[1];
+      return grammarErrorOnNode(
+          importAttributesArgument,
+          diagnostics::
+              Dynamic_imports_only_support_a_second_argument_when_the_module_option_is_set_to_esnext_node16_node18_node20_nodenext_or_preserve);
+    }
+  }
+  if (argumentNodes.empty() || argumentNodes.size() > 2) {
+    return grammarErrorOnNode(
+        node,
+        diagnostics::Dynamic_imports_can_only_accept_a_module_specifier_and_an_optional_set_of_attributes_as_arguments);
+  }
+  // see: parseArgumentOrArrayLiteralElement...we use this function which parse arguments of callExpression to parse
+  // specifier for dynamic import. parseArgumentOrArrayLiteralElement allows spread element to be in an argument list
+  // which is not allowed as specifier in dynamic import.
+  for (ast::Node* arg : argumentNodes) {
+    if (ast::isSpreadElement(arg)) {
+      return grammarErrorOnNode(arg, diagnostics::Argument_of_dynamic_import_cannot_be_spread_element);
     }
   }
   return false;

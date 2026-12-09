@@ -6,10 +6,13 @@
 
 #include "ast/casts.gen.hpp"
 #include "ast/utilities.hpp"
+#include "binder/binder.hpp"
 #include "checker/checker.hpp"
+#include "checker/nodebuilder.hpp"
 #include "core/core.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "jsnum/string.hpp"
+#include "stringutil/util.hpp"
 
 namespace tspp::checker {
 
@@ -18,6 +21,15 @@ struct ErrorChain {
   const diagnostics::Message* message = nullptr;
   std::vector<std::string> args;
 };
+
+int32_t chainDepth(const ErrorChain* chain) {
+  int32_t depth = 0;
+  while (chain != nullptr) {
+    depth++;
+    chain = chain->next;
+  }
+  return depth;
+}
 
 struct RelaterErrorState {
   ErrorChain* errorChain = nullptr;
@@ -82,6 +94,7 @@ class Relater {
   Ternary structuredTypeRelatedTo(Type* source, Type* target, bool reportErrors, IntersectionState intersectionState);
   Ternary structuredTypeRelatedToWorker(Type* source, Type* target, bool reportErrors,
                                         IntersectionState intersectionState);
+  bool isSourceIntersectionNeedingExtraCheck(Type* source, Type* target);
   std::pair<Ternary, bool> relateVariances(std::span<Type* const> sourceTypeArguments,
                                            std::span<Type* const> targetTypeArguments,
                                            std::span<VarianceFlags const> variances, bool reportErrors,
@@ -90,20 +103,24 @@ class Relater {
   Ternary typeArgumentsRelatedTo(std::span<Type* const> sources, std::span<Type* const> targets,
                                  std::span<VarianceFlags const> variances, bool reportErrors,
                                  IntersectionState intersectionState);
-  Ternary propertiesRelatedTo(Type* source, Type* target, bool reportErrors, bool optionalsOnly,
+  Ternary mappedTypeRelatedTo(Type* source, Type* target, bool reportErrors);
+  Ternary propertiesRelatedTo(Type* source, Type* target, bool reportErrors,
+                              std::span<const std::string_view> excludedProperties, bool optionalsOnly,
                               IntersectionState intersectionState);
   Ternary propertyRelatedTo(Type* source, Type* target, ast::Symbol* sourceProp, ast::Symbol* targetProp,
-                            const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty, bool reportErrors,
+                            core::FunctionRef<Type*(ast::Symbol*)> getTypeOfSourceProperty, bool reportErrors,
                             IntersectionState intersectionState, bool skipOptional);
   Ternary isPropertySymbolTypeRelated(ast::Symbol* sourceProp, ast::Symbol* targetProp,
-                                      const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty,
-                                      bool reportErrors, IntersectionState intersectionState);
+                                      core::FunctionRef<Type*(ast::Symbol*)> getTypeOfSourceProperty, bool reportErrors,
+                                      IntersectionState intersectionState);
   bool tryElaborateArrayLikeErrors(Type* source, Type* target, bool reportErrors);
   void reportUnmatchedProperty(Type* source, Type* target, ast::Symbol* unmatchedProperty,
                                bool requireOptionalProperties);
-  Ternary propertiesIdenticalTo(Type* source, Type* target);
+  Ternary propertiesIdenticalTo(Type* source, Type* target, std::span<const std::string_view> excludedProperties);
+  Ternary typeRelatedToDiscriminatedType(Type* source, Type* target);
   Ternary signaturesRelatedTo(Type* source, Type* target, SignatureKind kind, bool reportErrors,
                               IntersectionState intersectionState);
+  bool constructorVisibilitiesAreCompatible(Signature* sourceSignature, Signature* targetSignature, bool reportErrors);
   Ternary signatureRelatedTo(Signature* source, Signature* target, bool erase, bool reportErrors,
                              IntersectionState intersectionState);
   Ternary signaturesIdenticalTo(Type* source, Type* target, SignatureKind kind);
@@ -343,13 +360,266 @@ Type* Checker::getEffectiveConstraintOfIntersection(std::span<Type* const> types
   // If the target is a union type or if we are intersecting with types belonging to one of the
   // disjoint domains, we may end up producing a constraint that hasn't been examined before.
   if (!constraints.empty() && (targetIsUnion || hasDisjointDomainType)) {
-    recordNotPorted("getEffectiveConstraintOfIntersection:getIntersectionType");
+    if (hasDisjointDomainType) {
+      // We add any types belong to one of the disjoint domains because they might cause the final
+      // intersection operation to reduce the union constraints.
+      for (Type* t : types) {
+        if (core::hasFlag(t->flags, TypeFlags::DisjointDomains) || isEmptyAnonymousObjectType(t)) {
+          constraints.push_back(t);
+        }
+      }
+    }
+    // The source types were normalized; ensure the result is normalized too.
+    return getNormalizedType(getIntersectionTypeEx(constraints, IntersectionFlags::NoConstraintReduction, nullptr),
+                             false /*writing*/);
   }
   return nullptr;
 }
 
+bool Checker::templateLiteralTypesDefinitelyUnrelated(TemplateLiteralType* source, TemplateLiteralType* target) {
+  // Two template literal types with differences in their starting or ending text spans are definitely unrelated.
+  std::string_view sourceStart = source->texts.front();
+  std::string_view targetStart = target->texts.front();
+  std::string_view sourceEnd = source->texts.back();
+  std::string_view targetEnd = target->texts.back();
+  size_t startLen = std::min(sourceStart.size(), targetStart.size());
+  size_t endLen = std::min(sourceEnd.size(), targetEnd.size());
+  return sourceStart.substr(0, startLen) != targetStart.substr(0, startLen) ||
+         sourceEnd.substr(sourceEnd.size() - endLen) != targetEnd.substr(targetEnd.size() - endLen);
+}
+
+// isDefinitelyNotRelatedToTemplateLiteral reports whether source cannot be related to the
+// template literal type target, using only the literal text spans of both types. It must
+// return true only when isTypeMatchedByTemplateLiteralType(source, target) would return false
+// and no other branch of the relation could succeed.
+bool Checker::isDefinitelyNotRelatedToTemplateLiteral(Type* source, TemplateLiteralType* target, Relation* relation) {
+  std::span<std::string_view const> targetTexts = target->texts;
+  size_t last = targetTexts.size() - 1;
+  std::string_view targetStart = targetTexts[0];
+  std::string_view targetEnd = targetTexts[last];
+  if (core::hasFlag(source->flags, TypeFlags::StringLiteral)) {
+    std::string_view value = getStringLiteralValue(source);
+    if (value.size() < targetStart.size() + targetEnd.size() || !value.starts_with(targetStart) ||
+        !value.ends_with(targetEnd)) {
+      return true;
+    }
+    // Each non-empty middle text span of the target must occur, in order, in the
+    // remaining source text.
+    std::string_view middle = value.substr(targetStart.size(), value.size() - targetStart.size() - targetEnd.size());
+    size_t pos = 0;
+    for (size_t k = 1; k < last; ++k) {
+      std::string_view delim = targetTexts[k];
+      if (!delim.empty()) {
+        size_t d = middle.substr(pos).find(delim);
+        if (d == std::string_view::npos) {
+          return true;
+        }
+        pos += d + delim.size();
+      }
+    }
+    return false;
+  }
+  if (core::hasFlag(source->flags, TypeFlags::TemplateLiteral)) {
+    TemplateLiteralType* s = source->asTemplateLiteralType();
+    if (relation == &comparableRelation_) {
+      return templateLiteralTypesDefinitelyUnrelated(s, target);
+    }
+    std::string_view sourceStart = s->texts.front();
+    std::string_view sourceEnd = s->texts.back();
+    if (sourceStart.starts_with(targetStart) && sourceEnd.ends_with(targetEnd)) {
+      return false;
+    }
+    // Only reject concrete sources; placeholders that are type variables or other
+    // instantiable types can relate through other paths.
+    return std::ranges::all_of(s->types, [](Type* t) {
+      return core::hasFlag(t->flags, TypeFlags::Primitive) && !core::hasFlag(t->flags, TypeFlags::Instantiable);
+    });
+  }
+  return false;
+}
+
+bool Checker::isTypeMatchedByTemplateLiteralType(Type* source, TemplateLiteralType* target,
+                                                 const TypeComparer& compareTypes) {
+  std::optional<std::vector<Type*>> inferences = inferTypesFromTemplateLiteralType(source, target, compareTypes);
+  if (inferences.has_value()) {
+    for (size_t i = 0; i < inferences->size(); ++i) {
+      if (!isValidTypeForTemplateLiteralPlaceholder((*inferences)[i], target->types[i], compareTypes)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+std::optional<std::vector<Type*>> Checker::inferTypesFromTemplateLiteralType(Type* source, TemplateLiteralType* target,
+                                                                             const TypeComparer& compareTypes) {
+  if (core::hasFlag(source->flags, TypeFlags::StringLiteral)) {
+    std::array<std::string_view, 1> texts{getStringLiteralValue(source)};
+    return inferFromLiteralPartsToTemplateLiteral(texts, {}, target);
+  }
+  if (core::hasFlag(source->flags, TypeFlags::TemplateLiteral)) {
+    TemplateLiteralType* s = source->asTemplateLiteralType();
+    if (std::ranges::equal(s->texts, target->texts)) {
+      std::vector<Type*> result;
+      for (size_t i = 0; i < s->types.size(); ++i) {
+        Type* st = s->types[i];
+        if (compareTypes(getBaseConstraintOrType(st), getBaseConstraintOrType(target->types[i]), false) !=
+            Ternary::False) {
+          result.push_back(st);
+        } else {
+          result.push_back(getStringLikeTypeForType(st));
+        }
+      }
+      return result;
+    }
+    return inferFromLiteralPartsToTemplateLiteral(s->texts, s->types, target);
+  }
+  return std::nullopt;
+}
+
+// This function infers from the text parts and type parts of a source literal to a target template literal. The
+// number of text parts is always one more than the number of type parts, and a source string literal is treated as a
+// source with one text part and zero type parts. The function returns an array of inferred string or template
+// literal types corresponding to the placeholders in the target template literal, or nothing if the source doesn't
+// match the target.
+std::optional<std::vector<Type*>> Checker::inferFromLiteralPartsToTemplateLiteral(
+    std::span<std::string_view const> sourceTexts, std::span<Type* const> sourceTypes, TemplateLiteralType* target) {
+  size_t lastSourceIndex = sourceTexts.size() - 1;
+  std::string_view sourceStartText = sourceTexts[0];
+  std::string_view sourceEndText = sourceTexts[lastSourceIndex];
+  std::span<std::string_view const> targetTexts = target->texts;
+  size_t lastTargetIndex = targetTexts.size() - 1;
+  std::string_view targetStartText = targetTexts[0];
+  std::string_view targetEndText = targetTexts[lastTargetIndex];
+  if ((lastSourceIndex == 0 && sourceStartText.size() < targetStartText.size() + targetEndText.size()) ||
+      !sourceStartText.starts_with(targetStartText) || !sourceEndText.ends_with(targetEndText)) {
+    return std::nullopt;
+  }
+  std::string_view remainingEndText = sourceEndText.substr(0, sourceEndText.size() - targetEndText.size());
+  size_t seg = 0;
+  size_t pos = targetStartText.size();
+  std::vector<Type*> matches;
+  auto getSourceText = [&](size_t index) -> std::string_view {
+    return index < lastSourceIndex ? sourceTexts[index] : remainingEndText;
+  };
+  auto addMatch = [&](size_t s, size_t p) {
+    Type* matchType = nullptr;
+    if (s == seg) {
+      matchType = getStringLiteralType(stringutil::combineSurrogatePairs(getSourceText(s).substr(pos, p - pos)));
+    } else {
+      std::vector<std::string_view> matchTexts(s - seg + 1);
+      matchTexts[0] = sourceTexts[seg].substr(pos);
+      for (size_t k = seg + 1; k < s; ++k) {
+        matchTexts[k - seg] = sourceTexts[k];
+      }
+      matchTexts[s - seg] = getSourceText(s).substr(0, p);
+      matchType = getTemplateLiteralType(matchTexts, sourceTypes.subspan(seg, s - seg));
+    }
+    matches.push_back(matchType);
+    seg = s;
+    pos = p;
+  };
+  for (size_t i = 1; i < lastTargetIndex; ++i) {
+    std::string_view delim = targetTexts[i];
+    if (!delim.empty()) {
+      size_t s = seg;
+      size_t p = pos;
+      while (true) {
+        size_t d = getSourceText(s).substr(p).find(delim);
+        if (d != std::string_view::npos) {
+          p += d;
+          break;
+        }
+        s++;
+        if (s == sourceTexts.size()) {
+          return std::nullopt;
+        }
+        p = 0;
+      }
+      addMatch(s, p);
+      pos += delim.size();
+    } else if (std::string_view sourceText = getSourceText(seg); pos < sourceText.size()) {
+      // Consume one code point at a time, matching the string iterator.
+      size_t size = static_cast<size_t>(stringutil::decodeJSStringRune(sourceText.substr(pos)).size);
+      addMatch(seg, pos + size);
+    } else if (seg < lastSourceIndex) {
+      addMatch(seg + 1, 0);
+    } else {
+      return std::nullopt;
+    }
+  }
+  addMatch(lastSourceIndex, getSourceText(lastSourceIndex).size());
+  return matches;
+}
+
+Type* Checker::getStringLikeTypeForType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Any | TypeFlags::StringLike)) {
+    return t;
+  }
+  std::array<std::string_view, 2> texts{"", ""};
+  std::array<Type*, 1> types{t};
+  return getTemplateLiteralType(texts, types);
+}
+
+bool Checker::isValidTypeForTemplateLiteralPlaceholder(Type* source, Type* target, const TypeComparer& compareTypes) {
+  if (core::hasFlag(target->flags, TypeFlags::Intersection)) {
+    return std::ranges::all_of(target->types(), [&](Type* t) {
+      return t == emptyTypeLiteralType_ || isValidTypeForTemplateLiteralPlaceholder(source, t, compareTypes);
+    });
+  }
+  if (core::hasFlag(target->flags, TypeFlags::String) || compareTypes(source, target, false) != Ternary::False) {
+    return true;
+  }
+  if (core::hasFlag(source->flags, TypeFlags::StringLiteral)) {
+    std::string_view value = getStringLiteralValue(source);
+    return (core::hasFlag(target->flags, TypeFlags::Number) && isValidNumberString(value, false /*roundTripOnly*/)) ||
+           (core::hasFlag(target->flags, TypeFlags::BigInt) && isValidBigIntString(value, false /*roundTripOnly*/)) ||
+           (core::hasFlag(target->flags, TypeFlags::BooleanLiteral | TypeFlags::Nullable) &&
+            value == target->asIntrinsicType()->intrinsicName) ||
+           (core::hasFlag(target->flags, TypeFlags::StringMapping) && isMemberOfStringMapping(source, target)) ||
+           (core::hasFlag(target->flags, TypeFlags::TemplateLiteral) &&
+            isTypeMatchedByTemplateLiteralType(source, target->asTemplateLiteralType(), compareTypes));
+  }
+  if (core::hasFlag(source->flags, TypeFlags::TemplateLiteral)) {
+    std::span<std::string_view const> texts = source->asTemplateLiteralType()->texts;
+    return texts.size() == 2 && texts[0].empty() && texts[1].empty() &&
+           compareTypes(source->asTemplateLiteralType()->types[0], target, false) != Ternary::False;
+  }
+  return false;
+}
+
+bool Checker::isMemberOfStringMapping(Type* source, Type* target) {
+  if (core::hasFlag(target->flags, TypeFlags::Any)) {
+    return true;
+  }
+  if (core::hasFlag(target->flags, TypeFlags::String | TypeFlags::TemplateLiteral)) {
+    return isTypeAssignableTo(source, target);
+  }
+  if (core::hasFlag(target->flags, TypeFlags::StringMapping)) {
+    // We need to see whether applying the same mappings of the target
+    // onto the source would produce an identical type *and* that
+    // it's compatible with the inner-most non-string-mapped type.
+    auto [mapped, inner] = applyTargetStringMappingToSource(source, target);
+    return mapped == source && isMemberOfStringMapping(source, inner);
+  }
+  return false;
+}
+
+std::pair<Type*, Type*> Checker::applyTargetStringMappingToSource(Type* source, Type* target) {
+  Type* inner = target->asStringMappingType()->target;
+  if (core::hasFlag(inner->flags, TypeFlags::StringMapping)) {
+    std::tie(source, inner) = applyTargetStringMappingToSource(source, inner);
+  }
+  return {getStringMappingType(target->symbol, source), inner};
+}
+
 Ternary Checker::compareTypesIdentical(Type* source, Type* target) {
   return isTypeRelatedTo(source, target, &identityRelation_) ? Ternary::True : Ternary::False;
+}
+
+Ternary Checker::compareTypesSubtypeOf(Type* source, Type* target) {
+  return isTypeRelatedTo(source, target, &subtypeRelation_) ? Ternary::True : Ternary::False;
 }
 
 Ternary Checker::compareTypesAssignable(Type* source, Type* target, bool /*reportErrors*/) {
@@ -625,6 +895,7 @@ bool Checker::checkTypeRelatedToEx(Type* source, Type* target, Relation* relatio
     CacheHashKey id =
         getRelationKey(source, target, IntersectionState::None, relation == &identityRelation_, false).first;
     relation->set(id, RelationComparisonResult::Failed | RelationComparisonResult::ComplexityOverflow);
+    TSPP_CENSUS_RECORD(RelationComplexity);
     ast::Node* node = errorNode != nullptr ? errorNode : currentNode_;
     reportDiagnostic(newDiagnosticForNode(node, diagnostics::Excessive_complexity_comparing_types_0_and_1,
                                           {typeToString(source), typeToString(target)}),
@@ -718,8 +989,7 @@ bool Checker::elaborateError(ast::Node* node, Type* source, Type* target, Relati
     case ast::Kind::ArrowFunction:
       return elaborateArrowFunction(node, source, target, relation, diagnosticOutput);
     case ast::Kind::JsxAttributes:
-      recordNotPorted("elaborateJsxComponents");
-      return false;
+      return elaborateJsxComponents(node, source, target, relation, diagnosticOutput);
     default:
       break;
   }
@@ -774,9 +1044,9 @@ bool Checker::elaborateObjectLiteral(ast::Node* node, Type* source, Type* target
       case ast::Kind::GetAccessor:
       case ast::Kind::MethodDeclaration:
       case ast::Kind::ShorthandPropertyAssignment:
-        reportedError =
-            elaborateElement(source, target, relation, prop->name(), nullptr, nameType, nullptr, diagnosticOutput) ||
-            reportedError;
+        reportedError = elaborateElement(source, target, relation, prop->name(), nullptr, nameType, nullptr, {},
+                                         diagnosticOutput) ||
+                        reportedError;
         break;
       case ast::Kind::PropertyAssignment: {
         const diagnostics::Message* message =
@@ -784,7 +1054,7 @@ bool Checker::elaborateObjectLiteral(ast::Node* node, Type* source, Type* target
                 ? &diagnostics::Type_of_computed_property_s_value_is_0_which_is_not_assignable_to_type_1
                 : nullptr;
         reportedError = elaborateElement(source, target, relation, prop->name(), prop->initializer(), nameType, message,
-                                         diagnosticOutput) ||
+                                         {}, diagnosticOutput) ||
                         reportedError;
         break;
       }
@@ -820,7 +1090,7 @@ bool Checker::elaborateArrayLiteral(ast::Node* node, Type* source, Type* target,
     Type* nameType = getNumberLiteralType(jsnum::Number(static_cast<double>(i)));
     ast::Node* checkNode = getEffectiveCheckNode(element);
     reportedError =
-        elaborateElement(source, target, relation, checkNode, checkNode, nameType, nullptr, diagnosticOutput) ||
+        elaborateElement(source, target, relation, checkNode, checkNode, nameType, nullptr, {}, diagnosticOutput) ||
         reportedError;
   }
   return reportedError;
@@ -828,6 +1098,7 @@ bool Checker::elaborateArrayLiteral(ast::Node* node, Type* source, Type* target,
 
 bool Checker::elaborateElement(Type* source, Type* target, Relation* relation, ast::Node* prop, ast::Node* next,
                                Type* nameType, const diagnostics::Message* errorMessage,
+                               const std::function<ast::DiagnosticPtr(ast::Node*)>& diagnosticFactory,
                                std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
   Type* targetPropType = getBestMatchIndexedAccessTypeOrUndefined(source, target, nameType);
   if (targetPropType == nullptr || core::hasFlag(targetPropType->flags, TypeFlags::IndexedAccess)) {
@@ -846,7 +1117,10 @@ bool Checker::elaborateElement(Type* source, Type* target, Relation* relation, a
   if (next != nullptr) {
     specificSource = checkExpressionForMutableLocationWithContextualType(next, sourcePropType);
   }
-  if (exactOptionalPropertyTypes_ && isExactOptionalPropertyMismatch(specificSource, targetPropType)) {
+  if (diagnosticFactory) {
+    // Use the custom diagnostic factory if provided (e.g., for JSX text children with dynamic error messages)
+    diags.push_back(diagnosticFactory(prop));
+  } else if (exactOptionalPropertyTypes_ && isExactOptionalPropertyMismatch(specificSource, targetPropType)) {
     diags.push_back(newDiagnosticForNode(
         prop,
         diagnostics::
@@ -911,22 +1185,12 @@ Type* Checker::getBestMatchIndexedAccessTypeOrUndefined(Type* source, Type* targ
     return idx;
   }
   if (core::hasFlag(target->flags, TypeFlags::Union)) {
-    Type* singleObj = nullptr;
-    int objCount = 0;
-    for (Type* m : target->types()) {
-      if (core::hasFlag(m->flags, TypeFlags::Object)) {
-        singleObj = m;
-        ++objCount;
-      }
-    }
-    if (objCount == 1 && singleObj != nullptr) {
-      return getIndexedAccessTypeOrUndefined(singleObj, nameType, AccessFlags::None, nullptr, nullptr);
-    }
-    if (objCount > 1) {
-      recordNotPorted("getBestMatchingType");
+    Type* best =
+        getBestMatchingType(source, target, [this](Type* s, Type* t) { return compareTypesAssignable(s, t, false); });
+    if (best != nullptr) {
+      return getIndexedAccessTypeOrUndefined(best, nameType, AccessFlags::None, nullptr, nullptr);
     }
   }
-  (void)source;
   return nullptr;
 }
 
@@ -981,8 +1245,8 @@ bool Checker::elaborateArrowFunction(ast::Node* node, Type* source, Type* target
     }
     if (!core::hasFlag(ast::getFunctionFlags(node), ast::FunctionFlags::Async) &&
         getTypeOfPropertyOfType(sourceReturn, "then") == nullptr &&
-        getTypeOfPropertyOfType(targetReturn, "then") != nullptr) {
-      recordNotPorted("elaborateArrowFunction.promise");
+        checkTypeRelatedTo(createPromiseType(sourceReturn), targetReturn, relation, nullptr /*errorNode*/)) {
+      diagnostic->addRelatedInfo(newDiagnosticForNode(node, diagnostics::Did_you_mean_to_mark_this_function_as_async));
     }
     reportDiagnostic(std::move(diagnostic), diagnosticOutput);
     return true;
@@ -1061,8 +1325,19 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
       RecursionId identity = getRecursionIdentityFromTarget(target);
       size_t count = 0;
       TypeId lastTypeId = 0;
+#ifdef TSPP_CENSUS
+      size_t censusMatches = 0;
+      bool censusRecorded = false;
+#endif
       for (Type* s : stack) {
         if (hasMatchingRecursionIdentity(s, identity)) {
+#ifdef TSPP_CENSUS
+          // Once the matches alone reach maxDepth, the id test decides the result.
+          if (++censusMatches >= maxDepth && !censusRecorded) {
+            TSPP_CENSUS_RECORD(NestingIdTest);
+            censusRecorded = true;
+          }
+#endif
           // We only count occurrences with a higher type id than the previous occurrence, since higher
           // type ids are an indicator of newer instantiations caused by recursion.
           if (s->id >= lastTypeId) {
@@ -1107,7 +1382,12 @@ Type* Checker::getRecursionIdentityTarget(Type* t) {
     return getRecursionIdentityTarget(t->asIndexedAccessType()->objectType);
   }
   if ((t->objectFlags & ObjectFlags::InstantiatedMapped) == ObjectFlags::InstantiatedMapped) {
-    recordNotPorted("getRecursionIdentityTarget:mapped");
+    Type* target = getModifiersTypeFromMappedType(t);
+    if (target != nullptr && (target->symbol != nullptr ||
+                              (core::hasFlag(target->flags, TypeFlags::Intersection) &&
+                               std::ranges::any_of(target->types(), [](Type* m) { return m->symbol != nullptr; })))) {
+      return getRecursionIdentityTarget(target);
+    }
   }
   return t;
 }
@@ -1148,9 +1428,103 @@ RecursionId Checker::getRecursionIdentityFromTarget(Type* t) {
   }
   if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
     // The root object represents the origin of the conditional type
-    recordNotPorted("getRecursionIdentityFromTarget:conditional");
+    return t->asConditionalType()->root;
   }
   return t;
+}
+
+Type* Checker::getBestMatchingType(Type* source, Type* target, const SimpleTypeComparer& isRelatedTo) {
+  if (Type* t = findMatchingDiscriminantType(source, target, isRelatedTo); t != nullptr) {
+    return t;
+  }
+  if (Type* t = findMatchingTypeReferenceOrTypeAliasReference(source, target); t != nullptr) {
+    return t;
+  }
+  if (Type* t = findBestTypeForObjectLiteral(source, target); t != nullptr) {
+    return t;
+  }
+  if (Type* t = findBestTypeForInvokable(source, target, SignatureKind::Call); t != nullptr) {
+    return t;
+  }
+  if (Type* t = findBestTypeForInvokable(source, target, SignatureKind::Construct); t != nullptr) {
+    return t;
+  }
+  return findMostOverlappyType(source, target);
+}
+
+Type* Checker::findMatchingTypeReferenceOrTypeAliasReference(Type* source, Type* unionTarget) {
+  ObjectFlags sourceObjectFlags = source->objectFlags;
+  if (core::hasFlag(sourceObjectFlags, ObjectFlags::Reference | ObjectFlags::Anonymous) &&
+      core::hasFlag(unionTarget->flags, TypeFlags::Union)) {
+    for (Type* target : unionTarget->types()) {
+      if (core::hasFlag(target->flags, TypeFlags::Object)) {
+        ObjectFlags overlapObjFlags = sourceObjectFlags & target->objectFlags;
+        if (core::hasFlag(overlapObjFlags, ObjectFlags::Reference) && source->target() == target->target()) {
+          return target;
+        }
+        if (core::hasFlag(overlapObjFlags, ObjectFlags::Anonymous) && source->alias != nullptr &&
+            target->alias != nullptr && source->alias->symbol == target->alias->symbol) {
+          return target;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::findBestTypeForInvokable(Type* source, Type* unionTarget, SignatureKind kind) {
+  if (!getSignaturesOfType(source, kind).empty()) {
+    for (Type* t : unionTarget->types()) {
+      if (!getSignaturesOfType(t, kind).empty()) {
+        return t;
+      }
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::findMostOverlappyType(Type* source, Type* unionTarget) {
+  Type* bestMatch = nullptr;
+  if (!core::hasFlag(source->flags, TypeFlags::Primitive | TypeFlags::InstantiablePrimitive)) {
+    size_t matchingCount = 0;
+    for (Type* target : unionTarget->types()) {
+      if (!core::hasFlag(target->flags, TypeFlags::Primitive | TypeFlags::InstantiablePrimitive)) {
+        std::array<Type*, 2> keys{getIndexType(source), getIndexType(target)};
+        Type* overlap = getIntersectionType(keys);
+        if (core::hasFlag(overlap->flags, TypeFlags::Index)) {
+          // perfect overlap of keys
+          return target;
+        }
+        if (isUnitType(overlap) || core::hasFlag(overlap->flags, TypeFlags::Union)) {
+          // We only want to account for literal types otherwise.
+          // If we have a union of index types, it seems likely that we
+          // needed to elaborate between two generic mapped types anyway.
+          size_t length = 1;
+          if (core::hasFlag(overlap->flags, TypeFlags::Union)) {
+            length =
+                static_cast<size_t>(std::ranges::count_if(overlap->types(), [](Type* t) { return isUnitType(t); }));
+          }
+          if (length >= matchingCount) {
+            bestMatch = target;
+            matchingCount = length;
+          }
+        }
+      }
+    }
+  }
+  return bestMatch;
+}
+
+Type* Checker::findBestTypeForObjectLiteral(Type* source, Type* unionTarget) {
+  if (core::hasFlag(source->objectFlags, ObjectFlags::ObjectLiteral) &&
+      someType(unionTarget, [this](Type* t) { return isArrayLikeType(t); })) {
+    for (Type* t : unionTarget->types()) {
+      if (!isArrayLikeType(t)) {
+        return t;
+      }
+    }
+  }
+  return nullptr;
 }
 
 bool Checker::shouldReportUnmatchedPropertyError(Type* source, Type* target) {
@@ -1215,6 +1589,272 @@ ast::Symbol* Checker::getUnmatchedPropertiesWorker(Type* source, Type* target, b
   return nullptr;
 }
 
+Type* Checker::getKnownKeysOfTupleType(Type* t) {
+  int32_t fixedLength = t->targetTupleType()->fixedLength;
+  std::vector<Type*> keys(static_cast<size_t>(fixedLength) + 1);
+  for (int32_t i = 0; i < fixedLength; ++i) {
+    keys[i] = getStringLiteralType(std::to_string(i));
+  }
+  keys[fixedLength] = getIndexType(t->targetTupleType()->readonly ? globalReadonlyArrayType_ : globalArrayType_);
+  return getUnionType(keys);
+}
+
+std::span<ast::Symbol* const> excludeProperties(core::Arena& arena, std::span<ast::Symbol* const> properties,
+                                                std::span<const std::string_view> excludedProperties) {
+  if (excludedProperties.empty() || properties.empty()) {
+    return properties;
+  }
+  std::vector<ast::Symbol*> reduced;
+  bool excluded = false;
+  for (size_t i = 0; i < properties.size(); ++i) {
+    ast::Symbol* prop = properties[i];
+    if (std::ranges::find(excludedProperties, prop->name()) == excludedProperties.end()) {
+      if (excluded) {
+        reduced.push_back(prop);
+      }
+    } else if (!excluded) {
+      reduced.assign(properties.begin(), properties.begin() + static_cast<ptrdiff_t>(i));
+      excluded = true;
+    }
+  }
+  if (excluded) {
+    return arena.copyArray<ast::Symbol*>(reduced);
+  }
+  return properties;
+}
+
+class TypeDiscriminator final : public Discriminator {
+ public:
+  TypeDiscriminator(Checker* c, std::span<ast::Symbol* const> props, const SimpleTypeComparer& isRelatedTo)
+      : c_(c), props_(props), isRelatedTo_(isRelatedTo) {}
+  size_t len() const override { return props_.size(); }
+  std::string_view name(size_t index) const override { return props_[index]->name(); }
+  bool matches(size_t index, Type* t) const override {
+    Type* propType = c_->getTypeOfSymbol(props_[index]);
+    Type* singleSlot = nullptr;
+    for (Type* s : propType->distributed(singleSlot)) {
+      if (isRelatedTo_(s, t) != Ternary::False) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+ private:
+  Checker* c_;
+  std::span<ast::Symbol* const> props_;
+  const SimpleTypeComparer& isRelatedTo_;
+};
+
+// Keep this up-to-date with the same logic within `getApparentTypeOfContextualType`, since they should behave
+// similarly
+Type* Checker::findMatchingDiscriminantType(Type* source, Type* target, const SimpleTypeComparer& isRelatedTo) {
+  if (core::hasFlag(target->flags, TypeFlags::Union) &&
+      core::hasFlag(source->flags, TypeFlags::Intersection | TypeFlags::Object)) {
+    if (Type* match = getMatchingUnionConstituentForType(target, source); match != nullptr) {
+      return match;
+    }
+    std::vector<ast::Symbol*> discriminantProperties = findDiscriminantProperties(getPropertiesOfType(source), target);
+    if (!discriminantProperties.empty()) {
+      TypeDiscriminator discriminator(this, discriminantProperties, isRelatedTo);
+      if (Type* discriminated = discriminateTypeByDiscriminableItems(target, discriminator); discriminated != target) {
+        return discriminated;
+      }
+    }
+  }
+  return nullptr;
+}
+
+std::vector<ast::Symbol*> Checker::findDiscriminantProperties(std::span<ast::Symbol* const> sourceProperties,
+                                                              Type* target) {
+  std::vector<ast::Symbol*> result;
+  for (ast::Symbol* sourceProperty : sourceProperties) {
+    if (isDiscriminantProperty(target, sourceProperty->name())) {
+      result.push_back(sourceProperty);
+    }
+  }
+  return result;
+}
+
+bool Checker::isDiscriminantProperty(Type* t, std::string_view name) {
+  if (t != nullptr && core::hasFlag(t->flags, TypeFlags::Union)) {
+    ast::Symbol* prop = getUnionOrIntersectionProperty(t, name, false /*skipObjectFunctionPropertyAugment*/);
+    if (prop != nullptr && core::hasFlag(prop->checkFlags(), ast::CheckFlags::SyntheticProperty)) {
+      if (!core::hasFlag(prop->checkFlags(), ast::CheckFlags::IsDiscriminantComputed)) {
+        prop->setCheckFlags(prop->checkFlags() | ast::CheckFlags::IsDiscriminantComputed);
+        if ((prop->checkFlags() & ast::CheckFlags::NonUniformAndLiteral) == ast::CheckFlags::NonUniformAndLiteral &&
+            !isGenericType(getTypeOfSymbol(prop))) {
+          prop->setCheckFlags(prop->checkFlags() | ast::CheckFlags::IsDiscriminant);
+        }
+      }
+      return core::hasFlag(prop->checkFlags(), ast::CheckFlags::IsDiscriminant);
+    }
+  }
+  return false;
+}
+
+// Return the name of a discriminant property for which it was possible and feasible to construct a map of
+// constituent types keyed by the literal types of the property by that name in each constituent type. Return
+// an empty string if no such discriminant property exists.
+Type* Checker::getMatchingUnionConstituentForType(Type* unionType, Type* t) {
+  std::string_view keyPropertyName = getKeyPropertyName(unionType);
+  if (keyPropertyName.empty()) {
+    return nullptr;
+  }
+  Type* propType = getTypeOfPropertyOfType(t, keyPropertyName);
+  if (propType == nullptr) {
+    return nullptr;
+  }
+  return getConstituentTypeForKeyType(unionType, propType);
+}
+
+std::string_view Checker::getKeyPropertyName(Type* t) {
+  UnionType* u = t->asUnionType();
+  if (u->keyPropertyName.empty()) {
+    computeKeyPropertyNameAndMap(t);
+  }
+  if (u->keyPropertyName == ast::internalSymbolNameMissing) {
+    return {};
+  }
+  return u->keyPropertyName;
+}
+
+// Given a union type for which getKeyPropertyName returned a non-empty string, return the constituent
+// that corresponds to the given key type for that property name.
+Type* Checker::getConstituentTypeForKeyType(Type* t, Type* keyType) {
+  ConstituentMap* constituentMap = t->asUnionType()->constituentMap;
+  Type* result = nullptr;
+  if (constituentMap != nullptr) {
+    if (auto it = constituentMap->find(getRegularTypeOfLiteralType(keyType)); it != constituentMap->end()) {
+      result = it->second;
+    }
+  }
+  if (result != unknownType_) {
+    return result;
+  }
+  return nullptr;
+}
+
+// Go returns the key property name and constituent map; they are stored on the union type here.
+void Checker::computeKeyPropertyNameAndMap(Type* t) {
+  UnionType* u = t->asUnionType();
+  std::span<Type* const> types = t->types();
+  u->keyPropertyName = ast::internalSymbolNameMissing;
+  if (types.size() < 10 || core::hasFlag(t->objectFlags, ObjectFlags::PrimitiveUnion) ||
+      std::ranges::count_if(types, isObjectOrInstantiableNonPrimitive) < 10) {
+    return;
+  }
+  std::string_view keyPropertyName = getKeyPropertyCandidateName(types);
+  if (keyPropertyName.empty()) {
+    return;
+  }
+  ConstituentMap* mapByKeyProperty = mapTypesByKeyProperty(types, keyPropertyName);
+  if (mapByKeyProperty == nullptr) {
+    return;
+  }
+  u->keyPropertyName = keyPropertyName;
+  u->constituentMap = mapByKeyProperty;
+}
+
+bool isObjectOrInstantiableNonPrimitive(Type* t) {
+  return core::hasFlag(t->flags, TypeFlags::Object | TypeFlags::InstantiableNonPrimitive);
+}
+
+std::string_view Checker::getKeyPropertyCandidateName(std::span<Type* const> types) {
+  for (Type* t : types) {
+    if (core::hasFlag(t->flags, TypeFlags::Object | TypeFlags::InstantiableNonPrimitive)) {
+      for (ast::Symbol* p : getPropertiesOfType(t)) {
+        if (isUnitType(getTypeOfSymbol(p))) {
+          return p->name();
+        }
+      }
+    }
+  }
+  return {};
+}
+
+// Given a set of constituent types and a property name, create and return a map keyed by the literal
+// types of the property by that name in each constituent type. No map is returned if some key property
+// has a non-literal type or if less than 10 or less than 50% of the constituents have a unique key.
+// Entries with duplicate keys have unknownType as the value.
+ConstituentMap* Checker::mapTypesByKeyProperty(std::span<Type* const> types, std::string_view keyPropertyName) {
+  ConstituentMap typesByKey;
+  size_t count = 0;
+  for (Type* t : types) {
+    if (core::hasFlag(t->flags, TypeFlags::Object | TypeFlags::Intersection | TypeFlags::InstantiableNonPrimitive)) {
+      Type* discriminant = getTypeOfPropertyOfType(t, keyPropertyName);
+      if (discriminant == nullptr || !isLiteralType(discriminant)) {
+        return nullptr;
+      }
+      bool duplicate = false;
+      Type* slot = nullptr;
+      for (Type* d : discriminant->distributed(slot)) {
+        Type* key = getRegularTypeOfLiteralType(d);
+        auto [it, inserted] = typesByKey.try_emplace(key, t);
+        if (!inserted && it->second != unknownType_) {
+          it->second = unknownType_;
+          duplicate = true;
+        }
+      }
+      if (!duplicate) {
+        count++;
+      }
+    }
+  }
+  if (count >= 10 && count * 2 >= types.size()) {
+    return &constituentMaps_.emplace_back(std::move(typesByKey));
+  }
+  return nullptr;
+}
+
+Type* Checker::discriminateTypeByDiscriminableItems(Type* target, const Discriminator& discriminator) {
+  std::span<Type* const> types = target->types();
+  std::vector<Ternary> include(types.size(), Ternary::False);
+  for (size_t i = 0; i < types.size(); ++i) {
+    if (!core::hasFlag(types[i]->flags, TypeFlags::Primitive) &&
+        !core::hasFlag(getReducedType(types[i])->flags, TypeFlags::Never)) {
+      include[i] = Ternary::True;
+    }
+  }
+  for (size_t n = 0; n < discriminator.len(); ++n) {
+    // If the remaining target types include at least one with a matching discriminant, eliminate those that
+    // have non-matching discriminants. This ensures that we ignore erroneous discriminators and gradually
+    // refine the target set without eliminating every constituent (which would lead to `never`).
+    bool matched = false;
+    for (size_t i = 0; i < types.size(); ++i) {
+      if (include[i] != Ternary::False) {
+        Type* targetType = getTypeOfPropertyOrIndexSignatureOfType(types[i], discriminator.name(n));
+        if (targetType != nullptr) {
+          if (discriminator.matches(n, targetType)) {
+            matched = true;
+          } else {
+            include[i] = Ternary::Maybe;
+          }
+        }
+      }
+    }
+    // Turn each Ternary.Maybe into Ternary.False if there was a match. Otherwise, revert to Ternary.True.
+    for (size_t i = 0; i < types.size(); ++i) {
+      if (include[i] == Ternary::Maybe) {
+        include[i] = matched ? Ternary::False : Ternary::True;
+      }
+    }
+  }
+  if (std::ranges::find(include, Ternary::False) != include.end()) {
+    std::vector<Type*> filteredTypes;
+    for (size_t i = 0; i < types.size(); ++i) {
+      if (include[i] == Ternary::True) {
+        filteredTypes.push_back(types[i]);
+      }
+    }
+    Type* filtered = getUnionTypeEx(filteredTypes, UnionReduction::None, nullptr, nullptr);
+    if (!core::hasFlag(filtered->flags, TypeFlags::Never)) {
+      return filtered;
+    }
+  }
+  return target;
+}
+
 Type* Checker::filterPrimitivesIfContainsNonPrimitive(Type* unionType) {
   if (maybeTypeOfKind(unionType, TypeFlags::NonPrimitive)) {
     Type* result = filterType(unionType, isNonPrimitiveType);
@@ -1226,8 +1866,12 @@ Type* Checker::filterPrimitivesIfContainsNonPrimitive(Type* unionType) {
 }
 
 std::pair<std::string, std::string> Checker::getTypeNamesForErrorDisplay(Type* left, Type* right) {
-  std::string leftStr = typeToString(left);
-  std::string rightStr = typeToString(right);
+  std::string leftStr = symbolValueDeclarationIsContextSensitive(left->symbol)
+                            ? typeToString(left, left->symbol->valueDeclaration())
+                            : typeToString(left);
+  std::string rightStr = symbolValueDeclarationIsContextSensitive(right->symbol)
+                             ? typeToString(right, right->symbol->valueDeclaration())
+                             : typeToString(right);
   if (leftStr == rightStr) {
     leftStr = getTypeNameForErrorDisplay(left);
     rightStr = getTypeNameForErrorDisplay(right);
@@ -1237,6 +1881,11 @@ std::pair<std::string, std::string> Checker::getTypeNamesForErrorDisplay(Type* l
 
 std::string Checker::getTypeNameForErrorDisplay(Type* t) {
   return typeToStringEx(t, nullptr /*enclosingDeclaration*/, TypeFormatFlags::UseFullyQualifiedType);
+}
+
+bool Checker::symbolValueDeclarationIsContextSensitive(ast::Symbol* symbol) {
+  return symbol != nullptr && symbol->valueDeclaration() != nullptr && ast::isExpression(symbol->valueDeclaration()) &&
+         !isContextSensitive(symbol->valueDeclaration());
 }
 
 std::span<VarianceFlags const> Checker::getVariances(Type* t) {
@@ -1322,6 +1971,7 @@ std::span<VarianceFlags const> Checker::getVariancesWorker(ast::Symbol* symbol, 
         resolutionStart_ = saveResolutionStart;
       }
     } else {
+      TSPP_CENSUS_RECORD(VarianceRestart);
       // We've detected a circularity. Since we may compute different variances depending on where
       // we enter a circularity, we find the generic type with the "smallest" symbol in the circular
       // region of the variance stack and restart the computation from there if necessary. This
@@ -1515,13 +2165,13 @@ bool Checker::hasCovariantVoidArgument(std::span<Type* const> typeArguments, std
 bool Checker::isSignatureAssignableTo(Signature* source, Signature* target, bool ignoreReturnTypes) {
   return compareSignaturesRelated(
              source, target, ignoreReturnTypes ? SignatureCheckMode::IgnoreReturnTypes : SignatureCheckMode::None,
-             false /*reportErrors*/, {},
-             [this](Type* s, Type* t, bool r) { return compareTypesAssignable(s, t, r); }) != Ternary::False;
+             false /*reportErrors*/, {}, [this](Type* s, Type* t, bool r) { return compareTypesAssignable(s, t, r); },
+             nullptr /*reportUnreliableMarkers*/) != Ternary::False;
 }
 
 Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, SignatureCheckMode checkMode,
                                           bool reportErrors, const ErrorReporter& errorReporter,
-                                          const TypeComparer& compareTypes) {
+                                          const TypeComparer& compareTypes, TypeMapper* reportUnreliableMarkers) {
   if (source == target) {
     return Ternary::True;
   }
@@ -1550,11 +2200,14 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
     return Ternary::False;
   }
   if (!source->typeParameters().empty() && !std::ranges::equal(source->typeParameters(), target->typeParameters())) {
-    recordNotPorted("instantiateSignatureInContextOf");
+    target = getCanonicalSignature(target);
+    source = instantiateSignatureInContextOf(source, target, nullptr /*inferenceContext*/, compareTypes);
   }
   int32_t sourceCount = getParameterCount(source);
-  if (getNonArrayRestType(source) != nullptr || getNonArrayRestType(target) != nullptr) {
-    recordNotPorted("compareSignaturesRelated:nonArrayRest");
+  Type* sourceRestType = getNonArrayRestType(source);
+  Type* targetRestType = getNonArrayRestType(target);
+  if (sourceRestType != nullptr || targetRestType != nullptr) {
+    instantiateType(sourceRestType != nullptr ? sourceRestType : targetRestType, reportUnreliableMarkers);
   }
   ast::Kind kind = target->declaration != nullptr ? target->declaration->kind : ast::Kind::Unknown;
   bool strictVariance = !core::hasFlag(checkMode, SignatureCheckMode::Callback) && strictFunctionTypes_ &&
@@ -1581,10 +2234,12 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
       result &= related;
     }
   }
-  int32_t paramCount = std::max(sourceCount, targetCount);
+  bool hasNonArrayRest = sourceRestType != nullptr || targetRestType != nullptr;
+  int32_t paramCount = hasNonArrayRest ? std::min(sourceCount, targetCount) : std::max(sourceCount, targetCount);
+  int32_t restIndex = hasNonArrayRest ? paramCount - 1 : -1;
   for (int32_t i = 0; i < paramCount; ++i) {
-    Type* sourceType = tryGetTypeAtPosition(source, i);
-    Type* targetType = tryGetTypeAtPosition(target, i);
+    Type* sourceType = i == restIndex ? getRestOrAnyTypeAtPosition(source, i) : tryGetTypeAtPosition(source, i);
+    Type* targetType = i == restIndex ? getRestOrAnyTypeAtPosition(target, i) : tryGetTypeAtPosition(target, i);
     if (sourceType != nullptr && targetType != nullptr &&
         (sourceType != targetType || core::hasFlag(checkMode, SignatureCheckMode::StrictArity))) {
       Signature* sourceSig = nullptr;
@@ -1603,7 +2258,8 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
         SignatureCheckMode cbMode =
             (checkMode & SignatureCheckMode::StrictArity) |
             (strictVariance ? SignatureCheckMode::StrictCallback : SignatureCheckMode::BivariantCallback);
-        related = compareSignaturesRelated(targetSig, sourceSig, cbMode, reportErrors, errorReporter, compareTypes);
+        related = compareSignaturesRelated(targetSig, sourceSig, cbMode, reportErrors, errorReporter, compareTypes,
+                                           reportUnreliableMarkers);
       } else {
         if (!core::hasFlag(checkMode, SignatureCheckMode::Callback) && !strictVariance) {
           related = compareTypes(sourceType, targetType, false /*reportErrors*/);
@@ -1633,35 +2289,83 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
       return result;
     }
     Type* sourceReturnType = getNonCircularReturnTypeOfSignature(source);
-    if ((target->declaration != nullptr && target->declaration->type() != nullptr &&
-         ast::isTypePredicateNode(target->declaration->type())) ||
-        (source->declaration != nullptr && source->declaration->type() != nullptr &&
-         ast::isTypePredicateNode(source->declaration->type()))) {
-      recordNotPorted("getTypePredicateOfSignature");
-    }
-    Ternary related = Ternary::False;
-    if (core::hasFlag(checkMode, SignatureCheckMode::BivariantCallback)) {
-      related = compareTypes(targetReturnType, sourceReturnType, false /*reportErrors*/);
-    }
-    if (related == Ternary::False) {
-      related = compareTypes(sourceReturnType, targetReturnType, reportErrors);
-    }
-    result &= related;
-    if (result == Ternary::False && reportErrors) {
-      const diagnostics::Message* message = nullptr;
-      if (source->parameters.empty() && target->parameters.empty()) {
-        message = core::hasFlag(source->flags, SignatureFlags::Construct)
-                      ? &diagnostics::Construct_signatures_with_no_arguments_have_incompatible_return_types_0_and_1
-                      : &diagnostics::Call_signatures_with_no_arguments_have_incompatible_return_types_0_and_1;
-      } else {
-        message = core::hasFlag(source->flags, SignatureFlags::Construct)
-                      ? &diagnostics::Construct_signature_return_types_0_and_1_are_incompatible
-                      : &diagnostics::Call_signature_return_types_0_and_1_are_incompatible;
+    // The following block preserves behavior forbidding boolean returning functions from being assignable to type guard
+    // returning functions
+    if (TypePredicate* targetTypePredicate = getTypePredicateOfSignature(target); targetTypePredicate != nullptr) {
+      if (TypePredicate* sourceTypePredicate = getTypePredicateOfSignature(source); sourceTypePredicate != nullptr) {
+        result &= compareTypePredicateRelatedTo(sourceTypePredicate, targetTypePredicate, reportErrors, errorReporter,
+                                                compareTypes);
+      } else if (targetTypePredicate->kind == TypePredicateKind::Identifier ||
+                 targetTypePredicate->kind == TypePredicateKind::This) {
+        if (reportErrors) {
+          errorReporter(&diagnostics::Signature_0_must_be_a_type_predicate, {signatureToString(source)});
+        }
+        return Ternary::False;
       }
-      errorReporter(message, {typeToString(sourceReturnType), typeToString(targetReturnType)});
+    } else {
+      // When relating callback signatures, we still need to relate return types bi-variantly as otherwise
+      // the containing type wouldn't be co-variant. For example, interface Foo<T> { add(cb: () => T): void }
+      // wouldn't be co-variant for T without this rule.
+      Ternary related = Ternary::False;
+      if (core::hasFlag(checkMode, SignatureCheckMode::BivariantCallback)) {
+        related = compareTypes(targetReturnType, sourceReturnType, false /*reportErrors*/);
+      }
+      if (related == Ternary::False) {
+        related = compareTypes(sourceReturnType, targetReturnType, reportErrors);
+      }
+      result &= related;
+      if (result == Ternary::False && reportErrors) {
+        // The errors reported here serve as markers that trigger error chain reduction in the (*Relater).reportError
+        // method. The markers are elided in the final diagnostic chain and never actually reported.
+        const diagnostics::Message* message = nullptr;
+        if (source->parameters.empty() && target->parameters.empty()) {
+          message = core::hasFlag(source->flags, SignatureFlags::Construct)
+                        ? &diagnostics::Construct_signatures_with_no_arguments_have_incompatible_return_types_0_and_1
+                        : &diagnostics::Call_signatures_with_no_arguments_have_incompatible_return_types_0_and_1;
+        } else {
+          message = core::hasFlag(source->flags, SignatureFlags::Construct)
+                        ? &diagnostics::Construct_signature_return_types_0_and_1_are_incompatible
+                        : &diagnostics::Call_signature_return_types_0_and_1_are_incompatible;
+        }
+        errorReporter(message, {typeToString(sourceReturnType), typeToString(targetReturnType)});
+      }
     }
   }
   return result;
+}
+
+Ternary Checker::compareTypePredicateRelatedTo(TypePredicate* source, TypePredicate* target, bool reportErrors,
+                                               const ErrorReporter& errorReporter, const TypeComparer& compareTypes) {
+  if (source->kind != target->kind) {
+    if (reportErrors) {
+      errorReporter(&diagnostics::A_this_based_type_guard_is_not_compatible_with_a_parameter_based_type_guard, {});
+      errorReporter(&diagnostics::Type_predicate_0_is_not_assignable_to_1,
+                    {typePredicateToString(source), typePredicateToString(target)});
+    }
+    return Ternary::False;
+  }
+  if (source->kind == TypePredicateKind::Identifier || source->kind == TypePredicateKind::AssertsIdentifier) {
+    if (source->parameterIndex != target->parameterIndex) {
+      if (reportErrors) {
+        errorReporter(&diagnostics::Parameter_0_is_not_in_the_same_position_as_parameter_1,
+                      {std::string(source->parameterName), std::string(target->parameterName)});
+        errorReporter(&diagnostics::Type_predicate_0_is_not_assignable_to_1,
+                      {typePredicateToString(source), typePredicateToString(target)});
+      }
+      return Ternary::False;
+    }
+  }
+  Ternary related = Ternary::False;
+  if (source->t == target->t) {
+    related = Ternary::True;
+  } else if (source->t != nullptr && target->t != nullptr) {
+    related = compareTypes(source->t, target->t, reportErrors);
+  }
+  if (related == Ternary::False && reportErrors) {
+    errorReporter(&diagnostics::Type_predicate_0_is_not_assignable_to_1,
+                  {typePredicateToString(source), typePredicateToString(target)});
+  }
+  return related;
 }
 
 bool Checker::isTopSignature(Signature* s) {
@@ -1774,6 +2478,16 @@ Type* Checker::tryGetTypeAtPosition(Signature* signature, int32_t pos) {
   return nullptr;
 }
 
+Type* Checker::getRestOrAnyTypeAtPosition(Signature* source, int32_t pos) {
+  Type* restType = getRestTypeAtPosition(source, pos, false);
+  if (restType != nullptr) {
+    if (Type* elementType = getElementTypeOfArrayType(restType); elementType != nullptr && isTypeAny(elementType)) {
+      return anyType_;
+    }
+  }
+  return restType;
+}
+
 Type* Checker::getThisTypeOfSignature(Signature* signature) {
   if (signature->thisParameter() != nullptr) {
     return getTypeOfSymbol(signature->thisParameter());
@@ -1881,6 +2595,107 @@ std::string Checker::getTupleElementLabelFromBindingElement(ast::Node* node, int
   return "arg_" + std::to_string(index);
 }
 
+TypePredicate* Checker::getTypePredicateOfSignature(Signature* sig) {
+  if (getSignatureResolvedTypePredicate(sig) == nullptr) {
+    CompositeSignature* composite = sig->extra != nullptr ? sig->extra->composite : nullptr;
+    if (sig->target != nullptr) {
+      if (TypePredicate* targetTypePredicate = getTypePredicateOfSignature(sig->target);
+          targetTypePredicate != nullptr) {
+        setSignatureResolvedTypePredicate(sig, instantiateTypePredicate(targetTypePredicate, sig->mapper));
+      }
+    } else if (composite != nullptr) {
+      setSignatureResolvedTypePredicate(sig,
+                                        getUnionOrIntersectionTypePredicate(composite->signatures, composite->isUnion));
+    } else if (sig->declaration != nullptr) {
+      if (ast::Node* typeNode = sig->declaration->type(); typeNode != nullptr) {
+        if (ast::isTypePredicateNode(typeNode)) {
+          setSignatureResolvedTypePredicate(sig, createTypePredicateFromTypePredicateNode(typeNode, sig));
+        }
+      } else if (ast::isFunctionLikeDeclaration(sig->declaration) &&
+                 (sig->resolvedReturnType == nullptr ||
+                  core::hasFlag(sig->resolvedReturnType->flags, TypeFlags::Boolean)) &&
+                 getParameterCount(sig) > 0) {
+        setSignatureResolvedTypePredicate(sig, noTypePredicate_);  // avoid infinite loop
+        setSignatureResolvedTypePredicate(sig, getTypePredicateFromBody(sig->declaration));
+      }
+    }
+    if (getSignatureResolvedTypePredicate(sig) == nullptr) {
+      setSignatureResolvedTypePredicate(sig, noTypePredicate_);
+    }
+  }
+  TypePredicate* predicate = getSignatureResolvedTypePredicate(sig);
+  if (predicate == noTypePredicate_) {
+    return nullptr;
+  }
+  return predicate;
+}
+
+TypePredicate* Checker::getUnionOrIntersectionTypePredicate(std::span<Signature* const> signatures, bool isUnion) {
+  TypePredicate* last = nullptr;
+  std::vector<Type*> types;
+  for (Signature* sig : signatures) {
+    if (TypePredicate* pred = getTypePredicateOfSignature(sig); pred != nullptr) {
+      // Constituent type predicates must all have matching kinds. We don't create composite type predicates for
+      // assertions.
+      if ((pred->kind != TypePredicateKind::This && pred->kind != TypePredicateKind::Identifier) ||
+          (last != nullptr && !typePredicateKindsMatch(last, pred))) {
+        return nullptr;
+      }
+      last = pred;
+      types.push_back(pred->t);
+    } else {
+      // In composite union signatures we permit and ignore signatures with a return type `false`.
+      Type* returnType = isUnion ? getReturnTypeOfSignature(sig) : nullptr;
+      if (returnType != falseType_ && returnType != regularFalseType_) {
+        return nullptr;
+      }
+    }
+  }
+  if (last == nullptr) {
+    return nullptr;
+  }
+  Type* compositeType = getUnionOrIntersectionType(types, isUnion, UnionReduction::Literal);
+  return newTypePredicate(last->kind, last->parameterName, last->parameterIndex, compositeType);
+}
+
+bool Checker::typePredicateKindsMatch(TypePredicate* a, TypePredicate* b) {
+  return a->kind == b->kind && a->parameterIndex == b->parameterIndex;
+}
+
+TypePredicate* Checker::createTypePredicateFromTypePredicateNode(ast::Node* node, Signature* signature) {
+  ast::TypePredicateNode* predicateNode = node->asTypePredicateNode();
+  Type* t = predicateNode->type != nullptr ? getTypeFromTypeNode(predicateNode->type) : nullptr;
+  if (ast::isThisTypeNode(predicateNode->parameterName)) {
+    TypePredicateKind kind =
+        predicateNode->assertsModifier != nullptr ? TypePredicateKind::AssertsThis : TypePredicateKind::This;
+    return newTypePredicate(kind, "" /*parameterName*/, 0 /*parameterIndex*/, t);
+  }
+  TypePredicateKind kind =
+      predicateNode->assertsModifier != nullptr ? TypePredicateKind::AssertsIdentifier : TypePredicateKind::Identifier;
+  std::string_view name = predicateNode->parameterName->text();
+  auto it = std::ranges::find_if(signature->parameters, [&](ast::Symbol* p) { return p->name() == name; });
+  int32_t index = it == signature->parameters.end() ? -1 : static_cast<int32_t>(it - signature->parameters.begin());
+  return newTypePredicate(kind, name, index, t);
+}
+
+TypePredicate* Checker::instantiateTypePredicate(TypePredicate* predicate, TypeMapper* mapper) {
+  Type* t = instantiateType(predicate->t, mapper);
+  if (t == predicate->t) {
+    return predicate;
+  }
+  return newTypePredicate(predicate->kind, predicate->parameterName, predicate->parameterIndex, t);
+}
+
+TypePredicate* Checker::newTypePredicate(TypePredicateKind kind, std::string_view parameterName, int32_t parameterIndex,
+                                         Type* t) {
+  TypePredicate* predicate = arena_.make<TypePredicate>();
+  predicate->kind = kind;
+  predicate->parameterIndex = parameterIndex;
+  predicate->parameterName = parameterName;
+  predicate->t = t;
+  return predicate;
+}
+
 bool Checker::isResolvingReturnTypeOfSignature(Signature* signature) {
   if (signature->extra != nullptr && signature->extra->composite != nullptr) {
     for (Signature* s : signature->extra->composite->signatures) {
@@ -1891,6 +2706,61 @@ bool Checker::isResolvingReturnTypeOfSignature(Signature* signature) {
   }
   return signature->resolvedReturnType == nullptr &&
          findResolutionCycleStartIndex(signature, TypeSystemPropertyName::ResolvedReturnType) >= 0;
+}
+
+std::vector<Signature*> Checker::findMatchingSignatures(std::span<const std::span<Signature* const>> signatureLists,
+                                                        Signature* signature, size_t listIndex) {
+  if (!signature->typeParameters().empty()) {
+    // We require an exact match for generic signatures, so we only return signatures from the first
+    // signature list and only if they have exact matches in the other signature lists.
+    if (listIndex > 0) {
+      return {};
+    }
+    for (size_t i = 1; i < signatureLists.size(); ++i) {
+      if (findMatchingSignature(signatureLists[i], signature, false /*partialMatch*/, false /*ignoreThisTypes*/,
+                                false /*ignoreReturnTypes*/) == nullptr) {
+        return {};
+      }
+    }
+    return {signature};
+  }
+  std::vector<Signature*> result;
+  for (size_t i = 0; i < signatureLists.size(); ++i) {
+    // Allow matching non-generic signatures to have excess parameters (as a fallback if exact parameter match is not
+    // found) and different return types. Prefer matching this types if possible.
+    Signature* match = nullptr;
+    if (i == listIndex) {
+      match = signature;
+    } else {
+      match = findMatchingSignature(signatureLists[i], signature, false /*partialMatch*/, false /*ignoreThisTypes*/,
+                                    true /*ignoreReturnTypes*/);
+      if (match == nullptr) {
+        match = findMatchingSignature(signatureLists[i], signature, true /*partialMatch*/, false /*ignoreThisTypes*/,
+                                      true /*ignoreReturnTypes*/);
+      }
+    }
+    if (match == nullptr) {
+      return {};
+    }
+    if (std::ranges::find(result, match) == result.end()) {
+      result.push_back(match);
+    }
+  }
+  return result;
+}
+
+Signature* Checker::findMatchingSignature(std::span<Signature* const> signatureList, Signature* signature,
+                                          bool partialMatch, bool ignoreThisTypes, bool ignoreReturnTypes) {
+  SimpleTypeComparer compareTypes =
+      partialMatch ? SimpleTypeComparer([this](Type* s, Type* t) { return compareTypesSubtypeOf(s, t); })
+                   : SimpleTypeComparer([this](Type* s, Type* t) { return compareTypesIdentical(s, t); });
+  for (Signature* s : signatureList) {
+    if (compareSignaturesIdentical(s, signature, partialMatch, ignoreThisTypes, ignoreReturnTypes, compareTypes) !=
+        Ternary::False) {
+      return s;
+    }
+  }
+  return nullptr;
 }
 
 Ternary Checker::compareSignaturesIdentical(Signature* source, Signature* target, bool partialMatch,
@@ -1905,9 +2775,21 @@ Ternary Checker::compareSignaturesIdentical(Signature* source, Signature* target
   if (source->typeParameters().size() != target->typeParameters().size()) {
     return Ternary::False;
   }
+  // Check that type parameter constraints and defaults match. If they do, instantiate the source
+  // signature with the type parameters of the target signature and continue the comparison.
   if (!target->typeParameters().empty()) {
-    recordNotPorted("compareSignaturesIdentical.generic");
-    return Ternary::False;
+    TypeMapper* mapper = newTypeMapper(arena_, source->typeParameters(), target->typeParameters());
+    for (size_t i = 0; i < target->typeParameters().size(); ++i) {
+      Type* s = source->typeParameters()[i];
+      Type* t = target->typeParameters()[i];
+      if (!(s == t || (compareTypes(instantiateType(getConstraintOrUnknownFromTypeParameter(s), mapper),
+                                    getConstraintOrUnknownFromTypeParameter(t)) != Ternary::False &&
+                       compareTypes(instantiateType(getDefaultOrUnknownFromTypeParameter(s), mapper),
+                                    getDefaultOrUnknownFromTypeParameter(t)) != Ternary::False))) {
+        return Ternary::False;
+      }
+    }
+    source = instantiateSignatureEx(source, mapper, true /*eraseTypeParameters*/);
   }
   Ternary result = Ternary::True;
   if (!ignoreThisTypes) {
@@ -1934,13 +2816,13 @@ Ternary Checker::compareSignaturesIdentical(Signature* source, Signature* target
     result &= related;
   }
   if (!ignoreReturnTypes) {
-    if ((source->declaration != nullptr && source->declaration->type() != nullptr &&
-         ast::isTypePredicateNode(source->declaration->type())) ||
-        (target->declaration != nullptr && target->declaration->type() != nullptr &&
-         ast::isTypePredicateNode(target->declaration->type()))) {
-      recordNotPorted("compareTypePredicatesIdentical");
+    TypePredicate* sourceTypePredicate = getTypePredicateOfSignature(source);
+    TypePredicate* targetTypePredicate = getTypePredicateOfSignature(target);
+    if (sourceTypePredicate != nullptr || targetTypePredicate != nullptr) {
+      result &= compareTypePredicatesIdentical(sourceTypePredicate, targetTypePredicate, compareTypes);
+    } else {
+      result &= compareTypes(getReturnTypeOfSignature(source), getReturnTypeOfSignature(target));
     }
-    result &= compareTypes(getReturnTypeOfSignature(source), getReturnTypeOfSignature(target));
   }
   return result;
 }
@@ -1962,6 +2844,45 @@ bool Checker::isMatchingSignature(Signature* source, Signature* target, bool par
   return false;
 }
 
+bool Checker::compareTypeParametersIdentical(std::span<Type* const> sourceParams, std::span<Type* const> targetParams) {
+  if (sourceParams.size() != targetParams.size()) {
+    return false;
+  }
+  TypeMapper* mapper = newTypeMapper(arena_, targetParams, sourceParams);
+  for (size_t i = 0; i < sourceParams.size(); ++i) {
+    Type* source = sourceParams[i];
+    Type* target = targetParams[i];
+    if (source == target) {
+      continue;
+    }
+    // We instantiate the target type parameter constraints into the source types so we can recognize
+    // `<T, U extends T>` as the same as `<A, B extends A>`
+    Type* sourceConstraint = getConstraintFromTypeParameter(source);
+    Type* targetConstraint = getConstraintFromTypeParameter(target);
+    if (!isTypeIdenticalTo(sourceConstraint != nullptr ? sourceConstraint : unknownType_,
+                           instantiateType(targetConstraint != nullptr ? targetConstraint : unknownType_, mapper))) {
+      return false;
+    }
+    // We don't compare defaults - we just use the type parameter defaults from the first signature that seems to
+    // match.
+  }
+  return true;
+}
+
+Ternary Checker::compareTypePredicatesIdentical(TypePredicate* source, TypePredicate* target,
+                                                const SimpleTypeComparer& compareTypes) {
+  if (source == nullptr || target == nullptr || !typePredicateKindsMatch(source, target)) {
+    return Ternary::False;
+  }
+  if (source->t == target->t) {
+    return Ternary::True;
+  }
+  if (source->t != nullptr && target->t != nullptr) {
+    return compareTypes(source->t, target->t);
+  }
+  return Ternary::False;
+}
+
 bool Checker::typeCouldHaveTopLevelSingletonTypes(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Boolean)) {
     return false;
@@ -1975,7 +2896,10 @@ bool Checker::typeCouldHaveTopLevelSingletonTypes(Type* t) {
     return false;
   }
   if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
-    recordNotPorted("typeCouldHaveTopLevelSingletonTypes.instantiable");
+    Type* constraint = getConstraintOfType(t);
+    if (constraint != nullptr && constraint != t) {
+      return typeCouldHaveTopLevelSingletonTypes(constraint);
+    }
   }
   return isUnitType(t) || core::hasFlag(t->flags, TypeFlags::TemplateLiteral | TypeFlags::StringMapping);
 }
@@ -2029,7 +2953,7 @@ Type* Checker::getTypeOfPropertyInType(Type* t, std::string_view name) {
   t = getApparentType(t);
   ast::Symbol* prop = nullptr;
   if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
-    recordNotPorted("getPropertyOfUnionOrIntersectionType");
+    prop = getPropertyOfUnionOrIntersectionType(t, name, false);
   } else {
     prop = getPropertyOfObjectType(t, name);
   }
@@ -2147,8 +3071,13 @@ Ternary Relater::isRelatedToEx(Type* originalSource, Type* originalTarget, Recur
     }
     return Ternary::False;
   }
-  if (core::hasFlag(originalTarget->flags, TypeFlags::TemplateLiteral) && relation_ != &c_->identityRelation_) {
-    c_->recordNotPorted("isDefinitelyNotRelatedToTemplateLiteral");
+  if (core::hasFlag(originalTarget->flags, TypeFlags::TemplateLiteral) && relation_ != &c_->identityRelation_ &&
+      c_->isDefinitelyNotRelatedToTemplateLiteral(originalSource, originalTarget->asTemplateLiteralType(), relation_)) {
+    if (reportErrors) {
+      Type* normalizedSource = c_->getNormalizedType(originalSource, false /*writing*/);
+      reportErrorResults(originalSource, originalTarget, normalizedSource, originalTarget, headMessage);
+    }
+    return Ternary::False;
   }
 
   Type* source = c_->getNormalizedType(originalSource, false /*writing*/);
@@ -2273,16 +3202,11 @@ bool Relater::hasExcessProperties(Type* source, Type* target, bool reportErrors)
   Type* singleSlot = nullptr;
   std::span<Type* const> checkTypes;
   if (core::hasFlag(target->flags, TypeFlags::Union)) {
-    int objCount = 0;
-    for (Type* m : target->types()) {
-      if (core::hasFlag(m->flags, TypeFlags::Object | TypeFlags::Intersection)) {
-        ++objCount;
-      }
+    reducedTarget =
+        c_->findMatchingDiscriminantType(source, target, [this](Type* s, Type* t) { return isRelatedToSimple(s, t); });
+    if (reducedTarget == nullptr) {
+      reducedTarget = c_->filterPrimitivesIfContainsNonPrimitive(target);
     }
-    if (objCount > 1) {
-      c_->recordNotPorted("findMatchingDiscriminantType");
-    }
-    reducedTarget = c_->filterPrimitivesIfContainsNonPrimitive(target);
     checkTypes = reducedTarget->distributed(singleSlot);
     hasCheckTypes = true;
   }
@@ -2294,7 +3218,23 @@ bool Relater::hasExcessProperties(Type* source, Type* target, bool reportErrors)
           TSPP_ASSERT(errorNode_ != nullptr, "No errorNode in hasExcessProperties");
           if (ast::isJsxAttributes(errorNode_) || ast::isJsxOpeningLikeElement(errorNode_) ||
               (errorNode_->parent != nullptr && ast::isJsxOpeningLikeElement(errorNode_->parent))) {
-            c_->recordNotPorted("hasExcessProperties.jsx");
+            // JsxAttributes has an object-literal flag and undergo same type-assignablity check as normal
+            // object-literal. However, using an object-literal error message will be very confusing to the users so
+            // we give different a message.
+            if (prop->valueDeclaration() != nullptr && ast::isJsxAttribute(prop->valueDeclaration()) &&
+                ast::getSourceFileOfNode(errorNode_) == ast::getSourceFileOfNode(prop->valueDeclaration()->name())) {
+              // Note that extraneous children (as in `<NoChild>extra</NoChild>`) don't pass this check,
+              // since `children` is a Kind.PropertySignature instead of a Kind.JsxAttribute.
+              errorNode_ = prop->valueDeclaration()->name();
+            }
+            std::string propName = c_->symbolToString(prop);
+            ast::Symbol* suggestionSymbol = c_->getSuggestedSymbolForNonexistentJSXAttribute(propName, errorTarget);
+            if (suggestionSymbol != nullptr) {
+              reportError(&diagnostics::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
+                          {propName, c_->typeToString(errorTarget), c_->symbolToString(suggestionSymbol)});
+            } else {
+              reportError(&diagnostics::Property_0_does_not_exist_on_type_1, {propName, c_->typeToString(errorTarget)});
+            }
           } else {
             ast::Node* objectLiteralDeclaration = (source->symbol != nullptr && !source->symbol->declarations().empty())
                                                       ? source->symbol->declarations()[0]
@@ -2375,10 +3315,30 @@ Ternary Relater::unionOrIntersectionRelatedTo(Type* source, Type* target, bool r
     return typeRelatedToEachType(source, target, reportErrors, IntersectionState::Target);
   }
   if (relation_ == &c_->comparableRelation_ && core::hasFlag(target->flags, TypeFlags::Primitive)) {
-    for (Type* t : source->types()) {
+    std::span<Type* const> types = source->types();
+    std::vector<Type*> constraints;
+    constraints.reserve(types.size());
+    bool changed = false;
+    for (Type* t : types) {
+      Type* m = t;
       if (core::hasFlag(t->flags, TypeFlags::Instantiable)) {
-        c_->recordNotPorted("unionOrIntersectionRelatedTo.comparableIntersection");
-        break;
+        Type* constraint = c_->getBaseConstraintOfType(t);
+        m = constraint != nullptr ? constraint : c_->unknownType_;
+      }
+      changed = changed || m != t;
+      constraints.push_back(m);
+    }
+    if (changed) {
+      source = c_->getIntersectionType(constraints);
+      if (core::hasFlag(source->flags, TypeFlags::Never)) {
+        return Ternary::False;
+      }
+      if (!core::hasFlag(source->flags, TypeFlags::Intersection)) {
+        Ternary result = isRelatedTo(source, target, RecursionFlags::Source, false /*reportErrors*/);
+        if (result != Ternary::False) {
+          return result;
+        }
+        return isRelatedTo(target, source, RecursionFlags::Source, false /*reportErrors*/);
       }
     }
   }
@@ -2469,6 +3429,14 @@ Ternary Relater::typeRelatedToSomeType(Type* source, Type* target, bool reportEr
       }
       return Ternary::False;
     }
+    Type* match = c_->getMatchingUnionConstituentForType(target, source);
+    if (match != nullptr) {
+      Ternary related = isRelatedToEx(source, match, RecursionFlags::Target, false /*reportErrors*/,
+                                      nullptr /*headMessage*/, intersectionState);
+      if (related != Ternary::False) {
+        return related;
+      }
+    }
   }
   for (Type* t : targetTypes) {
     Ternary related =
@@ -2478,53 +3446,12 @@ Ternary Relater::typeRelatedToSomeType(Type* source, Type* target, bool reportEr
     }
   }
   if (reportErrors) {
-    if (core::hasFlag(source->flags, TypeFlags::Object) && core::hasFlag(target->flags, TypeFlags::Union)) {
-      int objCount = 0;
-      Type* singleObj = nullptr;
-      for (Type* t : targetTypes) {
-        if (core::hasFlag(t->flags, TypeFlags::Object | TypeFlags::Intersection)) {
-          singleObj = t;
-          ++objCount;
-        }
-      }
-      if (objCount == 1 && singleObj != nullptr && core::hasFlag(singleObj->flags, TypeFlags::Object)) {
-        Type* bestMatch = nullptr;
-        // findMatchingTypeReferenceOrTypeAliasReference
-        ObjectFlags overlap = source->objectFlags & singleObj->objectFlags;
-        if (core::hasFlag(overlap, ObjectFlags::Reference) && source->target() == singleObj->target()) {
-          bestMatch = singleObj;
-        } else if (core::hasFlag(overlap, ObjectFlags::Anonymous) && source->alias != nullptr &&
-                   singleObj->alias != nullptr && source->alias->symbol == singleObj->alias->symbol) {
-          bestMatch = singleObj;
-        }
-        // findBestTypeForInvokable
-        if (bestMatch == nullptr && !c_->getSignaturesOfType(source, SignatureKind::Call).empty() &&
-            !c_->getSignaturesOfType(singleObj, SignatureKind::Call).empty()) {
-          bestMatch = singleObj;
-        }
-        if (bestMatch == nullptr && !c_->getSignaturesOfType(source, SignatureKind::Construct).empty() &&
-            !c_->getSignaturesOfType(singleObj, SignatureKind::Construct).empty()) {
-          bestMatch = singleObj;
-        }
-        // findMostOverlappyType (non-generic object property overlap)
-        if (bestMatch == nullptr) {
-          if (!c_->getIndexInfosOfType(source).empty() || !c_->getIndexInfosOfType(singleObj).empty()) {
-            c_->recordNotPorted("getBestMatchingType");
-          } else {
-            for (ast::Symbol* prop : c_->getPropertiesOfType(source)) {
-              if (c_->getPropertyOfObjectType(singleObj, prop->name()) != nullptr) {
-                bestMatch = singleObj;
-                break;
-              }
-            }
-          }
-        }
-        if (bestMatch != nullptr) {
-          isRelatedToEx(source, bestMatch, RecursionFlags::Target, true /*reportErrors*/, nullptr, intersectionState);
-        }
-      } else if (objCount > 1) {
-        c_->recordNotPorted("getBestMatchingType");
-      }
+    // Elaborate only if we can find a best matching type in the target union
+    Type* bestMatchingType =
+        c_->getBestMatchingType(source, target, [this](Type* s, Type* t) { return isRelatedToSimple(s, t); });
+    if (bestMatchingType != nullptr) {
+      isRelatedToEx(source, bestMatchingType, RecursionFlags::Target, true /*reportErrors*/, nullptr /*headMessage*/,
+                    intersectionState);
     }
   }
   return Ternary::False;
@@ -2573,6 +3500,11 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
     } else {
       c_->reliabilityFlags_ |=
           entry & (RelationComparisonResult::ReportsUnmeasurable | RelationComparisonResult::ReportsUnreliable);
+#ifdef TSPP_CENSUS
+      if (core::hasFlag(entry, RelationComparisonResult::Overflow)) {
+        ::tspp::checker::census::record(::tspp::checker::census::Event::RelationOverflowReplay, c_->censusFile_);
+      }
+#endif
       if (reportErrors && core::hasFlag(entry, RelationComparisonResult::Overflow)) {
         reportError(&diagnostics::Excessive_complexity_comparing_types_0_and_1,
                     {c_->typeToString(source), c_->typeToString(target)});
@@ -2601,6 +3533,9 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
     }
   }
   if (sourceStack_.size() == 100 || targetStack_.size() == 100) {
+#ifdef TSPP_CENSUS
+    ::tspp::checker::census::record(::tspp::checker::census::Event::RelationDepth, c_->censusFile_);
+#endif
     // We stop relating if we reach 100 levels of nesting. This is a backstop to catch infinite recursion
     // that wasn't caught by isDeeplyNestedType. It will also stop relating types that truly are over 100
     // levels deep, but those are exceedingly rare.
@@ -2688,13 +3623,24 @@ Ternary Relater::structuredTypeRelatedTo(Type* source, Type* target, bool report
                                nullptr /*headMessage*/, intersectionState);
       }
     }
+    // When the target is an intersection we need an extra property check that eliminates
+    // intersections with conflicting properties.
     if (result != Ternary::False && !core::hasFlag(intersectionState, IntersectionState::Target) &&
-        core::hasFlag(target->flags, TypeFlags::Intersection) &&
+        core::hasFlag(target->flags, TypeFlags::Intersection) && !c_->isGenericObjectType(target) &&
         core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection)) {
-      c_->recordNotPorted("structuredTypeRelatedTo.targetIntersection");
-    } else if (result != Ternary::False && core::hasFlag(source->flags, TypeFlags::Intersection) &&
-               core::hasFlag(target->flags, TypeFlags::Object)) {
-      c_->recordNotPorted("structuredTypeRelatedTo.sourceIntersection");
+      result &= propertiesRelatedTo(source, target, reportErrors, {} /*excludedProperties*/, false /*optionalsOnly*/,
+                                    IntersectionState::None);
+      if (result != Ternary::False && isObjectLiteralType(source) &&
+          core::hasFlag(source->objectFlags, ObjectFlags::FreshLiteral)) {
+        result &= indexSignaturesRelatedTo(source, target, false /*sourceIsPrimitive*/, reportErrors,
+                                           IntersectionState::None);
+      }
+    } else if (result != Ternary::False && c_->isNonGenericObjectType(target) && !c_->isArrayOrTupleType(target) &&
+               isSourceIntersectionNeedingExtraCheck(source, target)) {
+      // When the source is an intersection we need an extra check of any optional properties in the target to
+      // detect possible mismatched property types.
+      result &= propertiesRelatedTo(source, target, reportErrors, {} /*excludedProperties*/, true /*optionalsOnly*/,
+                                    intersectionState);
     }
   }
   if (result != Ternary::False) {
@@ -2731,9 +3677,56 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
         }
         return r;
       }
-    } else if (core::hasFlag(source->flags, TypeFlags::Index | TypeFlags::IndexedAccess | TypeFlags::Conditional |
-                                                TypeFlags::Substitution | TypeFlags::StringMapping)) {
-      c_->recordNotPorted("structuredTypeRelatedTo.identity");
+    } else if (core::hasFlag(source->flags, TypeFlags::Index)) {
+      return isRelatedTo(source->asIndexType()->target, target->asIndexType()->target, RecursionFlags::Both,
+                         false /*reportErrors*/);
+    } else if (core::hasFlag(source->flags, TypeFlags::IndexedAccess)) {
+      result = isRelatedTo(source->asIndexedAccessType()->objectType, target->asIndexedAccessType()->objectType,
+                           RecursionFlags::Both, false /*reportErrors*/);
+      if (result != Ternary::False) {
+        result &= isRelatedTo(source->asIndexedAccessType()->indexType, target->asIndexedAccessType()->indexType,
+                              RecursionFlags::Both, false /*reportErrors*/);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    } else if (core::hasFlag(source->flags, TypeFlags::Conditional)) {
+      if (source->asConditionalType()->root->isDistributive == target->asConditionalType()->root->isDistributive) {
+        Type* s = c_->getNonDistributedConditionalType(source);
+        Type* t = c_->getNonDistributedConditionalType(target);
+        result = isRelatedTo(s->asConditionalType()->checkType, t->asConditionalType()->checkType, RecursionFlags::Both,
+                             false /*reportErrors*/);
+        if (result != Ternary::False) {
+          result &= isRelatedTo(s->asConditionalType()->extendsType, t->asConditionalType()->extendsType,
+                                RecursionFlags::Both, false /*reportErrors*/);
+          if (result != Ternary::False) {
+            result &= isRelatedTo(c_->getTrueTypeFromConditionalType(s), c_->getTrueTypeFromConditionalType(t),
+                                  RecursionFlags::Both, false /*reportErrors*/);
+            if (result != Ternary::False) {
+              result &= isRelatedTo(c_->getFalseTypeFromConditionalType(s), c_->getFalseTypeFromConditionalType(t),
+                                    RecursionFlags::Both, false /*reportErrors*/);
+              if (result != Ternary::False) {
+                return result;
+              }
+            }
+          }
+        }
+      }
+    } else if (core::hasFlag(source->flags, TypeFlags::Substitution)) {
+      result = isRelatedTo(source->asSubstitutionType()->baseType, target->asSubstitutionType()->baseType,
+                           RecursionFlags::Both, false /*reportErrors*/);
+      if (result != Ternary::False) {
+        result &= isRelatedTo(source->asSubstitutionType()->constraint, target->asSubstitutionType()->constraint,
+                              RecursionFlags::Both, false /*reportErrors*/);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    } else if (core::hasFlag(source->flags, TypeFlags::StringMapping)) {
+      if (source->symbol == target->symbol) {
+        return isRelatedTo(source->asStringMappingType()->target, target->asStringMappingType()->target,
+                           RecursionFlags::Both, false /*reportErrors*/);
+      }
     }
     if (!core::hasFlag(source->flags, TypeFlags::Object)) {
       return Ternary::False;
@@ -2796,13 +3789,21 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       return result;
     }
   }
-  // Mapped types are not ported.
-  if (core::hasFlag(target->objectFlags, ObjectFlags::Mapped) ||
-      core::hasFlag(source->objectFlags, ObjectFlags::Mapped)) {
-    c_->recordNotPorted("structuredTypeRelatedTo.mapped");
-    return Ternary::False;
-  }
   if (core::hasFlag(target->flags, TypeFlags::TypeParameter)) {
+    // A source type { [P in Q]: X } is related to a target type T if keyof T is related to Q and X is related to T[Q].
+    if (core::hasFlag(source->objectFlags, ObjectFlags::Mapped) &&
+        source->asMappedType()->declaration->asMappedTypeNode()->nameType == nullptr &&
+        isRelatedTo(c_->getIndexType(target), c_->getConstraintTypeFromMappedType(source), RecursionFlags::Both,
+                    false) != Ternary::False) {
+      if (!core::hasFlag(getMappedTypeModifiers(source), MappedTypeModifiers::IncludeOptional)) {
+        Type* templateType = c_->getTemplateTypeFromMappedType(source);
+        Type* indexedAccessType = c_->getIndexedAccessType(target, c_->getTypeParameterFromMappedType(source));
+        result = isRelatedTo(templateType, indexedAccessType, RecursionFlags::Both, reportErrors);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    }
     if (relation_ == &c_->comparableRelation_ && core::hasFlag(source->flags, TypeFlags::TypeParameter)) {
       // This is a carve-out in comparability to essentially forbid comparing a type parameter with another type
       // parameter unless one extends the other. (Remember: comparability is mostly bidirectional!)
@@ -2813,45 +3814,421 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       }
       return Ternary::False;
     }
-  } else if (core::hasFlag(target->flags, TypeFlags::IndexedAccess | TypeFlags::Index | TypeFlags::Conditional |
-                                              TypeFlags::TemplateLiteral | TypeFlags::StringMapping)) {
-    c_->recordNotPorted("structuredTypeRelatedTo.genericTarget");
-    return Ternary::False;
+  } else if (core::hasFlag(target->flags, TypeFlags::IndexedAccess)) {
+    if (core::hasFlag(source->flags, TypeFlags::IndexedAccess)) {
+      // Relate components directly before falling back to constraint relationships
+      // A type S[K] is related to a type T[J] if S is related to T and K is related to J.
+      result = isRelatedTo(source->asIndexedAccessType()->objectType, target->asIndexedAccessType()->objectType,
+                           RecursionFlags::Both, reportErrors);
+      if (result != Ternary::False) {
+        result &= isRelatedTo(source->asIndexedAccessType()->indexType, target->asIndexedAccessType()->indexType,
+                              RecursionFlags::Both, reportErrors);
+      }
+      if (result != Ternary::False) {
+        return result;
+      }
+      if (reportErrors) {
+        originalErrorChain = errorChain_;
+      }
+    }
+    // A type S is related to a type T[K] if S is related to C, where C is the base
+    // constraint of T[K] for writing.
+    if (relation_ == &c_->assignableRelation_ || relation_ == &c_->comparableRelation_) {
+      Type* objectType = target->asIndexedAccessType()->objectType;
+      Type* indexType = target->asIndexedAccessType()->indexType;
+      Type* baseObjectType = c_->getBaseConstraintOrType(objectType);
+      Type* baseIndexType = c_->getBaseConstraintOrType(indexType);
+      if (!c_->isGenericObjectType(baseObjectType) && !c_->isGenericIndexType(baseIndexType)) {
+        AccessFlags accessFlags =
+            AccessFlags::Writing | (baseObjectType != objectType ? AccessFlags::NoIndexSignatures : AccessFlags::None);
+        if (Type* constraint =
+                c_->getIndexedAccessTypeOrUndefined(baseObjectType, baseIndexType, accessFlags, nullptr, nullptr);
+            constraint != nullptr) {
+          if (reportErrors && originalErrorChain != nullptr) {
+            // create a new chain for the constraint error
+            restoreErrorState(saveErrorState);
+          }
+          result = isRelatedToEx(source, constraint, RecursionFlags::Target, reportErrors, nullptr /*headMessage*/,
+                                 intersectionState);
+          if (result != Ternary::False) {
+            return result;
+          }
+          // prefer the shorter chain of the constraint comparison chain, and the direct comparison chain
+          if (reportErrors && originalErrorChain != nullptr && errorChain_ != nullptr) {
+            if (chainDepth(originalErrorChain) <= chainDepth(errorChain_)) {
+              errorChain_ = originalErrorChain;
+            }
+          }
+        }
+      }
+    }
+    if (reportErrors) {
+      originalErrorChain = nullptr;
+    }
+  } else if (core::hasFlag(target->flags, TypeFlags::Index)) {
+    Type* targetType = target->asIndexType()->target;
+    // A keyof S is related to a keyof T if T is related to S.
+    if (core::hasFlag(source->flags, TypeFlags::Index)) {
+      result = isRelatedTo(targetType, source->asIndexType()->target, RecursionFlags::Both, false /*reportErrors*/);
+      if (result != Ternary::False) {
+        return result;
+      }
+    }
+    if (isTupleType(targetType)) {
+      // An index type can have a tuple type target when the tuple type contains variadic elements.
+      // Check if the source is related to the known keys of the tuple type.
+      result = isRelatedTo(source, c_->getKnownKeysOfTupleType(targetType), RecursionFlags::Target, reportErrors);
+      if (result != Ternary::False) {
+        return result;
+      }
+    } else {
+      // A type S is assignable to keyof T if S is assignable to keyof C, where C is the
+      // simplified form of T or, if T doesn't simplify, the constraint of T.
+      if (Type* constraint = c_->getSimplifiedTypeOrConstraint(targetType); constraint != nullptr) {
+        // We require Ternary.True here such that circular constraints don't cause
+        // false positives. For example, given 'T extends { [K in keyof T]: string }',
+        // 'keyof T' has itself as its constraint and produces a Ternary.Maybe when
+        // related to other types.
+        if (isRelatedTo(
+                source,
+                c_->getIndexTypeEx(constraint, target->asIndexType()->indexFlags | IndexFlags::NoReducibleCheck),
+                RecursionFlags::Target, reportErrors) == Ternary::True) {
+          return Ternary::True;
+        }
+      } else if (c_->isGenericMappedType(targetType)) {
+        // generic mapped types that don't simplify or have a constraint still have a very simple set of keys we can
+        // compare against - their nameType or constraintType. In many ways, this comparison is a deferred version of
+        // what `getIndexTypeForMappedType` does to actually resolve the keys for _non_-generic types
+        Type* nameType = c_->getNameTypeFromMappedType(targetType);
+        Type* constraintType = c_->getConstraintTypeFromMappedType(targetType);
+        Type* targetKeys = nullptr;
+        if (nameType != nullptr && c_->isMappedTypeWithKeyofConstraintDeclaration(targetType)) {
+          // we need to get the apparent mappings and union them with the generic mappings, since some properties may
+          // be missing from the `constraintType` which will otherwise be mapped in the object
+          Type* mappedKeys = c_->getApparentMappedTypeKeys(nameType, targetType);
+          // We still need to include the non-apparent (and thus still generic) keys in the target side of the
+          // comparison (in case they're in the source side)
+          Type* keys[] = {mappedKeys, nameType};
+          targetKeys = c_->getUnionType(keys);
+        } else if (nameType != nullptr) {
+          targetKeys = nameType;
+        } else {
+          targetKeys = constraintType;
+        }
+        if (isRelatedTo(source, targetKeys, RecursionFlags::Target, reportErrors) == Ternary::True) {
+          return Ternary::True;
+        }
+      }
+    }
+  } else if (core::hasFlag(target->flags, TypeFlags::Conditional)) {
+    // If we reach 10 levels of nesting for the same conditional type, assume it is an infinitely expanding recursive
+    // conditional type and bail out with a Ternary.Maybe result.
+    if (c_->isDeeplyNestedType(target, targetStack_, 10)) {
+      return Ternary::Maybe;
+    }
+    ConditionalType* c = target->asConditionalType();
+    // We check for a relationship to a conditional type target only when the conditional type has no
+    // 'infer' positions, is not distributive or is distributive but doesn't reference the check type
+    // parameter in either of the result types, and the source isn't an instantiation of the same
+    // conditional type (as happens when computing variance).
+    if (c->root->inferTypeParameters.empty() && !c_->isDistributionDependent(c->root) &&
+        !(core::hasFlag(source->flags, TypeFlags::Conditional) && source->asConditionalType()->root == c->root)) {
+      // Check if the conditional is always true or always false but still deferred for distribution purposes.
+      bool skipTrue = !c_->isTypeAssignableTo(c_->getPermissiveInstantiation(c->checkType),
+                                              c_->getPermissiveInstantiation(c->extendsType));
+      bool skipFalse = !skipTrue && c_->isTypeAssignableTo(c_->getRestrictiveInstantiation(c->checkType),
+                                                           c_->getRestrictiveInstantiation(c->extendsType));
+      if (skipTrue) {
+        result = Ternary::True;
+      } else {
+        result = isRelatedToEx(source, c_->getTrueTypeFromConditionalType(target), RecursionFlags::Target,
+                               false /*reportErrors*/, nullptr /*headMessage*/, intersectionState);
+      }
+      if (result != Ternary::False) {
+        if (skipFalse) {
+          result &= Ternary::True;
+        } else {
+          result &= isRelatedToEx(source, c_->getFalseTypeFromConditionalType(target), RecursionFlags::Target,
+                                  false /*reportErrors*/, nullptr /*headMessage*/, intersectionState);
+        }
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    }
+  } else if (core::hasFlag(target->flags, TypeFlags::TemplateLiteral)) {
+    if (core::hasFlag(source->flags, TypeFlags::TemplateLiteral)) {
+      if (relation_ == &c_->comparableRelation_) {
+        if (c_->templateLiteralTypesDefinitelyUnrelated(source->asTemplateLiteralType(),
+                                                        target->asTemplateLiteralType())) {
+          return Ternary::False;
+        }
+        return Ternary::True;
+      }
+      // Report unreliable variance for type variables referenced in template literal type placeholders.
+      // For example, `foo-${number}` is related to `foo-${string}` even though number isn't related to string.
+      c_->instantiateType(source, c_->reportUnreliableMapper_);
+    }
+    if (c_->isTypeMatchedByTemplateLiteralType(
+            source, target->asTemplateLiteralType(),
+            [this](Type* s, Type* t, bool report) { return isRelatedToWorker(s, t, report); })) {
+      return Ternary::True;
+    }
+  } else if (core::hasFlag(target->flags, TypeFlags::StringMapping)) {
+    if (!core::hasFlag(source->flags, TypeFlags::StringMapping)) {
+      if (c_->isMemberOfStringMapping(source, target)) {
+        return Ternary::True;
+      }
+    }
+  } else if (c_->isGenericMappedType(target) && relation_ != &c_->identityRelation_) {
+    // Check if source type `S` is related to target type `{ [P in Q]: T }` or `{ [P in Q as R]: T}`.
+    bool keysRemapped = target->asMappedType()->declaration->asMappedTypeNode()->nameType != nullptr;
+    Type* templateType = c_->getTemplateTypeFromMappedType(target);
+    MappedTypeModifiers modifiers = getMappedTypeModifiers(target);
+    if (!core::hasFlag(modifiers, MappedTypeModifiers::ExcludeOptional)) {
+      // If the mapped type has shape `{ [P in Q]: T[P] }`,
+      // source `S` is related to target if `T` = `S`, i.e. `S` is related to `{ [P in Q]: S[P] }`.
+      if (!keysRemapped && core::hasFlag(templateType->flags, TypeFlags::IndexedAccess) &&
+          templateType->asIndexedAccessType()->objectType == source &&
+          templateType->asIndexedAccessType()->indexType == c_->getTypeParameterFromMappedType(target)) {
+        return Ternary::True;
+      }
+      if (!c_->isGenericMappedType(source)) {
+        // If target has shape `{ [P in Q as R]: T}`, then its keys have type `R`.
+        // If target has shape `{ [P in Q]: T }`, then its keys have type `Q`.
+        Type* targetKeys =
+            keysRemapped ? c_->getNameTypeFromMappedType(target) : c_->getConstraintTypeFromMappedType(target);
+        // Type of the keys of source type `S`, i.e. `keyof S`.
+        Type* sourceKeys = c_->getIndexTypeEx(source, IndexFlags::NoIndexSignatures);
+        bool includeOptional = core::hasFlag(modifiers, MappedTypeModifiers::IncludeOptional);
+        Type* filteredByApplicability = nullptr;
+        if (includeOptional) {
+          filteredByApplicability = c_->intersectTypes(targetKeys, sourceKeys);
+        }
+        // A source type `S` is related to a target type `{ [P in Q]: T }` if `Q` is related to `keyof S` and `S[Q]` is
+        // related to `T`. A source type `S` is related to a target type `{ [P in Q as R]: T }` if `R` is related to
+        // `keyof S` and `S[R]` is related to `T. A source type `S` is related to a target type `{ [P in Q]?: T }` if
+        // some constituent `Q'` of `Q` is related to `keyof S` and `S[Q']` is related to `T`. A source type `S` is
+        // related to a target type `{ [P in Q as R]?: T }` if some constituent `R'` of `R` is related to `keyof S` and
+        // `S[R']` is related to `T`.
+        if ((includeOptional && !core::hasFlag(filteredByApplicability->flags, TypeFlags::Never)) ||
+            (!includeOptional && isRelatedTo(targetKeys, sourceKeys, RecursionFlags::Both, false) != Ternary::False)) {
+          Type* typeParameter = c_->getTypeParameterFromMappedType(target);
+          // Fastpath: When the template type has the form `Obj[P]` where `P` is the mapped type parameter, directly
+          // compare source `S` with `Obj` to avoid creating the (potentially very large) number of new intermediate
+          // types made by manufacturing `S[P]`.
+          Type* nonNullComponent = c_->extractTypesOfKind(templateType, ~TypeFlags::Nullable);
+          if (!keysRemapped && core::hasFlag(nonNullComponent->flags, TypeFlags::IndexedAccess) &&
+              nonNullComponent->asIndexedAccessType()->indexType == typeParameter) {
+            result = isRelatedTo(source, nonNullComponent->asIndexedAccessType()->objectType, RecursionFlags::Target,
+                                 reportErrors);
+            if (result != Ternary::False) {
+              return result;
+            }
+          } else {
+            // We need to compare the type of a property on the source type `S` to the type of the same property on
+            // the target type, so we need to construct an indexing type representing a property, and then use
+            // indexing type to index the source type for comparison.
+            Type* indexingType = typeParameter;
+            if (keysRemapped) {
+              indexingType = filteredByApplicability != nullptr ? filteredByApplicability : targetKeys;
+            } else if (filteredByApplicability != nullptr) {
+              Type* types[] = {filteredByApplicability, typeParameter};
+              indexingType = c_->getIntersectionType(types);
+            }
+            Type* indexedAccessType = c_->getIndexedAccessType(source, indexingType);
+            // Compare `S[indexingType]` to `T`, where `T` is the type of a property of the target type.
+            result = isRelatedTo(indexedAccessType, templateType, RecursionFlags::Both, reportErrors);
+            if (result != Ternary::False) {
+              return result;
+            }
+          }
+        }
+        originalErrorChain = errorChain_;
+        restoreErrorState(saveErrorState);
+      }
+    }
   }
   if (core::hasFlag(source->flags, TypeFlags::TypeVariable)) {
     // IndexedAccess comparisons are handled above in the `target.flags&TypeFlagsIndexedAccess` branch
-    if (core::hasFlag(source->flags, TypeFlags::IndexedAccess)) {
-      c_->recordNotPorted("structuredTypeRelatedTo.indexedAccessSource");
+    if (!core::hasFlag(source->flags, TypeFlags::IndexedAccess) ||
+        !core::hasFlag(target->flags, TypeFlags::IndexedAccess)) {
+      Type* constraint = c_->getConstraintOfType(source);
+      if (constraint == nullptr) {
+        constraint = c_->unknownType_;
+      }
+      // hi-speed no-this-instantiation check (less accurate, but avoids costly `this`-instantiation when the
+      // constraint will suffice), see #28231 for report on why this is needed
+      result = isRelatedToEx(constraint, target, RecursionFlags::Source, false /*reportErrors*/,
+                             nullptr /*headMessage*/, intersectionState);
+      if (result != Ternary::False) {
+        return result;
+      }
+      Type* constraintWithThis = c_->getTypeWithThisArgument(constraint, source, false /*needApparentType*/);
+      result = isRelatedToEx(constraintWithThis, target, RecursionFlags::Source,
+                             reportErrors && constraint != c_->unknownType_ &&
+                                 !core::hasFlag(target->flags & source->flags, TypeFlags::TypeParameter),
+                             nullptr /*headMessage*/, intersectionState);
+      if (result != Ternary::False) {
+        return result;
+      }
+      if (c_->isMappedTypeGenericIndexedAccess(source)) {
+        // For an indexed access type { [P in K]: E}[X], above we have already explored an instantiation of E with X
+        // substituted for P. We also want to explore type { [P in K]: E }[C], where C is the constraint of X.
+        if (Type* indexConstraint = c_->getConstraintOfType(source->asIndexedAccessType()->indexType);
+            indexConstraint != nullptr) {
+          result = isRelatedTo(c_->getIndexedAccessType(source->asIndexedAccessType()->objectType, indexConstraint),
+                               target, RecursionFlags::Source, reportErrors);
+          if (result != Ternary::False) {
+            return result;
+          }
+        }
+      }
+    }
+  } else if (core::hasFlag(source->flags, TypeFlags::Index)) {
+    bool isDeferredMappedIndex =
+        c_->shouldDeferIndexType(source->asIndexType()->target, source->asIndexType()->indexFlags) &&
+        core::hasFlag(source->asIndexType()->target->objectFlags, ObjectFlags::Mapped);
+    result = isRelatedTo(c_->stringNumberSymbolType_, target, RecursionFlags::Source,
+                         reportErrors && !isDeferredMappedIndex);
+    if (result != Ternary::False) {
+      return result;
+    }
+    if (isDeferredMappedIndex) {
+      Type* mappedType = source->asIndexType()->target;
+      Type* nameType = c_->getNameTypeFromMappedType(mappedType);
+      // Unlike on the target side, on the source side we do *not* include the generic part of the `nameType`, since
+      // that comes from a (potentially anonymous) mapped type local type parameter, so that'd never assign outside
+      // the mapped type body, but we still want to allow assignments of index types of identical (or similar enough)
+      // mapped types.
+      Type* sourceMappedKeys = nullptr;
+      if (nameType != nullptr && c_->isMappedTypeWithKeyofConstraintDeclaration(mappedType)) {
+        sourceMappedKeys = c_->getApparentMappedTypeKeys(nameType, mappedType);
+      } else if (nameType != nullptr) {
+        sourceMappedKeys = nameType;
+      } else {
+        sourceMappedKeys = c_->getConstraintTypeFromMappedType(mappedType);
+      }
+      result = isRelatedTo(sourceMappedKeys, target, RecursionFlags::Source, reportErrors);
+      if (result != Ternary::False) {
+        return result;
+      }
+    }
+  } else if (core::hasFlag(source->flags, TypeFlags::Conditional)) {
+    // If we reach 10 levels of nesting for the same conditional type, assume it is an infinitely expanding recursive
+    // conditional type and bail out with a Ternary.Maybe result.
+    if (c_->isDeeplyNestedType(source, sourceStack_, 10)) {
+      return Ternary::Maybe;
+    }
+    if (core::hasFlag(target->flags, TypeFlags::Conditional)) {
+      // The constituent types of an uninstantiated distributive conditional type reference the distributed
+      // form of the check type parameter. Normalize both sides to their non-distributed form such that the
+      // comparison doesn't depend on whether either side has been instantiated.
+      Type* s = c_->getNonDistributedConditionalType(source);
+      Type* t = c_->getNonDistributedConditionalType(target);
+      // Two conditional types 'T1 extends U1 ? X1 : Y1' and 'T2 extends U2 ? X2 : Y2' are related if
+      // one of T1 and T2 is related to the other, U1 and U2 are identical types, X1 is related to X2,
+      // and Y1 is related to Y2.
+      std::span<Type* const> sourceParams = s->asConditionalType()->root->inferTypeParameters;
+      Type* sourceExtends = s->asConditionalType()->extendsType;
+      TypeMapper* mapper = nullptr;
+      if (!sourceParams.empty()) {
+        // If the source has infer type parameters, we instantiate them in the context of the target
+        InferenceContext* ctx =
+            c_->newInferenceContext(sourceParams, nullptr /*signature*/, InferenceFlags::None,
+                                    [this](Type* a, Type* b, bool report) { return isRelatedToWorker(a, b, report); });
+        c_->inferTypes(ctx->inferences, t->asConditionalType()->extendsType, sourceExtends,
+                       InferencePriorityNoConstraints | InferencePriorityAlwaysStrict, false);
+        sourceExtends = c_->instantiateType(sourceExtends, ctx->mapper);
+        mapper = ctx->mapper;
+      }
+      if (c_->isTypeIdenticalTo(sourceExtends, t->asConditionalType()->extendsType) &&
+          (isRelatedTo(s->asConditionalType()->checkType, t->asConditionalType()->checkType, RecursionFlags::Both,
+                       false) != Ternary::False ||
+           isRelatedTo(t->asConditionalType()->checkType, s->asConditionalType()->checkType, RecursionFlags::Both,
+                       false) != Ternary::False)) {
+        result = isRelatedTo(c_->instantiateType(c_->getTrueTypeFromConditionalType(s), mapper),
+                             c_->getTrueTypeFromConditionalType(t), RecursionFlags::Both, reportErrors);
+        if (result != Ternary::False) {
+          result &= isRelatedTo(c_->getFalseTypeFromConditionalType(s), c_->getFalseTypeFromConditionalType(t),
+                                RecursionFlags::Both, reportErrors);
+        }
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    }
+    // conditionals can be related to one another via normal constraint, as, eg, `A extends B ? O : never` should be
+    // assignable to `O` when `O` is a conditional (`never` is trivially assignable to `O`, as is `O`!).
+    if (Type* defaultConstraint = c_->getDefaultConstraintOfConditionalType(source); defaultConstraint != nullptr) {
+      result = isRelatedTo(defaultConstraint, target, RecursionFlags::Source, reportErrors);
+      if (result != Ternary::False) {
+        return result;
+      }
+    }
+    // conditionals aren't related to one another via distributive constraint as it is much too inaccurate and allows
+    // way more assignments than are desirable (since it maps the source check type to its constraint, it loses
+    // information).
+    if (!core::hasFlag(target->flags, TypeFlags::Conditional) && c_->hasNonCircularBaseConstraint(source)) {
+      if (Type* distributiveConstraint = c_->getConstraintOfDistributiveConditionalType(source);
+          distributiveConstraint != nullptr) {
+        restoreErrorState(saveErrorState);
+        result = isRelatedTo(distributiveConstraint, target, RecursionFlags::Source, reportErrors);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    }
+  } else if (core::hasFlag(source->flags, TypeFlags::TemplateLiteral) &&
+             !core::hasFlag(target->flags, TypeFlags::Object)) {
+    if (!core::hasFlag(target->flags, TypeFlags::TemplateLiteral)) {
+      Type* constraint = c_->getBaseConstraintOfType(source);
+      if (constraint != nullptr && constraint != source) {
+        result = isRelatedTo(constraint, target, RecursionFlags::Source, reportErrors);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    }
+  } else if (core::hasFlag(source->flags, TypeFlags::StringMapping)) {
+    if (core::hasFlag(target->flags, TypeFlags::StringMapping)) {
+      if (source->symbol != target->symbol) {
+        return Ternary::False;
+      }
+      result = isRelatedTo(source->asStringMappingType()->target, target->asStringMappingType()->target,
+                           RecursionFlags::Both, reportErrors);
+      if (result != Ternary::False) {
+        return result;
+      }
+    } else {
+      Type* constraint = c_->getBaseConstraintOfType(source);
+      if (constraint != nullptr) {
+        result = isRelatedTo(constraint, target, RecursionFlags::Source, reportErrors);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
+    }
+  } else {
+    // An empty object type is related to any mapped type that includes a '?' modifier.
+    if (relation_ != &c_->subtypeRelation_ && relation_ != &c_->strictSubtypeRelation_ && isPartialMappedType(target) &&
+        c_->isEmptyObjectType(source)) {
+      return Ternary::True;
+    }
+    if (c_->isGenericMappedType(target)) {
+      if (c_->isGenericMappedType(source)) {
+        result = mappedTypeRelatedTo(source, target, reportErrors);
+        if (result != Ternary::False) {
+          return result;
+        }
+      }
       return Ternary::False;
     }
-    Type* constraint = c_->getConstraintOfType(source);
-    if (constraint == nullptr) {
-      constraint = c_->unknownType_;
-    }
-    // hi-speed no-this-instantiation check (less accurate, but avoids costly `this`-instantiation when the
-    // constraint will suffice), see #28231 for report on why this is needed
-    result = isRelatedToEx(constraint, target, RecursionFlags::Source, false /*reportErrors*/, nullptr /*headMessage*/,
-                           intersectionState);
-    if (result != Ternary::False) {
-      return result;
-    }
-    Type* constraintWithThis = c_->getTypeWithThisArgument(constraint, source, false /*needApparentType*/);
-    result = isRelatedToEx(constraintWithThis, target, RecursionFlags::Source,
-                           reportErrors && constraint != c_->unknownType_ &&
-                               !core::hasFlag(target->flags & source->flags, TypeFlags::TypeParameter),
-                           nullptr /*headMessage*/, intersectionState);
-    if (result != Ternary::False) {
-      return result;
-    }
-  } else if (core::hasFlag(source->flags, TypeFlags::Index | TypeFlags::Conditional | TypeFlags::StringMapping) ||
-             (core::hasFlag(source->flags, TypeFlags::TemplateLiteral) &&
-              !core::hasFlag(target->flags, TypeFlags::Object))) {
-    c_->recordNotPorted("structuredTypeRelatedTo.genericSource");
-    return Ternary::False;
-  } else {
     bool sourceIsPrimitive = core::hasFlag(source->flags, TypeFlags::Primitive);
     if (relation_ != &c_->identityRelation_) {
       source = c_->getApparentType(source);
+    } else if (c_->isGenericMappedType(source)) {
+      return Ternary::False;
     }
     if (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
         core::hasFlag(target->objectFlags, ObjectFlags::Reference) && source->target() == target->target() &&
@@ -2904,13 +4281,10 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
     // relates to X. Thus, we include intersection types on the source side here.
     if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Intersection) &&
         core::hasFlag(target->flags, TypeFlags::Object)) {
-      if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
-        c_->recordNotPorted("structuredTypeRelatedTo.intersectionSource");
-        return Ternary::False;
-      }
       // Report structural errors only if we haven't reported any errors yet
       bool reportStructuralErrors = reportErrors && errorChain_ == saveErrorState.errorChain && !sourceIsPrimitive;
-      result = propertiesRelatedTo(source, target, reportStructuralErrors, false /*optionalsOnly*/, intersectionState);
+      result = propertiesRelatedTo(source, target, reportStructuralErrors, {} /*excludedProperties*/,
+                                   false /*optionalsOnly*/, intersectionState);
       if (result != Ternary::False) {
         result &= signaturesRelatedTo(source, target, SignatureKind::Call, reportStructuralErrors, intersectionState);
         if (result != Ternary::False) {
@@ -2943,11 +4317,22 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       Type* objectOnlyTarget =
           c_->extractTypesOfKind(target, TypeFlags::Object | TypeFlags::Intersection | TypeFlags::Substitution);
       if (core::hasFlag(objectOnlyTarget->flags, TypeFlags::Union)) {
-        c_->recordNotPorted("typeRelatedToDiscriminatedType");
+        Ternary discriminatedResult = typeRelatedToDiscriminatedType(source, objectOnlyTarget);
+        if (discriminatedResult != Ternary::False) {
+          return discriminatedResult;
+        }
       }
     }
   }
   return Ternary::False;
+}
+
+bool Relater::isSourceIntersectionNeedingExtraCheck(Type* source, Type* target) {
+  return core::hasFlag(source->flags, TypeFlags::Intersection) &&
+         core::hasFlag(c_->getApparentType(source)->flags, TypeFlags::StructuredType) &&
+         !std::ranges::any_of(source->types(), [target](Type* t) {
+           return t == target || core::hasFlag(t->objectFlags, ObjectFlags::NonInferrableType);
+         });
 }
 
 std::pair<Ternary, bool> Relater::relateVariances(std::span<Type* const> sourceTypeArguments,
@@ -3070,10 +4455,160 @@ Ternary Relater::typeArgumentsRelatedTo(std::span<Type* const> sources, std::spa
   return result;
 }
 
-Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErrors, bool optionalsOnly,
+// A type [P in S]: X is related to a type [Q in T]: Y if T is related to S and X' is
+// related to Y, where X' is an instantiation of X in which P is replaced with Q. Notice
+// that S and T are contra-variant whereas X and Y are co-variant.
+Ternary Relater::mappedTypeRelatedTo(Type* source, Type* target, bool reportErrors) {
+  bool modifiersRelated =
+      relation_ == &c_->comparableRelation_ ||
+      (relation_ == &c_->identityRelation_ && getMappedTypeModifiers(source) == getMappedTypeModifiers(target)) ||
+      (relation_ != &c_->identityRelation_ &&
+       c_->getCombinedMappedTypeOptionality(source) <= c_->getCombinedMappedTypeOptionality(target));
+  if (modifiersRelated) {
+    Type* targetConstraint = c_->getConstraintTypeFromMappedType(target);
+    Type* sourceConstraint = c_->instantiateType(
+        c_->getConstraintTypeFromMappedType(source),
+        c_->getCombinedMappedTypeOptionality(source) < 0 ? c_->reportUnmeasurableMapper_ : c_->reportUnreliableMapper_);
+    if (Ternary result = isRelatedTo(targetConstraint, sourceConstraint, RecursionFlags::Both, reportErrors);
+        result != Ternary::False) {
+      TypeMapper* mapper = newSimpleTypeMapper(c_->arena_, c_->getTypeParameterFromMappedType(source),
+                                               c_->getTypeParameterFromMappedType(target));
+      if (c_->instantiateType(c_->getNameTypeFromMappedType(source), mapper) ==
+          c_->instantiateType(c_->getNameTypeFromMappedType(target), mapper)) {
+        return result & isRelatedTo(c_->instantiateType(c_->getTemplateTypeFromMappedType(source), mapper),
+                                    c_->getTemplateTypeFromMappedType(target), RecursionFlags::Both, reportErrors);
+      }
+    }
+  }
+  return Ternary::False;
+}
+
+Ternary Relater::typeRelatedToDiscriminatedType(Type* source, Type* target) {
+  // 1. Generate the combinations of discriminant properties & types 'source' can satisfy.
+  //    a. If the number of combinations is above a set limit, the comparison is too complex.
+  // 2. Filter 'target' to the subset of types whose discriminants exist in the matrix.
+  //    a. If 'target' does not satisfy all discriminants in the matrix, 'source' is not related.
+  // 3. For each type in the filtered 'target', determine if all non-discriminant properties of
+  //    'target' are related to a property in 'source'.
+  std::span<ast::Symbol* const> sourceProperties = c_->getPropertiesOfType(source);
+  std::vector<ast::Symbol*> sourcePropertiesFiltered = c_->findDiscriminantProperties(sourceProperties, target);
+  if (sourcePropertiesFiltered.empty()) {
+    return Ternary::False;
+  }
+  // Though we could compute the number of combinations as we generate the matrix, this would incur additional memory
+  // overhead due to array allocations. To reduce this overhead, we first compute the number of combinations to ensure
+  // we will not surpass our fixed limit before incurring the cost of any allocations:
+  int32_t numCombinations = 1;
+  for (ast::Symbol* sourceProperty : sourcePropertiesFiltered) {
+    numCombinations *= countTypes(c_->getNonMissingTypeOfSymbol(sourceProperty));
+    if (numCombinations > 25) {
+      return Ternary::False;
+    }
+    if (numCombinations == 0) {
+      return Ternary::False;
+    }
+  }
+  // Compute the set of types for each discriminant property.
+  std::vector<std::vector<Type*>> sourceDiscriminantTypes(sourcePropertiesFiltered.size());
+  std::vector<std::string_view> excludedProperties;
+  for (size_t i = 0; i < sourcePropertiesFiltered.size(); ++i) {
+    ast::Symbol* sourceProperty = sourcePropertiesFiltered[i];
+    Type* sourcePropertyType = c_->getNonMissingTypeOfSymbol(sourceProperty);
+    Type* singleSlot = nullptr;
+    std::span<Type* const> distributed = sourcePropertyType->distributed(singleSlot);
+    sourceDiscriminantTypes[i].assign(distributed.begin(), distributed.end());
+    if (std::ranges::find(excludedProperties, sourceProperty->name()) == excludedProperties.end()) {
+      excludedProperties.push_back(sourceProperty->name());
+    }
+  }
+  // Build the cartesian product
+  std::vector<std::vector<Type*>> discriminantCombinations(static_cast<size_t>(numCombinations));
+  for (int32_t i = 0; i < numCombinations; ++i) {
+    std::vector<Type*> combination(sourceDiscriminantTypes.size());
+    size_t n = static_cast<size_t>(i);
+    for (size_t j = sourceDiscriminantTypes.size(); j-- > 0;) {
+      const std::vector<Type*>& sourceTypes = sourceDiscriminantTypes[j];
+      size_t length = sourceTypes.size();
+      combination[j] = sourceTypes[n % length];
+      n = n / length;
+    }
+    discriminantCombinations[static_cast<size_t>(i)] = std::move(combination);
+  }
+  // Match each combination of the cartesian product of discriminant properties to one or more
+  // constituents of 'target'. If any combination does not have a match then 'source' is not relatable.
+  std::vector<Type*> matchingTypes;
+  for (const std::vector<Type*>& combination : discriminantCombinations) {
+    bool hasMatch = false;
+    for (Type* t : target->types()) {
+      bool matches = true;
+      for (size_t i = 0; i < sourcePropertiesFiltered.size(); ++i) {
+        ast::Symbol* sourceProperty = sourcePropertiesFiltered[i];
+        ast::Symbol* targetProperty = c_->getPropertyOfType(t, sourceProperty->name());
+        if (targetProperty == nullptr) {
+          matches = false;
+          break;
+        }
+        if (sourceProperty == targetProperty) {
+          continue;
+        }
+        // We compare the source property to the target in the context of a single discriminant type.
+        Type* discriminantType = combination[i];
+        Ternary related = propertyRelatedTo(
+            source, target, sourceProperty, targetProperty,
+            [discriminantType](ast::Symbol*) { return discriminantType; }, false /*reportErrors*/,
+            IntersectionState::None, c_->strictNullChecks_ || relation_ == &c_->comparableRelation_ /*skipOptional*/);
+        // If the target property could not be found, or if the properties were not related,
+        // then this constituent is not a match.
+        if (related == Ternary::False) {
+          matches = false;
+          break;
+        }
+      }
+      if (!matches) {
+        continue;
+      }
+      if (std::ranges::find(matchingTypes, t) == matchingTypes.end()) {
+        matchingTypes.push_back(t);
+      }
+      hasMatch = true;
+    }
+    if (!hasMatch) {
+      // We failed to match any type for this combination.
+      return Ternary::False;
+    }
+  }
+  // Compare the remaining non-discriminant properties of each match.
+  Ternary result = Ternary::True;
+  for (Type* t : matchingTypes) {
+    result &= propertiesRelatedTo(source, t, false /*reportErrors*/, excludedProperties, false /*optionalsOnly*/,
+                                  IntersectionState::None);
+    if (result != Ternary::False) {
+      result &= signaturesRelatedTo(source, t, SignatureKind::Call, false /*reportErrors*/, IntersectionState::None);
+      if (result != Ternary::False) {
+        result &=
+            signaturesRelatedTo(source, t, SignatureKind::Construct, false /*reportErrors*/, IntersectionState::None);
+        if (result != Ternary::False && !(isTupleType(source) && isTupleType(t))) {
+          // Comparing numeric index types when both `source` and `type` are tuples is unnecessary as the
+          // element types should be sufficiently covered by `propertiesRelatedTo`. It also causes problems
+          // with index type assignability as the types for the excluded discriminants are still included
+          // in the index type.
+          result &= indexSignaturesRelatedTo(source, t, false /*sourceIsPrimitive*/, false /*reportErrors*/,
+                                             IntersectionState::None);
+        }
+      }
+    }
+    if (result == Ternary::False) {
+      return result;
+    }
+  }
+  return result;
+}
+
+Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErrors,
+                                     std::span<const std::string_view> excludedProperties, bool optionalsOnly,
                                      IntersectionState intersectionState) {
   if (relation_ == &c_->identityRelation_) {
-    return propertiesIdenticalTo(source, target);
+    return propertiesIdenticalTo(source, target, excludedProperties);
   }
   Ternary result = Ternary::True;
   if (isTupleType(target)) {
@@ -3121,6 +4656,7 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
       std::span<Type* const> targetTypeArguments = c_->getTypeArguments(target);
       int32_t targetStartCount = getStartElementCount(targetTuple, ElementFlags::NonRest);
       int32_t targetEndCount = getEndElementCount(targetTuple, ElementFlags::NonRest);
+      bool canExcludeDiscriminants = !excludedProperties.empty();
       for (int32_t sourcePosition = 0; sourcePosition < sourceArity; ++sourcePosition) {
         ElementFlags sourceFlags = sourceTuple != nullptr
                                        ? sourceTuple->elementInfos[static_cast<size_t>(sourcePosition)].flags
@@ -3164,6 +4700,17 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
                         {std::to_string(targetPosition)});
           }
           return Ternary::False;
+        }
+        // We can only exclude discriminant properties if we have not yet encountered a variable-length element.
+        if (canExcludeDiscriminants) {
+          if (core::hasFlag(sourceFlags, ElementFlags::Variable) ||
+              core::hasFlag(targetFlags, ElementFlags::Variable)) {
+            canExcludeDiscriminants = false;
+          }
+          if (canExcludeDiscriminants &&
+              std::ranges::find(excludedProperties, std::to_string(sourcePosition)) != excludedProperties.end()) {
+            continue;
+          }
         }
         Type* sourceType = c_->removeMissingType(sourceTypeArguments[static_cast<size_t>(sourcePosition)],
                                                  core::hasFlag(sourceFlags & targetFlags, ElementFlags::Optional));
@@ -3211,7 +4758,7 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
     return Ternary::False;
   }
   if (isObjectLiteralType(target)) {
-    for (ast::Symbol* sourceProp : c_->getPropertiesOfType(source)) {
+    for (ast::Symbol* sourceProp : excludeProperties(c_->arena_, c_->getPropertiesOfType(source), excludedProperties)) {
       if (c_->getPropertyOfObjectType(target, sourceProp->name()) == nullptr) {
         if (reportErrors) {
           reportError(&diagnostics::Property_0_does_not_exist_on_type_1,
@@ -3224,7 +4771,7 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
   auto properties = c_->getPropertiesOfType(target);
   auto getSourcePropType = [this](ast::Symbol* sym) { return c_->getNonMissingTypeOfSymbol(sym); };
   bool numericNamesOnly = isTupleType(source) && isTupleType(target);
-  for (ast::Symbol* targetProp : properties) {
+  for (ast::Symbol* targetProp : excludeProperties(c_->arena_, properties, excludedProperties)) {
     std::string_view name = targetProp->name();
     if (!core::hasFlag(targetProp->flags(), ast::SymbolFlags::Prototype) &&
         (!numericNamesOnly || jsnum::isNumericLiteralName(name) || name == "length") &&
@@ -3244,7 +4791,7 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
 }
 
 Ternary Relater::propertyRelatedTo(Type* source, Type* target, ast::Symbol* sourceProp, ast::Symbol* targetProp,
-                                   const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty, bool reportErrors,
+                                   core::FunctionRef<Type*(ast::Symbol*)> getTypeOfSourceProperty, bool reportErrors,
                                    IntersectionState intersectionState, bool skipOptional) {
   ast::ModifierFlags sourcePropFlags = getDeclarationModifierFlagsFromSymbol(sourceProp);
   ast::ModifierFlags targetPropFlags = getDeclarationModifierFlagsFromSymbol(targetProp);
@@ -3266,8 +4813,16 @@ Ternary Relater::propertyRelatedTo(Type* source, Type* target, ast::Symbol* sour
       return Ternary::False;
     }
   } else if (core::hasFlag(targetPropFlags, ast::ModifierFlags::Protected)) {
-    c_->recordNotPorted("isValidOverrideOf");
-    return Ternary::False;
+    if (!c_->isValidOverrideOf(sourceProp, targetProp)) {
+      if (reportErrors) {
+        Type* sourceType = c_->getDeclaringClass(sourceProp);
+        Type* targetType = c_->getDeclaringClass(targetProp);
+        reportError(&diagnostics::Property_0_is_protected_but_type_1_is_not_a_class_derived_from_2,
+                    {c_->symbolToString(targetProp), c_->typeToString(sourceType != nullptr ? sourceType : source),
+                     c_->typeToString(targetType != nullptr ? targetType : target)});
+      }
+      return Ternary::False;
+    }
   } else if (core::hasFlag(sourcePropFlags, ast::ModifierFlags::Protected)) {
     if (reportErrors) {
       reportError(&diagnostics::Property_0_is_protected_in_type_1_but_public_in_type_2,
@@ -3301,7 +4856,7 @@ Ternary Relater::propertyRelatedTo(Type* source, Type* target, ast::Symbol* sour
 }
 
 Ternary Relater::isPropertySymbolTypeRelated(ast::Symbol* sourceProp, ast::Symbol* targetProp,
-                                             const std::function<Type*(ast::Symbol*)>& getTypeOfSourceProperty,
+                                             core::FunctionRef<Type*(ast::Symbol*)> getTypeOfSourceProperty,
                                              bool reportErrors, IntersectionState intersectionState) {
   bool targetIsOptional = c_->strictNullChecks_ && core::hasFlag(targetProp->checkFlags(), ast::CheckFlags::Partial);
   Type* effectiveTarget =
@@ -3350,11 +4905,19 @@ bool Relater::tryElaborateArrayLikeErrors(Type* source, Type* target, bool repor
 
 void Relater::reportUnmatchedProperty(Type* source, Type* target, ast::Symbol* unmatchedProperty,
                                       bool requireOptionalProperties) {
+  // give specific error in case where private names have the same description
   if (unmatchedProperty->valueDeclaration() != nullptr && unmatchedProperty->valueDeclaration()->name() != nullptr &&
-      ast::isPrivateIdentifier(unmatchedProperty->valueDeclaration()->name())) {
-    // tsgo reports a missing private name against the class that declares the source's members (e.g. an interface's
-    // base class), which tspp does not reproduce yet.
-    c_->recordNotPorted("reportUnmatchedProperty.privateIdentifier");
+      ast::isPrivateIdentifier(unmatchedProperty->valueDeclaration()->name()) && source->symbol != nullptr &&
+      core::hasFlag(source->symbol->flags(), ast::SymbolFlags::Class)) {
+    std::string privateIdentifierDescription(unmatchedProperty->valueDeclaration()->name()->text());
+    std::string symbolTableKey =
+        binder::getSymbolNameForPrivateIdentifier(source->symbol, privateIdentifierDescription);
+    if (c_->getPropertyOfType(source, symbolTableKey) != nullptr) {
+      reportError(
+          &diagnostics::Property_0_in_type_1_refers_to_a_different_member_that_cannot_be_accessed_from_within_type_2,
+          {privateIdentifierDescription, c_->symbolToString(source->symbol), c_->symbolToString(target->symbol)});
+      return;
+    }
   }
   std::vector<ast::Symbol*> props =
       c_->getUnmatchedProperties(source, target, requireOptionalProperties, false /*matchDiscriminantProperties*/);
@@ -3393,12 +4956,13 @@ void Relater::reportUnmatchedProperty(Type* source, Type* target, ast::Symbol* u
   }
 }
 
-Ternary Relater::propertiesIdenticalTo(Type* source, Type* target) {
+Ternary Relater::propertiesIdenticalTo(Type* source, Type* target,
+                                       std::span<const std::string_view> excludedProperties) {
   if (!core::hasFlag(source->flags, TypeFlags::Object) || !core::hasFlag(target->flags, TypeFlags::Object)) {
     return Ternary::False;
   }
-  auto sourceProperties = c_->getPropertiesOfObjectType(source);
-  auto targetProperties = c_->getPropertiesOfObjectType(target);
+  auto sourceProperties = excludeProperties(c_->arena_, c_->getPropertiesOfObjectType(source), excludedProperties);
+  auto targetProperties = excludeProperties(c_->arena_, c_->getPropertiesOfObjectType(target), excludedProperties);
   if (sourceProperties.size() != targetProperties.size()) {
     return Ternary::False;
   }
@@ -3440,14 +5004,8 @@ Ternary Relater::signaturesRelatedTo(Type* source, Type* target, SignatureKind k
       }
       return Ternary::False;
     }
-    if (sourceSignatures[0]->declaration != nullptr && targetSignatures[0]->declaration != nullptr) {
-      ast::ModifierFlags sAcc =
-          sourceSignatures[0]->declaration->modifierFlags() & ast::ModifierFlags::NonPublicAccessibilityModifier;
-      ast::ModifierFlags tAcc =
-          targetSignatures[0]->declaration->modifierFlags() & ast::ModifierFlags::NonPublicAccessibilityModifier;
-      if (sAcc != ast::ModifierFlags::None || tAcc != ast::ModifierFlags::None) {
-        c_->recordNotPorted("constructorVisibilitiesAreCompatible");
-      }
+    if (!constructorVisibilitiesAreCompatible(sourceSignatures[0], targetSignatures[0], reportErrors)) {
+      return Ternary::False;
     }
   }
   Ternary result = Ternary::True;
@@ -3494,6 +5052,35 @@ Ternary Relater::signaturesRelatedTo(Type* source, Type* target, SignatureKind k
   return result;
 }
 
+bool Relater::constructorVisibilitiesAreCompatible(Signature* sourceSignature, Signature* targetSignature,
+                                                   bool reportErrors) {
+  if (sourceSignature->declaration == nullptr || targetSignature->declaration == nullptr) {
+    return true;
+  }
+  ast::ModifierFlags sourceAccessibility =
+      sourceSignature->declaration->modifierFlags() & ast::ModifierFlags::NonPublicAccessibilityModifier;
+  ast::ModifierFlags targetAccessibility =
+      targetSignature->declaration->modifierFlags() & ast::ModifierFlags::NonPublicAccessibilityModifier;
+  // A public, protected and private signature is assignable to a private signature.
+  if (targetAccessibility == ast::ModifierFlags::Private) {
+    return true;
+  }
+  // A public and protected signature is assignable to a protected signature.
+  if (targetAccessibility == ast::ModifierFlags::Protected && sourceAccessibility != ast::ModifierFlags::Private) {
+    return true;
+  }
+  // Only a public signature is assignable to public signature.
+  if (targetAccessibility != ast::ModifierFlags::Protected && sourceAccessibility == ast::ModifierFlags::None) {
+    return true;
+  }
+  if (reportErrors) {
+    reportError(
+        &diagnostics::Cannot_assign_a_0_constructor_type_to_a_1_constructor_type,
+        {std::string(visibilityToString(sourceAccessibility)), std::string(visibilityToString(targetAccessibility))});
+  }
+  return false;
+}
+
 Ternary Relater::signatureRelatedTo(Signature* source, Signature* target, bool erase, bool reportErrors,
                                     IntersectionState intersectionState) {
   SignatureCheckMode checkMode = SignatureCheckMode::None;
@@ -3512,7 +5099,8 @@ Ternary Relater::signatureRelatedTo(Signature* source, Signature* target, bool e
   auto comparer = [this, intersectionState](Type* s, Type* t, bool rep) {
     return isRelatedToEx(s, t, RecursionFlags::Both, rep, nullptr /*headMessage*/, intersectionState);
   };
-  return c_->compareSignaturesRelated(source, target, checkMode, reportErrors, reporter, comparer);
+  return c_->compareSignaturesRelated(source, target, checkMode, reportErrors, reporter, comparer,
+                                      c_->reportUnreliableMapper_);
 }
 
 Ternary Relater::signaturesIdenticalTo(Type* source, Type* target, SignatureKind kind) {
@@ -3553,9 +5141,9 @@ Ternary Relater::indexSignaturesRelatedTo(Type* source, Type* target, bool sourc
     if (relation_ != &c_->strictSubtypeRelation_ && !sourceIsPrimitive && targetHasStringIndex &&
         core::hasFlag(targetInfo->valueType->flags, TypeFlags::Any)) {
       related = Ternary::True;
-    } else if (core::hasFlag(source->objectFlags, ObjectFlags::Mapped)) {
-      c_->recordNotPorted("indexSignaturesRelatedTo.mapped");
-      return Ternary::False;
+    } else if (c_->isGenericMappedType(source) && targetHasStringIndex) {
+      related = isRelatedTo(c_->getTemplateTypeFromMappedType(source), targetInfo->valueType, RecursionFlags::Both,
+                            reportErrors);
     } else {
       related = typeRelatedToIndexInfo(source, targetInfo, reportErrors, intersectionState);
     }
@@ -3589,11 +5177,9 @@ Ternary Relater::membersRelatedToIndexInfo(Type* source, IndexInfo* targetInfo, 
                                            IntersectionState intersectionState) {
   Ternary result = Ternary::True;
   Type* keyType = targetInfo->keyType;
-  if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
-    c_->recordNotPorted("getPropertiesOfUnionOrIntersectionType");
-    return Ternary::False;
-  }
-  auto props = c_->getPropertiesOfObjectType(source);
+  std::span<ast::Symbol* const> props = core::hasFlag(source->flags, TypeFlags::Intersection)
+                                            ? c_->getPropertiesOfUnionOrIntersectionType(source)
+                                            : c_->getPropertiesOfObjectType(source);
   for (ast::Symbol* prop : props) {
     if (isIgnoredJsxProperty(source, prop)) {
       continue;
@@ -3682,6 +5268,35 @@ void Relater::reportErrorResults(Type* originalSource, Type* originalTarget, Typ
              c_->globalObjectType_ == source) {
     reportError(
         &diagnostics::The_Object_type_is_assignable_to_very_few_other_types_Did_you_mean_to_use_the_any_type_instead);
+  } else if (core::hasFlag(source->objectFlags, ObjectFlags::JsxAttributes) &&
+             core::hasFlag(target->flags, TypeFlags::Intersection)) {
+    std::span<Type* const> targetTypes = target->types();
+    Type* intrinsicAttributes = c_->getJsxType(JsxNames::IntrinsicAttributes, errorNode_);
+    Type* intrinsicClassAttributes = c_->getJsxType(JsxNames::IntrinsicClassAttributes, errorNode_);
+    if (!c_->isErrorType(intrinsicAttributes) && !c_->isErrorType(intrinsicClassAttributes) &&
+        (std::ranges::find(targetTypes, intrinsicAttributes) != targetTypes.end() ||
+         std::ranges::find(targetTypes, intrinsicClassAttributes) != targetTypes.end())) {
+      return;
+    }
+  } else if (core::hasFlag(originalTarget->flags, TypeFlags::Intersection) &&
+             core::hasFlag(originalTarget->objectFlags, ObjectFlags::IsNeverIntersection)) {
+    const diagnostics::Message* message =
+        &diagnostics::
+            The_intersection_0_was_reduced_to_never_because_property_1_has_conflicting_types_in_some_constituents;
+    std::span<ast::Symbol* const> props = c_->getPropertiesOfUnionOrIntersectionType(originalTarget);
+    auto it = std::ranges::find_if(props, [this](ast::Symbol* p) { return c_->isDiscriminantWithNeverType(p); });
+    ast::Symbol* prop = it != props.end() ? *it : nullptr;
+    if (prop == nullptr) {
+      message =
+          &diagnostics::
+              The_intersection_0_was_reduced_to_never_because_property_1_exists_in_multiple_constituents_and_is_private_in_some;
+      auto it2 = std::ranges::find_if(props, [](ast::Symbol* p) { return isConflictingPrivateProperty(p); });
+      prop = it2 != props.end() ? *it2 : nullptr;
+    }
+    if (prop != nullptr) {
+      reportError(message, {c_->typeToStringEx(originalTarget, nullptr, TypeFormatFlags::NoTypeReduction),
+                            c_->symbolToString(prop)});
+    }
   }
   reportRelationError(headMessage, source, target);
   if (core::hasFlag(source->flags, TypeFlags::TypeParameter) && source->symbol != nullptr &&
@@ -3876,6 +5491,43 @@ bool Relater::chainArgsMatch(std::initializer_list<std::optional<std::string_vie
     ++i;
   }
   return true;
+}
+
+bool Checker::isTypeDerivedFrom(Type* source, Type* target) {
+  if (core::hasFlag(source->flags, TypeFlags::Union)) {
+    return std::ranges::all_of(source->types(), [&](Type* t) { return isTypeDerivedFrom(t, target); });
+  }
+  if (core::hasFlag(target->flags, TypeFlags::Union)) {
+    return std::ranges::any_of(target->types(), [&](Type* t) { return isTypeDerivedFrom(source, t); });
+  }
+  if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
+    return std::ranges::any_of(source->types(), [&](Type* t) { return isTypeDerivedFrom(t, target); });
+  }
+  if (core::hasFlag(source->flags, TypeFlags::InstantiableNonPrimitive)) {
+    Type* constraint = getBaseConstraintOfType(source);
+    if (constraint == nullptr) {
+      constraint = unknownType_;
+    }
+    return isTypeDerivedFrom(constraint, target);
+  }
+  if (isEmptyAnonymousObjectType(target)) {
+    return core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::NonPrimitive);
+  }
+  if (target == globalObjectType_) {
+    return core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::NonPrimitive) &&
+           !isEmptyAnonymousObjectType(source);
+  }
+  if (target == globalFunctionType_) {
+    return core::hasFlag(source->flags, TypeFlags::Object) && isFunctionObjectType(source);
+  }
+  return hasBaseType(source, getTargetType(target)) ||
+         (isArrayType(target) && !isReadonlyArrayType(target) && isTypeDerivedFrom(source, globalReadonlyArrayType_));
+}
+
+bool Checker::isDistributionDependent(ConditionalRoot* root) {
+  return root->isDistributive &&
+         (isTypeParameterPossiblyReferenced(root->checkType, root->node->asConditionalTypeNode()->trueType) ||
+          isTypeParameterPossiblyReferenced(root->checkType, root->node->asConditionalTypeNode()->falseType));
 }
 
 }  // namespace tspp::checker

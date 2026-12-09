@@ -134,7 +134,7 @@ std::vector<ast::DiagnosticPtr> IncludeProcessor::explainRedirectAndImpliedForma
   }
 
   if (sourceFile != nullptr && ast::isExternalOrCommonJSModule(sourceFile)) {
-    ast::SourceFileMetaData metaData = program.getSourceFileMetaData(filePath);
+    const ast::SourceFileMetaData& metaData = program.getSourceFileMetaData(filePath);
     switch (program.getImpliedNodeFormatForEmit(fileName, filePath)) {
       case core::ModuleKind::ESNext:
         if (metaData.packageJsonType == "module") {

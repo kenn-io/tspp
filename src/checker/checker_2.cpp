@@ -35,25 +35,6 @@ ast::ModifierFlags getSelectedModifierFlags(ast::Node* node, ast::ModifierFlags 
   return node->modifierFlags() & flags;
 }
 
-bool hasContextSensitiveParameters(ast::Node* node) {
-  if (node->typeParameters().empty()) {
-    for (ast::Node* p : node->parameters()) {
-      if (p->type() == nullptr) {
-        return true;
-      }
-    }
-    if (!ast::isArrowFunction(node)) {
-      auto params = node->parameters();
-      if (params.empty() || !ast::isThisParameter(params[0])) {
-        return core::hasFlag(node->flags, ast::NodeFlags::ContainsThis);
-      }
-    }
-  }
-  return false;
-}
-
-bool isSpreadArgument(const ast::Node* arg) { return arg->kind == ast::Kind::SpreadElement; }
-
 ast::Node* getErrorNodeForCallNode(ast::Node* node) {
   if (ast::isCallExpression(node)) {
     node = node->expression();
@@ -68,10 +49,6 @@ bool callLikeExpressionMayHaveTypeArguments(const ast::Node* node) {
   return node->kind == ast::Kind::CallExpression || node->kind == ast::Kind::NewExpression ||
          node->kind == ast::Kind::TaggedTemplateExpression || node->kind == ast::Kind::JsxOpeningElement ||
          node->kind == ast::Kind::JsxSelfClosingElement;
-}
-
-bool isDeleteTarget(const ast::Node* node) {
-  return node->parent != nullptr && node->parent->kind == ast::Kind::DeleteExpression;
 }
 
 std::string_view lookupFeatureLibForProperty(std::string_view typeName, std::string_view prop) {
@@ -240,16 +217,24 @@ bool isTemplateLiteralContextNode(ast::Node* node) {
          (ast::isElementAccessExpression(parent) && parent->asElementAccessExpression()->argumentExpression == node);
 }
 
-bool hasDecoratorsOnNode(ast::Node* node) {
-  for (ast::Node* mod : node->modifierNodes()) {
-    if (mod->kind == ast::Kind::Decorator) {
+}  // namespace
+
+bool someSignature(std::span<Signature* const> signatures, core::FunctionRef<bool(Signature*)> f) {
+  for (Signature* sig : signatures) {
+    CompositeSignature* composite = sig->extra != nullptr ? sig->extra->composite : nullptr;
+    if ((composite != nullptr && composite->isUnion && std::ranges::any_of(composite->signatures, f)) ||
+        (composite == nullptr && f(sig))) {
       return true;
     }
   }
   return false;
 }
 
-}  // namespace
+bool isSpreadArgument(const ast::Node* arg) {
+  return ast::isSpreadElement(arg) || (ast::isSyntheticExpression(arg) && arg->asSyntheticExpression()->isSpread);
+}
+
+void Checker::checkMissingDeclaration(ast::Node* node) { checkDecorators(node); }
 
 void Checker::checkVariableStatement(ast::Node* node) {
   ast::VariableStatement* varStatement = node->asVariableStatement();
@@ -263,8 +248,9 @@ void Checker::checkVariableStatement(ast::Node* node) {
 
 void Checker::checkVariableDeclarationList(ast::Node* node) {
   ast::NodeFlags blockScopeKind = ast::getCombinedNodeFlags(node) & ast::NodeFlags::BlockScoped;
-  if (blockScopeKind == ast::NodeFlags::Using || blockScopeKind == ast::NodeFlags::AwaitUsing) {
-    recordNotPorted("checkVariableDeclarationList.using");
+  if ((blockScopeKind == ast::NodeFlags::Using || blockScopeKind == ast::NodeFlags::AwaitUsing) &&
+      languageVersion_ < languageFeatureMinimumTarget.usingAndAwaitUsing) {
+    checkExternalEmitHelpers(node, ExternalEmitHelpers::AddDisposableResourceAndDisposeResources);
   }
   checkSourceElements(node->asVariableDeclarationList()->declarations->nodes);
 }
@@ -275,9 +261,7 @@ void Checker::checkVariableDeclaration(ast::Node* node) {
 }
 
 void Checker::checkVariableLikeDeclaration(ast::Node* node) {
-  if (ast::canHaveDecorators(node) && hasDecoratorsOnNode(node)) {
-    recordNotPorted("checkDecorators");
-  }
+  checkDecorators(node);
   ast::Node* name = node->name();
   if (name == nullptr) {
     return;
@@ -294,19 +278,90 @@ void Checker::checkVariableLikeDeclaration(ast::Node* node) {
     }
   }
   if (ast::isBindingElement(node)) {
-    recordNotPorted("checkVariableLikeDeclaration.bindingElement");
-    return;
-  }
-  if (ast::isBindingPattern(name)) {
-    recordNotPorted("checkVariableLikeDeclaration.bindingPattern");
-    return;
-  }
-  if (initializer != nullptr && ast::isPartOfParameterDeclaration(node)) {
-    ast::Node* fn = ast::getContainingFunction(node);
-    if (fn != nullptr && ast::nodeIsMissing(fn->body())) {
-      error(node, diagnostics::A_parameter_initializer_is_only_allowed_in_a_function_or_constructor_implementation);
+    ast::Node* propName = node->propertyName();
+    if (propName != nullptr && ast::isPrivateIdentifier(propName)) {
+      grammarErrorOnNode(propName, diagnostics::Private_identifiers_cannot_be_used_in_destructuring_patterns);
+    }
+    if (propName != nullptr && ast::isIdentifier(node->name()) && ast::isPartOfParameterDeclaration(node) &&
+        ast::nodeIsMissing(ast::getContainingFunction(node)->body())) {
+      // type F = ({a: string}) => void;
+      //               ^^^^^^
+      // variable renaming in function type notation is confusing,
+      // so we forbid it even if noUnusedLocals is not enabled
+      renamedBindingElementsInTypes_.push_back(node);
+      // Still resolve the type like the end of this function does for every other declaration,
+      // so implicit any errors are reported by checking instead of by whatever asks for the type later
+      getTypeOfSymbol(getSymbolOfDeclaration(node));
       return;
     }
+    if (ast::isObjectBindingPattern(node->parent) && hasDotDotDotToken(node) &&
+        languageVersion_ < languageFeatureMinimumTarget.objectSpreadRest) {
+      checkExternalEmitHelpers(node, ExternalEmitHelpers::Rest);
+    }
+    // check computed properties inside property names of binding elements
+    if (propName != nullptr && ast::isComputedPropertyName(propName)) {
+      checkComputedPropertyName(propName);
+    }
+    // check private/protected variable access
+    ast::Node* parent = node->parent->parent;
+    CheckMode parentCheckMode = hasDotDotDotToken(node) ? CheckMode::RestBindingElement : CheckMode::Normal;
+    Type* parentType = getTypeForBindingElementParent(parent, parentCheckMode);
+    ast::Node* propNameName = node->propertyNameOrName();
+    if (parentType != nullptr && !ast::isBindingPattern(propNameName)) {
+      Type* exprType = getLiteralTypeFromPropertyName(propNameName);
+      if (isTypeUsableAsPropertyName(exprType)) {
+        std::string nameText = getPropertyNameFromType(exprType);
+        if (ast::Symbol* property = getPropertyOfType(parentType, nameText); property != nullptr) {
+          markPropertyAsReferenced(property, nullptr /*nodeForCheckWriteOnly*/, false /*isSelfTypeAccess*/);
+          // A destructuring is never a write-only reference.
+          checkPropertyAccessibility(
+              node, parent->initializer() != nullptr && parent->initializer()->kind == ast::Kind::SuperKeyword,
+              false /*writing*/, parentType, property);
+        }
+      }
+    }
+  }
+  // For a binding pattern, check contained binding elements
+  if (ast::isBindingPattern(name)) {
+    checkSourceElements(name->elements());
+  }
+  // For a parameter declaration with an initializer, error and exit if the containing function doesn't have a body
+  if (initializer != nullptr && ast::isPartOfParameterDeclaration(node) &&
+      ast::nodeIsMissing(ast::getContainingFunction(node)->body())) {
+    error(node, diagnostics::A_parameter_initializer_is_only_allowed_in_a_function_or_constructor_implementation);
+    return;
+  }
+  // For a binding pattern, validate the initializer and exit
+  if (ast::isBindingPattern(name)) {
+    if (isInAmbientOrTypeNode(node)) {
+      return;
+    }
+    bool needCheckInitializer = initializer != nullptr && node->parent->parent->kind != ast::Kind::ForInStatement;
+    bool needCheckWidenedType =
+        std::ranges::none_of(name->elements(), [](ast::Node* n) { return n->name() != nullptr; });
+    if (needCheckInitializer || needCheckWidenedType) {
+      // Don't validate for-in initializer as it is already an error
+      Type* widenedType = getWidenedTypeForVariableLikeDeclaration(node, false /*reportErrors*/);
+      if (needCheckInitializer) {
+        Type* initializerType = checkExpressionCached(initializer);
+        if (strictNullChecks_ && needCheckWidenedType) {
+          checkNonNullNonVoidType(initializerType, node);
+        } else {
+          checkTypeAssignableToAndOptionallyElaborate(initializerType,
+                                                      getWidenedTypeForVariableLikeDeclaration(node, false), node,
+                                                      initializer, nullptr, nullptr);
+        }
+      }
+      // check the binding pattern with empty elements
+      if (needCheckWidenedType) {
+        if (ast::isArrayBindingPattern(name)) {
+          checkIteratedTypeOrElementType(IterationUse::Destructuring, widenedType, undefinedType_, node);
+        } else if (strictNullChecks_) {
+          checkNonNullNonVoidType(widenedType, node);
+        }
+      }
+    }
+    return;
   }
   ast::Symbol* symbol = getSymbolOfDeclaration(node);
   if (symbol == nullptr) {
@@ -327,8 +382,41 @@ void Checker::checkVariableLikeDeclaration(ast::Node* node) {
       checkTypeAssignableToAndOptionallyElaborate(initializerType, t, node, initializer, nullptr /*headMessage*/,
                                                   nullptr);
       ast::NodeFlags blockScopeKind = getCombinedNodeFlagsCached(node) & ast::NodeFlags::BlockScoped;
-      if (blockScopeKind == ast::NodeFlags::AwaitUsing || blockScopeKind == ast::NodeFlags::Using) {
-        recordNotPorted("checkVariableLikeDeclaration.using");
+      if (blockScopeKind == ast::NodeFlags::AwaitUsing) {
+        Type* globalAsyncDisposableType = getGlobalTypeCached("AsyncDisposable", 0, true);
+        Type* globalDisposableType = getGlobalTypeCached("Disposable", 0, true);
+        if (globalAsyncDisposableType != emptyObjectType_ && globalDisposableType != emptyObjectType_) {
+          std::array<Type*, 4> members{globalAsyncDisposableType, globalDisposableType, nullType_, undefinedType_};
+          Type* optionalDisposableType = getUnionType(members);
+          checkTypeAssignableTo(
+              widenTypeForVariableLikeDeclaration(initializerType, node, false), optionalDisposableType, initializer,
+              &diagnostics::
+                  The_initializer_of_an_await_using_declaration_must_be_either_an_object_with_a_Symbol_asyncDispose_or_Symbol_dispose_method_or_be_null_or_undefined);
+        }
+      } else if (blockScopeKind == ast::NodeFlags::Using) {
+        Type* globalDisposableType = getGlobalTypeCached("Disposable", 0, true);
+        if (globalDisposableType != emptyObjectType_) {
+          std::array<Type*, 3> members{globalDisposableType, nullType_, undefinedType_};
+          Type* optionalDisposableType = getUnionType(members);
+          Type* widenedInitializerType = widenTypeForVariableLikeDeclaration(initializerType, node, false);
+          std::vector<ast::DiagnosticPtr> diags;
+          if (!checkTypeAssignableToEx(
+                  widenedInitializerType, optionalDisposableType, initializer,
+                  &diagnostics::
+                      The_initializer_of_a_using_declaration_must_be_either_an_object_with_a_Symbol_dispose_method_or_be_null_or_undefined,
+                  &diags)) {
+            Type* globalAsyncDisposableType = getGlobalTypeCached("AsyncDisposable", 0, true);
+            std::array<Type*, 3> asyncMembers{globalAsyncDisposableType, nullType_, undefinedType_};
+            Type* optionalAsyncDisposableType = getUnionType(asyncMembers);
+            if (globalAsyncDisposableType != emptyObjectType_ &&
+                isTypeAssignableTo(widenedInitializerType, optionalAsyncDisposableType)) {
+              diags[0]->addMessageChain(ast::newDiagnosticChain(
+                  nullptr,
+                  diagnostics::This_initializer_has_a_Symbol_asyncDispose_method_Did_you_mean_to_use_await_using));
+            }
+            addDiagnostic(std::move(diags[0]));
+          }
+        }
       }
     }
     if (symbol->declarations().size() > 1) {
@@ -446,7 +534,7 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
     return;
   }
 
-  auto getDeclarationSpaces = [this](ast::Node* decl) -> DeclarationSpaces {
+  std::function<DeclarationSpaces(ast::Node*)> getDeclarationSpaces = [&](ast::Node* decl) -> DeclarationSpaces {
     switch (decl->kind) {
       case ast::Kind::InterfaceDeclaration:
       case ast::Kind::TypeAliasDeclaration:
@@ -466,6 +554,29 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
         return DeclarationSpaces::ExportType | DeclarationSpaces::ExportValue;
       case ast::Kind::SourceFile:
         return DeclarationSpaces::ExportType | DeclarationSpaces::ExportValue | DeclarationSpaces::ExportNamespace;
+      case ast::Kind::ExportAssignment:
+      case ast::Kind::BinaryExpression: {
+        ast::Node* expression = ast::isExportAssignment(decl) ? decl->expression() : decl->asBinaryExpression()->right;
+        // Export assigned entity name expressions act as aliases and should fall through, otherwise they export
+        // values.
+        if (!ast::isEntityNameExpression(expression) ||
+            !core::hasFlag(getSymbolOfDeclaration(decl)->flags(), ast::SymbolFlags::Alias)) {
+          return DeclarationSpaces::ExportValue;
+        }
+        // The below options all declare an Alias, which is allowed to merge with other values within the importing
+        // module.
+        [[fallthrough]];
+      }
+      case ast::Kind::ImportEqualsDeclaration:
+      case ast::Kind::NamespaceImport:
+      case ast::Kind::ImportClause: {
+        DeclarationSpaces result = DeclarationSpaces::None;
+        ast::Symbol* target = resolveAlias(getSymbolOfDeclaration(decl));
+        for (ast::Node* d : target->declarations()) {
+          result |= getDeclarationSpaces(d);
+        }
+        return result;
+      }
       case ast::Kind::VariableDeclaration:
       case ast::Kind::BindingElement:
       case ast::Kind::FunctionDeclaration:
@@ -475,8 +586,7 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
       case ast::Kind::PropertySignature:
         return DeclarationSpaces::ExportType;
       default:
-        recordNotPorted("getDeclarationSpaces");
-        return DeclarationSpaces::None;
+        core::fatal("Unhandled case in getDeclarationSpaces");
     }
   };
 
@@ -535,6 +645,364 @@ void Checker::checkExportsOnMergedDeclarations(ast::Node* node) {
   }
 }
 
+void Checker::checkUnusedIdentifiers(std::span<ast::Node* const> potentiallyUnusedIdentifiers) {
+  for (ast::Node* node : potentiallyUnusedIdentifiers) {
+    switch (node->kind) {
+      case ast::Kind::ClassDeclaration:
+      case ast::Kind::ClassExpression:
+        checkUnusedClassMembers(node);
+        checkUnusedTypeParameters(node);
+        break;
+      case ast::Kind::SourceFile:
+      case ast::Kind::ModuleDeclaration:
+      case ast::Kind::Block:
+      case ast::Kind::CaseBlock:
+      case ast::Kind::ForStatement:
+      case ast::Kind::ForInStatement:
+      case ast::Kind::ForOfStatement:
+      case ast::Kind::ClassStaticBlockDeclaration:
+        checkUnusedLocalsAndParameters(node);
+        break;
+      case ast::Kind::Constructor:
+      case ast::Kind::FunctionExpression:
+      case ast::Kind::FunctionDeclaration:
+      case ast::Kind::ArrowFunction:
+      case ast::Kind::MethodDeclaration:
+      case ast::Kind::GetAccessor:
+      case ast::Kind::SetAccessor:
+        // Only report unused parameters on the implementation, not overloads.
+        if (node->body() != nullptr) {
+          checkUnusedLocalsAndParameters(node);
+        }
+        checkUnusedTypeParameters(node);
+        break;
+      case ast::Kind::MethodSignature:
+      case ast::Kind::CallSignature:
+      case ast::Kind::ConstructSignature:
+      case ast::Kind::FunctionType:
+      case ast::Kind::ConstructorType:
+      case ast::Kind::TypeAliasDeclaration:
+      case ast::Kind::JSTypeAliasDeclaration:
+      case ast::Kind::InterfaceDeclaration:
+        checkUnusedTypeParameters(node);
+        break;
+      case ast::Kind::InferType:
+        checkUnusedInferTypeParameter(node);
+        break;
+      default:
+        core::fatal("Unhandled case in checkUnusedIdentifiers");
+    }
+  }
+}
+
+bool Checker::isReferenced(ast::Symbol* symbol) {
+  return symbolReferenceLinks_.get(symbol)->referenceKinds != ast::SymbolFlags::None;
+}
+
+void Checker::reportUnusedVariable(ast::Node* location, ast::DiagnosticPtr diagnostic) {
+  while (ast::isBindingElement(location) || ast::isBindingPattern(location)) {
+    location = location->parent;
+  }
+  reportUnused(location, ast::isParameterDeclaration(location) ? UnusedKind::Parameter : UnusedKind::Local,
+               std::move(diagnostic));
+}
+
+void Checker::reportUnused(ast::Node* location, UnusedKind kind, ast::DiagnosticPtr diagnostic) {
+  if (!core::hasFlag(location->flags, ast::NodeFlags::Ambient | ast::NodeFlags::ThisNodeOrAnySubNodesHasError)) {
+    bool isError = unusedIsError(kind);
+    if (isError) {
+      addDiagnostic(std::move(diagnostic));
+    } else {
+      auto suggestion = std::make_shared<ast::Diagnostic>(*diagnostic);
+      suggestion->setCategory(diagnostics::Category::Suggestion);
+      addSuggestionDiagnostic(std::move(suggestion));
+    }
+  }
+}
+
+bool Checker::unusedIsError(UnusedKind kind) {
+  switch (kind) {
+    case UnusedKind::Local:
+      return core::isTrue(compilerOptions_.noUnusedLocals);
+    case UnusedKind::Parameter:
+      return core::isTrue(compilerOptions_.noUnusedParameters);
+  }
+  core::fatal("Unhandled case in unusedIsError");
+}
+
+void Checker::checkUnusedClassMembers(ast::Node* node) {
+  for (ast::Node* member : node->members()) {
+    switch (member->kind) {
+      case ast::Kind::MethodDeclaration:
+      case ast::Kind::PropertyDeclaration:
+      case ast::Kind::GetAccessor:
+      case ast::Kind::SetAccessor: {
+        if (ast::isSetAccessorDeclaration(member) &&
+            core::hasFlag(ast::nodeSymbol(member)->flags(), ast::SymbolFlags::GetAccessor)) {
+          break;  // Already would have reported an error on the getter.
+        }
+        ast::Symbol* symbol = getSymbolOfDeclaration(member);
+        if (!isReferenced(symbol) &&
+            (ast::hasModifier(member, ast::ModifierFlags::Private) ||
+             (member->name() != nullptr && ast::isPrivateIdentifier(member->name()))) &&
+            !core::hasFlag(member->flags, ast::NodeFlags::Ambient)) {
+          reportUnused(member, UnusedKind::Local,
+                       newDiagnosticForNode(member->name(), diagnostics::X_0_is_declared_but_its_value_is_never_read,
+                                            {symbolToString(symbol)}));
+        }
+        break;
+      }
+      case ast::Kind::Constructor:
+        for (ast::Node* parameter : member->parameters()) {
+          if (!isReferenced(ast::nodeSymbol(parameter)) &&
+              ast::hasSyntacticModifier(parameter, ast::ModifierFlags::Private)) {
+            reportUnused(
+                parameter, UnusedKind::Local,
+                newDiagnosticForNode(parameter->name(), diagnostics::Property_0_is_declared_but_its_value_is_never_read,
+                                     {std::string(ast::symbolName(ast::nodeSymbol(parameter)))}));
+          }
+        }
+        break;
+      case ast::Kind::IndexSignature:
+      case ast::Kind::SemicolonClassElement:
+      case ast::Kind::ClassStaticBlockDeclaration:
+      case ast::Kind::JSTypeAliasDeclaration:
+        // Can't be private
+        break;
+      default:
+        core::fatal("Unhandled case in checkUnusedClassMembers");
+    }
+  }
+}
+
+void Checker::checkUnusedLocalsAndParameters(ast::Node* node) {
+  std::vector<ast::Node*> variableParents;
+  std::vector<std::pair<ast::Node*, std::vector<ast::Node*>>> importClauses;
+  ast::SymbolTable* locals = ast::nodeLocals(node);
+  if (locals != nullptr) {
+    for (size_t localIndex = 0; localIndex < locals->size(); ++localIndex) {
+      ast::Symbol* local = locals->symbolAt(localIndex);
+      ast::SymbolFlags referenceKinds = symbolReferenceLinks_.get(local)->referenceKinds;
+      if ((core::hasFlag(local->flags(), ast::SymbolFlags::TypeParameter) &&
+           (!core::hasFlag(local->flags(), ast::SymbolFlags::Variable) ||
+            core::hasFlag(referenceKinds, ast::SymbolFlags::Variable))) ||
+          (!core::hasFlag(local->flags(), ast::SymbolFlags::TypeParameter) &&
+           (referenceKinds != ast::SymbolFlags::None || local->exportSymbol() != nullptr ||
+            core::hasFlag(local->flags(), ast::SymbolFlags::ModuleExports)))) {
+        continue;
+      }
+      for (ast::Node* declaration : local->declarations()) {
+        if (ast::isVariableDeclaration(declaration) || ast::isParameterDeclaration(declaration) ||
+            ast::isBindingElement(declaration)) {
+          ast::Node* parent = ast::getRootDeclaration(declaration)->parent;
+          if (std::ranges::find(variableParents, parent) == variableParents.end()) {
+            variableParents.push_back(parent);
+          }
+        } else if (ast::isImportClause(declaration) || ast::isImportSpecifier(declaration) ||
+                   ast::isNamespaceImport(declaration)) {
+          if (!isIdentifierThatStartsWithUnderscore(declaration->name())) {
+            ast::Node* importClause = importClauseFromImported(declaration);
+            auto it =
+                std::ranges::find(importClauses, importClause, &std::pair<ast::Node*, std::vector<ast::Node*>>::first);
+            if (it == importClauses.end()) {
+              importClauses.emplace_back(importClause, std::vector<ast::Node*>{declaration});
+            } else {
+              it->second.push_back(declaration);
+            }
+          }
+        } else if (!ast::isTypeParameterDeclaration(declaration) && !ast::isAmbientModule(declaration)) {
+          reportUnusedLocal(declaration, ast::symbolName(local));
+        }
+      }
+    }
+  }
+  for (ast::Node* declaration : variableParents) {
+    if (ast::isVariableDeclarationList(declaration)) {
+      reportUnusedVariables(declaration);
+    } else {
+      reportUnusedParameters(declaration);
+    }
+  }
+  for (const auto& [declaration, unuseds] : importClauses) {
+    reportUnusedImports(declaration, unuseds);
+  }
+}
+
+void Checker::reportUnusedLocal(ast::Node* node, std::string_view name) {
+  const diagnostics::Message& message = ast::isTypeDeclaration(node)
+                                            ? diagnostics::X_0_is_declared_but_never_used
+                                            : diagnostics::X_0_is_declared_but_its_value_is_never_read;
+  reportUnused(node, UnusedKind::Local,
+               newDiagnosticForNode(node->name() != nullptr ? node->name() : node, message, {std::string(name)}));
+}
+
+void Checker::reportUnusedVariables(ast::Node* node) {
+  std::span<ast::Node* const> declarations = node->asVariableDeclarationList()->declarations->nodes;
+  if (declarations.size() > 1 &&
+      std::ranges::all_of(declarations, [this](ast::Node* d) { return isUnreferencedVariableDeclaration(d); })) {
+    reportUnusedVariable(node, newDiagnosticForNode(node, diagnostics::All_variables_are_unused));
+  } else {
+    reportUnusedVariableDeclarations(declarations);
+  }
+}
+
+void Checker::reportUnusedParameters(ast::Node* node) { reportUnusedVariableDeclarations(node->parameters()); }
+
+void Checker::reportUnusedBindingElements(ast::Node* node) {
+  std::span<ast::Node* const> declarations = node->elements();
+  if (declarations.size() > 1 &&
+      std::ranges::all_of(declarations, [this](ast::Node* d) { return isUnreferencedVariableDeclaration(d); })) {
+    reportUnusedVariable(node, newDiagnosticForNode(node, diagnostics::All_destructured_elements_are_unused));
+  } else {
+    reportUnusedVariableDeclarations(declarations);
+  }
+}
+
+void Checker::reportUnusedVariableDeclarations(std::span<ast::Node* const> declarations) {
+  for (ast::Node* declaration : declarations) {
+    ast::Node* name = declaration->name();
+    if (name != nullptr && !ast::isParameterPropertyDeclaration(declaration, declaration->parent) &&
+        !ast::isThisParameter(declaration)) {
+      if (ast::isBindingPattern(name)) {
+        reportUnusedBindingElements(name);
+      } else if (isUnreferencedVariableDeclaration(declaration)) {
+        reportUnusedVariable(declaration,
+                             newDiagnosticForNode(name, diagnostics::X_0_is_declared_but_its_value_is_never_read,
+                                                  {std::string(name->text())}));
+      }
+    }
+  }
+}
+
+bool Checker::isUnreferencedVariableDeclaration(ast::Node* node) {
+  ast::Node* name = node->name();
+  if (name == nullptr) {
+    return true;
+  }
+  if (ast::isBindingPattern(name)) {
+    return std::ranges::all_of(name->elements(), [this](ast::Node* e) { return isUnreferencedVariableDeclaration(e); });
+  }
+  if (core::hasFlag(symbolReferenceLinks_.get(getSymbolOfDeclaration(node))->referenceKinds,
+                    ast::SymbolFlags::Variable)) {
+    return false;
+  }
+  if (ast::isBindingElement(node) && ast::isObjectBindingPattern(node->parent)) {
+    // In `{ a, ...b }, `a` is considered used since it removes a property from `b`. `b` may still be unused though.
+    std::span<ast::Node* const> elements = node->parent->elements();
+    ast::Node* lastElement = elements.empty() ? nullptr : elements.back();
+    if (node != lastElement && hasDotDotDotToken(lastElement)) {
+      return false;
+    }
+  }
+  if ((ast::isParameterDeclaration(node) ||
+       (ast::isVariableDeclaration(node) && (ast::isForInOrOfStatement(node->parent->parent) ||
+                                             core::hasFlag(getCombinedNodeFlagsCached(node), ast::NodeFlags::Using))) ||
+       (ast::isBindingElement(node) &&
+        !(ast::isObjectBindingPattern(node->parent) && node->propertyName() == nullptr))) &&
+      isIdentifierThatStartsWithUnderscore(name)) {
+    return false;
+  }
+  return true;
+}
+
+void Checker::reportUnusedImports(ast::Node* node, std::span<ast::Node* const> unuseds) {
+  size_t declarationCount = node->name() != nullptr ? 1 : 0;
+  ast::Node* namedBindings = node->asImportClause()->namedBindings;
+  if (namedBindings != nullptr) {
+    if (ast::isNamespaceImport(namedBindings)) {
+      declarationCount++;
+    } else {
+      declarationCount += namedBindings->elements().size();
+    }
+  }
+  if (declarationCount > 1 && declarationCount == unuseds.size()) {
+    reportUnused(node, UnusedKind::Local,
+                 newDiagnosticForNode(node->parent, diagnostics::All_imports_in_import_declaration_are_unused));
+  } else {
+    for (ast::Node* unused : unuseds) {
+      reportUnusedLocal(unused, unused->name()->text());
+    }
+  }
+}
+
+bool isIdentifierThatStartsWithUnderscore(ast::Node* node) {
+  return ast::isIdentifier(node) && !node->text().empty() && node->text()[0] == '_';
+}
+
+ast::Node* importClauseFromImported(ast::Node* node) {
+  switch (node->kind) {
+    case ast::Kind::ImportClause:
+      return node;
+    case ast::Kind::NamespaceImport:
+      return node->parent;
+    default:
+      return node->parent->parent;
+  }
+}
+
+void Checker::checkUnusedInferTypeParameter(ast::Node* node) {
+  ast::Node* typeParameter = node->asInferTypeNode()->typeParameter;
+  if (isUnreferencedTypeParameter(typeParameter)) {
+    reportUnused(node, UnusedKind::Parameter,
+                 newDiagnosticForNode(typeParameter->name(), diagnostics::X_0_is_declared_but_never_used,
+                                      {std::string(typeParameter->name()->text())}));
+  }
+}
+
+void Checker::checkUnusedTypeParameters(ast::Node* node) {
+  if (!allDeclarationsInSameSourceFile(getSymbolOfDeclaration(node))) {
+    return;
+  }
+  ast::NodeList* typeParameterList = node->typeParameterList();
+  if (typeParameterList == nullptr) {
+    return;
+  }
+  if (typeParameterList->nodes.size() > 1 && std::ranges::all_of(typeParameterList->nodes, [this](ast::Node* tp) {
+        return isUnreferencedTypeParameter(tp);
+      })) {
+    ast::SourceFile* file = ast::getSourceFileOfNode(node);
+    core::TextRange loc = rangeOfTypeParameters(file, typeParameterList);
+    reportUnused(node, UnusedKind::Parameter,
+                 ast::newDiagnostic(file, loc, diagnostics::All_type_parameters_are_unused));
+  } else {
+    for (ast::Node* typeParameter : typeParameterList->nodes) {
+      if (isUnreferencedTypeParameter(typeParameter)) {
+        reportUnused(node, UnusedKind::Parameter,
+                     newDiagnosticForNode(typeParameter, diagnostics::X_0_is_declared_but_never_used,
+                                          {std::string(typeParameter->name()->text())}));
+      }
+    }
+  }
+}
+
+bool Checker::isUnreferencedTypeParameter(ast::Node* typeParameter) {
+  return !core::hasFlag(symbolReferenceLinks_.get(getMergedSymbol(ast::nodeSymbol(typeParameter)))->referenceKinds,
+                        ast::SymbolFlags::TypeParameter) &&
+         !isIdentifierThatStartsWithUnderscore(typeParameter->name());
+}
+
+void Checker::checkUnusedRenamedBindingElements() {
+  for (ast::Node* node : renamedBindingElementsInTypes_) {
+    if (symbolReferenceLinks_.get(getSymbolOfDeclaration(node))->referenceKinds == ast::SymbolFlags::None) {
+      ast::Node* wrappingDeclaration = ast::walkUpBindingElementsAndPatterns(node);
+      TSPP_ASSERT(ast::isPartOfParameterDeclaration(wrappingDeclaration),
+                  "Only parameter declaration should be checked here");
+      ast::DiagnosticPtr diagnostic = newDiagnosticForNode(
+          node->name(), diagnostics::X_0_is_an_unused_renaming_of_1_Did_you_intend_to_use_it_as_a_type_annotation,
+          {scanner::declarationNameToString(node->name()), scanner::declarationNameToString(node->propertyName())});
+      if (wrappingDeclaration->type() == nullptr) {
+        // entire parameter does not have type annotation, suggest adding an annotation
+        diagnostic->addRelatedInfo(ast::newDiagnostic(
+            ast::getSourceFileOfNode(wrappingDeclaration),
+            core::TextRange(wrappingDeclaration->end(), wrappingDeclaration->end()),
+            diagnostics::We_can_only_write_a_type_for_0_by_adding_a_type_for_the_entire_parameter_here,
+            {scanner::declarationNameToString(node->propertyName())}));
+      }
+      addDiagnostic(std::move(diagnostic));
+    }
+  }
+}
+
 void Checker::checkExpressionStatement(ast::Node* node) {
   checkGrammarStatementInAmbientContext(node);
   checkExpression(node->expression());
@@ -562,7 +1030,7 @@ Type* Checker::getQuickTypeOfExpression(ast::Node* node) {
   if (ast::isAwaitExpression(expr)) {
     Type* t = getQuickTypeOfExpression(expr->expression());
     if (t != nullptr) {
-      recordNotPorted("getAwaitedType");
+      return getAwaitedType(t);
     }
     return nullptr;
   }
@@ -572,8 +1040,7 @@ Type* Checker::getQuickTypeOfExpression(ast::Node* node) {
       !ast::isRequireCall(expr, true /*requireStringLiteralLikeArgument*/) && !isSymbolOrSymbolForCall(expr) &&
       !ast::isImportCall(expr)) {
     if (isCallChain(expr)) {
-      recordNotPorted("getReturnTypeOfSingleNonGenericSignatureOfCallChain");
-      return nullptr;
+      return getReturnTypeOfSingleNonGenericSignatureOfCallChain(expr);
     }
     return getReturnTypeOfSingleNonGenericSignature(checkNonNullExpression(expr->expression()), SignatureKind::Call);
   }
@@ -594,6 +1061,16 @@ Type* Checker::getReturnTypeOfSingleNonGenericSignature(Type* funcType, Signatur
   Signature* signature = getSingleSignature(funcType, kind, true /*allowMembers*/);
   if (signature != nullptr && signature->typeParameters().empty()) {
     return getReturnTypeOfSignature(signature);
+  }
+  return nullptr;
+}
+
+Type* Checker::getReturnTypeOfSingleNonGenericSignatureOfCallChain(ast::Node* expr) {
+  Type* funcType = checkExpression(expr->expression());
+  Type* nonOptionalType = getOptionalExpressionType(funcType, expr->expression());
+  Type* returnType = getReturnTypeOfSingleNonGenericSignature(funcType, SignatureKind::Call);
+  if (returnType != nullptr) {
+    return propagateOptionalTypeMarker(returnType, expr, nonOptionalType != funcType);
   }
   return nullptr;
 }
@@ -696,10 +1173,18 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
   }
   TypeNodeLinks* links = typeNodeLinks_.get(node);
   if (links->resolvedType == nullptr) {
+    // When computing a type that we're going to cache, we need to ignore any ongoing control flow
+    // analysis because variables may have transient types in indeterminable states. Moving flowLoopStart
+    // to the top of the stack ensures all transient types are computed from a known point.
+    auto saveFlowLoopStack = std::move(flowLoopStack_);
     auto saveFlowTypeCache = std::move(flowTypeCache_);
+    flowLoopStack_.clear();
     flowTypeCache_.clear();
-    links->resolvedType = checkExpressionEx(node, checkMode);
+    Type* t = checkExpressionEx(node, checkMode);
+    typeNodeLinks_.get(node)->resolvedType = t;
     flowTypeCache_ = std::move(saveFlowTypeCache);
+    flowLoopStack_ = std::move(saveFlowLoopStack);
+    return t;
   }
   return links->resolvedType;
 }
@@ -737,6 +1222,17 @@ ast::Node* Checker::getContextNode(ast::Node* node) {
   return node;
 }
 
+Type* Checker::getContextFreeTypeOfExpression(ast::Node* node) {
+  if (auto it = contextFreeTypes_.find(node); it != contextFreeTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  pushContextualType(node, anyType_, false /*isCache*/);
+  Type* t = checkExpressionEx(node, CheckMode::SkipContextSensitive);
+  contextFreeTypes_[node] = t;
+  popContextualType();
+  return t;
+}
+
 Type* Checker::checkExpression(ast::Node* node) { return checkExpressionEx(node, CheckMode::Normal); }
 
 Type* Checker::checkExpressionEx(ast::Node* node, CheckMode checkMode) {
@@ -744,7 +1240,7 @@ Type* Checker::checkExpressionEx(ast::Node* node, CheckMode checkMode) {
   currentNode_ = node;
   instantiationCount_ = 0;
   Type* uninstantiatedType = checkExpressionWorker(node, checkMode);
-  Type* t = uninstantiatedType;
+  Type* t = instantiateTypeWithSingleGenericCallSignature(node, uninstantiatedType, checkMode);
   if (isConstEnumObjectType(t)) {
     checkConstEnumAccess(node, t);
   }
@@ -782,6 +1278,130 @@ void Checker::checkConstEnumAccess(ast::Node* node, Type* t) {
         (redirect == nullptr || !core::shouldPreserveConstEnums(*redirect->resolved->compilerOptions()))) {
       error(node, diagnostics::Cannot_access_ambient_const_enums_when_0_is_enabled,
             {std::string(getIsolatedModulesLikeFlagName())});
+    }
+  }
+}
+
+Type* Checker::instantiateTypeWithSingleGenericCallSignature(ast::Node* node, Type* t, CheckMode checkMode) {
+  if (!core::hasFlag(checkMode, CheckMode::Inferential | CheckMode::SkipGenericFunctions)) {
+    return t;
+  }
+  Signature* callSignature = getSingleSignature(t, SignatureKind::Call, true /*allowMembers*/);
+  Signature* constructSignature = getSingleSignature(t, SignatureKind::Construct, true /*allowMembers*/);
+  Signature* signature = callSignature != nullptr ? callSignature : constructSignature;
+  if (signature == nullptr || signature->typeParameters().empty()) {
+    return t;
+  }
+  Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::NoConstraints);
+  if (contextualType == nullptr) {
+    return t;
+  }
+  Signature* contextualSignature = getSingleSignature(
+      getNonNullableType(contextualType), callSignature != nullptr ? SignatureKind::Call : SignatureKind::Construct,
+      false /*allowMembers*/);
+  if (contextualSignature == nullptr || !contextualSignature->typeParameters().empty()) {
+    return t;
+  }
+  if (core::hasFlag(checkMode, CheckMode::SkipGenericFunctions)) {
+    skippedGenericFunction(node, checkMode);
+    return anyFunctionType_;
+  }
+  InferenceContext* context = getInferenceContext(node);
+  // We have an expression that is an argument of a generic function for which we are performing
+  // type argument inference. The expression is of a function type with a single generic call
+  // signature and a contextual function type with a single non-generic call signature. Now check
+  // if the outer function returns a function type with a single non-generic call signature and
+  // if some of the outer function type parameters have no inferences so far. If so, we can
+  // potentially add inferred type parameters to the outer function return type.
+  Signature* returnSignature = nullptr;
+  if (context->signature != nullptr) {
+    if (Type* returnType = getReturnTypeOfSignature(context->signature); returnType != nullptr) {
+      returnSignature = getSingleCallOrConstructSignature(returnType);
+    }
+  }
+  if (returnSignature != nullptr && returnSignature->typeParameters().empty() &&
+      !std::ranges::all_of(context->inferences, [](InferenceInfo* info) { return hasInferenceCandidates(info); })) {
+    // Instantiate the signature with its own type parameters as type arguments, possibly
+    // renaming the type parameters to ensure they have unique names.
+    std::vector<Type*> uniqueTypeParameters = getUniqueTypeParameters(context, signature->typeParameters());
+    Signature* instantiatedSignature = getSignatureInstantiationWithoutFillingInTypeArguments(
+        signature, arena_.copyArray<Type*>(uniqueTypeParameters));
+    // Infer from the parameters of the instantiated signature to the parameters of the
+    // contextual signature starting with an empty set of inference candidates.
+    std::vector<InferenceInfo*> inferences;
+    for (InferenceInfo* info : context->inferences) {
+      inferences.push_back(newInferenceInfo(info->typeParameter));
+    }
+    applyToParameterTypes(instantiatedSignature, contextualSignature, [&](Type* source, Type* target) {
+      inferTypes(inferences, source, target, InferencePriorityNone, true /*contravariant*/);
+    });
+    if (std::ranges::any_of(inferences, [](InferenceInfo* info) { return hasInferenceCandidates(info); })) {
+      // We have inference candidates, indicating that one or more type parameters are referenced
+      // in the parameter types of the contextual signature. Now also infer from the return type.
+      applyToReturnTypes(instantiatedSignature, contextualSignature, [&](Type* source, Type* target) {
+        inferTypes(inferences, source, target, InferencePriorityNone, false);
+      });
+      // If the type parameters for which we produced candidates do not have any inferences yet,
+      // we adopt the new inference candidates and add the type parameters of the expression type
+      // to the set of inferred type parameters for the outer function return type.
+      if (!hasOverlappingInferences(context->inferences, inferences)) {
+        mergeInferences(context->inferences, inferences);
+        context->inferredTypeParameters.insert(context->inferredTypeParameters.end(), uniqueTypeParameters.begin(),
+                                               uniqueTypeParameters.end());
+        return getOrCreateTypeFromSignature(instantiatedSignature);
+      }
+    }
+  }
+  // The signature may reference any outer inference contexts, but we map pop off and then apply new inference
+  // contexts, and thus get different inferred types. That this is cached on the *first* such attempt is not
+  // currently an issue, since expression types *also* get cached on the first pass.
+  return getOrCreateTypeFromSignature(
+      instantiateSignatureInContextOf(signature, contextualSignature, context, nullptr));
+}
+
+std::vector<Type*> Checker::getUniqueTypeParameters(InferenceContext* context, std::span<Type* const> typeParameters) {
+  std::vector<Type*> oldTypeParameters;
+  std::vector<Type*> newTypeParameters;
+  std::vector<Type*> result;
+  result.reserve(typeParameters.size());
+  for (Type* tp : typeParameters) {
+    std::string_view name = tp->symbol->name();
+    if (hasTypeParameterByName(context->inferredTypeParameters, name) || hasTypeParameterByName(result, name)) {
+      std::vector<Type*> existing = context->inferredTypeParameters;
+      existing.insert(existing.end(), result.begin(), result.end());
+      std::string newName = getUniqueTypeParameterName(existing, name);
+      ast::Symbol* symbol = newSymbol(ast::SymbolFlags::TypeParameter, newName);
+      Type* fresh = newTypeParameter(symbol);
+      fresh->asTypeParameter()->target = tp;
+      oldTypeParameters.push_back(tp);
+      newTypeParameters.push_back(fresh);
+      result.push_back(fresh);
+    } else {
+      result.push_back(tp);
+    }
+  }
+  if (!newTypeParameters.empty()) {
+    TypeMapper* mapper =
+        newTypeMapper(arena_, arena_.copyArray<Type*>(oldTypeParameters), arena_.copyArray<Type*>(newTypeParameters));
+    for (Type* tp : newTypeParameters) {
+      tp->asTypeParameter()->mapper = mapper;
+    }
+  }
+  return result;
+}
+
+bool hasTypeParameterByName(std::span<Type* const> typeParameters, std::string_view name) {
+  return std::ranges::any_of(typeParameters, [&](Type* tp) { return tp->symbol->name() == name; });
+}
+
+std::string getUniqueTypeParameterName(std::span<Type* const> typeParameters, std::string_view baseName) {
+  while (baseName.size() > 1 && baseName.back() >= '0' && baseName.back() <= '9') {
+    baseName.remove_suffix(1);
+  }
+  for (int index = 1;; ++index) {
+    std::string augmentedName = std::string(baseName) + std::to_string(index);
+    if (!hasTypeParameterByName(typeParameters, augmentedName)) {
+      return augmentedName;
     }
   }
 }
@@ -830,8 +1450,7 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::OmittedExpression:
       return undefinedWideningType_;
     case ast::Kind::PrivateIdentifier:
-      recordNotPorted("checkPrivateIdentifierExpression");
-      return anyType_;
+      return checkPrivateIdentifierExpression(node);
     case ast::Kind::ThisKeyword:
       return checkThisExpression(node);
     case ast::Kind::SuperKeyword:
@@ -848,18 +1467,15 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
       return checkIndexedAccess(node, checkMode);
     case ast::Kind::CallExpression:
       if (ast::isImportCall(node)) {
-        recordNotPorted("checkImportCallExpression");
-        return anyType_;
+        return checkImportCallExpression(node);
       }
       return checkCallExpression(node, checkMode);
     case ast::Kind::NewExpression:
       return checkCallExpression(node, checkMode);
     case ast::Kind::TaggedTemplateExpression:
-      recordNotPorted("checkTaggedTemplateExpression");
-      return anyType_;
+      return checkTaggedTemplateExpression(node);
     case ast::Kind::ClassExpression:
-      recordNotPorted("checkClassExpression");
-      return anyType_;
+      return checkClassExpression(node);
     case ast::Kind::FunctionExpression:
     case ast::Kind::ArrowFunction:
       return checkFunctionExpressionOrObjectLiteralMethod(node, checkMode);
@@ -871,31 +1487,49 @@ Type* Checker::checkExpressionWorker(ast::Node* node, CheckMode checkMode) {
     case ast::Kind::SatisfiesExpression:
       return checkSatisfiesExpression(node);
     case ast::Kind::MetaProperty:
-      recordNotPorted("checkMetaProperty");
-      return anyType_;
+      return checkMetaProperty(node);
     case ast::Kind::DeleteExpression:
-      recordNotPorted("checkDeleteExpression");
-      return booleanType_;
+      return checkDeleteExpression(node);
     case ast::Kind::AwaitExpression:
-      recordNotPorted("checkAwaitExpression");
-      return anyType_;
+      return checkAwaitExpression(node);
     case ast::Kind::SpreadElement:
-      recordNotPorted("checkSpreadExpression");
-      return anyType_;
+      return checkSpreadExpression(node, checkMode);
     case ast::Kind::YieldExpression:
-      recordNotPorted("checkYieldExpression");
-      return anyType_;
+      return checkYieldExpression(node);
+    case ast::Kind::SyntheticExpression:
+      return checkSyntheticExpression(node);
     case ast::Kind::JsxExpression:
+      return checkJsxExpression(node, checkMode);
     case ast::Kind::JsxElement:
+      return checkJsxElement(node, checkMode);
     case ast::Kind::JsxSelfClosingElement:
+      return checkJsxSelfClosingElement(node, checkMode);
     case ast::Kind::JsxFragment:
+      return checkJsxFragment(node);
     case ast::Kind::JsxAttributes:
-      recordNotPorted("checkJsxExpression");
-      return anyType_;
+      return checkJsxAttributes(node, checkMode);
+    case ast::Kind::JsxOpeningElement:
+      core::fatal("Should never directly check a JsxOpeningElement");
     default:
-      recordNotPorted("checkExpressionWorker");
       return errorType_;
   }
+}
+
+Type* Checker::checkPrivateIdentifierExpression(ast::Node* node) {
+  checkGrammarPrivateIdentifierExpression(node);
+  ast::Symbol* symbol = getSymbolForPrivateIdentifierExpression(node);
+  if (symbol != nullptr) {
+    markPropertyAsReferenced(symbol, nullptr /*nodeForCheckWriteOnly*/, false /*isSelfTypeAccess*/);
+  }
+  return anyType_;
+}
+
+ast::Symbol* Checker::getSymbolForPrivateIdentifierExpression(ast::Node* node) {
+  SymbolNodeLinks* links = symbolNodeLinks_.get(node);
+  if (links->resolvedSymbol == nullptr) {
+    links->resolvedSymbol = lookupSymbolForPrivateIdentifierDeclaration(node->text(), node);
+  }
+  return links->resolvedSymbol;
 }
 
 Type* Checker::checkSuperExpression(ast::Node* node) {
@@ -1091,7 +1725,8 @@ bool Checker::isTemplateLiteralContextualType(Type* t) {
     return true;
   }
   if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive)) {
-    recordNotPorted("getBaseConstraintOfType");
+    Type* constraint = getBaseConstraintOfType(t);
+    return maybeTypeOfKind(constraint != nullptr ? constraint : unknownType_, TypeFlags::StringLike);
   }
   return false;
 }
@@ -1114,15 +1749,11 @@ Type* Checker::checkArrayLiteral(ast::Node* node, CheckMode checkMode) {
   bool inConstContext = isConstContext(node);
   Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::None);
   bool inTupleContext =
-      isSpreadIntoCallOrNew(node) || (contextualType != nullptr && someType(contextualType, [&](Type* t) {
-                                        if (isTupleLikeType(t)) {
-                                          return true;
-                                        }
-                                        if (isGenericMappedType(t)) {
-                                          recordNotPorted("getHomomorphicTypeVariable");
-                                        }
-                                        return false;
-                                      }));
+      isSpreadIntoCallOrNew(node) ||
+      (contextualType != nullptr && someType(contextualType, [&](Type* t) {
+         return isTupleLikeType(t) || (isGenericMappedType(t) && t->asMappedType()->nameType == nullptr &&
+                                       getHomomorphicTypeVariable(t->target() != nullptr ? t->target() : t) != nullptr);
+       }));
   bool hasOmittedExpression = false;
   for (size_t i = 0; i < elements.size(); ++i) {
     ast::Node* e = elements[i];
@@ -1235,10 +1866,17 @@ Type* Checker::checkQualifiedName(ast::Node* node, CheckMode checkMode) {
 
 Type* Checker::checkIndexedAccess(ast::Node* node, CheckMode checkMode) {
   if (core::hasFlag(node->flags, ast::NodeFlags::OptionalChain)) {
-    recordNotPorted("checkElementAccessChain");
-    return errorType_;
+    return checkElementAccessChain(node, checkMode);
   }
   return checkElementAccessExpression(node, checkNonNullExpression(node->expression()), checkMode);
+}
+
+Type* Checker::checkElementAccessChain(ast::Node* node, CheckMode checkMode) {
+  Type* exprType = checkExpression(node->expression());
+  Type* nonOptionalType = getOptionalExpressionType(exprType, node->expression());
+  return propagateOptionalTypeMarker(
+      checkElementAccessExpression(node, checkNonNullType(nonOptionalType, node->expression()), checkMode), node,
+      nonOptionalType != exprType);
 }
 
 Type* Checker::checkElementAccessExpression(ast::Node* node, Type* exprType, CheckMode checkMode) {
@@ -1255,6 +1893,10 @@ Type* Checker::checkElementAccessExpression(ast::Node* node, Type* exprType, Che
     error(indexExpression, diagnostics::A_const_enum_member_can_only_be_accessed_using_a_string_literal);
     return errorType_;
   }
+  Type* effectiveIndexType = indexType;
+  if (isForInVariableForNumericPropertyNames(indexExpression)) {
+    effectiveIndexType = numberType_;
+  }
   AssignmentKind assignmentTargetKind = getAssignmentTargetKind(node);
   AccessFlags accessFlags = AccessFlags::None;
   if (assignmentTargetKind == AssignmentKind::None) {
@@ -1268,20 +1910,187 @@ Type* Checker::checkElementAccessExpression(ast::Node* node, Type* exprType, Che
              ? AccessFlags::NoIndexSignatures
              : AccessFlags::None);
   }
-  Type* indexedAccessType = getIndexedAccessTypeOrUndefined(objectType, indexType, accessFlags, node, nullptr);
+  Type* indexedAccessType = getIndexedAccessTypeOrUndefined(objectType, effectiveIndexType, accessFlags, node, nullptr);
   if (indexedAccessType == nullptr) {
     indexedAccessType = errorType_;
   }
-  return getFlowTypeOfAccessExpression(node, getResolvedSymbolOrNil(node), indexedAccessType, indexExpression,
-                                       checkMode);
+  return checkIndexedAccessIndexType(
+      getFlowTypeOfAccessExpression(node, getResolvedSymbolOrNil(node), indexedAccessType, indexExpression, checkMode),
+      node);
+}
+
+bool Checker::isForInVariableForNumericPropertyNames(ast::Node* expr) {
+  ast::Node* e = ast::skipParentheses(expr);
+  if (ast::isIdentifier(e)) {
+    ast::Symbol* symbol = getResolvedSymbol(e);
+    if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Variable)) {
+      ast::Node* child = expr;
+      ast::Node* node = expr->parent;
+      while (node != nullptr) {
+        if (ast::isForInStatement(node) && child == node->asForInOrOfStatement()->statement &&
+            getForInVariableSymbol(node) == symbol &&
+            hasNumericPropertyNames(getTypeOfExpression(node->expression()))) {
+          return true;
+        }
+        child = node;
+        node = node->parent;
+      }
+    }
+  }
+  return false;
+}
+
+// Return the symbol of the for-in variable declared or referenced by the given for-in statement.
+ast::Symbol* Checker::getForInVariableSymbol(ast::Node* node) {
+  ast::Node* initializer = node->initializer();
+  if (ast::isVariableDeclarationList(initializer)) {
+    auto declarations = initializer->asVariableDeclarationList()->declarations->nodes;
+    if (!declarations.empty()) {
+      ast::Node* variable = declarations[0];
+      if (variable != nullptr && !ast::isBindingPattern(variable->name())) {
+        return getSymbolOfDeclaration(variable);
+      }
+    }
+  } else if (ast::isIdentifier(initializer)) {
+    return getResolvedSymbol(initializer);
+  }
+  return nullptr;
+}
+
+// Return true if the given type is considered to have numeric property names.
+bool Checker::hasNumericPropertyNames(Type* t) {
+  return getIndexInfosOfType(t).size() == 1 && getIndexInfoOfType(t, numberType_) != nullptr;
+}
+
+Type* Checker::checkIndexedAccessIndexType(Type* t, ast::Node* accessNode) {
+  if (!core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
+    return t;
+  }
+  // Check if the index type is assignable to 'keyof T' for the object type.
+  Type* objectType = t->asIndexedAccessType()->objectType;
+  Type* indexType = t->asIndexedAccessType()->indexType;
+  bool hasNumberIndexInfo = getIndexInfoOfType(objectType, numberType_) != nullptr;
+  if (everyType(indexType, [&](Type* m) {
+        return isTypeAssignableTo(m, getIndexTypeEx(objectType, IndexFlags::None)) ||
+               (hasNumberIndexInfo && isApplicableIndexType(m, numberType_));
+      })) {
+    if (accessNode->kind == ast::Kind::ElementAccessExpression && ast::isAssignmentTarget(accessNode) &&
+        core::hasFlag(objectType->objectFlags, ObjectFlags::Mapped) &&
+        core::hasFlag(getMappedTypeModifiers(objectType), MappedTypeModifiers::IncludeReadonly)) {
+      error(accessNode, diagnostics::Index_signature_in_type_0_only_permits_reading, {typeToString(objectType)});
+    }
+    return t;
+  }
+  if (isGenericObjectType(objectType)) {
+    std::string propertyName = getPropertyNameFromIndex(indexType, accessNode);
+    if (propertyName != ast::internalSymbolNameMissing) {
+      ast::Symbol* propertySymbol = getConstituentProperty(objectType, propertyName);
+      if (propertySymbol != nullptr && core::hasFlag(getDeclarationModifierFlagsFromSymbol(propertySymbol),
+                                                     ast::ModifierFlags::NonPublicAccessibilityModifier)) {
+        error(accessNode, diagnostics::Private_or_protected_member_0_cannot_be_accessed_on_a_type_parameter,
+              {propertyName});
+        return errorType_;
+      }
+    }
+  }
+  error(accessNode, diagnostics::Type_0_cannot_be_used_to_index_type_1,
+        {typeToString(indexType), typeToString(objectType)});
+  return errorType_;
+}
+
+ast::Symbol* Checker::getConstituentProperty(Type* objectType, std::string_view propertyName) {
+  Type* slot = nullptr;
+  for (Type* t : getApparentType(objectType)->distributed(slot)) {
+    if (ast::Symbol* prop = getPropertyOfType(t, propertyName); prop != nullptr) {
+      return prop;
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::checkImportCallExpression(ast::Node* node) {
+  // Check grammar of dynamic import
+  checkGrammarImportCallExpression(node);
+  std::span<ast::Node* const> args = node->arguments();
+  if (args.empty()) {
+    // No call arguments exist, so there are no child expressions to check.
+    return createPromiseReturnType(node, anyType_);
+  }
+  ast::Node* specifier = args[0];
+  if (core::isTrue(compilerOptions_.rewriteRelativeImportExtensions) &&
+      !core::isTrue(compilerOptions_.disableDynamicImportExtensionRewriting) && !ast::isStringLiteralLike(specifier)) {
+    checkDynamicImportExtensionRewriting(node);
+  }
+  Type* specifierType = checkExpressionCached(specifier);
+  Type* optionsType = nullptr;
+  if (args.size() > 1) {
+    optionsType = checkExpressionCached(args[1]);
+  }
+  // Even though multiple arguments is grammatically incorrect, type-check extra arguments for completion
+  for (size_t i = 2; i < args.size(); ++i) {
+    checkExpressionCached(args[i]);
+  }
+  if (core::hasFlag(specifierType->flags, TypeFlags::Nullable) || !isTypeAssignableTo(specifierType, stringType_)) {
+    error(specifier, diagnostics::Dynamic_import_s_specifier_must_be_of_type_string_but_here_has_type_0,
+          {typeToString(specifierType)});
+  }
+  Type* importAttributesType = nullptr;
+  if (optionsType != nullptr) {
+    Type* importCallOptionsType = getGlobalTypeCached("ImportCallOptions", 0, true);
+    if (importCallOptionsType != emptyObjectType_) {
+      checkTypeAssignableTo(optionsType, getNullableType(importCallOptionsType, TypeFlags::Undefined), args[1],
+                            nullptr);
+    }
+    if (ast::isObjectLiteralExpression(args[1])) {
+      for (ast::Node* prop : args[1]->properties()) {
+        if (ast::isPropertyAssignment(prop) && ast::isIdentifier(prop->name()) && prop->name()->text() == "assert") {
+          error(prop->name(),
+                diagnostics::Import_assertions_have_been_replaced_by_import_attributes_Use_with_instead_of_assert);
+          break;
+        }
+      }
+    }
+    importAttributesType = getTypeOfPropertyOfType(optionsType, "with");
+  }
+  if (ast::isSourcePhaseImportCall(node)) {
+    return createPromiseReturnType(node, getGlobalTypeCached("AbstractModuleSource", 0, true));
+  }
+  // resolveExternalModuleName will return undefined if the moduleReferenceExpression is not a string literal
+  ast::Symbol* moduleSymbol = resolveExternalModuleName(node, specifier, false /*ignoreErrors*/, importAttributesType);
+  if (moduleSymbol != nullptr) {
+    ast::Symbol* esModuleSymbol = resolveExternalModuleSymbol(moduleSymbol, true /*dontResolveAlias*/);
+    if (esModuleSymbol != nullptr) {
+      Type* syntheticType = getTypeWithSyntheticDefaultOnly(getTypeOfSymbol(esModuleSymbol), esModuleSymbol,
+                                                            moduleSymbol, specifier, importAttributesType);
+      if (syntheticType == nullptr) {
+        syntheticType = getTypeWithSyntheticDefaultImportType(getTypeOfSymbol(esModuleSymbol), esModuleSymbol,
+                                                              moduleSymbol, specifier);
+      }
+      return createPromiseReturnType(node, syntheticType);
+    }
+  }
+  return createPromiseReturnType(node, anyType_);
+}
+
+void Checker::checkDynamicImportExtensionRewriting(ast::Node* node) {
+  // Go first reports non-literal import paths a content mapper cannot rewrite. tspp drops content mappers, as tsgo
+  // does without --runExternalCode, so there are no such rewrites.
+  checkExternalEmitHelpers(node, ExternalEmitHelpers::RewriteRelativeImportExtension);
 }
 
 Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {
+  if (core::isTrue(compilerOptions_.rewriteRelativeImportExtensions) &&
+      !core::isTrue(compilerOptions_.disableDynamicImportExtensionRewriting) && ast::isInJSFile(node) &&
+      ast::isRequireCall(node, false /*requireStringLiteralLikeArgument*/) &&
+      !ast::isStringLiteralLike(node->arguments()[0])) {
+    checkDynamicImportExtensionRewriting(node);
+  }
   checkGrammarTypeArguments(node, node->typeArgumentList());
   Signature* signature = getResolvedSignature(node, nullptr /*candidatesOutArray*/, checkMode);
   if (signature == resolvingSignature_) {
     return silentNeverType_;
   }
+  checkDeprecatedSignature(signature, node);
   if (node->expression()->kind == ast::Kind::SuperKeyword) {
     return voidType_;
   }
@@ -1295,11 +2104,48 @@ Type* Checker::checkCallExpression(ast::Node* node, CheckMode checkMode) {
       return anyType_;
     }
   }
+  if (ast::isInJSFile(node) && isCommonJSRequire(node)) {
+    return resolveExternalModuleTypeByLiteral(node->arguments()[0]);
+  }
   Type* returnType = getReturnTypeOfSignature(signature);
   if (core::hasFlag(returnType->flags, TypeFlags::ESSymbolLike) && isSymbolOrSymbolForCall(node)) {
     return getESSymbolLikeTypeForNode(ast::walkUpParenthesizedExpressions(node->parent));
   }
+  if (ast::isCallExpression(node) && node->questionDotToken() == nullptr && ast::isExpressionStatement(node->parent) &&
+      core::hasFlag(returnType->flags, TypeFlags::Void) && getTypePredicateOfSignature(signature) != nullptr) {
+    if (!ast::isDottedName(node->expression())) {
+      error(node->expression(), diagnostics::Assertions_require_the_call_target_to_be_an_identifier_or_qualified_name);
+    } else if (getEffectsSignature(node) == nullptr) {
+      ast::DiagnosticPtr diagnostic =
+          error(node->expression(),
+                diagnostics::
+                    Assertions_require_every_name_in_the_call_target_to_be_declared_with_an_explicit_type_annotation);
+      getTypeOfDottedName(node->expression(), diagnostic);
+    }
+  }
   return returnType;
+}
+
+void Checker::checkDeprecatedSignature(Signature* sig, ast::Node* node) {
+  if (core::hasFlag(sig->flags, SignatureFlags::IsSignatureCandidateForOverloadFailure)) {
+    return;
+  }
+  if (sig->declaration != nullptr && isDeprecatedDeclaration(sig->declaration)) {
+    ast::Node* suggestionNode = getDeprecatedSuggestionNode(node);
+    std::string name = tryGetPropertyAccessOrIdentifierToString(ast::getInvokedExpression(node));
+    addDeprecatedSuggestionWithSignature(suggestionNode, sig->declaration, name, signatureToString(sig));
+  }
+}
+
+ast::DiagnosticPtr Checker::addDeprecatedSuggestionWithSignature(ast::Node* location, ast::Node* declaration,
+                                                                 std::string_view deprecatedEntity,
+                                                                 const std::string& signatureString) {
+  const diagnostics::Message& message =
+      !deprecatedEntity.empty() ? diagnostics::The_signature_0_of_1_is_deprecated : diagnostics::X_0_is_deprecated;
+  ast::DiagnosticPtr diagnostic =
+      newDiagnosticForNode(location, message, {signatureString, std::string(deprecatedEntity)});
+  std::array<ast::Node*, 1> declarations{declaration};
+  return addDeprecatedSuggestionWorker(declarations, std::move(diagnostic));
 }
 
 bool Checker::isSymbolOrSymbolForCall(ast::Node* node) {
@@ -1336,11 +2182,22 @@ Signature* Checker::getResolvedSignature(ast::Node* node, std::vector<Signature*
   links->resolvedSignature = resolvingSignature_;
   Signature* result = resolveSignature(node, candidatesOutArray, checkMode);
   resolutionStart_ = saveResolutionStart;
+  // When CheckMode.SkipGenericFunctions is set we use resolvingSignature to indicate that call
+  // resolution should be deferred.
   if (result != resolvingSignature_) {
+    // if the signature resolution originated on a node that itself depends on the contextual type
+    // then it's possible that the resolved signature might not be the same as the one that would be computed in source
+    // order since resolving such signature leads to resolving the potential outer signature, its arguments and thus the
+    // very same signature it's possible that this inner resolution sets the resolvedSignature first. In such a case we
+    // ignore the local result and reuse the correct one that was cached.
     if (links->resolvedSignature != resolvingSignature_) {
+      TSPP_CENSUS_RECORD(SignatureReentry);
       result = links->resolvedSignature;
     }
-    links->resolvedSignature = result;
+    // If signature resolution originated in control flow type analysis (for example to compute the
+    // assigned type in a flow assignment) we don't cache the result as it may be based on temporary
+    // types from the control flow analysis.
+    links->resolvedSignature = flowLoopStack_.empty() ? result : cached;
   }
   return result;
 }
@@ -1352,9 +2209,18 @@ Signature* Checker::resolveSignature(ast::Node* node, std::vector<Signature*>* c
       return resolveCallExpression(node, candidatesOutArray, checkMode);
     case ast::Kind::NewExpression:
       return resolveNewExpression(node, candidatesOutArray, checkMode);
+    case ast::Kind::TaggedTemplateExpression:
+      return resolveTaggedTemplateExpression(node, candidatesOutArray, checkMode);
+    case ast::Kind::Decorator:
+      return resolveDecorator(node, candidatesOutArray, checkMode);
+    case ast::Kind::JsxOpeningFragment:
+    case ast::Kind::JsxOpeningElement:
+    case ast::Kind::JsxSelfClosingElement:
+      return resolveJsxOpeningLikeElement(node, candidatesOutArray, checkMode);
+    case ast::Kind::BinaryExpression:
+      return resolveInstanceofExpression(node, candidatesOutArray, checkMode);
     default:
-      recordNotPorted("resolveSignature");
-      return unknownSignature_;
+      core::fatal("Unhandled case in resolveSignature");
   }
 }
 
@@ -1387,8 +2253,15 @@ Signature* Checker::resolveCallExpression(ast::Node* node, std::vector<Signature
   SignatureFlags callChainFlags = SignatureFlags::None;
   Type* funcType = checkExpression(node->expression());
   if (isCallChain(node)) {
-    recordNotPorted("resolveCallExpression:callChain");
-    return resolveErrorCall(node);
+    Type* nonOptionalType = getOptionalExpressionType(funcType, node->expression());
+    if (nonOptionalType == funcType) {
+      callChainFlags = SignatureFlags::None;
+    } else if (ast::isOutermostOptionalChain(node)) {
+      callChainFlags = SignatureFlags::IsOuterCallChain;
+    } else {
+      callChainFlags = SignatureFlags::IsInnerCallChain;
+    }
+    funcType = nonOptionalType;
   }
   funcType = checkNonNullTypeWithReporter(funcType, node->expression(),
                                           &Checker::reportCannotInvokePossiblyNullOrUndefinedError);
@@ -1426,6 +2299,19 @@ Signature* Checker::resolveCallExpression(ast::Node* node, std::vector<Signature
     }
     return resolveErrorCall(node);
   }
+  // When a call to a generic function is an argument to an outer call to a generic function for which
+  // inference is in process, we have a choice to make. If the inner call relies on inferences made from
+  // its contextual type to its return type, deferring the inner call processing might be best. Otherwise,
+  // processing the inner call immediately might be best. Thus, when CheckMode.SkipGenericFunctions is set
+  // and the inner call is a generic function that returns a function type, we choose to defer processing.
+  // We use the resolvingSignature singleton to indicate that we deferred processing. This result will be
+  // propagated out and eventually turned into silentNeverType (a type that is assignable to anything and
+  // from which we never make inferences).
+  if (core::hasFlag(checkMode, CheckMode::SkipGenericFunctions) && node->typeArguments().empty() &&
+      std::ranges::any_of(callSignatures, [this](Signature* s) { return isGenericFunctionReturningFunction(s); })) {
+    skippedGenericFunction(node, checkMode);
+    return resolvingSignature_;
+  }
   return resolveCall(node, callSignatures, candidatesOutArray, checkMode, callChainFlags, nullptr);
 }
 
@@ -1460,11 +2346,10 @@ Signature* Checker::resolveNewExpression(ast::Node* node, std::vector<Signature*
       }
       return resolveErrorCall(node);
     }
-    for (Signature* sig : constructSignatures) {
-      if (core::hasFlag(sig->flags, SignatureFlags::Abstract)) {
-        error(node, diagnostics::Cannot_create_an_instance_of_an_abstract_class);
-        return resolveErrorCall(node);
-      }
+    if (someSignature(constructSignatures,
+                      [](Signature* sig) { return core::hasFlag(sig->flags, SignatureFlags::Abstract); })) {
+      error(node, diagnostics::Cannot_create_an_instance_of_an_abstract_class);
+      return resolveErrorCall(node);
     }
     if (expressionType->symbol != nullptr) {
       ast::Node* valueDecl = ast::getClassLikeDeclarationOfSymbol(expressionType->symbol);
@@ -1493,11 +2378,148 @@ Signature* Checker::resolveNewExpression(ast::Node* node, std::vector<Signature*
   return resolveErrorCall(node);
 }
 
+Signature* Checker::resolveTaggedTemplateExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
+                                                    CheckMode checkMode) {
+  ast::Node* tag = node->asTaggedTemplateExpression()->tag;
+  Type* tagType = checkExpression(tag);
+  Type* apparentType = getApparentType(tagType);
+  if (isErrorType(apparentType)) {
+    // Another error has already been reported
+    return resolveErrorCall(node);
+  }
+  auto callSignatures = getSignaturesOfType(apparentType, SignatureKind::Call);
+  size_t numConstructSignatures = getSignaturesOfType(apparentType, SignatureKind::Construct).size();
+  if (isUntypedFunctionCall(tagType, apparentType, static_cast<int32_t>(callSignatures.size()),
+                            static_cast<int32_t>(numConstructSignatures))) {
+    return resolveUntypedCall(node);
+  }
+  if (callSignatures.empty()) {
+    if (ast::isArrayLiteralExpression(node->parent)) {
+      error(
+          tag,
+          diagnostics::
+              It_is_likely_that_you_are_missing_a_comma_to_separate_these_two_template_expressions_They_form_a_tagged_template_expression_which_cannot_be_invoked);
+      return resolveErrorCall(node);
+    }
+    invocationError(tag, apparentType, SignatureKind::Call, nullptr);
+    return resolveErrorCall(node);
+  }
+  return resolveCall(node, callSignatures, candidatesOutArray, checkMode, SignatureFlags::None, nullptr);
+}
+
+Signature* Checker::resolveDecorator(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
+                                     CheckMode checkMode) {
+  if (!ast::canHaveDecorators(node->parent)) {
+    return resolveErrorCall(node);
+  }
+  Type* funcType = checkExpression(node->expression());
+  Type* apparentType = getApparentType(funcType);
+  if (isErrorType(apparentType)) {
+    return resolveErrorCall(node);
+  }
+  std::span<Signature* const> callSignatures = getSignaturesOfType(apparentType, SignatureKind::Call);
+  size_t numConstructSignatures = getSignaturesOfType(apparentType, SignatureKind::Construct).size();
+  if (isUntypedFunctionCall(funcType, apparentType, callSignatures.size(), numConstructSignatures)) {
+    return resolveUntypedCall(node);
+  }
+  if (isPotentiallyUncalledDecorator(node, callSignatures) && !ast::isParenthesizedExpression(node->expression())) {
+    std::string nodeStr = scanner::getTextOfNode(node->expression());
+    error(node,
+          diagnostics::
+              X_0_accepts_too_few_arguments_to_be_used_as_a_decorator_here_Did_you_mean_to_call_it_first_and_write_0,
+          {nodeStr});
+    return resolveErrorCall(node);
+  }
+  const diagnostics::Message* headMessage = getDiagnosticHeadMessageForDecoratorResolution(node);
+  if (callSignatures.empty()) {
+    ast::DiagnosticPtr diag = ast::newDiagnosticChain(
+        invocationErrorDetails(node->expression(), apparentType, SignatureKind::Call), *headMessage);
+    diag = addDiagnostic(std::move(diag));
+    invocationErrorRecovery(apparentType, SignatureKind::Call, diag);
+    return resolveErrorCall(node);
+  }
+  Signature* decoratorSignature = getDecoratorCallSignature(node);
+  if (decoratorSignature == nullptr) {
+    return resolveErrorCall(node);
+  }
+  return resolveCall(node, callSignatures, candidatesOutArray, checkMode, SignatureFlags::None, headMessage);
+}
+
+// Sometimes, we have a decorator that could accept zero arguments,
+// but is receiving too many arguments as part of the decorator invocation.
+// In those cases, a user may have meant to *call* the expression before using it as a decorator.
+bool Checker::isPotentiallyUncalledDecorator(ast::Node* decorator, std::span<Signature* const> signatures) {
+  return !signatures.empty() && std::ranges::all_of(signatures, [&](Signature* sig) {
+    return sig->minArgumentCount == 0 && !signatureHasRestParameter(sig) &&
+           static_cast<int32_t>(sig->parameters.size()) < getDecoratorArgumentCount(decorator, sig);
+  });
+}
+
+// Gets the localized diagnostic head message to use for errors when resolving a decorator as a call expression.
+const diagnostics::Message* Checker::getDiagnosticHeadMessageForDecoratorResolution(ast::Node* node) {
+  switch (node->parent->kind) {
+    case ast::Kind::ClassDeclaration:
+    case ast::Kind::ClassExpression:
+      return &diagnostics::Unable_to_resolve_signature_of_class_decorator_when_called_as_an_expression;
+    case ast::Kind::Parameter:
+      return &diagnostics::Unable_to_resolve_signature_of_parameter_decorator_when_called_as_an_expression;
+    case ast::Kind::PropertyDeclaration:
+      return &diagnostics::Unable_to_resolve_signature_of_property_decorator_when_called_as_an_expression;
+    case ast::Kind::MethodDeclaration:
+    case ast::Kind::GetAccessor:
+    case ast::Kind::SetAccessor:
+      return &diagnostics::Unable_to_resolve_signature_of_method_decorator_when_called_as_an_expression;
+    default:
+      core::fatal("Unhandled case in getDiagnosticHeadMessageForDecoratorResolution");
+  }
+}
+
+Signature* Checker::resolveInstanceofExpression(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
+                                                CheckMode checkMode) {
+  // if rightType is an object type with a custom `[Symbol.hasInstance]` method, then it is potentially
+  // valid on the right-hand side of the `instanceof` operator. This allows normal `object` types to
+  // participate in `instanceof`, as per Step 2 of https://tc39.es/ecma262/#sec-instanceofoperator.
+  ast::Node* right = node->asBinaryExpression()->right;
+  Type* rightType = checkExpression(right);
+  if (!isTypeAny(rightType)) {
+    if (Type* hasInstanceMethodType = getSymbolHasInstanceMethodOfObjectType(rightType);
+        hasInstanceMethodType != nullptr) {
+      Type* apparentType = getApparentType(hasInstanceMethodType);
+      if (isErrorType(apparentType)) {
+        return resolveErrorCall(node);
+      }
+      auto callSignatures = getSignaturesOfType(apparentType, SignatureKind::Call);
+      auto constructSignatures = getSignaturesOfType(apparentType, SignatureKind::Construct);
+      if (isUntypedFunctionCall(hasInstanceMethodType, apparentType, callSignatures.size(),
+                                constructSignatures.size())) {
+        return resolveUntypedCall(node);
+      }
+      if (!callSignatures.empty()) {
+        return resolveCall(node, callSignatures, candidatesOutArray, checkMode, SignatureFlags::None, nullptr);
+      }
+    } else if (!(typeHasCallOrConstructSignatures(rightType) || isTypeSubtypeOf(rightType, globalFunctionType_))) {
+      error(
+          right,
+          diagnostics::
+              The_right_hand_side_of_an_instanceof_expression_must_be_either_of_type_any_a_class_function_or_other_type_assignable_to_the_Function_interface_type_or_an_object_type_with_a_Symbol_hasInstance_method);
+      return resolveErrorCall(node);
+    }
+  }
+  // fall back to a default signature
+  return anySignature_;
+}
+
 Signature* Checker::resolveUntypedCall(ast::Node* node) {
   if (callLikeExpressionMayHaveTypeArguments(node)) {
     checkSourceElements(node->typeArguments());
   }
-  if (node->kind == ast::Kind::CallExpression || node->kind == ast::Kind::NewExpression) {
+  if (node->kind == ast::Kind::TaggedTemplateExpression) {
+    checkExpression(node->asTaggedTemplateExpression()->template_);
+  } else if (node->kind == ast::Kind::JsxOpeningElement || node->kind == ast::Kind::JsxSelfClosingElement) {
+    checkExpression(node->attributes());
+  } else if (node->kind == ast::Kind::BinaryExpression) {
+    checkExpression(node->asBinaryExpression()->left);
+  } else if (node->kind == ast::Kind::CallExpression || node->kind == ast::Kind::NewExpression) {
     for (ast::Node* argument : node->arguments()) {
       checkExpression(argument);
     }
@@ -1519,9 +2541,10 @@ bool Checker::isUntypedFunctionCall(Type* funcType, Type* apparentType, size_t n
           isTypeAssignableTo(funcType, globalFunctionType_));
 }
 
-void Checker::invocationError(ast::Node* errorTarget, Type* apparentType, SignatureKind kind,
-                              ast::DiagnosticPtr relatedInfo) {
+ast::DiagnosticPtr Checker::invocationErrorDetails(ast::Node* errorTarget, Type* apparentType, SignatureKind kind) {
   bool isCall = kind == SignatureKind::Call;
+  Type* awaitedType = getAwaitedType(apparentType);
+  bool maybeMissingAwait = awaitedType != nullptr && !getSignaturesOfType(awaitedType, kind).empty();
   ast::Node* target = errorTarget;
   if (ast::isPropertyAccessExpression(errorTarget) && errorTarget->parent != nullptr &&
       ast::isCallExpression(errorTarget->parent)) {
@@ -1589,6 +2612,15 @@ void Checker::invocationError(ast::Node* errorTarget, Type* apparentType, Signat
   if (child != nullptr) {
     diagnostic->addMessageChain(std::move(child));
   }
+  if (maybeMissingAwait) {
+    diagnostic->addRelatedInfo(newDiagnosticForNode(errorTarget, diagnostics::Did_you_forget_to_use_await));
+  }
+  return diagnostic;
+}
+
+void Checker::invocationError(ast::Node* errorTarget, Type* apparentType, SignatureKind kind,
+                              ast::DiagnosticPtr relatedInfo) {
+  ast::DiagnosticPtr diagnostic = invocationErrorDetails(errorTarget, apparentType, kind);
   if (relatedInfo != nullptr) {
     diagnostic->addRelatedInfo(std::move(relatedInfo));
   }
@@ -1614,15 +2646,444 @@ void Checker::invocationErrorRecovery(Type* apparentType, SignatureKind kind, co
   }
 }
 
+std::vector<ast::Node*> Checker::getEffectiveCallArguments(ast::Node* node) {
+  if (ast::isJsxOpeningFragment(node)) {
+    // This attributes Type does not include a children property yet, the same way a fragment created with
+    // <React.Fragment> does not at this stage
+    return {createSyntheticExpression(node, emptyFreshJsxObjectType_, false, nullptr)};
+  }
+  if (ast::isBinaryExpression(node)) {
+    // Handles instanceof operator
+    return {node->asBinaryExpression()->left};
+  }
+  if (ast::isDecorator(node)) {
+    return getEffectiveDecoratorArguments(node);
+  }
+  if (ast::isTaggedTemplateExpression(node)) {
+    ast::Node* templ = node->asTaggedTemplateExpression()->template_;
+    ast::Node* firstArg =
+        createSyntheticExpression(templ, getGlobalTypeCached("TemplateStringsArray", 0, true), false, nullptr);
+    if (!ast::isTemplateExpression(templ)) {
+      return {firstArg};
+    }
+    std::vector<ast::Node*> args{firstArg};
+    for (ast::Node* span : templ->asTemplateExpression()->templateSpans->nodes) {
+      args.push_back(span->expression());
+    }
+    return args;
+  }
+  if (ast::isJsxOpeningLikeElement(node)) {
+    if (!node->attributes()->properties().empty() ||
+        (ast::isJsxOpeningElement(node) && !node->parent->children()->nodes.empty())) {
+      return {node->attributes()};
+    }
+    return {};
+  }
+  auto args = node->arguments();
+  int32_t spreadIndex = getSpreadArgumentIndex(args);
+  if (spreadIndex >= 0) {
+    // Create synthetic arguments from spreads of tuple types.
+    std::vector<ast::Node*> effectiveArgs(args.begin(), args.begin() + spreadIndex);
+    for (size_t i = static_cast<size_t>(spreadIndex); i < args.size(); ++i) {
+      ast::Node* arg = args[i];
+      Type* spreadType = nullptr;
+      // We can call checkExpressionCached because spread expressions never have a contextual type.
+      if (ast::isSpreadElement(arg)) {
+        spreadType =
+            !flowLoopStack_.empty() ? checkExpression(arg->expression()) : checkExpressionCached(arg->expression());
+      }
+      if (spreadType != nullptr && isTupleType(spreadType)) {
+        auto elementTypes = getElementTypes(spreadType);
+        auto elementInfos = spreadType->targetTupleType()->elementInfos;
+        for (size_t k = 0; k < elementTypes.size(); ++k) {
+          ElementFlags flags = elementInfos[k].flags;
+          Type* syntheticType =
+              core::hasFlag(flags, ElementFlags::Rest) ? createArrayType(elementTypes[k]) : elementTypes[k];
+          effectiveArgs.push_back(createSyntheticExpression(
+              arg, syntheticType, core::hasFlag(flags, ElementFlags::Variable), elementInfos[k].labeledDeclaration));
+        }
+      } else {
+        effectiveArgs.push_back(arg);
+      }
+    }
+    return effectiveArgs;
+  }
+  return std::vector<ast::Node*>(args.begin(), args.end());
+}
+
+int32_t Checker::getSpreadArgumentIndex(std::span<ast::Node* const> args) {
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (isSpreadArgument(args[i])) {
+      return static_cast<int32_t>(i);
+    }
+  }
+  return -1;
+}
+
+ast::Node* Checker::createSyntheticExpression(ast::Node* parent, Type* t, bool isSpread, ast::Node* tupleNameSource) {
+  ast::Node* result = factory_->newSyntheticExpression(t, isSpread, tupleNameSource);
+  result->loc = parent->loc;
+  result->parent = parent;
+  return result;
+}
+
+// Returns the synthetic argument list for a decorator invocation.
+std::vector<ast::Node*> Checker::getEffectiveDecoratorArguments(ast::Node* node) {
+  ast::Node* expr = node->expression();
+  Signature* signature = getDecoratorCallSignature(node);
+  TSPP_ASSERT(signature != nullptr, "Decorator signature not found");
+  std::vector<ast::Node*> args;
+  args.reserve(signature->parameters.size());
+  for (ast::Symbol* param : signature->parameters) {
+    args.push_back(createSyntheticExpression(expr, getTypeOfSymbol(param), false, nullptr));
+  }
+  return args;
+}
+
+Signature* Checker::getDecoratorCallSignature(ast::Node* decorator) {
+  if (legacyDecorators_) {
+    return getLegacyDecoratorCallSignature(decorator);
+  }
+  return getESDecoratorCallSignature(decorator);
+}
+
+Signature* Checker::getLegacyDecoratorCallSignature(ast::Node* decorator) {
+  ast::Node* node = decorator->parent;
+  SignatureLinks* links = signatureLinks_.get(node);
+  if (links->decoratorSignature == nullptr) {
+    links->decoratorSignature = anySignature_;
+    switch (node->kind) {
+      case ast::Kind::ClassDeclaration:
+      case ast::Kind::ClassExpression: {
+        // For a class decorator, the `target` is the type of the class (e.g. the
+        // "static" or "constructor" side of the class).
+        Type* targetType = getTypeOfSymbol(getSymbolOfDeclaration(node));
+        ast::Symbol* params[] = {newParameter("target", targetType)};
+        Type* returnTypes[] = {targetType, voidType_};
+        links->decoratorSignature = newCallSignature({}, nullptr, params, getUnionType(returnTypes));
+        break;
+      }
+      case ast::Kind::Parameter: {
+        if (!ast::isConstructorDeclaration(node->parent) &&
+            !(ast::isMethodDeclaration(node->parent) ||
+              (ast::isSetAccessorDeclaration(node->parent) && ast::isClassLike(node->parent->parent)))) {
+          break;
+        }
+        if (ast::getThisParameter(node->parent) == node) {
+          break;
+        }
+        auto parameters = node->parent->parameters();
+        int32_t index = static_cast<int32_t>(std::ranges::find(parameters, node) - parameters.begin()) -
+                        (ast::getThisParameter(node->parent) != nullptr ? 1 : 0);
+        TSPP_ASSERT(index >= 0, "decorated parameter not found in its parent");
+        // A parameter declaration decorator will have three arguments (see `ParameterDecorator` in
+        // core.d.ts).
+        Type* targetType = nullptr;
+        Type* keyType = nullptr;
+        if (ast::isConstructorDeclaration(node->parent)) {
+          targetType = getTypeOfSymbol(getSymbolOfDeclaration(node->parent->parent));
+          keyType = undefinedType_;
+        } else {
+          targetType = getParentTypeOfClassElement(node->parent);
+          keyType = getClassElementPropertyKeyType(node->parent);
+        }
+        Type* indexType = getNumberLiteralType(jsnum::Number(index));
+        ast::Symbol* params[] = {newParameter("target", targetType), newParameter("propertyKey", keyType),
+                                 newParameter("parameterIndex", indexType)};
+        links->decoratorSignature = newCallSignature({}, nullptr, params, voidType_);
+        break;
+      }
+      case ast::Kind::MethodDeclaration:
+      case ast::Kind::GetAccessor:
+      case ast::Kind::SetAccessor:
+      case ast::Kind::PropertyDeclaration: {
+        if (!ast::isClassLike(node->parent)) {
+          break;
+        }
+        // A method or accessor declaration decorator will have either two or three arguments (see
+        // `PropertyDecorator` and `MethodDecorator` in core.d.ts).
+        Type* targetType = getParentTypeOfClassElement(node);
+        ast::Symbol* targetParam = newParameter("target", targetType);
+        Type* keyType = getClassElementPropertyKeyType(node);
+        ast::Symbol* keyParam = newParameter("propertyKey", keyType);
+        Type* returnType = voidType_;
+        if (!ast::isPropertyDeclaration(node)) {
+          returnType = newTypedPropertyDescriptorType(getTypeOfNode(node));
+        }
+        bool hasPropDesc = !ast::isPropertyDeclaration(node) || ast::hasAccessorModifier(node);
+        Type* returnTypes[] = {returnType, voidType_};
+        if (hasPropDesc) {
+          Type* descriptorType = newTypedPropertyDescriptorType(getTypeOfNode(node));
+          ast::Symbol* params[] = {targetParam, keyParam, newParameter("descriptor", descriptorType)};
+          links->decoratorSignature = newCallSignature({}, nullptr, params, getUnionType(returnTypes));
+        } else {
+          ast::Symbol* params[] = {targetParam, keyParam};
+          links->decoratorSignature = newCallSignature({}, nullptr, params, getUnionType(returnTypes));
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  if (links->decoratorSignature == anySignature_) {
+    return nullptr;
+  }
+  return links->decoratorSignature;
+}
+
+// When a decorator is applied, it is passed two arguments: "target", which is a value representing the thing being
+// decorated (constructors for classes, functions for methods/accessors, `undefined` for fields, and a `{ get, set }`
+// object for auto-accessors), and "context", which is an object that provides reflection information about the
+// decorated element, as well as the ability to add additional "extra" initializers. See tsgo's
+// getESDecoratorCallSignature for the full description of "current", "input", "output", and "final" types.
+Signature* Checker::getESDecoratorCallSignature(ast::Node* decorator) {
+  ast::Node* node = decorator->parent;
+  SignatureLinks* links = signatureLinks_.get(node);
+  if (links->decoratorSignature == nullptr) {
+    links->decoratorSignature = anySignature_;
+    switch (node->kind) {
+      case ast::Kind::ClassDeclaration:
+      case ast::Kind::ClassExpression: {
+        // Class decorators have a `context` of `ClassDecoratorContext<Class>`, where the `Class` type
+        // argument will be the "final type" of the class after all decorators are applied.
+        Type* targetType = getTypeOfSymbol(getSymbolOfDeclaration(node));
+        Type* contextType = newClassDecoratorContextType(targetType);
+        links->decoratorSignature = newESDecoratorCallSignature(targetType, contextType, targetType);
+        break;
+      }
+      case ast::Kind::MethodDeclaration:
+      case ast::Kind::GetAccessor:
+      case ast::Kind::SetAccessor: {
+        if (!ast::isClassLike(node->parent)) {
+          break;
+        }
+        // Method, getter, and setter decorators have a `context` of `ClassMethodDecoratorContext<This, Value>`,
+        // `ClassGetterDecoratorContext<This, Value>`, or `ClassSetterDecoratorContext<This, Value>`. The `This`
+        // type argument is the "final type" of either the class or instance, depending on whether the member was
+        // `static`.
+        Type* valueType = ast::isMethodDeclaration(node)
+                              ? getOrCreateTypeFromSignature(getSignatureFromDeclaration(node))
+                              : getTypeOfNode(node);
+        Type* thisType = ast::hasStaticModifier(node)
+                             ? getTypeOfSymbol(getSymbolOfDeclaration(node->parent))
+                             : getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(node->parent));
+        // We wrap the "input type", if necessary, to match the decoration target. For getters this is
+        // something like `() => inputType`, for setters it's `(value: inputType) => void` and for
+        // methods it is just the input type.
+        Type* targetType = valueType;
+        if (ast::isGetAccessorDeclaration(node)) {
+          targetType = newGetterFunctionType(valueType);
+        } else if (ast::isSetAccessorDeclaration(node)) {
+          targetType = newSetterFunctionType(valueType);
+        }
+        Type* contextType = newClassMemberDecoratorContextTypeForNode(node, thisType, valueType);
+        links->decoratorSignature = newESDecoratorCallSignature(targetType, contextType, targetType);
+        break;
+      }
+      case ast::Kind::PropertyDeclaration: {
+        if (!ast::isClassLike(node->parent)) {
+          break;
+        }
+        // Field decorators have a `context` of `ClassFieldDecoratorContext<This, Value>` and
+        // auto-accessor decorators have a `context` of `ClassAccessorDecoratorContext<This, Value>. In
+        // both cases, the `This` type argument is the "final type" of either the class or instance,
+        // depending on whether the member was `static`, and the `Value` type argument corresponds to
+        // the "final type" of the value stored in the field.
+        Type* valueType = getTypeOfNode(node);
+        Type* thisType = ast::hasStaticModifier(node)
+                             ? getTypeOfSymbol(getSymbolOfDeclaration(node->parent))
+                             : getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(node->parent));
+        // The `target` of an auto-accessor decorator is a `{ get, set }` object, representing the
+        // runtime-generated getter and setter that are added to the class/prototype. The `target` of a
+        // regular field decorator is always `undefined` as it isn't installed until it is initialized.
+        Type* targetType =
+            ast::hasAccessorModifier(node) ? newClassAccessorDecoratorTargetType(thisType, valueType) : undefinedType_;
+        // We wrap the "output type" depending on the declaration. For auto-accessors, we wrap the
+        // "output type" in a `ClassAccessorDecoratorResult<This, In, Out>` type, which allows for
+        // mutation of the runtime-generated getter and setter, as well as the injection of an
+        // initializer mutator. For regular fields, we wrap the "output type" in an initializer mutator.
+        Type* returnType = ast::hasAccessorModifier(node)
+                               ? newClassAccessorDecoratorResultType(thisType, valueType)
+                               : newClassFieldDecoratorInitializerMutatorType(thisType, valueType);
+        Type* contextType = newClassMemberDecoratorContextTypeForNode(node, thisType, valueType);
+        links->decoratorSignature = newESDecoratorCallSignature(targetType, contextType, returnType);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  if (links->decoratorSignature == anySignature_) {
+    return nullptr;
+  }
+  return links->decoratorSignature;
+}
+
+Type* Checker::newClassDecoratorContextType(Type* classType) {
+  Type* args[] = {classType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassDecoratorContext", 1, true), args);
+}
+
+Type* Checker::newClassMethodDecoratorContextType(Type* classType, Type* valueType) {
+  Type* args[] = {classType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassMethodDecoratorContext", 2, true), args);
+}
+
+Type* Checker::newClassGetterDecoratorContextType(Type* classType, Type* valueType) {
+  Type* args[] = {classType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassGetterDecoratorContext", 2, true), args);
+}
+
+Type* Checker::newClassSetterDecoratorContextType(Type* classType, Type* valueType) {
+  Type* args[] = {classType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassSetterDecoratorContext", 2, true), args);
+}
+
+Type* Checker::newClassAccessorDecoratorContextType(Type* thisType, Type* valueType) {
+  Type* args[] = {thisType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassAccessorDecoratorContext", 2, true), args);
+}
+
+Type* Checker::newClassFieldDecoratorContextType(Type* thisType, Type* valueType) {
+  Type* args[] = {thisType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassFieldDecoratorContext", 2, true), args);
+}
+
+// Gets a type like `{ name: "foo", private: false, static: true }` that is used to provided member-specific
+// details that will be intersected with a decorator context type.
+Type* Checker::getClassMemberDecoratorContextOverrideType(Type* nameType, bool isPrivate, bool isStatic) {
+  CachedTypeKind kind =
+      isPrivate ? (isStatic ? CachedTypeKind::DecoratorContextPrivateStatic : CachedTypeKind::DecoratorContextPrivate)
+                : (isStatic ? CachedTypeKind::DecoratorContextStatic : CachedTypeKind::DecoratorContext);
+  CachedTypeKey key{kind, nameType->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  ast::SymbolTable* members = ast::newSymbolTable(arena_);
+  members->set(arena_, "name", newProperty("name", nameType));
+  members->set(arena_, "private", newProperty("private", isPrivate ? trueType_ : falseType_));
+  members->set(arena_, "static", newProperty("static", isStatic ? trueType_ : falseType_));
+  Type* overrideType = newAnonymousType(nullptr, members, {}, {}, {});
+  cachedTypes_[key] = overrideType;
+  return overrideType;
+}
+
+Type* Checker::newClassMemberDecoratorContextTypeForNode(ast::Node* node, Type* thisType, Type* valueType) {
+  bool isStatic = ast::hasStaticModifier(node);
+  bool isPrivate = ast::isPrivateIdentifier(node->name());
+  Type* nameType =
+      isPrivate ? getStringLiteralType(node->name()->text()) : getLiteralTypeFromPropertyName(node->name());
+  Type* contextType = nullptr;
+  if (ast::isMethodDeclaration(node)) {
+    contextType = newClassMethodDecoratorContextType(thisType, valueType);
+  } else if (ast::isGetAccessorDeclaration(node)) {
+    contextType = newClassGetterDecoratorContextType(thisType, valueType);
+  } else if (ast::isSetAccessorDeclaration(node)) {
+    contextType = newClassSetterDecoratorContextType(thisType, valueType);
+  } else if (ast::isAutoAccessorPropertyDeclaration(node)) {
+    contextType = newClassAccessorDecoratorContextType(thisType, valueType);
+  } else if (ast::isPropertyDeclaration(node)) {
+    contextType = newClassFieldDecoratorContextType(thisType, valueType);
+  } else {
+    core::fatal("Unhandled case in createClassMemberDecoratorContextTypeForNode");
+  }
+  Type* overrideType = getClassMemberDecoratorContextOverrideType(nameType, isPrivate, isStatic);
+  Type* types[] = {contextType, overrideType};
+  return getIntersectionType(types);
+}
+
+Type* Checker::newClassAccessorDecoratorTargetType(Type* thisType, Type* valueType) {
+  Type* args[] = {thisType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassAccessorDecoratorTarget", 2, true), args);
+}
+
+Type* Checker::newClassAccessorDecoratorResultType(Type* thisType, Type* valueType) {
+  Type* args[] = {thisType, valueType};
+  return tryCreateTypeReference(getGlobalTypeCached("ClassAccessorDecoratorResult", 2, true), args);
+}
+
+Type* Checker::newClassFieldDecoratorInitializerMutatorType(Type* thisType, Type* valueType) {
+  ast::Symbol* thisParam = newParameter("this", thisType);
+  ast::Symbol* params[] = {newParameter("value", valueType)};
+  return newFunctionType({}, thisParam, params, valueType);
+}
+
+// Creates a call signature for an ES Decorator. This method is used by the semantics of
+// `getESDecoratorCallSignature`, which you should probably be using instead.
+Signature* Checker::newESDecoratorCallSignature(Type* targetType, Type* contextType, Type* nonOptionalReturnType) {
+  ast::Symbol* params[] = {newParameter("target", targetType), newParameter("context", contextType)};
+  Type* returnTypes[] = {nonOptionalReturnType, voidType_};
+  return newCallSignature({}, nullptr /*thisParameter*/, params, getUnionType(returnTypes));
+}
+
+// Creates a synthetic `FunctionType`
+Type* Checker::newFunctionType(std::span<Type* const> typeParameters, ast::Symbol* thisParameter,
+                               std::span<ast::Symbol* const> parameters, Type* returnType) {
+  Signature* signature = newCallSignature(typeParameters, thisParameter, parameters, returnType);
+  return getOrCreateTypeFromSignature(signature);
+}
+
+Type* Checker::newGetterFunctionType(Type* t) { return newFunctionType({}, nullptr /*thisParameter*/, {}, t); }
+
+Type* Checker::newSetterFunctionType(Type* t) {
+  ast::Symbol* params[] = {newParameter("value", t)};
+  return newFunctionType({}, nullptr /*thisParameter*/, params, voidType_);
+}
+
+// Creates a synthetic `Signature` corresponding to a call signature.
+Signature* Checker::newCallSignature(std::span<Type* const> typeParameters, ast::Symbol* thisParameter,
+                                     std::span<ast::Symbol* const> parameters, Type* returnType) {
+  ast::Node* decl =
+      factory_->newFunctionTypeNode(nullptr, nullptr, factory_->newKeywordTypeNode(ast::Kind::AnyKeyword));
+  return newSignature(SignatureFlags::None, decl, typeParameters, thisParameter,
+                      arena_.copyArray<ast::Symbol*>(parameters), returnType, nullptr,
+                      static_cast<int32_t>(parameters.size()));
+}
+
+Type* Checker::newTypedPropertyDescriptorType(Type* propertyType) {
+  Type* args[] = {propertyType};
+  return createTypeFromGenericGlobalType(getGlobalTypeCached("TypedPropertyDescriptor", 1, true), args);
+}
+
+Type* Checker::getParentTypeOfClassElement(ast::Node* node) {
+  ast::Symbol* classSymbol = getSymbolOfDeclaration(node->parent);
+  if (ast::isStatic(node)) {
+    return getTypeOfSymbol(classSymbol);
+  }
+  return getDeclaredTypeOfSymbol(classSymbol);
+}
+
+Type* Checker::getClassElementPropertyKeyType(ast::Node* element) {
+  ast::Node* name = element->name();
+  switch (name->kind) {
+    case ast::Kind::Identifier:
+    case ast::Kind::NumericLiteral:
+    case ast::Kind::StringLiteral:
+      return getStringLiteralType(name->text());
+    case ast::Kind::ComputedPropertyName: {
+      Type* nameType = checkComputedPropertyName(name);
+      if (isTypeAssignableToKind(nameType, TypeFlags::ESSymbolLike)) {
+        return nameType;
+      }
+      return stringType_;
+    }
+    default:
+      return errorType_;
+  }
+}
+
 Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> signatures,
                                 std::vector<Signature*>* candidatesOutArray, CheckMode checkMode,
                                 SignatureFlags callChainFlags, const diagnostics::Message* headMessage) {
-  bool reportErrors = candidatesOutArray == nullptr;
+  bool reportErrors = !isInferencePartiallyBlocked_ && candidatesOutArray == nullptr;
   CallState s;
   s.node = node;
   if (!isSuperCall(node) && callLikeExpressionMayHaveTypeArguments(node)) {
     s.typeArguments = node->typeArguments();
-    if (node->expression()->kind != ast::Kind::SuperKeyword) {
+    // We already perform checking on the type arguments on the class declaration itself.
+    if (ast::isTaggedTemplateExpression(node) || ast::isJsxOpeningLikeElement(node) ||
+        node->expression()->kind != ast::Kind::SuperKeyword) {
       checkSourceElements(s.typeArguments);
     }
   }
@@ -1633,10 +3094,9 @@ Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> sig
   if (s.candidates.empty()) {
     return unknownSignature_;
   }
-  auto rawArgs = node->arguments();
-  s.args.assign(rawArgs.begin(), rawArgs.end());
+  s.args = getEffectiveCallArguments(node);
   s.isSingleNonGenericCandidate = s.candidates.size() == 1 && s.candidates[0]->typeParameters().empty();
-  if (!s.isSingleNonGenericCandidate &&
+  if (!ast::isDecorator(node) && !s.isSingleNonGenericCandidate &&
       std::ranges::any_of(s.args, [this](ast::Node* a) { return isContextSensitive(a); })) {
     s.argCheckMode = CheckMode::SkipContextSensitive;
   } else {
@@ -1662,6 +3122,14 @@ Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> sig
   result = getCandidateForOverloadFailure(s.node, s.candidates, s.args, candidatesOutArray != nullptr, checkMode);
   signatureLinks_.get(node)->resolvedSignature = result;
   if (reportErrors) {
+    // If the call expression is a synthetic call to a `[Symbol.hasInstance]` method then we will produce a head
+    // message when reporting diagnostics that explains how we got to `right[Symbol.hasInstance](left)` from
+    // `left instanceof right`, as it pertains to "Argument" related messages reported for the call.
+    if (headMessage == nullptr && ast::isBinaryExpression(node)) {
+      headMessage =
+          &diagnostics::
+              The_left_hand_side_of_an_instanceof_expression_must_be_assignable_to_the_first_argument_of_the_right_hand_side_s_Symbol_hasInstance_method;
+    }
     reportCallResolutionErrors(node, s, signatures, headMessage);
   }
   return result;
@@ -1704,11 +3172,25 @@ std::vector<Signature*> Checker::reorderCandidates(std::span<Signature* const> s
     } else {
       spliceIndex = index;
     }
-    if (callChainFlags != SignatureFlags::None) {
-      recordNotPorted("getOptionalCallSignature");
-    }
-    result.insert(result.begin() + static_cast<ptrdiff_t>(spliceIndex), signature);
+    result.insert(
+        result.begin() + static_cast<ptrdiff_t>(spliceIndex),
+        callChainFlags != SignatureFlags::None ? getOptionalCallSignature(signature, callChainFlags) : signature);
   }
+  return result;
+}
+
+Signature* Checker::getOptionalCallSignature(Signature* signature, SignatureFlags callChainFlags) {
+  if ((signature->flags & SignatureFlags::CallChainFlags) == callChainFlags) {
+    return signature;
+  }
+  CachedSignatureKey key{signature, callChainFlags == SignatureFlags::IsInnerCallChain ? SignatureKeyKind::Inner
+                                                                                       : SignatureKeyKind::Outer};
+  if (auto it = cachedSignatures_.find(key); it != cachedSignatures_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  Signature* result = cloneSignature(signature);
+  result->flags |= callChainFlags;
+  cachedSignatures_[key] = result;
   return result;
 }
 
@@ -1865,17 +3347,56 @@ std::optional<std::vector<Type*>> Checker::checkTypeArguments(Signature* signatu
 
 bool Checker::hasCorrectArity(ast::Node* node, std::span<ast::Node* const> args, Signature* signature,
                               bool signatureHelpTrailingComma) {
+  if (ast::isJsxOpeningFragment(node)) {
+    return true;
+  }
   int32_t effectiveParameterCount = getParameterCount(signature);
   int32_t effectiveMinimumArguments = getMinArgumentCount(signature);
-  if (ast::isNewExpression(node) && node->argumentList() == nullptr) {
-    return effectiveMinimumArguments == 0;
-  }
-  int32_t argCount = static_cast<int32_t>(args.size()) + (signatureHelpTrailingComma ? 1 : 0);
-  bool callIsIncomplete = node->argumentList() != nullptr && node->argumentList()->end() == node->end();
-  for (ast::Node* arg : args) {
-    if (isSpreadArgument(arg)) {
-      recordNotPorted("hasCorrectArity:spread");
+  int32_t argCount = 0;
+  bool callIsIncomplete = false;
+  if (ast::isTaggedTemplateExpression(node)) {
+    argCount = static_cast<int32_t>(args.size());
+    ast::Node* templ = node->asTaggedTemplateExpression()->template_;
+    if (ast::isTemplateExpression(templ)) {
+      // If a tagged template expression lacks a tail literal, the call is incomplete.
+      // Specifically, a template only can end in a TemplateTail or a Missing literal.
+      ast::Node* lastSpan = templ->asTemplateExpression()->templateSpans->nodes.back();
+      // we should always have at least one span.
+      callIsIncomplete = ast::nodeIsMissing(lastSpan->asTemplateSpan()->literal) ||
+                         ast::isUnterminatedLiteral(lastSpan->asTemplateSpan()->literal);
+    } else {
+      // If the template didn't end in a backtick, or its beginning occurred right prior to EOF,
+      // then this might actually turn out to be a TemplateHead in the future;
+      // so we consider the call to be incomplete.
+      callIsIncomplete = ast::isUnterminatedLiteral(templ);
+    }
+  } else if (ast::isDecorator(node)) {
+    argCount = getDecoratorArgumentCount(node, signature);
+  } else if (ast::isBinaryExpression(node)) {
+    argCount = 1;
+  } else if (ast::isJsxOpeningLikeElement(node)) {
+    callIsIncomplete = node->attributes()->end() == node->end();
+    if (callIsIncomplete) {
       return true;
+    }
+    argCount = effectiveMinimumArguments == 0 ? static_cast<int32_t>(args.size()) : 1;
+    // class may have argumentless ctor functions - still resolve ctor and compare vs props member type
+    effectiveParameterCount = args.empty() ? effectiveParameterCount : 1;
+    // sfc may specify context argument - handled by framework and not typechecked
+    effectiveMinimumArguments = std::min(effectiveMinimumArguments, 1);
+  } else if (ast::isNewExpression(node) && node->argumentList() == nullptr) {
+    // This only happens when we have something of the form: 'new C'
+    return effectiveMinimumArguments == 0;
+  } else {
+    argCount = static_cast<int32_t>(args.size()) + (signatureHelpTrailingComma ? 1 : 0);
+    // If we are missing the close parenthesis, the call is incomplete.
+    callIsIncomplete = node->argumentList() != nullptr && node->argumentList()->end() == node->end();
+    // If a spread argument is present, check that it corresponds to a rest parameter or at least that it's in the
+    // valid range.
+    int32_t spreadArgIndex = getSpreadArgumentIndex(args);
+    if (spreadArgIndex >= 0) {
+      return spreadArgIndex >= getMinArgumentCount(signature) &&
+             (hasEffectiveRestParameter(signature) || spreadArgIndex < getParameterCount(signature));
     }
   }
   if (!hasEffectiveRestParameter(signature) && argCount > effectiveParameterCount) {
@@ -1894,9 +3415,40 @@ bool Checker::hasCorrectArity(ast::Node* node, std::span<ast::Node* const> args,
   return true;
 }
 
+int32_t Checker::getDecoratorArgumentCount(ast::Node* node, Signature* signature) {
+  if (core::isTrue(compilerOptions_.experimentalDecorators)) {
+    return getLegacyDecoratorArgumentCount(node, signature);
+  }
+  return std::min(std::max(getParameterCount(signature), 1), 2);
+}
+
+// Returns the argument count for a decorator node that works like a function invocation.
+int32_t Checker::getLegacyDecoratorArgumentCount(ast::Node* node, Signature* signature) {
+  switch (node->parent->kind) {
+    case ast::Kind::ClassDeclaration:
+    case ast::Kind::ClassExpression:
+      return 1;
+    case ast::Kind::PropertyDeclaration:
+      return ast::hasAccessorModifier(node->parent) ? 3 : 2;
+    case ast::Kind::MethodDeclaration:
+    case ast::Kind::GetAccessor:
+    case ast::Kind::SetAccessor:
+      // For decorators with only two parameters we supply only two arguments
+      return getParameterCount(signature) <= 2 ? 2 : 3;
+    case ast::Kind::Parameter:
+      return 3;
+    default:
+      core::fatal("Unhandled case in getLegacyDecoratorArgumentCount");
+  }
+}
+
 bool Checker::isSignatureApplicable(ast::Node* node, std::span<ast::Node* const> args, Signature* signature,
                                     Relation* relation, CheckMode checkMode, bool reportErrors,
                                     std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  if (ast::isJsxCallLike(node)) {
+    return checkApplicableSignatureForJsxCallLikeElement(node, signature, relation, checkMode, reportErrors,
+                                                         diagnosticOutput);
+  }
   Type* thisType = getThisTypeOfSignature(signature);
   if (thisType != nullptr && thisType != voidType_ &&
       !(ast::isNewExpression(node) || (ast::isCallExpression(node) && ast::isSuperProperty(node->expression())))) {
@@ -1909,16 +3461,12 @@ bool Checker::isSignatureApplicable(ast::Node* node, std::span<ast::Node* const>
       return false;
     }
   }
-  if (getNonArrayRestType(signature) != nullptr) {
-    recordNotPorted("isSignatureApplicable:nonArrayRest");
-  }
   const diagnostics::Message* headMessage = &diagnostics::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1;
-  for (size_t i = 0; i < args.size(); ++i) {
+  Type* restType = getNonArrayRestType(signature);
+  size_t argCount =
+      restType != nullptr ? std::min(static_cast<size_t>(getParameterCount(signature) - 1), args.size()) : args.size();
+  for (size_t i = 0; i < argCount; ++i) {
     ast::Node* arg = args[i];
-    if (isSpreadArgument(arg)) {
-      recordNotPorted("isSignatureApplicable:spread");
-      return true;
-    }
     if (!ast::isOmittedExpression(arg)) {
       Type* paramType = getTypeAtPosition(signature, static_cast<int32_t>(i));
       Type* argType = checkExpressionWithContextualType(arg, paramType, nullptr /*inferenceContext*/, checkMode);
@@ -1928,18 +3476,59 @@ bool Checker::isSignatureApplicable(ast::Node* node, std::span<ast::Node* const>
       if (!checkTypeRelatedToAndOptionallyElaborate(checkArgType, paramType, relation,
                                                     reportErrors ? effectiveCheckArgumentNode : nullptr,
                                                     effectiveCheckArgumentNode, headMessage, diagnosticOutput)) {
+        maybeAddMissingAwaitInfo(arg, checkArgType, paramType, relation, reportErrors, diagnosticOutput);
         return false;
       }
     }
   }
+  if (restType != nullptr) {
+    Type* spreadType = getSpreadArgumentType(args, argCount, args.size(), restType, nullptr /*context*/, checkMode);
+    size_t restArgCount = args.size() - argCount;
+    ast::Node* errorNode = nullptr;
+    if (reportErrors) {
+      if (restArgCount == 0) {
+        errorNode = node;
+      } else if (restArgCount == 1) {
+        errorNode = getEffectiveCheckNode(args[argCount]);
+      } else {
+        errorNode = createSyntheticExpression(node, spreadType, false, nullptr);
+        errorNode->loc = core::TextRange(args[argCount]->pos(), args.back()->end());
+      }
+    }
+    if (!checkTypeRelatedToEx(spreadType, restType, relation, errorNode, headMessage, diagnosticOutput)) {
+      maybeAddMissingAwaitInfo(errorNode, spreadType, restType, relation, reportErrors, diagnosticOutput);
+      return false;
+    }
+  }
   return true;
+}
+
+void Checker::maybeAddMissingAwaitInfo(ast::Node* errorNode, Type* source, Type* target, Relation* relation,
+                                       bool reportErrors, std::vector<ast::DiagnosticPtr>* diagnosticOutput) {
+  if (errorNode != nullptr && reportErrors && diagnosticOutput != nullptr && !diagnosticOutput->empty()) {
+    // Bail if target is Promise-like---something else is wrong
+    if (getAwaitedTypeOfPromise(target) != nullptr) {
+      return;
+    }
+    Type* awaitedTypeOfSource = getAwaitedTypeOfPromise(source);
+    if (awaitedTypeOfSource != nullptr && isTypeRelatedTo(awaitedTypeOfSource, target, relation)) {
+      (*diagnosticOutput)[0]->addRelatedInfo(newDiagnosticForNode(errorNode, diagnostics::Did_you_forget_to_use_await));
+    }
+  }
 }
 
 ast::Node* Checker::getThisArgumentOfCall(ast::Node* node) {
   if (ast::isBinaryExpression(node)) {
     return node->asBinaryExpression()->right;
   }
-  ast::Node* expression = ast::isCallExpression(node) ? node->expression() : nullptr;
+  ast::Node* expression = nullptr;
+  if (ast::isCallExpression(node)) {
+    expression = node->expression();
+  } else if (ast::isTaggedTemplateExpression(node)) {
+    expression = node->asTaggedTemplateExpression()->tag;
+  } else if (ast::isDecorator(node) && !legacyDecorators_) {
+    expression = node->expression();
+  }
   if (expression != nullptr) {
     ast::Node* callee = ast::skipOuterExpressions(expression, ast::OuterExpressionKinds::All);
     if (ast::isAccessExpression(callee)) {
@@ -1954,8 +3543,11 @@ Type* Checker::getThisArgumentType(ast::Node* node) {
     return voidType_;
   }
   Type* thisArgumentType = checkExpression(node);
-  if (node->parent != nullptr && ast::isOptionalChainRoot(node->parent)) {
+  if (ast::isOptionalChainRoot(node->parent)) {
     return getNonNullableType(thisArgumentType);
+  }
+  if (ast::isOptionalChain(node->parent)) {
+    return removeOptionalTypeMarker(thisArgumentType);
   }
   return thisArgumentType;
 }
@@ -1971,8 +3563,7 @@ ast::Node* Checker::getEffectiveCheckNode(ast::Node* argument) {
 std::vector<Type*> Checker::inferTypeArguments(ast::Node* node, Signature* signature, std::span<ast::Node* const> args,
                                                CheckMode checkMode, InferenceContext* context) {
   if (ast::isJsxOpeningLikeElement(node)) {
-    recordNotPorted("inferJsxTypeArguments");
-    return getInferredTypes(context);
+    return inferJsxTypeArguments(node, signature, checkMode, context);
   }
   // If a contextual type is available, infer from that type to the return type of the call expression. For
   // example, given a 'function wrap<T, U>(cb: (x: T) => U): (x: T) => U' and a call expression
@@ -2037,7 +3628,13 @@ std::vector<Type*> Checker::inferTypeArguments(ast::Node* node, Signature* signa
     argCount = std::min(static_cast<size_t>(getParameterCount(signature) - 1), argCount);
   }
   if (restType != nullptr && core::hasFlag(restType->flags, TypeFlags::TypeParameter)) {
-    recordNotPorted("inferTypeArguments:impliedArity");
+    auto it = std::ranges::find_if(context->inferences,
+                                   [&](const InferenceInfo* info) { return info->typeParameter == restType; });
+    if (it != context->inferences.end()) {
+      if (getSpreadArgumentIndex(args.subspan(argCount)) < 0) {
+        (*it)->impliedArity = static_cast<int32_t>(args.size() - argCount);
+      }
+    }
   }
   Type* thisType = getThisTypeOfSignature(signature);
   if (thisType != nullptr && couldContainTypeVariables(thisType)) {
@@ -2055,7 +3652,8 @@ std::vector<Type*> Checker::inferTypeArguments(ast::Node* node, Signature* signa
     }
   }
   if (restType != nullptr && couldContainTypeVariables(restType)) {
-    recordNotPorted("getSpreadArgumentType");
+    Type* spreadType = getSpreadArgumentType(args, argCount, args.size(), restType, context, checkMode);
+    inferTypes(context->inferences, spreadType, restType, InferencePriorityNone, false);
   }
   return getInferredTypes(context);
 }
@@ -2072,13 +3670,113 @@ Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Si
       std::ranges::any_of(candidates, [](Signature* s) { return !s->typeParameters().empty(); })) {
     return pickLongestCandidateSignature(node, candidates, args, checkMode);
   }
-  Type* firstRet = getReturnTypeOfSignature(candidates[0]);
-  bool allSameRet =
-      std::ranges::all_of(candidates, [&](Signature* s) { return getReturnTypeOfSignature(s) == firstRet; });
-  if (!allSameRet) {
-    recordNotPorted("createUnionOfSignaturesForOverloadFailure:intersectionReturn");
+  return createUnionOfSignaturesForOverloadFailure(candidates);
+}
+
+Signature* Checker::createUnionOfSignaturesForOverloadFailure(std::span<Signature* const> candidates) {
+  std::vector<ast::Symbol*> thisParameters;
+  for (Signature* s : candidates) {
+    if (s->thisParameter() != nullptr) {
+      thisParameters.push_back(s->thisParameter());
+    }
   }
-  return candidates[0];
+  ast::Symbol* thisParameter = nullptr;
+  if (!thisParameters.empty()) {
+    std::vector<Type*> thisTypes;
+    for (ast::Symbol* p : thisParameters) {
+      thisTypes.push_back(getTypeOfParameter(p));
+    }
+    thisParameter = createCombinedSymbolFromTypes(thisParameters, thisTypes);
+  }
+  auto getNonRestParameterCount = [](Signature* sig) {
+    return static_cast<int32_t>(sig->parameters.size()) - (signatureHasRestParameter(sig) ? 1 : 0);
+  };
+  int32_t minArgumentCount = 0;
+  int32_t maxNonRestParam = 0;
+  for (size_t k = 0; k < candidates.size(); ++k) {
+    int32_t value = getNonRestParameterCount(candidates[k]);
+    if (k == 0) {
+      minArgumentCount = value;
+      maxNonRestParam = value;
+    } else {
+      minArgumentCount = std::min(minArgumentCount, value);
+      maxNonRestParam = std::max(maxNonRestParam, value);
+    }
+  }
+  std::vector<ast::Symbol*> parameters;
+  for (int32_t i = 0; i < maxNonRestParam; ++i) {
+    std::vector<ast::Symbol*> symbols;
+    std::vector<Type*> types;
+    for (Signature* s : candidates) {
+      ast::Symbol* symbol = nullptr;
+      if (signatureHasRestParameter(s)) {
+        symbol = static_cast<size_t>(i) < s->parameters.size() - 1 ? s->parameters[static_cast<size_t>(i)]
+                                                                   : s->parameters.back();
+      } else if (static_cast<size_t>(i) < s->parameters.size()) {
+        symbol = s->parameters[static_cast<size_t>(i)];
+      }
+      if (symbol != nullptr) {
+        symbols.push_back(symbol);
+      }
+      if (Type* t = tryGetTypeAtPosition(s, i); t != nullptr) {
+        types.push_back(t);
+      }
+    }
+    parameters.push_back(createCombinedSymbolFromTypes(symbols, types));
+  }
+  std::vector<ast::Symbol*> restParameterSymbols;
+  for (Signature* s : candidates) {
+    if (signatureHasRestParameter(s)) {
+      restParameterSymbols.push_back(s->parameters.back());
+    }
+  }
+  SignatureFlags flags = SignatureFlags::IsSignatureCandidateForOverloadFailure;
+  if (!restParameterSymbols.empty()) {
+    std::vector<Type*> restTypes;
+    for (Signature* s : candidates) {
+      if (Type* t = tryGetRestTypeOfSignature(s); t != nullptr) {
+        restTypes.push_back(t);
+      }
+    }
+    Type* t = createArrayType(getUnionTypeEx(restTypes, UnionReduction::Subtype, nullptr, nullptr));
+    parameters.push_back(createCombinedSymbolForOverloadFailure(restParameterSymbols, t));
+    flags |= SignatureFlags::HasRestParameter;
+  }
+  if (std::ranges::any_of(candidates,
+                          [](Signature* s) { return core::hasFlag(s->flags, SignatureFlags::HasLiteralTypes); })) {
+    flags |= SignatureFlags::HasLiteralTypes;
+  }
+  std::vector<Type*> returnTypes;
+  for (Signature* s : candidates) {
+    returnTypes.push_back(getReturnTypeOfSignature(s));
+  }
+  return newSignature(flags, candidates[0]->declaration, {}, thisParameter, arena_.copyArray<ast::Symbol*>(parameters),
+                      getIntersectionType(returnTypes), nullptr, minArgumentCount);
+}
+
+ast::Symbol* Checker::createCombinedSymbolFromTypes(std::span<ast::Symbol* const> sources,
+                                                    std::span<Type* const> types) {
+  return createCombinedSymbolForOverloadFailure(sources,
+                                                getUnionTypeEx(types, UnionReduction::Subtype, nullptr, nullptr));
+}
+
+ast::Symbol* Checker::createCombinedSymbolForOverloadFailure(std::span<ast::Symbol* const> sources, Type* t) {
+  // This function is currently only used for erroneous overloads, so it's good enough to just use the first source.
+  return createSymbolWithType(sources.empty() ? nullptr : sources[0], t);
+}
+
+Type* Checker::tryGetRestTypeOfSignature(Signature* signature) {
+  if (!signatureHasRestParameter(signature)) {
+    return nullptr;
+  }
+  Type* restType = getTypeOfSymbol(signature->parameters.back());
+  if (isTupleType(restType)) {
+    restType = getRestTypeOfTupleType(restType);
+    if (restType == nullptr) {
+      return nullptr;
+    }
+  }
+  return getIndexTypeOfType(restType, numberType_);
 }
 
 Signature* Checker::pickLongestCandidateSignature(ast::Node* node, std::span<Signature*> candidates,
@@ -2091,6 +3789,9 @@ Signature* Checker::pickLongestCandidateSignature(ast::Node* node, std::span<Sig
   //     declare function f<T>(k: keyof T);
   //     f<Foo>("
   int32_t argCount = static_cast<int32_t>(args.size());
+  if (apparentArgumentCount_.has_value()) {
+    argCount = *apparentArgumentCount_;
+  }
   size_t bestIndex = static_cast<size_t>(getLongestCandidateIndex(candidates, argCount));
   Signature* candidate = candidates[bestIndex];
   std::span<Type* const> typeParameters = candidate->typeParameters();
@@ -2163,7 +3864,7 @@ std::vector<Type*> Checker::getTypeArgumentsFromNodes(std::span<ast::Node* const
   return typeArguments;
 }
 
-void Checker::reportCallResolutionErrors(ast::Node* /*node*/, CallState& s, std::span<Signature* const> signatures,
+void Checker::reportCallResolutionErrors(ast::Node* node, CallState& s, std::span<Signature* const> signatures,
                                          const diagnostics::Message* headMessage) {
   if (!s.candidatesForArgumentError.empty()) {
     Signature* last = s.candidatesForArgumentError.back();
@@ -2171,18 +3872,11 @@ void Checker::reportCallResolutionErrors(ast::Node* /*node*/, CallState& s, std:
     isSignatureApplicable(s.node, s.args, last, &assignableRelation_, CheckMode::Normal, true /*reportErrors*/, &diags);
     for (ast::DiagnosticPtr& diagnostic : diags) {
       if (s.candidatesForArgumentError.size() > 1) {
-        ast::DiagnosticPtr mid = ast::newDiagnostic(diagnostic->file(), diagnostic->loc(),
-                                                    diagnostics::The_last_overload_gave_the_following_error);
-        mid->addMessageChain(std::move(diagnostic));
-        ast::DiagnosticPtr top =
-            ast::newDiagnostic(mid->file(), mid->loc(), diagnostics::No_overload_matches_this_call);
-        top->addMessageChain(std::move(mid));
-        diagnostic = std::move(top);
+        diagnostic = ast::newDiagnosticChain(diagnostic, diagnostics::The_last_overload_gave_the_following_error);
+        diagnostic = ast::newDiagnosticChain(diagnostic, diagnostics::No_overload_matches_this_call);
       }
       if (headMessage != nullptr) {
-        ast::DiagnosticPtr wrapped = ast::newDiagnostic(diagnostic->file(), diagnostic->loc(), *headMessage);
-        wrapped->addMessageChain(std::move(diagnostic));
-        diagnostic = std::move(wrapped);
+        diagnostic = ast::newDiagnosticChain(diagnostic, *headMessage);
       }
       if (last->declaration != nullptr && s.candidatesForArgumentError.size() > 1) {
         diagnostic->addRelatedInfo(
@@ -2196,7 +3890,7 @@ void Checker::reportCallResolutionErrors(ast::Node* /*node*/, CallState& s, std:
     addDiagnostic(getArgumentArityError(s.node, one, s.args, headMessage));
   } else if (s.candidateForTypeArgumentError != nullptr) {
     checkTypeArguments(s.candidateForTypeArgumentError, s.node->typeArguments(), true /*reportErrors*/, headMessage);
-  } else {
+  } else if (!ast::isJsxOpeningFragment(node)) {
     std::vector<Signature*> matchingTypeArgArity;
     for (Signature* sig : signatures) {
       if (hasCorrectTypeArgumentArity(sig, s.typeArguments)) {
@@ -2292,7 +3986,11 @@ ast::DiagnosticPtr Checker::getArgumentArityError(ast::Node* node, std::span<Sig
             Expected_1_argument_but_got_0_new_Promise_needs_a_JSDoc_hint_to_produce_a_resolve_that_can_be_called_without_arguments);
   }
   const diagnostics::Message& message =
-      hasRest ? diagnostics::Expected_at_least_0_arguments_but_got_1
+      ast::isDecorator(node)
+          ? (hasRest ? diagnostics::
+                           The_runtime_will_invoke_the_decorator_with_1_arguments_but_the_decorator_expects_at_least_0
+                     : diagnostics::The_runtime_will_invoke_the_decorator_with_1_arguments_but_the_decorator_expects_0)
+      : hasRest ? diagnostics::Expected_at_least_0_arguments_but_got_1
       : isVoidPromiseError
           ? diagnostics::Expected_0_arguments_but_got_1_Did_you_forget_to_include_void_in_your_type_argument_to_Promise
           : diagnostics::Expected_0_arguments_but_got_1;
@@ -2373,6 +4071,15 @@ bool Checker::isPromiseResolveArityError(ast::Node* node) {
   return constructorSymbol == globalPromiseSymbol;
 }
 
+ast::Symbol* Checker::getGlobalPromiseConstructorSymbol() {
+  if (!globalPromiseConstructorSymbolCheckedResolved_) {
+    globalPromiseConstructorSymbolChecked_ =
+        getGlobalSymbol("Promise", ast::SymbolFlags::Value, &diagnostics::Cannot_find_global_value_0);
+    globalPromiseConstructorSymbolCheckedResolved_ = true;
+  }
+  return globalPromiseConstructorSymbolChecked_;
+}
+
 ast::Symbol* Checker::getGlobalPromiseConstructorSymbolOrNil() {
   if (!globalPromiseConstructorSymbolResolved_) {
     globalPromiseConstructorSymbol_ = getGlobalSymbol("Promise", ast::SymbolFlags::Value, nullptr);
@@ -2433,20 +4140,132 @@ ast::DiagnosticPtr Checker::getTypeArgumentArityError(ast::Node* node, std::span
   return diagnostic;
 }
 
+Type* Checker::checkTaggedTemplateExpression(ast::Node* node) {
+  if (!checkGrammarTaggedTemplateChain(node)) {
+    checkGrammarTypeArguments(node, node->typeArgumentList());
+  }
+  Signature* signature = getResolvedSignature(node, nullptr, CheckMode::Normal);
+  checkDeprecatedSignature(signature, node);
+  return getReturnTypeOfSignature(signature);
+}
+
+Type* Checker::checkClassExpression(ast::Node* node) {
+  checkClassLikeDeclaration(node);
+  checkNodeDeferred(node);
+  checkClassExpressionExternalHelpers(node);
+  return getTypeOfSymbol(getSymbolOfDeclaration(node));
+}
+
+ast::Node* Checker::getFirstTransformableStaticClassElement(ast::Node* node) {
+  bool willTransformStaticElementsOfDecoratedClass =
+      !legacyDecorators_ && languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators &&
+      ast::classOrConstructorParameterIsDecorated(false, node);
+  bool willTransformPrivateElementsOrClassStaticBlocks =
+      languageVersion_ < languageFeatureMinimumTarget.privateNamesAndClassStaticBlocks ||
+      languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators;
+  bool willTransformInitializers = !emitStandardClassFields_;
+  if (willTransformStaticElementsOfDecoratedClass || willTransformPrivateElementsOrClassStaticBlocks) {
+    for (ast::Node* member : node->members()) {
+      if (willTransformStaticElementsOfDecoratedClass &&
+          ast::classElementOrClassElementParameterIsDecorated(false, member, node)) {
+        for (ast::Node* modifier : node->modifierNodes()) {
+          if (ast::isDecorator(modifier)) {
+            return modifier;
+          }
+        }
+        return node;
+      }
+      if (willTransformPrivateElementsOrClassStaticBlocks) {
+        if (ast::isClassStaticBlockDeclaration(member)) {
+          return member;
+        }
+        if (ast::isStatic(member) && (ast::isPrivateIdentifierClassElementDeclaration(member) ||
+                                      (willTransformInitializers && ast::isInitializedProperty(member)))) {
+          return member;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+void Checker::checkClassExpressionExternalHelpers(ast::Node* node) {
+  if (node->name() != nullptr) {
+    return;
+  }
+  ast::Node* parent = walkUpOuterExpressions(node);
+  if (!ast::isNamedEvaluationSource(parent)) {
+    return;
+  }
+  bool willTransformESDecorators =
+      !legacyDecorators_ && languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators;
+  ast::Node* location = nullptr;
+  if (willTransformESDecorators && ast::classOrConstructorParameterIsDecorated(false, node)) {
+    location = node;
+    for (ast::Node* modifier : node->modifierNodes()) {
+      if (ast::isDecorator(modifier)) {
+        location = modifier;
+        break;
+      }
+    }
+  } else {
+    location = getFirstTransformableStaticClassElement(node);
+  }
+  if (location != nullptr) {
+    checkExternalEmitHelpers(location, ExternalEmitHelpers::SetFunctionName);
+    if ((ast::isPropertyAssignment(parent) || ast::isPropertyDeclaration(parent) || ast::isBindingElement(parent)) &&
+        ast::isComputedPropertyName(parent->name())) {
+      checkExternalEmitHelpers(location, ExternalEmitHelpers::PropKey);
+    }
+  }
+}
+
+void Checker::checkClassExpressionDeferred(ast::Node* node) {
+  checkSourceElements(node->members());
+  checkConstructorDeclaredProperties(node);
+  registerForUnusedIdentifiersCheck(node);
+}
+
 Type* Checker::checkFunctionExpressionOrObjectLiteralMethod(ast::Node* node, CheckMode checkMode) {
   checkNodeDeferred(node);
   if (node->functionLikeData() != nullptr && node->functionLikeData()->fullSignature != nullptr) {
-    recordNotPorted("checkFullSignature");
+    checkSourceElement(node->functionLikeData()->fullSignature);
   }
   if (ast::isFunctionExpression(node)) {
     checkCollisionsForDeclarationName(node, node->name());
   }
   if (core::hasFlag(checkMode, CheckMode::SkipContextSensitive) && isContextSensitive(node)) {
+    // Skip parameters, return signature with return type that retains noncontextual parts so inferences can still be
+    // drawn in an early stage
+    if (node->type() == nullptr && !ast::hasContextSensitiveParameters(node)) {
+      // Return plain anyFunctionType if there is no possibility we'll make inferences from the return type
+      Signature* contextualSignature = getContextualSignature(node);
+      if (contextualSignature != nullptr && couldContainTypeVariables(getReturnTypeOfSignature(contextualSignature))) {
+        if (auto it = contextFreeTypes_.find(node); it != contextFreeTypes_.end()) {
+          return it->second;
+        }
+        Type* returnType = getReturnTypeFromBody(node, checkMode);
+        Signature* returnOnlySignature =
+            newSignature(SignatureFlags::IsNonInferrable, nullptr, {} /*typeParameters*/, nullptr /*thisParameter*/, {},
+                         returnType, nullptr /*resolvedTypePredicate*/, 0);
+        std::array<Signature*, 1> callSignatures = {returnOnlySignature};
+        Type* returnOnlyType = newAnonymousType(ast::nodeSymbol(node), nullptr, callSignatures, {}, {});
+        returnOnlyType->objectFlags |= ObjectFlags::NonInferrableType;
+        contextFreeTypes_[node] = returnOnlyType;
+        return returnOnlyType;
+      }
+    }
     return anyFunctionType_;
   }
   bool hasGrammarError = checkGrammarFunctionLikeDeclaration(node);
   if (!hasGrammarError && ast::isFunctionExpression(node)) {
     checkGrammarForGenerator(node);
+  }
+  if (node->functionLikeData() != nullptr && node->functionLikeData()->fullSignature != nullptr) {
+    if (getContextualCallSignature(getTypeFromTypeNode(node->functionLikeData()->fullSignature), node) == nullptr) {
+      error(node->functionLikeData()->fullSignature,
+            diagnostics::A_JSDoc_type_tag_on_a_function_must_have_a_signature_with_the_correct_number_of_arguments);
+    }
   }
   contextuallyCheckFunctionExpressionOrObjectLiteralMethod(node, checkMode);
   return getTypeOfSymbol(getSymbolOfDeclaration(node));
@@ -2577,8 +4396,19 @@ Signature* Checker::getContextualSignature(ast::Node* node) {
   if (signatureList.size() == 1) {
     return signatureList[0];
   }
-  recordNotPorted("createUnionSignature");
-  return signatureList[0];
+  // Result is union of signatures collected (return type is union of return types of this signature set)
+  return createUnionSignature(signatureList[0], signatureList);
+}
+
+Signature* Checker::createUnionSignature(Signature* sig, std::span<Signature* const> unionSignatures) {
+  Signature* result = cloneSignature(sig);
+  CompositeSignature* composite = arena_.make<CompositeSignature>();
+  composite->isUnion = true;
+  composite->signatures = arena_.copyArray<Signature*>(unionSignatures);
+  ensureSignatureExtra(result)->composite = composite;
+  result->target = nullptr;
+  result->mapper = nullptr;
+  return result;
 }
 
 Signature* Checker::getContextualCallSignature(Type* t, ast::Node* node) {
@@ -2592,10 +4422,24 @@ Signature* Checker::getContextualCallSignature(Type* t, ast::Node* node) {
   if (applicable.size() == 1) {
     return applicable[0];
   }
-  if (applicable.size() > 1 && noImplicitAny_) {
-    recordNotPorted("getIntersectedSignatures");
+  return getIntersectedSignatures(applicable);
+}
+
+Signature* Checker::getIntersectedSignatures(std::span<Signature* const> signatures) {
+  if (!noImplicitAny_) {
+    return nullptr;
   }
-  return nullptr;
+  Signature* combined = nullptr;
+  for (Signature* sig : signatures) {
+    if (combined == sig || combined == nullptr) {
+      combined = sig;
+    } else if (compareTypeParametersIdentical(combined->typeParameters(), sig->typeParameters())) {
+      combined = combineUnionOrIntersectionMemberSignatures(combined, sig, false /*isUnion*/);
+    } else {
+      return nullptr;
+    }
+  }
+  return combined;
 }
 
 bool Checker::isAritySmaller(Signature* signature, ast::Node* target) {
@@ -2654,8 +4498,8 @@ void Checker::assignContextualParameterTypes(Signature* sig, Signature* context)
     if ((parameter->valueDeclaration() != nullptr && parameter->valueDeclaration()->type() == nullptr) ||
         (parameter->valueDeclaration() == nullptr &&
          core::hasFlag(parameter->checkFlags(), ast::CheckFlags::DeferredType))) {
-      recordNotPorted("getRestTypeAtPosition");
-      assignParameterType(parameter, anyArrayType_);
+      Type* contextualParameterType = getRestTypeAtPosition(context, length, false);
+      assignParameterType(parameter, contextualParameterType);
     }
   }
 }
@@ -2687,7 +4531,24 @@ void Checker::assignParameterType(ast::Symbol* parameter, Type* contextualType) 
       t, false /*isProperty*/,
       declaration != nullptr && declaration->initializer() == nullptr && isOptionalDeclaration(declaration));
   if (declaration != nullptr && !ast::isIdentifier(declaration->name())) {
-    recordNotPorted("assignBindingElementTypes");
+    // if inference didn't come up with anything but unknown, fall back to the binding pattern if present.
+    if (links->resolvedType == unknownType_) {
+      links->resolvedType = getTypeFromBindingPattern(declaration->name(), false, false);
+    }
+    assignBindingElementTypes(declaration->name(), links->resolvedType);
+  }
+}
+
+void Checker::assignBindingElementTypes(ast::Node* pattern, Type* parentType) {
+  for (ast::Node* element : pattern->elements()) {
+    if (ast::Node* name = element->name(); name != nullptr) {
+      Type* t = getBindingElementTypeFromParentType(element, parentType, false /*noTupleBoundsCheck*/);
+      if (ast::isIdentifier(name)) {
+        valueSymbolLinks_.get(getSymbolOfDeclaration(element))->resolvedType = t;
+      } else {
+        assignBindingElementTypes(name, t);
+      }
+    }
   }
 }
 
@@ -2697,7 +4558,7 @@ bool Checker::isContextSensitive(ast::Node* node) {
     case ast::Kind::ArrowFunction:
     case ast::Kind::MethodDeclaration:
     case ast::Kind::FunctionDeclaration: {
-      if (hasContextSensitiveParameters(node)) {
+      if (ast::hasContextSensitiveParameters(node)) {
         return true;
       }
       if (node->typeParameters().empty() && node->type() == nullptr && node->body() != nullptr) {
@@ -2714,7 +4575,9 @@ bool Checker::isContextSensitive(ast::Node* node) {
           }
         }
       }
-      return false;
+      // Go hasContextSensitiveYieldExpression
+      return core::hasFlag(ast::getFunctionFlags(node), ast::FunctionFlags::Generator) && node->body() != nullptr &&
+             forEachYieldExpression(node->body(), [this](ast::Node* expr) { return isContextSensitive(expr); });
     }
     case ast::Kind::ObjectLiteralExpression:
       return std::ranges::any_of(node->properties(), [this](ast::Node* p) { return isContextSensitive(p); });
@@ -2734,6 +4597,25 @@ bool Checker::isContextSensitive(ast::Node* node) {
       return isContextSensitive(node->initializer());
     case ast::Kind::ParenthesizedExpression:
       return isContextSensitive(node->expression());
+    case ast::Kind::JsxAttributes:
+      return std::ranges::any_of(node->properties(), [this](ast::Node* p) { return isContextSensitive(p); }) ||
+             (ast::isJsxOpeningElement(node->parent) &&
+              std::ranges::any_of(node->parent->parent->children()->nodes,
+                                  [this](ast::Node* c) { return isContextSensitive(c); }));
+    case ast::Kind::JsxAttribute: {
+      // If there is no initializer, JSX attribute has a boolean value of true which is not context sensitive.
+      ast::Node* initializer = node->initializer();
+      return initializer != nullptr && isContextSensitive(initializer);
+    }
+    case ast::Kind::JsxExpression: {
+      // It is possible to that node.expression is undefined (e.g <div x={} />)
+      ast::Node* expression = node->expression();
+      return expression != nullptr && isContextSensitive(expression);
+    }
+    case ast::Kind::YieldExpression: {
+      ast::Node* expression = node->expression();
+      return expression != nullptr && isContextSensitive(expression);
+    }
     default:
       return false;
   }
@@ -2746,12 +4628,21 @@ bool Checker::isContextSensitiveFunctionOrObjectLiteralMethod(ast::Node* node) {
 
 Type* Checker::checkPropertyAccessExpression(ast::Node* node, CheckMode checkMode, bool writeOnly) {
   if (core::hasFlag(node->flags, ast::NodeFlags::OptionalChain)) {
-    recordNotPorted("checkPropertyAccessChain");
-    return errorType_;
+    return checkPropertyAccessChain(node, checkMode);
   }
   ast::Node* expr = node->expression();
   return checkPropertyAccessExpressionOrQualifiedName(node, expr, checkNonNullExpression(expr),
                                                       node->asPropertyAccessExpression()->name(), checkMode, writeOnly);
+}
+
+Type* Checker::checkPropertyAccessChain(ast::Node* node, CheckMode checkMode) {
+  Type* leftType = checkExpression(node->expression());
+  Type* nonOptionalType = getOptionalExpressionType(leftType, node->expression());
+  return propagateOptionalTypeMarker(
+      checkPropertyAccessExpressionOrQualifiedName(node, node->expression(),
+                                                   checkNonNullType(nonOptionalType, node->expression()), node->name(),
+                                                   checkMode, false),
+      node, nonOptionalType != leftType);
 }
 
 Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast::Node* left, Type* leftType,
@@ -2764,29 +4655,76 @@ Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast
   bool isAnyLike = isTypeAny(apparentType) || apparentType == silentNeverType_;
   ast::Symbol* prop = nullptr;
   if (ast::isPrivateIdentifier(right)) {
-    recordNotPorted("checkPrivateIdentifierPropertyAccess");
-    return errorType_;
-  }
-  if (isAnyLike) {
-    if (ast::isIdentifier(left) && parentSymbol != nullptr) {
-      markLinkedReferences(node, ReferenceHint::Property, nullptr /*propSymbol*/, leftType);
+    if (languageVersion_ < languageFeatureMinimumTarget.privateNamesAndClassStaticBlocks ||
+        languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators ||
+        !core::getUseDefineForClassFields(compilerOptions_)) {
+      if (assignmentKind != AssignmentKind::None) {
+        checkExternalEmitHelpers(node, ExternalEmitHelpers::ClassPrivateFieldSet);
+      }
+      if (assignmentKind != AssignmentKind::Definite) {
+        checkExternalEmitHelpers(node, ExternalEmitHelpers::ClassPrivateFieldGet);
+      }
     }
-    return isErrorType(apparentType) ? errorType_ : apparentType;
+    ast::Symbol* lexicallyScopedSymbol = lookupSymbolForPrivateIdentifierDeclaration(right->text(), right);
+    if (assignmentKind != AssignmentKind::None && lexicallyScopedSymbol != nullptr &&
+        lexicallyScopedSymbol->valueDeclaration() != nullptr &&
+        ast::isMethodDeclaration(lexicallyScopedSymbol->valueDeclaration())) {
+      grammarErrorOnNode(right, diagnostics::Cannot_assign_to_private_method_0_Private_methods_are_not_writable,
+                         {std::string(right->text())});
+    }
+    if (isAnyLike) {
+      if (lexicallyScopedSymbol != nullptr) {
+        return isErrorType(apparentType) ? errorType_ : apparentType;
+      }
+      if (getContainingClassExcludingClassDecorators(right) == nullptr) {
+        grammarErrorOnNode(right, diagnostics::Private_identifiers_are_not_allowed_outside_class_bodies);
+        return anyType_;
+      }
+    }
+    if (lexicallyScopedSymbol != nullptr) {
+      prop = getPrivateIdentifierPropertyOfType(leftType, lexicallyScopedSymbol);
+    }
+    if (prop == nullptr) {
+      // Check for private-identifier-specific shadowing and lexical-scoping errors.
+      if (checkPrivateIdentifierPropertyAccess(leftType, right, lexicallyScopedSymbol)) {
+        return errorType_;
+      }
+      ast::Node* containingClass = getContainingClassExcludingClassDecorators(right);
+      if (containingClass != nullptr &&
+          ast::isPlainJSFile(ast::getSourceFileOfNode(containingClass), compilerOptions_.checkJs)) {
+        grammarErrorOnNode(right, diagnostics::Private_field_0_must_be_declared_in_an_enclosing_class,
+                           {std::string(right->text())});
+      }
+    } else {
+      bool isSetonlyAccessor = core::hasFlag(prop->flags(), ast::SymbolFlags::SetAccessor) &&
+                               !core::hasFlag(prop->flags(), ast::SymbolFlags::GetAccessor);
+      if (isSetonlyAccessor && assignmentKind != AssignmentKind::Definite) {
+        error(node, diagnostics::Private_accessor_was_defined_without_a_getter);
+      }
+    }
+  } else {
+    if (isAnyLike) {
+      if (ast::isIdentifier(left) && parentSymbol != nullptr) {
+        markLinkedReferences(node, ReferenceHint::Property, nullptr /*propSymbol*/, leftType);
+      }
+      return isErrorType(apparentType) ? errorType_ : apparentType;
+    }
+    prop = getPropertyOfTypeEx(apparentType, right->text(), isConstEnumObjectType(apparentType),
+                               node->kind == ast::Kind::QualifiedName);
   }
-  prop = getPropertyOfTypeEx(apparentType, right->text(), isConstEnumObjectType(apparentType),
-                             node->kind == ast::Kind::QualifiedName);
   markLinkedReferences(node, ReferenceHint::Property, prop, leftType);
   Type* propType = nullptr;
   if (prop == nullptr) {
     IndexInfo* indexInfo = nullptr;
-    if (assignmentKind == AssignmentKind::None ||
-        !core::hasFlag(getGenericObjectFlags(leftType), ObjectFlags::IsGenericObjectType) ||
-        isThisTypeParameter(leftType)) {
+    if (!ast::isPrivateIdentifier(right) &&
+        (assignmentKind == AssignmentKind::None ||
+         !core::hasFlag(getGenericObjectFlags(leftType), ObjectFlags::IsGenericObjectType) ||
+         isThisTypeParameter(leftType))) {
       indexInfo = getApplicableIndexInfoForName(apparentType, right->text());
     }
     if (indexInfo == nullptr) {
       bool isUncheckedJS = isUncheckedJSSuggestion(node, leftType->symbol, true /*excludeClasses*/);
-      if (!isUncheckedJS && core::hasFlag(leftType->objectFlags, ObjectFlags::JSLiteral)) {
+      if (!isUncheckedJS && isJSLiteralType(leftType)) {
         return anyType_;
       }
       if (leftType->symbol == globalThisSymbol_) {
@@ -2820,8 +4758,16 @@ Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast
       error(right, diagnostics::Property_0_comes_from_an_index_signature_so_it_must_be_accessed_with_0,
             {std::string(right->text())});
     }
+    if (indexInfo->declaration != nullptr && isDeprecatedDeclaration(indexInfo->declaration)) {
+      std::array<ast::Node*, 1> declarations{indexInfo->declaration};
+      addDeprecatedSuggestion(right, declarations, right->text());
+    }
   } else {
-    resolveAliasWithDeprecationCheck(prop, right);
+    ast::Symbol* targetPropSymbol = resolveAliasWithDeprecationCheck(prop, right);
+    if (isDeprecatedSymbol(targetPropSymbol) && isUncalledFunctionReference(node, targetPropSymbol) &&
+        !targetPropSymbol->declarations().empty()) {
+      addDeprecatedSuggestion(right, targetPropSymbol->declarations(), right->text());
+    }
     checkPropertyNotUsedBeforeDeclaration(prop, node, right);
     markPropertyAsReferenced(prop, node, isSelfTypeAccess(left, parentSymbol));
     symbolNodeLinks_.get(node)->resolvedSymbol = prop;
@@ -2861,6 +4807,21 @@ bool Checker::isInPropertyInitializerOrClassStaticBlock(ast::Node* node, bool ig
                return ast::FindAncestorResult::False;
            }
          }) != nullptr;
+}
+
+bool Checker::isUncalledFunctionReference(ast::Node* node, ast::Symbol* symbol) {
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Function | ast::SymbolFlags::Method)) {
+    ast::Node* parent = ast::findAncestor(node->parent, [](ast::Node* n) { return !ast::isAccessExpression(n); });
+    if (parent == nullptr) {
+      parent = node->parent;
+    }
+    if (ast::isCallLikeExpression(parent)) {
+      return ast::isCallOrNewExpression(parent) && ast::isIdentifier(node) && hasMatchingArgument(parent, node);
+    }
+    return std::ranges::all_of(symbol->declarations(),
+                               [&](ast::Node* d) { return !ast::isFunctionLike(d) || isDeprecatedDeclaration(d); });
+  }
+  return true;
 }
 
 void Checker::checkPropertyNotUsedBeforeDeclaration(ast::Symbol* prop, ast::Node* node, ast::Node* right) {
@@ -2933,8 +4894,7 @@ bool Checker::checkPropertyAccessibilityEx(ast::Node* node, bool isSuper, bool w
         errorNode = node;
         break;
       case ast::Kind::BindingElement:
-        recordNotPorted("getBindingElementPropertyName");
-        errorNode = node->name();
+        errorNode = getBindingElementPropertyName(node);
         break;
       default:
         errorNode = node->name();
@@ -3066,8 +5026,7 @@ bool Checker::checkPropertyAccessibilityAtLocation(ast::Node* location, bool isS
     if (containingType->asTypeParameter()->isThisType) {
       containingType = getConstraintOfTypeParameter(containingType);
     } else {
-      recordNotPorted("getBaseConstraintOfType");
-      return true;
+      containingType = getBaseConstraintOfType(containingType);
     }
   }
   if (containingType == nullptr || !hasBaseType(containingType, enclosingClass)) {
@@ -3083,13 +5042,140 @@ bool Checker::checkPropertyAccessibilityAtLocation(ast::Node* location, bool isS
   return true;
 }
 
+Type* Checker::getConstraintOfIndexedAccess(Type* t) {
+  if (hasNonCircularBaseConstraint(t)) {
+    return getConstraintFromIndexedAccess(t);
+  }
+  return nullptr;
+}
+
+Type* Checker::getConstraintFromIndexedAccess(Type* t) {
+  IndexedAccessType* d = t->asIndexedAccessType();
+  if (d->resolvedConstraint == nullptr) {
+    // The constraint is cached because it can be expensive to compute (e.g. when the index type is constrained
+    // to a large union) and type relations may request it many times, such as once per constituent of a target union.
+    Type* constraint = computeConstraintFromIndexedAccess(t);
+    d = t->asIndexedAccessType();
+    d->resolvedConstraint = constraint != nullptr ? constraint : noConstraintType_;
+  }
+  if (d->resolvedConstraint != noConstraintType_) {
+    return d->resolvedConstraint;
+  }
+  return nullptr;
+}
+
+Type* Checker::computeConstraintFromIndexedAccess(Type* t) {
+  IndexedAccessType* d = t->asIndexedAccessType();
+  if (isMappedTypeGenericIndexedAccess(t)) {
+    // For indexed access types of the form { [P in K]: E }[X], where K is non-generic and X is generic,
+    // we substitute an instantiation of E where P is replaced with X.
+    return substituteIndexedMappedType(d->objectType, d->indexType);
+  }
+  Type* indexConstraint = getSimplifiedTypeOrConstraint(d->indexType);
+  if (indexConstraint != nullptr && indexConstraint != d->indexType) {
+    if (Type* indexedAccess =
+            getIndexedAccessTypeOrUndefined(d->objectType, indexConstraint, d->accessFlags, nullptr, nullptr);
+        indexedAccess != nullptr) {
+      return indexedAccess;
+    }
+  }
+  Type* objectConstraint = getSimplifiedTypeOrConstraint(d->objectType);
+  if (objectConstraint != nullptr && objectConstraint != d->objectType) {
+    return getIndexedAccessTypeOrUndefined(objectConstraint, d->indexType, d->accessFlags, nullptr, nullptr);
+  }
+  return nullptr;
+}
+
+Type* Checker::getConstraintOfConditionalType(Type* t) {
+  if (hasNonCircularBaseConstraint(t)) {
+    return getConstraintFromConditionalType(t);
+  }
+  return nullptr;
+}
+
+Type* Checker::getConstraintFromConditionalType(Type* t) {
+  if (Type* constraint = getConstraintOfDistributiveConditionalType(t); constraint != nullptr) {
+    return constraint;
+  }
+  return getDefaultConstraintOfConditionalType(t);
+}
+
+Type* Checker::getDefaultConstraintOfConditionalType(Type* t) {
+  ConditionalType* d = t->asConditionalType();
+  if (d->resolvedDefaultConstraint == nullptr) {
+    // An `any` branch of a conditional type would normally be viral - specifically, without special handling here,
+    // a conditional type with a single branch of type `any` would be assignable to anything, since it's constraint
+    // would simplify to just `any`. This result is _usually_ unwanted - so instead here we elide an `any` branch
+    // from the constraint type, in effect treating `any` like `never` rather than `unknown` in this location.
+    Type* trueConstraint = getInferredTrueTypeFromConditionalType(t);
+    Type* falseConstraint = getFalseTypeFromConditionalType(t);
+    if (isTypeAny(trueConstraint)) {
+      d->resolvedDefaultConstraint = falseConstraint;
+    } else if (isTypeAny(falseConstraint)) {
+      d->resolvedDefaultConstraint = trueConstraint;
+    } else {
+      Type* types[] = {trueConstraint, falseConstraint};
+      d->resolvedDefaultConstraint = getUnionType(types);
+    }
+  }
+  return d->resolvedDefaultConstraint;
+}
+
+Type* Checker::getConstraintOfDistributiveConditionalType(Type* t) {
+  ConditionalType* d = t->asConditionalType();
+  if (d->resolvedConstraintOfDistributive == nullptr) {
+    // Check if we have a conditional type of the form 'T extends U ? X : Y', where T is a constrained
+    // type parameter. If so, create an instantiation of the conditional type where T is replaced
+    // with its constraint. We do this because if the constraint is a union type it will be distributed
+    // over the conditional type and possibly reduced. For example, 'T extends undefined ? never : T'
+    // removes 'undefined' from T.
+    // We skip returning a distributive constraint for a restrictive instantiation of a conditional type
+    // as the constraint for all type params (check type included) have been replace with `unknown`, which
+    // is going to produce even more false positive/negative results than the distribute constraint already does.
+    auto restrictive = cachedTypes_.find(CachedTypeKey{CachedTypeKind::RestrictiveInstantiation, t->id});
+    Type* restrictiveType = restrictive != cachedTypes_.end() ? restrictive->second : nullptr;
+    if (d->root->isDistributive && restrictiveType != t) {
+      Type* constraint = getSimplifiedType(d->checkType, false /*writing*/);
+      if (constraint == d->checkType) {
+        constraint = getConstraintOfType(constraint);
+      }
+      if (constraint != nullptr && constraint != d->checkType) {
+        Type* instantiated = getConditionalTypeInstantiation(
+            t, prependTypeMapping(arena_, d->root->checkType, constraint, d->mapper), true /*forConstraint*/, nullptr);
+        if (!core::hasFlag(instantiated->flags, TypeFlags::Never)) {
+          d->resolvedConstraintOfDistributive = instantiated;
+          return instantiated;
+        }
+      }
+    }
+    d->resolvedConstraintOfDistributive = noConstraintType_;
+  }
+  if (d->resolvedConstraintOfDistributive != noConstraintType_) {
+    return d->resolvedConstraintOfDistributive;
+  }
+  return nullptr;
+}
+
+bool Checker::isMappedTypeGenericIndexedAccess(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
+    Type* objectType = t->asIndexedAccessType()->objectType;
+    return core::hasFlag(objectType->objectFlags, ObjectFlags::Mapped) && !isGenericMappedType(objectType) &&
+           isGenericIndexType(t->asIndexedAccessType()->indexType) &&
+           !core::hasFlag(getMappedTypeModifiers(objectType), MappedTypeModifiers::ExcludeOptional) &&
+           objectType->asMappedType()->declaration->asMappedTypeNode()->nameType == nullptr;
+  }
+  return false;
+}
+
 Type* Checker::getConstraintOfType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
     return getConstraintOfTypeParameter(t);
   }
-  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess | TypeFlags::Conditional)) {
-    recordNotPorted("getConstraintOfType");
-    return nullptr;
+  if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
+    return getConstraintOfIndexedAccess(t);
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
+    return getConstraintOfConditionalType(t);
   }
   return getBaseConstraintOfType(t);
 }
@@ -3144,16 +5230,88 @@ Type* Checker::getConstraintFromTypeParameter(Type* t) {
   return nullptr;
 }
 
-Type* Checker::getInferredTypeParameterConstraint(Type* t, bool /*omitTypeReferences*/) {
+Type* Checker::getConstraintOrUnknownFromTypeParameter(Type* t) {
+  Type* result = getConstraintFromTypeParameter(t);
+  return result != nullptr ? result : unknownType_;
+}
+
+Type* Checker::getInferredTypeParameterConstraint(Type* t, bool omitTypeReferences) {
+  std::vector<Type*> inferences;
   if (t->symbol != nullptr) {
     for (ast::Node* declaration : t->symbol->declarations()) {
-      if (ast::isInferTypeNode(declaration->parent)) {
-        recordNotPorted("getInferredTypeParameterConstraint");
-        break;
+      if (!ast::isInferTypeNode(declaration->parent)) {
+        continue;
+      }
+      // When an 'infer T' declaration is immediately contained in a type reference node
+      // (such as 'Foo<infer T>'), T's constraint is inferred from the constraint of the
+      // corresponding type parameter in 'Foo'. When multiple 'infer T' declarations are
+      // present, we form an intersection of the inferred constraint types.
+      ast::Node* child = declaration->parent;
+      ast::Node* parent = child->parent;
+      while (parent != nullptr && ast::isParenthesizedTypeNode(parent)) {
+        child = parent;
+        parent = child->parent;
+      }
+      if (ast::isTypeReferenceNode(parent) && !omitTypeReferences) {
+        std::span<Type* const> typeParameters = getTypeParametersForTypeReferenceOrImport(parent);
+        if (!typeParameters.empty()) {
+          auto typeArguments = parent->typeArguments();
+          auto it = std::ranges::find(typeArguments, child);
+          size_t index = static_cast<size_t>(it - typeArguments.begin());
+          if (it != typeArguments.end() && index < typeParameters.size()) {
+            if (Type* declaredConstraint = getConstraintOfTypeParameter(typeParameters[index]);
+                declaredConstraint != nullptr) {
+              // Type parameter constraints can reference other type parameters so
+              // constraints need to be instantiated. If instantiation produces the
+              // type parameter itself, we discard that inference. For example, in
+              //   type Foo<T extends string, U extends T> = [T, U];
+              //   type Bar<T> = T extends Foo<infer X, infer X> ? Foo<X, X> : T;
+              // the instantiated constraint for U is X, so we discard that inference.
+              TypeMapper* mapper = newDeferredTypeMapper(arena_, typeParameters, parent);
+              Type* constraint = instantiateType(declaredConstraint, mapper);
+              if (constraint != t) {
+                inferences.push_back(constraint);
+              }
+            }
+          }
+        }
+      } else if ((ast::isParameterDeclaration(parent) && parent->asParameterDeclaration()->dotDotDotToken != nullptr) ||
+                 ast::isRestTypeNode(parent) ||
+                 (ast::isNamedTupleMember(parent) && parent->asNamedTupleMember()->dotDotDotToken != nullptr)) {
+        inferences.push_back(createArrayType(unknownType_));
+      } else if (ast::isTemplateLiteralTypeSpan(parent)) {
+        inferences.push_back(stringType_);
+      } else if (ast::isTypeParameterDeclaration(parent) && ast::isMappedTypeNode(parent->parent)) {
+        inferences.push_back(stringNumberSymbolType_);
+      } else if (ast::isMappedTypeNode(parent) && parent->asMappedTypeNode()->type != nullptr &&
+                 ast::skipParentheses(parent->asMappedTypeNode()->type) == declaration->parent &&
+                 ast::isConditionalTypeNode(parent->parent) &&
+                 parent->parent->asConditionalTypeNode()->extendsType == parent &&
+                 ast::isMappedTypeNode(parent->parent->asConditionalTypeNode()->checkType) &&
+                 parent->parent->asConditionalTypeNode()->checkType->asMappedTypeNode()->type != nullptr) {
+        ast::Node* checkMappedType = parent->parent->asConditionalTypeNode()->checkType;
+        Type* nodeType = getTypeFromTypeNode(checkMappedType->asMappedTypeNode()->type);
+        ast::Node* checkMappedTypeParameter = checkMappedType->asMappedTypeNode()->typeParameter;
+        ast::Node* constraintNode = checkMappedTypeParameter->asTypeParameterDeclaration()->constraint;
+        TypeMapper* mapper = newSimpleTypeMapper(
+            arena_, getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(checkMappedTypeParameter)),
+            constraintNode != nullptr ? getTypeFromTypeNode(constraintNode) : stringNumberSymbolType_);
+        inferences.push_back(instantiateType(nodeType, mapper));
       }
     }
   }
+  if (!inferences.empty()) {
+    return getIntersectionType(inferences);
+  }
   return nullptr;
+}
+
+Type* Checker::getEffectiveTypeArgumentAtIndex(ast::Node* node, std::span<Type* const> typeParameters, int32_t index) {
+  auto typeArguments = node->typeArguments();
+  if (static_cast<size_t>(index) < typeArguments.size()) {
+    return getTypeFromTypeNode(typeArguments[static_cast<size_t>(index)]);
+  }
+  return getEffectiveTypeArguments(node, typeParameters)[static_cast<size_t>(index)];
 }
 
 std::span<Type* const> Checker::getTypeParametersForTypeReferenceOrImport(ast::Node* node) {
@@ -3203,7 +5361,7 @@ bool Checker::isNodeWithinClass(ast::Node* node, ast::Node* classDeclaration) {
   return forEachEnclosingClass(node, [&](ast::Node* n) { return n == classDeclaration; });
 }
 
-bool Checker::forEachEnclosingClass(ast::Node* node, const std::function<bool(ast::Node*)>& callback) {
+bool Checker::forEachEnclosingClass(ast::Node* node, core::FunctionRef<bool(ast::Node*)> callback) {
   for (ast::Node* containingClass = ast::getContainingClass(node); containingClass != nullptr;
        containingClass = ast::getContainingClass(containingClass)) {
     if (callback(containingClass)) {
@@ -3266,21 +5424,44 @@ ast::Node* getThisParameterFromNodeContext(ast::Node* node) {
   return nullptr;
 }
 
-bool Checker::forEachProperty(ast::Symbol* prop, const std::function<bool(ast::Symbol*)>& callback) {
+bool Checker::forEachProperty(ast::Symbol* prop, core::FunctionRef<bool(ast::Symbol*)> callback) {
   if (!core::hasFlag(prop->checkFlags(), ast::CheckFlags::Synthetic)) {
     return callback(prop);
   }
-  recordNotPorted("forEachProperty:synthetic");
+  for (Type* t : valueSymbolLinks_.get(prop)->getContainingType()->types()) {
+    ast::Symbol* p = getPropertyOfType(t, prop->name());
+    if (p != nullptr && forEachProperty(p, callback)) {
+      return true;
+    }
+  }
   return false;
+}
+
+bool Checker::isValidOverrideOf(ast::Symbol* sourceProp, ast::Symbol* targetProp) {
+  return !forEachProperty(targetProp, [&](ast::Symbol* tp) {
+    if (core::hasFlag(getDeclarationModifierFlagsFromSymbol(tp), ast::ModifierFlags::Protected)) {
+      return !isPropertyInClassDerivedFrom(sourceProp, getDeclaringClass(tp));
+    }
+    return false;
+  });
+}
+
+bool Checker::isPropertyInClassDerivedFrom(ast::Symbol* prop, Type* baseClass) {
+  return forEachProperty(prop, [&](ast::Symbol* sp) {
+    Type* sourceClass = getDeclaringClass(sp);
+    if (sourceClass != nullptr) {
+      return hasBaseType(sourceClass, baseClass);
+    }
+    return false;
+  });
 }
 
 bool Checker::isThisPropertyAccessInConstructor(ast::Node* node, ast::Symbol* prop) {
   ast::Node* constructor = nullptr;
-  if (prop->valueDeclaration() != nullptr && ast::isBinaryExpression(prop->valueDeclaration())) {
-    recordNotPorted("isConstructorDeclaredThisProperty");
-    return false;
-  }
-  if (isThisProperty(node) && isAutoTypedProperty(prop)) {
+  if (auto [kind, location] = isConstructorDeclaredThisProperty(prop);
+      kind == ThisAssignmentDeclarationKind::Constructor) {
+    constructor = location;
+  } else if (isThisProperty(node) && isAutoTypedProperty(prop)) {
     constructor = getDeclaringConstructor(prop);
   }
   return ast::getThisContainer(node, true /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/) ==
@@ -3342,8 +5523,8 @@ bool Checker::isSelfTypeAccess(ast::Node* name, ast::Symbol* parent) {
                                                   parent == getResolvedSymbol(ast::getFirstIdentifier(name)));
 }
 
-Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop, Type* propType,
-                                             ast::Node* /*errorNode*/, CheckMode checkMode) {
+Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop, Type* propType, ast::Node* errorNode,
+                                             CheckMode checkMode) {
   AssignmentKind assignmentKind = getAssignmentTargetKind(node);
   if (assignmentKind == AssignmentKind::Definite) {
     return removeMissingType(propType, prop != nullptr && core::hasFlag(prop->flags(), ast::SymbolFlags::Optional));
@@ -3355,15 +5536,66 @@ Type* Checker::getFlowTypeOfAccessExpression(ast::Node* node, ast::Symbol* prop,
     return propType;
   }
   if (propType == autoType_) {
-    recordNotPorted("getFlowTypeOfProperty");
-    return anyType_;
+    return getFlowTypeOfProperty(node, prop);
   }
   propType = getNarrowableTypeForReference(propType, node, checkMode);
-  Type* flowType = getFlowTypeOfReferenceEx(node, propType, propType, nullptr, nullptr);
+  // If strict null checks and strict property initialization checks are enabled, if we have
+  // a this.xxx property access, if the property is an instance property without an initializer,
+  // and if we are in a constructor of the same class as the property declaration, assume that
+  // the property is uninitialized at the top of the control flow.
+  bool assumeUninitialized = false;
+  if (strictNullChecks_ && prop != nullptr) {
+    if (ast::Node* declaration = prop->valueDeclaration(); declaration != nullptr) {
+      if (strictPropertyInitialization_ && ast::isAccessExpression(node) &&
+          node->expression()->kind == ast::Kind::ThisKeyword) {
+        if (isPropertyWithoutInitializer(declaration) && !ast::isStatic(declaration)) {
+          ast::Node* flowContainer = getControlFlowContainer(node);
+          if (ast::isConstructorDeclaration(flowContainer) && flowContainer->parent == declaration->parent &&
+              !core::hasFlag(declaration->flags, ast::NodeFlags::Ambient)) {
+            assumeUninitialized = true;
+          }
+        }
+      } else if (ast::isBinaryExpression(declaration) &&
+                 ast::isPropertyAccessExpression(declaration->asBinaryExpression()->left) &&
+                 getControlFlowContainer(node) == getControlFlowContainer(declaration)) {
+        assumeUninitialized = true;
+      }
+    }
+  }
+  Type* flowType = getFlowTypeOfReferenceEx(
+      node, propType, addOptionalityEx(propType, false /*isProperty*/, assumeUninitialized), nullptr, nullptr);
+  if (assumeUninitialized && !containsUndefinedType(propType) && containsUndefinedType(flowType)) {
+    error(errorNode, diagnostics::Property_0_is_used_before_being_assigned, {symbolToString(prop)});
+    // Return the declared type to reduce follow-on errors
+    return propType;
+  }
   if (assignmentKind != AssignmentKind::None) {
     return getBaseTypeOfLiteralType(flowType);
   }
   return flowType;
+}
+
+Type* Checker::getFlowTypeOfProperty(ast::Node* reference, ast::Symbol* prop) {
+  Type* initialType = undefinedType_;
+  if (prop != nullptr && prop->valueDeclaration() != nullptr &&
+      (!isAutoTypedProperty(prop) ||
+       core::hasFlag(prop->valueDeclaration()->modifierFlags(), ast::ModifierFlags::Ambient))) {
+    if (Type* baseType = getTypeOfPropertyInBaseClass(prop); baseType != nullptr) {
+      initialType = baseType;
+    }
+  }
+  return getFlowTypeOfReferenceEx(reference, autoType_, initialType, nullptr, nullptr);
+}
+
+// Return the inherited type of the given property or undefined if property doesn't exist in a base class.
+Type* Checker::getTypeOfPropertyInBaseClass(ast::Symbol* property) {
+  if (Type* classType = getDeclaringClass(property); classType != nullptr) {
+    std::span<Type* const> baseClassTypes = getBaseTypes(classType);
+    if (!baseClassTypes.empty()) {
+      return getTypeOfPropertyOfType(baseClassTypes[0], property->name());
+    }
+  }
+  return nullptr;
 }
 
 bool Checker::isMethodAccessForCall(ast::Node* node) {
@@ -3371,6 +5603,74 @@ bool Checker::isMethodAccessForCall(ast::Node* node) {
     node = node->parent;
   }
   return node->parent != nullptr && ast::isCallOrNewExpression(node->parent) && node->parent->expression() == node;
+}
+
+ast::Symbol* Checker::lookupSymbolForPrivateIdentifierDeclaration(std::string_view propName, ast::Node* location) {
+  for (ast::Node* containingClass = getContainingClassExcludingClassDecorators(location); containingClass != nullptr;
+       containingClass = ast::getContainingClass(containingClass)) {
+    ast::Symbol* symbol = ast::nodeSymbol(containingClass);
+    std::string name = binder::getSymbolNameForPrivateIdentifier(symbol, propName);
+    if (symbol->members() != nullptr) {
+      if (ast::Symbol* prop = symbol->members()->get(name); prop != nullptr) {
+        return prop;
+      }
+    }
+    if (symbol->exports() != nullptr) {
+      if (ast::Symbol* prop = symbol->exports()->get(name); prop != nullptr) {
+        return prop;
+      }
+    }
+  }
+  return nullptr;
+}
+
+ast::Symbol* Checker::getPrivateIdentifierPropertyOfType(Type* leftType, ast::Symbol* lexicallyScopedIdentifier) {
+  return getPropertyOfType(leftType, lexicallyScopedIdentifier->name());
+}
+
+bool Checker::checkPrivateIdentifierPropertyAccess(Type* leftType, ast::Node* right,
+                                                   ast::Symbol* lexicallyScopedIdentifier) {
+  // Either the identifier could not be looked up in the lexical scope OR the lexically scoped identifier did not
+  // exist on the type. Find a private identifier with the same description on the type.
+  ast::Symbol* propertyOnType = nullptr;
+  for (ast::Symbol* symbol : getPropertiesOfType(leftType)) {
+    ast::Node* decl = symbol->valueDeclaration();
+    if (decl != nullptr && decl->name() != nullptr && ast::isPrivateIdentifier(decl->name()) &&
+        decl->name()->text() == right->text()) {
+      propertyOnType = symbol;
+      break;
+    }
+  }
+  std::string diagName = scanner::declarationNameToString(right);
+  if (propertyOnType != nullptr) {
+    ast::Node* typeValueDecl = propertyOnType->valueDeclaration();
+    ast::Node* typeClass = ast::getContainingClass(typeValueDecl);
+    // We found a private identifier property with the same description.
+    // Either:
+    // - There is a lexically scoped private identifier AND it shadows the one we found on the type.
+    // - It is an attempt to access the private identifier outside of the class.
+    if (lexicallyScopedIdentifier != nullptr && lexicallyScopedIdentifier->valueDeclaration() != nullptr) {
+      ast::Node* lexicalValueDecl = lexicallyScopedIdentifier->valueDeclaration();
+      ast::Node* lexicalClass = ast::getContainingClass(lexicalValueDecl);
+      if (ast::findAncestor(lexicalClass, [typeClass](ast::Node* n) { return typeClass == n; }) != nullptr) {
+        ast::DiagnosticPtr diagnostic = error(
+            right,
+            diagnostics::
+                The_property_0_cannot_be_accessed_on_type_1_within_this_class_because_it_is_shadowed_by_another_private_identifier_with_the_same_spelling,
+            {diagName, typeToString(leftType)});
+        diagnostic->addRelatedInfo(newDiagnosticForNode(
+            lexicalValueDecl, diagnostics::The_shadowing_declaration_of_0_is_defined_here, {diagName}));
+        diagnostic->addRelatedInfo(newDiagnosticForNode(
+            typeValueDecl, diagnostics::The_declaration_of_0_that_you_probably_intended_to_use_is_defined_here,
+            {diagName}));
+        return true;
+      }
+    }
+    error(right, diagnostics::Property_0_is_not_accessible_outside_class_1_because_it_has_a_private_identifier,
+          {diagName, symbolToString(ast::nodeSymbol(typeClass))});
+    return true;
+  }
+  return false;
 }
 
 void Checker::reportNonexistentProperty(ast::Node* propNode, Type* containingType, bool isUncheckedJS) {
@@ -3383,6 +5683,9 @@ void Checker::reportNonexistentProperty(ast::Node* propNode, Type* containingTyp
     return;
   }
   links->flags |= NodeCheckFlags::TypeChecked;
+  if (ast::isJSDocNameReferenceContext(propNode)) {
+    return;
+  }
   ast::DiagnosticPtr diagnostic;
   if (!ast::isPrivateIdentifier(propNode) && core::hasFlag(containingType->flags, TypeFlags::Union) &&
       !core::hasFlag(containingType->flags, TypeFlags::Primitive)) {
@@ -3403,13 +5706,12 @@ void Checker::reportNonexistentProperty(ast::Node* propNode, Type* containingTyp
         diagnostics::Property_0_does_not_exist_on_type_1_Did_you_mean_to_access_the_static_member_2_instead,
         {propName, typeName, typeName + "." + propName});
   } else {
-    Type* promisedType = nullptr;
-    if (!isTypeAny(containingType) && getPropertyOfType(containingType, "then") != nullptr) {
-      // Go GetPromisedTypeOfPromise; a type without `then` has no promised type.
-      recordNotPorted("getPromisedTypeOfPromise");
-    }
-    if (promisedType != nullptr) {
-      // Go chains "Property does not exist" with a "Did you forget to use 'await'?" related information here.
+    Type* promisedType = getPromisedTypeOfPromise(containingType);
+    if (promisedType != nullptr && getPropertyOfType(promisedType, propNode->text()) != nullptr) {
+      diagnostic =
+          newDiagnosticChainForNode(diagnostic, propNode, diagnostics::Property_0_does_not_exist_on_type_1,
+                                    {scanner::declarationNameToString(propNode), typeToString(containingType)});
+      diagnostic->addRelatedInfo(newDiagnosticForNode(propNode, diagnostics::Did_you_forget_to_use_await));
     } else {
       std::string missingProperty = scanner::declarationNameToString(propNode);
       std::string container = typeToString(containingType);
@@ -3487,6 +5789,14 @@ ast::Symbol* Checker::getSuggestedSymbolForNonexistentProperty(ast::Node* name, 
   return getSpellingSuggestionForName(name->text(), props, ast::SymbolFlags::Value);
 }
 
+bool Checker::hasDefaultValue(ast::Node* node) {
+  return (ast::isBindingElement(node) && node->initializer() != nullptr) ||
+         (ast::isPropertyAssignment(node) && hasDefaultValue(node->initializer())) ||
+         (ast::isShorthandPropertyAssignment(node) &&
+          node->asShorthandPropertyAssignment()->objectAssignmentInitializer != nullptr) ||
+         (ast::isBinaryExpression(node) && node->asBinaryExpression()->operatorToken->kind == ast::Kind::EqualsToken);
+}
+
 Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
   ast::Symbol* nodeSym = node->declarationData() == nullptr ? nullptr : node->declarationData()->symbol;
   auto props = node->properties();
@@ -3500,10 +5810,6 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
   }
   checkNodeDeferred(node);
   bool inDestructuringPattern = ast::isAssignmentTarget(node);
-  if (inDestructuringPattern) {
-    recordNotPorted("checkObjectLiteral:destructuring");
-    return errorType_;
-  }
   // Grammar checking
   checkGrammarObjectLiteralExpression(node->asObjectLiteralExpression(), inDestructuringPattern);
   ast::SymbolTable* allPropertiesTable = strictNullChecks_ ? ast::newSymbolTable(arena_) : nullptr;
@@ -3512,9 +5818,18 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
   Type* spread = emptyObjectType_;
   pushCachedContextualType(node);
   Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::None);
+  bool contextualTypeHasPattern = false;
+  if (contextualType != nullptr) {
+    if (auto it = patternForType_.find(contextualType);
+        it != patternForType_.end() &&
+        (ast::isObjectBindingPattern(it->second) || ast::isObjectLiteralExpression(it->second))) {
+      contextualTypeHasPattern = true;
+    }
+  }
   bool inConstContext = isConstContext(node);
   ast::CheckFlags checkFlags = inConstContext ? ast::CheckFlags::Readonly : ast::CheckFlags::None;
   ObjectFlags objectFlags = ObjectFlags::FreshLiteral;
+  bool patternWithComputedProperties = false;
   bool hasComputedStringProperty = false;
   bool hasComputedNumberProperty = false;
   bool hasComputedSymbolProperty = false;
@@ -3544,6 +5859,12 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
     result->objectFlags |= objectFlags | ObjectFlags::ObjectLiteral | ObjectFlags::ContainsObjectOrArrayLiteral;
     if (contextualType == nullptr && ast::isInJSFile(node) && !ast::isJsonSourceFile(ast::getSourceFileOfNode(node))) {
       result->objectFlags |= ObjectFlags::JSLiteral;
+    }
+    if (patternWithComputedProperties) {
+      result->objectFlags |= ObjectFlags::ObjectLiteralPatternWithComputedProperties;
+    }
+    if (inDestructuringPattern) {
+      patternForType_[result] = node;
     }
     return result;
   };
@@ -3577,6 +5898,22 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
       ValueSymbolLinks* links = valueSymbolLinks_.get(prop);
       if (nameType != nullptr) {
         setValueSymbolNameType(arena_, links, nameType);
+      }
+      if (inDestructuringPattern && hasDefaultValue(memberDecl)) {
+        // If object literal is an assignment pattern and if the assignment pattern specifies a default value
+        // for the property, make the property optional.
+        prop->setFlags(prop->flags() | ast::SymbolFlags::Optional);
+      } else if (contextualTypeHasPattern &&
+                 !core::hasFlag(contextualType->objectFlags, ObjectFlags::ObjectLiteralPatternWithComputedProperties)) {
+        // If object literal is contextually typed by the implied type of a binding pattern, and if the
+        // binding pattern specifies a default value for the property, make the property optional.
+        if (ast::Symbol* impliedProp = getPropertyOfType(contextualType, member->name()); impliedProp != nullptr) {
+          prop->setFlags(prop->flags() | (impliedProp->flags() & ast::SymbolFlags::Optional));
+        } else if (getIndexInfoOfType(contextualType, stringType_) == nullptr) {
+          error(memberDecl->name(),
+                diagnostics::Object_literal_may_only_specify_known_properties_and_0_does_not_exist_in_type_1,
+                {symbolToString(member), typeToString(contextualType)});
+        }
       }
       prop->setDeclarations(arena_, member->declarations());
       prop->setParent(member->parent());
@@ -3641,6 +5978,9 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
         } else {
           hasComputedStringProperty = true;
         }
+        if (inDestructuringPattern) {
+          patternWithComputedProperties = true;
+        }
       }
     } else {
       propertiesTable->set(arena_, member->name(), member);
@@ -3668,6 +6008,30 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
     });
   }
   return createObjectLiteralType();
+}
+
+void Checker::checkContextualDeprecations(ast::Node* node) {
+  Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::None);
+  for (ast::Node* property : node->properties()) {
+    if (property->name() != nullptr && !ast::isComputedPropertyName(property->name())) {
+      checkDeprecatedProperty(property->name(), contextualType);
+    }
+  }
+}
+
+void Checker::checkDeprecatedProperty(ast::Node* name, Type* contextualType) {
+  if (contextualType == nullptr) {
+    return;
+  }
+  // A JSX attribute's name may be namespaced (`a:b`), whose text Go builds by concatenation.
+  std::string text = name->textString();
+  ast::Symbol* prop = getPropertyOfType(contextualType, text);
+  if (prop == nullptr || prop->declarations().empty()) {
+    return;
+  }
+  if (isDeprecatedSymbol(prop)) {
+    addDeprecatedSuggestion(name, prop->declarations(), text);
+  }
 }
 
 void Checker::checkSpreadPropOverrides(Type* t, ast::SymbolTable* props, ast::Node* spread) {
@@ -3726,9 +6090,20 @@ Type* Checker::getSpreadType(Type* left, Type* right, ast::Symbol* symbol, Objec
     if (isEmptyObjectType(left)) {
       return right;
     }
-    // Intersections are not ported.
-    recordNotPorted("getSpreadType:generic");
-    return errorType_;
+    // When the left type is an intersection, we may need to merge the last constituent of the
+    // intersection with the right type. For example when the left type is 'T & { a: string }'
+    // and the right type is '{ b: string }' we produce 'T & { a: string, b: string }'.
+    if (core::hasFlag(left->flags, TypeFlags::Intersection)) {
+      std::span<Type* const> types = left->types();
+      Type* lastLeft = types.back();
+      if (isNonGenericObjectType(lastLeft) && isNonGenericObjectType(right)) {
+        std::vector<Type*> newTypes(types.begin(), types.end());
+        newTypes.back() = getSpreadType(lastLeft, right, symbol, objectFlags, readonly);
+        return getIntersectionType(newTypes);
+      }
+    }
+    std::array<Type*, 2> pair = {left, right};
+    return getIntersectionType(pair);
   }
   ast::SymbolTable* members = ast::newSymbolTable(arena_);
   ankerl::unordered_dense::set<std::string_view> skippedPrivateMembers;
@@ -3774,6 +6149,8 @@ Type* Checker::getSpreadType(Type* left, Type* right, ast::Symbol* symbol, Objec
           std::array<Type*, 2> parts = {leftType, rightTypeWithoutUndefined};
           links->resolvedType = getUnionTypeEx(parts, UnionReduction::Subtype, nullptr, nullptr);
         }
+        spreadLinks_.get(result)->leftSpread = leftProp;
+        spreadLinks_.get(result)->rightSpread = rightProp;
         result->setDeclarations(arena_, declarations);
         setValueSymbolNameType(arena_, links, valueSymbolLinks_.get(leftProp)->getNameType());
         members->set(arena_, leftProp->name(), result);
@@ -3806,6 +6183,10 @@ bool Checker::isValidSpreadType(Type* t) {
                                      TypeFlags::InstantiableNonPrimitive) ||
          (core::hasFlag(s->flags, TypeFlags::UnionOrIntersection) &&
           std::ranges::all_of(s->types(), [this](Type* m) { return isValidSpreadType(m); }));
+}
+
+bool Checker::isNonGenericObjectType(Type* t) {
+  return core::hasFlag(t->flags, TypeFlags::Object) && !isGenericMappedType(t);
 }
 
 Type* Checker::tryMergeUnionOfObjectTypeAndEmptyObject(Type* t, bool readonly) {
@@ -3921,6 +6302,93 @@ Type* Checker::checkShorthandPropertyAssignment(ast::Node* node, bool inDestruct
   return expressionType;
 }
 
+Type* Checker::getNarrowedTypeOfSymbol(ast::Symbol* symbol, ast::Node* location) {
+  Type* t = getTypeOfSymbol(symbol);
+  ast::Node* declaration = symbol->valueDeclaration();
+  if (declaration == nullptr) {
+    return t;
+  }
+  // If we have a non-rest binding element with no initializer declared as a const variable or a const-like
+  // parameter (a parameter for which there are no assignments in the function body), and if the parent type
+  // for the destructuring is a union type, one or more of the binding elements may represent discriminant
+  // properties, and we want the effects of conditional checks on such discriminants to affect the types of
+  // other binding elements from the same destructuring. We use the binding pattern AST instance as a
+  // pseudo-reference and narrow this reference as if it occurred in the specified location. We then recompute the
+  // narrowed binding element type by destructuring from the narrowed parent type.
+  if (ast::isBindingElement(declaration) && declaration->initializer() == nullptr && !hasDotDotDotToken(declaration) &&
+      declaration->parent->elements().size() >= 2) {
+    ast::Node* rootDeclaration = ast::getRootDeclaration(declaration);
+    ast::Node* rootInitializer = rootDeclaration->initializer();
+    // Avoid declaration circularity without blocking binding defaults or nested callbacks.
+    if (rootInitializer != nullptr && ast::isNodeDescendantOf(location, rootInitializer) &&
+        getControlFlowContainer(declaration) == getControlFlowContainer(location)) {
+      return t;
+    }
+    ast::Node* parent = declaration->parent->parent;
+    if ((ast::isVariableDeclaration(rootDeclaration) &&
+         core::hasFlag(getCombinedNodeFlagsCached(rootDeclaration), ast::NodeFlags::Constant)) ||
+        ast::isParameterDeclaration(rootDeclaration)) {
+      NodeLinks* links = nodeLinks_.get(parent);
+      if (!core::hasFlag(links->flags, NodeCheckFlags::InCheckIdentifier)) {
+        links->flags |= NodeCheckFlags::InCheckIdentifier;
+        Type* parentType = getTypeForBindingElementParent(parent, CheckMode::Normal);
+        Type* parentTypeConstraint = nullptr;
+        if (parentType != nullptr) {
+          parentTypeConstraint = mapType(parentType, [this](Type* m) { return getBaseConstraintOrType(m); });
+        }
+        // Guard parent-type resolution only; flow analysis should allow re-entrant narrowing
+        nodeLinks_.get(parent)->flags &= ~NodeCheckFlags::InCheckIdentifier;
+        if (parentTypeConstraint != nullptr && core::hasFlag(parentTypeConstraint->flags, TypeFlags::Union) &&
+            !(ast::isParameterDeclaration(rootDeclaration) && isSomeSymbolAssigned(rootDeclaration))) {
+          ast::Node* pattern = declaration->parent;
+          Type* narrowedType = getFlowTypeOfReferenceEx(pattern, parentTypeConstraint, parentTypeConstraint,
+                                                        nullptr /*flowContainer*/, getFlowNodeOfNode(location));
+          if (core::hasFlag(narrowedType->flags, TypeFlags::Never)) {
+            t = neverType_;
+          } else {
+            // Destructurings are validated against the parent type elsewhere. Here we disable tuple bounds
+            // checks because the narrowed type may have lower arity than the full parent type. For example,
+            // for the declaration [x, y]: [1, 2] | [3], we may have narrowed the parent type to just [3].
+            t = getBindingElementTypeFromParentType(declaration, narrowedType, true /*noTupleBoundsCheck*/);
+          }
+        }
+      }
+    }
+  } else if (ast::isParameterDeclaration(declaration) && declaration->type() == nullptr &&
+             declaration->initializer() == nullptr && !hasDotDotDotToken(declaration)) {
+    // If we have a const-like parameter with no type annotation or initializer, and if the parameter is contextually
+    // typed by a signature with a single rest parameter of a union of tuple types, one or more of the parameters may
+    // represent discriminant tuple elements, and we want the effects of conditional checks on such discriminants to
+    // affect the types of other parameters in the same parameter list. We use the function AST node as a
+    // pseudo-reference and narrow it as if it occurred in the specified location, then index into the narrowed
+    // tuple type.
+    ast::Node* fn = declaration->parent;
+    if (fn->parameters().size() >= 2 && isContextSensitiveFunctionOrObjectLiteralMethod(fn)) {
+      Signature* contextualSignature = getContextualSignature(fn);
+      if (contextualSignature != nullptr && contextualSignature->parameters.size() == 1 &&
+          signatureHasRestParameter(contextualSignature)) {
+        TypeMapper* mapper = nullptr;
+        if (InferenceContext* context = getInferenceContext(fn); context != nullptr) {
+          mapper = context->nonFixingMapper;
+        }
+        Type* restType =
+            getReducedApparentType(instantiateType(getTypeOfSymbol(contextualSignature->parameters[0]), mapper));
+        if (core::hasFlag(restType->flags, TypeFlags::Union) &&
+            everyType(restType, [](Type* m) { return isTupleType(m); }) &&
+            std::ranges::none_of(fn->parameters(), [this](ast::Node* p) { return isSomeSymbolAssigned(p); })) {
+          Type* narrowedType =
+              getFlowTypeOfReferenceEx(fn, restType, restType, nullptr /*flowContainer*/, getFlowNodeOfNode(location));
+          auto params = fn->parameters();
+          int32_t index = static_cast<int32_t>(std::ranges::find(params, declaration) - params.begin()) -
+                          (ast::getThisParameter(fn) != nullptr ? 1 : 0);
+          t = getIndexedAccessType(narrowedType, getNumberLiteralType(jsnum::Number(index)));
+        }
+      }
+    }
+  }
+  return t;
+}
+
 Type* Checker::checkObjectLiteralMethod(ast::Node* node, CheckMode checkMode) {
   checkGrammarMethod(node);
   // Do not use hasDynamicName here, because that returns false for well known symbols.
@@ -3929,7 +6397,8 @@ Type* Checker::checkObjectLiteralMethod(ast::Node* node, CheckMode checkMode) {
   if (ast::isComputedPropertyName(node->name())) {
     checkComputedPropertyName(node->name());
   }
-  return checkFunctionExpressionOrObjectLiteralMethod(node, checkMode);
+  Type* uninstantiatedType = checkFunctionExpressionOrObjectLiteralMethod(node, checkMode);
+  return instantiateTypeWithSingleGenericCallSignature(node, uninstantiatedType, checkMode);
 }
 
 Type* Checker::checkExpressionForMutableLocation(ast::Node* node, CheckMode checkMode) {
@@ -3942,6 +6411,19 @@ Type* Checker::checkExpressionForMutableLocation(ast::Node* node, CheckMode chec
   }
   return getWidenedLiteralLikeTypeForContextualType(
       t, instantiateContextualType(getContextualType(node, ContextFlags::None), node, ContextFlags::None));
+}
+
+bool Checker::isGenericFunctionReturningFunction(Signature* signature) {
+  return !signature->typeParameters().empty() && isFunctionType(getReturnTypeOfSignature(signature));
+}
+
+void Checker::skippedGenericFunction(ast::Node* node, CheckMode checkMode) {
+  if (core::hasFlag(checkMode, CheckMode::Inferential)) {
+    // We have skipped a generic function during inferential typing. Obtain the inference context and
+    // indicate this has occurred such that we know a second pass of inference is be needed.
+    InferenceContext* context = getInferenceContext(node);
+    context->flags |= InferenceFlags::SkippedGenericFunction;
+  }
 }
 
 Type* Checker::checkParenthesizedExpression(ast::Node* node, CheckMode checkMode) {
@@ -4147,15 +6629,127 @@ Type* Checker::checkTypeOfExpression(ast::Node* node) {
 
 Type* Checker::checkNonNullAssertion(ast::Node* node) {
   if (core::hasFlag(node->flags, ast::NodeFlags::OptionalChain)) {
-    recordNotPorted("checkNonNullChain");
-    return getNonNullableType(checkExpression(node->expression()));
+    return checkNonNullChain(node);
   }
   return getNonNullableType(checkExpression(node->expression()));
+}
+
+Type* Checker::checkNonNullChain(ast::Node* node) {
+  Type* leftType = checkExpression(node->expression());
+  Type* nonOptionalType = getOptionalExpressionType(leftType, node->expression());
+  return propagateOptionalTypeMarker(getNonNullableType(nonOptionalType), node, nonOptionalType != leftType);
+}
+
+Type* Checker::checkMetaProperty(ast::Node* node) {
+  checkGrammarMetaProperty(node);
+  switch (node->asMetaProperty()->keywordToken) {
+    case ast::Kind::NewKeyword:
+      return checkNewTargetMetaProperty(node);
+    case ast::Kind::ImportKeyword:
+      if (ast::isImportPhaseMetaProperty(node)) {
+        if (ast::isCallExpression(node->parent)) {
+          TSPP_ASSERT(node->parent->expression() != node,
+                      "Trying to get the type of a phase import meta-property in its call");
+        }
+        return errorType_;
+      }
+      return checkImportMetaProperty(node);
+    default:
+      core::fatal("Unhandled case in checkMetaProperty");
+  }
+}
+
+Type* Checker::checkNewTargetMetaProperty(ast::Node* node) {
+  ast::Node* container = ast::getNewTargetContainer(node);
+  if (container == nullptr) {
+    error(node,
+          diagnostics::
+              Meta_property_0_is_only_allowed_in_the_body_of_a_function_declaration_function_expression_or_constructor,
+          {"new.target"});
+    return errorType_;
+  }
+  if (ast::isConstructorDeclaration(container)) {
+    return getTypeOfSymbol(getSymbolOfDeclaration(container->parent));
+  }
+  return getTypeOfSymbol(getSymbolOfDeclaration(container));
+}
+
+Type* Checker::checkImportMetaProperty(ast::Node* node) {
+  if (core::ModuleKind::Node16 <= moduleKind_ && moduleKind_ <= core::ModuleKind::NodeNext) {
+    const ast::SourceFileMetaData& sourceFileMetaData =
+        program_.getSourceFileMetaData(ast::getSourceFileOfNode(node)->parseOptions.pathKey);
+    if (sourceFileMetaData.impliedNodeFormat != core::ModuleKind::ESNext) {
+      error(node,
+            diagnostics::The_import_meta_meta_property_is_not_allowed_in_files_which_will_build_into_CommonJS_output);
+    }
+  } else if (moduleKind_ < core::ModuleKind::ES2020 && moduleKind_ != core::ModuleKind::System) {
+    error(
+        node,
+        diagnostics::
+            The_import_meta_meta_property_is_only_allowed_when_the_module_option_is_es2020_es2022_esnext_system_node16_node18_node20_or_nodenext);
+  }
+  ast::SourceFile* file = ast::getSourceFileOfNode(node);
+  TSPP_ASSERT(core::hasFlag(file->flags, ast::NodeFlags::PossiblyContainsImportMeta),
+              "Containing file is missing import meta node flag.");
+  if (node->name()->text() == "meta") {
+    return getGlobalTypeCached("ImportMeta", 0, true);
+  }
+  return errorType_;
+}
+
+Type* Checker::checkMetaPropertyKeyword(ast::Node* /*node*/) {
+  // !!! This is effectively a helper for GetSymbolAtLocation and GetTypeAtLocation
+  return errorType_;
+}
+
+Type* Checker::checkDeleteExpression(ast::Node* node) {
+  checkExpression(node->expression());
+  ast::Node* expr = ast::skipParentheses(node->expression());
+  if (!ast::isAccessExpression(expr)) {
+    error(expr, diagnostics::The_operand_of_a_delete_operator_must_be_a_property_reference);
+    return booleanType_;
+  }
+  if (ast::isPropertyAccessExpression(expr) && ast::isPrivateIdentifier(expr->name())) {
+    error(expr, diagnostics::The_operand_of_a_delete_operator_cannot_be_a_private_identifier);
+  }
+  if (ast::Symbol* symbol = getExportSymbolOfValueSymbolIfExported(getResolvedSymbolOrNil(expr)); symbol != nullptr) {
+    if (isReadonlySymbol(symbol)) {
+      error(expr, diagnostics::The_operand_of_a_delete_operator_cannot_be_a_read_only_property);
+    } else {
+      checkDeleteExpressionMustBeOptional(expr, symbol);
+    }
+  }
+  return booleanType_;
+}
+
+void Checker::checkDeleteExpressionMustBeOptional(ast::Node* expr, ast::Symbol* symbol) {
+  Type* t = getTypeOfSymbol(symbol);
+  if (strictNullChecks_ && !core::hasFlag(t->flags, TypeFlags::AnyOrUnknown | TypeFlags::Never)) {
+    bool isOptional = exactOptionalPropertyTypes_ ? core::hasFlag(symbol->flags(), ast::SymbolFlags::Optional)
+                                                  : hasTypeFacts(t, TypeFacts::IsUndefined);
+    if (!isOptional) {
+      error(expr, diagnostics::The_operand_of_a_delete_operator_must_be_optional);
+    }
+  }
 }
 
 Type* Checker::checkVoidExpression(ast::Node* node) {
   checkNodeDeferred(node);
   return undefinedWideningType_;
+}
+
+Type* Checker::checkAwaitExpression(ast::Node* node) {
+  checkGrammarAwaitOrAwaitUsing(node);
+  Type* operandType = checkExpression(node->expression());
+  Type* awaitedType = checkAwaitedType(
+      operandType, true /*withAlias*/, node,
+      &diagnostics::Type_of_await_operand_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member);
+  if (awaitedType == operandType && !isErrorType(awaitedType) &&
+      !core::hasFlag(operandType->flags, TypeFlags::AnyOrUnknown)) {
+    addErrorOrSuggestion(false,
+                         newDiagnosticForNode(node, diagnostics::X_await_has_no_effect_on_the_type_of_this_expression));
+  }
+  return awaitedType;
 }
 
 Type* Checker::checkPrefixUnaryExpression(ast::Node* node) {
@@ -4296,11 +6890,99 @@ Type* Checker::checkExpressionWithTypeArguments(ast::Node* node) {
       exprType = checkExpression(exprName);
     }
   }
-  if (exprType == silentNeverType_ || isErrorType(exprType) || node->typeArgumentList() == nullptr) {
+  return getInstantiationExpressionType(exprType, node);
+}
+
+Type* Checker::getInstantiationExpressionType(Type* exprType, ast::Node* node) {
+  ast::NodeList* typeArguments = node->typeArgumentList();
+  if (exprType == silentNeverType_ || isErrorType(exprType) || typeArguments == nullptr) {
     return exprType;
   }
-  recordNotPorted("getInstantiationExpressionType");
-  return errorType_;
+  DiscriminatedContextualTypeKey key{node, exprType->id};
+  if (auto it = instantiationExpressionTypes_.find(key); it != instantiationExpressionTypes_.end()) {
+    return it->second;
+  }
+  bool hasSomeApplicableSignature = false;
+  Type* nonApplicableType = nullptr;
+  auto getInstantiatedSignatures = [&](std::span<Signature* const> signatures) -> std::vector<Signature*> {
+    std::vector<Signature*> result;
+    for (Signature* sig : signatures) {
+      if (!sig->typeParameters().empty() && hasCorrectTypeArgumentArity(sig, typeArguments->nodes)) {
+        std::optional<std::vector<Type*>> typeArgumentTypes =
+            checkTypeArguments(sig, typeArguments->nodes, true /*reportErrors*/, nullptr);
+        if (typeArgumentTypes.has_value()) {
+          result.push_back(getSignatureInstantiation(sig, *typeArgumentTypes, ast::isInJSFile(sig->declaration), {}));
+        } else {
+          result.push_back(sig);
+        }
+      }
+    }
+    return result;
+  };
+  std::function<Type*(Type*)> getInstantiatedType = [&](Type* t) -> Type* {
+    bool hasSignatures = false;
+    bool hasApplicableSignature = false;
+    std::function<Type*(Type*)> getInstantiatedTypePart = [&](Type* part) -> Type* {
+      if (core::hasFlag(part->flags, TypeFlags::Object)) {
+        StructuredType* resolved = resolveStructuredTypeMembers(part);
+        std::vector<Signature*> callSignatures = getInstantiatedSignatures(resolved->callSignatures());
+        std::vector<Signature*> constructSignatures = getInstantiatedSignatures(resolved->constructSignatures());
+        hasSignatures =
+            hasSignatures || !resolved->callSignatures().empty() || !resolved->constructSignatures().empty();
+        hasApplicableSignature = hasApplicableSignature || !callSignatures.empty() || !constructSignatures.empty();
+        if (!std::ranges::equal(callSignatures, resolved->callSignatures()) ||
+            !std::ranges::equal(constructSignatures, resolved->constructSignatures())) {
+          ast::Symbol* symbol = newSymbol(ast::SymbolFlags::None, ast::internalSymbolNameInstantiationExpression);
+          TSPP_ASSERT(part->symbol != nullptr, "Instantiation expression source type must have a symbol");
+          symbol->setDeclarations(arena_, part->symbol->declarations());
+          Type* result = newObjectType(ObjectFlags::Anonymous | ObjectFlags::InstantiationExpressionType, symbol);
+          setStructuredTypeMembers(result, structuredGetMembers(resolved), callSignatures, constructSignatures,
+                                   resolved->getIndexInfos());
+          result->asInstantiationExpressionType()->node = node;
+          return result;
+        }
+      } else if (core::hasFlag(part->flags, TypeFlags::InstantiableNonPrimitive)) {
+        Type* constraint = getBaseConstraintOfType(part);
+        if (constraint != nullptr) {
+          Type* instantiated = getInstantiatedTypePart(constraint);
+          if (instantiated != constraint) {
+            return instantiated;
+          }
+        }
+      } else if (core::hasFlag(part->flags, TypeFlags::Union)) {
+        return mapType(part, getInstantiatedType);
+      } else if (core::hasFlag(part->flags, TypeFlags::Intersection)) {
+        std::vector<Type*> members;
+        bool changed = false;
+        for (Type* m : part->types()) {
+          Type* mapped = getInstantiatedTypePart(m);
+          changed = changed || mapped != m;
+          members.push_back(mapped);
+        }
+        return changed ? getIntersectionType(members) : getIntersectionType(part->types());
+      }
+      return part;
+    };
+    Type* result = getInstantiatedTypePart(t);
+    hasSomeApplicableSignature = hasSomeApplicableSignature || hasApplicableSignature;
+    if (hasSignatures && !hasApplicableSignature) {
+      if (nonApplicableType == nullptr) {
+        nonApplicableType = t;
+      }
+    }
+    return result;
+  };
+  Type* result = getInstantiatedType(exprType);
+  instantiationExpressionTypes_[key] = result;
+  Type* errorType = hasSomeApplicableSignature ? nonApplicableType : exprType;
+  if (errorType != nullptr) {
+    ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
+    core::TextRange loc(scanner::skipTrivia(sourceFile->text, typeArguments->pos()), typeArguments->end());
+    addDiagnostic(ast::newDiagnostic(
+        sourceFile, loc, diagnostics::Type_0_has_no_signatures_for_which_the_type_argument_list_is_applicable,
+        {typeToString(errorType)}));
+  }
+  return result;
 }
 
 Type* Checker::checkSatisfiesExpression(ast::Node* node) {
@@ -4338,8 +7020,7 @@ Type* Checker::getContextualThisParameterType(ast::Node* fn) {
       Type* contextualType = getApparentTypeOfContextualType(containingLiteral, ContextFlags::None);
       Type* thisType = getThisTypeOfObjectLiteralFromContextualType(containingLiteral, contextualType);
       if (thisType != nullptr) {
-        recordNotPorted("getContextualThisParameterType:inferenceContext");
-        return thisType;
+        return instantiateType(thisType, getMapperFromContext(getInferenceContext(containingLiteral)));
       }
       // There was no contextual ThisType<T> for the containing object literal, so the contextual type
       // for 'this' is the non-null form of the contextual type for the containing object literal or
@@ -4617,6 +7298,111 @@ bool Checker::isValidConstAssertionArgument(ast::Node* node) {
   }
 }
 
+Type* Checker::checkSpreadExpression(ast::Node* node, CheckMode checkMode) {
+  Type* arrayOrIterableType = checkExpressionEx(node->expression(), checkMode);
+  return checkIteratedTypeOrElementType(IterationUse::Spread, arrayOrIterableType, undefinedType_, node->expression());
+}
+
+Type* Checker::checkYieldExpression(ast::Node* node) {
+  checkGrammarYieldExpression(node);
+  // Always check the operand so its identifiers are resolved even when the yield is
+  // outside a generator, keeping diagnostics stable regardless of traversal order.
+  Type* yieldExpressionType =
+      node->expression() != nullptr ? checkExpression(node->expression()) : undefinedWideningType_;
+  ast::Node* fn = ast::getContainingFunction(node);
+  if (fn == nullptr) {
+    return anyType_;
+  }
+  ast::FunctionFlags functionFlags = ast::getFunctionFlags(fn);
+  if (!core::hasFlag(functionFlags, ast::FunctionFlags::Generator)) {
+    // If the user's code is syntactically correct, the func should always have a star. After all, we are in a yield
+    // context.
+    return anyType_;
+  }
+  bool isAsync = core::hasFlag(functionFlags, ast::FunctionFlags::Async);
+  if (node->asYieldExpression()->asteriskToken != nullptr) {
+    // Async generator functions prior to ES2018 require the __await, __asyncDelegator,
+    // and __asyncValues helpers
+    if (isAsync && languageVersion_ < languageFeatureMinimumTarget.asyncGenerators) {
+      checkExternalEmitHelpers(node, ExternalEmitHelpers::AsyncDelegatorIncludes);
+    }
+  }
+  // There is no point in doing an assignability check if the function
+  // has no explicit return type because the return type is directly computed
+  // from the yield expressions.
+  Type* returnType = getReturnTypeFromAnnotation(fn);
+  if (returnType != nullptr && core::hasFlag(returnType->flags, TypeFlags::Union)) {
+    returnType = filterType(returnType, [&](Type* t) {
+      return checkGeneratorInstantiationAssignabilityToReturnType(t, functionFlags, nullptr /*errorNode*/);
+    });
+  }
+  IterationTypes iterationTypes;
+  if (returnType != nullptr) {
+    iterationTypes = getIterationTypesOfGeneratorFunctionReturnType(returnType, isAsync);
+  }
+  Type* signatureYieldType = iterationTypes.yieldType != nullptr ? iterationTypes.yieldType : anyType_;
+  Type* signatureNextType = iterationTypes.nextType != nullptr ? iterationTypes.nextType : anyType_;
+  Type* yieldedType = getYieldedTypeOfYieldExpression(node, yieldExpressionType, signatureNextType, isAsync);
+  if (returnType != nullptr && yieldedType != nullptr) {
+    checkTypeAssignableToAndOptionallyElaborate(yieldedType, signatureYieldType,
+                                                node->expression() != nullptr ? node->expression() : node,
+                                                node->expression(), nullptr, nullptr);
+  }
+  if (node->asYieldExpression()->asteriskToken != nullptr) {
+    IterationUse use = isAsync ? IterationUse::AsyncYieldStar : IterationUse::YieldStar;
+    Type* t = getIterationTypeOfIterable(use, IterationTypeKind::Return, yieldExpressionType, node->expression());
+    return t != nullptr ? t : anyType_;
+  }
+  if (returnType != nullptr) {
+    Type* t = getIterationTypeOfGeneratorFunctionReturnType(IterationTypeKind::Next, returnType, isAsync);
+    return t != nullptr ? t : anyType_;
+  }
+  Type* t = getContextualIterationType(IterationTypeKind::Next, fn);
+  if (t == nullptr) {
+    t = anyType_;
+    if (noImplicitAny_ && !expressionResultIsUnused(node)) {
+      Type* contextualType = getContextualType(node, ContextFlags::None);
+      if (contextualType == nullptr || isTypeAny(contextualType)) {
+        error(
+            node,
+            diagnostics::
+                X_yield_expression_implicitly_results_in_an_any_type_because_its_containing_generator_lacks_a_return_type_annotation);
+      }
+    }
+  }
+  return t;
+}
+
+Type* Checker::getYieldedTypeOfYieldExpression(ast::Node* node, Type* expressionType, Type* sentType, bool isAsync) {
+  ast::Node* errorNode = node->expression() != nullptr ? node->expression() : node;
+  bool isYieldStar = node->asYieldExpression()->asteriskToken != nullptr;
+  // A `yield*` expression effectively yields everything that its operand yields
+  Type* yieldedType = expressionType;
+  if (isYieldStar) {
+    yieldedType = checkIteratedTypeOrElementType(isAsync ? IterationUse::AsyncYieldStar : IterationUse::YieldStar,
+                                                 expressionType, sentType, errorNode);
+  }
+  if (!isAsync) {
+    return yieldedType;
+  }
+  return getAwaitedTypeEx(
+      yieldedType, errorNode,
+      isYieldStar
+          ? &diagnostics::
+                Type_of_iterated_elements_of_a_yield_Asterisk_operand_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member
+          : &diagnostics::
+                Type_of_yield_operand_in_an_async_generator_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member,
+      {});
+}
+
+Type* Checker::checkSyntheticExpression(ast::Node* node) {
+  Type* t = static_cast<Type*>(node->asSyntheticExpression()->type);
+  if (node->asSyntheticExpression()->isSpread) {
+    return getIndexedAccessType(t, numberType_);
+  }
+  return t;
+}
+
 Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   if (ast::isThisInTypeQuery(node)) {
     return checkThisExpression(node);
@@ -4638,13 +7424,22 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
     markLinkedReferences(node, ReferenceHint::Identifier, nullptr /*propSymbol*/, nullptr /*parentType*/);
   }
   ast::Symbol* localOrExportSymbol = getExportSymbolOfValueSymbolIfExported(symbol);
-  resolveAliasWithDeprecationCheck(localOrExportSymbol, node);
+  ast::Symbol* targetSymbol = resolveAliasWithDeprecationCheck(localOrExportSymbol, node);
+  if (!targetSymbol->declarations().empty() && isDeprecatedSymbol(targetSymbol) &&
+      isUncalledFunctionReference(node, targetSymbol)) {
+    addDeprecatedSuggestion(node, targetSymbol->declarations(), node->text());
+  }
   ast::Node* declaration = localOrExportSymbol->valueDeclaration();
   ast::Node* immediateDeclaration = declaration;
-  if (declaration != nullptr && declaration->kind == ast::Kind::BindingElement) {
-    recordNotPorted("checkIdentifier.bindingElement");
+  // If the identifier is declared in a binding pattern for which we're currently computing the implied type and the
+  // reference occurs with the same binding pattern, return the non-inferrable any type. This for example occurs in
+  // 'const [a, b = a + 1] = [2]' when we're computing the contextual type for the array literal '[2]'.
+  if (declaration != nullptr && declaration->kind == ast::Kind::BindingElement &&
+      std::ranges::find(contextualBindingPatterns_, declaration->parent) != contextualBindingPatterns_.end() &&
+      ast::findAncestor(node, [&](ast::Node* parent) { return parent == declaration->parent; }) != nullptr) {
+    return nonInferrableAnyType_;
   }
-  Type* t = getTypeOfSymbol(localOrExportSymbol);
+  Type* t = getNarrowedTypeOfSymbol(localOrExportSymbol, node);
   AssignmentKind assignmentKind = getAssignmentTargetKind(node);
   if (assignmentKind != AssignmentKind::None) {
     if (!core::hasFlag(localOrExportSymbol->flags(), ast::SymbolFlags::Variable) &&
@@ -4705,32 +7500,31 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   bool isAutomaticTypeInNonNull =
       typeIsAutomatic && node->parent != nullptr && node->parent->kind == ast::Kind::NonNullExpression;
 
-  while (flowContainer != declarationContainer && flowContainer != nullptr &&
-         (ast::isFunctionExpressionOrArrowFunction(flowContainer) ||
-          ast::isObjectLiteralOrClassExpressionMethodOrAccessor(flowContainer))) {
-    if (isConstantVariable(localOrExportSymbol) && t != autoArrayType_) {
-      flowContainer = getControlFlowContainer(flowContainer);
-    } else if (isParameterOrMutableLocalVariable(localOrExportSymbol)) {
-      recordNotPorted("isPastLastAssignment");
-      break;
-    } else {
-      break;
-    }
+  // When the control flow originates in a function expression, arrow function, method, or accessor, and
+  // we are referencing a closed-over const variable or parameter or mutable local variable past its last
+  // assignment, we extend the origin of the control flow analysis to include the immediately enclosing
+  // control flow container.
+  while (
+      flowContainer != declarationContainer &&
+      (ast::isFunctionExpressionOrArrowFunction(flowContainer) ||
+       ast::isObjectLiteralOrClassExpressionMethodOrAccessor(flowContainer)) &&
+      ((isConstantVariable(localOrExportSymbol) && t != autoArrayType_) ||
+       (isParameterOrMutableLocalVariable(localOrExportSymbol) && isPastLastAssignment(localOrExportSymbol, node)))) {
+    flowContainer = getControlFlowContainer(flowContainer);
   }
 
-  bool isNeverInitialized = false;
-  if (isOuterVariable && immediateDeclaration != nullptr && ast::isVariableDeclaration(immediateDeclaration) &&
-      immediateDeclaration->parent != nullptr && immediateDeclaration->parent->parent != nullptr &&
-      !ast::isForInOrOfStatement(immediateDeclaration->parent->parent) &&
-      immediateDeclaration->initializer() == nullptr &&
-      immediateDeclaration->asVariableDeclaration()->exclamationToken == nullptr &&
-      isMutableLocalVariableDeclaration(immediateDeclaration)) {
-    recordNotPorted("isSymbolAssignedDefinitely");
-  }
-
+  // We only look for uninitialized variables in strict null checking mode, and only when we can analyze
+  // the entire control flow graph from the variable's declaration (i.e. when the flow container and
+  // declaration container are the same).
+  bool isNeverInitialized = immediateDeclaration != nullptr && ast::isVariableDeclaration(immediateDeclaration) &&
+                            !ast::isForInOrOfStatement(immediateDeclaration->parent->parent) &&
+                            immediateDeclaration->initializer() == nullptr &&
+                            immediateDeclaration->asVariableDeclaration()->exclamationToken == nullptr &&
+                            isMutableLocalVariableDeclaration(immediateDeclaration) &&
+                            !isSymbolAssignedDefinitely(symbol);
   bool assumeInitialized =
       isParameter || isAlias || (isOuterVariable && !isNeverInitialized) || isSpreadDestructuringAssignmentTarget ||
-      isModuleExports ||
+      isModuleExports || isSameScopedBindingElement(node, declaration) ||
       (t != autoType_ && t != autoArrayType_ &&
        (!strictNullChecks_ || core::hasFlag(t->flags, TypeFlags::AnyOrUnknown | TypeFlags::Void) ||
         isInTypeQuery(node) || isInAmbientOrTypeNode(node) ||
@@ -4743,10 +7537,7 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   if (isAutomaticTypeInNonNull) {
     initialType = undefinedType_;
   } else if (assumeInitialized && isParameter) {
-    initialType = t;
-    if (strictNullChecks_ && declaration->initializer() != nullptr && hasTypeFacts(t, TypeFacts::IsUndefined)) {
-      recordNotPorted("removeOptionalityFromDeclaredType");
-    }
+    initialType = removeOptionalityFromDeclaredType(t, declaration);
   } else if (assumeInitialized) {
     initialType = t;
   } else if (typeIsAutomatic) {
@@ -4758,8 +7549,10 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
   Type* flowType = isAutomaticTypeInNonNull
                        ? getNonNullableType(getFlowTypeOfReferenceEx(node, t, initialType, flowContainer, nullptr))
                        : getFlowTypeOfReferenceEx(node, t, initialType, flowContainer, nullptr);
-
-  if (t == autoType_ || t == autoArrayType_) {
+  // A variable is considered uninitialized when it is possible to analyze the entire control flow graph
+  // from declaration to use, and when the variable's declared type doesn't include undefined but the
+  // control flow based type does include undefined.
+  if (!isEvolvingArrayOperationTarget(node) && (t == autoType_ || t == autoArrayType_)) {
     if (flowType == autoType_ || flowType == autoArrayType_) {
       if (noImplicitAny_) {
         error(ast::getNameOfDeclaration(declaration),
@@ -4777,6 +7570,46 @@ Type* Checker::checkIdentifier(ast::Node* node, CheckMode checkMode) {
     return getBaseTypeOfLiteralType(flowType);
   }
   return flowType;
+}
+
+bool Checker::isSameScopedBindingElement(ast::Node* node, ast::Node* declaration) {
+  if (ast::isBindingElement(declaration)) {
+    ast::Node* bindingElement = ast::findAncestor(node, [](ast::Node* n) { return ast::isBindingElement(n); });
+    return bindingElement != nullptr && ast::getRootDeclaration(bindingElement) == ast::getRootDeclaration(declaration);
+  }
+  return false;
+}
+
+// Remove undefined from the annotated type of a parameter when there is an initializer (that doesn't include undefined)
+Type* Checker::removeOptionalityFromDeclaredType(Type* declaredType, ast::Node* declaration) {
+  bool removeUndefined = strictNullChecks_ && ast::isParameterDeclaration(declaration) &&
+                         declaration->initializer() != nullptr && hasTypeFacts(declaredType, TypeFacts::IsUndefined) &&
+                         !parameterInitializerContainsUndefined(declaration);
+  if (removeUndefined) {
+    return getTypeWithFacts(declaredType, TypeFacts::NEUndefined);
+  }
+  return declaredType;
+}
+
+bool Checker::parameterInitializerContainsUndefined(ast::Node* declaration) {
+  NodeLinks* links = nodeLinks_.get(declaration);
+  if (!core::hasFlag(links->flags, NodeCheckFlags::InitializerIsUndefinedComputed)) {
+    if (!pushTypeResolution(declaration, TypeSystemPropertyName::InitializerIsUndefined)) {
+      reportCircularityError(ast::nodeSymbol(declaration));
+      return true;
+    }
+    bool containsUndefined =
+        hasTypeFacts(checkDeclarationInitializer(declaration, CheckMode::Normal, nullptr), TypeFacts::IsUndefined);
+    if (!popTypeResolution()) {
+      reportCircularityError(ast::nodeSymbol(declaration));
+      return true;
+    }
+    if (!core::hasFlag(links->flags, NodeCheckFlags::InitializerIsUndefinedComputed)) {
+      links->flags |= NodeCheckFlags::InitializerIsUndefinedComputed |
+                      (containsUndefined ? NodeCheckFlags::InitializerIsUndefined : NodeCheckFlags::None);
+    }
+  }
+  return core::hasFlag(links->flags, NodeCheckFlags::InitializerIsUndefined);
 }
 
 bool Checker::checkAndReportErrorForExtendingInterface(ast::Node* errorLocation) {
@@ -4821,8 +7654,8 @@ Type* Checker::checkBinaryLikeExpression(ast::Node* left, ast::Node* operatorTok
   ast::Kind op = operatorToken->kind;
   if (op == ast::Kind::EqualsToken &&
       (left->kind == ast::Kind::ObjectLiteralExpression || left->kind == ast::Kind::ArrayLiteralExpression)) {
-    recordNotPorted("checkDestructuringAssignment");
-    return checkExpressionEx(right, checkMode);
+    return checkDestructuringAssignment(left, checkExpressionEx(right, checkMode), checkMode,
+                                        right->kind == ast::Kind::ThisKeyword);
   }
   Type* leftType = checkExpressionEx(left, checkMode);
   Type* rightType = checkExpressionEx(right, checkMode);
@@ -5018,11 +7851,9 @@ Type* Checker::checkBinaryLikeExpression(ast::Node* left, ast::Node* operatorTok
       return booleanType_;
     }
     case ast::Kind::InstanceOfKeyword:
-      recordNotPorted("checkInstanceOfExpression");
-      return booleanType_;
+      return checkInstanceOfExpression(left, right, leftType, rightType, checkMode);
     case ast::Kind::InKeyword:
-      recordNotPorted("checkInExpression");
-      return booleanType_;
+      return checkInExpression(left, right, leftType, rightType);
     case ast::Kind::AmpersandAmpersandToken:
     case ast::Kind::AmpersandAmpersandEqualsToken: {
       Type* resultType = leftType;
@@ -5175,20 +8006,17 @@ Type* Checker::checkBinaryLikeExpression(ast::Node* left, ast::Node* operatorTok
 
 void Checker::reportOperatorError(Type* leftType, ast::Kind op, Type* rightType, ast::Node* errorNode,
                                   const std::function<bool(Type*, Type*)>& isRelated) {
-  // getAwaitedTypeNoAlias maps over union constituents; an instantiable or thenable constituent needs the unported
-  // promise machinery.
-  auto mayHaveDifferentAwaitedType = [this](Type* t) {
-    return someType(t, [this](Type* u) {
-      return core::hasFlag(u->flags, TypeFlags::Instantiable) ||
-             (core::hasFlag(u->flags, TypeFlags::Object) && getPropertyOfType(u, "then") != nullptr);
-    });
-  };
-  if (isRelated && (mayHaveDifferentAwaitedType(leftType) || mayHaveDifferentAwaitedType(rightType))) {
-    recordNotPorted("getAwaitedTypeNoAlias");
+  bool wouldWorkWithAwait = false;
+  if (isRelated) {
+    Type* awaitedLeftType = getAwaitedTypeNoAlias(leftType);
+    Type* awaitedRightType = getAwaitedTypeNoAlias(rightType);
+    wouldWorkWithAwait = !(awaitedLeftType == leftType && awaitedRightType == rightType) &&
+                         awaitedLeftType != nullptr && awaitedRightType != nullptr &&
+                         isRelated(awaitedLeftType, awaitedRightType);
   }
   Type* effectiveLeft = leftType;
   Type* effectiveRight = rightType;
-  if (isRelated) {
+  if (!wouldWorkWithAwait && isRelated) {
     auto [el, er] = getBaseTypesIfUnrelated(leftType, rightType, isRelated);
     effectiveLeft = el;
     effectiveRight = er;
@@ -5199,13 +8027,15 @@ void Checker::reportOperatorError(Type* leftType, ast::Kind op, Type* rightType,
     case ast::Kind::EqualsEqualsToken:
     case ast::Kind::ExclamationEqualsEqualsToken:
     case ast::Kind::ExclamationEqualsToken:
-      error(errorNode,
-            diagnostics::This_comparison_appears_to_be_unintentional_because_the_types_0_and_1_have_no_overlap,
-            {std::move(leftStr), std::move(rightStr)});
+      errorAndMaybeSuggestAwait(
+          errorNode, wouldWorkWithAwait,
+          diagnostics::This_comparison_appears_to_be_unintentional_because_the_types_0_and_1_have_no_overlap,
+          {std::move(leftStr), std::move(rightStr)});
       break;
     default:
-      error(errorNode, diagnostics::Operator_0_cannot_be_applied_to_types_1_and_2,
-            {std::string(scanner::tokenToString(op)), std::move(leftStr), std::move(rightStr)});
+      errorAndMaybeSuggestAwait(errorNode, wouldWorkWithAwait,
+                                diagnostics::Operator_0_cannot_be_applied_to_types_1_and_2,
+                                {std::string(scanner::tokenToString(op)), std::move(leftStr), std::move(rightStr)});
       break;
   }
 }
@@ -5227,6 +8057,195 @@ std::pair<Type*, Type*> Checker::getBaseTypesIfUnrelated(Type* leftType, Type* r
   return {leftType, rightType};
 }
 
+Type* Checker::checkDestructuringAssignment(ast::Node* node, Type* sourceType, CheckMode checkMode, bool rightIsThis) {
+  ast::Node* target = nullptr;
+  if (ast::isShorthandPropertyAssignment(node)) {
+    if (ast::Node* initializer = node->asShorthandPropertyAssignment()->objectAssignmentInitializer;
+        initializer != nullptr) {
+      // In strict null checking mode, if a default value of a non-undefined type is specified, remove
+      // undefined from the final type.
+      if (strictNullChecks_ && !hasTypeFacts(checkExpression(initializer), TypeFacts::IsUndefined)) {
+        sourceType = getTypeWithFacts(sourceType, TypeFacts::NEUndefined);
+      }
+      checkBinaryLikeExpression(node->name(), node->asShorthandPropertyAssignment()->equalsToken, initializer,
+                                checkMode, nullptr);
+    }
+    target = node->name();
+  } else {
+    target = node;
+  }
+  if (ast::isBinaryExpression(target) && target->asBinaryExpression()->operatorToken->kind == ast::Kind::EqualsToken) {
+    checkBinaryExpression(target, checkMode);
+    target = target->asBinaryExpression()->left;
+    // A default value is specified, so remove undefined from the final type.
+    if (strictNullChecks_) {
+      sourceType = getTypeWithFacts(sourceType, TypeFacts::NEUndefined);
+    }
+  }
+  if (ast::isObjectLiteralExpression(target)) {
+    return checkObjectLiteralAssignment(target, sourceType, rightIsThis);
+  }
+  if (ast::isArrayLiteralExpression(target)) {
+    return checkArrayLiteralAssignment(target, sourceType, checkMode);
+  }
+  return checkReferenceAssignment(target, sourceType, checkMode);
+}
+
+Type* Checker::checkObjectLiteralAssignment(ast::Node* node, Type* sourceType, bool rightIsThis) {
+  ast::NodeList* properties = node->propertyList();
+  if (strictNullChecks_ && properties->nodes.empty()) {
+    return checkNonNullType(sourceType, node);
+  }
+  for (size_t i = 0; i < properties->nodes.size(); ++i) {
+    checkObjectLiteralDestructuringPropertyAssignment(node, sourceType, i, properties, rightIsThis);
+  }
+  return sourceType;
+}
+
+// Note: If property cannot be a SpreadAssignment, then allProperties does not need to be provided
+Type* Checker::checkObjectLiteralDestructuringPropertyAssignment(ast::Node* node, Type* objectLiteralType,
+                                                                 size_t propertyIndex, ast::NodeList* allProperties,
+                                                                 bool rightIsThis) {
+  auto properties = node->properties();
+  ast::Node* property = properties[propertyIndex];
+  if (ast::isPropertyAssignment(property) || ast::isShorthandPropertyAssignment(property)) {
+    ast::Node* name = property->name();
+    if (name != nullptr && ast::isPrivateIdentifier(name)) {
+      grammarErrorOnNode(name, diagnostics::Private_identifiers_cannot_be_used_in_destructuring_patterns);
+    }
+    Type* exprType = getLiteralTypeFromPropertyName(name);
+    if (isTypeUsableAsPropertyName(exprType)) {
+      std::string text = getPropertyNameFromType(exprType);
+      if (ast::Symbol* prop = getPropertyOfType(objectLiteralType, text); prop != nullptr) {
+        markPropertyAsReferenced(prop, property, rightIsThis);
+        checkPropertyAccessibility(property, false /*isSuper*/, true /*writing*/, objectLiteralType, prop);
+      }
+    }
+    Type* elementType = getIndexedAccessTypeEx(
+        objectLiteralType, exprType,
+        AccessFlags::ExpressionPosition | (hasDefaultValue(property) ? AccessFlags::AllowMissing : AccessFlags::None),
+        name, nullptr);
+    Type* t = getFlowTypeOfDestructuring(property, elementType);
+    ast::Node* expr = ast::isPropertyAssignment(property) ? property->initializer() : property;
+    return checkDestructuringAssignment(expr, t, CheckMode::Normal, false);
+  }
+  if (ast::isSpreadAssignment(property)) {
+    if (propertyIndex < properties.size() - 1) {
+      error(property, diagnostics::A_rest_element_must_be_last_in_a_destructuring_pattern);
+      return nullptr;
+    }
+    if (languageVersion_ < languageFeatureMinimumTarget.objectSpreadRest) {
+      checkExternalEmitHelpers(property, ExternalEmitHelpers::Rest);
+    }
+    std::vector<ast::Node*> nonRestNames;
+    if (allProperties != nullptr) {
+      for (ast::Node* otherProperty : allProperties->nodes) {
+        if (!ast::isSpreadAssignment(otherProperty)) {
+          nonRestNames.push_back(otherProperty->name());
+        }
+      }
+    }
+    Type* t = getRestType(objectLiteralType, nonRestNames, objectLiteralType->symbol);
+    checkGrammarForDisallowedTrailingComma(
+        allProperties, diagnostics::A_rest_parameter_or_binding_pattern_may_not_have_a_trailing_comma);
+    return checkDestructuringAssignment(property->expression(), t, CheckMode::Normal, false);
+  }
+  error(property, diagnostics::Property_assignment_expected);
+  return nullptr;
+}
+
+Type* Checker::checkArrayLiteralAssignment(ast::Node* node, Type* sourceType, CheckMode checkMode) {
+  auto elements = node->elements();
+  // This elementType will be used if the specific property corresponding to this index is not
+  // present (aka the tuple element property). This call also checks that the parentType is in
+  // fact an iterable or array (depending on target language).
+  Type* possiblyOutOfBoundsType = checkIteratedTypeOrElementType(
+      IterationUse::Destructuring | IterationUse::PossiblyOutOfBounds, sourceType, undefinedType_, node);
+  if (possiblyOutOfBoundsType == nullptr) {
+    possiblyOutOfBoundsType = errorType_;
+  }
+  Type* inBoundsType = core::isTrue(compilerOptions_.noUncheckedIndexedAccess) ? nullptr : possiblyOutOfBoundsType;
+  for (size_t i = 0; i < elements.size(); ++i) {
+    Type* t = possiblyOutOfBoundsType;
+    if (elements[i]->kind == ast::Kind::SpreadElement) {
+      if (inBoundsType == nullptr) {
+        inBoundsType = checkIteratedTypeOrElementType(IterationUse::Destructuring, sourceType, undefinedType_, node);
+        if (inBoundsType == nullptr) {
+          inBoundsType = errorType_;
+        }
+      }
+      t = inBoundsType;
+    }
+    checkArrayLiteralDestructuringElementAssignment(node, sourceType, i, t, checkMode);
+  }
+  return sourceType;
+}
+
+Type* Checker::checkArrayLiteralDestructuringElementAssignment(ast::Node* node, Type* sourceType, size_t elementIndex,
+                                                               Type* elementType, CheckMode checkMode) {
+  ast::NodeList* elements = node->elementList();
+  ast::Node* element = elements->nodes[elementIndex];
+  if (!ast::isOmittedExpression(element)) {
+    if (!ast::isSpreadElement(element)) {
+      Type* indexType = getNumberLiteralType(jsnum::Number(static_cast<double>(elementIndex)));
+      if (isArrayLikeType(sourceType)) {
+        // We create a synthetic expression so that getIndexedAccessType doesn't get confused
+        // when the element is a SyntaxKind.ElementAccessExpression.
+        AccessFlags accessFlags = AccessFlags::ExpressionPosition |
+                                  (hasDefaultValue(element) ? AccessFlags::AllowMissing : AccessFlags::None);
+        Type* indexedType = getIndexedAccessTypeOrUndefined(
+            sourceType, indexType, accessFlags, createSyntheticExpression(element, indexType, false, nullptr), nullptr);
+        Type* assignedElementType = indexedType != nullptr ? indexedType : errorType_;
+        Type* assignedType = assignedElementType;
+        if (hasDefaultValue(element)) {
+          assignedType = getTypeWithFacts(assignedElementType, TypeFacts::NEUndefined);
+        }
+        Type* t = getFlowTypeOfDestructuring(element, assignedType);
+        return checkDestructuringAssignment(element, t, checkMode, false);
+      }
+      return checkDestructuringAssignment(element, elementType, checkMode, false);
+    }
+    if (elementIndex < elements->nodes.size() - 1) {
+      error(element, diagnostics::A_rest_element_must_be_last_in_a_destructuring_pattern);
+    } else {
+      ast::Node* restExpression = element->expression();
+      if (ast::isBinaryExpression(restExpression) &&
+          restExpression->asBinaryExpression()->operatorToken->kind == ast::Kind::EqualsToken) {
+        error(restExpression->asBinaryExpression()->operatorToken,
+              diagnostics::A_rest_element_cannot_have_an_initializer);
+      } else {
+        checkGrammarForDisallowedTrailingComma(
+            elements, diagnostics::A_rest_parameter_or_binding_pattern_may_not_have_a_trailing_comma);
+        Type* t = nullptr;
+        if (everyType(sourceType, [](Type* m) { return isTupleType(m); })) {
+          int32_t index = static_cast<int32_t>(elementIndex);
+          t = mapType(sourceType, [&](Type* m) { return sliceTupleType(m, index, 0); });
+        } else {
+          t = createArrayType(elementType);
+        }
+        return checkDestructuringAssignment(restExpression, t, checkMode, false);
+      }
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::checkReferenceAssignment(ast::Node* target, Type* sourceType, CheckMode checkMode) {
+  Type* targetType = checkExpressionEx(target, checkMode);
+  const diagnostics::Message& message =
+      ast::isSpreadAssignment(target->parent)
+          ? diagnostics::The_target_of_an_object_rest_assignment_must_be_a_variable_or_a_property_access
+          : diagnostics::The_left_hand_side_of_an_assignment_expression_must_be_a_variable_or_a_property_access;
+  const diagnostics::Message& optionalMessage =
+      ast::isSpreadAssignment(target->parent)
+          ? diagnostics::The_target_of_an_object_rest_assignment_may_not_be_an_optional_property_access
+          : diagnostics::The_left_hand_side_of_an_assignment_expression_may_not_be_an_optional_property_access;
+  if (checkReferenceExpression(target, message, optionalMessage)) {
+    checkTypeAssignableToAndOptionallyElaborate(sourceType, targetType, target, target, nullptr, nullptr);
+  }
+  return sourceType;
+}
+
 void Checker::checkAssignmentOperator(ast::Node* left, ast::Kind op, ast::Node* right, Type* leftType,
                                       Type* rightType) {
   if (!ast::isAssignmentOperator(op)) {
@@ -5239,8 +8258,9 @@ void Checker::checkAssignmentOperator(ast::Node* left, ast::Kind op, ast::Node* 
       return;
     }
   }
+  // getters can be a subtype of setters, so to check for assignability we use the setter's type instead
   if (ast::isCompoundAssignmentOperator(op) && ast::isPropertyAccessExpression(left)) {
-    checkPropertyAccessExpression(left, CheckMode::Normal, true /*writeOnly*/);
+    leftType = checkPropertyAccessExpression(left, CheckMode::Normal, true /*writeOnly*/);
   }
   if (checkReferenceExpression(
           left, diagnostics::The_left_hand_side_of_an_assignment_expression_must_be_a_variable_or_a_property_access,
@@ -5248,7 +8268,12 @@ void Checker::checkAssignmentOperator(ast::Node* left, ast::Kind op, ast::Node* 
     const diagnostics::Message* headMessage = nullptr;
     if (exactOptionalPropertyTypes_ && ast::isPropertyAccessExpression(left) &&
         maybeTypeOfKind(rightType, TypeFlags::Undefined)) {
-      recordNotPorted("isExactOptionalPropertyMismatch");
+      Type* target = getTypeOfPropertyOfType(getTypeOfExpression(left->expression()), left->name()->text());
+      if (isExactOptionalPropertyMismatch(rightType, target)) {
+        headMessage =
+            &diagnostics::
+                Type_0_is_not_assignable_to_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_type_of_the_target;
+      }
     }
     checkTypeAssignableToAndOptionallyElaborate(rightType, leftType, left, right, headMessage, nullptr);
   }
@@ -5256,6 +8281,86 @@ void Checker::checkAssignmentOperator(ast::Node* left, ast::Kind op, ast::Node* 
 
 bool Checker::bothAreBigIntLike(Type* left, Type* right) {
   return isTypeAssignableToKind(left, TypeFlags::BigIntLike) && isTypeAssignableToKind(right, TypeFlags::BigIntLike);
+}
+
+Type* Checker::checkInstanceOfExpression(ast::Node* left, ast::Node* right, Type* leftType, Type* rightType,
+                                         CheckMode checkMode) {
+  if (leftType == silentNeverType_ || rightType == silentNeverType_) {
+    return silentNeverType_;
+  }
+  // TypeScript 1.0 spec (April 2014): 4.15.4
+  // The instanceof operator requires the left operand to be of type Any, an object type, or a type parameter type,
+  // and the right operand to be of type Any, a subtype of the 'Function' interface type, or have a call or construct
+  // signature. The result is always of the Boolean primitive type.
+  // NOTE: do not raise error if leftType is unknown as related error was already reported
+  if (!isTypeAny(leftType) && allTypesAssignableToKind(leftType, TypeFlags::Primitive)) {
+    error(left,
+          diagnostics::
+              The_left_hand_side_of_an_instanceof_expression_must_be_of_type_any_an_object_type_or_a_type_parameter);
+  }
+  Signature* signature = getResolvedSignature(left->parent, nullptr /*candidatesOutArray*/, checkMode);
+  if (signature == resolvingSignature_) {
+    // CheckMode.SkipGenericFunctions is enabled and this is a call to a generic function that
+    // returns a function type. We defer checking and return silentNeverType.
+    return silentNeverType_;
+  }
+  // If rightType has a `[Symbol.hasInstance]` method that is not `(value: unknown) => boolean`, we
+  // must check the expression as if it were a call to `right[Symbol.hasInstance](left)`. The call to
+  // `getResolvedSignature`, below, will check that leftType is assignable to the type of the first
+  // parameter.
+  Type* returnType = getReturnTypeOfSignature(signature);
+  // We also verify that the return type of the `[Symbol.hasInstance]` method is assignable to
+  // `boolean`. According to the spec, the runtime will actually perform `ToBoolean` on the result,
+  // but this is more type-safe.
+  checkTypeAssignableTo(
+      returnType, booleanType_, right,
+      &diagnostics::
+          An_object_s_Symbol_hasInstance_method_must_return_a_boolean_value_for_it_to_be_used_on_the_right_hand_side_of_an_instanceof_expression);
+  return booleanType_;
+}
+
+Type* Checker::checkInExpression(ast::Node* left, ast::Node* right, Type* leftType, Type* rightType) {
+  if (leftType == silentNeverType_ || rightType == silentNeverType_) {
+    return silentNeverType_;
+  }
+  if (ast::isPrivateIdentifier(left)) {
+    if (languageVersion_ < languageFeatureMinimumTarget.privateNamesAndClassStaticBlocks ||
+        languageVersion_ < languageFeatureMinimumTarget.classAndClassElementDecorators ||
+        !core::getUseDefineForClassFields(compilerOptions_)) {
+      checkExternalEmitHelpers(left, ExternalEmitHelpers::ClassPrivateFieldIn);
+    }
+    // Unlike in 'checkPrivateIdentifierExpression' we now have access to the RHS type
+    // which provides us with the opportunity to emit more detailed errors
+    if (symbolNodeLinks_.get(left)->resolvedSymbol == nullptr && ast::getContainingClass(left) != nullptr) {
+      bool isUncheckedJS = isUncheckedJSSuggestion(left, rightType->symbol, true /*excludeClasses*/);
+      reportNonexistentProperty(left, rightType, isUncheckedJS);
+    }
+  } else {
+    // The type of the left operand must be assignable to string, number, or symbol.
+    checkTypeAssignableTo(checkNonNullType(leftType, left), stringNumberSymbolType_, left, nullptr);
+  }
+  // The type of the right operand must be assignable to 'object'.
+  if (checkTypeAssignableTo(checkNonNullType(rightType, right), nonPrimitiveType_, right, nullptr)) {
+    // The {} type is assignable to the object type, yet {} might represent a primitive type. Here we
+    // detect and error on {} that results from narrowing the unknown type, as well as intersections
+    // that include {} (we know that the other types in such intersections are assignable to object
+    // since we already checked for that).
+    if (hasEmptyObjectIntersection(rightType)) {
+      error(right,
+            diagnostics::
+                Type_0_may_represent_a_primitive_value_which_is_not_permitted_as_the_right_operand_of_the_in_operator,
+            {typeToString(rightType)});
+    }
+  }
+  // The result is always of the Boolean primitive type.
+  return booleanType_;
+}
+
+bool Checker::hasEmptyObjectIntersection(Type* t) {
+  return someType(t, [this](Type* m) {
+    return m == unknownEmptyObjectType_ ||
+           (core::hasFlag(m->flags, TypeFlags::Intersection) && isEmptyAnonymousObjectType(getBaseConstraintOrType(m)));
+  });
 }
 
 ast::Kind Checker::getSuggestedBooleanOperator(ast::Kind op) {
@@ -5277,11 +8382,9 @@ ast::Kind Checker::getSuggestedBooleanOperator(ast::Kind op) {
 bool Checker::checkArithmeticOperandType(ast::Node* operand, Type* t, const diagnostics::Message& diagnostic,
                                          bool isAwaitValid) {
   if (!isTypeAssignableTo(t, numberOrBigIntType_)) {
-    if (isAwaitValid && (core::hasFlag(t->flags, TypeFlags::Instantiable) ||
-                         (core::hasFlag(t->flags, TypeFlags::Object) && getPropertyOfType(t, "then") != nullptr))) {
-      recordNotPorted("getAwaitedTypeOfPromise");
-    }
-    error(operand, diagnostic);
+    Type* awaitedType = isAwaitValid ? getAwaitedTypeOfPromise(t) : nullptr;
+    errorAndMaybeSuggestAwait(operand, awaitedType != nullptr && isTypeAssignableTo(awaitedType, numberOrBigIntType_),
+                              diagnostic, {});
     return false;
   }
   return true;
@@ -5477,6 +8580,302 @@ const diagnostics::Message* Checker::getCannotFindNameDiagnosticForName(ast::Nod
         No_value_exists_in_scope_for_the_shorthand_property_0_Either_declare_one_or_provide_an_initializer;
   }
   return &diagnostics::Cannot_find_name_0;
+}
+
+// Gets the "promised type" of a promise: the type of the "value" parameter of the "onfulfilled" callback.
+Type* Checker::getPromisedTypeOfPromise(Type* t) { return getPromisedTypeOfPromiseEx(t, nullptr, nullptr); }
+
+Type* Checker::getPromisedTypeOfPromiseEx(Type* t, ast::Node* errorNode, Type** thisTypeForErrorOut) {
+  //  { // type
+  //      then( // thenFunction
+  //          onfulfilled: ( // onfulfilledParameterType
+  //              value: T // valueParameterType
+  //          ) => any
+  //      ): any;
+  //  }
+  if (isTypeAny(t)) {
+    return nullptr;
+  }
+  CachedTypeKey key{CachedTypeKind::PromisedTypeOfPromise, t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  if (isReferenceToType(t, getGlobalTypeCached("Promise", 1, false))) {
+    Type* result = getTypeArguments(t)[0];
+    cachedTypes_[key] = result;
+    return result;
+  }
+  // primitives with a `{ then() }` won't be unwrapped/adopted.
+  if (allTypesAssignableToKind(getBaseConstraintOrType(t), TypeFlags::Primitive | TypeFlags::Never)) {
+    return nullptr;
+  }
+  Type* thenFunction = getTypeOfPropertyOfType(t, "then");
+  if (thenFunction != nullptr && isTypeAny(thenFunction)) {
+    return nullptr;
+  }
+  std::span<Signature* const> thenSignatures;
+  if (thenFunction != nullptr) {
+    thenSignatures = getSignaturesOfType(thenFunction, SignatureKind::Call);
+  }
+  if (thenSignatures.empty()) {
+    if (errorNode != nullptr) {
+      error(errorNode, diagnostics::A_promise_must_have_a_then_method);
+    }
+    return nullptr;
+  }
+  Type* thisTypeForError = nullptr;
+  std::vector<Signature*> candidates;
+  for (Signature* thenSignature : thenSignatures) {
+    Type* thisType = getThisTypeOfSignature(thenSignature);
+    if (thisType != nullptr && thisType != voidType_ && !isTypeRelatedTo(t, thisType, &subtypeRelation_)) {
+      thisTypeForError = thisType;
+    } else {
+      candidates.push_back(thenSignature);
+    }
+  }
+  if (candidates.empty()) {
+    TSPP_ASSERT(thisTypeForError != nullptr, "expected a this type for the error");
+    if (thisTypeForErrorOut != nullptr) {
+      *thisTypeForErrorOut = thisTypeForError;
+    }
+    if (errorNode != nullptr) {
+      error(errorNode, diagnostics::The_this_context_of_type_0_is_not_assignable_to_method_s_this_of_type_1,
+            {typeToString(t), typeToString(thisTypeForError)});
+    }
+    return nullptr;
+  }
+  std::vector<Type*> firstParameterTypes;
+  for (Signature* candidate : candidates) {
+    firstParameterTypes.push_back(getTypeOfFirstParameterOfSignature(candidate));
+  }
+  Type* onfulfilledParameterType = getTypeWithFacts(getUnionType(firstParameterTypes), TypeFacts::NEUndefinedOrNull);
+  if (isTypeAny(onfulfilledParameterType)) {
+    return nullptr;
+  }
+  std::span<Signature* const> onfulfilledParameterSignatures =
+      getSignaturesOfType(onfulfilledParameterType, SignatureKind::Call);
+  if (onfulfilledParameterSignatures.empty()) {
+    if (errorNode != nullptr) {
+      error(errorNode, diagnostics::The_first_parameter_of_the_then_method_of_a_promise_must_be_a_callback);
+    }
+    return nullptr;
+  }
+  std::vector<Type*> valueTypes;
+  for (Signature* s : onfulfilledParameterSignatures) {
+    valueTypes.push_back(getTypeOfFirstParameterOfSignature(s));
+  }
+  Type* result = getUnionTypeEx(valueTypes, UnionReduction::Subtype, nullptr, nullptr);
+  cachedTypes_[key] = result;
+  return result;
+}
+
+Type* Checker::getTypeOfFirstParameterOfSignature(Signature* signature) {
+  return getTypeOfFirstParameterOfSignatureWithFallback(signature, neverType_);
+}
+
+Type* Checker::getTypeOfFirstParameterOfSignatureWithFallback(Signature* signature, Type* fallbackType) {
+  if (!signature->parameters.empty()) {
+    return getTypeAtPosition(signature, 0);
+  }
+  return fallbackType;
+}
+
+// Gets the "awaited type" of a type, or the error type when it has none. The "awaited type" of an expression is
+// its "promised type" if the expression is a Promise-like type; otherwise, it is the type of the expression. This
+// is used to reflect the runtime behavior of the `await` keyword.
+Type* Checker::checkAwaitedType(Type* t, bool withAlias, ast::Node* errorNode,
+                                const diagnostics::Message* diagnosticMessage) {
+  Type* awaitedType = withAlias ? getAwaitedTypeEx(t, errorNode, diagnosticMessage, {})
+                                : getAwaitedTypeNoAliasEx(t, errorNode, diagnosticMessage, {});
+  return awaitedType != nullptr ? awaitedType : errorType_;
+}
+
+// Gets the "awaited type" of a type. If the "promised type" is itself a Promise-like, the "promised type" is
+// recursively unwrapped until a non-promise type is found.
+Type* Checker::getAwaitedType(Type* t) { return getAwaitedTypeEx(t, nullptr, nullptr, {}); }
+
+Type* Checker::getAwaitedTypeEx(Type* t, ast::Node* errorNode, const diagnostics::Message* diagnosticMessage,
+                                const std::vector<std::string>& args) {
+  Type* awaitedType = getAwaitedTypeNoAliasEx(t, errorNode, diagnosticMessage, args);
+  if (awaitedType != nullptr) {
+    return createAwaitedTypeIfNeeded(awaitedType);
+  }
+  return nullptr;
+}
+
+// Gets the "awaited type" of a type without introducing an `Awaited<T>` wrapper.
+Type* Checker::getAwaitedTypeNoAlias(Type* t) { return getAwaitedTypeNoAliasEx(t, nullptr, nullptr, {}); }
+
+Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diagnostics::Message* diagnosticMessage,
+                                       const std::vector<std::string>& args) {
+  if (isTypeAny(t)) {
+    return t;
+  }
+  // Go dereferences a nil type here and panics, for example for the missing return type of a sync iterator awaited
+  // by `for await`.
+  TSPP_ASSERT(t != nullptr, "getAwaitedTypeNoAliasEx of a missing type");
+  // If this is already an `Awaited<T>`, just return it. This avoids `Awaited<Awaited<T>>` in higher-order
+  if (isAwaitedTypeInstantiation(t)) {
+    return t;
+  }
+  // If we've already cached an awaited type, return a possible `Awaited<T>` for it.
+  CachedTypeKey key{CachedTypeKind::AwaitedType, t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  // For a union, get a union of the awaited types of each constituent.
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    if (std::ranges::find(awaitedTypeStack_, t) != awaitedTypeStack_.end()) {
+      if (errorNode != nullptr) {
+        error(
+            errorNode,
+            diagnostics::Type_is_referenced_directly_or_indirectly_in_the_fulfillment_callback_of_its_own_then_method);
+      }
+      return nullptr;
+    }
+    awaitedTypeStack_.push_back(t);
+    Type* mapped = mapType(t, [&](Type* m) { return getAwaitedTypeNoAliasEx(m, errorNode, diagnosticMessage, args); });
+    awaitedTypeStack_.pop_back();
+    cachedTypes_[key] = mapped;
+    return mapped;
+  }
+  // If `type` is generic and should be wrapped in `Awaited<T>`, return it.
+  if (isAwaitedTypeNeeded(t)) {
+    cachedTypes_[key] = t;
+    return t;
+  }
+  Type* thisTypeForError = nullptr;
+  Type* promisedType = getPromisedTypeOfPromiseEx(t, nullptr /*errorNode*/, &thisTypeForError);
+  if (promisedType != nullptr) {
+    if (t == promisedType || std::ranges::find(awaitedTypeStack_, promisedType) != awaitedTypeStack_.end()) {
+      // Verify that we don't have a bad actor in the form of a promise whose promised type is the same as the
+      // promise type, or a mutually recursive promise. If so, we return undefined as we cannot guess the shape.
+      // If this were the actual case in the JavaScript, this Promise would never resolve.
+      if (errorNode != nullptr) {
+        error(
+            errorNode,
+            diagnostics::Type_is_referenced_directly_or_indirectly_in_the_fulfillment_callback_of_its_own_then_method);
+      }
+      return nullptr;
+    }
+    // Keep track of the type we're about to unwrap to avoid bad recursive promise types.
+    awaitedTypeStack_.push_back(t);
+    Type* awaitedType = getAwaitedTypeNoAliasEx(promisedType, errorNode, diagnosticMessage, args);
+    awaitedTypeStack_.pop_back();
+    if (awaitedType == nullptr) {
+      return nullptr;
+    }
+    cachedTypes_[key] = awaitedType;
+    return awaitedType;
+  }
+  // The type was not a promise, so it could not be unwrapped any further. As long as the type does not have a
+  // callable "then" property, it is safe to return the type; otherwise, an error is reported and we return
+  // undefined. The "thenable" does not match the minimal definition for a promise; when a Promise/A+-compatible
+  // or ES6 promise tries to adopt this value, the promise will never settle.
+  if (isThenableType(t)) {
+    if (errorNode != nullptr) {
+      TSPP_ASSERT(diagnosticMessage != nullptr, "expected a diagnostic for a thenable type");
+      ast::DiagnosticPtr diagnostic;
+      if (thisTypeForError != nullptr) {
+        diagnostic = newDiagnosticForNode(
+            errorNode, diagnostics::The_this_context_of_type_0_is_not_assignable_to_method_s_this_of_type_1,
+            {typeToString(t), typeToString(thisTypeForError)});
+      }
+      addDiagnostic(diagnostic != nullptr ? ast::newDiagnosticChain(diagnostic, *diagnosticMessage, args)
+                                          : newDiagnosticForNode(errorNode, *diagnosticMessage, args));
+    }
+    return nullptr;
+  }
+  cachedTypes_[key] = t;
+  return t;
+}
+
+bool Checker::isAwaitedTypeInstantiation(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Conditional)) {
+    ast::Symbol* awaitedSymbol = getGlobalTypeAliasSymbolCached("Awaited", 1, false);
+    return awaitedSymbol != nullptr && t->alias != nullptr && t->alias->symbol == awaitedSymbol &&
+           t->alias->typeArguments.size() == 1;
+  }
+  return false;
+}
+
+bool Checker::isAwaitedTypeNeeded(Type* t) {
+  // If this is already an `Awaited<T>`, we shouldn't wrap it. This helps to avoid `Awaited<Awaited<T>>` in
+  // higher-order.
+  if (isTypeAny(t) || isAwaitedTypeInstantiation(t)) {
+    return false;
+  }
+  // We only need `Awaited<T>` if `T` contains possibly non-primitive types.
+  if (isGenericObjectType(t)) {
+    Type* baseConstraint = getBaseConstraintOfType(t);
+    // We only need `Awaited<T>` if `T` is a type variable that has no base constraint, or the base constraint of
+    // `T` is `any`, `unknown`, `{}`, `object`, or is promise-like.
+    if (baseConstraint != nullptr) {
+      return core::hasFlag(baseConstraint->flags, TypeFlags::AnyOrUnknown) || isEmptyObjectType(baseConstraint) ||
+             someType(baseConstraint, [this](Type* m) { return isThenableType(m); });
+    }
+    return maybeTypeOfKind(t, TypeFlags::TypeVariable);
+  }
+  return false;
+}
+
+Type* Checker::createAwaitedTypeIfNeeded(Type* t) {
+  // We wrap type `T` in `Awaited<T>` based on the following conditions:
+  // - `T` is not already an `Awaited<U>`, and
+  // - `T` is generic, and
+  // - One of the following applies:
+  //   - `T` has no base constraint, or
+  //   - The base constraint of `T` is `any`, `unknown`, `object`, or `{}`, or
+  //   - The base constraint of `T` is an object type with a callable `then` method.
+  if (isAwaitedTypeNeeded(t)) {
+    if (Type* awaitedType = tryCreateAwaitedType(t); awaitedType != nullptr) {
+      return awaitedType;
+    }
+  }
+  return t;
+}
+
+Type* Checker::tryCreateAwaitedType(Type* t) {
+  // Nothing to do if `Awaited<T>` doesn't exist
+  if (ast::Symbol* awaitedSymbol = getGlobalTypeAliasSymbolCached("Awaited", 1, true); awaitedSymbol != nullptr) {
+    // Unwrap unions that may contain `Awaited<T>`, otherwise its possible to manufacture an `Awaited<Awaited<T> |
+    // U>` where an `Awaited<T | U>` would suffice.
+    Type* args[] = {unwrapAwaitedType(t)};
+    return getTypeAliasInstantiation(awaitedSymbol, args, nullptr);
+  }
+  return nullptr;
+}
+
+// For a generic `Awaited<T>`, gets `T`.
+Type* Checker::unwrapAwaitedType(Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::Union)) {
+    return mapType(t, [this](Type* m) { return unwrapAwaitedType(m); });
+  }
+  if (isAwaitedTypeInstantiation(t)) {
+    return t->alias->typeArguments[0];
+  }
+  return t;
+}
+
+bool Checker::isThenableType(Type* t) {
+  if (allTypesAssignableToKind(getBaseConstraintOrType(t), TypeFlags::Primitive | TypeFlags::Never)) {
+    // primitive types cannot be considered "thenable" since they are not objects.
+    return false;
+  }
+  Type* thenFunction = getTypeOfPropertyOfType(t, "then");
+  return thenFunction != nullptr &&
+         !getSignaturesOfType(getTypeWithFacts(thenFunction, TypeFacts::NEUndefinedOrNull), SignatureKind::Call)
+              .empty();
+}
+
+Type* Checker::getAwaitedTypeOfPromise(Type* t) { return getAwaitedTypeOfPromiseEx(t, nullptr, nullptr, {}); }
+
+Type* Checker::getAwaitedTypeOfPromiseEx(Type* t, ast::Node* errorNode, const diagnostics::Message* diagnosticMessage,
+                                         const std::vector<std::string>& args) {
+  if (Type* promisedType = getPromisedTypeOfPromiseEx(t, errorNode, nullptr); promisedType != nullptr) {
+    return getAwaitedTypeEx(promisedType, errorNode, diagnosticMessage, args);
+  }
+  return nullptr;
 }
 
 Type* Checker::getNarrowableTypeForReference(Type* t, ast::Node* reference, CheckMode checkMode) {

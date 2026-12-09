@@ -1,7 +1,9 @@
 #include "testutil/harnessutil/harnessutil.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -12,11 +14,32 @@
 #include "core/assert.hpp"
 #include "core/core.hpp"
 #include "gostd/strings.hpp"
+#include "ls/languageservice.hpp"
+#include "lsutil/userpreferences.hpp"
 #include "parser/parser.hpp"
 #include "repo/repo.hpp"
 #include "vfs/vfstest/vfstest.hpp"
 
 namespace tspp::testutil::harnessutil {
+
+// Go testutil.TestProgramIsSingleThreaded: test programs check on one checker unless TS_TEST_PROGRAM_SINGLE_THREADED
+// says otherwise. (Go also uses its checker pool under the race detector.)
+bool testProgramIsSingleThreaded() {
+  static const bool singleThreaded = [] {
+    const char* v = std::getenv("TS_TEST_PROGRAM_SINGLE_THREADED");
+    if (v != nullptr && *v != '\0') {
+      std::string_view value(v);
+      if (value == "0" || value == "f" || value == "F" || value == "false" || value == "FALSE" || value == "False") {
+        return false;
+      }
+      if (value == "1" || value == "t" || value == "T" || value == "true" || value == "TRUE" || value == "True") {
+        return true;
+      }
+    }
+    return true;
+  }();
+  return singleThreaded;
+}
 
 namespace {
 
@@ -542,10 +565,130 @@ class CachedCompilerHost final : public compiler::CompilerHost {
   std::unique_ptr<compiler::CompilerHost> host_;
 };
 
-// getCheckerDiagnostics returns the semantic and global diagnostics of program, querying it in the given order.
-std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(compiler::Program& program, std::string_view order) {
+// queryNodes asks the checker, innermost and last first, for the type, contextual type, symbol and resolved signature
+// of every node of file that has them, as the typesfirst check order does. The answers are discarded; what they
+// leave in the checker's caches is what the order tests.
+void queryNodes(checker::Checker& c, ast::SourceFile* file) {
+  std::vector<ast::Node*> nodes;
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
+    if (!core::hasFlag(n->flags, ast::NodeFlags::Reparsed)) {
+      nodes.push_back(n);
+    }
+    n->forEachChild(visit);
+    return false;
+  };
+  file->forEachChild(visit);
+  for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+    ast::Node* n = *it;
+    if (!(ast::isExpressionNode(n) || n->kind == ast::Kind::Identifier || ast::isDeclarationName(n))) {
+      continue;
+    }
+    // Go fuzzBasicQueryKinds.
+    if (!ast::isOmittedExpression(n)) {
+      c.typeToString(c.getTypeAtLocation(n));
+      if (ast::isExpression(n)) {
+        if (checker::Type* t = c.getContextualType(n, checker::ContextFlags::None); t != nullptr) {
+          c.typeToString(t);
+        }
+      }
+    }
+    if (ast::Symbol* symbol = c.getSymbolAtLocation(n); symbol != nullptr) {
+      c.symbolToString(symbol);
+    }
+    if (ast::isCallLikeExpression(n)) {
+      if (checker::Signature* signature = c.getResolvedSignature(n, nullptr, checker::CheckMode::Normal);
+          signature != nullptr) {
+        c.signatureToString(signature);
+      }
+    }
+  }
+}
+
+// Go checkorderfuzz.go fuzzNodes: the nodes of file that queryNodes queries.
+std::vector<ast::Node*> fuzzNodes(ast::SourceFile* file) {
+  std::vector<ast::Node*> nodes;
+  std::function<bool(ast::Node*)> visit = [&](ast::Node* n) -> bool {
+    if (!core::hasFlag(n->flags, ast::NodeFlags::Reparsed) &&
+        (ast::isExpressionNode(n) || n->kind == ast::Kind::Identifier || ast::isDeclarationName(n))) {
+      nodes.push_back(n);
+    }
+    n->forEachChild(visit);
+    return false;
+  };
+  file->forEachChild(visit);
+  return nodes;
+}
+
+// Go checkorderfuzz_ls.go fuzzLanguageService: a language service for program, with the preferences of Go's
+// fuzzLSHost. Requests take the byte offsets Go converts to LSP positions and back. Go skips a file whose name a
+// document URI does not preserve; no editorfirst test has one, and that check is not ported.
+ls::LanguageService fuzzLanguageService(compiler::Program& program) {
+  lsutil::UserPreferences preferences;
+  preferences.inlayHintsPreferences = lsutil::InlayHintsPreferences{
+      .includeInlayParameterNameHints = lsutil::IncludeInlayParameterNameHints::All,
+      .includeInlayFunctionParameterTypeHints = core::Tristate::True,
+      .includeInlayVariableTypeHints = core::Tristate::True,
+      .includeInlayPropertyDeclarationTypeHints = core::Tristate::True,
+      .includeInlayFunctionLikeReturnTypeHints = core::Tristate::True,
+      .includeInlayEnumMemberValueHints = core::Tristate::True,
+  };
+  return ls::LanguageService(&program, preferences);
+}
+
+// makeEditorRequests asks for signature help at every argument of each of files, its inlay hints, then hover over
+// every name, innermost and last first. The answers are discarded; what the requests leave in the checker's caches
+// is what the editorfirst order tests.
+void makeEditorRequests(compiler::Program& program, std::span<ast::SourceFile* const> files) {
+  ls::LanguageService lang = fuzzLanguageService(program);
+  for (auto fileIt = files.rbegin(); fileIt != files.rend(); ++fileIt) {
+    ast::SourceFile* file = *fileIt;
+    std::vector<ast::Node*> nodes;
+    for (ast::Node* n : fuzzNodes(file)) {
+      if (!ast::positionIsSynthesized(n->pos())) {
+        nodes.push_back(n);
+      }
+    }
+    for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+      ast::Node* n = *it;
+      if (ast::Node* parent = n->parent;
+          parent != nullptr && ast::isCallOrNewExpression(parent) && n != parent->expression()) {
+        lang.provideSignatureHelp(file, scanner::getTokenPosOfNode(n, file, false));
+      }
+    }
+    lang.provideInlayHint(file);
+    for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+      ast::Node* n = *it;
+      if (ast::isIdentifier(n)) {
+        lang.provideHover(file, scanner::getTokenPosOfNode(n, file, false));
+      }
+    }
+  }
+}
+
+// getCheckerDiagnostics returns the semantic and global diagnostics of program, querying the checker in the given
+// order. Under isolated, each file is checked in a program of its own, kept in compilation.
+std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compilation, compiler::Program& program,
+                                                      const tsoptions::ParsedCommandLinePtr& config,
+                                                      std::string_view order) {
   std::vector<ast::DiagnosticPtr> result;
-  if (order == "reverse") {
+  if (order == "isolated") {
+    for (ast::SourceFile* file : program.getSourceFiles()) {
+      if (program.skipTypeChecking(file, false)) {
+        continue;
+      }
+      std::unique_ptr<compiler::Program> isolated = compiler::Program::newProgram(compiler::ProgramOptions{
+          .config = config,
+          .singleThreaded = testProgramIsSingleThreaded() ? core::Tristate::True : core::Tristate::Unknown,
+          .host = &*compilation.host});
+      ast::SourceFile* isolatedFile = isolated->getSourceFileByPath(isolated->pathKeyForFileName(file->fileName()));
+      std::ranges::move(isolated->getSemanticDiagnostics(isolatedFile), std::back_inserter(result));
+      std::ranges::move(isolated->getGlobalDiagnostics(), std::back_inserter(result));
+      for (std::string_view fn : isolated->checkerUnportedFunctions()) {
+        compilation.unported.emplace_back(fn);
+      }
+      compilation.isolatedPrograms.push_back(std::move(isolated));
+    }
+  } else if (order == "reverse") {
     std::span<ast::SourceFile* const> files = program.getSourceFiles();
     for (auto it = files.rbegin(); it != files.rend(); ++it) {
       if (!program.skipTypeChecking(*it, false)) {
@@ -553,14 +696,87 @@ std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(compiler::Program& program
       }
     }
     std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
-  } else if (order.empty() || order == "default" || order == "isolated" || order == "typesfirst" ||
-             order == "editorfirst") {
+  } else if (order == "typesfirst") {
+    std::span<ast::SourceFile* const> files = program.getSourceFiles();
+    for (auto it = files.rbegin(); it != files.rend(); ++it) {
+      if (!program.skipTypeChecking(*it, false)) {
+        queryNodes(program.getTypeCheckerForFile(*it), *it);
+      }
+    }
+    result = program.getSemanticDiagnostics(nullptr);
+    std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
+  } else if (order == "editorfirst") {
+    std::vector<ast::SourceFile*> files;
+    for (ast::SourceFile* file : program.getSourceFiles()) {
+      if (!program.skipTypeChecking(file, false)) {
+        files.push_back(file);
+      }
+    }
+    makeEditorRequests(program, files);
+    result = program.getSemanticDiagnostics(nullptr);
+    std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
+  } else if (order.empty() || order == "default") {
     result = program.getSemanticDiagnostics(nullptr);
     std::ranges::move(program.getGlobalDiagnostics(), std::back_inserter(result));
   } else {
     core::fatal("unknown check order " + std::string(order));
   }
   return compiler::sortAndDeduplicateDiagnostics(std::move(result));
+}
+
+// emitInOrder emits program, querying the checker in the given order: each file emitted separately, in reverse or
+// in a program of its own, or after querying every node of every file in reverse.
+void emitInOrder(CompilationResult& compilation, compiler::Program& program,
+                 const tsoptions::ParsedCommandLinePtr& config, std::string_view order) {
+  const core::CompilerOptions& options = program.options();
+  if (order.empty() || order == "default" || !options.outFile.empty() || core::isTrue(options.noEmitOnError)) {
+    // Emitting files separately would change what a bundle or an emit blocked by errors contains.
+    program.emit(nullptr);
+    return;
+  }
+  std::span<ast::SourceFile* const> files = program.getSourceFiles();
+  if (order == "typesfirst") {
+    for (auto it = files.rbegin(); it != files.rend(); ++it) {
+      if (!program.skipTypeChecking(*it, false)) {
+        queryNodes(program.getTypeCheckerForFile(*it), *it);
+      }
+    }
+    program.emit(nullptr);
+    return;
+  }
+  if (order == "editorfirst") {
+    std::vector<ast::SourceFile*> checked;
+    for (ast::SourceFile* file : files) {
+      if (!program.skipTypeChecking(file, false)) {
+        checked.push_back(file);
+      }
+    }
+    makeEditorRequests(program, checked);
+    program.emit(nullptr);
+    return;
+  }
+  if (order == "reverse") {
+    for (auto it = files.rbegin(); it != files.rend(); ++it) {
+      std::vector<ast::SourceFile*> target{*it};
+      program.emit(&target);
+    }
+  } else if (order == "isolated") {
+    for (ast::SourceFile* file : files) {
+      std::unique_ptr<compiler::Program> isolated = compiler::Program::newProgram(compiler::ProgramOptions{
+          .config = config,
+          .singleThreaded = testProgramIsSingleThreaded() ? core::Tristate::True : core::Tristate::Unknown,
+          .host = &*compilation.host});
+      std::vector<ast::SourceFile*> target{
+          isolated->getSourceFileByPath(isolated->pathKeyForFileName(file->fileName()))};
+      isolated->emit(&target);
+      for (std::string_view fn : isolated->checkerUnportedFunctions()) {
+        compilation.unported.emplace_back(fn);
+      }
+      compilation.isolatedPrograms.push_back(std::move(isolated));
+    }
+  } else {
+    core::fatal("unknown check order " + std::string(order));
+  }
 }
 
 }  // namespace
@@ -677,32 +893,83 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   result->host = std::make_unique<CachedCompilerHost>(
       compiler::newCompilerHost(*result->fs, bundled::libPath(), nullptr, nullptr));
 
-  // Go compiles twice, comparing the diagnostics before and after emit, which can add checker errors. tspp has no
-  // emit, so one program gives both.
-  result->program = compiler::Program::newProgram(compiler::ProgramOptions{.config = config, .host = &*result->host});
-  std::vector<ast::DiagnosticPtr> diagnostics = result->program->getConfigFileParsingDiagnostics();
-  std::ranges::move(result->program->getProgramDiagnostics(), std::back_inserter(diagnostics));
-  std::ranges::move(result->program->getSyntacticDiagnostics(nullptr), std::back_inserter(diagnostics));
-  std::ranges::move(getCheckerDiagnostics(*result->program, result->harnessOptions.checkOrder),
-                    std::back_inserter(diagnostics));
-  if (result->harnessOptions.captureSuggestions) {
-    std::ranges::move(result->program->getSuggestionDiagnostics(nullptr), std::back_inserter(diagnostics));
+  // Go checks one program, then emits a fresh one before checking it, and reports the second program's diagnostics
+  // when the two agree in number. Emit queries the checker (aliases, enum values, declaration types) before it
+  // checks, so an error that depends on the order types resolve in can land elsewhere.
+  auto collectDiagnostics = [&](compiler::Program& program, bool suggestionsBeforeDeclarations) {
+    std::vector<ast::DiagnosticPtr> collected = program.getConfigFileParsingDiagnostics();
+    std::ranges::move(program.getProgramDiagnostics(), std::back_inserter(collected));
+    std::ranges::move(program.getSyntacticDiagnostics(nullptr), std::back_inserter(collected));
+    std::ranges::move(getCheckerDiagnostics(*result, program, config, result->harnessOptions.checkOrder),
+                      std::back_inserter(collected));
+    auto suggestions = [&] {
+      if (!result->harnessOptions.captureSuggestions) {
+        return;
+      }
+      std::ranges::move(program.getSuggestionDiagnostics(nullptr), std::back_inserter(collected));
+    };
+    if (suggestionsBeforeDeclarations) {
+      suggestions();
+    }
+    if (core::getEmitDeclarations(program.options())) {
+      std::ranges::move(program.getDeclarationDiagnostics(nullptr), std::back_inserter(collected));
+    }
+    if (!suggestionsBeforeDeclarations) {
+      suggestions();
+    }
+    for (std::string_view fn : program.checkerUnportedFunctions()) {
+      result->unported.emplace_back(fn);
+    }
+    return compiler::sortAndDeduplicateDiagnostics(std::move(collected));
+  };
+  result->preProgram = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = config,
+      .singleThreaded = testProgramIsSingleThreaded() ? core::Tristate::True : core::Tristate::Unknown,
+      .host = &*result->host});
+  std::vector<ast::DiagnosticPtr> preErrors = collectDiagnostics(*result->preProgram, true);
+  result->program = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = config,
+      .singleThreaded = testProgramIsSingleThreaded() ? core::Tristate::True : core::Tristate::Unknown,
+      .host = &*result->host});
+  emitInOrder(*result, *result->program, config, result->harnessOptions.checkOrder);
+  std::vector<ast::DiagnosticPtr> postErrors = collectDiagnostics(*result->program, false);
+  std::vector<ast::DiagnosticPtr> reported = std::move(postErrors);
+  if (reported.size() != preErrors.size()) {
+    std::vector<ast::DiagnosticPtr>& longerErrors = reported.size() > preErrors.size() ? reported : preErrors;
+    std::vector<ast::DiagnosticPtr>& shorterErrors = reported.size() > preErrors.size() ? preErrors : reported;
+    static constexpr diagnostics::Message adHoc{.code = -1,
+                                                .category = diagnostics::Category::Error,
+                                                .key = "-1",
+                                                .text = "{0}",
+                                                .reportsUnnecessary = false,
+                                                .elidedInCompatibilityPyramid = false,
+                                                .reportsDeprecated = false};
+    ast::DiagnosticPtr diag = ast::newCompilerDiagnostic(
+        adHoc,
+        {"Pre-emit (" + std::to_string(preErrors.size()) + ") and post-emit (" + std::to_string(reported.size()) +
+         ") diagnostic counts do not match! This can indicate that a semantic _error_ was added by the emit "
+         "resolver - such an error may not be reflected on the command line or in the editor, but may be "
+         "captured in a baseline here!"});
+    diag->addRelatedInfo(ast::newCompilerDiagnostic(adHoc, {"The excess diagnostics are:"}));
+    for (const ast::DiagnosticPtr& d : longerErrors) {
+      if (std::ranges::none_of(shorterErrors,
+                               [&](const ast::DiagnosticPtr& d2) { return ast::compareDiagnostics(*d, *d2) == 0; })) {
+        diag->addRelatedInfo(d);
+      }
+    }
+    std::vector<ast::DiagnosticPtr> withExcess = std::move(shorterErrors);
+    withExcess.push_back(std::move(diag));
+    reported = std::move(withExcess);
   }
-  for (std::string_view fn : result->program->checkerUnportedFunctions()) {
-    result->unported.emplace_back(fn);
-  }
-  if (result->harnessOptions.checkOrder == "typesfirst" || result->harnessOptions.checkOrder == "editorfirst") {
-    result->unported.emplace_back("checkOrder:" + result->harnessOptions.checkOrder);
-  }
-  if (core::getEmitDeclarations(*config->compilerOptions())) {
-    bool hasDeclarationEmitTarget = std::ranges::any_of(result->program->getSourceFiles(), [](ast::SourceFile* f) {
-      return !f->isDeclarationFile && !ast::isJsonSourceFile(f);
-    });
-    if (hasDeclarationEmitTarget) {
-      result->unported.emplace_back("getDeclarationDiagnostics");
+  // Both programs reach the same unported code; list each function once, in the order first reached.
+  std::vector<std::string> unported;
+  for (std::string& fn : result->unported) {
+    if (std::ranges::find(unported, fn) == unported.end()) {
+      unported.push_back(std::move(fn));
     }
   }
-  result->diagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(diagnostics));
+  result->unported = std::move(unported);
+  result->diagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(reported));
   result->options = config->compilerOptions();
   return result;
 }

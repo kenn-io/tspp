@@ -42,6 +42,101 @@ Type* Checker::mapTypeWithCompositeMapper(Type* t, TypeMapper* m1, TypeMapper* m
 
 // checker.go
 
+TypePredicate* Checker::getTypePredicateFromBody(ast::Node* fn) {
+  switch (fn->kind) {
+    case ast::Kind::Constructor:
+    case ast::Kind::GetAccessor:
+    case ast::Kind::SetAccessor:
+      return nullptr;
+    default:
+      break;
+  }
+  ast::FunctionFlags functionFlags = ast::getFunctionFlags(fn);
+  if (functionFlags != ast::FunctionFlags::Normal) {
+    return nullptr;
+  }
+  // Only attempt to infer a type predicate if there's exactly one return.
+  ast::Node* singleReturn = nullptr;
+  ast::Node* body = fn->body();
+  if (body != nullptr && !ast::isBlock(body)) {
+    // arrow function
+    singleReturn = body;
+  } else {
+    bool bailedEarly = ast::forEachReturnStatement(body, [&](ast::Node* returnStatement) {
+      if (singleReturn != nullptr || returnStatement->expression() == nullptr) {
+        return true;
+      }
+      singleReturn = returnStatement->expression();
+      return false;
+    });
+    if (bailedEarly || singleReturn == nullptr || functionHasImplicitReturn(fn)) {
+      return nullptr;
+    }
+  }
+  return checkIfExpressionRefinesAnyParameter(fn, singleReturn);
+}
+
+TypePredicate* Checker::checkIfExpressionRefinesAnyParameter(ast::Node* fn, ast::Node* expr) {
+  expr = ast::skipParentheses(expr);
+  Type* returnType = checkExpressionCached(expr);
+  if (!core::hasFlag(returnType->flags, TypeFlags::Boolean)) {
+    return nullptr;
+  }
+  auto parameters = fn->parameters();
+  for (size_t i = 0; i < parameters.size(); ++i) {
+    ast::Node* param = parameters[i];
+    Type* initType = getTypeOfSymbol(ast::nodeSymbol(param));
+    if (initType == nullptr || core::hasFlag(initType->flags, TypeFlags::Boolean) ||
+        !ast::isIdentifier(param->name()) || isSymbolAssigned(ast::nodeSymbol(param)) || isRestParameter(param)) {
+      // Refining "x: boolean" to "x is true" or "x is false" isn't useful.
+      continue;
+    }
+    if (Type* trueType = checkIfExpressionRefinesParameter(fn, expr, param, initType); trueType != nullptr) {
+      return newTypePredicate(TypePredicateKind::Identifier, param->name()->text(), static_cast<int32_t>(i), trueType);
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::checkIfExpressionRefinesParameter(ast::Node* fn, ast::Node* expr, ast::Node* param, Type* initType) {
+  ast::FlowNode* antecedent = getFlowNodeOfNode(expr);
+  if (antecedent == nullptr && ast::isReturnStatement(expr->parent)) {
+    antecedent = getFlowNodeOfNode(expr->parent);
+  }
+  if (antecedent == nullptr) {
+    antecedent = arena_.make<ast::FlowNode>();
+    antecedent->flags = ast::FlowFlags::Start;
+  }
+  ast::FlowNode* trueCondition = arena_.make<ast::FlowNode>();
+  trueCondition->flags = ast::FlowFlags::TrueCondition;
+  trueCondition->node = expr;
+  trueCondition->antecedent = antecedent;
+  Type* trueType = getFlowTypeOfReferenceEx(param->name(), initType, initType, fn, trueCondition);
+  if (trueType == initType) {
+    return nullptr;
+  }
+  // "x is T" means that x is T if and only if it returns true. If it returns false then x is not T.
+  // This means that if the function is called with an argument of type trueType, there can't be anything left in the
+  // `else` branch. It must reduce to `never`.
+  ast::FlowNode* falseCondition = arena_.make<ast::FlowNode>();
+  falseCondition->flags = ast::FlowFlags::FalseCondition;
+  falseCondition->node = expr;
+  falseCondition->antecedent = antecedent;
+  Type* falseSubtype = getReducedType(getFlowTypeOfReferenceEx(param->name(), initType, trueType, fn, falseCondition));
+  if (core::hasFlag(falseSubtype->flags, TypeFlags::Never)) {
+    return trueType;
+  }
+  return nullptr;
+}
+
+Type* Checker::addOptionalTypeMarker(Type* t) {
+  if (strictNullChecks_) {
+    std::array<Type*, 2> types{t, optionalType_};
+    return getUnionType(types);
+  }
+  return t;
+}
+
 Signature* Checker::instantiateSignature(Signature* sig, TypeMapper* m) {
   return instantiateSignatureEx(sig, m, false /*eraseTypeParameters*/);
 }
@@ -105,6 +200,7 @@ Type* Checker::instantiateTypeWithAlias(Type* t, TypeMapper* m, TypeAlias* alias
     return t;
   }
   if (instantiationStack_.size() == 100 || instantiationCount_ >= 5'000'000) {
+    TSPP_CENSUS_RECORD(InstantiationLimit);
     // We have reached 100 recursive type instantiations, or 5M type instantiations caused by the same statement
     // or expression. There is a very high likelihood we're dealing with a combination of infinite generic types
     // that perpetually generate new type identities, so we stop the recursion here by yielding the error type.
@@ -291,8 +387,7 @@ Type* Checker::instantiateTypeWorker(Type* t, TypeMapper* m, TypeAlias* alias) {
         return createNormalizedTypeReference(t->target(), newTypeArguments);
       }
       if (core::hasFlag(objectFlags, ObjectFlags::ReverseMapped)) {
-        recordNotPorted("instantiateReverseMappedType");
-        return t;
+        return instantiateReverseMappedType(t, m);
       }
       return getObjectTypeInstantiation(t, m, alias);
     }
@@ -315,14 +410,12 @@ Type* Checker::instantiateTypeWorker(Type* t, TypeMapper* m, TypeAlias* alias) {
       alias = instantiateTypeAlias(t->alias, m);
     }
     if (core::hasFlag(source->flags, TypeFlags::Intersection)) {
-      recordNotPorted("getIntersectionTypeEx");
-      return errorType_;
+      return getIntersectionTypeEx(newTypes, IntersectionFlags::None, alias);
     }
     return getUnionTypeEx(newTypes, UnionReduction::Literal, alias, nullptr /*origin*/);
   }
   if (core::hasFlag(flags, TypeFlags::Index)) {
-    recordNotPorted("getIndexType");
-    return errorType_;
+    return getIndexType(instantiateType(t->asIndexType()->target, m));
   }
   if (core::hasFlag(flags, TypeFlags::IndexedAccess)) {
     if (alias == nullptr) {
@@ -338,16 +431,33 @@ Type* Checker::instantiateTypeWorker(Type* t, TypeMapper* m, TypeAlias* alias) {
     return getTemplateLiteralType(d->texts, instantiateTypes(d->types, m));
   }
   if (core::hasFlag(flags, TypeFlags::StringMapping)) {
-    recordNotPorted("getStringMappingType");
-    return errorType_;
+    return getStringMappingType(t->symbol, instantiateType(t->asStringMappingType()->target, m));
   }
   if (core::hasFlag(flags, TypeFlags::Conditional)) {
-    recordNotPorted("getConditionalTypeInstantiation");
-    return errorType_;
+    return getConditionalTypeInstantiation(t, combineTypeMappers(t->asConditionalType()->mapper, m),
+                                           false /*forConstraint*/, alias);
   }
   if (core::hasFlag(flags, TypeFlags::Substitution)) {
-    recordNotPorted("instantiateType:substitution");
-    return errorType_;
+    Type* newBaseType = instantiateType(t->asSubstitutionType()->baseType, m);
+    if (isNoInferType(t)) {
+      return getNoInferType(newBaseType);
+    }
+    Type* newConstraint = instantiateType(t->asSubstitutionType()->constraint, m);
+    // A substitution type originates in the true branch of a conditional type and can be resolved
+    // to just the base type in the same cases as the conditional type resolves to its true branch
+    // (because the base type is then known to satisfy the constraint).
+    if (core::hasFlag(newBaseType->flags, TypeFlags::TypeVariable) && isGenericType(newConstraint)) {
+      return getSubstitutionType(newBaseType, newConstraint);
+    }
+    if (core::hasFlag(newConstraint->flags, TypeFlags::AnyOrUnknown) ||
+        isTypeAssignableTo(getRestrictiveInstantiation(newBaseType), getRestrictiveInstantiation(newConstraint))) {
+      return newBaseType;
+    }
+    if (core::hasFlag(newBaseType->flags, TypeFlags::TypeVariable)) {
+      return getSubstitutionType(newBaseType, newConstraint);
+    }
+    Type* types[] = {newConstraint, newBaseType};
+    return getIntersectionType(types);
   }
   return t;
 }
@@ -434,8 +544,7 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
     if (core::hasFlag(target->objectFlags, ObjectFlags::Reference)) {
       result = createDeferredTypeReference(t->target(), t->asTypeReference()->node, newMapper, newAlias);
     } else if (core::hasFlag(target->objectFlags, ObjectFlags::Mapped)) {
-      recordNotPorted("instantiateMappedType");
-      result = errorType_;
+      result = instantiateMappedType(target, typeParameters, newMapper, newAlias);
     } else {
       result = instantiateAnonymousType(target, newMapper, newAlias);
     }
@@ -532,7 +641,13 @@ Type* Checker::instantiateAnonymousType(Type* t, TypeMapper* m, TypeAlias* alias
           ObjectFlags::Instantiated,
       t->symbol);
   if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
-    recordNotPorted("instantiateAnonymousType:mapped");
+    result->asMappedType()->declaration = t->asMappedType()->declaration;
+    // C.f. instantiateSignature
+    Type* origTypeParameter = getTypeParameterFromMappedType(t);
+    Type* freshTypeParameter = cloneTypeParameter(origTypeParameter);
+    result->asMappedType()->typeParameter = freshTypeParameter;
+    m = combineTypeMappers(newSimpleTypeMapper(arena_, origTypeParameter, freshTypeParameter), m);
+    freshTypeParameter->asTypeParameter()->mapper = m;
   } else if (core::hasFlag(t->objectFlags, ObjectFlags::InstantiationExpressionType)) {
     result->asInstantiationExpressionType()->node = t->asInstantiationExpressionType()->node;
   }
@@ -547,6 +662,346 @@ Type* Checker::instantiateAnonymousType(Type* t, TypeMapper* m, TypeAlias* alias
   d->target = t;
   d->mapper = m;
   return result;
+}
+
+Type* Checker::getHomomorphicTypeVariable(Type* t) {
+  Type* constraintType = getActualTypeVariable(getConstraintTypeFromMappedType(t));
+  if (core::hasFlag(constraintType->flags, TypeFlags::Index)) {
+    Type* typeVariable = getActualTypeVariable(constraintType->asIndexType()->target);
+    if (core::hasFlag(typeVariable->flags, TypeFlags::TypeParameter)) {
+      return typeVariable;
+    }
+  }
+  return nullptr;
+}
+
+Type* Checker::instantiateMappedType(Type* t, std::span<Type* const> typeParameters, TypeMapper* m, TypeAlias* alias) {
+  // For a homomorphic mapped type { [P in keyof T]: X }, where T is some type variable, the mapping
+  // operation depends on T as follows:
+  // * If T is a primitive type no mapping is performed and the result is simply T.
+  // * If T is a union type we distribute the mapped type over the union.
+  // * If T is an array we map to an array where the element type has been transformed.
+  // * If T is a tuple we map to a tuple where the element types have been transformed.
+  // * If T is an intersection of array or tuple types we map to an intersection of transformed array or tuple types.
+  // * Otherwise we map to an object type where the type of each property has been transformed.
+  MappedType* d = t->asMappedType();
+  Type* typeVariable = getHomomorphicTypeVariable(t);
+  std::vector<Type*> typeParametersCopy(typeParameters.begin(), typeParameters.end());
+  std::function<Type*(Type*)> instantiateConstituent = [&](Type* s) -> Type* {
+    if (!core::hasFlag(s->flags, TypeFlags::AnyOrUnknown | TypeFlags::InstantiableNonPrimitive | TypeFlags::Object |
+                                     TypeFlags::Intersection) ||
+        s == wildcardType_ || isErrorType(s)) {
+      return s;
+    }
+    if (d->declaration->asMappedTypeNode()->nameType == nullptr) {
+      if (isArrayType(s) ||
+          (core::hasFlag(s->flags, TypeFlags::Any) &&
+           findResolutionCycleStartIndex(typeVariable, TypeSystemPropertyName::ResolvedBaseConstraint) < 0 &&
+           hasArrayOrTypeTypeConstraint(typeVariable))) {
+        return instantiateMappedArrayType(s, t, prependTypeMapping(arena_, typeVariable, s, m));
+      }
+      if (isTupleType(s)) {
+        return instantiateMappedTupleType(s, t, typeVariable, m);
+      }
+      if (isArrayOrTupleOrIntersection(s)) {
+        std::vector<Type*> types;
+        for (Type* member : s->types()) {
+          types.push_back(instantiateConstituent(member));
+        }
+        return getIntersectionType(types);
+      }
+    }
+    return getMappedTypeConstituentInstantiation(t, typeParametersCopy, typeVariable, s, m);
+  };
+  if (typeVariable != nullptr) {
+    Type* mappedTypeVariable = instantiateType(typeVariable, m);
+    if (typeVariable != mappedTypeVariable) {
+      return mapTypeWithAlias(getReducedType(mappedTypeVariable), instantiateConstituent, alias);
+    }
+  }
+  // If the constraint type of the instantiation is the wildcard type, return the wildcard type.
+  if (instantiateType(getConstraintTypeFromMappedType(t), m) == wildcardType_) {
+    return wildcardType_;
+  }
+  return instantiateAnonymousType(t, m, alias);
+}
+
+// Returns the instantiation of the homomorphic mapped type t for a single constituent of its type variable.
+// The result is cached under the key getObjectTypeInstantiation computes when the result is itself instantiated,
+// such that instantiating it again yields the same type instead of a structurally identical duplicate. The key
+// is independent of any alias of the enclosing instantiation, since that alias doesn't propagate to constituents.
+Type* Checker::getMappedTypeConstituentInstantiation(Type* t, std::span<Type* const> typeParameters, Type* typeVariable,
+                                                     Type* s, TypeMapper* m) {
+  TypeMapper* mapper = prependTypeMapping(arena_, typeVariable, s, m);
+  if (getMappedType(*this, typeVariable, mapper) != s) {
+    // When s is itself a type parameter mapped by m, the merged mapper maps the type variable to the mapping
+    // of s. The result then differs from the instantiation for its key, so it isn't cached.
+    return instantiateAnonymousType(t, mapper, nullptr);
+  }
+  TypeAlias* alias = instantiateTypeAlias(t->alias, mapper);
+  std::vector<Type*> mappedTypeParameters;
+  mappedTypeParameters.reserve(typeParameters.size());
+  for (Type* tp : typeParameters) {
+    mappedTypeParameters.push_back(getMappedType(*this, tp, mapper));
+  }
+  CacheHashKey key = getTypeInstantiationKey(mappedTypeParameters, alias, false /*singleSignature*/);
+  InstantiationMap* map = instantiations(t->asObjectType());
+  if (auto it = map->find(key); it != map->end() && it->second != nullptr) {
+    return it->second;
+  }
+  Type* result = instantiateAnonymousType(t, mapper, alias);
+  (*instantiations(t->asObjectType()))[key] = result;
+  return result;
+}
+
+bool Checker::hasArrayOrTypeTypeConstraint(Type* typeVariable) {
+  Type* constraint = getConstraintOfTypeParameter(typeVariable);
+  return constraint != nullptr && everyType(constraint, [this](Type* m) { return isArrayOrTupleType(m); });
+}
+
+Type* Checker::instantiateMappedArrayType(Type* arrayType, Type* mappedType, TypeMapper* m) {
+  Type* elementType = instantiateMappedTypeTemplate(mappedType, numberType_, true /*isOptional*/, m);
+  if (isErrorType(elementType)) {
+    return errorType_;
+  }
+  return createArrayTypeEx(
+      elementType, getModifiedReadonlyState(isReadonlyArrayType(arrayType), getMappedTypeModifiers(mappedType)));
+}
+
+Type* Checker::instantiateMappedTupleType(Type* tupleType, Type* mappedType, Type* typeVariable, TypeMapper* m) {
+  // We apply the mapped type's template type to each of the fixed part elements. For variadic elements, we
+  // apply the mapped type itself to the variadic element type. For other elements in the variable part of the
+  // tuple, we surround the element type with an array type and apply the mapped type to that. This ensures
+  // that we get sequential property key types for the fixed part of the tuple, and property key type number
+  // for the remaining elements.
+  auto elementInfos = tupleType->targetTupleType()->elementInfos;
+  int32_t fixedLength = tupleType->targetTupleType()->fixedLength;
+  TypeMapper* fixedMapper = m;
+  if (fixedLength != 0) {
+    fixedMapper = prependTypeMapping(arena_, typeVariable, tupleType, m);
+  }
+  MappedTypeModifiers modifiers = getMappedTypeModifiers(mappedType);
+  auto elementTypes = getElementTypes(tupleType);
+  std::vector<Type*> newElementTypes(elementTypes.size());
+  std::vector<TupleElementInfo> newElementInfos(elementInfos.begin(), elementInfos.end());
+  for (size_t i = 0; i < elementTypes.size(); ++i) {
+    Type* e = elementTypes[i];
+    ElementFlags flags = elementInfos[i].flags;
+    Type* mapped = nullptr;
+    if (static_cast<int32_t>(i) < fixedLength) {
+      mapped = instantiateMappedTypeTemplate(mappedType, getStringLiteralType(std::to_string(i)),
+                                             core::hasFlag(flags, ElementFlags::Optional), fixedMapper);
+    } else if (core::hasFlag(flags, ElementFlags::Variadic)) {
+      mapped = instantiateType(mappedType, prependTypeMapping(arena_, typeVariable, e, m));
+    } else {
+      mapped = getElementTypeOfArrayType(
+          instantiateType(mappedType, prependTypeMapping(arena_, typeVariable, createArrayType(e), m)));
+      if (mapped == nullptr) {
+        mapped = unknownType_;
+      }
+    }
+    if (core::hasFlag(modifiers, MappedTypeModifiers::IncludeOptional)) {
+      if (core::hasFlag(flags, ElementFlags::Required)) {
+        newElementInfos[i].flags = ElementFlags::Optional;
+      }
+    } else if (core::hasFlag(modifiers, MappedTypeModifiers::ExcludeOptional)) {
+      if (core::hasFlag(flags, ElementFlags::Optional)) {
+        newElementInfos[i].flags = ElementFlags::Required;
+      }
+    }
+    newElementTypes[i] = mapped;
+  }
+  bool newReadonly =
+      getModifiedReadonlyState(tupleType->targetTupleType()->readonly, getMappedTypeModifiers(mappedType));
+  if (std::ranges::find(newElementTypes, errorType_) != newElementTypes.end()) {
+    return errorType_;
+  }
+  return createTupleTypeEx(newElementTypes, newElementInfos, newReadonly);
+}
+
+Type* Checker::instantiateMappedTypeTemplate(Type* t, Type* key, bool isOptional, TypeMapper* m) {
+  TypeMapper* templateMapper = appendTypeMapping(arena_, m, getTypeParameterFromMappedType(t), key);
+  Type* target = t->asMappedType()->target != nullptr ? t->asMappedType()->target : t;
+  Type* propType = instantiateType(getTemplateTypeFromMappedType(target), templateMapper);
+  MappedTypeModifiers modifiers = getMappedTypeModifiers(t);
+  if (strictNullChecks_ && core::hasFlag(modifiers, MappedTypeModifiers::IncludeOptional) &&
+      !maybeTypeOfKind(propType, TypeFlags::Undefined | TypeFlags::Void)) {
+    return getOptionalType(propType, true /*isProperty*/);
+  }
+  if (strictNullChecks_ && core::hasFlag(modifiers, MappedTypeModifiers::ExcludeOptional) && isOptional) {
+    return removeMissingOrUndefinedType(propType);
+  }
+  return propType;
+}
+
+bool getModifiedReadonlyState(bool state, MappedTypeModifiers modifiers) {
+  if (core::hasFlag(modifiers, MappedTypeModifiers::IncludeReadonly)) {
+    return true;
+  }
+  if (core::hasFlag(modifiers, MappedTypeModifiers::ExcludeReadonly)) {
+    return false;
+  }
+  return state;
+}
+
+Type* Checker::getTypeParameterFromMappedType(Type* t) {
+  MappedType* m = t->asMappedType();
+  if (m->typeParameter == nullptr) {
+    Type* tp =
+        getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(m->declaration->asMappedTypeNode()->typeParameter));
+    t->asMappedType()->typeParameter = tp;
+  }
+  return t->asMappedType()->typeParameter;
+}
+
+Type* Checker::getConstraintTypeFromMappedType(Type* t) {
+  if (t->asMappedType()->constraintType == nullptr) {
+    Type* constraint = getConstraintOfTypeParameter(getTypeParameterFromMappedType(t));
+    t->asMappedType()->constraintType = constraint != nullptr ? constraint : errorType_;
+  }
+  return t->asMappedType()->constraintType;
+}
+
+Type* Checker::getNameTypeFromMappedType(Type* t) {
+  MappedType* m = t->asMappedType();
+  if (m->declaration->asMappedTypeNode()->nameType == nullptr) {
+    return nullptr;
+  }
+  if (m->nameType == nullptr) {
+    Type* nameType =
+        instantiateType(getTypeFromTypeNode(m->declaration->asMappedTypeNode()->nameType), t->asMappedType()->mapper);
+    t->asMappedType()->nameType = nameType;
+  }
+  return t->asMappedType()->nameType;
+}
+
+Type* Checker::getTemplateTypeFromMappedType(Type* t) {
+  MappedType* m = t->asMappedType();
+  if (m->templateType == nullptr) {
+    Type* templateType = errorType_;
+    if (ast::Node* typeNode = m->declaration->asMappedTypeNode()->type; typeNode != nullptr) {
+      templateType = instantiateType(
+          addOptionalityEx(getTypeFromTypeNode(typeNode), true /*isProperty*/,
+                           core::hasFlag(getMappedTypeModifiers(t), MappedTypeModifiers::IncludeOptional)),
+          t->asMappedType()->mapper);
+    }
+    t->asMappedType()->templateType = templateType;
+  }
+  return t->asMappedType()->templateType;
+}
+
+bool Checker::isMappedTypeWithKeyofConstraintDeclaration(Type* t) {
+  ast::Node* constraintDeclaration = getConstraintDeclarationForMappedType(t);
+  return constraintDeclaration != nullptr && ast::isTypeOperatorNode(constraintDeclaration) &&
+         constraintDeclaration->asTypeOperatorNode()->operator_ == ast::Kind::KeyOfKeyword;
+}
+
+ast::Node* Checker::getConstraintDeclarationForMappedType(Type* t) {
+  return t->asMappedType()->declaration->asMappedTypeNode()->typeParameter->asTypeParameterDeclaration()->constraint;
+}
+
+Type* Checker::getApparentMappedTypeKeys(Type* nameType, Type* targetType) {
+  Type* modifiersType = getApparentType(getModifiersTypeFromMappedType(targetType));
+  std::vector<Type*> mappedKeys;
+  forEachMappedTypePropertyKeyTypeAndIndexSignatureKeyType(
+      modifiersType, TypeFlags::StringOrNumberLiteralOrUnique, false, [&](Type* t) {
+        mappedKeys.push_back(
+            instantiateType(nameType, appendTypeMapping(arena_, targetType->asMappedType()->mapper,
+                                                        getTypeParameterFromMappedType(targetType), t)));
+      });
+  return getUnionType(mappedKeys);
+}
+
+void Checker::forEachMappedTypePropertyKeyTypeAndIndexSignatureKeyType(Type* t, TypeFlags include, bool stringsOnly,
+                                                                       core::FunctionRef<void(Type*)> cb) {
+  for (ast::Symbol* prop : getPropertiesOfType(t)) {
+    cb(getLiteralTypeFromProperty(prop, include, false));
+  }
+  if (core::hasFlag(t->flags, TypeFlags::Any)) {
+    cb(stringType_);
+  } else {
+    for (IndexInfo* info : getIndexInfosOfType(t)) {
+      if (!stringsOnly || core::hasFlag(info->keyType->flags, TypeFlags::String | TypeFlags::TemplateLiteral)) {
+        cb(info->keyType);
+      }
+    }
+  }
+}
+
+Type* Checker::instantiateReverseMappedType(Type* t, TypeMapper* m) {
+  ReverseMappedType* r = t->asReverseMappedType();
+  Type* innerMappedType = instantiateType(r->mappedType, m);
+  if (!core::hasFlag(innerMappedType->objectFlags, ObjectFlags::Mapped)) {
+    return t;
+  }
+  Type* innerIndexType = instantiateType(r->constraintType, m);
+  if (!core::hasFlag(innerIndexType->flags, TypeFlags::Index)) {
+    return t;
+  }
+  Type* instantiated =
+      inferTypeForHomomorphicMappedType(instantiateType(r->source, m), innerMappedType, innerIndexType);
+  if (instantiated != nullptr) {
+    return instantiated;
+  }
+  // Nested invocation of `inferTypeForHomomorphicMappedType` or the `source` instantiated into something unmappable
+  return t;
+}
+
+TypeMapper* prependTypeMapping(core::Arena& arena, Type* source, Type* target, TypeMapper* mapper) {
+  if (mapper == nullptr) {
+    return newSimpleTypeMapper(arena, getNonDistributedTypeParameter(source), target);
+  }
+  return newMergedTypeMapper(arena, newSimpleTypeMapper(arena, getNonDistributedTypeParameter(source), target), mapper);
+}
+
+TypeMapper* appendTypeMapping(core::Arena& arena, TypeMapper* mapper, Type* source, Type* target) {
+  if (mapper == nullptr) {
+    return newSimpleTypeMapper(arena, getNonDistributedTypeParameter(source), target);
+  }
+  return newMergedTypeMapper(arena, mapper, newSimpleTypeMapper(arena, getNonDistributedTypeParameter(source), target));
+}
+
+Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool forConstraint, TypeAlias* alias) {
+  ConditionalRoot* root = t->asConditionalType()->root;
+  if (!root->outerTypeParameters.empty()) {
+    // We are instantiating a conditional type that has one or more type parameters in scope. Apply the
+    // mapper to the type parameters to produce the effective list of type arguments, and compute the
+    // instantiation cache key from the type IDs of the type arguments.
+    std::vector<Type*> typeArguments;
+    typeArguments.reserve(root->outerTypeParameters.size());
+    for (Type* tp : root->outerTypeParameters) {
+      typeArguments.push_back(mapper->map(*this, tp));
+    }
+    CacheHashKey key = getConditionalTypeKey(typeArguments, alias, forConstraint);
+    auto it = root->instantiations->find(key);
+    Type* result = it != root->instantiations->end() ? it->second : nullptr;
+    if (result == nullptr) {
+      TypeMapper* newMapper = newTypeMapper(arena_, root->outerTypeParameters, arena_.copyArray<Type*>(typeArguments));
+      Type* checkType = root->checkType;
+      Type* distributionType = nullptr;
+      if (root->isDistributive) {
+        distributionType = getReducedType(getMappedType(*this, checkType, newMapper));
+      }
+      // Distributive conditional types are distributed over union types. For example, when the
+      // distributive conditional type T extends U ? X : Y is instantiated with A | B for T, the
+      // result is (A extends U ? X : Y) | (B extends U ? X : Y).
+      if (distributionType != nullptr && checkType != distributionType &&
+          core::hasFlag(distributionType->flags, TypeFlags::Union | TypeFlags::Never)) {
+        result = mapTypeWithAlias(
+            distributionType,
+            [&](Type* d) {
+              return getConditionalType(root, prependTypeMapping(arena_, checkType, d, newMapper), forConstraint,
+                                        nullptr);
+            },
+            alias);
+      } else {
+        result = getConditionalType(root, newMapper, forConstraint, alias);
+      }
+      (*root->instantiations)[key] = result;
+    }
+    return result;
+  }
+  return t;
 }
 
 Type* Checker::cloneTypeParameter(Type* tp) {
@@ -630,6 +1085,33 @@ std::span<IndexInfo* const> Checker::instantiateIndexInfos(std::span<IndexInfo* 
   return indexInfos;
 }
 
+Type* Checker::getNonDistributedConditionalType(Type* t) {
+  Type* checkType = t->asConditionalType()->checkType;
+  Type* typeParameter = getNonDistributedTypeParameter(checkType);
+  if (typeParameter == checkType) {
+    return t;
+  }
+  CachedTypeKey key{CachedTypeKind::NonDistributedConditionalType, t->id};
+  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+    return it->second;
+  }
+  Type* result = instantiateType(t, newSimpleTypeMapper(arena_, typeParameter, typeParameter));
+  TSPP_ASSERT(core::hasFlag(result->flags, TypeFlags::Conditional),
+              "Identity instantiation of a conditional type should remain deferred");
+  cachedTypes_[key] = result;
+  return result;
+}
+
+Type* Checker::getDistributedTypeParameter(ast::Node* node, Type* t) {
+  if (core::hasFlag(t->flags, TypeFlags::TypeParameter) && !t->asTypeParameter()->isDistributed &&
+      isInDistributiveContext(node, t->symbol)) {
+    // If node is contained in a distributive conditional type for the given type parameter,
+    // return the distributed form of the type parameter.
+    return getDistributedTypeFromTypeParameter(t);
+  }
+  return t;
+}
+
 bool Checker::isInDistributiveContext(ast::Node* node, ast::Symbol* symbol) {
   for (ast::Node* n = node; n != nullptr && !ast::isStatement(n); n = n->parent) {
     if (ast::isConditionalTypeNode(n)) {
@@ -646,9 +1128,91 @@ bool Checker::isInDistributiveContext(ast::Node* node, ast::Symbol* symbol) {
   return false;
 }
 
+Type* Checker::getDistributedTypeFromTypeParameter(Type* t) {
+  TypeParameter* tp = t->asTypeParameter();
+  if (tp->distributedType == nullptr) {
+    tp->distributedType = newTypeParameter(t->symbol);
+    tp->distributedType->asTypeParameter()->isDistributed = true;
+    tp->distributedType->asTypeParameter()->constraint = t;
+  }
+  return tp->distributedType;
+}
+
 bool isSimpleIdentifierTypeReference(ast::Node* node) {
   return ast::isTypeReferenceNode(node) && ast::isIdentifier(node->asTypeReferenceNode()->typeName) &&
          node->asTypeReferenceNode()->typeArguments == nullptr;
+}
+
+bool isHeritageTypeReference(ast::Node* node) {
+  return ast::isHeritageClause(node->parent) || ast::isJSDocAugmentsTag(node->parent) ||
+         ast::isJSDocImplementsTag(node->parent);
+}
+
+Type* Checker::getIntendedTypeFromJSDocTypeReference(ast::Node* node) {
+  if (core::hasFlag(node->flags, ast::NodeFlags::JSDoc) && ast::isTypeReferenceNode(node) &&
+      !isHeritageTypeReference(node)) {
+    ast::Node* typeName = node->asTypeReferenceNode()->typeName;
+    if (ast::isIdentifier(typeName)) {
+      std::span<ast::Node* const> typeArgs = node->typeArguments();
+      std::string_view text = typeName->text();
+      if (text == "String") {
+        checkNoTypeArguments(node, nullptr);
+        return stringType_;
+      }
+      if (text == "Number") {
+        checkNoTypeArguments(node, nullptr);
+        return numberType_;
+      }
+      if (text == "BigInt") {
+        checkNoTypeArguments(node, nullptr);
+        return bigintType_;
+      }
+      if (text == "Boolean") {
+        checkNoTypeArguments(node, nullptr);
+        return booleanType_;
+      }
+      if (text == "Void") {
+        checkNoTypeArguments(node, nullptr);
+        return voidType_;
+      }
+      if (text == "Undefined") {
+        checkNoTypeArguments(node, nullptr);
+        return undefinedType_;
+      }
+      if (text == "Null") {
+        checkNoTypeArguments(node, nullptr);
+        return nullType_;
+      }
+      if (text == "Function" || text == "function") {
+        checkNoTypeArguments(node, nullptr);
+        return globalFunctionType_;
+      }
+      if (text == "array") {
+        if (typeArgs.empty() && !noImplicitAny_) {
+          return anyArrayType_;
+        }
+      } else if (text == "promise") {
+        if (typeArgs.empty() && !noImplicitAny_) {
+          return createPromiseType(anyType_);
+        }
+      } else if (text == "Object") {
+        if (typeArgs.size() == 2) {
+          if (ast::Symbol* recordSymbol = getGlobalRecordSymbol(); recordSymbol != nullptr) {
+            if (Type* indexType = getTypeFromTypeNode(typeArgs[0]); isValidIndexKeyType(indexType)) {
+              std::array<Type*, 2> args = {indexType, getTypeFromTypeNode(typeArgs[1])};
+              return getTypeAliasInstantiation(recordSymbol, args, nullptr);
+            }
+          }
+          return anyType_;
+        }
+        if (!noImplicitAny_) {
+          checkNoTypeArguments(node, nullptr);
+          return anyType_;
+        }
+      }
+    }
+  }
+  return nullptr;
 }
 
 Type* Checker::createDeferredTypeReference(Type* target, ast::Node* node, TypeMapper* mapper, TypeAlias* alias) {
@@ -673,6 +1237,16 @@ Type* Checker::cloneTypeReference(Type* source) {
   t->asTypeReference()->target = source->asTypeReference()->target;
   setResolvedTypeArguments(t->asTypeReference(), resolvedTypeArguments(source->asTypeReference()));
   return t;
+}
+
+CacheHashKey getConditionalTypeKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool forConstraint) {
+  KeyBuilder b;
+  b.writeTypes(typeArguments);
+  b.writeAlias(alias);
+  if (forConstraint) {
+    b.writeByte('!');
+  }
+  return b.hash();
 }
 
 CacheHashKey getTypeInstantiationKey(std::span<Type* const> typeArguments, TypeAlias* alias, bool singleSignature) {

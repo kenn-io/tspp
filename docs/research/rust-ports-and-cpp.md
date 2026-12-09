@@ -404,3 +404,463 @@ tsconfig and jsconfig in vscode and t3code. The comparison covers the file order
 package.json scope, every module and type reference resolution, the syntactic diagnostics, and the
 `--traceResolution` output. Traced programs are built single-threaded on both sides, because which trace says a
 package.json was cached depends on task order. Clang and GCC with ASan and UBSan both pass.
+
+### Checker cache hashes, 2026-12-07
+
+The inference and active-mapper caches use keys that contain raw type IDs. For an active mapper without an alias,
+only the low 32 bits vary. For union pairs with the same alias and reduction, the high bits of the old hash
+depended only on the first type ID. The dense map uses the high bits to choose where to start probing. Mixing the
+combined key with `ankerl::unordered_dense::hash<uint64_t>` spreads these lookups across the table.
+
+Both builds used the Clang 21 release preset (`-O3`, ThinLTO) at `0c96fe89f64c`. The second included both hash
+changes. The table gives median wall times and ranges over four runs per build. The runs alternated which build
+went first in each pair, on the same 16 physical cores with `CPUQuota=1600%` on a shared Threadripper PRO 5995WX.
+
+| Workload | Before, s (range) | After, s (range) |
+| --- | ---: | ---: |
+| VS Code `src` diagnostics (10,427 files) | 28.94 (28.07–30.24) | 12.89 (12.69–13.26) |
+| t3code `apps/server` diagnostics (2,948 files) | 8.57 (8.54–9.69) | 8.22 (8.05–8.32) |
+| Compiler and conformance runner | 5.79 (5.24–6.26) | 5.65 (5.00–6.04) |
+
+The project driver loaded each tsconfig and bound its files before timing `getSemanticDiagnostics(nullptr)` and
+`getGlobalDiagnostics()` together. VS Code (`9cf0128b9822`) produced 1,000 diagnostics and t3code (`9bd1d8009a6b`)
+produced 734. Their diagnostic output matched byte for byte across all runs.
+
+The corpus timing covers the whole `tspp-conformance --failures <file>` process. Wall-time ranges overlap on this
+workload. Median user CPU time fell from 41.98 s to 37.98 s. The result lines and failure details matched byte for
+byte, with all 11,363 listed configurations passing, 2,703 blocked by unported checker functions and 1,773 skipped.
+
+### Whole-program check against tsrs and tsgo, 2026-12-07
+
+`tspp --extendedDiagnostics` now reports Go's statistics table, so phase times and type counts compare directly
+with tsgo and tsrs. Each tool checked VS Code `src/tsconfig.json` (`9cf0128b9822`, 10,427 files) with
+`--noEmit --singleThreaded --checkers 1`, pinned to one core of the shared Threadripper PRO 5995WX (load average
+7–18), three runs each in rotation. tspp was the Clang 21 release preset at `3c206170e4b0`. The table gives
+medians.
+
+| Tool | Wall, s | Parse, s | Bind, s | Check, s | Types | Instantiations | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| tspp | 15.87 | 2.09 | 0.71 | 12.79 | 2,542,909 | 3,384,547 | 4.66 GB |
+| tsrs 7.1.0-beta.tsrs9 | 12.08 | 1.30 | 0.60 | 10.05 | 2,246,120 | 3,211,356 | 2.11 GB |
+| tsgo 7.1.0-beta | 48.24 | 5.38 | 1.73 | 33.19 | 2,547,474¹ | 3,390,724¹ | 4.95 GB |
+
+¹ From tsgo at the pin, which has the counts of a faithful port to compare against: tspp's differ from it by under
+0.2%.
+
+All three report the same 359 diagnostics. tspp's output matches `tsgo --singleThreaded` at the pin byte for byte,
+elaborations included; tsgo's default multi-checker run reports 12 more, from the order in which its checkers
+resolve types. tspp is 3.0x faster than tsgo and 1.31x slower than tsrs. tsrs creates 12% fewer types and 5% fewer
+instantiations than tsgo, so part of its lead in check time is algorithmic; its parse and program load are 0.8 s
+faster, and it holds less than half the memory.
+
+### Profile-guided and BOLT build, 2026-12-07
+
+tsrs's published numbers come from its profile-guided build with BOLT on Linux (notes/perf-pgo.md in tsrs: PGO cuts
+its CPU time by 7–14%), so the table above compared tsrs's optimized release with tspp's plain one.
+`scripts/pgo.sh` builds the same kind of binary for tspp: Clang 21 at `-O3` with ThinLTO from the profile of an
+instrumented build, then BOLT's code layout from the profile of an instrumented copy of that binary. Both profiles
+came from the conformance suite (PGO only) and t3code's `apps/server/tsconfig.json`; VS Code, which neither profile
+saw, was checked as above (`--noEmit --singleThreaded --checkers 1`, one core, five runs in rotation, load average
+9–33) at `7138ee7`. The table gives medians.
+
+| Build | Wall, s | User, s | Parse, s | Bind, s | Check, s | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tspp, Clang 21 release preset | 15.57 | 15.15 | 2.10 | 0.70 | 12.46 | 4.66 GB |
+| tspp, PGO | 12.80 | 12.33 | 1.93 | 0.58 | 9.85 | 4.66 GB |
+| tspp, PGO and BOLT (`scripts/pgo.sh`) | 11.60 | 11.19 | 1.87 | 0.59 | 8.85 | 4.67 GB |
+| tsrs 7.1.0-beta.tsrs9 | 12.20 | 11.63 | 1.36 | 0.60 | 10.10 | 2.11 GB |
+
+All outputs are byte for byte the same. With both profiles tspp checks VS Code 5% faster than tsrs, 12% faster in
+the check phase; it still parses 0.5 s slower and holds more than twice the memory. GCC 15's PGO was tried first and
+took only 12% off (14.7 s against Clang's 12.9 s in the same rotation), because its profile tools ship with the
+compiler; Clang's need llvm-profdata and llvm-bolt.
+
+Cachegrind (simulated caches, same VS Code check) shows where the rest of the gap was before BOLT: tspp's GCC PGO
+build executed 81.4G instructions against tsrs's 78.4G (+4%), but made 33.2G data references against 26.6G (+25%)
+and 126M last-level cache misses against 78M (+62%), most of them writes of newly allocated memory, spread over
+every allocation site. A smaller footprint, not fewer instructions, is the remaining lever.
+
+### Checker pool, 2026-12-08
+
+tspp now checks on a pool of checkers, ported from tsgo's `compiler/checkerpool.go`: four by default, with files
+assigned to checkers by the same weighted partition of the import graph. With N checkers its diagnostics match tsgo's
+at the pin with N checkers byte for byte, on VS Code `src` and t3code `apps/server` at 1, 4 and 16 checkers
+(`tools/oracle/run-check.sh`, now in the gate). This gives tspp the parallelism tsgo has by default, and gives M4 a
+real private-checker baseline to beat.
+
+Each tool checked each project with `--noEmit --incremental false --checkers N` (Bun: `--threads=N`), pinned to 32
+cores of the Threadripper PRO 5995WX (cores 96–127, otherwise idle), three rounds in rotated order; medians, with CPU
+as user plus system time. tspp was the plain Clang 21 release preset at `7ec299f`, **without** the PGO and BOLT
+build above, which took 25% off its single-threaded VS Code check: the LLVM profile tools were not installed for
+this run. tsgo was built at the pin; tsrs was 7.1.0-beta.tsrs9 and Bun 1.4.5.
+
+VS Code `src`, wall s (CPU s, peak RSS GB):
+
+| Threads | tspp | tsgo (pin) | tsrs | Bun |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 12.81 (15.7, 5.1) | 22.45 (37.7, 3.7) | 9.64 (12.0, 2.0) | 17.31 (17.5, 1.5) |
+| 4 | 4.80 (17.4, 5.6) | 8.01 (41.8, 4.2) | 3.24 (13.3, 2.3) | 4.66 (18.4, 1.6) |
+| 8 | 3.38 (19.1, 5.9) | 5.43 (44.6, 4.6) | 2.12 (14.5, 2.5) | 2.69 (20.6, 1.7) |
+| 16 | 2.64 (21.1, 6.5) | 4.33 (53.7, 5.2) | 1.59 (16.4, 2.8) | 1.52 (22.0, 1.9) |
+
+t3code `apps/server`:
+
+| Threads | tspp | tsgo (pin) | tsrs | Bun |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 7.70 (9.0, 2.8) | 11.81 (18.3, 1.7) | 4.93 (5.8, 1.1) | 7.66 (7.7, 0.8) |
+| 4 | 5.33 (14.8, 4.0) | 7.88 (29.8, 2.6) | 2.92 (10.0, 1.8) | 2.32 (9.0, 0.9) |
+| 8 | 4.68 (23.2, 5.3) | 6.60 (43.4, 3.8) | 2.48 (13.5, 2.3) | 1.51 (11.4, 0.9) |
+| 16 | 4.16 (24.5, 6.0) | 6.23 (51.3, 4.3) | 2.16 (16.5, 2.8) | 1.26 (14.9, 1.0) |
+
+tspp's pool is 1.4–1.75x faster than tsgo's at every count and holds more memory. It trails tsrs by 1.3–1.9x and,
+at 16 threads, Bun by 1.7x on VS Code and 3.3x on t3code. Three gaps, in the order they bound the result:
+
+- **Per-thread speed.** At one checker tsrs is 1.33x faster on VS Code and 1.56x on t3code. Before this run tsrs was
+  measured single-threaded on one core (12.1 s), so `--checkers 1` with parallel parsing on 32 cores (9.6 s)
+  favors it more than the earlier comparison suggested. The PGO and BOLT build is needed before concluding.
+- **Duplicated work.** tspp's CPU grows 1.35x from 1 to 16 checkers on VS Code and 2.7x on t3code; Bun's grows 1.26x
+  and 1.93x while sharing results between threads. On t3code, where checkers rebuild the same library and
+  framework types, this is the shared store's case.
+- **Memory.** tspp holds 2.1–2.5x the peak RSS of tsrs and grows with each checker's private caches.
+
+### Checker pool with PGO and BOLT, 2026-12-08
+
+The same comparison with tspp built by `scripts/pgo.sh` at `1ef0c1a`, next to the plain release preset at the same
+commit. The profiles came from the conformance suite and t3code's `apps/server`, so t3code is the profiles' own
+training input and VS Code is not. Same flags, cores 96–127, three rounds in rotated order, medians. The machine was
+busier than for the previous section (tsrs took 10.87 s at one thread here against 9.64 s there), so compare numbers
+within a section only. Wall s (CPU s, peak RSS GB):
+
+VS Code `src`:
+
+| Threads | tspp, PGO and BOLT | tspp, release | tsrs | Bun |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 10.15 (12.9, 5.3) | 14.55 (17.8, 5.3) | 10.87 (13.1, 2.1) | 18.93 (19.1, 1.6) |
+| 4 | 3.89 (14.0, 5.8) | 5.15 (18.2, 5.8) | 3.30 (13.5, 2.4) | 5.03 (19.8, 1.7) |
+| 8 | 2.71 (14.7, 6.2) | 3.47 (19.6, 6.2) | 2.09 (14.6, 2.6) | 2.70 (20.6, 1.8) |
+| 16 | 2.17 (16.4, 6.9) | 2.73 (21.8, 6.9) | 1.48 (16.4, 2.9) | 1.52 (21.9, 2.0) |
+
+t3code `apps/server`:
+
+| Threads | tspp, PGO and BOLT | tspp, release | tsrs | Bun |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5.56 (6.8, 3.0) | 8.25 (9.7, 3.0) | 5.05 (5.9, 1.1) | 7.94 (7.9, 0.9) |
+| 4 | 4.01 (11.5, 4.1) | 5.66 (15.8, 4.2) | 3.03 (10.4, 1.9) | 2.55 (10.0, 0.9) |
+| 8 | 3.57 (17.7, 5.6) | 4.84 (23.9, 5.6) | 2.44 (13.5, 2.4) | 1.45 (10.8, 1.0) |
+| 16 | 3.14 (18.6, 6.2) | 4.36 (25.3, 6.3) | 2.14 (16.6, 2.9) | 1.28 (15.0, 1.1) |
+
+With profiles, one checker is 7% faster than tsrs on VS Code and 10% slower on t3code, so per-thread speed is no
+longer the main gap. The tools do not report identical diagnostics (tsrs reports 371 errors on VS Code against
+tspp's and Bun's 359; Bun reports 5 on t3code against 6), so they do not do exactly the same work.
+
+Where the 16-checker time goes on VS Code, from `--extendedDiagnostics` of the PGO build (two runs, cores 64–95):
+parse 0.20 s, bind 0.57 s, check 1.18 s; total 2.02 s against 2.33 s wall. A timed release build attributes the
+difference: computing the statistics that `--extendedDiagnostics` prints takes about 0.1 s, freeing the program 0.1 s,
+and the rest of process exit 0.04 s. Three causes stand out:
+
+- **Binding is serial.** `Program::bindSourceFiles` binds the files one after another; tsgo's `bindSourceFiles` queues
+  one task per file. At one thread the bind is 0.6 s of a 10 s run; at 16 it is a quarter of the run.
+- **Teardown.** Freeing the program's memory at exit takes 0.1 s. tsgo exits without freeing.
+- **Balance.** A temporary probe in the release build timed each checker: at 16 checkers their check times range from
+  0.91 to 1.59 s around a mean of 1.07 s, so the slowest checker finishes 0.4 s after the next one. Perfect balance
+  would save at most the 0.5 s between the slowest checker and the mean.
+
+On t3code the same probe shows imbalance and duplication together, and a floor under both:
+
+- **Balance and duplication.** At 16 checkers the checkers' times range from 0.24 to 4.12 s around a mean of 1.59 s,
+  and the slowest checker bounds the run. The partition puts the generated files that import
+  `packages/effect-codex-app-server/src/_generated/schema.gen.ts` on other checkers than that file. On one checker
+  `meta.gen.ts` and `namespaces.gen.ts` reuse its types and take under 0.15 s each; at 16 checkers they take 1.66 and
+  1.59 s, rebuilding those types. `theme.test.ts` creates 317k types and takes 1.3 s on its own checker.
+- **One file is the floor.** `schema.gen.ts` itself takes 2.3 s in the release build whichever checker it lands on.
+  With duplication and imbalance removed, no assignment of whole files to threads finishes before that file does.
+  (Correction: the next section finds the file's cost was a quadratic flow walk, which tsrs and Bun avoid. Bun
+  checks whole files per thread; it does not split them.)
+
+Peak memory on VS Code with one checker, from the same probe (transparent huge pages off, peak RSS 3.94 GB):
+
+| Component | Size |
+| --- | ---: |
+| Source text | 0.15 GB |
+| Syntax trees (17.5M nodes, 76 bytes each; identifiers alone 6.1M nodes, 0.42 GB) | 1.32 GB |
+| Binder data, in the files' arenas | 0.37 GB |
+| Checker arena (2.54M types; largest: symbol arrays 144 MB, value symbol links 137 MB, object types 101 MB) | 1.38 GB |
+| Everything else: touched parts of the arenas' unused chunk tails (0.50 GB reserved), allocator overhead, other heap | 0.72 GB |
+
+With transparent huge pages on, the default, the unused chunk tails and the allocator's freed pages become resident:
+the probe's peak grows by 1.2 GB after parsing and by 1.5 GB at the end. Huge pages also take 17% off the wall time
+(PGO build, one checker, three alternating runs each: 10.1 s against 12.1 s), so turning them off is not the fix.
+The checker arena is spread over many record kinds; the largest is a tenth of it. tsrs holds 2.1 GB in all, less
+than tspp's syntax trees and checker data alone, so matching it needs smaller records as well as less waste. This
+breakdown is for one checker; at 16 checkers peak RSS grows from 5.3 to 6.9 GB with each checker's private data.
+
+What this means for the next steps:
+- Binding in parallel, as tsgo does, and skipping the teardown at exit are small changes that remove about 0.6 s
+  from VS Code at 16 checkers.
+- Sharing results between checkers (M4) addresses t3code's duplication.
+- Dynamic assignment of files to threads would fix balance. But it changes which checker sees which file, and with
+  it the diagnostics that depend on check order.
+
+### Flow walks past unrelated declarations, 2026-12-08
+
+Checked on its own, t3code's `packages/effect-codex-app-server/src/_generated/schema.gen.ts` (2.3 MB, 2,328
+`export const x = Schema.Struct(...)` declarations) took tspp's PGO build 1.6 s to check, tsrs 0.55 s, Bun 0.67 s and
+tsgo 2.6 s. A profile put 61% of tspp's time in `isMatchingReference`, called from the flow walk. Each reference to
+`Schema` walked back past every earlier declaration, so n references after n declarations take n * n steps. Bun's
+checker indexes the straight runs of its flow graph to skip nodes that leave a reference alone
+(`skip_unrelated_nodes` in its `src/sema/check/flow.rs`); tsgo has no such index.
+
+tspp now indexes runs of plain declarations and calls, and a long walk jumps to the nearest earlier node that can
+matter: a declaration named like an identifier in the reference's access chain, or a call whose effects are not
+known to be none. Every node passed would have returned nothing without computing anything, so diagnostics are
+unchanged. Release preset, wall s, medians of alternating runs (5 rounds; VS Code 3) on cores 96–127:
+
+| Check | Before | After |
+| --- | ---: | ---: |
+| `schema.gen.ts` alone, one checker | 2.47 | 0.66 |
+| t3code `apps/server`, one checker | 8.55 | 6.61 |
+| t3code `apps/server`, 16 checkers | 4.02 | 2.68 |
+| VS Code `src`, one checker | 13.90 | 13.60 |
+| VS Code `src`, 16 checkers | 1.97 | 1.92 |
+
+The file now checks about as fast as in tsrs and Bun, and t3code at 16 checkers loses a third of its wall time.
+
+### Checker pool: per-checker time at `129d478`, 2026-12-08
+
+What the pool leaves for M4, measured with a temporary probe that timed each checker's share of the check and summed
+its type count. Release preset with the probe compiled in, `--noEmit --incremental false --checkers N`, cores 96-127
+(load average about 66 from other work), three rounds, medians. Wall time includes parsing, binding and exit; check
+times are each checker's time in its group of files.
+
+| Project | Checkers | Wall, s | Slowest checker, s | Mean, s | Total check, s | Types |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| VS Code `src` | 1 | 13.89 | 13.54 | 13.54 | 13.54 | 2.54M |
+| VS Code `src` | 16 | 2.12 | 1.73 | 1.22 | 19.5 | 4.38M |
+| t3code `apps/server` | 1 | 6.40 | 6.25 | 6.25 | 6.25 | 1.43M |
+| t3code `apps/server` | 16 | 2.64 | 2.48 | 1.16 | 18.5 | 5.17M |
+
+At 16 checkers:
+- **VS Code:** the checkers spend 1.44x the single checker's check time and create 1.72x its types. The slowest
+  checker finishes 0.5 s after the mean, against 0.85 s for a perfect split of the single checker's work.
+- **t3code:** the checkers spend 3.0x the check time and create 3.6x the types. The slowest checker finishes 1.3 s
+  after the mean, against 0.39 s for a perfect split.
+
+The M4 design (`docs/superpowers/specs/2026-12-08-m4-parallel-checker-design.md`) starts from these numbers. In the
+dashboard round at the same commit (16 cores), Bun checked t3code in 1.30 s and VS Code in 1.62 s, against tspp's
+2.94 s and 2.22 s.
+
+### Binding each file after parsing it, 2026-12-08
+
+tsgo parses every file, then binds them all in a second pass, after each tree has left the cache. On t3code's
+single-threaded front end, cachegrind put 34% of last-level read misses in `Binder::bind`. tspp now binds each file
+on the thread that parsed it, once the file's imports are queued, so no imported file waits on the bind. Release
+preset, wall s, medians of 5 alternating runs against `main`, cores 96-127:
+
+| Project | Checkers | Before | After |
+| --- | ---: | ---: | ---: |
+| VS Code `src` | 1 | 13.44 | 12.66 |
+| VS Code `src` | 16 | 1.95 | 1.92 |
+| t3code `apps/server` | 1 | 6.52 | 6.54 |
+| t3code `apps/server` | 16 | 2.78 | 2.72 |
+
+Parse plus bind alone, on one core, took 2.40 s before and 2.26 s after on VS Code. The one-checker VS Code rows vary
+by up to 1.5 s between rounds, so the measured gain is the front end's.
+
+### M4 step 0, part 1: order-dependent events, 2026-12-08
+
+The census (`src/checker/census.hpp`, preset `census`, which the gate compiles) counts, per checked file, the events
+whose result depends on the order in which a checker computes things. Each file's check time is recorded with its
+counts. Run on cores 64-95 (busy machine) at this PR's head:
+
+```sh
+cmake --preset census && cmake --build build/census --target tspp
+TSPP_CENSUS_OUT=report.tsv build/census/src/driver/tspp -p src --noEmit --incremental false --pretty false --singleThreaded
+tools/census/summarize.py report.tsv --exclude type_id_tie,startup_type_id_tie,symbol_id_tie,nesting_id_test
+```
+
+A share is the check time of the files where an event happened at least once, as a fraction of total check time. It
+is an upper bound on a serial last round for that event, not its size: serial order charges shared work, such as lib
+and imported declarations resolved on demand, to the first file that needs it. No event happened outside a file's
+check (`<none>`).
+
+| Event | VS Code `src` | t3code `apps/server` |
+| --- | ---: | ---: |
+| `compareTypes` id tie, at least one type made while checking | 79.4% (362,326) | 84.3% (34,976) |
+| `compareTypes` id tie between types made before the first file | 38.6% (26,311) | 75.8% (6,802) |
+| `isDeeplyNestedType` with enough matches that the id test decided | 64.8% (137,202) | 96.5% (88,685) |
+| `compareSymbols` id tie | 0.0% (2) | 0 |
+| Resolution cycles, any caller of `findResolutionCycleStartIndex` | 3.2% (284) | 1.6% (47) |
+| `getResolvedSignature` kept an inner resolution's result | 2.7% (54) | 31.2% (750) |
+| Variance computation found in progress | 0.8% (44) | 0.7% (3) |
+| `checkNodeDeferred` into another file | 0.8% (1,924) | 0.7% (332) |
+| Limits (instantiation, tail recursion, conditional depth, type size, relation complexity, overflow replay, relation depth, flow depth), default-type cycles | 0 | 0 |
+| Any event except the id tests | 6.9% | 32.8% |
+
+The counts are lower bounds for what they cover. Not yet counted:
+- check-once flags;
+- diagnostics reported into earlier files;
+- serialization drops;
+- relation results cached under `maybeKeys` assumptions;
+- work duplicated across pool checkers, which part 2 measures.
+
+The census ran on the two projects, not yet on the conformance corpus.
+
+**Id ties.** Even without the ties among startup types, whose order no schedule changes, ties between types made
+while checking occur in files holding 79-84% of the check time. tsgo keeps a union's members sorted with
+`CompareTypes` (`insertType`), and lookups such as `containsType` search them the same way. So creation order
+decides union member order and union identity throughout. A last round for every file with such a tie would leave
+almost nothing to run in parallel.
+
+**How much output depends on tie-break order.** With `TSPP_ID_TIE_SEED=<n>`, a census build breaks `compareTypes` and
+`compareSymbols` ties by a seeded hash of the id instead. `isDeeplyNestedType`'s id test and every cache effect of
+creating types in another order are unchanged, so this measures tie-break order, not creation order. Error baselines
+only: the conformance runner compares diagnostics, not printed types. Three seeds:
+- **Conformance:** 3, 3 and 2 of 14,077 passing configurations change. Every change comes from one of three tests:
+  `compiler/destructuringFromUnionSpread.ts`, `compiler/indexedAccessAccessFlagsUnionOrder.ts` (both `checkorder`
+  configurations) and `compiler/strictOptionalProperties1.ts`.
+- **VS Code `src`:** unchanged under every seed.
+- **t3code `apps/server`:** a diagnostic is added under one seed of three. A full reversal of the tie-break added
+  one too, a failed assignability check in `GitLabCli.ts`.
+
+Tie-break order rarely reaches diagnostics, but where it does it can change a result, not only how a union prints.
+
+**What this settles for M4.**
+- Conservative trust is not viable for id ties or for `isDeeplyNestedType`'s id test.
+- Step 4 needs an order that does not depend on which task created a type, and a nesting test that does not depend
+  on creation ids.
+- Any such order differs from tsgo's on cases like the ones above. So goal 1, byte-identical to
+  `tsgo --singleThreaded`, needs either an order that reproduces serial creation order wherever it reaches output,
+  or an explicit, listed exception. The design must choose before step 4.
+- `getResolvedSignature` keeping an inner result is the largest of the rest on t3code (31% of check time) and needs
+  its own rule, as Bun's provisional writes provide.
+
+### Store prototype (M4a), 2026-12-07
+
+M4a built the shared store (`src/store`) and a synthetic workload (`bench/store`) to decide, before porting the
+checker onto the store, whether sharing results between threads pays for itself
+(`docs/superpowers/specs/2026-12-07-m4a-store-prototype-design.md`). The workload's shape comes from a temporary
+census in tspp's checker: checked files, statements per file, distinct cached results, and how unevenly check time
+falls on files. Neither project had a circularity, so the order-dependent kind is off.
+
+**How much work private checkers repeat.** The census also counted which files need each cached result, but it
+undercounts: caches it did not hook break the chains of results a first computation requests. It gave t3code's
+`apps/server` 1.28x at 16 threads, where tsrs, which runs under valgrind, executes 3.12x. The workloads are fitted
+to tsrs instead: tsrs 7.1.0-beta.tsrs9 in its default mode (tsgo's file assignment to private checkers, nothing
+shared), callgrind instruction counts with `--noEmit`, the front end (the same run with `--listFilesOnly`) subtracted,
+identical diagnostics at every checker count:
+
+| Project | 1 checker | 4 | 8 | 16 |
+| --- | ---: | ---: | ---: | ---: |
+| t3code `apps/server` | 39.3G | 76.1G (1.93x) | 100.9G (2.57x) | 122.9G (3.12x) |
+| VS Code `src` | 64.7G | 71.3G (1.10x) | 75.8G (1.17x) | 84.3G (1.30x) |
+
+VS Code's 4- and 8-checker counts subtract a front end of 13.5G, between the measured 13.46G at one checker and
+13.54G at 16. A small project repeats far more: each of t3code's checkers resolves much of the same library and
+framework types, while VS Code's files mostly depend on their neighbors.
+
+The workloads are fitted at 16 threads and to tspp's single-threaded check times (8.8 s and 19.0 s). On the idle
+machine below, the serial runs take 7.52 s and 16.48 s, about 14% under those targets; the fit was not redone. The
+design asks
+the private executor's CPU ratios to match tsrs's at 4, 8 and 16 threads; in the runs below they do not:
+
+| Private CPU over one thread | 4 | 8 | 16 |
+| --- | ---: | ---: | ---: |
+| t3code workload | 1.59x (tsrs 1.93x) | 2.32x (2.57x) | 3.19x (3.12x) |
+| VS Code workload | 1.18x (tsrs 1.10x) | 1.35x (1.17x) | 1.40x (1.30x) |
+
+The results computed by `calibrate.sh`, which are deterministic, have the same shape: t3code 1.63x, 2.25x, 3.12x;
+VS Code 1.20x, 1.26x, 1.31x. One generator does not fit both curves. t3code's duplication rises faster at low thread
+counts than the generator's, and VS Code's rises more slowly. CPU also exceeds the result count on VS Code (1.40x
+against 1.31x), because a result count weighs every miss alike and leaves out memory effects. The private executor
+also differs from tsgo's checkers in two ways that cut opposite ways. Its flat-array lookups favor it, and its
+contiguous file ranges hurt it against tsgo's assignment by import affinity and load (compiler/checkerpool.go).
+
+Release preset, `systemd-run ... -p CPUQuota=3200% taskset -c 96-127`, five rotated fresh processes per
+configuration, on an otherwise idle machine, medians with ranges. Every report matched the serial one. Runs beside
+other jobs on this shared machine gave one-thread ratios up to 1.25, and 16-thread ones up to 0.55, so these
+timings need an idle machine.
+
+t3code-shaped (`bench/store/params/t3code-server.params`):
+
+| Executor | Threads | Wall, s | CPU, s | Peak RSS, GB |
+| --- | ---: | ---: | ---: | ---: |
+| serial | 1 | 7.52 (7.42-7.84) | 7.52 (7.42-7.84) | 0.69 (0.68-0.69) |
+| private | 1 | 7.56 (7.46-7.61) | 7.55 (7.45-7.60) | 0.66 (0.66-0.67) |
+| private | 4 | 3.05 (2.96-3.22) | 12.04 (11.59-12.58) | 0.75 (0.75-0.75) |
+| private | 8 | 2.33 (2.32-2.35) | 17.53 (17.50-17.57) | 0.89 (0.89-0.90) |
+| private | 16 | 1.71 (1.70-1.71) | 24.05 (24.02-24.06) | 1.00 (0.97-1.03) |
+| private | 32 | 1.31 (1.27-1.74) | 32.97 (32.93-33.01) | 1.32 (1.23-1.37) |
+| store | 1 | 7.85 (7.80-8.37) | 7.85 (7.79-8.36) | 0.69 (0.69-0.69) |
+| store | 4 | 2.19 (2.17-2.33) | 8.62 (8.54-9.17) | 0.73 (0.73-0.74) |
+| store | 8 | 1.36 (1.35-1.36) | 10.53 (10.49-10.58) | 0.88 (0.77-0.88) |
+| store | 16 | 0.84 (0.83-0.84) | 12.67 (12.62-12.71) | 0.99 (0.97-1.06) |
+| store | 32 | 0.58 (0.58-0.59) | 16.81 (16.70-16.96) | 1.18 (1.15-1.18) |
+
+VS Code-shaped (`vscode.params`):
+
+| Executor | Threads | Wall, s | CPU, s | Peak RSS, GB |
+| --- | ---: | ---: | ---: | ---: |
+| serial | 1 | 16.48 (16.45-17.11) | 16.47 (16.44-17.10) | 1.45 (1.42-1.45) |
+| private | 1 | 16.67 (16.64-16.81) | 16.66 (16.62-16.80) | 1.38 (1.38-1.39) |
+| private | 4 | 5.97 (5.94-6.03) | 19.58 (19.49-19.86) | 1.47 (1.47-1.48) |
+| private | 8 | 4.06 (4.05-4.12) | 22.45 (22.38-22.57) | 1.61 (1.59-1.62) |
+| private | 16 | 2.52 (2.51-2.53) | 23.38 (23.36-23.43) | 1.69 (1.67-1.72) |
+| private | 32 | 1.42 (1.39-1.53) | 24.22 (24.22-24.27) | 2.41 (2.39-2.42) |
+| store | 1 | 17.72 (17.54-18.25) | 17.70 (17.53-18.23) | 1.46 (1.46-1.46) |
+| store | 4 | 4.68 (4.44-4.80) | 18.33 (17.42-18.81) | 1.49 (1.48-1.50) |
+| store | 8 | 2.54 (2.54-2.56) | 19.42 (19.38-19.46) | 1.52 (1.51-1.52) |
+| store | 16 | 1.35 (1.34-1.37) | 19.53 (19.52-19.63) | 1.64 (1.62-1.65) |
+| store | 32 | 0.77 (0.76-0.80) | 19.87 (19.83-19.93) | 1.84 (1.83-1.89) |
+
+The store's wall time over the private stores' in the same round (median, with the range over five rounds):
+
+| Threads | t3code | VS Code |
+| ---: | ---: | ---: |
+| 1 | 1.039 (1.036-1.122) | 1.065 (1.044-1.086) |
+| 2 | 0.893 (0.885-0.918) | 0.931 (0.924-0.979) |
+| 4 | 0.712 (0.678-0.768) | 0.776 (0.744-0.796) |
+| 8 | 0.586 (0.579-0.586) | 0.625 (0.616-0.634) |
+| 16 | 0.489 (0.489-0.494) | 0.536 (0.533-0.541) |
+| 32 | 0.448 (0.335-0.461) | 0.549 (0.524-0.553) |
+
+Per operation, one thread (`store-sim --microbench`): shared read 4.4 ns (hit) and 4.5 ns (miss), task write 40 ns,
+commit 31 ns per entry, record intern 768 ns (new) and 309 ns (existing). The miss runs on a task with an empty local
+map; a miss in the workload also probes a populated one, so 4.5 ns is a lower bound.
+
+Against the design's goals:
+
+- Deterministic report and API fit: met. This covers the report tests, TSan and the three checker patterns. A
+  review then reproduced two ways the public API could break the store's contract, both now fixed with tests:
+  - An ordered table passed as a shared table skipped its rank and trust rules. OrderedTable is now a private base.
+  - A task-local record result dropped its diagnostics.
+- Goal 3, one thread within 10% of private stores. On t3code the paired ratio is 1.039, but one of five rounds
+  gave 1.122, so the range straddles the limit. A previous idle run gave 1.001 to 1.071. callgrind counts 65.09G
+  instructions for the store against 63.62G for the private store (+2.3%). This holds only at the workload's
+  density: each result costs about 3.8 µs of work, so the store's task write and commit (about 71 ns) add about 2%.
+  The real checker reads and writes results far more often per unit of work, and its overhead follows from the
+  per-operation costs above, not from this ratio. By the design's rule, inconclusive.
+- Goal 4, on t3code at 16 threads. The store's CPU is 1.61x its one-thread CPU (limit 2x). Its wall time is 0.489x
+  the private stores' in every round (0.489-0.494; limit 0.5x): met. On VS Code it is 0.536x (0.533-0.541): no
+  worse, as required.
+- Goal 5, peak RSS within 1.1x from 1 to 16 threads on t3code: 1.43x (0.69 to 0.99 GB), **not met**. Freed pages
+  the allocator keeps are a plausible part: in a shorter run, `MIMALLOC_PURGE_DELAY=0` cut the growth from 1.26x to
+  1.14x. Nothing has measured what makes up the rest: concurrent task maps, commit buffers, and the report's
+  copied strings.
+
+Decision: **inconclusive.** Goal 4 passes and memory fails, which alone would let M4 start. But the private baseline
+reproduces tsrs's duplicate-work curve only near 16 threads, and goal 3's range straddles its limit. By the design's
+rule, the workload is recalibrated, or trace replay is built, before deciding.
+
+What the measurements already settle for M4:
+
+1. **In-flight sharing.** On t3code's shape at 16 threads, the store computes 2.94M results against the serial
+   run's 1.98M (1.48x); private stores compute 6.19M. (The benchmark installs no validator, so no commit can be
+   rejected.) Only 1,462 of the 0.96M extra
+   computations missed an entry that another task had already published after the reader's snapshot. The rest were
+   computed by two tasks before either published. So fresher snapshots would not help. Publishing completed
+   record-keyed results early (Bun's held-back counter), or claiming in-progress work, would.
+2. **Memory.** Measure peak RSS by component before choosing a fix. Then compare with tsgo's per-checker copies on
+   the real checker.
+3. **Calibration.** Either fit the generator's duplication curve to tsrs at every thread count, with tsgo's
+   file assignment in the private executor, or replay a recorded trace of the real checker's queries.
+4. **The real check.** Byte equality with `tsgo --singleThreaded` on real projects stays the gate.

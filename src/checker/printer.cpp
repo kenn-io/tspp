@@ -1,4 +1,5 @@
-// Port of tsc/internal/checker/printer.go (and Slice 3 formatting until full nodebuilder is ported).
+// Port of tsc/internal/checker/printer.go: types, signatures and symbols written as text, through the node builder
+// and the printer.
 
 #include <algorithm>
 #include <cstdio>
@@ -6,6 +7,12 @@
 #include "ast/casts.gen.hpp"
 #include "ast/utilities.hpp"
 #include "checker/checker.hpp"
+#include "checker/nodebuilder.hpp"
+#include "jsnum/string.hpp"
+#include "modulespecifiers/specifiers.hpp"
+#include "printer/printer.hpp"
+#include "printer/singlelinestringwriter.hpp"
+#include "printer/textwriter.hpp"
 #include "scanner/utilities.hpp"
 #include "stringutil/util.hpp"
 
@@ -13,181 +20,8 @@ namespace tspp::checker {
 
 namespace {
 
-constexpr int32_t kMaxSerializationLevel = 2;
 constexpr size_t kDefaultMaximumTruncationLength = 160;
 constexpr size_t kNoTruncationMaximumTruncationLength = 1'000'000;
-
-void appendUtf16EscapeSequence(std::string& out, uint32_t charCode) {
-  static constexpr char kHex[] = "0123456789ABCDEF";
-  out.append("\\u");
-  out.push_back(kHex[(charCode >> 12) & 0xF]);
-  out.push_back(kHex[(charCode >> 8) & 0xF]);
-  out.push_back(kHex[(charCode >> 4) & 0xF]);
-  out.push_back(kHex[charCode & 0xF]);
-}
-
-// Port of printer.escapeStringWorker with EFNoAsciiEscaping (matching nodebuilder).
-void escapeQuotedString(std::string_view s, char quoteChar, std::string& out) {
-  size_t pos = 0;
-  size_t i = 0;
-  while (i < s.size()) {
-    auto [ch, size] = stringutil::decodeJSStringRune(s.substr(i));
-    bool escape = false;
-    if ((ch >= 0xD800 && ch <= 0xDFFF) || (ch == gostd::utf8::runeError && size == 1)) {
-      escape = true;
-    }
-    if (ch == static_cast<Rune>(quoteChar)) {
-      escape = true;
-    }
-    switch (ch) {
-      case '\\':
-      case 0x2028:
-      case 0x2029:
-      case 0x0085:
-      case '\r':
-      case '\n':
-        escape = true;
-        break;
-      default:
-        if (ch <= 0x001F) {
-          escape = true;
-        }
-        break;
-    }
-    if (escape) {
-      if (pos < i) {
-        out.append(s.substr(pos, i - pos));
-      }
-      if (ch > 0xFFFF) {
-        uint32_t cp = static_cast<uint32_t>(ch - 0x10000);
-        appendUtf16EscapeSequence(out, ((cp >> 10) & 0x3FF) + 0xD800);
-        appendUtf16EscapeSequence(out, (cp & 0x3FF) + 0xDC00);
-      } else if (ch >= 0xD800 && ch <= 0xDFFF) {
-        appendUtf16EscapeSequence(out, static_cast<uint32_t>(ch));
-      } else if (ch == 0) {
-        if (i + 1 < s.size() && s[i + 1] >= '0' && s[i + 1] <= '9') {
-          out.append("\\x00");
-        } else {
-          out.append("\\0");
-        }
-      } else {
-        switch (ch) {
-          case '\t':
-            out.append("\\t");
-            break;
-          case '\v':
-            out.append("\\v");
-            break;
-          case '\f':
-            out.append("\\f");
-            break;
-          case '\b':
-            out.append("\\b");
-            break;
-          case '\r':
-            out.append("\\r");
-            break;
-          case '\n':
-            out.append("\\n");
-            break;
-          case '\\':
-            out.append("\\\\");
-            break;
-          case '"':
-            out.append("\\\"");
-            break;
-          case '\'':
-            out.append("\\'");
-            break;
-          case 0x2028:
-            out.append("\\u2028");
-            break;
-          case 0x2029:
-            out.append("\\u2029");
-            break;
-          case 0x0085:
-            out.append("\\u0085");
-            break;
-          default:
-            appendUtf16EscapeSequence(out, static_cast<uint32_t>(ch));
-            break;
-        }
-      }
-      pos = i + static_cast<size_t>(size);
-    }
-    i += static_cast<size_t>(size);
-  }
-  if (pos < i) {
-    out.append(s.substr(pos, i - pos));
-  }
-}
-
-void escapeDoubleQuotedString(std::string_view s, std::string& out) { escapeQuotedString(s, '"', out); }
-
-enum class PropertyNameNodeKind : uint8_t {
-  Identifier,
-  NumericLiteral,
-  StringLiteral,
-};
-
-PropertyNameNodeKind classifyPropertyName(std::string_view name, bool stringNamed, bool isMethod) {
-  if (isMethod && name == "new") {
-    return PropertyNameNodeKind::StringLiteral;
-  }
-  if (scanner::isIdentifierText(name, core::LanguageVariant::Standard)) {
-    return PropertyNameNodeKind::Identifier;
-  }
-  if (!stringNamed && jsnum::isNumericLiteralName(name) && jsnum::fromString(name).value >= 0.0) {
-    return PropertyNameNodeKind::NumericLiteral;
-  }
-  return PropertyNameNodeKind::StringLiteral;
-}
-
-bool isStringNamedDecl(ast::Node* d) {
-  ast::Node* name = ast::getNameOfDeclaration(d);
-  if (name == nullptr) {
-    return false;
-  }
-  return ast::isStringLiteral(name);
-}
-
-bool isSingleQuotedStringNamedDecl(ast::Node* d) {
-  ast::Node* name = ast::getNameOfDeclaration(d);
-  return name != nullptr && ast::isStringLiteral(name) &&
-         core::hasFlag(name->asStringLiteral()->tokenFlags, ast::TokenFlags::SingleQuote);
-}
-
-ast::Node* getEffectiveParameterDeclaration(ast::Symbol* parameterSymbol) {
-  if (parameterSymbol == nullptr) {
-    return nullptr;
-  }
-  if (parameterSymbol->valueDeclaration() != nullptr &&
-      ast::isParameterDeclaration(parameterSymbol->valueDeclaration())) {
-    return parameterSymbol->valueDeclaration();
-  }
-  for (ast::Node* decl : parameterSymbol->declarations()) {
-    if (ast::isParameterDeclaration(decl)) {
-      return decl;
-    }
-  }
-  return parameterSymbol->valueDeclaration();
-}
-
-bool hasNonGlobalAugmentationExternalModuleSymbol(ast::Node* decl) {
-  return ast::isSourceFile(decl) || (ast::isAmbientModule(decl) && !ast::isGlobalScopeAugmentation(decl));
-}
-
-bool isExternalModuleSymbol(ast::Symbol* sym) {
-  if (sym == nullptr) {
-    return false;
-  }
-  for (ast::Node* d : sym->declarations()) {
-    if (hasNonGlobalAugmentationExternalModuleSymbol(d)) {
-      return true;
-    }
-  }
-  return false;
-}
 
 std::string getModuleSpecifierTextNoEnclosing(ast::Symbol* sym) {
   ast::Node* file = ast::getDeclarationOfKind(sym, ast::Kind::SourceFile);
@@ -210,1278 +44,83 @@ std::string getModuleSpecifierTextNoEnclosing(ast::Symbol* sym) {
   return std::string(sym->name());
 }
 
-std::string quoteDoubleString(std::string_view s) {
-  std::string out;
-  out.reserve(s.size() + 2);
-  out.push_back('"');
-  escapeDoubleQuotedString(s, out);
-  out.push_back('"');
-  return out;
-}
-
 }  // namespace
 
-// Writes a type annotation as tsgo's printer emits a reused existing type node: the node's own spelling (literal
-// tokens keep their source text, for example quote style) with the printer's single-line spacing. Node kinds it does
-// not handle mark the output unported.
-class TypeNodeWriter {
- public:
-  explicit TypeNodeWriter(Checker* checker) : c(checker) {}
-  // Whether an annotation names a type or value through an import alias. tsgo keeps a reused name only when it is
-  // accessible where the type is printed; for names reached through an import it printed the type instead (for
-  // example `number` for an imported `T` in an arrow function parameter).
-  static bool referencesAlias(Checker* c, ast::Node* typeNode) {
-    bool found = false;
-    std::function<bool(ast::Node*)> visit = [&](ast::Node* node) -> bool {
-      ast::Node* name = nullptr;
-      ast::SymbolFlags meaning = ast::SymbolFlags::Type;
-      if (ast::isTypeReferenceNode(node)) {
-        name = node->asTypeReferenceNode()->typeName;
-      } else if (ast::isTypeQueryNode(node)) {
-        name = node->asTypeQueryNode()->exprName;
-        meaning = ast::SymbolFlags::Value;
+std::vector<std::vector<ast::Symbol*>> Checker::getExpandedParameters(Signature* sig, bool skipUnionExpanding) {
+  if (signatureHasRestParameter(sig)) {
+    size_t restIndex = sig->parameters.size() - 1;
+    ast::Symbol* restSymbol = sig->parameters[restIndex];
+    Type* restType = getTypeOfSymbol(restSymbol);
+    auto getUniqAssociatedNamesFromTupleType = [&](Type* t, ast::Symbol* rest) {
+      std::span<TupleElementInfo const> elementInfos = t->target()->asTupleType()->elementInfos;
+      std::vector<std::string> names;
+      names.reserve(elementInfos.size());
+      for (size_t i = 0; i < elementInfos.size(); ++i) {
+        names.push_back(getTupleElementLabel(elementInfos[i], rest, static_cast<int32_t>(i)));
       }
-      if (name != nullptr) {
-        while (ast::isQualifiedName(name)) {
-          name = name->asQualifiedName()->left;
-        }
-        if (ast::isIdentifier(name)) {
-          ast::Symbol* symbol = c->resolveEntityName(name, meaning | ast::SymbolFlags::Namespace, true /*ignoreErrors*/,
-                                                     true /*dontResolveAlias*/, nullptr);
-          if (symbol != nullptr && core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias)) {
-            found = true;
-            return true;
+      if (!names.empty()) {
+        std::vector<size_t> duplicates;
+        ankerl::unordered_dense::set<std::string> uniqueNames;
+        for (size_t i = 0; i < names.size(); ++i) {
+          if (!uniqueNames.insert(names[i]).second) {
+            duplicates.push_back(i);
           }
         }
+        ankerl::unordered_dense::map<std::string, int> counters;
+        for (size_t i : duplicates) {
+          auto it = counters.find(names[i]);
+          int counter = it == counters.end() ? 1 : it->second;
+          std::string name;
+          for (;;) {
+            name = names[i] + "_" + std::to_string(counter);
+            if (uniqueNames.contains(name)) {
+              counter++;
+              continue;
+            }
+            uniqueNames.insert(name);
+            break;
+          }
+          names[i] = name;
+          counters[names[i]] = counter + 1;
+        }
       }
-      return node->forEachChild(visit);
+      return names;
     };
-    visit(typeNode);
-    return found;
-  }
-
-  std::string write(ast::Node* node) {
-    out.clear();
-    writeType(node);
-    return out;
-  }
-
- private:
-  Checker* c;
-  std::string out;
-
-  void unsupported() { c->recordNotPorted("typeToString:reuseExistingTypeNode"); }
-
-  void writeList(std::span<ast::Node* const> nodes, std::string_view separator,
-                 void (TypeNodeWriter::*fn)(ast::Node*)) {
-    for (size_t i = 0; i < nodes.size(); ++i) {
-      if (i > 0) {
-        out.append(separator);
-      }
-      (this->*fn)(nodes[i]);
-    }
-  }
-
-  void writeTypeArguments(std::span<ast::Node* const> typeArguments) {
-    if (!typeArguments.empty()) {
-      out.push_back('<');
-      writeList(typeArguments, ", ", &TypeNodeWriter::writeType);
-      out.push_back('>');
-    }
-  }
-
-  void writeEntityName(ast::Node* node) {
-    if (ast::isIdentifier(node)) {
-      out.append(node->text());
-    } else if (ast::isQualifiedName(node)) {
-      writeEntityName(node->asQualifiedName()->left);
-      out.push_back('.');
-      writeEntityName(node->asQualifiedName()->right);
-    } else {
-      unsupported();
-    }
-  }
-
-  void writePropertyName(ast::Node* name) {
-    switch (name->kind) {
-      case ast::Kind::Identifier:
-      case ast::Kind::PrivateIdentifier:
-        out.append(name->text());
-        break;
-      case ast::Kind::StringLiteral:
-      case ast::Kind::NumericLiteral:
-      case ast::Kind::BigIntLiteral:
-      case ast::Kind::NoSubstitutionTemplateLiteral:
-        out.append(scanner::getTextOfNode(name));
-        break;
-      default:
-        unsupported();
-        break;
-    }
-  }
-
-  void writeTypeParameter(ast::Node* node) {
-    auto* tp = node->asTypeParameterDeclaration();
-    writeModifiers(node);
-    out.append(node->name()->text());
-    if (tp->constraint != nullptr) {
-      out.append(" extends ");
-      writeType(tp->constraint);
-    }
-    if (tp->defaultType != nullptr) {
-      out.append(" = ");
-      writeType(tp->defaultType);
-    }
-  }
-
-  void writeTypeParameters(std::span<ast::Node* const> typeParameters) {
-    if (!typeParameters.empty()) {
-      out.push_back('<');
-      writeList(typeParameters, ", ", &TypeNodeWriter::writeTypeParameter);
-      out.push_back('>');
-    }
-  }
-
-  void writeModifiers(ast::Node* node) {
-    for (ast::Node* modifier : node->modifierNodes()) {
-      if (ast::isDecorator(modifier)) {
-        unsupported();
-        continue;
-      }
-      out.append(scanner::tokenToString(modifier->kind));
-      out.push_back(' ');
-    }
-  }
-
-  void writeParameter(ast::Node* node) {
-    auto* p = node->asParameterDeclaration();
-    writeModifiers(node);
-    if (p->dotDotDotToken != nullptr) {
-      out.append("...");
-    }
-    if (ast::isIdentifier(node->name())) {
-      out.append(node->name()->text());
-    } else {
-      unsupported();
-    }
-    if (p->questionToken != nullptr) {
-      out.push_back('?');
-    }
-    if (p->type != nullptr) {
-      out.append(": ");
-      writeType(p->type);
-    }
-    if (p->initializer != nullptr) {
-      unsupported();
-    }
-  }
-
-  void writeSignatureParts(ast::Node* node, std::string_view returnSeparator) {
-    writeTypeParameters(node->typeParameters());
-    out.push_back('(');
-    writeList(node->parameters(), ", ", &TypeNodeWriter::writeParameter);
-    out.push_back(')');
-    if (node->type() != nullptr) {
-      out.append(returnSeparator);
-      writeType(node->type());
-    }
-  }
-
-  void writeTypeElement(ast::Node* node) {
-    switch (node->kind) {
-      case ast::Kind::PropertySignature:
-        writeModifiers(node);
-        writePropertyName(node->name());
-        if (node->postfixToken() != nullptr) {
-          out.push_back('?');
+    auto expandSignatureParametersWithTupleMembers = [&](Type* t, size_t index, ast::Symbol* rest) {
+      std::span<Type* const> elementTypes = getTypeArguments(t);
+      std::vector<std::string> associatedNames = getUniqAssociatedNamesFromTupleType(t, rest);
+      std::vector<ast::Symbol*> result(sig->parameters.begin(), sig->parameters.begin() + index);
+      for (size_t i = 0; i < elementTypes.size(); ++i) {
+        // Lookup the label from the individual tuple passed in before falling back to the signature `rest` parameter
+        // name
+        ElementFlags flags = t->target()->asTupleType()->elementInfos[i].flags;
+        ast::CheckFlags checkFlags = ast::CheckFlags::None;
+        if (core::hasFlag(flags, ElementFlags::Variable)) {
+          checkFlags = ast::CheckFlags::RestParameter;
+        } else if (core::hasFlag(flags, ElementFlags::Optional)) {
+          checkFlags = ast::CheckFlags::OptionalParameter;
         }
-        if (node->type() != nullptr) {
-          out.append(": ");
-          writeType(node->type());
-        }
-        break;
-      case ast::Kind::MethodSignature:
-        writeModifiers(node);
-        writePropertyName(node->name());
-        if (node->postfixToken() != nullptr) {
-          out.push_back('?');
-        }
-        writeSignatureParts(node, ": ");
-        break;
-      case ast::Kind::CallSignature:
-        writeSignatureParts(node, ": ");
-        break;
-      case ast::Kind::ConstructSignature:
-        out.append("new ");
-        writeSignatureParts(node, ": ");
-        break;
-      case ast::Kind::IndexSignature:
-        writeModifiers(node);
-        out.push_back('[');
-        writeList(node->parameters(), ", ", &TypeNodeWriter::writeParameter);
-        out.push_back(']');
-        if (node->type() != nullptr) {
-          out.append(": ");
-          writeType(node->type());
-        }
-        break;
-      default:
-        unsupported();
-        break;
-    }
-    out.push_back(';');
-  }
-
-  void writeType(ast::Node* node) {
-    switch (node->kind) {
-      case ast::Kind::AnyKeyword:
-      case ast::Kind::UnknownKeyword:
-      case ast::Kind::NumberKeyword:
-      case ast::Kind::BigIntKeyword:
-      case ast::Kind::ObjectKeyword:
-      case ast::Kind::BooleanKeyword:
-      case ast::Kind::StringKeyword:
-      case ast::Kind::SymbolKeyword:
-      case ast::Kind::VoidKeyword:
-      case ast::Kind::UndefinedKeyword:
-      case ast::Kind::NeverKeyword:
-      case ast::Kind::IntrinsicKeyword:
-        out.append(scanner::tokenToString(node->kind));
-        return;
-      case ast::Kind::ThisType:
-        out.append("this");
-        return;
-      case ast::Kind::TypeReference:
-        writeEntityName(node->asTypeReferenceNode()->typeName);
-        writeTypeArguments(node->typeArguments());
-        return;
-      case ast::Kind::ArrayType:
-        writeType(node->asArrayTypeNode()->elementType);
-        out.append("[]");
-        return;
-      case ast::Kind::TupleType:
-        out.push_back('[');
-        writeList(node->elements(), ", ", &TypeNodeWriter::writeType);
-        out.push_back(']');
-        return;
-      case ast::Kind::NamedTupleMember: {
-        auto* m = node->asNamedTupleMember();
-        if (m->dotDotDotToken != nullptr) {
-          out.append("...");
-        }
-        out.append(m->name()->text());
-        if (m->questionToken != nullptr) {
-          out.push_back('?');
-        }
-        out.append(": ");
-        writeType(m->type);
-        return;
+        ast::Symbol* symbol = newSymbolEx(ast::SymbolFlags::FunctionScopedVariable, associatedNames[i], checkFlags);
+        valueSymbolLinks_.get(symbol)->resolvedType =
+            core::hasFlag(flags, ElementFlags::Rest) ? createArrayType(elementTypes[i]) : elementTypes[i];
+        result.push_back(symbol);
       }
-      case ast::Kind::OptionalType:
-        writeType(node->type());
-        out.push_back('?');
-        return;
-      case ast::Kind::RestType:
-        out.append("...");
-        writeType(node->type());
-        return;
-      case ast::Kind::UnionType:
-        writeList(node->asUnionTypeNode()->types->nodes, " | ", &TypeNodeWriter::writeType);
-        return;
-      case ast::Kind::IntersectionType:
-        writeList(node->asIntersectionTypeNode()->types->nodes, " & ", &TypeNodeWriter::writeType);
-        return;
-      case ast::Kind::ParenthesizedType:
-        out.push_back('(');
-        writeType(node->type());
-        out.push_back(')');
-        return;
-      case ast::Kind::LiteralType: {
-        ast::Node* literal = node->asLiteralTypeNode()->literal;
-        switch (literal->kind) {
-          case ast::Kind::NullKeyword:
-          case ast::Kind::TrueKeyword:
-          case ast::Kind::FalseKeyword:
-            out.append(scanner::tokenToString(literal->kind));
-            return;
-          case ast::Kind::StringLiteral:
-          case ast::Kind::NumericLiteral:
-          case ast::Kind::BigIntLiteral:
-          case ast::Kind::NoSubstitutionTemplateLiteral:
-            out.append(scanner::getTextOfNode(literal));
-            return;
-          case ast::Kind::PrefixUnaryExpression: {
-            auto* prefix = literal->asPrefixUnaryExpression();
-            out.append(scanner::tokenToString(prefix->operator_));
-            out.append(scanner::getTextOfNode(prefix->operand));
-            return;
-          }
-          default:
-            unsupported();
-            return;
-        }
-      }
-      case ast::Kind::TypeOperator:
-        out.append(scanner::tokenToString(node->asTypeOperatorNode()->operator_));
-        out.push_back(' ');
-        writeType(node->type());
-        return;
-      case ast::Kind::IndexedAccessType:
-        writeType(node->asIndexedAccessTypeNode()->objectType);
-        out.push_back('[');
-        writeType(node->asIndexedAccessTypeNode()->indexType);
-        out.push_back(']');
-        return;
-      case ast::Kind::TypeQuery:
-        out.append("typeof ");
-        writeEntityName(node->asTypeQueryNode()->exprName);
-        writeTypeArguments(node->typeArguments());
-        return;
-      case ast::Kind::FunctionType:
-        writeSignatureParts(node, " => ");
-        return;
-      case ast::Kind::ConstructorType:
-        if (ast::hasSyntacticModifier(node, ast::ModifierFlags::Abstract)) {
-          out.append("abstract ");
-        }
-        out.append("new ");
-        writeSignatureParts(node, " => ");
-        return;
-      case ast::Kind::TypeLiteral: {
-        auto members = node->members();
-        if (members.empty()) {
-          out.append("{}");
-          return;
-        }
-        out.append("{ ");
-        for (ast::Node* member : members) {
-          writeTypeElement(member);
-          out.push_back(' ');
-        }
-        out.push_back('}');
-        return;
-      }
-      case ast::Kind::ConditionalType: {
-        auto* ct = node->asConditionalTypeNode();
-        writeType(ct->checkType);
-        out.append(" extends ");
-        writeType(ct->extendsType);
-        out.append(" ? ");
-        writeType(ct->trueType);
-        out.append(" : ");
-        writeType(ct->falseType);
-        return;
-      }
-      case ast::Kind::InferType:
-        out.append("infer ");
-        writeTypeParameter(node->asInferTypeNode()->typeParameter);
-        return;
-      case ast::Kind::TypePredicate: {
-        auto* tp = node->asTypePredicateNode();
-        if (tp->assertsModifier != nullptr) {
-          out.append("asserts ");
-        }
-        if (ast::isIdentifier(tp->parameterName)) {
-          out.append(tp->parameterName->text());
-        } else {
-          out.append("this");
-        }
-        if (tp->type != nullptr) {
-          out.append(" is ");
-          writeType(tp->type);
-        }
-        return;
-      }
-      default:
-        unsupported();
-        return;
-    }
-  }
-};
-
-enum class PrintedKind : uint8_t {
-  Atomic,
-  Union,
-  Intersection,
-  Function,
-  Constructor,
-  TypeOperator,
-};
-
-struct PrintedType {
-  std::string text;
-  PrintedKind kind = PrintedKind::Atomic;
-};
-
-struct TypePrinter {
-  Checker* c = nullptr;
-  ast::Node* enclosingDeclaration = nullptr;
-  TypeFormatFlags flags = TypeFormatFlags::None;
-  bool noTruncation = false;
-  ankerl::unordered_dense::set<TypeId> visitedTypes;
-
-  std::string formatImportAttributesSuffix(ast::Symbol* sym) {
-    Type* attrsType = c->getTypeOfModuleImportAttributes(sym);
-    if (attrsType == nullptr || c->isEmptyObjectType(attrsType)) {
-      return {};
-    }
-    auto propsSpan = c->getPropertiesOfType(attrsType);
-    std::vector<ast::Symbol*> props(propsSpan.begin(), propsSpan.end());
-    std::ranges::sort(props, [](ast::Symbol* a, ast::Symbol* b) { return a->name() < b->name(); });
-    std::vector<std::string> entries;
-    for (ast::Symbol* prop : props) {
-      Type* propType = c->getTypeOfSymbol(prop);
-      if (!core::hasFlag(propType->flags, TypeFlags::StringLiteral)) {
-        continue;
-      }
-      std::string_view propName = prop->name();
-      std::string key = scanner::isIdentifierText(propName, core::LanguageVariant::Standard)
-                            ? std::string(propName)
-                            : quoteDoubleString(propName);
-      entries.push_back(key + ": " + quoteDoubleString(getStringLiteralValue(propType)));
-    }
-    if (entries.empty()) {
-      return {};
-    }
-    std::string out = ", { with: { ";
-    for (size_t i = 0; i < entries.size(); ++i) {
-      if (i > 0) {
-        out.append(", ");
-      }
-      out.append(entries[i]);
-    }
-    out.append(" } }");
-    return out;
-  }
-
-  std::string formatSymbolTypeName(ast::Symbol* sym, bool isTypeOf = false) {
-    if (sym == nullptr) {
-      return "?";
-    }
-    if (isExternalModuleSymbol(sym)) {
-      if (enclosingDeclaration != nullptr) {
-        c->recordNotPorted("typeToString.importTypeWithEnclosing");
-      }
-      std::string spec = quoteDoubleString(getModuleSpecifierTextNoEnclosing(sym));
-      return (isTypeOf ? "typeof import(" : "import(") + spec + formatImportAttributesSuffix(sym) + ")";
-    }
-    if (isReservedMemberName(sym->name()) && !core::hasFlag(sym->flags(), ast::SymbolFlags::Class)) {
-      return {};
-    }
-    if (core::hasFlag(flags, TypeFormatFlags::UseFullyQualifiedType)) {
-      std::vector<ast::Symbol*> chain;
-      for (ast::Symbol* cur = sym; cur != nullptr; cur = cur->parent()) {
-        if (isExternalModuleSymbol(cur)) {
-          if (enclosingDeclaration != nullptr) {
-            c->recordNotPorted("typeToString.importTypeWithEnclosing");
-          }
-          std::string prefix = (isTypeOf ? "typeof import(" : "import(") +
-                               quoteDoubleString(getModuleSpecifierTextNoEnclosing(cur)) +
-                               formatImportAttributesSuffix(cur) + ")";
-          ast::Symbol* parent = cur;
-          for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-            prefix.push_back('.');
-            prefix.append(exportedNameInParent(parent, *it));
-            parent = *it;
-          }
-          return prefix;
-        }
-        chain.push_back(cur);
-      }
-      std::string out;
-      if (isTypeOf) {
-        out.append("typeof ");
-      }
-      for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-        if (it != chain.rbegin()) {
-          out.push_back('.');
-        }
-        out.append(c->symbolToString(*it));
-      }
-      return out;
-    }
-    std::string base = c->symbolToString(sym);
-    return isTypeOf ? ("typeof " + base) : base;
-  }
-
-  // Go's node builder names each symbol after the first in an access chain by the name its parent exports it under,
-  // e.g. `default` for `export default class X`.
-  std::string exportedNameInParent(ast::Symbol* parent, ast::Symbol* symbol) {
-    if (ast::SymbolTable* exports = c->getExportsOfSymbol(parent); exports != nullptr) {
-      // avoid exhaustive iteration in the common case
-      std::string_view name = symbol->name();
-      ast::Symbol* res = exports->get(name);
-      if (name != ast::internalSymbolNameExportEquals && !isLateBoundName(name) && res != nullptr &&
-          c->getSymbolIfSameReference(res, symbol) != nullptr) {
-        return std::string(name);
-      }
-      std::vector<std::pair<ast::Symbol*, std::string_view>> results;
-      for (size_t i = 0; i < exports->size(); ++i) {
-        ast::Symbol* ex = exports->symbolAt(i);
-        std::string_view key = exports->keyAt(i);
-        if (c->getSymbolIfSameReference(ex, symbol) != nullptr && !isLateBoundName(key) &&
-            key != ast::internalSymbolNameExportEquals &&
-            std::ranges::find(results, ex, &std::pair<ast::Symbol*, std::string_view>::first) == results.end()) {
-          results.emplace_back(ex, key);
-        }
-      }
-      if (!results.empty()) {
-        std::ranges::sort(results,
-                          [this](const auto& a, const auto& b) { return c->compareSymbols(a.first, b.first) < 0; });
-        return std::string(results[0].second);
-      }
-    }
-    return c->symbolToString(symbol);
-  }
-
-  std::string formatPropertyName(ast::Symbol* sym, bool isMethod) {
-    if (sym == nullptr) {
-      return {};
-    }
-    if (sym->valueDeclaration() != nullptr) {
-      ast::Node* declName = sym->valueDeclaration()->name();
-      if (declName != nullptr && ast::isPrivateIdentifier(declName)) {
-        return std::string(declName->text());
-      }
-      if (declName != nullptr && ast::isComputedPropertyName(declName)) {
-        c->recordNotPorted("typeToString.computedPropertyName");
-      }
-    }
-    auto decls = sym->declarations();
-    bool stringNamed = !decls.empty();
-    bool singleQuote = !decls.empty();
-    for (ast::Node* d : decls) {
-      if (!isStringNamedDecl(d)) {
-        stringNamed = false;
-      }
-      if (!isSingleQuotedStringNamedDecl(d)) {
-        singleQuote = false;
-      }
-    }
-    std::string_view name = sym->name();
-    if (isLateBoundName(name)) {
-      c->recordNotPorted("typeToString.lateBoundPropertyName");
-    }
-    switch (classifyPropertyName(name, stringNamed, isMethod)) {
-      case PropertyNameNodeKind::Identifier:
-      case PropertyNameNodeKind::NumericLiteral:
-        return std::string(name);
-      case PropertyNameNodeKind::StringLiteral: {
-        char q = singleQuote ? '\'' : '"';
-        std::string out;
-        out.reserve(name.size() + 2);
-        out.push_back(q);
-        escapeQuotedString(name, q, out);
-        out.push_back(q);
-        return out;
-      }
-    }
-    return std::string(name);
-  }
-
-  std::string formatParameter(ast::Symbol* param) {
-    ast::Node* paramDecl = getEffectiveParameterDeclaration(param);
-    bool isRest = (paramDecl != nullptr && isRestParameter(paramDecl)) ||
-                  core::hasFlag(param->checkFlags(), ast::CheckFlags::RestParameter);
-    bool isOptional = (paramDecl != nullptr && c->isOptionalParameter(paramDecl)) ||
-                      core::hasFlag(param->checkFlags(), ast::CheckFlags::OptionalParameter);
-    std::string name;
-    if (paramDecl != nullptr && paramDecl->name() != nullptr) {
-      ast::Node* n = paramDecl->name();
-      if (ast::isIdentifier(n)) {
-        name = std::string(n->text());
-      } else {
-        c->recordNotPorted("signatureToString.bindingPatternParam");
-        name = std::string(param->name());
-      }
-    } else {
-      name = std::string(param->name());
-    }
-    Type* paramType = c->getTypeOfSymbol(param);
-    if (paramDecl != nullptr && ast::isParameterDeclaration(paramDecl) && c->strictNullChecks_ && !isOptional &&
-        paramDecl->initializer() != nullptr) {
-      bool declaredHasUndefined = false;
-      if (paramDecl->type() != nullptr) {
-        Type* ann = c->getTypeFromTypeNode(paramDecl->type());
-        declaredHasUndefined = c->isErrorType(ann) || c->containsUndefinedType(ann);
-      }
-      if (!declaredHasUndefined) {
-        paramType = c->getOptionalType(paramType, false /*isProperty*/);
-      }
-    }
-    std::string out;
-    if (isRest) {
-      out.append("...");
-    }
-    out.append(name);
-    if (isOptional) {
-      out.push_back('?');
-    }
-    out.append(": ");
-    if (paramDecl != nullptr && isReusableAnnotation(paramDecl->type(), paramDecl->parent, c->getTypeOfSymbol(param))) {
-      // tsgo's node builder reuses a function expression's parameter type annotation as written.
-      out.append(TypeNodeWriter(c).write(paramDecl->type()));
-      return out;
-    }
-    out.append(formatType(paramType, false /*inTypeAlias*/).text);
-    return out;
-  }
-
-  // Whether tsgo's node builder reuses the type annotation of an arrow function's or function expression's parameter
-  // or return type: the annotation exists and still describes the (uninstantiated) type being printed.
-  bool isReusableAnnotation(ast::Node* typeNode, ast::Node* function, Type* t) {
-    if (typeNode == nullptr || function == nullptr ||
-        !(ast::isArrowFunction(function) || ast::isFunctionExpression(function))) {
-      return false;
-    }
-    Type* annotated = c->getTypeFromTypeNode(typeNode);
-    return (t == annotated || (c->strictNullChecks_ && t == c->getOptionalType(annotated, false /*isProperty*/))) &&
-           !TypeNodeWriter::referencesAlias(c, typeNode);
-  }
-
-  // Go typeParameterToDeclaration: modifiers, the name, the constraint, and the default.
-  std::string formatTypeParameterDeclaration(Type* typeParameter) {
-    std::string out;
-    ast::ModifierFlags modifiers = c->getTypeParameterModifiers(typeParameter);
-    if (core::hasFlag(modifiers, ast::ModifierFlags::Const)) {
-      out.append("const ");
-    }
-    if (core::hasFlag(modifiers, ast::ModifierFlags::In)) {
-      out.append("in ");
-    }
-    if (core::hasFlag(modifiers, ast::ModifierFlags::Out)) {
-      out.append("out ");
-    }
-    out.append(typeParameter->symbol != nullptr ? std::string(typeParameter->symbol->name()) : "?");
-    if (Type* constraint = c->getConstraintOfTypeParameter(typeParameter); constraint != nullptr) {
-      if (ast::Node* constraintNode = c->getConstraintDeclaration(typeParameter);
-          constraintNode != nullptr && typeNodeTextContainsQuote(constraintNode)) {
-        // tsgo reuses the constraint as written (typeToTypeNodeHelperWithPossibleReusableTypeNode).
-        c->recordNotPorted("typeToString:reuseExistingTypeNode");
-      }
-      out.append(" extends ");
-      out.append(formatType(constraint, false /*inTypeAlias*/).text);
-    }
-    if (Type* defaultType = c->getDefaultFromTypeParameter(typeParameter); defaultType != nullptr) {
-      out.append(" = ");
-      out.append(formatType(defaultType, false /*inTypeAlias*/).text);
-    }
-    return out;
-  }
-
-  static bool typeNodeTextContainsQuote(ast::Node* typeNode) {
-    ast::SourceFile* file = ast::getSourceFileOfNode(typeNode);
-    return file != nullptr && typeNode->pos() >= 0 &&
-           file->text
-                   .substr(static_cast<size_t>(typeNode->pos()), static_cast<size_t>(typeNode->end() - typeNode->pos()))
-                   .find('\'') != std::string_view::npos;
-  }
-
-  std::string formatSignature(Signature* sig, bool arrowStyle, bool isConstructor, std::string_view methodName = {},
-                              bool isOptionalMethod = false) {
-    if (sig->declaration != nullptr && sig->declaration->type() != nullptr &&
-        ast::isTypePredicateNode(sig->declaration->type())) {
-      c->recordNotPorted("signatureToString.typePredicate");
-    }
-    std::string out;
-    if (!methodName.empty()) {
-      out.append(methodName);
-      if (isOptionalMethod) {
-        out.push_back('?');
-      }
-    } else if (isConstructor) {
-      if (arrowStyle && core::hasFlag(sig->flags, SignatureFlags::Abstract)) {
-        out.append("abstract ");
-      }
-      out.append("new ");
-    }
-    if (!sig->typeParameters().empty()) {
-      out.push_back('<');
-      bool firstTypeParameter = true;
-      for (Type* typeParameter : sig->typeParameters()) {
-        if (!firstTypeParameter) {
-          out.append(", ");
-        }
-        firstTypeParameter = false;
-        out.append(formatTypeParameterDeclaration(typeParameter));
-      }
-      out.push_back('>');
-    }
-    out.push_back('(');
-    bool first = true;
-    if (!core::hasFlag(flags, TypeFormatFlags::OmitThisParameter) && sig->thisParameter() != nullptr) {
-      out.append("this: ");
-      out.append(formatType(c->getTypeOfSymbol(sig->thisParameter()), false /*inTypeAlias*/).text);
-      first = false;
-    }
-    for (ast::Symbol* param : c->getExpandedParameters(sig)) {
-      if (!first) {
-        out.append(", ");
-      }
-      first = false;
-      out.append(formatParameter(param));
-    }
-    out.push_back(')');
-    out.append(arrowStyle ? " => " : ": ");
-    Type* returnType = c->getReturnTypeOfSignature(sig);
-    if (sig->declaration != nullptr && isReusableAnnotation(sig->declaration->type(), sig->declaration, returnType)) {
-      out.append(TypeNodeWriter(c).write(sig->declaration->type()));
-      return out;
-    }
-    out.append(formatType(returnType, false /*inTypeAlias*/).text);
-    return out;
-  }
-
-  void appendPropertyElements(ast::Symbol* prop, std::vector<std::string>& elements) {
-    if (core::hasFlag(prop->flags(), ast::SymbolFlags::Accessor)) {
-      c->recordNotPorted("typeToString.accessor");
-    }
-    Type* propType = c->getNonMissingTypeOfSymbol(prop);
-    bool isOptional = core::hasFlag(prop->flags(), ast::SymbolFlags::Optional);
-    bool isMethod = core::hasFlag(prop->flags(), ast::SymbolFlags::Method);
-    std::string propName = formatPropertyName(prop, isMethod);
-
-    if (core::hasFlag(prop->flags(), ast::SymbolFlags::Function | ast::SymbolFlags::Method) &&
-        c->getPropertiesOfObjectType(propType).empty() && !c->isReadonlySymbol(prop)) {
-      Type* nonUndef = c->filterType(propType, [](Type* t) { return !core::hasFlag(t->flags, TypeFlags::Undefined); });
-      auto sigs = c->getSignaturesOfType(nonUndef, SignatureKind::Call);
-      for (Signature* s : sigs) {
-        elements.push_back(formatSignature(s, false /*arrowStyle*/, false /*isConstructor*/, propName, isOptional) +
-                           ";");
-      }
-      if (!sigs.empty() || !isOptional) {
-        return;
-      }
-    }
-
-    std::string elem;
-    if (c->isReadonlySymbol(prop)) {
-      elem.append("readonly ");
-    }
-    elem.append(propName);
-    if (isOptional) {
-      elem.push_back('?');
-    }
-    elem.append(": ");
-    elem.append(formatType(propType, false /*inTypeAlias*/).text);
-    elem.push_back(';');
-    elements.push_back(std::move(elem));
-  }
-
-  ast::Symbol* getTypeAliasForTypeLiteral(Type* t) {
-    if (t->symbol != nullptr && core::hasFlag(t->symbol->flags(), ast::SymbolFlags::TypeLiteral) &&
-        !t->symbol->declarations().empty()) {
-      ast::Node* node = ast::walkUpParenthesizedTypes(t->symbol->declarations()[0]->parent);
-      if (node != nullptr && ast::isTypeAliasDeclaration(node)) {
-        return c->getSymbolOfDeclaration(node);
-      }
-    }
-    return nullptr;
-  }
-
-  bool isNonLocalFunctionSymbol(ast::Symbol* sym) const {
-    if (sym == nullptr || !core::hasFlag(sym->flags(), ast::SymbolFlags::Function)) {
-      return false;
-    }
-    if (sym->parent() != nullptr) {
-      return true;
-    }
-    for (ast::Node* decl : sym->declarations()) {
-      if (decl->parent != nullptr &&
-          (decl->parent->kind == ast::Kind::SourceFile || decl->parent->kind == ast::Kind::ModuleBlock)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  PrintedType formatAnonymousObject(Type* ty) {
-    // Go shouldEmitTypeOfSymbol (non-function case): the static side of a class without a base type variable, an
-    // enum, or a namespace prints as `typeof Name`. typeToString never sets WriteClassExpressionAsTypeLiteral.
-    if (ty->symbol != nullptr &&
-        ((core::hasFlag(ty->symbol->flags(), ast::SymbolFlags::Class) &&
-          c->getBaseTypeVariableOfClass(ty->symbol) == nullptr) ||
-         core::hasFlag(ty->symbol->flags(), ast::SymbolFlags::Enum | ast::SymbolFlags::ValueModule))) {
-      return {formatSymbolTypeName(ty->symbol, true /*isTypeOf*/), PrintedKind::Atomic};
-    }
-    if (ty->symbol != nullptr && visitedTypes.contains(ty->id)) {
-      if (isNonLocalFunctionSymbol(ty->symbol)) {
-        return {"typeof " + c->symbolToString(ty->symbol), PrintedKind::Atomic};
-      }
-      if (ast::Symbol* aliasSym = getTypeAliasForTypeLiteral(ty); aliasSym != nullptr) {
-        return {formatSymbolTypeName(aliasSym), PrintedKind::Atomic};
-      }
-      return {noTruncation ? "any" : "...", PrintedKind::Atomic};
-    }
-
-    bool inserted = false;
-    if (ty->symbol != nullptr) {
-      inserted = visitedTypes.insert(ty->id).second;
-    }
-    auto cleanup = [&]() {
-      if (inserted) {
-        visitedTypes.erase(ty->id);
-      }
+      return result;
     };
 
-    StructuredType* resolved = c->resolveStructuredTypeMembers(ty);
-    auto callSigs = resolved->callSignatures();
-    auto ctorSigs = resolved->constructSignatures();
-    auto indexInfos = resolved->getIndexInfos();
-    auto props = c->getPropertiesOfObjectType(ty);
-
-    if (props.empty() && indexInfos.empty()) {
-      if (callSigs.empty() && ctorSigs.empty()) {
-        cleanup();
-        return {"{}", PrintedKind::Atomic};
+    if (isTupleType(restType)) {
+      return {expandSignatureParametersWithTupleMembers(restType, restIndex, restSymbol)};
+    }
+    if (!skipUnionExpanding && core::hasFlag(restType->flags, TypeFlags::Union) &&
+        std::ranges::all_of(restType->types(), [](Type* t) { return isTupleType(t); })) {
+      std::vector<std::vector<ast::Symbol*>> lists;
+      for (Type* t : restType->types()) {
+        lists.push_back(expandSignatureParametersWithTupleMembers(t, restIndex, restSymbol));
       }
-      if (callSigs.size() == 1 && ctorSigs.empty()) {
-        std::string s = formatSignature(callSigs[0], true /*arrowStyle*/, false /*isConstructor*/);
-        cleanup();
-        return {std::move(s), PrintedKind::Function};
-      }
-      if (ctorSigs.size() == 1 && callSigs.empty()) {
-        std::string s = formatSignature(ctorSigs[0], true /*arrowStyle*/, true /*isConstructor*/);
-        cleanup();
-        return {std::move(s), PrintedKind::Constructor};
-      }
-    }
-
-    for (Signature* s : ctorSigs) {
-      if (core::hasFlag(s->flags, SignatureFlags::Abstract)) {
-        c->recordNotPorted("typeToString.abstractConstructSignature");
-      }
-    }
-
-    std::vector<std::string> elements;
-    for (Signature* s : callSigs) {
-      elements.push_back(formatSignature(s, false /*arrowStyle*/, false /*isConstructor*/) + ";");
-    }
-    for (Signature* s : ctorSigs) {
-      if (!core::hasFlag(s->flags, SignatureFlags::Abstract)) {
-        elements.push_back(formatSignature(s, false /*arrowStyle*/, true /*isConstructor*/) + ";");
-      }
-    }
-    for (IndexInfo* info : indexInfos) {
-      std::string elem;
-      if (info->isReadonly) {
-        elem.append("readonly ");
-      }
-      elem.push_back('[');
-      elem.append(getNameFromIndexInfo(info));
-      elem.append(": ");
-      elem.append(formatType(info->keyType, false /*inTypeAlias*/).text);
-      elem.append("]: ");
-      elem.append(formatType(info->valueType, false /*inTypeAlias*/).text);
-      elem.push_back(';');
-      elements.push_back(std::move(elem));
-    }
-    for (ast::Symbol* prop : props) {
-      appendPropertyElements(prop, elements);
-    }
-
-    cleanup();
-
-    if (elements.empty()) {
-      return {"{}", PrintedKind::Atomic};
-    }
-    std::string out = "{ ";
-    for (size_t i = 0; i < elements.size(); ++i) {
-      if (i > 0) {
-        out.push_back(' ');
-      }
-      out.append(elements[i]);
-    }
-    out.append(" }");
-    if (!noTruncation && out.size() > kDefaultMaximumTruncationLength && elements.size() > 1) {
-      c->recordNotPorted("typeToString.objectTruncation");
-    }
-    return {std::move(out), PrintedKind::Atomic};
-  }
-
-  PrintedType formatType(Type* ty, bool inTypeAlias) {
-    if (ty == nullptr) {
-      return {"any", PrintedKind::Atomic};
-    }
-    ty = getNonDistributedTypeParameter(ty);
-    if (!core::hasFlag(flags, TypeFormatFlags::NoTypeReduction)) {
-      ty = c->getReducedType(ty);
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::Any)) {
-      if (ty->alias != nullptr) {
-        if (!ty->alias->typeArguments.empty()) {
-          c->recordNotPorted("typeToString.genericAlias");
-        }
-        return {formatSymbolTypeName(ty->alias->symbol), PrintedKind::Atomic};
-      }
-      if (ty == c->unresolvedType_) {
-        // tsgo reaches an unresolved type through a type annotation, which its node builder reuses as written (for
-        // example `T` from a static member); no reference baseline prints the placeholder itself.
-        c->recordNotPorted("typeToString:reuseExistingTypeNode");
-        return {"/*unresolved*/ any", PrintedKind::Atomic};
-      }
-      return {ty == c->intrinsicMarkerType_ ? "intrinsic" : "any", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::Unknown)) {
-      return {"unknown", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::String)) {
-      return {"string", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::Number)) {
-      return {"number", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::BigInt)) {
-      return {"bigint", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::Boolean) && ty->alias == nullptr) {
-      return {"boolean", PrintedKind::Atomic};
-    }
-    bool expandingEnum = false;
-    if (core::hasFlag(ty->flags, TypeFlags::EnumLike)) {
-      if (ty->symbol != nullptr && core::hasFlag(ty->symbol->flags(), ast::SymbolFlags::EnumMember)) {
-        ast::Symbol* parentSymbol = c->getParentOfSymbol(ty->symbol);
-        std::string parentName = formatSymbolTypeName(parentSymbol);
-        if (c->getDeclaredTypeOfSymbol(parentSymbol) == ty) {
-          return {std::move(parentName), PrintedKind::Atomic};
-        }
-        std::string_view memberName = ast::symbolName(ty->symbol);
-        if (scanner::isIdentifierText(memberName, core::LanguageVariant::Standard)) {
-          return {parentName + "." + std::string(memberName), PrintedKind::Atomic};
-        }
-        if (parentName.starts_with("import(")) {
-          return {"typeof " + parentName + "[" + quoteDoubleString(memberName) + "]", PrintedKind::Atomic};
-        }
-        return {"(typeof " + parentName + ")[" + quoteDoubleString(memberName) + "]", PrintedKind::Atomic};
-      }
-      if (!core::hasFlag(ty->flags, TypeFlags::Union) || !inTypeAlias) {
-        return {formatSymbolTypeName(ty->symbol), PrintedKind::Atomic};
-      }
-      expandingEnum = true;
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::StringLiteral)) {
-      std::string out;
-      std::string_view val = getStringLiteralValue(ty);
-      out.reserve(val.size() + 2);
-      out.push_back('"');
-      escapeDoubleQuotedString(val, out);
-      out.push_back('"');
-      return {std::move(out), PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::NumberLiteral)) {
-      return {getNumberLiteralValue(ty).toString(), PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::BigIntLiteral)) {
-      return {getBigIntLiteralValue(ty).toPseudoBigInt().toString() + "n", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::BooleanLiteral)) {
-      return {getBooleanLiteralValue(ty) ? "true" : "false", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::UniqueESSymbol)) {
-      if (!core::hasFlag(flags, TypeFormatFlags::AllowUniqueESSymbolType)) {
-        c->recordNotPorted("typeToString.uniqueSymbol");
-      }
-      return {"unique symbol", PrintedKind::TypeOperator};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::Void)) {
-      return {"void", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::Undefined)) {
-      return {"undefined", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::Null)) {
-      return {"null", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::Never)) {
-      return {"never", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::ESSymbol)) {
-      return {"symbol", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::NonPrimitive)) {
-      return {"object", PrintedKind::Atomic};
-    }
-    if (isThisTypeParameter(ty)) {
-      return {"this", PrintedKind::Atomic};
-    }
-    // Go: UseAliasDefinedOutsideCurrentScope, or the alias is accessible from the enclosing declaration (always, when
-    // there is none).
-    bool aliasUsable = false;
-    if (!inTypeAlias && ty->alias != nullptr) {
-      aliasUsable =
-          core::hasFlag(flags, TypeFormatFlags::UseAliasDefinedOutsideCurrentScope) || enclosingDeclaration == nullptr;
-      if (!aliasUsable) {
-        c->recordNotPorted("typeToString:isTypeSymbolAccessible");
-      }
-    }
-    if (aliasUsable) {
-      ast::Symbol* sym = ty->alias->symbol;
-      if (isReservedMemberName(sym->name()) && !core::hasFlag(sym->flags(), ast::SymbolFlags::Class)) {
-        c->recordNotPorted("typeToString.reservedAliasName");
-      }
-      std::string text = formatSymbolTypeName(sym);
-      if (!ty->alias->typeArguments.empty()) {
-        if (ty->alias->typeArguments.size() == 1 && c->globalArrayType_ != nullptr &&
-            sym == c->globalArrayType_->symbol) {
-          c->recordNotPorted("typeToString.arrayAlias");
-        }
-        text.push_back('<');
-        for (size_t k = 0; k < ty->alias->typeArguments.size(); ++k) {
-          if (k > 0) {
-            text.append(", ");
-          }
-          text.append(formatType(ty->alias->typeArguments[k], false /*inTypeAlias*/).text);
-        }
-        text.push_back('>');
-      }
-      return {std::move(text), PrintedKind::Atomic};
-    }
-
-    if (core::hasFlag(ty->objectFlags, ObjectFlags::Reference)) {
-      if (ty->target() == c->globalArrayType_ || ty->target() == c->globalReadonlyArrayType_) {
-        auto args = c->getTypeArguments(ty);
-        Type* elem = !args.empty() ? args[0] : c->anyType_;
-        if (core::hasFlag(flags, TypeFormatFlags::WriteArrayAsGenericType)) {
-          std::string name = ty->target() == c->globalArrayType_ ? "Array" : "ReadonlyArray";
-          return {name + "<" + formatType(elem, false).text + ">", PrintedKind::Atomic};
-        }
-        PrintedType elemStr = formatType(elem, false);
-        bool wrap = elemStr.kind != PrintedKind::Atomic;
-        std::string arr = wrap ? "(" + elemStr.text + ")[]" : elemStr.text + "[]";
-        if (ty->target() == c->globalReadonlyArrayType_) {
-          return {"readonly " + arr, PrintedKind::TypeOperator};
-        }
-        return {std::move(arr), PrintedKind::Atomic};
-      }
-      if (isTupleType(ty)) {
-        // Go arrayOrTupleTypeToNode.
-        TupleType* target = ty->target()->asTupleType();
-        auto typeArguments = c->getTypeArguments(ty);
-        size_t arity = static_cast<size_t>(c->getTypeReferenceArity(ty));
-        std::string text = "[";
-        for (size_t k = 0; k < arity && k < typeArguments.size(); ++k) {
-          ElementFlags elementFlags = target->elementInfos[k].flags;
-          Type* arg = c->removeMissingType(typeArguments[k], core::hasFlag(elementFlags, ElementFlags::Optional));
-          PrintedType element = formatType(arg, false /*inTypeAlias*/);
-          if (core::hasFlag(elementFlags, ElementFlags::Rest) ||
-              (target->elementInfos[k].labeledDeclaration == nullptr &&
-               core::hasFlag(elementFlags, ElementFlags::Optional))) {
-            // Array element types and optional types are postfix operands.
-            if (element.kind != PrintedKind::Atomic) {
-              element.text = "(" + element.text + ")";
-            }
-            if (core::hasFlag(elementFlags, ElementFlags::Rest)) {
-              element.text += "[]";
-            }
-          }
-          if (k > 0) {
-            text.append(", ");
-          }
-          if (ast::Node* labeled = target->elementInfos[k].labeledDeclaration; labeled != nullptr) {
-            if (core::hasFlag(elementFlags, ElementFlags::Variable)) {
-              text.append("...");
-            }
-            text.append(c->getTupleElementLabel(target->elementInfos[k], nullptr, static_cast<int32_t>(k)));
-            if (core::hasFlag(elementFlags, ElementFlags::Optional)) {
-              text.push_back('?');
-            }
-            text.append(": ");
-            text.append(element.text);
-          } else if (core::hasFlag(elementFlags, ElementFlags::Variable)) {
-            text.append("...");
-            text.append(element.text);
-          } else if (core::hasFlag(elementFlags, ElementFlags::Optional)) {
-            text.append(element.text);
-            text.push_back('?');
-          } else {
-            text.append(element.text);
-          }
-        }
-        text.push_back(']');
-        if (target->readonly) {
-          return {"readonly " + text, PrintedKind::TypeOperator};
-        }
-        return {std::move(text), PrintedKind::Atomic};
-      }
-      // Go typeReferenceToTypeNode. A reference's `this` type argument is never printed.
-      if (ty->symbol != nullptr) {
-        InterfaceType* target = ty->target()->asInterfaceType();
-        auto typeArguments = c->getTypeArguments(ty);
-        auto outerTypeParameters = target->outerTypeParameters();
-        size_t i = 0;
-        if (!outerTypeParameters.empty()) {
-          // Groups of outer type arguments print only when they differ from the outer type parameters.
-          size_t n = std::min(outerTypeParameters.size(), typeArguments.size());
-          if (!std::ranges::equal(outerTypeParameters.subspan(0, n), typeArguments.subspan(0, n))) {
-            c->recordNotPorted("typeToString.outerTypeArguments");
-          }
-          i = outerTypeParameters.size();
-        }
-        std::string text = formatSymbolTypeName(ty->symbol);
-        if (!typeArguments.empty()) {
-          auto typeParams = target->typeParameters();
-          size_t typeParameterCount = std::min(typeParams.size(), typeArguments.size());
-          std::string_view targetName = ty->target()->symbol != nullptr ? ty->target()->symbol->name() : "";
-          if (targetName == "Iterable" || targetName == "IterableIterator" || targetName == "AsyncIterable" ||
-              targetName == "AsyncIterableIterator") {
-            // Go elides trailing type arguments equal to their defaults for the global iterable types.
-            c->recordNotPorted("typeToString.iterableDefaults");
-          }
-          if (i < typeParameterCount) {
-            text.push_back('<');
-            for (size_t k = i; k < typeParameterCount; ++k) {
-              if (k > i) {
-                text.append(", ");
-              }
-              text.append(formatType(typeArguments[k], false /*inTypeAlias*/).text);
-            }
-            text.push_back('>');
-          }
-        }
-        return {std::move(text), PrintedKind::Atomic};
-      }
-    }
-
-    if (core::hasFlag(ty->flags, TypeFlags::TypeParameter) ||
-        core::hasFlag(ty->objectFlags, ObjectFlags::ClassOrInterface)) {
-      if (core::hasFlag(ty->objectFlags, ObjectFlags::ClassOrInterface) &&
-          !ty->asInterfaceType()->typeParameters().empty()) {
-        c->recordNotPorted("typeToString.genericInterface");
-      }
-      // Ignore constraint/default when creating a usage (as opposed to declaration) of a type parameter.
-      if (ty->symbol != nullptr) {
-        if (core::hasFlag(ty->flags, TypeFlags::TypeParameter)) {
-          return {std::string(ty->symbol->name()), PrintedKind::Atomic};
-        }
-        return {formatSymbolTypeName(ty->symbol), PrintedKind::Atomic};
-      }
-      c->recordNotPorted("typeToString.anonymousTypeParameter");
-      return {"?", PrintedKind::Atomic};
-    }
-
-    if (core::hasFlag(ty->flags, TypeFlags::Union) && ty->asUnionType()->origin != nullptr) {
-      ty = ty->asUnionType()->origin;
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::Union)) {
-      std::vector<Type*> formatted = c->formatUnionTypes(ty->types(), expandingEnum);
-      if (formatted.size() == 1) {
-        return formatType(formatted[0], false /*inTypeAlias*/);
-      }
-      std::string out;
-      for (size_t i = 0; i < formatted.size(); ++i) {
-        if (i > 0) {
-          out.append(" | ");
-        }
-        PrintedType member = formatType(formatted[i], false /*inTypeAlias*/);
-        if (member.kind == PrintedKind::Function || member.kind == PrintedKind::Constructor) {
-          out.push_back('(');
-          out.append(member.text);
-          out.push_back(')');
-        } else {
-          out.append(member.text);
-        }
-      }
-      if (!noTruncation && out.size() > kDefaultMaximumTruncationLength && formatted.size() > 2) {
-        c->recordNotPorted("typeToString.unionTruncation");
-      }
-      return {std::move(out), PrintedKind::Union};
-    }
-    if (core::hasFlag(ty->flags, TypeFlags::Intersection)) {
-      auto members = ty->types();
-      if (members.size() == 1) {
-        return formatType(members[0], false /*inTypeAlias*/);
-      }
-      std::string out;
-      for (size_t i = 0; i < members.size(); ++i) {
-        if (i > 0) {
-          out.append(" & ");
-        }
-        PrintedType member = formatType(members[i], false /*inTypeAlias*/);
-        if (member.kind == PrintedKind::Union || member.kind == PrintedKind::Function ||
-            member.kind == PrintedKind::Constructor || member.kind == PrintedKind::TypeOperator) {
-          out.push_back('(');
-          out.append(member.text);
-          out.push_back(')');
-        } else {
-          out.append(member.text);
-        }
-      }
-      return {std::move(out), PrintedKind::Intersection};
-    }
-
-    if (ty == c->emptyObjectType_ || ty == c->emptyTypeLiteralType_ || ty == c->unknownEmptyObjectType_) {
-      return {"{}", PrintedKind::Atomic};
-    }
-    if (core::hasFlag(ty->objectFlags, ObjectFlags::Anonymous)) {
-      return formatAnonymousObject(ty);
-    }
-
-    c->recordNotPorted("typeToString");
-    return {ty->symbol != nullptr ? std::string(ty->symbol->name()) : "?", PrintedKind::Atomic};
-  }
-};
-
-// Go getExpandedParameters with skipUnionExpanding: a rest parameter of a tuple type prints as one parameter per
-// tuple element.
-std::vector<ast::Symbol*> Checker::getExpandedParameters(Signature* sig) {
-  std::vector<ast::Symbol*> result(sig->parameters.begin(), sig->parameters.end());
-  if (!signatureHasRestParameter(sig)) {
-    return result;
-  }
-  size_t restIndex = sig->parameters.size() - 1;
-  ast::Symbol* restSymbol = sig->parameters[restIndex];
-  Type* restType = getTypeOfSymbol(restSymbol);
-  if (!isTupleType(restType)) {
-    return result;
-  }
-  std::span<TupleElementInfo const> elementInfos = restType->target()->asTupleType()->elementInfos;
-  std::vector<std::string> names;
-  names.reserve(elementInfos.size());
-  for (size_t i = 0; i < elementInfos.size(); ++i) {
-    names.push_back(getTupleElementLabel(elementInfos[i], restSymbol, static_cast<int32_t>(i)));
-  }
-  if (!names.empty()) {
-    std::vector<size_t> duplicates;
-    ankerl::unordered_dense::set<std::string> uniqueNames;
-    for (size_t i = 0; i < names.size(); ++i) {
-      if (!uniqueNames.insert(names[i]).second) {
-        duplicates.push_back(i);
-      }
-    }
-    ankerl::unordered_dense::map<std::string, int> counters;
-    for (size_t i : duplicates) {
-      auto it = counters.find(names[i]);
-      int counter = it == counters.end() ? 1 : it->second;
-      std::string name;
-      for (;;) {
-        name = names[i] + "_" + std::to_string(counter);
-        if (uniqueNames.contains(name)) {
-          counter++;
-          continue;
-        }
-        uniqueNames.insert(name);
-        break;
-      }
-      names[i] = name;
-      counters[names[i]] = counter + 1;
+      return lists;
     }
   }
-  std::span<Type* const> elementTypes = getTypeArguments(restType);
-  result.resize(restIndex);
-  for (size_t i = 0; i < elementTypes.size(); ++i) {
-    ElementFlags flags = elementInfos[i].flags;
-    ast::CheckFlags checkFlags = ast::CheckFlags::None;
-    if (core::hasFlag(flags, ElementFlags::Variable)) {
-      checkFlags = ast::CheckFlags::RestParameter;
-    } else if (core::hasFlag(flags, ElementFlags::Optional)) {
-      checkFlags = ast::CheckFlags::OptionalParameter;
-    }
-    ast::Symbol* symbol = newSymbolEx(ast::SymbolFlags::FunctionScopedVariable, names[i], checkFlags);
-    valueSymbolLinks_.get(symbol)->resolvedType =
-        core::hasFlag(flags, ElementFlags::Rest) ? createArrayType(elementTypes[i]) : elementTypes[i];
-    result.push_back(symbol);
-  }
-  return result;
+  return {std::vector<ast::Symbol*>(sig->parameters.begin(), sig->parameters.end())};
 }
 
 std::string Checker::typeToString(Type* t, ast::Node* enclosingDeclaration) {
@@ -1489,147 +128,290 @@ std::string Checker::typeToString(Type* t, ast::Node* enclosingDeclaration) {
                         TypeFormatFlags::AllowUniqueESSymbolType | TypeFormatFlags::UseAliasDefinedOutsideCurrentScope);
 }
 
-std::string Checker::typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags) {
-  if (serializationLevel_ >= kMaxSerializationLevel) {
+namespace {
+
+nodebuilder::Flags toNodeBuilderFlags(TypeFormatFlags flags) {
+  constexpr TypeFormatFlags nodeBuilderFlagsMask =
+      TypeFormatFlags::NoTruncation | TypeFormatFlags::WriteArrayAsGenericType |
+      TypeFormatFlags::GenerateNamesForShadowedTypeParams | TypeFormatFlags::UseStructuralFallback |
+      TypeFormatFlags::WriteTypeArgumentsOfSignature | TypeFormatFlags::UseFullyQualifiedType |
+      TypeFormatFlags::SuppressAnyReturnType | TypeFormatFlags::MultilineObjectLiterals |
+      TypeFormatFlags::WriteClassExpressionAsTypeLiteral | TypeFormatFlags::UseTypeOfFunction |
+      TypeFormatFlags::OmitParameterModifiers | TypeFormatFlags::UseAliasDefinedOutsideCurrentScope |
+      TypeFormatFlags::AllowUniqueESSymbolType | TypeFormatFlags::InTypeAlias |
+      TypeFormatFlags::UseInstantiationExpressions | TypeFormatFlags::UseSingleQuotesForStringLiteralType |
+      TypeFormatFlags::NoTypeReduction | TypeFormatFlags::OmitThisParameter;
+  return static_cast<nodebuilder::Flags>(static_cast<uint32_t>(flags & nodeBuilderFlagsMask));
+}
+
+}  // namespace
+
+std::string Checker::typeToStringEx(Type* t, ast::Node* enclosingDeclaration, TypeFormatFlags flags,
+                                    VerbosityContext* vc) {
+  // Serialization of types can lead to (lazy) resolution of members, which can cause diagnostics that again require
+  // serialization of types. This can potentially result in infinite recursion and stack overflows. To prevent that,
+  // after a certain number of recursive invocations the function simply returns "?".
+  if (serializationLevel_ >= maxSerializationLevel) {
     return "?";
   }
+  printer::TextWriter writer(core::hasFlag(flags, TypeFormatFlags::MultilineObjectLiterals) ? "\n" : "", 0);
   bool noTruncation =
-      compilerOptions_.noErrorTruncation == core::Tristate::True || core::hasFlag(flags, TypeFormatFlags::NoTruncation);
+      ((vc == nullptr || vc->maxTruncationLength == 0) && compilerOptions_.noErrorTruncation == core::Tristate::True) ||
+      core::hasFlag(flags, TypeFormatFlags::NoTruncation);
+  nodebuilder::Flags combinedFlags = toNodeBuilderFlags(flags) | nodebuilder::Flags::IgnoreErrors;
+  if (noTruncation) {
+    combinedFlags |= nodebuilder::Flags::NoTruncation;
+  }
+  NodeBuilder& nodeBuilder = getNodeBuilder();
+  VerbosityContext* oldVerbosity = nodeBuilder.verbosity;
+  nodeBuilder.verbosity = vc;
   ++serializationLevel_;
-
-  TypePrinter printer{this, enclosingDeclaration, flags, noTruncation, {}};
-  std::string result = printer.formatType(t, core::hasFlag(flags, TypeFormatFlags::InTypeAlias)).text;
-
+  ast::Node* typeNode =
+      nodeBuilder.typeToTypeNode(t, enclosingDeclaration, combinedFlags, nodebuilder::InternalFlags::None, nullptr);
   --serializationLevel_;
-
-  size_t maxLength = noTruncation ? kNoTruncationMaximumTruncationLength * 2 : kDefaultMaximumTruncationLength * 2;
+  nodeBuilder.verbosity = oldVerbosity;
+  TSPP_ASSERT(typeNode != nullptr, "should always get typenode");
+  // The unresolved type gets a synthesized comment on `any` to hint to users that it's not a plain `any`. Otherwise,
+  // we always strip comments out.
+  printer::Printer p(printer::PrinterOptions{.removeComments = t != unresolvedType_}, &nodeBuilder.emitContext());
+  ast::SourceFile* sourceFile =
+      enclosingDeclaration != nullptr ? ast::getSourceFileOfNode(enclosingDeclaration) : nullptr;
+  p.write(typeNode, sourceFile, &writer);
+  if (!p.unported().empty()) {
+    recordNotPorted("typeToString:" + p.unported());
+  }
+  std::string result = writer.string();
+  releaseNodeBuilder();
+  size_t maxLength = kDefaultMaximumTruncationLength * 2;
+  if (vc != nullptr && vc->maxTruncationLength > 0) {
+    maxLength =
+        static_cast<size_t>(vc->maxTruncationLength) * 10;  // hard cutoff matching Strada's absoluteMaximumLength
+  }
+  if (noTruncation) {
+    maxLength = kNoTruncationMaximumTruncationLength * 2;
+  }
   if (maxLength > 0 && !result.empty() && result.size() >= maxLength) {
+    if (vc != nullptr) {
+      vc->truncated = true;
+    }
     return result.substr(0, maxLength - 3) + "...";
   }
   return result;
 }
 
 std::string Checker::signatureToString(Signature* s) {
-  if (s == nullptr) {
-    return {};
+  return signatureToStringEx(s, nullptr, TypeFormatFlags::None, nullptr);
+}
+
+std::string Checker::signatureToStringEx(Signature* signature, ast::Node* enclosingDeclaration, TypeFormatFlags flags,
+                                         VerbosityContext* vc) {
+  bool isConstructor = core::hasFlag(signature->flags, SignatureFlags::Construct) &&
+                       !core::hasFlag(flags, TypeFormatFlags::WriteCallStyleSignature);
+  ast::Kind sigOutput;
+  if (core::hasFlag(flags, TypeFormatFlags::WriteArrowStyleSignature)) {
+    sigOutput = isConstructor ? ast::Kind::ConstructorType : ast::Kind::FunctionType;
+  } else {
+    sigOutput = isConstructor ? ast::Kind::ConstructSignature : ast::Kind::CallSignature;
   }
-  if (serializationLevel_ >= kMaxSerializationLevel) {
-    return "?";
+  NodeBuilder& nodeBuilder = getNodeBuilder();
+  VerbosityContext* oldVerbosity = nodeBuilder.verbosity;
+  nodeBuilder.verbosity = vc;
+  nodebuilder::Flags combinedFlags = toNodeBuilderFlags(flags) | nodebuilder::Flags::IgnoreErrors |
+                                     nodebuilder::Flags::WriteTypeParametersInQualifiedName;
+  ast::Node* sig = nodeBuilder.signatureToSignatureDeclaration(
+      signature, sigOutput, enclosingDeclaration, combinedFlags, nodebuilder::InternalFlags::None, nullptr);
+  nodeBuilder.verbosity = oldVerbosity;
+  printer::Printer p(
+      printer::PrinterOptions{.removeComments = true, .omitTrailingSemicolon = true, .neverAsciiEscape = true},
+      &nodeBuilder.emitContext());
+  ast::SourceFile* sourceFile =
+      enclosingDeclaration != nullptr ? ast::getSourceFileOfNode(enclosingDeclaration) : nullptr;
+  std::string result;
+  if (core::hasFlag(flags, TypeFormatFlags::MultilineObjectLiterals)) {
+    printer::TextWriter writer("\n", 0);
+    p.write(sig, sourceFile, &writer);
+    result = writer.string();
+  } else {
+    printer::SingleLineStringWriter writer;
+    p.write(sig, sourceFile, &writer);
+    result = writer.string();
   }
-  bool noTruncation = compilerOptions_.noErrorTruncation == core::Tristate::True;
-  ++serializationLevel_;
-  TypePrinter printer{this, nullptr /*enclosingDeclaration*/, TypeFormatFlags::None, noTruncation, {}};
-  bool isConstructor = core::hasFlag(s->flags, SignatureFlags::Construct);
-  std::string result = printer.formatSignature(s, false /*arrowStyle*/, isConstructor);
-  --serializationLevel_;
+  if (!p.unported().empty()) {
+    recordNotPorted("signatureToString:" + p.unported());
+  }
+  releaseNodeBuilder();
+  return result;
+}
+
+std::string Checker::typePredicateToString(TypePredicate* typePredicate) {
+  return typePredicateToStringEx(typePredicate, nullptr, TypeFormatFlags::UseAliasDefinedOutsideCurrentScope);
+}
+
+std::string Checker::typePredicateToStringEx(TypePredicate* typePredicate, ast::Node* enclosingDeclaration,
+                                             TypeFormatFlags flags) {
+  printer::SingleLineStringWriter writer;
+  NodeBuilder& nodeBuilder = getNodeBuilder();
+  nodebuilder::Flags combinedFlags = toNodeBuilderFlags(flags) | nodebuilder::Flags::IgnoreErrors |
+                                     nodebuilder::Flags::WriteTypeParametersInQualifiedName;
+  ast::Node* predicate = nodeBuilder.typePredicateToTypePredicateNode(
+      typePredicate, enclosingDeclaration, combinedFlags, nodebuilder::InternalFlags::None, nullptr);
+  printer::Printer p(printer::PrinterOptions{.removeComments = true}, &nodeBuilder.emitContext());
+  ast::SourceFile* sourceFile =
+      enclosingDeclaration != nullptr ? ast::getSourceFileOfNode(enclosingDeclaration) : nullptr;
+  p.write(predicate, sourceFile, &writer);
+  if (!p.unported().empty()) {
+    recordNotPorted("typePredicateToString:" + p.unported());
+  }
+  std::string result = writer.string();
+  releaseNodeBuilder();
   return result;
 }
 
 std::string Checker::symbolToString(ast::Symbol* symbol) {
-  return symbolToStringWithLocation(symbol, nullptr /*enclosingDeclaration*/);
+  return symbolToStringEx(symbol, nullptr, ast::SymbolFlags::All, SymbolFormatFlags::AllowAnyNodeKind);
 }
 
-std::string Checker::symbolToStringWithLocation(ast::Symbol* symbol, ast::Node* enclosingDeclaration) {
-  if (symbol == nullptr) {
-    return {};
+std::string Checker::symbolToStringEx(ast::Symbol* symbol, ast::Node* enclosingDeclaration, ast::SymbolFlags meaning,
+                                      SymbolFormatFlags flags) {
+  printer::SingleLineStringWriter writer;
+  nodebuilder::Flags nodeFlags = nodebuilder::Flags::IgnoreErrors;
+  nodebuilder::InternalFlags internalNodeFlags = nodebuilder::InternalFlags::None;
+  if (core::hasFlag(flags, SymbolFormatFlags::UseOnlyExternalAliasing)) {
+    nodeFlags |= nodebuilder::Flags::UseOnlyExternalAliasing;
   }
-  if (isLateBoundName(symbol->name())) {
-    recordNotPorted("symbolToString");
-    return std::string(symbol->name());
+  if (core::hasFlag(flags, SymbolFormatFlags::WriteTypeParametersOrArguments)) {
+    nodeFlags |= nodebuilder::Flags::WriteTypeParametersInQualifiedName;
   }
-  if (isExternalModuleSymbol(symbol) || ast::isAmbientModuleSymbolName(symbol->name())) {
-    ast::Node* fileNode = ast::getDeclarationOfKind(symbol, ast::Kind::SourceFile);
-    if (fileNode == nullptr) {
-      for (ast::Node* d : symbol->declarations()) {
-        ast::Node* containerNode = ast::findAncestor(d, [](ast::Node* n) {
-          return (ast::isSourceFile(n) && ast::isExternalOrCommonJSModule(n->asSourceFile())) ||
-                 ast::isAmbientModule(n);
+  if (core::hasFlag(flags, SymbolFormatFlags::UseAliasDefinedOutsideCurrentScope)) {
+    nodeFlags |= nodebuilder::Flags::UseAliasDefinedOutsideCurrentScope;
+  }
+  if (core::hasFlag(flags, SymbolFormatFlags::DoNotIncludeSymbolChain)) {
+    internalNodeFlags |= nodebuilder::InternalFlags::DoNotIncludeSymbolChain;
+  }
+  if (core::hasFlag(flags, SymbolFormatFlags::WriteComputedProps)) {
+    internalNodeFlags |= nodebuilder::InternalFlags::WriteComputedProps;
+  }
+  NodeBuilder& nodeBuilder = getNodeBuilder();
+  ast::SourceFile* sourceFile =
+      enclosingDeclaration != nullptr ? ast::getSourceFileOfNode(enclosingDeclaration) : nullptr;
+  // add neverAsciiEscape for GH#39027
+  printer::Printer p(printer::PrinterOptions{.removeComments = true,
+                                             .omitTrailingSemicolon = true,
+                                             .neverAsciiEscape = enclosingDeclaration != nullptr &&
+                                                                 enclosingDeclaration->kind == ast::Kind::SourceFile},
+                     &nodeBuilder.emitContext());
+  ast::Node* entity =
+      core::hasFlag(flags, SymbolFormatFlags::AllowAnyNodeKind)
+          ? nodeBuilder.symbolToNode(symbol, meaning, enclosingDeclaration, nodeFlags, internalNodeFlags, nullptr)
+          : nodeBuilder.symbolToEntityName(symbol, meaning, enclosingDeclaration, nodeFlags, internalNodeFlags,
+                                           nullptr);
+  p.write(entity, sourceFile, &writer);
+  if (!p.unported().empty()) {
+    recordNotPorted("symbolToString:" + p.unported());
+  }
+  std::string result = writer.string();
+  releaseNodeBuilder();
+  return result;
+}
+
+Checker::ModuleSpecifierResult Checker::getSpecifierForModuleSymbol(ast::Symbol* symbol,
+                                                                    ast::Node* enclosingDeclaration,
+                                                                    core::ModuleKind overrideImportMode) {
+  ast::Node* original = nullptr;
+  if (enclosingDeclaration) {
+    switch (enclosingDeclaration->kind) {
+      case ast::Kind::VariableDeclaration:
+      case ast::Kind::BindingElement: {
+        auto* call = ast::findAncestor(enclosingDeclaration->initializer(), [](ast::Node* n) {
+          return ast::isRequireCall(n, true) || ast::isImportCall(n);
         });
-        ast::Symbol* fileSym = containerNode != nullptr ? getSymbolOfDeclaration(containerNode) : nullptr;
-        if (fileSym != nullptr && fileSym->exports() != nullptr) {
-          ast::Symbol* exported = ast::symbolTableGet(fileSym->exports(), ast::internalSymbolNameExportEquals);
-          if (exported != nullptr && getSymbolIfSameReference(exported, symbol) != nullptr) {
-            fileNode = ast::getDeclarationOfKind(fileSym, ast::Kind::SourceFile);
-            break;
-          }
+        if (call && !call->arguments().empty()) original = call->arguments()[0];
+        break;
+      }
+      case ast::Kind::ImportDeclaration:
+      case ast::Kind::ExportDeclaration:
+        original = enclosingDeclaration->moduleSpecifier();
+        break;
+      case ast::Kind::ImportEqualsDeclaration:
+      case ast::Kind::ImportClause:
+      case ast::Kind::NamespaceExport:
+      case ast::Kind::NamespaceImport:
+      case ast::Kind::ExportSpecifier:
+      case ast::Kind::ImportSpecifier:
+        original = getModuleSpecifierForImportOrExport(enclosingDeclaration);
+        break;
+      case ast::Kind::ImportType:
+        if (ast::isLiteralImportTypeNode(enclosingDeclaration))
+          original = enclosingDeclaration->asImportTypeNode()->argument->asLiteralTypeNode()->literal;
+        break;
+      default:
+        break;
+    }
+  }
+  if (original && !ast::isStringLiteral(original)) original = nullptr;
+  auto* originalAttributes = original ? getImportAttributesTypeForModuleSpecifier(original) : nullptr;
+  auto resultForSymbol = [&](ModuleSpecifierResult result) {
+    if (originalAttributes) {
+      auto* resolved = resolveExternalModule(enclosingDeclaration, result.specifier.asString(), nullptr, nullptr, false,
+                                             originalAttributes);
+      if (resolved && getMergedSymbol(resolved) == getMergedSymbol(symbol))
+        result.importAttributesType = originalAttributes;
+    }
+    return result;
+  };
+  ast::Node* fileNode = ast::getDeclarationOfKind(symbol, ast::Kind::SourceFile);
+  if (fileNode == nullptr) {
+    for (ast::Node* d : symbol->declarations()) {
+      ast::Node* containerNode = ast::findAncestor(d, [](ast::Node* n) {
+        return (ast::isSourceFile(n) && ast::isExternalOrCommonJSModule(n->asSourceFile())) || ast::isAmbientModule(n);
+      });
+      ast::Symbol* fileSym = containerNode != nullptr ? getSymbolOfDeclaration(containerNode) : nullptr;
+      if (fileSym != nullptr && fileSym->exports() != nullptr) {
+        ast::Symbol* exported = ast::symbolTableGet(fileSym->exports(), ast::internalSymbolNameExportEquals);
+        if (exported != nullptr && getSymbolIfSameReference(exported, symbol) != nullptr) {
+          fileNode = ast::getDeclarationOfKind(fileSym, ast::Kind::SourceFile);
+          break;
         }
       }
     }
-    if (fileNode != nullptr && enclosingDeclaration != nullptr) {
-      if (ast::SourceFile* contextFile = ast::getSourceFileOfNode(enclosingDeclaration); contextFile != nullptr) {
-        ast::SourceFile* targetFile = fileNode->asSourceFile();
-        const tspath::PathKey& targetPath = targetFile->parseOptions.pathKey;
-        ast::Node* originalModuleSpecifier = nullptr;
-        if (ast::isImportDeclaration(enclosingDeclaration) || ast::isExportDeclaration(enclosingDeclaration)) {
-          originalModuleSpecifier = enclosingDeclaration->moduleSpecifier();
-        } else if (ast::isImportEqualsDeclaration(enclosingDeclaration) &&
-                   ast::isExternalModuleReference(enclosingDeclaration->asImportEqualsDeclaration()->moduleReference)) {
-          originalModuleSpecifier = enclosingDeclaration->asImportEqualsDeclaration()->moduleReference->expression();
-        }
-        core::ModuleKind targetMode =
-            (originalModuleSpecifier != nullptr && ast::isStringLiteralLike(originalModuleSpecifier))
-                ? program_.getModeForUsageLocation(contextFile, originalModuleSpecifier)
-                : core::ModuleKind::None;
-        if (targetMode == core::ModuleKind::None) {
-          targetMode = program_.getDefaultResolutionModeForFile(contextFile);
-        }
-        for (ast::Node* importSpec : contextFile->imports) {
-          if (!ast::isStringLiteralLike(importSpec)) {
-            continue;
-          }
-          core::ModuleKind existingMode = program_.getModeForUsageLocation(contextFile, importSpec);
-          module::ResolvedModulePtr resolved =
-              program_.getResolvedModule(contextFile, std::string(importSpec->text()), existingMode);
-          if (resolved != nullptr && resolved->isResolved()) {
-            tspath::PathKey resolvedPath =
-                !resolved->resolvedPath.empty()
-                    ? resolved->resolvedPath
-                    : program_.caseSensitivity().pathKey(tspath::RootedPath(resolved->resolvedFileName.asString()));
-            if (resolvedPath == targetPath || program_.getSourceFileForResolvedModule(*resolved) == targetFile) {
-              if (existingMode == targetMode || existingMode == core::ModuleKind::None ||
-                  targetMode == core::ModuleKind::None) {
-                return quoteDoubleString(importSpec->text());
-              }
-            }
-          }
-        }
-        // tsgo computes a specifier relative to the enclosing file (modulespecifiers.GetModuleSpecifiers).
-        recordNotPorted("getSpecifierForModuleSymbol:moduleSpecifiers");
-      }
-    }
-    return quoteDoubleString(getModuleSpecifierTextNoEnclosing(symbol));
   }
-  if (symbol->name() == ast::internalSymbolNameDefault && symbol->declarations().empty()) {
-    return "default";
+  if (!fileNode) {
+    for (auto* d : symbol->declarations()) {
+      if (ast::isModuleWithStringLiteralName(d))
+        return resultForSymbol({tspath::ModuleSpecifier(d->name()->text()), getTypeOfModuleImportAttributes(symbol)});
+    }
+    if (auto ambient = ast::tryGetAmbientModuleNameFromSymbolName(symbol->name()))
+      return {tspath::ModuleSpecifier(*ambient)};
   }
-  for (ast::Node* decl : symbol->declarations()) {
-    if (ast::Node* name = ast::getNameOfDeclaration(decl); name != nullptr) {
-      if (ast::isComputedPropertyName(name)) {
-        if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Late)) {
-          recordNotPorted("symbolToString.computed");
-        }
-      }
-      return scanner::declarationNameToString(name);
-    }
+  auto* contextFile = enclosingDeclaration ? ast::getSourceFileOfNode(enclosingDeclaration) : nullptr;
+  if (!contextFile) return {tspath::ModuleSpecifier(getModuleSpecifierTextNoEnclosing(symbol))};
+  auto mode = overrideImportMode;
+  if (mode == core::resolutionModeNone)
+    mode = original ? program_.getModeForUsageLocation(contextFile, original)
+                    : program_.getDefaultResolutionModeForFile(contextFile);
+  module::ModeAwareCacheKey key{contextFile->parseOptions.pathKey.asString(), mode};
+  if (auto found = specifierCache_.find(symbol); found != specifierCache_.end()) {
+    if (auto it = found->second.find(key); it != found->second.end()) return resultForSymbol(it->second);
   }
-  if (!symbol->declarations().empty()) {
-    ast::Node* decl = symbol->declarations()[0];
-    if (decl->parent != nullptr && ast::isVariableDeclaration(decl->parent)) {
-      return scanner::declarationNameToString(decl->parent->asVariableDeclaration()->name());
-    }
-    if (ast::isClassExpression(decl)) {
-      return "(Anonymous class)";
-    }
-    if (ast::isFunctionExpression(decl) || ast::isArrowFunction(decl)) {
-      return "(Anonymous function)";
-    }
-  }
-  return std::string(symbol->name());
+  modulespecifiers::UserPreferences prefs{modulespecifiers::ImportModuleSpecifierPreference::ProjectRelative};
+  if (mode == core::resolutionModeESM)
+    prefs.importModuleSpecifierEnding = modulespecifiers::ImportModuleSpecifierEndingPreference::Js;
+  auto names = modulespecifiers::getModuleSpecifiers(
+      symbol,
+      {[this](ast::Node* n) { return getTargetOfAliasLikeExpression(n); },
+       [this](ast::Symbol* s) { return resolveAlias(s); }},
+      compilerOptions_, contextFile, program_.moduleSpecifierGenerationHost(), prefs, {overrideImportMode});
+  TSPP_ASSERT(!names.specifiers.empty(), "expected module specifier");
+  ModuleSpecifierResult result{
+      names.specifiers.front(),
+      names.ambientModuleSymbol ? getTypeOfModuleImportAttributes(names.ambientModuleSymbol) : nullptr};
+  specifierCache_[symbol][key] = result;
+  return resultForSymbol(result);
 }
 
 std::string Checker::valueToString(const evaluator::Value& value) {
   if (const auto* s = std::get_if<std::string>(&value)) {
-    return quoteDoubleString(*s);
+    return "\"" + printer::escapeString(*s, printer::QuoteChar::DoubleQuote) + "\"";
   }
   if (const auto* n = std::get_if<jsnum::Number>(&value)) {
     return n->toString();
@@ -1676,6 +458,32 @@ std::vector<Type*> Checker::formatUnionTypes(std::span<Type* const> types, bool 
     result.push_back(undefinedType_);
   }
   return result;
+}
+
+namespace {
+
+// Go's hoverOnlyNodeBuilderFlags: flags that affect only printed hover text. These entry points return syntax trees,
+// so they clear the flags.
+constexpr nodebuilder::Flags hoverOnlyNodeBuilderFlags =
+    nodebuilder::Flags::WriteTypeArgumentsOfSignature | nodebuilder::Flags::UseInstantiationExpressions;
+
+}  // namespace
+
+// Go's TypeToTypeNode builds with a node builder of its own in a new emit context; the caller passes that context
+// here, so the nodes live while the caller prints them.
+ast::Node* Checker::typeToTypeNode(Type* t, ast::Node* enclosingDeclaration, nodebuilder::Flags flags,
+                                   printer::EmitContext& emitContext) {
+  flags &= ~hoverOnlyNodeBuilderFlags;
+  NodeBuilder nodeBuilder(this, &emitContext);
+  return nodeBuilder.typeToTypeNode(t, enclosingDeclaration, flags, nodebuilder::InternalFlags::None, nullptr);
+}
+
+// Go's TypePredicateToTypePredicateNode; the caller owns the emit context, as for typeToTypeNode.
+ast::Node* Checker::typePredicateToTypePredicateNode(TypePredicate* t, ast::Node* enclosingDeclaration,
+                                                     nodebuilder::Flags flags, printer::EmitContext& emitContext) {
+  NodeBuilder nodeBuilder(this, &emitContext);
+  return nodeBuilder.typePredicateToTypePredicateNode(t, enclosingDeclaration, flags, nodebuilder::InternalFlags::None,
+                                                      nullptr);
 }
 
 }  // namespace tspp::checker

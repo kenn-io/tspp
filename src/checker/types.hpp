@@ -79,7 +79,10 @@ struct CacheHashKey {
 
 struct CacheHashKeyHash {
   using is_avalanching = void;
-  uint64_t operator()(CacheHashKey k) const noexcept { return k.lo ^ (k.hi * 0x9e3779b97f4a7c15ULL); }
+  uint64_t operator()(CacheHashKey k) const noexcept {
+    // Inference and active mapper keys contain raw type IDs, so mix them before bucket selection.
+    return ankerl::unordered_dense::hash<uint64_t>{}(k.lo ^ (k.hi * 0x9e3779b97f4a7c15ULL));
+  }
 };
 
 using InstantiationMap = ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash>;
@@ -178,8 +181,23 @@ enum class ExternalEmitHelpers : uint32_t {
   PropKey = 1U << 17,
   AddDisposableResourceAndDisposeResources = 1U << 18,
   RewriteRelativeImportExtension = 1U << 19,
+  ESDecorateAndRunInitializers = Decorate,
+
+  FirstEmitHelper = Rest,
+  LastEmitHelper = RewriteRelativeImportExtension,
+
+  // Helpers included by ES2017 for..await..of
+  ForAwaitOfIncludes = AsyncValues,
+
+  // Helpers included by ES2017 async generators
+  AsyncGeneratorIncludes = Await | AsyncGenerator,
+
+  // Helpers included by yield* in ES2017 async generators
+  AsyncDelegatorIncludes = Await | AsyncDelegator | AsyncValues,
 };
 TSPP_BITMASK(ExternalEmitHelpers)
+
+inline constexpr std::string_view externalHelpersModuleNameText = "tslib";
 
 enum class CheckMode : uint32_t {
   Normal = 0,
@@ -689,6 +707,22 @@ enum class CachedTypeKind : uint8_t {
   SyntheticType,
   EquivalentBaseType,
   ArrayLiteralType,
+  EvolvingArrayType,
+  IndexType,
+  StringIndexType,
+  IndexedAccessForReading,
+  IndexedAccessForWriting,
+  DecoratorContext,
+  DecoratorContextStatic,
+  DecoratorContextPrivate,
+  DecoratorContextPrivateStatic,
+  PermissiveInstantiation,
+  RestrictiveInstantiation,
+  RestrictiveTypeParameter,
+  SimplifiedConditionalTypeForReading,
+  SimplifiedConditionalTypeForWriting,
+  AwaitedType,
+  PromisedTypeOfPromise,
 };
 
 struct CachedTypeKey {
@@ -1319,6 +1353,106 @@ struct IterationTypesKeyHash {
   }
 };
 
+// Go's switchTypes and witnesses; the typeof witnesses live in Checker::switchClauseTypeOfWitnesses_ so these links
+// stay trivially destructible.
+struct SwitchStatementLinks {
+  ExhaustiveState exhaustiveState = ExhaustiveState::Unknown;
+  bool switchTypesComputed = false;
+  std::span<Type* const> switchTypes;
+};
+
+struct PropertiesTypesKey {
+  TypeId typeId = 0;
+  TypeFlags include = TypeFlags::None;
+  bool includeOrigin = false;
+
+  friend bool operator==(PropertiesTypesKey, PropertiesTypesKey) = default;
+};
+
+struct PropertiesTypesKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(PropertiesTypesKey k) const noexcept {
+    uint64_t bits =
+        (uint64_t{k.typeId} << 33) ^ (uint64_t{static_cast<uint32_t>(k.include)} << 1) ^ uint64_t { k.includeOrigin };
+    return ankerl::unordered_dense::hash<uint64_t>{}(bits);
+  }
+};
+
+struct ReverseMappedTypeKey {
+  TypeId sourceId = 0;
+  TypeId targetId = 0;
+  TypeId constraintId = 0;
+
+  friend bool operator==(ReverseMappedTypeKey, ReverseMappedTypeKey) = default;
+};
+
+struct ReverseMappedTypeKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(ReverseMappedTypeKey k) const noexcept {
+    uint64_t bits = (uint64_t{k.sourceId} << 42) ^ (uint64_t{k.targetId} << 21) ^ uint64_t { k.constraintId };
+    return ankerl::unordered_dense::hash<uint64_t>{}(bits);
+  }
+};
+
+struct SubstitutionTypeKey {
+  TypeId baseId = 0;
+  TypeId constraintId = 0;
+
+  friend bool operator==(SubstitutionTypeKey, SubstitutionTypeKey) = default;
+};
+
+struct SubstitutionTypeKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(SubstitutionTypeKey k) const noexcept {
+    return ankerl::unordered_dense::hash<uint64_t>{}((uint64_t{k.baseId} << 32) ^ uint64_t{k.constraintId});
+  }
+};
+
+struct NarrowedTypeKey {
+  TypeId t = 0;
+  TypeId candidate = 0;
+  bool assumeTrue = false;
+  bool checkDerived = false;
+
+  friend bool operator==(NarrowedTypeKey, NarrowedTypeKey) = default;
+};
+
+struct NarrowedTypeKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(NarrowedTypeKey k) const noexcept {
+    uint64_t bits = (uint64_t{k.t} << 34) ^ (uint64_t{k.candidate} << 2) ^ (uint64_t{k.assumeTrue} << 1) ^
+                    uint64_t { k.checkDerived };
+    return ankerl::unordered_dense::hash<uint64_t>{}(bits);
+  }
+};
+
+struct DiscriminatedContextualTypeKey {
+  const ast::Node* node = nullptr;
+  TypeId typeId = 0;
+
+  friend bool operator==(DiscriminatedContextualTypeKey, DiscriminatedContextualTypeKey) = default;
+};
+
+struct DiscriminatedContextualTypeKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(DiscriminatedContextualTypeKey k) const noexcept {
+    uint64_t bits = reinterpret_cast<uintptr_t>(k.node) ^ (uint64_t{k.typeId} << 40);
+    return ankerl::unordered_dense::hash<uint64_t>{}(bits);
+  }
+};
+
+// Go Discriminator: the discriminant properties of a source, matched against the constituents of a union.
+class Discriminator {
+ public:
+  virtual ~Discriminator() = default;
+  // Number of discriminant properties
+  virtual size_t len() const = 0;
+  // Property name of index-th discriminator
+  virtual std::string_view name(size_t index) const = 0;
+  // True if index-th discriminator matches the given type
+  virtual bool matches(size_t index, Type* t) const = 0;
+};
+
 struct ArrayLiteralLinks {
   bool indicesComputed = false;
   int32_t firstSpreadIndex = -1;
@@ -1459,6 +1593,46 @@ struct SourceFileLinks {
   Type* jsxFragmentType = nullptr;
 };
 
+// jsx.go
+enum class JsxFlags : uint32_t {
+  None = 0,
+  IntrinsicNamedElement = 1U << 0,    // An element from a named property of the JSX.IntrinsicElements interface
+  IntrinsicIndexedElement = 1U << 1,  // An element inferred from the string index signature of JSX.IntrinsicElements
+  IntrinsicElement = IntrinsicNamedElement | IntrinsicIndexedElement,
+};
+TSPP_BITMASK(JsxFlags)
+
+enum class JsxReferenceKind : int32_t {
+  Component,
+  Function,
+  Mixed,
+};
+
+struct JsxElementLinks {
+  JsxFlags jsxFlags = JsxFlags::None;                 // Flags for the JSX element
+  Type* resolvedJsxElementAttributesType = nullptr;   // Resolved element attributes type of a JSX opening-like element
+  ast::Symbol* jsxNamespace = nullptr;                // Resolved JSX namespace symbol for this node
+  ast::Symbol* jsxImplicitImportContainer = nullptr;  // Module symbol the implicit JSX import of this file refers to
+  ast::Node* firstJSXTagInFile = nullptr;             // The first JSX tag in the file
+};
+
+namespace JsxNames {
+inline constexpr std::string_view JSX = "JSX";
+inline constexpr std::string_view IntrinsicElements = "IntrinsicElements";
+inline constexpr std::string_view ElementClass = "ElementClass";
+inline constexpr std::string_view ElementAttributesPropertyNameContainer = "ElementAttributesProperty";
+inline constexpr std::string_view ElementChildrenAttributeNameContainer = "ElementChildrenAttribute";
+inline constexpr std::string_view Element = "Element";
+inline constexpr std::string_view ElementType = "ElementType";
+inline constexpr std::string_view IntrinsicAttributes = "IntrinsicAttributes";
+inline constexpr std::string_view IntrinsicClassAttributes = "IntrinsicClassAttributes";
+inline constexpr std::string_view LibraryManagedAttributes = "LibraryManagedAttributes";
+}  // namespace JsxNames
+
+namespace ReactNames {
+inline constexpr std::string_view Fragment = "Fragment";
+}  // namespace ReactNames
+
 struct SignatureLinks {
   Signature* resolvedSignature = nullptr;
   Signature* effectsSignature = nullptr;
@@ -1503,6 +1677,8 @@ CacheHashKey getTypeListKey(std::span<Type* const> types);
 CacheHashKey getAliasKey(const TypeAlias* alias);
 CacheHashKey getTupleKey(std::span<TupleElementInfo const> elementInfos, bool readonly);
 CacheHashKey getUnionKey(std::span<Type* const> types, Type* origin, const TypeAlias* alias);
+CacheHashKey getIntersectionKey(std::span<Type* const> types, IntersectionFlags flags, const TypeAlias* alias);
+CacheHashKey getIndexedAccessKey(Type* objectType, Type* indexType, AccessFlags accessFlags, const TypeAlias* alias);
 CacheHashKey getTemplateTypeKey(std::span<std::string_view const> texts, std::span<Type* const> types);
 
 // Inline checked casts for Type (matching types.go).

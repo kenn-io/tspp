@@ -30,6 +30,14 @@
       }
     },
     {
+      "name": "census",
+      "inherits": "release",
+      "displayName": "Release with the M4 census counters (src/checker/census.hpp)",
+      "cacheVariables": {
+        "TSPP_CENSUS": "ON"
+      }
+    },
+    {
       "name": "profile",
       "inherits": "base",
       "displayName": "Clang optimized with ThinLTO and frame pointers for pprof",
@@ -41,6 +49,48 @@
         "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O3 -g -DNDEBUG -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -flto=thin -DTSPP_FRAME_POINTERS=1",
         "CMAKE_EXE_LINKER_FLAGS": "-flto=thin",
         "CMAKE_SHARED_LINKER_FLAGS": "-flto=thin"
+      }
+    },
+    {
+      "name": "pgo-base",
+      "hidden": true,
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "pgo-generate",
+      "inherits": "pgo-base",
+      "displayName": "Clang instrumented for profile-guided optimization (scripts/pgo.sh trains it)",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG -flto=thin -fprofile-generate=${sourceDir}/build/pgo-profile/raw",
+        "CMAKE_EXE_LINKER_FLAGS": "-flto=thin -fprofile-generate=${sourceDir}/build/pgo-profile/raw"
+      }
+    },
+    {
+      "name": "pgo",
+      "inherits": "pgo-base",
+      "displayName": "Clang optimized with ThinLTO and the profile scripts/pgo.sh trained, linked for BOLT",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG -flto=thin -fprofile-use=${sourceDir}/build/pgo-profile/tspp.profdata -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date",
+        "CMAKE_EXE_LINKER_FLAGS": "-flto=thin -fprofile-use=${sourceDir}/build/pgo-profile/tspp.profdata -Wl,--emit-relocs"
+      }
+    },
+    {
+      "name": "tsan",
+      "inherits": "base",
+      "displayName": "GCC with ThreadSanitizer, for the store's tests",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -g",
+        "CMAKE_C_FLAGS": "-fsanitize=thread -g",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread",
+        "TSPP_ALLOCATOR": "system"
       }
     },
     {

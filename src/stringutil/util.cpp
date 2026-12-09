@@ -64,6 +64,35 @@ bool isLineBreak(Rune ch) {
   }
 }
 
+std::string_view stripQuotes(std::string_view name) {
+  if (name.size() < 2) {
+    return name;
+  }
+  Rune firstChar = gostd::utf8::decodeRuneInString(name).rune;
+  Rune lastChar = gostd::utf8::decodeLastRuneInString(name).rune;
+  if (firstChar == lastChar && (firstChar == '\'' || firstChar == '"' || firstChar == '`')) {
+    return name.substr(1, name.size() - 2);
+  }
+  return name;
+}
+
+std::string unquoteString(std::string_view str) {
+  std::string_view inner = stripQuotes(str);
+  // Go's regexp `\\.` matches a backslash and any character but a newline.
+  std::string out;
+  out.reserve(inner.size());
+  for (size_t i = 0; i < inner.size(); ++i) {
+    if (inner[i] == '\\' && i + 1 < inner.size() && inner[i + 1] != '\n') {
+      gostd::utf8::DecodedRune next = gostd::utf8::decodeRuneInString(inner.substr(i + 1));
+      out.append(inner.substr(i + 1, static_cast<size_t>(next.size)));
+      i += static_cast<size_t>(next.size);
+      continue;
+    }
+    out.push_back(inner[i]);
+  }
+  return out;
+}
+
 void encodeJSStringRune(std::string& out, Rune ch) {
   if (isSurrogate(ch)) {
     out.push_back(static_cast<char>(surrogateUTF8Lead));

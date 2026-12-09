@@ -2,6 +2,8 @@
 
 #include "ast/symbol.hpp"
 
+#include <ankerl/unordered_dense.h>
+
 #include <algorithm>
 #include <cstring>
 #include <functional>
@@ -104,7 +106,19 @@ SymbolFlags Symbol::combinedLocalAndExportSymbolFlags() const {
 
 namespace {
 
-uint64_t hashKey(std::string_view key) { return std::hash<std::string_view>{}(key); }
+uint64_t hashKey(std::string_view key) { return ankerl::unordered_dense::hash<std::string_view>{}(key); }
+
+// Two filter bits from the key's length and its first and last bytes, cheaper than hashing the whole key.
+uint64_t filterBits(std::string_view key) {
+  uint32_t h = static_cast<uint32_t>(key.size()) * 0x9E3779B1u;
+  if (!key.empty()) {
+    h ^= static_cast<uint8_t>(key.front()) * 0x85EBCA6Bu;
+    h ^= static_cast<uint8_t>(key.back()) * 0xC2B2AE35u;
+  }
+  h ^= h >> 15;
+  h *= 0x2C1B3C6Du;
+  return (uint64_t{1} << (h >> 26)) | (uint64_t{1} << ((h >> 20) & 63));
+}
 
 Symbol* makeEntry(core::Arena& arena, std::string_view key, Symbol* symbol) {
   if (key == symbol->name()) {
@@ -150,7 +164,12 @@ Symbol* SymbolTable::symbolAt(size_t i) const {
 }
 
 int32_t SymbolTable::find(std::string_view key) const {
-  if (indexSize_ != 0) {
+  if (indexSize_ == 0) {
+    uint64_t bits = filterBits(key);
+    if ((filter_ & bits) != bits) {
+      return -1;
+    }
+  } else {
     uint64_t mask = indexSize_ - 1;
     for (uint64_t slot = hashKey(key) & mask;; slot = (slot + 1) & mask) {
       int32_t p = index_[slot];
@@ -195,9 +214,10 @@ bool SymbolTable::setOrAdd(core::Arena& arena, std::string_view key, Symbol* sym
     std::span<Symbol*> grown = arena.makeArray<Symbol*>(capacity);
     std::copy(entries_, entries_ + size_, grown.begin());
     entries_ = grown.data();
-    capacity_ = capacity;
+    capacity_ = static_cast<uint32_t>(capacity);
   }
   entries_[size_++] = makeEntry(arena, key, symbol);
+  filter_ |= filterBits(key);
   if (indexSize_ != 0 && size_ * 4 <= indexSize_ * 3) {
     insertIndex(key, i);
   } else if (size_ > linearMax) {
@@ -219,7 +239,7 @@ void SymbolTable::buildIndex(core::Arena& arena) {
   size_t indexLen = indexSizeFor(size_);
   if (indexSize_ < indexLen) {
     index_ = arena.makeArray<int32_t>(indexLen).data();
-    indexSize_ = indexLen;
+    indexSize_ = static_cast<uint32_t>(indexLen);
   }
   std::fill(index_, index_ + indexSize_, 0);
   for (size_t i = 0; i < size_; i++) {
@@ -249,6 +269,7 @@ void SymbolTable::clear() {
       std::fill(index_, index_ + indexSize_, 0);
     }
     size_ = 0;
+    filter_ = 0;
   }
 }
 
@@ -260,6 +281,7 @@ SymbolTable* SymbolTable::clone(core::Arena& arena) const {
     copy->entries_ = entries.data();
     copy->size_ = size_;
     copy->capacity_ = size_;
+    copy->filter_ = filter_;
   }
   if (size_ > linearMax) {
     copy->buildIndex(arena);
@@ -272,13 +294,13 @@ void SymbolTable::reserve(core::Arena& arena, size_t capacity) {
     std::span<Symbol*> grown = arena.makeArray<Symbol*>(capacity);
     std::copy(entries_, entries_ + size_, grown.begin());
     entries_ = grown.data();
-    capacity_ = capacity;
+    capacity_ = static_cast<uint32_t>(capacity);
   }
   if (capacity > linearMax) {
     size_t indexLen = indexSizeFor(capacity);
     if (indexSize_ < indexLen) {
       index_ = arena.makeArray<int32_t>(indexLen).data();
-      indexSize_ = indexLen;
+      indexSize_ = static_cast<uint32_t>(indexLen);
       for (size_t i = 0; i < size_; i++) {
         insertIndex(keyAt(i), i);
       }

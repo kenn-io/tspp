@@ -26,6 +26,19 @@ bool nodeIsMissing(const Node* node) {
 // Determines if a node is present
 bool nodeIsPresent(const Node* node) { return !nodeIsMissing(node); }
 
+bool nodeIsSynthesized(const Node* node) { return node->loc.pos() < 0 || node->loc.end() < 0; }
+
+Node* findLastVisibleNode(std::span<Node* const> nodes) {
+  size_t fromEnd = 1;
+  while (fromEnd <= nodes.size() && core::hasFlag(nodes[nodes.size() - fromEnd]->flags, NodeFlags::Reparsed)) {
+    fromEnd++;
+  }
+  if (fromEnd <= nodes.size()) {
+    return nodes[nodes.size() - fromEnd];
+  }
+  return nullptr;
+}
+
 bool isModifier(const Node* node) { return isModifierKind(node->kind); }
 
 bool isAssignmentExpression(Node* node, bool excludeCompoundAssignment) {
@@ -120,6 +133,44 @@ bool isLeftHandSideExpression(Node* node) {
   return isLeftHandSideExpressionKind(skipPartiallyEmittedExpressions(node)->kind);
 }
 
+namespace {
+
+bool isUnaryExpressionKind(Kind kind) {
+  switch (kind) {
+    case Kind::PrefixUnaryExpression:
+    case Kind::PostfixUnaryExpression:
+    case Kind::DeleteExpression:
+    case Kind::TypeOfExpression:
+    case Kind::VoidExpression:
+    case Kind::AwaitExpression:
+    case Kind::TypeAssertionExpression:
+      return true;
+    default:
+      return isLeftHandSideExpressionKind(kind);
+  }
+}
+
+bool isExpressionKind(Kind kind) {
+  switch (kind) {
+    case Kind::ConditionalExpression:
+    case Kind::YieldExpression:
+    case Kind::ArrowFunction:
+    case Kind::BinaryExpression:
+    case Kind::SpreadElement:
+    case Kind::AsExpression:
+    case Kind::OmittedExpression:
+    case Kind::PartiallyEmittedExpression:
+    case Kind::SatisfiesExpression:
+      return true;
+    default:
+      return isUnaryExpressionKind(kind);
+  }
+}
+
+}  // namespace
+
+bool isExpression(Node* node) { return isExpressionKind(skipPartiallyEmittedExpressions(node)->kind); }
+
 // Determines if a node is a property or element access expression
 bool isAccessExpression(const Node* node) {
   return node->kind == Kind::PropertyAccessExpression || node->kind == Kind::ElementAccessExpression;
@@ -161,6 +212,8 @@ bool isFunctionLikeKind(Kind kind) {
 // Determines if a node is function- or signature-like.
 bool isFunctionLike(const Node* node) { return node != nullptr && isFunctionLikeKind(node->kind); }
 
+bool isFunctionOrSourceFile(const Node* node) { return isFunctionLike(node) || isSourceFile(node); }
+
 bool isTypeNodeKind(Kind kind) {
   switch (kind) {
     case Kind::AnyKeyword:
@@ -187,6 +240,8 @@ bool isTypeNodeKind(Kind kind) {
 }
 
 bool isTypeNode(const Node* node) { return isTypeNodeKind(node->kind); }
+
+bool isJSDocKind(Kind kind) { return FirstJSDocNode <= kind && kind <= LastJSDocNode; }
 
 bool isJSDocTypeAssertion(Node* node) {
   if (node == nullptr || !isParenthesizedExpression(node) || !isInJSFile(node)) {
@@ -620,6 +675,12 @@ bool tryGetTextOfPropertyName(Node* name, std::string& text) {
   return false;
 }
 
+bool isNonWhitespaceToken(Node* node) { return isTokenKind(node->kind) && !isWhitespaceOnlyJsxText(node); }
+
+bool isWhitespaceOnlyJsxText(Node* node) {
+  return node->kind == Kind::JsxText && node->asJsxText()->containsOnlyTriviaWhiteSpaces;
+}
+
 Node* getNodeAtPosition(SourceFile* file, int32_t position, bool includeJSDoc) {
   Node* current = file;
   for (;;) {
@@ -822,6 +883,15 @@ bool isParameterPropertyModifier(Kind kind) {
   return core::hasFlag(modifierToFlag(kind), ModifierFlags::ParameterPropertyModifier);
 }
 
+bool forEachChildAndJSDoc(Node* node, SourceFile* sourceFile, Visitor v) {
+  for (Node* jsdoc : node->jsDoc(sourceFile)) {
+    if (v(jsdoc)) {
+      return true;
+    }
+  }
+  return node->forEachChild(v);
+}
+
 bool shouldTransformImportCall(const tspath::RootedFilePath& /*fileName*/, const core::CompilerOptions& options,
                                core::ModuleKind impliedNodeFormatForEmit) {
   core::ModuleKind moduleKind = core::getEmitModuleKind(options);
@@ -854,6 +924,10 @@ bool tagNamesAreEquivalent(Node* lhs, Node* rhs) {
     default:
       core::fatal("Unhandled case in TagNamesAreEquivalent");
   }
+}
+
+bool isTagName(Node* node) {
+  return node->parent != nullptr && isJSDocTag(node->parent) && node->parent->tagName() == node;
 }
 
 bool isJsxOpeningLikeElement(const Node* node) { return isJsxOpeningElement(node) || isJsxSelfClosingElement(node); }
@@ -1183,6 +1257,11 @@ bool isClassLike(const Node* node) {
   return node->kind == Kind::ClassDeclaration || node->kind == Kind::ClassExpression;
 }
 
+bool isClassOrInterfaceLike(const Node* node) {
+  return node->kind == Kind::ClassDeclaration || node->kind == Kind::ClassExpression ||
+         node->kind == Kind::InterfaceDeclaration;
+}
+
 bool isClassElement(const Node* node) {
   switch (node->kind) {
     case Kind::Constructor:
@@ -1231,6 +1310,21 @@ bool isParameterPropertyDeclaration(Node* node, Node* parent) {
   return isParameterDeclaration(node) && hasSyntacticModifier(node, ModifierFlags::ParameterPropertyModifier) &&
          parent->kind == Kind::Constructor;
 }
+
+bool isJsxChild(const Node* node) {
+  switch (node->kind) {
+    case Kind::JsxElement:
+    case Kind::JsxExpression:
+    case Kind::JsxSelfClosingElement:
+    case Kind::JsxText:
+    case Kind::JsxFragment:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isJsxAttributeLike(const Node* node) { return isJsxAttribute(node) || isJsxSpreadAttribute(node); }
 
 bool isDeclarationStatementKind(Kind kind) {
   switch (kind) {
@@ -1291,6 +1385,25 @@ Node* findAncestor(Node* node, core::FunctionRef<bool(Node*)> callback) {
   return nullptr;
 }
 
+std::vector<Node*> findManyAncestors(Node* node, std::span<bool (*const)(const Node*)> callbacks) {
+  std::vector<Node*> ancestors(callbacks.size(), nullptr);
+  size_t found = 0;
+  while (node != nullptr) {
+    for (size_t i = 0; i < callbacks.size(); i++) {
+      if (ancestors[i] == nullptr && callbacks[i](node)) {
+        ancestors[i] = node;
+        found++;
+        if (found == callbacks.size()) {
+          return ancestors;
+        }
+        break;
+      }
+    }
+    node = node->parent;
+  }
+  return ancestors;
+}
+
 bool hasAccessorModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Accessor); }
 
 bool hasStaticModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Static); }
@@ -1298,6 +1411,70 @@ bool hasStaticModifier(Node* node) { return hasSyntacticModifier(node, ModifierF
 bool isStatic(Node* node) {
   // https://tc39.es/ecma262/#sec-static-semantics-isstatic
   return (isClassElement(node) && hasStaticModifier(node)) || isClassStaticBlockDeclaration(node);
+}
+
+bool canHaveSymbol(const Node* node) {
+  switch (node->kind) {
+    case Kind::ArrowFunction:
+    case Kind::BinaryExpression:
+    case Kind::BindingElement:
+    case Kind::CallExpression:
+    case Kind::CallSignature:
+    case Kind::ClassDeclaration:
+    case Kind::ClassExpression:
+    case Kind::ClassStaticBlockDeclaration:
+    case Kind::Constructor:
+    case Kind::ConstructorType:
+    case Kind::ConstructSignature:
+    case Kind::ElementAccessExpression:
+    case Kind::EnumDeclaration:
+    case Kind::EnumMember:
+    case Kind::ExportAssignment:
+    case Kind::ExportDeclaration:
+    case Kind::ExportSpecifier:
+    case Kind::FunctionDeclaration:
+    case Kind::FunctionExpression:
+    case Kind::FunctionType:
+    case Kind::GetAccessor:
+    case Kind::ImportClause:
+    case Kind::ImportEqualsDeclaration:
+    case Kind::ImportSpecifier:
+    case Kind::IndexSignature:
+    case Kind::InterfaceDeclaration:
+    case Kind::JSTypeAliasDeclaration:
+    case Kind::JsxAttribute:
+    case Kind::JsxAttributes:
+    case Kind::JsxSpreadAttribute:
+    case Kind::MappedType:
+    case Kind::MethodDeclaration:
+    case Kind::MethodSignature:
+    case Kind::ModuleDeclaration:
+    case Kind::NamedTupleMember:
+    case Kind::NamespaceExport:
+    case Kind::NamespaceExportDeclaration:
+    case Kind::NamespaceImport:
+    case Kind::NewExpression:
+    case Kind::NoSubstitutionTemplateLiteral:
+    case Kind::NumericLiteral:
+    case Kind::ObjectLiteralExpression:
+    case Kind::Parameter:
+    case Kind::PropertyAccessExpression:
+    case Kind::PropertyAssignment:
+    case Kind::PropertyDeclaration:
+    case Kind::PropertySignature:
+    case Kind::SetAccessor:
+    case Kind::ShorthandPropertyAssignment:
+    case Kind::SourceFile:
+    case Kind::SpreadAssignment:
+    case Kind::StringLiteral:
+    case Kind::TypeAliasDeclaration:
+    case Kind::TypeLiteral:
+    case Kind::TypeParameter:
+    case Kind::VariableDeclaration:
+      return true;
+    default:
+      return false;
+  }
 }
 
 bool isFunctionOrModuleBlock(const Node* node) {
@@ -1346,6 +1523,12 @@ NodeFlags getCombinedNodeFlags(Node* node) {
   }
   return flags;
 }
+
+bool isVarAwaitUsing(Node* node) {
+  return (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) == NodeFlags::AwaitUsing;
+}
+
+bool isVarUsing(Node* node) { return (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) == NodeFlags::Using; }
 
 Node* getNameOfDeclaration(Node* declaration) {
   if (declaration == nullptr) {
@@ -1647,6 +1830,21 @@ Node* getThisContainer(Node* node, bool includeArrowFunctions, bool includeClass
   }
 }
 
+Node* getNewTargetContainer(Node* node) {
+  Node* container = getThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
+  if (container != nullptr) {
+    switch (container->kind) {
+      case Kind::Constructor:
+      case Kind::FunctionDeclaration:
+      case Kind::FunctionExpression:
+        return container;
+      default:
+        break;
+    }
+  }
+  return nullptr;
+}
+
 Node* getImmediatelyInvokedFunctionExpression(Node* fn) {
   if (isFunctionExpressionOrArrowFunction(fn)) {
     Node* prev = fn;
@@ -1665,6 +1863,10 @@ Node* getImmediatelyInvokedFunctionExpression(Node* fn) {
 bool isEnumConst(Node* node) { return core::hasFlag(getCombinedModifierFlags(node), ModifierFlags::Const); }
 
 bool expressionIsAlias(Node* node) { return isEntityNameExpression(node) || isClassExpression(node); }
+
+bool isInstanceOfExpression(Node* node) {
+  return isBinaryExpression(node) && node->asBinaryExpression()->operatorToken->kind == Kind::InstanceOfKeyword;
+}
 
 bool isJsonSourceFile(const SourceFile* file) { return file->scriptKind == core::ScriptKind::JSON; }
 
@@ -1966,6 +2168,29 @@ bool isImplicitlyExportedJSDocDeclaration(Node* node) {
   return isModuleDeclaration(node) && core::hasFlag(node->flags, NodeFlags::Reparsed);
 }
 
+bool hasContextSensitiveParameters(Node* node) {
+  // Functions with type parameters are not context sensitive. Go's TypeParameters() is nil for an empty `<>` list
+  // too: the parser's arena clones an empty slice as nil.
+  if (node->typeParameters().empty()) {
+    // Functions with any parameters that lack type annotations are context sensitive.
+    for (Node* p : node->parameters()) {
+      if (p->type() == nullptr) {
+        return true;
+      }
+    }
+    if (!isArrowFunction(node)) {
+      // If the first parameter is not an explicit this parameter, then the function has an implicit this
+      // parameter which is subject to contextual typing.
+      std::span<Node* const> parameters = node->parameters();
+      Node* parameter = parameters.empty() ? nullptr : parameters[0];
+      if (parameter == nullptr || !isThisParameter(parameter)) {
+        return core::hasFlag(node->flags, NodeFlags::ContainsThis);
+      }
+    }
+  }
+  return false;
+}
+
 bool isPotentiallyExecutableNode(Node* node) {
   if (FirstStatement <= node->kind && node->kind <= LastStatement) {
     if (isVariableStatement(node)) {
@@ -1979,6 +2204,90 @@ bool isPotentiallyExecutableNode(Node* node) {
     return true;
   }
   return isClassDeclaration(node) || isEnumDeclaration(node) || isModuleDeclaration(node);
+}
+
+// Go IsCallLikeExpression.
+bool isCallLikeExpression(Node* node) {
+  switch (node->kind) {
+    case Kind::JsxOpeningElement:
+    case Kind::JsxSelfClosingElement:
+    case Kind::JsxOpeningFragment:
+    case Kind::CallExpression:
+    case Kind::NewExpression:
+    case Kind::TaggedTemplateExpression:
+    case Kind::Decorator:
+      return true;
+    case Kind::BinaryExpression:
+      return node->asBinaryExpression()->operatorToken->kind == Kind::InstanceOfKeyword;
+    default:
+      return false;
+  }
+}
+
+// Go IsDeclaration.
+bool isDeclaration(Node* node) {
+  if (node->kind == Kind::TypeParameter) {
+    return node->parent != nullptr;
+  }
+  return isDeclarationNode(node);
+}
+
+// Go IsDeclarationName.
+bool isDeclarationName(Node* name) {
+  return !isSourceFile(name) && !isBindingPattern(name) && isDeclaration(name->parent) && name->parent->name() == name;
+}
+
+// Go IsDeclarationNameOrImportPropertyName: like isDeclarationName, but true for the left of `import { x as y }` or
+// `export { x as y }`.
+bool isDeclarationNameOrImportPropertyName(Node* name) {
+  switch (name->parent->kind) {
+    case Kind::ImportSpecifier:
+    case Kind::ExportSpecifier:
+      return isIdentifier(name) || name->kind == Kind::StringLiteral;
+    default:
+      return isDeclarationName(name);
+  }
+}
+
+// Go IsLiteralComputedPropertyDeclarationName.
+bool isLiteralComputedPropertyDeclarationName(Node* node) {
+  return isStringOrNumericLiteralLike(node) && node->parent->kind == Kind::ComputedPropertyName &&
+         isDeclaration(node->parent->parent);
+}
+
+// Go TryGetClassImplementingOrExtendingHeritageClauseElement.
+Node* tryGetClassImplementingOrExtendingHeritageClauseElement(Node* node, bool& isImplements) {
+  isImplements = false;
+  if ((isExpressionWithTypeArguments(node) || isTypeReferenceNode(node)) && isHeritageClause(node->parent) &&
+      isClassLike(node->parent->parent)) {
+    isImplements = node->parent->asHeritageClause()->token == Kind::ImplementsKeyword;
+    return node->parent->parent;
+  }
+  return nullptr;
+}
+
+// Go IsExpressionWithTypeArgumentsInClassExtendsClause.
+bool isExpressionWithTypeArgumentsInClassExtendsClause(Node* node) {
+  if (!isExpressionWithTypeArguments(node)) {
+    return false;
+  }
+  bool isImplements = false;
+  return tryGetClassImplementingOrExtendingHeritageClauseElement(node, isImplements) != nullptr && !isImplements;
+}
+
+// Go IsNameOfHeritageClauseTypeReference.
+bool isNameOfHeritageClauseTypeReference(Node* node) {
+  while (isQualifiedName(node->parent)) {
+    node = node->parent;
+  }
+  return isTypeReferenceNode(node->parent) && node->parent->asTypeReferenceNode()->typeName == node &&
+         isHeritageClause(node->parent->parent);
+}
+
+// Go IsJSDocNameReferenceContext.
+bool isJSDocNameReferenceContext(Node* node) {
+  return core::hasFlag(node->flags, NodeFlags::JSDoc) &&
+         findAncestor(node, [](Node* n) { return isJSDocNameReference(n) || isJSDocLinkLike(n); }) != nullptr;
 }
 
 bool isTypeDeclaration(Node* node) {
@@ -1998,6 +2307,62 @@ bool isTypeDeclaration(Node* node) {
     default:
       return false;
   }
+}
+
+// Go IsTypeDeclarationName.
+bool isTypeDeclarationName(Node* name) {
+  return name->kind == Kind::Identifier && isTypeDeclaration(name->parent) &&
+         getNameOfDeclaration(name->parent) == name;
+}
+
+namespace {
+
+// Go findCloneInNode.
+Node* findCloneInNode(Node* node, Node* original) {
+  while (true) {
+    if (node->kind == original->kind && node->pos() == original->pos() && node->end() == original->end()) {
+      return node;
+    }
+    bool foundContainingChild = node->forEachChild([&](Node* n) {
+      if (original->pos() >= n->pos() && original->end() <= n->end()) {
+        node = n;
+        return true;
+      }
+      return false;
+    });
+    if (!foundContainingChild) {
+      return nullptr;
+    }
+  }
+}
+
+}  // namespace
+
+// Go GetReparsedNodeForNode: the reparsed clone of a JSDoc node, which the binder gives the symbol.
+Node* getReparsedNodeForNode(Node* node) {
+  if (node != nullptr && core::hasFlag(node->flags, NodeFlags::JSDoc) &&
+      !core::hasFlag(node->flags, NodeFlags::Reparsed)) {
+    if (SourceFile* file = getSourceFileOfNode(node); file != nullptr && !file->reparsedClones.empty()) {
+      const std::vector<Node*>& clones = file->reparsedClones;
+      auto it = std::lower_bound(clones.begin(), clones.end(), node, [](Node* a, Node* b) {
+        return a->pos() != b->pos() ? a->pos() < b->pos() : a->end() < b->end();
+      });
+      bool found = it != clones.end() && (*it)->pos() == node->pos() && (*it)->end() == node->end();
+      size_t pos = static_cast<size_t>(it - clones.begin());
+      if (!found && pos > 0) {
+        --pos;
+      }
+      if (pos < clones.size()) {
+        Node* candidate = clones[pos];
+        if (node->pos() >= candidate->pos() && node->end() <= candidate->end()) {
+          if (Node* reparsed = findCloneInNode(candidate, node); reparsed != nullptr) {
+            return reparsed;
+          }
+        }
+      }
+    }
+  }
+  return node;
 }
 
 bool isAsyncFunction(Node* node) {
@@ -2181,6 +2546,34 @@ bool isNodeDescendantOf(const Node* node, const Node* ancestor) {
   }
   return false;
 }
+
+Node* getJSDocDeprecatedTag(Node* node) {
+  for (Node* jsdoc : node->jsDoc(nullptr)) {
+    if (NodeList* tags = jsdoc->asJSDoc()->tags; tags != nullptr) {
+      for (Node* tag : tags->nodes) {
+        if (isJSDocDeprecatedTag(tag)) {
+          return tag;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+bool isDeprecatedDeclarationWithCachedFlags(Node* declaration, NodeFlags combinedFlags) {
+  if (!core::hasFlag(combinedFlags, NodeFlags::PossiblyContainsDeprecatedTag)) {
+    return false;
+  }
+  // The JSDoc is attached to the node that has the flag, such as a VariableStatement rather than its declaration.
+  for (Node* n = declaration; n != nullptr; n = n->parent) {
+    if (core::hasFlag(n->flags, NodeFlags::PossiblyContainsDeprecatedTag)) {
+      return getJSDocDeprecatedTag(n) != nullptr;
+    }
+  }
+  return false;
+}
+
+bool isVarConst(Node* node) { return (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) == NodeFlags::Const; }
 
 bool isVarConstLike(Node* node) {
   switch (getCombinedNodeFlags(node) & NodeFlags::BlockScoped) {
@@ -2380,6 +2773,8 @@ bool isJSDocLinkLike(const Node* node) {
   return node->kind == Kind::JSDocLink || node->kind == Kind::JSDocLinkCode || node->kind == Kind::JSDocLinkPlain;
 }
 
+bool isJSDocTag(const Node* node) { return node->kind >= FirstJSDocTagNode && node->kind <= LastJSDocTagNode; }
+
 bool isConstAssertion(Node* node) {
   switch (node->kind) {
     case Kind::AsExpression:
@@ -2451,6 +2846,18 @@ bool isVariableLike(const Node* node) {
     case Kind::PropertySignature:
     case Kind::ShorthandPropertyAssignment:
     case Kind::VariableDeclaration:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isVariableParameterOrProperty(const Node* node) {
+  switch (node->kind) {
+    case Kind::VariableDeclaration:
+    case Kind::Parameter:
+    case Kind::PropertySignature:
+    case Kind::PropertyDeclaration:
       return true;
     default:
       return false;
@@ -2614,6 +3021,32 @@ bool isPropertyAccessOrQualifiedName(const Node* node) {
   return node->kind == Kind::PropertyAccessExpression || node->kind == Kind::QualifiedName;
 }
 
+bool isLabelName(Node* node) { return isLabelOfLabeledStatement(node) || isJumpStatementTarget(node); }
+
+bool isLabelOfLabeledStatement(Node* node) {
+  if (!isIdentifier(node)) {
+    return false;
+  }
+  if (!isLabeledStatement(node->parent)) {
+    return false;
+  }
+  return node == node->parent->label();
+}
+
+bool isJumpStatementTarget(Node* node) {
+  if (!isIdentifier(node)) {
+    return false;
+  }
+  if (!isBreakOrContinueStatement(node->parent)) {
+    return false;
+  }
+  return node == node->parent->label();
+}
+
+bool isBreakOrContinueStatement(const Node* node) {
+  return node->kind == Kind::BreakStatement || node->kind == Kind::ContinueStatement;
+}
+
 bool isTypeOnlyImportDeclaration(Node* node) {
   switch (node->kind) {
     case Kind::ImportSpecifier:
@@ -2669,6 +3102,12 @@ std::string_view symbolName(Symbol* symbol) {
   }
   return symbol->name();
 }
+
+bool isCommaExpression(Node* node) {
+  return node->kind == Kind::BinaryExpression && node->asBinaryExpression()->operatorToken->kind == Kind::CommaToken;
+}
+
+bool isCommaSequence(Node* node) { return isCommaExpression(node); }
 
 bool isIterationStatement(const Node* node, bool lookInLabeledStatements) {
   switch (node->kind) {
@@ -2803,6 +3242,46 @@ Node* getThisParameter(Node* signature) {
   return nullptr;
 }
 
+bool isJsxCallLike(const Node* node) {
+  switch (node->kind) {
+    case Kind::JsxOpeningElement:
+    case Kind::JsxSelfClosingElement:
+    case Kind::JsxOpeningFragment:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isCallLikeOrFunctionLikeExpression(Node* node) {
+  return isCallLikeExpression(node) || isFunctionExpressionOrArrowFunction(node);
+}
+
+Node* getInvokedExpression(Node* node) {
+  switch (node->kind) {
+    case Kind::TaggedTemplateExpression:
+      return node->asTaggedTemplateExpression()->tag;
+    case Kind::JsxOpeningElement:
+    case Kind::JsxSelfClosingElement:
+      return node->tagName();
+    case Kind::BinaryExpression:
+      return node->asBinaryExpression()->right;
+    case Kind::JsxOpeningFragment:
+      return node;
+    default:
+      return node->expression();
+  }
+}
+
+int indexOfNode(std::span<Node* const> nodes, Node* node) {
+  auto it = std::lower_bound(nodes.begin(), nodes.end(), node,
+                             [](Node* a, Node* b) { return compareNodePositions(a, b) < 0; });
+  if (it != nodes.end() && compareNodePositions(*it, node) == 0) {
+    return static_cast<int>(it - nodes.begin());
+  }
+  return -1;
+}
+
 bool isCallOrNewExpression(const Node* node) {
   return node->kind == Kind::CallExpression || node->kind == Kind::NewExpression;
 }
@@ -2811,12 +3290,400 @@ bool hasModifier(Node* node, ModifierFlags flags) { return core::hasFlag(node->m
 
 bool hasAbstractModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Abstract); }
 
+bool isUnterminatedLiteral(Node* node) {
+  switch (node->kind) {
+    case Kind::NumericLiteral:
+      return core::hasFlag(node->asNumericLiteral()->tokenFlags, TokenFlags::Unterminated);
+    case Kind::BigIntLiteral:
+      return core::hasFlag(node->asBigIntLiteral()->tokenFlags, TokenFlags::Unterminated);
+    case Kind::StringLiteral:
+      return core::hasFlag(node->asStringLiteral()->tokenFlags, TokenFlags::Unterminated);
+    case Kind::RegularExpressionLiteral:
+      return core::hasFlag(node->asRegularExpressionLiteral()->tokenFlags, TokenFlags::Unterminated);
+    case Kind::NoSubstitutionTemplateLiteral:
+      return core::hasFlag(node->asNoSubstitutionTemplateLiteral()->tokenFlags, TokenFlags::Unterminated) ||
+             core::hasFlag(node->asNoSubstitutionTemplateLiteral()->templateFlags, TokenFlags::Unterminated);
+    case Kind::TemplateHead:
+      return core::hasFlag(node->asTemplateHead()->templateFlags, TokenFlags::Unterminated);
+    case Kind::TemplateMiddle:
+      return core::hasFlag(node->asTemplateMiddle()->templateFlags, TokenFlags::Unterminated);
+    case Kind::TemplateTail:
+      return core::hasFlag(node->asTemplateTail()->templateFlags, TokenFlags::Unterminated);
+    default:
+      return false;
+  }
+}
+
+// Whether a class element is a static or instance property declaration with an initializer.
+bool isInitializedProperty(Node* member) {
+  return member->kind == Kind::PropertyDeclaration && member->initializer() != nullptr;
+}
+
+bool hasDecorators(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Decorator); }
+
+bool hasInferredType(Node* node) {
+  switch (node->kind) {
+    case Kind::Parameter:
+    case Kind::PropertySignature:
+    case Kind::PropertyDeclaration:
+    case Kind::BindingElement:
+    case Kind::PropertyAccessExpression:
+    case Kind::ElementAccessExpression:
+    case Kind::BinaryExpression:
+    case Kind::CallExpression:
+    case Kind::VariableDeclaration:
+    case Kind::ExportAssignment:
+    case Kind::PropertyAssignment:
+    case Kind::ShorthandPropertyAssignment:
+    case Kind::JSDocParameterTag:
+    case Kind::JSDocPropertyTag:
+      return true;
+    default:
+      return false;
+  }
+}
+
+Node* getJSDocRoot(Node* node) {
+  return findAncestor(node->parent, [](Node* n) { return n->kind == Kind::JSDoc; });
+}
+
+Node* getJSDocHost(Node* node) {
+  Node* jsDoc = getJSDocRoot(node);
+  if (jsDoc == nullptr) {
+    return nullptr;
+  }
+  return jsDoc->parent;
+}
+
+Node* getNextJSDocCommentLocation(Node* node) {
+  if (Node* parent = node->parent; parent != nullptr) {
+    switch (parent->kind) {
+      case Kind::PropertyAssignment:
+      case Kind::ExportAssignment:
+      case Kind::PropertyDeclaration:
+      case Kind::VariableDeclaration:
+      case Kind::SatisfiesExpression:
+      case Kind::ReturnStatement:
+      case Kind::VariableStatement:
+      case Kind::ExpressionStatement:
+        return parent;
+      case Kind::VariableDeclarationList:
+        if (parent->asVariableDeclarationList()->declarations->nodes[0] == node) {
+          return parent;
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  return nullptr;
+}
+
+Node* getHostSignatureFromJSDoc(Node* node) {
+  Node* host = getJSDocHost(node);
+  if (host == nullptr) {
+    return nullptr;
+  }
+  if (isPropertySignatureDeclaration(host) && host->type() != nullptr && isFunctionLike(host->type())) {
+    return host->type();
+  }
+  if (isFunctionLike(host)) {
+    return host;
+  }
+  return nullptr;
+}
+
+std::vector<Node*> getSemanticJsxChildren(std::span<Node* const> children) {
+  std::vector<Node*> result;
+  for (Node* child : children) {
+    switch (child->kind) {
+      case Kind::JsxExpression:
+        if (child->expression() != nullptr) {
+          result.push_back(child);
+        }
+        break;
+      case Kind::JsxText:
+        if (!child->asJsxText()->containsOnlyTriviaWhiteSpaces) {
+          result.push_back(child);
+        }
+        break;
+      default:
+        result.push_back(child);
+        break;
+    }
+  }
+  return result;
+}
+
+// Returns true if the node kind has a comment property.
+bool hasComment(Kind kind) {
+  switch (kind) {
+    case Kind::JSDoc:
+    case Kind::JSDocUnknownTag:
+    case Kind::JSDocAugmentsTag:
+    case Kind::JSDocImplementsTag:
+    case Kind::JSDocDeprecatedTag:
+    case Kind::JSDocPublicTag:
+    case Kind::JSDocPrivateTag:
+    case Kind::JSDocProtectedTag:
+    case Kind::JSDocReadonlyTag:
+    case Kind::JSDocOverrideTag:
+    case Kind::JSDocCallbackTag:
+    case Kind::JSDocOverloadTag:
+    case Kind::JSDocParameterTag:
+    case Kind::JSDocPropertyTag:
+    case Kind::JSDocReturnTag:
+    case Kind::JSDocThisTag:
+    case Kind::JSDocTypeTag:
+    case Kind::JSDocTemplateTag:
+    case Kind::JSDocTypedefTag:
+    case Kind::JSDocSeeTag:
+    case Kind::JSDocThrowsTag:
+    case Kind::JSDocSatisfiesTag:
+    case Kind::JSDocImportTag:
+      return true;
+    default:
+      return false;
+  }
+}
+
+Node* skipTypeParentheses(Node* node) {
+  while (isParenthesizedTypeNode(node)) {
+    node = node->type();
+  }
+  return node;
+}
+
+Node* getFirstConstructorWithBody(Node* node) {
+  for (Node* member : node->members()) {
+    if (isConstructorDeclaration(member) && nodeIsPresent(member->body())) {
+      return member;
+    }
+  }
+  return nullptr;
+}
+
+bool hasAmbientModifier(Node* node) { return hasSyntacticModifier(node, ModifierFlags::Ambient); }
+
+bool nodeCanBeDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent) {
+  // private names cannot be used with decorators yet
+  if (useLegacyDecorators && node->name() != nullptr && isPrivateIdentifier(node->name())) {
+    return false;
+  }
+  switch (node->kind) {
+    case Kind::ClassDeclaration:
+      // class declarations are valid targets
+      return true;
+    case Kind::ClassExpression:
+      // class expressions are valid targets for native decorators
+      return !useLegacyDecorators;
+    case Kind::PropertyDeclaration:
+      // property declarations are valid if their parent is a class declaration.
+      return parent != nullptr &&
+             ((useLegacyDecorators && isClassDeclaration(parent)) ||
+              (!useLegacyDecorators && isClassLike(parent) && !hasAbstractModifier(node) && !hasAmbientModifier(node)));
+    case Kind::GetAccessor:
+    case Kind::SetAccessor:
+    case Kind::MethodDeclaration:
+      // if this method has a body and its parent is a class declaration, this is a valid target.
+      return parent != nullptr && node->body() != nullptr &&
+             ((useLegacyDecorators && isClassDeclaration(parent)) || (!useLegacyDecorators && isClassLike(parent)));
+    case Kind::Parameter:
+      // ParameterDeclaration decorator support for ES decorators must wait until it is standardized
+      if (!useLegacyDecorators) {
+        return false;
+      }
+      // if the parameter's parent has a body and its grandparent is a class declaration, this is a valid target.
+      return parent != nullptr && parent->body() != nullptr &&
+             (parent->kind == Kind::Constructor || parent->kind == Kind::MethodDeclaration ||
+              parent->kind == Kind::SetAccessor) &&
+             getThisParameter(parent) != node && grandparent != nullptr && grandparent->kind == Kind::ClassDeclaration;
+    default:
+      return false;
+  }
+}
+
+bool classOrConstructorParameterIsDecorated(bool useLegacyDecorators, Node* node) {
+  if (nodeIsDecorated(useLegacyDecorators, node, nullptr, nullptr)) {
+    return true;
+  }
+  Node* constructor = getFirstConstructorWithBody(node);
+  return constructor != nullptr && childIsDecorated(useLegacyDecorators, constructor, node);
+}
+
+bool classElementOrClassElementParameterIsDecorated(bool useLegacyDecorators, Node* node, Node* parent) {
+  NodeList* parameters = nullptr;
+  if (isAccessor(node)) {
+    AllAccessorDeclarations decls = getAllAccessorDeclarations(parent->members(), node);
+    Node* firstAccessorWithDecorators = nullptr;
+    if (hasDecorators(decls.firstAccessor)) {
+      firstAccessorWithDecorators = decls.firstAccessor;
+    } else if (decls.secondAccessor != nullptr && hasDecorators(decls.secondAccessor)) {
+      firstAccessorWithDecorators = decls.secondAccessor;
+    }
+    if (firstAccessorWithDecorators == nullptr || node != firstAccessorWithDecorators) {
+      return false;
+    }
+    if (decls.setAccessor != nullptr) {
+      parameters = decls.setAccessor->parameterList();
+    }
+  } else if (isMethodDeclaration(node)) {
+    parameters = node->parameterList();
+  }
+  if (nodeIsDecorated(useLegacyDecorators, node, parent, nullptr)) {
+    return true;
+  }
+  if (parameters != nullptr) {
+    for (Node* parameter : parameters->nodes) {
+      if (isThisParameter(parameter)) {
+        continue;
+      }
+      if (nodeIsDecorated(useLegacyDecorators, parameter, node, parent)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool nodeIsDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent) {
+  return hasDecorators(node) && nodeCanBeDecorated(useLegacyDecorators, node, parent, grandparent);
+}
+
+bool nodeOrChildIsDecorated(bool useLegacyDecorators, Node* node, Node* parent, Node* grandparent) {
+  return nodeIsDecorated(useLegacyDecorators, node, parent, grandparent) ||
+         childIsDecorated(useLegacyDecorators, node, parent);
+}
+
+bool childIsDecorated(bool useLegacyDecorators, Node* node, Node* parent) {
+  switch (node->kind) {
+    case Kind::ClassDeclaration:
+    case Kind::ClassExpression:
+      return std::ranges::any_of(node->members(),
+                                 [&](Node* m) { return nodeOrChildIsDecorated(useLegacyDecorators, m, node, parent); });
+    case Kind::MethodDeclaration:
+    case Kind::SetAccessor:
+    case Kind::Constructor:
+      return std::ranges::any_of(node->parameters(),
+                                 [&](Node* p) { return nodeIsDecorated(useLegacyDecorators, p, node, parent); });
+    default:
+      return false;
+  }
+}
+
+AllAccessorDeclarations getAllAccessorDeclarationsForDeclaration(Node* accessor,
+                                                                 std::span<Node* const> declarationsOfSymbol) {
+  Kind otherKind = Kind::Unknown;
+  if (accessor->kind == Kind::SetAccessor) {
+    otherKind = Kind::GetAccessor;
+  } else if (accessor->kind == Kind::GetAccessor) {
+    otherKind = Kind::SetAccessor;
+  } else {
+    TSPP_ASSERT(false, "unexpected accessor kind");
+  }
+  Node* otherAccessor = nullptr;
+  for (Node* d : declarationsOfSymbol) {
+    if (d->kind == otherKind) {
+      otherAccessor = d;
+      break;
+    }
+  }
+  AllAccessorDeclarations result;
+  if (otherAccessor != nullptr && otherAccessor->pos() < accessor->pos()) {
+    result.firstAccessor = otherAccessor;
+    result.secondAccessor = accessor;
+  } else {
+    result.firstAccessor = accessor;
+    result.secondAccessor = otherAccessor;
+  }
+  if (accessor->kind == Kind::SetAccessor) {
+    result.setAccessor = accessor;
+    result.getAccessor = otherAccessor;
+  } else {
+    result.getAccessor = accessor;
+    result.setAccessor = otherAccessor;
+  }
+  return result;
+}
+
+AllAccessorDeclarations getAllAccessorDeclarations(std::span<Node* const> parentDeclarations, Node* accessor) {
+  if (hasDynamicName(accessor)) {
+    // Dynamic names can only be matched up by the checker's symbol lookup, so the result holds just this accessor.
+    std::array<Node*, 1> self{accessor};
+    return getAllAccessorDeclarationsForDeclaration(accessor, self);
+  }
+  std::string accessorName = getPropertyNameForPropertyNameNode(accessor->name());
+  bool accessorStatic = isStatic(accessor);
+  std::vector<Node*> matches;
+  for (Node* member : parentDeclarations) {
+    if (!isAccessor(member) || isStatic(member) != accessorStatic) {
+      continue;
+    }
+    if (getPropertyNameForPropertyNameNode(member->name()) == accessorName) {
+      matches.push_back(member);
+    }
+  }
+  return getAllAccessorDeclarationsForDeclaration(accessor, matches);
+}
+
+Node* getRestParameterElementType(Node* node) {
+  if (node == nullptr) {
+    return node;
+  }
+  if (node->kind == Kind::ArrayType) {
+    return node->asArrayTypeNode()->elementType;
+  }
+  if (node->kind == Kind::TypeReference && node->asTypeReferenceNode()->typeArguments != nullptr) {
+    auto nodes = node->asTypeReferenceNode()->typeArguments->nodes;
+    return nodes.empty() ? nullptr : nodes[0];
+  }
+  return nullptr;
+}
+
 bool isExpandoPropertyDeclaration(Node* node) { return node != nullptr && isBinaryExpression(node); }
 
 bool isSuperProperty(Node* node) {
   return (node->kind == Kind::PropertyAccessExpression || node->kind == Kind::ElementAccessExpression) &&
          node->expression()->kind == Kind::SuperKeyword;
 }
+
+// Whether node is a potential source of an assigned name for a class, function or arrow function.
+bool isNamedEvaluationSource(Node* node) {
+  switch (node->kind) {
+    case Kind::PropertyAssignment:
+      return !isProtoSetter(node->name());
+    case Kind::ShorthandPropertyAssignment:
+      return node->asShorthandPropertyAssignment()->objectAssignmentInitializer != nullptr;
+    case Kind::VariableDeclaration:
+      return isIdentifier(node->name()) && node->initializer() != nullptr;
+    case Kind::Parameter:
+      return isIdentifier(node->name()) && node->initializer() != nullptr &&
+             node->asParameterDeclaration()->dotDotDotToken == nullptr;
+    case Kind::BindingElement:
+      return isIdentifier(node->name()) && node->initializer() != nullptr &&
+             node->asBindingElement()->dotDotDotToken == nullptr;
+    case Kind::PropertyDeclaration:
+      return node->initializer() != nullptr;
+    case Kind::BinaryExpression:
+      switch (node->asBinaryExpression()->operatorToken->kind) {
+        case Kind::EqualsToken:
+        case Kind::AmpersandAmpersandEqualsToken:
+        case Kind::BarBarEqualsToken:
+        case Kind::QuestionQuestionEqualsToken:
+          return isIdentifier(node->asBinaryExpression()->left);
+        default:
+          break;
+      }
+      break;
+    case Kind::ExportAssignment:
+      return true;
+    default:
+      break;
+  }
+  return false;
+}
+
+bool isProtoSetter(Node* node) { return (isIdentifier(node) || isStringLiteral(node)) && node->text() == "__proto__"; }
 
 Node* walkUpBindingElementsAndPatterns(Node* binding) {
   Node* node = binding->parent;
@@ -2929,6 +3796,8 @@ bool isAliasSymbolDeclaration(Node* node) {
   }
 }
 
+bool isParseTreeNode(const Node* node) { return !core::hasFlag(node->flags, NodeFlags::Synthesized); }
+
 bool isTypeOnlyExportDeclaration(Node* node) {
   switch (node->kind) {
     case Kind::ExportSpecifier:
@@ -3037,6 +3906,14 @@ bool hasResolutionModeOverride(Node* node) {
   return attributes != nullptr && getResolutionModeOverride(attributes).has_value();
 }
 
+bool isStringTextContainingNode(const Node* node) {
+  return node->kind == Kind::StringLiteral || isTemplateLiteralKind(node->kind);
+}
+
+bool isTemplateLiteralKind(Kind kind) { return FirstTemplateToken <= kind && kind <= LastTemplateToken; }
+
+bool isTemplateLiteralToken(const Node* node) { return isTemplateLiteralKind(node->kind); }
+
 bool isExternalModuleAugmentation(Node* node) { return isAmbientModule(node) && isModuleAugmentationExternal(node); }
 
 Node* getNonAugmentationDeclaration(const Symbol* symbol) {
@@ -3058,6 +3935,31 @@ SourceFile* getSourceFileOfModule(const Symbol* module) {
 
 bool isImportOrImportEqualsDeclaration(const Node* node) {
   return isImportDeclaration(node) || isImportEqualsDeclaration(node);
+}
+
+bool isPrimitiveLiteralValue(Node* node, bool includeBigInt) {
+  switch (node->kind) {
+    case Kind::TrueKeyword:
+    case Kind::FalseKeyword:
+    case Kind::NumericLiteral:
+    case Kind::StringLiteral:
+    case Kind::NoSubstitutionTemplateLiteral:
+      return true;
+    case Kind::BigIntLiteral:
+      return includeBigInt;
+    case Kind::PrefixUnaryExpression: {
+      auto* prefix = node->asPrefixUnaryExpression();
+      if (prefix->operator_ == Kind::MinusToken) {
+        return isNumericLiteral(prefix->operand) || (includeBigInt && isBigIntLiteral(prefix->operand));
+      }
+      if (prefix->operator_ == Kind::PlusToken) {
+        return isNumericLiteral(prefix->operand);
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
 }
 
 bool isImportDeclarationOrJSImportDeclaration(const Node* node) {
@@ -3096,6 +3998,31 @@ Node* getClassExtendsHeritageElement(Node* node) {
     return heritageElements[0];
   }
   return nullptr;
+}
+
+bool isJSDocSingleCommentNodeList(NodeList* nodeList) {
+  if (nodeList == nullptr || nodeList->nodes.empty()) {
+    return false;
+  }
+  Node* parent = nodeList->nodes[0]->parent;
+  if (parent == nullptr) {
+    return false;
+  }
+  return isJSDocSingleCommentNode(parent) && nodeList == parent->commentList();
+}
+
+// See `isJSDocSingleCommentNode`.
+bool isJSDocSingleCommentNodeComment(Node* node) {
+  if (node == nullptr || node->parent == nullptr) {
+    return false;
+  }
+  return isJSDocSingleCommentNode(node->parent) && node == node->parent->commentList()->nodes[0];
+}
+
+// In Strada, if a JSDoc node has a single comment, that comment is represented as a string property as a
+// simplification, and therefore that comment is not visited by `forEachChild`.
+bool isJSDocSingleCommentNode(Node* node) {
+  return hasComment(node->kind) && node->commentList() != nullptr && node->commentList()->nodes.size() == 1;
 }
 
 bool isPrototypeAccess(Node* node) {

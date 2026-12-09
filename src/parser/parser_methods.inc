@@ -11,7 +11,7 @@ void scanError(const diagnostics::Message& message, int32_t pos, int32_t length,
 ast::DiagnosticPtr parseErrorAtRange(core::TextRange loc, const diagnostics::Message& message,
                                      std::vector<std::string> args);
 ParserState mark();
-void rewind(ParserState state);
+void rewind(ParserState&& state);
 Kind nextToken();
 Kind nextTokenWithoutCheck();
 Kind nextTokenJSDoc();
@@ -25,7 +25,7 @@ Node* checkCommonJSModuleIndicator(Node* node);
 std::unordered_map<Node*, std::span<Node* const>> createJSDocCache();
 Node* parseToplevelStatement(int32_t i);
 Node* reparseTopLevelAwait(ast::SourceFile* sourceFile);
-std::vector<Node*> parseListIndex(ParsingContext kind, ParseElementIndex parseElement);
+void parseListIndex(NodeListBuilder& list, ParsingContext kind, ParseElementIndex parseElement);
 NodeList* parseList(ParsingContext kind, ParseElement parseElement);
 NodeList* parseDelimitedList(ParsingContext kind, ParseElement parseElement);
 NodeList* parseBracketedList(ParsingContext kind, ParseElement parseElement, Kind opening, Kind closing);

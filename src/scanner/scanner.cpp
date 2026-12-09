@@ -1,5 +1,8 @@
 #include "scanner/scanner.hpp"
 
+#include <bit>
+#include <cstring>
+
 #include "ast/ast.hpp"
 
 #include <algorithm>
@@ -307,7 +310,7 @@ std::string_view slice(std::string_view s, int32_t start, int32_t end) {
 
 void Scanner::reset() { *this = Scanner(); }
 
-void Scanner::rewind(ScannerState state) { state_ = std::move(state); }
+void Scanner::rewind(ScannerState&& state) { state_ = std::move(state); }
 
 void Scanner::resetPos(int32_t pos) {
   TSPP_ASSERT(pos >= 0, "Cannot reset token state to negative position");
@@ -407,6 +410,56 @@ Scanner::RuneAndSize Scanner::charAndSize() const {
   }
   auto [r, size] = utf8::decodeRuneInString(from(text_, state_.pos));
   return {r, size};
+}
+
+namespace {
+
+constexpr uint64_t kOnes = 0x0101010101010101ULL;
+constexpr uint64_t kHighBits = 0x8080808080808080ULL;
+
+// The bytes of v that are zero, as the high bit of each byte; exact up to the first zero byte, which is all the
+// callers use.
+constexpr uint64_t zeroBytes(uint64_t v) { return (v - kOnes) & ~v & kHighBits; }
+
+// scanASCIIUntil finds the first matching byte as the lowest set bit of a word loaded from memory.
+static_assert(std::endian::native == std::endian::little, "scanASCIIUntil assumes a little-endian load");
+
+}  // namespace
+
+// Advances pos to the first byte at or after it that is non-ASCII or one of the given stop bytes, or to end-of-text,
+// eight bytes at a time. Comments are long runs that stop at few bytes.
+template <unsigned char... Stops>
+void Scanner::scanASCIIUntil() {
+  int32_t i = state_.pos;
+  const char* data = text_.data();
+  while (end_ - i >= 8) {
+    uint64_t word;
+    std::memcpy(&word, data + i, 8);
+    uint64_t hits = (word & kHighBits) | (zeroBytes(word ^ (kOnes * Stops)) | ...);
+    if (hits != 0) {
+      state_.pos = i + std::countr_zero(hits) / 8;
+      return;
+    }
+    i += 8;
+  }
+  while (i < end_) {
+    auto b = static_cast<unsigned char>(data[i]);
+    if (b >= utf8::runeSelf || ((b == Stops) || ...)) {
+      break;
+    }
+    i++;
+  }
+  state_.pos = i;
+}
+
+// Advances pos over ASCII identifier parts. isASCIIIdentifierPart is false for every non-ASCII byte.
+void Scanner::scanASCIIIdentifierParts() {
+  int32_t i = state_.pos;
+  const auto* data = reinterpret_cast<const unsigned char*>(text_.data());
+  while (i < end_ && isASCIIIdentifierPart[data[i]]) {
+    i++;
+  }
+  state_.pos = i;
 }
 
 // scanASCIIWhile advances pos over the longest run of ASCII bytes for which pred returns true. It stops at
@@ -597,7 +650,7 @@ Kind Scanner::scan() {
         if (charAt(1) == '/') {
           s.pos += 2;
           for (;;) {
-            scanASCIIWhile([](unsigned char b) { return b != '\n' && b != '\r'; });
+            scanASCIIUntil<'\n', '\r'>();
             auto [ch1, size] = charAndSize();
             if (size == 0 || stringutil::isLineBreak(ch1)) {
               break;
@@ -618,7 +671,7 @@ Kind Scanner::scan() {
           bool commentClosed = false;
           int32_t lastLineStart = s.tokenStart;
           for (;;) {
-            scanASCIIWhile([](unsigned char b) { return b != '*' && b != '\n' && b != '\r'; });
+            scanASCIIUntil<'*', '\n', '\r'>();
             auto [ch1, size] = charAndSize();
             if (size == 0) {
               break;
@@ -1170,7 +1223,7 @@ Kind Scanner::reScanSlashToken(bool reportErrors) {
     }
 
     s.pos = p;
-    s.tokenValue = std::string(slice(text_, s.tokenStart, s.pos));
+    s.tokenValue.setSlice(slice(text_, s.tokenStart, s.pos));
     s.token = Kind::RegularExpressionLiteral;
   }
   return s.token;
@@ -1253,7 +1306,7 @@ Kind Scanner::scanJsxTokenEx(bool allowMultilineJsxText) {
       }
       s.pos += size;
     }
-    s.tokenValue = std::string(slice(text_, s.fullStartPos, s.pos));
+    s.tokenValue.setSlice(slice(text_, s.fullStartPos, s.pos));
     s.token = Kind::JsxText;
     if (firstNonWhitespace == -1) {
       s.token = Kind::JsxTextAllWhiteSpaces;
@@ -1339,7 +1392,7 @@ Kind Scanner::scanJSDocCommentTextToken(bool inBackticks) {
   if (s.pos == s.tokenStart) {
     return scanJSDocToken();
   }
-  s.tokenValue = std::string(slice(text_, s.tokenStart, s.pos));
+  s.tokenValue.setSlice(slice(text_, s.tokenStart, s.pos));
   s.token = Kind::JSDocCommentTextToken;
   return s.token;
 }
@@ -1458,10 +1511,10 @@ bool Scanner::scanIdentifier(int32_t prefixLength, IdentifierVariant variant) {
   // Fast path for simple ASCII identifiers
   if (variant != IdentifierVariant::JSX && (stringutil::isASCIILetter(c) || c == '_' || c == '$')) {
     s.pos++;
-    scanASCIIWhile([](unsigned char b) { return isASCIIIdentifierPart[b]; });
+    scanASCIIIdentifierParts();
     c = ch();
     if (c < utf8::runeSelf && c != '\\') {
-      s.tokenValue = std::string(slice(text_, start, s.pos));
+      s.tokenValue.setSlice(slice(text_, start, s.pos));
       return true;
     }
     s.pos = identifierStart;
@@ -1479,7 +1532,7 @@ bool Scanner::scanIdentifier(int32_t prefixLength, IdentifierVariant variant) {
         break;
       }
     }
-    s.tokenValue = std::string(slice(text_, start, s.pos));
+    s.tokenValue.setSlice(slice(text_, start, s.pos));
     if (ch1 == '\\') {
       s.tokenValue += scanIdentifierParts(variant);
     }
@@ -2009,7 +2062,7 @@ Kind Scanner::scanNumber() {
       s.tokenValue += exponentPreamble + exponentPart;
     }
   } else {
-    s.tokenValue = std::string(slice(text_, start, end));
+    s.tokenValue.setSlice(slice(text_, start, end));
   }
   if (hasFlag(s.tokenFlags, TokenFlags::ContainsLeadingZero)) {
     errorAt(diag::Decimals_with_leading_zeros_are_not_allowed, start, s.pos - start);

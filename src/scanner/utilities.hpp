@@ -19,6 +19,7 @@ std::string_view stripLeadingJSDocComment(std::string_view line);
 std::string getSourceTextOfNodeFromSourceFile(ast::SourceFile* sourceFile, ast::Node* node, bool includeTrivia);
 std::string getTextOfNodeFromSourceText(std::string_view sourceText, ast::Node* node, bool includeTrivia);
 std::string getTextOfNode(ast::Node* node);
+std::string getTextOfJSDocComment(ast::NodeList* comment);
 std::string declarationNameToString(ast::Node* name);
 bool isIdentifierText(std::string_view name, core::LanguageVariant languageVariant);
 bool isIntrinsicJsxName(std::string_view name);

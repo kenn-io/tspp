@@ -3,6 +3,8 @@
 #include "ast/ast.hpp"
 #include "core/assert.hpp"
 #include "core/core.hpp"
+#include "gostd/strings.hpp"
+#include "gostd/unicode.hpp"
 #include "gostd/utf8.hpp"
 #include "scanner/scanner.hpp"
 #include "stringutil/util.hpp"
@@ -114,6 +116,28 @@ std::string getTextOfNodeFromSourceText(std::string_view sourceText, ast::Node* 
 
 std::string getTextOfNode(ast::Node* node) {
   return getSourceTextOfNodeFromSourceFile(ast::getSourceFileOfNode(node), node, false /*includeTrivia*/);
+}
+
+std::string getTextOfJSDocComment(ast::NodeList* comment) {
+  if (comment == nullptr) {
+    return "";
+  }
+  std::string b;
+  for (ast::Node* n : comment->nodes) {
+    switch (n->kind) {
+      case ast::Kind::JSDocText:
+        b += n->textString();
+        break;
+      case ast::Kind::JSDocLink:
+      case ast::Kind::JSDocLinkCode:
+      case ast::Kind::JSDocLinkPlain:
+        b += getTextOfNode(n);
+        break;
+      default:
+        break;
+    }
+  }
+  return std::string(gostd::strings::trimRightFunc(b, gostd::unicode::isSpace));
 }
 
 std::string declarationNameToString(ast::Node* name) {

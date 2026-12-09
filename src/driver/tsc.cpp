@@ -2,10 +2,16 @@
 
 #include "driver/tsc.hpp"
 
+#include <algorithm>
+#include <iterator>
+
 #include "compiler/compiler.hpp"
+#include "core/burypointer.hpp"
+#include "core/compileroptions.hpp"
 #include "core/tristate.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "driver/extendedconfigcache.hpp"
+#include "driver/statistics.hpp"
 
 namespace tspp::driver {
 
@@ -32,14 +38,18 @@ void showConfig(System& sys, const tsoptions::ParsedCommandLine& config, const t
   sys.write(tsoptions::marshalTSConfig(tsConfig));
 }
 
-// Go performCompilation and tsc.EmitAndReportStatistics/EmitFilesAndReportErrors, for the --listFiles and
-// --listFilesOnly runs tspp handles: they build the program and stop before checking and emit.
+// Go performCompilation and tsc.EmitAndReportStatistics/EmitFilesAndReportErrors for runs without emit.
 ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr& config,
-                              ExtendedConfigCache& extendedConfigCache,
+                              ExtendedConfigCache& extendedConfigCache, CompileTimes& compileTimes,
                               const std::function<void(const ast::DiagnosticPtr&)>& reportDiagnostic) {
   const core::CompilerOptions& options = *config->compilerOptions();
-  if (!core::isTrue(options.listFilesOnly)) {
-    sys.write("tspp: only --showConfig and --listFilesOnly are implemented so far\n");
+  bool listOnly = core::isTrue(options.listFilesOnly);
+  if (!listOnly && !core::isTrue(options.noEmit)) {
+    sys.write("tspp: emit is not implemented; use --noEmit or --listFilesOnly\n");
+    return ExitStatus::NotImplemented;
+  }
+  if (!listOnly && core::isIncremental(options)) {
+    sys.write("tspp: incremental checking is not implemented\n");
     return ExitStatus::NotImplemented;
   }
   std::unique_ptr<compiler::CompilerHost> host =
@@ -47,25 +57,54 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
                                         [&sys](const diagnostics::Message& message, std::span<const std::string> args) {
                                           sys.write(diagnostics::format(message.text, args) + "\n");
                                         });
+  auto parseStart = std::chrono::steady_clock::now();
   std::unique_ptr<compiler::Program> program = compiler::Program::newProgram(compiler::ProgramOptions{
       .config = config,
       .host = host.get(),
   });
+  // Declared after the program and its host, so it runs before their destructors on every return.
+  struct Bury {
+    bool enabled;
+    std::unique_ptr<compiler::CompilerHost>& host;
+    std::unique_ptr<compiler::Program>& program;
+    ~Bury() {
+      if (enabled) {
+        core::buryPointer(std::move(program));
+        core::buryPointer(std::move(host));
+      }
+    }
+  } bury{sys.disableFree, host, program};
+  compileTimes.parseTime = std::chrono::steady_clock::now() - parseStart;
 
-  // Go GetDiagnosticsOfAnyProgram: config file diagnostics, then syntactic ones; when there are none of those, the
-  // program's option and file-inclusion diagnostics. --listFilesOnly binds the files but drops their bind
-  // diagnostics, and stops before checking.
+  // Go GetDiagnosticsOfAnyProgram. Config parsing errors alone do not suppress the later stages.
+  bool missingDeclarationCheck = false;
   std::vector<ast::DiagnosticPtr> allDiagnostics = program->getConfigFileParsingDiagnostics();
   size_t configFileParsingDiagnosticsLength = allDiagnostics.size();
-  std::vector<ast::DiagnosticPtr> syntacticDiagnostics = program->getSyntacticDiagnostics(nullptr);
-  allDiagnostics.insert(allDiagnostics.end(), syntacticDiagnostics.begin(), syntacticDiagnostics.end());
-  // If we didn't have any syntactic errors, then also try getting the program (options) errors.
+  auto append = [&](std::vector<ast::DiagnosticPtr> diagnostics) {
+    std::ranges::move(diagnostics, std::back_inserter(allDiagnostics));
+  };
+  append(program->getSyntacticDiagnostics(nullptr));
   if (allDiagnostics.size() == configFileParsingDiagnosticsLength) {
-    std::vector<ast::DiagnosticPtr> programDiagnostics = program->getProgramDiagnostics();
-    allDiagnostics.insert(allDiagnostics.end(), programDiagnostics.begin(), programDiagnostics.end());
+    append(program->getProgramDiagnostics());
+    auto bindStart = std::chrono::steady_clock::now();
+    program->bindSourceFiles();
+    compileTimes.bindTime = std::chrono::steady_clock::now() - bindStart;
+    if (!listOnly) {
+      append(program->getGlobalDiagnostics());
+      if (allDiagnostics.size() == configFileParsingDiagnosticsLength) {
+        auto checkStart = std::chrono::steady_clock::now();
+        append(program->getSemanticDiagnostics(nullptr));
+        compileTimes.checkTime = std::chrono::steady_clock::now() - checkStart;
+        append(program->getGlobalDiagnostics());
+      }
+      missingDeclarationCheck = allDiagnostics.size() == configFileParsingDiagnosticsLength &&
+                                core::getEmitDeclarations(options) &&
+                                std::ranges::any_of(program->getSourceFiles(), [](ast::SourceFile* file) {
+                                  return !file->isDeclarationFile && !ast::isJsonSourceFile(file);
+                                });
+    }
   }
 
-  // With --listFilesOnly, emit is skipped and reports no diagnostics.
   allDiagnostics = compiler::sortAndDeduplicateDiagnostics(std::move(allDiagnostics));
   for (const ast::DiagnosticPtr& diagnostic : allDiagnostics) {
     reportDiagnostic(diagnostic);
@@ -74,14 +113,27 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
   // Go listFiles. --listEmittedFiles lists nothing, since nothing is emitted.
   if (core::isTrue(options.explainFiles)) {
     program->explainFiles(sys.write, sys.currentDirectory);
-  } else {
+  } else if (listOnly || core::isTrue(options.listFiles)) {
     for (ast::SourceFile* file : program->getSourceFiles()) {
       sys.write(file->fileName().asString() + "\n");
     }
   }
 
+  // Go EmitAndReportStatistics.
+  compileTimes.totalTime = std::chrono::steady_clock::now() - sys.start;
+  if (core::isTrue(options.diagnostics) || core::isTrue(options.extendedDiagnostics)) {
+    statisticsFromProgram(*program, compileTimes).report(sys.write);
+  }
+
+  if (missingDeclarationCheck || !program->checkerUnportedFunctions().empty()) {
+    if (!core::isTrue(options.quiet)) {
+      sys.write("tspp: checking reached unported code\n");
+    }
+    return ExitStatus::NotImplemented;
+  }
   if (!allDiagnostics.empty()) {
-    return ExitStatus::DiagnosticsPresentOutputsSkipped;
+    // Go HandleNoEmitOptions returns an empty EmitResult for the whole non-incremental program.
+    return listOnly ? ExitStatus::DiagnosticsPresentOutputsSkipped : ExitStatus::DiagnosticsPresentOutputsGenerated;
   }
   return ExitStatus::Success;
 }
@@ -168,7 +220,9 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
   std::shared_ptr<core::CompilerOptions> compilerOptionsFromCommandLine = commandLine->compilerOptions();
   tsoptions::ParsedCommandLinePtr configForCompilation = commandLine;
   ExtendedConfigCache extendedConfigCache;
+  CompileTimes compileTimes;
   if (!configFileName.empty()) {
+    auto configStart = std::chrono::steady_clock::now();
     tsoptions::AnyMapPtr commandLineRaw;
     if (const tsoptions::AnyMapPtr* raw = commandLine->raw.asMap()) {
       // Wrap command line options in a "compilerOptions" key to match tsconfig.json structure
@@ -179,6 +233,7 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
     tsoptions::DefaultParseConfigHost host(sys.fs);
     auto [configParseResult, errors] = tsoptions::getParsedCommandLineOfConfigFilePath(
         configFileName, path, compilerOptionsFromCommandLine.get(), commandLineRaw, host, &extendedConfigCache);
+    compileTimes.configTime = std::chrono::steady_clock::now() - configStart;
     if (!errors.empty()) {
       // these are unrecoverable errors--exit to report them as diagnostics
       for (const ast::DiagnosticPtr& e : errors) {
@@ -205,7 +260,7 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
   }
   // Go takes performIncrementalCompilation for incremental configs; with --listFilesOnly that reads the build info
   // and lists the same program, so both paths run performCompilation here.
-  return performCompilation(sys, configForCompilation, extendedConfigCache, reportDiagnostic);
+  return performCompilation(sys, configForCompilation, extendedConfigCache, compileTimes, reportDiagnostic);
 }
 
 }  // namespace tspp::driver
