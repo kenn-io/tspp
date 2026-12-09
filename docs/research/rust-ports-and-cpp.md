@@ -558,8 +558,8 @@ On t3code the same probe shows imbalance and duplication together, and a floor u
   1.59 s, rebuilding those types. `theme.test.ts` creates 317k types and takes 1.3 s on its own checker.
 - **One file is the floor.** `schema.gen.ts` itself takes 2.3 s in the release build whichever checker it lands on.
   With duplication and imbalance removed, no assignment of whole files to threads finishes before that file does.
-  Bun finishes the whole run in 1.28 s, and on one thread it is about as fast as tspp's release build (7.94 s against
-  8.25 s), which suggests it splits the work inside a file across threads.
+  (Correction: the next section finds the file's cost was a quadratic flow walk, which tsrs and Bun avoid. Bun
+  checks whole files per thread; it does not split them.)
 
 Peak memory on VS Code with one checker, from the same probe (transparent huge pages off, peak RSS 3.94 GB):
 
@@ -582,9 +582,32 @@ What this means for the next steps:
 - Binding in parallel, as tsgo does, and skipping the teardown at exit are small changes that remove about 0.6 s
   from VS Code at 16 checkers.
 - Sharing results between checkers (M4) addresses t3code's duplication.
-- Only splitting the work inside a file gets below `schema.gen.ts`.
 - Dynamic assignment of files to threads would fix balance. But it changes which checker sees which file, and with
   it the diagnostics that depend on check order.
+
+### Flow walks past unrelated declarations, 2026-12-08
+
+Checked on its own, t3code's `packages/effect-codex-app-server/src/_generated/schema.gen.ts` (2.3 MB, 2,328
+`export const x = Schema.Struct(...)` declarations) took tspp's PGO build 1.6 s to check, tsrs 0.55 s, Bun 0.67 s and
+tsgo 2.6 s. A profile put 61% of tspp's time in `isMatchingReference`, called from the flow walk. Each reference to
+`Schema` walked back past every earlier declaration, so n references after n declarations take n * n steps. Bun's
+checker indexes the straight runs of its flow graph to skip nodes that leave a reference alone
+(`skip_unrelated_nodes` in its `src/sema/check/flow.rs`); tsgo has no such index.
+
+tspp now indexes runs of plain declarations and calls, and a long walk jumps to the nearest earlier node that can
+matter: a declaration named like an identifier in the reference's access chain, or a call whose effects are not
+known to be none. Every node passed would have returned nothing without computing anything, so diagnostics are
+unchanged. Release preset, wall s, medians of alternating runs (5 rounds; VS Code 3) on cores 96–127:
+
+| Check | Before | After |
+| --- | ---: | ---: |
+| `schema.gen.ts` alone, one checker | 2.47 | 0.66 |
+| t3code `apps/server`, one checker | 8.55 | 6.61 |
+| t3code `apps/server`, 16 checkers | 4.02 | 2.68 |
+| VS Code `src`, one checker | 13.90 | 13.60 |
+| VS Code `src`, 16 checkers | 1.97 | 1.92 |
+
+The file now checks about as fast as in tsrs and Bun, and t3code at 16 checkers loses a third of its wall time.
 
 ### Store prototype (M4a), 2026-12-07
 
