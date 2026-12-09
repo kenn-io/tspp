@@ -228,6 +228,9 @@ class Scanner {
   RuneAndSize charAndSize() const;
   template <typename Pred>
   void scanASCIIWhile(Pred pred);
+  template <unsigned char... Stops>
+  void scanASCIIUntil();
+  void scanASCIIIdentifierParts();
   void processCommentDirective(int32_t start, int32_t end, bool multiline);
   void reScanGreaterThanTokenInner();
   bool scanIdentifier(int32_t prefixLength, IdentifierVariant variant);

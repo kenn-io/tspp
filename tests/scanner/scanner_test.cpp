@@ -79,6 +79,51 @@ TEST(Scanner, TokenValuesSurviveMarkAndRewind) {
   EXPECT_EQ(s.tokenValue(), "foo");
 }
 
+// Comments are scanned eight bytes at a time; the stop byte, a non-ASCII byte or the end of the text can fall at any
+// position within a word.
+TEST(Scanner, CommentsEndWhereverTheStopByteFalls) {
+  for (int n = 0; n < 24; n++) {
+    std::string run(static_cast<size_t>(n), 'a');
+    for (std::string_view tail : {"\nx", "\r\nx", "", "\xc3\xa9\nx"}) {
+      Scanner s;
+      s.setSkipTrivia(false);
+      std::string text = "//" + run + std::string(tail);
+      s.setText(text);
+      ASSERT_EQ(s.scan(), Kind::SingleLineCommentTrivia) << n;
+      int32_t expected = 2 + n + (tail.starts_with("\xc3") ? 2 : 0);
+      EXPECT_EQ(s.tokenEnd(), expected) << n << " " << tail;
+    }
+    for (std::string_view tail : {"*/x", "\n*/x", "\xc3\xa9*/x", "* */x"}) {
+      Scanner s;
+      s.setSkipTrivia(false);
+      std::string text = "/*" + run + std::string(tail);
+      s.setText(text);
+      ASSERT_EQ(s.scan(), Kind::MultiLineCommentTrivia) << n;
+      EXPECT_EQ(s.tokenEnd(), static_cast<int32_t>(text.size()) - 1) << n << " " << tail;
+    }
+    Scanner s;
+    s.setSkipTrivia(false);
+    std::string unterminated = "/*" + run;
+    s.setText(unterminated);
+    EXPECT_EQ(s.scan(), Kind::MultiLineCommentTrivia) << n;
+    EXPECT_EQ(s.tokenEnd(), static_cast<int32_t>(unterminated.size())) << n;
+  }
+}
+
+TEST(Scanner, IdentifiersEndAtTheFirstNonIdentifierByte) {
+  for (int n = 1; n < 20; n++) {
+    std::string name(static_cast<size_t>(n), 'x');
+    for (std::string_view tail : {"", " ", "\xc3\xa9", "-"}) {
+      Scanner s;
+      std::string text = name + std::string(tail);
+      s.setText(text);
+      ASSERT_EQ(s.scan(), Kind::Identifier) << n;
+      std::string expected = name + (tail.starts_with("\xc3") ? std::string(tail) : "");
+      EXPECT_EQ(s.tokenValue(), expected) << n << " " << tail;
+    }
+  }
+}
+
 TEST(Scanner, ScansAndNormalizesAHexLiteral) {
   Scanned scanned = scanAll("let x = 0x1F;");
   std::vector<Kind> kinds;
