@@ -78,18 +78,18 @@ exact parity with tsgo.
 
   Each step ships as one or more PRs with the full gate.
 - **Step 0 is complete and kept.** The census lives behind `TSPP_CENSUS` (`src/checker/census.hpp`), covering
-  order-dependent events, 1-vs-16 pool table duplication (`TSPP_CENSUS_DUP_OUT`), and the content/nesting order
-  probes (`TSPP_CONTENT_ORDER`, `TSPP_NESTING_ORDER`). Its measurements in `docs/research/rust-ports-and-cpp.md`
-  ("M4 step 0, part 1" and "part 2") settle the ordering and table-sharing design below.
+  order-dependent events (keyed per program so conformance configurations stay distinct) and 1-vs-16 pool table
+  duplication (`TSPP_CENSUS_DUP_OUT`). Its measurements in `docs/research/rust-ports-and-cpp.md` ("M4 step 0, part 1"
+  and "part 2", including the temporary content/nesting order experiment) settle the ordering and table-sharing design
+  below.
 - **Bun-style structural ordering in store mode.** Step 0 showed `compareTypes` id ties hit 79-85% of check time and
-  `isDeeplyNestedType` id tests hit 64-96%, making conservative last-round fallback impossible. Replacing them with
-  structural rank (`height`, `lastSyntax`, `contentHash`, plus structural comparison on equal ranks) and height plus
-  relation-stack push order resolved 99.5-99.8% of tie-breaks without creation IDs (the remaining 0.2-0.5% are
-  un-interned identical duplicates that Step 3 hash-consing merges), producing 0 diagnostic differences on VS Code,
-  1 known union-order diagnostic on t3code (`GitLabCli.ts`), and 10 differences across all 14,077 conformance
-  configurations (5 of which are tsgo's own `*CheckOrder`/`*UnionOrder` tests). Store mode adopts both rules and pins
-  those 10 configurations in a dedicated allowlist while keeping `--singleThreaded` and `--checkers N` on tsgo's
-  creation-id order.
+  `isDeeplyNestedType` id tests hit 64-96%, making conservative last-round fallback impossible. A temporary Step 0
+  probe replacing them with structural rank (`height`, `lastSyntax`, `contentHash`, plus structural comparison on equal
+  ranks) and height plus relation-stack push order produced 0 diagnostic differences on VS Code, 1 known union-order
+  diagnostic on t3code (`GitLabCli.ts`), and 10 differences across all 14,077 conformance configurations (5 of which
+  are tsgo's own `*CheckOrder`/`*UnionOrder` tests). Step 3 implements both rules directly from immutable hash-consed
+  type keys and pins those 10 configurations in a dedicated allowlist while keeping `--singleThreaded` and
+  `--checkers N` on tsgo's creation-id order.
 - **Steps that pay for themselves on one thread come first.**
   - Step 1 makes node and symbol keys dense per file and replaces link reads that allocate with plain lookups.
     Because `CachedCompilerHost` shares parsed and bound `lib.*.d.ts` `SourceFile`s concurrently across programs in
@@ -150,7 +150,7 @@ exact parity with tsgo.
 
 | Step | Change | Measured | Gate |
 | --- | --- | --- | --- |
-| 0 | Done (#72 + part 2): counters behind `TSPP_CENSUS`, pool per-table duplication, content/nesting order probes | Residual last-round share (4.3-4.7%), per-table duplication, 10/14,077 corpus delta | Unchanged; flag off by default |
+| 0 | Done (#72 + part 2): counters behind `TSPP_CENSUS`, per-program rows, pool per-table duplication, design revision | Residual last-round share (4.3-4.7%), per-table duplication, 10/14,077 corpus delta | Unchanged; flag off by default |
 | 1 | Per-file dense node and symbol indices (preserving `getNodeId`/`getSymbolId` and shared `lib.*.d.ts`); non-allocating link reads | One-thread time and RSS; link-store memory | Unchanged |
 | 2 | Frozen prelude built once per program; lazy-field overlay on prelude types | RSS per checker; overlay read cost | Unchanged, pool at 1, 4, 16; TSan on t3code at 4 checkers |
 | 3 | Upgrade `src/store` (flat/paged local tables, `KEEPS_VISITED_FILE_LOCAL`, lock-free read-side typed interners, `LOCAL` bit, `holdBack`, owned `DiagnosticPtr`s); id registries and lazy-field accessors; store mode with 1 task, content/nesting order, provisional `signature_reentry`, query frames | The real checker's store overhead (goal 2) | Store mode matches `tsgo --singleThreaded` on VS Code, known union-order diff on t3code, and 14,067/14,077 conformance configs; discard-and-recheck equals 1-task store mode |

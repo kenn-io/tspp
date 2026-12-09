@@ -1686,9 +1686,6 @@ Type* Checker::newAnonymousType(ast::Symbol* symbol, ast::SymbolTable* members,
                                 std::span<IndexInfo* const> indexInfos) {
   Type* t = newObjectType(ObjectFlags::Anonymous, symbol);
   setStructuredTypeMembers(t, members, callSignatures, constructSignatures, indexInfos);
-#ifdef TSPP_CENSUS
-  censusEagerAnonymous_.insert(t->id);
-#endif
   return t;
 }
 

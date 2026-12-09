@@ -737,16 +737,17 @@ Tie-break order rarely reaches diagnostics, but where it does it can change a re
 ### M4 step 0, part 2: remaining events, pool duplication and Bun-style ordering, 2026-12-09
 
 Part 2 adds the remaining order-dependent events (`check_once_cross_file`, `earlier_file_diagnostic`,
-`serialization_drop`, `relation_cut_short`, `relation_unreliable`), runs the event census on the conformance corpus,
-measures per-table miss duplication between 1 and 16 pool checkers (`TSPP_CENSUS_DUP_OUT`), and tests Bun-style
-content order (`TSPP_CONTENT_ORDER=1`) and height/push-order nesting (`TSPP_NESTING_ORDER=1`) across VS Code,
-t3code and all 14,077 conformance configurations.
+`serialization_drop`, `relation_cut_short`, `relation_unreliable`), keys rows by `(programId, fileName)` so
+conformance configurations stay distinct, and measures per-table miss duplication between 1 and 16 pool checkers
+(`TSPP_CENSUS_DUP_OUT`). A temporary Step 0 ordering probe (not kept in-tree, since Step 3 builds content and nesting
+order directly from immutable hash-consed keys) also measured Bun-style structural content and nesting order across VS
+Code, t3code and all 14,077 conformance configurations.
 
 ```sh
 cmake --preset census && cmake --build build/census --target tspp tspp-conformance
 TSPP_CENSUS_OUT=t3code.tsv TSPP_CENSUS_DUP_OUT=t3code-dup-1.tsv build/census/src/driver/tspp -p bench/.work/t3code/apps/server --noEmit --incremental false --pretty false --singleThreaded
 TSPP_CENSUS_DUP_OUT=t3code-dup-16.tsv build/census/src/driver/tspp -p bench/.work/t3code/apps/server --noEmit --incremental false --pretty false --checkers 16
-TSPP_CONTENT_ORDER=1 TSPP_NESTING_ORDER=1 build/census/tools/conformance/tspp-conformance --failures conf-both-fail.txt
+TSPP_CENSUS_OUT=conformance.tsv build/census/tools/conformance/tspp-conformance
 ```
 
 **Remaining order-dependent events and conformance corpus.** Rows are keyed by `(programId, fileName)` so separate
@@ -847,24 +848,22 @@ Three architectural facts follow from these tables:
   1.71x), `members_and_exports` (3.00x / 1.71x) and AST `value_symbol` (2.71x / 1.66x) are the node- and
   symbol-keyed tables that pay back sharing.
 
-**Bun-style content and nesting order on the real checker.** Replacing creation-id tie-breaks in `compareTypes` with
-structural rank (`height`, `lastSyntax`, `contentHash`, plus `compareCensusTypeContent` on equal ranks — covering
-eager anonymous/spread shapes, fresh vs regular literals, tuple element type parameters, and immutable deferred
-`TypeReference` origins without reading lazy `resolvedTypeArguments`) and `isDeeplyNestedType`'s `s->id >= lastTypeId`
-check with height plus stack push order (`TSPP_CONTENT_ORDER=1 TSPP_NESTING_ORDER=1`, with `compareSymbols` unchanged
-since `symbol_id_tie` is 0 on t3code and the corpus and 2 on VS Code):
-- **Residual creation-id fallbacks (`content_order_id_fallback`):** 88 of 53,287 tie-breaks on t3code (0.17%), 2,656
-  of 548,217 on VS Code (0.48%), and 50,954 of 14,893,559 on conformance (0.34%). Inspection showed these come from
-  structurally identical types that tsgo does not hash-cons (duplicate anonymous spread objects and un-interned
-  conditional types), which Step 3's hash-consed interning merges to a single `TypeId`.
+**Bun-style content and nesting order experiment (temporary Step 0 probe).** Using a temporary Step 0 probe
+(removed before merge because Step 3 builds content and nesting order directly from immutable hash-consed keys), we
+replaced creation-id tie-breaks in `compareTypes` with structural rank (`height`, `lastSyntax`, `contentHash`, plus
+structural comparison on equal ranks) and `isDeeplyNestedType`'s `s->id >= lastTypeId` check with height plus stack
+push order (leaving `compareSymbols` unchanged since `symbol_id_tie` is 0 on t3code and the corpus and 2 on VS Code):
+- **Tie-break coverage:** the probe resolved 99.5-99.8% of tie-breaks without creation IDs (88 of 53,287 on t3code,
+  2,656 of 548,217 on VS Code, 50,954 of 14,893,559 on conformance), with the remaining fallbacks coming from tsgo's
+  un-interned duplicate types (such as spread objects and conditional types) and un-hash-consed synthetic properties
+  that Step 3's immutable keys represent directly.
 - **VS Code `src`:** 0 diagnostic differences against `tsgo --singleThreaded`.
-- **t3code `apps/server`:** 1 extra diagnostic (`src/sourceControl/GitLabCli.ts(136,5): TS2322`) from
-  `TSPP_CONTENT_ORDER=1` (0 from `TSPP_NESTING_ORDER=1`), at the same union-reduction site triggered by seeded
-  tie-breaks in part 1.
+- **t3code `apps/server`:** 1 extra diagnostic (`src/sourceControl/GitLabCli.ts(136,5): TS2322`) from content order
+  (0 from nesting order), at the same union-reduction site triggered by seeded tie-breaks in part 1.
 - **Conformance corpus:** 14,067 of 14,077 configurations match `tsgo` (10 differences total, zero hangs):
-  - `TSPP_CONTENT_ORDER=1` alone (3 differences): `compiler/destructuringFromUnionSpread.ts`,
+  - Content order alone (3 differences): `compiler/destructuringFromUnionSpread.ts`,
     `compiler/indexedAccessAccessFlagsUnionOrder.ts` (`checkorder=default`), `compiler/strictOptionalProperties1.ts`.
-  - `TSPP_NESTING_ORDER=1` alone (7 differences): `compiler/inferenceDeeplyNestedCheckOrder.ts`,
+  - Nesting order alone (7 differences): `compiler/inferenceDeeplyNestedCheckOrder.ts`,
     `compiler/inferenceFromUnionOfTypeParameterAndPromiseLike.ts`,
     `compiler/inferenceThroughGenericAliasCallSignature.ts`,
     `compiler/inferenceThroughSortOfFlattenedIterable.ts`, `compiler/relationDeeplyNestedCheckOrder.ts`,

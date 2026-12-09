@@ -138,22 +138,6 @@ uint64_t seededTieKey(uint64_t id) {
   return z ^ (z >> 31);
 }
 
-bool useContentOrder() {
-  static const bool enabled = [] {
-    const char* s = std::getenv("TSPP_CONTENT_ORDER");
-    return s != nullptr && *s != '\0' && *s != '0';
-  }();
-  return enabled;
-}
-
-bool useNestingOrder() {
-  static const bool enabled = [] {
-    const char* s = std::getenv("TSPP_NESTING_ORDER");
-    return s != nullptr && *s != '\0' && *s != '0';
-  }();
-  return enabled;
-}
-
 void writeReport() {
   if (const char* path = std::getenv("TSPP_CENSUS_OUT"); path != nullptr && *path != '\0') {
     if (std::FILE* out = std::fopen(path, "w"); out != nullptr) {

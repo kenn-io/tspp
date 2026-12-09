@@ -347,8 +347,6 @@ Checker::Checker(CheckerHost& program)
 
   initializeChecker();
 #ifdef TSPP_CENSUS
-  censusStartupTypeCount_ = typeCount_;
-  censusTypeRanks_.clear();
   censusDup_.snapshotMaps = [this](census::CheckerDupStats& stats) {
     stats.tables[static_cast<size_t>(census::Table::UnionType)].totalMisses = static_cast<int64_t>(unionTypes_.size());
     stats.tables[static_cast<size_t>(census::Table::IntersectionType)].totalMisses =

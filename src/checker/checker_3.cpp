@@ -4457,12 +4457,6 @@ Type* Checker::createTupleTargetType(std::span<TupleElementInfo const> elementIn
   ensureInstantiations(d)[getTypeListKey(d->typeParameters())] = t;
   d->target = t;
   setResolvedTypeArguments(d, d->typeParameters());
-#ifdef TSPP_CENSUS
-  for (size_t i = 0; i < arity; ++i) {
-    censusTupleTypeParamOrigin_[typeParameters[i]->id] = {t, static_cast<uint32_t>(i)};
-  }
-  censusTupleTypeParamOrigin_[d->thisType->id] = {t, UINT32_MAX};
-#endif
   d->declaredMembersResolved = true;
   d->declaredMembers = members;
   d->elementInfos = arena_.copyArray<TupleElementInfo>(elementInfos);

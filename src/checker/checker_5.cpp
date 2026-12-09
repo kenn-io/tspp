@@ -147,19 +147,14 @@ Signature* Checker::instantiateSignatureEx(Signature* sig, TypeMapper* m, bool e
     // First create a fresh set of type parameters, then include a mapping from the old to the
     // new type parameters in the mapper function. Finally store this mapper in the new type
     // parameters such that we can use it when instantiating constraints.
-    TypeMapper* outerMapper = m;
     for (Type* tp : sig->typeParameters()) {
       freshTypeParameters.push_back(cloneTypeParameter(tp));
     }
     m = combineTypeMappers(newTypeMapper(arena_, sig->typeParameters(), arena_.copyArray<Type*>(freshTypeParameters)),
                            m);
-    for (size_t i = 0; i < freshTypeParameters.size(); ++i) {
-      freshTypeParameters[i]->asTypeParameter()->mapper = m;
-#ifdef TSPP_CENSUS
-      censusClonedTypeParamOuterMapper_[freshTypeParameters[i]->id] = {outerMapper, static_cast<uint32_t>(i)};
-#endif
+    for (Type* tp : freshTypeParameters) {
+      tp->asTypeParameter()->mapper = m;
     }
-    (void)outerMapper;
   }
   // Don't compute resolvedReturnType and resolvedTypePredicate now,
   // because using `mapper` now could trigger inferences to become fixed. (See `createInferenceContext`.)
@@ -649,16 +644,11 @@ Type* Checker::instantiateAnonymousType(Type* t, TypeMapper* m, TypeAlias* alias
   if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
     result->asMappedType()->declaration = t->asMappedType()->declaration;
     // C.f. instantiateSignature
-    TypeMapper* outerMapper = m;
     Type* origTypeParameter = getTypeParameterFromMappedType(t);
     Type* freshTypeParameter = cloneTypeParameter(origTypeParameter);
     result->asMappedType()->typeParameter = freshTypeParameter;
     m = combineTypeMappers(newSimpleTypeMapper(arena_, origTypeParameter, freshTypeParameter), m);
     freshTypeParameter->asTypeParameter()->mapper = m;
-#ifdef TSPP_CENSUS
-    censusClonedTypeParamOuterMapper_[freshTypeParameter->id] = {outerMapper, 0};
-#endif
-    (void)outerMapper;
   } else if (core::hasFlag(t->objectFlags, ObjectFlags::InstantiationExpressionType)) {
     result->asInstantiationExpressionType()->node = t->asInstantiationExpressionType()->node;
   }
