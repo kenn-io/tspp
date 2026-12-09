@@ -13,7 +13,7 @@ namespace tspp::checker {
 
 inline constexpr uint64_t maxPageLinkCount = core::PagedLinkStore<int>::maxEntries;  // 0x100'0000 (16M)
 
-template <class V>
+template <class V, core::LinkPages Layout = core::PagedLinkStore<V>::layout>
 class NodeLinkStore {
  public:
   explicit NodeLinkStore(core::Arena& arena) : links_(arena), pages_(arena) {}
@@ -41,10 +41,10 @@ class NodeLinkStore {
  private:
   ast::NodeIdGenerator gen_;
   core::LinkStore<uint64_t, V> links_;
-  core::PagedLinkStore<V> pages_;
+  core::PagedLinkStore<V, Layout> pages_;
 };
 
-template <class V>
+template <class V, core::LinkPages Layout = core::PagedLinkStore<V>::layout>
 class SymbolLinkStore {
  public:
   explicit SymbolLinkStore(core::Arena& arena) : links_(arena), pages_(arena) {}
@@ -72,7 +72,7 @@ class SymbolLinkStore {
  private:
   ast::SymbolIdGenerator gen_;
   core::LinkStore<uint64_t, V> links_;
-  core::PagedLinkStore<V> pages_;
+  core::PagedLinkStore<V, Layout> pages_;
 };
 
 }  // namespace tspp::checker
