@@ -403,6 +403,8 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   ankerl::unordered_dense::map<std::string, bool> packagesMap_;
   std::once_flag packagesMapOnce_;
   std::once_flag bindOnce_;
+  // Whether bindSourceFiles has run, for symbolCount.
+  std::atomic<bool> bound_ = false;
   std::once_flag checkerPoolOnce_;
   std::unique_ptr<checker::CheckerHost> checkerHost_;
   std::unique_ptr<CheckerPool> checkerPool_;

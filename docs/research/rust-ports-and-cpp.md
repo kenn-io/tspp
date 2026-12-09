@@ -633,6 +633,23 @@ The M4 design (`docs/superpowers/specs/2026-12-08-m4-parallel-checker-design.md`
 dashboard round at the same commit (16 cores), Bun checked t3code in 1.30 s and VS Code in 1.62 s, against tspp's
 2.94 s and 2.22 s.
 
+### Binding each file after parsing it, 2026-12-08
+
+tsgo parses every file, then binds them all in a second pass, after each tree has left the cache. On t3code's
+single-threaded front end, cachegrind put 34% of last-level read misses in `Binder::bind`. tspp now binds each file
+on the thread that parsed it, once the file's imports are queued, so no imported file waits on the bind. Release
+preset, wall s, medians of 5 alternating runs against `main`, cores 96-127:
+
+| Project | Checkers | Before | After |
+| --- | ---: | ---: | ---: |
+| VS Code `src` | 1 | 13.44 | 12.66 |
+| VS Code `src` | 16 | 1.95 | 1.92 |
+| t3code `apps/server` | 1 | 6.52 | 6.54 |
+| t3code `apps/server` | 16 | 2.78 | 2.72 |
+
+Parse plus bind alone, on one core, took 2.40 s before and 2.26 s after on VS Code. The one-checker VS Code rows vary
+by up to 1.5 s between rounds, so the measured gain is the front end's.
+
 ### M4 step 0, part 1: order-dependent events, 2026-12-08
 
 The census (`src/checker/census.hpp`, preset `census`, which the gate compiles) counts, per checked file, the events
