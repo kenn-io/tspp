@@ -60,6 +60,9 @@ ast::Node* getCandidateVariableDeclarationInitializer(ast::Node* node) {
 
 }  // namespace
 
+// A walk that has passed this many assignments and calls without effect starts skipping; see skipUnrelatedFlowNodes.
+constexpr int32_t kStepsBeforeFlowSkip = 8;
+
 FlowState* Checker::getFlowState() {
   FlowState* f = freeFlowState_;
   if (f == nullptr) {
@@ -80,6 +83,8 @@ void Checker::putFlowState(FlowState* f) {
   f->depth = 0;
   f->sharedFlowStart = 0;
   f->reduceLabels.clear();
+  f->matchableNames.clear();
+  f->matchableNamesComputed = false;
   f->next = freeFlowState_;
   freeFlowState_ = f;
 }
@@ -154,7 +159,15 @@ FlowType Checker::getTypeAtFlowNode(FlowState* f, ast::FlowNode* flow) {
   }
   ++f->depth;
   ast::FlowNode* sharedFlow = nullptr;
+  int32_t unrelatedSteps = 0;
   for (;;) {
+    // Once the walk is long, every plain declaration it reaches goes through the index, including where a skip lands.
+    if (unrelatedSteps >= kStepsBeforeFlowSkip && isFlowRunNode(flow)) {
+      if (ast::FlowNode* next = skipUnrelatedFlowNodes(f, flow); next != flow) {
+        flow = next;
+        continue;
+      }
+    }
     ast::FlowFlags flags = flow->flags;
     if (core::hasFlag(flags, ast::FlowFlags::Shared)) {
       for (size_t i = f->sharedFlowStart; i < sharedFlows_.size(); ++i) {
@@ -170,12 +183,14 @@ FlowType Checker::getTypeAtFlowNode(FlowState* f, ast::FlowNode* flow) {
       t = getTypeAtFlowAssignment(f, flow);
       if (t.isNil()) {
         flow = flow->antecedent;
+        ++unrelatedSteps;
         continue;
       }
     } else if (core::hasFlag(flags, ast::FlowFlags::Call)) {
       t = getTypeAtFlowCall(f, flow);
       if (t.isNil()) {
         flow = flow->antecedent;
+        ++unrelatedSteps;
         continue;
       }
     } else if (core::hasFlag(flags, ast::FlowFlags::Condition)) {
@@ -223,6 +238,151 @@ FlowType Checker::getTypeAtFlowNode(FlowState* f, ast::FlowNode* flow) {
     --f->depth;
     return t;
   }
+}
+
+// Not in tsgo. FOR SPEED: whether a node can be part of a FlowRun. Either an assignment that isn't shared, of a
+// variable declaration or binding element named by an identifier, outside the head of a for-in statement, where
+// getTypeAtFlowNode only calls getTypeAtFlowAssignment. Or a call that isn't shared, where it only calls
+// getTypeAtFlowCall.
+bool Checker::isFlowRunNode(ast::FlowNode* flow) {
+  if (core::hasFlag(flow->flags, ast::FlowFlags::Shared)) {
+    return false;
+  }
+  if (core::hasFlag(flow->flags, ast::FlowFlags::Assignment)) {
+    ast::Node* node = flow->node;
+    if (!ast::isVariableDeclaration(node) && !ast::isBindingElement(node)) {
+      return false;
+    }
+    ast::Node* name = node->name();
+    if (name == nullptr || !ast::isIdentifier(name)) {
+      return false;
+    }
+    return !(ast::isVariableDeclaration(node) && ast::isForInStatement(node->parent->parent));
+  }
+  return core::hasFlag(flow->flags, ast::FlowFlags::Call);
+}
+
+// Not in tsgo. Whether getTypeAtFlowCall returns nil at this call for every reference without computing anything:
+// its effects signature is computed and has neither a type predicate nor a never return type. Once true, it stays
+// true.
+bool Checker::isCallWithoutEffects(ast::FlowNode* flow) {
+  SignatureLinks* links = signatureLinks_.tryGet(flow->node);
+  return links != nullptr && links->effectsSignature == unknownSignature_;
+}
+
+// Not in tsgo. FOR SPEED: tsgo's walk visits every node on its way, so n references after n declarations take n * n
+// steps; a generated file of a few thousand `export const x = Schema.Struct(...)` declarations spends most of its
+// check time here. In a FlowRun the walk can go straight to the nearest earlier node it has to look at:
+// - A plain declaration named N: getTypeAtFlowAssignment returns nil unless isMatchingReference holds for the
+//   reference or one of the roots containsMatchingReference tries, and isMatchingReference returns false without
+//   resolving anything when that source, unwrapped as it unwraps it, is not an identifier named N. So only the
+//   declarations named like one of those sources need a look.
+// - A call: getTypeAtFlowCall returns nil once the call is known to have no effects (isCallWithoutEffects). Until
+//   then the walk has to visit it, which computes its effects signature as tsgo would.
+// Returns where the walk goes from flow, which is flow itself when it has to look at flow.
+ast::FlowNode* Checker::skipUnrelatedFlowNodes(FlowState* f, ast::FlowNode* flow) {
+  if (!f->matchableNamesComputed) {
+    f->matchableNamesComputed = true;
+    auto addName = [&](ast::Node* source) {
+      // isMatchingReference's recursion on the source.
+      for (;;) {
+        if (source->kind == ast::Kind::NonNullExpression || source->kind == ast::Kind::ParenthesizedExpression ||
+            source->kind == ast::Kind::SatisfiesExpression) {
+          source = source->expression();
+        } else if (ast::isBinaryExpression(source) &&
+                   source->asBinaryExpression()->operatorToken->kind == ast::Kind::CommaToken) {
+          source = source->asBinaryExpression()->right;
+        } else {
+          break;
+        }
+      }
+      if ((source->kind == ast::Kind::Identifier || source->kind == ast::Kind::PrivateIdentifier) &&
+          !ast::isThisInTypeQuery(source)) {
+        f->matchableNames.push_back(source->text());
+      }
+    };
+    // isMatchingReference(reference, node), then containsMatchingReference(reference, node).
+    ast::Node* source = f->reference;
+    addName(source);
+    while (ast::isAccessExpression(source)) {
+      source = source->expression();
+      addName(source);
+    }
+  }
+  auto found = flowRunOf_.find(flow);
+  if (found == flowRunOf_.end()) {
+    // Index the nodes from flow back to the first of its run. When the walk reaches nodes indexed by an earlier walk,
+    // which can only be the newest ones of their run (an older one would be shared, with two successors), the new
+    // nodes continue that run.
+    std::vector<ast::FlowNode*> nodes;
+    ast::FlowNode* n = flow;
+    for (; isFlowRunNode(n) && !flowRunOf_.contains(n); n = n->antecedent) {
+      nodes.push_back(n);
+    }
+    std::ranges::reverse(nodes);
+    uint32_t runIndex = 0;
+    if (auto continued = flowRunOf_.find(n);
+        continued != flowRunOf_.end() &&
+        continued->second.second + 1 == flowRuns_[continued->second.first].nodes.size()) {
+      runIndex = continued->second.first;
+    } else {
+      runIndex = static_cast<uint32_t>(flowRuns_.size());
+      flowRuns_.emplace_back();
+    }
+    FlowRun& run = flowRuns_[runIndex];
+    for (ast::FlowNode* node : nodes) {
+      auto i = static_cast<uint32_t>(run.nodes.size());
+      if (core::hasFlag(node->flags, ast::FlowFlags::Assignment)) {
+        run.positionsByName[node->node->name()->text()].push_back(i);
+      } else {
+        run.earlierCall.push_back(static_cast<int32_t>(run.callPositions.size()));
+        run.callPositions.push_back(i);
+      }
+      run.nodes.push_back(node);
+      flowRunOf_.emplace(node, std::pair{runIndex, i});
+    }
+    found = flowRunOf_.find(flow);
+  }
+  auto [runIndex, position] = found->second;
+  FlowRun& run = flowRuns_[runIndex];
+  int64_t nearest = -1;
+  for (std::string_view name : f->matchableNames) {
+    auto positions = run.positionsByName.find(name);
+    if (positions == run.positionsByName.end()) {
+      continue;
+    }
+    auto after = std::ranges::upper_bound(positions->second, position);
+    if (after != positions->second.begin()) {
+      nearest = std::max<int64_t>(nearest, *(after - 1));
+    }
+  }
+  // The last call at or before flow that may still have an effect, passing over and linking past the ones that have
+  // none.
+  auto callsUpTo = std::ranges::upper_bound(run.callPositions, position) - run.callPositions.begin();
+  int32_t call = static_cast<int32_t>(callsUpTo) - 1;
+  int32_t busy = call;
+  while (busy >= 0 && static_cast<int64_t>(run.callPositions[busy]) > nearest) {
+    if (run.earlierCall[busy] != busy) {
+      busy = run.earlierCall[busy];
+    } else if (isCallWithoutEffects(run.nodes[run.callPositions[busy]])) {
+      run.earlierCall[busy] = busy - 1;
+      busy = busy - 1;
+    } else {
+      break;
+    }
+  }
+  for (int32_t i = call; i > busy && i >= 0;) {
+    int32_t next = run.earlierCall[i];
+    run.earlierCall[i] = busy;
+    i = next;
+  }
+  if (busy >= 0) {
+    nearest = std::max<int64_t>(nearest, run.callPositions[busy]);
+  }
+  if (nearest >= 0) {
+    return run.nodes[nearest];
+  }
+  return run.nodes.front()->antecedent;
 }
 
 FlowType Checker::getTypeAtFlowAssignment(FlowState* f, ast::FlowNode* flow) {
