@@ -53,13 +53,52 @@ TSPP_BITMASK(EscapeSequenceScanningFlags)
 using ErrorCallback = std::function<void(const diagnostics::Message& message, int32_t start, int32_t length,
                                          std::span<const std::string> args)>;
 
+// A token's value: either a slice of the scanned text, when the value is the token's own text (most identifiers), or
+// an owned string, when the scanner had to cook it (escapes, numbers, strings). Go slices its string without copying;
+// a slice here keeps that, so identifier text reaches the AST as a view of the source instead of two copies. A slice
+// stays valid as long as the scanned text, so copies of the state (mark and rewind) stay valid too.
+class TokenValue {
+ public:
+  // Points at text, which must outlive every copy of this value.
+  void setSlice(std::string_view text) {
+    slice_ = text;
+    isSlice_ = true;
+  }
+  TokenValue& operator=(std::string value) {
+    owned_ = std::move(value);
+    isSlice_ = false;
+    return *this;
+  }
+  TokenValue& operator+=(std::string_view more) {
+    materialize();
+    owned_ += more;
+    return *this;
+  }
+  void clear() { *this = std::string(); }
+  std::string_view view() const { return isSlice_ ? slice_ : std::string_view(owned_); }
+  operator std::string_view() const { return view(); }  // NOLINT(google-explicit-constructor)
+  std::string str() const { return std::string(view()); }
+
+ private:
+  void materialize() {
+    if (isSlice_) {
+      owned_.assign(slice_);
+      isSlice_ = false;
+    }
+  }
+
+  std::string owned_;
+  std::string_view slice_;
+  bool isSlice_ = false;
+};
+
 // The part of the scanner that mark() saves and rewind() restores.
 struct ScannerState {
   int32_t pos = 0;           // Current position in text (and ending position of current token)
   int32_t fullStartPos = 0;  // Starting position of current token including preceding whitespace
   int32_t tokenStart = 0;    // Starting position of non-whitespace part of current token
   ast::Kind token = ast::Kind::Unknown;
-  std::string tokenValue;  // Parsed value of current token
+  TokenValue tokenValue;  // Parsed value of current token
   ast::TokenFlags tokenFlags = ast::TokenFlags::None;
   // Go keeps the directives slice in the state. Here the state holds the slice's window into one shared vector:
   // setText starts a new window past the old one, so a rewind across setText (JSDoc parsing) finds its own window
@@ -86,8 +125,8 @@ class Scanner {
   std::string_view tokenText() const {
     return text_.substr(static_cast<size_t>(state_.tokenStart), static_cast<size_t>(state_.pos - state_.tokenStart));
   }
-  // Valid until the next scan.
-  std::string_view tokenValue() const { return state_.tokenValue; }
+  // Valid until the next scan, or as long as the scanned text when it is a slice of it.
+  std::string_view tokenValue() const { return state_.tokenValue.view(); }
   core::TextRange tokenRange() const { return {state_.tokenStart, state_.pos}; }
   std::span<const ast::CommentDirective> commentDirectives() const {
     return std::span(commentDirectives_).subspan(state_.commentDirectiveStart, state_.commentDirectiveCount);

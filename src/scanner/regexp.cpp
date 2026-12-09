@@ -247,7 +247,7 @@ void RegExpParser::scanAlternative(bool isInGroup) {
         incPos(1);
         int32_t digitsStart = pos();
         scanDigits();
-        std::string minStr = scanner_.state_.tokenValue;
+        std::string minStr = scanner_.state_.tokenValue.str();
         if (!anyUnicodeModeOrNonAnnexB_ && minStr.empty()) {
           isPreviousTermQuantifiable = true;
           continue;
@@ -255,7 +255,7 @@ void RegExpParser::scanAlternative(bool isInGroup) {
         if (ch() == ',') {
           incPos(1);
           scanDigits();
-          std::string maxStr = scanner_.state_.tokenValue;
+          std::string maxStr = scanner_.state_.tokenValue.str();
           if (minStr.empty()) {
             if (!maxStr.empty() || ch() == '}') {
               error(diag::Incomplete_quantifier_Digit_expected, digitsStart, 0);
@@ -400,7 +400,7 @@ bool RegExpParser::scanDecimalEscape() {
   if (c >= '1' && c <= '9') {
     int32_t start = pos();
     scanDigits();
-    const std::string& digits = scanner_.state_.tokenValue;
+    std::string digits = scanner_.state_.tokenValue.str();
     int64_t value = 0;
     auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
     if (ec != std::errc() || ptr != digits.data() + digits.size()) {
@@ -475,22 +475,22 @@ void RegExpParser::scanGroupName(bool isReference) {
   if (!scanner_.scanIdentifier(0, IdentifierVariant::RegExpGroupName)) {
     error(diag::Expected_a_capturing_group_name, pos(), 0);
   } else if (isReference) {
-    groupNameReferences_.push_back(GroupNameReference{s.tokenStart, pos(), s.tokenValue});
-  } else if (namedCapturingGroupsContains(s.tokenValue)) {
+    groupNameReferences_.push_back(GroupNameReference{s.tokenStart, pos(), s.tokenValue.str()});
+  } else if (namedCapturingGroupsContains(s.tokenValue.view())) {
     error(diag::Named_capturing_groups_with_the_same_name_must_be_mutually_exclusive_to_each_other, s.tokenStart,
           pos() - s.tokenStart);
   } else {
     // A previous definition can only have come from a mutually exclusive alternative.
     // Below ES2018 the group itself is already reported, so don't stack a second error on it.
-    if (groupSpecifiers_.contains(s.tokenValue) && scanner_.languageVersion() >= core::ScriptTarget::ES2018 &&
+    if (groupSpecifiers_.contains(s.tokenValue.view()) && scanner_.languageVersion() >= core::ScriptTarget::ES2018 &&
         scanner_.languageVersion() < core::ScriptTarget::ES2025) {
       error(diag::Duplicate_named_capturing_groups_are_only_available_when_targeting_0_or_later, s.tokenStart,
             pos() - s.tokenStart, lowerTargetName(core::ScriptTarget::ES2025));
     }
     if (!namedCapturingGroups_.empty()) {
-      namedCapturingGroups_.back().insert(s.tokenValue);
+      namedCapturingGroups_.back().insert(s.tokenValue.str());
     }
-    groupSpecifiers_.insert(s.tokenValue);
+    groupSpecifiers_.insert(s.tokenValue.str());
   }
 }
 

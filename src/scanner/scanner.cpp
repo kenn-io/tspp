@@ -1170,7 +1170,7 @@ Kind Scanner::reScanSlashToken(bool reportErrors) {
     }
 
     s.pos = p;
-    s.tokenValue.assign(slice(text_, s.tokenStart, s.pos));
+    s.tokenValue.setSlice(slice(text_, s.tokenStart, s.pos));
     s.token = Kind::RegularExpressionLiteral;
   }
   return s.token;
@@ -1253,7 +1253,7 @@ Kind Scanner::scanJsxTokenEx(bool allowMultilineJsxText) {
       }
       s.pos += size;
     }
-    s.tokenValue.assign(slice(text_, s.fullStartPos, s.pos));
+    s.tokenValue.setSlice(slice(text_, s.fullStartPos, s.pos));
     s.token = Kind::JsxText;
     if (firstNonWhitespace == -1) {
       s.token = Kind::JsxTextAllWhiteSpaces;
@@ -1339,7 +1339,7 @@ Kind Scanner::scanJSDocCommentTextToken(bool inBackticks) {
   if (s.pos == s.tokenStart) {
     return scanJSDocToken();
   }
-  s.tokenValue.assign(slice(text_, s.tokenStart, s.pos));
+  s.tokenValue.setSlice(slice(text_, s.tokenStart, s.pos));
   s.token = Kind::JSDocCommentTextToken;
   return s.token;
 }
@@ -1461,7 +1461,7 @@ bool Scanner::scanIdentifier(int32_t prefixLength, IdentifierVariant variant) {
     scanASCIIWhile([](unsigned char b) { return isASCIIIdentifierPart[b]; });
     c = ch();
     if (c < utf8::runeSelf && c != '\\') {
-      s.tokenValue.assign(slice(text_, start, s.pos));
+      s.tokenValue.setSlice(slice(text_, start, s.pos));
       return true;
     }
     s.pos = identifierStart;
@@ -1479,7 +1479,7 @@ bool Scanner::scanIdentifier(int32_t prefixLength, IdentifierVariant variant) {
         break;
       }
     }
-    s.tokenValue.assign(slice(text_, start, s.pos));
+    s.tokenValue.setSlice(slice(text_, start, s.pos));
     if (ch1 == '\\') {
       s.tokenValue += scanIdentifierParts(variant);
     }
@@ -2009,7 +2009,7 @@ Kind Scanner::scanNumber() {
       s.tokenValue += exponentPreamble + exponentPart;
     }
   } else {
-    s.tokenValue.assign(slice(text_, start, end));
+    s.tokenValue.setSlice(slice(text_, start, end));
   }
   if (hasFlag(s.tokenFlags, TokenFlags::ContainsLeadingZero)) {
     errorAt(diag::Decimals_with_leading_zeros_are_not_allowed, start, s.pos - start);
