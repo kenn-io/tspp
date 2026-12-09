@@ -101,7 +101,21 @@ PY
     echo "    commit already checked out"
   fi
 
-  if [[ ! -d "$target_dir/node_modules" ]]; then
+  local stamp_file="$target_dir/node_modules/.tspp-bench-installed"
+  local lock_hash="none"
+  for lockfile in "$target_dir/package-lock.json" "$target_dir/pnpm-lock.yaml"; do
+    if [[ -f "$lockfile" ]]; then
+      lock_hash=$(sha256sum "$lockfile" | awk '{print $1}')
+      break
+    fi
+  done
+  local expected_stamp="$commit $lock_hash"
+  local installed_stamp=""
+  if [[ -f "$stamp_file" ]]; then
+    installed_stamp=$(cat "$stamp_file" 2>/dev/null || true)
+  fi
+
+  if [[ ! -d "$target_dir/node_modules" || "$installed_stamp" != "$expected_stamp" ]]; then
     local pkg_mgr
     pkg_mgr=$(eval "set -- $install_cmd; printf '%s' \"\$1\"")
     if ! command -v "$pkg_mgr" >/dev/null 2>&1; then
@@ -114,9 +128,11 @@ PY
       fi
     fi
     echo "    installing dependencies: $install_cmd"
+    rm -f "$stamp_file"
     (cd "$target_dir" && eval "$install_cmd")
+    printf '%s\n' "$expected_stamp" >"$stamp_file"
   else
-    echo "    node_modules already present"
+    echo "    dependencies up to date for $commit"
   fi
 
   if [[ ! -f "$target_dir/$config" ]]; then

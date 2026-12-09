@@ -25,8 +25,12 @@ resolve_first() {
 
 declare -A cmd=()
 tspp_bin=${TSPP_BIN:-$root/build/release/src/driver/tspp}
-if [[ -x "$tspp_bin" ]]; then
-  cmd[tspp]=$tspp_bin
+if [[ "$tspp_bin" != */* ]]; then
+  tspp_bin=$(command -v "$tspp_bin" 2>/dev/null || true)
+fi
+if [[ -n "$tspp_bin" && -x "$tspp_bin" ]]; then
+  tspp_dir=$(cd "$(dirname "$tspp_bin")" && pwd)
+  cmd[tspp]="$tspp_dir/$(basename "$tspp_bin")"
 fi
 if p=$(resolve_first "$bin"/@typescript/typescript-*/lib/tsc "$bin/.bin/tsc" 2>/dev/null); then
   cmd[tsgo]=$p
@@ -61,7 +65,7 @@ for name in tspp tsgo tsrs tsc-rs; do
   for k in "${threads[@]}"; do
     single=false
     ((k == 1)) && single=true
-    run "$name" "$k" "${cmd[$name]}" -p "$project" --noEmit --incremental false --pretty false \
+    run "$name" "$k" "${cmd[$name]}" -p "$project" --noEmit --incremental false --composite false --pretty false \
       --singleThreaded "$single" --checkers "$k"
   done
 done

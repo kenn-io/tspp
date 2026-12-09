@@ -14,6 +14,7 @@ Examples:
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import platform
@@ -123,6 +124,7 @@ def build_command(tool, binary, config, phase, threads):
         "-p", config,
         "--pretty", "false",
         "--incremental", "false",
+        "--composite", "false",
         "--singleThreaded", "true" if threads == 1 else "false",
         "--checkers", str(threads),
         mode,
@@ -166,6 +168,19 @@ def measure_once(cmd, cwd, cpus=None, timeout_s=300):
                 incomplete = True
         proc.stdout.close()
         _, wait_status, rusage = os.wait4(proc.pid, 0)
+    except BaseException:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        if proc.stdout is not None and not proc.stdout.closed:
+            proc.stdout.close()
+        try:
+            _, wait_status = os.waitpid(proc.pid, 0)
+            proc.returncode = os.waitstatus_to_exitcode(wait_status)
+        except ChildProcessError:
+            proc.returncode = -signal.SIGKILL
+        raise
     finally:
         timer.cancel()
 
@@ -298,7 +313,41 @@ def default_threads(cpus):
     return [1]
 
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def tspp_provenance(root, tspp_bin, built_here, explicit_commit=None):
+    """Return executable provenance without falsely attributing supplied binaries to runner HEAD."""
+    info = {
+        "tspp_bin": str(tspp_bin) if tspp_bin else None,
+        "tspp_bin_sha256": sha256_file(tspp_bin) if tspp_bin and Path(tspp_bin).is_file() else None,
+    }
+    if built_here:
+        dirty = bool(safe_output(
+            ["git", "status", "--porcelain", "--", "CMakeLists.txt", "CMakePresets.json", "cmake", "assets", "src"],
+            cwd=root,
+        ))
+        info["tspp_commit"] = safe_output(["git", "rev-parse", "HEAD"], cwd=root)
+        info["tspp_dirty"] = dirty
+    else:
+        info["tspp_commit"] = explicit_commit
+        info["tspp_dirty"] = None
+    return info
+
+
 def build_tspp_release(root, jobs):
+    ts_ref_lib = root / "ts-ref/tsc/internal/bundled/libs/lib.d.ts"
+    ts_ref_script = root / "scripts/ts-ref.sh"
+    if not ts_ref_lib.is_file():
+        print("==> Preparing pinned ts-ref checkout (scripts/ts-ref.sh setup)", file=sys.stderr)
+        subprocess.run([str(ts_ref_script), "setup"], cwd=root, check=True)
+    else:
+        subprocess.run([str(ts_ref_script), "verify"], cwd=root, check=True)
     subprocess.run(["cmake", "--preset", "release"], cwd=root, check=True)
     subprocess.run(["cmake", "--build", "build/release", "--target", "tspp", f"-j{jobs}"], cwd=root, check=True)
     return root / "build/release/src/driver/tspp"
@@ -316,6 +365,7 @@ def main(argv=None):
     parser.add_argument("--rounds", type=int, default=3, help="rotated rounds per configuration (default: 3)")
     parser.add_argument("--phase", choices=("check", "listFilesOnly", "both"), default="check")
     parser.add_argument("--tspp-bin", type=Path, help="path to an existing tspp binary (skips building release)")
+    parser.add_argument("--tspp-commit", help="optional source commit label when supplying --tspp-bin or --no-build")
     parser.add_argument("--no-build", action="store_true", help="do not invoke cmake to build tspp")
     parser.add_argument("--pin-cpus", action="store_true",
                         help="pin each run to the first N CPUs via taskset (Linux)")
@@ -345,9 +395,11 @@ def main(argv=None):
 
     bench_dir = args.bench_dir.resolve()
     tspp_bin = args.tspp_bin.resolve() if args.tspp_bin else ROOT / "build/release/src/driver/tspp"
+    built_tspp_here = False
     if "tspp" in requested_tools and not args.tspp_bin and not args.no_build:
         print("==> Building tspp (release preset)", file=sys.stderr)
         tspp_bin = build_tspp_release(ROOT, min(len(cpus), 16))
+        built_tspp_here = True
 
     tools = detect_tools(bench_dir, tspp_bin, requested_tools)
     if not tools:
@@ -365,6 +417,10 @@ def main(argv=None):
     phases = ("check", "listFilesOnly") if args.phase == "both" else (args.phase,)
     tool_names = [t for t in requested_tools if t in tools]
 
+    provenance = (
+        tspp_provenance(ROOT, tools["tspp"][0], built_tspp_here, explicit_commit=args.tspp_commit)
+        if "tspp" in tools else {}
+    )
     meta = {
         "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "platform": platform.platform(),
@@ -372,7 +428,8 @@ def main(argv=None):
         "available_cpus": len(cpus),
         "pinned_cpus": bool(args.pin_cpus and shutil.which("taskset")),
         "rounds": args.rounds,
-        "tspp_commit": safe_output(["git", "rev-parse", "HEAD"], cwd=ROOT),
+        "runner_commit": safe_output(["git", "rev-parse", "HEAD"], cwd=ROOT),
+        **provenance,
         "versions": {name: ver for name, (_, ver) in tools.items()},
         "projects": {name: {"config": p["config"], "commit": p["commit"]} for name, p in projects.items()},
     }

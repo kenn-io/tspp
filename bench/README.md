@@ -19,14 +19,16 @@ Everything in `bench/` runs against public repositories with no private accounts
 - `train/typescript` (optional, `--with-train`): `microsoft/TypeScript` (`src/compiler/tsconfig.json`), kept separate
   from measured projects for PGO + BOLT training
 
-Run the setup script from the repository root:
+Run the reference checkout and benchmark setup scripts from the repository root:
 
 ```sh
+scripts/ts-ref.sh setup
 bench/setup.sh
 ```
 
-This installs pinned npm versions of `tsgo` (`typescript@7.1.0-beta`), `tsrs`, and `tsc-rs` in `bench/node_modules`,
-clones the pinned public repos shallowly into `bench/.work/`, and installs their dependencies with `--ignore-scripts`.
+`scripts/ts-ref.sh setup` fetches the pinned `microsoft/TypeScript` lib files required to build `tspp`. `bench/setup.sh`
+installs pinned npm versions of `tsgo` (`typescript@7.1.0-beta`), `tsrs`, and `tsc-rs` in `bench/node_modules`, clones
+the pinned public repos shallowly into `bench/.work/`, and installs their dependencies with `--ignore-scripts`.
 
 ## 2. Run the comparison suite
 
@@ -59,6 +61,7 @@ python3 bench/run.py --dir /path/to/project --config tsconfig.json --tools tspp,
 on any measured project:
 
 ```sh
+scripts/ts-ref.sh setup
 bench/setup.sh --with-train
 scripts/pgo.sh bench/.train/typescript/src/compiler/tsconfig.json
 python3 bench/run.py --tspp-bin build/pgo/tspp --rounds 3 --pin-cpus

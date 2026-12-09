@@ -33,9 +33,9 @@ target; platform-specific code stays isolated so macOS and Windows ports remain 
 - **Dependencies.** Pinned via CMake `FetchContent` with SHA-256 hashes (`cmake/Dependencies.cmake`): oneTBB `v2023.2.0`,
   mimalloc `v3.6.1` (default global allocator on non-ASan builds), `ankerl::unordered_dense` `v5.3.2`, GoogleTest
   `v1.18.0`, and Google Benchmark `v1.10.0`.
-- **License.** MIT License, Copyright (c) 2026 Kenn Software, Inc. (`LICENSE`). Because tspp is a derivative port of
-  TypeScript 7 and bundles `lib.*.d.ts`, Microsoft's Apache-2.0 license and third-party notices are preserved in
-  `licenses/Apache-2.0.txt` and `NOTICE`.
+- **License.** Apache License 2.0, Copyright (c) 2026 Kenn Software, Inc. (`LICENSE`). Because tspp is a derivative
+  port of TypeScript 7 and bundles `lib.*.d.ts`, Microsoft's attribution and third-party notices are preserved in
+  `NOTICE`.
 
 ## Why a hybrid port
 

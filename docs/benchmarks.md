@@ -129,10 +129,13 @@ Everything needed to reproduce these benchmarks against public repositories live
 credentials, or custom infrastructure are required.
 
 ```sh
-# 1. Install reference compilers (tsgo, tsrs, tsc-rs) and clone pinned public projects (vscode, t3code)
+# 1. Fetch pinned TypeScript bundled libs and reference sources (once per clone)
+scripts/ts-ref.sh setup
+
+# 2. Install reference compilers (tsgo, tsrs, tsc-rs) and clone pinned public projects (vscode, t3code)
 bench/setup.sh
 
-# 2. Build tspp (Clang release preset) and run 3 rotated rounds across available tools
+# 3. Build tspp (Clang release preset) and run 3 rotated rounds across available tools
 python3 bench/run.py --rounds 3
 
 # Optional: build a PGO + BOLT binary using a held-out TypeScript checkout (requires llvm-21 and bolt-21)

@@ -1,14 +1,13 @@
 tspp
 Copyright (c) 2026 Kenn Software, Inc.
 
-Licensed under the MIT License (see LICENSE).
+Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 tspp is a C++20 derivative port of the TypeScript 7 type checker (the Go implementation in microsoft/TypeScript,
 `tsc/internal`) and bundles TypeScript's `lib.*.d.ts` files. The upstream TypeScript work is Copyright (c) Microsoft
-Corporation and is licensed under the Apache License, Version 2.0; a full copy of that license is preserved in
-`licenses/Apache-2.0.txt`. Files ported from TypeScript have been translated to C++20 and modified for tspp, and the
-bundled `lib.*.d.ts` files remain subject to their upstream Apache-2.0 terms. TypeScript's notices for third-party
-material follow, unchanged from TypeScript's NOTICE.txt.
+Corporation and is licensed under the Apache License, Version 2.0 (see LICENSE). Files ported from TypeScript have been
+translated to C++20 and modified for tspp. TypeScript's notices for third-party material follow, unchanged from
+TypeScript's NOTICE.txt.
 
 ================================================================================
 

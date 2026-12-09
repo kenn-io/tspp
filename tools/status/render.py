@@ -371,10 +371,11 @@ def page_shell(*, title, description, active, body, head, generated, site_url, c
         ("benchmarks", "benchmarks.html", "Benchmarks"),
         ("status", "status.html", "Status"),
     ]
-    nav_html = "".join(
-        f'<a href="{href}"{" aria-current=\"page\"" if key == active else ""}>{label}</a>'
-        for key, href, label in nav_items
-    )
+    nav_parts = []
+    for key, href, label in nav_items:
+        current = ' aria-current="page"' if key == active else ""
+        nav_parts.append(f'<a href="{href}"{current}>{label}</a>')
+    nav_html = "".join(nav_parts)
     canonical = site_url.rstrip("/") + "/" + canonical_path.lstrip("/")
     return f"""<!doctype html>
 <html lang="en">
@@ -402,7 +403,7 @@ def page_shell(*, title, description, active, body, head, generated, site_url, c
 </main>
 <footer class="site-footer">
   <div class="footer-inner">
-    <p><strong>tspp.kenn.io</strong> · MIT License, Copyright (c) 2026 Kenn Software, Inc. · Derivative port of Microsoft TypeScript 7 (Apache-2.0, see <code>NOTICE</code>).</p>
+    <p><strong>tspp.kenn.io</strong> · Apache License 2.0, Copyright (c) 2026 Kenn Software, Inc. · Derivative port of Microsoft TypeScript 7 (see <code>NOTICE</code>).</p>
     <p class="muted">Main at <code>{html.escape(head)}</code> · Generated {html.escape(generated)} · <a href="status.json">status.json</a></p>
   </div>
 </footer>
@@ -440,8 +441,6 @@ def build_overview_page(history, packages, rounds, ts_version, ts_commit):
     if checker:
         tiles.append(("Checker port", f"{100 * checker['ported'] / checker['total']:.0f}%",
                       f"{checker['ported']:,} of {checker['total']:,} Go functions ported"))
-    else:
-        tiles.append(("TypeScript pin", ts_version, f"microsoft/TypeScript@{ts_commit[:10]}"))
 
     tiles_html = '<section class="tiles">' + "".join(
         f'<div class="tile"><div class="tile-label">{html.escape(a)}</div>'
@@ -459,9 +458,6 @@ def build_overview_page(history, packages, rounds, ts_version, ts_commit):
                 '<section><h2>16-thread snapshot</h2>'
                 f'<p class="lede">Latest recorded run (<code>{html.escape(latest["tspp_commit"][:8])}</code>, '
                 f'{html.escape(latest.get("tspp_build", "release build"))}). '
-                'tspp is 3.3x to 5.0x faster than tsgo and edges out tsrs on wall time, while '
-                '<code>bun check</code> leads on 16-thread Effect-heavy t3code and both <code>tsrs</code> and '
-                '<code>bun check</code> use less peak memory today. '
                 '<a href="benchmarks.html">Full tables, memory breakdown, and caveats</a>.</p>'
                 f'{bars}</section>'
             )
@@ -470,9 +466,7 @@ def build_overview_page(history, packages, rounds, ts_version, ts_commit):
         bench_block = (
             '<section><h2>Benchmark snapshot (PGO + BOLT)</h2>'
             '<p class="lede">Recorded on Linux x86-64 (16 CPUs, held-out PGO + BOLT training). '
-            'tspp beats <code>tsgo</code> by 3.0x to 5.0x and matches or edges out <code>tsrs</code> on wall time, '
-            'while <code>bun check</code> leads 16-thread t3code via cross-thread sharing and both <code>tsrs</code> '
-            'and <code>bun check</code> use less peak RSS. <a href="benchmarks.html">Read full tables and caveats</a>.</p>'
+            'tsrs and bun check use less peak memory. <a href="benchmarks.html">Read full tables and caveats</a>.</p>'
             '<div class="table-wrap"><table><thead><tr><th>Project</th><th>Threads</th>'
             '<th class="num">tspp</th><th class="num">tsgo</th><th class="num">tsrs</th>'
             '<th class="num">tsc-rs</th><th class="num">bun check</th></tr></thead><tbody>'
@@ -517,7 +511,7 @@ def build_overview_page(history, packages, rounds, ts_version, ts_commit):
       by import affinity.</p>
     </div>
     <div class="card">
-      <h3>Differential Go oracles</h3>
+      <h3>Verification</h3>
       <p>Every stage compares byte-for-byte against Go programs built from <code>microsoft/TypeScript</code> at the
       pin: scanner, parser, binder, JSDoc, tsconfig, program order, 14,077 conformance baselines, and full checks on
       VS Code and t3code.</p>
@@ -534,7 +528,8 @@ def build_overview_page(history, packages, rounds, ts_version, ts_commit):
   <h2>Build and reproduce benchmarks</h2>
   <p class="lede">Requires Clang 21 (or GCC 15), CMake 3.28+, and Ninja. C++ dependencies fetch at configure time at
   pinned SHA-256 versions.</p>
-  <pre><code>cmake --preset release
+  <pre><code>scripts/ts-ref.sh setup
+cmake --preset release
 cmake --build build/release --target tspp
 
 # Clone pinned public projects (VS Code, t3code) and compare against tsgo, tsrs, tsc-rs, and bun
@@ -552,8 +547,6 @@ def build_architecture_page():
     par_html = markdown_to_html(par_md, min_heading=3, heading_offset=1, add_ids=True, strip_h1=True)
     return f"""<section class="page-head">
   <h1>Architecture</h1>
-  <p class="hero-lead">How tspp ports TypeScript 7 into C++20 and oneTBB, verifies every stage against
-  <code>tsgo</code>, and designs shared-store parallel type checking.</p>
   <nav class="subnav" aria-label="On this page">
     <a href="#goals-and-scope">Goals</a>
     <a href="#pipeline-and-source-layout">Pipeline</a>
@@ -580,8 +573,6 @@ def build_benchmarks_page(rounds):
     archive_html = measurements_html()
     return f"""<section class="page-head">
   <h1>Benchmarks</h1>
-  <p class="hero-lead">Honest performance and memory comparisons against <code>tsgo</code>, <code>tsrs</code>,
-  <code>tsc-rs</code>, and <code>bun check</code>, with exact commits, caveats, and self-serve reproduction scripts.</p>
   <nav class="subnav" aria-label="On this page">
     <a href="#latest-comparison-pgo-bolt">Latest comparison</a>
     <a href="#where-tspp-leads-and-where-competitors-lead">Tradeoffs</a>
@@ -621,11 +612,7 @@ def build_status_page(history, summary, failures, stages, packages, rounds, labe
         tiles.append(("Checker functions", f"{100 * checker['ported'] / checker['total']:.0f}%",
                       f"{checker['ported']:,} of {checker['total']:,} Go functions have a C++ definition"))
 
-    parts = [
-        '<section class="page-head"><h1>Port status</h1>'
-        '<p class="hero-lead">Conformance progress over time, Go-to-C++ function coverage by package, '
-        'differential oracle results, and benchmark timing history.</p></section>'
-    ]
+    parts = ['<section class="page-head"><h1>Port status</h1></section>']
     parts.append('<section class="tiles">' + "".join(
         f'<div class="tile"><div class="tile-label">{html.escape(a)}</div><div class="tile-value">{html.escape(b)}</div>'
         f'<div class="tile-note">{html.escape(c)}</div></div>' for a, b, c in tiles) + "</section>")
@@ -686,7 +673,7 @@ def build_status_page(history, summary, failures, stages, packages, rounds, labe
         parts.append("</section>")
 
     if stages:
-        parts.append('<section><h2>Differential oracle runs</h2><p class="lede">Latest <code>scripts/check.sh --full</code> '
+        parts.append('<section><h2>Verification</h2><p class="lede">Latest <code>scripts/check.sh --full</code> '
                      'comparison of each stage against tsgo over the corpus.</p><ul class="mono">' +
                      "".join(f"<li><strong>{html.escape(s)}</strong>: {html.escape(r)}</li>" for s, r in stages) +
                      "</ul></section>")
@@ -830,7 +817,7 @@ h1 { margin: 0; font-size: 32px; line-height: 1.2; letter-spacing: -0.025em; fon
 .btn-primary { background: #0f766e; border-color: #0f766e; color: #ffffff; }
 .btn-primary:hover { background: #115e59; border-color: #115e59; color: #ffffff; }
 
-.subnav { display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 4px; font-size: 14px; }
+.subnav { display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 10px; font-size: 14px; }
 .subnav a { color: var(--muted); }
 .subnav a:hover { color: var(--accent); }
 
@@ -1068,7 +1055,7 @@ def main(argv=None):
     parser.add_argument("--label", help="what the latest run measured, such as a branch name")
     parser.add_argument("--check-log")
     parser.add_argument("--site-url", default=DEFAULT_SITE_URL,
-                        help=f"canonical site URL (default: {DEFAULT_SITE_URL})")
+                        help=f"Public URL (default: {DEFAULT_SITE_URL})")
     data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     history = data_home / "tspp-bench/history.jsonl"
     parser.add_argument("--bench-history", type=lambda s: Path(s) if s else None,

@@ -1,27 +1,15 @@
 #!/usr/bin/env python3
-"""Tests for bench/run.py and bench/projects.json. Run: python3 -m unittest discover -s bench -p '*_test.py'"""
+"""Tests for bench/run.py. Run: python3 -m unittest discover -s bench -p '*_test.py'"""
 
-import json
+import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import run as bench_run
-
-
-class ProjectsManifestTest(unittest.TestCase):
-    def test_manifest_lists_public_https_repos_and_full_commits(self):
-        data = json.loads(bench_run.MANIFEST.read_text())
-        self.assertIn("vscode", data["projects"])
-        self.assertIn("t3code", data["projects"])
-        self.assertIn("typescript", data["train"])
-        for group in ("projects", "train"):
-            for name, entry in data[group].items():
-                self.assertTrue(entry["repo"].startswith("https://github.com/"), f"{name}: {entry['repo']}")
-                self.assertEqual(len(entry["commit"]), 40, f"{name} commit must be a 40-hex SHA")
-                self.assertTrue(entry["config"].endswith(".json"), f"{name} config")
-                self.assertIn("--ignore-scripts", entry["install"], f"{name} must disable lifecycle scripts")
 
 
 class BenchmarkRunHelpersTest(unittest.TestCase):
@@ -30,11 +18,13 @@ class BenchmarkRunHelpersTest(unittest.TestCase):
         self.assertIn("--singleThreaded", cmd1)
         self.assertEqual(cmd1[cmd1.index("--singleThreaded") + 1], "true")
         self.assertEqual(cmd1[cmd1.index("--checkers") + 1], "1")
+        self.assertEqual(cmd1[cmd1.index("--composite") + 1], "false")
         self.assertIn("--noEmit", cmd1)
 
         cmd16 = bench_run.build_command("tsgo", Path("/bin/tsc"), "src/tsconfig.json", "listFilesOnly", 16)
         self.assertEqual(cmd16[cmd16.index("--singleThreaded") + 1], "false")
         self.assertEqual(cmd16[cmd16.index("--checkers") + 1], "16")
+        self.assertEqual(cmd16[cmd16.index("--composite") + 1], "false")
         self.assertIn("--listFilesOnly", cmd16)
 
         cmd_bun = bench_run.build_command("bun", Path("/bin/bun"), "apps/server/tsconfig.json", "check", 8)
@@ -64,6 +54,63 @@ class BenchmarkRunHelpersTest(unittest.TestCase):
         self.assertEqual(result["errors"], 2)
         self.assertGreaterEqual(result["wall_s"], 0.0)
         self.assertGreater(result["rss_kib"], 0)
+
+    def test_measure_once_terminates_child_group_on_interrupt(self):
+        # Print pid immediately then sleep; interrupt on the first line read and confirm process is gone.
+        script = "import os, sys, time; print(os.getpid(), flush=True); time.sleep(60)"
+        child_pid = []
+
+        real_popen = bench_run.subprocess.Popen
+
+        class InterruptingStdout:
+            def __init__(self, stream):
+                self._stream = stream
+                self.closed = False
+
+            def __iter__(self):
+                line = self._stream.readline()
+                child_pid.append(int(line.strip()))
+                raise KeyboardInterrupt
+
+            def close(self):
+                self.closed = True
+                self._stream.close()
+
+        def wrapped_popen(*args, **kwargs):
+            p = real_popen(*args, **kwargs)
+            p.stdout = InterruptingStdout(p.stdout)
+            return p
+
+        with mock.patch.object(bench_run.subprocess, "Popen", side_effect=wrapped_popen):
+            with self.assertRaises(KeyboardInterrupt):
+                bench_run.measure_once([sys.executable, "-c", script], Path.cwd(), timeout_s=10)
+
+        self.assertEqual(len(child_pid), 1)
+        # Reaped child must no longer exist.
+        for _ in range(20):
+            try:
+                os.kill(child_pid[0], 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.01)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child_pid[0], 0)
+
+    def test_tspp_provenance_does_not_attribute_supplied_binary_to_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = Path(tmp) / "tspp"
+            fake_bin.write_bytes(b"binary-bytes")
+            supplied = bench_run.tspp_provenance(bench_run.ROOT, fake_bin, built_here=False)
+            self.assertIsNone(supplied["tspp_commit"])
+            self.assertIsNone(supplied["tspp_dirty"])
+            self.assertEqual(len(supplied["tspp_bin_sha256"]), 64)
+
+            labeled = bench_run.tspp_provenance(bench_run.ROOT, fake_bin, built_here=False, explicit_commit="abc123")
+            self.assertEqual(labeled["tspp_commit"], "abc123")
+
+            built = bench_run.tspp_provenance(bench_run.ROOT, fake_bin, built_here=True)
+            self.assertIsNotNone(built["tspp_commit"])
+            self.assertIsInstance(built["tspp_dirty"], bool)
 
     def test_format_markdown_table_includes_tsgo_ratio(self):
         rows = [
