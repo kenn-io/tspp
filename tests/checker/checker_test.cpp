@@ -230,6 +230,52 @@ TEST(DenseKeys, ParsedAndBoundFilesAssignImmutablePerFileKeysAndPreserveSequenti
   EXPECT_EQ(fileA->denseNodeCounts, savedCounts);
 }
 
+TEST(DenseKeys, SequentialIdsStayStableAcrossSharedOwnersAndReclaimOnDestruction) {
+  uint32_t sharedUid = 0;
+  uint64_t expectedNodeId = 0;
+  uint64_t expectedSymbolId = 0;
+  {
+    std::shared_ptr<ast::SourceFile> owner1 =
+        parser::parseSourceFile(makeParseOptions("/.src/priv.ts"), "class C { #x = 1; }\n", core::ScriptKind::TS);
+    binder::bindSourceFile(owner1.get());
+    sharedUid = owner1->fileUid;
+    ASSERT_NE(sharedUid, 0U);
+
+    ast::Node* cls = owner1->statements->nodes[0];
+    ast::Node* clsName = cls->name();
+    ast::Symbol* clsSym = ast::nodeSymbol(cls);
+    ASSERT_NE(clsName, nullptr);
+    ASSERT_NE(clsSym, nullptr);
+
+    // Binding a class with a private field calls getSymbolId on the class symbol, and getNodeId records the name.
+    expectedNodeId = ast::getNodeId(clsName);
+    expectedSymbolId = ast::getSymbolId(clsSym);
+    EXPECT_GE(ast::denseSequentialIdCount(sharedUid), 2U);
+
+    // Dropping one shared owner preserves stable sequential IDs while another owner holds the SourceFile.
+    std::shared_ptr<ast::SourceFile> owner2 = owner1;
+    owner1.reset();
+    EXPECT_EQ(ast::getNodeId(clsName), expectedNodeId);
+    EXPECT_EQ(ast::getSymbolId(clsSym), expectedSymbolId);
+    EXPECT_GE(ast::denseSequentialIdCount(sharedUid), 2U);
+  }
+  EXPECT_EQ(ast::denseSequentialIdCount(sharedUid), 0U);
+
+  // Checker-owned local factories also reclaim both node and symbol sequential IDs on destruction.
+  uint32_t localUid = ast::nextFileUid();
+  {
+    ast::NodeFactory localFactory;
+    localFactory.setDenseFileUid(localUid);
+    ast::Node* syntheticId = localFactory.newIdentifier("local");
+    ast::Symbol* localSym = ast::newSymbol(localFactory.arena());
+    localSym->id.store(ast::makeDenseKey(localUid, 0), std::memory_order_relaxed);
+    EXPECT_GT(ast::getNodeId(syntheticId), 0U);
+    EXPECT_GT(ast::getSymbolId(localSym), 0U);
+    EXPECT_EQ(ast::denseSequentialIdCount(localUid), 2U);
+  }
+  EXPECT_EQ(ast::denseSequentialIdCount(localUid), 0U);
+}
+
 TEST(DenseLinkStore, ReadsDoNotAllocateAndHandlesAstLocalAndFallbackKeys) {
   auto fileA = parser::parseSourceFile(makeParseOptions("/.src/a.ts"),
                                        "/** doc */\nexport const x = 1;\nexport const y = 2;\n", core::ScriptKind::TS);

@@ -33,7 +33,7 @@ class NodeFactory {
   core::Arena& arena() { return arena_; }
   int32_t nodeCount() const { return nodeCount_; }
   int32_t textCount() const { return textCount_; }
-  void setDenseFileUid(uint32_t fileUid) { denseFileUid_ = fileUid; }
+  void setDenseFileUid(uint32_t fileUid);
   uint32_t denseFileUid() const { return denseFileUid_; }
   std::array<uint32_t, 3> denseNodeCounts() const { return denseNodeCounts_; }
 

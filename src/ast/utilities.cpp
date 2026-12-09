@@ -964,21 +964,42 @@ std::atomic<uint32_t> nextFileUidCounter{1};
 
 struct DenseSequentialIdTable {
   std::shared_mutex mu;
-  ankerl::unordered_dense::map<uint64_t, uint64_t> map;
+  ankerl::unordered_dense::map<uint32_t, ankerl::unordered_dense::map<uint64_t, uint64_t>> byUid;
 
   uint64_t getOrAssign(uint64_t denseKey, std::atomic<uint64_t>& counter) {
+    uint32_t uid = denseKeyFileUid(denseKey);
     {
       std::shared_lock lock(mu);
-      if (auto it = map.find(denseKey); it != map.end()) {
-        return it->second;
+      if (auto uidIt = byUid.find(uid); uidIt != byUid.end()) {
+        if (auto it = uidIt->second.find(denseKey); it != uidIt->second.end()) {
+          return it->second;
+        }
       }
     }
     std::unique_lock lock(mu);
-    auto [it, inserted] = map.try_emplace(denseKey, 0);
+    auto& inner = byUid[uid];
+    auto [it, inserted] = inner.try_emplace(denseKey, 0);
     if (inserted) {
       it->second = counter.fetch_add(1) + 1;
     }
     return it->second;
+  }
+
+  void releaseUid(uint32_t uid) {
+    {
+      std::shared_lock lock(mu);
+      if (byUid.find(uid) == byUid.end()) {
+        return;
+      }
+    }
+    std::unique_lock lock(mu);
+    byUid.erase(uid);
+  }
+
+  size_t countUid(uint32_t uid) {
+    std::shared_lock lock(mu);
+    auto it = byUid.find(uid);
+    return it != byUid.end() ? it->second.size() : 0;
   }
 };
 
@@ -998,6 +1019,21 @@ uint32_t nextFileUid() {
   uint32_t uid = nextFileUidCounter.fetch_add(1, std::memory_order_relaxed);
   TSPP_ASSERT(uid != 0, "file uid counter wrapped");
   return uid;
+}
+
+void releaseDenseIds(uint32_t fileUid) {
+  if (fileUid == 0) {
+    return;
+  }
+  denseNodeIds().releaseUid(fileUid);
+  denseSymbolIds().releaseUid(fileUid);
+}
+
+size_t denseSequentialIdCount(uint32_t fileUid) {
+  if (fileUid == 0) {
+    return 0;
+  }
+  return denseNodeIds().countUid(fileUid) + denseSymbolIds().countUid(fileUid);
 }
 
 uint64_t getNodeId(Node* node) {

@@ -1165,7 +1165,16 @@ std::span<Node* const> Node::eagerJSDoc(SourceFile* file) {
 NodeFactory::NodeFactory(NodeFactoryHooks hooks, size_t initialArenaSize)
     : arena_(initialArenaSize), hooks_(std::move(hooks)) {}
 
-NodeFactory::~NodeFactory() = default;
+NodeFactory::~NodeFactory() {
+  if (denseFileUid_ != 0) {
+    releaseDenseIds(denseFileUid_);
+  }
+}
+
+void NodeFactory::setDenseFileUid(uint32_t fileUid) {
+  TSPP_ASSERT(denseFileUid_ == 0 || denseFileUid_ == fileUid, "denseFileUid already assigned");
+  denseFileUid_ = fileUid;
+}
 
 Node* NodeFactory::newSourceFile(const SourceFileParseOptions& opts, std::string_view text, NodeList* statements,
                                  Node* endOfFileToken) {

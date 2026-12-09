@@ -196,6 +196,8 @@ inline constexpr uint64_t kDenseLocalIndexMask = kMaxDenseLocalIndex;
 inline constexpr uint64_t kDenseFileUidMask = (uint64_t{1} << (kDenseClassShift - kDenseLocalIndexBits)) - 1;
 
 uint32_t nextFileUid();
+void releaseDenseIds(uint32_t fileUid);
+size_t denseSequentialIdCount(uint32_t fileUid);
 DenseNodeClass denseNodeClassForKind(Kind kind);
 
 inline constexpr uint64_t makeDenseKey(uint32_t fileUid, uint32_t localIndex, uint8_t denseClass = 0) {
