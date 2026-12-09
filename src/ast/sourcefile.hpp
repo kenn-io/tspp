@@ -4,6 +4,7 @@
 // the parser sets. Binder, line-map and language-service fields arrive with their consumers; content-mapped files
 // are out of scope.
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -66,6 +67,10 @@ struct SourceFile : NodeBase, DeclarationBase, LocalsContainerBase, CompositeBas
   std::optional<CheckJsDirective> checkJsDirective;
   int32_t nodeCount = 0;
   int32_t textCount = 0;
+  // Immutable per-file dense index metadata (set once by parser/binder, 0 if not dense-indexed).
+  uint32_t fileUid = 0;
+  std::array<uint32_t, 3> denseNodeCounts = {};
+  uint32_t denseSymbolCount = 0;
   Node* commonJSModuleIndicator = nullptr;
   // If this is the SourceFile itself, then this module was "forced" to be an external module.
   Node* externalModuleIndicator = nullptr;

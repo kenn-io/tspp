@@ -294,6 +294,8 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::vector<ast::DiagnosticPtr> getGlobalDiagnostics();
   // Binds every source file in the program once.
   void bindSourceFiles();
+  // Immutable per-file dense page layout built once after binding and shared across all checkers in the pool.
+  const checker::DenseLayout& denseLayout();
   // Go GetTypeChecker: the pool's first checker, without locking.
   checker::Checker& getTypeChecker();
   // Go GetTypeCheckerForFile: the checker the pool assigned the file to, without locking.
@@ -405,6 +407,8 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::once_flag bindOnce_;
   // Whether bindSourceFiles has run, for symbolCount.
   std::atomic<bool> bound_ = false;
+  std::once_flag denseLayoutOnce_;
+  checker::DenseLayout denseLayout_;
   std::once_flag checkerPoolOnce_;
   std::unique_ptr<checker::CheckerHost> checkerHost_;
   std::unique_ptr<CheckerPool> checkerPool_;

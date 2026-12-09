@@ -73,6 +73,12 @@ class LinkStore {
     return it == entries_.end() ? nullptr : it->second;
   }
 
+  size_t bytesAllocated() const {
+    size_t mapBytes = entries_.values().capacity() * sizeof(typename decltype(entries_)::value_type) +
+                      entries_.bucket_count() * sizeof(uint64_t);
+    return mapBytes + entries_.size() * sizeof(V);
+  }
+
  private:
   ankerl::unordered_dense::map<K, V*, Hash> entries_;
   detail::LinkStorage<V> storage_;
@@ -145,6 +151,33 @@ class PagedLinkStore {
     } else {
       return page->slots[i];
     }
+  }
+
+  size_t bytesAllocated() const {
+    if (root_ == nullptr) {
+      return 0;
+    }
+    size_t total = sizeof(RootPage);
+    for (const MidPage* mid : root_->mids) {
+      if (mid == nullptr) {
+        continue;
+      }
+      total += sizeof(MidPage);
+      for (const Page* page : mid->pages) {
+        if (page == nullptr) {
+          continue;
+        }
+        total += sizeof(Page);
+        if constexpr (Layout == LinkPages::Pointers) {
+          for (const V* slot : page->slots) {
+            if (slot != nullptr) {
+              total += sizeof(V);
+            }
+          }
+        }
+      }
+    }
+    return total;
   }
 
  private:

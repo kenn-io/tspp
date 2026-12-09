@@ -78,6 +78,8 @@ struct Symbol {
   SymbolFlags combinedLocalAndExportSymbolFlags() const;
 };
 
+static_assert(sizeof(Symbol) == 24, "ast::Symbol must remain 24 bytes");
+
 // Go's NewSymbol: a symbol with its own data.
 Symbol* newSymbol(core::Arena& arena);
 

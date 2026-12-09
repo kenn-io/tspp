@@ -26,14 +26,20 @@ void bindSourceFile(ast::SourceFile* file) {
     b.bind(file);
     b.bindDeferredExpandoAssignments();
     file->symbolCount = b.symbolCount;
+    file->denseSymbolCount = file->fileUid != 0 && b.symbolCount > 0
+                                 ? std::min<uint32_t>(static_cast<uint32_t>(b.symbolCount), ast::kMaxDenseLocalIndex)
+                                 : 0;
   });
 }
 
 std::string_view Binder::intern(std::string_view text) { return arena().copyString(text); }
 
 Symbol* Binder::newSymbol(SymbolFlags flags, std::string_view name) {
-  symbolCount++;
+  uint32_t idx = static_cast<uint32_t>(symbolCount++);
   Symbol* result = ast::newSymbol(arena());
+  if (file->fileUid != 0 && idx < ast::kMaxDenseLocalIndex) {
+    result->id.store(ast::makeDenseKey(file->fileUid, idx), std::memory_order_relaxed);
+  }
   result->setFlags(flags);
   result->setName(name);
   return result;

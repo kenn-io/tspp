@@ -325,11 +325,15 @@ void KeyBuilder::writeUint64(uint64_t v) {
   inlineLength_ += 8;
 }
 
-void KeyBuilder::writeSymbol(ast::Symbol* s) { writeUint64(ast::getSymbolId(s)); }
+void KeyBuilder::writeSymbol(ast::Symbol* s) {
+  uint64_t raw = s->id.load(std::memory_order_relaxed);
+  writeUint64(ast::isDenseKey(raw) ? raw : ast::getSymbolId(s));
+}
 
 void KeyBuilder::writeNode(ast::Node* node) {
   if (node != nullptr) {
-    writeUint64(ast::getNodeId(node));
+    uint64_t raw = node->id.load(std::memory_order_relaxed);
+    writeUint64(ast::isDenseKey(raw) ? raw : ast::getNodeId(node));
   }
 }
 

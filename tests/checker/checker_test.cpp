@@ -3,12 +3,15 @@
 #include <gtest/gtest.h>
 
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "ast/ast.hpp"
+#include "binder/binder.hpp"
 #include "checker/links.hpp"
 #include "core/arena.hpp"
 #include "core/linkstore.hpp"
+#include "parser/parser.hpp"
 #include "testutil/harnessutil/harnessutil.hpp"
 
 namespace tspp::checker {
@@ -157,6 +160,301 @@ TEST(NodeIdGenerator, AssignsContiguousBlocksAndPreservesExistingIds) {
   }
   std::ranges::sort(ids);
   EXPECT_EQ(std::ranges::unique(ids).begin(), ids.end());
+}
+
+ast::SourceFileParseOptions makeParseOptions(std::string_view name) {
+  ast::SourceFileParseOptions opts;
+  opts.fileName = tspath::rootedFilePathFromNormalized(name);
+  return opts;
+}
+
+TEST(DenseKeys, ParsedAndBoundFilesAssignImmutablePerFileKeysAndPreserveSequentialIds) {
+  auto fileA = parser::parseSourceFile(makeParseOptions("/.src/a.ts"),
+                                       "/** @type {Foo} */\nclass A { #x = 1; }\nfunction f(v: Foo) { return v; }\n",
+                                       core::ScriptKind::TS);
+  auto fileB = parser::parseSourceFile(makeParseOptions("/.src/b.ts"), "class B { #y = 2; }\nconst b = 2;\n",
+                                       core::ScriptKind::TS);
+  binder::bindSourceFile(fileA.get());
+  binder::bindSourceFile(fileB.get());
+
+  ASSERT_NE(fileA->fileUid, 0U);
+  ASSERT_NE(fileB->fileUid, 0U);
+  EXPECT_NE(fileA->fileUid, fileB->fileUid);
+  EXPECT_GT(fileA->denseNodeCounts[static_cast<size_t>(ast::DenseNodeClass::SymbolNodes) - 1], 0U);
+  EXPECT_GT(fileA->denseNodeCounts[static_cast<size_t>(ast::DenseNodeClass::Signatures) - 1], 0U);
+  EXPECT_GT(fileA->denseNodeCounts[static_cast<size_t>(ast::DenseNodeClass::TypeNodes) - 1], 0U);
+  EXPECT_GT(fileA->denseSymbolCount, 0U);
+
+  // Parsed nodes in dense classes carry immutable per-file keys partitioned by DenseNodeClass.
+  ast::Node* classA = fileA->statements->nodes[0];
+  ast::Node* fnA = fileA->statements->nodes[1];
+  ast::Node* fnName = fnA->name();
+  ast::Node* paramType = fnA->parameters()[0]->type();
+  uint64_t rawFn = fnA->id.load(std::memory_order_relaxed);
+  uint64_t rawName = fnName->id.load(std::memory_order_relaxed);
+  uint64_t rawType = paramType->id.load(std::memory_order_relaxed);
+  ASSERT_TRUE(ast::isDenseKeyOfClass(rawFn, static_cast<uint8_t>(ast::DenseNodeClass::Signatures)));
+  ASSERT_TRUE(ast::isDenseKeyOfClass(rawName, static_cast<uint8_t>(ast::DenseNodeClass::SymbolNodes)));
+  ASSERT_TRUE(ast::isDenseKeyOfClass(rawType, static_cast<uint8_t>(ast::DenseNodeClass::TypeNodes)));
+  EXPECT_EQ(ast::denseKeyFileUid(rawName), fileA->fileUid);
+  EXPECT_LT(ast::denseKeyLocalIndex(rawName),
+            fileA->denseNodeCounts[static_cast<size_t>(ast::DenseNodeClass::SymbolNodes) - 1]);
+  // Structural nodes outside the 3 dense classes keep id == 0 until getNodeId is called.
+  EXPECT_FALSE(ast::isDenseKey(classA->id.load(std::memory_order_relaxed)));
+
+  // getNodeId returns a stable sequential id without mutating a node's immutable dense key.
+  uint64_t seqName = ast::getNodeId(fnName);
+  EXPECT_GT(seqName, 0U);
+  EXPECT_LT(seqName, ast::blockIdOffset);
+  EXPECT_EQ(ast::getNodeId(fnName), seqName);
+  EXPECT_EQ(fnName->id.load(std::memory_order_relaxed), rawName);
+
+  // Bound symbols carry immutable dense keys and getSymbolId stays sequential without mutating Symbol::id.
+  ast::Symbol* symA = ast::nodeSymbol(classA);
+  ASSERT_NE(symA, nullptr);
+  uint64_t rawSymA = symA->id.load(std::memory_order_relaxed);
+  ASSERT_TRUE(ast::isDenseKey(rawSymA));
+  EXPECT_EQ(ast::denseKeyFileUid(rawSymA), fileA->fileUid);
+  EXPECT_LT(ast::denseKeyLocalIndex(rawSymA), fileA->denseSymbolCount);
+  uint64_t seqSymA = ast::getSymbolId(symA);
+  EXPECT_GT(seqSymA, 0U);
+  EXPECT_LT(seqSymA, ast::blockIdOffset);
+  EXPECT_EQ(ast::getSymbolId(symA), seqSymA);
+  EXPECT_EQ(symA->id.load(std::memory_order_relaxed), rawSymA);
+
+  // Lazily parsed JSDoc nodes do not receive file dense keys even for dense-class kinds (TypeReference, Identifier).
+  std::span<ast::Node* const> jsdocs = classA->jsDoc(fileA.get());
+  ASSERT_FALSE(jsdocs.empty());
+  ast::NodeList* tags = jsdocs[0]->asJSDoc()->tags;
+  ASSERT_NE(tags, nullptr);
+  ASSERT_FALSE(tags->nodes.empty());
+  ast::Node* typeExpr = tags->nodes[0]->asJSDocTypeTag()->typeExpression;
+  ASSERT_NE(typeExpr, nullptr);
+  ast::Node* typeRef = typeExpr->asJSDocTypeExpression()->type;
+  ASSERT_NE(typeRef, nullptr);
+  ast::Node* typeName = typeRef->asTypeReferenceNode()->typeName;
+  ASSERT_NE(typeName, nullptr);
+  ASSERT_EQ(ast::denseNodeClassForKind(typeExpr->kind), ast::DenseNodeClass::TypeNodes);
+  ASSERT_EQ(ast::denseNodeClassForKind(typeRef->kind), ast::DenseNodeClass::TypeNodes);
+  ASSERT_EQ(ast::denseNodeClassForKind(typeName->kind), ast::DenseNodeClass::SymbolNodes);
+  EXPECT_FALSE(ast::isDenseKey(typeExpr->id.load(std::memory_order_relaxed)));
+  EXPECT_FALSE(ast::isDenseKey(typeRef->id.load(std::memory_order_relaxed)));
+  EXPECT_FALSE(ast::isDenseKey(typeName->id.load(std::memory_order_relaxed)));
+}
+
+TEST(DenseKeys, SequentialIdsStayStableAcrossSharedOwnersAndReclaimOnDestruction) {
+  uint32_t sharedUid = 0;
+  uint64_t expectedNodeId = 0;
+  uint64_t expectedSymbolId = 0;
+  {
+    std::shared_ptr<ast::SourceFile> owner1 =
+        parser::parseSourceFile(makeParseOptions("/.src/priv.ts"), "class C { #x = 1; }\n", core::ScriptKind::TS);
+    binder::bindSourceFile(owner1.get());
+    sharedUid = owner1->fileUid;
+    ASSERT_NE(sharedUid, 0U);
+
+    ast::Node* cls = owner1->statements->nodes[0];
+    ast::Node* clsName = cls->name();
+    ast::Symbol* clsSym = ast::nodeSymbol(cls);
+    ASSERT_NE(clsName, nullptr);
+    ASSERT_NE(clsSym, nullptr);
+
+    // Binding a class with a private field calls getSymbolId on the class symbol, and getNodeId records the name.
+    expectedNodeId = ast::getNodeId(clsName);
+    expectedSymbolId = ast::getSymbolId(clsSym);
+    EXPECT_GE(ast::denseSequentialIdCount(sharedUid), 2U);
+
+    // Dropping one shared owner preserves stable sequential IDs while another owner holds the SourceFile.
+    std::shared_ptr<ast::SourceFile> owner2 = owner1;
+    owner1.reset();
+    EXPECT_EQ(ast::getNodeId(clsName), expectedNodeId);
+    EXPECT_EQ(ast::getSymbolId(clsSym), expectedSymbolId);
+    EXPECT_GE(ast::denseSequentialIdCount(sharedUid), 2U);
+  }
+  EXPECT_EQ(ast::denseSequentialIdCount(sharedUid), 0U);
+
+  // Checker-owned local factories also reclaim both node and symbol sequential IDs on destruction.
+  uint32_t localUid = ast::nextFileUid();
+  {
+    ast::NodeFactory localFactory;
+    localFactory.setDenseFileUid(localUid);
+    ast::Node* syntheticId = localFactory.newIdentifier("local");
+    ast::Symbol* localSym = ast::newSymbol(localFactory.arena());
+    localSym->id.store(ast::makeDenseKey(localUid, 0), std::memory_order_relaxed);
+    EXPECT_GT(ast::getNodeId(syntheticId), 0U);
+    EXPECT_GT(ast::getSymbolId(localSym), 0U);
+    EXPECT_EQ(ast::denseSequentialIdCount(localUid), 2U);
+  }
+  EXPECT_EQ(ast::denseSequentialIdCount(localUid), 0U);
+}
+
+TEST(DenseLinkStore, ReadsDoNotAllocateAndHandlesAstLocalAndFallbackKeys) {
+  auto fileA =
+      parser::parseSourceFile(makeParseOptions("/.src/a.ts"),
+                              "/** @type {Foo} */\nexport const x = 1;\nexport const y = 2;\n", core::ScriptKind::TS);
+  auto fileB = parser::parseSourceFile(makeParseOptions("/.src/b.ts"), "export const z = 3;\n", core::ScriptKind::TS);
+  binder::bindSourceFile(fileA.get());
+  binder::bindSourceFile(fileB.get());
+
+  std::array<ast::SourceFile*, 2> files = {fileA.get(), fileB.get()};
+  DenseLayout layout = DenseLayout::build(files);
+  uint32_t localUid = ast::nextFileUid();
+
+  core::Arena arena;
+  struct Link {
+    uint64_t tag = 0;
+    void* extra[3] = {};
+  };
+  NodeLinkStore<Link, ast::DenseNodeClass::SymbolNodes> nodeStore(arena, &layout, localUid);
+  SymbolLinkStore<Link, core::LinkPages::Pointers, core::LinkPages::Inline> symStore(arena, &layout, localUid);
+
+  ast::Node* idA0 = fileA->statements->nodes[0]
+                        ->asVariableStatement()
+                        ->declarationList->asVariableDeclarationList()
+                        ->declarations->nodes[0]
+                        ->name();
+  ast::Node* idA1 = fileA->statements->nodes[1]
+                        ->asVariableStatement()
+                        ->declarationList->asVariableDeclarationList()
+                        ->declarations->nodes[0]
+                        ->name();
+  ast::Node* idB0 = fileB->statements->nodes[0]
+                        ->asVariableStatement()
+                        ->declarationList->asVariableDeclarationList()
+                        ->declarations->nodes[0]
+                        ->name();
+  ast::Node* lazyDoc = fileA->statements->nodes[0]
+                           ->jsDoc(fileA.get())[0]
+                           ->asJSDoc()
+                           ->tags->nodes[0]
+                           ->asJSDocTypeTag()
+                           ->typeExpression->asJSDocTypeExpression()
+                           ->type->asTypeReferenceNode()
+                           ->typeName;
+  ASSERT_EQ(ast::denseNodeClassForKind(lazyDoc->kind), ast::DenseNodeClass::SymbolNodes);
+  ast::NodeFactory syntheticFactory;
+  syntheticFactory.setDenseFileUid(localUid);
+  ast::Node* localNode = syntheticFactory.newIdentifier("local");
+  ast::NodeFactory externalFactory;
+  ast::Node* fallbackNode = externalFactory.newIdentifier("fallback");
+
+  // Non-allocating tryGet leaves untouched stores at zero bytes and does not mutate ids.
+  EXPECT_EQ(nodeStore.tryGet(idA0), nullptr);
+  EXPECT_EQ(nodeStore.tryGet(localNode), nullptr);
+  EXPECT_EQ(nodeStore.tryGet(lazyDoc), nullptr);
+  EXPECT_EQ(nodeStore.tryGet(fallbackNode), nullptr);
+  EXPECT_EQ(nodeStore.bytesAllocated(), 0U);
+  EXPECT_EQ(lazyDoc->id.load(std::memory_order_relaxed), 0U);
+  EXPECT_EQ(fallbackNode->id.load(std::memory_order_relaxed), 0U);
+
+  nodeStore.get(idA0)->tag = 10;
+  nodeStore.get(idB0)->tag = 20;
+  nodeStore.get(localNode)->tag = 30;
+  nodeStore.get(lazyDoc)->tag = 40;
+  nodeStore.get(fallbackNode)->tag = 50;
+
+  EXPECT_EQ(nodeStore.tryGet(idA0)->tag, 10U);
+  EXPECT_EQ(nodeStore.tryGet(idA1), nullptr);  // neighbor in same page still absent
+  EXPECT_EQ(nodeStore.tryGet(idB0)->tag, 20U);
+  EXPECT_EQ(nodeStore.tryGet(localNode)->tag, 30U);
+  EXPECT_EQ(nodeStore.tryGet(lazyDoc)->tag, 40U);
+  EXPECT_EQ(nodeStore.tryGet(fallbackNode)->tag, 50U);
+  EXPECT_EQ(lazyDoc->id.load(std::memory_order_relaxed), 0U);
+  EXPECT_GT(nodeStore.bytesAllocated(), 0U);
+
+  // SymbolLinkStore with Pointer AST pages + Inline local pages + fallback.
+  ast::Symbol* symA = fileA->locals->get("x");
+  ast::Symbol* symB = fileB->locals->get("z");
+  ASSERT_NE(symA, nullptr);
+  ASSERT_NE(symB, nullptr);
+  ast::Symbol* localSym0 = ast::newSymbol(arena);
+  localSym0->id.store(ast::makeDenseKey(localUid, 0), std::memory_order_relaxed);
+  ast::Symbol* localSym1 = ast::newSymbol(arena);
+  localSym1->id.store(ast::makeDenseKey(localUid, 1), std::memory_order_relaxed);
+  ast::Symbol* fallbackSym = ast::newSymbol(arena);
+
+  EXPECT_EQ(symStore.tryGet(symA), nullptr);
+  EXPECT_EQ(symStore.tryGet(localSym0), nullptr);
+  EXPECT_EQ(symStore.tryGet(fallbackSym), nullptr);
+  EXPECT_EQ(symStore.bytesAllocated(), 0U);
+
+  symStore.get(symA)->tag = 101;
+  symStore.get(localSym0)->tag = 202;
+  symStore.get(fallbackSym)->tag = 303;
+  EXPECT_EQ(symStore.tryGet(symA)->tag, 101U);
+  EXPECT_EQ(symStore.tryGet(symB), nullptr);
+  EXPECT_EQ(symStore.tryGet(localSym0)->tag, 202U);
+  EXPECT_EQ(symStore.tryGet(localSym1), nullptr);  // inline local page bitmap keeps uncreated slot absent
+  EXPECT_EQ(symStore.tryGet(fallbackSym)->tag, 303U);
+  EXPECT_EQ(fallbackSym->id.load(std::memory_order_relaxed), 0U);
+}
+
+TEST(DenseLinkStore, SparseLayoutAndSharedSourceFileAcrossConcurrentPrograms) {
+  auto sharedLib =
+      parser::parseSourceFile(makeParseOptions("/.lib/lib.d.ts"),
+                              "declare const libA: number;\ndeclare const libB: string;\n", core::ScriptKind::TS);
+  binder::bindSourceFile(sharedLib.get());
+
+  // Force a large fileUid gap (mirroring CachedCompilerHost reusing lib.*.d.ts in later conformance configs).
+  for (int i = 0; i < 400; ++i) {
+    (void)ast::nextFileUid();
+  }
+  auto progFile1 = parser::parseSourceFile(makeParseOptions("/.src/p1.ts"), "const p1 = libA;\n", core::ScriptKind::TS);
+  auto progFile2 = parser::parseSourceFile(makeParseOptions("/.src/p2.ts"), "const p2 = libB;\n", core::ScriptKind::TS);
+  binder::bindSourceFile(progFile1.get());
+  binder::bindSourceFile(progFile2.get());
+
+  std::array<ast::SourceFile*, 2> files1 = {sharedLib.get(), progFile1.get()};
+  std::array<ast::SourceFile*, 2> files2 = {progFile2.get(), sharedLib.get()};
+  DenseLayout layout1 = DenseLayout::build(files1);
+  DenseLayout layout2 = DenseLayout::build(files2);
+  EXPECT_NE(layout1.symbolPageBase(sharedLib->fileUid), kInvalidPageBase);
+  EXPECT_NE(layout2.symbolPageBase(sharedLib->fileUid), kInvalidPageBase);
+
+  ast::Symbol* libA = sharedLib->locals->get("libA");
+  ast::Symbol* libB = sharedLib->locals->get("libB");
+  ASSERT_NE(libA, nullptr);
+  ASSERT_NE(libB, nullptr);
+  uint64_t savedLibAId = libA->id.load(std::memory_order_relaxed);
+  uint64_t savedLibBId = libB->id.load(std::memory_order_relaxed);
+
+  // Two programs concurrently read/write their own stores backed by the shared lib.d.ts SourceFile.
+  auto runProgram = [&](const DenseLayout& layout, uint64_t tagOffset) {
+    core::Arena arena;
+    SymbolLinkStore<uint64_t> store(arena, &layout, ast::nextFileUid());
+    for (int iter = 0; iter < 50; ++iter) {
+      *store.get(libA) = tagOffset + 1;
+      *store.get(libB) = tagOffset + 2;
+      EXPECT_EQ(*store.tryGet(libA), tagOffset + 1);
+      EXPECT_EQ(*store.tryGet(libB), tagOffset + 2);
+    }
+  };
+  std::thread t1(runProgram, std::cref(layout1), 1000);
+  std::thread t2(runProgram, std::cref(layout2), 2000);
+  t1.join();
+  t2.join();
+
+  EXPECT_EQ(libA->id.load(std::memory_order_relaxed), savedLibAId);
+  EXPECT_EQ(libB->id.load(std::memory_order_relaxed), savedLibBId);
+}
+
+TEST(DenseLinkStore, SignatureHelpClearsPreviouslyUncachedAncestorLinks) {
+  constexpr std::string_view kSource = R"(
+interface Monad<A> { Array: A[] }
+type MonadIdentifier = keyof Monad<unknown>;
+declare const setBindGeneric: <I extends MonadIdentifier>(
+  id: I,
+  bind: <A, B>(g: (a: A) => Monad<B>[I]) => (fa: Monad<A>[I]) => Monad<B>[I],
+) => void;
+setBindGeneric("Array", g => fa => fa.flatMap(g));
+)";
+  TestConfiguration editorFirstConfig{{"strict", "true"}, {"noemit", "true"}, {"checkorder", "editorfirst"}};
+  auto editorFirstResult = compileFiles({{"/.src/a.ts", std::string(kSource)}}, {}, &editorFirstConfig, nullptr,
+                                        tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(editorFirstResult->error, "");
+  ASSERT_EQ(editorFirstResult->diagnostics.size(), 2U);
+  EXPECT_EQ(editorFirstResult->diagnostics[0]->code(), 2719);
+  EXPECT_EQ(editorFirstResult->diagnostics[1]->code(), 2345);
 }
 
 TEST(Checker, ReportsGlobalThisAndUndefinedRedeclaration) {

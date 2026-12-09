@@ -296,7 +296,8 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
 void Checker::inferFromAliasTypeArguments(InferenceState& n, Type* source, Type* target) {
   // Source and target are types originating in the same generic type alias declaration.
   // Simply infer from source type arguments to target type arguments, with defaults applied.
-  std::span<Type* const> params = typeAliasLinks_.get(source->alias->symbol)->typeParameters;
+  const TypeAliasLinks* aliasLinks = typeAliasLinks_.tryGet(source->alias->symbol);
+  std::span<Type* const> params = aliasLinks != nullptr ? aliasLinks->typeParameters : std::span<Type* const>{};
   int32_t minParams = getMinTypeArgumentCount(params);
   bool nodeIsInJsFile = ast::isInJSFile(source->alias->symbol->valueDeclaration());
   std::vector<Type*> sourceTypes =
@@ -1243,7 +1244,9 @@ void Checker::resolveReverseMappedTypeMembers(Type* t) {
     ast::Symbol* inferredProp =
         newSymbolEx(ast::SymbolFlags::Property | (prop->flags() & optionalMask), prop->name(), checkFlags);
     inferredProp->setDeclarations(arena_, prop->declarations());
-    setValueSymbolNameType(arena_, valueSymbolLinks_.get(inferredProp), valueSymbolLinks_.get(prop)->getNameType());
+    const ValueSymbolLinks* propLinks = valueSymbolLinks_.tryGet(prop);
+    setValueSymbolNameType(arena_, valueSymbolLinks_.get(inferredProp),
+                           propLinks != nullptr ? propLinks->getNameType() : nullptr);
     ReverseMappedSymbolLinks* links = reverseMappedSymbolLinks_.get(inferredProp);
     links->propertyType = getTypeOfSymbol(prop);
     Type* constraintTarget = r->constraintType->asIndexType()->target;
@@ -1269,9 +1272,10 @@ void Checker::resolveReverseMappedTypeMembers(Type* t) {
 Type* Checker::getTypeOfReverseMappedSymbol(ast::Symbol* symbol) {
   ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
   if (links->resolvedType == nullptr) {
-    ReverseMappedSymbolLinks* reverseLinks = reverseMappedSymbolLinks_.get(symbol);
-    Type* t =
-        inferReverseMappedType(reverseLinks->propertyType, reverseLinks->mappedType, reverseLinks->constraintType);
+    const ReverseMappedSymbolLinks* reverseLinks = reverseMappedSymbolLinks_.tryGet(symbol);
+    Type* t = reverseLinks != nullptr ? inferReverseMappedType(reverseLinks->propertyType, reverseLinks->mappedType,
+                                                               reverseLinks->constraintType)
+                                      : nullptr;
     links->resolvedType = t != nullptr ? t : unknownType_;
   }
   return links->resolvedType;

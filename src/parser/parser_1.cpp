@@ -35,6 +35,7 @@ std::unique_ptr<ast::SourceFile> parseSourceFile(const ast::SourceFileParseOptio
                                                  core::ScriptKind scriptKind) {
   Parser p;
   p.initializeState(opts, sourceText, scriptKind);
+  p.factory->setDenseFileUid(ast::nextFileUid());
   p.nextToken();
   ast::SourceFile* result = p.scriptKind == core::ScriptKind::JSON ? p.parseJSONText() : p.parseSourceFileWorker();
   std::unique_ptr<ast::SourceFile> owned = p.factory->releaseSourceFile(result);
@@ -382,6 +383,8 @@ void Parser::finishSourceFile(ast::SourceFile* result, bool isDeclarationFile) {
   result->flags |= sourceFlags;
   result->nodeCount = factory->nodeCount();
   result->textCount = factory->textCount();
+  result->fileUid = factory->denseFileUid();
+  result->denseNodeCounts = factory->denseNodeCounts();
   result->identifierCount = identifierCount;
   result->jsdocCache = createJSDocCache();
   // For non-JS files, enable lazy JSDoc parsing on demand

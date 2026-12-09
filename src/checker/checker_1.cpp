@@ -149,22 +149,24 @@ Checker::Checker(CheckerHost& program)
       program_(program),
       compilerOptions_(program.options()),
       files_(program.sourceFiles()),
-      mergedSymbols_(arena_),
-      symbolReferenceLinks_(arena_),
+      denseLayout_(&program.denseLayout()),
+      localUid_(ast::nextFileUid()),
+      mergedSymbols_(arena_, denseLayout_, localUid_),
+      symbolReferenceLinks_(arena_, denseLayout_, localUid_),
       nodeLinks_(arena_),
-      signatureLinks_(arena_),
-      symbolNodeLinks_(arena_),
-      typeNodeLinks_(arena_),
-      valueSymbolLinks_(arena_),
-      aliasSymbolLinks_(arena_),
+      signatureLinks_(arena_, denseLayout_, localUid_),
+      symbolNodeLinks_(arena_, denseLayout_, localUid_),
+      typeNodeLinks_(arena_, denseLayout_, localUid_),
+      valueSymbolLinks_(arena_, denseLayout_, localUid_),
+      aliasSymbolLinks_(arena_, denseLayout_, localUid_),
       lateBoundLinks_(arena_),
       typeAliasLinks_(arena_),
       declaredTypeLinks_(arena_),
       spreadLinks_(arena_),
       membersAndExportsLinks_(arena_),
-      deferredSymbolLinks_(arena_),
-      mappedSymbolLinks_(arena_),
-      reverseMappedSymbolLinks_(arena_),
+      deferredSymbolLinks_(arena_, denseLayout_, localUid_),
+      mappedSymbolLinks_(arena_, denseLayout_, localUid_),
+      reverseMappedSymbolLinks_(arena_, denseLayout_, localUid_),
       moduleSymbolLinks_(arena_),
       exportTypeLinks_(arena_),
       enumMemberLinks_(arena_),
@@ -179,6 +181,7 @@ Checker::Checker(CheckerHost& program)
       containingSymbolLinks_(arena_),
       declarationLinks_(arena_),
       declarationFileLinks_(arena_) {
+  factory_->setDenseFileUid(localUid_);
   evaluator_ =
       evaluator::newEvaluator([this](ast::Node* expr, ast::Node* location) { return evaluateEntity(expr, location); },
                               ast::OuterExpressionKinds::None);
@@ -220,6 +223,7 @@ Checker::Checker(CheckerHost& program)
 
   for (size_t i = 0; i < primitiveTypeSuggestionPairs.size(); ++i) {
     ast::Symbol* sym = ast::newSymbol(arena_);
+    assignLocalSymbolDenseKey(sym);
     sym->setFlags(ast::SymbolFlags::TypeAlias | ast::SymbolFlags::Transient);
     sym->setName(primitiveTypeSuggestionPairs[i].second);
     primitiveTypeAliasSuggestions_[i] = {primitiveTypeSuggestionPairs[i].first, sym};
@@ -387,6 +391,21 @@ void Checker::censusCheckDiagnostic(const ast::DiagnosticPtr& diagnostic) const 
 }
 #endif
 
+size_t Checker::linkStoreBytes() const {
+  return mergedSymbols_.bytesAllocated() + symbolReferenceLinks_.bytesAllocated() + nodeLinks_.bytesAllocated() +
+         signatureLinks_.bytesAllocated() + symbolNodeLinks_.bytesAllocated() + typeNodeLinks_.bytesAllocated() +
+         valueSymbolLinks_.bytesAllocated() + aliasSymbolLinks_.bytesAllocated() + lateBoundLinks_.bytesAllocated() +
+         typeAliasLinks_.bytesAllocated() + declaredTypeLinks_.bytesAllocated() + spreadLinks_.bytesAllocated() +
+         membersAndExportsLinks_.bytesAllocated() + deferredSymbolLinks_.bytesAllocated() +
+         mappedSymbolLinks_.bytesAllocated() + reverseMappedSymbolLinks_.bytesAllocated() +
+         moduleSymbolLinks_.bytesAllocated() + exportTypeLinks_.bytesAllocated() + enumMemberLinks_.bytesAllocated() +
+         assertionLinks_.bytesAllocated() + arrayLiteralLinks_.bytesAllocated() + computedNameLinks_.bytesAllocated() +
+         sourceFileLinks_.bytesAllocated() + varianceLinks_.bytesAllocated() +
+         markedAssignmentSymbolLinks_.bytesAllocated() + switchStatementLinks_.bytesAllocated() +
+         jsxElementLinks_.bytesAllocated() + containingSymbolLinks_.bytesAllocated() +
+         declarationLinks_.bytesAllocated() + declarationFileLinks_.bytesAllocated();
+}
+
 void Checker::recordNotPorted(std::string_view fn) {
   if (!unportedSet_.contains(fn)) {
     // Some markers are built at run time, so the checker keeps its own copy.
@@ -458,7 +477,8 @@ ast::Symbol* Checker::getGlobalTypeAliasSymbol(std::string_view name, size_t ari
   // Resolve the declared type of the symbol. This resolves type parameters for the type alias so that we can check
   // arity.
   getDeclaredTypeOfSymbol(symbol);
-  if (typeAliasLinks_.get(symbol)->typeParameters.size() != arity) {
+  const TypeAliasLinks* aliasLinks = typeAliasLinks_.tryGet(symbol);
+  if (aliasLinks == nullptr || aliasLinks->typeParameters.size() != arity) {
     if (reportErrors) {
       auto decls = symbol->declarations();
       auto decl = std::ranges::find_if(decls, [](ast::Node* d) { return ast::isTypeAliasDeclaration(d); });
@@ -811,7 +831,8 @@ void Checker::symbolReferenced(ast::Symbol* symbol, ast::SymbolFlags meaning) {
 }
 
 core::Tristate Checker::getRequiresScopeChangeCache(ast::Node* node) {
-  return nodeLinks_.get(node)->declarationRequiresScopeChange;
+  const NodeLinks* links = nodeLinks_.tryGet(node);
+  return links != nullptr ? links->declarationRequiresScopeChange : core::Tristate::Unknown;
 }
 
 void Checker::setRequiresScopeChangeCache(ast::Node* node, core::Tristate value) {
@@ -1435,7 +1456,8 @@ ast::Symbol* Checker::getSymbol(const ast::SymbolTable* symbols, std::string_vie
 ast::Node* Checker::getTypeOnlyAliasDeclaration(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias)) {
     resolveAlias(symbol);
-    return aliasSymbolLinks_.get(symbol)->typeOnlyDeclaration;
+    const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(symbol);
+    return links != nullptr ? links->typeOnlyDeclaration : nullptr;
   }
   return nullptr;
 }
@@ -1443,8 +1465,9 @@ ast::Node* Checker::getTypeOnlyAliasDeclaration(ast::Symbol* symbol) {
 ast::Node* Checker::getTypeOnlyAliasDeclarationEx(ast::Symbol* symbol, ast::SymbolFlags meaning) {
   while (core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias) && !core::hasFlag(symbol->flags(), meaning)) {
     ast::Symbol* resolved = resolveAlias(symbol);
-    if (ast::Node* typeOnlyDecl = aliasSymbolLinks_.get(symbol)->typeOnlyDeclaration; typeOnlyDecl != nullptr) {
-      return typeOnlyDecl;
+    if (const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(symbol);
+        links != nullptr && links->typeOnlyDeclaration != nullptr) {
+      return links->typeOnlyDeclaration;
     }
     symbol = resolved;
   }
@@ -2390,21 +2413,23 @@ void Checker::checkAccessorDeclaration(ast::Node* node) {
     ast::Symbol* symbol = getSymbolOfDeclaration(node);
     ast::Node* getter = ast::getDeclarationOfKind(symbol, ast::Kind::GetAccessor);
     ast::Node* setter = ast::getDeclarationOfKind(symbol, ast::Kind::SetAccessor);
-    if (getter != nullptr && setter != nullptr &&
-        !core::hasFlag(nodeLinks_.get(getter)->flags, NodeCheckFlags::TypeChecked)) {
-      nodeLinks_.get(getter)->flags |= NodeCheckFlags::TypeChecked;
-      ast::ModifierFlags getterFlags = getter->modifierFlags();
-      ast::ModifierFlags setterFlags = setter->modifierFlags();
-      if ((getterFlags & ast::ModifierFlags::Abstract) != (setterFlags & ast::ModifierFlags::Abstract)) {
-        error(getter->name(), diagnostics::Accessors_must_both_be_abstract_or_non_abstract);
-        error(setter->name(), diagnostics::Accessors_must_both_be_abstract_or_non_abstract);
-      }
-      if ((core::hasFlag(getterFlags, ast::ModifierFlags::Protected) &&
-           !core::hasFlag(setterFlags, ast::ModifierFlags::Protected | ast::ModifierFlags::Private)) ||
-          (core::hasFlag(getterFlags, ast::ModifierFlags::Private) &&
-           !core::hasFlag(setterFlags, ast::ModifierFlags::Private))) {
-        error(getter->name(), diagnostics::A_get_accessor_must_be_at_least_as_accessible_as_the_setter);
-        error(setter->name(), diagnostics::A_get_accessor_must_be_at_least_as_accessible_as_the_setter);
+    if (getter != nullptr && setter != nullptr) {
+      NodeLinks* getterLinks = nodeLinks_.get(getter);
+      if (!core::hasFlag(getterLinks->flags, NodeCheckFlags::TypeChecked)) {
+        getterLinks->flags |= NodeCheckFlags::TypeChecked;
+        ast::ModifierFlags getterFlags = getter->modifierFlags();
+        ast::ModifierFlags setterFlags = setter->modifierFlags();
+        if ((getterFlags & ast::ModifierFlags::Abstract) != (setterFlags & ast::ModifierFlags::Abstract)) {
+          error(getter->name(), diagnostics::Accessors_must_both_be_abstract_or_non_abstract);
+          error(setter->name(), diagnostics::Accessors_must_both_be_abstract_or_non_abstract);
+        }
+        if ((core::hasFlag(getterFlags, ast::ModifierFlags::Protected) &&
+             !core::hasFlag(setterFlags, ast::ModifierFlags::Protected | ast::ModifierFlags::Private)) ||
+            (core::hasFlag(getterFlags, ast::ModifierFlags::Private) &&
+             !core::hasFlag(setterFlags, ast::ModifierFlags::Private))) {
+          error(getter->name(), diagnostics::A_get_accessor_must_be_at_least_as_accessible_as_the_setter);
+          error(setter->name(), diagnostics::A_get_accessor_must_be_at_least_as_accessible_as_the_setter);
+        }
       }
     }
   }
@@ -3064,8 +3089,9 @@ void Checker::checkTestingKnownTruthyCallableOrAwaitableOrEnumMemberType(ast::No
     }
     if (ast::isIdentifier(n)) {
       if (n->parent != nullptr && ast::isPropertyAccessExpression(n->parent) && n->parent->name() == n) {
-        if (ast::Symbol* cached = symbolNodeLinks_.get(n->parent)->resolvedSymbol; cached != nullptr) {
-          return cached;
+        if (const SymbolNodeLinks* symLinks = symbolNodeLinks_.tryGet(n->parent);
+            symLinks != nullptr && symLinks->resolvedSymbol != nullptr) {
+          return symLinks->resolvedSymbol;
         }
         Type* lhsType = getTypeOfExpression(n->parent->expression());
         return getPropertyOfType(lhsType, n->text());
@@ -4556,7 +4582,8 @@ ast::Symbol* Checker::getTargetSymbol(ast::Symbol* s) {
   // if symbol is instantiated its flags are not copied from the 'target'
   // so we'll need to get back original 'target' symbol to work with correct set of flags
   if (s != nullptr && core::hasFlag(s->checkFlags(), ast::CheckFlags::Instantiated)) {
-    return valueSymbolLinks_.get(s)->target;
+    const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(s);
+    return links != nullptr ? links->target : nullptr;
   }
   return s;
 }

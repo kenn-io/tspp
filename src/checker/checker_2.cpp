@@ -699,7 +699,8 @@ void Checker::checkUnusedIdentifiers(std::span<ast::Node* const> potentiallyUnus
 }
 
 bool Checker::isReferenced(ast::Symbol* symbol) {
-  return symbolReferenceLinks_.get(symbol)->referenceKinds != ast::SymbolFlags::None;
+  const SymbolReferenceLinks* links = symbolReferenceLinks_.tryGet(symbol);
+  return links != nullptr && links->referenceKinds != ast::SymbolFlags::None;
 }
 
 void Checker::reportUnusedVariable(ast::Node* location, ast::DiagnosticPtr diagnostic) {
@@ -785,7 +786,8 @@ void Checker::checkUnusedLocalsAndParameters(ast::Node* node) {
   if (locals != nullptr) {
     for (size_t localIndex = 0; localIndex < locals->size(); ++localIndex) {
       ast::Symbol* local = locals->symbolAt(localIndex);
-      ast::SymbolFlags referenceKinds = symbolReferenceLinks_.get(local)->referenceKinds;
+      const SymbolReferenceLinks* refLinks = symbolReferenceLinks_.tryGet(local);
+      ast::SymbolFlags referenceKinds = refLinks != nullptr ? refLinks->referenceKinds : ast::SymbolFlags::None;
       if ((core::hasFlag(local->flags(), ast::SymbolFlags::TypeParameter) &&
            (!core::hasFlag(local->flags(), ast::SymbolFlags::Variable) ||
             core::hasFlag(referenceKinds, ast::SymbolFlags::Variable))) ||
@@ -885,8 +887,8 @@ bool Checker::isUnreferencedVariableDeclaration(ast::Node* node) {
   if (ast::isBindingPattern(name)) {
     return std::ranges::all_of(name->elements(), [this](ast::Node* e) { return isUnreferencedVariableDeclaration(e); });
   }
-  if (core::hasFlag(symbolReferenceLinks_.get(getSymbolOfDeclaration(node))->referenceKinds,
-                    ast::SymbolFlags::Variable)) {
+  if (const SymbolReferenceLinks* refLinks = symbolReferenceLinks_.tryGet(getSymbolOfDeclaration(node));
+      refLinks != nullptr && core::hasFlag(refLinks->referenceKinds, ast::SymbolFlags::Variable)) {
     return false;
   }
   if (ast::isBindingElement(node) && ast::isObjectBindingPattern(node->parent)) {
@@ -979,14 +981,15 @@ void Checker::checkUnusedTypeParameters(ast::Node* node) {
 }
 
 bool Checker::isUnreferencedTypeParameter(ast::Node* typeParameter) {
-  return !core::hasFlag(symbolReferenceLinks_.get(getMergedSymbol(ast::nodeSymbol(typeParameter)))->referenceKinds,
-                        ast::SymbolFlags::TypeParameter) &&
+  const SymbolReferenceLinks* refLinks = symbolReferenceLinks_.tryGet(getMergedSymbol(ast::nodeSymbol(typeParameter)));
+  return (refLinks == nullptr || !core::hasFlag(refLinks->referenceKinds, ast::SymbolFlags::TypeParameter)) &&
          !isIdentifierThatStartsWithUnderscore(typeParameter->name());
 }
 
 void Checker::checkUnusedRenamedBindingElements() {
   for (ast::Node* node : renamedBindingElementsInTypes_) {
-    if (symbolReferenceLinks_.get(getSymbolOfDeclaration(node))->referenceKinds == ast::SymbolFlags::None) {
+    const SymbolReferenceLinks* refLinks = symbolReferenceLinks_.tryGet(getSymbolOfDeclaration(node));
+    if (refLinks == nullptr || refLinks->referenceKinds == ast::SymbolFlags::None) {
       ast::Node* wrappingDeclaration = ast::walkUpBindingElementsAndPatterns(node);
       TSPP_ASSERT(ast::isPartOfParameterDeclaration(wrappingDeclaration),
                   "Only parameter declaration should be checked here");
@@ -1185,7 +1188,7 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
     flowLoopStack_.clear();
     flowTypeCache_.clear();
     Type* t = checkExpressionEx(node, checkMode);
-    typeNodeLinks_.get(node)->resolvedType = t;
+    links->resolvedType = t;
     flowTypeCache_ = std::move(saveFlowTypeCache);
     flowLoopStack_ = std::move(saveFlowLoopStack);
     return t;
@@ -2637,10 +2640,13 @@ void Checker::invocationError(ast::Node* errorTarget, Type* apparentType, Signat
 }
 
 void Checker::invocationErrorRecovery(Type* apparentType, SignatureKind kind, const ast::DiagnosticPtr& diagnostic) {
-  if (apparentType->symbol == nullptr || !exportTypeLinks_.has(apparentType->symbol)) {
+  if (apparentType->symbol == nullptr) {
     return;
   }
-  ExportTypeLinks* links = exportTypeLinks_.get(apparentType->symbol);
+  const ExportTypeLinks* links = exportTypeLinks_.tryGet(apparentType->symbol);
+  if (links == nullptr) {
+    return;
+  }
   ast::Node* importNode = links->originatingImport;
   if (importNode != nullptr && !ast::isImportCall(importNode)) {
     auto sigs = getSignaturesOfType(getTypeOfSymbol(links->target), kind);
@@ -5340,8 +5346,9 @@ std::span<Type* const> Checker::getTypeParametersForTypeReferenceOrImport(ast::N
 std::span<Type* const> Checker::getTypeParametersForTypeAndSymbol(Type* t, ast::Symbol* symbol) {
   if (!isErrorType(t)) {
     if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias)) {
-      if (auto typeParameters = typeAliasLinks_.get(symbol)->typeParameters; !typeParameters.empty()) {
-        return typeParameters;
+      if (const TypeAliasLinks* aliasLinks = typeAliasLinks_.tryGet(symbol);
+          aliasLinks != nullptr && !aliasLinks->typeParameters.empty()) {
+        return aliasLinks->typeParameters;
       }
     }
     if (core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
@@ -5440,7 +5447,11 @@ bool Checker::forEachProperty(ast::Symbol* prop, core::FunctionRef<bool(ast::Sym
   if (!core::hasFlag(prop->checkFlags(), ast::CheckFlags::Synthetic)) {
     return callback(prop);
   }
-  for (Type* t : valueSymbolLinks_.get(prop)->getContainingType()->types()) {
+  const ValueSymbolLinks* propLinks = valueSymbolLinks_.tryGet(prop);
+  if (propLinks == nullptr || propLinks->getContainingType() == nullptr) {
+    return false;
+  }
+  for (Type* t : propLinks->getContainingType()->types()) {
     ast::Symbol* p = getPropertyOfType(t, prop->name());
     if (p != nullptr && forEachProperty(p, callback)) {
       return true;
@@ -5525,7 +5536,8 @@ void Checker::markPropertyAsReferenced(ast::Symbol* prop, ast::Node* nodeForChec
   }
   ast::Symbol* target = prop;
   if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated)) {
-    target = valueSymbolLinks_.get(prop)->target;
+    const ValueSymbolLinks* propLinks = valueSymbolLinks_.tryGet(prop);
+    target = propLinks != nullptr ? propLinks->target : nullptr;
   }
   symbolReferenceLinks_.get(target)->referenceKinds |= ast::SymbolFlags::All;
 }
@@ -6169,10 +6181,12 @@ Type* Checker::getSpreadType(Type* left, Type* right, ast::Symbol* symbol, Objec
           std::array<Type*, 2> parts = {leftType, rightTypeWithoutUndefined};
           links->resolvedType = getUnionTypeEx(parts, UnionReduction::Subtype, nullptr, nullptr);
         }
-        spreadLinks_.get(result)->leftSpread = leftProp;
-        spreadLinks_.get(result)->rightSpread = rightProp;
+        SpreadLinks* spread = spreadLinks_.get(result);
+        spread->leftSpread = leftProp;
+        spread->rightSpread = rightProp;
         result->setDeclarations(arena_, declarations);
-        setValueSymbolNameType(arena_, links, valueSymbolLinks_.get(leftProp)->getNameType());
+        const ValueSymbolLinks* leftLinks = valueSymbolLinks_.tryGet(leftProp);
+        setValueSymbolNameType(arena_, links, leftLinks != nullptr ? leftLinks->getNameType() : nullptr);
         members->set(arena_, leftProp->name(), result);
       }
     } else {
@@ -6246,7 +6260,8 @@ Type* Checker::tryMergeUnionOfObjectTypeAndEmptyObject(Type* t, bool readonly) {
                                 ? undefinedType_
                                 : addOptionalityEx(getTypeOfSymbol(prop), true /*isProperty*/, true /*isOptional*/);
       result->setDeclarations(arena_, prop->declarations());
-      setValueSymbolNameType(arena_, links, valueSymbolLinks_.get(prop)->getNameType());
+      const ValueSymbolLinks* propLinks = valueSymbolLinks_.tryGet(prop);
+      setValueSymbolNameType(arena_, links, propLinks != nullptr ? propLinks->getNameType() : nullptr);
       members->set(arena_, prop->name(), result);
     }
   }
@@ -6278,7 +6293,8 @@ ast::Symbol* Checker::getSpreadSymbol(ast::Symbol* prop, bool readonly) {
   ValueSymbolLinks* links = valueSymbolLinks_.get(result);
   links->resolvedType = isSetonlyAccessor ? undefinedType_ : getTypeOfSymbol(prop);
   result->setDeclarations(arena_, prop->declarations());
-  setValueSymbolNameType(arena_, links, valueSymbolLinks_.get(prop)->getNameType());
+  const ValueSymbolLinks* propLinks = valueSymbolLinks_.tryGet(prop);
+  setValueSymbolNameType(arena_, links, propLinks != nullptr ? propLinks->getNameType() : nullptr);
   return result;
 }
 
@@ -6583,7 +6599,8 @@ void Checker::recordPotentialCollisionWithWeakMapSetInGeneratedCode(ast::Node* n
 
 void Checker::checkWeakMapSetCollision(ast::Node* node) {
   ast::Node* enclosingBlockScope = ast::getEnclosingBlockScopeContainer(node);
-  if (core::hasFlag(nodeLinks_.get(enclosingBlockScope)->flags, NodeCheckFlags::ContainsClassWithPrivateIdentifiers)) {
+  const NodeLinks* scopeLinks = nodeLinks_.tryGet(enclosingBlockScope);
+  if (scopeLinks != nullptr && core::hasFlag(scopeLinks->flags, NodeCheckFlags::ContainsClassWithPrivateIdentifiers)) {
     ast::Node* name = node->name();
     if (name != nullptr && ast::isIdentifier(name)) {
       errorSkippedOnNoEmit(node, diagnostics::Compiler_reserves_name_0_when_emitting_private_identifier_downlevel,
@@ -6605,20 +6622,24 @@ void Checker::checkReflectCollision(ast::Node* node) {
     // ClassExpression names don't contribute to their containers, but do matter for any of their block-scoped
     // members.
     for (ast::Node* member : node->members()) {
-      if (core::hasFlag(nodeLinks_.get(member)->flags, NodeCheckFlags::ContainsSuperPropertyInStaticInitializer)) {
+      const NodeLinks* memberLinks = nodeLinks_.tryGet(member);
+      if (memberLinks != nullptr &&
+          core::hasFlag(memberLinks->flags, NodeCheckFlags::ContainsSuperPropertyInStaticInitializer)) {
         hasCollision = true;
         break;
       }
     }
   } else if (ast::isFunctionExpression(node)) {
     // FunctionExpression names don't contribute to their containers, but do matter for their contents
-    if (core::hasFlag(nodeLinks_.get(node)->flags, NodeCheckFlags::ContainsSuperPropertyInStaticInitializer)) {
+    const NodeLinks* fnLinks = nodeLinks_.tryGet(node);
+    if (fnLinks != nullptr && core::hasFlag(fnLinks->flags, NodeCheckFlags::ContainsSuperPropertyInStaticInitializer)) {
       hasCollision = true;
     }
   } else {
     ast::Node* container = ast::getEnclosingBlockScopeContainer(node);
-    if (container != nullptr &&
-        core::hasFlag(nodeLinks_.get(container)->flags, NodeCheckFlags::ContainsSuperPropertyInStaticInitializer)) {
+    const NodeLinks* containerLinks = container != nullptr ? nodeLinks_.tryGet(container) : nullptr;
+    if (containerLinks != nullptr &&
+        core::hasFlag(containerLinks->flags, NodeCheckFlags::ContainsSuperPropertyInStaticInitializer)) {
       hasCollision = true;
     }
   }
@@ -7269,7 +7290,9 @@ Type* Checker::checkAssertion(ast::Node* node, CheckMode checkMode) {
 
 void Checker::checkAssertionDeferred(ast::Node* node) {
   ast::Node* typeNode = node->type();
-  Type* exprType = getRegularTypeOfObjectLiteral(getBaseTypeOfLiteralType(assertionLinks_.get(node)->exprType));
+  const AssertionLinks* links = assertionLinks_.tryGet(node);
+  Type* exprType =
+      getRegularTypeOfObjectLiteral(getBaseTypeOfLiteralType(links != nullptr ? links->exprType : nullptr));
   Type* targetType = getTypeFromTypeNode(typeNode);
   if (!isErrorType(targetType)) {
     Type* widenedType = getWidenedType(exprType);
@@ -8273,7 +8296,8 @@ void Checker::checkAssignmentOperator(ast::Node* left, ast::Kind op, ast::Node* 
   }
   if (left->parent != nullptr && ast::isDeclarationNode(left->parent) &&
       ast::getAssignmentDeclarationKind(left->parent) == ast::JSDeclarationKind::ExportsProperty) {
-    ast::Symbol* sym = symbolNodeLinks_.get(left)->resolvedSymbol;
+    const SymbolNodeLinks* leftLinks = symbolNodeLinks_.tryGet(left);
+    ast::Symbol* sym = leftLinks != nullptr ? leftLinks->resolvedSymbol : nullptr;
     if (sym != nullptr && sym->declarations().size() > 1 && core::hasFlag(rightType->flags, TypeFlags::Undefined)) {
       return;
     }
@@ -8351,7 +8375,8 @@ Type* Checker::checkInExpression(ast::Node* left, ast::Node* right, Type* leftTy
     }
     // Unlike in 'checkPrivateIdentifierExpression' we now have access to the RHS type
     // which provides us with the opportunity to emit more detailed errors
-    if (symbolNodeLinks_.get(left)->resolvedSymbol == nullptr && ast::getContainingClass(left) != nullptr) {
+    const SymbolNodeLinks* leftLinks = symbolNodeLinks_.tryGet(left);
+    if ((leftLinks == nullptr || leftLinks->resolvedSymbol == nullptr) && ast::getContainingClass(left) != nullptr) {
       bool isUncheckedJS = isUncheckedJSSuggestion(left, rightType->symbol, true /*excludeClasses*/);
       reportNonexistentProperty(left, rightType, isUncheckedJS);
     }
@@ -8549,7 +8574,10 @@ ast::Symbol* Checker::getResolvedSymbol(ast::Node* node) {
   return links->resolvedSymbol;
 }
 
-ast::Symbol* Checker::getResolvedSymbolOrNil(ast::Node* node) { return symbolNodeLinks_.get(node)->resolvedSymbol; }
+ast::Symbol* Checker::getResolvedSymbolOrNil(ast::Node* node) {
+  const SymbolNodeLinks* links = symbolNodeLinks_.tryGet(node);
+  return links != nullptr ? links->resolvedSymbol : nullptr;
+}
 
 const diagnostics::Message* Checker::getCannotFindNameDiagnosticForName(ast::Node* node) {
   std::string_view text = node->text();
