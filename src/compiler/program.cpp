@@ -11,6 +11,7 @@
 #include "core/assert.hpp"
 #include "core/compileroptions.hpp"
 #include "core/tristate.hpp"
+#include "core/workgroup.hpp"
 #include "declarations/transform.hpp"
 #include "diagnostics/messages.gen.hpp"
 #include "gostd/json.hpp"
@@ -438,9 +439,13 @@ std::vector<ast::DiagnosticPtr> filterNoEmitSemanticDiagnostics(std::vector<ast:
 
 void Program::bindSourceFiles() {
   std::call_once(bindOnce_, [this] {
+    core::WorkGroup wg(singleThreaded());
     for (ast::SourceFile* file : processed_.files) {
-      binder::bindSourceFile(file);
+      if (!file->isBound()) {
+        wg.queue([file] { binder::bindSourceFile(file); });
+      }
     }
+    wg.runAndWait();
   });
 }
 
