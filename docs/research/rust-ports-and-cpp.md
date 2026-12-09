@@ -734,6 +734,146 @@ Tie-break order rarely reaches diagnostics, but where it does it can change a re
 - `getResolvedSignature` keeping an inner result is the largest of the rest on t3code (31% of check time) and needs
   its own rule, as Bun's provisional writes provide.
 
+### M4 step 0, part 2: remaining events, pool duplication and Bun-style ordering, 2026-12-09
+
+Part 2 adds the remaining order-dependent events (`check_once_cross_file`, `earlier_file_diagnostic`,
+`serialization_drop`, `relation_cut_short`, `relation_unreliable`), keys rows by `(programId, fileName)` so
+conformance configurations stay distinct, and measures per-table miss duplication between 1 and 16 pool checkers
+(`TSPP_CENSUS_DUP_OUT`). A temporary Step 0 ordering probe (not kept in-tree, since Step 3 builds content and nesting
+order directly from immutable hash-consed keys) also measured Bun-style structural content and nesting order across VS
+Code, t3code and all 14,077 conformance configurations.
+
+```sh
+cmake --preset census && cmake --build build/census --target tspp tspp-conformance
+TSPP_CENSUS_OUT=t3code.tsv TSPP_CENSUS_DUP_OUT=t3code-dup-1.tsv build/census/src/driver/tspp -p bench/.work/t3code/apps/server --noEmit --incremental false --pretty false --singleThreaded
+TSPP_CENSUS_DUP_OUT=t3code-dup-16.tsv build/census/src/driver/tspp -p bench/.work/t3code/apps/server --noEmit --incremental false --pretty false --checkers 16
+TSPP_CENSUS_OUT=conformance.tsv build/census/tools/conformance/tspp-conformance
+```
+
+**Remaining order-dependent events and conformance corpus.** Rows are keyed by `(programId, fileName)` so separate
+conformance configurations sharing virtual filenames such as `/.src/a.ts` stay distinct while pool checkers within one
+program aggregate. Shares are upper bounds (check time of file rows with at least one event divided by total check
+time):
+
+| Event | VS Code `src` (9,389 files) | t3code `apps/server` (1,518 files) | Conformance corpus (43,172 file rows) |
+| --- | ---: | ---: | ---: |
+| `compareTypes` id tie (checked types) | 78.9% (362,326) | 85.4% (34,976) | 34.6% (13,447,756) |
+| `compareTypes` id tie (startup types) | 38.9% (26,311) | 76.2% (6,802) | 17.5% (4,780) |
+| `isDeeplyNestedType` id test | 63.9% (137,202) | 96.1% (88,685) | 44.1% (588,274) |
+| `compareSymbols` id tie | 0.0% (2) | 0 | 0 |
+| `getResolvedSignature` kept inner result (`signature_reentry`) | 2.7% (54) | 25.7% (750) | 6.8% (4,173) |
+| `expandingFlags == Both` (`relation_cut_short`) | 0.8% (146) | 5.6% (14) | 12.6% (90,360) |
+| Relation cached with `ReportsUnreliable`/`Unmeasurable` (`relation_unreliable`) | 1.3% (988) | 10.2% (270) | 27.1% (8,267) |
+| Resolution cycles (`resolution_cycle`) | 3.1% (284) | 1.3% (47) | 6.1% (1,461) |
+| Variance restart (`variance_restart`) | 0.8% (44) | 0.5% (3) | 19.2% (358) |
+| `checkNodeDeferred` into another file (`cross_file_deferral`) | 0.8% (1,924) | 0.7% (332) | 0.0% (10,896) |
+| Check-once guard outside first declaring file (`check_once_cross_file`) | 0.0% (7) | 1.1% (3) | 0.4% (1,094) |
+| Diagnostic reported into an earlier file (`earlier_file_diagnostic`) | 0.0% (0) | 0.8% (11) | 0.1% (67) |
+| Diagnostic dropped at serialization level (`serialization_drop`) | 0.0% (0) | 0.0% (0) | 0.0% (18) |
+| Limits (instantiation, conditional depth, type size, relation complexity/overflow/depth, flow depth, default-type cycles) | 0 | 0 | 21.8% max (exercised across corpus) |
+| Any event except id tests and `signature_reentry` | 5.8% (150 files) | 14.3% (44 files) | 66.2% (1,725 rows) |
+| Any event except id tests, `signature_reentry`, `relation_cut_short`, `relation_unreliable` | 4.7% (106 files) | 4.3% (32 files) | 51.2% (1,385 rows) |
+
+Once id ordering, provisional `signature_reentry` writes, and task-local cut-short/unreliable relations (`relations_of_this_task`)
+are handled, the remaining conservative last round covers at most 4.3% of check time on t3code and 4.7% on VS Code.
+Meanwhile, the conformance corpus exercises every limit, cycle, check-once, earlier-file diagnostic and serialization
+drop path.
+
+**Pool duplication per table (1 checker vs 16 checkers).** For node- and symbol-keyed tables, all 16 checkers share
+the same AST `Node*` and bound `Symbol*` pointers, so unique AST keys across checkers and the transient/synthetic
+share are exact. For type-, instantiation- and relation-keyed tables, `16c / 1c` gives the total duplication ratio.
+
+t3code `apps/server`:
+
+| Table | 1 checker misses | 16 checkers misses | 16c / 1c | Transient/synth share (1c) | Unique AST keys (16c) | AST dup ratio (16c) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `value_symbol` | 1,019,078 | 3,745,873 | 3.68x | 80.7% | 197,173 | 2.71x |
+| `declared_type` | 12,332 | 102,619 | 8.32x | 0.9% | 12,216 | 8.27x |
+| `type_alias` | 5,568 | 23,814 | 4.28x | 0.0% | 5,568 | 4.28x |
+| `type_node` | 131,273 | 601,073 | 4.58x | 0.0% | 131,273 | 4.58x |
+| `expr_type` | 89,146 | 147,114 | 1.65x | 0.0% | 89,128 | 1.65x |
+| `resolved_signature` | 238,550 | 455,236 | 1.91x | 0.0% | 238,527 | 1.91x |
+| `resolved_symbol` | 841,552 | 1,836,382 | 2.18x | 0.0% | 841,552 | 2.18x |
+| `alias_target` | 29,550 | 96,681 | 3.27x | 0.1% | 29,517 | 3.27x |
+| `members_and_exports` | 67,597 | 195,741 | 2.90x | 0.1% | 64,917 | 3.00x |
+| `variance` | 236 | 2,287 | 9.69x | 4.2% | 226 | 9.61x |
+| `structured_members` | 615,810 | 2,316,015 | 3.76x | - | - | - |
+| `type_reference` | 510,140 | 2,052,644 | 4.02x | - | - | - |
+| `object_instantiation` | 272,063 | 994,996 | 3.66x | - | - | - |
+| `type_alias_instantiation` | 3,122 | 17,726 | 5.68x | - | - | - |
+| `conditional_instantiation` | 136,594 | 625,603 | 4.58x | - | - | - |
+| `union_type` | 113,458 | 382,477 | 3.37x | - | - | - |
+| `intersection_type` | 54,077 | 214,011 | 3.96x | - | - | - |
+| `cached_type` | 174,532 | 697,901 | 4.00x | - | - | - |
+| `relation` | 789,427 | 2,487,683 | 3.15x | - | - | - |
+| `signature_instantiation` | 66,995 | 201,400 | 3.01x | - | - | - |
+
+VS Code `src`:
+
+| Table | 1 checker misses | 16 checkers misses | 16c / 1c | Transient/synth share (1c) | Unique AST keys (16c) | AST dup ratio (16c) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `value_symbol` | 1,851,605 | 3,232,142 | 1.75x | 40.4% | 1,102,968 | 1.66x |
+| `declared_type` | 48,289 | 209,859 | 4.35x | 0.7% | 47,945 | 4.32x |
+| `type_alias` | 5,183 | 19,537 | 3.77x | 0.0% | 5,183 | 3.77x |
+| `type_node` | 509,390 | 1,200,466 | 2.36x | 0.0% | 509,400 | 2.36x |
+| `expr_type` | 453,264 | 483,760 | 1.07x | 0.0% | 453,244 | 1.07x |
+| `resolved_signature` | 1,108,148 | 1,162,041 | 1.05x | 0.0% | 1,107,579 | 1.05x |
+| `resolved_symbol` | 4,023,661 | 4,621,481 | 1.15x | 0.0% | 4,023,662 | 1.15x |
+| `alias_target` | 185,331 | 317,466 | 1.71x | 0.0% | 185,282 | 1.71x |
+| `members_and_exports` | 249,796 | 396,170 | 1.59x | 0.1% | 230,230 | 1.71x |
+| `variance` | 1,663 | 5,130 | 3.08x | 1.9% | 1,601 | 3.07x |
+| `structured_members` | 772,137 | 1,343,242 | 1.74x | - | - | - |
+| `type_reference` | 377,406 | 664,749 | 1.76x | - | - | - |
+| `object_instantiation` | 329,010 | 574,201 | 1.75x | - | - | - |
+| `type_alias_instantiation` | 4,791 | 14,827 | 3.09x | - | - | - |
+| `conditional_instantiation` | 96,168 | 321,886 | 3.35x | - | - | - |
+| `union_type` | 218,143 | 416,550 | 1.91x | - | - | - |
+| `intersection_type` | 21,704 | 57,892 | 2.67x | - | - | - |
+| `cached_type` | 286,164 | 446,718 | 1.56x | - | - | - |
+| `relation` | 1,506,492 | 2,100,065 | 1.39x | - | - | - |
+| `signature_instantiation` | 86,274 | 131,660 | 1.53x | - | - | - |
+
+Three architectural facts follow from these tables:
+- **Transient symbols dominate `value_symbol` on t3code.** 80.7% of 1-checker `value_symbol` misses (and 85.8% at
+  16 checkers: 3.21M of 3.75M) are on transient symbols created during member resolution of instantiated generics
+  (`structured_members`: 3.76x, `type_reference`: 4.02x, `object_instantiation`: 3.66x, `conditional_instantiation`:
+  4.58x, `relation`: 3.15x). Sharing AST-keyed `valueSymbolLinks_` alone misses most of t3code's work; sharing
+  resolved type members and interned types eliminates those transient recomputations at the source.
+- **Expression tables barely duplicate on VS Code.** `resolved_symbol` (1.15x), `resolved_signature` (1.05x) and
+  `expr_type` (1.07x) account for 5.58M of 7.67M AST misses (72.8%) on VS Code while repeating 5-15% across 16
+  checkers. Keeping visited-file expression entries task-local (Bun's `KEEPS_VISITED_FILE_LOCAL`) avoids logging
+  and committing roughly three-quarters of AST writes on VS Code.
+- **Cross-file declaration tables duplicate heavily.** `declared_type` (8.27x on t3code, 4.32x on VS Code),
+  `variance` (9.61x / 3.07x), `type_node` (4.58x / 2.36x), `type_alias` (4.28x / 3.77x), `alias_target` (3.27x /
+  1.71x), `members_and_exports` (3.00x / 1.71x) and AST `value_symbol` (2.71x / 1.66x) are the node- and
+  symbol-keyed tables that pay back sharing.
+
+**Bun-style content and nesting order experiment (temporary Step 0 probe).** Using a temporary Step 0 probe
+(removed before merge because Step 3 builds content and nesting order directly from immutable hash-consed keys), we
+replaced creation-id tie-breaks in `compareTypes` with structural rank (`height`, `lastSyntax`, `contentHash`, plus
+structural comparison on equal ranks) and `isDeeplyNestedType`'s `s->id >= lastTypeId` check with height plus stack
+push order (leaving `compareSymbols` unchanged since `symbol_id_tie` is 0 on t3code and the corpus and 2 on VS Code):
+- **Tie-break coverage:** the probe resolved 99.5-99.8% of tie-breaks without creation IDs (88 of 53,287 on t3code,
+  2,656 of 548,217 on VS Code, 50,954 of 14,893,559 on conformance), with the remaining fallbacks coming from tsgo's
+  un-interned duplicate types (such as spread objects and conditional types) and un-hash-consed synthetic properties
+  that Step 3's immutable keys represent directly.
+- **VS Code `src`:** 0 diagnostic differences against `tsgo --singleThreaded`.
+- **t3code `apps/server`:** 1 extra diagnostic (`src/sourceControl/GitLabCli.ts(136,5): TS2322`) from content order
+  (0 from nesting order), at the same union-reduction site triggered by seeded tie-breaks in part 1.
+- **Conformance corpus:** 14,067 of 14,077 configurations match `tsgo` (10 differences total, zero hangs):
+  - Content order alone (3 differences): `compiler/destructuringFromUnionSpread.ts`,
+    `compiler/indexedAccessAccessFlagsUnionOrder.ts` (`checkorder=default`), `compiler/strictOptionalProperties1.ts`.
+  - Nesting order alone (7 differences): `compiler/inferenceDeeplyNestedCheckOrder.ts`,
+    `compiler/inferenceFromUnionOfTypeParameterAndPromiseLike.ts`,
+    `compiler/inferenceThroughGenericAliasCallSignature.ts`,
+    `compiler/inferenceThroughSortOfFlattenedIterable.ts`, `compiler/relationDeeplyNestedCheckOrder.ts`,
+    `compiler/relationTruncatedCacheCheckOrder.ts` (`checkorder=typesfirst`),
+    `compiler/typeReferenceRecursionIdentityCheckOrder.ts` (`checkorder=default`).
+
+Five of the ten differences are tsgo's own `*CheckOrder` and `*UnionOrder` tests. This settles the M4 ordering
+decision: store mode adopts deterministic structural content and nesting order, with 0 diffs on VS Code, 1 known
+union-order diagnostic difference on t3code, and a 10-test allowlist on the conformance corpus.
+
 ### Store prototype (M4a), 2026-12-07
 
 M4a built the shared store (`src/store`) and a synthetic workload (`bench/store`) to decide, before porting the

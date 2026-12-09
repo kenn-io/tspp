@@ -334,15 +334,23 @@ ast::DiagnosticPtr Checker::addDiagnostic(ast::DiagnosticPtr diagnostic) {
   TSPP_ASSERT(diagnostic->category() != diagnostics::Category::Message,
               "Cannot report a Message-category diagnostic as an error.");
   if (serializationLevel_ < maxSerializationLevel) {
+#ifdef TSPP_CENSUS
+    censusCheckDiagnostic(diagnostic);
+#endif
     return diagnostics_.add(std::move(diagnostic));
   }
+  TSPP_CENSUS_RECORD(SerializationDrop);
   return diagnostic;
 }
 
 ast::DiagnosticPtr Checker::addSuggestionDiagnostic(ast::DiagnosticPtr diagnostic) {
   if (serializationLevel_ < maxSerializationLevel) {
+#ifdef TSPP_CENSUS
+    censusCheckDiagnostic(diagnostic);
+#endif
     return suggestionDiagnostics_.add(std::move(diagnostic));
   }
+  TSPP_CENSUS_RECORD(SerializationDrop);
   return diagnostic;
 }
 
@@ -489,6 +497,7 @@ ast::SymbolTable* Checker::getResolvedMembersOrExportsOfSymbol(ast::Symbol* symb
   MembersAndExportsLinks* links = membersAndExportsLinks_.get(symbol);
   size_t idx = static_cast<size_t>(resolutionKind);
   if (links->tables[idx] == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(MembersAndExports, symbol);
     bool isStatic = resolutionKind == MembersOrExportsResolutionKind::ResolvedExports;
     ast::SymbolTable* earlySymbols = symbol->exports();
     if (!isStatic) {
@@ -564,6 +573,7 @@ ast::Symbol* Checker::lateBindMember(ast::Symbol* parent, ast::SymbolTable* earl
   TSPP_ASSERT(declSym != nullptr, "The member is expected to have a symbol.");
   SymbolNodeLinks* links = symbolNodeLinks_.get(decl);
   if (links->resolvedSymbol == nullptr) {
+    TSPP_CENSUS_NODE_MISS(ResolvedSymbol, decl);
     links->resolvedSymbol = declSym;
     ast::Node* declName = ast::isBinaryExpression(decl) ? decl->asBinaryExpression()->left : decl->name();
     Type* t = ast::isElementAccessExpression(declName)
@@ -697,6 +707,7 @@ bool Checker::isTypeUsableAsIndexSignatureDeclaration(Type* t) {
 Type* Checker::checkComputedPropertyName(ast::Node* node) {
   TypeNodeLinks* links = typeNodeLinks_.get(node);
   if (links->resolvedType == nullptr) {
+    TSPP_CENSUS_NODE_MISS(ExprType, node);
     links->resolvedType = circularConstraintType_;
     if (isInvalidComputedPropertyName(node)) {
       links->resolvedType = errorType_;
@@ -2727,6 +2738,7 @@ ast::Symbol* Checker::resolveAlias(ast::Symbol* symbol) {
   TSPP_ASSERT(core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias), "Should only get alias here");
   AliasSymbolLinks* links = aliasSymbolLinks_.get(symbol);
   if (links->aliasTarget == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(AliasTarget, symbol);
     if (!pushTypeResolution(symbol, TypeSystemPropertyName::AliasTarget)) {
       return unknownSymbol_;
     }
@@ -2911,6 +2923,7 @@ Type* Checker::getTypeOfAccessors(ast::Symbol* symbol) {
       t = anyType_;
     }
     if (links->resolvedType == nullptr) {
+      TSPP_CENSUS_SYMBOL_MISS(ValueSymbol, symbol);
       links->resolvedType = t;
     }
   }
@@ -2977,6 +2990,32 @@ Type* Checker::getTypeOfSymbol(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::DeferredType)) {
     return getTypeOfSymbolWithDeferredType(symbol);
   }
+  if (!core::hasFlag(symbol->checkFlags(),
+                     ast::CheckFlags::Instantiated | ast::CheckFlags::Mapped | ast::CheckFlags::ReverseMapped) &&
+      core::hasFlag(symbol->flags(), ast::SymbolFlags::Accessor)) {
+    return getTypeOfAccessors(symbol);
+  }
+#ifdef TSPP_CENSUS
+  bool censusValueMiss = false;
+  if (census::dupEnabled()) {
+    ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
+    censusValueMiss = existing == nullptr || existing->resolvedType == nullptr;
+  }
+  struct CensusValueScope {
+    Checker* c;
+    ast::Symbol* sym;
+    bool wasMiss;
+    ~CensusValueScope() {
+      if (wasMiss) {
+        ValueSymbolLinks* after = c->valueSymbolLinks_.tryGet(sym);
+        if (after != nullptr && after->resolvedType != nullptr) {
+          c->censusDup_.recordKeyedMiss(census::Table::ValueSymbol, reinterpret_cast<uintptr_t>(sym),
+                                        core::hasFlag(sym->flags(), ast::SymbolFlags::Transient));
+        }
+      }
+    }
+  } censusValueScope{this, symbol, censusValueMiss};
+#endif
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Instantiated)) {
     ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
     if (links->resolvedType == nullptr) {
@@ -2994,9 +3033,6 @@ Type* Checker::getTypeOfSymbol(ast::Symbol* symbol) {
   }
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::ReverseMapped)) {
     return getTypeOfReverseMappedSymbol(symbol);
-  }
-  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Accessor)) {
-    return getTypeOfAccessors(symbol);
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Variable | ast::SymbolFlags::Property)) {
     return getTypeOfVariableOrParameterOrProperty(symbol);
@@ -3028,6 +3064,7 @@ Type* Checker::getNonMissingTypeOfSymbol(ast::Symbol* symbol) {
 Type* Checker::getTypeOfSymbolWithDeferredType(ast::Symbol* symbol) {
   ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
   if (links->resolvedType == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(ValueSymbol, symbol);
     DeferredSymbolLinks* deferred = deferredSymbolLinks_.get(symbol);
     if (core::hasFlag(deferred->parent->flags, TypeFlags::Union)) {
       links->resolvedType = getUnionType(deferred->constituents);
@@ -4042,6 +4079,7 @@ Type* Checker::tryGetTypeFromTypeNode(ast::Node* declaration) {
 Type* Checker::getDeclaredTypeOfClassOrInterface(ast::Symbol* symbol) {
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
   if (links->declaredType == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
     ObjectFlags kind =
         core::hasFlag(symbol->flags(), ast::SymbolFlags::Class) ? ObjectFlags::Class : ObjectFlags::Interface;
     Type* t = newObjectType(kind, symbol);
@@ -4274,6 +4312,7 @@ std::vector<Type*> Checker::appendTypeParameters(std::vector<Type*> typeParamete
 Type* Checker::getDeclaredTypeOfTypeParameter(ast::Symbol* symbol) {
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
   if (links->declaredType == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
     links->declaredType = newTypeParameter(symbol);
   }
   return links->declaredType;
@@ -5072,6 +5111,7 @@ ast::Symbol* Checker::getUndefinedProperty(ast::Symbol* prop) {
 Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
   TypeAliasLinks* links = typeAliasLinks_.get(symbol);
   if (links->declaredType == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(TypeAlias, symbol);
     if (!pushTypeResolution(symbol, TypeSystemPropertyName::DeclaredType)) {
       return errorType_;
     }
@@ -6088,6 +6128,9 @@ ast::Symbol* Checker::getSymbolOfNameOrPropertyAccessExpression(ast::Node* name)
         if (links->resolvedSymbol == nullptr && !ast::isPrivateIdentifier(name->name())) {
           ast::Symbol* indexSymbol = getApplicableIndexSymbol(checkExpressionCached(name->expression()),
                                                               getLiteralTypeFromPropertyName(name->name()));
+          if (indexSymbol != nullptr) {
+            TSPP_CENSUS_NODE_MISS(ResolvedSymbol, name);
+          }
           symbolNodeLinks_.get(name)->resolvedSymbol = indexSymbol;
         }
       } else {
@@ -6373,6 +6416,7 @@ bool Checker::isApplicableIndexType(Type* source, Type* target) {
 
 StructuredType* Checker::resolveStructuredTypeMembers(Type* t) {
   if (!core::hasFlag(t->objectFlags, ObjectFlags::MembersResolved)) {
+    TSPP_CENSUS_TYPE_MISS(StructuredMembers);
     if (core::hasFlag(t->flags, TypeFlags::Object)) {
       if (core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) {
         resolveObjectTypeMembers(t);
@@ -8506,7 +8550,8 @@ bool TupleNormalizer::normalize(Checker* c, std::span<Type* const> elementTypes,
           // resolver. There is no location to report against, and a diagnostic raised
           // during emit would never be shown on the command line or in the editor.
 #ifdef TSPP_CENSUS
-          ::tspp::checker::census::record(::tspp::checker::census::Event::TypeTooLarge, c->censusFile_);
+          ::tspp::checker::census::record(::tspp::checker::census::Event::TypeTooLarge, c->censusProgramId(),
+                                          c->censusFile_);
 #endif
           if (c->currentNode_ != nullptr) {
             c->error(c->currentNode_,

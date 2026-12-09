@@ -4086,5 +4086,22 @@ TEST(Checker, DeclarationEmitWritesRemappedJSDocNamesByType) {
   EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{}));
 }
 
+#ifdef TSPP_CENSUS
+TEST(Census, SeparateProgramsWithSameVirtualFilenameProduceDistinctRows) {
+  const char* kVirtualPath = "/.src/census_distinct_programs.ts";
+  size_t before = census::countRowsForFileForTest(kVirtualPath);
+  TestConfiguration cfg1 = {{"strict", "true"}, {"target", "es2022"}};
+  TestConfiguration cfg2 = {{"strict", "false"}, {"target", "es2022"}};
+  auto r1 = compileFiles({{kVirtualPath, "export const x = 1;\n"}}, {}, &cfg1, nullptr,
+                         tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  auto r2 = compileFiles({{kVirtualPath, "export const x = 1;\n"}}, {}, &cfg2, nullptr,
+                         tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(r1->error, "");
+  ASSERT_EQ(r2->error, "");
+  // compileFiles creates both preProgram and program per compilation, each with its own censusProgramId.
+  EXPECT_GE(census::countRowsForFileForTest(kVirtualPath) - before, 2U);
+}
+#endif
+
 }  // namespace
 }  // namespace tspp::checker

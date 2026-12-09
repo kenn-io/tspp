@@ -160,7 +160,11 @@ class Relater {
 
 void RelaterDeleter::operator()(Relater* r) const { delete r; }
 
-Checker::~Checker() = default;
+Checker::~Checker() {
+#ifdef TSPP_CENSUS
+  census::unregisterDupStats(&censusDup_);
+#endif
+}
 
 namespace {
 
@@ -1911,6 +1915,7 @@ std::span<VarianceFlags const> Checker::getVariancesWorker(ast::Symbol* symbol, 
   if (!links->computed) {
     int stackIndex = getVarianceStackIndex(symbol);
     if (stackIndex < 0) {
+      TSPP_CENSUS_SYMBOL_MISS(Variance, symbol);
       size_t saveResolutionStart = resolutionStart_;
       if (varianceStack_.empty()) {
         resolutionStart_ = typeResolutions_.size();
@@ -3502,7 +3507,8 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
           entry & (RelationComparisonResult::ReportsUnmeasurable | RelationComparisonResult::ReportsUnreliable);
 #ifdef TSPP_CENSUS
       if (core::hasFlag(entry, RelationComparisonResult::Overflow)) {
-        ::tspp::checker::census::record(::tspp::checker::census::Event::RelationOverflowReplay, c_->censusFile_);
+        ::tspp::checker::census::record(::tspp::checker::census::Event::RelationOverflowReplay, c_->censusProgramId(),
+                                        c_->censusFile_);
       }
 #endif
       if (reportErrors && core::hasFlag(entry, RelationComparisonResult::Overflow)) {
@@ -3534,7 +3540,8 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
   }
   if (sourceStack_.size() == 100 || targetStack_.size() == 100) {
 #ifdef TSPP_CENSUS
-    ::tspp::checker::census::record(::tspp::checker::census::Event::RelationDepth, c_->censusFile_);
+    ::tspp::checker::census::record(::tspp::checker::census::Event::RelationDepth, c_->censusProgramId(),
+                                    c_->censusFile_);
 #endif
     // We stop relating if we reach 100 levels of nesting. This is a backstop to catch infinite recursion
     // that wasn't caught by isDeeplyNestedType. It will also stop relating types that truly are over 100
@@ -3561,6 +3568,10 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
   c_->reliabilityFlags_ = RelationComparisonResult::None;
   Ternary result = Ternary::False;
   if (expandingFlags_ == ExpandingFlags::Both) {
+#ifdef TSPP_CENSUS
+    ::tspp::checker::census::record(::tspp::checker::census::Event::RelationCutShort, c_->censusProgramId(),
+                                    c_->censusFile_);
+#endif
     result = Ternary::Maybe;
   } else {
     result = structuredTypeRelatedTo(source, target, reportErrors, intersectionState);
@@ -3590,7 +3601,14 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
     if (result == Ternary::True || (sourceStack_.empty() && targetStack_.empty())) {
       // If result is definitely true, record all maybe keys as having succeeded. Also, record Ternary.Maybe
       // results as having succeeded once we reach depth 0, but never record Ternary.Unknown results.
-      resetMaybeStack(result == Ternary::True || result == Ternary::Maybe);
+      bool markSucceeded = result == Ternary::True || result == Ternary::Maybe;
+#ifdef TSPP_CENSUS
+      if (markSucceeded && propagatingVarianceFlags != RelationComparisonResult::None) {
+        ::tspp::checker::census::record(::tspp::checker::census::Event::RelationUnreliable, c_->censusProgramId(),
+                                        c_->censusFile_);
+      }
+#endif
+      resetMaybeStack(markSucceeded);
     }
     // Note: it's intentional that we don't reset in the else case;
     // we leave them on the stack such that when we hit depth zero
@@ -3598,6 +3616,12 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
   } else {
     // A false result goes straight into global cache (when something is false under
     // assumptions it will also be false without assumptions)
+#ifdef TSPP_CENSUS
+    if (propagatingVarianceFlags != RelationComparisonResult::None) {
+      ::tspp::checker::census::record(::tspp::checker::census::Event::RelationUnreliable, c_->censusProgramId(),
+                                      c_->censusFile_);
+    }
+#endif
     relation_->set(id, RelationComparisonResult::Failed | propagatingVarianceFlags);
     --relationCount_;
     resetMaybeStack(false);

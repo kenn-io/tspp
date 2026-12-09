@@ -56,7 +56,8 @@ for preset in "${presets[@]}"; do
   (
     cmake --preset "$preset" >/dev/null
     if [[ $preset == census ]]; then
-      cmake --build "build/$preset" --target tspp
+      cmake --build "build/$preset" --target tspp tspp-conformance checker_test
+      "build/$preset/tests/checker_test" --gtest_filter='Census.*'
     elif [[ $preset == tsan ]]; then
       cmake --build "build/$preset" --target store_test store_workload_test
       "build/$preset/tests/store_test"

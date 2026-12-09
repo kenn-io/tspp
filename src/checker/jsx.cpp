@@ -646,8 +646,12 @@ ast::Symbol* Checker::getSymbolOfJsxTagName(ast::Node* tagName) {
     }
     checkPropertyAccessExpression(tagName, CheckMode::Normal, false /*writeOnly*/);
     if (links->resolvedSymbol == nullptr && !ast::isPrivateIdentifier(tagName->name())) {
-      links->resolvedSymbol = getApplicableIndexSymbol(checkExpressionCached(tagName->expression()),
-                                                       getLiteralTypeFromPropertyName(tagName->name()));
+      ast::Symbol* indexSymbol = getApplicableIndexSymbol(checkExpressionCached(tagName->expression()),
+                                                          getLiteralTypeFromPropertyName(tagName->name()));
+      if (indexSymbol != nullptr) {
+        TSPP_CENSUS_NODE_MISS(ResolvedSymbol, tagName);
+      }
+      links->resolvedSymbol = indexSymbol;
     }
     return links->resolvedSymbol;
   }
@@ -1331,6 +1335,7 @@ ast::Symbol* Checker::getIntrinsicTagSymbol(ast::Node* node) {
   if (links->resolvedSymbol != nullptr) {
     return links->resolvedSymbol;
   }
+  TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
   Type* intrinsicElementsType = getJsxType(JsxNames::IntrinsicElements, node);
   if (!isErrorType(intrinsicElementsType)) {
     // Property case

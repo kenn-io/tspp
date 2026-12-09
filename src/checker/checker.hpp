@@ -88,6 +88,12 @@ class CheckerHost {
   // Go GetJSXRuntimeImportSpecifier: the module reference (empty when none) and its specifier node.
   virtual std::pair<std::string_view, ast::Node*> getJSXRuntimeImportSpecifier(const tspath::PathKey& path) const = 0;
   virtual ast::Node* getImportHelpersImportSpecifier(const tspath::PathKey& path) const = 0;
+#ifdef TSPP_CENSUS
+  uint64_t censusProgramId() const { return censusProgramId_; }
+
+ private:
+  uint64_t censusProgramId_ = census::nextProgramId();
+#endif
 };
 
 struct EnumMemberLinks {
@@ -717,6 +723,10 @@ class Checker {
 
   // Called by TypeMapper::map for CompositeTypeMapper.
   Type* instantiateType(Type* t, TypeMapper* mapper);
+
+#ifdef TSPP_CENSUS
+  uint64_t censusProgramId() const { return program_.censusProgramId(); }
+#endif
 
   // D2 lazy-field accessors: M3 reads/writes struct fields directly; M4 redirects these to shared tables.
   Type* resolvedBaseConstraint(ConstrainedType* t) const { return t->resolvedBaseConstraint; }
@@ -3066,6 +3076,9 @@ class Checker {
   const ast::SourceFile* censusFile_ = nullptr;
   // Types with ids up to this one were made before the first file's check started.
   uint32_t censusStartupTypeCount_ = 0;
+  census::CheckerDupStats censusDup_;
+  void censusCheckOnceSymbol(ast::Symbol* symbol) const;
+  void censusCheckDiagnostic(const ast::DiagnosticPtr& diagnostic) const;
 #endif
   uint32_t symbolCount_ = 0;
   uint32_t signatureCount_ = 0;
