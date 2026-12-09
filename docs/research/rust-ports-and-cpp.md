@@ -609,6 +609,30 @@ unchanged. Release preset, wall s, medians of alternating runs (5 rounds; VS Cod
 
 The file now checks about as fast as in tsrs and Bun, and t3code at 16 checkers loses a third of its wall time.
 
+### Checker pool: per-checker time at `129d478`, 2026-12-08
+
+What the pool leaves for M4, measured with a temporary probe that timed each checker's share of the check and summed
+its type count. Release preset with the probe compiled in, `--noEmit --incremental false --checkers N`, cores 96-127
+(load average about 66 from other work), three rounds, medians. Wall time includes parsing, binding and exit; check
+times are each checker's time in its group of files.
+
+| Project | Checkers | Wall, s | Slowest checker, s | Mean, s | Total check, s | Types |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| VS Code `src` | 1 | 13.89 | 13.54 | 13.54 | 13.54 | 2.54M |
+| VS Code `src` | 16 | 2.12 | 1.73 | 1.22 | 19.5 | 4.38M |
+| t3code `apps/server` | 1 | 6.40 | 6.25 | 6.25 | 6.25 | 1.43M |
+| t3code `apps/server` | 16 | 2.64 | 2.48 | 1.16 | 18.5 | 5.17M |
+
+At 16 checkers:
+- **VS Code:** the checkers spend 1.44x the single checker's check time and create 1.72x its types. The slowest
+  checker finishes 0.5 s after the mean, against 0.85 s for a perfect split of the single checker's work.
+- **t3code:** the checkers spend 3.0x the check time and create 3.6x the types. The slowest checker finishes 1.3 s
+  after the mean, against 0.39 s for a perfect split.
+
+The M4 design (`docs/superpowers/specs/2026-12-08-m4-parallel-checker-design.md`) starts from these numbers. In the
+dashboard round at the same commit (16 cores), Bun checked t3code in 1.30 s and VS Code in 1.62 s, against tspp's
+2.94 s and 2.22 s.
+
 ### Store prototype (M4a), 2026-12-07
 
 M4a built the shared store (`src/store`) and a synthetic workload (`bench/store`) to decide, before porting the
