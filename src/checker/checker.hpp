@@ -196,7 +196,22 @@ struct FlowState {
   int32_t depth = 0;
   size_t sharedFlowStart = 0;
   std::vector<ast::FlowReduceLabelData*> reduceLabels;
+  // Not in tsgo; see Checker::skipUnrelatedFlowNodes. The names an assigned declaration must have to match
+  // the reference or a root of its access chain, computed on first use.
+  std::vector<std::string_view> matchableNames;
+  bool matchableNamesComputed = false;
   FlowState* next = nullptr;
+};
+
+// Not in tsgo; see Checker::skipUnrelatedFlowNodes. A stretch of a flow graph in which each node is the antecedent of
+// the next and is either the assignment of a declaration with a plain name or a call.
+struct FlowRun {
+  std::vector<ast::FlowNode*> nodes;  // oldest first
+  ankerl::unordered_dense::map<std::string_view, std::vector<uint32_t>> positionsByName;
+  std::vector<uint32_t> callPositions;
+  // Indexed like callPositions: the index itself while the call may still have an effect, otherwise an earlier
+  // index from which to keep looking (-1 for none). A call only ever goes from the first state to the second.
+  std::vector<int32_t> earlierCall;
 };
 
 struct FlowLoopKey {
@@ -2160,6 +2175,9 @@ class Checker {
   Type* getFlowTypeOfReferenceEx(ast::Node* reference, Type* declaredType, Type* initialType, ast::Node* flowContainer,
                                  ast::FlowNode* flowNode);
   FlowType getTypeAtFlowNode(FlowState* f, ast::FlowNode* flow);
+  bool isFlowRunNode(ast::FlowNode* flow);
+  bool isCallWithoutEffects(ast::FlowNode* flow);
+  ast::FlowNode* skipUnrelatedFlowNodes(FlowState* f, ast::FlowNode* flow);
   FlowType getTypeAtFlowAssignment(FlowState* f, ast::FlowNode* flow);
   FlowType getTypeAtFlowCall(FlowState* f, ast::FlowNode* flow);
   Signature* getEffectsSignature(ast::Node* node);
@@ -3034,6 +3052,9 @@ class Checker {
   std::deque<ConstituentMap> constituentMaps_;
   std::deque<FlowState> flowStatePool_;
   FlowState* freeFlowState_ = nullptr;
+  std::deque<FlowRun> flowRuns_;
+  // Each indexed flow node's run and its position in it.
+  ankerl::unordered_dense::map<ast::FlowNode*, std::pair<uint32_t, uint32_t>> flowRunOf_;
   std::vector<SharedFlow> sharedFlows_;
   std::deque<std::unique_ptr<Relater, RelaterDeleter>> relaterPool_;
   Relater* freeRelater_ = nullptr;

@@ -2343,6 +2343,40 @@ std::string lineAndColumn(std::string_view text, int32_t pos) {
 }
 
 // The suggestions tsgo's harness reports for uses of @deprecated declarations, as the pinned Go harness gives them.
+// A flow walk passes long runs of unrelated declarations without looking at each one. It must still stop at the
+// declarations of the reference and of its access chain's roots, here past 40 others: a wrong skip would leave `v`
+// and `w` at their declared unions and `o` possibly undefined.
+TEST(Checker, FlowWalksFindNarrowingDeclarationsPastLongRuns) {
+  TestConfiguration cfg = {{"strict", "true"}};
+  std::string unrelated;
+  for (int i = 0; i < 20; i++) {
+    unrelated += "const a" + std::to_string(i) + " = " + std::to_string(i) + ";\n";
+  }
+  std::string unrelatedPairs;
+  for (int i = 0; i < 20; i++) {
+    unrelatedPairs += "const { b" + std::to_string(i) + " } = { b" + std::to_string(i) + ": 1 };\n";
+  }
+  auto result = compileFiles({{"/.src/a.ts",
+                               "let v: string | number = 1;\n"
+                               "let { w }: { w: string | number } = { w: 1 };\n"
+                               "let o: { p: string } | undefined = { p: \"\" };\n" +
+                                   unrelated + unrelatedPairs +
+                                   "const s1: string = v;\n"
+                                   "const s2: string = w;\n"
+                                   "const s3: string = o.p;\n"
+                                   "export {};\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  std::vector<std::string> messages;
+  for (const ast::DiagnosticPtr& d : result->diagnostics) {
+    messages.push_back(std::to_string(d->code()) + " " + d->toString());
+  }
+  EXPECT_EQ(messages, (std::vector<std::string>{
+                          "2322 Type 'number' is not assignable to type 'string'.",
+                          "2322 Type 'number' is not assignable to type 'string'.",
+                      }));
+}
+
 TEST(Checker, EmptyTypeParameterListLeavesAFunctionContextSensitive) {
   // tsgo's parser gives `<>` no type parameters, so the function is still context sensitive and `x` is contextually
   // typed. tsgo's test runner reports only the empty list (TS1098); a non-contextual `x` would add an implicit any.
