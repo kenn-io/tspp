@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "binder/binder.hpp"
 #include "compiler/loader.hpp"
 #include "core/compileroptions.hpp"
 #include "core/tristate.hpp"
@@ -268,6 +269,9 @@ ast::SourceFile* FileLoader::parseSourceFile(ParseTask& t) {
     return nullptr;
   }
   ast::SourceFile* result = file.get();
+  // Not in tsgo, which binds every file in a later pass. Binding here, on the thread that just parsed the file,
+  // walks a tree that is still in cache. The binder reads only the file, so the result is the same.
+  binder::bindSourceFile(result);
   std::lock_guard lock(ownedFilesMu);
   ownedFiles.push_back(std::move(file));
   return result;
