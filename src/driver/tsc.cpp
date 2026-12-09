@@ -6,6 +6,7 @@
 #include <iterator>
 
 #include "compiler/compiler.hpp"
+#include "core/burypointer.hpp"
 #include "core/compileroptions.hpp"
 #include "core/tristate.hpp"
 #include "diagnostics/messages.gen.hpp"
@@ -61,6 +62,18 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
       .config = config,
       .host = host.get(),
   });
+  // Declared after the program and its host, so it runs before their destructors on every return.
+  struct Bury {
+    bool enabled;
+    std::unique_ptr<compiler::CompilerHost>& host;
+    std::unique_ptr<compiler::Program>& program;
+    ~Bury() {
+      if (enabled) {
+        core::buryPointer(std::move(program));
+        core::buryPointer(std::move(host));
+      }
+    }
+  } bury{sys.disableFree, host, program};
   compileTimes.parseTime = std::chrono::steady_clock::now() - parseStart;
 
   // Go GetDiagnosticsOfAnyProgram. Config parsing errors alone do not suppress the later stages.
