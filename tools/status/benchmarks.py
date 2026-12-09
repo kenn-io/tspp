@@ -1,0 +1,139 @@
+"""Static charts for the JSONL rounds written by bench/dashboard.sh."""
+
+from datetime import datetime
+from html import escape
+import json
+from pathlib import Path
+
+PHASES = {"check": "Type checking", "listFilesOnly": "File listing"}
+TOOLS = {"tspp": "tspp", "tsgo": "tsgo", "tsrs": "tsrs", "tsc-rs": "ts-rust (tsc-rs)", "bun": "bun check"}
+
+
+def read_rounds(path):
+    return sorted((json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()),
+                  key=lambda r: r["date"])
+
+
+def measured(row):
+    return row and row["status"] in ("ok", "incomplete") and row["wall_s"] > 0
+
+
+def comparison(rows):
+    indexed = {(r["tool"], r["threads"]): r for r in rows}
+
+    def ratio(row):
+        baseline = indexed.get(("tsgo", row["threads"]))
+        if measured(row) and measured(baseline) and baseline["status"] == "ok":
+            return row["wall_s"] / baseline["wall_s"]
+        return None
+
+    scale = max(1, *(ratio(r) or 0 for r in rows))
+    panels = []
+    for threads in (1, 16):
+        body = []
+        for tool, name in TOOLS.items():
+            row = indexed.get((tool, threads))
+            if not row:
+                continue
+            status = row["status"]
+            value = ratio(row)
+            bar = "—"
+            if value is not None:
+                width = 100 * value / scale
+                mark = 100 / scale
+                bar = (f'<svg class="ratio" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">'
+                       f'<rect class="{status}" width="{width:.2f}" height="8" y="1"/>'
+                       f'<line x1="{mark:.2f}" x2="{mark:.2f}" y1="0" y2="10"/></svg>{value:.2f}×')
+            errors = row.get("errors")
+            count = "—" if errors is None else f"{errors:,}"
+            baseline = indexed.get(("tsgo", threads))
+            if tool == "tspp" and errors is not None and baseline and baseline.get("errors") is not None:
+                count += f'<small>{errors - baseline["errors"]:+,} vs tsgo</small>'
+            label = name if status == "ok" else f'{name}<small>{escape(status)}</small>'
+            wall = f'{row["wall_s"]:.2f}' if "wall_s" in row else "—"
+            body.append(f'<tr><th scope="row">{label}</th><td class="relative">{bar}</td>'
+                        f'<td class="num">{wall}</td><td class="num">{count}</td></tr>')
+        panels.append(f'<div class="table-wrap"><table><caption>{threads} thread{"s" if threads > 1 else ""}</caption>'
+                      '<thead><tr><th>Tool</th><th>vs tsgo</th><th class="num">Wall (s)</th>'
+                      f'<th class="num">Errors</th></tr></thead><tbody>{"".join(body)}</tbody></table></div>')
+    return f'<div class="bench-pair">{"".join(panels)}</div>'
+
+
+def trend(rounds, project, phase):
+    series = {1: [], 16: []}
+    for run in rounds:
+        date = datetime.fromisoformat(run["date"])
+        rows = [r for r in run["results"] if (r["project"], r["phase"]) == (project, phase)]
+        baseline = {r["threads"]: r.get("errors") for r in rows if r["tool"] == "tsgo"}
+        for r in rows:
+            if r["tool"] == "tspp":
+                series[r["threads"]].append((date, run["tspp_commit"], r, baseline.get(r["threads"])))
+    samples = [p for points in series.values() for p in points if measured(p[2])]
+    if not samples:
+        return ""
+    dates = [p[0] for points in series.values() for p in points]
+    first, last = min(dates), max(dates)
+    span = (last - first).total_seconds()
+    peak = max(p[2]["wall_s"] for p in samples)
+    # A dot also represents the first round, before there is a line to draw.
+    svg = []
+    for fraction in (0, 0.5, 1):
+        y = 132 - 108 * fraction
+        svg.append(f'<line class="grid" x1="52" x2="404" y1="{y}" y2="{y}"/>'
+                   f'<text class="tick" x="46" y="{y+4}" text-anchor="end">{peak*fraction:.2f}s</text>')
+    labels = [(52, "start", first.strftime("%b %d %H:%M"))]
+    if span:
+        labels.append((404, "end", last.strftime("%b %d %H:%M")))
+    for x, anchor, label in labels:
+        svg.append(f'<text class="tick" x="{x}" y="153" text-anchor="{anchor}">{label}</text>')
+    for threads, points in series.items():
+        previous = None
+        for date, commit, row, go_errors in points:
+            if not measured(row):
+                previous = None
+                continue
+            x = 52 + 352 * (date - first).total_seconds() / span if span else 52
+            y = 132 - 108 * row["wall_s"] / peak
+            status = row["status"]
+            if previous and previous[2] == status:
+                svg.append(f'<line class="series-{threads}" x1="{previous[0]:.2f}" y1="{previous[1]:.2f}" '
+                           f'x2="{x:.2f}" y2="{y:.2f}"/>')
+            title = escape(f'{date.isoformat()} · {commit[:8]} · {threads} threads · {row["wall_s"]:.2f}s · {status}')
+            if go_errors is not None and row.get("errors") is not None:
+                title += f' · {row["errors"]:,} errors ({row["errors"] - go_errors:+,} vs tsgo)'
+            svg.append(f'<circle class="series-{threads} {status}" cx="{x:.2f}" cy="{y:.2f}" r="4">'
+                       f'<title>{title}</title></circle>')
+            previous = (x, y, status)
+    name = PHASES[phase]
+    return (f'<figure><figcaption>{name}</figcaption><svg class="chart bench-trend" viewBox="0 0 424 164" '
+            f'role="img" aria-label="{escape(project)} tspp {name.lower()} wall time in seconds">'
+            f'{"".join(svg)}</svg></figure>')
+
+
+def section(rounds):
+    if not rounds:
+        return ""
+    latest = rounds[-1]
+    intro = (f'<section id="benchmarks"><h2>Checker benchmarks</h2><p class="lede">'
+             f'{escape(latest["date"][:16].replace("T", " "))} UTC · tspp <code>{escape(latest["tspp_commit"][:8])}</code> built with '
+             f'{escape(latest.get("tspp_build", "the release preset"))}. '
+             'Each tool runs once with 1 or 16 CPUs available. The mark is tsgo at the same '
+             'thread count and phase. Outlined marks show partial checks that reached unported code.</p>')
+    parts = [intro]
+    for project, info in latest["projects"].items():
+        parts.append(f'<h3>{escape(project)} <code>{escape(info["config"])}</code></h3>')
+        for phase, name in PHASES.items():
+            rows = [r for r in latest["results"] if (r["project"], r["phase"]) == (project, phase)]
+            if rows:
+                parts.append(f'<h4>{name}</h4>{comparison(rows)}')
+        charts = "".join(trend(rounds, project, phase) for phase in PHASES)
+        if charts:
+            parts.append('<h4>tspp timing history</h4><div class="legend"><span>1 thread</span>'
+                         f'<span>16 threads</span></div><div class="bench-pair">{charts}</div>')
+    parts.append('<details><summary>Versions and project revisions</summary><dl>')
+    for name, version in latest["versions"].items():
+        parts.append(f'<dt>{escape(TOOLS.get(name, name))}</dt><dd>{escape(version or "unavailable")}</dd>')
+    for name, info in latest["projects"].items():
+        parts.append(f'<dt>{escape(name)}</dt><dd><code>{escape(info["commit"] or "unversioned")}</code></dd>')
+    parts.append('</dl><a href="status.json">Full measurements (JSON)</a></details></section>')
+    return "".join(parts)
