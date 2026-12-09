@@ -3587,7 +3587,8 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
           entry & (RelationComparisonResult::ReportsUnmeasurable | RelationComparisonResult::ReportsUnreliable);
 #ifdef TSPP_CENSUS
       if (core::hasFlag(entry, RelationComparisonResult::Overflow)) {
-        ::tspp::checker::census::record(::tspp::checker::census::Event::RelationOverflowReplay, c_->censusFile_);
+        ::tspp::checker::census::record(::tspp::checker::census::Event::RelationOverflowReplay, c_->censusProgramId(),
+                                        c_->censusFile_);
       }
 #endif
       if (reportErrors && core::hasFlag(entry, RelationComparisonResult::Overflow)) {
@@ -3619,7 +3620,8 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
   }
   if (sourceStack_.size() == 100 || targetStack_.size() == 100) {
 #ifdef TSPP_CENSUS
-    ::tspp::checker::census::record(::tspp::checker::census::Event::RelationDepth, c_->censusFile_);
+    ::tspp::checker::census::record(::tspp::checker::census::Event::RelationDepth, c_->censusProgramId(),
+                                    c_->censusFile_);
 #endif
     // We stop relating if we reach 100 levels of nesting. This is a backstop to catch infinite recursion
     // that wasn't caught by isDeeplyNestedType. It will also stop relating types that truly are over 100
@@ -3678,7 +3680,8 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
   Ternary result = Ternary::False;
   if (expandingFlags_ == ExpandingFlags::Both) {
 #ifdef TSPP_CENSUS
-    ::tspp::checker::census::record(::tspp::checker::census::Event::RelationCutShort, c_->censusFile_);
+    ::tspp::checker::census::record(::tspp::checker::census::Event::RelationCutShort, c_->censusProgramId(),
+                                    c_->censusFile_);
 #endif
     result = Ternary::Maybe;
   } else {
@@ -3718,7 +3721,8 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
       bool markSucceeded = result == Ternary::True || result == Ternary::Maybe;
 #ifdef TSPP_CENSUS
       if (markSucceeded && propagatingVarianceFlags != RelationComparisonResult::None) {
-        ::tspp::checker::census::record(::tspp::checker::census::Event::RelationUnreliable, c_->censusFile_);
+        ::tspp::checker::census::record(::tspp::checker::census::Event::RelationUnreliable, c_->censusProgramId(),
+                                        c_->censusFile_);
       }
 #endif
       resetMaybeStack(markSucceeded);
@@ -3731,7 +3735,8 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
     // assumptions it will also be false without assumptions)
 #ifdef TSPP_CENSUS
     if (propagatingVarianceFlags != RelationComparisonResult::None) {
-      ::tspp::checker::census::record(::tspp::checker::census::Event::RelationUnreliable, c_->censusFile_);
+      ::tspp::checker::census::record(::tspp::checker::census::Event::RelationUnreliable, c_->censusProgramId(),
+                                      c_->censusFile_);
     }
 #endif
     relation_->set(id, RelationComparisonResult::Failed | propagatingVarianceFlags);

@@ -4,11 +4,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ast/sourcefile.hpp"
@@ -23,9 +25,12 @@ struct FileCounts {
 };
 
 std::mutex mu;
+std::atomic<uint64_t> nextProgramIdCounter{1};
 
-std::map<std::string, FileCounts>& counts() {
-  static auto* m = new std::map<std::string, FileCounts>();
+using FileRowKey = std::pair<uint64_t, std::string>;
+
+std::map<FileRowKey, FileCounts>& counts() {
+  static auto* m = new std::map<FileRowKey, FileCounts>();
   return *m;
 }
 
@@ -72,6 +77,8 @@ bool dupEnabled() {
   return enabled;
 }
 
+uint64_t nextProgramId() { return nextProgramIdCounter.fetch_add(1, std::memory_order_relaxed); }
+
 void registerDupStats(CheckerDupStats* stats) {
   if (!dupEnabled()) {
     return;
@@ -92,14 +99,27 @@ void unregisterDupStats(CheckerDupStats* stats) {
   }
 }
 
-void record(Event event, const ast::SourceFile* file) {
+void record(Event event, uint64_t programId, const ast::SourceFile* file) {
   std::lock_guard lock(mu);
-  counts()[nameOf(file)].events[static_cast<size_t>(event)]++;
+  uint64_t keyProgram = file != nullptr ? programId : 0;
+  counts()[FileRowKey{keyProgram, nameOf(file)}].events[static_cast<size_t>(event)]++;
 }
 
-void recordCheckTime(const ast::SourceFile* file, int64_t microseconds) {
+void recordCheckTime(uint64_t programId, const ast::SourceFile* file, int64_t microseconds) {
   std::lock_guard lock(mu);
-  counts()[nameOf(file)].checkMicroseconds += microseconds;
+  uint64_t keyProgram = file != nullptr ? programId : 0;
+  counts()[FileRowKey{keyProgram, nameOf(file)}].checkMicroseconds += microseconds;
+}
+
+size_t countRowsForFileForTest(std::string_view fileName) {
+  std::lock_guard lock(mu);
+  size_t n = 0;
+  for (const auto& [key, c] : counts()) {
+    if (key.second == fileName) {
+      ++n;
+    }
+  }
+  return n;
 }
 
 uint64_t idTieSeed() {
@@ -143,8 +163,20 @@ void writeReport() {
         std::fprintf(out, "\t%s", name);
       }
       std::fputc('\n', out);
-      for (const auto& [name, c] : counts()) {
-        std::fprintf(out, "%s\t%lld", name.c_str(), static_cast<long long>(c.checkMicroseconds));
+      ankerl::unordered_dense::set<uint64_t> programIds;
+      for (const auto& [key, c] : counts()) {
+        if (key.first != 0) {
+          programIds.insert(key.first);
+        }
+      }
+      bool multiProgram = programIds.size() > 1;
+      for (const auto& [key, c] : counts()) {
+        if (multiProgram && key.first != 0) {
+          std::fprintf(out, "p%llu:%s\t%lld", static_cast<unsigned long long>(key.first), key.second.c_str(),
+                       static_cast<long long>(c.checkMicroseconds));
+        } else {
+          std::fprintf(out, "%s\t%lld", key.second.c_str(), static_cast<long long>(c.checkMicroseconds));
+        }
         for (int64_t n : c.events) {
           std::fprintf(out, "\t%lld", static_cast<long long>(n));
         }

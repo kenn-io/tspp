@@ -573,6 +573,7 @@ ast::Symbol* Checker::lateBindMember(ast::Symbol* parent, ast::SymbolTable* earl
   TSPP_ASSERT(declSym != nullptr, "The member is expected to have a symbol.");
   SymbolNodeLinks* links = symbolNodeLinks_.get(decl);
   if (links->resolvedSymbol == nullptr) {
+    TSPP_CENSUS_NODE_MISS(ResolvedSymbol, decl);
     links->resolvedSymbol = declSym;
     ast::Node* declName = ast::isBinaryExpression(decl) ? decl->asBinaryExpression()->left : decl->name();
     Type* t = ast::isElementAccessExpression(declName)
@@ -706,6 +707,7 @@ bool Checker::isTypeUsableAsIndexSignatureDeclaration(Type* t) {
 Type* Checker::checkComputedPropertyName(ast::Node* node) {
   TypeNodeLinks* links = typeNodeLinks_.get(node);
   if (links->resolvedType == nullptr) {
+    TSPP_CENSUS_NODE_MISS(ExprType, node);
     links->resolvedType = circularConstraintType_;
     if (isInvalidComputedPropertyName(node)) {
       links->resolvedType = errorType_;
@@ -4451,6 +4453,12 @@ Type* Checker::createTupleTargetType(std::span<TupleElementInfo const> elementIn
   ensureInstantiations(d)[getTypeListKey(d->typeParameters())] = t;
   d->target = t;
   setResolvedTypeArguments(d, d->typeParameters());
+#ifdef TSPP_CENSUS
+  for (size_t i = 0; i < arity; ++i) {
+    censusTupleTypeParamOrigin_[typeParameters[i]->id] = {t, static_cast<uint32_t>(i)};
+  }
+  censusTupleTypeParamOrigin_[d->thisType->id] = {t, UINT32_MAX};
+#endif
   d->declaredMembersResolved = true;
   d->declaredMembers = members;
   d->elementInfos = arena_.copyArray<TupleElementInfo>(elementInfos);
@@ -6122,6 +6130,9 @@ ast::Symbol* Checker::getSymbolOfNameOrPropertyAccessExpression(ast::Node* name)
         if (links->resolvedSymbol == nullptr && !ast::isPrivateIdentifier(name->name())) {
           ast::Symbol* indexSymbol = getApplicableIndexSymbol(checkExpressionCached(name->expression()),
                                                               getLiteralTypeFromPropertyName(name->name()));
+          if (indexSymbol != nullptr) {
+            TSPP_CENSUS_NODE_MISS(ResolvedSymbol, name);
+          }
           symbolNodeLinks_.get(name)->resolvedSymbol = indexSymbol;
         }
       } else {
@@ -8541,7 +8552,8 @@ bool TupleNormalizer::normalize(Checker* c, std::span<Type* const> elementTypes,
           // resolver. There is no location to report against, and a diagnostic raised
           // during emit would never be shown on the command line or in the editor.
 #ifdef TSPP_CENSUS
-          ::tspp::checker::census::record(::tspp::checker::census::Event::TypeTooLarge, c->censusFile_);
+          ::tspp::checker::census::record(::tspp::checker::census::Event::TypeTooLarge, c->censusProgramId(),
+                                          c->censusFile_);
 #endif
           if (c->currentNode_ != nullptr) {
             c->error(c->currentNode_,

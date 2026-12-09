@@ -347,6 +347,8 @@ Checker::Checker(CheckerHost& program)
 
   initializeChecker();
 #ifdef TSPP_CENSUS
+  censusStartupTypeCount_ = typeCount_;
+  censusTypeRanks_.clear();
   censusDup_.snapshotMaps = [this](census::CheckerDupStats& stats) {
     stats.tables[static_cast<size_t>(census::Table::UnionType)].totalMisses = static_cast<int64_t>(unionTypes_.size());
     stats.tables[static_cast<size_t>(census::Table::IntersectionType)].totalMisses =
@@ -1490,7 +1492,7 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
     std::chrono::steady_clock::time_point start;
     ~CensusScope() {
       census::recordCheckTime(
-          file,
+          c->censusProgramId(), file,
           std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
       c->censusFile_ = saved;
     }
@@ -6066,6 +6068,7 @@ Type* Checker::getTypeFromImportAttributes(ast::Node* node) {
 Type* Checker::checkImportAttributesExpression(ast::Node* node) {
   TypeNodeLinks* links = typeNodeLinks_.get(node);
   if (links->resolvedType == nullptr) {
+    TSPP_CENSUS_NODE_MISS(ExprType, node);
     ast::Symbol* symbol = newSymbol(ast::SymbolFlags::ObjectLiteral, ast::internalSymbolNameImportAttributes);
     ast::SymbolTable* members = ast::newSymbolTable(arena_);
     if (node->asImportAttributes()->attributes != nullptr) {

@@ -4778,7 +4778,11 @@ Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast
     }
     checkPropertyNotUsedBeforeDeclaration(prop, node, right);
     markPropertyAsReferenced(prop, node, isSelfTypeAccess(left, parentSymbol));
-    symbolNodeLinks_.get(node)->resolvedSymbol = prop;
+    SymbolNodeLinks* symLinks = symbolNodeLinks_.get(node);
+    if (symLinks->resolvedSymbol == nullptr) {
+      TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
+    }
+    symLinks->resolvedSymbol = prop;
     checkPropertyAccessibility(node, left->kind == ast::Kind::SuperKeyword, ast::isWriteAccess(node), apparentType,
                                prop);
     if (isAssignmentToReadonlyEntity(node, prop, assignmentKind)) {

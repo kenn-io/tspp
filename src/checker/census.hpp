@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <string_view>
 
 namespace tspp::ast {
 struct Node;
@@ -48,6 +49,8 @@ enum class Event : uint8_t {
   SerializationDrop,       // a diagnostic was dropped because serializationLevel_ >= maxSerializationLevel
   RelationCutShort,        // a relation returned Maybe because both stacks were deeply nested (expandingFlags == Both)
   RelationUnreliable,      // a relation cached a result carrying ReportsUnmeasurable or ReportsUnreliable
+  ContentOrderIdFallback,  // with TSPP_CONTENT_ORDER=1, compareTypes still fell back to creation id after rank +
+                           // content
   Count,
 };
 
@@ -74,6 +77,7 @@ inline constexpr const char* kEventNames[] = {
     "serialization_drop",
     "relation_cut_short",
     "relation_unreliable",
+    "content_order_id_fallback",
 };
 static_assert(std::size(kEventNames) == static_cast<size_t>(Event::Count));
 
@@ -154,12 +158,15 @@ struct CheckerDupStats {
 };
 
 bool dupEnabled();
+uint64_t nextProgramId();
 void registerDupStats(CheckerDupStats* stats);
 void unregisterDupStats(CheckerDupStats* stats);
-void record(Event event, const ast::SourceFile* file);
-void recordCheckTime(const ast::SourceFile* file, int64_t microseconds);
+void record(Event event, uint64_t programId, const ast::SourceFile* file);
+void recordCheckTime(uint64_t programId, const ast::SourceFile* file, int64_t microseconds);
 // Writes the reports to TSPP_CENSUS_OUT and TSPP_CENSUS_DUP_OUT, if set. Called once at exit.
 void writeReport();
+// Test helper: counts distinct (programId, file) rows recorded for a filename.
+size_t countRowsForFileForTest(std::string_view fileName);
 // With TSPP_ID_TIE_SEED=<n> (n > 0), compareTypes and compareSymbols break ties by a hash of the id and n instead of
 // by the id: an experiment that shows how much output depends on the order of tie-breaks.
 uint64_t idTieSeed();
@@ -170,7 +177,8 @@ bool useContentOrder();
 // With TSPP_NESTING_ORDER=1, isDeeplyNestedType compares type height and relation-stack push order instead of
 // creation id, as Bun's nesting_order / is_at_least_as_new does.
 bool useNestingOrder();
-#define TSPP_CENSUS_RECORD(event) ::tspp::checker::census::record(::tspp::checker::census::Event::event, censusFile_)
+#define TSPP_CENSUS_RECORD(event) \
+  ::tspp::checker::census::record(::tspp::checker::census::Event::event, program_.censusProgramId(), censusFile_)
 #define TSPP_CENSUS_SYMBOL_MISS(table, sym)                                                                   \
   do {                                                                                                        \
     if (::tspp::checker::census::dupEnabled() && (sym) != nullptr) {                                          \

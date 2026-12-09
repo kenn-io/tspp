@@ -402,6 +402,10 @@ int Checker::compareTypes(Type* t1, Type* t2) {
     if (r1.contentHash != r2.contentHash) {
       return r1.contentHash < r2.contentHash ? -1 : 1;
     }
+    if (int c = compareCensusTypeContent(t1, t2); c != 0) {
+      return c;
+    }
+    TSPP_CENSUS_RECORD(ContentOrderIdFallback);
   }
   if (census::idTieSeed() != 0) {
     uint64_t k1 = census::seededTieKey(t1->id);
@@ -431,6 +435,42 @@ uint64_t hashStringRank(uint64_t h, std::string_view s) {
   return mixRankHash(h, ankerl::unordered_dense::hash<std::string_view>{}(s));
 }
 
+struct CensusKeyItem {
+  enum class Kind : uint8_t { Word, String, Type };
+  Kind kind = Kind::Word;
+  uint64_t word = 0;
+  std::string_view text;
+  Type* type = nullptr;
+};
+
+constexpr TypeFlags kCensusDefiningTypeFlags =
+    TypeFlags::Any | TypeFlags::Unknown | TypeFlags::String | TypeFlags::Number | TypeFlags::Boolean | TypeFlags::Enum |
+    TypeFlags::BigInt | TypeFlags::StringLiteral | TypeFlags::NumberLiteral | TypeFlags::BooleanLiteral |
+    TypeFlags::EnumLiteral | TypeFlags::BigIntLiteral | TypeFlags::ESSymbol | TypeFlags::UniqueESSymbol |
+    TypeFlags::Void | TypeFlags::Undefined | TypeFlags::Null | TypeFlags::Never | TypeFlags::TypeParameter |
+    TypeFlags::Object | TypeFlags::Union | TypeFlags::Intersection | TypeFlags::Index | TypeFlags::IndexedAccess |
+    TypeFlags::Conditional | TypeFlags::Substitution | TypeFlags::NonPrimitive | TypeFlags::TemplateLiteral |
+    TypeFlags::StringMapping;
+
+constexpr ObjectFlags kCensusObjectDefiningFlags =
+    ObjectFlags::Class | ObjectFlags::Interface | ObjectFlags::Reference | ObjectFlags::Tuple | ObjectFlags::Anonymous |
+    ObjectFlags::Mapped | ObjectFlags::Instantiated | ObjectFlags::ObjectLiteral | ObjectFlags::EvolvingArray |
+    ObjectFlags::ObjectLiteralPatternWithComputedProperties | ObjectFlags::ReverseMapped | ObjectFlags::JsxAttributes |
+    ObjectFlags::JSLiteral | ObjectFlags::FreshLiteral | ObjectFlags::ArrayLiteral | ObjectFlags::ContainsWideningType |
+    ObjectFlags::ContainsObjectOrArrayLiteral | ObjectFlags::NonInferrableType | ObjectFlags::ContainsSpread |
+    ObjectFlags::ObjectRestType | ObjectFlags::InstantiationExpressionType | ObjectFlags::SingleSignatureType |
+    ObjectFlags::IsClassInstanceClone | ObjectFlags::FromTypeNode;
+
+constexpr ObjectFlags kCensusNonObjectDefiningFlags = ObjectFlags::PrimitiveUnion | ObjectFlags::ContainsWideningType |
+                                                      ObjectFlags::ContainsObjectOrArrayLiteral |
+                                                      ObjectFlags::NonInferrableType;
+
+uint64_t censusDefiningObjectFlags(const Type* t) {
+  ObjectFlags mask =
+      core::hasFlag(t->flags, TypeFlags::Object) ? kCensusObjectDefiningFlags : kCensusNonObjectDefiningFlags;
+  return static_cast<uint64_t>(t->objectFlags & mask);
+}
+
 }  // namespace
 
 Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
@@ -448,22 +488,12 @@ Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
   uint32_t maxChildHeight = 0;
   uint64_t lastSyntax = 0;
   uint64_t h = splitmix64(static_cast<uint64_t>(t->kind));
-  constexpr TypeFlags definingTypeFlags =
-      TypeFlags::Any | TypeFlags::Unknown | TypeFlags::String | TypeFlags::Number | TypeFlags::Boolean |
-      TypeFlags::Enum | TypeFlags::BigInt | TypeFlags::StringLiteral | TypeFlags::NumberLiteral |
-      TypeFlags::BooleanLiteral | TypeFlags::EnumLiteral | TypeFlags::BigIntLiteral | TypeFlags::ESSymbol |
-      TypeFlags::UniqueESSymbol | TypeFlags::Void | TypeFlags::Undefined | TypeFlags::Null | TypeFlags::Never |
-      TypeFlags::TypeParameter | TypeFlags::Object | TypeFlags::Union | TypeFlags::Intersection | TypeFlags::Index |
-      TypeFlags::IndexedAccess | TypeFlags::Conditional | TypeFlags::Substitution | TypeFlags::NonPrimitive |
-      TypeFlags::TemplateLiteral | TypeFlags::StringMapping;
-  constexpr ObjectFlags definingObjectFlags =
-      ObjectFlags::Class | ObjectFlags::Interface | ObjectFlags::Reference | ObjectFlags::Tuple |
-      ObjectFlags::Anonymous | ObjectFlags::Mapped | ObjectFlags::Instantiated | ObjectFlags::ObjectLiteral |
-      ObjectFlags::EvolvingArray | ObjectFlags::JsxAttributes | ObjectFlags::FreshLiteral | ObjectFlags::ReverseMapped |
-      ObjectFlags::InstantiationExpressionType | ObjectFlags::SingleSignatureType | ObjectFlags::NonInferrableType |
-      ObjectFlags::ContainsWideningType;
-  h = mixRankHash(h, static_cast<uint64_t>(t->flags & definingTypeFlags));
-  h = mixRankHash(h, static_cast<uint64_t>(t->objectFlags & definingObjectFlags));
+  h = mixRankHash(h, static_cast<uint64_t>(t->flags & kCensusDefiningTypeFlags));
+  h = mixRankHash(h, censusDefiningObjectFlags(t));
+  if (censusStartupTypeCount_ > 0 && t->id <= censusStartupTypeCount_) {
+    h = mixRankHash(h, 0x53544152545550ULL);
+    h = mixRankHash(h, t->id);
+  }
 
   auto noteNode = [&](ast::Node* n) {
     if (n == nullptr || core::hasFlag(n->flags, ast::NodeFlags::Synthesized) || n->pos() < 0) {
@@ -479,6 +509,7 @@ Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
     uint64_t syn = (fileIdx << 32) | static_cast<uint32_t>(n->pos());
     lastSyntax = std::max(lastSyntax, syn);
     h = mixRankHash(h, syn);
+    h = mixRankHash(h, static_cast<uint64_t>(n->kind));
   };
 
   auto noteSymbol = [&](ast::Symbol* sym) {
@@ -487,6 +518,7 @@ Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
     }
     h = hashStringRank(h, sym->name());
     h = mixRankHash(h, static_cast<uint64_t>(sym->flags()));
+    h = mixRankHash(h, static_cast<uint64_t>(sym->checkFlags()));
     if (sym->valueDeclaration() != nullptr) {
       noteNode(sym->valueDeclaration());
     } else if (!sym->declarations().empty()) {
@@ -575,6 +607,58 @@ Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
     }
   };
 
+  std::function<void(ast::Symbol*, int)> noteEagerSymbol = [&](ast::Symbol* sym, int depth) {
+    if (sym == nullptr || depth > 4) {
+      return;
+    }
+    noteSymbol(sym);
+    for (ast::Node* decl : sym->declarations()) {
+      noteNode(decl);
+    }
+    if (auto* sl = spreadLinks_.tryGet(sym); sl != nullptr) {
+      h = mixRankHash(h, 0x535052454144ULL);
+      noteEagerSymbol(sl->leftSpread, depth + 1);
+      noteEagerSymbol(sl->rightSpread, depth + 1);
+    }
+    if (core::hasFlag(sym->flags(), ast::SymbolFlags::Transient)) {
+      if (auto* vl = valueSymbolLinks_.tryGet(sym); vl != nullptr) {
+        if (vl->resolvedType != nullptr) {
+          noteChild(vl->resolvedType);
+        }
+        if (vl->target != nullptr && vl->target != sym) {
+          noteEagerSymbol(vl->target, depth + 1);
+        }
+        if (vl->mapper != nullptr) {
+          noteMapper(vl->mapper);
+        }
+      }
+    }
+  };
+
+  std::function<void(Signature*, int)> noteSignature = [&](Signature* sig, int depth) {
+    if (sig == nullptr || depth > 4) {
+      return;
+    }
+    h = mixRankHash(h, static_cast<uint64_t>(sig->getFlags()));
+    h = mixRankHash(h, static_cast<uint64_t>(sig->minArgumentCount));
+    noteNode(sig->declaration);
+    for (Type* tp : sig->typeParameters()) {
+      noteChild(tp);
+    }
+    noteEagerSymbol(sig->thisParameter(), depth + 1);
+    h = mixRankHash(h, static_cast<uint64_t>(sig->parameters.size()));
+    for (ast::Symbol* p : sig->parameters) {
+      noteEagerSymbol(p, depth + 1);
+    }
+    if (sig->target != nullptr && sig->target != sig) {
+      noteSignature(sig->target, depth + 1);
+    }
+    noteMapper(sig->mapper);
+    if (sig->declaration == nullptr && sig->resolvedReturnType != nullptr) {
+      noteChild(sig->resolvedReturnType);
+    }
+  };
+
   noteSymbol(t->symbol);
   if (t->alias != nullptr) {
     noteSymbol(t->alias->symbol);
@@ -588,7 +672,10 @@ Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
       h = hashStringRank(h, t->asIntrinsicType()->intrinsicName);
       break;
     case TypeKind::Literal: {
-      const LiteralValue& val = t->asLiteralType()->value;
+      const LiteralType* lit = t->asLiteralType();
+      const LiteralValue& val = lit->value;
+      bool isFresh = lit->regularType != nullptr && lit->regularType != t;
+      h = mixRankHash(h, isFresh ? 1ULL : 0ULL);
       h = mixRankHash(h, static_cast<uint64_t>(val.index()));
       if (const auto* s = std::get_if<std::string_view>(&val)) {
         h = hashStringRank(h, *s);
@@ -605,10 +692,25 @@ Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
       break;
     }
     case TypeKind::UniqueESSymbol:
+      h = hashStringRank(h, t->asUniqueESSymbolType()->name);
       break;
     case TypeKind::TypeParameter: {
       auto* tp = t->asTypeParameter();
       h = mixRankHash(h, (tp->isThisType ? 1ULL : 0ULL) | (tp->isDistributed ? 2ULL : 0ULL));
+      if (auto it = censusTupleTypeParamOrigin_.find(t->id); it != censusTupleTypeParamOrigin_.end()) {
+        h = mixRankHash(h, 0x5455504c455450ULL);
+        h = mixRankHash(h, it->second.second);
+        // Hash the tuple target's immutable shape (readonly, combinedFlags, elementInfos) without recursing back
+        // through resolvedTypeArguments -> this TypeParameter.
+        const TupleType* tup = it->second.first->asTupleType();
+        h = mixRankHash(h, tup->readonly ? 1ULL : 0ULL);
+        h = mixRankHash(h, static_cast<uint64_t>(tup->combinedFlags));
+        h = mixRankHash(h, static_cast<uint64_t>(tup->elementInfos.size()));
+        for (const TupleElementInfo& info : tup->elementInfos) {
+          h = mixRankHash(h, static_cast<uint64_t>(info.flags));
+          noteNode(info.labeledDeclaration);
+        }
+      }
       noteChild(tp->target);
       noteMapper(tp->mapper);
       break;
@@ -662,9 +764,14 @@ Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
       noteChild(obj->target);
       noteMapper(obj->mapper);
       if (auto* ref = t->asTypeReference(); ref != nullptr) {
+        h = mixRankHash(h, ref->node != nullptr ? 1ULL : 0ULL);
         noteNode(ref->node);
-        for (Type* arg : ref->resolvedTypeArguments) {
-          noteChild(arg);
+        // Deferred TypeReferences (ref->node != nullptr) populate resolvedTypeArguments lazily in getTypeArguments;
+        // rank them strictly from their immutable defining creation state (target, node, mapper, alias).
+        if (ref->node == nullptr) {
+          for (Type* arg : ref->resolvedTypeArguments) {
+            noteChild(arg);
+          }
         }
       }
       if (t->kind == TypeKind::InstantiationExpression) {
@@ -677,6 +784,44 @@ Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
         for (const TupleElementInfo& info : tup->elementInfos) {
           h = mixRankHash(h, static_cast<uint64_t>(info.flags));
           noteNode(info.labeledDeclaration);
+        }
+      }
+      if (t->kind == TypeKind::Object && censusEagerAnonymous_.contains(t->id)) {
+        if (auto it = patternForType_.find(t); it != patternForType_.end()) {
+          noteNode(it->second);
+        }
+        if (obj->members != nullptr && obj->members->size() > 0) {
+          std::vector<std::pair<std::string_view, ast::Symbol*>> sortedMembers;
+          sortedMembers.reserve(obj->members->size());
+          for (size_t i = 0; i < obj->members->size(); ++i) {
+            sortedMembers.emplace_back(obj->members->keyAt(i), obj->members->symbolAt(i));
+          }
+          std::ranges::sort(sortedMembers, [](const auto& a, const auto& b) { return a.first < b.first; });
+          h = mixRankHash(h, static_cast<uint64_t>(sortedMembers.size()));
+          for (const auto& [name, sym] : sortedMembers) {
+            h = hashStringRank(h, name);
+            noteEagerSymbol(sym, 0);
+          }
+        }
+        auto callSigs = obj->callSignatures();
+        h = mixRankHash(h, static_cast<uint64_t>(callSigs.size()));
+        for (Signature* sig : callSigs) {
+          noteSignature(sig, 0);
+        }
+        auto constructSigs = obj->constructSignatures();
+        h = mixRankHash(h, static_cast<uint64_t>(constructSigs.size()));
+        for (Signature* sig : constructSigs) {
+          noteSignature(sig, 0);
+        }
+        auto indexInfos = obj->getIndexInfos();
+        h = mixRankHash(h, static_cast<uint64_t>(indexInfos.size()));
+        for (IndexInfo* info : indexInfos) {
+          if (info != nullptr) {
+            h = mixRankHash(h, info->isReadonly ? 1ULL : 0ULL);
+            noteNode(info->declaration);
+            noteChild(info->keyType);
+            noteChild(info->valueType);
+          }
         }
       }
       break;
@@ -717,6 +862,401 @@ Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
   CensusTypeRank rank{.height = maxChildHeight + 1, .lastSyntax = lastSyntax, .contentHash = h};
   censusTypeRanks_[t->id] = rank;
   return rank;
+}
+
+int Checker::compareCensusTypeContent(Type* t1, Type* t2) {
+  std::vector<std::pair<TypeId, TypeId>> active;
+
+  auto writeKey = [&](Type* t) -> std::vector<CensusKeyItem> {
+    std::vector<CensusKeyItem> items;
+    if (t == nullptr) {
+      return items;
+    }
+    auto pushWord = [&](uint64_t w) { items.push_back(CensusKeyItem{CensusKeyItem::Kind::Word, w, {}, nullptr}); };
+    auto pushStr = [&](std::string_view s) {
+      items.push_back(CensusKeyItem{CensusKeyItem::Kind::String, 0, s, nullptr});
+    };
+    auto pushType = [&](Type* c) {
+      if (c != nullptr && c != t) {
+        items.push_back(CensusKeyItem{CensusKeyItem::Kind::Type, 0, {}, c});
+      } else {
+        pushWord(0);
+      }
+    };
+    auto pushNode = [&](ast::Node* n) {
+      if (n == nullptr || core::hasFlag(n->flags, ast::NodeFlags::Synthesized) || n->pos() < 0) {
+        pushWord(0);
+        return;
+      }
+      ast::SourceFile* sf = ast::getSourceFileOfNode(n);
+      uint64_t fileIdx = 0;
+      if (sf != nullptr) {
+        if (auto it = fileIndexMap_.find(sf); it != fileIndexMap_.end()) {
+          fileIdx = static_cast<uint64_t>(it->second) + 1;
+        }
+      }
+      pushWord((fileIdx << 32) | static_cast<uint32_t>(n->pos()));
+      pushWord(static_cast<uint64_t>(n->kind));
+    };
+    auto pushSymbol = [&](ast::Symbol* sym) {
+      if (sym == nullptr) {
+        pushWord(0);
+        return;
+      }
+      pushWord(1);
+      pushStr(sym->name());
+      pushWord(static_cast<uint64_t>(sym->flags()));
+      pushWord(static_cast<uint64_t>(sym->checkFlags()));
+      if (sym->valueDeclaration() != nullptr) {
+        pushNode(sym->valueDeclaration());
+      } else if (!sym->declarations().empty()) {
+        pushNode(sym->declarations()[0]);
+      } else {
+        pushWord(0);
+      }
+    };
+    std::function<void(TypeMapper*)> pushMapper = [&](TypeMapper* m) {
+      if (m == nullptr) {
+        pushWord(0);
+        return;
+      }
+      pushWord(static_cast<uint64_t>(m->kind) + 1);
+      switch (m->kind) {
+        case TypeMapperKind::Simple: {
+          auto* sm = static_cast<SimpleTypeMapper*>(m);
+          pushType(sm->source);
+          pushType(sm->target);
+          break;
+        }
+        case TypeMapperKind::Array: {
+          auto* am = static_cast<ArrayTypeMapper*>(m);
+          pushWord(am->sources.size());
+          for (Type* s : am->sources) pushType(s);
+          pushWord(am->targets.size());
+          for (Type* tgt : am->targets) pushType(tgt);
+          break;
+        }
+        case TypeMapperKind::ArrayToSingle: {
+          auto* asm_ = static_cast<ArrayToSingleTypeMapper*>(m);
+          pushWord(asm_->sources.size());
+          for (Type* s : asm_->sources) pushType(s);
+          pushType(asm_->target);
+          break;
+        }
+        case TypeMapperKind::Merged: {
+          auto* mm = static_cast<MergedTypeMapper*>(m);
+          pushMapper(mm->m1);
+          pushMapper(mm->m2);
+          break;
+        }
+        case TypeMapperKind::Composite: {
+          auto* cm = static_cast<CompositeTypeMapper*>(m);
+          pushMapper(cm->m1);
+          pushMapper(cm->m2);
+          break;
+        }
+        case TypeMapperKind::Deferred: {
+          auto* dm = static_cast<DeferredTypeMapper*>(m);
+          pushWord(dm->sources.size());
+          for (Type* s : dm->sources) pushType(s);
+          pushNode(dm->reference);
+          break;
+        }
+        default:
+          break;
+      }
+    };
+    std::function<void(ast::Symbol*, int)> pushEagerSymbol = [&](ast::Symbol* sym, int depth) {
+      if (sym == nullptr || depth > 4) {
+        pushWord(0);
+        return;
+      }
+      pushSymbol(sym);
+      pushWord(sym->declarations().size());
+      for (ast::Node* decl : sym->declarations()) pushNode(decl);
+      if (auto* sl = spreadLinks_.tryGet(sym); sl != nullptr) {
+        pushWord(1);
+        pushEagerSymbol(sl->leftSpread, depth + 1);
+        pushEagerSymbol(sl->rightSpread, depth + 1);
+      } else {
+        pushWord(0);
+      }
+      if (core::hasFlag(sym->flags(), ast::SymbolFlags::Transient)) {
+        if (auto* vl = valueSymbolLinks_.tryGet(sym); vl != nullptr) {
+          pushType(vl->resolvedType);
+          pushEagerSymbol(vl->target != sym ? vl->target : nullptr, depth + 1);
+          pushMapper(vl->mapper);
+        }
+      }
+    };
+    std::function<void(Signature*, int)> pushSignature = [&](Signature* sig, int depth) {
+      if (sig == nullptr || depth > 4) {
+        pushWord(0);
+        return;
+      }
+      pushWord(static_cast<uint64_t>(sig->getFlags()));
+      pushWord(static_cast<uint64_t>(sig->minArgumentCount));
+      pushNode(sig->declaration);
+      pushWord(sig->typeParameters().size());
+      for (Type* tp : sig->typeParameters()) pushType(tp);
+      pushEagerSymbol(sig->thisParameter(), depth + 1);
+      pushWord(sig->parameters.size());
+      for (ast::Symbol* p : sig->parameters) pushEagerSymbol(p, depth + 1);
+      pushSignature(sig->target != sig ? sig->target : nullptr, depth + 1);
+      pushMapper(sig->mapper);
+      if (sig->declaration == nullptr) {
+        pushType(sig->resolvedReturnType);
+      }
+    };
+
+    pushWord(static_cast<uint64_t>(t->kind));
+    pushWord(static_cast<uint64_t>(t->flags & kCensusDefiningTypeFlags));
+    pushWord(censusDefiningObjectFlags(t));
+    pushWord((censusStartupTypeCount_ > 0 && t->id <= censusStartupTypeCount_) ? t->id : 0);
+    pushSymbol(t->symbol);
+    if (t->alias != nullptr) {
+      pushSymbol(t->alias->symbol);
+      pushWord(t->alias->typeArguments.size());
+      for (Type* arg : t->alias->typeArguments) pushType(arg);
+    } else {
+      pushWord(0);
+    }
+
+    switch (t->kind) {
+      case TypeKind::Intrinsic:
+        pushStr(t->asIntrinsicType()->intrinsicName);
+        break;
+      case TypeKind::Literal: {
+        const LiteralType* lit = t->asLiteralType();
+        const LiteralValue& val = lit->value;
+        pushWord((lit->regularType != nullptr && lit->regularType != t) ? 1ULL : 0ULL);
+        pushWord(static_cast<uint64_t>(val.index()));
+        if (const auto* s = std::get_if<std::string_view>(&val)) {
+          pushStr(*s);
+        } else if (const auto* n = std::get_if<jsnum::Number>(&val)) {
+          uint64_t bits = 0;
+          std::memcpy(&bits, &n->value, sizeof(bits));
+          pushWord(bits);
+        } else if (const auto* b = std::get_if<bool>(&val)) {
+          pushWord(*b ? 1ULL : 0ULL);
+        } else if (const auto* bi = std::get_if<BigIntValue>(&val)) {
+          pushWord(bi->negative ? 1ULL : 0ULL);
+          pushStr(bi->base10Value);
+        }
+        break;
+      }
+      case TypeKind::TypeParameter: {
+        auto* tp = t->asTypeParameter();
+        pushWord((tp->isThisType ? 1ULL : 0ULL) | (tp->isDistributed ? 2ULL : 0ULL));
+        if (auto it = censusTupleTypeParamOrigin_.find(t->id); it != censusTupleTypeParamOrigin_.end()) {
+          pushWord(1);
+          pushWord(it->second.second);
+          const TupleType* tup = it->second.first->asTupleType();
+          pushWord(tup->readonly ? 1ULL : 0ULL);
+          pushWord(static_cast<uint64_t>(tup->combinedFlags));
+          pushWord(tup->elementInfos.size());
+          for (const TupleElementInfo& info : tup->elementInfos) {
+            pushWord(static_cast<uint64_t>(info.flags));
+            pushNode(info.labeledDeclaration);
+          }
+        } else {
+          pushWord(0);
+        }
+        pushType(tp->target);
+        pushMapper(tp->mapper);
+        break;
+      }
+      case TypeKind::Index:
+        pushWord(static_cast<uint64_t>(t->asIndexType()->indexFlags));
+        pushType(t->asIndexType()->target);
+        break;
+      case TypeKind::IndexedAccess:
+        pushWord(static_cast<uint64_t>(t->asIndexedAccessType()->accessFlags));
+        pushType(t->asIndexedAccessType()->objectType);
+        pushType(t->asIndexedAccessType()->indexType);
+        break;
+      case TypeKind::TemplateLiteral: {
+        auto* tl = t->asTemplateLiteralType();
+        pushWord(tl->texts.size());
+        for (std::string_view txt : tl->texts) pushStr(txt);
+        pushWord(tl->types.size());
+        for (Type* child : tl->types) pushType(child);
+        break;
+      }
+      case TypeKind::StringMapping:
+        pushType(t->asStringMappingType()->target);
+        break;
+      case TypeKind::Substitution:
+        pushType(t->asSubstitutionType()->baseType);
+        pushType(t->asSubstitutionType()->constraint);
+        break;
+      case TypeKind::Conditional: {
+        auto* c = t->asConditionalType();
+        pushNode(c->root != nullptr ? c->root->node : nullptr);
+        pushType(c->checkType);
+        pushType(c->extendsType);
+        pushMapper(c->mapper);
+        break;
+      }
+      case TypeKind::Object:
+      case TypeKind::Interface:
+      case TypeKind::Tuple:
+      case TypeKind::TypeReference:
+      case TypeKind::InstantiationExpression: {
+        auto* obj = t->asObjectType();
+        pushType(obj->target);
+        pushMapper(obj->mapper);
+        if (auto* ref = t->asTypeReference(); ref != nullptr) {
+          pushWord(ref->node != nullptr ? 1ULL : 0ULL);
+          pushNode(ref->node);
+          if (ref->node == nullptr) {
+            pushWord(ref->resolvedTypeArguments.size());
+            for (Type* arg : ref->resolvedTypeArguments) pushType(arg);
+          }
+        }
+        if (t->kind == TypeKind::InstantiationExpression) {
+          pushNode(t->asInstantiationExpressionType()->node);
+        }
+        if (t->kind == TypeKind::Tuple) {
+          auto* tup = t->asTupleType();
+          pushWord(tup->readonly ? 1ULL : 0ULL);
+          pushWord(static_cast<uint64_t>(tup->combinedFlags));
+          pushWord(tup->elementInfos.size());
+          for (const TupleElementInfo& info : tup->elementInfos) {
+            pushWord(static_cast<uint64_t>(info.flags));
+            pushNode(info.labeledDeclaration);
+          }
+        }
+        if (t->kind == TypeKind::Object && censusEagerAnonymous_.contains(t->id)) {
+          auto patIt = patternForType_.find(t);
+          pushNode(patIt != patternForType_.end() ? patIt->second : nullptr);
+          if (obj->members != nullptr && obj->members->size() > 0) {
+            std::vector<std::pair<std::string_view, ast::Symbol*>> sortedMembers;
+            sortedMembers.reserve(obj->members->size());
+            for (size_t i = 0; i < obj->members->size(); ++i) {
+              sortedMembers.emplace_back(obj->members->keyAt(i), obj->members->symbolAt(i));
+            }
+            std::ranges::sort(sortedMembers, [](const auto& a, const auto& b) { return a.first < b.first; });
+            pushWord(sortedMembers.size());
+            for (const auto& [name, sym] : sortedMembers) {
+              pushStr(name);
+              pushEagerSymbol(sym, 0);
+            }
+          } else {
+            pushWord(0);
+          }
+          auto callSigs = obj->callSignatures();
+          pushWord(callSigs.size());
+          for (Signature* sig : callSigs) pushSignature(sig, 0);
+          auto constructSigs = obj->constructSignatures();
+          pushWord(constructSigs.size());
+          for (Signature* sig : constructSigs) pushSignature(sig, 0);
+          auto indexInfos = obj->getIndexInfos();
+          pushWord(indexInfos.size());
+          for (IndexInfo* info : indexInfos) {
+            if (info != nullptr) {
+              pushWord(info->isReadonly ? 1ULL : 0ULL);
+              pushNode(info->declaration);
+              pushType(info->keyType);
+              pushType(info->valueType);
+            } else {
+              pushWord(0);
+            }
+          }
+        }
+        break;
+      }
+      case TypeKind::Mapped: {
+        auto* mt = t->asMappedType();
+        pushNode(mt->declaration);
+        pushType(mt->target);
+        pushMapper(mt->mapper);
+        break;
+      }
+      case TypeKind::ReverseMapped: {
+        auto* rm = t->asReverseMappedType();
+        pushType(rm->source);
+        pushType(rm->mappedType);
+        pushType(rm->constraintType);
+        break;
+      }
+      case TypeKind::EvolvingArray:
+        pushType(t->asEvolvingArrayType()->elementType);
+        break;
+      case TypeKind::Union: {
+        auto* u = t->asUnionType();
+        std::vector<Type*> sorted(u->types.begin(), u->types.end());
+        std::ranges::sort(sorted, [&](Type* a, Type* b) {
+          CensusTypeRank ra = getCensusTypeRank(a);
+          CensusTypeRank rb = getCensusTypeRank(b);
+          if (ra.height != rb.height) return ra.height < rb.height;
+          if (ra.lastSyntax != rb.lastSyntax) return ra.lastSyntax < rb.lastSyntax;
+          return ra.contentHash < rb.contentHash;
+        });
+        pushWord(sorted.size());
+        for (Type* m : sorted) pushType(m);
+        pushType(u->origin);
+        break;
+      }
+      case TypeKind::Intersection: {
+        auto* i = t->asIntersectionType();
+        pushWord(i->types.size());
+        for (Type* m : i->types) pushType(m);
+        break;
+      }
+      case TypeKind::UniqueESSymbol:
+        pushStr(t->asUniqueESSymbolType()->name);
+        break;
+    }
+    return items;
+  };
+
+  std::function<int(Type*, Type*)> cmpTypes = [&](Type* a, Type* b) -> int {
+    if (a == b) {
+      return 0;
+    }
+    if (a == nullptr || b == nullptr) {
+      return a == nullptr ? -1 : 1;
+    }
+    CensusTypeRank ra = getCensusTypeRank(a);
+    CensusTypeRank rb = getCensusTypeRank(b);
+    if (ra.height != rb.height) {
+      return ra.height < rb.height ? -1 : 1;
+    }
+    if (ra.lastSyntax != rb.lastSyntax) {
+      return ra.lastSyntax < rb.lastSyntax ? -1 : 1;
+    }
+    if (ra.contentHash != rb.contentHash) {
+      return ra.contentHash < rb.contentHash ? -1 : 1;
+    }
+    auto pair = std::pair{a->id, b->id};
+    if (std::ranges::find(active, pair) != active.end() || active.size() >= 16) {
+      return 0;
+    }
+    active.push_back(pair);
+    std::vector<CensusKeyItem> ka = writeKey(a);
+    std::vector<CensusKeyItem> kb = writeKey(b);
+    int res = 0;
+    if (ka.size() != kb.size()) {
+      res = ka.size() < kb.size() ? -1 : 1;
+    } else {
+      for (size_t i = 0; i < ka.size() && res == 0; ++i) {
+        if (ka[i].kind != kb[i].kind) {
+          res = static_cast<int>(ka[i].kind) < static_cast<int>(kb[i].kind) ? -1 : 1;
+        } else if (ka[i].kind == CensusKeyItem::Kind::Word) {
+          res = ka[i].word < kb[i].word ? -1 : (ka[i].word > kb[i].word ? 1 : 0);
+        } else if (ka[i].kind == CensusKeyItem::Kind::String) {
+          res = compareStrings(ka[i].text, kb[i].text);
+        } else {
+          res = cmpTypes(ka[i].type, kb[i].type);
+        }
+      }
+    }
+    active.pop_back();
+    return res;
+  };
+
+  return cmpTypes(t1, t2);
 }
 
 bool Checker::isCensusTypeBuiltFrom(Type* whole, Type* part) {
@@ -852,7 +1392,7 @@ bool Checker::isCensusTypeBuiltFrom(Type* whole, Type* part) {
         if (pushChild(obj->target) || visitMapper(obj->mapper)) {
           return true;
         }
-        if (auto* ref = cur->asTypeReference(); ref != nullptr) {
+        if (auto* ref = cur->asTypeReference(); ref != nullptr && ref->node == nullptr) {
           for (Type* arg : ref->resolvedTypeArguments) {
             if (pushChild(arg)) {
               return true;

@@ -88,6 +88,12 @@ class CheckerHost {
   // Go GetJSXRuntimeImportSpecifier: the module reference (empty when none) and its specifier node.
   virtual std::pair<std::string_view, ast::Node*> getJSXRuntimeImportSpecifier(const tspath::PathKey& path) const = 0;
   virtual ast::Node* getImportHelpersImportSpecifier(const tspath::PathKey& path) const = 0;
+#ifdef TSPP_CENSUS
+  uint64_t censusProgramId() const { return censusProgramId_; }
+
+ private:
+  uint64_t censusProgramId_ = census::nextProgramId();
+#endif
 };
 
 struct EnumMemberLinks {
@@ -717,6 +723,25 @@ class Checker {
 
   // Called by TypeMapper::map for CompositeTypeMapper.
   Type* instantiateType(Type* t, TypeMapper* mapper);
+
+#ifdef TSPP_CENSUS
+  struct CensusTypeRank {
+    uint32_t height = 0;
+    uint64_t lastSyntax = 0;
+    uint64_t contentHash = 0;
+    friend bool operator==(CensusTypeRank, CensusTypeRank) = default;
+  };
+  uint64_t censusProgramId() const { return program_.censusProgramId(); }
+  CensusTypeRank getCensusTypeRank(Type* t);
+  int compareCensusTypeContent(Type* t1, Type* t2);
+  void clearCensusTypeRankCacheForTest() { censusTypeRanks_.clear(); }
+  Type* getTypeFromTypeNodeForTest(ast::Node* node) { return getTypeFromTypeNode(node); }
+  std::span<Type* const> getTypeArgumentsForTest(Type* t) { return getTypeArguments(t); }
+  Type* getTypeOfSymbolForTest(ast::Symbol* sym) { return getTypeOfSymbol(sym); }
+  Type* getTypeFromBindingPatternForTest(ast::Node* pattern) {
+    return getTypeFromBindingPattern(pattern, false /*includePatternInType*/, false /*reportErrors*/);
+  }
+#endif
 
   // D2 lazy-field accessors: M3 reads/writes struct fields directly; M4 redirects these to shared tables.
   Type* resolvedBaseConstraint(ConstrainedType* t) const { return t->resolvedBaseConstraint; }
@@ -3067,21 +3092,17 @@ class Checker {
 
   uint32_t typeCount_ = 0;
 #ifdef TSPP_CENSUS
-  struct CensusTypeRank {
-    uint32_t height = 0;
-    uint64_t lastSyntax = 0;
-    uint64_t contentHash = 0;
-  };
   // The file whose check is running, for census::record.
   const ast::SourceFile* censusFile_ = nullptr;
   // Types with ids up to this one were made before the first file's check started.
   uint32_t censusStartupTypeCount_ = 0;
   census::CheckerDupStats censusDup_;
   ankerl::unordered_dense::map<TypeId, CensusTypeRank> censusTypeRanks_;
+  ankerl::unordered_dense::set<TypeId> censusEagerAnonymous_;
+  ankerl::unordered_dense::map<TypeId, std::pair<Type*, uint32_t>> censusTupleTypeParamOrigin_;
   std::vector<TypeId> censusRankVisiting_;
   void censusCheckOnceSymbol(ast::Symbol* symbol) const;
   void censusCheckDiagnostic(const ast::DiagnosticPtr& diagnostic) const;
-  CensusTypeRank getCensusTypeRank(Type* t);
   bool isCensusTypeBuiltFrom(Type* whole, Type* part);
 #endif
   uint32_t symbolCount_ = 0;

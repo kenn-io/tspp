@@ -4086,5 +4086,120 @@ TEST(Checker, DeclarationEmitWritesRemappedJSDocNamesByType) {
   EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{}));
 }
 
+#ifdef TSPP_CENSUS
+TEST(Census, DeferredTypeReferenceRankIsInvariantToArgumentResolution) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/deferred_rank.ts",
+                               "interface Box<T> { next: Box<T>; value: T; }\n"
+                               "type Alias = Box<number>;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  auto freshConfig = std::make_shared<tsoptions::ParsedCommandLine>();
+  freshConfig->parsedConfig = result->program->commandLine().parsedConfig;
+  freshConfig->baseDirectory_ = result->program->commandLine().baseDirectory_;
+  freshConfig->caseSensitivity_ = result->program->commandLine().caseSensitivity_;
+  auto freshProgram = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = freshConfig, .singleThreaded = core::Tristate::True, .host = result->host.get()});
+  Checker& checker = freshProgram->getTypeChecker();
+
+  ast::SourceFile* sf = nullptr;
+  for (ast::SourceFile* f : freshProgram->getSourceFiles()) {
+    if (f->fileName().asString() == "/.src/deferred_rank.ts") {
+      sf = f;
+      break;
+    }
+  }
+  ASSERT_NE(sf, nullptr);
+  ASSERT_NE(sf->statements, nullptr);
+  ast::Node* aliasDecl = sf->statements->nodes[1];
+  ASSERT_EQ(aliasDecl->kind, ast::Kind::TypeAliasDeclaration);
+  ast::Node* refNode = aliasDecl->type();
+  ASSERT_EQ(refNode->kind, ast::Kind::TypeReference);
+
+  Type* refType = checker.getTypeFromTypeNodeForTest(refNode);
+  ASSERT_NE(refType, nullptr);
+  TypeReference* ref = refType->asTypeReference();
+  ASSERT_NE(ref, nullptr);
+  ASSERT_NE(ref->node, nullptr);
+  ASSERT_TRUE(ref->resolvedTypeArguments.empty());
+
+  Checker::CensusTypeRank rankBefore = checker.getCensusTypeRank(refType);
+  std::span<Type* const> args = checker.getTypeArgumentsForTest(refType);
+  ASSERT_EQ(args.size(), 1U);
+  ASSERT_FALSE(ref->resolvedTypeArguments.empty());
+
+  checker.clearCensusTypeRankCacheForTest();
+  Checker::CensusTypeRank rankAfter = checker.getCensusTypeRank(refType);
+  EXPECT_EQ(rankBefore, rankAfter);
+}
+
+TEST(Census, ContentOrderDistinguishesAnonymousAndSpreadShapes) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/anon_shapes.ts",
+                               "type U = { a: number } | { b: string };\n"
+                               "declare const u: U;\n"
+                               "const spread = { ...u, c: true };\n"
+                               "function f({ x }: any, { y }: any) { return [x, y]; }\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  Checker& checker = result->program->getTypeChecker();
+
+  ast::SourceFile* sf = nullptr;
+  for (ast::SourceFile* f : result->program->getSourceFiles()) {
+    if (f->fileName().asString() == "/.src/anon_shapes.ts") {
+      sf = f;
+      break;
+    }
+  }
+  ASSERT_NE(sf, nullptr);
+  ASSERT_NE(sf->statements, nullptr);
+
+  // Spread over a 2-member union produces two eager anonymous spread types sharing symbol/target/mapper.
+  ast::Node* spreadVarDecl = sf->statements->nodes[2]
+                                 ->asVariableStatement()
+                                 ->declarationList->asVariableDeclarationList()
+                                 ->declarations->nodes[0];
+  Type* spreadType = checker.getTypeOfSymbolForTest(spreadVarDecl->declarationData()->symbol);
+  ASSERT_NE(spreadType, nullptr);
+  ASSERT_TRUE(spreadType->isUnion());
+  ASSERT_EQ(spreadType->types().size(), 2U);
+  Type* s0 = spreadType->types()[0];
+  Type* s1 = spreadType->types()[1];
+  EXPECT_NE(checker.getCensusTypeRank(s0), checker.getCensusTypeRank(s1));
+  int spreadCmp = checker.compareCensusTypeContent(s0, s1);
+  EXPECT_NE(spreadCmp, 0);
+  EXPECT_EQ(checker.compareCensusTypeContent(s1, s0), -spreadCmp);
+
+  // Symbol-less object binding pattern types `{ x }` and `{ y }`.
+  ast::Node* fnDecl = sf->statements->nodes[3];
+  ASSERT_EQ(fnDecl->kind, ast::Kind::FunctionDeclaration);
+  auto params = fnDecl->parameters();
+  ASSERT_EQ(params.size(), 2U);
+  Type* b0 = checker.getTypeFromBindingPatternForTest(params[0]->name());
+  Type* b1 = checker.getTypeFromBindingPatternForTest(params[1]->name());
+  ASSERT_NE(b0, nullptr);
+  ASSERT_NE(b1, nullptr);
+  EXPECT_NE(checker.getCensusTypeRank(b0), checker.getCensusTypeRank(b1));
+  int bindCmp = checker.compareCensusTypeContent(b0, b1);
+  EXPECT_NE(bindCmp, 0);
+  EXPECT_EQ(checker.compareCensusTypeContent(b1, b0), -bindCmp);
+}
+
+TEST(Census, SeparateProgramsWithSameVirtualFilenameProduceDistinctRows) {
+  const char* kVirtualPath = "/.src/census_distinct_programs.ts";
+  size_t before = census::countRowsForFileForTest(kVirtualPath);
+  TestConfiguration cfg1 = {{"strict", "true"}, {"target", "es2022"}};
+  TestConfiguration cfg2 = {{"strict", "false"}, {"target", "es2022"}};
+  auto r1 = compileFiles({{kVirtualPath, "export const x = 1;\n"}}, {}, &cfg1, nullptr,
+                         tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  auto r2 = compileFiles({{kVirtualPath, "export const x = 1;\n"}}, {}, &cfg2, nullptr,
+                         tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(r1->error, "");
+  ASSERT_EQ(r2->error, "");
+  // compileFiles creates both preProgram and program per compilation, each with its own censusProgramId.
+  EXPECT_GE(census::countRowsForFileForTest(kVirtualPath) - before, 2U);
+}
+#endif
+
 }  // namespace
 }  // namespace tspp::checker
