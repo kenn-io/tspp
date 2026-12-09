@@ -30,6 +30,14 @@
       }
     },
     {
+      "name": "census",
+      "inherits": "release",
+      "displayName": "Release with the M4 census counters (src/checker/census.hpp)",
+      "cacheVariables": {
+        "TSPP_CENSUS": "ON"
+      }
+    },
+    {
       "name": "profile",
       "inherits": "base",
       "displayName": "Clang optimized with ThinLTO and frame pointers for pprof",

@@ -633,44 +633,73 @@ The M4 design (`docs/superpowers/specs/2026-12-08-m4-parallel-checker-design.md`
 dashboard round at the same commit (16 cores), Bun checked t3code in 1.30 s and VS Code in 1.62 s, against tspp's
 2.94 s and 2.22 s.
 
-### M4 step 0: order-dependent events, 2026-12-08
+### M4 step 0, part 1: order-dependent events, 2026-12-08
 
-The census (`src/checker/census.hpp`, compiled in with `-DTSPP_CENSUS=ON`) counts, per checked file, the events
+The census (`src/checker/census.hpp`, preset `census`, which the gate compiles) counts, per checked file, the events
 whose result depends on the order in which a checker computes things. Each file's check time is recorded with its
-counts. Single-threaded run at `db8a533` on cores 64-95 (busy machine). The share is the check time of the files
-with at least one such event:
+counts. Run on cores 64-95 (busy machine) at this PR's head:
+
+```sh
+cmake --preset census && cmake --build build/census --target tspp
+TSPP_CENSUS_OUT=report.tsv build/census/src/driver/tspp -p src --noEmit --incremental false --pretty false --singleThreaded
+tools/census/summarize.py report.tsv --exclude type_id_tie,startup_type_id_tie,symbol_id_tie,nesting_id_test
+```
+
+A share is the check time of the files where an event happened at least once, as a fraction of total check time. It
+is an upper bound on a serial last round for that event, not its size: serial order charges shared work, such as lib
+and imported declarations resolved on demand, to the first file that needs it. No event happened outside a file's
+check (`<none>`).
 
 | Event | VS Code `src` | t3code `apps/server` |
 | --- | ---: | ---: |
-| `compareTypes` broke a tie between distinct types by creation id | 82.2% (388,637 events) | 89.7% (41,778) |
-| `isDeeplyNestedType` skipped a match because its id was older | 63.5% (26,914) | 83.2% (30,015) |
-| `compareSymbols` broke a tie by symbol id | 0.0% (2) | 0 |
+| `compareTypes` id tie, at least one type made while checking | 79.4% (362,326) | 84.3% (34,976) |
+| `compareTypes` id tie between types made before the first file | 38.6% (26,311) | 75.8% (6,802) |
+| `isDeeplyNestedType` with enough matches that the id test decided | 64.8% (137,202) | 96.5% (88,685) |
+| `compareSymbols` id tie | 0.0% (2) | 0 |
+| Resolution cycles, any caller of `findResolutionCycleStartIndex` | 3.2% (284) | 1.6% (47) |
+| `getResolvedSignature` kept an inner resolution's result | 2.7% (54) | 31.2% (750) |
 | Variance computation found in progress | 0.8% (44) | 0.7% (3) |
 | `checkNodeDeferred` into another file | 0.8% (1,924) | 0.7% (332) |
-| Instantiation, conditional, union, relation and flow limits; resolution cycles | 0 | 0 |
-| Any event | 87.2% | 95.4% |
-| Any event except the three id tests | 1.5% (40 files) | 1.4% (10 files) |
+| Limits (instantiation, tail recursion, conditional depth, type size, relation complexity, overflow replay, relation depth, flow depth), default-type cycles | 0 | 0 |
+| Any event except the id tests | 6.9% | 32.8% |
 
-Not yet counted: check-once flags, diagnostics reported into earlier files, serialization drops, and work duplicated
-across pool checkers.
+The counts are lower bounds for what they cover. Not yet counted:
+- check-once flags;
+- diagnostics reported into earlier files;
+- serialization drops;
+- relation results cached under `maybeKeys` assumptions;
+- work duplicated across pool checkers, which part 2 measures.
 
-The id tests dominate. tsgo keeps a union's members sorted with `CompareTypes` (`insertType`), which falls back on
-creation ids for types that are otherwise equal. So creation order decides member order everywhere: printed
-messages, union identity, and the order in which relations try members. Sending every file with an id tie to the
-last round would leave almost nothing for parallel tasks.
+The census ran on the two projects, not yet on the conformance corpus.
 
-How much output depends on creation order: with `TSPP_REVERSE_ID_TIES` set in a census build, `compareTypes` and
-`compareSymbols` break ties by reverse creation order instead.
-- **Conformance:** 4 of 14,077 passing configurations change, all from `compiler/destructuringFromUnionSpread.ts`.
-- **VS Code `src`:** unchanged.
-- **t3code `apps/server`:** one diagnostic is added, a failed assignability check in `GitLabCli.ts`.
+**Id ties.** Even without the ties among startup types, whose order no schedule changes, ties between types made
+while checking occur in files holding 79-84% of the check time. tsgo keeps a union's members sorted with
+`CompareTypes` (`insertType`), and lookups such as `containsType` search them the same way. So creation order
+decides union member order and union identity throughout. A last round for every file with such a tie would leave
+almost nothing to run in parallel.
 
-Creation order rarely reaches output, but where it does it can change a result, not only how a union prints. Bun
-uses a content order and reports 5 errors on t3code against tsgo's 6.
+**How much output depends on tie-break order.** With `TSPP_ID_TIE_SEED=<n>`, a census build breaks `compareTypes` and
+`compareSymbols` ties by a seeded hash of the id instead. `isDeeplyNestedType`'s id test and every cache effect of
+creating types in another order are unchanged, so this measures tie-break order, not creation order. Error baselines
+only: the conformance runner compares diagnostics, not printed types. Three seeds:
+- **Conformance:** 3, 3 and 2 of 14,077 passing configurations change. Every change comes from one of three tests:
+  `compiler/destructuringFromUnionSpread.ts`, `compiler/indexedAccessAccessFlagsUnionOrder.ts` (both `checkorder`
+  configurations) and `compiler/strictOptionalProperties1.ts`.
+- **VS Code `src`:** unchanged under every seed.
+- **t3code `apps/server`:** a diagnostic is added under one seed of three. A full reversal of the tie-break added
+  one too, a failed assignability check in `GitLabCli.ts`.
 
-For M4 this settles what the design left open. Conservative trust for id ties is not viable. Step 4 needs a
-deterministic order that does not depend on which task created a type, and its effect on output has to be shown on
-the corpus, in a serial run first, before parallel tasks depend on it.
+Tie-break order rarely reaches diagnostics, but where it does it can change a result, not only how a union prints.
+
+**What this settles for M4.**
+- Conservative trust is not viable for id ties or for `isDeeplyNestedType`'s id test.
+- Step 4 needs an order that does not depend on which task created a type, and a nesting test that does not depend
+  on creation ids.
+- Any such order differs from tsgo's on cases like the ones above. So goal 1, byte-identical to
+  `tsgo --singleThreaded`, needs either an order that reproduces serial creation order wherever it reaches output,
+  or an explicit, listed exception. The design must choose before step 4.
+- `getResolvedSignature` keeping an inner result is the largest of the rest on t3code (31% of check time) and needs
+  its own rule, as Bun's provisional writes provide.
 
 ### Store prototype (M4a), 2026-12-07
 

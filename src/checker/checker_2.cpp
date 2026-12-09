@@ -2191,6 +2191,7 @@ Signature* Checker::getResolvedSignature(ast::Node* node, std::vector<Signature*
     // very same signature it's possible that this inner resolution sets the resolvedSignature first. In such a case we
     // ignore the local result and reuse the correct one that was cached.
     if (links->resolvedSignature != resolvingSignature_) {
+      TSPP_CENSUS_RECORD(SignatureReentry);
       result = links->resolvedSignature;
     }
     // If signature resolution originated in control flow type analysis (for example to compute the

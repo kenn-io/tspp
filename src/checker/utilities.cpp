@@ -154,12 +154,11 @@ int Checker::compareSymbols(ast::Symbol* s1, ast::Symbol* s2) {
   }
   uint64_t id1 = ast::getSymbolId(s1);
   uint64_t id2 = ast::getSymbolId(s2);
-  if (s1 != s2) {
-    TSPP_CENSUS_RECORD(SymbolIdTieBreak);
-  }
 #ifdef TSPP_CENSUS
-  if (census::reverseIdTies()) {
-    std::swap(id1, id2);
+  TSPP_CENSUS_RECORD(SymbolIdTieBreak);
+  if (census::idTieSeed() != 0) {
+    id1 = census::seededTieKey(id1);
+    id2 = census::seededTieKey(id2);
   }
 #endif
   return id1 < id2 ? -1 : (id1 > id2 ? 1 : 0);
@@ -383,12 +382,16 @@ int Checker::compareTypes(Type* t1, Type* t2) {
       return c;
     }
   }
-  if (t1 != t2) {
+#ifdef TSPP_CENSUS
+  if (t1->id <= censusStartupTypeCount_ && t2->id <= censusStartupTypeCount_) {
+    TSPP_CENSUS_RECORD(StartupTypeIdTieBreak);
+  } else {
     TSPP_CENSUS_RECORD(TypeIdTieBreak);
   }
-#ifdef TSPP_CENSUS
-  if (census::reverseIdTies()) {
-    return t2->id < t1->id ? -1 : (t2->id > t1->id ? 1 : 0);
+  if (census::idTieSeed() != 0) {
+    uint64_t k1 = census::seededTieKey(t1->id);
+    uint64_t k2 = census::seededTieKey(t2->id);
+    return k1 < k2 ? -1 : (k1 > k2 ? 1 : 0);
   }
 #endif
   return t1->id < t2->id ? -1 : (t1->id > t2->id ? 1 : 0);

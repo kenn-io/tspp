@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#ifdef TSPP_CENSUS
 #include <chrono>
+#endif
 #include <utility>
 
 #include "ast/ast.hpp"
@@ -1436,6 +1438,9 @@ ast::DiagnosticPtr Checker::addTypeOnlyDeclarationRelatedInfo(ast::DiagnosticPtr
 
 void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
 #ifdef TSPP_CENSUS
+  if (censusStartupTypeCount_ == 0) {
+    censusStartupTypeCount_ = typeCount_;
+  }
   const ast::SourceFile* censusSaved = censusFile_;
   censusFile_ = sourceFile;
   auto censusStart = std::chrono::steady_clock::now();

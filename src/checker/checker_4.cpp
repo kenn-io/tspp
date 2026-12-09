@@ -295,6 +295,7 @@ Type* Checker::getConditionalType(ConditionalRoot* root, TypeMapper* mapper, boo
   // cases we increment the tail recursion counter and stop after 1000 iterations.
   while (true) {
     if (tailCount == 1000) {
+      TSPP_CENSUS_RECORD(InstantiationLimit);
       error(currentNode_, diagnostics::Type_instantiation_is_excessively_deep_and_possibly_infinite);
       return errorType_;
     }
@@ -2395,7 +2396,7 @@ bool Checker::removeSubtypes(std::vector<Type*>& types, bool hasObjectTypes) {
             // caps union types at 1000 unique object types.
             size_t estimatedCount = (count / (length - i)) * length;
             if (estimatedCount > 1000000) {
-              TSPP_CENSUS_RECORD(UnionTooComplex);
+              TSPP_CENSUS_RECORD(TypeTooLarge);
               error(currentNode_, diagnostics::Expression_produces_a_union_type_that_is_too_complex_to_represent);
               return false;
             }
@@ -3302,6 +3303,7 @@ Type* Checker::getTemplateLiteralType(std::span<std::string_view const> texts, s
 
   if (!addSpans(texts, types)) {
     if (tooLarge) {
+      TSPP_CENSUS_RECORD(TypeTooLarge);
       error(currentNode_, diagnostics::Type_instantiation_is_excessively_deep_and_possibly_infinite);
       return errorType_;
     }
@@ -3603,7 +3605,7 @@ Type* Checker::mapTypeEx(Type* t, core::FunctionRef<Type*(Type*)> mapper, bool n
 bool Checker::checkCrossProductUnion(std::span<Type* const> types) {
   int64_t size = getCrossProductUnionSize(types);
   if (size >= 100'000) {
-    TSPP_CENSUS_RECORD(UnionTooComplex);
+    TSPP_CENSUS_RECORD(TypeTooLarge);
     error(currentNode_, diagnostics::Expression_produces_a_union_type_that_is_too_complex_to_represent);
     return false;
   }

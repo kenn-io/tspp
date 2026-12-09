@@ -43,9 +43,20 @@ void recordCheckTime(const ast::SourceFile* file, int64_t microseconds) {
   counts()[nameOf(file)].checkMicroseconds += microseconds;
 }
 
-bool reverseIdTies() {
-  static const bool reversed = std::getenv("TSPP_REVERSE_ID_TIES") != nullptr;
-  return reversed;
+uint64_t idTieSeed() {
+  static const uint64_t seed = [] {
+    const char* s = std::getenv("TSPP_ID_TIE_SEED");
+    return s != nullptr ? std::strtoull(s, nullptr, 10) : 0;
+  }();
+  return seed;
+}
+
+uint64_t seededTieKey(uint64_t id) {
+  // splitmix64 of the id mixed with the seed: a fixed permutation of ids for each seed.
+  uint64_t z = id + idTieSeed() * 0x9e3779b97f4a7c15ULL;
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+  return z ^ (z >> 31);
 }
 
 void writeReport() {
@@ -58,11 +69,11 @@ void writeReport() {
     return;
   }
   std::lock_guard lock(mu);
-  std::fputs(
-      "file\tcheck_us\ttype_id_tie\tsymbol_id_tie\tnesting_id_test\tinstantiation_limit\tconditional_depth\tunion_too_"
-      "complex\trelation_complexity\trelation_depth\tflow_depth\tresolution_cycle\tvariance_restart\tcross_file_"
-      "deferral\n",
-      out);
+  std::fputs("file\tcheck_us", out);
+  for (const char* name : kEventNames) {
+    std::fprintf(out, "\t%s", name);
+  }
+  std::fputc('\n', out);
   for (const auto& [name, c] : counts()) {
     std::fprintf(out, "%s\t%lld", name.c_str(), static_cast<long long>(c.checkMicroseconds));
     for (int64_t n : c.events) {
