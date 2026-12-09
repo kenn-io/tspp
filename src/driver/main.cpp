@@ -93,6 +93,7 @@ int main(int argc, char** argv) {
           },
       .versionBanner = versionBanner(),
       .write = [](std::string_view text) { std::fwrite(text.data(), 1, text.size(), stdout); },
+      .disableFree = true,
   };
   auto status = tspp::driver::ExitStatus::Success;
   // Parsing recurses as deep as the input nests; every worker gets a stack as large as Go's limit.

@@ -35,6 +35,9 @@ struct System {
   std::function<void(std::string_view)> write;
   // When the process started, for the total time --diagnostics reports.
   std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+  // Leave the program allocated when the compilation returns, for a process that exits right after it, as tsgo's tsc
+  // does. Freeing a large program object by object takes a noticeable share of a parallel run.
+  bool disableFree = false;
 };
 
 // Go tscCompilation for the command lines tspp handles.

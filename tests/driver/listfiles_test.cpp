@@ -36,7 +36,8 @@ class ListFilesTest : public ::testing::Test {
   }
 
   // Runs tsc with args from the project directory; returns the exit status and fills output and diagnostics.
-  ExitStatus run(std::vector<std::string> args, std::string& output, std::vector<std::string>& diagnostics) {
+  ExitStatus run(std::vector<std::string> args, std::string& output, std::vector<std::string>& diagnostics,
+                 bool disableFree = false) {
     std::unique_ptr<vfs::FS> fs = bundled::wrapFS(vfs::osvfs::fs());
     System sys{
         .fs = *fs,
@@ -47,6 +48,7 @@ class ListFilesTest : public ::testing::Test {
               diagnostics.push_back(std::to_string(d->code()) + " " + d->toString());
             },
         .write = [&](std::string_view text) { output += text; },
+        .disableFree = disableFree,
     };
     ExitStatus status = ExitStatus::Success;
     tbb::global_control stack(tbb::global_control::thread_stack_size, core::goMaxStackSize);
@@ -120,6 +122,18 @@ TEST_F(ListFilesTest, ReportsSyntaxErrors) {
             ExitStatus::DiagnosticsPresentOutputsSkipped);
   EXPECT_EQ(diagnostics, std::vector<std::string>{"1109 Expression expected."});
   EXPECT_EQ(output, (root_ / "proj/a.ts").string() + "\n");
+}
+
+// With disableFree the program outlives the compilation, as the command line runs it; the results are the same, and
+// in sanitizer builds the leak checker does not report the program at exit.
+TEST_F(ListFilesTest, DisableFreeKeepsResults) {
+  write("proj/tsconfig.json", R"({ "compilerOptions": { "lib": ["es2020"], "noEmit": true }, "files": ["a.ts"] })");
+  write("proj/a.ts", "const n: number = \"s\";\nexport {};\n");
+  std::string output;
+  std::vector<std::string> diagnostics;
+  EXPECT_EQ(run({"-p", "tsconfig.json"}, output, diagnostics, /*disableFree=*/true),
+            ExitStatus::DiagnosticsPresentOutputsGenerated);
+  EXPECT_EQ(diagnostics, std::vector<std::string>{"2322 Type 'string' is not assignable to type 'number'."});
 }
 
 // --quiet reports no diagnostics, here a syntax error; the file list and exit status are as without it.
