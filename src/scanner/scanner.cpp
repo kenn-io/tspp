@@ -421,6 +421,9 @@ constexpr uint64_t kHighBits = 0x8080808080808080ULL;
 // callers use.
 constexpr uint64_t zeroBytes(uint64_t v) { return (v - kOnes) & ~v & kHighBits; }
 
+// scanASCIIUntil finds the first matching byte as the lowest set bit of a word loaded from memory.
+static_assert(std::endian::native == std::endian::little, "scanASCIIUntil assumes a little-endian load");
+
 }  // namespace
 
 // Advances pos to the first byte at or after it that is non-ASCII or one of the given stop bytes, or to end-of-text,
@@ -429,7 +432,7 @@ template <unsigned char... Stops>
 void Scanner::scanASCIIUntil() {
   int32_t i = state_.pos;
   const char* data = text_.data();
-  while (i + 8 <= end_) {
+  while (end_ - i >= 8) {
     uint64_t word;
     std::memcpy(&word, data + i, 8);
     uint64_t hits = (word & kHighBits) | (zeroBytes(word ^ (kOnes * Stops)) | ...);

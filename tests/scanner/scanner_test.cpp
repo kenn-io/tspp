@@ -110,6 +110,34 @@ TEST(Scanner, CommentsEndWhereverTheStopByteFalls) {
   }
 }
 
+// A non-ASCII stop changes where a comment ends only for U+2028 and U+2029; after any other non-ASCII character the
+// eight-byte scan resumes at an odd offset.
+TEST(Scanner, CommentsHandleNonASCIIAndLineBreaks) {
+  for (int n = 0; n < 20; n++) {
+    std::string run(static_cast<size_t>(n), 'a');
+    Scanner s;
+    s.setSkipTrivia(false);
+    std::string lineSeparator = "//" + run + "\xe2\x80\xa8x";
+    s.setText(lineSeparator);
+    ASSERT_EQ(s.scan(), Kind::SingleLineCommentTrivia) << n;
+    EXPECT_EQ(s.tokenEnd(), 2 + n) << n;
+
+    std::string resumed = "//\xc3\xa9" + run + "\nx";
+    s.setText(resumed);
+    ASSERT_EQ(s.scan(), Kind::SingleLineCommentTrivia) << n;
+    EXPECT_EQ(s.tokenEnd(), 4 + n) << n;
+
+    std::string multiline = "/*" + run + "\n*/x";
+    s.setText(multiline);
+    ASSERT_EQ(s.scan(), Kind::MultiLineCommentTrivia) << n;
+    EXPECT_TRUE(core::hasFlag(s.tokenFlags(), ast::TokenFlags::PrecedingLineBreak)) << n;
+    std::string oneLine = "/*" + run + "*/x";
+    s.setText(oneLine);
+    ASSERT_EQ(s.scan(), Kind::MultiLineCommentTrivia) << n;
+    EXPECT_FALSE(core::hasFlag(s.tokenFlags(), ast::TokenFlags::PrecedingLineBreak)) << n;
+  }
+}
+
 TEST(Scanner, IdentifiersEndAtTheFirstNonIdentifierByte) {
   for (int n = 1; n < 20; n++) {
     std::string name(static_cast<size_t>(n), 'x');
