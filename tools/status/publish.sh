@@ -8,6 +8,13 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 git -C "$root" fetch --quiet origin main
 out=$(mktemp -d)
 trap 'rm -r "$out"' EXIT
-# --out comes last so a forwarded --out cannot send the page anywhere but the directory rsync copies.
 python3 -B "$root/tools/status/render.py" "$@" --out "$out"
+# rsync --delete replaces the published site with whatever is in $out, so sync only a rendered page: a forwarded
+# --out, --help or any other early exit would otherwise publish an empty directory.
+for file in index.html status.json; do
+  if [[ ! -s $out/$file ]]; then
+    echo "publish: render.py wrote no $file; not publishing" >&2
+    exit 1
+  fi
+done
 rsync -a --delete --chmod=D755,F644 "$out/" "$dest/"
