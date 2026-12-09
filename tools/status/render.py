@@ -68,15 +68,53 @@ def load_site_data(path):
 
 def merge_history(live_points, fallback_points):
     if not fallback_points:
-        return live_points
-    if len(live_points) >= len(fallback_points):
-        return live_points
-    merged = list(fallback_points)
-    seen = {p["sha"] for p in merged}
-    for point in live_points:
+        return list(live_points)
+    if not live_points:
+        return list(fallback_points)
+
+    fallback_index = {p["sha"]: i for i, p in enumerate(fallback_points)}
+    anchors = []
+    last_fi = -1
+    for li, point in enumerate(live_points):
+        fi = fallback_index.get(point["sha"])
+        if fi is not None and fi > last_fi:
+            anchors.append((fi, li))
+            last_fi = fi
+
+    if not anchors:
+        if live_points[-1].get("date", "") < fallback_points[-1].get("date", ""):
+            ordered = list(live_points) + list(fallback_points)
+        else:
+            ordered = list(fallback_points) + list(live_points)
+        merged, seen = [], set()
+        for point in ordered:
+            if point["sha"] not in seen:
+                merged.append(point)
+                seen.add(point["sha"])
+        return merged
+
+    merged, seen = [], set()
+
+    def add(point):
         if point["sha"] not in seen:
             merged.append(point)
             seen.add(point["sha"])
+
+    f_cursor = 0
+    l_cursor = 0
+    for fi, li in anchors:
+        for point in fallback_points[f_cursor:fi]:
+            add(point)
+        for point in live_points[l_cursor:li]:
+            add(point)
+        add(live_points[li])
+        f_cursor = fi + 1
+        l_cursor = li + 1
+
+    for point in fallback_points[f_cursor:]:
+        add(point)
+    for point in live_points[l_cursor:]:
+        add(point)
     return merged
 
 
@@ -610,10 +648,9 @@ def build_benchmarks_page(rounds):
 {live_html}
 <section id="measurements-archive">
   <h2>Detailed measurements log</h2>
-  <p class="lede">Chronological engineering measurements recorded in
-  <code>docs/research/rust-ports-and-cpp.md</code>.</p>
+  <p class="lede">Source: <code>docs/research/rust-ports-and-cpp.md</code>.</p>
   <details>
-    <summary>Show full historical measurements (scanner, parser, allocator, cache tuning, checker pool, census, store prototype)</summary>
+    <summary>Scanner, parser, allocator, cache tuning, checker pool, census, store prototype</summary>
     <div class="prose archive-body">{archive_html}</div>
   </details>
 </section>

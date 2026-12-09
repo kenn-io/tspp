@@ -200,5 +200,49 @@ class MultiPageSiteRenderTest(unittest.TestCase):
             self.assertIn("1.71s", (out / "index.html").read_text())
 
 
+class MergeHistoryTest(unittest.TestCase):
+    def test_shallow_boundary_inserts_before_overlapping_successor(self):
+        fallback = [
+            {"sha": "aaa1111", "date": "2026-12-06", "subject": "early", "passing": 100},
+            {"sha": "bbb2222", "date": "2026-12-07", "subject": "mid", "passing": 14048},
+            {"sha": "ccc3333", "date": "2026-12-08", "subject": "latest", "passing": 14077},
+        ]
+        # A shallow boundary commit between bbb2222 and ccc3333 appears before ccc3333 in git log.
+        live = [
+            {"sha": "8d2e501", "date": "2026-12-08", "subject": "boundary", "passing": 14048},
+            {"sha": "ccc3333", "date": "2026-12-08", "subject": "latest", "passing": 14077},
+        ]
+        merged = render.merge_history(live, fallback)
+        self.assertEqual([p["sha"] for p in merged], ["aaa1111", "bbb2222", "8d2e501", "ccc3333"])
+        self.assertEqual(merged[-1]["passing"], 14077)
+
+    def test_shallow_history_does_not_drop_older_fallback_when_lengths_match(self):
+        fallback = [
+            {"sha": "aaa1111", "date": "2026-12-06", "subject": "early", "passing": 100},
+            {"sha": "bbb2222", "date": "2026-12-07", "subject": "mid", "passing": 14048},
+            {"sha": "ccc3333", "date": "2026-12-08", "subject": "prev", "passing": 14077},
+        ]
+        live = [
+            {"sha": "8d2e501", "date": "2026-12-08", "subject": "boundary", "passing": 14048},
+            {"sha": "ccc3333", "date": "2026-12-08", "subject": "prev", "passing": 14077},
+            {"sha": "ddd4444", "date": "2026-12-09", "subject": "new", "passing": 14090},
+        ]
+        merged = render.merge_history(live, fallback)
+        self.assertEqual([p["sha"] for p in merged], ["aaa1111", "bbb2222", "8d2e501", "ccc3333", "ddd4444"])
+        self.assertEqual(merged[-1]["passing"], 14090)
+
+    def test_non_overlapping_shallow_history_orders_newest_last(self):
+        fallback = [
+            {"sha": "aaa1111", "date": "2026-12-06", "subject": "early", "passing": 100},
+            {"sha": "ccc3333", "date": "2026-12-08", "subject": "prev", "passing": 14077},
+        ]
+        newer_live = [{"sha": "ddd4444", "date": "2026-12-09", "subject": "new", "passing": 14090}]
+        older_live = [{"sha": "8d2e501", "date": "2026-12-07", "subject": "old", "passing": 14048}]
+        self.assertEqual([p["sha"] for p in render.merge_history(newer_live, fallback)],
+                         ["aaa1111", "ccc3333", "ddd4444"])
+        self.assertEqual([p["sha"] for p in render.merge_history(older_live, fallback)],
+                         ["8d2e501", "aaa1111", "ccc3333"])
+
+
 if __name__ == "__main__":
     unittest.main()

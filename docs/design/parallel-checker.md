@@ -6,10 +6,11 @@ Today, tspp checks in parallel through `compiler::CheckerPool` (`--checkers N`),
 just like `tsgo`. The shared-store parallel architecture described here is partially built:
 
 - **Implemented and tested:** the storage layer prototype (`src/store/`), its ThreadSanitizer-gated unit and
-  controlled-interleaving tests (`tests/store/`), its synthetic workload driver (`bench/store/`), and the checker
-  order-dependence census behind `TSPP_CENSUS` (`src/checker/census.hpp`).
-- **Not yet wired into `src/checker/`:** dense per-file keys, the frozen program prelude, upgraded store internals,
-  query-frame diagnostic ownership, and multi-task checking over the store.
+  controlled-interleaving tests (`tests/store/`), its synthetic workload driver (`bench/store/`), the checker
+  order-dependence census behind `TSPP_CENSUS` (`src/checker/census.hpp`), and Step 1's immutable per-file dense keys
+  and non-allocating link reads (`DenseLinkStore` in `src/checker/links.hpp` and `Program::denseLayout()`).
+- **Not yet wired into `src/checker/`:** the frozen program prelude, upgraded store internals, query-frame diagnostic
+  ownership, and multi-task checking over the store.
 
 The full mutable-state inventory of `src/checker/` (about 286 `Checker` data members, ~50 lazy object fields, and 30
 link stores) lives in [m4-checker-state-inventory.md](../research/m4-checker-state-inventory.md).
@@ -168,10 +169,10 @@ order for byte-for-byte parity.
 Moving `src/checker/` onto the shared store follows incremental, benchmark-gated stages that keep `scripts/check.sh`
 and `CheckerPool` parity green throughout:
 
-1. **Dense per-file node and symbol keys and non-allocating link reads.** Number nodes and symbols densely per file (not
-   program-globally, so `CachedCompilerHost` can keep sharing parsed/bound `lib.*.d.ts` files across programs) and
-   replace read-path `LinkStore::get` calls that allocate on miss with plain lookups. Keep `getNodeId` / `getSymbolId`
-   intact for the binder oracle and `compareSymbols`.
+1. **Dense per-file node and symbol keys and non-allocating link reads (done).** Number nodes and symbols densely per
+   file (not program-globally, so `CachedCompilerHost` can keep sharing parsed/bound `lib.*.d.ts` files across
+   programs) and replace read-path `LinkStore::get` calls that allocate on miss with `tryGet()`. Keep `getNodeId` /
+   `getSymbolId` intact for the binder oracle and `compareSymbols`.
 2. **Frozen per-program prelude.** Construct startup intrinsic types, signatures, function mappers, global symbols, and
    global merges once per `Program` and freeze them. Pool checkers read the frozen prelude and write lazy fields of
    prelude types (such as `Array` members) into per-checker overlays, proving immutable published types while staying
