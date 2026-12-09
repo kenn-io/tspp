@@ -78,13 +78,22 @@ class LinkStore {
   detail::LinkStorage<V> storage_;
 };
 
+// How a PagedLinkStore keeps its links. Pointer pages hold a pointer to each link, which is allocated on its own;
+// inline pages hold the links themselves, which saves a dependent load per lookup and a pointer per link, but
+// constructs a whole page of links on the page's first use. Inline pages suit links no larger than a pointer, the
+// default, and larger links that nearly every key gets.
+enum class LinkPages : uint8_t { Pointers, Inline };
+
 // A sparse-array store for dense uint64 keys in [0, maxEntries) using a 3-level 8-bit radix tree (256^3 = 16M).
 // Keeping a lazy root avoids allocating empty page directories when keys come from high block offsets in a
 // long-lived process (such as the conformance runner or a language server).
-template <class V>
+template <class V, LinkPages Layout = sizeof(V) <= sizeof(V*) && std::is_trivially_destructible_v<V>
+                                          ? LinkPages::Inline
+                                          : LinkPages::Pointers>
 class PagedLinkStore {
  public:
   static constexpr uint64_t maxEntries = uint64_t{1} << (linkPageShift * 3);
+  static constexpr LinkPages layout = Layout;
 
   explicit PagedLinkStore(Arena& arena) : arena_(&arena), storage_(arena) {}
   PagedLinkStore(const PagedLinkStore&) = delete;
@@ -103,11 +112,17 @@ class PagedLinkStore {
     if (page == nullptr) {
       page = arena_->make<Page>();
     }
-    V*& link = page->slots[key & linkPageMask];
-    if (link == nullptr) {
-      link = storage_.create();
+    size_t i = key & linkPageMask;
+    if constexpr (Layout == LinkPages::Inline) {
+      page->present[i / 64] |= uint64_t{1} << (i % 64);
+      return &page->slots[i];
+    } else {
+      V*& link = page->slots[i];
+      if (link == nullptr) {
+        link = storage_.create();
+      }
+      return link;
     }
-    return link;
   }
 
   bool has(uint64_t key) const { return tryGet(key) != nullptr; }
@@ -120,17 +135,30 @@ class PagedLinkStore {
     if (mid == nullptr) {
       return nullptr;
     }
-    const Page* page = mid->pages[(key >> linkPageShift) & linkPageMask];
+    Page* page = mid->pages[(key >> linkPageShift) & linkPageMask];
     if (page == nullptr) {
       return nullptr;
     }
-    return page->slots[key & linkPageMask];
+    size_t i = key & linkPageMask;
+    if constexpr (Layout == LinkPages::Inline) {
+      return (page->present[i / 64] >> (i % 64) & 1) != 0 ? &page->slots[i] : nullptr;
+    } else {
+      return page->slots[i];
+    }
   }
 
  private:
-  struct Page {
+  struct PointerPage {
     V* slots[linkPageSize];
   };
+  struct InlinePage {
+    // Which slots a get has created; the others hold default links that tryGet does not report.
+    uint64_t present[linkPageSize / 64] = {};
+    V slots[linkPageSize];
+  };
+  using Page = std::conditional_t<Layout == LinkPages::Inline, InlinePage, PointerPage>;
+  static_assert(Layout == LinkPages::Pointers || std::is_trivially_destructible_v<V>,
+                "inline pages live in the arena, which runs no destructors");
   struct MidPage {
     Page* pages[linkPageSize];
   };

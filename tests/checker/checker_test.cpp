@@ -102,6 +102,37 @@ TEST(PagedLinkStore, HandlesSparseHighKeysAcrossRadixLevels) {
   EXPECT_EQ(pages.tryGet(core::PagedLinkStore<Slot>::maxEntries), nullptr);
 }
 
+template <core::LinkPages Layout>
+void expectLinksExistOnlyOnceCreated() {
+  core::Arena arena;
+  struct Link {
+    uint64_t tag = 7;
+    void* refs[3] = {};
+  };
+  core::PagedLinkStore<Link, Layout> pages(arena);
+  Link* first = pages.get(5);
+  EXPECT_EQ(first->tag, 7U);
+  first->tag = 1;
+  // Neighbors in the same page, and keys in pages created later, exist only once a get creates them.
+  EXPECT_EQ(pages.tryGet(4), nullptr);
+  EXPECT_FALSE(pages.has(6));
+  for (uint64_t k = 300; k < 3000; k += 7) {
+    pages.get(k)->tag = k;
+  }
+  EXPECT_EQ(pages.tryGet(5), first);
+  EXPECT_EQ(pages.get(5), first);
+  EXPECT_EQ(first->tag, 1U);
+  EXPECT_EQ(pages.tryGet(307)->tag, 307U);
+  EXPECT_EQ(pages.tryGet(308), nullptr);
+  EXPECT_TRUE(pages.has(2995));
+}
+
+TEST(PagedLinkStore, InlinePagesCreateLinksOnFirstGet) { expectLinksExistOnlyOnceCreated<core::LinkPages::Inline>(); }
+
+TEST(PagedLinkStore, PointerPagesCreateLinksOnFirstGet) {
+  expectLinksExistOnlyOnceCreated<core::LinkPages::Pointers>();
+}
+
 TEST(NodeIdGenerator, AssignsContiguousBlocksAndPreservesExistingIds) {
   core::Arena arena;
   ast::NodeIdGenerator gen;
