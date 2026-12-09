@@ -507,6 +507,65 @@ at 16 threads, Bun by 1.7x on VS Code and 3.3x on t3code. Three gaps, in the ord
   framework types, this is the shared store's case.
 - **Memory.** tspp holds 2.1–2.5x the peak RSS of tsrs and grows with each checker's private caches.
 
+### Checker pool with PGO and BOLT, 2026-12-08
+
+The same comparison with tspp built by `scripts/pgo.sh` (profiles from the conformance suite and t3code's
+`apps/server`) at `1ef0c1a`, next to the plain release preset at the same commit. Same flags, cores 96–127, three
+rounds in rotated order, medians. Wall s (CPU s, peak RSS GB):
+
+VS Code `src`:
+
+| Threads | tspp, PGO and BOLT | tspp, release | tsrs | Bun |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 10.15 (12.9, 5.3) | 14.55 (17.8, 5.3) | 10.87 (13.1, 2.1) | 18.93 (19.1, 1.6) |
+| 4 | 3.89 (14.0, 5.8) | 5.15 (18.2, 5.8) | 3.30 (13.5, 2.4) | 5.03 (19.8, 1.7) |
+| 8 | 2.71 (14.7, 6.2) | 3.47 (19.6, 6.2) | 2.09 (14.6, 2.6) | 2.70 (20.6, 1.8) |
+| 16 | 2.17 (16.4, 6.9) | 2.73 (21.8, 6.9) | 1.48 (16.4, 2.9) | 1.52 (21.9, 2.0) |
+
+t3code `apps/server`:
+
+| Threads | tspp, PGO and BOLT | tspp, release | tsrs | Bun |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5.56 (6.8, 3.0) | 8.25 (9.7, 3.0) | 5.05 (5.9, 1.1) | 7.94 (7.9, 0.9) |
+| 4 | 4.01 (11.5, 4.1) | 5.66 (15.8, 4.2) | 3.03 (10.4, 1.9) | 2.55 (10.0, 0.9) |
+| 8 | 3.57 (17.7, 5.6) | 4.84 (23.9, 5.6) | 2.44 (13.5, 2.4) | 1.45 (10.8, 1.0) |
+| 16 | 3.14 (18.6, 6.2) | 4.36 (25.3, 6.3) | 2.14 (16.6, 2.9) | 1.28 (15.0, 1.1) |
+
+With profiles, one checker is 7% faster than tsrs on VS Code and 10% slower on t3code, so per-thread speed is no
+longer the main gap. What remains, from a temporary probe in the release build that timed each checker and each
+file:
+
+- **Balance (VS Code).** At 16 checkers tspp and tsrs spend the same 16.4 s of CPU, but tspp's wall time is 1.47x
+  tsrs's. The checkers' check times range from 0.91 to 1.59 s around a mean of 1.07 s: the static partition, which
+  balances estimated weights, leaves one checker running half a second after the rest.
+- **One file bounds t3code.** `packages/effect-codex-app-server/src/_generated/schema.gen.ts` takes 2.3 s to check
+  whichever checker it lands on, so no assignment of whole files to threads finishes t3code before that file does.
+  Bun finishes the whole run in 1.28 s while being slower than tspp on one thread, which suggests it splits the
+  work inside a file across threads.
+- **Duplicated work (t3code).** The partition puts the generated files that import `schema.gen.ts` on other checkers.
+  On one checker `meta.gen.ts` and `namespaces.gen.ts` reuse its types and take under 0.15 s; at 16 checkers they
+  take 1.66 and 1.59 s, rebuilding those types. Test files show the same pattern: `theme.test.ts` creates 317k types
+  and takes 1.3 s on its own checker.
+
+Peak memory on VS Code with one checker, from the same probe (transparent huge pages off, peak RSS 3.94 GB):
+
+| Component | Size |
+| --- | ---: |
+| Source text | 0.15 GB |
+| Syntax trees (17.5M nodes, 75 bytes each; identifiers alone 6.1M nodes, 0.42 GB) | 1.32 GB |
+| Binder data, in the files' arenas | 0.37 GB |
+| Unused tails of the files' arena chunks | 0.50 GB reserved, resident only where touched |
+| Checker arena (2.54M types; largest: symbol arrays 144 MB, value symbol links 137 MB, object types 101 MB) | 1.38 GB |
+
+Transparent huge pages make the unused chunk tails and the allocator's freed pages resident: they add 1.2 GB after
+parsing and 1.4 GB at the end, and take 14% off the wall time (12.8 s against 14.9 s, plain release build). The
+checker's data is spread over dozens of record kinds with no single dominant one. tsrs holds 2.1 GB in all, less
+than tspp's syntax trees and checker data alone, so matching it means smaller records, not less waste.
+
+What this means for the next steps: sharing results between checkers (M4) addresses the t3code duplication. Only
+splitting the work inside a file addresses `schema.gen.ts`. Dynamic assignment of files to threads addresses VS
+Code's balance, but changes which checker sees which file, and with it the diagnostics that depend on check order.
+
 ### Store prototype (M4a), 2026-12-07
 
 M4a built the shared store (`src/store`) and a synthetic workload (`bench/store`) to decide, before porting the
