@@ -538,12 +538,13 @@ longer the main gap. The tools do not report identical diagnostics (tsrs reports
 tspp's and Bun's 359; Bun reports 5 on t3code against 6), so they do not do exactly the same work.
 
 Where the 16-checker time goes on VS Code, from `--extendedDiagnostics` of the PGO build (two runs, cores 64–95):
-parse 0.20 s, bind 0.57 s, check 1.18 s, then 0.31 s between the driver's total time (2.02 s) and process exit
-(2.33 s wall). Three of these are separate gaps:
+parse 0.20 s, bind 0.57 s, check 1.18 s; total 2.02 s against 2.33 s wall. A timed release build attributes the
+difference: computing the statistics that `--extendedDiagnostics` prints takes about 0.1 s, freeing the program 0.1 s,
+and the rest of process exit 0.04 s. Three causes stand out:
 
 - **Binding is serial.** `Program::bindSourceFiles` binds the files one after another; tsgo's `bindSourceFiles` queues
   one task per file. At one thread the bind is 0.6 s of a 10 s run; at 16 it is a quarter of the run.
-- **Teardown.** Freeing the program's memory at exit takes 0.31 s, a fifth of tsrs's whole run.
+- **Teardown.** Freeing the program's memory at exit takes 0.1 s. tsgo exits without freeing.
 - **Balance.** A temporary probe in the release build timed each checker: at 16 checkers their check times range from
   0.91 to 1.59 s around a mean of 1.07 s, so the slowest checker finishes 0.4 s after the next one. Perfect balance
   would save at most the 0.5 s between the slowest checker and the mean.
@@ -578,7 +579,7 @@ than tspp's syntax trees and checker data alone, so matching it needs smaller re
 breakdown is for one checker; at 16 checkers peak RSS grows from 5.3 to 6.9 GB with each checker's private data.
 
 What this means for the next steps:
-- Binding in parallel, as tsgo does, and skipping the teardown at exit are small changes that remove about 0.8 s
+- Binding in parallel, as tsgo does, and skipping the teardown at exit are small changes that remove about 0.6 s
   from VS Code at 16 checkers.
 - Sharing results between checkers (M4) addresses t3code's duplication.
 - Only splitting the work inside a file gets below `schema.gen.ts`.
