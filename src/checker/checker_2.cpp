@@ -1387,8 +1387,11 @@ std::vector<Type*> Checker::getUniqueTypeParameters(InferenceContext* context, s
   if (!newTypeParameters.empty()) {
     TypeMapper* mapper =
         newTypeMapper(arena_, arena_.copyArray<Type*>(oldTypeParameters), arena_.copyArray<Type*>(newTypeParameters));
-    for (Type* tp : newTypeParameters) {
-      tp->asTypeParameter()->mapper = mapper;
+    for (size_t i = 0; i < newTypeParameters.size(); ++i) {
+      newTypeParameters[i]->asTypeParameter()->mapper = mapper;
+#ifdef TSPP_CENSUS
+      censusClonedTypeParamOuterMapper_[newTypeParameters[i]->id] = {nullptr, static_cast<uint32_t>(i)};
+#endif
     }
   }
   return result;

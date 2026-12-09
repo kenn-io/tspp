@@ -621,8 +621,11 @@ Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
       noteEagerSymbol(sl->rightSpread, depth + 1);
     }
     if (core::hasFlag(sym->flags(), ast::SymbolFlags::Transient)) {
+      bool isLazyTransient =
+          core::hasFlag(sym->checkFlags(), ast::CheckFlags::Instantiated | ast::CheckFlags::Mapped |
+                                               ast::CheckFlags::ReverseMapped | ast::CheckFlags::DeferredType);
       if (auto* vl = valueSymbolLinks_.tryGet(sym); vl != nullptr) {
-        if (vl->resolvedType != nullptr) {
+        if (!isLazyTransient && vl->resolvedType != nullptr) {
           noteChild(vl->resolvedType);
         }
         if (vl->target != nullptr && vl->target != sym) {
@@ -630,6 +633,27 @@ Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
         }
         if (vl->mapper != nullptr) {
           noteMapper(vl->mapper);
+        }
+      }
+      if (core::hasFlag(sym->checkFlags(), ast::CheckFlags::Mapped)) {
+        if (auto* ml = mappedSymbolLinks_.tryGet(sym); ml != nullptr) {
+          noteChild(ml->keyType);
+          noteEagerSymbol(ml->syntheticOrigin, depth + 1);
+        }
+      }
+      if (core::hasFlag(sym->checkFlags(), ast::CheckFlags::ReverseMapped)) {
+        if (auto* rml = reverseMappedSymbolLinks_.tryGet(sym); rml != nullptr) {
+          noteChild(rml->propertyType);
+          noteChild(rml->mappedType);
+          noteChild(rml->constraintType);
+        }
+      }
+      if (core::hasFlag(sym->checkFlags(), ast::CheckFlags::DeferredType)) {
+        if (auto* dl = deferredSymbolLinks_.tryGet(sym); dl != nullptr) {
+          noteChild(dl->parent);
+          for (Type* c : dl->constituents) {
+            noteChild(c);
+          }
         }
       }
     }
@@ -712,7 +736,13 @@ Checker::CensusTypeRank Checker::getCensusTypeRank(Type* t) {
         }
       }
       noteChild(tp->target);
-      noteMapper(tp->mapper);
+      if (auto it = censusClonedTypeParamOuterMapper_.find(t->id); it != censusClonedTypeParamOuterMapper_.end()) {
+        h = mixRankHash(h, 0x434c4f4e455450ULL);
+        h = mixRankHash(h, it->second.second);
+        noteMapper(it->second.first);
+      } else {
+        noteMapper(tp->mapper);
+      }
       break;
     }
     case TypeKind::Index: {
@@ -982,10 +1012,33 @@ int Checker::compareCensusTypeContent(Type* t1, Type* t2) {
         pushWord(0);
       }
       if (core::hasFlag(sym->flags(), ast::SymbolFlags::Transient)) {
+        bool isLazyTransient =
+            core::hasFlag(sym->checkFlags(), ast::CheckFlags::Instantiated | ast::CheckFlags::Mapped |
+                                                 ast::CheckFlags::ReverseMapped | ast::CheckFlags::DeferredType);
         if (auto* vl = valueSymbolLinks_.tryGet(sym); vl != nullptr) {
-          pushType(vl->resolvedType);
+          pushType(isLazyTransient ? nullptr : vl->resolvedType);
           pushEagerSymbol(vl->target != sym ? vl->target : nullptr, depth + 1);
           pushMapper(vl->mapper);
+        }
+        if (core::hasFlag(sym->checkFlags(), ast::CheckFlags::Mapped)) {
+          if (auto* ml = mappedSymbolLinks_.tryGet(sym); ml != nullptr) {
+            pushType(ml->keyType);
+            pushEagerSymbol(ml->syntheticOrigin, depth + 1);
+          }
+        }
+        if (core::hasFlag(sym->checkFlags(), ast::CheckFlags::ReverseMapped)) {
+          if (auto* rml = reverseMappedSymbolLinks_.tryGet(sym); rml != nullptr) {
+            pushType(rml->propertyType);
+            pushType(rml->mappedType);
+            pushType(rml->constraintType);
+          }
+        }
+        if (core::hasFlag(sym->checkFlags(), ast::CheckFlags::DeferredType)) {
+          if (auto* dl = deferredSymbolLinks_.tryGet(sym); dl != nullptr) {
+            pushType(dl->parent);
+            pushWord(dl->constituents.size());
+            for (Type* c : dl->constituents) pushType(c);
+          }
         }
       }
     };
@@ -1063,7 +1116,14 @@ int Checker::compareCensusTypeContent(Type* t1, Type* t2) {
           pushWord(0);
         }
         pushType(tp->target);
-        pushMapper(tp->mapper);
+        if (auto it = censusClonedTypeParamOuterMapper_.find(t->id); it != censusClonedTypeParamOuterMapper_.end()) {
+          pushWord(1);
+          pushWord(it->second.second);
+          pushMapper(it->second.first);
+        } else {
+          pushWord(0);
+          pushMapper(tp->mapper);
+        }
         break;
       }
       case TypeKind::Index:
@@ -1344,11 +1404,17 @@ bool Checker::isCensusTypeBuiltFrom(Type* whole, Type* part) {
       }
     }
     switch (cur->kind) {
-      case TypeKind::TypeParameter:
-        if (pushChild(cur->asTypeParameter()->target) || visitMapper(cur->asTypeParameter()->mapper)) {
+      case TypeKind::TypeParameter: {
+        auto* tp = cur->asTypeParameter();
+        TypeMapper* m = tp->mapper;
+        if (auto it = censusClonedTypeParamOuterMapper_.find(cur->id); it != censusClonedTypeParamOuterMapper_.end()) {
+          m = it->second.first;
+        }
+        if (pushChild(tp->target) || visitMapper(m)) {
           return true;
         }
         break;
+      }
       case TypeKind::Index:
         if (pushChild(cur->asIndexType()->target)) {
           return true;

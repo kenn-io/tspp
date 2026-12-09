@@ -741,6 +741,9 @@ class Checker {
   Type* getTypeFromBindingPatternForTest(ast::Node* pattern) {
     return getTypeFromBindingPattern(pattern, false /*includePatternInType*/, false /*reportErrors*/);
   }
+  Signature* instantiateSignatureForTest(Signature* sig, TypeMapper* m) { return instantiateSignature(sig, m); }
+  std::span<Signature* const> getCallSignaturesForTest(Type* t) { return getSignaturesOfType(t, SignatureKind::Call); }
+  std::span<ast::Symbol* const> getPropertiesOfTypeForTest(Type* t) { return getPropertiesOfType(t); }
 #endif
 
   // D2 lazy-field accessors: M3 reads/writes struct fields directly; M4 redirects these to shared tables.
@@ -3100,6 +3103,7 @@ class Checker {
   ankerl::unordered_dense::map<TypeId, CensusTypeRank> censusTypeRanks_;
   ankerl::unordered_dense::set<TypeId> censusEagerAnonymous_;
   ankerl::unordered_dense::map<TypeId, std::pair<Type*, uint32_t>> censusTupleTypeParamOrigin_;
+  ankerl::unordered_dense::map<TypeId, std::pair<TypeMapper*, uint32_t>> censusClonedTypeParamOuterMapper_;
   std::vector<TypeId> censusRankVisiting_;
   void censusCheckOnceSymbol(ast::Symbol* symbol) const;
   void censusCheckDiagnostic(const ast::DiagnosticPtr& diagnostic) const;

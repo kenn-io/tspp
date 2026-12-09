@@ -786,7 +786,7 @@ t3code `apps/server`:
 
 | Table | 1 checker misses | 16 checkers misses | 16c / 1c | Transient/synth share (1c) | Unique AST keys (16c) | AST dup ratio (16c) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `value_symbol` | 1,019,011 | 3,745,787 | 3.68x | 80.7% | 197,164 | 2.71x |
+| `value_symbol` | 1,019,078 | 3,745,873 | 3.68x | 80.7% | 197,173 | 2.71x |
 | `declared_type` | 12,332 | 102,619 | 8.32x | 0.9% | 12,216 | 8.27x |
 | `type_alias` | 5,568 | 23,814 | 4.28x | 0.0% | 5,568 | 4.28x |
 | `type_node` | 131,273 | 601,073 | 4.58x | 0.0% | 131,273 | 4.58x |
@@ -811,7 +811,7 @@ VS Code `src`:
 
 | Table | 1 checker misses | 16 checkers misses | 16c / 1c | Transient/synth share (1c) | Unique AST keys (16c) | AST dup ratio (16c) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `value_symbol` | 1,849,053 | 3,229,524 | 1.75x | 40.5% | 1,101,900 | 1.66x |
+| `value_symbol` | 1,851,605 | 3,232,142 | 1.75x | 40.4% | 1,102,968 | 1.66x |
 | `declared_type` | 48,289 | 209,859 | 4.35x | 0.7% | 47,945 | 4.32x |
 | `type_alias` | 5,183 | 19,537 | 3.77x | 0.0% | 5,183 | 3.77x |
 | `type_node` | 509,390 | 1,200,466 | 2.36x | 0.0% | 509,400 | 2.36x |
@@ -853,8 +853,8 @@ eager anonymous/spread shapes, fresh vs regular literals, tuple element type par
 `TypeReference` origins without reading lazy `resolvedTypeArguments`) and `isDeeplyNestedType`'s `s->id >= lastTypeId`
 check with height plus stack push order (`TSPP_CONTENT_ORDER=1 TSPP_NESTING_ORDER=1`, with `compareSymbols` unchanged
 since `symbol_id_tie` is 0 on t3code and the corpus and 2 on VS Code):
-- **Residual creation-id fallbacks (`content_order_id_fallback`):** 88 of 53,319 tie-breaks on t3code (0.17%), 2,656
-  of 548,332 on VS Code (0.48%), and 50,954 of 14,893,563 on conformance (0.34%). Inspection showed these come from
+- **Residual creation-id fallbacks (`content_order_id_fallback`):** 88 of 53,287 tie-breaks on t3code (0.17%), 2,656
+  of 548,217 on VS Code (0.48%), and 50,954 of 14,893,559 on conformance (0.34%). Inspection showed these come from
   structurally identical types that tsgo does not hash-cons (duplicate anonymous spread objects and un-interned
   conditional types), which Step 3's hash-consed interning merges to a single `TypeId`.
 - **VS Code `src`:** 0 diagnostic differences against `tsgo --singleThreaded`.

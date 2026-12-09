@@ -4199,6 +4199,94 @@ TEST(Census, SeparateProgramsWithSameVirtualFilenameProduceDistinctRows) {
   // compileFiles creates both preProgram and program per compilation, each with its own censusProgramId.
   EXPECT_GE(census::countRowsForFileForTest(kVirtualPath) - before, 2U);
 }
+
+TEST(Census, SpreadOfInstantiatedGenericsRankIsInvariantToMemberResolution) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/spread_generic.ts",
+                               "interface Box<T> { value: T; }\n"
+                               "declare const u: Box<string> | Box<number>;\n"
+                               "const s = { ...u };\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  auto freshConfig = std::make_shared<tsoptions::ParsedCommandLine>();
+  freshConfig->parsedConfig = result->program->commandLine().parsedConfig;
+  freshConfig->baseDirectory_ = result->program->commandLine().baseDirectory_;
+  freshConfig->caseSensitivity_ = result->program->commandLine().caseSensitivity_;
+  auto freshProgram = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = freshConfig, .singleThreaded = core::Tristate::True, .host = result->host.get()});
+  Checker& checker = freshProgram->getTypeChecker();
+
+  ast::SourceFile* sf = nullptr;
+  for (ast::SourceFile* f : freshProgram->getSourceFiles()) {
+    if (f->fileName().asString() == "/.src/spread_generic.ts") {
+      sf = f;
+      break;
+    }
+  }
+  ASSERT_NE(sf, nullptr);
+  ast::Node* varDecl = sf->statements->nodes[2]
+                           ->asVariableStatement()
+                           ->declarationList->asVariableDeclarationList()
+                           ->declarations->nodes[0];
+  Type* spreadUnion = checker.getTypeOfSymbolForTest(varDecl->declarationData()->symbol);
+  ASSERT_NE(spreadUnion, nullptr);
+  ASSERT_TRUE(spreadUnion->isUnion());
+  ASSERT_EQ(spreadUnion->types().size(), 2U);
+
+  Type* m0 = spreadUnion->types()[0];
+  Type* m1 = spreadUnion->types()[1];
+  Checker::CensusTypeRank r0Before = checker.getCensusTypeRank(m0);
+  Checker::CensusTypeRank r1Before = checker.getCensusTypeRank(m1);
+  EXPECT_NE(r0Before, r1Before);
+
+  // Resolve the lazy instantiated properties on both spread branches, then recompute ranks from scratch.
+  for (ast::Symbol* prop : checker.getPropertiesOfTypeForTest(m0)) {
+    EXPECT_NE(checker.getTypeOfSymbolForTest(prop), nullptr);
+  }
+  for (ast::Symbol* prop : checker.getPropertiesOfTypeForTest(m1)) {
+    EXPECT_NE(checker.getTypeOfSymbolForTest(prop), nullptr);
+  }
+  checker.clearCensusTypeRankCacheForTest();
+  EXPECT_EQ(checker.getCensusTypeRank(m0), r0Before);
+  EXPECT_EQ(checker.getCensusTypeRank(m1), r1Before);
+}
+
+TEST(Census, InstantiatedSignaturePeerTypeParametersRankIsOrderIndependent) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/sig_peers.ts", "declare function f<A extends B, B>(a: A, b: B): [A, B];\n"}}, {},
+                             &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  Checker& checker = result->program->getTypeChecker();
+
+  ast::SourceFile* sf = nullptr;
+  for (ast::SourceFile* f : result->program->getSourceFiles()) {
+    if (f->fileName().asString() == "/.src/sig_peers.ts") {
+      sf = f;
+      break;
+    }
+  }
+  ASSERT_NE(sf, nullptr);
+  ast::Node* fnDecl = sf->statements->nodes[0];
+  Type* fnType = checker.getTypeOfSymbolForTest(fnDecl->declarationData()->symbol);
+  auto sigs = checker.getCallSignaturesForTest(fnType);
+  ASSERT_EQ(sigs.size(), 1U);
+  Signature* instSig = checker.instantiateSignatureForTest(sigs[0], nullptr);
+  ASSERT_EQ(instSig->typeParameters().size(), 2U);
+  Type* tpA = instSig->typeParameters()[0];
+  Type* tpB = instSig->typeParameters()[1];
+
+  checker.clearCensusTypeRankCacheForTest();
+  Checker::CensusTypeRank rankAFirst = checker.getCensusTypeRank(tpA);
+  Checker::CensusTypeRank rankBSecond = checker.getCensusTypeRank(tpB);
+
+  checker.clearCensusTypeRankCacheForTest();
+  Checker::CensusTypeRank rankBFirst = checker.getCensusTypeRank(tpB);
+  Checker::CensusTypeRank rankASecond = checker.getCensusTypeRank(tpA);
+
+  EXPECT_EQ(rankAFirst, rankASecond);
+  EXPECT_EQ(rankBFirst, rankBSecond);
+  EXPECT_NE(rankAFirst, rankBFirst);
+}
 #endif
 
 }  // namespace

@@ -2923,6 +2923,7 @@ Type* Checker::getTypeOfAccessors(ast::Symbol* symbol) {
       t = anyType_;
     }
     if (links->resolvedType == nullptr) {
+      TSPP_CENSUS_SYMBOL_MISS(ValueSymbol, symbol);
       links->resolvedType = t;
     }
   }
@@ -2986,6 +2987,14 @@ Type* Checker::getTypeOfAlias(ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeOfSymbol(ast::Symbol* symbol) {
+  if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::DeferredType)) {
+    return getTypeOfSymbolWithDeferredType(symbol);
+  }
+  if (!core::hasFlag(symbol->checkFlags(),
+                     ast::CheckFlags::Instantiated | ast::CheckFlags::Mapped | ast::CheckFlags::ReverseMapped) &&
+      core::hasFlag(symbol->flags(), ast::SymbolFlags::Accessor)) {
+    return getTypeOfAccessors(symbol);
+  }
 #ifdef TSPP_CENSUS
   bool censusValueMiss = false;
   if (census::dupEnabled()) {
@@ -3007,9 +3016,6 @@ Type* Checker::getTypeOfSymbol(ast::Symbol* symbol) {
     }
   } censusValueScope{this, symbol, censusValueMiss};
 #endif
-  if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::DeferredType)) {
-    return getTypeOfSymbolWithDeferredType(symbol);
-  }
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Instantiated)) {
     ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
     if (links->resolvedType == nullptr) {
@@ -3027,9 +3033,6 @@ Type* Checker::getTypeOfSymbol(ast::Symbol* symbol) {
   }
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::ReverseMapped)) {
     return getTypeOfReverseMappedSymbol(symbol);
-  }
-  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Accessor)) {
-    return getTypeOfAccessors(symbol);
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Variable | ast::SymbolFlags::Property)) {
     return getTypeOfVariableOrParameterOrProperty(symbol);
@@ -3061,6 +3064,7 @@ Type* Checker::getNonMissingTypeOfSymbol(ast::Symbol* symbol) {
 Type* Checker::getTypeOfSymbolWithDeferredType(ast::Symbol* symbol) {
   ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
   if (links->resolvedType == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(ValueSymbol, symbol);
     DeferredSymbolLinks* deferred = deferredSymbolLinks_.get(symbol);
     if (core::hasFlag(deferred->parent->flags, TypeFlags::Union)) {
       links->resolvedType = getUnionType(deferred->constituents);
