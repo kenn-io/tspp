@@ -1138,7 +1138,8 @@ Type* Checker::instantiateAliasOrInterfaceWithDefaults(ast::Symbol* managedSym, 
   Type* declaredManagedType = getDeclaredTypeOfSymbol(managedSym);
   // fetches interface type, or initializes symbol links type parameters
   if (core::hasFlag(managedSym->flags(), ast::SymbolFlags::TypeAlias)) {
-    std::span<Type* const> params = typeAliasLinks_.get(managedSym)->typeParameters;
+    const TypeAliasLinks* aliasLinks = typeAliasLinks_.tryGet(managedSym);
+    std::span<Type* const> params = aliasLinks != nullptr ? aliasLinks->typeParameters : std::span<Type* const>{};
     if (params.size() >= typeArguments.size()) {
       std::vector<Type*> args =
           fillMissingTypeArguments(typeArguments, params, static_cast<int32_t>(typeArguments.size()), inJavaScript);
@@ -1508,12 +1509,13 @@ std::string Checker::getJsxNamespace(ast::Node* location) {
 }
 
 std::string Checker::getLocalJsxNamespace(ast::SourceFile* file) {
-  SourceFileLinks* links = sourceFileLinks_.get(file);
-  if (!links->localJsxNamespace.empty()) {
-    return links->localJsxNamespace;
+  if (const SourceFileLinks* existing = sourceFileLinks_.tryGet(file);
+      existing != nullptr && !existing->localJsxNamespace.empty()) {
+    return existing->localJsxNamespace;
   }
   const ast::Pragma* jsxPragma = ast::getPragmaFromSourceFile(file, "jsx");
   if (jsxPragma != nullptr) {
+    SourceFileLinks* links = sourceFileLinks_.get(file);
     links->localJsxFactory = parseIsolatedEntityName(ast::getPragmaArgument(jsxPragma, "factory"));
     if (links->localJsxFactory != nullptr) {
       links->localJsxNamespace = ast::getFirstIdentifier(links->localJsxFactory)->text();
@@ -1526,9 +1528,9 @@ std::string Checker::getLocalJsxNamespace(ast::SourceFile* file) {
 ast::Node* Checker::getJsxFactoryEntity(ast::Node* location) {
   if (location != nullptr) {
     getJsxNamespace(location);
-    if (ast::Node* localJsxFactory = sourceFileLinks_.get(ast::getSourceFileOfNode(location))->localJsxFactory;
-        localJsxFactory != nullptr) {
-      return localJsxFactory;
+    if (const SourceFileLinks* links = sourceFileLinks_.tryGet(ast::getSourceFileOfNode(location));
+        links != nullptr && links->localJsxFactory != nullptr) {
+      return links->localJsxFactory;
     }
   }
   return jsxFactoryEntity_;
@@ -1538,12 +1540,13 @@ ast::Node* Checker::getJsxFragmentFactoryEntity(ast::Node* location) {
   if (location != nullptr) {
     ast::SourceFile* file = ast::getSourceFileOfNode(location);
     if (file != nullptr) {
-      SourceFileLinks* links = sourceFileLinks_.get(file);
-      if (links->localJsxFragmentFactory != nullptr) {
-        return links->localJsxFragmentFactory;
+      if (const SourceFileLinks* existing = sourceFileLinks_.tryGet(file);
+          existing != nullptr && existing->localJsxFragmentFactory != nullptr) {
+        return existing->localJsxFragmentFactory;
       }
       const ast::Pragma* jsxFragPragma = ast::getPragmaFromSourceFile(file, "jsxfrag");
       if (jsxFragPragma != nullptr) {
+        SourceFileLinks* links = sourceFileLinks_.get(file);
         links->localJsxFragmentFactory = parseIsolatedEntityName(ast::getPragmaArgument(jsxFragPragma, "factory"));
         return links->localJsxFragmentFactory;
       }

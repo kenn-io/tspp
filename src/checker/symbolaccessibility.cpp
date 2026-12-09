@@ -35,27 +35,19 @@ bool hasExternalModuleSymbol(ast::Node* declaration) {
          (declaration->kind == ast::Kind::SourceFile && ast::isExternalOrCommonJSModule(declaration->asSourceFile()));
 }
 
-constexpr int kSymbolTableKindShift = 61;
+constexpr uint8_t kKindLocals = 0;
+constexpr uint8_t kKindExports = 1;
+constexpr uint8_t kKindMembers = 2;
+constexpr uint8_t kKindGlobals = 3;
+constexpr uint8_t kKindResolvedExports = 4;
 
-SymbolTableID symbolTableIDFromLocals(ast::Node* node) {
-  return (SymbolTableID{0} << kSymbolTableKindShift) | ast::getNodeId(node);
-}
-SymbolTableID symbolTableIDFromExports(ast::Symbol* sym) {
-  return (SymbolTableID{1} << kSymbolTableKindShift) | ast::getSymbolId(sym);
-}
-SymbolTableID symbolTableIDFromMembers(ast::Symbol* sym) {
-  return (SymbolTableID{2} << kSymbolTableKindShift) | ast::getSymbolId(sym);
-}
-SymbolTableID symbolTableIDFromGlobals() { return SymbolTableID{3} << kSymbolTableKindShift; }
+SymbolTableID symbolTableIDFromLocals(ast::Node* node) { return SymbolTableID{node, kKindLocals}; }
+SymbolTableID symbolTableIDFromExports(ast::Symbol* sym) { return SymbolTableID{sym, kKindExports}; }
+SymbolTableID symbolTableIDFromMembers(ast::Symbol* sym) { return SymbolTableID{sym, kKindMembers}; }
+SymbolTableID symbolTableIDFromGlobals() { return SymbolTableID{nullptr, kKindGlobals}; }
 // Resolved/derived exports from getExportsOfSymbol, distinct from raw sym.Exports
-SymbolTableID symbolTableIDFromResolvedExports(ast::Symbol* sym) {
-  return (SymbolTableID{4} << kSymbolTableKindShift) | ast::getSymbolId(sym);
-}
-uint64_t symbolTableKind(SymbolTableID id) { return id >> kSymbolTableKindShift; }
-constexpr uint64_t kKindExports = 1;
-constexpr uint64_t kKindMembers = 2;
-constexpr uint64_t kKindGlobals = 3;
-constexpr uint64_t kKindResolvedExports = 4;
+SymbolTableID symbolTableIDFromResolvedExports(ast::Symbol* sym) { return SymbolTableID{sym, kKindResolvedExports}; }
+uint8_t symbolTableKind(SymbolTableID id) { return id.kind; }
 
 bool isUMDExportSymbol(ast::Symbol* symbol) {
   return symbol != nullptr && !symbol->declarations().empty() && symbol->declarations()[0] != nullptr &&
@@ -440,7 +432,9 @@ std::vector<ast::Symbol*> Checker::getContainersOfSymbol(ast::Symbol* symbol, as
         continue;
       }
       checkExpressionCached(left->expression());
-      addCandidate(symbolNodeLinks_.get(left->expression())->resolvedSymbol);
+      if (const SymbolNodeLinks* symLinks = symbolNodeLinks_.tryGet(left->expression()); symLinks != nullptr) {
+        addCandidate(symLinks->resolvedSymbol);
+      }
       continue;
     }
   }

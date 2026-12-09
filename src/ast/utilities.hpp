@@ -172,6 +172,50 @@ bool isTagName(Node* node);
 uint64_t getNodeId(Node* node);
 uint64_t getSymbolId(Symbol* symbol);
 
+// Dense per-file / checker-local key packed into Node::id / Symbol::id at creation time:
+//   bit 63:      1 (kDenseKeyBit)
+//   bits 61..62: 2-bit dense class (0 for symbols; 1..3 for DenseNodeClass on nodes)
+//   bits 24..60: monotonic file/owner uid (37 bits, non-zero; never reused within the process)
+//   bits 0..23:  0-based local index within that (fileUid, class) partition
+// Nodes and symbols without kDenseKeyBit keep 0 until lazily assigned a sequential id by getNodeId/getSymbolId.
+enum class DenseNodeClass : uint8_t {
+  None = 0,
+  SymbolNodes = 1,
+  Signatures = 2,
+  TypeNodes = 3,
+};
+inline constexpr size_t kDenseNodeClassCount = 3;
+
+inline constexpr uint64_t kDenseKeyBit = uint64_t{1} << 63;
+inline constexpr unsigned kDenseClassShift = 61;
+inline constexpr uint64_t kDenseClassMask = uint64_t{3} << kDenseClassShift;
+inline constexpr uint64_t kDenseKeyPrefixMask = kDenseKeyBit | kDenseClassMask;
+inline constexpr unsigned kDenseLocalIndexBits = 24;
+inline constexpr uint32_t kMaxDenseLocalIndex = (uint32_t{1} << kDenseLocalIndexBits) - 1;
+inline constexpr uint64_t kDenseLocalIndexMask = kMaxDenseLocalIndex;
+inline constexpr uint64_t kDenseFileUidMask = (uint64_t{1} << (kDenseClassShift - kDenseLocalIndexBits)) - 1;
+
+uint32_t nextFileUid();
+DenseNodeClass denseNodeClassForKind(Kind kind);
+
+inline constexpr uint64_t makeDenseKey(uint32_t fileUid, uint32_t localIndex, uint8_t denseClass = 0) {
+  return kDenseKeyBit | (uint64_t{denseClass} << kDenseClassShift) | (uint64_t{fileUid} << kDenseLocalIndexBits) |
+         localIndex;
+}
+inline constexpr bool isDenseKey(uint64_t rawId) { return (rawId & kDenseKeyBit) != 0; }
+inline constexpr bool isDenseKeyOfClass(uint64_t rawId, uint8_t denseClass) {
+  return (rawId & kDenseKeyPrefixMask) == (kDenseKeyBit | (uint64_t{denseClass} << kDenseClassShift));
+}
+inline constexpr uint8_t denseKeyClass(uint64_t rawId) {
+  return static_cast<uint8_t>((rawId & kDenseClassMask) >> kDenseClassShift);
+}
+inline constexpr uint32_t denseKeyFileUid(uint64_t rawId) {
+  return static_cast<uint32_t>((rawId >> kDenseLocalIndexBits) & kDenseFileUidMask);
+}
+inline constexpr uint32_t denseKeyLocalIndex(uint64_t rawId) {
+  return static_cast<uint32_t>(rawId & kDenseLocalIndexMask);
+}
+
 inline constexpr uint64_t blockIdOffset = 0x1'0000'0000'0000ULL;
 inline constexpr uint64_t blockIdSize = core::linkPageSize;
 

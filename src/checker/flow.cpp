@@ -2575,7 +2575,8 @@ Type* Checker::getExplicitTypeOfSymbol(ast::Symbol* symbol, ast::DiagnosticPtr d
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Variable | ast::SymbolFlags::Property)) {
     if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Mapped)) {
-      ast::Symbol* origin = mappedSymbolLinks_.get(symbol)->syntheticOrigin;
+      const MappedSymbolLinks* mappedLinks = mappedSymbolLinks_.tryGet(symbol);
+      ast::Symbol* origin = mappedLinks != nullptr ? mappedLinks->syntheticOrigin : nullptr;
       if (origin != nullptr && getExplicitTypeOfSymbol(origin, diagnostic) != nullptr) {
         return getTypeOfSymbol(symbol);
       }
@@ -2712,20 +2713,23 @@ bool Checker::isPostSuperFlowNodeWorker(FlowState* f, ast::FlowNode* flow, bool 
 // Check if a parameter, catch variable, or mutable local variable is definitely assigned anywhere
 bool Checker::isSymbolAssignedDefinitely(ast::Symbol* symbol) {
   ensureAssignmentsMarked(symbol);
-  return markedAssignmentSymbolLinks_.get(symbol)->hasDefiniteAssignment;
+  const MarkedAssignmentSymbolLinks* links = markedAssignmentSymbolLinks_.tryGet(symbol);
+  return links != nullptr && links->hasDefiniteAssignment;
 }
 
 // Check if a parameter, catch variable, or mutable local variable is assigned anywhere
 bool Checker::isSymbolAssigned(ast::Symbol* symbol) {
   ensureAssignmentsMarked(symbol);
-  return markedAssignmentSymbolLinks_.get(symbol)->lastAssignmentPos != 0;
+  const MarkedAssignmentSymbolLinks* links = markedAssignmentSymbolLinks_.tryGet(symbol);
+  return links != nullptr && links->lastAssignmentPos != 0;
 }
 
 // Return true if there are no assignments to the given symbol or if the given location
 // is past the last assignment to the symbol.
 bool Checker::isPastLastAssignment(ast::Symbol* symbol, ast::Node* location) {
   ensureAssignmentsMarked(symbol);
-  int32_t lastAssignmentPos = markedAssignmentSymbolLinks_.get(symbol)->lastAssignmentPos;
+  const MarkedAssignmentSymbolLinks* links = markedAssignmentSymbolLinks_.tryGet(symbol);
+  int32_t lastAssignmentPos = links != nullptr ? links->lastAssignmentPos : 0;
   return lastAssignmentPos == 0 || (location != nullptr && lastAssignmentPos < location->pos());
 }
 
@@ -2746,8 +2750,11 @@ void Checker::ensureAssignmentsMarked(ast::Symbol* symbol) {
 
 bool Checker::hasParentWithAssignmentsMarked(ast::Node* node) {
   return ast::findAncestor(node->parent, [this](ast::Node* n) {
-           return ast::isFunctionOrSourceFile(n) &&
-                  core::hasFlag(nodeLinks_.get(n)->flags, NodeCheckFlags::AssignmentsMarked);
+           if (!ast::isFunctionOrSourceFile(n)) {
+             return false;
+           }
+           const NodeLinks* links = nodeLinks_.tryGet(n);
+           return links != nullptr && core::hasFlag(links->flags, NodeCheckFlags::AssignmentsMarked);
          }) != nullptr;
 }
 
@@ -2880,10 +2887,8 @@ Type* Checker::getTypeOfInitializer(ast::Node* node) {
   // Return the cached type if one is available. If the type of the variable was inferred
   // from its initializer, we'll already have cached the type. Otherwise we compute it now
   // without caching such that transient types are reflected.
-  if (typeNodeLinks_.has(node)) {
-    if (Type* t = typeNodeLinks_.get(node)->resolvedType; t != nullptr) {
-      return t;
-    }
+  if (const TypeNodeLinks* links = typeNodeLinks_.tryGet(node); links != nullptr && links->resolvedType != nullptr) {
+    return links->resolvedType;
   }
   return getTypeOfExpression(node);
 }

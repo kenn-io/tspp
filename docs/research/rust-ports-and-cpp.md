@@ -874,6 +874,39 @@ Five of the ten differences are tsgo's own `*CheckOrder` and `*UnionOrder` tests
 decision: store mode adopts deterministic structural content and nesting order, with 0 diffs on VS Code, 1 known
 union-order diagnostic difference on t3code, and a 10-test allowlist on the conformance corpus.
 
+### M4 step 1: per-file dense keys and non-allocating link reads, 2026-12-09
+
+Step 1 replaces lazily CAS-assigned global node/symbol block ids in checker link stores with immutable per-file and
+checker-local dense keys, and converts all read-only link lookups in `src/checker/` to non-allocating `tryGet`.
+- **Immutable keys (`sizeof(ast::Node) == 32`, `sizeof(ast::Symbol) == 24`):** `Node::id` and `Symbol::id` pack
+  `kDenseKeyBit` (bit 63), a 2-bit `DenseNodeClass` (bits 61..62: `0` for symbols, `1` `SymbolNodes`, `2` `Signatures`,
+  `3` `TypeNodes`), a monotonic 37-bit `fileUid` (bits 24..60), and a 24-bit `localIndex` (bits 0..23). Parsed AST nodes
+  and bound symbols write this key once during parse/bind and never mutate it during checking, so `CachedCompilerHost`
+  can share `lib.*.d.ts` `SourceFile`s concurrently across programs. `ast::getNodeId` and `ast::getSymbolId` preserve
+  exact sequential `1, 2, 3, ...` ids via a thread-safe `denseKey`-keyed side-table for the rare sites that expose them
+  (binder private/pattern names, `getModuleInstanceStateCached`, unique symbol names, `compareSymbols`).
+- **Per-program layout and link stores:** `Program::denseLayout()` computes page-aligned 64-slot page bases once after
+  binding into compact SoA arrays (`4 B` per file per class; hash fallback when UIDs are sparse). Hot stores
+  (`signatureLinks_`, `symbolNodeLinks_`, `typeNodeLinks_`, `valueSymbolLinks_`) cache the compact base pointer and use
+  a 1-level flat page table; `valueSymbolLinks_` keeps checker-local transient symbols in inline 64-slot pages (99.96%
+  full on VS Code, 99.98% on t3code), and sparse `membersAndExportsLinks_` (9.8% AST fill) uses `core::LinkStore`.
+  Partitioning node keys by `DenseNodeClass` was essential: indexing all 17.8M AST nodes in one space inflated VS Code
+  1c link memory to 625 MB (+243 MB RSS), while 3-class partitioning cut it to 368 MB (`signatureLinks_` 81% full per
+  page, `typeNodeLinks_` 50%, `symbolNodeLinks_` 49%).
+
+Clang 21 release preset (`-O3`, ThinLTO), 5 alternating paired rounds against `main` (`0c9b615`) under
+`CPUQuota=1600%`, medians with paired ratio ranges; all four workloads produced byte-identical diagnostics:
+
+| Workload | Wall, s (`main` -> Step 1) | Paired wall ratio (range) | Check, s (`main` -> Step 1) | Peak RSS, MB (`main` -> Step 1) | Step 1 link stores |
+| --- | --- | --- | --- | --- | ---: |
+| VS Code `src` (1c) | 16.81 -> 16.75 | 0.990x (0.984-1.032) | 13.93 -> 13.85 | 4,372.8 -> 4,345.6 (-27.2) | 368.0 MB |
+| VS Code `src` (16c) | 2.27 -> 2.25 | 0.994x (0.956-1.012) | 1.63 -> 1.62 | 6,149.0 -> 5,879.8 (-269.2) | 645.3 MB (sum) |
+| t3code `apps/server` (1c) | 7.75 -> 7.84 | 1.005x (0.973-1.195) | 6.77 -> 6.87 | 2,127.5 -> 2,109.4 (-18.1) | 127.2 MB |
+| t3code `apps/server` (16c) | 2.98 -> 3.29 | 1.005x (0.919-1.238) | 2.69 -> 3.00 | 5,684.9 -> 5,564.6 (-120.3) | 433.5 MB (sum) |
+
+Hardware cycle counts (`perf stat -e instructions,cycles`, single-threaded) improved on both projects: VS Code
+`65.45B -> 64.71B` cycles (-1.13%), t3code `29.26B -> 29.24B` cycles (-0.08%).
+
 ### Store prototype (M4a), 2026-12-07
 
 M4a built the shared store (`src/store`) and a synthetic workload (`bench/store`) to decide, before porting the

@@ -423,6 +423,7 @@ class ProgramCheckerHost final : public checker::CheckerHost {
     auto it = program_.processedFiles().importHelpersImportSpecifiers.find(path);
     return it != program_.processedFiles().importHelpersImportSpecifiers.end() ? it->second : nullptr;
   }
+  const checker::DenseLayout& denseLayout() override { return program_.denseLayout(); }
 
  private:
   Program& program_;
@@ -454,6 +455,12 @@ void Program::bindSourceFiles() {
     });
     bound_.store(true, std::memory_order_release);
   });
+}
+
+const checker::DenseLayout& Program::denseLayout() {
+  bindSourceFiles();
+  std::call_once(denseLayoutOnce_, [this] { denseLayout_ = checker::DenseLayout::build(processed_.files); });
+  return denseLayout_;
 }
 
 CheckerPool& Program::checkerPool() {

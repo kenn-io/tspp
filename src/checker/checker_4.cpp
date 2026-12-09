@@ -230,9 +230,9 @@ Type* Checker::getTypeFromIndexedAccessTypeNode(ast::Node* node) {
     Type* indexType = getTypeFromTypeNode(node->asIndexedAccessTypeNode()->indexType);
     TypeAlias* potentialAlias = getAliasForTypeNode(node);
     Type* resolved = getIndexedAccessTypeEx(objectType, indexType, AccessFlags::None, node, potentialAlias);
-    typeNodeLinks_.get(node)->resolvedType = resolved;
+    links->resolvedType = resolved;
   }
-  return typeNodeLinks_.get(node)->resolvedType;
+  return links->resolvedType;
 }
 
 Type* Checker::getTypeFromMappedTypeNode(ast::Node* node) {
@@ -242,12 +242,12 @@ Type* Checker::getTypeFromMappedTypeNode(ast::Node* node) {
     Type* t = newObjectType(ObjectFlags::Mapped, ast::nodeSymbol(node));
     t->asMappedType()->declaration = node;
     t->alias = getAliasForTypeNode(node);
-    typeNodeLinks_.get(node)->resolvedType = t;
+    links->resolvedType = t;
     // Eagerly resolve the constraint type which forces an error if the constraint type circularly
     // references itself through one or more type aliases.
     getConstraintTypeFromMappedType(t);
   }
-  return typeNodeLinks_.get(node)->resolvedType;
+  return links->resolvedType;
 }
 
 Type* Checker::getTypeFromConditionalTypeNode(ast::Node* node) {
@@ -917,7 +917,8 @@ Type* Checker::getTypeFromTypeAliasReference(ast::Node* node, ast::Symbol* symbo
     return errorType;
   }
   Type* t = getDeclaredTypeOfSymbol(symbol);
-  std::span<Type* const> typeParameters = typeAliasLinks_.get(symbol)->typeParameters;
+  const TypeAliasLinks* aliasLinks = typeAliasLinks_.tryGet(symbol);
+  std::span<Type* const> typeParameters = aliasLinks != nullptr ? aliasLinks->typeParameters : std::span<Type* const>{};
   if (!typeParameters.empty()) {
     size_t numTypeArguments = typeArguments.size();
     int32_t minTypeArgumentCount = getMinTypeArgumentCount(typeParameters);
@@ -1212,7 +1213,8 @@ Type* Checker::getDeclaredTypeOfEnum(ast::Symbol* symbol) {
 
 evaluator::Result Checker::getEnumMemberValue(ast::Node* node) {
   computeEnumMemberValues(node->parent);
-  return enumMemberLinks_.get(node)->value;
+  const EnumMemberLinks* links = enumMemberLinks_.tryGet(node);
+  return links != nullptr ? links->value : evaluator::Result{};
 }
 
 Type* Checker::createComputedEnumType(ast::Symbol* symbol) {
@@ -4924,12 +4926,16 @@ Ternary Checker::compareProperties(ast::Symbol* sourceProp, ast::Symbol* targetP
     return Ternary::False;
   }
   if (sourceAcc != ast::ModifierFlags::None) {
-    ast::Symbol* sTarget = core::hasFlag(sourceProp->checkFlags(), ast::CheckFlags::Instantiated)
-                               ? valueSymbolLinks_.get(sourceProp)->target
-                               : sourceProp;
-    ast::Symbol* tTarget = core::hasFlag(targetProp->checkFlags(), ast::CheckFlags::Instantiated)
-                               ? valueSymbolLinks_.get(targetProp)->target
-                               : targetProp;
+    ast::Symbol* sTarget = sourceProp;
+    if (core::hasFlag(sourceProp->checkFlags(), ast::CheckFlags::Instantiated)) {
+      const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(sourceProp);
+      sTarget = links != nullptr ? links->target : nullptr;
+    }
+    ast::Symbol* tTarget = targetProp;
+    if (core::hasFlag(targetProp->checkFlags(), ast::CheckFlags::Instantiated)) {
+      const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(targetProp);
+      tTarget = links != nullptr ? links->target : nullptr;
+    }
     if (sTarget != tTarget) {
       return Ternary::False;
     }
@@ -5792,7 +5798,8 @@ Type* Checker::getContextualTypeForArgumentAtIndex(ast::Node* callTarget, int32_
   // If we're already in the process of resolving the given signature, don't resolve again as
   // that could cause infinite recursion. Instead, return anySignature.
   Signature* signature = nullptr;
-  if (signatureLinks_.get(callTarget)->resolvedSignature == resolvingSignature_) {
+  if (const SignatureLinks* sigLinks = signatureLinks_.tryGet(callTarget);
+      sigLinks != nullptr && sigLinks->resolvedSignature == resolvingSignature_) {
     signature = resolvingSignature_;
   } else {
     signature = getResolvedSignature(callTarget, nullptr, CheckMode::Normal);
@@ -5837,7 +5844,9 @@ Type* Checker::getContextualTypeForObjectLiteralElement(ast::Node* element, Cont
       // in the type. It will just be "__computed", which does not appear in any
       // SymbolTable.
       ast::Symbol* symbol = getSymbolOfDeclaration(element);
-      return getTypeOfPropertyOfContextualTypeEx(t, symbol->name(), valueSymbolLinks_.get(symbol)->getNameType());
+      const ValueSymbolLinks* symLinks = valueSymbolLinks_.tryGet(symbol);
+      return getTypeOfPropertyOfContextualTypeEx(t, symbol->name(),
+                                                 symLinks != nullptr ? symLinks->getNameType() : nullptr);
     }
     if (ast::hasDynamicName(element)) {
       ast::Node* name = ast::getNameOfDeclaration(element);
@@ -6056,8 +6065,9 @@ bool Checker::isExcludedMappedPropertyName(Type* t, Type* propertyNameType) {
 
 bool Checker::isCircularMappedProperty(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Mapped)) {
-    ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
-    return links->resolvedType == nullptr && findResolutionCycleStartIndex(symbol, TypeSystemPropertyName::Type) >= 0;
+    const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
+    return (links == nullptr || links->resolvedType == nullptr) &&
+           findResolutionCycleStartIndex(symbol, TypeSystemPropertyName::Type) >= 0;
   }
   return false;
 }

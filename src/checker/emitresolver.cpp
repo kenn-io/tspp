@@ -61,10 +61,10 @@ bool EmitResolver::isLateBound(ast::Node* node) {
 
 evaluator::Result EmitResolver::getEnumMemberValue(ast::Node* node) {
   checker_->computeEnumMemberValues(node->parent);
-  if (!checker_->enumMemberLinks_.has(node)) {
-    return evaluator::newResult({}, false, false, false);
+  if (const EnumMemberLinks* links = checker_->enumMemberLinks_.tryGet(node); links != nullptr) {
+    return links->value;
   }
-  return checker_->enumMemberLinks_.get(node)->value;
+  return evaluator::newResult({}, false, false, false);
 }
 
 bool EmitResolver::isDeclarationVisible(ast::Node* node) { return checker_->isDeclarationVisible(node); }

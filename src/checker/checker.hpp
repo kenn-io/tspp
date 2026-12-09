@@ -88,6 +88,7 @@ class CheckerHost {
   // Go GetJSXRuntimeImportSpecifier: the module reference (empty when none) and its specifier node.
   virtual std::pair<std::string_view, ast::Node*> getJSXRuntimeImportSpecifier(const tspath::PathKey& path) const = 0;
   virtual ast::Node* getImportHelpersImportSpecifier(const tspath::PathKey& path) const = 0;
+  virtual const DenseLayout& denseLayout() = 0;
 #ifdef TSPP_CENSUS
   uint64_t censusProgramId() const { return censusProgramId_; }
 
@@ -300,9 +301,24 @@ struct InferenceContextInfo {
 };
 
 // symbolaccessibility.go
-// Go symbolTableID: a symbol table's source, as a kind in the top three bits and a node or symbol id.
-using SymbolTableID = uint64_t;
-using VisitedSymbolTablesMap = ankerl::unordered_dense::map<ast::Symbol*, ankerl::unordered_dense::set<SymbolTableID>>;
+// Identifies a symbol table by its owning AST node or symbol and table kind without mutating node/symbol ids.
+struct SymbolTableID {
+  const void* owner = nullptr;
+  uint8_t kind = 0;
+
+  friend bool operator==(SymbolTableID, SymbolTableID) = default;
+};
+
+struct SymbolTableIDHash {
+  using is_avalanching = void;
+  uint64_t operator()(SymbolTableID id) const noexcept {
+    uint64_t h = ankerl::unordered_dense::hash<const void*>{}(id.owner);
+    return ankerl::unordered_dense::hash<uint64_t>{}(h ^ (uint64_t{id.kind} * 0x9e3779b97f4a7c15ULL));
+  }
+};
+
+using VisitedSymbolTablesMap =
+    ankerl::unordered_dense::map<ast::Symbol*, ankerl::unordered_dense::set<SymbolTableID, SymbolTableIDHash>>;
 
 struct AccessibleSymbolChainContext {
   ast::Symbol* symbol = nullptr;
@@ -719,6 +735,7 @@ class Checker {
   uint32_t symbolCount() const { return symbolCount_; }
   uint32_t totalInstantiationCount() const { return totalInstantiationCount_; }
   uint32_t signatureCount() const { return signatureCount_; }
+  size_t linkStoreBytes() const;
   const ast::SymbolTable* globals() const { return globals_; }
 
   // Called by TypeMapper::map for CompositeTypeMapper.
@@ -793,7 +810,8 @@ class Checker {
     TSPP_ASSERT(core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias),
                 "Attempted to fetch type alias parameters for non-type-alias symbol");
     getDeclaredTypeOfSymbol(symbol);
-    return typeAliasLinks_.get(symbol)->typeParameters;
+    const TypeAliasLinks* links = typeAliasLinks_.tryGet(symbol);
+    return links != nullptr ? links->typeParameters : std::span<Type* const>{};
   }
   Type* getTypeOfSymbolAtLocation(ast::Symbol* symbol, ast::Node* location);
   // Go checker.go ResolveAlias: the alias's target, and whether it resolved to a known symbol.
@@ -3055,6 +3073,15 @@ class Checker {
   ankerl::unordered_dense::map<const ast::SourceFile*, int32_t> fileIndexMap_;
 
   core::Arena arena_;
+  const DenseLayout* denseLayout_ = nullptr;
+  uint32_t localUid_ = 0;
+  uint32_t localSymbolIndex_ = 0;
+  void assignLocalSymbolDenseKey(ast::Symbol* symbol) {
+    uint32_t idx = localSymbolIndex_++;
+    if (idx < ast::kMaxDenseLocalIndex) {
+      symbol->id.store(ast::makeDenseKey(localUid_, idx), std::memory_order_relaxed);
+    }
+  }
   // Go c.factory: builds the synthetic nodes the checker analyzes (e.g. `this.x` references for property
   // initialization).
   std::unique_ptr<ast::NodeFactory> factory_ = std::make_unique<ast::NodeFactory>();
@@ -3133,16 +3160,22 @@ class Checker {
   SymbolLinkStore<ast::Symbol*> mergedSymbols_;
   SymbolLinkStore<SymbolReferenceLinks> symbolReferenceLinks_;
   core::LinkStore<ast::Node*, NodeLinks> nodeLinks_;
-  NodeLinkStore<SignatureLinks> signatureLinks_;
-  NodeLinkStore<SymbolNodeLinks> symbolNodeLinks_;
-  NodeLinkStore<TypeNodeLinks> typeNodeLinks_;
-  SymbolLinkStore<ValueSymbolLinks> valueSymbolLinks_;
+  NodeLinkStore<SignatureLinks, ast::DenseNodeClass::Signatures, core::LinkPages::Pointers, core::LinkPages::Pointers,
+                true>
+      signatureLinks_;
+  NodeLinkStore<SymbolNodeLinks, ast::DenseNodeClass::SymbolNodes, core::LinkPages::Inline, core::LinkPages::Inline,
+                true>
+      symbolNodeLinks_;
+  NodeLinkStore<TypeNodeLinks, ast::DenseNodeClass::TypeNodes, core::LinkPages::Pointers, core::LinkPages::Pointers,
+                true>
+      typeNodeLinks_;
+  SymbolLinkStore<ValueSymbolLinks, core::LinkPages::Pointers, core::LinkPages::Inline, true> valueSymbolLinks_;
   SymbolLinkStore<AliasSymbolLinks> aliasSymbolLinks_;
   core::LinkStore<ast::Symbol*, LateBoundLinks> lateBoundLinks_;
   core::LinkStore<ast::Symbol*, TypeAliasLinks> typeAliasLinks_;
   core::LinkStore<ast::Symbol*, DeclaredTypeLinks> declaredTypeLinks_;
   core::LinkStore<ast::Symbol*, SpreadLinks> spreadLinks_;
-  SymbolLinkStore<MembersAndExportsLinks> membersAndExportsLinks_;
+  core::LinkStore<ast::Symbol*, MembersAndExportsLinks> membersAndExportsLinks_;
   SymbolLinkStore<DeferredSymbolLinks> deferredSymbolLinks_;
   SymbolLinkStore<MappedSymbolLinks> mappedSymbolLinks_;
   SymbolLinkStore<ReverseMappedSymbolLinks> reverseMappedSymbolLinks_;
@@ -3164,7 +3197,7 @@ class Checker {
   ast::Symbol* globalESSymbolConstructorTypeSymbol_ = nullptr;
   core::LinkStore<ast::SourceFile*, DeclarationFileLinks> declarationFileLinks_;
   std::optional<ExternalModuleContainerIndex> externalModuleContainers_;
-  ankerl::unordered_dense::map<SymbolTableID, std::vector<ast::Symbol*>> symbolTableAliasCache_;
+  ankerl::unordered_dense::map<SymbolTableID, std::vector<ast::Symbol*>, SymbolTableIDHash> symbolTableAliasCache_;
   ankerl::unordered_dense::map<ast::Node*, ast::SymbolTable*> classExpressionNameTables_;
   ankerl::unordered_dense::map<ast::Node*, bool> cachedArgumentsReferenced_;
   // Go _jsxNamespace and _jsxFactoryEntity: the program-wide JSX namespace and factory, computed on first use.

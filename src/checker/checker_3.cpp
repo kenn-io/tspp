@@ -432,6 +432,7 @@ bool Checker::hasParseDiagnostics(const ast::SourceFile* sourceFile) const { ret
 ast::Symbol* Checker::newSymbol(ast::SymbolFlags flags, std::string_view name) {
   symbolCount_++;
   ast::Symbol* result = ast::newSymbol(arena_);
+  assignLocalSymbolDenseKey(result);
   result->setFlags(flags | ast::SymbolFlags::Transient);
   result->setName(arena_.copyString(name));
   return result;
@@ -458,6 +459,7 @@ ast::Symbol* Checker::newProperty(std::string_view name, Type* t) {
 ast::Symbol* Checker::newSharedDataSymbol(ast::Symbol* source) {
   symbolCount_++;
   ast::Symbol* result = arena_.make<ast::Symbol>();
+  assignLocalSymbolDenseKey(result);
   result->setFlags(source->flags() | ast::SymbolFlags::Transient);
   result->setSymbolData(source);
   return result;
@@ -471,7 +473,8 @@ ast::Symbol* Checker::createSymbolWithType(ast::Symbol* source, Type* t) {
   ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
   links->resolvedType = t;
   links->target = source;
-  setValueSymbolNameType(arena_, links, valueSymbolLinks_.get(source)->getNameType());
+  const ValueSymbolLinks* sourceLinks = valueSymbolLinks_.tryGet(source);
+  setValueSymbolNameType(arena_, links, sourceLinks != nullptr ? sourceLinks->getNameType() : nullptr);
   return symbol;
 }
 
@@ -1483,9 +1486,13 @@ ast::Symbol* Checker::getExportOfModule(ast::Symbol* symbol, std::string_view na
   if (symbol != nullptr && core::hasFlag(symbol->flags(), ast::SymbolFlags::Module)) {
     ast::Symbol* exportSymbol = ast::symbolTableGet(getExportsOfSymbol(symbol), nameText);
     ast::Symbol* resolved = resolveSymbolEx(exportSymbol, dontResolveAlias);
-    auto& typeOnlyMap = moduleSymbolLinks_.get(symbol)->typeOnlyExportStarMap;
-    auto it = typeOnlyMap.find(std::string(nameText));
-    ast::Node* exportStarDeclaration = it == typeOnlyMap.end() ? nullptr : it->second;
+    ast::Node* exportStarDeclaration = nullptr;
+    if (const ModuleSymbolLinks* modLinks = moduleSymbolLinks_.tryGet(symbol); modLinks != nullptr) {
+      auto it = modLinks->typeOnlyExportStarMap.find(std::string(nameText));
+      if (it != modLinks->typeOnlyExportStarMap.end()) {
+        exportStarDeclaration = it->second;
+      }
+    }
     markSymbolOfAliasDeclarationIfTypeOnly(specifier, exportStarDeclaration);
     return resolved;
   }
@@ -2759,18 +2766,20 @@ ast::Symbol* Checker::resolveAlias(ast::Symbol* symbol) {
 
 ast::Symbol* Checker::resolveIndirectionAlias(ast::Symbol* source, ast::Symbol* target) {
   ast::Symbol* result = getMergedSymbol(resolveAlias(target));
-  if (ast::Node* targetTypeOnly = aliasSymbolLinks_.get(target)->typeOnlyDeclaration; targetTypeOnly != nullptr) {
+  if (const AliasSymbolLinks* targetLinks = aliasSymbolLinks_.tryGet(target);
+      targetLinks != nullptr && targetLinks->typeOnlyDeclaration != nullptr) {
     AliasSymbolLinks* sourceLinks = aliasSymbolLinks_.get(source);
     if (sourceLinks->typeOnlyDeclaration == nullptr) {
-      sourceLinks->typeOnlyDeclaration = targetTypeOnly;
+      sourceLinks->typeOnlyDeclaration = targetLinks->typeOnlyDeclaration;
     }
   }
   return result;
 }
 
 ast::Symbol* Checker::tryResolveAlias(ast::Symbol* symbol) {
-  AliasSymbolLinks* links = aliasSymbolLinks_.get(symbol);
-  if (links->aliasTarget != nullptr || findResolutionCycleStartIndex(symbol, TypeSystemPropertyName::AliasTarget) < 0) {
+  const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(symbol);
+  if ((links != nullptr && links->aliasTarget != nullptr) ||
+      findResolutionCycleStartIndex(symbol, TypeSystemPropertyName::AliasTarget) < 0) {
     return resolveAlias(symbol);
   }
   return nullptr;
@@ -3065,7 +3074,8 @@ Type* Checker::getTypeOfSymbolWithDeferredType(ast::Symbol* symbol) {
   ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
   if (links->resolvedType == nullptr) {
     TSPP_CENSUS_SYMBOL_MISS(ValueSymbol, symbol);
-    DeferredSymbolLinks* deferred = deferredSymbolLinks_.get(symbol);
+    const DeferredSymbolLinks* deferred = deferredSymbolLinks_.tryGet(symbol);
+    TSPP_ASSERT(deferred != nullptr, "DeferredType symbol must have DeferredSymbolLinks");
     if (core::hasFlag(deferred->parent->flags, TypeFlags::Union)) {
       links->resolvedType = getUnionType(deferred->constituents);
     } else {
@@ -3078,7 +3088,8 @@ Type* Checker::getTypeOfSymbolWithDeferredType(ast::Symbol* symbol) {
 Type* Checker::getWriteTypeOfSymbolWithDeferredType(ast::Symbol* symbol) {
   ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
   if (links->getWriteType() == nullptr) {
-    DeferredSymbolLinks* deferred = deferredSymbolLinks_.get(symbol);
+    const DeferredSymbolLinks* deferred = deferredSymbolLinks_.tryGet(symbol);
+    TSPP_ASSERT(deferred != nullptr, "DeferredType symbol must have DeferredSymbolLinks");
     if (!deferred->writeConstituents.empty()) {
       if (core::hasFlag(deferred->parent->flags, TypeFlags::Union)) {
         setValueSymbolWriteType(arena_, links, getUnionType(deferred->writeConstituents));
@@ -3100,7 +3111,10 @@ Type* Checker::getWriteTypeOfSymbol(ast::Symbol* symbol) {
     if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::DeferredType)) {
       return getWriteTypeOfSymbolWithDeferredType(symbol);
     }
-    ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+    const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
+    if (links == nullptr) {
+      return nullptr;
+    }
     return links->getWriteType() != nullptr ? links->getWriteType() : links->resolvedType;
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Property)) {
@@ -3134,7 +3148,8 @@ Type* Checker::getTypeOfSymbolAtLocation(ast::Symbol* symbol, ast::Node* locatio
         } else {
           t = getTypeOfExpression(location);
         }
-        if (getExportSymbolOfValueSymbolIfExported(symbolNodeLinks_.get(location)->resolvedSymbol) == symbol) {
+        const SymbolNodeLinks* symLinks = symbolNodeLinks_.tryGet(location);
+        if (symLinks != nullptr && getExportSymbolOfValueSymbolIfExported(symLinks->resolvedSymbol) == symbol) {
           return removeOptionalTypeMarker(t);
         }
       }
@@ -3454,9 +3469,10 @@ Type* Checker::getTypeForBindingElementParent(ast::Node* node, CheckMode checkMo
   if (checkMode == CheckMode::Normal) {
     // We can use a cached resolved type if no optionality was included in that type.
     if (ast::Symbol* symbol = getSymbolOfDeclaration(node); symbol != nullptr) {
-      if (Type* resolvedType = valueSymbolLinks_.get(symbol)->resolvedType;
-          resolvedType != nullptr && !(strictNullChecks_ && isOptionalDeclaration(node))) {
-        return resolvedType;
+      if (const ValueSymbolLinks* valLinks = valueSymbolLinks_.tryGet(symbol);
+          valLinks != nullptr && valLinks->resolvedType != nullptr &&
+          !(strictNullChecks_ && isOptionalDeclaration(node))) {
+        return valLinks->resolvedType;
       }
     }
   }
@@ -5330,8 +5346,8 @@ ast::Symbol* Checker::getPropertyOfTypeEx(Type* t, std::string_view name, bool s
     if (symbol != nullptr) {
       if (!includeTypeOnlyMembers && t->symbol != nullptr &&
           core::hasFlag(t->symbol->flags(), ast::SymbolFlags::ValueModule)) {
-        auto& typeOnlyMap = moduleSymbolLinks_.get(t->symbol)->typeOnlyExportStarMap;
-        if (typeOnlyMap.contains(std::string(name))) {
+        if (const ModuleSymbolLinks* modLinks = moduleSymbolLinks_.tryGet(t->symbol);
+            modLinks != nullptr && modLinks->typeOnlyExportStarMap.contains(std::string(name))) {
           return nullptr;
         }
       }
@@ -5628,7 +5644,8 @@ ast::Symbol* Checker::createUnionOrIntersectionProperty(Type* containingType, st
     Type* t = getTypeOfSymbol(prop);
     if (firstType == nullptr) {
       firstType = t;
-      nameType = valueSymbolLinks_.get(prop)->getNameType();
+      const ValueSymbolLinks* propLinks = valueSymbolLinks_.tryGet(prop);
+      nameType = propLinks != nullptr ? propLinks->getNameType() : nullptr;
     }
     Type* writeType = getWriteTypeOfSymbol(prop);
     if (hasWriteTypes || writeType != t) {
@@ -6118,29 +6135,30 @@ ast::Symbol* Checker::getSymbolOfNameOrPropertyAccessExpression(ast::Node* name)
       return getSymbolForPrivateIdentifierExpression(name);
     }
     if (ast::isPropertyAccessExpression(name) || ast::isQualifiedName(name)) {
-      SymbolNodeLinks* links = symbolNodeLinks_.get(name);
-      if (links->resolvedSymbol != nullptr) {
+      const SymbolNodeLinks* links = symbolNodeLinks_.tryGet(name);
+      if (links != nullptr && links->resolvedSymbol != nullptr) {
         return links->resolvedSymbol;
       }
       if (ast::isPropertyAccessExpression(name)) {
         checkPropertyAccessExpression(name, CheckMode::Normal, false /*writeOnly*/);
-        links = symbolNodeLinks_.get(name);
-        if (links->resolvedSymbol == nullptr && !ast::isPrivateIdentifier(name->name())) {
+        links = symbolNodeLinks_.tryGet(name);
+        if ((links == nullptr || links->resolvedSymbol == nullptr) && !ast::isPrivateIdentifier(name->name())) {
           ast::Symbol* indexSymbol = getApplicableIndexSymbol(checkExpressionCached(name->expression()),
                                                               getLiteralTypeFromPropertyName(name->name()));
           if (indexSymbol != nullptr) {
             TSPP_CENSUS_NODE_MISS(ResolvedSymbol, name);
+            symbolNodeLinks_.get(name)->resolvedSymbol = indexSymbol;
           }
-          symbolNodeLinks_.get(name)->resolvedSymbol = indexSymbol;
         }
       } else {
         checkQualifiedName(name, CheckMode::Normal);
       }
-      links = symbolNodeLinks_.get(name);
-      if (links->resolvedSymbol == nullptr && isJSDoc && ast::isQualifiedName(name)) {
+      links = symbolNodeLinks_.tryGet(name);
+      ast::Symbol* resolved = links != nullptr ? links->resolvedSymbol : nullptr;
+      if (resolved == nullptr && isJSDoc && ast::isQualifiedName(name)) {
         return resolveJSDocMemberName(name);
       }
-      return links->resolvedSymbol;
+      return resolved;
     }
   } else if (ast::isEntityName(name) && isTypeReferenceIdentifier(name)) {
     ast::SymbolFlags meaning =
@@ -8270,11 +8288,11 @@ void Checker::resolveMappedTypeMembers(Type* t) {
       if (ast::Symbol* existingProp = ast::symbolTableGet(members, propName); existingProp != nullptr) {
         ValueSymbolLinks* valueLinks = valueSymbolLinks_.get(existingProp);
         std::array<Type*, 2> nameParts = {valueLinks->getNameType(), propNameType};
-        setValueSymbolNameType(arena_, valueSymbolLinks_.get(existingProp), getUnionType(nameParts));
+        setValueSymbolNameType(arena_, valueLinks, getUnionType(nameParts));
         MappedSymbolLinks* mappedLinks = mappedSymbolLinks_.get(existingProp);
         std::array<Type*, 2> keyParts = {mappedLinks->keyType, keyType};
         Type* combinedKey = getUnionType(keyParts);
-        mappedSymbolLinks_.get(existingProp)->keyType = combinedKey;
+        mappedLinks->keyType = combinedKey;
       } else {
         ast::Symbol* modifiersProp = nullptr;
         if (isTypeUsableAsPropertyName(keyType)) {
@@ -8365,9 +8383,10 @@ Type* Checker::getTypeOfMappedSymbol(ast::Symbol* symbol) {
     }
     Type* target = mappedType->asMappedType()->target != nullptr ? mappedType->asMappedType()->target : mappedType;
     Type* templateType = getTemplateTypeFromMappedType(target);
+    const MappedSymbolLinks* mappedLinks = mappedSymbolLinks_.tryGet(symbol);
     TypeMapper* mapper =
         appendTypeMapping(arena_, mappedType->asMappedType()->mapper, getTypeParameterFromMappedType(mappedType),
-                          mappedSymbolLinks_.get(symbol)->keyType);
+                          mappedLinks != nullptr ? mappedLinks->keyType : nullptr);
     Type* propType = instantiateType(templateType, mapper);
     // When creating an optional property in strictNullChecks mode, if 'undefined' isn't assignable to the
     // type, we include 'undefined' in the type. Similarly, when creating a non-optional property in strictNullChecks
@@ -8378,7 +8397,6 @@ Type* Checker::getTypeOfMappedSymbol(ast::Symbol* symbol) {
     } else if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::StripOptional)) {
       propType = removeMissingOrUndefinedType(propType);
     }
-    links = valueSymbolLinks_.get(symbol);
     if (popTypeResolution()) {
       if (links->resolvedType == nullptr) {
         links->resolvedType = propType;
@@ -8391,7 +8409,7 @@ Type* Checker::getTypeOfMappedSymbol(ast::Symbol* symbol) {
             {symbolToString(symbol), typeToString(mappedType)});
     }
   }
-  return valueSymbolLinks_.get(symbol)->resolvedType;
+  return links->resolvedType;
 }
 
 // Return the lower bound of the key type in a mapped type. Intuitively, the lower
@@ -8940,11 +8958,11 @@ ast::Symbol* Checker::instantiateSymbol(ast::Symbol* symbol, TypeMapper* m) {
   if (symbol == nullptr || m == nullptr) {
     return symbol;
   }
-  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
   if (m->mapsThisOnly() && isThislessSymbol(symbol)) {
     return symbol;
   }
-  if (links->resolvedType != nullptr &&
+  const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
+  if (links != nullptr && links->resolvedType != nullptr &&
       !core::hasFlag(links->resolvedType->flags, TypeFlags::StructuredOrInstantiable)) {
     if (!core::hasFlag(symbol->flags(), ast::SymbolFlags::SetAccessor)) {
       return symbol;
@@ -8955,6 +8973,7 @@ ast::Symbol* Checker::instantiateSymbol(ast::Symbol* symbol, TypeMapper* m) {
     }
   }
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Instantiated)) {
+    TSPP_ASSERT(links != nullptr, "Instantiated symbol must have ValueSymbolLinks");
     symbol = links->target;
     m = newCompositeTypeMapper(arena_, links->mapper, m);
   }
@@ -8965,7 +8984,9 @@ ast::Symbol* Checker::instantiateSymbol(ast::Symbol* symbol, TypeMapper* m) {
   ValueSymbolLinks* resultLinks = valueSymbolLinks_.get(result);
   resultLinks->target = symbol;
   resultLinks->mapper = m;
-  setValueSymbolNameType(arena_, resultLinks, links->getNameType());
+  if (links != nullptr) {
+    setValueSymbolNameType(arena_, resultLinks, links->getNameType());
+  }
   return result;
 }
 
@@ -9581,7 +9602,8 @@ Type* Checker::getLiteralTypeFromProperties(Type* t, TypeFlags include, bool inc
 Type* Checker::getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, bool includeNonPublic) {
   if (includeNonPublic ||
       !core::hasFlag(getDeclarationModifierFlagsFromSymbol(prop), ast::ModifierFlags::NonPublicAccessibilityModifier)) {
-    Type* t = valueSymbolLinks_.get(getLateBoundSymbol(prop))->getNameType();
+    const ValueSymbolLinks* propLinks = valueSymbolLinks_.tryGet(getLateBoundSymbol(prop));
+    Type* t = propLinks != nullptr ? propLinks->getNameType() : nullptr;
     if (t == nullptr) {
       if (prop->name() == ast::internalSymbolNameDefault) {
         t = getStringLiteralType("default");
@@ -9754,10 +9776,14 @@ int Checker::findResolutionCycleStartIndex(TypeSystemEntity target, TypeSystemPr
 
 bool Checker::typeResolutionHasProperty(const TypeResolution& r) {
   switch (r.propertyName) {
-    case TypeSystemPropertyName::Type:
-      return valueSymbolLinks_.get(std::get<ast::Symbol*>(r.target))->resolvedType != nullptr;
-    case TypeSystemPropertyName::DeclaredType:
-      return typeAliasLinks_.get(std::get<ast::Symbol*>(r.target))->declaredType != nullptr;
+    case TypeSystemPropertyName::Type: {
+      const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(std::get<ast::Symbol*>(r.target));
+      return links != nullptr && links->resolvedType != nullptr;
+    }
+    case TypeSystemPropertyName::DeclaredType: {
+      const TypeAliasLinks* links = typeAliasLinks_.tryGet(std::get<ast::Symbol*>(r.target));
+      return links != nullptr && links->declaredType != nullptr;
+    }
     case TypeSystemPropertyName::ResolvedTypeArguments:
       return !resolvedTypeArguments(std::get<Type*>(r.target)->asTypeReference()).empty();
     case TypeSystemPropertyName::ResolvedBaseTypes:
@@ -9768,13 +9794,18 @@ bool Checker::typeResolutionHasProperty(const TypeResolution& r) {
       return std::get<Signature*>(r.target)->resolvedReturnType != nullptr;
     case TypeSystemPropertyName::ResolvedBaseConstraint:
       return resolvedBaseConstraint(std::get<Type*>(r.target)->asConstrainedType()) != nullptr;
-    case TypeSystemPropertyName::InitializerIsUndefined:
-      return core::hasFlag(nodeLinks_.get(std::get<ast::Node*>(r.target))->flags,
-                           NodeCheckFlags::InitializerIsUndefinedComputed);
-    case TypeSystemPropertyName::WriteType:
-      return valueSymbolLinks_.get(std::get<ast::Symbol*>(r.target))->getWriteType() != nullptr;
-    case TypeSystemPropertyName::AliasTarget:
-      return aliasSymbolLinks_.get(std::get<ast::Symbol*>(r.target))->aliasTarget != nullptr;
+    case TypeSystemPropertyName::InitializerIsUndefined: {
+      const NodeLinks* links = nodeLinks_.tryGet(std::get<ast::Node*>(r.target));
+      return links != nullptr && core::hasFlag(links->flags, NodeCheckFlags::InitializerIsUndefinedComputed);
+    }
+    case TypeSystemPropertyName::WriteType: {
+      const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(std::get<ast::Symbol*>(r.target));
+      return links != nullptr && links->getWriteType() != nullptr;
+    }
+    case TypeSystemPropertyName::AliasTarget: {
+      const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(std::get<ast::Symbol*>(r.target));
+      return links != nullptr && links->aliasTarget != nullptr;
+    }
   }
   core::fatal("Unhandled case in typeResolutionHasProperty");
 }

@@ -49,25 +49,41 @@ template <class F>
 std::invoke_result_t<F> Checker::runWithoutResolvedSignatureCaching(ast::Node* node, F&& fn) {
   ast::Node* ancestorNode = ast::findAncestor(node, ast::isCallLikeOrFunctionLikeExpression);
   if (ancestorNode != nullptr) {
-    std::vector<std::pair<SignatureLinks*, Signature*>> cachedResolvedSignatures;
-    std::vector<std::pair<ValueSymbolLinks*, Type*>> cachedTypes;
+    std::vector<std::pair<ast::Node*, Signature*>> cachedResolvedSignatures;
+    std::vector<std::pair<ast::Symbol*, Type*>> cachedTypes;
     while (ancestorNode != nullptr) {
-      SignatureLinks* signatureLinks = signatureLinks_.get(ancestorNode);
-      cachedResolvedSignatures.emplace_back(signatureLinks, signatureLinks->resolvedSignature);
-      signatureLinks->resolvedSignature = nullptr;
+      Signature* prevSignature = nullptr;
+      if (SignatureLinks* signatureLinks = signatureLinks_.tryGet(ancestorNode); signatureLinks != nullptr) {
+        prevSignature = signatureLinks->resolvedSignature;
+        signatureLinks->resolvedSignature = nullptr;
+      }
+      cachedResolvedSignatures.emplace_back(ancestorNode, prevSignature);
       if (ast::isFunctionExpressionOrArrowFunction(ancestorNode)) {
-        ValueSymbolLinks* symbolLinks = valueSymbolLinks_.get(getSymbolOfDeclaration(ancestorNode));
-        cachedTypes.emplace_back(symbolLinks, symbolLinks->resolvedType);
-        symbolLinks->resolvedType = nullptr;
+        if (ast::Symbol* symbol = getSymbolOfDeclaration(ancestorNode); symbol != nullptr) {
+          Type* prevType = nullptr;
+          if (ValueSymbolLinks* symbolLinks = valueSymbolLinks_.tryGet(symbol); symbolLinks != nullptr) {
+            prevType = symbolLinks->resolvedType;
+            symbolLinks->resolvedType = nullptr;
+          }
+          cachedTypes.emplace_back(symbol, prevType);
+        }
       }
       ancestorNode = ast::findAncestor(ancestorNode->parent, ast::isCallLikeOrFunctionLikeExpression);
     }
     std::invoke_result_t<F> result = fn();
-    for (auto [signatureLinks, resolvedSignature] : cachedResolvedSignatures) {
-      signatureLinks->resolvedSignature = resolvedSignature;
+    for (auto [sigNode, resolvedSignature] : cachedResolvedSignatures) {
+      if (SignatureLinks* signatureLinks = signatureLinks_.tryGet(sigNode); signatureLinks != nullptr) {
+        signatureLinks->resolvedSignature = resolvedSignature;
+      } else if (resolvedSignature != nullptr) {
+        signatureLinks_.get(sigNode)->resolvedSignature = resolvedSignature;
+      }
     }
-    for (auto [symbolLinks, resolvedType] : cachedTypes) {
-      symbolLinks->resolvedType = resolvedType;
+    for (auto [symbol, resolvedType] : cachedTypes) {
+      if (ValueSymbolLinks* symbolLinks = valueSymbolLinks_.tryGet(symbol); symbolLinks != nullptr) {
+        symbolLinks->resolvedType = resolvedType;
+      } else if (resolvedType != nullptr) {
+        valueSymbolLinks_.get(symbol)->resolvedType = resolvedType;
+      }
     }
     return result;
   }
@@ -90,25 +106,25 @@ std::vector<ast::Symbol*> Checker::getRootSymbols(ast::Symbol* symbol) {
 std::vector<ast::Symbol*> Checker::getImmediateRootSymbols(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Synthetic)) {
     std::vector<ast::Symbol*> result;
-    for (Type* t : valueSymbolLinks_.get(symbol)->getContainingType()->types()) {
-      if (ast::Symbol* prop = getPropertyOfType(t, symbol->name()); prop != nullptr) {
-        result.push_back(prop);
+    const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
+    if (links != nullptr && links->getContainingType() != nullptr) {
+      for (Type* t : links->getContainingType()->types()) {
+        if (ast::Symbol* prop = getPropertyOfType(t, symbol->name()); prop != nullptr) {
+          result.push_back(prop);
+        }
       }
     }
     return result;
   }
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Transient)) {
-    if (spreadLinks_.has(symbol)) {
-      ast::Symbol* leftSpread = spreadLinks_.get(symbol)->leftSpread;
-      ast::Symbol* rightSpread = spreadLinks_.get(symbol)->rightSpread;
-      if (leftSpread != nullptr) {
-        return {leftSpread, rightSpread};
+    if (const SpreadLinks* links = spreadLinks_.tryGet(symbol); links != nullptr) {
+      if (links->leftSpread != nullptr) {
+        return {links->leftSpread, links->rightSpread};
       }
     }
-    if (mappedSymbolLinks_.has(symbol)) {
-      if (ast::Symbol* syntheticOrigin = mappedSymbolLinks_.get(symbol)->syntheticOrigin; syntheticOrigin != nullptr) {
-        return {syntheticOrigin};
-      }
+    if (const MappedSymbolLinks* links = mappedSymbolLinks_.tryGet(symbol);
+        links != nullptr && links->syntheticOrigin != nullptr) {
+      return {links->syntheticOrigin};
     }
     if (ast::Symbol* target = tryGetTarget(symbol); target != nullptr) {
       return {target};
@@ -121,10 +137,10 @@ ast::Symbol* Checker::tryGetTarget(ast::Symbol* symbol) {
   ast::Symbol* target = nullptr;
   ast::Symbol* next = symbol;
   while (true) {
-    if (valueSymbolLinks_.has(next)) {
-      next = valueSymbolLinks_.get(next)->target;
-    } else if (exportTypeLinks_.has(next)) {
-      next = exportTypeLinks_.get(next)->target;
+    if (const ValueSymbolLinks* valueLinks = valueSymbolLinks_.tryGet(next); valueLinks != nullptr) {
+      next = valueLinks->target;
+    } else if (const ExportTypeLinks* exportLinks = exportTypeLinks_.tryGet(next); exportLinks != nullptr) {
+      next = exportLinks->target;
     } else {
       next = nullptr;
     }
@@ -165,10 +181,12 @@ evaluator::Value Checker::getConstantValue(ast::Node* node) {
   if (node->kind == ast::Kind::EnumMember) {
     return getEnumMemberValue(node).value;
   }
-  if (symbolNodeLinks_.get(node)->resolvedSymbol == nullptr) {
+  const SymbolNodeLinks* symLinks = symbolNodeLinks_.tryGet(node);
+  if (symLinks == nullptr || symLinks->resolvedSymbol == nullptr) {
     checkExpressionCached(node);  // ensure the cached resolved symbol is set
+    symLinks = symbolNodeLinks_.tryGet(node);
   }
-  ast::Symbol* symbol = symbolNodeLinks_.get(node)->resolvedSymbol;
+  ast::Symbol* symbol = symLinks != nullptr ? symLinks->resolvedSymbol : nullptr;
   if (symbol == nullptr && ast::isEntityNameExpression(node)) {
     symbol = resolveEntityName(node, ast::SymbolFlags::Value, true /*ignoreErrors*/, false /*dontResolveAlias*/,
                                nullptr /*location*/);

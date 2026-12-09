@@ -905,10 +905,9 @@ bool Checker::checkTypeRelatedToEx(Type* source, Type* target, Relation* relatio
                                           {typeToString(source), typeToString(target)}),
                      diagnosticOutput);
   } else if (r->errorChain_ != nullptr) {
-    if (headMessage != nullptr && errorNode != nullptr && result == Ternary::False && source->symbol != nullptr &&
-        exportTypeLinks_.has(source->symbol)) {
-      ExportTypeLinks* links = exportTypeLinks_.get(source->symbol);
-      if (links->originatingImport != nullptr && !ast::isImportCall(links->originatingImport)) {
+    if (headMessage != nullptr && errorNode != nullptr && result == Ternary::False && source->symbol != nullptr) {
+      if (const ExportTypeLinks* links = exportTypeLinks_.tryGet(source->symbol);
+          links != nullptr && links->originatingImport != nullptr && !ast::isImportCall(links->originatingImport)) {
         if (checkTypeRelatedTo(getTypeOfSymbol(links->target), target, relation, nullptr /*errorNode*/)) {
           r->relatedInfo_.push_back(newDiagnosticForNode(
               links->originatingImport,
@@ -1902,7 +1901,8 @@ std::span<VarianceFlags const> Checker::getVariances(Type* t) {
 }
 
 std::span<VarianceFlags const> Checker::getAliasVariances(ast::Symbol* symbol) {
-  return getVariancesWorker(symbol, typeAliasLinks_.get(symbol)->typeParameters);
+  const TypeAliasLinks* links = typeAliasLinks_.tryGet(symbol);
+  return getVariancesWorker(symbol, links != nullptr ? links->typeParameters : std::span<Type* const>{});
 }
 
 // Return an array containing the variance of each type parameter. The variance is effectively
@@ -2021,8 +2021,9 @@ Type* Checker::createMarkerType(ast::Symbol* symbol, Type* source, Type* target)
   }
   Type* result = nullptr;
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias)) {
-    result = getTypeAliasInstantiation(symbol, instantiateTypes(typeAliasLinks_.get(symbol)->typeParameters, mapper),
-                                       nullptr);
+    const TypeAliasLinks* aliasLinks = typeAliasLinks_.tryGet(symbol);
+    std::span<Type* const> params = aliasLinks != nullptr ? aliasLinks->typeParameters : std::span<Type* const>{};
+    result = getTypeAliasInstantiation(symbol, instantiateTypes(params, mapper), nullptr);
   } else {
     result = createTypeReference(t, instantiateTypes(t->asInterfaceType()->typeParameters(), mapper));
   }
@@ -3785,7 +3786,8 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
     if (variances.empty()) {
       return Ternary::Unknown;
     }
-    std::span<Type* const> params = c_->typeAliasLinks_.get(source->alias->symbol)->typeParameters;
+    const TypeAliasLinks* aliasLinks = c_->typeAliasLinks_.tryGet(source->alias->symbol);
+    std::span<Type* const> params = aliasLinks != nullptr ? aliasLinks->typeParameters : std::span<Type* const>{};
     int32_t minParams = c_->getMinTypeArgumentCount(params);
     bool nodeIsInJsFile = ast::isInJSFile(source->alias->symbol->valueDeclaration());
     std::vector<Type*> sourceTypes =

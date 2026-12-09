@@ -1,9 +1,13 @@
 #include "ast/utilities.hpp"
 
+#include <ankerl/unordered_dense.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -956,11 +960,51 @@ std::atomic<uint64_t> nextNodeId{0};
 std::atomic<uint64_t> nextSymbolId{0};
 std::atomic<uint64_t> nextNodeBlockId{0};
 std::atomic<uint64_t> nextSymbolBlockId{0};
+std::atomic<uint32_t> nextFileUidCounter{1};
+
+struct DenseSequentialIdTable {
+  std::shared_mutex mu;
+  ankerl::unordered_dense::map<uint64_t, uint64_t> map;
+
+  uint64_t getOrAssign(uint64_t denseKey, std::atomic<uint64_t>& counter) {
+    {
+      std::shared_lock lock(mu);
+      if (auto it = map.find(denseKey); it != map.end()) {
+        return it->second;
+      }
+    }
+    std::unique_lock lock(mu);
+    auto [it, inserted] = map.try_emplace(denseKey, 0);
+    if (inserted) {
+      it->second = counter.fetch_add(1) + 1;
+    }
+    return it->second;
+  }
+};
+
+DenseSequentialIdTable& denseNodeIds() {
+  static auto* table = new DenseSequentialIdTable();
+  return *table;
+}
+
+DenseSequentialIdTable& denseSymbolIds() {
+  static auto* table = new DenseSequentialIdTable();
+  return *table;
+}
 
 }  // namespace
 
+uint32_t nextFileUid() {
+  uint32_t uid = nextFileUidCounter.fetch_add(1, std::memory_order_relaxed);
+  TSPP_ASSERT(uid != 0, "file uid counter wrapped");
+  return uid;
+}
+
 uint64_t getNodeId(Node* node) {
-  uint64_t id = node->id.load();
+  uint64_t id = node->id.load(std::memory_order_relaxed);
+  if (isDenseKey(id)) {
+    return denseNodeIds().getOrAssign(id, nextNodeId);
+  }
   if (id == 0) {
     // Worst case, we burn a few ids if we have to CAS.
     id = nextNodeId.fetch_add(1) + 1;
@@ -973,7 +1017,10 @@ uint64_t getNodeId(Node* node) {
 }
 
 uint64_t getSymbolId(Symbol* symbol) {
-  uint64_t id = symbol->id.load();
+  uint64_t id = symbol->id.load(std::memory_order_relaxed);
+  if (isDenseKey(id)) {
+    return denseSymbolIds().getOrAssign(id, nextSymbolId);
+  }
   if (id == 0) {
     // Worst case, we burn a few ids if we have to CAS.
     id = nextSymbolId.fetch_add(1) + 1;
@@ -986,7 +1033,10 @@ uint64_t getSymbolId(Symbol* symbol) {
 }
 
 uint64_t NodeIdGenerator::getNodeId(Node* node) {
-  uint64_t id = node->id.load();
+  uint64_t id = node->id.load(std::memory_order_relaxed);
+  if (isDenseKey(id)) {
+    return ast::getNodeId(node);
+  }
   if (id == 0) {
     if (nextId == lastId) {
       nextId = nextNodeBlockId.fetch_add(blockIdSize);
@@ -1003,7 +1053,10 @@ uint64_t NodeIdGenerator::getNodeId(Node* node) {
 }
 
 uint64_t SymbolIdGenerator::getSymbolId(Symbol* symbol) {
-  uint64_t id = symbol->id.load();
+  uint64_t id = symbol->id.load(std::memory_order_relaxed);
+  if (isDenseKey(id)) {
+    return ast::getSymbolId(symbol);
+  }
   if (id == 0) {
     if (nextId == lastId) {
       nextId = nextSymbolBlockId.fetch_add(blockIdSize);

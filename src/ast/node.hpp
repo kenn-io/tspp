@@ -116,4 +116,6 @@ struct Node {
 // Go's NodeBase embeds NodeDefault, which embeds Node.
 struct NodeBase : Node {};
 
+static_assert(sizeof(Node) == 32, "ast::Node must remain 32 bytes");
+
 }  // namespace tspp::ast

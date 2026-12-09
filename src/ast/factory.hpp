@@ -3,6 +3,7 @@
 // NodeFactory from tsc/internal/ast/ast.go. Every node and list it creates lives in its arena; the factory owns
 // the arena, so a source file keeps its factory (and so its nodes) alive.
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <span>
@@ -32,6 +33,9 @@ class NodeFactory {
   core::Arena& arena() { return arena_; }
   int32_t nodeCount() const { return nodeCount_; }
   int32_t textCount() const { return textCount_; }
+  void setDenseFileUid(uint32_t fileUid) { denseFileUid_ = fileUid; }
+  uint32_t denseFileUid() const { return denseFileUid_; }
+  std::array<uint32_t, 3> denseNodeCounts() const { return denseNodeCounts_; }
 
   // Text that lies inside this range (the source text) is stored as a view into it; other text is copied into the
   // arena, so a node's text never refers to a temporary buffer.
@@ -67,6 +71,8 @@ class NodeFactory {
   std::string_view sourceText_;
   int32_t nodeCount_ = 0;
   int32_t textCount_ = 0;
+  uint32_t denseFileUid_ = 0;
+  std::array<uint32_t, 3> denseNodeCounts_ = {};
   std::vector<std::unique_ptr<SourceFile>> sourceFiles_;
 };
 

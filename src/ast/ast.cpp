@@ -1290,8 +1290,79 @@ std::string_view getDeclarationName(Node* declaration) {
   return "";
 }
 
+DenseNodeClass denseNodeClassForKind(Kind kind) {
+  switch (kind) {
+    case Kind::Identifier:
+    case Kind::PrivateIdentifier:
+    case Kind::QualifiedName:
+    case Kind::PropertyAccessExpression:
+    case Kind::ElementAccessExpression:
+      return DenseNodeClass::SymbolNodes;
+    case Kind::CallExpression:
+    case Kind::NewExpression:
+    case Kind::TaggedTemplateExpression:
+    case Kind::JsxOpeningElement:
+    case Kind::JsxSelfClosingElement:
+    case Kind::Decorator:
+    case Kind::FunctionDeclaration:
+    case Kind::FunctionExpression:
+    case Kind::ArrowFunction:
+    case Kind::MethodDeclaration:
+    case Kind::MethodSignature:
+    case Kind::Constructor:
+    case Kind::ConstructSignature:
+    case Kind::CallSignature:
+    case Kind::GetAccessor:
+    case Kind::SetAccessor:
+    case Kind::FunctionType:
+    case Kind::ConstructorType:
+    case Kind::JSDocSignature:
+      return DenseNodeClass::Signatures;
+    case Kind::TypePredicate:
+    case Kind::TypeReference:
+    case Kind::TypeQuery:
+    case Kind::TypeLiteral:
+    case Kind::ArrayType:
+    case Kind::TupleType:
+    case Kind::OptionalType:
+    case Kind::RestType:
+    case Kind::UnionType:
+    case Kind::IntersectionType:
+    case Kind::ConditionalType:
+    case Kind::InferType:
+    case Kind::ParenthesizedType:
+    case Kind::ThisType:
+    case Kind::TypeOperator:
+    case Kind::IndexedAccessType:
+    case Kind::MappedType:
+    case Kind::LiteralType:
+    case Kind::NamedTupleMember:
+    case Kind::TemplateLiteralType:
+    case Kind::ImportType:
+    case Kind::ExpressionWithTypeArguments:
+    case Kind::JSDocTypeExpression:
+    case Kind::JSDocAllType:
+    case Kind::JSDocNullableType:
+    case Kind::JSDocNonNullableType:
+    case Kind::JSDocOptionalType:
+    case Kind::JSDocVariadicType:
+    case Kind::JSDocTypeLiteral:
+      return DenseNodeClass::TypeNodes;
+    default:
+      return DenseNodeClass::None;
+  }
+}
+
 Node* NodeFactory::newNode(Kind kind, Node* node) {
   nodeCount_++;
+  if (denseFileUid_ != 0) {
+    if (DenseNodeClass cls = denseNodeClassForKind(kind); cls != DenseNodeClass::None) {
+      uint32_t& count = denseNodeCounts_[static_cast<size_t>(cls) - 1];
+      if (count < kMaxDenseLocalIndex) {
+        node->id.store(makeDenseKey(denseFileUid_, count++, static_cast<uint8_t>(cls)), std::memory_order_relaxed);
+      }
+    }
+  }
   node->loc = core::undefinedTextRange();
   node->kind = kind;
   if (hooks_.onCreate) {
