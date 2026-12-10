@@ -15,32 +15,10 @@ Task::TableLocal& Task::tableLocalFor(uint32_t tableIndex) {
 
 void Task::beginFile(FileId file) {
   TSPP_ASSERT(file < program_.fileCount(), "store: file out of range");
-  if (visited_ != kNoFile) {
-    if (file != visited_ && !log_.empty()) {
-      for (const LogEntry& entry : log_) {
-        if (entry.file == visited_) {
-          TableLocal& tl = tableLocalFor(entry.table->index());
-          tl.other.get(entry.key, localArena_) = LocalSlot{.value = entry.value, .meta = 2};
-        }
-      }
-    }
-    if (!provisionals_.empty()) {
-      size_t keep = 0;
-      for (const ProvisionalEntry& entry : provisionals_) {
-        if (entry.file == visited_) {
-          TableLocal& tl = tableLocalFor(entry.tableIndex);
-          uint32_t rel = entry.key - visitedFirstKey_;
-          if (rel < tl.visited.size() && tl.visited[rel].meta == visitedGen_) {
-            tl.other.get(entry.key, localArena_) = LocalSlot{.value = tl.visited[rel].value, .meta = 1};
-            provisionals_[keep++] = entry;
-          }
-        } else {
-          provisionals_[keep++] = entry;
-        }
-      }
-      provisionals_.resize(keep);
-    }
-  }
+  TSPP_ASSERT(!rejected_, "store: discard task after rejected commit");
+  TSPP_ASSERT(log_.empty() && recordLog_.empty() && fileDiagnostics_.empty() && filePayloads_.empty() &&
+                  !hasVisitedLocalWrites_ && activeProvisionals_ == 0,
+              "store: commit or discard pending work before beginFile");
   visited_ = file;
   const FileLayout& layout = program_.layout(file);
   visitedFirstKey_ = layout.firstKey;
@@ -51,36 +29,6 @@ void Task::beginFile(FileId file) {
     for (TableLocal& tl : tableLocals_) {
       if (!tl.isRecordTable) {
         tl.visited.clear();
-      }
-    }
-  }
-  if (!provisionals_.empty()) {
-    size_t keep = 0;
-    for (const ProvisionalEntry& entry : provisionals_) {
-      if (entry.file == file) {
-        TableLocal& tl = tableLocalFor(entry.tableIndex);
-        if (LocalSlot* otherSlot = tl.other.tryGet(entry.key); otherSlot != nullptr && otherSlot->meta == 1) {
-          if (tl.visited.size() < visitedKeyCount_) {
-            tl.visited.resize(visitedKeyCount_);
-          }
-          tl.visited[entry.key - visitedFirstKey_] = LocalSlot{.value = otherSlot->value, .meta = visitedGen_};
-          otherSlot->meta = 0;
-          provisionals_[keep++] = entry;
-        }
-      } else {
-        provisionals_[keep++] = entry;
-      }
-    }
-    provisionals_.resize(keep);
-  }
-  if (!log_.empty()) {
-    for (const LogEntry& entry : log_) {
-      if (entry.file == file) {
-        TableLocal& tl = tableLocalFor(entry.table->index());
-        if (tl.visited.size() < visitedKeyCount_) {
-          tl.visited.resize(visitedKeyCount_);
-        }
-        tl.visited[entry.key - visitedFirstKey_] = LocalSlot{.value = entry.value, .meta = visitedGen_ | 1u};
       }
     }
   }
@@ -115,25 +63,6 @@ void Task::checkKey(FileId file, Key key) const {
 uint32_t Task::read(const SharedTable& table, FileId file, Key key) {
   checkKey(file, key);
   if (file == visited_) {
-    if (table.policy() == TablePolicy::KeepVisitedFileLocal) {
-      if (table.index() < tableLocals_.size()) {
-        const auto& visited = tableLocals_[table.index()].visited;
-        uint32_t rel = key - visitedFirstKey_;
-        if (rel < visited.size()) {
-          const LocalSlot& slot = visited[rel];
-          if ((slot.meta & ~uint32_t{1}) == visitedGen_) {
-            return slot.value;
-          }
-        }
-      }
-      // Reuse an entry published cross-file by an earlier commit before this visit started.
-      uint64_t cell = table.load(key);
-      if (cellValue(cell) != 0 && cellStamp(cell) <= visitedSnapshot_) {
-        return cellValue(cell);
-      }
-      hiddenMisses_ += cellValue(cell) != 0 ? 1 : 0;
-      return 0;
-    }
     uint64_t cell = table.load(key);
     if (cellValue(cell) != 0 && cellStamp(cell) <= visitedSnapshot_) {
       return cellValue(cell);
@@ -177,6 +106,7 @@ void Task::clearLog() {
   entryPayloads_.clear();
   fileDiagnostics_.clear();
   filePayloads_.clear();
+  hasVisitedLocalWrites_ = false;
 }
 
 void Task::write(SharedTable& table, FileId file, Key key, uint32_t value, std::span<const Diagnostic> diagnostics,
@@ -189,9 +119,13 @@ void Task::write(SharedTable& table, FileId file, Key key, uint32_t value, std::
     }
     LocalSlot& slot = tl.visited[key - visitedFirstKey_];
     TSPP_ASSERT(slot.meta != (visitedGen_ | 1u), "store: a key is written once per task");
+    if (slot.meta == visitedGen_) {
+      activeProvisionals_--;
+    }
     if (table.policy() == TablePolicy::KeepVisitedFileLocal) {
       TSPP_ASSERT(value != 0, "store: 0 means not computed");
       slot = LocalSlot{.value = value, .meta = visitedGen_ | 1u};
+      hasVisitedLocalWrites_ = true;
       if (!diagnostics.empty()) {
         fileDiagnostics_.insert(fileDiagnostics_.end(), diagnostics.begin(), diagnostics.end());
       }
@@ -208,6 +142,9 @@ void Task::write(SharedTable& table, FileId file, Key key, uint32_t value, std::
     TableLocal& tl = tableLocalFor(table.index());
     LocalSlot& slot = tl.other.get(key, localArena_);
     TSPP_ASSERT(slot.meta != 2, "store: a key is written once per task");
+    if (slot.meta == 1) {
+      activeProvisionals_--;
+    }
     slot = LocalSlot{.value = value, .meta = 2};
   }
   log_.push_back(LogEntry{.table = &table,
@@ -236,22 +173,20 @@ void Task::writeProvisional(SharedTable& table, FileId file, Key key, uint32_t v
     }
     LocalSlot& slot = tl.visited[key - visitedFirstKey_];
     TSPP_ASSERT(slot.meta != (visitedGen_ | 1u), "store: a provisional value cannot replace a written one");
-    bool wasProvisional = slot.meta == visitedGen_;
-    slot = LocalSlot{.value = value, .meta = visitedGen_};
-    if (!wasProvisional) {
-      provisionals_.push_back(ProvisionalEntry{.tableIndex = table.index(), .file = file, .key = key});
+    if (slot.meta != visitedGen_) {
+      activeProvisionals_++;
     }
+    slot = LocalSlot{.value = value, .meta = visitedGen_};
     return;
   }
   snapshotOf(file);  // pins the file's snapshot, so a recursive read sees this placeholder
   TableLocal& tl = tableLocalFor(table.index());
   LocalSlot& slot = tl.other.get(key, localArena_);
   TSPP_ASSERT(slot.meta != 2, "store: a provisional value cannot replace a written one");
-  bool wasProvisional = slot.meta == 1;
-  slot = LocalSlot{.value = value, .meta = 1};
-  if (!wasProvisional) {
-    provisionals_.push_back(ProvisionalEntry{.tableIndex = table.index(), .file = file, .key = key});
+  if (slot.meta != 1) {
+    activeProvisionals_++;
   }
+  slot = LocalSlot{.value = value, .meta = 1};
 }
 
 uint32_t Task::read(const OrderedTable& table, FileId file, Key key) {

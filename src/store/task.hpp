@@ -26,7 +26,8 @@ class Task {
   Task& operator=(const Task&) = delete;
 
   // Starts checking `file`. Its snapshot is taken now and kept until the next beginFile, so the file does not
-  // change during the visit.
+  // change during the visit. Must be called with no uncommitted writes, diagnostics, or unresolved provisional
+  // placeholders pending from a previous file.
   void beginFile(FileId file);
   // Called at a statement boundary with nothing in progress: other files' entries committed since their snapshots
   // become visible.
@@ -121,11 +122,6 @@ class Task {
     // For SharedTable::other and RecordTable: 0 = empty, 1 = provisional / local-record, 2 = logged.
     uint32_t meta = 0;
   };
-  struct ProvisionalEntry {
-    uint32_t tableIndex;
-    FileId file;
-    Key key;
-  };
   struct TableLocal {
     // SharedTable: flat array for visited file (indexed by key - visitedFirstKey_).
     // RecordTable: flat array for local records (indexed by id & ~kLocalBit).
@@ -190,7 +186,9 @@ class Task {
   uint64_t earlyPublishes_ = 0;
   std::vector<LogEntry> log_;
   std::vector<RecordLogEntry> recordLog_;
-  std::vector<ProvisionalEntry> provisionals_;
+  uint32_t activeProvisionals_ = 0;
+  bool hasVisitedLocalWrites_ = false;
+  bool rejected_ = false;
   std::vector<Diagnostic> entryDiagnostics_;
   std::vector<DiagnosticPayload> entryPayloads_;
   std::vector<std::span<const uint32_t>> localRecords_;

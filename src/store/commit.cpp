@@ -51,6 +51,7 @@ CommitResult Task::commit(const Validator& validator) {
   // commit that took the lock first may have filled it.
   if (validator && !validator(prepared)) {
     clearLog();
+    rejected_ = true;
     return CommitResult::Rejected;
   }
   CommitNumber number = program_.lastCommit_ + 1;
