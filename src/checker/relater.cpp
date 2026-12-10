@@ -162,7 +162,9 @@ void RelaterDeleter::operator()(Relater* r) const { delete r; }
 
 Checker::~Checker() {
 #ifdef TSPP_CENSUS
-  census::unregisterDupStats(&censusDup_);
+  if (!isBuildingPrelude_) {
+    census::unregisterDupStats(&censusDup_);
+  }
 #endif
 }
 
@@ -1260,7 +1262,9 @@ bool Checker::elaborateArrowFunction(ast::Node* node, Type* source, Type* target
 bool Checker::isWeakType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
     StructuredType* resolved = resolveStructuredTypeMembers(t);
-    if (!resolved->getSignatures().empty() || !resolved->getIndexInfos().empty() || getPropertyCountOfType(t) == 0) {
+    const StructuredTypeExtra* extra = structuredExtra(resolved);
+    if ((extra != nullptr && (!extra->signatures.empty() || !extra->indexInfos.empty())) ||
+        getPropertyCountOfType(t) == 0) {
       return false;
     }
     for (ast::Symbol* p : getLayoutPropertiesOfType(t)) {
@@ -1684,6 +1688,11 @@ bool Checker::isDiscriminantProperty(Type* t, std::string_view name) {
     ast::Symbol* prop = getUnionOrIntersectionProperty(t, name, false /*skipObjectFunctionPropertyAugment*/);
     if (prop != nullptr && core::hasFlag(prop->checkFlags(), ast::CheckFlags::SyntheticProperty)) {
       if (!core::hasFlag(prop->checkFlags(), ast::CheckFlags::IsDiscriminantComputed)) {
+        if (isPreludeSymbol(prop)) {
+          return (prop->checkFlags() & ast::CheckFlags::NonUniformAndLiteral) ==
+                     ast::CheckFlags::NonUniformAndLiteral &&
+                 !isGenericType(getTypeOfSymbol(prop));
+        }
         prop->setCheckFlags(prop->checkFlags() | ast::CheckFlags::IsDiscriminantComputed);
         if ((prop->checkFlags() & ast::CheckFlags::NonUniformAndLiteral) == ast::CheckFlags::NonUniformAndLiteral &&
             !isGenericType(getTypeOfSymbol(prop))) {
@@ -1713,19 +1722,20 @@ Type* Checker::getMatchingUnionConstituentForType(Type* unionType, Type* t) {
 
 std::string_view Checker::getKeyPropertyName(Type* t) {
   UnionType* u = t->asUnionType();
-  if (u->keyPropertyName.empty()) {
+  if (unionKeyPropertyName(u).empty()) {
     computeKeyPropertyNameAndMap(t);
   }
-  if (u->keyPropertyName == ast::internalSymbolNameMissing) {
+  std::string_view keyName = unionKeyPropertyName(u);
+  if (keyName == ast::internalSymbolNameMissing) {
     return {};
   }
-  return u->keyPropertyName;
+  return keyName;
 }
 
 // Given a union type for which getKeyPropertyName returned a non-empty string, return the constituent
 // that corresponds to the given key type for that property name.
 Type* Checker::getConstituentTypeForKeyType(Type* t, Type* keyType) {
-  ConstituentMap* constituentMap = t->asUnionType()->constituentMap;
+  const ConstituentMap* constituentMap = unionConstituentMap(t->asUnionType());
   Type* result = nullptr;
   if (constituentMap != nullptr) {
     if (auto it = constituentMap->find(getRegularTypeOfLiteralType(keyType)); it != constituentMap->end()) {
@@ -1742,7 +1752,7 @@ Type* Checker::getConstituentTypeForKeyType(Type* t, Type* keyType) {
 void Checker::computeKeyPropertyNameAndMap(Type* t) {
   UnionType* u = t->asUnionType();
   std::span<Type* const> types = t->types();
-  u->keyPropertyName = ast::internalSymbolNameMissing;
+  setUnionKeyPropertyName(u, ast::internalSymbolNameMissing);
   if (types.size() < 10 || core::hasFlag(t->objectFlags, ObjectFlags::PrimitiveUnion) ||
       std::ranges::count_if(types, isObjectOrInstantiableNonPrimitive) < 10) {
     return;
@@ -1755,8 +1765,8 @@ void Checker::computeKeyPropertyNameAndMap(Type* t) {
   if (mapByKeyProperty == nullptr) {
     return;
   }
-  u->keyPropertyName = keyPropertyName;
-  u->constituentMap = mapByKeyProperty;
+  setUnionKeyPropertyName(u, keyPropertyName);
+  setUnionConstituentMap(u, mapByKeyProperty);
 }
 
 bool isObjectOrInstantiableNonPrimitive(Type* t) {
@@ -2411,7 +2421,8 @@ int32_t Checker::getMinArgumentCount(Signature* signature) {
 int32_t Checker::getMinArgumentCountEx(Signature* signature, MinArgumentCountFlags flags) {
   bool strongArityForUntypedJS = core::hasFlag(flags, MinArgumentCountFlags::StrongArityForUntypedJS);
   bool voidIsNonOptional = core::hasFlag(flags, MinArgumentCountFlags::VoidIsNonOptional);
-  if (voidIsNonOptional || signature->resolvedMinArgumentCount == -1) {
+  int32_t cachedMin = signatureResolvedMinArgumentCount(signature);
+  if (voidIsNonOptional || cachedMin == -1) {
     int32_t minArgumentCount = -1;
     if (signatureHasRestParameter(signature)) {
       Type* restType = getTypeOfSymbol(signature->parameters.back());
@@ -2444,9 +2455,10 @@ int32_t Checker::getMinArgumentCountEx(Signature* signature, MinArgumentCountFla
       }
       minArgumentCount = i;
     }
-    signature->resolvedMinArgumentCount = minArgumentCount;
+    setSignatureResolvedMinArgumentCount(signature, minArgumentCount);
+    cachedMin = minArgumentCount;
   }
-  return signature->resolvedMinArgumentCount;
+  return cachedMin;
 }
 
 bool Checker::hasEffectiveRestParameter(Signature* signature) {
@@ -2618,8 +2630,8 @@ TypePredicate* Checker::getTypePredicateOfSignature(Signature* sig) {
           setSignatureResolvedTypePredicate(sig, createTypePredicateFromTypePredicateNode(typeNode, sig));
         }
       } else if (ast::isFunctionLikeDeclaration(sig->declaration) &&
-                 (sig->resolvedReturnType == nullptr ||
-                  core::hasFlag(sig->resolvedReturnType->flags, TypeFlags::Boolean)) &&
+                 (signatureResolvedReturnType(sig) == nullptr ||
+                  core::hasFlag(signatureResolvedReturnType(sig)->flags, TypeFlags::Boolean)) &&
                  getParameterCount(sig) > 0) {
         setSignatureResolvedTypePredicate(sig, noTypePredicate_);  // avoid infinite loop
         setSignatureResolvedTypePredicate(sig, getTypePredicateFromBody(sig->declaration));
@@ -2710,7 +2722,7 @@ bool Checker::isResolvingReturnTypeOfSignature(Signature* signature) {
       }
     }
   }
-  return signature->resolvedReturnType == nullptr &&
+  return signatureResolvedReturnType(signature) == nullptr &&
          findResolutionCycleStartIndex(signature, TypeSystemPropertyName::ResolvedReturnType) >= 0;
 }
 
@@ -3420,7 +3432,7 @@ Ternary Relater::typeRelatedToSomeType(Type* source, Type* target, bool reportEr
          ((relation_ == &c_->subtypeRelation_ || relation_ == &c_->strictSubtypeRelation_) &&
           core::hasFlag(source->flags, TypeFlags::NumberLiteral)))) {
       LiteralType* lit = source->asLiteralType();
-      Type* alternateForm = (source == lit->regularType) ? lit->freshType : lit->regularType;
+      Type* alternateForm = (source == lit->regularType) ? c_->literalFreshType(lit) : lit->regularType;
       Type* primitive = nullptr;
       if (core::hasFlag(source->flags, TypeFlags::StringLiteral)) {
         primitive = c_->stringType_;
@@ -5305,7 +5317,7 @@ void Relater::reportErrorResults(Type* originalSource, Type* originalTarget, Typ
       return;
     }
   } else if (core::hasFlag(originalTarget->flags, TypeFlags::Intersection) &&
-             core::hasFlag(originalTarget->objectFlags, ObjectFlags::IsNeverIntersection)) {
+             core::hasFlag(c_->typeObjectFlags(originalTarget), ObjectFlags::IsNeverIntersection)) {
     const diagnostics::Message* message =
         &diagnostics::
             The_intersection_0_was_reduced_to_never_because_property_1_has_conflicting_types_in_some_constituents;
@@ -5368,7 +5380,7 @@ void Relater::reportRelationError(const diagnostics::Message* message, Type* sou
       target != c_->markerSubTypeForCheck_) {
     Type* constraint = c_->getBaseConstraintOfType(target);
     if (core::hasFlag(target->flags, TypeFlags::TypeParameter) && target->asTypeParameter()->isDistributed &&
-        c_->isTypeAssignableTo(generalizedSource, target->asTypeParameter()->constraint)) {
+        c_->isTypeAssignableTo(generalizedSource, c_->typeParameterConstraint(target->asTypeParameter()))) {
       reportError(&diagnostics::X_0_is_only_assignable_to_the_non_distributed_1_but_1_has_been_distributed_here,
                   {generalizedSourceType, targetType});
     } else if (constraint != nullptr && c_->isTypeAssignableTo(generalizedSource, constraint)) {

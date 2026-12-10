@@ -190,7 +190,8 @@ class DenseLinkStore {
   static constexpr core::LinkPages astLayout = AstLayout;
   static constexpr core::LinkPages localLayout = LocalLayout;
 
-  explicit DenseLinkStore(core::Arena& arena, const DenseLayout* layout = nullptr, uint32_t localUid = 0)
+  explicit DenseLinkStore(core::Arena& arena, const DenseLayout* layout = nullptr, uint32_t localUid = 0,
+                          uint32_t preludeUid = 0)
       : arena_(&arena),
         storage_(arena),
         layout_(layout),
@@ -200,6 +201,7 @@ class DenseLinkStore {
         minUid_(layout != nullptr ? layout->minUid() : 0),
         compactSpan_(layout != nullptr ? layout->compactSpan() : 0),
         localUid_(localUid),
+        preludeUid_(preludeUid),
         midCount_(layout != nullptr ? (IsSymbol ? layout->symbolMidCount() : layout->nodeMidCount(NodeClass)) : 0),
         totalPages_(layout != nullptr ? (IsSymbol ? layout->totalSymbolPages() : layout->totalNodePages(NodeClass))
                                       : 0),
@@ -214,23 +216,15 @@ class DenseLinkStore {
       uint32_t localIdx = ast::denseKeyLocalIndex(raw);
       if constexpr (IsSymbol) {
         if (uid == localUid_) {
-          return getLocal(localIdx);
-        }
-        uint32_t base = lookupPageBase(uid);
-        if (base != kInvalidPageBase) [[likely]] {
-          return getAst(base + (localIdx >> kDensePageShift), localIdx & kDensePageMask);
-        }
-      } else {
-        uint32_t base = lookupPageBase(uid);
-        if (base != kInvalidPageBase) [[likely]] {
-          return getAst(base + (localIdx >> kDensePageShift), localIdx & kDensePageMask);
-        }
-        if (uid == localUid_) {
-          return getLocal(localIdx);
+          return getFromPages(localPages_, localIdx);
         }
       }
+      uint32_t base = lookupPageBase(uid);
+      if (base != kInvalidPageBase) [[likely]] {
+        return getAst(base + (localIdx >> kDensePageShift), localIdx & kDensePageMask);
+      }
     }
-    return fallback_.get(key);
+    return getSlow(key, raw);
   }
 
   bool has(Key* key) const { return tryGet(key) != nullptr; }
@@ -242,23 +236,91 @@ class DenseLinkStore {
       uint32_t localIdx = ast::denseKeyLocalIndex(raw);
       if constexpr (IsSymbol) {
         if (uid == localUid_) {
-          return tryGetLocal(localIdx);
+          return tryGetFromPages(localPages_, localIdx);
         }
-        uint32_t base = lookupPageBase(uid);
-        if (base != kInvalidPageBase) [[likely]] {
-          return tryGetAst(base + (localIdx >> kDensePageShift), localIdx & kDensePageMask);
+      }
+      uint32_t base = lookupPageBase(uid);
+      if (base != kInvalidPageBase) [[likely]] {
+        return tryGetAst(base + (localIdx >> kDensePageShift), localIdx & kDensePageMask);
+      }
+    }
+    return tryGetSlow(key, raw);
+  }
+
+  bool empty() const {
+    return astTable_ == nullptr && localPages_.empty() && preludePages_.empty() && fallback_.empty();
+  }
+
+  // Copies populated entries from a frozen prelude store (whose localUid_ equals this store's preludeUid_) using the
+  // same DenseLayout.
+  void copyFromPrelude(const DenseLinkStore& src) {
+    copyFromPrelude(src, [](V& dst, const V& val) { dst = val; });
+  }
+
+  template <class CloneFn>
+  void copyFromPrelude(const DenseLinkStore& src, CloneFn&& clone) {
+    if (src.empty()) {
+      return;
+    }
+    TSPP_ASSERT(src.localUid_ == preludeUid_, "copyFromPrelude requires matching preludeUid");
+    auto copyAstPage = [&](uint32_t pageIdx, const AstPage* page) {
+      if (page == nullptr) {
+        return;
+      }
+      if constexpr (AstLayout == core::LinkPages::Pointers) {
+        for (uint32_t slot = 0; slot < kDensePageSize; ++slot) {
+          if (const V* val = page->slots[slot]; val != nullptr) {
+            clone(*getAst(pageIdx, slot), *val);
+          }
         }
       } else {
-        uint32_t base = lookupPageBase(uid);
-        if (base != kInvalidPageBase) [[likely]] {
-          return tryGetAst(base + (localIdx >> kDensePageShift), localIdx & kDensePageMask);
+        uint64_t bits = page->present;
+        while (bits != 0) {
+          uint32_t slot = static_cast<uint32_t>(__builtin_ctzll(bits));
+          clone(*getAst(pageIdx, slot), page->slots[slot]);
+          bits &= bits - 1;
         }
-        if (uid == localUid_) {
-          return tryGetLocal(localIdx);
+      }
+    };
+    if (src.astTable_ != nullptr) {
+      if constexpr (FlatPageTable) {
+        for (uint32_t p = 0; p < src.totalPages_; ++p) {
+          copyAstPage(p, src.astTable_[p]);
+        }
+      } else {
+        for (uint32_t m = 0; m < src.midCount_; ++m) {
+          const MidPage* mid = src.astTable_[m];
+          if (mid == nullptr) {
+            continue;
+          }
+          for (uint32_t sub = 0; sub < kDenseMidSize; ++sub) {
+            copyAstPage((m << kDenseMidShift) | sub, mid->pages[sub]);
+          }
         }
       }
     }
-    return fallback_.tryGet(key);
+    for (size_t p = 0; p < src.localPages_.size(); ++p) {
+      const LocalPage* page = src.localPages_[p];
+      if (page == nullptr) {
+        continue;
+      }
+      uint32_t baseIdx = static_cast<uint32_t>(p << kDensePageShift);
+      if constexpr (LocalLayout == core::LinkPages::Pointers) {
+        for (uint32_t slot = 0; slot < kDensePageSize; ++slot) {
+          if (const V* val = page->slots[slot]; val != nullptr) {
+            clone(*getFromPages(preludePages_, baseIdx + slot), *val);
+          }
+        }
+      } else {
+        uint64_t bits = page->present;
+        while (bits != 0) {
+          uint32_t slot = static_cast<uint32_t>(__builtin_ctzll(bits));
+          clone(*getFromPages(preludePages_, baseIdx + slot), page->slots[slot]);
+          bits &= bits - 1;
+        }
+      }
+    }
+    fallback_.copyFrom(src.fallback_, clone);
   }
 
   struct Stats {
@@ -315,24 +377,28 @@ class DenseLinkStore {
         }
       }
     }
-    s.localPageBytes += localPages_.capacity() * sizeof(LocalPage*);
-    for (const LocalPage* page : localPages_) {
-      if (page == nullptr) {
-        continue;
-      }
-      s.localPages++;
-      s.localPageBytes += sizeof(LocalPage);
-      if constexpr (LocalLayout == core::LinkPages::Pointers) {
-        for (const V* slot : page->slots) {
-          if (slot != nullptr) {
-            s.localEntries++;
-            s.localObjBytes += sizeof(V);
-          }
+    auto countLocalPages = [&](const std::vector<LocalPage*>& pages) {
+      s.localPageBytes += pages.capacity() * sizeof(LocalPage*);
+      for (const LocalPage* page : pages) {
+        if (page == nullptr) {
+          continue;
         }
-      } else {
-        s.localEntries += static_cast<size_t>(__builtin_popcountll(page->present));
+        s.localPages++;
+        s.localPageBytes += sizeof(LocalPage);
+        if constexpr (LocalLayout == core::LinkPages::Pointers) {
+          for (const V* slot : page->slots) {
+            if (slot != nullptr) {
+              s.localEntries++;
+              s.localObjBytes += sizeof(V);
+            }
+          }
+        } else {
+          s.localEntries += static_cast<size_t>(__builtin_popcountll(page->present));
+        }
       }
-    }
+    };
+    countLocalPages(localPages_);
+    countLocalPages(preludePages_);
     return s;
   }
 
@@ -438,12 +504,44 @@ class DenseLinkStore {
     }
   }
 
-  V* getLocal(uint32_t localIdx) {
-    size_t pageIdx = localIdx >> kDensePageShift;
-    if (pageIdx >= localPages_.size()) [[unlikely]] {
-      localPages_.resize(pageIdx + 1, nullptr);
+  [[gnu::noinline, gnu::cold]] V* getSlow(Key* key, uint64_t raw) {
+    if (ast::isDenseKeyOfClass(raw, expectedClass)) {
+      uint32_t uid = ast::denseKeyFileUid(raw);
+      uint32_t localIdx = ast::denseKeyLocalIndex(raw);
+      if constexpr (!IsSymbol) {
+        if (uid == localUid_) {
+          return getFromPages(localPages_, localIdx);
+        }
+      }
+      if (uid == preludeUid_) {
+        return getFromPages(preludePages_, localIdx);
+      }
     }
-    LocalPage*& page = localPages_[pageIdx];
+    return fallback_.get(key);
+  }
+
+  [[gnu::noinline, gnu::cold]] V* tryGetSlow(Key* key, uint64_t raw) const {
+    if (ast::isDenseKeyOfClass(raw, expectedClass)) {
+      uint32_t uid = ast::denseKeyFileUid(raw);
+      uint32_t localIdx = ast::denseKeyLocalIndex(raw);
+      if constexpr (!IsSymbol) {
+        if (uid == localUid_) {
+          return tryGetFromPages(localPages_, localIdx);
+        }
+      }
+      if (uid == preludeUid_) {
+        return tryGetFromPages(preludePages_, localIdx);
+      }
+    }
+    return fallback_.tryGet(key);
+  }
+
+  V* getFromPages(std::vector<LocalPage*>& pages, uint32_t localIdx) {
+    size_t pageIdx = localIdx >> kDensePageShift;
+    if (pageIdx >= pages.size()) [[unlikely]] {
+      pages.resize(pageIdx + 1, nullptr);
+    }
+    LocalPage*& page = pages[pageIdx];
     if (page == nullptr) [[unlikely]] {
       page = arena_->make<LocalPage>();
     }
@@ -460,12 +558,12 @@ class DenseLinkStore {
     }
   }
 
-  V* tryGetLocal(uint32_t localIdx) const {
+  V* tryGetFromPages(const std::vector<LocalPage*>& pages, uint32_t localIdx) const {
     size_t pageIdx = localIdx >> kDensePageShift;
-    if (pageIdx >= localPages_.size()) {
+    if (pageIdx >= pages.size()) {
       return nullptr;
     }
-    LocalPage* page = localPages_[pageIdx];
+    LocalPage* page = pages[pageIdx];
     if (page == nullptr) {
       return nullptr;
     }
@@ -484,10 +582,12 @@ class DenseLinkStore {
   uint32_t minUid_;
   uint32_t compactSpan_;
   uint32_t localUid_;
+  uint32_t preludeUid_;
   uint32_t midCount_;
   uint32_t totalPages_;
   std::conditional_t<FlatPageTable, AstPage**, MidPage**> astTable_ = nullptr;
   std::vector<LocalPage*> localPages_;
+  std::vector<LocalPage*> preludePages_;
   core::LinkStore<const Key*, V> fallback_;
 };
 

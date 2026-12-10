@@ -208,6 +208,9 @@ std::pair<checker::Checker*, std::unique_lock<std::mutex>> CheckerPool::getCheck
 void CheckerPool::createCheckers() {
   std::call_once(createCheckersOnce_, [this] {
     size_t checkerCount = checkers_.size();
+    if (checkerCount > 1) {
+      (void)program_.checkerPrelude();
+    }
     {
       core::WorkGroup wg(program_.singleThreaded());
       for (size_t i = 0; i < checkerCount; i++) {

@@ -186,7 +186,8 @@ Type* Checker::getThisType(ast::Node* node) {
     if (parent != nullptr && (ast::isClassLike(parent) || ast::isInterfaceDeclaration(parent))) {
       if (!ast::isStatic(container) &&
           (!ast::isConstructorDeclaration(container) || ast::isNodeDescendantOf(node, container->body()))) {
-        Type* thisType = getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(parent))->asInterfaceType()->thisType;
+        Type* thisType =
+            interfaceThisType(getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(parent))->asInterfaceType());
         return thisType != nullptr ? thisType : errorType_;
       }
     }
@@ -505,8 +506,8 @@ Type* Checker::getRestrictiveInstantiation(Type* t) {
 }
 
 Type* Checker::getRestrictiveTypeParameter(Type* t) {
-  if ((t->asTypeParameter()->constraint == nullptr && getConstraintDeclaration(t) == nullptr) ||
-      t->asTypeParameter()->constraint == noConstraintType_) {
+  Type* constraint = typeParameterConstraint(t->asTypeParameter());
+  if ((constraint == nullptr && getConstraintDeclaration(t) == nullptr) || constraint == noConstraintType_) {
     return t;
   }
   CachedTypeKey key{CachedTypeKind::RestrictiveTypeParameter, t->id};
@@ -535,33 +536,36 @@ Type* Checker::permissiveMapperWorker(Type* t) {
 
 Type* Checker::getTrueTypeFromConditionalType(Type* t) {
   ConditionalType* d = t->asConditionalType();
-  if (d->resolvedTrueType == nullptr) {
-    d->resolvedTrueType =
-        instantiateType(getTypeFromTypeNode(d->root->node->asConditionalTypeNode()->trueType), d->mapper);
+  Type* resolved = conditionalResolvedTrueType(d);
+  if (resolved == nullptr) {
+    resolved = instantiateType(getTypeFromTypeNode(d->root->node->asConditionalTypeNode()->trueType), d->mapper);
+    setConditionalResolvedTrueType(d, resolved);
   }
-  return d->resolvedTrueType;
+  return resolved;
 }
 
 Type* Checker::getFalseTypeFromConditionalType(Type* t) {
   ConditionalType* d = t->asConditionalType();
-  if (d->resolvedFalseType == nullptr) {
-    d->resolvedFalseType =
-        instantiateType(getTypeFromTypeNode(d->root->node->asConditionalTypeNode()->falseType), d->mapper);
+  Type* resolved = conditionalResolvedFalseType(d);
+  if (resolved == nullptr) {
+    resolved = instantiateType(getTypeFromTypeNode(d->root->node->asConditionalTypeNode()->falseType), d->mapper);
+    setConditionalResolvedFalseType(d, resolved);
   }
-  return d->resolvedFalseType;
+  return resolved;
 }
 
 Type* Checker::getInferredTrueTypeFromConditionalType(Type* t) {
   ConditionalType* d = t->asConditionalType();
-  if (d->resolvedInferredTrueType == nullptr) {
-    if (d->combinedMapper != nullptr) {
-      d->resolvedInferredTrueType =
-          instantiateType(getTypeFromTypeNode(d->root->node->asConditionalTypeNode()->trueType), d->combinedMapper);
+  Type* resolved = conditionalResolvedInferredTrueType(d);
+  if (resolved == nullptr) {
+    if (TypeMapper* combined = conditionalCombinedMapper(d); combined != nullptr) {
+      resolved = instantiateType(getTypeFromTypeNode(d->root->node->asConditionalTypeNode()->trueType), combined);
     } else {
-      d->resolvedInferredTrueType = getTrueTypeFromConditionalType(t);
+      resolved = getTrueTypeFromConditionalType(t);
     }
+    setConditionalResolvedInferredTrueType(d, resolved);
   }
-  return d->resolvedInferredTrueType;
+  return resolved;
 }
 
 Type* Checker::getTypeFromTemplateTypeNode(ast::Node* node) {
@@ -1609,6 +1613,9 @@ Type* Checker::newType(TypeFlags flags, ObjectFlags objectFlags, Type* t, TypeKi
                                    ObjectFlags::CouldContainTypeVariables | ObjectFlags::MembersResolved);
   t->id = typeCount_;
   t->kind = kind;
+  if (recordPreludeTypes_ != nullptr) {
+    recordPreludeTypes_->push_back(t);
+  }
   return t;
 }
 
@@ -1723,7 +1730,7 @@ Type* Checker::createTypeReferenceEx(Type* target, std::span<Type* const> typeAr
 void Checker::setStructuredTypeMembers(Type* t, ast::SymbolTable* members, std::span<Signature* const> callSignatures,
                                        std::span<Signature* const> constructSignatures,
                                        std::span<IndexInfo* const> indexInfos) {
-  t->objectFlags |= ObjectFlags::MembersResolved;
+  addTypeObjectFlags(t, ObjectFlags::MembersResolved);
   StructuredType* data = t->asStructuredType();
   setStructuredMembers(data, members);
   setStructuredProperties(data, getNamedMembers(members));
@@ -1820,6 +1827,9 @@ Signature* Checker::newSignature(SignatureFlags flags, ast::Node* declaration, s
   setSignatureResolvedTypePredicate(sig, resolvedTypePredicate);
   sig->minArgumentCount = minArgumentCount;
   sig->resolvedMinArgumentCount = -1;
+  if (recordPreludeSignatures_ != nullptr) {
+    recordPreludeSignatures_->push_back(sig);
+  }
   return sig;
 }
 
@@ -1840,13 +1850,14 @@ Type* Checker::getRegularTypeOfLiteralType(Type* t) {
 Type* Checker::getFreshTypeOfLiteralType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Freshable)) {
     LiteralType* d = t->asLiteralType();
-    if (d->freshType == nullptr) {
-      Type* f = newLiteralType(t->flags, d->value, t);
-      f->symbol = t->symbol;
-      f->asLiteralType()->freshType = f;
-      d->freshType = f;
+    Type* fresh = literalFreshType(d);
+    if (fresh == nullptr) {
+      fresh = newLiteralType(t->flags, d->value, t);
+      fresh->symbol = t->symbol;
+      fresh->asLiteralType()->freshType = fresh;
+      setLiteralFreshType(d, fresh);
     }
-    return d->freshType;
+    return fresh;
   }
   return t;
 }
@@ -3050,8 +3061,8 @@ Type* Checker::getResolvedBaseConstraint(Type* t, std::vector<BaseConstraintFram
   if (constrained == nullptr) {
     return t;
   }
-  if (constrained->resolvedBaseConstraint != nullptr) {
-    return constrained->resolvedBaseConstraint;
+  if (Type* cached = resolvedBaseConstraint(constrained); cached != nullptr) {
+    return cached;
   }
   if (!pushTypeResolution(t, TypeSystemPropertyName::ResolvedBaseConstraint)) {
     return circularConstraintType_;
@@ -3088,8 +3099,8 @@ Type* Checker::getResolvedBaseConstraint(Type* t, std::vector<BaseConstraintFram
   if (constraint == nullptr) {
     constraint = noConstraintType_;
   }
-  if (constrained->resolvedBaseConstraint == nullptr) {
-    constrained->resolvedBaseConstraint = constraint;
+  if (resolvedBaseConstraint(constrained) == nullptr) {
+    setResolvedBaseConstraint(constrained, constraint);
   }
   return constraint;
 }
@@ -3967,33 +3978,33 @@ Type* Checker::getSimplifiedTypeOrConstraint(Type* t) {
 }
 
 Type* Checker::getModifiersTypeFromMappedType(Type* t) {
-  if (t->asMappedType()->modifiersType == nullptr) {
-    Type* modifiersType = nullptr;
+  MappedType* m = t->asMappedType();
+  Type* modifiersType = mappedModifiersType(m);
+  if (modifiersType == nullptr) {
     if (isMappedTypeWithKeyofConstraintDeclaration(t)) {
       // If the constraint declaration is a 'keyof T' node, the modifiers type is T. We check
       // AST nodes here because, when T is a non-generic type, the logic below eagerly resolves
       // 'keyof T' to a literal union type and we can't recover T from that type.
-      modifiersType = instantiateType(getTypeFromTypeNode(getConstraintDeclarationForMappedType(t)->type()),
-                                      t->asMappedType()->mapper);
+      modifiersType = instantiateType(getTypeFromTypeNode(getConstraintDeclarationForMappedType(t)->type()), m->mapper);
     } else {
       // Otherwise, get the declared constraint type, and if the constraint type is a type parameter,
       // get the constraint of that type parameter. If the resulting type is an indexed type 'keyof T',
       // the modifiers type is T. Otherwise, the modifiers type is unknown.
-      Type* declaredType = getTypeFromMappedTypeNode(t->asMappedType()->declaration);
+      Type* declaredType = getTypeFromMappedTypeNode(m->declaration);
       Type* constraint = getConstraintTypeFromMappedType(declaredType);
       Type* extendedConstraint = constraint;
       if (constraint != nullptr && core::hasFlag(constraint->flags, TypeFlags::TypeParameter)) {
         extendedConstraint = getConstraintOfTypeParameter(getNonDistributedTypeParameter(constraint));
       }
       if (extendedConstraint != nullptr && core::hasFlag(extendedConstraint->flags, TypeFlags::Index)) {
-        modifiersType = instantiateType(extendedConstraint->asIndexType()->target, t->asMappedType()->mapper);
+        modifiersType = instantiateType(extendedConstraint->asIndexType()->target, m->mapper);
       } else {
         modifiersType = unknownType_;
       }
     }
-    t->asMappedType()->modifiersType = modifiersType;
+    setMappedModifiersType(m, modifiersType);
   }
-  return t->asMappedType()->modifiersType;
+  return modifiersType;
 }
 
 Type* Checker::newIndexedAccessType(Type* objectType, Type* indexType, AccessFlags accessFlags) {
@@ -4092,11 +4103,11 @@ Type* Checker::getSingleBaseForNonAugmentingSubtype(Type* t) {
     return nullptr;
   }
   CachedTypeKey key{.kind = CachedTypeKind::EquivalentBaseType, .typeId = t->id};
-  if (core::hasFlag(t->objectFlags, ObjectFlags::IdenticalBaseTypeCalculated)) {
+  if (core::hasFlag(typeObjectFlags(t), ObjectFlags::IdenticalBaseTypeCalculated)) {
     auto it = cachedTypes_.find(key);
     return it == cachedTypes_.end() ? nullptr : it->second;
   }
-  t->objectFlags |= ObjectFlags::IdenticalBaseTypeCalculated;
+  addTypeObjectFlags(t, ObjectFlags::IdenticalBaseTypeCalculated);
   Type* target = t->target();
   if (core::hasFlag(target->objectFlags, ObjectFlags::Class)) {
     ast::Node* baseTypeNode = getBaseTypeNodeOfClass(target);
@@ -4134,28 +4145,29 @@ Type* Checker::getSingleBaseForNonAugmentingSubtype(Type* t) {
 
 bool Checker::isUnknownLikeUnionType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Union)) {
-    if (!core::hasFlag(t->objectFlags, ObjectFlags::IsUnknownLikeUnionComputed)) {
+    if (!core::hasFlag(typeObjectFlags(t), ObjectFlags::IsUnknownLikeUnionComputed)) {
       bool isUnknownLike =
           strictNullChecks_ && core::hasFlag(t->flags, TypeFlags::Union) &&
           std::ranges::any_of(t->types(),
                               [](const Type* m) { return core::hasFlag(m->flags, TypeFlags::Undefined); }) &&
           std::ranges::any_of(t->types(), [](const Type* m) { return core::hasFlag(m->flags, TypeFlags::Null); }) &&
           std::ranges::any_of(t->types(), [this](Type* m) { return isEmptyAnonymousObjectType(m); });
-      t->objectFlags |= ObjectFlags::IsUnknownLikeUnionComputed |
-                        (isUnknownLike ? ObjectFlags::IsUnknownLikeUnion : ObjectFlags::None);
+      addTypeObjectFlags(t, ObjectFlags::IsUnknownLikeUnionComputed |
+                                (isUnknownLike ? ObjectFlags::IsUnknownLikeUnion : ObjectFlags::None));
     }
-    return core::hasFlag(t->objectFlags, ObjectFlags::IsUnknownLikeUnion);
+    return core::hasFlag(typeObjectFlags(t), ObjectFlags::IsUnknownLikeUnion);
   }
   return false;
 }
 
 bool Checker::isUniformUnionType(Type* t) {
   if (core::hasFlag(t->objectFlags, ObjectFlags::PrimitiveUnion)) {
-    if (!core::hasFlag(t->objectFlags, ObjectFlags::IsUniformEnumComputed)) {
-      t->objectFlags |= ObjectFlags::IsUniformEnumComputed |
-                        (computeIsUniformUnionType(t->types()) ? ObjectFlags::IsUniformEnum : ObjectFlags::None);
+    if (!core::hasFlag(typeObjectFlags(t), ObjectFlags::IsUniformEnumComputed)) {
+      addTypeObjectFlags(t,
+                         ObjectFlags::IsUniformEnumComputed |
+                             (computeIsUniformUnionType(t->types()) ? ObjectFlags::IsUniformEnum : ObjectFlags::None));
     }
-    return core::hasFlag(t->objectFlags, ObjectFlags::IsUniformEnum);
+    return core::hasFlag(typeObjectFlags(t), ObjectFlags::IsUniformEnum);
   }
   return false;
 }
@@ -4186,14 +4198,16 @@ bool Checker::computeIsUniformUnionType(std::span<Type* const> types) {
 
 bool Checker::isEmptyAnonymousObjectType(Type* t) {
   return core::hasFlag(t->objectFlags, ObjectFlags::Anonymous) &&
-         ((core::hasFlag(t->objectFlags, ObjectFlags::MembersResolved) && isEmptyResolvedType(t->asStructuredType())) ||
+         ((core::hasFlag(typeObjectFlags(t), ObjectFlags::MembersResolved) &&
+           isEmptyResolvedType(t->asStructuredType())) ||
           (t->symbol != nullptr && core::hasFlag(t->symbol->flags(), ast::SymbolFlags::TypeLiteral) &&
            (getMembersOfSymbol(t->symbol) == nullptr || getMembersOfSymbol(t->symbol)->size() == 0)));
 }
 
 bool Checker::isEmptyResolvedType(StructuredType* t) {
-  return static_cast<Type*>(t) != anyFunctionType_ && !t->hasProperties() && t->getSignatures().empty() &&
-         t->getIndexInfos().empty();
+  const StructuredTypeExtra* extra = structuredExtra(t);
+  return static_cast<Type*>(t) != anyFunctionType_ && !structuredHasProperties(t) &&
+         (extra == nullptr || (extra->signatures.empty() && extra->indexInfos.empty()));
 }
 
 bool Checker::isEmptyObjectType(Type* t) {
@@ -4277,7 +4291,7 @@ TypeFacts Checker::getTypeFactsWorker(Type* t, TypeFacts callerOnlyNeeds) {
     }
     if (!core::hasFlag(t->objectFlags, ObjectFlags::EvolvingArray)) {
       StructuredType* resolved = resolveStructuredTypeMembers(t);
-      if (!resolved->getSignatures().empty() ||
+      if (!structuredSignatures(resolved).empty() ||
           (structuredGetMember(resolved, "bind") != nullptr && isTypeSubtypeOf(t, globalFunctionType_))) {
         return strictNullChecks_ ? TypeFacts::FunctionStrictFacts : TypeFacts::FunctionFacts;
       }
@@ -4340,7 +4354,7 @@ bool Checker::isFunctionObjectType(Type* t) {
   // We do a quick check for a "bind" property before performing the more expensive subtype
   // check. This gives us a quicker out in the common case where an object type is not a function.
   StructuredType* resolved = resolveStructuredTypeMembers(t);
-  return !resolved->getSignatures().empty() ||
+  return !structuredSignatures(resolved).empty() ||
          (structuredGetMember(resolved, "bind") != nullptr && isTypeSubtypeOf(t, globalFunctionType_));
 }
 
@@ -4961,10 +4975,10 @@ Type* Checker::getRegularTypeOfObjectLiteral(Type* t) {
   StructuredType* resolved = resolveStructuredTypeMembers(t);
   ast::SymbolTable* members =
       transformTypeOfMembers(t, [this](Type* propType) { return getRegularTypeOfObjectLiteral(propType); });
-  Type* regular = newAnonymousType(t->symbol, members, resolved->callSignatures(), resolved->constructSignatures(),
-                                   resolved->getIndexInfos());
+  Type* regular = newAnonymousType(t->symbol, members, structuredCallSignatures(resolved),
+                                   structuredConstructSignatures(resolved), structuredIndexInfos(resolved));
   regular->flags = resolved->flags;
-  regular->objectFlags |= resolved->objectFlags & ~ObjectFlags::FreshLiteral;
+  regular->objectFlags |= typeObjectFlags(resolved) & ~ObjectFlags::FreshLiteral;
   cachedTypes_[key] = regular;
   return regular;
 }
@@ -6038,8 +6052,8 @@ Type* Checker::getIndexedMappedTypeSubstitutedTypeOfContextualType(Type* t, std:
   Type* propertyNameType = nameType != nullptr ? nameType : getStringLiteralType(name);
   Type* constraint = getConstraintTypeFromMappedType(t);
   // special case for conditional types pretending to be negated types
-  if ((t->asMappedType()->nameType != nullptr &&
-       isExcludedMappedPropertyName(t->asMappedType()->nameType, propertyNameType)) ||
+  if (Type* mappedName = mappedNameType(t->asMappedType());
+      (mappedName != nullptr && isExcludedMappedPropertyName(mappedName, propertyNameType)) ||
       isExcludedMappedPropertyName(constraint, propertyNameType)) {
     return nullptr;
   }

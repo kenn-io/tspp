@@ -449,6 +449,7 @@ enum class SignatureFlags : uint32_t {
   IsNonInferrable = 1U << 7,
   IsSignatureCandidateForOverloadFailure = 1U << 8,
   NoTypePredicate = 1U << 9,
+  Prelude = 1U << 31,
   PropagatingFlags = HasRestParameter | HasLiteralTypes | Construct | Abstract | IsUntypedSignatureInJSFile |
                      IsSignatureCandidateForOverloadFailure,
   CallChainFlags = IsInnerCallChain | IsOuterCallChain,
@@ -799,6 +800,7 @@ struct Type {
   ObjectFlags objectFlags = ObjectFlags::None;
   TypeId id = 0;
   TypeKind kind = TypeKind::Intrinsic;
+  bool isPrelude = false;  // set by CheckerPrelude::freeze(); uses padding byte so sizeof(Type) stays 32
   ast::Symbol* symbol = nullptr;
   TypeAlias* alias = nullptr;
 
@@ -894,13 +896,6 @@ struct StructuredType : ConstrainedType {
   ast::SymbolTable* members = nullptr;
   std::span<ast::Symbol*> properties;
   StructuredTypeExtra* extra = nullptr;
-
-  std::span<Signature* const> callSignatures() const;
-  std::span<Signature* const> constructSignatures() const;
-  std::span<Signature* const> getSignatures() const;
-  std::span<IndexInfo* const> getIndexInfos() const;
-  LazyState* getLazyState();
-  bool hasProperties();
 };
 
 struct ObjectType : StructuredType {
@@ -1113,7 +1108,7 @@ struct Signature {
   SignatureExtra* extra = nullptr;
 
   SignatureId getId() const { return id; }
-  SignatureFlags getFlags() const { return flags & ~SignatureFlags::NoTypePredicate; }
+  SignatureFlags getFlags() const { return flags & ~(SignatureFlags::NoTypePredicate | SignatureFlags::Prelude); }
   std::span<Type* const> typeParameters() const {
     return extra == nullptr ? std::span<Type* const>{} : extra->typeParameters;
   }

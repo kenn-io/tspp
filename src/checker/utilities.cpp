@@ -180,10 +180,10 @@ int Checker::compareNodes(ast::Node* n1, ast::Node* n2) {
   ast::SourceFile* s1 = ast::getSourceFileOfNode(n1);
   ast::SourceFile* s2 = ast::getSourceFileOfNode(n2);
   if (s1 != s2) {
-    auto it1 = fileIndexMap_.find(s1);
-    auto it2 = fileIndexMap_.find(s2);
-    int32_t f1 = it1 == fileIndexMap_.end() ? 0 : it1->second;
-    int32_t f2 = it2 == fileIndexMap_.end() ? 0 : it2->second;
+    auto it1 = fileIndexMap().find(s1);
+    auto it2 = fileIndexMap().find(s2);
+    int32_t f1 = it1 == fileIndexMap().end() ? 0 : it1->second;
+    int32_t f2 = it2 == fileIndexMap().end() ? 0 : it2->second;
     return f1 < f2 ? -1 : (f1 > f2 ? 1 : 0);
   }
   return n1->pos() < n2->pos() ? -1 : (n1->pos() > n2->pos() ? 1 : 0);
@@ -510,7 +510,7 @@ Type* getNonDistributedTypeParameter(Type* t) {
 }
 
 bool isFreshLiteralType(Type* t) {
-  return core::hasFlag(t->flags, TypeFlags::Freshable) && t->asLiteralType()->freshType == t;
+  return core::hasFlag(t->flags, TypeFlags::Freshable) && t->asLiteralType()->regularType != t;
 }
 
 bool isLiteralType(Type* t) {

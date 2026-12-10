@@ -907,6 +907,46 @@ Clang 21 release preset (`-O3`, ThinLTO), 5 alternating paired rounds against `m
 Hardware cycle counts (`perf stat -e instructions,cycles`, single-threaded) improved on both projects: VS Code
 `65.45B -> 64.71B` cycles (-1.13%), t3code `29.26B -> 29.24B` cycles (-0.08%).
 
+### M4 step 2: frozen prelude and per-checker lazy-field overlay, 2026-12-09
+
+Step 2 builds startup checker state once per multi-checker `Program` (`CheckerPrelude`: built-in types, signatures,
+mappers, `IndexInfo`s, `fileIndexMap_`, `globals_`, `mergedSymbols_`, and `patternAmbientModules_`) and freezes it so
+all pool checkers share it read-only. Single-checker programs (`checkerCount == 1`) stay on the standalone path with
+no prelude allocation.
+
+- **Zero-byte prelude tags and cold slow paths:** `CheckerPrelude::freeze()` sets `Type::isPrelude` (using 1 padding
+  byte after `TypeKind`, keeping `sizeof(Type) == 32`) and `SignatureFlags::Prelude` (bit 31, masked out of
+  `Signature::getFlags()` and `PropagatingFlags`). Lazy-field accessors check the in-object tag and call
+  `[[gnu::noinline, gnu::cold]]` slow paths for per-checker `PreludeTypeOverlay` / `PreludeSignatureOverlay` storage
+  and copy-on-write sub-objects (`StructuredTypeExtra`, `LazyState`, `InstantiationMap`, `SymbolTable`,
+  `SignatureExtra`). `Checker::getMergedSymbol` reads `prelude_->checker().mergedSymbols_` directly through a single
+  pointer (`activeMergedSymbols_`) until a post-prelude merge occurs, and `mergeSymbol`/`mergeSymbolTable` clone
+  prelude-merged symbols before mutation.
+- **Why cold slow paths mattered:** The initial implementation checked `t->id <= preludeTypeCount_` and inlined the
+  overlay lookup, adding +120 KB to `.text`, +12% L1 I-cache misses, and +2.9-3.6% user instructions on single-threaded
+  runs. Moving to `Type::isPrelude` + out-of-line cold helpers (and out-of-line `DenseLinkStore::getSlow`/`tryGetSlow`)
+  brought single-threaded instruction overhead down to +1.07% on VS Code (`91.78B -> 92.76B`, user cycles
+  `71.60B -> 70.97B`, -0.88%, branch misses -2.15%) and +1.94% on t3code (`49.03B -> 49.98B`).
+
+Clang 21 release preset (`-O3`, ThinLTO), 5 alternating paired rounds against `main` (`2a1de35`) under
+`CPUQuota=1600%`, medians with paired ratio ranges (shared host had background load during the paired run); all four
+workloads produced byte-identical diagnostics, symbols, types, and instantiation counts:
+
+| Workload | Wall, s (`main` -> Step 2) | Paired wall ratio (range) | Check, s (`main` -> Step 2) | Peak RSS, MiB (`main` -> Step 2) |
+| --- | --- | --- | --- | --- |
+| VS Code `src` (1c) | 18.04 -> 17.67 | 0.951x (0.826-1.288) | 17.34 -> 16.85 | 4,638.8 -> 4,648.4 (+9.6) |
+| VS Code `src` (16c) | 4.50 -> 4.23 | 0.984x (0.942-1.106) | 3.28 -> 3.18 | 5,886.9 -> 5,883.9 (-2.9) |
+| t3code `apps/server` (1c) | 10.13 -> 10.01 | 1.034x (0.544-1.415) | 9.74 -> 9.70 | 2,435.5 -> 2,457.2 (+21.7) |
+| t3code `apps/server` (16c) | 3.15 -> 3.42 | 1.094x (0.931-1.127) | 2.89 -> 3.13 | 5,564.6 -> 5,584.7 (+20.1) |
+
+Single-threaded (`--singleThreaded`, one mimalloc heap) RSS stayed within 0.3% (`2,104.3 -> 2,110.4 MiB` on t3code,
+`4,335.2 -> 4,325.0 MiB` on VS Code). Startup prelude state is only a few megabytes per checker, so total 16-checker
+RSS stays within mimalloc segment rounding (-18 MiB on VS Code and -42 MiB on t3code uncapped; -2.9 / +20.1 MiB under
+`CPUQuota=1600%`). The real 16-checker RSS reduction comes in steps 3 and 4 when post-startup resolved type shapes and
+caches move into the shared store; step 2 proves the immutable-object + external lazy-field overlay pattern under
+Clang TSan (0 warnings on t3code and VS Code at 4 checkers) and multi-checker conformance (14,066 passed, 0 failed
+with `TS_TEST_PROGRAM_SINGLE_THREADED=false`; 14,077 passed, 0 failed single-threaded).
+
 ### Store prototype (M4a), 2026-12-07
 
 M4a built the shared store (`src/store`) and a synthetic workload (`bench/store`) to decide, before porting the

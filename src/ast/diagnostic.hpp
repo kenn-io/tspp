@@ -50,6 +50,7 @@ class Diagnostic {
   Diagnostic& addMessageChain(DiagnosticPtr messageChain);
   Diagnostic& setRelatedInfo(std::vector<DiagnosticPtr> relatedInformation);
   Diagnostic& addRelatedInfo(DiagnosticPtr relatedInformation);
+  DiagnosticPtr clone() const;
 
   // The formatted message (Go's String, in the default locale).
   std::string toString() const;
@@ -92,6 +93,7 @@ class DiagnosticsCollection {
   DiagnosticPtr add(DiagnosticPtr diagnostic);
   std::vector<DiagnosticPtr> getGlobalDiagnostics();
   std::vector<DiagnosticPtr> getDiagnosticsForFile(const SourceFile* file);
+  void copyInto(DiagnosticsCollection& dst) const;
 
  private:
   struct LocationKey {
@@ -105,7 +107,7 @@ class DiagnosticsCollection {
     size_t operator()(const LocationKey& key) const noexcept;
   };
 
-  std::mutex mu_;
+  mutable std::mutex mu_;
   std::unordered_map<std::string, std::vector<DiagnosticPtr>> fileDiagnostics_;
   std::unordered_set<std::string> fileDiagnosticsSorted_;
   std::vector<DiagnosticPtr> nonFileDiagnostics_;

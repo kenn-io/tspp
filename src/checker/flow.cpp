@@ -597,10 +597,12 @@ Type* Checker::finalizeEvolvingArrayType(Type* t) {
 }
 
 Type* Checker::getFinalArrayType(EvolvingArrayType* t) {
-  if (t->finalArrayType == nullptr) {
-    t->finalArrayType = createFinalArrayType(t->elementType);
+  Type* finalType = evolvingFinalArrayType(t);
+  if (finalType == nullptr) {
+    finalType = createFinalArrayType(t->elementType);
+    setEvolvingFinalArrayType(t, finalType);
   }
-  return t->finalArrayType;
+  return finalType;
 }
 
 Type* Checker::createFinalArrayType(Type* elementType) {
@@ -2636,7 +2638,7 @@ Type* Checker::getExplicitThisType(ast::Node* node) {
     if (ast::isStatic(container)) {
       return getTypeOfSymbol(symbol);
     }
-    return getDeclaredTypeOfSymbol(symbol)->asInterfaceType()->thisType;
+    return interfaceThisType(getDeclaredTypeOfSymbol(symbol)->asInterfaceType());
   }
   return nullptr;
 }

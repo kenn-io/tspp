@@ -288,16 +288,16 @@ ast::NodeList* NodeBuilderImpl::createTypeNodesFromResolvedType(Type* resolvedTy
     return f->newNodeList(elements);
   }
   std::vector<ast::Node*> typeElements;
-  for (Signature* signature : resolved->callSignatures()) {
+  for (Signature* signature : ch->structuredCallSignatures(resolved)) {
     typeElements.push_back(signatureToSignatureDeclarationHelper(signature, ast::Kind::CallSignature, nullptr));
   }
-  for (Signature* signature : resolved->constructSignatures()) {
+  for (Signature* signature : ch->structuredConstructSignatures(resolved)) {
     if (core::hasFlag(signature->flags, SignatureFlags::Abstract)) {
       continue;
     }
     typeElements.push_back(signatureToSignatureDeclarationHelper(signature, ast::Kind::ConstructSignature, nullptr));
   }
-  for (IndexInfo* info : resolved->getIndexInfos()) {
+  for (IndexInfo* info : ch->structuredIndexInfos(resolved)) {
     ast::Node* typeNode = nullptr;
     if (core::hasFlag(resolvedType->objectFlags, ObjectFlags::ReverseMapped) &&
         core::hasFlag(ctx->flags, nodebuilder::Flags::AllowAnonymousIdentifier)) {
@@ -349,13 +349,13 @@ ast::NodeList* NodeBuilderImpl::createTypeNodesFromResolvedType(Type* resolvedTy
 
 ast::Node* NodeBuilderImpl::createTypeNodeFromObjectType(Type* t) {
   if (ch->isGenericMappedType(t) ||
-      (core::hasFlag(t->objectFlags, ObjectFlags::Mapped) && t->asMappedType()->containsError)) {
+      (core::hasFlag(t->objectFlags, ObjectFlags::Mapped) && ch->mappedContainsError(t->asMappedType()))) {
     return createMappedTypeNodeFromType(t);
   }
   StructuredType* resolved = ch->resolveStructuredTypeMembers(t);
-  std::span<Signature* const> callSigs = resolved->callSignatures();
-  std::span<Signature* const> ctorSigs = resolved->constructSignatures();
-  if (ch->structuredGetProperties(resolved).empty() && resolved->getIndexInfos().empty()) {
+  std::span<Signature* const> callSigs = ch->structuredCallSignatures(resolved);
+  std::span<Signature* const> ctorSigs = ch->structuredConstructSignatures(resolved);
+  if (ch->structuredGetProperties(resolved).empty() && ch->structuredIndexInfos(resolved).empty()) {
     if (callSigs.empty() && ctorSigs.empty()) {
       ctx->approximateLength += 2;
       ast::Node* result = f->newTypeLiteralNode(f->newNodeList({}));
@@ -389,7 +389,7 @@ ast::Node* NodeBuilderImpl::createTypeNodeFromObjectType(Type* t) {
           }));
     }
     size_t typeElementCount = callSigs.size() + (ctorSigs.size() - abstractSignatures.size()) +
-                              resolved->getIndexInfos().size() + propertyCount;
+                              ch->structuredIndexInfos(resolved).size() + propertyCount;
     // An empty object literal is left out when nothing else is on the static side: `abstract class C { }` is
     // `abstract new () => {}`, not `(abstract new () => {}) & {}`.
     if (typeElementCount != 0) {

@@ -73,6 +73,29 @@ class LinkStore {
     return it == entries_.end() ? nullptr : it->second;
   }
 
+  bool empty() const { return entries_.empty(); }
+
+  template <class Fn>
+  void forEach(Fn&& fn) const {
+    for (const auto& [key, val] : entries_) {
+      fn(key, *val);
+    }
+  }
+
+  void copyFrom(const LinkStore& src) {
+    copyFrom(src, [](V& dst, const V& val) { dst = val; });
+  }
+
+  template <class CloneFn>
+  void copyFrom(const LinkStore& src, CloneFn&& clone) {
+    if (src.empty()) {
+      return;
+    }
+    for (const auto& [key, val] : src.entries_) {
+      clone(*get(key), *val);
+    }
+  }
+
   size_t bytesAllocated() const {
     size_t mapBytes = entries_.values().capacity() * sizeof(typename decltype(entries_)::value_type) +
                       entries_.bucket_count() * sizeof(uint64_t);

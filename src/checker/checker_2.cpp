@@ -1668,7 +1668,7 @@ Type* Checker::checkSuperExpression(ast::Node* node) {
     }
     return getBaseConstructorTypeOfClass(classType);
   }
-  return getTypeWithThisArgument(baseClassType, classType->asInterfaceType()->thisType, false);
+  return getTypeWithThisArgument(baseClassType, interfaceThisType(classType->asInterfaceType()), false);
 }
 
 bool Checker::isInConstructorArgumentInitializer(ast::Node* node, ast::Node* constructorDecl) {
@@ -1759,7 +1759,7 @@ Type* Checker::checkArrayLiteral(ast::Node* node, CheckMode checkMode) {
   bool inTupleContext =
       isSpreadIntoCallOrNew(node) ||
       (contextualType != nullptr && someType(contextualType, [&](Type* t) {
-         return isTupleLikeType(t) || (isGenericMappedType(t) && t->asMappedType()->nameType == nullptr &&
+         return isTupleLikeType(t) || (isGenericMappedType(t) && mappedNameType(t->asMappedType()) == nullptr &&
                                        getHomomorphicTypeVariable(t->target() != nullptr ? t->target() : t) != nullptr);
        }));
   bool hasOmittedExpression = false;
@@ -4327,10 +4327,10 @@ void Checker::contextuallyCheckFunctionExpressionOrObjectLiteralMethod(ast::Node
         }
       }
       if (contextualSignature != nullptr && getReturnTypeFromAnnotation(node) == nullptr &&
-          signature->resolvedReturnType == nullptr) {
+          signatureResolvedReturnType(signature) == nullptr) {
         Type* returnType = getReturnTypeFromBody(node, checkMode & ~CheckMode::SkipContextSensitive);
-        if (signature->resolvedReturnType == nullptr) {
-          signature->resolvedReturnType = returnType;
+        if (signatureResolvedReturnType(signature) == nullptr) {
+          setSignatureResolvedReturnType(signature, returnType);
         }
       }
       checkSignatureDeclaration(node);
@@ -5069,15 +5069,17 @@ Type* Checker::getConstraintOfIndexedAccess(Type* t) {
 
 Type* Checker::getConstraintFromIndexedAccess(Type* t) {
   IndexedAccessType* d = t->asIndexedAccessType();
-  if (d->resolvedConstraint == nullptr) {
+  Type* resolved = indexedAccessResolvedConstraint(d);
+  if (resolved == nullptr) {
     // The constraint is cached because it can be expensive to compute (e.g. when the index type is constrained
     // to a large union) and type relations may request it many times, such as once per constituent of a target union.
     Type* constraint = computeConstraintFromIndexedAccess(t);
     d = t->asIndexedAccessType();
-    d->resolvedConstraint = constraint != nullptr ? constraint : noConstraintType_;
+    resolved = constraint != nullptr ? constraint : noConstraintType_;
+    setIndexedAccessResolvedConstraint(d, resolved);
   }
-  if (d->resolvedConstraint != noConstraintType_) {
-    return d->resolvedConstraint;
+  if (resolved != noConstraintType_) {
+    return resolved;
   }
   return nullptr;
 }
@@ -5120,7 +5122,8 @@ Type* Checker::getConstraintFromConditionalType(Type* t) {
 
 Type* Checker::getDefaultConstraintOfConditionalType(Type* t) {
   ConditionalType* d = t->asConditionalType();
-  if (d->resolvedDefaultConstraint == nullptr) {
+  Type* resolved = conditionalResolvedDefaultConstraint(d);
+  if (resolved == nullptr) {
     // An `any` branch of a conditional type would normally be viral - specifically, without special handling here,
     // a conditional type with a single branch of type `any` would be assignable to anything, since it's constraint
     // would simplify to just `any`. This result is _usually_ unwanted - so instead here we elide an `any` branch
@@ -5128,20 +5131,22 @@ Type* Checker::getDefaultConstraintOfConditionalType(Type* t) {
     Type* trueConstraint = getInferredTrueTypeFromConditionalType(t);
     Type* falseConstraint = getFalseTypeFromConditionalType(t);
     if (isTypeAny(trueConstraint)) {
-      d->resolvedDefaultConstraint = falseConstraint;
+      resolved = falseConstraint;
     } else if (isTypeAny(falseConstraint)) {
-      d->resolvedDefaultConstraint = trueConstraint;
+      resolved = trueConstraint;
     } else {
       Type* types[] = {trueConstraint, falseConstraint};
-      d->resolvedDefaultConstraint = getUnionType(types);
+      resolved = getUnionType(types);
     }
+    setConditionalResolvedDefaultConstraint(d, resolved);
   }
-  return d->resolvedDefaultConstraint;
+  return resolved;
 }
 
 Type* Checker::getConstraintOfDistributiveConditionalType(Type* t) {
   ConditionalType* d = t->asConditionalType();
-  if (d->resolvedConstraintOfDistributive == nullptr) {
+  Type* resolved = conditionalResolvedConstraintOfDistributive(d);
+  if (resolved == nullptr) {
     // Check if we have a conditional type of the form 'T extends U ? X : Y', where T is a constrained
     // type parameter. If so, create an instantiation of the conditional type where T is replaced
     // with its constraint. We do this because if the constraint is a union type it will be distributed
@@ -5161,15 +5166,16 @@ Type* Checker::getConstraintOfDistributiveConditionalType(Type* t) {
         Type* instantiated = getConditionalTypeInstantiation(
             t, prependTypeMapping(arena_, d->root->checkType, constraint, d->mapper), true /*forConstraint*/, nullptr);
         if (!core::hasFlag(instantiated->flags, TypeFlags::Never)) {
-          d->resolvedConstraintOfDistributive = instantiated;
+          setConditionalResolvedConstraintOfDistributive(d, instantiated);
           return instantiated;
         }
       }
     }
-    d->resolvedConstraintOfDistributive = noConstraintType_;
+    resolved = noConstraintType_;
+    setConditionalResolvedConstraintOfDistributive(d, resolved);
   }
-  if (d->resolvedConstraintOfDistributive != noConstraintType_) {
-    return d->resolvedConstraintOfDistributive;
+  if (resolved != noConstraintType_) {
+    return resolved;
   }
   return nullptr;
 }
@@ -5216,7 +5222,8 @@ Type* Checker::getConstraintFromTypeParameter(Type* t) {
     return nullptr;
   }
   TypeParameter* tp = t->asTypeParameter();
-  if (tp->constraint == nullptr) {
+  Type* resolved = typeParameterConstraint(tp);
+  if (resolved == nullptr) {
     Type* constraint = nullptr;
     if (tp->target != nullptr) {
       constraint = instantiateType(getConstraintOfTypeParameter(tp->target), tp->mapper);
@@ -5240,10 +5247,11 @@ Type* Checker::getConstraintFromTypeParameter(Type* t) {
     if (constraint == nullptr) {
       constraint = noConstraintType_;
     }
-    tp->constraint = constraint;
+    resolved = constraint;
+    setTypeParameterConstraint(tp, resolved);
   }
-  if (tp->constraint != noConstraintType_) {
-    return tp->constraint;
+  if (resolved != noConstraintType_) {
+    return resolved;
   }
   return nullptr;
 }
@@ -6966,19 +6974,20 @@ Type* Checker::getInstantiationExpressionType(Type* exprType, ast::Node* node) {
     std::function<Type*(Type*)> getInstantiatedTypePart = [&](Type* part) -> Type* {
       if (core::hasFlag(part->flags, TypeFlags::Object)) {
         StructuredType* resolved = resolveStructuredTypeMembers(part);
-        std::vector<Signature*> callSignatures = getInstantiatedSignatures(resolved->callSignatures());
-        std::vector<Signature*> constructSignatures = getInstantiatedSignatures(resolved->constructSignatures());
-        hasSignatures =
-            hasSignatures || !resolved->callSignatures().empty() || !resolved->constructSignatures().empty();
+        auto resolvedCallSigs = structuredCallSignatures(resolved);
+        auto resolvedConstructSigs = structuredConstructSignatures(resolved);
+        std::vector<Signature*> callSignatures = getInstantiatedSignatures(resolvedCallSigs);
+        std::vector<Signature*> constructSignatures = getInstantiatedSignatures(resolvedConstructSigs);
+        hasSignatures = hasSignatures || !resolvedCallSigs.empty() || !resolvedConstructSigs.empty();
         hasApplicableSignature = hasApplicableSignature || !callSignatures.empty() || !constructSignatures.empty();
-        if (!std::ranges::equal(callSignatures, resolved->callSignatures()) ||
-            !std::ranges::equal(constructSignatures, resolved->constructSignatures())) {
+        if (!std::ranges::equal(callSignatures, resolvedCallSigs) ||
+            !std::ranges::equal(constructSignatures, resolvedConstructSigs)) {
           ast::Symbol* symbol = newSymbol(ast::SymbolFlags::None, ast::internalSymbolNameInstantiationExpression);
           TSPP_ASSERT(part->symbol != nullptr, "Instantiation expression source type must have a symbol");
           symbol->setDeclarations(arena_, part->symbol->declarations());
           Type* result = newObjectType(ObjectFlags::Anonymous | ObjectFlags::InstantiationExpressionType, symbol);
           setStructuredTypeMembers(result, structuredGetMembers(resolved), callSignatures, constructSignatures,
-                                   resolved->getIndexInfos());
+                                   structuredIndexInfos(resolved));
           result->asInstantiationExpressionType()->node = node;
           return result;
         }
@@ -7190,7 +7199,7 @@ Type* Checker::tryGetThisTypeAtEx(ast::Node* node, bool includeGlobalThis, ast::
   if (container->parent != nullptr && ast::isClassLike(container->parent)) {
     ast::Symbol* symbol = getSymbolOfDeclaration(container->parent);
     Type* t = ast::isStatic(container) ? getTypeOfSymbol(symbol)
-                                       : getDeclaredTypeOfSymbol(symbol)->asInterfaceType()->thisType;
+                                       : interfaceThisType(getDeclaredTypeOfSymbol(symbol)->asInterfaceType());
     return getFlowTypeOfReference(node, t);
   }
   if (ast::isSourceFile(container)) {

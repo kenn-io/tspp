@@ -66,6 +66,7 @@ class CheckerPool {
   std::span<const std::unique_ptr<checker::Checker>> checkers();
   // The checkers created so far, without creating any.
   std::span<const std::unique_ptr<checker::Checker>> createdCheckers() const;
+  size_t checkerCount() const { return checkers_.size(); }
 
  private:
   void createCheckers();
