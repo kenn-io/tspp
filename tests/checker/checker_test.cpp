@@ -631,6 +631,65 @@ export { out, zeroBad, boolBad, reBad };
   EXPECT_EQ(gotDiags, expectedDiags);
 }
 
+TEST(CheckerPrelude, PreservesDeferredStartupDiagnosticsAcrossPoolCheckers) {
+  // mergePatternAmbientModules evaluates module import-attribute types during startup and can queue deferred
+  // diagnostics (such as missing-property errors in `typeof obj.missing`). Verify pool checkers report the exact
+  // same diagnostics as standalone checking while keeping the frozen prelude immutable.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+declare const obj: {};
+declare module "*.x" with { type: typeof obj.missing } {
+  export const a: number;
+}
+)"},
+      {"/.src/b.ts", R"(
+declare module "*.x" with { type: string } {
+  export const b: string;
+}
+)"},
+      {"/.src/c.ts", "export const c: number = 1;\n"},
+      {"/.src/d.ts", "export const d: string = \"ok\";\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto single = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(single->error, "");
+  EXPECT_EQ(single->unported, std::vector<std::string>{});
+  std::vector<std::string> expectedDiags = formatDiagnosticsWithChains(*single);
+  ASSERT_FALSE(expectedDiags.empty());
+  EXPECT_TRUE(
+      std::ranges::any_of(expectedDiags, [](const std::string& d) { return d.find(":2339:") != std::string::npos; }));
+
+  auto opts4 = std::make_shared<core::CompilerOptions>(*single->options);
+  opts4->checkers = 4;
+  std::vector<tspath::RootedFilePath> rootNames;
+  for (const auto& f : files) {
+    rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+  }
+  tsoptions::ParsedCommandLinePtr cmd4 = tsoptions::newParsedCommandLine(
+      opts4, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+  auto prog4 = compiler::Program::newProgram(
+      compiler::ProgramOptions{.config = cmd4, .singleThreaded = core::Tristate::False, .host = single->host.get()});
+  ASSERT_EQ(prog4->checkerPool().checkerCount(), 4U);
+
+  const CheckerPrelude& prelude = prog4->checkerPrelude();
+  uint64_t hashBefore = prelude.snapshotHash();
+
+  std::vector<ast::DiagnosticPtr> collected = prog4->getProgramDiagnostics();
+  std::ranges::move(prog4->getSyntacticDiagnostics(nullptr), std::back_inserter(collected));
+  std::ranges::move(prog4->getGlobalDiagnostics(), std::back_inserter(collected));
+  std::ranges::move(prog4->getSemanticDiagnostics(nullptr), std::back_inserter(collected));
+  collected = compiler::sortAndDeduplicateDiagnostics(std::move(collected));
+
+  EXPECT_EQ(prelude.snapshotHash(), hashBefore);
+
+  std::vector<std::string> gotDiags;
+  for (const ast::DiagnosticPtr& d : collected) {
+    std::string prefix = d->file() == nullptr ? "<global>" : d->file()->fileName().asString();
+    gotDiags.push_back(prefix + ":" + std::to_string(d->code()) + ":" + formatChain(*d));
+  }
+  EXPECT_EQ(gotDiags, expectedDiags);
+}
+
 TEST(Checker, ReportsGlobalThisAndUndefinedRedeclaration) {
   auto result = compileFiles({{"/.src/g.ts", "var globalThis = 1;\nvar undefined = 2;\n"}}, {}, nullptr, nullptr,
                              tspath::rootedDirectoryPathFromNormalized("/.src"), {});

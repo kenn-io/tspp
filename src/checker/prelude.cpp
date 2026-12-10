@@ -29,6 +29,7 @@ void CheckerPrelude::freeze() {
   TSPP_ASSERT(types_.size() == static_cast<size_t>(checker_->typeCount_), "prelude type tracking mismatch");
   TSPP_ASSERT(signatures_.size() == static_cast<size_t>(checker_->signatureCount_),
               "prelude signature tracking mismatch");
+  TSPP_ASSERT(checker_->deferredDiagnosticCallbacks_.empty(), "prelude deferred diagnostics must be materialized");
 
   if (checker_->enumNumberIndexInfo_ != nullptr) {
     indexInfos_.insert(checker_->enumNumberIndexInfo_);

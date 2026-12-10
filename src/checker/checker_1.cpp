@@ -196,6 +196,7 @@ Checker::Checker(CheckerHost& program, PreludeBuildTag, std::vector<Type*>& type
                               ast::OuterExpressionKinds::None);
   program_.bindSourceFiles();
   initStandalone();
+  produceDeferredDiagnostics();
   recordPreludeTypes_ = nullptr;
   recordPreludeSignatures_ = nullptr;
 }
@@ -591,6 +592,7 @@ void Checker::initFromPrelude(const CheckerPrelude& prelude) {
   copyMap(intersectionTypes_, src.intersectionTypes_);
   copyMap(cachedTypes_, src.cachedTypes_);
   copyMap(unresolvedSymbols_, src.unresolvedSymbols_);
+  copyMap(markerTypes_, src.markerTypes_);
   copyMap(signatureInstantiations_, src.signatureInstantiations_);
   copyMap(cachedSignatures_, src.cachedSignatures_);
   copyMap(undefinedProperties_, src.undefinedProperties_);
