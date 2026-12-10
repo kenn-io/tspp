@@ -5693,14 +5693,17 @@ TEST(CheckerStore, FromTypeNodeAndSyntheticAccessorSignaturesAreOrderIndependent
 export interface Box<T> { val: T; }
 export declare function makeBox<T>(x: T): Box<T>;
 export declare function dec<T, C>(target: T, ctx: C): void;
+export declare function id<T>(x: T): T;
+export declare function captureFn<A, R>(a: A, fn: ((x: A) => A) & R): R;
 export function spreadIdx(x: Record<string, number> | Record<string, string>, y: Record<string, boolean>) {
   return { ...x, ...y };
 }
 )"},
       {"/.src/a.ts", R"(
-import { Box, dec, spreadIdx } from "./shared";
+import { Box, dec, id, captureFn, spreadIdx } from "./shared";
 export declare const annotatedBox: Box<number>;
 export const wrapAnnotated = { box: annotatedBox };
+export const idNum = captureFn(1 as number, id);
 export type SpreadIdxRet = ReturnType<typeof spreadIdx>;
 export class CA {
   @dec get prop(): number { return 1; }
@@ -5708,9 +5711,10 @@ export class CA {
 }
 )"},
       {"/.src/b.ts", R"(
-import { makeBox, dec } from "./shared";
+import { makeBox, dec, id, captureFn } from "./shared";
 export const instantiatedBox = makeBox(1);
 export const wrapInstantiated = { box: instantiatedBox };
+export const idStr = captureFn("x" as string, id);
 export class CB {
   @dec get prop(): string { return "x"; }
   @dec set prop(v: string) {}
@@ -5782,11 +5786,24 @@ export class CB {
       }
       return nullptr;
     };
+    Type* idNum = checker->getTypeOfSymbol(fileA->symbol->exports()->get("idNum"));
+    Type* idStr = checker->getTypeOfSymbol(fileB->symbol->exports()->get("idStr"));
+    EXPECT_NE(idNum, nullptr);
+    EXPECT_NE(idStr, nullptr);
+    if (idNum != nullptr && idStr != nullptr) {
+      EXPECT_TRUE(core::hasFlag(idNum->objectFlags, ObjectFlags::SingleSignatureType));
+      EXPECT_TRUE(core::hasFlag(idStr->objectFlags, ObjectFlags::SingleSignatureType));
+      EXPECT_NE(idNum->symbol, nullptr);
+      EXPECT_EQ(idNum->symbol, idStr->symbol);
+    }
+
     std::vector<Type*> synths = {
         getTargetType(fileA, 0),  // () => number
         getTargetType(fileA, 1),  // (value: number) => void
         getTargetType(fileB, 0),  // () => string
         getTargetType(fileB, 1),  // (value: string) => void
+        idNum,                    // contextual instantiation of id<number>
+        idStr,                    // contextual instantiation of id<string>
     };
     RunResult res{
         .boxRank = toTuple(boxA),

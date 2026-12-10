@@ -1021,9 +1021,11 @@ Checker::TypeRank Checker::computeTypeRank(Type* t, uint32_t& outMinCycleDepth) 
       bool isEagerObjectLiteral =
           core::hasFlag(obj->objectFlags, ObjectFlags::ObjectLiteral) ||
           (obj->symbol != nullptr && core::hasFlag(obj->symbol->flags(), ast::SymbolFlags::ObjectLiteral));
+      bool hasEagerStructure = isEagerObjectLiteral || obj->symbol == nullptr ||
+                               core::hasFlag(obj->objectFlags, ObjectFlags::SingleSignatureType);
       if (hasChild) {
         height = maxH + 1;
-      } else if (isEagerObjectLiteral || obj->symbol == nullptr) {
+      } else if (hasEagerStructure) {
         // Derive member rank strictly from creation-time provenance without reading lazy caches on borrowed
         // interface, class, merged, late-bound, instantiated, mapped, or deferred properties.
         if (obj->members != nullptr) {
@@ -1786,10 +1788,10 @@ int Checker::compareTypesStructural(Type* t1, Type* t2, StructuralCompareContext
       if (int c = compareTypeMappersStructural(o1->mapper, o2->mapper, ctx); c != 0) {
         return c;
       }
-      bool eager1 = core::hasFlag(o1->objectFlags, ObjectFlags::ObjectLiteral) || o1->symbol == nullptr ||
-                    core::hasFlag(o1->symbol->flags(), ast::SymbolFlags::ObjectLiteral);
-      bool eager2 = core::hasFlag(o2->objectFlags, ObjectFlags::ObjectLiteral) || o2->symbol == nullptr ||
-                    core::hasFlag(o2->symbol->flags(), ast::SymbolFlags::ObjectLiteral);
+      bool eager1 = core::hasFlag(o1->objectFlags, ObjectFlags::ObjectLiteral | ObjectFlags::SingleSignatureType) ||
+                    o1->symbol == nullptr || core::hasFlag(o1->symbol->flags(), ast::SymbolFlags::ObjectLiteral);
+      bool eager2 = core::hasFlag(o2->objectFlags, ObjectFlags::ObjectLiteral | ObjectFlags::SingleSignatureType) ||
+                    o2->symbol == nullptr || core::hasFlag(o2->symbol->flags(), ast::SymbolFlags::ObjectLiteral);
       if (tgt1 == nullptr && tgt2 == nullptr && o1->mapper == nullptr && o2->mapper == nullptr && eager1 && eager2) {
         std::span<Signature* const> sigs1 =
             o1->extra != nullptr ? o1->extra->signatures : std::span<Signature* const>{};
