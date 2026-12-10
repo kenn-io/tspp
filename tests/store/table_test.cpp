@@ -1,5 +1,6 @@
 #include "store/table.hpp"
 #include "store/cells.hpp"
+#include "store/dense_pages.hpp"
 
 #include <gtest/gtest.h>
 
@@ -28,6 +29,43 @@ TEST(Table, TaskLocalTableSetsAndClears) {
   EXPECT_EQ(table.get(3), 11u);
   table.clear(3);
   EXPECT_EQ(table.get(3), 0u);
+}
+
+TEST(Table, TaskLocalTableSpansMultipleDensePages) {
+  TaskLocalTable table;
+  constexpr uint32_t kKeys[] = {0, 63, 64, 4095, 4096, 8192, 100'000};
+  for (uint32_t k : kKeys) {
+    EXPECT_EQ(table.get(k), 0u);
+    table.set(k, k + 7);
+  }
+  for (uint32_t k : kKeys) {
+    EXPECT_EQ(table.get(k), k + 7);
+  }
+  for (uint32_t untouched : {1u, 62u, 65u, 4094u, 4097u, 8191u, 99'999u, 100'001u}) {
+    EXPECT_EQ(table.get(untouched), 0u);
+  }
+  table.clear(4096);
+  EXPECT_EQ(table.get(4096), 0u);
+  EXPECT_EQ(table.get(4095), 4102u);
+}
+
+TEST(Table, DenseLocalPagesAllocatesOnWriteNotRead) {
+  core::Arena arena;
+  DenseLocalPages<uint32_t> pages;
+  EXPECT_TRUE(pages.empty());
+  EXPECT_EQ(pages.tryGet(0), nullptr);
+  EXPECT_EQ(pages.tryGet(50'000), nullptr);
+  EXPECT_EQ(arena.bytesUsed(), 0u);
+
+  pages.get(50'000, arena) = 99;
+  EXPECT_FALSE(pages.empty());
+  EXPECT_GT(arena.bytesUsed(), 0u);
+  EXPECT_EQ(pages.tryGet(0), nullptr);
+  ASSERT_NE(pages.tryGet(50'000), nullptr);
+  EXPECT_EQ(*pages.tryGet(50'000), 99u);
+  pages.clear();
+  EXPECT_TRUE(pages.empty());
+  EXPECT_EQ(pages.tryGet(50'000), nullptr);
 }
 
 TEST(Table, LargeTableTouchesOnlyWrittenPages) {

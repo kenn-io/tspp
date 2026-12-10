@@ -64,6 +64,7 @@ class Program {
 
   // Gives each table an index, which keys its entries in a task's task-local part.
   uint32_t registerTable() { return tables_++; }
+  uint32_t tableCount() const { return tables_; }
 
   // Every published diagnostic, in program order.
   std::vector<Diagnostic> diagnostics() const {
@@ -71,6 +72,12 @@ class Program {
     std::vector<Diagnostic> sorted = diagnostics_;
     std::ranges::sort(sorted);
     return sorted;
+  }
+
+  // Every published opaque diagnostic payload from winning entries and committed files.
+  std::vector<DiagnosticPayload> diagnosticPayloads() const {
+    std::lock_guard lock(commitMutex_);
+    return diagnosticPayloads_;
   }
 
 #ifdef TSPP_STORE_TESTING
@@ -82,10 +89,11 @@ class Program {
   friend class Task;
 
   std::vector<FileLayout> files_;
-  // Serializes commits. Guards lastCommit_ and diagnostics_.
+  // Serializes commits. Guards lastCommit_, diagnostics_, and diagnosticPayloads_.
   mutable std::mutex commitMutex_;
   CommitNumber lastCommit_ = 0;
   std::vector<Diagnostic> diagnostics_;
+  std::vector<DiagnosticPayload> diagnosticPayloads_;
   CommitHooks hooks_;
   RecordStore records_;
   std::mutex finalMutex_;

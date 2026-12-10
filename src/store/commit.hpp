@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
 #include <tuple>
 
@@ -27,6 +28,10 @@ struct Diagnostic {
     return std::tie(a.file, a.statement, a.code, a.payload) <=> std::tie(b.file, b.statement, b.code, b.payload);
   }
 };
+
+// Opaque owned diagnostic payload (such as ast::DiagnosticPtr in src/checker), keeping src/store decoupled from AST
+// types while still participating in commit winner/loser and discard ownership.
+using DiagnosticPayload = std::shared_ptr<const void>;
 
 class RecordTable;
 

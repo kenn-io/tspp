@@ -5,12 +5,15 @@
 Today, tspp checks in parallel through `compiler::CheckerPool` (`--checkers N`), which runs `N` independent checkers
 just like `tsgo`. The shared-store parallel architecture described here is partially built:
 
-- **Implemented and tested:** the storage layer prototype (`src/store/`), its ThreadSanitizer-gated unit and
-  controlled-interleaving tests (`tests/store/`), its synthetic workload driver (`bench/store/`), the checker
-  order-dependence census behind `TSPP_CENSUS` (`src/checker/census.hpp`), and Step 1's immutable per-file dense keys
-  and non-allocating link reads (`DenseLinkStore` in `src/checker/links.hpp` and `Program::denseLayout()`).
-- **Not yet wired into `src/checker/`:** the frozen program prelude, upgraded store internals, query-frame diagnostic
-  ownership, and multi-task checking over the store.
+- **Implemented and tested:** the storage layer (`src/store/`) with per-table flat visited-file arrays, dense 64-slot
+  pages, `KeepVisitedFileLocal`, lock-free read-side interners (`RecordStore`, `TypedInterner`, `LocalInterner`),
+  `QueryFrameStack` + `DiagnosticPayload` ownership, and `holdBack` / `EarlyPublish::Allow` on `RecordTable`; its
+  ThreadSanitizer-gated unit and controlled-interleaving tests (`tests/store/`); its synthetic workload driver
+  (`bench/store/`); the checker order-dependence census behind `TSPP_CENSUS` (`src/checker/census.hpp`); Step 1's
+  immutable per-file dense keys and non-allocating link reads (`DenseLinkStore` in `src/checker/links.hpp` and
+  `Program::denseLayout()`); and Step 2's frozen `CheckerPrelude` with per-checker lazy-field overlays.
+- **Not yet wired into `src/checker/`:** single-task store mode, query-frame diagnostic ownership in the checker, and
+  multi-task checking over the store.
 
 The full mutable-state inventory of `src/checker/` (about 286 `Checker` data members, ~50 lazy object fields, and 30
 link stores) lives in [m4-checker-state-inventory.md](../research/m4-checker-state-inventory.md).
@@ -173,12 +176,12 @@ and `CheckerPool` parity green throughout:
    file (not program-globally, so `CachedCompilerHost` can keep sharing parsed/bound `lib.*.d.ts` files across
    programs) and replace read-path `LinkStore::get` calls that allocate on miss with `tryGet()`. Keep `getNodeId` /
    `getSymbolId` intact for the binder oracle and `compareSymbols`.
-2. **Frozen per-program prelude.** Construct startup intrinsic types, signatures, function mappers, global symbols, and
-   global merges once per `Program` and freeze them. Pool checkers read the frozen prelude and write lazy fields of
-   prelude types (such as `Array` members) into per-checker overlays, proving immutable published types while staying
-   byte-identical to `tsgo`.
-3. **Store upgrades and single-task store mode.** Before running multiple tasks, adapt `src/store/` for real checker
-   density:
+2. **Frozen per-program prelude (done).** Construct startup intrinsic types, signatures, function mappers, global
+   symbols, and global merges once per `Program` and freeze them. Pool checkers read the frozen prelude and write lazy
+   fields of prelude types (such as `Array` members) into per-checker overlays, proving immutable published types while
+   staying byte-identical to `tsgo`.
+3. **Store upgrades (done) and single-task store mode.** Before running multiple tasks, adapt `src/store/` for real
+   checker density:
    - Per-table flat vectors for the visited file and dense 64-slot pages for other files, keeping visited-file
      expression caches task-local (`KEEPS_VISITED_FILE_LOCAL`).
    - Lock-free read-side typed interners over program-lifetime per-worker arenas (locking only on miss) with `LOCAL`

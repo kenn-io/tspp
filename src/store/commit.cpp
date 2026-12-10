@@ -1,4 +1,5 @@
 #include <chrono>
+#include <utility>
 #include <vector>
 
 #include "store/task.hpp"
@@ -7,25 +8,31 @@ namespace tspp::store {
 
 CommitResult Task::commit(const Validator& validator) {
   TSPP_ASSERT(!needsLastRound_ || lastRound_, "store: a task that needs the last round cannot commit");
-  // 1. Prepare, without the lock: the logged entries with their values, and which slots are still empty.
+  // 1. Prepare, without the lock: find slots that are still empty, and materialize PreparedEntry only when a
+  // validator needs to inspect them.
   std::vector<PreparedEntry> prepared;
   std::vector<size_t> candidates;        // indexes into log_ of entries whose slot was empty
   std::vector<size_t> recordCandidates;  // the same for recordLog_
-  std::vector<uint32_t> recordValues;
-  prepared.reserve(log_.size());
+  if (validator) {
+    prepared.reserve(log_.size() + recordLog_.size());
+  }
+  candidates.reserve(log_.size());
   for (size_t i = 0; i < log_.size(); i++) {
     const LogEntry& entry = log_[i];
-    uint32_t value = local_.find(localKey(*entry.table, entry.key))->second.value;
-    prepared.push_back(PreparedEntry{.table = entry.table, .file = entry.file, .key = entry.key, .value = value});
+    if (validator) {
+      prepared.push_back(
+          PreparedEntry{.table = entry.table, .file = entry.file, .key = entry.key, .value = entry.value});
+    }
     if (cellValue(entry.table->load(entry.key)) == 0) {
       candidates.push_back(i);
     }
   }
-  recordValues.reserve(recordLog_.size());
+  recordCandidates.reserve(recordLog_.size());
   for (size_t i = 0; i < recordLog_.size(); i++) {
     const RecordLogEntry& entry = recordLog_[i];
-    recordValues.push_back(local_.find(localKey(*entry.table, entry.id))->second.value);
-    prepared.push_back(PreparedEntry{.value = recordValues.back(), .recordTable = entry.table, .record = entry.id});
+    if (validator) {
+      prepared.push_back(PreparedEntry{.value = entry.value, .recordTable = entry.table, .record = entry.id});
+    }
     if (cellValue(entry.table->load(entry.id)) == 0) {
       recordCandidates.push_back(i);
     }
@@ -65,19 +72,35 @@ CommitResult Task::commit(const Validator& validator) {
     program_.hooks_.afterDecide(*this);
   }
 
-  // 3. Publish. Record-keyed entries first, in log order, each with a release store: a reader that finds one also
-  // finds everything stored before it. Then the stamped entries, the diagnostics of the winners and of the file's
-  // walk, and last the commit's number, after which the stamped entries become visible all at once.
+  // 3. Publish. Record-keyed entries first, in log order, each with a release CAS (so concurrent EarlyPublish::Allow
+  // writers cannot be overwritten): a reader that finds one also finds everything stored before it. Then the stamped
+  // entries, the diagnostics and payloads of the winners and of the file's walk, and last the commit's number, after
+  // which the stamped entries become visible all at once.
   auto publishDiagnostics = [&](uint32_t first, uint32_t count) {
+    if (count == 0) {
+      return;
+    }
     auto begin = entryDiagnostics_.begin() + first;
     program_.diagnostics_.insert(program_.diagnostics_.end(), begin, begin + count);
   };
+  auto publishPayloads = [&](uint32_t first, uint32_t count) {
+    if (count == 0) {
+      return;
+    }
+    for (uint32_t k = 0; k < count; ++k) {
+      program_.diagnosticPayloads_.push_back(std::move(entryPayloads_[first + k]));
+    }
+  };
   for (size_t i : recordWinners) {
     const RecordLogEntry& entry = recordLog_[i];
-    entry.table->cells_.at(entry.id).store(packCell(recordValues[i], number), std::memory_order_release);
-    publishDiagnostics(entry.firstDiagnostic, entry.diagnosticCount);
-    if (program_.hooks_.afterRecordStore) {
-      program_.hooks_.afterRecordStore(*this);
+    uint64_t expected = 0;
+    if (entry.table->cells_.at(entry.id).compare_exchange_strong(
+            expected, packCell(entry.value, number), std::memory_order_acq_rel, std::memory_order_acquire)) {
+      publishDiagnostics(entry.firstDiagnostic, entry.diagnosticCount);
+      publishPayloads(entry.firstPayload, entry.payloadCount);
+      if (program_.hooks_.afterRecordStore) {
+        program_.hooks_.afterRecordStore(*this);
+      }
     }
   }
   for (size_t i : winners) {
@@ -86,10 +109,18 @@ CommitResult Task::commit(const Validator& validator) {
       // The rank is read after the value's acquire load, so a relaxed store before the value's release suffices.
       static_cast<OrderedTable*>(entry.table)->ranks_.at(entry.key).store(entry.rank, std::memory_order_relaxed);
     }
-    entry.table->cells_.at(entry.key).store(packCell(prepared[i].value, number), std::memory_order_release);
+    entry.table->cells_.at(entry.key).store(packCell(entry.value, number), std::memory_order_release);
     publishDiagnostics(entry.firstDiagnostic, entry.diagnosticCount);
+    publishPayloads(entry.firstPayload, entry.payloadCount);
   }
-  program_.diagnostics_.insert(program_.diagnostics_.end(), fileDiagnostics_.begin(), fileDiagnostics_.end());
+  if (!fileDiagnostics_.empty()) {
+    program_.diagnostics_.insert(program_.diagnostics_.end(), fileDiagnostics_.begin(), fileDiagnostics_.end());
+  }
+  if (!filePayloads_.empty()) {
+    for (DiagnosticPayload& p : filePayloads_) {
+      program_.diagnosticPayloads_.push_back(std::move(p));
+    }
+  }
   if (program_.hooks_.beforeAnnounce) {
     program_.hooks_.beforeAnnounce(*this);
   }

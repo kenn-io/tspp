@@ -1,19 +1,21 @@
 #pragma once
 
 // Hash-consed records: equal contents give one id, whichever task interns first. Published records live as long as
-// the program and never change.
-
-#include <ankerl/unordered_dense.h>
+// the program and never change. Reads probe each shard's grow-only bucket table wait-free; locks are taken only on
+// miss.
 
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <span>
+#include <vector>
 
 #include "core/arena.hpp"
 #include "store/cells.hpp"
 #include "store/ids.hpp"
+#include "store/interner.hpp"
 
 namespace tspp::store {
 
@@ -32,32 +34,24 @@ class RecordStore {
   size_t size() const { return next_.load(std::memory_order_relaxed) - kFirstRecordId; }
 
  private:
-  struct Hash {
-    const RecordStore* store;
-    using is_transparent = void;
-    using is_avalanching = void;
-    uint64_t operator()(RecordId id) const { return hashWords(store->contents(id)); }
-    uint64_t operator()(std::span<const uint32_t> words) const { return hashWords(words); }
-  };
-  struct Equal {
-    const RecordStore* store;
-    using is_transparent = void;
-    bool operator()(RecordId a, RecordId b) const { return a == b; }
-    bool operator()(std::span<const uint32_t> words, RecordId id) const;
-    bool operator()(RecordId id, std::span<const uint32_t> words) const { return (*this)(words, id); }
-  };
-  struct Shard {
+  static constexpr size_t kShards = 64;
+  static constexpr size_t kInitialShardCapacity = 64;
+
+  struct alignas(64) Shard {
+    std::atomic<LockFreeBucketTable*> table{nullptr};
     std::mutex mutex;
     core::Arena arena;
-    ankerl::unordered_dense::set<RecordId, Hash, Equal> ids;
-    explicit Shard(const RecordStore* store) : ids(0, Hash{store}, Equal{store}) {}
+    std::vector<std::unique_ptr<LockFreeBucketTable>> ownedTables;
   };
-  static constexpr size_t kShards = 64;
+
+  bool equalsRecord(std::span<const uint32_t> words, RecordId id) const;
+  [[gnu::noinline]] RecordId internSlow(Shard& shard, std::span<const uint32_t> words, uint64_t hash, uint32_t tag);
+  LockFreeBucketTable* growLocked(Shard& shard, LockFreeBucketTable* cur);
 
   // Each slot points to the record's block in its shard's arena: the length, then the words.
   CellArray slots_;
-  std::atomic<RecordId> next_{kFirstRecordId};
-  std::array<std::unique_ptr<Shard>, kShards> shards_;
+  alignas(64) std::atomic<RecordId> next_{kFirstRecordId};
+  std::array<Shard, kShards> shards_;
 };
 
 }  // namespace tspp::store

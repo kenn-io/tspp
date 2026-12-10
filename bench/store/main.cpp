@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "executors.hpp"
+#include "store/interner.hpp"
 #include "store/program.hpp"
 #include "store/table.hpp"
 #include "store/task.hpp"
@@ -107,6 +108,76 @@ void microbench() {
       task.intern(words, false);
     }
     report("intern-existing", seconds(start), kKeys);
+  }
+  {
+    SharedTable visitedLocal(program, kKeys, TablePolicy::KeepVisitedFileLocal);
+    auto start = Clock::now();
+    for (int r = 0; r < kRounds; r++) {
+      Task task(program);
+      task.beginFile(0);
+      for (uint32_t k = 0; k < kKeys; k++) {
+        task.write(visitedLocal, 0, k, k + 1);
+      }
+    }
+    report("keep-visited-local-write", seconds(start), double{kKeys} * kRounds);
+    Task task(program);
+    task.beginFile(0);
+    for (uint32_t k = 0; k < kKeys; k++) {
+      task.write(visitedLocal, 0, k, k + 1);
+    }
+    uint64_t sum = 0;
+    start = Clock::now();
+    for (int r = 0; r < kRounds; r++) {
+      for (uint32_t k = 0; k < kKeys; k++) {
+        sum += task.read(visitedLocal, 0, (k * 2654435761u) % kKeys);
+      }
+    }
+    report("keep-visited-local-read", seconds(start), double{kKeys} * kRounds);
+    std::printf("checksum=%llu\n", static_cast<unsigned long long>(sum));
+  }
+  {
+    RecordTable earlyTable(program, kKeys + kFirstRecordId, ValueKind::Plain, EarlyPublish::Allow);
+    Task task(program);
+    task.beginFile(0);
+    auto start = Clock::now();
+    for (uint32_t i = 0; i < kKeys; i++) {
+      task.writeEarly(earlyTable, kFirstRecordId + i, i + 1);
+    }
+    report("early-publish-record", seconds(start), kKeys);
+  }
+  {
+    struct BenchRecord {
+      uint32_t a;
+      uint32_t b;
+    };
+    struct BenchTraits {
+      uint64_t hashKey(const BenchRecord& k) const {
+        uint64_t x = (uint64_t{k.a} << 32) | k.b;
+        x ^= x >> 33;
+        x *= 0xff51afd7ed558ccdull;
+        x ^= x >> 33;
+        x *= 0xc4ceb9fe1a85ec53ull;
+        return x ^ (x >> 33);
+      }
+      uint64_t hashRecord(const BenchRecord& r) const { return hashKey(r); }
+      bool equals(const BenchRecord& k, const BenchRecord& r) const { return k.a == r.a && k.b == r.b; }
+      BenchRecord* construct(tspp::core::Arena& arena, const BenchRecord& k, RecordId) const {
+        return arena.make<BenchRecord>(k.a, k.b);
+      }
+    };
+    TypedInterner<BenchRecord, BenchRecord, BenchTraits> interner(kKeys + kFirstRecordId + 16);
+    auto start = Clock::now();
+    for (uint32_t i = 0; i < kKeys; i++) {
+      interner.intern(BenchRecord{.a = i, .b = i ^ 0x9e3779b9u});
+    }
+    report("typed-intern-new", seconds(start), kKeys);
+    uint64_t sum = 0;
+    start = Clock::now();
+    for (uint32_t i = 0; i < kKeys; i++) {
+      sum += interner.intern(BenchRecord{.a = i, .b = i ^ 0x9e3779b9u});
+    }
+    report("typed-intern-existing", seconds(start), kKeys);
+    std::printf("checksum=%llu\n", static_cast<unsigned long long>(sum));
   }
 }
 
