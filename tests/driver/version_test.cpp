@@ -50,7 +50,7 @@ TEST(Driver, VersionFalseStillShowsTheConfig) {
 TEST(Driver, ListFilesOnlyPrintsMessageChains) {
   std::string pattern = ::testing::TempDir() + "tspp-chain-XXXXXX";
   ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
-  std::filesystem::path root = pattern;
+  std::filesystem::path root = std::filesystem::canonical(pattern);
   std::ofstream(root / "tsconfig.json") << R"({ "compilerOptions": { "noLib": true, "baseUrl": "." },
     "files": ["a.ts", "missing.ts"] })";
   std::ofstream(root / "a.ts") << "";

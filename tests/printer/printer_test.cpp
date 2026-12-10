@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "ast/casts.gen.hpp"
 #include "printer/emitcontext.hpp"
 #include "printer/printer.hpp"
 #include "printer/singlelinestringwriter.hpp"

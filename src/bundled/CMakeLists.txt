@@ -5,5 +5,5 @@ if(NOT EXISTS ${TSPP_BUNDLED_LIBS_DIR}/lib.d.ts)
   message(FATAL_ERROR "bundled libs not found in ${TSPP_BUNDLED_LIBS_DIR}; run scripts/ts-ref.sh setup")
 endif()
 set_source_files_properties(libs.gen.cpp PROPERTIES
-  COMPILE_OPTIONS "--embed-dir=${TSPP_BUNDLED_LIBS_DIR};$<$<CXX_COMPILER_ID:Clang>:-Wno-c23-extensions>;$<$<CXX_COMPILER_ID:GNU>:-Wno-c++26-extensions>"
+  COMPILE_OPTIONS "--embed-dir=${TSPP_BUNDLED_LIBS_DIR};$<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-c23-extensions>;$<$<CXX_COMPILER_ID:GNU>:-Wno-c++26-extensions>"
   OBJECT_DEPENDS "${TSPP_BUNDLED_LIBS_DIR}/lib.d.ts")

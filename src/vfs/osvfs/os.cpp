@@ -6,6 +6,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
 #include <cerrno>
 #include <string>
 
@@ -24,47 +28,49 @@ bool nativeRealpath(const std::string& path, std::string& result) {
   if (path.find('\0') != std::string::npos) {
     return false;
   }
+#ifdef __linux__
   static const bool hasProcSelfFD = [] {
     struct stat st{};
     return ::stat("/proc/self/fd/", &st) == 0;
   }();
-  if (!hasProcSelfFD) {
-    char* resolved = ::realpath(path.c_str(), nullptr);
-    if (resolved == nullptr) {
+  if (hasProcSelfFD) {
+    int fd;
+    do {
+      fd = ::open(path.c_str(), O_CLOEXEC | O_PATH);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
       return false;
     }
-    result = resolved;
-    ::free(resolved);  // NOLINT(cppcoreguidelines-no-malloc)
-    return true;
+    std::string procPath = "/proc/self/fd/" + std::to_string(fd);
+    std::string buffer(256, '\0');
+    bool ok = false;
+    for (;;) {
+      ssize_t n = ::readlink(procPath.c_str(), buffer.data(), buffer.size());
+      if (n < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        break;
+      }
+      if (static_cast<size_t>(n) < buffer.size()) {
+        buffer.resize(static_cast<size_t>(n));
+        result = std::move(buffer);
+        ok = true;
+        break;
+      }
+      buffer.assign(buffer.size() * 2, '\0');
+    }
+    ::close(fd);
+    return ok;
   }
-  int fd;
-  do {
-    fd = ::open(path.c_str(), O_CLOEXEC | O_PATH);
-  } while (fd < 0 && errno == EINTR);
-  if (fd < 0) {
+#endif
+  char* resolved = ::realpath(path.c_str(), nullptr);
+  if (resolved == nullptr) {
     return false;
   }
-  std::string procPath = "/proc/self/fd/" + std::to_string(fd);
-  std::string buffer(256, '\0');
-  bool ok = false;
-  for (;;) {
-    ssize_t n = ::readlink(procPath.c_str(), buffer.data(), buffer.size());
-    if (n < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      break;
-    }
-    if (static_cast<size_t>(n) < buffer.size()) {
-      buffer.resize(static_cast<size_t>(n));
-      result = std::move(buffer);
-      ok = true;
-      break;
-    }
-    buffer.assign(buffer.size() * 2, '\0');
-  }
-  ::close(fd);
-  return ok;
+  result = resolved;
+  ::free(resolved);  // NOLINT(cppcoreguidelines-no-malloc)
+  return true;
 }
 
 // Go filepath.Clean, which filepath.Abs applies to an already absolute path.
@@ -94,9 +100,18 @@ std::string swapCase(std::string_view str) {
 tspath::CaseSensitivity fileSystemCaseSensitivity() {
   static const tspath::CaseSensitivity value = [] {
     std::string exe(4096, '\0');
+#ifdef __APPLE__
+    uint32_t size = static_cast<uint32_t>(exe.size());
+    if (_NSGetExecutablePath(exe.data(), &size) != 0) {
+      exe.resize(size);
+      TSPP_ASSERT(_NSGetExecutablePath(exe.data(), &size) == 0, "vfs: failed to get executable path");
+    }
+    exe.resize(std::char_traits<char>::length(exe.c_str()));
+#else
     ssize_t n = ::readlink("/proc/self/exe", exe.data(), exe.size());
     TSPP_ASSERT(n > 0, "vfs: failed to get executable path");
     exe.resize(static_cast<size_t>(n));
+#endif
     std::string swapped = swapCase(exe);
     struct stat st{};
     if (::stat(swapped.c_str(), &st) != 0) {

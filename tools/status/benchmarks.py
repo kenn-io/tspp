@@ -1,4 +1,4 @@
-"""Static charts and tables for the JSONL rounds written by bench/dashboard.sh."""
+"""Static charts and tables for multi-platform tspp benchmark rounds."""
 
 from datetime import datetime
 from html import escape
@@ -7,125 +7,483 @@ import math
 from pathlib import Path
 
 PHASES = {"check": "Type checking", "listFilesOnly": "File listing"}
-TOOLS = {"tspp": "tspp", "tsgo": "tsgo", "tsrs": "tsrs", "tsc-rs": "ts-rust (tsc-rs)", "bun": "bun check"}
+TOOLS = {
+    "tspp": "tspp",
+    "tsgo": "tsgo",
+    "tsrs": "tsrs",
+    "tsc-rs": "tsc-rs",
+    "bun": "bun check",
+}
+PROJECTS = {
+    "vscode": ("VS Code src", "10,427 files"),
+    "t3code": ("t3code server", "2,948 files, generic-heavy"),
+}
+PLATFORM_ORDER = ("linux-x86_64", "darwin-arm64")
+PLATFORMS = {
+    "linux-x86_64": {
+        "tab": "Linux x86-64",
+        "hash": "linux-x86_64",
+        "short": "Linux x86-64 · 16 CPUs",
+        "hardware": "Linux x86-64 · 16 CPUs (AMD Ryzen Threadripper PRO 5995WX)",
+        "reading": (
+            "On one thread tspp is fastest of all five checkers on both VS Code (12.72 s vs tsrs 13.44 s) "
+            "and t3code (5.62 s vs tsrs 5.95 s). At 16 threads tsrs and bun check edge ahead on VS Code "
+            "(1.56 s and 1.57 s vs 1.71 s), and bun check wins t3code by 43% (1.29 s vs 2.28 s) because "
+            "tspp's independent checkers rebuild shared generic types. tsrs and bun check use between a half "
+            "and a fifth of tspp's memory."
+        ),
+    },
+    "darwin-arm64": {
+        "tab": "Apple M4",
+        "hash": "apple-m4",
+        "short": "Apple M4 · 10 cores (4P + 6E)",
+        "hardware": "Apple M4 · 10 cores (4 performance, 6 efficiency) · 24 GiB · macOS arm64",
+        "reading": (
+            "With Clang PGO (BOLT targets Linux ELF and does not run on macOS), tspp runs 2.2× to 4.2× faster "
+            "than tsgo and uses less memory than tsgo on every run. tsrs leads at one thread by about 10% on "
+            "both projects (5.48 s vs 6.04 s on VS Code; 2.57 s vs 2.88 s on t3code), and bun check leads at "
+            "10 threads (1.44 s on VS Code; 0.84 s on t3code) while staying under 2 GiB."
+        ),
+    },
+}
+
+
+def round_platform(run):
+    return run.get("platform") or "linux-x86_64"
+
+
+def platform_meta(platform_id):
+    return PLATFORMS.get(platform_id, {
+        "tab": platform_id,
+        "hash": platform_id,
+        "short": platform_id,
+        "hardware": platform_id,
+        "reading": "",
+    })
+
+
+def project_heading(project_id, config=None):
+    if project_id in PROJECTS:
+        name, detail = PROJECTS[project_id]
+        return f"{name} · {detail}"
+    if config:
+        return f"{project_id} ({config})"
+    return project_id
+
+
+def short_build_label(run):
+    if run.get("build_label"):
+        return run["build_label"]
+    raw = (run.get("tspp_build") or "").lower()
+    if "bolt" in raw:
+        return "PGO + BOLT"
+    if "pgo" in raw:
+        return "PGO"
+    return "Release"
+
+
+def round_threads(rows):
+    return sorted({r["threads"] for r in rows if "threads" in r})
 
 
 def read_rounds(path):
-    return sorted((json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()),
-                  key=lambda r: r["date"])
+    rounds = []
+    for line in Path(path).read_text().splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        rec.setdefault("platform", "linux-x86_64")
+        rounds.append(rec)
+    return sorted(rounds, key=lambda r: r["date"])
+
+
+def read_run_json(path, platform_id, build_label):
+    """Convert a bench/run.py --json-out payload into a canonical multi-platform round record."""
+    raw = json.loads(Path(path).read_text())
+    meta = raw["metadata"]
+    results = []
+    for row in raw["results"]:
+        ok_samples = [s for s in row.get("samples", []) if s.get("status") == "ok"]
+        user_s = None
+        sys_s = None
+        rss_kib = None
+        if ok_samples:
+            # Pick median-consistent values from successful samples.
+            user_vals = sorted(s["user_s"] for s in ok_samples if "user_s" in s)
+            sys_vals = sorted(s["sys_s"] for s in ok_samples if "sys_s" in s)
+            rss_vals = sorted(s["rss_kib"] for s in ok_samples if "rss_kib" in s)
+            if user_vals:
+                user_s = user_vals[len(user_vals) // 2]
+            if sys_vals:
+                sys_s = sys_vals[len(sys_vals) // 2]
+            if rss_vals:
+                rss_kib = rss_vals[len(rss_vals) // 2]
+        elif row.get("rss_median_gib") is not None:
+            rss_kib = int(round(row["rss_median_gib"] * 1024 * 1024))
+        item = {
+            "project": row["project"],
+            "phase": row["phase"],
+            "tool": row["tool"],
+            "threads": row["threads"],
+            "status": row["status"],
+            "wall_s": row.get("wall_median_s"),
+            "wall_min_s": row.get("wall_min_s"),
+            "wall_max_s": row.get("wall_max_s"),
+            "cpu_s": row.get("cpu_median_s"),
+            "user_s": user_s,
+            "sys_s": sys_s,
+            "rss_kib": rss_kib,
+            "errors": row.get("errors"),
+        }
+        results.append(item)
+    return {
+        "date": meta["date"],
+        "platform": platform_id,
+        "tspp_commit": meta.get("tspp_commit") or meta.get("runner_commit") or "",
+        "build_label": build_label,
+        "tspp_build": build_label,
+        "rounds": meta.get("rounds", 1),
+        "versions": meta.get("versions", {}),
+        "projects": meta.get("projects", {}),
+        "results": results,
+    }
+
+
+def merge_rounds(existing, incoming):
+    """Merge benchmark rounds across platforms, keeping the strongest sample per (platform, commit)."""
+    by_key = {}
+    for rec in list(existing or []) + list(incoming or []):
+        item = dict(rec)
+        plat = round_platform(item)
+        item["platform"] = plat
+        commit = (item.get("tspp_commit") or "")[:7]
+        key = (plat, commit) if commit else (plat, item.get("date", ""))
+        prev = by_key.get(key)
+        if prev is None or (item.get("rounds", 1), item.get("date", "")) >= (prev.get("rounds", 1), prev.get("date", "")):
+            by_key[key] = item
+    return sorted(by_key.values(), key=lambda r: (r.get("date", ""), r["platform"]))
+
+
+def latest_by_platform(rounds):
+    """Return ordered list of (platform_id, latest_round) pairs."""
+    latest = {}
+    for run in sorted(rounds or [], key=lambda r: r.get("date", "")):
+        latest[round_platform(run)] = run
+    ordered = []
+    for plat in PLATFORM_ORDER:
+        if plat in latest:
+            ordered.append((plat, latest[plat]))
+    for plat in sorted(latest):
+        if plat not in PLATFORM_ORDER:
+            ordered.append((plat, latest[plat]))
+    return ordered
 
 
 def measured(row):
-    return row and row["status"] in ("ok", "incomplete") and row["wall_s"] > 0
+    return bool(row and row.get("status") in ("ok", "incomplete") and (row.get("wall_s") or 0) > 0)
 
 
 def format_rss_gib(row):
     rss = row.get("rss_kib")
     if not rss:
-        return "—"
+        return "n/a"
     return f"{rss / (1024 * 1024):.2f}"
 
 
 def format_cpu_s(row):
+    if row.get("cpu_s") is not None:
+        return f"{row['cpu_s']:.2f}"
     user = row.get("user_s")
     sys_s = row.get("sys_s")
     if user is None or sys_s is None:
-        return "—"
+        return "n/a"
     return f"{user + sys_s:.2f}"
 
 
-def comparison(rows):
-    indexed = {(r["tool"], r["threads"]): r for r in rows}
-
-    def ratio(row):
-        baseline = indexed.get(("tsgo", row["threads"]))
-        if measured(row) and measured(baseline) and baseline["status"] == "ok":
-            return row["wall_s"] / baseline["wall_s"]
+def speedup_range(latest_platforms):
+    """Return (min_speedup, max_speedup) of tspp over tsgo across every check row on all platforms."""
+    ratios = []
+    for _, run in latest_platforms:
+        indexed = {
+            (r["project"], r["threads"], r["tool"]): r
+            for r in run.get("results", [])
+            if r.get("phase") == "check"
+        }
+        for (proj, threads, tool), row in indexed.items():
+            if tool != "tspp" or not measured(row):
+                continue
+            go = indexed.get((proj, threads, "tsgo"))
+            if measured(go) and go["status"] == "ok":
+                ratios.append(go["wall_s"] / row["wall_s"])
+    if not ratios:
         return None
+    return min(ratios), max(ratios)
 
-    scale = max(1, *(ratio(r) or 0 for r in rows))
+
+def tsgo_summary_tables(latest_platforms):
+    """Render side-by-side tspp-vs-tsgo summary tables for every measured platform."""
+    if not latest_platforms:
+        return ""
     panels = []
-    for threads in (1, 16):
+    for plat, run in latest_platforms:
+        meta = platform_meta(plat)
+        build = short_build_label(run)
+        indexed = {
+            (r["project"], r["threads"], r["tool"]): r
+            for r in run.get("results", [])
+            if r.get("phase") == "check"
+        }
+        body = []
+        for proj in run.get("projects", {}):
+            proj_name = PROJECTS[proj][0] if proj in PROJECTS else proj
+            proj_rows = [r for r in run.get("results", []) if r["project"] == proj and r["phase"] == "check"]
+            for threads in round_threads(proj_rows):
+                go = indexed.get((proj, threads, "tsgo"))
+                cpp = indexed.get((proj, threads, "tspp"))
+                if not (measured(go) and measured(cpp)):
+                    continue
+                ratio = cpp["wall_s"] / go["wall_s"]
+                speedup = go["wall_s"] / cpp["wall_s"]
+                scale = max(1.0, ratio)
+                go_w = 100.0 / scale
+                cpp_w = max(2.0, 100.0 * ratio / scale)
+                t_label = "1 thread" if threads == 1 else f"{threads} threads"
+                bar_html = (
+                    '<div class="pair-bars" aria-hidden="true">'
+                    f'<span class="bar bar-other" style="width:{go_w:.1f}%"></span>'
+                    f'<span class="bar bar-tspp" style="width:{cpp_w:.1f}%"></span>'
+                    '</div>'
+                )
+                body.append(
+                    f'<tr><th scope="row">{escape(proj_name)} · {t_label}</th>'
+                    f'<td class="barcol">{bar_html}</td>'
+                    f'<td class="num muted">{go["wall_s"]:.2f}</td>'
+                    f'<td class="num strong-num">{cpp["wall_s"]:.2f}</td>'
+                    f'<td class="num strong-num">{speedup:.1f}×</td></tr>'
+                )
+        if not body:
+            continue
+        panels.append(
+            '<div class="table-wrap"><table class="open-table summary-table">'
+            f'<caption>{escape(meta["short"])} · {escape(build)}</caption>'
+            '<thead><tr><th>Workload</th><th class="barcol"><span class="sr-only">Relative time</span></th>'
+            '<th class="num">tsgo (s)</th><th class="num">tspp (s)</th><th class="num">Speedup</th></tr></thead>'
+            f'<tbody>{"".join(body)}</tbody></table></div>'
+        )
+    if not panels:
+        return ""
+    return f'<div class="summary-grid">{"".join(panels)}</div>'
+
+
+def comparison(rows, include_cpu=False):
+    """Render single-line open tables paired by thread count (1 thread and N threads)."""
+    indexed = {(r["tool"], r["threads"]): r for r in rows}
+    threads_list = round_threads(rows)
+    if not threads_list:
+        return ""
+
+    panels = []
+    for threads in threads_list:
+        t_rows = [indexed[(t, threads)] for t in TOOLS if (t, threads) in indexed]
+        if not t_rows:
+            continue
+        baseline = indexed.get(("tsgo", threads))
+        measured_rows = [r for r in t_rows if measured(r)]
+        max_wall = max((r["wall_s"] for r in measured_rows), default=0.0)
+        min_wall = min((r["wall_s"] for r in measured_rows), default=None)
+        rss_values = [r["rss_kib"] for r in measured_rows if r.get("rss_kib")]
+        min_rss = min(rss_values) if rss_values else None
+        show_tick = bool(measured(baseline) and max_wall > baseline["wall_s"] * 1.01)
+        tick_pct = (100.0 * baseline["wall_s"] / max_wall) if (show_tick and max_wall > 0) else None
+
         body = []
         for tool, name in TOOLS.items():
             row = indexed.get((tool, threads))
             if not row:
                 continue
             status = row["status"]
-            value = ratio(row)
-            bar = "—"
-            if value is not None:
-                width = 100 * value / scale
-                mark = 100 / scale
-                bar = (f'<svg class="ratio" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">'
-                       f'<rect class="{status} tool-{escape(tool)}" width="{width:.2f}" height="8" y="1"/>'
-                       f'<line x1="{mark:.2f}" x2="{mark:.2f}" y1="0" y2="10"/></svg>{value:.2f}×')
-            errors = row.get("errors")
-            count = "—" if errors is None else f"{errors:,}"
-            baseline = indexed.get(("tsgo", threads))
-            if tool == "tspp" and errors is not None and baseline and baseline.get("errors") is not None:
-                diff = errors - baseline["errors"]
-                if diff:
-                    count += f'<small>{diff:+,} vs tsgo</small>'
-            label = name if status == "ok" else f'{name}<small>{escape(status)}</small>'
-            wall = f'{row["wall_s"]:.2f}' if "wall_s" in row else "—"
-            cpu = format_cpu_s(row)
-            rss = format_rss_gib(row)
-            row_cls = ' class="row-tspp"' if tool == "tspp" else ""
+            is_tspp = tool == "tspp"
+            if measured(row) and max_wall > 0:
+                width_pct = 100.0 * row["wall_s"] / max_wall
+                cls = "bar-tspp" if is_tspp else "bar-other"
+                if status != "ok":
+                    cls += " bar-incomplete"
+                tick_html = (f'<span class="bar-tick" style="left:{tick_pct:.1f}%"></span>'
+                             if tick_pct is not None else "")
+                bar_html = (f'<div class="bar-track" aria-hidden="true">'
+                            f'<span class="bar {cls}" style="width:{width_pct:.1f}%"></span>{tick_html}</div>')
+            else:
+                bar_html = '<span class="muted">n/a</span>'
+
+            if measured(row):
+                wall_str = f'{row["wall_s"]:.2f}'
+                if min_wall is not None and abs(row["wall_s"] - min_wall) < 1e-9:
+                    wall_str = f'<strong>{wall_str}</strong>'
+            else:
+                wall_str = "n/a"
+
+            if measured(row) and measured(baseline) and baseline["status"] == "ok":
+                sp = baseline["wall_s"] / row["wall_s"]
+                speedup_str = "1.0×" if tool == "tsgo" else f"{sp:.1f}×"
+            else:
+                speedup_str = "n/a"
+
+            rss_str = format_rss_gib(row)
+            if rss_str != "n/a" and min_rss is not None and row.get("rss_kib") == min_rss:
+                rss_str = f'<strong>{rss_str}</strong>'
+
+            cpu_td = f'<td class="num col-cpu">{format_cpu_s(row)}</td>' if include_cpu else ""
+            label = escape(name) if status == "ok" else f'{escape(name)} <span class="muted">({escape(status)})</span>'
+            th_cls = ' class="tool-tspp"' if is_tspp else ""
             body.append(
-                f'<tr{row_cls}><th scope="row">{label}</th><td class="relative">{bar}</td>'
-                f'<td class="num">{wall}</td><td class="num">{cpu}</td>'
-                f'<td class="num">{rss}</td><td class="num">{count}</td></tr>'
+                f'<tr><th scope="row"{th_cls}>{label}</th><td class="barcol">{bar_html}</td>'
+                f'<td class="num">{wall_str}</td><td class="num">{speedup_str}</td>'
+                f'{cpu_td}<td class="num">{rss_str}</td></tr>'
             )
+
+        cpu_th = '<th class="num col-cpu">CPU (s)</th>' if include_cpu else ""
+        t_cap = "1 thread" if threads == 1 else f"{threads} threads"
         panels.append(
-            f'<div class="table-wrap"><table><caption>{threads} thread{"s" if threads > 1 else ""}</caption>'
-            '<thead><tr><th>Tool</th><th>vs tsgo</th><th class="num">Wall (s)</th>'
-            '<th class="num">CPU (s)</th><th class="num">RSS (GiB)</th>'
-            f'<th class="num">Errors</th></tr></thead><tbody>{"".join(body)}</tbody></table></div>'
+            f'<div class="table-wrap"><table class="open-table comp-table"><caption>{t_cap}</caption>'
+            '<thead><tr><th>Tool</th><th class="barcol"><span class="sr-only">Relative time</span></th>'
+            f'<th class="num">Wall (s)</th><th class="num">vs tsgo</th>{cpu_th}'
+            f'<th class="num">Peak RSS (GiB)</th></tr></thead><tbody>{"".join(body)}</tbody></table></div>'
         )
     return f'<div class="bench-pair">{"".join(panels)}</div>'
 
 
-def overview_bars(latest_round):
-    """Render compact horizontal wall-time bar charts for the latest check round (16 threads)."""
-    if not latest_round:
+def frontend_table(rows):
+    """Render a compact two-row front-end (--listFilesOnly) table per project."""
+    threads_list = round_threads(rows)
+    if not threads_list:
         return ""
-    panels = []
-    for project, info in latest_round.get("projects", {}).items():
-        rows = [
-            r for r in latest_round.get("results", [])
-            if r["project"] == project and r["phase"] == "check" and r["threads"] == 16 and measured(r)
-        ]
-        if not rows:
+    indexed = {(r["tool"], r["threads"]): r for r in rows}
+    t_low = threads_list[0]
+    t_high = threads_list[-1]
+    body = []
+    for tool in ("tspp", "tsgo"):
+        r_low = indexed.get((tool, t_low))
+        r_high = indexed.get((tool, t_high))
+        if not r_low and not r_high:
             continue
-        by_tool = {r["tool"]: r for r in rows}
-        ordered = [(t, TOOLS[t], by_tool[t]) for t in TOOLS if t in by_tool]
-        vmax = max(r["wall_s"] for _, _, r in ordered)
-        width, left, right, row_h, top = 460, 114, 128, 28, 10
-        height = top + len(ordered) * row_h + 10
-        plot_w = width - left - right
-        svg = []
-        for idx, (tool, label, row) in enumerate(ordered):
-            y = top + idx * row_h
-            bar_w = max(2.0, plot_w * row["wall_s"] / vmax)
-            cls = "bar-tspp" if tool == "tspp" else "bar-other"
-            rss = format_rss_gib(row)
-            svg.append(
-                f'<text class="bar-label" x="{left - 8}" y="{y + 16}" text-anchor="end">{escape(label)}</text>'
-                f'<rect class="{cls}" x="{left}" y="{y + 4}" width="{bar_w:.1f}" height="16" rx="3"/>'
-                f'<text class="bar-val" x="{left + bar_w + 6:.1f}" y="{y + 16}">'
-                f'{row["wall_s"]:.2f}s · {rss} GiB</text>'
-            )
-        panels.append(
-            f'<figure class="overview-chart"><figcaption><strong>{escape(project)}</strong> '
-            f'<code>{escape(info["config"])}</code> · 16 threads (lower is faster)</figcaption>'
-            f'<svg class="chart hbars" viewBox="0 0 {width} {height}" role="img" '
-            f'aria-label="{escape(project)} 16-thread type-checking wall time by tool">'
-            f'{"".join(svg)}</svg></figure>'
+        low_s = f'{r_low["wall_s"]:.2f}' if measured(r_low) else "n/a"
+        high_s = f'{r_high["wall_s"]:.2f}' if measured(r_high) else "n/a"
+        go_high = indexed.get(("tsgo", t_high))
+        if tool == "tsgo":
+            sp_s = "1.0×"
+        elif measured(r_high) and measured(go_high):
+            sp_s = f'{go_high["wall_s"] / r_high["wall_s"]:.1f}×'
+        else:
+            sp_s = "n/a"
+        th_cls = ' class="tool-tspp"' if tool == "tspp" else ""
+        body.append(
+            f'<tr><th scope="row"{th_cls}>{escape(TOOLS[tool])}</th>'
+            f'<td class="num">{low_s}</td><td class="num">{high_s}</td><td class="num">{sp_s}</td></tr>'
         )
+    if not body:
+        return ""
+    low_hdr = "1 thread (s)" if t_low == 1 else f"{t_low} threads (s)"
+    high_hdr = f"{t_high} threads (s)"
+    return (
+        '<div class="table-wrap"><table class="open-table fe-table">'
+        '<caption>Front end only (<code>--listFilesOnly</code>)</caption>'
+        f'<thead><tr><th>Tool</th><th class="num">{low_hdr}</th>'
+        f'<th class="num">{high_hdr}</th><th class="num">vs tsgo</th></tr></thead>'
+        f'<tbody>{"".join(body)}</tbody></table></div>'
+    )
+
+
+def platform_switcher(panels, group="plat"):
+    """Render CSS-only radio tabs for multi-platform panels, stacking cleanly without CSS or in print."""
     if not panels:
         return ""
-    return f'<div class="bench-pair">{"".join(panels)}</div>'
+    if len(panels) == 1:
+        _, _, content = panels[0]
+        return content
+
+    inputs = []
+    labels = []
+    sections = []
+    for idx, (plat_id, label, content) in enumerate(panels):
+        meta = platform_meta(plat_id)
+        radio_id = f"{group}-{plat_id}"
+        checked = " checked" if idx == 0 else ""
+        inputs.append(
+            f'<input class="plat-input" type="radio" name="{escape(group)}" id="{escape(radio_id)}" '
+            f'data-hash="{escape(meta["hash"])}"{checked}>'
+        )
+        labels.append(f'<label for="{escape(radio_id)}">{escape(label)}</label>')
+        sections.append(
+            f'<div class="plat-panel" data-plat="{escape(plat_id)}" id="{escape(meta["hash"])}">{content}</div>'
+        )
+    return (
+        f'<div class="platforms">{"".join(inputs)}'
+        f'<div class="plat-switch" role="tablist">{"".join(labels)}</div>'
+        f'{"".join(sections)}</div>'
+    )
+
+
+def overview_all_checkers(latest_platforms):
+    """Render Homepage Section 3: all five checkers behind the CSS-only platform switch."""
+    panels = []
+    for plat, run in latest_platforms:
+        meta = platform_meta(plat)
+        blocks = []
+        for proj, info in run.get("projects", {}).items():
+            rows = [r for r in run.get("results", []) if r["project"] == proj and r["phase"] == "check"]
+            if not rows:
+                continue
+            heading = project_heading(proj, info.get("config"))
+            blocks.append(f'<h3>{escape(heading)}</h3>{comparison(rows, include_cpu=False)}')
+        if meta.get("reading"):
+            blocks.append(f'<p class="platform-reading">{escape(meta["reading"])}</p>')
+        panels.append((plat, meta["tab"], "".join(blocks)))
+    return platform_switcher(panels, group="plat")
+
+
+def benchmarks_results_section(latest_platforms):
+    """Render Benchmarks page Results section behind the CSS-only platform switch."""
+    if not latest_platforms:
+        return ""
+    panels = []
+    for plat, run in latest_platforms:
+        meta = platform_meta(plat)
+        build = short_build_label(run)
+        date_str = run.get("date", "")[:10]
+        n_rounds = run.get("rounds", 1)
+        runs_note = f"median of {n_rounds} rotated rounds" if n_rounds > 1 else "1 run per cell"
+        blocks = [
+            f'<p class="lede">{escape(meta["hardware"])} · {escape(build)} · {escape(date_str)} · {runs_note}.</p>'
+        ]
+        for proj, info in run.get("projects", {}).items():
+            heading = project_heading(proj, info.get("config"))
+            check_rows = [r for r in run.get("results", []) if r["project"] == proj and r["phase"] == "check"]
+            fe_rows = [r for r in run.get("results", []) if r["project"] == proj and r["phase"] == "listFilesOnly"]
+            blocks.append(f'<h3>{escape(heading)}</h3>')
+            if check_rows:
+                blocks.append(comparison(check_rows, include_cpu=True))
+            if fe_rows:
+                blocks.append(frontend_table(fe_rows))
+        if meta.get("reading"):
+            blocks.append(f'<p class="platform-reading">{escape(meta["reading"])}</p>')
+
+        versions_dl = []
+        for name, version in run.get("versions", {}).items():
+            versions_dl.append(f'<dt>{escape(TOOLS.get(name, name))}</dt><dd>{escape(version or "unavailable")}</dd>')
+        for proj, info in run.get("projects", {}).items():
+            commit = info.get("commit") or "unversioned"
+            versions_dl.append(f'<dt>{escape(proj)}</dt><dd><code>{escape(commit)}</code></dd>')
+        blocks.append(
+            '<details><summary>Exact versions and project commits</summary>'
+            f'<dl>{"".join(versions_dl)}</dl>'
+            '<p><a href="status.json">Download full measurements (status.json)</a></p></details>'
+        )
+        panels.append((plat, meta["tab"], "".join(blocks)))
+    return (
+        '<section id="results"><h2>Results</h2>'
+        f'{platform_switcher(panels, group="plat")}'
+        '</section>'
+    )
 
 
 def log_ticks(low, high):
@@ -155,14 +513,16 @@ def format_tick(seconds):
 
 
 def trend(rounds, project, phase):
-    series = {1: [], 16: []}
+    series = {}
     for run in rounds:
         date = datetime.fromisoformat(run["date"])
         rows = [r for r in run["results"] if (r["project"], r["phase"]) == (project, phase)]
-        baseline = {r["threads"]: r.get("errors") for r in rows if r["tool"] == "tsgo"}
         for r in rows:
             if r["tool"] == "tspp":
-                series[r["threads"]].append((date, run["tspp_commit"], r, baseline.get(r["threads"])))
+                series.setdefault(r["threads"], []).append((date, run.get("tspp_commit", ""), r))
+    if not series:
+        return ""
+    ordered_threads = sorted(series)
     samples = [p for points in series.values() for p in points if measured(p[2])]
     if not samples:
         return ""
@@ -173,84 +533,81 @@ def trend(rounds, project, phase):
     ticks = log_ticks(min(walls), max(walls))
     log_lo, log_hi = math.log10(ticks[0]), math.log10(ticks[-1])
 
+    left, right = 68, 420
     def y_of(wall_s):
         return 132 - 108 * (math.log10(wall_s) - log_lo) / (log_hi - log_lo)
 
-    # A dot also represents the first round, before there is a line to draw.
     svg = []
-    for tick in ticks:
+    for idx, tick in enumerate(ticks):
         y = y_of(tick)
-        svg.append(f'<line class="grid" x1="52" x2="404" y1="{y:.2f}" y2="{y:.2f}"/>'
-                   f'<text class="tick" x="46" y="{y + 4:.2f}" text-anchor="end">{format_tick(tick)}</text>')
-    labels = [(52, "start", first.strftime("%b %d %H:%M"))]
+        cls = "tick" if idx in (0, len(ticks) - 1) or len(ticks) <= 4 else "tick tick-minor"
+        svg.append(f'<line class="grid" x1="{left}" x2="{right}" y1="{y:.2f}" y2="{y:.2f}"/>'
+                   f'<text class="{cls}" x="{left - 6}" y="{y + 4:.2f}" text-anchor="end">{format_tick(tick)}</text>')
+    mid = (left + right) / 2
     if span:
-        labels.append((404, "end", last.strftime("%b %d %H:%M")))
+        labels = [
+            (left, "start", first.strftime("%b %d %H:%M")),
+            (right, "end", last.strftime("%b %d %H:%M")),
+        ]
+    else:
+        labels = [(mid, "middle", first.strftime("%b %d %H:%M"))]
     for x, anchor, label in labels:
         svg.append(f'<text class="tick" x="{x}" y="153" text-anchor="{anchor}">{label}</text>')
-    for threads, points in series.items():
+
+    for idx, threads in enumerate(ordered_threads):
+        points = series[threads]
+        s_cls = "series-low" if idx == 0 else "series-high"
         previous = None
-        for date, commit, row, go_errors in points:
+        for date, commit, row in points:
             if not measured(row):
                 previous = None
                 continue
-            x = 52 + 352 * (date - first).total_seconds() / span if span else 52
+            x = left + (right - left) * (date - first).total_seconds() / span if span else mid
             y = y_of(row["wall_s"])
             status = row["status"]
             if previous and previous[2] == status:
-                svg.append(f'<line class="series-{threads}" x1="{previous[0]:.2f}" y1="{previous[1]:.2f}" '
+                svg.append(f'<line class="{s_cls}" x1="{previous[0]:.2f}" y1="{previous[1]:.2f}" '
                            f'x2="{x:.2f}" y2="{y:.2f}"/>')
-            title = escape(f'{date.isoformat()} · {commit[:8]} · {threads} threads · {row["wall_s"]:.2f}s · {status}')
-            if go_errors is not None and row.get("errors") is not None:
-                title += f' · {row["errors"]:,} errors ({row["errors"] - go_errors:+,} vs tsgo)'
-            svg.append(f'<circle class="series-{threads} {status}" cx="{x:.2f}" cy="{y:.2f}" r="4">'
+            title = escape(f'{date.isoformat()[:16]} · {commit[:8]} · {threads} threads · {row["wall_s"]:.2f} s · {status}')
+            svg.append(f'<circle class="{s_cls} {status}" cx="{x:.2f}" cy="{y:.2f}" r="3">'
                        f'<title>{title}</title></circle>')
             previous = (x, y, status)
     name = PHASES[phase]
-    return (f'<figure><figcaption>{name}</figcaption><svg class="chart bench-trend" viewBox="0 0 424 164" '
+    return (f'<figure><figcaption>{name}</figcaption><svg class="chart bench-trend" viewBox="0 0 440 164" '
             f'role="img" aria-label="{escape(project)} tspp {name.lower()} wall time in seconds (log scale)">'
             f'{"".join(svg)}</svg></figure>')
 
 
 def trends_section(rounds):
+    """Render per-platform timing history charts on Status."""
     if not rounds:
         return ""
-    latest = rounds[-1]
-    parts = ['<section id="timing-history"><h2>Benchmark timing history</h2>'
-             '<p class="lede">tspp wall time (log scale). '
-             'Outlined marks show early partial checks before checker parity completed.</p>'
-             '<div class="legend"><span>1 thread</span><span>16 threads</span></div>']
-    for project, info in latest["projects"].items():
-        charts = "".join(trend(rounds, project, phase) for phase in PHASES)
-        if charts:
-            parts.append(f'<h3>{escape(project)} <code>{escape(info["config"])}</code></h3>'
-                         f'<div class="bench-pair">{charts}</div>')
+    by_plat = {}
+    for run in sorted(rounds, key=lambda r: r.get("date", "")):
+        by_plat.setdefault(round_platform(run), []).append(run)
+    ordered_plats = [p for p in PLATFORM_ORDER if p in by_plat] + [p for p in sorted(by_plat) if p not in PLATFORM_ORDER]
+
+    parts = [
+        '<section id="timing-history"><h2>Benchmark timing history</h2>'
+        '<p class="lede">tspp wall time (log scale). '
+        'Outlined marks show early partial checks before checker parity completed.</p>'
+    ]
+    for plat in ordered_plats:
+        plat_rounds = by_plat[plat]
+        latest = plat_rounds[-1]
+        meta = platform_meta(plat)
+        all_rows = [r for run in plat_rounds for r in run.get("results", []) if r.get("tool") == "tspp"]
+        t_list = round_threads(all_rows)
+        legend_items = "".join(
+            f'<span class="{"leg-low" if i == 0 else "leg-high"}">'
+            f'{"1 thread" if t == 1 else f"{t} threads"}</span>'
+            for i, t in enumerate(t_list)
+        )
+        parts.append(f'<h3>{escape(meta["tab"])}</h3><div class="legend">{legend_items}</div>')
+        for proj, info in latest.get("projects", {}).items():
+            charts = "".join(trend(plat_rounds, proj, phase) for phase in PHASES)
+            if charts:
+                parts.append(f'<h4>{escape(project_heading(proj, info.get("config")))}</h4>'
+                             f'<div class="bench-pair">{charts}</div>')
     parts.append("</section>")
-    return "".join(parts)
-
-
-def section(rounds):
-    if not rounds:
-        return ""
-    latest = rounds[-1]
-    intro = (f'<section id="live-benchmarks"><h2>Latest recorded round</h2><p class="lede">'
-             f'{escape(latest["date"][:16].replace("T", " "))} UTC · tspp <code>{escape(latest["tspp_commit"][:8])}</code> '
-             f'({escape(latest.get("tspp_build", "the release preset"))}). '
-             'Each tool ran once with 1 or 16 CPUs available. The vertical mark is tsgo at the same thread count and phase.</p>')
-    parts = [intro]
-    for project, info in latest["projects"].items():
-        parts.append(f'<h3>{escape(project)} <code>{escape(info["config"])}</code></h3>')
-        for phase, name in PHASES.items():
-            rows = [r for r in latest["results"] if (r["project"], r["phase"]) == (project, phase)]
-            if rows:
-                parts.append(f'<h4>{name}</h4>{comparison(rows)}')
-        charts = "".join(trend(rounds, project, phase) for phase in PHASES)
-        if charts:
-            parts.append('<h4>tspp timing history (log scale)</h4><div class="legend"><span>1 thread</span>'
-                         f'<span>16 threads</span></div><div class="bench-pair">{charts}</div>')
-    parts.append('<details><summary>Exact versions and project commits</summary><dl>')
-    for name, version in latest["versions"].items():
-        parts.append(f'<dt>{escape(TOOLS.get(name, name))}</dt><dd>{escape(version or "unavailable")}</dd>')
-    for name, info in latest["projects"].items():
-        parts.append(f'<dt>{escape(name)}</dt><dd><code>{escape(info["commit"] or "unversioned")}</code></dd>')
-    parts.append('</dl><p><a href="status.json">Download full measurements (status.json)</a></p></details></section>')
     return "".join(parts)
