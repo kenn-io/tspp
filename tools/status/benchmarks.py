@@ -216,7 +216,7 @@ def trends_section(rounds):
         return ""
     latest = rounds[-1]
     parts = ['<section id="timing-history"><h2>Benchmark timing history</h2>'
-             '<p class="lede">tspp wall time across recorded dashboard rounds (log scale). '
+             '<p class="lede">tspp wall time (log scale). '
              'Outlined marks show early partial checks before checker parity completed.</p>'
              '<div class="legend"><span>1 thread</span><span>16 threads</span></div>']
     for project, info in latest["projects"].items():

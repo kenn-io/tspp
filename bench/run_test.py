@@ -19,16 +19,19 @@ class BenchmarkRunHelpersTest(unittest.TestCase):
         self.assertEqual(cmd1[cmd1.index("--singleThreaded") + 1], "true")
         self.assertEqual(cmd1[cmd1.index("--checkers") + 1], "1")
         self.assertEqual(cmd1[cmd1.index("--composite") + 1], "false")
+        self.assertEqual(cmd1[cmd1.index("--noCheck") + 1], "false")
         self.assertIn("--noEmit", cmd1)
 
         cmd16 = bench_run.build_command("tsgo", Path("/bin/tsc"), "src/tsconfig.json", "listFilesOnly", 16)
         self.assertEqual(cmd16[cmd16.index("--singleThreaded") + 1], "false")
         self.assertEqual(cmd16[cmd16.index("--checkers") + 1], "16")
         self.assertEqual(cmd16[cmd16.index("--composite") + 1], "false")
+        self.assertNotIn("--noCheck", cmd16)
         self.assertIn("--listFilesOnly", cmd16)
 
         cmd_bun = bench_run.build_command("bun", Path("/bin/bun"), "apps/server/tsconfig.json", "check", 8)
         self.assertEqual(cmd_bun[:4], ["/bin/bun", "check", "--no-script", "--all"])
+        self.assertIn("--noCheck=false", cmd_bun)
         self.assertIn("--threads=8", cmd_bun)
 
     def test_summarize_samples_computes_medians_and_ranges(self):

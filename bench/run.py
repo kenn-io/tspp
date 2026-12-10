@@ -131,9 +131,9 @@ def detect_tools(bench_dir, tspp_bin, requested):
 def build_command(tool, binary, config, phase, threads):
     if tool == "bun":
         return [str(binary), "check", "--no-script", "--all", "--no-pretty",
-                f"--threads={threads}", "-p", config]
+                "--noCheck=false", f"--threads={threads}", "-p", config]
     mode = "--listFilesOnly" if phase == "listFilesOnly" else "--noEmit"
-    return [
+    cmd = [
         str(binary),
         "-p", config,
         "--pretty", "false",
@@ -141,8 +141,11 @@ def build_command(tool, binary, config, phase, threads):
         "--composite", "false",
         "--singleThreaded", "true" if threads == 1 else "false",
         "--checkers", str(threads),
-        mode,
     ]
+    if phase == "check":
+        cmd.extend(["--noCheck", "false"])
+    cmd.append(mode)
+    return cmd
 
 
 def _is_config_file(diag_file, cwd, config_path):

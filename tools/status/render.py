@@ -556,7 +556,7 @@ def build_overview_page(history, packages, rounds, ts_version):
   <h2>How tspp is built</h2>
   <div class="cards">
     <div class="card">
-      <h3>Arena-allocated C++20</h3>
+      <h3>Memory management</h3>
       <p><code>mimalloc</code> v3.6.1 manages memory for syntax trees, symbols, and types. Types use 32 bytes
       (half a cache line) without virtual calls; small cache entries avoid extra allocations.</p>
     </div>
@@ -572,7 +572,7 @@ def build_overview_page(history, packages, rounds, ts_version):
       VS Code and t3code.</p>
     </div>
     <div class="card">
-      <h3>Next: shared-store parallel checker</h3>
+      <h3>Next: sharing work across threads</h3>
       <p>Independent checkers repeat work on t3code's generic types (3.0x CPU at 16 threads). A tested prototype
       prepares for sharing types across threads. <a href="architecture.html#shared-store-parallel-checker">See the design</a>.</p>
     </div>
