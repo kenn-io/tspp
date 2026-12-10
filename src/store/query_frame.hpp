@@ -27,7 +27,7 @@ class QueryFrameStack {
   Frame push() {
     size_t start = buffer_.size();
     size_t d = frames_.size();
-    frames_.push_back(start);
+    frames_.push_back(FrameState{.start = start, .heldBack = false});
     return Frame{.start = start, .depth = d};
   }
 
@@ -43,17 +43,30 @@ class QueryFrameStack {
     return std::span<const Diag>(buffer_.data() + frame.start, buffer_.size() - frame.start);
   }
 
-  // Pops `frame` and truncates the buffer back to `frame.start`, dropping its diagnostics (typically after copying
-  // peek(frame) into a Task log entry).
-  void popAndDrop(Frame frame) {
+  // True if this frame emitted diagnostics or any nested cached child buffered diagnostics/payloads that have not
+  // been committed yet, meaning an enclosing result must not early-publish ahead of commit.
+  bool isHeldBack(Frame frame) const {
     verifyTop(frame);
-    buffer_.resize(frame.start);
-    frames_.pop_back();
+    return frames_.back().heldBack || buffer_.size() > frame.start;
   }
 
-  // Moves `frame`'s diagnostics out into a vector and pops `frame`.
+  // Pops `frame` and truncates the buffer back to `frame.start`, dropping its diagnostics (typically after copying
+  // peek(frame) into a buffered Task log entry). Propagates hold-back to the enclosing frame if this frame had
+  // diagnostics or a held-back child.
+  void popAndDrop(Frame frame) {
+    verifyTop(frame);
+    bool propagate = frames_.back().heldBack || buffer_.size() > frame.start;
+    buffer_.resize(frame.start);
+    frames_.pop_back();
+    if (propagate && !frames_.empty()) {
+      frames_.back().heldBack = true;
+    }
+  }
+
+  // Moves `frame`'s diagnostics out into a vector and pops `frame`, propagating hold-back if non-empty or held back.
   std::vector<Diag> take(Frame frame) {
     verifyTop(frame);
+    bool propagate = frames_.back().heldBack || buffer_.size() > frame.start;
     std::vector<Diag> out;
     if (buffer_.size() > frame.start) {
       out.reserve(buffer_.size() - frame.start);
@@ -63,17 +76,33 @@ class QueryFrameStack {
       buffer_.resize(frame.start);
     }
     frames_.pop_back();
+    if (propagate && !frames_.empty()) {
+      frames_.back().heldBack = true;
+    }
     return out;
   }
 
   // Pops `frame` without truncating so its diagnostics roll up into the enclosing frame (or top-level file buffer).
   void bubble(Frame frame) {
     verifyTop(frame);
+    bool childHeld = frames_.back().heldBack;
     frames_.pop_back();
+    if (childHeld && !frames_.empty()) {
+      frames_.back().heldBack = true;
+    }
   }
 
-  // Drops `frame`'s diagnostics (speculative or aborted query) and pops `frame`.
-  void discard(Frame frame) { popAndDrop(frame); }
+  // Drops `frame`'s own diagnostics (speculative or aborted query) and pops `frame`. Does not propagate this frame's
+  // discarded diagnostics, while still propagating any already-buffered child hold-back.
+  void discard(Frame frame) {
+    verifyTop(frame);
+    bool childHeld = frames_.back().heldBack;
+    buffer_.resize(frame.start);
+    frames_.pop_back();
+    if (childHeld && !frames_.empty()) {
+      frames_.back().heldBack = true;
+    }
+  }
 
   // Drains all top-level (file-walk) diagnostics once every query frame has closed.
   std::vector<Diag> drainTopLevel() {
@@ -102,6 +131,7 @@ class QueryFrameStack {
     }
 
     std::span<const Diag> peek() const { return stack_.peek(frame_); }
+    bool isHeldBack() const { return stack_.isHeldBack(frame_); }
     void commitAndDrop() {
       TSPP_ASSERT(active_, "store: query frame scope already closed");
       active_ = false;
@@ -130,13 +160,18 @@ class QueryFrameStack {
   };
 
  private:
+  struct FrameState {
+    size_t start = 0;
+    bool heldBack = false;
+  };
+
   void verifyTop(Frame frame) const {
-    TSPP_ASSERT(!frames_.empty() && frames_.size() - 1 == frame.depth && frames_.back() == frame.start,
+    TSPP_ASSERT(!frames_.empty() && frames_.size() - 1 == frame.depth && frames_.back().start == frame.start,
                 "store: mismatched query frame pop");
   }
 
   std::vector<Diag> buffer_;
-  std::vector<size_t> frames_;
+  std::vector<FrameState> frames_;
 };
 
 }  // namespace tspp::store

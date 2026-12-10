@@ -295,6 +295,21 @@ TEST(Records, HoldBackStopEarlyPublishAndDiagnosticsDeferToCommit) {
   EXPECT_FALSE(orderedTask.mayPublishEarly());
   EXPECT_EQ(orderedTask.writeEarly(table, r4, 40), 40u);
   EXPECT_EQ(reader.read(table, r4), 0u);
+
+  // An active provisional placeholder also disables early publish until replaced by a final write.
+  SharedTable shared(program, 8);
+  RecordId r5 = reader.intern(std::array<uint32_t, 1>{5}, false);
+  RecordId r6 = reader.intern(std::array<uint32_t, 1>{6}, false);
+  Task provTask(program);
+  provTask.beginFile(0);
+  provTask.writeProvisional(shared, 0, 1, 99);
+  EXPECT_FALSE(provTask.mayPublishEarly());
+  EXPECT_EQ(provTask.writeEarly(table, r5, 50), 50u);
+  EXPECT_EQ(reader.read(table, r5), 0u);
+  provTask.write(shared, 0, 1, 100);
+  EXPECT_TRUE(provTask.mayPublishEarly());
+  EXPECT_EQ(provTask.writeEarly(table, r6, 60), 60u);
+  EXPECT_EQ(reader.read(table, r6), 60u);
 }
 
 TEST(Records, EarlyPublishWinsCleanlyAgainstPausedCommit) {

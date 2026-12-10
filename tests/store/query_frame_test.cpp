@@ -166,5 +166,90 @@ TEST(QueryFrame, SingleTaskDiscardAndRecheckProducesIdenticalPayloads) {
   EXPECT_EQ(rechecked, baseline);
 }
 
+TEST(QueryFrame, EarlyPublishParentHeldBackByDiagnosticBearingChildWhilePureSiblingPublishes) {
+  Program program({FileLayout{.firstKey = 0, .keyCount = 8}});
+  SharedTable childTable(program, 8);
+  RecordTable parentTable(program, 64, ValueKind::Plain, EarlyPublish::Allow);
+  Task setup(program);
+  RecordId parentWithDiagChild = setup.intern(std::array<uint32_t, 1>{10}, false);
+  RecordId transitiveParent = setup.intern(std::array<uint32_t, 1>{15}, false);
+  RecordId independentPure = setup.intern(std::array<uint32_t, 1>{20}, false);
+
+  int attempts = 0;
+  uint64_t firstAttemptEarlyPublishes = 0;
+  bool pureVisibleAfterFirstAttempt = false;
+  bool parentVisibleAfterFirstAttempt = false;
+  bool transitiveVisibleAfterFirstAttempt = false;
+
+  runProgram(program, 1, [&](Task& task, FileId file) {
+    task.beginFile(file);
+    QueryFrameStack<DiagnosticPayload> frames;
+    attempts++;
+
+    // Parent query computes an EarlyPublish::Allow RecordTable entry by calling a cached child that emits a
+    // diagnostic and drops its own frame (leaving the parent's frame diagnostic span empty).
+    if (task.read(parentTable, parentWithDiagChild) == 0) {
+      Task::QueryFrameScope parentFrame(task, frames);
+      uint32_t childVal = task.read(childTable, file, 1);
+      if (childVal == 0) {
+        Task::QueryFrameScope childFrame(task, frames);
+        frames.emit(std::make_shared<int>(4242));
+        childVal = 7;
+        task.writeWithPayloads(childTable, file, 1, childVal, childFrame.peek());
+        childFrame.commitAndDrop();
+      }
+      // Parent's own frame has no diagnostics, but it must be held back because its child buffered a diagnostic.
+      EXPECT_TRUE(parentFrame.peek().empty());
+      EXPECT_TRUE(parentFrame.isHeldBack());
+      EXPECT_FALSE(task.mayPublishEarly());
+      task.writeEarly(parentTable, parentWithDiagChild, childVal + 100);
+      parentFrame.commitAndDrop();
+    }
+
+    // A later query on the same task that hits the already-buffered diagnostic-bearing entry locally is also held back.
+    if (task.read(parentTable, transitiveParent) == 0) {
+      Task::QueryFrameScope transitiveFrame(task, frames);
+      uint32_t cachedChild = task.read(childTable, file, 1);
+      EXPECT_EQ(cachedChild, 7u);
+      EXPECT_FALSE(task.mayPublishEarly());
+      task.writeEarly(parentTable, transitiveParent, cachedChild + 200);
+      transitiveFrame.commitAndDrop();
+    }
+
+    // After the held-back queries exit, an independent pure query on the same task remains eligible for early publish.
+    if (task.read(parentTable, independentPure) == 0) {
+      Task::QueryFrameScope pureFrame(task, frames);
+      EXPECT_FALSE(pureFrame.isHeldBack());
+      EXPECT_TRUE(task.mayPublishEarly());
+      task.writeEarly(parentTable, independentPure, 555);
+      pureFrame.commitAndDrop();
+    }
+
+    if (attempts == 1) {
+      firstAttemptEarlyPublishes = task.earlyPublishes();
+      Task observer(program);
+      observer.beginFile(file);
+      pureVisibleAfterFirstAttempt = observer.read(parentTable, independentPure) == 555u;
+      parentVisibleAfterFirstAttempt = observer.read(parentTable, parentWithDiagChild) != 0u;
+      transitiveVisibleAfterFirstAttempt = observer.read(parentTable, transitiveParent) != 0u;
+      return FileOutcome::Recheck;
+    }
+    return FileOutcome::Done;
+  });
+
+  EXPECT_EQ(attempts, 2);
+  EXPECT_EQ(firstAttemptEarlyPublishes, 1u);
+  EXPECT_TRUE(pureVisibleAfterFirstAttempt);
+  EXPECT_FALSE(parentVisibleAfterFirstAttempt);
+  EXPECT_FALSE(transitiveVisibleAfterFirstAttempt);
+  // On retry, parentWithDiagChild missed, re-ran childTable[1], and committed its diagnostic payload.
+  EXPECT_EQ(payloadValues(program), (std::vector<int>{4242}));
+  Task finalReader(program);
+  finalReader.beginFile(0);
+  EXPECT_EQ(finalReader.read(parentTable, parentWithDiagChild), 107u);
+  EXPECT_EQ(finalReader.read(parentTable, transitiveParent), 207u);
+  EXPECT_EQ(finalReader.read(parentTable, independentPure), 555u);
+}
+
 }  // namespace
 }  // namespace tspp::store

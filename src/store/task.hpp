@@ -15,6 +15,7 @@
 #include "store/ids.hpp"
 #include "store/ordered.hpp"
 #include "store/program.hpp"
+#include "store/query_frame.hpp"
 #include "store/table.hpp"
 
 namespace tspp::store {
@@ -44,10 +45,19 @@ class Task {
     write(table, file, key, value, {}, payloads);
   }
   // Reports a diagnostic of the visited file's own walk, published by the commit that ends the file.
-  void reportInFile(Diagnostic diagnostic) { fileDiagnostics_.push_back(diagnostic); }
-  void reportInFilePayload(DiagnosticPayload payload) { filePayloads_.push_back(std::move(payload)); }
+  void reportInFile(Diagnostic diagnostic) {
+    fileDiagnostics_.push_back(diagnostic);
+    holdBackEnclosingQueries();
+  }
+  void reportInFilePayload(DiagnosticPayload payload) {
+    filePayloads_.push_back(std::move(payload));
+    holdBackEnclosingQueries();
+  }
   void reportInFilePayloads(std::span<const DiagnosticPayload> payloads) {
-    filePayloads_.insert(filePayloads_.end(), payloads.begin(), payloads.end());
+    if (!payloads.empty()) {
+      filePayloads_.insert(filePayloads_.end(), payloads.begin(), payloads.end());
+      holdBackEnclosingQueries();
+    }
   }
   // Publishes what this task logged since its last commit. On rejection nothing is stored, and the caller discards
   // the task.
@@ -97,7 +107,9 @@ class Task {
   uint32_t holdBackDepth() const { return holdBack_; }
   // Permanently disables early publication for the remainder of this task.
   void stopEarlyPublish() { earlyPublishDisabled_ = true; }
-  bool mayPublishEarly() const { return holdBack_ == 0 && !earlyPublishDisabled_ && !needsLastRound_; }
+  bool mayPublishEarly() const {
+    return holdBack_ == 0 && activeProvisionals_ == 0 && !earlyPublishDisabled_ && !needsLastRound_;
+  }
   uint64_t earlyPublishes() const { return earlyPublishes_; }
 
   class HoldBackGuard {
@@ -111,6 +123,50 @@ class Task {
     Task& task_;
   };
 
+  // Tracks nested query scopes on this task: if any child query buffers an entry carrying diagnostics or payloads,
+  // every enclosing query scope holds back early publication until it exits, while independent sibling or later
+  // queries remain eligible for early publication.
+  void beginQuery() { queryHeldBack_.push_back(false); }
+  void endQuery() {
+    TSPP_ASSERT(!queryHeldBack_.empty(), "store: unbalanced endQuery");
+    if (queryHeldBack_.back()) {
+      endHoldBack();
+    }
+    queryHeldBack_.pop_back();
+  }
+
+  class QueryGuard {
+   public:
+    explicit QueryGuard(Task& task) : task_(task) { task_.beginQuery(); }
+    QueryGuard(const QueryGuard&) = delete;
+    QueryGuard& operator=(const QueryGuard&) = delete;
+    ~QueryGuard() { task_.endQuery(); }
+
+   private:
+    Task& task_;
+  };
+
+  // Combines Task::QueryGuard with QueryFrameStack<Diag>::Scope so nested cached queries automatically propagate
+  // unpublished diagnostic dependencies to enclosing early-publish eligibility.
+  template <class Diag>
+  class QueryFrameScope {
+   public:
+    QueryFrameScope(Task& task, QueryFrameStack<Diag>& stack) : query_(task), scope_(stack) {}
+    QueryFrameScope(const QueryFrameScope&) = delete;
+    QueryFrameScope& operator=(const QueryFrameScope&) = delete;
+
+    std::span<const Diag> peek() const { return scope_.peek(); }
+    bool isHeldBack() const { return scope_.isHeldBack(); }
+    void commitAndDrop() { scope_.commitAndDrop(); }
+    std::vector<Diag> take() { return scope_.take(); }
+    void bubble() { scope_.bubble(); }
+    void discard() { scope_.discard(); }
+
+   private:
+    QueryGuard query_;
+    typename QueryFrameStack<Diag>::Scope scope_;
+  };
+
   size_t loggedCount() const { return log_.size() + recordLog_.size(); }
   // Reads that missed although another task had published the entry, because this task's snapshot predates it.
   uint64_t hiddenMisses() const { return hiddenMisses_; }
@@ -118,10 +174,13 @@ class Task {
  private:
   struct LocalSlot {
     uint32_t value = 0;
-    // For SharedTable::visited: matches visitedGen_ (provisional) or visitedGen_ | 1 (logged).
-    // For SharedTable::other and RecordTable: 0 = empty, 1 = provisional / local-record, 2 = logged.
+    // Bit 31 (kDiagBit) marks an entry carrying (or depending on) uncommitted diagnostics/payloads.
+    // For SharedTable::visited: low 31 bits match visitedGen_ (provisional) or visitedGen_ | 1 (logged).
+    // For SharedTable::other and RecordTable: low 31 bits are 0 = empty, 1 = provisional/local-record, 2 = logged.
     uint32_t meta = 0;
   };
+  static constexpr uint32_t kDiagBit = uint32_t{1} << 31;
+  static constexpr uint32_t kVisitedGenMask = ~(uint32_t{1} | kDiagBit);
   struct TableLocal {
     // SharedTable: flat array for visited file (indexed by key - visitedFirstKey_).
     // RecordTable: flat array for local records (indexed by id & ~kLocalBit).
@@ -157,6 +216,8 @@ class Task {
   static constexpr uint32_t kNoRank = ~uint32_t{0};
 
   static void checkValue(ValueKind kind, uint32_t value);
+  bool currentQueryHeldBack() const { return !queryHeldBack_.empty() && queryHeldBack_.back(); }
+  void holdBackEnclosingQueries();
   TableLocal& tableLocalFor(uint32_t tableIndex);
   uint32_t writeRecordImpl(RecordTable& table, RecordId id, uint32_t value, std::span<const Diagnostic> diagnostics,
                            std::span<const DiagnosticPayload> payloads);
@@ -189,6 +250,7 @@ class Task {
   uint32_t activeProvisionals_ = 0;
   bool hasVisitedLocalWrites_ = false;
   bool rejected_ = false;
+  std::vector<bool> queryHeldBack_;
   std::vector<Diagnostic> entryDiagnostics_;
   std::vector<DiagnosticPayload> entryPayloads_;
   std::vector<std::span<const uint32_t>> localRecords_;

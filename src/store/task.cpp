@@ -13,18 +13,27 @@ Task::TableLocal& Task::tableLocalFor(uint32_t tableIndex) {
   return tableLocals_[tableIndex];
 }
 
+void Task::holdBackEnclosingQueries() {
+  for (size_t i = 0; i < queryHeldBack_.size(); ++i) {
+    if (!queryHeldBack_[i]) {
+      queryHeldBack_[i] = true;
+      beginHoldBack();
+    }
+  }
+}
+
 void Task::beginFile(FileId file) {
   TSPP_ASSERT(file < program_.fileCount(), "store: file out of range");
   TSPP_ASSERT(!rejected_, "store: discard task after rejected commit");
   TSPP_ASSERT(log_.empty() && recordLog_.empty() && fileDiagnostics_.empty() && filePayloads_.empty() &&
-                  !hasVisitedLocalWrites_ && activeProvisionals_ == 0,
+                  !hasVisitedLocalWrites_ && activeProvisionals_ == 0 && queryHeldBack_.empty(),
               "store: commit or discard pending work before beginFile");
   visited_ = file;
   const FileLayout& layout = program_.layout(file);
   visitedFirstKey_ = layout.firstKey;
   visitedKeyCount_ = layout.keyCount;
   visitedGen_ += 2;
-  if (visitedGen_ == 0) {
+  if ((visitedGen_ & kVisitedGenMask) == 0) {
     visitedGen_ = 2;
     for (TableLocal& tl : tableLocals_) {
       if (!tl.isRecordTable) {
@@ -72,7 +81,10 @@ uint32_t Task::read(const SharedTable& table, FileId file, Key key) {
       uint32_t rel = key - visitedFirstKey_;
       if (rel < visited.size()) {
         const LocalSlot& slot = visited[rel];
-        if ((slot.meta & ~uint32_t{1}) == visitedGen_) {
+        if ((slot.meta & kVisitedGenMask) == visitedGen_) {
+          if ((slot.meta & kDiagBit) != 0) {
+            holdBackEnclosingQueries();
+          }
           return slot.value;
         }
       }
@@ -86,7 +98,11 @@ uint32_t Task::read(const SharedTable& table, FileId file, Key key) {
     return cellValue(cell);
   }
   if (table.index() < tableLocals_.size()) {
-    if (const LocalSlot* slot = tableLocals_[table.index()].other.tryGet(key); slot != nullptr && slot->meta != 0) {
+    if (const LocalSlot* slot = tableLocals_[table.index()].other.tryGet(key);
+        slot != nullptr && (slot->meta & ~kDiagBit) != 0) {
+      if ((slot->meta & kDiagBit) != 0) {
+        holdBackEnclosingQueries();
+      }
       return slot->value;
     }
   }
@@ -112,19 +128,22 @@ void Task::clearLog() {
 void Task::write(SharedTable& table, FileId file, Key key, uint32_t value, std::span<const Diagnostic> diagnostics,
                  std::span<const DiagnosticPayload> payloads) {
   checkKey(file, key);
+  bool carriesDiag = !diagnostics.empty() || !payloads.empty() || currentQueryHeldBack();
+  uint32_t diagFlag = carriesDiag ? kDiagBit : 0u;
   if (file == visited_) {
     TableLocal& tl = tableLocalFor(table.index());
     if (tl.visited.size() < visitedKeyCount_) {
       tl.visited.resize(visitedKeyCount_);
     }
     LocalSlot& slot = tl.visited[key - visitedFirstKey_];
-    TSPP_ASSERT(slot.meta != (visitedGen_ | 1u), "store: a key is written once per task");
-    if (slot.meta == visitedGen_) {
+    uint32_t baseMeta = slot.meta & ~kDiagBit;
+    TSPP_ASSERT(baseMeta != (visitedGen_ | 1u), "store: a key is written once per task");
+    if (baseMeta == visitedGen_) {
       activeProvisionals_--;
     }
     if (table.policy() == TablePolicy::KeepVisitedFileLocal) {
       TSPP_ASSERT(value != 0, "store: 0 means not computed");
-      slot = LocalSlot{.value = value, .meta = visitedGen_ | 1u};
+      slot = LocalSlot{.value = value, .meta = visitedGen_ | 1u | diagFlag};
       hasVisitedLocalWrites_ = true;
       if (!diagnostics.empty()) {
         fileDiagnostics_.insert(fileDiagnostics_.end(), diagnostics.begin(), diagnostics.end());
@@ -132,20 +151,24 @@ void Task::write(SharedTable& table, FileId file, Key key, uint32_t value, std::
       if (!payloads.empty()) {
         filePayloads_.insert(filePayloads_.end(), payloads.begin(), payloads.end());
       }
+      if (carriesDiag) {
+        holdBackEnclosingQueries();
+      }
       return;
     }
     checkValue(table.kind(), value);
-    slot = LocalSlot{.value = value, .meta = visitedGen_ | 1u};
+    slot = LocalSlot{.value = value, .meta = visitedGen_ | 1u | diagFlag};
   } else {
     snapshotOf(file);  // pins the file's snapshot, so a commit of the same key cannot replace this value mid-statement
     checkValue(table.kind(), value);
     TableLocal& tl = tableLocalFor(table.index());
     LocalSlot& slot = tl.other.get(key, localArena_);
-    TSPP_ASSERT(slot.meta != 2, "store: a key is written once per task");
-    if (slot.meta == 1) {
+    uint32_t baseMeta = slot.meta & ~kDiagBit;
+    TSPP_ASSERT(baseMeta != 2, "store: a key is written once per task");
+    if (baseMeta == 1) {
       activeProvisionals_--;
     }
-    slot = LocalSlot{.value = value, .meta = 2};
+    slot = LocalSlot{.value = value, .meta = 2 | diagFlag};
   }
   log_.push_back(LogEntry{.table = &table,
                           .file = file,
@@ -162,6 +185,9 @@ void Task::write(SharedTable& table, FileId file, Key key, uint32_t value, std::
   if (!payloads.empty()) {
     entryPayloads_.insert(entryPayloads_.end(), payloads.begin(), payloads.end());
   }
+  if (carriesDiag) {
+    holdBackEnclosingQueries();
+  }
 }
 
 void Task::writeProvisional(SharedTable& table, FileId file, Key key, uint32_t value) {
@@ -172,8 +198,9 @@ void Task::writeProvisional(SharedTable& table, FileId file, Key key, uint32_t v
       tl.visited.resize(visitedKeyCount_);
     }
     LocalSlot& slot = tl.visited[key - visitedFirstKey_];
-    TSPP_ASSERT(slot.meta != (visitedGen_ | 1u), "store: a provisional value cannot replace a written one");
-    if (slot.meta != visitedGen_) {
+    uint32_t baseMeta = slot.meta & ~kDiagBit;
+    TSPP_ASSERT(baseMeta != (visitedGen_ | 1u), "store: a provisional value cannot replace a written one");
+    if (baseMeta != visitedGen_) {
       activeProvisionals_++;
     }
     slot = LocalSlot{.value = value, .meta = visitedGen_};
@@ -182,8 +209,9 @@ void Task::writeProvisional(SharedTable& table, FileId file, Key key, uint32_t v
   snapshotOf(file);  // pins the file's snapshot, so a recursive read sees this placeholder
   TableLocal& tl = tableLocalFor(table.index());
   LocalSlot& slot = tl.other.get(key, localArena_);
-  TSPP_ASSERT(slot.meta != 2, "store: a provisional value cannot replace a written one");
-  if (slot.meta != 1) {
+  uint32_t baseMeta = slot.meta & ~kDiagBit;
+  TSPP_ASSERT(baseMeta != 2, "store: a provisional value cannot replace a written one");
+  if (baseMeta != 1) {
     activeProvisionals_++;
   }
   slot = LocalSlot{.value = value, .meta = 1};
@@ -202,11 +230,17 @@ uint32_t Task::read(const OrderedTable& table, FileId file, Key key) {
       uint32_t rel = key - visitedFirstKey_;
       if (rel < tl.visited.size()) {
         const LocalSlot& slot = tl.visited[rel];
-        if ((slot.meta & ~uint32_t{1}) == visitedGen_) {
+        if ((slot.meta & kVisitedGenMask) == visitedGen_) {
+          if ((slot.meta & kDiagBit) != 0) {
+            holdBackEnclosingQueries();
+          }
           return slot.value;
         }
       }
-    } else if (const LocalSlot* slot = tl.other.tryGet(key); slot != nullptr && slot->meta != 0) {
+    } else if (const LocalSlot* slot = tl.other.tryGet(key); slot != nullptr && (slot->meta & ~kDiagBit) != 0) {
+      if ((slot->meta & kDiagBit) != 0) {
+        holdBackEnclosingQueries();
+      }
       return slot->value;
     }
   }
@@ -299,7 +333,10 @@ uint32_t Task::read(const RecordTable& table, RecordId id) {
     if (table.index() < tableLocals_.size()) {
       const auto& slots = tableLocals_[table.index()].visited;
       uint32_t localIdx = id & ~kLocalBit;
-      if (localIdx < slots.size() && slots[localIdx].meta != 0) {
+      if (localIdx < slots.size() && (slots[localIdx].meta & ~kDiagBit) != 0) {
+        if ((slots[localIdx].meta & kDiagBit) != 0) {
+          holdBackEnclosingQueries();
+        }
         return slots[localIdx].value;
       }
     }
@@ -309,7 +346,11 @@ uint32_t Task::read(const RecordTable& table, RecordId id) {
     return value;
   }
   if (table.index() < tableLocals_.size()) {
-    if (const LocalSlot* slot = tableLocals_[table.index()].other.tryGet(id); slot != nullptr && slot->meta != 0) {
+    if (const LocalSlot* slot = tableLocals_[table.index()].other.tryGet(id);
+        slot != nullptr && (slot->meta & ~kDiagBit) != 0) {
+      if ((slot->meta & kDiagBit) != 0) {
+        holdBackEnclosingQueries();
+      }
       return slot->value;
     }
   }
@@ -320,6 +361,8 @@ uint32_t Task::writeRecordImpl(RecordTable& table, RecordId id, uint32_t value, 
                                std::span<const DiagnosticPayload> payloads) {
   TableLocal& tl = tableLocalFor(table.index());
   tl.isRecordTable = true;
+  bool carriesDiag = !diagnostics.empty() || !payloads.empty() || currentQueryHeldBack();
+  uint32_t diagFlag = carriesDiag ? kDiagBit : 0u;
   if (isLocal(id)) {
     // Results about a task-local record stay in the task, so its kind does not restrict them. Only this file can
     // reach the record, so the result's diagnostics and payloads are the file's own.
@@ -327,18 +370,21 @@ uint32_t Task::writeRecordImpl(RecordTable& table, RecordId id, uint32_t value, 
     if (localIdx >= tl.visited.size()) {
       tl.visited.resize(static_cast<size_t>(localIdx) + 1);
     }
-    tl.visited[localIdx] = LocalSlot{.value = value, .meta = 1};
+    tl.visited[localIdx] = LocalSlot{.value = value, .meta = 1 | diagFlag};
     if (!diagnostics.empty()) {
       fileDiagnostics_.insert(fileDiagnostics_.end(), diagnostics.begin(), diagnostics.end());
     }
     if (!payloads.empty()) {
       filePayloads_.insert(filePayloads_.end(), payloads.begin(), payloads.end());
     }
+    if (carriesDiag) {
+      holdBackEnclosingQueries();
+    }
     return value;
   }
   checkValue(table.kind(), value);
   LocalSlot& slot = tl.other.get(id, localArena_);
-  TSPP_ASSERT(slot.meta != 2, "store: a key is written once per task");
+  TSPP_ASSERT((slot.meta & ~kDiagBit) != 2, "store: a key is written once per task");
   if (table.earlyPublish() == EarlyPublish::Allow && mayPublishEarly() && diagnostics.empty() && payloads.empty()) {
     uint64_t expected = 0;
     if (table.cells_.at(id).compare_exchange_strong(expected, packCell(value, 0), std::memory_order_acq_rel,
@@ -351,7 +397,7 @@ uint32_t Task::writeRecordImpl(RecordTable& table, RecordId id, uint32_t value, 
     slot = LocalSlot{.value = winner, .meta = 2};
     return winner;
   }
-  slot = LocalSlot{.value = value, .meta = 2};
+  slot = LocalSlot{.value = value, .meta = 2 | diagFlag};
   recordLog_.push_back(RecordLogEntry{.table = &table,
                                       .id = id,
                                       .value = value,
@@ -364,6 +410,9 @@ uint32_t Task::writeRecordImpl(RecordTable& table, RecordId id, uint32_t value, 
   }
   if (!payloads.empty()) {
     entryPayloads_.insert(entryPayloads_.end(), payloads.begin(), payloads.end());
+  }
+  if (carriesDiag) {
+    holdBackEnclosingQueries();
   }
   return value;
 }
