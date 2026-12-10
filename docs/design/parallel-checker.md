@@ -11,9 +11,12 @@ just like `tsgo`. The shared-store parallel architecture described here is parti
   ThreadSanitizer-gated unit and controlled-interleaving tests (`tests/store/`); its synthetic workload driver
   (`bench/store/`); the checker order-dependence census behind `TSPP_CENSUS` (`src/checker/census.hpp`); Step 1's
   immutable per-file dense keys and non-allocating link reads (`DenseLinkStore` in `src/checker/links.hpp` and
-  `Program::denseLayout()`); and Step 2's frozen `CheckerPrelude` with per-checker lazy-field overlays.
-- **Not yet wired into `src/checker/`:** single-task store mode, query-frame diagnostic ownership in the checker, and
-  multi-task checking over the store.
+  `Program::denseLayout()`); Step 2's frozen `CheckerPrelude` with per-checker lazy-field overlays; Step 3b's
+  single-task store mode (`CheckerStore`, `--store`, `--store-recheck`, query-frame diagnostic ownership); and Step
+  4a's deterministic structural ordering (`TypeRank`, `compareTypesByContent`, height-based `isDeeplyNestedType`,
+  dense-key `compareSymbols`, and `tools/conformance/store-order-allowlist.txt`).
+- **Not yet wired into `src/checker/`:** shared published immutable `Type`/`Signature`/`Mapper`/`Symbol` records and
+  multi-task checking over the store (Steps 4b and 4c).
 
 The full mutable-state inventory of `src/checker/` (about 286 `Checker` data members, ~50 lazy object fields, and 30
 link stores) lives in [m4-checker-state-inventory.md](../research/m4-checker-state-inventory.md).
@@ -190,10 +193,14 @@ and `CheckerPool` parity green throughout:
      owned `ast::DiagnosticPtr`s attach to cached entries, verified by a single-task discard-and-recheck test mode.
    - A `holdBack` counter on `Task` so pure record-keyed entries (such as resolved `StructuredType` member shapes) can
      publish early without redesigning the store.
-4. **Multi-task store mode with conservative fallback.** Run multiple tasks with deterministic content/nesting order,
-   provisional writes, task-local cut-short/unreliable relations, and serial last-round fallback for residual
-   order-dependent events. Gate against deterministic output across 1, 4, 16, and 64 threads, forced commit orders, and
-   TSan.
+4. **Multi-task store mode with conservative fallback (4a done; 4b/4c next).**
+   - **4a (done):** deterministic structural content/nesting order in store mode (`TypeRank`, `compareTypesByContent`,
+     height-based `isDeeplyNestedType`, dense-key `compareSymbols`, deterministic unique ES symbol names, and
+     `tools/conformance/run.sh --store` gated against `tools/conformance/store-order-allowlist.txt`).
+   - **4b/4c:** shared immutable published `Type`/`Signature`/`Mapper`/`Symbol` records with lock-free interners,
+     `RecordTable` lazy fields, task-local `kLocalBit` closure, conservative order-dependence tracking, and parallel
+     oneTBB execution over `store::runProgram` with serial last-round fallback. Gate against deterministic output
+     across 1, 4, 16, and 64 threads, forced commit orders, and TSan.
 5. **Selective rule relaxation.** Add finer Bun-style rules (cycle trust, variance claims, mid-file commits,
    work-stealing scheduler) one at a time, each with a unit test reproducing the ordering edge case it guards, only if
    measurements show the residual last round or imbalance matters.

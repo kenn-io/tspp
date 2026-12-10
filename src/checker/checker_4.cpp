@@ -722,7 +722,44 @@ Type* Checker::getESSymbolLikeTypeForNode(ast::Node* node) {
       name.push_back('@');
       name.append(symbol->name());
       name.push_back('@');
-      name.append(std::to_string(ast::getSymbolId(symbol)));
+      if (store_ != nullptr) {
+        if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+          name.append(std::to_string(sk.key));
+        } else {
+          // Merged and late-bound symbols (e.g. readonly [key]: unique symbol) have no direct CheckerStore key;
+          // derive a deterministic key from the minimum canonical bound declaration across merged declarations.
+          bool hasBoundKey = false;
+          store::Key minBoundKey = 0;
+          uint64_t minNodeKey = 0;
+          for (ast::Node* decl : symbol->declarations()) {
+            if (decl == nullptr) {
+              continue;
+            }
+            if (ast::Symbol* rawSym = ast::nodeSymbol(decl); rawSym != nullptr) {
+              if (StoreKey declSk = store_->symbolKey(rawSym); declSk.valid()) {
+                if (!hasBoundKey || declSk.key < minBoundKey) {
+                  minBoundKey = declSk.key;
+                  hasBoundKey = true;
+                }
+              }
+            }
+            if (uint64_t nk = storeNodeOrderKey(decl); nk != 0 && (minNodeKey == 0 || nk < minNodeKey)) {
+              minNodeKey = nk;
+            }
+          }
+          if (hasBoundKey) {
+            name.append(std::to_string(minBoundKey));
+          } else if (minNodeKey != 0) {
+            name.push_back('n');
+            name.append(std::to_string(minNodeKey));
+          } else {
+            name.push_back('s');
+            name.append(std::to_string(ast::getSymbolId(symbol)));
+          }
+        }
+      } else {
+        name.append(std::to_string(ast::getSymbolId(symbol)));
+      }
       Type* uniqueType = newUniqueESSymbolType(symbol, name);
       uniqueESSymbolTypes_.emplace(symbol, uniqueType);
       return uniqueType;

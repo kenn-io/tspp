@@ -178,6 +178,8 @@ class CheckerStore {
   struct Stats {
     uint64_t commits = 0;
     uint64_t discardedAttempts = 0;
+    uint64_t contentOrderTieBreaks = 0;
+    uint64_t creationIdTieBreaks = 0;
   };
   Stats& stats() { return stats_; }
   const Stats& stats() const { return stats_; }

@@ -1142,3 +1142,34 @@ Both projects stay within the 5% single-thread overhead budget with ~3.6% RSS ov
 faults on `--store` by 58% on `t3code` (33k to 14k) and 63% on `vscode` (153k to 56k). Enabling `MADV_HUGEPAGE` on
 `CellArray` was tested and reverted: it cut page faults further but inflated RSS by +302 MiB on `t3code` and +772 MiB on
 `vscode` and regressed wall time.
+
+### Deterministic structural ordering in store mode (M4 Step 4a), 2026-12-10
+
+Replaced creation-ID ordering in `--store` mode with immutable structural `TypeRank` (`height`, `lastSyntax`,
+`contentHash`, plus structural tie-break across all 8 `TypeMapperKind`s) in `compareTypes`, height-based recursion
+detection in `isDeeplyNestedType`, dense-key `compareSymbols`, and deterministic `StoreKey`-based unique ES symbol
+names (`__@<name>@<key>`), leaving `--singleThreaded` and `--checkers N` unchanged on `tsgo`'s creation-ID order.
+
+Correctness:
+- **VS Code `src`:** 0 diagnostic differences against `--singleThreaded`.
+- **t3code `apps/server`:** the 1 expected union-order diagnostic (`src/sourceControl/GitLabCli.ts(136,5): TS2322`).
+- **Conformance corpus (`tools/conformance/run.sh --store`):** **14,067 / 14,077** configurations pass under both
+  `TS_TEST_USE_STORE=1` and `TS_TEST_STORE_RECHECK=1` (0 hangs, identical results between store and discard-recheck),
+  with the 10 expected ordering differences pinned in `tools/conformance/store-order-allowlist.txt` (6 of which are
+  `tsgo`'s own `*CheckOrder` / `*UnionOrder` / `#65291` order-dependence tests; `destructuringFromUnionSpread.ts` and
+  `inferFromNestedSameShapeTuple.ts` both pass).
+
+Single-thread overhead (release preset: Clang 21 `-O3` ThinLTO, `systemd-run --user --scope -p CPUQuota=1600%`, 1 warmup
+plus 3 paired alternating rounds, medians, `--noEmit --singleThreaded --extendedDiagnostics` vs adding `--store`):
+
+| Project | Metric | `--singleThreaded` | `--singleThreaded --store` | Delta |
+| --- | --- | ---: | ---: | ---: |
+| `t3code` (`apps/server`) | Total time | 7.790 s | 8.084 s | +3.77% |
+| | Check time | 6.901 s | 7.195 s | +4.26% |
+| | Peak RSS | 2,107 MiB | 2,222 MiB | +5.45% |
+| `vscode` (`src`) | Total time | 15.266 s | 15.954 s | +4.51% |
+| | Check time | 12.778 s | 13.394 s | +4.82% |
+| | Peak RSS | 4,343 MiB | 4,564 MiB | +5.07% |
+
+Both projects stay within the 5% total-time budget. The extra ~38 MiB (`t3code`) / ~60 MiB (`vscode`) RSS over Step 3b
+comes from `Checker::storeTypeRanks_` (`24 B * typeCount`), which folds into published type records in Step 4b.

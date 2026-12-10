@@ -225,6 +225,100 @@ bool isThislessFunctionLikeDeclaration(ast::Node* node) {
          std::ranges::all_of(node->typeParameters(), isThislessTypeParameter);
 }
 
+bool isNonInstantiablePrimitiveTypeNode(ast::Node* node) {
+  while (node != nullptr && node->kind == ast::Kind::ParenthesizedType) {
+    node = node->type();
+  }
+  if (node == nullptr) {
+    return false;
+  }
+  switch (node->kind) {
+    case ast::Kind::AnyKeyword:
+    case ast::Kind::UnknownKeyword:
+    case ast::Kind::StringKeyword:
+    case ast::Kind::NumberKeyword:
+    case ast::Kind::BigIntKeyword:
+    case ast::Kind::BooleanKeyword:
+    case ast::Kind::SymbolKeyword:
+    case ast::Kind::VoidKeyword:
+    case ast::Kind::UndefinedKeyword:
+    case ast::Kind::NullKeyword:
+    case ast::Kind::NeverKeyword:
+    case ast::Kind::ObjectKeyword:
+    case ast::Kind::LiteralType:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isNonInstantiablePrimitiveSymbol(ast::Symbol* symbol) {
+  if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Transient | ast::SymbolFlags::SetAccessor)) {
+    return false;
+  }
+  auto decls = symbol->declarations();
+  if (decls.size() == 1 && decls[0] != nullptr) {
+    ast::Node* declaration = decls[0];
+    ast::Node* container = declaration->parent;
+    // Require a statement-level class/interface container so getConditionalFlowTypeOfType (which stops at statements)
+    // can never attach a conditional SubstitutionType to the primitive annotation.
+    switch (declaration->kind) {
+      case ast::Kind::PropertyDeclaration:
+      case ast::Kind::PropertySignature:
+        if (container != nullptr && (ast::isInterfaceDeclaration(container) || ast::isClassDeclaration(container))) {
+          return isNonInstantiablePrimitiveTypeNode(declaration->type());
+        }
+        break;
+      case ast::Kind::Parameter:
+        if (container != nullptr && container->parent != nullptr &&
+            (ast::isInterfaceDeclaration(container->parent) || ast::isClassDeclaration(container->parent))) {
+          return isNonInstantiablePrimitiveTypeNode(declaration->type());
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  return false;
+}
+
+bool mapperMapsOnlyTypeParameters(const TypeMapper* m, int depth = 0) {
+  if (m == nullptr) {
+    return true;
+  }
+  if (depth >= 8) {
+    return false;
+  }
+  switch (m->kind) {
+    case TypeMapperKind::Simple: {
+      const auto* s = castTypeMapper<SimpleTypeMapper>(m, TypeMapperKind::Simple);
+      return s->source != nullptr && core::hasFlag(s->source->flags, TypeFlags::TypeParameter);
+    }
+    case TypeMapperKind::Array: {
+      const auto* a = castTypeMapper<ArrayTypeMapper>(m, TypeMapperKind::Array);
+      return std::ranges::all_of(a->sources, [](const Type* src) {
+        return src != nullptr && core::hasFlag(src->flags, TypeFlags::TypeParameter);
+      });
+    }
+    case TypeMapperKind::ArrayToSingle: {
+      const auto* a = castTypeMapper<ArrayToSingleTypeMapper>(m, TypeMapperKind::ArrayToSingle);
+      return std::ranges::all_of(a->sources, [](const Type* src) {
+        return src != nullptr && core::hasFlag(src->flags, TypeFlags::TypeParameter);
+      });
+    }
+    case TypeMapperKind::Composite: {
+      const auto* g = castTypeMapper<CompositeTypeMapper>(m, TypeMapperKind::Composite);
+      return mapperMapsOnlyTypeParameters(g->m1, depth + 1) && mapperMapsOnlyTypeParameters(g->m2, depth + 1);
+    }
+    case TypeMapperKind::Merged: {
+      const auto* g = castTypeMapper<MergedTypeMapper>(m, TypeMapperKind::Merged);
+      return mapperMapsOnlyTypeParameters(g->m1, depth + 1) && mapperMapsOnlyTypeParameters(g->m2, depth + 1);
+    }
+    default:
+      return false;
+  }
+}
+
 bool isThislessSymbol(ast::Symbol* symbol) {
   auto decls = symbol->declarations();
   if (decls.size() == 1 && decls[0] != nullptr) {
@@ -9264,8 +9358,15 @@ ast::Symbol* Checker::instantiateSymbol(ast::Symbol* symbol, TypeMapper* m) {
     return symbol;
   }
   const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
-  if (Type* resolvedType = tryGetCachedValueSymbolType(symbol);
-      resolvedType != nullptr && !core::hasFlag(resolvedType->flags, TypeFlags::StructuredOrInstantiable)) {
+  // In store mode, avoid the cache-dependent resolvedType shortcut so whether a member keeps its
+  // CheckFlags::Instantiated wrapper never varies with whether an unrelated query resolved symbol's primitive type
+  // first; use a pure syntactic primitive-annotation check when m only substitutes type parameters.
+  if (store_ != nullptr) {
+    if (isNonInstantiablePrimitiveSymbol(symbol) && mapperMapsOnlyTypeParameters(m)) {
+      return symbol;
+    }
+  } else if (Type* resolvedType = tryGetCachedValueSymbolType(symbol);
+             resolvedType != nullptr && !core::hasFlag(resolvedType->flags, TypeFlags::StructuredOrInstantiable)) {
     if (!core::hasFlag(symbol->flags(), ast::SymbolFlags::SetAccessor)) {
       return symbol;
     }
