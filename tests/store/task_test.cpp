@@ -144,6 +144,50 @@ TEST(Task, UncommittedWritesSurviveBeginFileSwitch) {
   EXPECT_EQ(reader.read(table, 1, 10), 22u);
 }
 
+TEST(Task, ProvisionalWritesSurviveBeginFileSwitchInBothDirections) {
+  Program program = twoFiles();
+  SharedTable table(program, 16);
+  Task task(program);
+  task.beginFile(0);
+  // Outgoing provisional on visited file 0 and incoming provisional on non-visited file 1.
+  task.writeProvisional(table, 0, 2, 1);
+  task.writeProvisional(table, 1, 9, 7);
+  EXPECT_EQ(task.loggedCount(), 0u);
+
+  // Switch to file 1: file 0's placeholder spills to `other`, file 1's promotes to `visited`.
+  task.beginFile(1);
+  EXPECT_EQ(task.read(table, 0, 2), 1u);
+  EXPECT_EQ(task.read(table, 1, 9), 7u);
+  EXPECT_EQ(task.loggedCount(), 0u);
+
+  // Re-entering file 1 preserves its placeholder, and updating it works without logging.
+  task.writeProvisional(table, 1, 9, 8);
+  task.beginFile(1);
+  EXPECT_EQ(task.read(table, 1, 9), 8u);
+  EXPECT_EQ(task.read(table, 0, 2), 1u);
+
+  // Committing must not publish provisional placeholders.
+  ASSERT_EQ(task.commit(), CommitResult::Committed);
+  Task observer(program);
+  observer.beginFile(0);
+  EXPECT_EQ(observer.read(table, 0, 2), 0u);
+  EXPECT_EQ(observer.read(table, 1, 9), 0u);
+
+  // Switching back to file 0 keeps both placeholders accessible and replaceable by final writes.
+  task.beginFile(0);
+  EXPECT_EQ(task.read(table, 0, 2), 1u);
+  EXPECT_EQ(task.read(table, 1, 9), 8u);
+  task.write(table, 0, 2, 101);
+  task.write(table, 1, 9, 102);
+  EXPECT_EQ(task.loggedCount(), 2u);
+  ASSERT_EQ(task.commit(), CommitResult::Committed);
+
+  Task afterFinal(program);
+  afterFinal.beginFile(0);
+  EXPECT_EQ(afterFinal.read(table, 0, 2), 101u);
+  EXPECT_EQ(afterFinal.read(table, 1, 9), 102u);
+}
+
 TEST(Task, ReadsOwnWriteAfterCommitBeforeNextBeginFile) {
   Program program = twoFiles();
   SharedTable table(program, 16);

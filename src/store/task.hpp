@@ -121,6 +121,11 @@ class Task {
     // For SharedTable::other and RecordTable: 0 = empty, 1 = provisional / local-record, 2 = logged.
     uint32_t meta = 0;
   };
+  struct ProvisionalEntry {
+    uint32_t tableIndex;
+    FileId file;
+    Key key;
+  };
   struct TableLocal {
     // SharedTable: flat array for visited file (indexed by key - visitedFirstKey_).
     // RecordTable: flat array for local records (indexed by id & ~kLocalBit).
@@ -185,6 +190,7 @@ class Task {
   uint64_t earlyPublishes_ = 0;
   std::vector<LogEntry> log_;
   std::vector<RecordLogEntry> recordLog_;
+  std::vector<ProvisionalEntry> provisionals_;
   std::vector<Diagnostic> entryDiagnostics_;
   std::vector<DiagnosticPayload> entryPayloads_;
   std::vector<std::span<const uint32_t>> localRecords_;
