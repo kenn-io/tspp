@@ -1331,7 +1331,7 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
     } else {
       RecursionId identity = getRecursionIdentityFromTarget(target);
       size_t count = 0;
-      if (store_ != nullptr) {
+      if (orderLayout_ != nullptr) {
         uint32_t lastHeight = 0;
         bool hasLast = false;
         for (Type* s : stack) {

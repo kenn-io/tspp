@@ -452,7 +452,7 @@ class ProgramCheckerHost final : public checker::CheckerHost {
   }
   const checker::DenseLayout& denseLayout() override { return program_.denseLayout(); }
   const checker::CheckerPrelude* checkerPrelude() override {
-    return program_.checkerPool().checkerCount() > 1 ? program_.checkerPrelude() : nullptr;
+    return program_.checkerPool().checkerCount() > 1 || program_.useStore() ? program_.checkerPrelude() : nullptr;
   }
   checker::CheckerStore* checkerStore() override { return program_.checkerStore(); }
 

@@ -107,6 +107,9 @@ class CheckerPrelude {
   uint32_t preludeUid() const;
   uint32_t typeCount() const;
   uint32_t signatureCount() const;
+  // The frozen types and signatures, in id order from 1.
+  std::span<Type* const> types() const { return types_; }
+  std::span<Signature* const> signatures() const { return signatures_; }
   std::span<const ObjectFlags> objectFlags() const { return objectFlags_; }
   bool hasConditionalRoots() const { return !conditionalRoots_.empty(); }
   bool ownsConditionalRoot(const ConditionalRoot* root) const { return conditionalRoots_.contains(root); }

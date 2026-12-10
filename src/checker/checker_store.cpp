@@ -1,5 +1,8 @@
 #include "checker/checker_store.hpp"
 
+#include "checker/prelude.hpp"
+#include "checker/types.hpp"
+
 #include <algorithm>
 
 namespace tspp::checker {
@@ -118,6 +121,13 @@ std::unique_ptr<CheckerStore> CheckerStore::build(std::span<ast::SourceFile* con
   store::Key totalKeys = 0;
   CheckerStoreLayout layout = CheckerStoreLayout::build(files, fileLayouts, totalKeys);
   return std::unique_ptr<CheckerStore>(new CheckerStore(std::move(layout), std::move(fileLayouts), totalKeys));
+}
+
+void CheckerStore::adoptPrelude(const CheckerPrelude& prelude) {
+  std::call_once(adoptPreludeOnce_, [&] {
+    types_.adopt(prelude.types());
+    signatures_.adopt(prelude.signatures());
+  });
 }
 
 }  // namespace tspp::checker

@@ -197,10 +197,26 @@ and `CheckerPool` parity green throughout:
    - **4a (done):** deterministic structural content/nesting order in store mode (`TypeRank`, `compareTypesByContent`,
      height-based `isDeeplyNestedType`, dense-key `compareSymbols`, deterministic unique ES symbol names, and
      `tools/conformance/run.sh --store` gated against `tools/conformance/store-order-allowlist.txt`).
-   - **4b/4c:** shared immutable published `Type`/`Signature`/`Mapper`/`Symbol` records with lock-free interners,
-     `RecordTable` lazy fields, task-local `kLocalBit` closure, conservative order-dependence tracking, and parallel
-     oneTBB execution over `store::runProgram` with serial last-round fallback. Gate against deterministic output
-     across 1, 4, 16, and 64 threads, forced commit orders, and TSan.
+   - **4b: shared published records,** built in increments that each keep store mode's output identical to
+     `--singleThreaded --store` and stay within the single-thread overhead budget:
+     1. Store mode runs on the frozen prelude, and `CheckerStore` owns program-wide id registries for types and
+        signatures, so an id in a shared table means the same object to every task.
+     2. Publish at commit: the types and signatures a task created and reachable from its committed entries are
+        frozen, as prelude types are. Their lazy fields are written through the step 2 accessors into published
+        record tables (first writer wins) or, for results that depend on order (cycles, limits), task-local
+        overlays. A debug mode hashes published records after every commit to prove nothing writes them in place.
+     3. Transient symbols and the symbol tables that hold them are published as part of the result that finishes
+        them (resolved members, late-bound members), and are never mutated after.
+     4. Shared interners: the intern maps (unions, intersections, literals, instantiations, `cachedTypes_`) become
+        `TypedInterner`s keyed by published ids; keys with a task-local id stay in a task-local map.
+     5. Sequential multi-task store mode: several tasks on one thread, files dealt out in a seeded order, sharing
+        through the store. Output must equal single-task store mode on the corpus and both projects. This tests
+        sharing without threads.
+   - **4c: parallel execution** over `store::runProgram`, with order-dependent results kept in their task and a
+     serial last round only for files whose results depended on them. Gate: identical output across 1, 4, 16, and 64
+     threads and forced commit orders, and TSan. Checking with private checkers that pull files dynamically was
+     measured as a shortcut: output varied between runs in tsgo's check-order tests, and a deterministic last round
+     cost more than dynamic scheduling saved, because without shared results it rechecks from cold caches.
 5. **Selective rule relaxation.** Add finer Bun-style rules (cycle trust, variance claims, mid-file commits,
    work-stealing scheduler) one at a time, each with a unit test reproducing the ordering edge case it guards, only if
    measurements show the residual last round or imbalance matters.

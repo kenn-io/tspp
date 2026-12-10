@@ -9361,7 +9361,7 @@ ast::Symbol* Checker::instantiateSymbol(ast::Symbol* symbol, TypeMapper* m) {
   // In store mode, avoid the cache-dependent resolvedType shortcut so whether a member keeps its
   // CheckFlags::Instantiated wrapper never varies with whether an unrelated query resolved symbol's primitive type
   // first; use a pure syntactic primitive-annotation check when m only substitutes type parameters.
-  if (store_ != nullptr) {
+  if (orderLayout_ != nullptr) {
     if (isNonInstantiablePrimitiveSymbol(symbol) && mapperMapsOnlyTypeParameters(m)) {
       return symbol;
     }
