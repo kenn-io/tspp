@@ -458,11 +458,12 @@ uint32_t immutableRankObjectFlags(const Type* t) {
   uint32_t raw = static_cast<uint32_t>(t->objectFlags);
   uint32_t mask = kLowImmutableMask;
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
-    // Bits 22..26 and 29 on ObjectType: ContainsSpread, ObjectRestType, InstantiationExpressionType,
-    // SingleSignatureType, IsClassInstanceClone, FromTypeNode (excludes lazy IdenticalBaseType bits 27..28).
+    // Bits 22..26 on ObjectType: ContainsSpread, ObjectRestType, InstantiationExpressionType, SingleSignatureType,
+    // IsClassInstanceClone. Excludes lazy IdenticalBaseType bits 27..28 and first-creator FromTypeNode bit 29 (since
+    // createTypeReferenceEx interns solely by type arguments regardless of which caller created the reference first).
     mask |= static_cast<uint32_t>(ObjectFlags::ContainsSpread | ObjectFlags::ObjectRestType |
                                   ObjectFlags::InstantiationExpressionType | ObjectFlags::SingleSignatureType |
-                                  ObjectFlags::IsClassInstanceClone | ObjectFlags::FromTypeNode);
+                                  ObjectFlags::IsClassInstanceClone);
     if (t->kind == TypeKind::Interface) {
       // InterfaceType sets ObjectFlags::Reference after provisional creation if it has type parameters.
       mask &= ~static_cast<uint32_t>(ObjectFlags::Reference);
@@ -474,6 +475,21 @@ uint32_t immutableRankObjectFlags(const Type* t) {
 uint64_t immutableRankCheckFlags(ast::CheckFlags flags) {
   constexpr ast::CheckFlags kLazy = ast::CheckFlags::IsDiscriminantComputed | ast::CheckFlags::IsDiscriminant;
   return static_cast<uint64_t>(flags & ~kLazy);
+}
+
+uint32_t immutableRankSignatureFlags(const Signature* sig) {
+  return static_cast<uint32_t>(sig->getFlags() & ~SignatureFlags::NoTypePredicate);
+}
+
+bool isEagerSyntheticParameter(ast::Symbol* param) {
+  if (param == nullptr || !core::hasFlag(param->flags(), ast::SymbolFlags::Transient) ||
+      !param->declarations().empty()) {
+    return false;
+  }
+  constexpr ast::CheckFlags kLazy = ast::CheckFlags::Instantiated | ast::CheckFlags::Synthetic |
+                                    ast::CheckFlags::Mapped | ast::CheckFlags::ReverseMapped |
+                                    ast::CheckFlags::DeferredType;
+  return !core::hasFlag(param->checkFlags(), kLazy);
 }
 
 // Fresh type parameters created by instantiateSignatureEx, instantiateAnonymousType (MappedType), and
@@ -1094,12 +1110,105 @@ Checker::TypeRank Checker::computeTypeRank(Type* t, uint32_t& outMinCycleDepth) 
           }
         }
         if (obj->extra != nullptr) {
+          bool hasSigHeight = false;
+          auto incorporateSigParam = [&](ast::Symbol* param) {
+            if (param == nullptr) {
+              hasher.mix(0);
+              return;
+            }
+            hasher.mix(1);
+            hasher.mixString(param->name());
+            hasher.mix(static_cast<uint64_t>(param->flags()));
+            hasher.mix(immutableRankCheckFlags(param->checkFlags()));
+            if (isEagerSyntheticParameter(param) && !isPreludeSymbol(param)) {
+              if (const ValueSymbolLinks* vlinks = valueSymbolLinks_.tryGet(param);
+                  vlinks != nullptr && vlinks->resolvedType != nullptr) {
+                hasher.mix(2);
+                incorporateType(vlinks->resolvedType, true, maxH);
+                hasSigHeight = true;
+                return;
+              }
+            }
+            hasher.mix(3);
+            mixSymbol(param);
+          };
+          auto incorporateSignature = [&](auto& self, const Signature* sig, int sigDepth) -> void {
+            if (sig == nullptr || sigDepth >= 8) {
+              hasher.mix(0);
+              return;
+            }
+            hasher.mix(immutableRankSignatureFlags(sig));
+            hasher.mix(static_cast<uint64_t>(sig->minArgumentCount));
+            if (sig->target != nullptr || sig->mapper != nullptr) {
+              hasher.mix(1);
+              if (sig->target != nullptr && sig->target != sig) {
+                self(self, sig->target, sigDepth + 1);
+              }
+              if (sig->mapper != nullptr) {
+                uint32_t mapH = 0;
+                incorporateMapper(incorporateMapper, sig->mapper, mapH);
+                maxH = std::max(maxH, mapH);
+                hasSigHeight = true;
+              }
+              return;
+            }
+            if (const CompositeSignature* comp = signatureComposite(sig); comp != nullptr) {
+              hasher.mix(2);
+              hasher.mix(comp->isUnion ? 1u : 0u);
+              hasher.mix(comp->signatures.size());
+              for (const Signature* sub : comp->signatures) {
+                self(self, sub, sigDepth + 1);
+              }
+              return;
+            }
+            bool isSyntheticEager =
+                !core::hasFlag(sig->flags, SignatureFlags::CallChainFlags) &&
+                (sig->declaration == nullptr || ast::getSourceFileOfNode(sig->declaration) == nullptr);
+            if (isSyntheticEager) {
+              hasher.mix(3);
+              auto tps = signatureTypeParameters(sig);
+              hasher.mix(tps.size());
+              for (Type* tp : tps) {
+                incorporateType(tp, true, maxH);
+                hasSigHeight = true;
+              }
+              incorporateSigParam(signatureThisParameter(sig));
+              hasher.mix(sig->parameters.size());
+              for (ast::Symbol* p : sig->parameters) {
+                incorporateSigParam(p);
+              }
+              if (Type* ret = signatureResolvedReturnType(sig); ret != nullptr) {
+                hasher.mix(1);
+                incorporateType(ret, true, maxH);
+                hasSigHeight = true;
+              } else {
+                hasher.mix(0);
+              }
+              return;
+            }
+            hasher.mix(4);
+            mixNode(sig->declaration);
+          };
           hasher.mix(obj->extra->signatures.size());
           hasher.mix(static_cast<uint64_t>(obj->extra->callSignatureCount));
           for (const Signature* sig : obj->extra->signatures) {
-            mixNode(sig->declaration);
+            incorporateSignature(incorporateSignature, sig, 0);
           }
           hasher.mix(obj->extra->indexInfos.size());
+          for (const IndexInfo* info : obj->extra->indexInfos) {
+            if (info == nullptr) {
+              hasher.mix(0);
+              continue;
+            }
+            hasher.mix(info->isReadonly ? 2u : 1u);
+            incorporateType(info->keyType, true, maxH);
+            incorporateType(info->valueType, true, maxH);
+            mixNode(info->declaration);
+            hasSigHeight = true;
+          }
+          if (hasSigHeight) {
+            height = std::max(height, maxH + 1);
+          }
         }
       }
       break;
@@ -1314,6 +1423,118 @@ int Checker::compareTypeMappersStructural(const TypeMapper* m1, const TypeMapper
       return 0;
   }
   return 0;
+}
+
+int Checker::compareSignaturesStructural(const Signature* s1, const Signature* s2, StructuralCompareContext& ctx) {
+  if (s1 == s2) {
+    return 0;
+  }
+  if (s1 == nullptr) {
+    return 1;
+  }
+  if (s2 == nullptr) {
+    return -1;
+  }
+  if (ctx.depth >= StructuralCompareContext::kMaxDepth) {
+    return 0;
+  }
+  struct DepthGuard {
+    int& depth;
+    explicit DepthGuard(int& d) : depth(d) { ++depth; }
+    ~DepthGuard() { --depth; }
+  } guard(ctx.depth);
+
+  uint32_t f1 = immutableRankSignatureFlags(s1);
+  uint32_t f2 = immutableRankSignatureFlags(s2);
+  if (f1 != f2) {
+    return f1 < f2 ? -1 : 1;
+  }
+  if (s1->minArgumentCount != s2->minArgumentCount) {
+    return s1->minArgumentCount < s2->minArgumentCount ? -1 : 1;
+  }
+  auto sigKind = [&](const Signature* s) -> int {
+    if (s->target != nullptr || s->mapper != nullptr) return 1;
+    if (signatureComposite(s) != nullptr) return 2;
+    if (!core::hasFlag(s->flags, SignatureFlags::CallChainFlags) &&
+        (s->declaration == nullptr || ast::getSourceFileOfNode(s->declaration) == nullptr)) {
+      return 3;
+    }
+    return 4;
+  };
+  int k1 = sigKind(s1);
+  int k2 = sigKind(s2);
+  if (k1 != k2) {
+    return k1 < k2 ? -1 : 1;
+  }
+  if (k1 == 1) {
+    const Signature* t1 = s1->target == s1 ? nullptr : s1->target;
+    const Signature* t2 = s2->target == s2 ? nullptr : s2->target;
+    if (int c = compareSignaturesStructural(t1, t2, ctx); c != 0) {
+      return c;
+    }
+    return compareTypeMappersStructural(s1->mapper, s2->mapper, ctx);
+  }
+  if (k1 == 2) {
+    const CompositeSignature* c1 = signatureComposite(s1);
+    const CompositeSignature* c2 = signatureComposite(s2);
+    if (c1->isUnion != c2->isUnion) {
+      return c1->isUnion ? 1 : -1;
+    }
+    if (c1->signatures.size() != c2->signatures.size()) {
+      return c1->signatures.size() < c2->signatures.size() ? -1 : 1;
+    }
+    for (size_t i = 0; i < c1->signatures.size(); ++i) {
+      if (int c = compareSignaturesStructural(c1->signatures[i], c2->signatures[i], ctx); c != 0) {
+        return c;
+      }
+    }
+    return 0;
+  }
+  if (k1 == 3) {
+    if (int c = compareTypeListsInContext(signatureTypeParameters(s1), signatureTypeParameters(s2), ctx); c != 0) {
+      return c;
+    }
+    auto compareParam = [&](ast::Symbol* p1, ast::Symbol* p2) -> int {
+      if (p1 == p2) return 0;
+      if (p1 == nullptr) return 1;
+      if (p2 == nullptr) return -1;
+      if (int c = compareStrings(p1->name(), p2->name()); c != 0) return c;
+      if (p1->flags() != p2->flags()) {
+        return static_cast<uint32_t>(p1->flags()) < static_cast<uint32_t>(p2->flags()) ? -1 : 1;
+      }
+      uint64_t cf1 = immutableRankCheckFlags(p1->checkFlags());
+      uint64_t cf2 = immutableRankCheckFlags(p2->checkFlags());
+      if (cf1 != cf2) return cf1 < cf2 ? -1 : 1;
+      Type* pt1 = nullptr;
+      if (isEagerSyntheticParameter(p1) && !isPreludeSymbol(p1)) {
+        if (const ValueSymbolLinks* vl = valueSymbolLinks_.tryGet(p1); vl != nullptr) pt1 = vl->resolvedType;
+      }
+      Type* pt2 = nullptr;
+      if (isEagerSyntheticParameter(p2) && !isPreludeSymbol(p2)) {
+        if (const ValueSymbolLinks* vl = valueSymbolLinks_.tryGet(p2); vl != nullptr) pt2 = vl->resolvedType;
+      }
+      if (pt1 != nullptr && pt2 != nullptr) {
+        return compareTypesInContext(pt1, pt2, ctx);
+      }
+      if ((pt1 != nullptr) != (pt2 != nullptr)) {
+        return pt1 != nullptr ? -1 : 1;
+      }
+      return compareSymbols(p1, p2);
+    };
+    if (int c = compareParam(signatureThisParameter(s1), signatureThisParameter(s2)); c != 0) {
+      return c;
+    }
+    if (s1->parameters.size() != s2->parameters.size()) {
+      return s1->parameters.size() < s2->parameters.size() ? -1 : 1;
+    }
+    for (size_t i = 0; i < s1->parameters.size(); ++i) {
+      if (int c = compareParam(s1->parameters[i], s2->parameters[i]); c != 0) {
+        return c;
+      }
+    }
+    return compareTypesInContext(signatureResolvedReturnType(s1), signatureResolvedReturnType(s2), ctx);
+  }
+  return compareNodes(s1->declaration, s2->declaration);
 }
 
 int Checker::compareTypesStructural(Type* t1, Type* t2, StructuralCompareContext& ctx) {
@@ -1564,6 +1785,59 @@ int Checker::compareTypesStructural(Type* t1, Type* t2, StructuralCompareContext
       }
       if (int c = compareTypeMappersStructural(o1->mapper, o2->mapper, ctx); c != 0) {
         return c;
+      }
+      bool eager1 = core::hasFlag(o1->objectFlags, ObjectFlags::ObjectLiteral) || o1->symbol == nullptr ||
+                    core::hasFlag(o1->symbol->flags(), ast::SymbolFlags::ObjectLiteral);
+      bool eager2 = core::hasFlag(o2->objectFlags, ObjectFlags::ObjectLiteral) || o2->symbol == nullptr ||
+                    core::hasFlag(o2->symbol->flags(), ast::SymbolFlags::ObjectLiteral);
+      if (tgt1 == nullptr && tgt2 == nullptr && o1->mapper == nullptr && o2->mapper == nullptr && eager1 && eager2) {
+        std::span<Signature* const> sigs1 =
+            o1->extra != nullptr ? o1->extra->signatures : std::span<Signature* const>{};
+        std::span<Signature* const> sigs2 =
+            o2->extra != nullptr ? o2->extra->signatures : std::span<Signature* const>{};
+        uint32_t call1 = o1->extra != nullptr ? o1->extra->callSignatureCount : 0u;
+        uint32_t call2 = o2->extra != nullptr ? o2->extra->callSignatureCount : 0u;
+        if (call1 != call2) {
+          return call1 < call2 ? -1 : 1;
+        }
+        if (sigs1.size() != sigs2.size()) {
+          return sigs1.size() < sigs2.size() ? -1 : 1;
+        }
+        for (size_t i = 0; i < sigs1.size(); ++i) {
+          if (int c = compareSignaturesStructural(sigs1[i], sigs2[i], ctx); c != 0) {
+            return c;
+          }
+        }
+        std::span<IndexInfo* const> idx1 = o1->extra != nullptr ? o1->extra->indexInfos : std::span<IndexInfo* const>{};
+        std::span<IndexInfo* const> idx2 = o2->extra != nullptr ? o2->extra->indexInfos : std::span<IndexInfo* const>{};
+        if (idx1.size() != idx2.size()) {
+          return idx1.size() < idx2.size() ? -1 : 1;
+        }
+        for (size_t i = 0; i < idx1.size(); ++i) {
+          const IndexInfo* ii1 = idx1[i];
+          const IndexInfo* ii2 = idx2[i];
+          if (ii1 == ii2) {
+            continue;
+          }
+          if (ii1 == nullptr) {
+            return 1;
+          }
+          if (ii2 == nullptr) {
+            return -1;
+          }
+          if (ii1->isReadonly != ii2->isReadonly) {
+            return ii1->isReadonly ? 1 : -1;
+          }
+          if (int c = compareTypesInContext(ii1->keyType, ii2->keyType, ctx); c != 0) {
+            return c;
+          }
+          if (int c = compareTypesInContext(ii1->valueType, ii2->valueType, ctx); c != 0) {
+            return c;
+          }
+          if (int c = compareNodes(ii1->declaration, ii2->declaration); c != 0) {
+            return c;
+          }
+        }
       }
       break;
     }

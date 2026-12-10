@@ -5687,6 +5687,138 @@ export type SpreadBoxRet = ReturnType<typeof spreadBox>;
   EXPECT_EQ(r0.overrideCmps, r2.overrideCmps);
 }
 
+TEST(CheckerStore, FromTypeNodeAndSyntheticAccessorSignaturesAreOrderIndependent) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/shared.ts", R"(
+export interface Box<T> { val: T; }
+export declare function makeBox<T>(x: T): Box<T>;
+export declare function dec<T, C>(target: T, ctx: C): void;
+export function spreadIdx(x: Record<string, number> | Record<string, string>, y: Record<string, boolean>) {
+  return { ...x, ...y };
+}
+)"},
+      {"/.src/a.ts", R"(
+import { Box, dec, spreadIdx } from "./shared";
+export declare const annotatedBox: Box<number>;
+export const wrapAnnotated = { box: annotatedBox };
+export type SpreadIdxRet = ReturnType<typeof spreadIdx>;
+export class CA {
+  @dec get prop(): number { return 1; }
+  @dec set prop(v: number) {}
+}
+)"},
+      {"/.src/b.ts", R"(
+import { makeBox, dec } from "./shared";
+export const instantiatedBox = makeBox(1);
+export const wrapInstantiated = { box: instantiatedBox };
+export class CB {
+  @dec get prop(): string { return "x"; }
+  @dec set prop(v: string) {}
+}
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(base->error, "");
+
+  struct RunResult {
+    std::tuple<uint32_t, uint64_t, uint64_t> boxRank;
+    std::tuple<uint32_t, uint64_t, uint64_t> wrapAnnotatedRank;
+    std::tuple<uint32_t, uint64_t, uint64_t> wrapInstantiatedRank;
+    std::vector<std::tuple<uint32_t, uint64_t, uint64_t>> synthRanks;
+    std::vector<int> synthCmps;
+  };
+
+  auto runOrder = [&](bool checkBFirst) -> RunResult {
+    auto opts = std::make_shared<core::CompilerOptions>(*base->options);
+    std::vector<tspath::RootedFilePath> rootNames;
+    for (const auto& f : files) {
+      rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+    }
+    tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
+        opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
+        .config = cmd, .singleThreaded = core::Tristate::True, .useStore = true, .host = base->host.get()});
+    ast::SourceFile* fileA =
+        prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/a.ts")));
+    ast::SourceFile* fileB =
+        prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/b.ts")));
+    if (checkBFirst) {
+      (void)prog->getSemanticDiagnostics(fileB);
+      (void)prog->getSemanticDiagnostics(fileA);
+    } else {
+      (void)prog->getSemanticDiagnostics(fileA);
+      (void)prog->getSemanticDiagnostics(fileB);
+    }
+    auto [checker, lock] = prog->getTypeCheckerForFileExclusive(fileA);
+    auto toTuple = [&](Type* t) {
+      Checker::TypeRank r = checker->typeRank(t);
+      return std::tuple{r.height, r.lastSyntax, r.contentHash};
+    };
+    Type* boxA = checker->getTypeOfSymbol(fileA->symbol->exports()->get("annotatedBox"));
+    Type* boxB = checker->getTypeOfSymbol(fileB->symbol->exports()->get("instantiatedBox"));
+    EXPECT_EQ(boxA, boxB);
+    // Verify the test actually exercises opposite FromTypeNode provenance on Box<number>.
+    EXPECT_EQ(core::hasFlag(boxA->objectFlags, ObjectFlags::FromTypeNode), !checkBFirst);
+
+    Type* wrapA = checker->getTypeOfSymbol(fileA->symbol->exports()->get("wrapAnnotated"));
+    Type* wrapB = checker->getTypeOfSymbol(fileB->symbol->exports()->get("wrapInstantiated"));
+    Type* spreadIdxRet = checker->getDeclaredTypeOfSymbol(fileA->symbol->exports()->get("SpreadIdxRet"));
+    EXPECT_TRUE(spreadIdxRet->isUnion());
+    EXPECT_EQ(spreadIdxRet->types().size(), 2U);
+    EXPECT_NE(toTuple(spreadIdxRet->types()[0]), toTuple(spreadIdxRet->types()[1]));
+
+    // Extract the synthetic getter (`() => T`) and setter (`(value: T) => void`) target function types passed to @dec.
+    auto getTargetType = [&](ast::SourceFile* sf, size_t memberIdx) -> Type* {
+      for (ast::Node* stmt : sf->statements->nodes) {
+        if (ast::isClassDeclaration(stmt)) {
+          ast::Node* member = stmt->members()[memberIdx];
+          ast::Node* decNode = member->modifiers()->nodes[0];
+          Signature* sig = checker->getResolvedSignature(decNode, nullptr, CheckMode::Normal);
+          EXPECT_NE(sig, nullptr);
+          EXPECT_GE(sig->parameters.size(), 1U);
+          return checker->getTypeOfSymbol(sig->parameters[0]);
+        }
+      }
+      return nullptr;
+    };
+    std::vector<Type*> synths = {
+        getTargetType(fileA, 0),  // () => number
+        getTargetType(fileA, 1),  // (value: number) => void
+        getTargetType(fileB, 0),  // () => string
+        getTargetType(fileB, 1),  // (value: string) => void
+    };
+    RunResult res{
+        .boxRank = toTuple(boxA),
+        .wrapAnnotatedRank = toTuple(wrapA),
+        .wrapInstantiatedRank = toTuple(wrapB),
+    };
+    for (Type* s : synths) {
+      EXPECT_NE(s, nullptr);
+      res.synthRanks.push_back(toTuple(s));
+    }
+    for (size_t i = 0; i < synths.size(); ++i) {
+      for (size_t j = i + 1; j < synths.size(); ++j) {
+        EXPECT_NE(res.synthRanks[i], res.synthRanks[j]);
+        int c = checker->compareTypes(synths[i], synths[j]);
+        EXPECT_NE(c, 0);
+        EXPECT_EQ(checker->compareTypes(synths[j], synths[i]), -c);
+        res.synthCmps.push_back(c);
+      }
+    }
+    EXPECT_EQ(prog->checkerStore()->stats().creationIdTieBreaks, 0U);
+    return res;
+  };
+
+  RunResult fwd = runOrder(false);
+  RunResult rev = runOrder(true);
+  EXPECT_EQ(fwd.boxRank, rev.boxRank);
+  EXPECT_EQ(fwd.wrapAnnotatedRank, rev.wrapAnnotatedRank);
+  EXPECT_EQ(fwd.wrapInstantiatedRank, rev.wrapInstantiatedRank);
+  EXPECT_EQ(fwd.synthRanks, rev.synthRanks);
+  EXPECT_EQ(fwd.synthCmps, rev.synthCmps);
+}
+
 #ifdef TSPP_CENSUS
 TEST(Census, SeparateProgramsWithSameVirtualFilenameProduceDistinctRows) {
   const char* kVirtualPath = "/.src/census_distinct_programs.ts";

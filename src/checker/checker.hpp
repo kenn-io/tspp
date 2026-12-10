@@ -4112,6 +4112,7 @@ class Checker {
   int compareTypesInContext(Type* t1, Type* t2, StructuralCompareContext& ctx);
   int compareTypeListsInContext(std::span<Type* const> s1, std::span<Type* const> s2, StructuralCompareContext& ctx);
   int compareTypesStructural(Type* t1, Type* t2, StructuralCompareContext& ctx);
+  int compareSignaturesStructural(const Signature* s1, const Signature* s2, StructuralCompareContext& ctx);
   int compareTypeMappersStructural(const TypeMapper* m1, const TypeMapper* m2, StructuralCompareContext& ctx);
   std::vector<TypeRank> storeTypeRanks_;
   std::vector<uint32_t> activeRankStack_;
