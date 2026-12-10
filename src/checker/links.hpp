@@ -217,15 +217,18 @@ class DenseLinkStore {
     ownerContext_ = context;
   }
   // Store mode: the store holding the links of every object no task created (AST, prelude), shared by all tasks.
-  void setProgramOwner(DenseLinkStore* owner) { programOwner_ = owner != this ? owner : nullptr; }
+  // Turning off this store's AST page lookup sends those keys down the slow path, which forwards them, so the fast
+  // path of the other modes carries no extra test.
+  void setProgramOwner(DenseLinkStore* owner) {
+    programOwner_ = owner != this ? owner : nullptr;
+    if (programOwner_ != nullptr) {
+      compactSpan_ = 0;
+      layout_ = nullptr;
+    }
+  }
 
   V* get(Key* key) {
     uint64_t raw = key->id.load(std::memory_order_relaxed);
-    if (programOwner_ != nullptr) [[unlikely]] {
-      if (!ast::isDenseKey(raw) || ast::denseKeyFileUid(raw) != localUid_) {
-        return programOwner_->get(key);
-      }
-    }
     if (ast::isDenseKeyOfClass(raw, expectedClass)) [[likely]] {
       uint32_t uid = ast::denseKeyFileUid(raw);
       uint32_t localIdx = ast::denseKeyLocalIndex(raw);
@@ -246,11 +249,6 @@ class DenseLinkStore {
 
   V* tryGet(Key* key) const {
     uint64_t raw = key->id.load(std::memory_order_relaxed);
-    if (programOwner_ != nullptr) [[unlikely]] {
-      if (!ast::isDenseKey(raw) || ast::denseKeyFileUid(raw) != localUid_) {
-        return programOwner_->tryGet(key);
-      }
-    }
     if (ast::isDenseKeyOfClass(raw, expectedClass)) [[likely]] {
       uint32_t uid = ast::denseKeyFileUid(raw);
       uint32_t localIdx = ast::denseKeyLocalIndex(raw);
@@ -529,6 +527,9 @@ class DenseLinkStore {
   }
 
   [[gnu::noinline, gnu::cold]] V* getSlow(Key* key, uint64_t raw) {
+    if (programOwner_ != nullptr && (!ast::isDenseKey(raw) || ast::denseKeyFileUid(raw) != localUid_)) {
+      return programOwner_->get(key);
+    }
     if (ast::isDenseKeyOfClass(raw, expectedClass)) {
       uint32_t uid = ast::denseKeyFileUid(raw);
       uint32_t localIdx = ast::denseKeyLocalIndex(raw);
@@ -550,6 +551,9 @@ class DenseLinkStore {
   }
 
   [[gnu::noinline, gnu::cold]] V* tryGetSlow(Key* key, uint64_t raw) const {
+    if (programOwner_ != nullptr && (!ast::isDenseKey(raw) || ast::denseKeyFileUid(raw) != localUid_)) {
+      return programOwner_->tryGet(key);
+    }
     if (ast::isDenseKeyOfClass(raw, expectedClass)) {
       uint32_t uid = ast::denseKeyFileUid(raw);
       uint32_t localIdx = ast::denseKeyLocalIndex(raw);

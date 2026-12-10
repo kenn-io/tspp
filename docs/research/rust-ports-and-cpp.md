@@ -1187,4 +1187,27 @@ Cost against `main`'s store mode, same session, release preset, one core each: i
 (52.23G to 52.58G) and 0.5% on VS Code (98.62G to 99.12G). Cycles rose about 3% on t3code and were within noise on
 VS Code; five alternating wall-time rounds on a machine with a load near 15 gave +1.6% to +3.3%. A profile shows no
 single hot spot: `preludeOverlaySlow`, the lazy-field path for frozen types, is 0.09% of cycles. The cost buys the
-shared prelude every task needs once several tasks share records (Step 4b.5).
+shared prelude every task needs once several tasks share records (Step 4b.2).
+
+### One set of types for every store-mode task (M4 Step 4b.2), 2026-12-10
+
+A harness with several store-mode tasks on one thread, taking files in turn (`ProgramOptions::storeTasks`), found
+each thing tasks did not yet share, in this order: symbol codes in shared tables were per task; literals, unions and
+instantiations were interned per task (another task's `"info"` was not the one in the first task's union); the
+prelude's lazy fields went to per-task overlays; and links stayed in the store of whichever task computed them
+(transient symbols' targets and mappers, an alias's type parameters and instantiations, a file's deferred nodes).
+With symbols named program-wide, one `InternTables`, the prelude written in place, and links kept with their owner:
+
+| Check | 2 tasks | 4 tasks |
+| --- | --- | --- |
+| VS Code `src`, against 1 task | identical | identical |
+| t3code `apps/server`, against 1 task | identical | identical |
+| Conformance (`TS_TEST_USE_STORE=1`), passing | 14,064 | 14,064 |
+
+Single-task store mode passes 14,067. The three configurations that differ are `checkOrderAwaitedCycle` (isolated and
+reverse order) and `checkOrderCircularDefaults` (isolated), whose cycles make the result depend on which file is
+checked first.
+
+Cost, instructions on one core, release preset: single-task store mode falls 0.45% on t3code (52.58G to 52.34G) and
+0.64% on VS Code (99.11G to 98.48G) against Step 4b.1, because the prelude no longer goes through overlays in store
+mode. `--singleThreaded` without the store is within 0.1% of `main` (50.34G to 50.39G, 93.40G to 93.47G).
