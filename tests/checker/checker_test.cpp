@@ -609,10 +609,11 @@ export { out, zeroBad, boolBad, reBad };
       compiler::ProgramOptions{.config = cmd4, .singleThreaded = core::Tristate::False, .host = single->host.get()});
   ASSERT_EQ(prog4->checkerPool().checkerCount(), 4U);
 
-  const CheckerPrelude& prelude = prog4->checkerPrelude();
-  EXPECT_GT(prelude.typeCount(), 0U);
-  EXPECT_GT(prelude.signatureCount(), 0U);
-  uint64_t hashBefore = prelude.snapshotHash();
+  const CheckerPrelude* prelude = prog4->checkerPrelude();
+  ASSERT_NE(prelude, nullptr);
+  EXPECT_GT(prelude->typeCount(), 0U);
+  EXPECT_GT(prelude->signatureCount(), 0U);
+  uint64_t hashBefore = prelude->snapshotHash();
 
   std::vector<ast::DiagnosticPtr> collected = prog4->getProgramDiagnostics();
   std::ranges::move(prog4->getSyntacticDiagnostics(nullptr), std::back_inserter(collected));
@@ -621,7 +622,7 @@ export { out, zeroBad, boolBad, reBad };
   collected = compiler::sortAndDeduplicateDiagnostics(std::move(collected));
 
   // Frozen prelude Types, Signatures, IndexInfos, and global Symbols must not mutate under concurrent checking.
-  EXPECT_EQ(prelude.snapshotHash(), hashBefore);
+  EXPECT_EQ(prelude->snapshotHash(), hashBefore);
 
   std::vector<std::string> gotDiags;
   for (const ast::DiagnosticPtr& d : collected) {
@@ -671,8 +672,9 @@ declare module "*.x" with { type: string } {
       compiler::ProgramOptions{.config = cmd4, .singleThreaded = core::Tristate::False, .host = single->host.get()});
   ASSERT_EQ(prog4->checkerPool().checkerCount(), 4U);
 
-  const CheckerPrelude& prelude = prog4->checkerPrelude();
-  uint64_t hashBefore = prelude.snapshotHash();
+  const CheckerPrelude* prelude = prog4->checkerPrelude();
+  ASSERT_NE(prelude, nullptr);
+  uint64_t hashBefore = prelude->snapshotHash();
 
   std::vector<ast::DiagnosticPtr> collected = prog4->getProgramDiagnostics();
   std::ranges::move(prog4->getSyntacticDiagnostics(nullptr), std::back_inserter(collected));
@@ -680,7 +682,132 @@ declare module "*.x" with { type: string } {
   std::ranges::move(prog4->getSemanticDiagnostics(nullptr), std::back_inserter(collected));
   collected = compiler::sortAndDeduplicateDiagnostics(std::move(collected));
 
-  EXPECT_EQ(prelude.snapshotHash(), hashBefore);
+  EXPECT_EQ(prelude->snapshotHash(), hashBefore);
+
+  std::vector<std::string> gotDiags;
+  for (const ast::DiagnosticPtr& d : collected) {
+    std::string prefix = d->file() == nullptr ? "<global>" : d->file()->fileName().asString();
+    gotDiags.push_back(prefix + ":" + std::to_string(d->code()) + ":" + formatChain(*d));
+  }
+  EXPECT_EQ(gotDiags, expectedDiags);
+}
+
+TEST(CheckerPrelude, MaterializesUncachedStartupMemberLayoutsAcrossPoolCheckers) {
+  // Two wildcard ambient modules referencing structurally identical non-generic interfaces resolve those interfaces
+  // during startup with uncached MemberLayouts (no ObjectFlags::Reference). Concurrent weak-type checks in workers
+  // must read pre-materialized layoutProperties without mutating the shared MemberLayout.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+declare const bad: { c: number };
+interface WeakA {
+  a?: number;
+  b?: string;
+}
+declare module "*.x" with { kind: WeakA } {
+  export const a: number;
+}
+const checkA: WeakA = bad;
+)"},
+      {"/.src/b.ts", R"(
+interface WeakB {
+  a?: number;
+  b?: string;
+}
+declare module "*.x" with { kind: WeakB } {
+  export const b: string;
+}
+const checkB: WeakB = bad;
+)"},
+      {"/.src/c.ts", "const checkC1: WeakA = bad;\nconst checkC2: WeakB = bad;\n"},
+      {"/.src/d.ts", "const checkD1: WeakA = bad;\nconst checkD2: WeakB = bad;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto single = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(single->error, "");
+  EXPECT_EQ(single->unported, std::vector<std::string>{});
+  std::vector<std::string> expectedDiags = formatDiagnosticsWithChains(*single);
+  EXPECT_TRUE(
+      std::ranges::any_of(expectedDiags, [](const std::string& d) { return d.find(":2559:") != std::string::npos; }));
+
+  auto opts4 = std::make_shared<core::CompilerOptions>(*single->options);
+  opts4->checkers = 4;
+  std::vector<tspath::RootedFilePath> rootNames;
+  for (const auto& f : files) {
+    rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+  }
+  tsoptions::ParsedCommandLinePtr cmd4 = tsoptions::newParsedCommandLine(
+      opts4, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+  auto prog4 = compiler::Program::newProgram(
+      compiler::ProgramOptions{.config = cmd4, .singleThreaded = core::Tristate::False, .host = single->host.get()});
+  ASSERT_EQ(prog4->checkerPool().checkerCount(), 4U);
+
+  const CheckerPrelude* prelude = prog4->checkerPrelude();
+  ASSERT_NE(prelude, nullptr);
+  uint64_t hashBefore = prelude->snapshotHash();
+
+  std::vector<ast::DiagnosticPtr> collected = prog4->getProgramDiagnostics();
+  std::ranges::move(prog4->getSyntacticDiagnostics(nullptr), std::back_inserter(collected));
+  std::ranges::move(prog4->getGlobalDiagnostics(), std::back_inserter(collected));
+  std::ranges::move(prog4->getSemanticDiagnostics(nullptr), std::back_inserter(collected));
+  collected = compiler::sortAndDeduplicateDiagnostics(std::move(collected));
+
+  EXPECT_EQ(prelude->snapshotHash(), hashBefore);
+
+  std::vector<std::string> gotDiags;
+  for (const ast::DiagnosticPtr& d : collected) {
+    std::string prefix = d->file() == nullptr ? "<global>" : d->file()->fileName().asString();
+    gotDiags.push_back(prefix + ":" + std::to_string(d->code()) + ":" + formatChain(*d));
+  }
+  EXPECT_EQ(gotDiags, expectedDiags);
+}
+
+TEST(CheckerPrelude, HandlesStartupInferenceContextsSafelyAcrossPoolCheckers) {
+  // Comparing wildcard ambient-module attributes can materialize a conditional whose infer parameter is erased by a
+  // type alias, leaving a live InferenceContext. Concurrent workers resolving that conditional must neither race on
+  // shared InferenceInfo entries nor diverge from standalone diagnostics.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+type Ignore<X> = number;
+declare function f<T>(x: T extends Ignore<infer U> ? U : never): void;
+declare module "*.x" with { type: typeof f } {
+  export const a: number;
+}
+const checkA: typeof f = (x: string) => {};
+)"},
+      {"/.src/b.ts", R"(
+declare module "*.x" with { type: <T>(x: never) => void } {
+  export const b: string;
+}
+const checkB: typeof f = (x: string) => {};
+)"},
+      {"/.src/c.ts", "const checkC: typeof f = (x: string) => {};\n"},
+      {"/.src/d.ts", "const checkD: typeof f = (x: string) => {};\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto single = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(single->error, "");
+  EXPECT_EQ(single->unported, std::vector<std::string>{});
+  std::vector<std::string> expectedDiags = formatDiagnosticsWithChains(*single);
+  ASSERT_FALSE(expectedDiags.empty());
+
+  auto opts4 = std::make_shared<core::CompilerOptions>(*single->options);
+  opts4->checkers = 4;
+  std::vector<tspath::RootedFilePath> rootNames;
+  for (const auto& f : files) {
+    rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+  }
+  tsoptions::ParsedCommandLinePtr cmd4 = tsoptions::newParsedCommandLine(
+      opts4, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+  auto prog4 = compiler::Program::newProgram(
+      compiler::ProgramOptions{.config = cmd4, .singleThreaded = core::Tristate::False, .host = single->host.get()});
+  ASSERT_EQ(prog4->checkerPool().checkerCount(), 4U);
+  EXPECT_EQ(prog4->checkerPrelude(), nullptr);
+
+  std::vector<ast::DiagnosticPtr> collected = prog4->getProgramDiagnostics();
+  std::ranges::move(prog4->getSyntacticDiagnostics(nullptr), std::back_inserter(collected));
+  std::ranges::move(prog4->getGlobalDiagnostics(), std::back_inserter(collected));
+  std::ranges::move(prog4->getSemanticDiagnostics(nullptr), std::back_inserter(collected));
+  collected = compiler::sortAndDeduplicateDiagnostics(std::move(collected));
 
   std::vector<std::string> gotDiags;
   for (const ast::DiagnosticPtr& d : collected) {

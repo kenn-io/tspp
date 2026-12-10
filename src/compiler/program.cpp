@@ -425,7 +425,7 @@ class ProgramCheckerHost final : public checker::CheckerHost {
   }
   const checker::DenseLayout& denseLayout() override { return program_.denseLayout(); }
   const checker::CheckerPrelude* checkerPrelude() override {
-    return program_.checkerPool().checkerCount() > 1 ? &program_.checkerPrelude() : nullptr;
+    return program_.checkerPool().checkerCount() > 1 ? program_.checkerPrelude() : nullptr;
   }
 
  private:
@@ -466,11 +466,11 @@ const checker::DenseLayout& Program::denseLayout() {
   return denseLayout_;
 }
 
-const checker::CheckerPrelude& Program::checkerPrelude() {
+const checker::CheckerPrelude* Program::checkerPrelude() {
   denseLayout();
   checkerPool();
   std::call_once(checkerPreludeOnce_, [this] { checkerPrelude_ = checker::CheckerPrelude::build(*checkerHost_); });
-  return *checkerPrelude_;
+  return checkerPrelude_.get();
 }
 
 CheckerPool& Program::checkerPool() {

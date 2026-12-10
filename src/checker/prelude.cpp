@@ -10,11 +10,25 @@ void hashMix(uint64_t& h, uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6
 
 void hashPtr(uint64_t& h, const void* p) { hashMix(h, reinterpret_cast<uintptr_t>(p)); }
 
+void materializeMemberLayout(core::Arena& arena, MemberLayout* layout) {
+  if (layout != nullptr && layout->layoutProperties.empty() && ast::symbolTableSize(layout->members) != 0) {
+    size_t n = layout->members->size();
+    std::span<ast::Symbol*> arr = arena.makeArray<ast::Symbol*>(n);
+    for (size_t i = 0; i < n; ++i) {
+      arr[i] = layout->members->symbolAt(i);
+    }
+    layout->layoutProperties = arr;
+  }
+}
+
 }  // namespace
 
 std::unique_ptr<CheckerPrelude> CheckerPrelude::build(CheckerHost& host) {
   auto prelude = std::unique_ptr<CheckerPrelude>(new CheckerPrelude());
   prelude->checker_ = Checker::createPrelude(host, prelude->types_, prelude->signatures_);
+  if (!prelude->checker_->inferenceContextStorage_.empty() || !prelude->checker_->inferenceInfoStorage_.empty()) {
+    return nullptr;
+  }
   prelude->freeze();
   return prelude;
 }
@@ -30,6 +44,8 @@ void CheckerPrelude::freeze() {
   TSPP_ASSERT(signatures_.size() == static_cast<size_t>(checker_->signatureCount_),
               "prelude signature tracking mismatch");
   TSPP_ASSERT(checker_->deferredDiagnosticCallbacks_.empty(), "prelude deferred diagnostics must be materialized");
+  TSPP_ASSERT(checker_->inferenceContextStorage_.empty(), "prelude must not contain live inference contexts");
+  TSPP_ASSERT(checker_->inferenceInfoStorage_.empty(), "prelude must not contain live inference infos");
 
   if (checker_->enumNumberIndexInfo_ != nullptr) {
     indexInfos_.insert(checker_->enumNumberIndexInfo_);
@@ -49,6 +65,9 @@ void CheckerPrelude::freeze() {
         }
       }
     }
+    if (auto* r = t->asTypeReference(); r != nullptr && r->lazy != nullptr) {
+      materializeMemberLayout(checker_->arena_, r->lazy->layout);
+    }
     if (auto* iface = t->asInterfaceType(); iface != nullptr) {
       for (const IndexInfo* info : iface->declaredIndexInfos) {
         if (info != nullptr) {
@@ -67,14 +86,7 @@ void CheckerPrelude::freeze() {
     s->flags |= SignatureFlags::Prelude;
   }
   for (auto& [key, layout] : checker_->memberLayoutCache_) {
-    if (layout != nullptr && layout->layoutProperties.empty() && ast::symbolTableSize(layout->members) != 0) {
-      size_t n = layout->members->size();
-      std::span<ast::Symbol*> arr = checker_->arena_.makeArray<ast::Symbol*>(n);
-      for (size_t i = 0; i < n; ++i) {
-        arr[i] = layout->members->symbolAt(i);
-      }
-      layout->layoutProperties = arr;
-    }
+    materializeMemberLayout(checker_->arena_, layout);
   }
 }
 
@@ -124,6 +136,10 @@ uint64_t CheckerPrelude::snapshotHash() const {
       hashPtr(h, r->lazy);
       if (r->lazy != nullptr) {
         hashPtr(h, r->lazy->layout);
+        if (r->lazy->layout != nullptr) {
+          hashPtr(h, r->lazy->layout->layoutProperties.data());
+          hashMix(h, r->lazy->layout->layoutProperties.size());
+        }
         hashMix(h, static_cast<uint64_t>(r->lazy->propertiesResolved));
       }
     }
@@ -209,6 +225,13 @@ uint64_t CheckerPrelude::snapshotHash() const {
   for (const IndexInfo* info : indexInfos_) {
     hashPtr(h, info);
     hashPtr(h, info->indexSymbol);
+  }
+  for (const auto& [key, layout] : checker_->memberLayoutCache_) {
+    hashPtr(h, layout);
+    if (layout != nullptr) {
+      hashPtr(h, layout->layoutProperties.data());
+      hashMix(h, layout->layoutProperties.size());
+    }
   }
   if (checker_->globals_ != nullptr) {
     hashMix(h, checker_->globals_->size());

@@ -296,8 +296,9 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   void bindSourceFiles();
   // Immutable per-file dense page layout built once after binding and shared across all checkers in the pool.
   const checker::DenseLayout& denseLayout();
-  // Immutable per-program checker prelude (built-in types, globals, merges) built once and shared across pool checkers.
-  const checker::CheckerPrelude& checkerPrelude();
+  // Immutable per-program checker prelude (built-in types, globals, merges) built once and shared across pool checkers,
+  // or nullptr when startup created non-shareable inference state.
+  const checker::CheckerPrelude* checkerPrelude();
   // Go GetTypeChecker: the pool's first checker, without locking.
   checker::Checker& getTypeChecker();
   // Go GetTypeCheckerForFile: the checker the pool assigned the file to, without locking.

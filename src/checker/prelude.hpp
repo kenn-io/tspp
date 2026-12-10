@@ -97,6 +97,8 @@ static_assert(std::is_trivially_destructible_v<PreludeSignatureOverlay>);
 
 class CheckerPrelude {
  public:
+  // Returns nullptr if startup type checking created live InferenceContexts (mutable inference state bound to the
+  // prelude checker), causing pool checkers to fall back to standalone initialization.
   static std::unique_ptr<CheckerPrelude> build(CheckerHost& host);
   ~CheckerPrelude();
   CheckerPrelude(const CheckerPrelude&) = delete;
