@@ -5141,6 +5141,146 @@ export const wrapped = outer(() => ({ foo: 1 }));
   }
 }
 
+TEST(CheckerStore, DeterministicContentAndNestingOrderAreIndependentOfCheckOrder) {
+  // Two independent files each instantiate anonymous/spread/mapped object types and unique symbols; checking a.ts
+  // before b.ts vs b.ts before a.ts reverses creation TypeIds and ast::getSymbolId order, yet store mode must
+  // produce identical union member order, printed diagnostics, and unique symbol names, and satisfy strict total order.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/shared.ts", R"(
+export function spreadUnion(x: { alpha: number } | { beta: string }) {
+  return { ...x, tag: 1 };
+}
+export type Mapped<T> = { [K in keyof T]: T[K] };
+)"},
+      {"/.src/a.ts", R"(
+import { spreadUnion, Mapped } from "./shared";
+export const symA: unique symbol = Symbol("a");
+export const spreadA = spreadUnion({ alpha: 1 });
+export type MappedA = Mapped<{ alpha: number }>;
+)"},
+      {"/.src/b.ts", R"(
+import { spreadUnion, Mapped } from "./shared";
+export const symB: unique symbol = Symbol("b");
+export const spreadB = spreadUnion({ beta: "x" });
+export type MappedB = Mapped<{ beta: string }>;
+export interface Recursive<Id> { id: Id; children: readonly Recursive<Id>[]; }
+declare function getIds<Id>(items: readonly Recursive<Id>[]): Id[];
+const nested = [{ id: "a", children: [{ id: "b", children: [] }] }] as const satisfies readonly Recursive<string>[];
+export const inferredIds = getIds(nested);
+export interface Expand<T> { next: Expand<Expand<T>>; }
+declare const e1: Expand<number>;
+export const e2: Expand<string> = e1;
+)"},
+      {"/.src/c.ts", R"(
+import { symA, spreadA, MappedA } from "./a";
+import { symB, spreadB, MappedB } from "./b";
+export const combined: never = (null as unknown as (typeof spreadA | typeof spreadB | MappedA | MappedB | { [symA]: 1 } | { [symB]: 2 }));
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(base->error, "");
+
+  auto runInOrder = [&](bool reverseFiles) {
+    auto opts = std::make_shared<core::CompilerOptions>(*base->options);
+    std::vector<tspath::RootedFilePath> rootNames;
+    for (const auto& f : files) {
+      rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+    }
+    tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
+        opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
+        .config = cmd, .singleThreaded = core::Tristate::True, .useStore = true, .host = base->host.get()});
+    ast::SourceFile* fileA =
+        prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/a.ts")));
+    ast::SourceFile* fileB =
+        prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/b.ts")));
+    ast::SourceFile* fileC =
+        prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/c.ts")));
+    // Touch ast::getSymbolId in opposite orders before checking to prove compareSymbols ignores sequential ID timing.
+    ast::Symbol* symA = fileA->symbol->exports()->get("symA");
+    ast::Symbol* symB = fileB->symbol->exports()->get("symB");
+    if (reverseFiles) {
+      (void)ast::getSymbolId(symB);
+      (void)ast::getSymbolId(symA);
+    } else {
+      (void)ast::getSymbolId(symA);
+      (void)ast::getSymbolId(symB);
+    }
+    std::vector<ast::DiagnosticPtr> diags;
+    auto collect = [&](ast::SourceFile* sf) {
+      std::ranges::move(prog->getSemanticDiagnostics(sf), std::back_inserter(diags));
+    };
+    if (reverseFiles) {
+      collect(fileB);
+      collect(fileA);
+      collect(fileC);
+    } else {
+      collect(fileA);
+      collect(fileB);
+      collect(fileC);
+    }
+    diags = compiler::sortAndDeduplicateDiagnostics(std::move(diags));
+    std::vector<std::string> formatted;
+    for (const ast::DiagnosticPtr& d : diags) {
+      std::string prefix = d->file() == nullptr ? "<global>" : d->file()->fileName().asString();
+      formatted.push_back(prefix + ":" + std::to_string(d->code()) + ":" + formatChain(*d));
+    }
+
+    auto [checker, lock] = prog->getTypeCheckerForFileExclusive(fileC);
+    Type* tSymA = checker->getTypeOfSymbol(symA);
+    Type* tSymB = checker->getTypeOfSymbol(symB);
+    std::string uniqueNameA(tSymA->asUniqueESSymbolType()->name);
+    std::string uniqueNameB(tSymB->asUniqueESSymbolType()->name);
+    int symCmp = checker->compareSymbols(symA, symB);
+
+    // Verify compareTypes satisfies antisymmetry and transitivity over a diverse set of checked types.
+    std::vector<Type*> sample;
+    for (ast::SourceFile* sf : {fileA, fileB, fileC}) {
+      for (size_t i = 0; i < sf->symbol->exports()->size(); ++i) {
+        Type* t = checker->getTypeOfSymbol(sf->symbol->exports()->symbolAt(i));
+        sample.push_back(t);
+        if (t->isUnion()) {
+          for (Type* m : t->types()) {
+            sample.push_back(m);
+          }
+        }
+      }
+    }
+    std::sort(sample.begin(), sample.end());
+    sample.erase(std::unique(sample.begin(), sample.end()), sample.end());
+    for (size_t i = 0; i < sample.size(); ++i) {
+      EXPECT_EQ(checker->compareTypes(sample[i], sample[i]), 0);
+      for (size_t j = i + 1; j < sample.size(); ++j) {
+        int c = checker->compareTypes(sample[i], sample[j]);
+        EXPECT_NE(c, 0);
+        EXPECT_EQ(checker->compareTypes(sample[j], sample[i]), -c);
+        for (size_t k = j + 1; k < sample.size(); ++k) {
+          int c12 = c;
+          int c23 = checker->compareTypes(sample[j], sample[k]);
+          int c13 = checker->compareTypes(sample[i], sample[k]);
+          if (c12 < 0 && c23 < 0) {
+            EXPECT_LT(c13, 0);
+          } else if (c12 > 0 && c23 > 0) {
+            EXPECT_GT(c13, 0);
+          }
+        }
+      }
+    }
+    EXPECT_GT(prog->checkerStore()->stats().contentOrderTieBreaks, 0U);
+    EXPECT_EQ(prog->checkerStore()->stats().creationIdTieBreaks, 0U);
+    return std::tuple{formatted, uniqueNameA, uniqueNameB, symCmp};
+  };
+
+  auto [diagsFwd, uniqAFwd, uniqBFwd, cmpFwd] = runInOrder(false);
+  auto [diagsRev, uniqARev, uniqBRev, cmpRev] = runInOrder(true);
+  ASSERT_FALSE(diagsFwd.empty());
+  EXPECT_EQ(diagsFwd, diagsRev);
+  EXPECT_EQ(uniqAFwd, uniqARev);
+  EXPECT_EQ(uniqBFwd, uniqBRev);
+  EXPECT_EQ(cmpFwd, cmpRev);
+}
+
 #ifdef TSPP_CENSUS
 TEST(Census, SeparateProgramsWithSameVirtualFilenameProduceDistinctRows) {
   const char* kVirtualPath = "/.src/census_distinct_programs.ts";

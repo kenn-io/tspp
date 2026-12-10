@@ -1331,29 +1331,47 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
     } else {
       RecursionId identity = getRecursionIdentityFromTarget(target);
       size_t count = 0;
-      TypeId lastTypeId = 0;
-#ifdef TSPP_CENSUS
-      size_t censusMatches = 0;
-      bool censusRecorded = false;
-#endif
-      for (Type* s : stack) {
-        if (hasMatchingRecursionIdentity(s, identity)) {
-#ifdef TSPP_CENSUS
-          // Once the matches alone reach maxDepth, the id test decides the result.
-          if (++censusMatches >= maxDepth && !censusRecorded) {
-            TSPP_CENSUS_RECORD(NestingIdTest);
-            censusRecorded = true;
-          }
-#endif
-          // We only count occurrences with a higher type id than the previous occurrence, since higher
-          // type ids are an indicator of newer instantiations caused by recursion.
-          if (s->id >= lastTypeId) {
-            ++count;
-            if (count >= maxDepth) {
-              return true;
+      if (store_ != nullptr) {
+        uint32_t lastHeight = 0;
+        bool hasLast = false;
+        for (Type* s : stack) {
+          if (hasMatchingRecursionIdentity(s, identity)) {
+            uint32_t h = typeRank(s).height;
+            if (!hasLast || h >= lastHeight) {
+              ++count;
+              if (count >= maxDepth) {
+                return true;
+              }
             }
+            lastHeight = h;
+            hasLast = true;
           }
-          lastTypeId = s->id;
+        }
+      } else {
+        TypeId lastTypeId = 0;
+#ifdef TSPP_CENSUS
+        size_t censusMatches = 0;
+        bool censusRecorded = false;
+#endif
+        for (Type* s : stack) {
+          if (hasMatchingRecursionIdentity(s, identity)) {
+#ifdef TSPP_CENSUS
+            // Once the matches alone reach maxDepth, the id test decides the result.
+            if (++censusMatches >= maxDepth && !censusRecorded) {
+              TSPP_CENSUS_RECORD(NestingIdTest);
+              censusRecorded = true;
+            }
+#endif
+            // We only count occurrences with a higher type id than the previous occurrence, since higher
+            // type ids are an indicator of newer instantiations caused by recursion.
+            if (s->id >= lastTypeId) {
+              ++count;
+              if (count >= maxDepth) {
+                return true;
+              }
+            }
+            lastTypeId = s->id;
+          }
         }
       }
     }

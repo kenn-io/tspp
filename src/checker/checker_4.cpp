@@ -722,7 +722,15 @@ Type* Checker::getESSymbolLikeTypeForNode(ast::Node* node) {
       name.push_back('@');
       name.append(symbol->name());
       name.push_back('@');
-      name.append(std::to_string(ast::getSymbolId(symbol)));
+      if (store_ != nullptr) {
+        if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+          name.append(std::to_string(sk.key));
+        } else {
+          name.append(std::to_string(ast::getSymbolId(symbol)));
+        }
+      } else {
+        name.append(std::to_string(ast::getSymbolId(symbol)));
+      }
       Type* uniqueType = newUniqueESSymbolType(symbol, name);
       uniqueESSymbolTypes_.emplace(symbol, uniqueType);
       return uniqueType;
