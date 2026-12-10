@@ -3000,33 +3000,35 @@ Type* Checker::getTypeOfAccessors(ast::Symbol* symbol) {
     }
     return t;
   };
-  if (activeTask_ != nullptr) {
-    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
-      if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
-        return storeTypeById(id);
+  if (!isStoreValueSymbolTypeBypassed(symbol)) {
+    if (activeTask_ != nullptr) {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
+        }
+        if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
+            existing != nullptr && existing->resolvedType != nullptr) {
+          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id, {});
+          return existing->resolvedType;
+        }
+        if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
+          return errorType_;
+        }
+        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+        Type* t = compute();
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
+        }
+        TSPP_CENSUS_SYMBOL_MISS(ValueSymbol, symbol);
+        activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
+        frame.commitAndDrop();
+        return t;
       }
-      if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
-          existing != nullptr && existing->resolvedType != nullptr) {
-        activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id, {});
-        return existing->resolvedType;
-      }
-      if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
-        return errorType_;
-      }
-      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
-      Type* t = compute();
-      if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
-        return storeTypeById(id);
-      }
-      TSPP_CENSUS_SYMBOL_MISS(ValueSymbol, symbol);
-      activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
-      frame.commitAndDrop();
-      return t;
-    }
-  } else if (hasCommittedToStore_) [[unlikely]] {
-    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
-      if (uint32_t id = store::cellValue(store_->valueSymbolTypes().load(sk.key)); id != 0) {
-        return storeTypeById(id);
+    } else if (hasCommittedToStore_) [[unlikely]] {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = store::cellValue(store_->valueSymbolTypes().load(sk.key)); id != 0) {
+          return storeTypeById(id);
+        }
       }
     }
   }
@@ -3074,48 +3076,50 @@ Type* Checker::getWriteTypeOfAccessors(ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeOfAlias(ast::Symbol* symbol) {
-  if (activeTask_ != nullptr) {
-    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
-      if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
-        return storeTypeById(id);
-      }
-      if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
-          existing != nullptr && existing->resolvedType != nullptr) {
-        activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id, {});
-        return existing->resolvedType;
-      }
-      if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
-        return errorType_;
-      }
-      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
-      ast::Symbol* targetSymbol = resolveAlias(symbol);
-      ast::Symbol* exportSymbol =
-          getTargetOfAliasDeclaration(getDeclarationOfAliasSymbol(symbol), false /*dontRecursivelyResolve*/);
-      Type* t = nullptr;
-      if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
-        t = storeTypeById(id);
-      } else if (core::hasFlag(getSymbolFlags(targetSymbol), ast::SymbolFlags::Value)) {
-        t = getTypeOfSymbol(targetSymbol);
-      } else {
-        t = errorType_;
-      }
-      if (!popTypeResolution()) {
-        reportCircularityError(exportSymbol != nullptr ? exportSymbol : symbol);
-        if (t == nullptr) {
+  if (!isStoreValueSymbolTypeBypassed(symbol)) {
+    if (activeTask_ != nullptr) {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
+        }
+        if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
+            existing != nullptr && existing->resolvedType != nullptr) {
+          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id, {});
+          return existing->resolvedType;
+        }
+        if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
+          return errorType_;
+        }
+        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+        ast::Symbol* targetSymbol = resolveAlias(symbol);
+        ast::Symbol* exportSymbol =
+            getTargetOfAliasDeclaration(getDeclarationOfAliasSymbol(symbol), false /*dontRecursivelyResolve*/);
+        Type* t = nullptr;
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          t = storeTypeById(id);
+        } else if (core::hasFlag(getSymbolFlags(targetSymbol), ast::SymbolFlags::Value)) {
+          t = getTypeOfSymbol(targetSymbol);
+        } else {
           t = errorType_;
         }
+        if (!popTypeResolution()) {
+          reportCircularityError(exportSymbol != nullptr ? exportSymbol : symbol);
+          if (t == nullptr) {
+            t = errorType_;
+          }
+        }
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
+        }
+        activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
+        frame.commitAndDrop();
+        return t;
       }
-      if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
-        return storeTypeById(id);
-      }
-      activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
-      frame.commitAndDrop();
-      return t;
-    }
-  } else if (hasCommittedToStore_) [[unlikely]] {
-    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
-      if (uint32_t id = store::cellValue(store_->valueSymbolTypes().load(sk.key)); id != 0) {
-        return storeTypeById(id);
+    } else if (hasCommittedToStore_) [[unlikely]] {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = store::cellValue(store_->valueSymbolTypes().load(sk.key)); id != 0) {
+          return storeTypeById(id);
+        }
       }
     }
   }
@@ -3483,39 +3487,41 @@ Type* Checker::getWriteTypeOfInstantiatedSymbol(ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeOfVariableOrParameterOrProperty(ast::Symbol* symbol) {
-  if (activeTask_ != nullptr) {
-    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
-      if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
-        return storeTypeById(id);
-      }
-      if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
-          existing != nullptr && existing->resolvedType != nullptr) {
-        activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id, {});
-        return existing->resolvedType;
-      }
-      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
-      Type* t = getTypeOfVariableOrParameterOrPropertyWorker(symbol);
-      TSPP_ASSERT(t != nullptr, "Unexpected nil type");
-      bool isContextSensitiveParam = false;
-      ast::Node* decl = symbol->valueDeclaration();
-      if (decl != nullptr) {
-        if (ast::isBindingElement(decl)) {
-          decl = ast::walkUpBindingElementsAndPatterns(decl);
+  if (!isStoreValueSymbolTypeBypassed(symbol)) {
+    if (activeTask_ != nullptr) {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
         }
-        if (ast::isParameterDeclaration(decl)) {
-          isContextSensitiveParam = isContextSensitiveFunctionOrObjectLiteralMethod(decl->parent);
+        if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
+            existing != nullptr && existing->resolvedType != nullptr) {
+          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id, {});
+          return existing->resolvedType;
         }
+        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+        Type* t = getTypeOfVariableOrParameterOrPropertyWorker(symbol);
+        TSPP_ASSERT(t != nullptr, "Unexpected nil type");
+        bool isContextSensitiveParam = false;
+        ast::Node* decl = symbol->valueDeclaration();
+        if (decl != nullptr) {
+          if (ast::isBindingElement(decl)) {
+            decl = ast::walkUpBindingElementsAndPatterns(decl);
+          }
+          if (ast::isParameterDeclaration(decl)) {
+            isContextSensitiveParam = isContextSensitiveFunctionOrObjectLiteralMethod(decl->parent);
+          }
+        }
+        if (!isContextSensitiveParam && activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key) == 0) {
+          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
+          frame.commitAndDrop();
+        }
+        return t;
       }
-      if (!isContextSensitiveParam && activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key) == 0) {
-        activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
-        frame.commitAndDrop();
-      }
-      return t;
-    }
-  } else if (hasCommittedToStore_) [[unlikely]] {
-    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
-      if (uint32_t id = store::cellValue(store_->valueSymbolTypes().load(sk.key)); id != 0) {
-        return storeTypeById(id);
+    } else if (hasCommittedToStore_) [[unlikely]] {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = store::cellValue(store_->valueSymbolTypes().load(sk.key)); id != 0) {
+          return storeTypeById(id);
+        }
       }
     }
   }

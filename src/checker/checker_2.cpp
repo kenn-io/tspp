@@ -2216,58 +2216,60 @@ bool Checker::isSymbolOrSymbolForCall(ast::Node* node) {
 
 Signature* Checker::getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
                                          CheckMode checkMode) {
-  if (activeTask_ != nullptr) {
-    if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
-      const SignatureLinks* existingLinks = signatureLinks_.tryGet(node);
-      Signature* cached = existingLinks != nullptr ? existingLinks->resolvedSignature : nullptr;
-      if (cached != nullptr && cached != resolvingSignature_ && candidatesOutArray == nullptr) {
-        return cached;
-      }
-      if (cached == nullptr && candidatesOutArray == nullptr) {
-        if (uint32_t id = activeTask_->read(store_->resolvedSignatures(), sk.file, sk.key); id != 0) {
-          return storeSignatureById(id);
-        }
-      }
-      SignatureLinks* links = signatureLinks_.get(node);
-      if (cached == nullptr) {
-        TSPP_CENSUS_NODE_MISS(ResolvedSignature, node);
-      }
-      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
-      size_t saveResolutionStart = resolutionStart_;
-      if (cached == nullptr) {
-        resolutionStart_ = typeResolutions_.size();
-      }
-      links->resolvedSignature = resolvingSignature_;
-      Signature* result = resolveSignature(node, candidatesOutArray, checkMode);
-      resolutionStart_ = saveResolutionStart;
-      if (result != resolvingSignature_) {
-        uint32_t existing = activeTask_->read(store_->resolvedSignatures(), sk.file, sk.key);
-        if (existing != 0) {
-          TSPP_CENSUS_RECORD(SignatureReentry);
-          result = storeSignatureById(existing);
-          links->resolvedSignature = flowLoopStack_.empty() ? nullptr : cached;
-        } else {
-          if (links->resolvedSignature != resolvingSignature_) {
-            TSPP_CENSUS_RECORD(SignatureReentry);
-            result = links->resolvedSignature;
-          }
-          if (flowLoopStack_.empty()) {
-            activeTask_->writeWithPayloads(store_->resolvedSignatures(), sk.file, sk.key, result->id, frame.peek());
-            frame.commitAndDrop();
-            links->resolvedSignature = nullptr;
-          } else {
-            links->resolvedSignature = cached;
-          }
-        }
-      }
-      return result;
-    }
-  } else if (hasCommittedToStore_ && candidatesOutArray == nullptr) [[unlikely]] {
-    if (const SignatureLinks* sigLinks = signatureLinks_.tryGet(node);
-        sigLinks == nullptr || sigLinks->resolvedSignature == nullptr) {
+  if (!isStoreResolvedSignatureBypassed(node)) {
+    if (activeTask_ != nullptr) {
       if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
-        if (uint32_t id = store::cellValue(store_->resolvedSignatures().load(sk.key)); id != 0) {
-          return storeSignatureById(id);
+        const SignatureLinks* existingLinks = signatureLinks_.tryGet(node);
+        Signature* cached = existingLinks != nullptr ? existingLinks->resolvedSignature : nullptr;
+        if (cached != nullptr && cached != resolvingSignature_ && candidatesOutArray == nullptr) {
+          return cached;
+        }
+        if (cached == nullptr && candidatesOutArray == nullptr) {
+          if (uint32_t id = activeTask_->read(store_->resolvedSignatures(), sk.file, sk.key); id != 0) {
+            return storeSignatureById(id);
+          }
+        }
+        SignatureLinks* links = signatureLinks_.get(node);
+        if (cached == nullptr) {
+          TSPP_CENSUS_NODE_MISS(ResolvedSignature, node);
+        }
+        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+        size_t saveResolutionStart = resolutionStart_;
+        if (cached == nullptr) {
+          resolutionStart_ = typeResolutions_.size();
+        }
+        links->resolvedSignature = resolvingSignature_;
+        Signature* result = resolveSignature(node, candidatesOutArray, checkMode);
+        resolutionStart_ = saveResolutionStart;
+        if (result != resolvingSignature_) {
+          uint32_t existing = activeTask_->read(store_->resolvedSignatures(), sk.file, sk.key);
+          if (existing != 0) {
+            TSPP_CENSUS_RECORD(SignatureReentry);
+            result = storeSignatureById(existing);
+            links->resolvedSignature = flowLoopStack_.empty() ? nullptr : cached;
+          } else {
+            if (links->resolvedSignature != resolvingSignature_) {
+              TSPP_CENSUS_RECORD(SignatureReentry);
+              result = links->resolvedSignature;
+            }
+            if (flowLoopStack_.empty()) {
+              activeTask_->writeWithPayloads(store_->resolvedSignatures(), sk.file, sk.key, result->id, frame.peek());
+              frame.commitAndDrop();
+              links->resolvedSignature = nullptr;
+            } else {
+              links->resolvedSignature = cached;
+            }
+          }
+        }
+        return result;
+      }
+    } else if (hasCommittedToStore_ && candidatesOutArray == nullptr) [[unlikely]] {
+      if (const SignatureLinks* sigLinks = signatureLinks_.tryGet(node);
+          sigLinks == nullptr || sigLinks->resolvedSignature == nullptr) {
+        if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+          if (uint32_t id = store::cellValue(store_->resolvedSignatures().load(sk.key)); id != 0) {
+            return storeSignatureById(id);
+          }
         }
       }
     }

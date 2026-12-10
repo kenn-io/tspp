@@ -1833,8 +1833,20 @@ class Checker {
     }
     return 0;
   }
+  bool isStoreResolvedSignatureBypassed(const ast::Node* node) const {
+    if (!storeBypassResolvedSignatures_.empty()) [[unlikely]] {
+      return std::ranges::find(storeBypassResolvedSignatures_, node) != storeBypassResolvedSignatures_.end();
+    }
+    return false;
+  }
+  bool isStoreValueSymbolTypeBypassed(const ast::Symbol* symbol) const {
+    if (!storeBypassValueSymbolTypes_.empty()) [[unlikely]] {
+      return std::ranges::find(storeBypassValueSymbolTypes_, symbol) != storeBypassValueSymbolTypes_.end();
+    }
+    return false;
+  }
   Type* tryGetCachedValueSymbolType(ast::Symbol* symbol) {
-    if (activeTask_ != nullptr || hasCommittedToStore_) {
+    if ((activeTask_ != nullptr || hasCommittedToStore_) && !isStoreValueSymbolTypeBypassed(symbol)) {
       if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
         if (uint32_t id = readStoreCell(store_->valueSymbolTypes(), sk); id != 0) {
           return storeTypeById(id);
@@ -1943,29 +1955,31 @@ class Checker {
   }
   template <class Compute>
   Type* cachedValueSymbolType(ast::Symbol* symbol, Compute&& compute) {
-    if (activeTask_ != nullptr) {
-      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
-        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
-          return storeTypeById(id);
+    if (!isStoreValueSymbolTypeBypassed(symbol)) {
+      if (activeTask_ != nullptr) {
+        if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+          if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+            return storeTypeById(id);
+          }
+          if (const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
+              links != nullptr && links->resolvedType != nullptr) {
+            activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, links->resolvedType->id, {});
+            return links->resolvedType;
+          }
+          store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+          Type* t = compute();
+          if (uint32_t existing = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); existing != 0) {
+            return storeTypeById(existing);
+          }
+          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
+          frame.commitAndDrop();
+          return t;
         }
-        if (const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
-            links != nullptr && links->resolvedType != nullptr) {
-          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, links->resolvedType->id, {});
-          return links->resolvedType;
-        }
-        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
-        Type* t = compute();
-        if (uint32_t existing = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); existing != 0) {
-          return storeTypeById(existing);
-        }
-        activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
-        frame.commitAndDrop();
-        return t;
-      }
-    } else if (hasCommittedToStore_) [[unlikely]] {
-      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
-        if (uint32_t id = store::cellValue(store_->valueSymbolTypes().load(sk.key)); id != 0) {
-          return storeTypeById(id);
+      } else if (hasCommittedToStore_) [[unlikely]] {
+        if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+          if (uint32_t id = store::cellValue(store_->valueSymbolTypes().load(sk.key)); id != 0) {
+            return storeTypeById(id);
+          }
         }
       }
     }
@@ -4077,6 +4091,8 @@ class Checker {
   std::vector<ast::Symbol*> extraSymbols_;
   ankerl::unordered_dense::map<ast::Symbol*, uint32_t> extraSymbolIds_;
   std::vector<ast::Symbol*> activeStoreEnums_;
+  std::vector<ast::Node*> storeBypassResolvedSignatures_;
+  std::vector<ast::Symbol*> storeBypassValueSymbolTypes_;
   size_t committedPayloadCursor_ = 0;
 
   // Link stores (D3)
