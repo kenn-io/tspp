@@ -23,6 +23,7 @@
 #include "ast/ast.hpp"
 #include "binder/nameresolver.hpp"
 #include "checker/census.hpp"
+#include "checker/checker_store.hpp"
 #include "checker/links.hpp"
 #include "checker/mapper.hpp"
 #include "checker/prelude.hpp"
@@ -42,6 +43,9 @@
 #include "printer/emitresolver.hpp"
 #include "pseudochecker/checker.hpp"
 #include "scanner/scanner.hpp"
+#include "store/dense_pages.hpp"
+#include "store/query_frame.hpp"
+#include "store/task.hpp"
 #include "tsoptions/tsoptions.hpp"
 
 namespace tspp::printer {
@@ -91,6 +95,7 @@ class CheckerHost {
   virtual ast::Node* getImportHelpersImportSpecifier(const tspath::PathKey& path) const = 0;
   virtual const DenseLayout& denseLayout() = 0;
   virtual const CheckerPrelude* checkerPrelude() { return nullptr; }
+  virtual CheckerStore* checkerStore() { return nullptr; }
 #ifdef TSPP_CENSUS
   uint64_t censusProgramId() const { return censusProgramId_; }
 
@@ -721,6 +726,8 @@ class Checker {
   std::vector<ast::DiagnosticPtr> getDiagnostics(ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getSuggestionDiagnostics(ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getGlobalDiagnostics();
+  // Checks sourceFile on a fresh store::Task and discards it without committing (M4 step 3b verification).
+  void checkSourceFileDiscarded(ast::SourceFile* sourceFile, bool checkUnused);
 
   // The specifier and import attributes to name a module from an enclosing declaration.
   struct ModuleSpecifierResult {
@@ -1777,6 +1784,271 @@ class Checker {
   ast::DiagnosticPtr addTypeOnlyDeclarationRelatedInfo(ast::DiagnosticPtr diagnostic, ast::Node* typeOnlyDeclaration,
                                                        std::string_view name);
   void checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused);
+  void checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* links, bool checkUnused);
+  void drainCommittedStoreDiagnostics();
+
+  // Store-mode helpers (M4 step 3b).
+  Type* storeTypeById(uint32_t id) const {
+    TSPP_ASSERT(id != 0 && id < typesById_.size(), "checker store: type id out of range");
+    return typesById_[id];
+  }
+  Signature* storeSignatureById(uint32_t id) const {
+    TSPP_ASSERT(id != 0 && id < signaturesById_.size(), "checker store: signature id out of range");
+    return signaturesById_[id];
+  }
+  uint32_t storeEncodeSymbol(ast::Symbol* sym) {
+    TSPP_ASSERT(sym != nullptr, "checker store: cannot encode null symbol");
+    if (sym == unknownSymbol_) {
+      return kExtraSymbolBit;
+    }
+    if (StoreKey sk = store_->symbolKey(sym); sk.valid()) {
+      TSPP_ASSERT(sk.key + 1 < kExtraSymbolBit, "checker store: AST symbol key overflow");
+      storeAstSymbols_.get(sk.key, arena_) = sym;
+      return sk.key + 1;
+    }
+    auto [it, inserted] = extraSymbolIds_.try_emplace(sym, static_cast<uint32_t>(extraSymbols_.size()));
+    if (inserted) {
+      TSPP_ASSERT(extraSymbols_.size() < kExtraSymbolBit, "checker store: extra symbol id overflow");
+      extraSymbols_.push_back(sym);
+    }
+    return kExtraSymbolBit | it->second;
+  }
+  ast::Symbol* storeDecodeSymbol(uint32_t encoded) const {
+    TSPP_ASSERT(encoded != 0, "checker store: cannot decode 0 symbol");
+    if ((encoded & kExtraSymbolBit) != 0) [[unlikely]] {
+      uint32_t idx = encoded & ~kExtraSymbolBit;
+      TSPP_ASSERT(idx < extraSymbols_.size(), "checker store: extra symbol id out of range");
+      return extraSymbols_[idx];
+    }
+    ast::Symbol* const* slot = storeAstSymbols_.tryGet(encoded - 1);
+    TSPP_ASSERT(slot != nullptr && *slot != nullptr, "checker store: AST symbol key not registered");
+    return *slot;
+  }
+  uint32_t readStoreCell(const store::SharedTable& table, StoreKey sk) {
+    if (activeTask_ != nullptr) {
+      return activeTask_->read(table, sk.file, sk.key);
+    }
+    if (hasCommittedToStore_) {
+      return store::cellValue(table.load(sk.key));
+    }
+    return 0;
+  }
+  Type* tryGetCachedValueSymbolType(ast::Symbol* symbol) {
+    if (activeTask_ != nullptr || hasCommittedToStore_) {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = readStoreCell(store_->valueSymbolTypes(), sk); id != 0) {
+          return storeTypeById(id);
+        }
+      }
+    }
+    const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
+    return links != nullptr ? links->resolvedType : nullptr;
+  }
+  Type* tryGetCachedTypeAliasType(ast::Symbol* symbol) {
+    if (activeTask_ != nullptr || hasCommittedToStore_) {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = readStoreCell(store_->typeAliases(), sk); id != 0) {
+          return storeTypeById(id);
+        }
+      }
+    }
+    const TypeAliasLinks* links = typeAliasLinks_.tryGet(symbol);
+    return links != nullptr ? links->declaredType : nullptr;
+  }
+  ast::Symbol* tryGetCachedAliasTarget(ast::Symbol* symbol) {
+    if (activeTask_ != nullptr || hasCommittedToStore_) {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = readStoreCell(store_->aliasTargets(), sk); id != 0) {
+          return storeDecodeSymbol(id);
+        }
+      }
+    }
+    const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(symbol);
+    return links != nullptr ? links->aliasTarget : nullptr;
+  }
+  Type* tryGetCachedTypeNode(ast::Node* node) {
+    if (activeTask_ != nullptr || hasCommittedToStore_) {
+      if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+        if (uint32_t id = readStoreCell(store_->typeNodes(), sk); id != 0) {
+          return storeTypeById(id);
+        }
+      }
+    }
+    const TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
+    return links != nullptr ? links->resolvedType : nullptr;
+  }
+  Type* tryGetCachedExprType(ast::Node* node) {
+    if (activeTask_ != nullptr || hasCommittedToStore_) {
+      if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+        if (uint32_t id = readStoreCell(store_->exprTypes(), sk); id != 0) {
+          return storeTypeById(id);
+        }
+      }
+    }
+    const TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
+    return links != nullptr ? links->resolvedType : nullptr;
+  }
+  store::SharedTable& resolvedSymbolTableFor(const ast::Node* node) {
+    uint64_t raw = node->id.load(std::memory_order_relaxed);
+    return ast::denseKeyClass(raw) == static_cast<uint8_t>(ast::DenseNodeClass::TypeNodes)
+               ? store_->typeReferenceSymbols()
+               : store_->resolvedSymbols();
+  }
+  ast::Symbol* tryGetCachedResolvedSymbol(ast::Node* node) {
+    if (activeTask_ != nullptr || hasCommittedToStore_) {
+      if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+        if (uint32_t id = readStoreCell(resolvedSymbolTableFor(node), sk); id != 0) {
+          return storeDecodeSymbol(id);
+        }
+      }
+    }
+    const SymbolNodeLinks* links = symbolNodeLinks_.tryGet(node);
+    return links != nullptr ? links->resolvedSymbol : nullptr;
+  }
+  template <class Compute>
+  Type* cachedTypeNode(ast::Node* node, Compute&& compute) {
+    if (activeTask_ != nullptr) {
+      if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+        if (uint32_t id = activeTask_->read(store_->typeNodes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
+        }
+        if (const TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
+            links != nullptr && links->resolvedType != nullptr) {
+          activeTask_->writeWithPayloads(store_->typeNodes(), sk.file, sk.key, links->resolvedType->id, {});
+          return links->resolvedType;
+        }
+        TSPP_CENSUS_NODE_MISS(TypeNode, node);
+        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+        Type* t = compute();
+        if (uint32_t existing = activeTask_->read(store_->typeNodes(), sk.file, sk.key); existing != 0) {
+          return storeTypeById(existing);
+        }
+        activeTask_->writeWithPayloads(store_->typeNodes(), sk.file, sk.key, t->id, frame.peek());
+        frame.commitAndDrop();
+        return t;
+      }
+    } else if (hasCommittedToStore_) [[unlikely]] {
+      if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+        if (uint32_t id = store::cellValue(store_->typeNodes().load(sk.key)); id != 0) {
+          return storeTypeById(id);
+        }
+      }
+    }
+    TypeNodeLinks* links = typeNodeLinks_.get(node);
+    if (links->resolvedType == nullptr) {
+      TSPP_CENSUS_NODE_MISS(TypeNode, node);
+      links->resolvedType = compute();
+    }
+    return links->resolvedType;
+  }
+  template <class Compute>
+  Type* cachedValueSymbolType(ast::Symbol* symbol, Compute&& compute) {
+    if (activeTask_ != nullptr) {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
+        }
+        if (const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
+            links != nullptr && links->resolvedType != nullptr) {
+          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, links->resolvedType->id, {});
+          return links->resolvedType;
+        }
+        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+        Type* t = compute();
+        if (uint32_t existing = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); existing != 0) {
+          return storeTypeById(existing);
+        }
+        activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
+        frame.commitAndDrop();
+        return t;
+      }
+    } else if (hasCommittedToStore_) [[unlikely]] {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = store::cellValue(store_->valueSymbolTypes().load(sk.key)); id != 0) {
+          return storeTypeById(id);
+        }
+      }
+    }
+    ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+    if (links->resolvedType == nullptr) {
+      links->resolvedType = compute();
+    }
+    return links->resolvedType;
+  }
+  template <class Compute>
+  Type* cachedDeclaredType(ast::Symbol* symbol, Compute&& compute) {
+    if (activeTask_ != nullptr) {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
+        }
+        if (const DeclaredTypeLinks* links = declaredTypeLinks_.tryGet(symbol);
+            links != nullptr && links->declaredType != nullptr) {
+          activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, links->declaredType->id, {});
+          return links->declaredType;
+        }
+        TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
+        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+        Type* t = compute();
+        if (uint32_t existing = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); existing != 0) {
+          return storeTypeById(existing);
+        }
+        activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, t->id, frame.peek());
+        frame.commitAndDrop();
+        return t;
+      }
+    } else if (hasCommittedToStore_) [[unlikely]] {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = store::cellValue(store_->declaredTypes().load(sk.key)); id != 0) {
+          return storeTypeById(id);
+        }
+      }
+    }
+    DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
+    if (links->declaredType == nullptr) {
+      TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
+      links->declaredType = compute();
+    }
+    return links->declaredType;
+  }
+  template <class Compute>
+  ast::Symbol* cachedResolvedSymbol(ast::Node* node, store::SharedTable& table, Compute&& compute) {
+    if (activeTask_ != nullptr) {
+      if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+        if (uint32_t id = activeTask_->read(table, sk.file, sk.key); id != 0) {
+          return storeDecodeSymbol(id);
+        }
+        if (const SymbolNodeLinks* links = symbolNodeLinks_.tryGet(node);
+            links != nullptr && links->resolvedSymbol != nullptr) {
+          activeTask_->writeWithPayloads(table, sk.file, sk.key, storeEncodeSymbol(links->resolvedSymbol), {});
+          return links->resolvedSymbol;
+        }
+        TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
+        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+        ast::Symbol* sym = compute();
+        if (sym != nullptr) {
+          if (uint32_t existing = activeTask_->read(table, sk.file, sk.key); existing != 0) {
+            return storeDecodeSymbol(existing);
+          }
+          activeTask_->writeWithPayloads(table, sk.file, sk.key, storeEncodeSymbol(sym), frame.peek());
+          frame.commitAndDrop();
+        }
+        return sym;
+      }
+    } else if (hasCommittedToStore_) [[unlikely]] {
+      if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+        if (uint32_t id = store::cellValue(table.load(sk.key)); id != 0) {
+          return storeDecodeSymbol(id);
+        }
+      }
+    }
+    SymbolNodeLinks* links = symbolNodeLinks_.get(node);
+    if (links->resolvedSymbol == nullptr) {
+      TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
+      links->resolvedSymbol = compute();
+    }
+    return links->resolvedSymbol;
+  }
   void checkSourceElements(std::span<ast::Node* const> nodes);
   bool checkSourceElement(ast::Node* node);
   void checkSourceElementWorker(ast::Node* node);
@@ -3792,6 +4064,20 @@ class Checker {
 
   ast::DiagnosticsCollection diagnostics_;
   ast::DiagnosticsCollection suggestionDiagnostics_;
+
+  // Shared-store state (M4 step 3b; null/unused outside --store mode).
+  CheckerStore* store_ = nullptr;
+  std::unique_ptr<store::Task> ownedTask_;
+  store::Task* activeTask_ = nullptr;
+  bool hasCommittedToStore_ = false;
+  store::QueryFrameStack<store::DiagnosticPayload> diagnosticFrames_;
+  std::vector<Type*> typesById_;
+  std::vector<Signature*> signaturesById_;
+  store::DenseLocalPages<ast::Symbol*> storeAstSymbols_;
+  std::vector<ast::Symbol*> extraSymbols_;
+  ankerl::unordered_dense::map<ast::Symbol*, uint32_t> extraSymbolIds_;
+  std::vector<ast::Symbol*> activeStoreEnums_;
+  size_t committedPayloadCursor_ = 0;
 
   // Link stores (D3)
   SymbolLinkStore<ast::Symbol*> mergedSymbols_;

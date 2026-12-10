@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 
 #include "core/arena.hpp"
 #include "store/cells.hpp"
@@ -65,27 +66,60 @@ class SharedTable {
  public:
   SharedTable(Program& program, size_t keys, ValueKind kind = ValueKind::Plain,
               TablePolicy policy = TablePolicy::ShareAll)
-      : cells_(keys), index_(program.registerTable()), kind_(kind), policy_(policy) {}
+      : cells_(keys),
+        index_(program.registerTable()),
+        kind_(kind),
+        policy_(policy),
+        fileWriteWordCount_((program.fileCount() + 63) / 64),
+        fileWriteBits_(fileWriteWordCount_ > 0 ? std::make_unique<std::atomic<uint64_t>[]>(fileWriteWordCount_)
+                                               : nullptr) {
+    for (size_t i = 0; i < fileWriteWordCount_; ++i) {
+      fileWriteBits_[i].store(0, std::memory_order_relaxed);
+    }
+  }
   SharedTable(Program& program, size_t keys, TablePolicy policy)
       : SharedTable(program, keys, ValueKind::Plain, policy) {}
 
   uint32_t index() const { return index_; }
   ValueKind kind() const { return kind_; }
   TablePolicy policy() const { return policy_; }
+  bool fileHasWrite(FileId file) const {
+    if (allFilesMayHaveWrite_.load(std::memory_order_relaxed)) [[unlikely]] {
+      return true;
+    }
+    size_t wordIdx = file >> 6;
+    if (wordIdx >= fileWriteWordCount_) [[unlikely]] {
+      return false;
+    }
+    return (fileWriteBits_[wordIdx].load(std::memory_order_relaxed) & (uint64_t{1} << (file & 63))) != 0;
+  }
   uint64_t load(Key key) const { return cells_.at(key).load(std::memory_order_acquire); }
 
 #ifdef TSPP_STORE_TESTING
   void publishForTest(Key key, uint32_t value, CommitNumber stamp) {
     cells_.at(key).store(packCell(value, stamp), std::memory_order_release);
+    allFilesMayHaveWrite_.store(true, std::memory_order_relaxed);
   }
 #endif
 
  private:
   friend class Task;
+  void markFileWritten(FileId file) {
+    size_t wordIdx = file >> 6;
+    if (wordIdx < fileWriteWordCount_) {
+      uint64_t mask = uint64_t{1} << (file & 63);
+      if ((fileWriteBits_[wordIdx].load(std::memory_order_relaxed) & mask) == 0) {
+        fileWriteBits_[wordIdx].fetch_or(mask, std::memory_order_relaxed);
+      }
+    }
+  }
   CellArray cells_;
   uint32_t index_;
   ValueKind kind_;
   TablePolicy policy_;
+  size_t fileWriteWordCount_ = 0;
+  std::unique_ptr<std::atomic<uint64_t>[]> fileWriteBits_;
+  std::atomic<bool> allFilesMayHaveWrite_{false};
 };
 
 // Results keyed by a published record. A commit stores them in log order with release stores (and CAS so concurrent

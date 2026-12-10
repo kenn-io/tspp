@@ -198,6 +198,10 @@ struct ProgramOptions {
   // SkipModuleResolution avoids all module and type reference resolution while
   // still collecting import metadata needed for emit.
   bool skipModuleResolution = false;
+  // M4 step 3b: single-task shared-store checking mode (--store) and discard-and-recheck verification
+  // (--store-recheck).
+  bool useStore = false;
+  bool storeDiscardAndRecheck = false;
   CompilerHost* host = nullptr;
 
   bool canUseProjectReferenceSource() const;
@@ -280,6 +284,9 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   const tsoptions::ParsedCommandLine& commandLine() const { return *opts_.config; }
   const ProcessedFiles& processedFiles() const { return processed_; }
   bool singleThreaded() const;
+  bool useStore() const { return opts_.useStore || opts_.storeDiscardAndRecheck; }
+  bool storeDiscardAndRecheck() const { return opts_.storeDiscardAndRecheck; }
+  checker::CheckerStore* checkerStore();
   std::vector<ast::DiagnosticPtr> getConfigFileParsingDiagnostics() const;
   // Of one file, or of every file when sourceFile is null.
   std::vector<ast::DiagnosticPtr> getSyntacticDiagnostics(ast::SourceFile* sourceFile) const;
@@ -416,6 +423,8 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::unique_ptr<checker::CheckerHost> checkerHost_;
   std::once_flag checkerPreludeOnce_;
   std::unique_ptr<checker::CheckerPrelude> checkerPrelude_;
+  std::once_flag checkerStoreOnce_;
+  std::unique_ptr<checker::CheckerStore> checkerStore_;
   std::unique_ptr<CheckerPool> checkerPool_;
 };
 

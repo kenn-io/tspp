@@ -210,6 +210,7 @@ Checker::Checker(CheckerHost& program)
       preludeUid_(prelude_ != nullptr ? prelude_->preludeUid() : 0),
       denseLayout_(&program.denseLayout()),
       localUid_(ast::nextFileUid()),
+      store_(program.checkerStore()),
       mergedSymbols_(arena_, denseLayout_, localUid_, preludeUid_),
       symbolReferenceLinks_(arena_, denseLayout_, localUid_, preludeUid_),
       nodeLinks_(arena_),
@@ -240,6 +241,12 @@ Checker::Checker(CheckerHost& program)
       containingSymbolLinks_(arena_),
       declarationLinks_(arena_),
       declarationFileLinks_(arena_) {
+  if (store_ != nullptr) {
+    TSPP_ASSERT(prelude_ == nullptr, "checker store: prelude and store mode are mutually exclusive");
+    typesById_.push_back(nullptr);
+    signaturesById_.push_back(nullptr);
+    ownedTask_ = std::make_unique<store::Task>(store_->program());
+  }
   factory_->setDenseFileUid(localUid_);
   evaluator_ =
       evaluator::newEvaluator([this](ast::Node* expr, ast::Node* location) { return evaluateEntity(expr, location); },
@@ -249,6 +256,9 @@ Checker::Checker(CheckerHost& program)
     initFromPrelude(*prelude_);
   } else {
     initStandalone();
+  }
+  if (store_ != nullptr) {
+    extraSymbols_.push_back(unknownSymbol_);
   }
   registerCensusDupStats();
 }
@@ -2107,11 +2117,67 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
   } censusScope{this, censusSaved, sourceFile, censusStart};
 #endif
   SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
+  if (links->typeChecked && (!checkUnused || links->unusedChecked)) {
+    return;
+  }
+  if (store_ != nullptr && activeTask_ == nullptr) {
+    if (store::FileId fileId = store_->fileIdOf(sourceFile); fileId != kInvalidStoreFile) {
+      TSPP_ASSERT(ownedTask_ != nullptr, "checker store: missing task");
+      ownedTask_->beginFile(fileId);
+      activeTask_ = ownedTask_.get();
+      checkSourceFileBody(sourceFile, links, checkUnused);
+      activeTask_ = nullptr;
+      TSPP_ASSERT(diagnosticFrames_.empty(), "checker store: unbalanced diagnostic frames");
+      std::vector<store::DiagnosticPayload> topPayloads = diagnosticFrames_.drainTopLevel();
+      if (!topPayloads.empty()) {
+        ownedTask_->reportInFilePayloads(topPayloads);
+      }
+      store::CommitResult res = ownedTask_->commit();
+      TSPP_ASSERT(res == store::CommitResult::Committed, "checker store: single-task commit must succeed");
+      store_->program().markFinal(fileId);
+      store_->stats().commits++;
+      hasCommittedToStore_ = true;
+      drainCommittedStoreDiagnostics();
+      return;
+    }
+  }
+  checkSourceFileBody(sourceFile, links, checkUnused);
+}
+
+void Checker::checkSourceFileDiscarded(ast::SourceFile* sourceFile, bool checkUnused) {
+  TSPP_ASSERT(store_ != nullptr && activeTask_ == nullptr,
+              "checker store: discarded check requires idle store checker");
+  SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
+  if (links->typeChecked && (!checkUnused || links->unusedChecked)) {
+    return;
+  }
+  store::FileId fileId = store_->fileIdOf(sourceFile);
+  TSPP_ASSERT(fileId != kInvalidStoreFile, "checker store: source file not in store layout");
+  store::Task discardedTask(store_->program());
+  discardedTask.beginFile(fileId);
+  activeTask_ = &discardedTask;
+  checkSourceFileBody(sourceFile, links, checkUnused);
+  activeTask_ = nullptr;
+  TSPP_ASSERT(diagnosticFrames_.empty(), "checker store: unbalanced diagnostic frames in discarded pass");
+  (void)diagnosticFrames_.drainTopLevel();
+  store_->stats().discardedAttempts++;
+}
+
+void Checker::checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* links, bool checkUnused) {
   if (!links->typeChecked) {
     checkGrammarSourceFile(sourceFile);
     renamedBindingElementsInTypes_.clear();
     if (sourceFile->statements != nullptr) {
-      checkSourceElements(sourceFile->statements->nodes);
+      if (activeTask_ != nullptr) {
+        for (ast::Node* stmt : sourceFile->statements->nodes) {
+          checkSourceElement(stmt);
+          if (diagnosticFrames_.empty()) {
+            activeTask_->endStatement();
+          }
+        }
+      } else {
+        checkSourceElements(sourceFile->statements->nodes);
+      }
     }
     checkDeferredNodes(sourceFile);
     if (ast::isExternalOrCommonJSModule(sourceFile)) {
@@ -2131,6 +2197,16 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
       checkUnusedIdentifiers(links->identifierCheckNodes);
     }
     links->unusedChecked = true;
+  }
+}
+
+void Checker::drainCommittedStoreDiagnostics() {
+  std::vector<store::DiagnosticPayload> payloads = store_->program().diagnosticPayloadsSince(committedPayloadCursor_);
+  committedPayloadCursor_ += payloads.size();
+  for (const store::DiagnosticPayload& payload : payloads) {
+    ast::DiagnosticPtr diag =
+        std::const_pointer_cast<ast::Diagnostic>(std::static_pointer_cast<const ast::Diagnostic>(payload));
+    diagnostics_.add(std::move(diag));
   }
 }
 
@@ -3676,9 +3752,8 @@ void Checker::checkTestingKnownTruthyCallableOrAwaitableOrEnumMemberType(ast::No
     }
     if (ast::isIdentifier(n)) {
       if (n->parent != nullptr && ast::isPropertyAccessExpression(n->parent) && n->parent->name() == n) {
-        if (const SymbolNodeLinks* symLinks = symbolNodeLinks_.tryGet(n->parent);
-            symLinks != nullptr && symLinks->resolvedSymbol != nullptr) {
-          return symLinks->resolvedSymbol;
+        if (ast::Symbol* resolved = tryGetCachedResolvedSymbol(n->parent); resolved != nullptr) {
+          return resolved;
         }
         Type* lhsType = getTypeOfExpression(n->parent->expression());
         return getPropertyOfType(lhsType, n->text());

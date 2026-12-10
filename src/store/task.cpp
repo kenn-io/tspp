@@ -45,10 +45,16 @@ void Task::beginFile(FileId file) {
   // snapshot, and every later one, includes their entries.
   prefixAtStart_ = program_.finalPrefix();
   visitedSnapshot_ = program_.lastStored();
+  epochCommit_ = visitedSnapshot_;
   epoch_++;
 }
 
-void Task::endStatement() { epoch_++; }
+void Task::endStatement() {
+  if (CommitNumber now = program_.lastStored(); now != epochCommit_) {
+    epoch_++;
+    epochCommit_ = now;
+  }
+}
 
 CommitNumber Task::snapshotOf(FileId file) {
   if (file == visited_) {
@@ -69,44 +75,21 @@ void Task::checkKey(FileId file, Key key) const {
   TSPP_ASSERT(key - layout.firstKey < layout.keyCount, "store: key outside its file");
 }
 
-uint32_t Task::read(const SharedTable& table, FileId file, Key key) {
+uint32_t Task::readOtherSlow(const SharedTable& table, FileId file, Key key) {
   checkKey(file, key);
-  if (file == visited_) {
-    uint64_t cell = table.load(key);
-    if (cellValue(cell) != 0 && cellStamp(cell) <= visitedSnapshot_) {
-      return cellValue(cell);
-    }
-    if (table.index() < tableLocals_.size()) {
-      const auto& visited = tableLocals_[table.index()].visited;
-      uint32_t rel = key - visitedFirstKey_;
-      if (rel < visited.size()) {
-        const LocalSlot& slot = visited[rel];
-        if ((slot.meta & kVisitedGenMask) == visitedGen_) {
-          if ((slot.meta & kDiagBit) != 0) {
-            holdBackEnclosingQueries();
-          }
-          return slot.value;
-        }
-      }
-    }
-    hiddenMisses_ += cellValue(cell) != 0 ? 1 : 0;
-    return 0;
-  }
   CommitNumber snapshot = snapshotOf(file);
-  uint64_t cell = table.load(key);
-  if (cellValue(cell) != 0 && cellStamp(cell) <= snapshot) {
-    return cellValue(cell);
-  }
-  if (table.index() < tableLocals_.size()) {
-    if (const LocalSlot* slot = tableLocals_[table.index()].other.tryGet(key);
-        slot != nullptr && (slot->meta & ~kDiagBit) != 0) {
-      if ((slot->meta & kDiagBit) != 0) {
-        holdBackEnclosingQueries();
-      }
-      return slot->value;
+  uint32_t sharedVal = 0;
+  if (table.fileHasWrite(file)) {
+    uint64_t cell = table.load(key);
+    sharedVal = cellValue(cell);
+    if (sharedVal != 0 && cellStamp(cell) <= snapshot) {
+      return sharedVal;
     }
   }
-  hiddenMisses_ += cellValue(cell) != 0 ? 1 : 0;
+  if (uint32_t local = readOtherLocal(table, key); local != 0) {
+    return local;
+  }
+  hiddenMisses_ += sharedVal != 0 ? 1 : 0;
   return 0;
 }
 

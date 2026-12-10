@@ -2889,8 +2889,8 @@ Type* Checker::getTypeOfInitializer(ast::Node* node) {
   // Return the cached type if one is available. If the type of the variable was inferred
   // from its initializer, we'll already have cached the type. Otherwise we compute it now
   // without caching such that transient types are reflected.
-  if (const TypeNodeLinks* links = typeNodeLinks_.tryGet(node); links != nullptr && links->resolvedType != nullptr) {
-    return links->resolvedType;
+  if (Type* cached = tryGetCachedExprType(node); cached != nullptr) {
+    return cached;
   }
   return getTypeOfExpression(node);
 }

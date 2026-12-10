@@ -144,38 +144,25 @@ Type* Checker::getTypeFromLiteralTypeNode(ast::Node* node) {
   if (node->asLiteralTypeNode()->literal->kind == ast::Kind::NullKeyword) {
     return nullType_;
   }
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
-    links->resolvedType = getRegularTypeOfLiteralType(checkExpression(node->asLiteralTypeNode()->literal));
-  }
-  return links->resolvedType;
+  return cachedTypeNode(
+      node, [&] { return getRegularTypeOfLiteralType(checkExpression(node->asLiteralTypeNode()->literal)); });
 }
 
 Type* Checker::getTypeFromTypeLiteralOrFunctionOrConstructorTypeNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
+  return cachedTypeNode(node, [&]() -> Type* {
     TypeAlias* alias = getAliasForTypeNode(node);
     ast::Symbol* sym = node->declarationData() == nullptr ? nullptr : node->declarationData()->symbol;
     if (sym == nullptr || (ast::symbolTableSize(getMembersOfSymbol(sym)) == 0 && alias == nullptr)) {
-      links->resolvedType = emptyTypeLiteralType_;
-    } else {
-      Type* t = newObjectType(ObjectFlags::Anonymous, sym);
-      t->alias = alias;
-      links->resolvedType = t;
+      return emptyTypeLiteralType_;
     }
-  }
-  return links->resolvedType;
+    Type* t = newObjectType(ObjectFlags::Anonymous, sym);
+    t->alias = alias;
+    return t;
+  });
 }
 
 Type* Checker::getTypeFromThisTypeNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
-    links->resolvedType = getThisType(node);
-  }
-  return links->resolvedType;
+  return cachedTypeNode(node, [&] { return getThisType(node); });
 }
 
 Type* Checker::getThisType(ast::Node* node) {
@@ -197,46 +184,64 @@ Type* Checker::getThisType(ast::Node* node) {
 }
 
 Type* Checker::getTypeFromTypeOperatorNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
+  return cachedTypeNode(node, [&]() -> Type* {
     ast::Node* argType = node->type();
     switch (node->asTypeOperatorNode()->operator_) {
       case ast::Kind::KeyOfKeyword:
-        links->resolvedType = getIndexType(getTypeFromTypeNode(argType));
-        break;
+        return getIndexType(getTypeFromTypeNode(argType));
       case ast::Kind::UniqueKeyword:
         if (argType != nullptr && argType->kind == ast::Kind::SymbolKeyword) {
-          links->resolvedType = getESSymbolLikeTypeForNode(ast::walkUpParenthesizedTypes(node->parent));
-        } else {
-          links->resolvedType = errorType_;
+          return getESSymbolLikeTypeForNode(ast::walkUpParenthesizedTypes(node->parent));
         }
-        break;
+        return errorType_;
       case ast::Kind::ReadonlyKeyword:
-        links->resolvedType = getTypeFromTypeNode(argType);
-        break;
+        return getTypeFromTypeNode(argType);
       default:
-        links->resolvedType = errorType_;
-        break;
+        return errorType_;
     }
-  }
-  return links->resolvedType;
+  });
 }
 
 Type* Checker::getTypeFromIndexedAccessTypeNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
+  return cachedTypeNode(node, [&] {
     Type* objectType = getTypeFromTypeNode(node->asIndexedAccessTypeNode()->objectType);
     Type* indexType = getTypeFromTypeNode(node->asIndexedAccessTypeNode()->indexType);
     TypeAlias* potentialAlias = getAliasForTypeNode(node);
-    Type* resolved = getIndexedAccessTypeEx(objectType, indexType, AccessFlags::None, node, potentialAlias);
-    links->resolvedType = resolved;
-  }
-  return links->resolvedType;
+    return getIndexedAccessTypeEx(objectType, indexType, AccessFlags::None, node, potentialAlias);
+  });
 }
 
 Type* Checker::getTypeFromMappedTypeNode(ast::Node* node) {
+  if (activeTask_ != nullptr) {
+    if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+      if (uint32_t id = activeTask_->read(store_->typeNodes(), sk.file, sk.key); id != 0) {
+        return storeTypeById(id);
+      }
+      if (const TypeNodeLinks* existing = typeNodeLinks_.tryGet(node);
+          existing != nullptr && existing->resolvedType != nullptr) {
+        activeTask_->writeWithPayloads(store_->typeNodes(), sk.file, sk.key, existing->resolvedType->id, {});
+        return existing->resolvedType;
+      }
+      TSPP_CENSUS_NODE_MISS(TypeNode, node);
+      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+      Type* t = newObjectType(ObjectFlags::Mapped, ast::nodeSymbol(node));
+      t->asMappedType()->declaration = node;
+      t->alias = getAliasForTypeNode(node);
+      activeTask_->writeProvisional(store_->typeNodes(), sk.file, sk.key, t->id);
+      // Eagerly resolve the constraint type which forces an error if the constraint type circularly
+      // references itself through one or more type aliases.
+      getConstraintTypeFromMappedType(t);
+      activeTask_->writeWithPayloads(store_->typeNodes(), sk.file, sk.key, t->id, frame.peek());
+      frame.commitAndDrop();
+      return t;
+    }
+  } else if (hasCommittedToStore_) [[unlikely]] {
+    if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+      if (uint32_t id = store::cellValue(store_->typeNodes().load(sk.key)); id != 0) {
+        return storeTypeById(id);
+      }
+    }
+  }
   TypeNodeLinks* links = typeNodeLinks_.get(node);
   if (links->resolvedType == nullptr) {
     TSPP_CENSUS_NODE_MISS(TypeNode, node);
@@ -252,9 +257,7 @@ Type* Checker::getTypeFromMappedTypeNode(ast::Node* node) {
 }
 
 Type* Checker::getTypeFromConditionalTypeNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
+  return cachedTypeNode(node, [&] {
     ast::ConditionalTypeNode* n = node->asConditionalTypeNode();
     Type* checkType = getTypeFromTypeNode(n->checkType);
     TypeAlias* alias = getAliasForTypeNode(node);
@@ -277,7 +280,7 @@ Type* Checker::getTypeFromConditionalTypeNode(ast::Node* node) {
     root->inferTypeParameters = arena_.copyArray<Type*>(getInferTypeParameters(node));
     root->outerTypeParameters = arena_.copyArray<Type*>(outerTypeParameters);
     root->alias = alias;
-    links->resolvedType = getConditionalType(root, nullptr /*mapper*/, false /*forConstraint*/, nullptr);
+    Type* resolved = getConditionalType(root, nullptr /*mapper*/, false /*forConstraint*/, nullptr);
     if (!outerTypeParameters.empty()) {
       root->instantiations = &instantiationMaps_.emplace_back();
       // The identity instantiation isn't the declared type itself when the type is declared in a
@@ -285,11 +288,11 @@ Type* Checker::getTypeFromConditionalTypeNode(ast::Node* node) {
       // non-distributed form.
       if (!isInDistributiveContext(node, nullptr /*symbol*/)) {
         (*root->instantiations)[getConditionalTypeKey(root->outerTypeParameters, nullptr /*alias*/,
-                                                      false /*forConstraint*/)] = links->resolvedType;
+                                                      false /*forConstraint*/)] = resolved;
       }
     }
-  }
-  return links->resolvedType;
+    return resolved;
+  });
 }
 
 Type* Checker::getConditionalType(ConditionalRoot* root, TypeMapper* mapper, bool forConstraint, TypeAlias* alias) {
@@ -569,9 +572,7 @@ Type* Checker::getInferredTrueTypeFromConditionalType(Type* t) {
 }
 
 Type* Checker::getTypeFromTemplateTypeNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
+  return cachedTypeNode(node, [&] {
     std::span<ast::Node* const> spans = node->asTemplateLiteralTypeNode()->templateSpans->nodes;
     std::vector<std::string_view> texts(spans.size() + 1);
     std::vector<Type*> types(spans.size());
@@ -580,25 +581,18 @@ Type* Checker::getTypeFromTemplateTypeNode(ast::Node* node) {
       texts[i + 1] = spans[i]->asTemplateLiteralTypeSpan()->literal->text();
       types[i] = getTypeFromTypeNode(spans[i]->type());
     }
-    links->resolvedType = getTemplateLiteralType(texts, types);
-  }
-  return links->resolvedType;
+    return getTemplateLiteralType(texts, types);
+  });
 }
 
 Type* Checker::getTypeFromInferTypeNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
-    links->resolvedType =
-        getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node->asInferTypeNode()->typeParameter));
-  }
-  return links->resolvedType;
+  return cachedTypeNode(node, [&] {
+    return getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node->asInferTypeNode()->typeParameter));
+  });
 }
 
 Type* Checker::getTypeFromImportTypeNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
+  return cachedTypeNode(node, [&]() -> Type* {
     auto setResolvedSymbol = [&](ast::Node* n, ast::Symbol* sym) {
       SymbolNodeLinks* sl = symbolNodeLinks_.get(n);
       if (sl->resolvedSymbol == nullptr) {
@@ -610,8 +604,7 @@ Type* Checker::getTypeFromImportTypeNode(ast::Node* node) {
     if (!ast::isLiteralImportTypeNode(node)) {
       error(n->argument, diagnostics::String_literal_expected);
       setResolvedSymbol(node, unknownSymbol_);
-      links->resolvedType = errorType_;
-      return links->resolvedType;
+      return errorType_;
     }
     ast::SymbolFlags targetMeaning = n->isTypeOf ? ast::SymbolFlags::Value : ast::SymbolFlags::Type;
     // TODO: Future work: support unions/generics/whatever via a deferred import-type
@@ -620,8 +613,7 @@ Type* Checker::getTypeFromImportTypeNode(ast::Node* node) {
                                   getTypeFromImportAttributes(ast::getImportAttributes(node)));
     if (innerModuleSymbol == nullptr) {
       setResolvedSymbol(node, unknownSymbol_);
-      links->resolvedType = errorType_;
-      return links->resolvedType;
+      return errorType_;
     }
     ast::Symbol* moduleSymbol = resolveExternalModuleSymbol(innerModuleSymbol, false /*dontResolveAlias*/);
     if (!ast::nodeIsMissing(n->qualifier)) {
@@ -659,30 +651,25 @@ Type* Checker::getTypeFromImportTypeNode(ast::Node* node) {
         if (next == nullptr) {
           error(current, diagnostics::Namespace_0_has_no_exported_member_1,
                 {getFullyQualifiedName(currentNamespace, nullptr), scanner::declarationNameToString(current)});
-          links->resolvedType = errorType_;
-          return links->resolvedType;
+          return errorType_;
         }
         setResolvedSymbol(current, next);
         setResolvedSymbol(current->parent, next);
         currentNamespace = next;
       }
-      links->resolvedType = resolveImportSymbolType(node, currentNamespace, targetMeaning);
-    } else {
-      if (core::hasFlag(getSymbolFlags(moduleSymbol), targetMeaning)) {
-        links->resolvedType = resolveImportSymbolType(node, moduleSymbol, targetMeaning);
-      } else {
-        const diagnostics::Message& message =
-            targetMeaning == ast::SymbolFlags::Value
-                ? diagnostics::Module_0_does_not_refer_to_a_value_but_is_used_as_a_value_here
-                : diagnostics::
-                      Module_0_does_not_refer_to_a_type_but_is_used_as_a_type_here_Did_you_mean_typeof_import_0;
-        error(node, message, {std::string(n->argument->asLiteralTypeNode()->literal->text())});
-        setResolvedSymbol(node, unknownSymbol_);
-        links->resolvedType = errorType_;
-      }
+      return resolveImportSymbolType(node, currentNamespace, targetMeaning);
     }
-  }
-  return links->resolvedType;
+    if (core::hasFlag(getSymbolFlags(moduleSymbol), targetMeaning)) {
+      return resolveImportSymbolType(node, moduleSymbol, targetMeaning);
+    }
+    const diagnostics::Message& message =
+        targetMeaning == ast::SymbolFlags::Value
+            ? diagnostics::Module_0_does_not_refer_to_a_value_but_is_used_as_a_value_here
+            : diagnostics::Module_0_does_not_refer_to_a_type_but_is_used_as_a_type_here_Did_you_mean_typeof_import_0;
+    error(node, message, {std::string(n->argument->asLiteralTypeNode()->literal->text())});
+    setResolvedSymbol(node, unknownSymbol_);
+    return errorType_;
+  });
 }
 
 std::vector<ast::Node*> Checker::getIdentifierChain(ast::Node* node) {
@@ -753,22 +740,23 @@ Type* Checker::newUniqueESSymbolType(ast::Symbol* symbol, std::string_view name)
 }
 
 Type* Checker::getTypeFromTypeReference(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
+  return cachedTypeNode(node, [&]() -> Type* {
     if (ast::isConstTypeReference(node) && ast::isAssertionExpression(node->parent)) {
-      links->resolvedType = checkExpressionCached(node->parent->expression());
-    } else if (Type* t = getIntendedTypeFromJSDocTypeReference(node); t != nullptr) {
-      links->resolvedType = t;
-    } else {
-      links->resolvedType =
-          getDistributedTypeParameter(node, getTypeReferenceType(node, getSymbolFromTypeReference(node)));
+      return checkExpressionCached(node->parent->expression());
     }
-  }
-  return links->resolvedType;
+    if (Type* t = getIntendedTypeFromJSDocTypeReference(node); t != nullptr) {
+      return t;
+    }
+    return getDistributedTypeParameter(node, getTypeReferenceType(node, getSymbolFromTypeReference(node)));
+  });
 }
 
 ast::Symbol* Checker::getSymbolFromTypeReference(ast::Node* node) {
+  if (store_ != nullptr) {
+    return cachedResolvedSymbol(node, store_->typeReferenceSymbols(), [&] {
+      return resolveTypeReferenceName(node, ast::SymbolFlags::Type, false /*ignoreErrors*/);
+    });
+  }
   SymbolNodeLinks* links = symbolNodeLinks_.get(node);
   if (links->resolvedSymbol == nullptr) {
     TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
@@ -1128,24 +1116,19 @@ bool Checker::checkNoTypeArguments(ast::Node* node, ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeFromUnionTypeNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
+  return cachedTypeNode(node, [&] {
     auto typeNodes = node->asUnionTypeNode()->types->nodes;
     std::vector<Type*> types;
     types.reserve(typeNodes.size());
     for (ast::Node* tn : typeNodes) {
       types.push_back(getTypeFromTypeNode(tn));
     }
-    links->resolvedType = getUnionTypeEx(types, UnionReduction::Literal, getAliasForTypeNode(node), nullptr /*origin*/);
-  }
-  return links->resolvedType;
+    return getUnionTypeEx(types, UnionReduction::Literal, getAliasForTypeNode(node), nullptr /*origin*/);
+  });
 }
 
 Type* Checker::getTypeFromIntersectionTypeNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
+  return cachedTypeNode(node, [&] {
     TypeAlias* alias = getAliasForTypeNode(node);
     auto typeNodes = node->asIntersectionTypeNode()->types->nodes;
     std::vector<Type*> types;
@@ -1165,13 +1148,115 @@ Type* Checker::getTypeFromIntersectionTypeNode(ast::Node* node) {
                                (core::hasFlag(t->flags, TypeFlags::TemplateLiteral) && isPatternLiteralType(t));
       }
     }
-    links->resolvedType = getIntersectionTypeEx(
+    return getIntersectionTypeEx(
         types, noSupertypeReduction ? IntersectionFlags::NoSupertypeReduction : IntersectionFlags::None, alias);
-  }
-  return links->resolvedType;
+  });
 }
 
 Type* Checker::getDeclaredTypeOfEnum(ast::Symbol* symbol) {
+  if (activeTask_ != nullptr) {
+    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+      if (uint32_t id = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); id != 0) {
+        return storeTypeById(id);
+      }
+      if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol);
+          existing != nullptr && existing->declaredType != nullptr) {
+        activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, existing->declaredType->id, {});
+        return existing->declaredType;
+      }
+      TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
+      // An enum member initializer (e.g. `B = E.A.valueOf()`) can re-enter getDeclaredTypeOfEnum(E) while
+      // computeEnumMemberValues(E) is still mid-loop. Re-entrant calls write provisional placeholders so the outer
+      // call overwrites them with the final post-computeEnumMemberValues types, matching tsgo's overwrite semantics.
+      bool isReentrant =
+          !activeStoreEnums_.empty() && std::ranges::find(activeStoreEnums_, symbol) != activeStoreEnums_.end();
+      if (!isReentrant) {
+        activeStoreEnums_.push_back(symbol);
+      }
+      struct EnumGuard {
+        std::vector<ast::Symbol*>& stack;
+        bool pushed;
+        ~EnumGuard() {
+          if (pushed) {
+            stack.pop_back();
+          }
+        }
+      } enumGuard{activeStoreEnums_, !isReentrant};
+      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+      std::vector<Type*> memberTypeList;
+      std::vector<std::pair<ast::Symbol*, Type*>> memberDeclaredTypes;
+      ankerl::unordered_dense::map<ast::Symbol*, size_t> memberIndex;
+      for (ast::Node* declaration : symbol->declarations()) {
+        if (declaration->kind == ast::Kind::EnumDeclaration) {
+          for (ast::Node* member : declaration->members()) {
+            if (!ast::hasDynamicName(member)) {
+              ast::Symbol* memberSymbol = getSymbolOfDeclaration(member);
+              evaluator::Value value = getEnumMemberValue(member).value;
+              Type* memberType = nullptr;
+              if (!evaluator::isNilValue(value)) {
+                memberType = getEnumLiteralType(value, symbol, memberSymbol);
+              } else {
+                memberType = createComputedEnumType(memberSymbol);
+              }
+              Type* freshType = getFreshTypeOfLiteralType(memberType);
+              auto [it, inserted] = memberIndex.try_emplace(memberSymbol, memberDeclaredTypes.size());
+              if (inserted) {
+                memberDeclaredTypes.emplace_back(memberSymbol, freshType);
+              } else {
+                memberDeclaredTypes[it->second].second = freshType;
+              }
+              memberTypeList.push_back(memberType);
+            }
+          }
+        }
+      }
+      Type* enumType = nullptr;
+      if (!memberTypeList.empty()) {
+        TypeAlias* alias = arena_.make<TypeAlias>();
+        alias->symbol = symbol;
+        enumType = getUnionTypeEx(memberTypeList, UnionReduction::Literal, alias, nullptr /*origin*/);
+      } else {
+        enumType = createComputedEnumType(symbol);
+      }
+      if (core::hasFlag(enumType->flags, TypeFlags::Union)) {
+        enumType->flags |= TypeFlags::EnumLiteral;
+        enumType->symbol = symbol;
+      }
+      if (isReentrant) {
+        for (auto [memberSymbol, freshType] : memberDeclaredTypes) {
+          if (StoreKey msk = store_->symbolKey(memberSymbol); msk.valid()) {
+            activeTask_->writeProvisional(store_->declaredTypes(), msk.file, msk.key, freshType->id);
+          } else {
+            declaredTypeLinks_.get(memberSymbol)->declaredType = freshType;
+          }
+        }
+        activeTask_->writeProvisional(store_->declaredTypes(), sk.file, sk.key, enumType->id);
+        // Leave frame uncommitted so diagnostics bubble to the outer getDeclaredTypeOfEnum frame.
+        return enumType;
+      }
+      for (auto [memberSymbol, freshType] : memberDeclaredTypes) {
+        if (StoreKey msk = store_->symbolKey(memberSymbol); msk.valid()) {
+          TSPP_CENSUS_SYMBOL_MISS(DeclaredType, memberSymbol);
+          activeTask_->writeWithPayloads(store_->declaredTypes(), msk.file, msk.key, freshType->id, {});
+        } else {
+          DeclaredTypeLinks* memberLinks = declaredTypeLinks_.get(memberSymbol);
+          if (memberLinks->declaredType == nullptr) {
+            TSPP_CENSUS_SYMBOL_MISS(DeclaredType, memberSymbol);
+          }
+          memberLinks->declaredType = freshType;
+        }
+      }
+      activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, enumType->id, frame.peek());
+      frame.commitAndDrop();
+      return enumType;
+    }
+  } else if (hasCommittedToStore_) [[unlikely]] {
+    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+      if (uint32_t id = store::cellValue(store_->declaredTypes().load(sk.key)); id != 0) {
+        return storeTypeById(id);
+      }
+    }
+  }
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
   if (links->declaredType == nullptr) {
     TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
@@ -1232,6 +1317,39 @@ Type* Checker::createComputedEnumType(ast::Symbol* symbol) {
 }
 
 Type* Checker::getDeclaredTypeOfEnumMember(ast::Symbol* symbol) {
+  if (activeTask_ != nullptr) {
+    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+      if (uint32_t id = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); id != 0) {
+        return storeTypeById(id);
+      }
+      if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol);
+          existing != nullptr && existing->declaredType != nullptr) {
+        activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, existing->declaredType->id, {});
+        return existing->declaredType;
+      }
+      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+      Type* enumType = getDeclaredTypeOfEnum(getParentOfSymbol(symbol));
+      if (uint32_t id = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); id != 0) {
+        return storeTypeById(id);
+      }
+      Type* resolved = enumType;
+      if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol);
+          existing != nullptr && existing->declaredType != nullptr) {
+        resolved = existing->declaredType;
+      } else {
+        TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
+      }
+      activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, resolved->id, frame.peek());
+      frame.commitAndDrop();
+      return resolved;
+    }
+  } else if (hasCommittedToStore_) [[unlikely]] {
+    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+      if (uint32_t id = store::cellValue(store_->declaredTypes().load(sk.key)); id != 0) {
+        return storeTypeById(id);
+      }
+    }
+  }
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
   if (links->declaredType == nullptr) {
     Type* enumType = getDeclaredTypeOfEnum(getParentOfSymbol(symbol));
@@ -1420,56 +1538,43 @@ evaluator::Result Checker::evaluateEnumMember(ast::Node* expr, ast::Symbol* symb
 }
 
 Type* Checker::getDeclaredTypeOfAlias(ast::Symbol* symbol) {
-  DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
-  if (links->declaredType == nullptr) {
-    TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
-    links->declaredType = getDeclaredTypeOfSymbol(resolveAlias(symbol));
-  }
-  return links->declaredType;
+  return cachedDeclaredType(symbol, [&] { return getDeclaredTypeOfSymbol(resolveAlias(symbol)); });
 }
 
 Type* Checker::getTypeFromTypeQueryNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
+  return cachedTypeNode(node, [&] {
     Type* t = checkExpressionWithTypeArguments(node);
-    links->resolvedType = getRegularTypeOfLiteralType(getWidenedType(t));
-  }
-  return links->resolvedType;
+    return getRegularTypeOfLiteralType(getWidenedType(t));
+  });
 }
 
 Type* Checker::getTypeFromArrayOrTupleTypeNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
+  return cachedTypeNode(node, [&]() -> Type* {
     Type* target = getArrayOrTupleTargetType(node);
     if (target == emptyGenericType_) {
-      links->resolvedType = emptyObjectType_;
-    } else if (!(node->kind == ast::Kind::TupleType &&
-                 std::ranges::any_of(node->elements(), [this](ast::Node* e) { return isVariadicTupleElement(e); })) &&
-               isDeferredTypeReferenceNode(node, false)) {
+      return emptyObjectType_;
+    }
+    if (!(node->kind == ast::Kind::TupleType &&
+          std::ranges::any_of(node->elements(), [this](ast::Node* e) { return isVariadicTupleElement(e); })) &&
+        isDeferredTypeReferenceNode(node, false)) {
       if (node->kind == ast::Kind::TupleType && node->elements().empty()) {
-        links->resolvedType = target;
-      } else {
-        links->resolvedType = createDeferredTypeReference(target, node, nullptr /*mapper*/, nullptr /*alias*/);
+        return target;
       }
+      return createDeferredTypeReference(target, node, nullptr /*mapper*/, nullptr /*alias*/);
+    }
+    std::vector<Type*> elementTypes;
+    if (node->kind == ast::Kind::ArrayType) {
+      elementTypes.push_back(getTypeFromTypeNode(node->asArrayTypeNode()->elementType));
     } else {
-      std::vector<Type*> elementTypes;
-      if (node->kind == ast::Kind::ArrayType) {
-        elementTypes.push_back(getTypeFromTypeNode(node->asArrayTypeNode()->elementType));
-      } else {
-        for (ast::Node* e : node->elements()) {
-          elementTypes.push_back(getTypeFromTypeNode(e));
-        }
-      }
-      if (core::hasFlag(target->objectFlags, ObjectFlags::Tuple)) {
-        links->resolvedType = createNormalizedTupleTypeEx(target, elementTypes, ObjectFlags::FromTypeNode);
-      } else {
-        links->resolvedType = createTypeReferenceEx(target, elementTypes, ObjectFlags::FromTypeNode);
+      for (ast::Node* e : node->elements()) {
+        elementTypes.push_back(getTypeFromTypeNode(e));
       }
     }
-  }
-  return links->resolvedType;
+    if (core::hasFlag(target->objectFlags, ObjectFlags::Tuple)) {
+      return createNormalizedTupleTypeEx(target, elementTypes, ObjectFlags::FromTypeNode);
+    }
+    return createTypeReferenceEx(target, elementTypes, ObjectFlags::FromTypeNode);
+  });
 }
 
 bool Checker::isVariadicTupleElement(ast::Node* node) {
@@ -1494,17 +1599,13 @@ bool Checker::isReadonlyTypeOperator(ast::Node* node) {
 }
 
 Type* Checker::getTypeFromNamedTupleTypeNode(ast::Node* node) {
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
-    TSPP_CENSUS_NODE_MISS(TypeNode, node);
+  return cachedTypeNode(node, [&]() -> Type* {
     if (node->asNamedTupleMember()->dotDotDotToken != nullptr) {
-      links->resolvedType = getTypeFromRestTypeNode(node);
-    } else {
-      links->resolvedType = addOptionalityEx(getTypeFromTypeNode(node->type()), true /*isProperty*/,
-                                             node->asNamedTupleMember()->questionToken != nullptr);
+      return getTypeFromRestTypeNode(node);
     }
-  }
-  return links->resolvedType;
+    return addOptionalityEx(getTypeFromTypeNode(node->type()), true /*isProperty*/,
+                            node->asNamedTupleMember()->questionToken != nullptr);
+  });
 }
 
 Type* Checker::getTypeFromRestTypeNode(ast::Node* node) {
@@ -1613,6 +1714,9 @@ Type* Checker::newType(TypeFlags flags, ObjectFlags objectFlags, Type* t, TypeKi
                                    ObjectFlags::CouldContainTypeVariables | ObjectFlags::MembersResolved);
   t->id = typeCount_;
   t->kind = kind;
+  if (store_ != nullptr) {
+    typesById_.push_back(t);
+  }
   if (recordPreludeTypes_ != nullptr) {
     recordPreludeTypes_->push_back(t);
   }
@@ -1827,6 +1931,9 @@ Signature* Checker::newSignature(SignatureFlags flags, ast::Node* declaration, s
   setSignatureResolvedTypePredicate(sig, resolvedTypePredicate);
   sig->minArgumentCount = minArgumentCount;
   sig->resolvedMinArgumentCount = -1;
+  if (store_ != nullptr) {
+    signaturesById_.push_back(sig);
+  }
   if (recordPreludeSignatures_ != nullptr) {
     recordPreludeSignatures_->push_back(sig);
   }

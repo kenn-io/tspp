@@ -22,23 +22,35 @@
 
 namespace tspp::testutil::harnessutil {
 
+bool parseBoolEnv(const char* name, bool defaultValue) {
+  const char* v = std::getenv(name);
+  if (v != nullptr && *v != '\0') {
+    std::string_view value(v);
+    if (value == "0" || value == "f" || value == "F" || value == "false" || value == "FALSE" || value == "False") {
+      return false;
+    }
+    if (value == "1" || value == "t" || value == "T" || value == "true" || value == "TRUE" || value == "True") {
+      return true;
+    }
+  }
+  return defaultValue;
+}
+
 // Go testutil.TestProgramIsSingleThreaded: test programs check on one checker unless TS_TEST_PROGRAM_SINGLE_THREADED
 // says otherwise. (Go also uses its checker pool under the race detector.)
 bool testProgramIsSingleThreaded() {
-  static const bool singleThreaded = [] {
-    const char* v = std::getenv("TS_TEST_PROGRAM_SINGLE_THREADED");
-    if (v != nullptr && *v != '\0') {
-      std::string_view value(v);
-      if (value == "0" || value == "f" || value == "F" || value == "false" || value == "FALSE" || value == "False") {
-        return false;
-      }
-      if (value == "1" || value == "t" || value == "T" || value == "true" || value == "TRUE" || value == "True") {
-        return true;
-      }
-    }
-    return true;
-  }();
+  static const bool singleThreaded = parseBoolEnv("TS_TEST_PROGRAM_SINGLE_THREADED", true);
   return singleThreaded;
+}
+
+bool testProgramStoreRecheck() {
+  static const bool recheck = parseBoolEnv("TS_TEST_STORE_RECHECK", false);
+  return recheck;
+}
+
+bool testProgramUsesStore() {
+  static const bool useStore = parseBoolEnv("TS_TEST_USE_STORE", false) || testProgramStoreRecheck();
+  return useStore;
 }
 
 namespace {
@@ -679,6 +691,8 @@ std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compila
       std::unique_ptr<compiler::Program> isolated = compiler::Program::newProgram(compiler::ProgramOptions{
           .config = config,
           .singleThreaded = testProgramIsSingleThreaded() ? core::Tristate::True : core::Tristate::Unknown,
+          .useStore = testProgramUsesStore(),
+          .storeDiscardAndRecheck = testProgramStoreRecheck(),
           .host = &*compilation.host});
       ast::SourceFile* isolatedFile = isolated->getSourceFileByPath(isolated->pathKeyForFileName(file->fileName()));
       std::ranges::move(isolated->getSemanticDiagnostics(isolatedFile), std::back_inserter(result));
@@ -765,6 +779,8 @@ void emitInOrder(CompilationResult& compilation, compiler::Program& program,
       std::unique_ptr<compiler::Program> isolated = compiler::Program::newProgram(compiler::ProgramOptions{
           .config = config,
           .singleThreaded = testProgramIsSingleThreaded() ? core::Tristate::True : core::Tristate::Unknown,
+          .useStore = testProgramUsesStore(),
+          .storeDiscardAndRecheck = testProgramStoreRecheck(),
           .host = &*compilation.host});
       std::vector<ast::SourceFile*> target{
           isolated->getSourceFileByPath(isolated->pathKeyForFileName(file->fileName()))};
@@ -925,11 +941,15 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
   result->preProgram = compiler::Program::newProgram(compiler::ProgramOptions{
       .config = config,
       .singleThreaded = testProgramIsSingleThreaded() ? core::Tristate::True : core::Tristate::Unknown,
+      .useStore = testProgramUsesStore(),
+      .storeDiscardAndRecheck = testProgramStoreRecheck(),
       .host = &*result->host});
   std::vector<ast::DiagnosticPtr> preErrors = collectDiagnostics(*result->preProgram, true);
   result->program = compiler::Program::newProgram(compiler::ProgramOptions{
       .config = config,
       .singleThreaded = testProgramIsSingleThreaded() ? core::Tristate::True : core::Tristate::Unknown,
+      .useStore = testProgramUsesStore(),
+      .storeDiscardAndRecheck = testProgramStoreRecheck(),
       .host = &*result->host});
   emitInOrder(*result, *result->program, config, result->harnessOptions.checkOrder);
   std::vector<ast::DiagnosticPtr> postErrors = collectDiagnostics(*result->program, false);

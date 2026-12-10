@@ -640,20 +640,21 @@ ast::Symbol* Checker::getSymbolOfJsxTagName(ast::Node* tagName) {
                              nullptr);
   }
   if (ast::isPropertyAccessExpression(tagName)) {
-    SymbolNodeLinks* links = symbolNodeLinks_.get(tagName);
-    if (links->resolvedSymbol != nullptr) {
-      return links->resolvedSymbol;
+    if (ast::Symbol* cached = tryGetCachedResolvedSymbol(tagName); cached != nullptr) {
+      return cached;
     }
     checkPropertyAccessExpression(tagName, CheckMode::Normal, false /*writeOnly*/);
-    if (links->resolvedSymbol == nullptr && !ast::isPrivateIdentifier(tagName->name())) {
+    ast::Symbol* resolved = tryGetCachedResolvedSymbol(tagName);
+    if (resolved == nullptr && !ast::isPrivateIdentifier(tagName->name())) {
       ast::Symbol* indexSymbol = getApplicableIndexSymbol(checkExpressionCached(tagName->expression()),
                                                           getLiteralTypeFromPropertyName(tagName->name()));
       if (indexSymbol != nullptr) {
         TSPP_CENSUS_NODE_MISS(ResolvedSymbol, tagName);
       }
-      links->resolvedSymbol = indexSymbol;
+      symbolNodeLinks_.get(tagName)->resolvedSymbol = indexSymbol;
+      resolved = indexSymbol;
     }
-    return links->resolvedSymbol;
+    return resolved;
   }
   recordNotPorted("getSymbolAtLocation");
   return nullptr;

@@ -1110,3 +1110,35 @@ On `bench/store/params/t3code-server.params` (`--executor store`, identical dige
 | --- | --- | --- |
 | 1 | wall 8.864 s, user 8.824 s, 1,982,628 computed | wall 8.237 s (-7.1%), user 8.202 s, 1,982,628 computed |
 | 16 | wall 0.854 s, user 12.799 s, 2,962,009 computed | wall 0.836 s (-2.1%), user 12.554 s, 2,870,087 computed (-91,922) |
+
+### Single-task store mode (M4 Step 3b), 2026-12-10
+
+Wired `CheckerStore` (`--store` and `--store-recheck` CLI flags, `TS_TEST_USE_STORE` / `TS_TEST_STORE_RECHECK`
+conformance harness env vars) into `src/checker/` over one `store::Task`: 7 `ShareAll` tables (`valueSymbolTypes`,
+`declaredTypes`, `typeAliases`, `aliasTargets`, `typeNodes`, `typeReferenceSymbols`, `declarationSignatures`), 3
+`KeepVisitedFileLocal` tables (`exprTypes`, `resolvedSignatures`, `resolvedSymbols`), `QueryFrameStack<DiagnosticPayload>`
+diagnostic ownership in `Checker::addDiagnostic`, provisional writes for `getDeclaredTypeOfClassOrInterface`,
+`getTypeFromMappedTypeNode`, and re-entrant `getDeclaredTypeOfEnum`, plus a per-file dirty bitmap (`fileWriteBits_`)
+on `store::SharedTable` and inline `Task::read` fast paths.
+
+Correctness: 14,077 / 14,077 conformance configurations pass under both `TS_TEST_USE_STORE=1` and
+`TS_TEST_STORE_RECHECK=1` (discard-and-recheck on a fresh `Checker` asserting `lastStored() == 0` and
+`diagnosticPayloadCount() == 0` before the committed pass), and diagnostics match `--singleThreaded` byte-for-byte on
+`t3code` (`apps/server`, 11 lines) and `vscode` (`src`, 361 lines).
+
+Single-thread overhead (release preset: Clang 21 `-O3` ThinLTO, `systemd-run --user --scope -p CPUQuota=1600%`, 1 warmup
+plus 5 paired alternating rounds, medians, `--noEmit --singleThreaded --extendedDiagnostics` vs adding `--store`):
+
+| Project | Metric | `--singleThreaded` | `--singleThreaded --store` | Delta |
+| --- | --- | ---: | ---: | ---: |
+| `t3code` (`apps/server`) | Total time | 6.662 s | 6.819 s | +2.36% |
+| | Check time | 5.873 s | 6.076 s | +3.46% |
+| | Peak RSS | 2,109 MiB | 2,184 MiB | +3.52% |
+| `vscode` (`src`) | Total time | 14.712 s | 15.436 s | +4.92% |
+| | Check time | 12.379 s | 13.083 s | +5.69% |
+| | Peak RSS | 4,348 MiB | 4,504 MiB | +3.60% |
+
+Both projects stay within the 5% single-thread overhead budget with ~3.6% RSS overhead. `fileWriteBits_` cut minor page
+faults on `--store` by 58% on `t3code` (33k to 14k) and 63% on `vscode` (153k to 56k). Enabling `MADV_HUGEPAGE` on
+`CellArray` was tested and reverted: it cut page faults further but inflated RSS by +302 MiB on `t3code` and +772 MiB on
+`vscode` and regressed wall time.

@@ -220,5 +220,25 @@ TEST_F(ListFilesTest, KeepsMaxNodeModuleJsDepthWide) {
   EXPECT_EQ(output, (root_ / "proj/node_modules/foo/index.js").string() + "\n" + (root_ / "proj/a.ts").string() + "\n");
 }
 
+TEST_F(ListFilesTest, StoreAndStoreRecheckFlagsMatchSingleThreadedDiagnostics) {
+  write("proj/tsconfig.json", R"({ "compilerOptions": { "strict": true, "noEmit": true }, "include": ["src"] })");
+  write("proj/src/a.ts", "import { x } from \"./b\";\nexport const y: string = x;\n");
+  write("proj/src/b.ts", "export const x = 42;\n");
+
+  std::string outBase, outStore, outRecheck;
+  std::vector<std::string> diagBase, diagStore, diagRecheck;
+  EXPECT_EQ(run({"-p", "tsconfig.json", "--noEmit", "--singleThreaded"}, outBase, diagBase),
+            ExitStatus::DiagnosticsPresentOutputsGenerated);
+  EXPECT_EQ(run({"-p", "tsconfig.json", "--noEmit", "--store"}, outStore, diagStore),
+            ExitStatus::DiagnosticsPresentOutputsGenerated);
+  EXPECT_EQ(run({"-p", "tsconfig.json", "--noEmit", "--store-recheck"}, outRecheck, diagRecheck),
+            ExitStatus::DiagnosticsPresentOutputsGenerated);
+
+  ASSERT_EQ(diagBase.size(), 1U);
+  EXPECT_TRUE(diagBase[0].starts_with("2322 "));
+  EXPECT_EQ(diagStore, diagBase);
+  EXPECT_EQ(diagRecheck, diagBase);
+}
+
 }  // namespace
 }  // namespace tspp::driver

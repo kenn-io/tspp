@@ -181,12 +181,11 @@ evaluator::Value Checker::getConstantValue(ast::Node* node) {
   if (node->kind == ast::Kind::EnumMember) {
     return getEnumMemberValue(node).value;
   }
-  const SymbolNodeLinks* symLinks = symbolNodeLinks_.tryGet(node);
-  if (symLinks == nullptr || symLinks->resolvedSymbol == nullptr) {
+  ast::Symbol* symbol = tryGetCachedResolvedSymbol(node);
+  if (symbol == nullptr) {
     checkExpressionCached(node);  // ensure the cached resolved symbol is set
-    symLinks = symbolNodeLinks_.tryGet(node);
+    symbol = tryGetCachedResolvedSymbol(node);
   }
-  ast::Symbol* symbol = symLinks != nullptr ? symLinks->resolvedSymbol : nullptr;
   if (symbol == nullptr && ast::isEntityNameExpression(node)) {
     symbol = resolveEntityName(node, ast::SymbolFlags::Value, true /*ignoreErrors*/, false /*dontResolveAlias*/,
                                nullptr /*location*/);
