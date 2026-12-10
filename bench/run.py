@@ -33,7 +33,21 @@ ROOT = BENCH.parent
 MANIFEST = BENCH / "projects.json"
 
 ALL_TOOLS = ("tspp", "tsgo", "tsrs", "tsc-rs", "bun")
-DIAGNOSTIC_RE = re.compile(rb"^(?:.*\(\d+,\d+\): )?error TS\d+:")
+DIAGNOSTIC_RE = re.compile(rb"^(?:(?P<file>.+)\(\d+,\d+\): )?error TS(?P<code>\d+):")
+# Diagnostic codes that report CLI, tsconfig, or program-loading failures before full checking.
+PROGRAM_LOAD_ERROR_CODES = frozenset({
+    5023,   # Unknown compiler option
+    5024,   # Compiler option requires a value
+    5025,   # Unknown compiler option (did you mean)
+    5058,   # Specified path does not exist
+    5083,   # Cannot read file
+    6053,   # File not found
+    6054,   # Unsupported file extension
+    6082,   # Only amd/system modules supported with outFile
+    18002,  # 'files' list in config file is empty
+    18003,  # No inputs were found in config file
+})
+BUN_STOPPED_RE = re.compile(rb"^(?:note: Stopped before type checking|Found \d+ errors?, checked 0 files\b)")
 
 
 def available_cpus():
@@ -131,12 +145,26 @@ def build_command(tool, binary, config, phase, threads):
     ]
 
 
-def measure_once(cmd, cwd, cpus=None, timeout_s=300):
+def _is_config_file(diag_file, cwd, config_path):
+    diag_text = diag_file.decode("utf-8", errors="replace").strip()
+    name = Path(diag_text).name
+    if config_path is not None:
+        try:
+            if (Path(cwd) / diag_text).resolve() == config_path:
+                return True
+        except OSError:
+            if name == config_path.name:
+                return True
+    return name.startswith("tsconfig") and name.endswith(".json")
+
+
+def measure_once(cmd, cwd, cpus=None, timeout_s=300, config=None):
     """Run one command and return wall, user+sys CPU, peak RSS (KiB), status, and error count."""
     full_cmd = list(cmd)
     if cpus and shutil.which("taskset"):
         full_cmd = ["taskset", "-c", ",".join(map(str, cpus)), *full_cmd]
 
+    config_path = (Path(cwd) / config).resolve() if config else None
     timed_out = False
     start = time.perf_counter()
     proc = subprocess.Popen(
@@ -158,12 +186,29 @@ def measure_once(cmd, cwd, cpus=None, timeout_s=300):
     timer = threading.Timer(timeout_s, kill_group)
     timer.start()
     errors = 0
+    source_errors = 0
+    config_errors = 0
+    program_load_error = False
     incomplete = False
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
-            if DIAGNOSTIC_RE.match(line):
+            match = DIAGNOSTIC_RE.match(line)
+            if match:
                 errors += 1
+                diag_file = match.group("file")
+                diag_code = int(match.group("code"))
+                if diag_file is None:
+                    program_load_error = True
+                elif diag_code in PROGRAM_LOAD_ERROR_CODES:
+                    program_load_error = True
+                    config_errors += 1
+                elif _is_config_file(diag_file, cwd, config_path):
+                    config_errors += 1
+                else:
+                    source_errors += 1
+            elif BUN_STOPPED_RE.match(line):
+                program_load_error = True
             elif line.rstrip() == b"tspp: checking reached unported code":
                 incomplete = True
         proc.stdout.close()
@@ -196,8 +241,12 @@ def measure_once(cmd, cwd, cpus=None, timeout_s=300):
         status = "timeout"
     elif code == 5 and incomplete:
         status = "incomplete"
-    elif code == 0 or (code in (1, 2) and errors > 0):
+    elif code == 0:
         status = "ok"
+    elif code in (1, 2) and source_errors > 0 and not program_load_error:
+        status = "ok"
+    elif code in (1, 2) and (program_load_error or config_errors > 0):
+        status = "config error"
     else:
         status = f"exit {code}"
 
@@ -469,7 +518,9 @@ def main(argv=None):
                     pin = cpus[:threads] if args.pin_cpus else None
                     for tool in rotated:
                         cmd = build_command(tool, tools[tool][0], proj["config"], phase, threads)
-                        sample = measure_once(cmd, proj["dir"], cpus=pin, timeout_s=args.timeout)
+                        sample = measure_once(
+                            cmd, proj["dir"], cpus=pin, timeout_s=args.timeout, config=proj["config"]
+                        )
                         samples_by_key[(tool, threads)].append(sample)
                         print(
                             f"[{proj_name} {phase} r{round_idx + 1}/{args.rounds}] "

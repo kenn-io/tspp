@@ -80,6 +80,43 @@ class BenchmarkRunHelpersTest(unittest.TestCase):
         self.assertGreaterEqual(result["wall_s"], 0.0)
         self.assertGreater(result["rss_kib"], 0)
 
+        # Bun exits with code 1 when source-level type errors are reported.
+        bun_script = 'import sys; print("a.ts(1,1): error TS2322: bad"); print("Found 1 error in 1 file, checked 1 file"); sys.exit(1)'
+        bun_result = bench_run.measure_once([sys.executable, "-c", bun_script], Path.cwd(), timeout_s=10)
+        self.assertEqual(bun_result["status"], "ok")
+        self.assertEqual(bun_result["errors"], 1)
+
+    def test_measure_once_rejects_config_and_program_load_failures(self):
+        # Missing file in tsconfig ("files": ["missing.ts"]) skips semantic checking with TS6053.
+        missing_ts = 'import sys; print("error TS6053: File \'missing.ts\' not found."); sys.exit(2)'
+        res = bench_run.measure_once([sys.executable, "-c", missing_ts], Path.cwd(), timeout_s=10, config="tsconfig.json")
+        self.assertEqual(res["status"], "config error")
+        self.assertIsNone(res["errors"])
+
+        # Bun reports TS6053 and exits 1 with "Stopped before type checking".
+        bun_missing = (
+            'import sys; print("error TS6053: File \'missing.ts\' not found."); '
+            'print("note: Stopped before type checking 82 files."); sys.exit(1)'
+        )
+        bun_res = bench_run.measure_once([sys.executable, "-c", bun_missing], Path.cwd(), timeout_s=10, config="tsconfig.json")
+        self.assertEqual(bun_res["status"], "config error")
+        self.assertIsNone(bun_res["errors"])
+
+        # Malformed or invalid tsconfig diagnostics with no source errors must fail.
+        bad_cfg = 'import sys; print("tsconfig.json(1,21): error TS5023: Unknown compiler option."); sys.exit(2)'
+        cfg_res = bench_run.measure_once([sys.executable, "-c", bad_cfg], Path.cwd(), timeout_s=10, config="tsconfig.json")
+        self.assertEqual(cfg_res["status"], "config error")
+        self.assertIsNone(cfg_res["errors"])
+
+        # Non-fatal tsconfig deprecation warning alongside real source errors stays valid.
+        mixed_ok = (
+            'import sys; print("tsconfig.json(2,3): error TS5107: Option deprecated."); '
+            'print("src/a.ts(1,5): error TS2322: bad"); sys.exit(2)'
+        )
+        ok_res = bench_run.measure_once([sys.executable, "-c", mixed_ok], Path.cwd(), timeout_s=10, config="tsconfig.json")
+        self.assertEqual(ok_res["status"], "ok")
+        self.assertEqual(ok_res["errors"], 2)
+
     def test_measure_once_terminates_child_group_on_interrupt(self):
         # Print pid immediately then sleep; interrupt on the first line read and confirm process is gone.
         script = "import os, sys, time; print(os.getpid(), flush=True); time.sleep(60)"

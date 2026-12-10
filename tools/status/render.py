@@ -477,7 +477,7 @@ def page_shell(*, title, description, active, body, head, generated, site_url, c
 """
 
 
-def build_overview_page(history, packages, rounds, ts_version, ts_commit):
+def build_overview_page(history, packages, rounds, ts_version):
     passing_main = history[-1]["passing"] if history else 0
     checker = next((p for p in packages if p["package"] == "checker"), None)
     bars = benchmarks.overview_bars(rounds[-1]) if rounds else ""
@@ -516,8 +516,7 @@ def build_overview_page(history, packages, rounds, ts_version, ts_commit):
         latest = rounds[-1]
         bench_block = (
             '<section><h2>16-thread snapshot</h2>'
-            f'<p class="lede">Latest recorded run (<code>{html.escape(latest["tspp_commit"][:8])}</code>, '
-            f'{html.escape(latest.get("tspp_build", "release build"))}). '
+            f'<p class="lede">Latest recorded run ({html.escape(latest.get("tspp_build", "release build"))}). '
             '<a href="benchmarks.html">Full tables, memory breakdown, and caveats</a>.</p>'
             f'{bars}</section>'
         )
@@ -541,12 +540,10 @@ def build_overview_page(history, packages, rounds, ts_version, ts_commit):
             '</tbody></table></div></section>'
         )
 
-    pin_short = f"{ts_version} ({ts_commit[:10]})" if ts_commit else ts_version
     return f"""<section class="hero">
   <h1>TypeScript 7 type checking in C++20</h1>
-  <p class="hero-lead">tspp ports Microsoft's Go TypeScript 7 compiler (<code>tsgo</code>, pinned at
-  <code>{html.escape(pin_short)}</code>) to C++20 and oneTBB. It targets byte-identical diagnostics,
-  fast single-thread execution without garbage collection, and many-core scaling.</p>
+  <p class="hero-lead">A oneTBB port of Microsoft's <code>tsgo</code> {html.escape(ts_version)}, targeting
+  identical diagnostics, fast single-thread execution without garbage collection, and scaling across cores.</p>
   <div class="actions">
     <a class="btn btn-primary" href="architecture.html">Read architecture</a>
     <a class="btn" href="benchmarks.html">Benchmarks &amp; caveats</a>
@@ -560,15 +557,13 @@ def build_overview_page(history, packages, rounds, ts_version, ts_commit):
   <div class="cards">
     <div class="card">
       <h3>Arena-allocated C++20</h3>
-      <p>Bump-allocating arenas backed by <code>mimalloc</code> v3.6.1 own AST nodes, symbols, and types.
-      <code>checker::Type</code> stays 32 bytes (half a cache line, no virtual dispatch), and pointer-sized link
-      entries live inline inside radix pages.</p>
+      <p><code>mimalloc</code> v3.6.1 manages memory for syntax trees, symbols, and types. Types use 32 bytes
+      (half a cache line) without virtual calls; small cache entries avoid extra allocations.</p>
     </div>
     <div class="card">
       <h3>Parallel front end on oneTBB</h3>
-      <p>Files scan, parse, and bind on the same worker thread while trees stay warm in cache, then settle into
-      tsgo's exact depth-first program order. Type checking runs across <code>CheckerPool</code> workers partitioned
-      by import affinity.</p>
+      <p>Each file is scanned, parsed, and bound on one worker to reuse cached data. Files then follow tsgo's
+      depth-first order and are grouped by imports for parallel checking.</p>
     </div>
     <div class="card">
       <h3>Verification</h3>
@@ -578,16 +573,15 @@ def build_overview_page(history, packages, rounds, ts_version, ts_commit):
     </div>
     <div class="card">
       <h3>Next: shared-store parallel checker</h3>
-      <p>Independent checkers duplicate work on generic-heavy projects like t3code (3.0x CPU at 16 threads). The
-      <code>src/store/</code> commit-protocol prototype and <code>TSPP_CENSUS</code> instrumentation lay the base for
-      sharing types across threads. <a href="architecture.html#shared-store-parallel-checker">See the design</a>.</p>
+      <p>Independent checkers repeat work on t3code's generic types (3.0x CPU at 16 threads). A tested prototype
+      prepares for sharing types across threads. <a href="architecture.html#shared-store-parallel-checker">See the design</a>.</p>
     </div>
   </div>
 </section>
 <section>
   <h2>Build and reproduce benchmarks</h2>
-  <p class="lede">Requires Clang 21 (or GCC 15), CMake 3.28+, and Ninja. C++ dependencies fetch at configure time at
-  pinned SHA-256 versions.</p>
+  <p class="lede">Requires Clang 21 (or GCC 15), CMake 3.28+, and Ninja. Libraries download at fixed, verified
+  versions during configuration.</p>
   <pre><code>scripts/ts-ref.sh setup
 cmake --preset release
 cmake --build build/release --target tspp
@@ -1080,7 +1074,7 @@ def render(args):
             "C++20 and oneTBB port of Microsoft's TypeScript 7 type checker (tsgo), built for many-core machines.",
             "index",
             "",
-            build_overview_page(history, packages, rounds, ts_version, ts_commit),
+            build_overview_page(history, packages, rounds, ts_version),
         ),
         (
             "architecture.html",
