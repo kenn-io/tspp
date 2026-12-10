@@ -143,15 +143,15 @@ Signature* Checker::instantiateSignature(Signature* sig, TypeMapper* m) {
 
 Signature* Checker::instantiateSignatureEx(Signature* sig, TypeMapper* m, bool eraseTypeParameters) {
   std::vector<Type*> freshTypeParameters;
-  if (!sig->typeParameters().empty() && !eraseTypeParameters) {
+  std::span<Type* const> sigTypeParams = signatureTypeParameters(sig);
+  if (!sigTypeParams.empty() && !eraseTypeParameters) {
     // First create a fresh set of type parameters, then include a mapping from the old to the
     // new type parameters in the mapper function. Finally store this mapper in the new type
     // parameters such that we can use it when instantiating constraints.
-    for (Type* tp : sig->typeParameters()) {
+    for (Type* tp : sigTypeParams) {
       freshTypeParameters.push_back(cloneTypeParameter(tp));
     }
-    m = combineTypeMappers(newTypeMapper(arena_, sig->typeParameters(), arena_.copyArray<Type*>(freshTypeParameters)),
-                           m);
+    m = combineTypeMappers(newTypeMapper(arena_, sigTypeParams, arena_.copyArray<Type*>(freshTypeParameters)), m);
     for (Type* tp : freshTypeParameters) {
       tp->asTypeParameter()->mapper = m;
     }
@@ -161,7 +161,7 @@ Signature* Checker::instantiateSignatureEx(Signature* sig, TypeMapper* m, bool e
   // See GH#17600.
   Signature* result = newSignature(
       sig->flags & SignatureFlags::PropagatingFlags, sig->declaration, arena_.copyArray<Type*>(freshTypeParameters),
-      instantiateSymbol(sig->thisParameter(), m), instantiateSymbols(sig->parameters, m),
+      instantiateSymbol(signatureThisParameter(sig), m), instantiateSymbols(sig->parameters, m),
       nullptr /*resolvedReturnType*/, nullptr /*resolvedTypePredicate*/, sig->minArgumentCount);
   result->target = sig;
   result->mapper = m;
@@ -314,7 +314,7 @@ bool Checker::couldContainTypeVariables(Type* t) {
   if (!core::hasFlag(t->flags, TypeFlags::StructuredOrInstantiable)) {
     return false;
   }
-  ObjectFlags objectFlags = t->objectFlags;
+  ObjectFlags objectFlags = typeObjectFlags(t);
   if (core::hasFlag(objectFlags, ObjectFlags::CouldContainTypeVariablesComputed)) {
     return core::hasFlag(objectFlags, ObjectFlags::CouldContainTypeVariables);
   }
@@ -342,8 +342,8 @@ bool Checker::couldContainTypeVariables(Type* t) {
              !core::hasFlag(t->flags, TypeFlags::EnumLiteral) && !isNonGenericTopLevelType(t)) {
     result = std::ranges::any_of(t->types(), [this](Type* member) { return couldContainTypeVariables(member); });
   }
-  t->objectFlags |= ObjectFlags::CouldContainTypeVariablesComputed |
-                    (result ? ObjectFlags::CouldContainTypeVariables : ObjectFlags::None);
+  addTypeObjectFlags(t, ObjectFlags::CouldContainTypeVariablesComputed |
+                            (result ? ObjectFlags::CouldContainTypeVariables : ObjectFlags::None));
   return result;
 }
 
@@ -522,15 +522,16 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
   ObjectType* data = target->asObjectType();
   CacheHashKey key =
       getTypeInstantiationKey(typeArguments, newAlias, core::hasFlag(t->objectFlags, ObjectFlags::SingleSignatureType));
-  InstantiationMap* instantiationMap = instantiations(data);
+  const InstantiationMap* instantiationMap = instantiations(data);
   if (instantiationMap == nullptr) {
-    instantiationMap = &ensureInstantiations(data);
+    InstantiationMap& created = ensureInstantiations(data);
     // The identity instantiation isn't the declared type itself when the type is declared in a
     // distributive context, as instantiation maps distributed type parameters back to their
     // non-distributed form.
     if (!isInDistributiveContext(declaration, nullptr /*symbol*/)) {
-      (*instantiationMap)[getTypeInstantiationKey(typeParameters, target->alias, false)] = target;
+      created[getTypeInstantiationKey(typeParameters, target->alias, false)] = target;
     }
+    instantiationMap = &created;
   }
   Type* result = nullptr;
   if (auto it = instantiationMap->find(key); it != instantiationMap->end()) {
@@ -549,23 +550,23 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
     } else {
       result = instantiateAnonymousType(target, newMapper, newAlias);
     }
-    (*instantiations(data))[key] = result;
+    ensureInstantiations(data)[key] = result;
     if (core::hasFlag(result->flags, TypeFlags::ObjectFlagsType) &&
-        !core::hasFlag(result->objectFlags, ObjectFlags::CouldContainTypeVariablesComputed)) {
+        !core::hasFlag(typeObjectFlags(result), ObjectFlags::CouldContainTypeVariablesComputed)) {
       // if `result` is one of the object types we tried to make (it may not be, due to how `instantiateMappedType`
       // works), we can carry forward the type variable containment check from the input type arguments
       bool resultCouldContainObjectFlags =
           std::ranges::any_of(typeArguments, [this](Type* a) { return couldContainTypeVariables(a); });
       if (core::hasFlag(result->objectFlags, ObjectFlags::Mapped | ObjectFlags::Anonymous | ObjectFlags::Reference)) {
-        result->objectFlags |=
-            ObjectFlags::CouldContainTypeVariablesComputed |
-            (resultCouldContainObjectFlags ? ObjectFlags::CouldContainTypeVariables : ObjectFlags::None);
+        addTypeObjectFlags(
+            result, ObjectFlags::CouldContainTypeVariablesComputed |
+                        (resultCouldContainObjectFlags ? ObjectFlags::CouldContainTypeVariables : ObjectFlags::None));
       } else if (!resultCouldContainObjectFlags) {
         // If none of the type arguments for the outer type parameters contain type variables, it follows
         // that the instantiated type doesn't reference type variables.
         // Intrinsics have `CouldContainTypeVariablesComputed` pre-set, so this should only cover unions and
         // intersections resulting from `instantiateMappedType`
-        result->objectFlags |= ObjectFlags::CouldContainTypeVariablesComputed;
+        addTypeObjectFlags(result, ObjectFlags::CouldContainTypeVariablesComputed);
       }
     }
   }
@@ -637,10 +638,10 @@ bool Checker::isTypeParameterPossiblyReferenced(Type* tp, ast::Node* node) {
 }
 
 Type* Checker::instantiateAnonymousType(Type* t, TypeMapper* m, TypeAlias* alias) {
-  Type* result = newObjectType(
-      (t->objectFlags & ~(ObjectFlags::CouldContainTypeVariablesComputed | ObjectFlags::CouldContainTypeVariables)) |
-          ObjectFlags::Instantiated,
-      t->symbol);
+  Type* result = newObjectType((typeObjectFlags(t) & ~(ObjectFlags::CouldContainTypeVariablesComputed |
+                                                       ObjectFlags::CouldContainTypeVariables)) |
+                                   ObjectFlags::Instantiated,
+                               t->symbol);
   if (core::hasFlag(t->objectFlags, ObjectFlags::Mapped)) {
     result->asMappedType()->declaration = t->asMappedType()->declaration;
     // C.f. instantiateSignature
@@ -746,12 +747,12 @@ Type* Checker::getMappedTypeConstituentInstantiation(Type* t, std::span<Type* co
     mappedTypeParameters.push_back(getMappedType(*this, tp, mapper));
   }
   CacheHashKey key = getTypeInstantiationKey(mappedTypeParameters, alias, false /*singleSignature*/);
-  InstantiationMap* map = instantiations(t->asObjectType());
+  const InstantiationMap* map = instantiations(t->asObjectType());
   if (auto it = map->find(key); it != map->end() && it->second != nullptr) {
     return it->second;
   }
   Type* result = instantiateAnonymousType(t, mapper, alias);
-  (*instantiations(t->asObjectType()))[key] = result;
+  ensureInstantiations(t->asObjectType())[key] = result;
   return result;
 }
 
@@ -847,20 +848,23 @@ bool getModifiedReadonlyState(bool state, MappedTypeModifiers modifiers) {
 
 Type* Checker::getTypeParameterFromMappedType(Type* t) {
   MappedType* m = t->asMappedType();
-  if (m->typeParameter == nullptr) {
-    Type* tp =
-        getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(m->declaration->asMappedTypeNode()->typeParameter));
-    t->asMappedType()->typeParameter = tp;
+  Type* tp = mappedTypeParameter(m);
+  if (tp == nullptr) {
+    tp = getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(m->declaration->asMappedTypeNode()->typeParameter));
+    setMappedTypeParameter(m, tp);
   }
-  return t->asMappedType()->typeParameter;
+  return tp;
 }
 
 Type* Checker::getConstraintTypeFromMappedType(Type* t) {
-  if (t->asMappedType()->constraintType == nullptr) {
+  MappedType* m = t->asMappedType();
+  Type* resolved = mappedConstraintType(m);
+  if (resolved == nullptr) {
     Type* constraint = getConstraintOfTypeParameter(getTypeParameterFromMappedType(t));
-    t->asMappedType()->constraintType = constraint != nullptr ? constraint : errorType_;
+    resolved = constraint != nullptr ? constraint : errorType_;
+    setMappedConstraintType(m, resolved);
   }
-  return t->asMappedType()->constraintType;
+  return resolved;
 }
 
 Type* Checker::getNameTypeFromMappedType(Type* t) {
@@ -868,27 +872,28 @@ Type* Checker::getNameTypeFromMappedType(Type* t) {
   if (m->declaration->asMappedTypeNode()->nameType == nullptr) {
     return nullptr;
   }
-  if (m->nameType == nullptr) {
-    Type* nameType =
-        instantiateType(getTypeFromTypeNode(m->declaration->asMappedTypeNode()->nameType), t->asMappedType()->mapper);
-    t->asMappedType()->nameType = nameType;
+  Type* nameType = mappedNameType(m);
+  if (nameType == nullptr) {
+    nameType = instantiateType(getTypeFromTypeNode(m->declaration->asMappedTypeNode()->nameType), m->mapper);
+    setMappedNameType(m, nameType);
   }
-  return t->asMappedType()->nameType;
+  return nameType;
 }
 
 Type* Checker::getTemplateTypeFromMappedType(Type* t) {
   MappedType* m = t->asMappedType();
-  if (m->templateType == nullptr) {
-    Type* templateType = errorType_;
+  Type* templateType = mappedTemplateType(m);
+  if (templateType == nullptr) {
+    templateType = errorType_;
     if (ast::Node* typeNode = m->declaration->asMappedTypeNode()->type; typeNode != nullptr) {
       templateType = instantiateType(
           addOptionalityEx(getTypeFromTypeNode(typeNode), true /*isProperty*/,
                            core::hasFlag(getMappedTypeModifiers(t), MappedTypeModifiers::IncludeOptional)),
-          t->asMappedType()->mapper);
+          m->mapper);
     }
-    t->asMappedType()->templateType = templateType;
+    setMappedTemplateType(m, templateType);
   }
-  return t->asMappedType()->templateType;
+  return templateType;
 }
 
 bool Checker::isMappedTypeWithKeyofConstraintDeclaration(Type* t) {
@@ -974,8 +979,9 @@ Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool
       typeArguments.push_back(mapper->map(*this, tp));
     }
     CacheHashKey key = getConditionalTypeKey(typeArguments, alias, forConstraint);
-    auto it = root->instantiations->find(key);
-    Type* result = it != root->instantiations->end() ? it->second : nullptr;
+    InstantiationMap& inst = ensureConditionalInstantiations(root);
+    auto it = inst.find(key);
+    Type* result = it != inst.end() ? it->second : nullptr;
     if (result == nullptr) {
       TSPP_CENSUS_TYPE_MISS(ConditionalInstantiation);
       TypeMapper* newMapper = newTypeMapper(arena_, root->outerTypeParameters, arena_.copyArray<Type*>(typeArguments));
@@ -999,7 +1005,7 @@ Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool
       } else {
         result = getConditionalType(root, newMapper, forConstraint, alias);
       }
-      (*root->instantiations)[key] = result;
+      ensureConditionalInstantiations(root)[key] = result;
     }
     return result;
   }
@@ -1132,12 +1138,14 @@ bool Checker::isInDistributiveContext(ast::Node* node, ast::Symbol* symbol) {
 
 Type* Checker::getDistributedTypeFromTypeParameter(Type* t) {
   TypeParameter* tp = t->asTypeParameter();
-  if (tp->distributedType == nullptr) {
-    tp->distributedType = newTypeParameter(t->symbol);
-    tp->distributedType->asTypeParameter()->isDistributed = true;
-    tp->distributedType->asTypeParameter()->constraint = t;
+  Type* distributed = typeParameterDistributedType(tp);
+  if (distributed == nullptr) {
+    distributed = newTypeParameter(t->symbol);
+    distributed->asTypeParameter()->isDistributed = true;
+    distributed->asTypeParameter()->constraint = t;
+    setTypeParameterDistributedType(tp, distributed);
   }
-  return tp->distributedType;
+  return distributed;
 }
 
 bool isSimpleIdentifierTypeReference(ast::Node* node) {
@@ -1235,7 +1243,7 @@ Type* Checker::createDeferredTypeReference(Type* target, ast::Node* node, TypeMa
 
 Type* Checker::cloneTypeReference(Type* source) {
   Type* t = newObjectType(ObjectFlags::Reference, source->symbol);
-  t->objectFlags = source->objectFlags & ~ObjectFlags::MembersResolved;
+  t->objectFlags = typeObjectFlags(source) & ~ObjectFlags::MembersResolved;
   t->asTypeReference()->target = source->asTypeReference()->target;
   setResolvedTypeArguments(t->asTypeReference(), resolvedTypeArguments(source->asTypeReference()));
   return t;

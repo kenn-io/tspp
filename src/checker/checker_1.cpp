@@ -144,11 +144,20 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 6> primitive
 
 }  // namespace
 
-Checker::Checker(CheckerHost& program)
-    : id_(nextCheckerId.fetch_add(1) + 1),
+std::unique_ptr<Checker> Checker::createPrelude(CheckerHost& program, std::vector<Type*>& typesOut,
+                                                std::vector<Signature*>& signaturesOut) {
+  return std::unique_ptr<Checker>(new Checker(program, PreludeBuildTag{}, typesOut, signaturesOut));
+}
+
+Checker::Checker(CheckerHost& program, PreludeBuildTag, std::vector<Type*>& typesOut,
+                 std::vector<Signature*>& signaturesOut)
+    : id_(0),
       program_(program),
       compilerOptions_(program.options()),
       files_(program.sourceFiles()),
+      recordPreludeTypes_(&typesOut),
+      recordPreludeSignatures_(&signaturesOut),
+      isBuildingPrelude_(true),
       denseLayout_(&program.denseLayout()),
       localUid_(ast::nextFileUid()),
       mergedSymbols_(arena_, denseLayout_, localUid_),
@@ -186,12 +195,65 @@ Checker::Checker(CheckerHost& program)
       evaluator::newEvaluator([this](ast::Node* expr, ast::Node* location) { return evaluateEntity(expr, location); },
                               ast::OuterExpressionKinds::None);
   program_.bindSourceFiles();
+  initStandalone();
+  produceDeferredDiagnostics();
+  recordPreludeTypes_ = nullptr;
+  recordPreludeSignatures_ = nullptr;
+}
 
-  fileIndexMap_.reserve(files_.size());
-  for (size_t i = 0; i < files_.size(); ++i) {
-    fileIndexMap_[files_[i]] = static_cast<int32_t>(i);
+Checker::Checker(CheckerHost& program)
+    : id_(nextCheckerId.fetch_add(1) + 1),
+      program_(program),
+      compilerOptions_(program.options()),
+      files_(program.sourceFiles()),
+      prelude_(program.checkerPrelude()),
+      preludeUid_(prelude_ != nullptr ? prelude_->preludeUid() : 0),
+      denseLayout_(&program.denseLayout()),
+      localUid_(ast::nextFileUid()),
+      mergedSymbols_(arena_, denseLayout_, localUid_, preludeUid_),
+      symbolReferenceLinks_(arena_, denseLayout_, localUid_, preludeUid_),
+      nodeLinks_(arena_),
+      signatureLinks_(arena_, denseLayout_, localUid_, preludeUid_),
+      symbolNodeLinks_(arena_, denseLayout_, localUid_, preludeUid_),
+      typeNodeLinks_(arena_, denseLayout_, localUid_, preludeUid_),
+      valueSymbolLinks_(arena_, denseLayout_, localUid_, preludeUid_),
+      aliasSymbolLinks_(arena_, denseLayout_, localUid_, preludeUid_),
+      lateBoundLinks_(arena_),
+      typeAliasLinks_(arena_),
+      declaredTypeLinks_(arena_),
+      spreadLinks_(arena_),
+      membersAndExportsLinks_(arena_),
+      deferredSymbolLinks_(arena_, denseLayout_, localUid_, preludeUid_),
+      mappedSymbolLinks_(arena_, denseLayout_, localUid_, preludeUid_),
+      reverseMappedSymbolLinks_(arena_, denseLayout_, localUid_, preludeUid_),
+      moduleSymbolLinks_(arena_),
+      exportTypeLinks_(arena_),
+      enumMemberLinks_(arena_),
+      assertionLinks_(arena_),
+      arrayLiteralLinks_(arena_),
+      computedNameLinks_(arena_),
+      sourceFileLinks_(arena_),
+      varianceLinks_(arena_),
+      markedAssignmentSymbolLinks_(arena_),
+      switchStatementLinks_(arena_),
+      jsxElementLinks_(arena_),
+      containingSymbolLinks_(arena_),
+      declarationLinks_(arena_),
+      declarationFileLinks_(arena_) {
+  factory_->setDenseFileUid(localUid_);
+  evaluator_ =
+      evaluator::newEvaluator([this](ast::Node* expr, ast::Node* location) { return evaluateEntity(expr, location); },
+                              ast::OuterExpressionKinds::None);
+  program_.bindSourceFiles();
+  if (prelude_ != nullptr) {
+    initFromPrelude(*prelude_);
+  } else {
+    initStandalone();
   }
+  registerCensusDupStats();
+}
 
+void Checker::initCommonOptions() {
   languageVersion_ = core::getEmitScriptTarget(compilerOptions_);
   moduleKind_ = core::getEmitModuleKind(compilerOptions_);
   moduleResolutionKind_ = core::getModuleResolutionKind(compilerOptions_);
@@ -210,6 +272,16 @@ Checker::Checker(CheckerHost& program)
       core::getStrictOptionValue(compilerOptions_, compilerOptions_.useUnknownInCatchVariables);
   exactOptionalPropertyTypes_ = core::isTrue(compilerOptions_.exactOptionalPropertyTypes);
   canCollectSymbolAliasAccessibilityData_ = !core::isTrue(compilerOptions_.verbatimModuleSyntax);
+}
+
+void Checker::initStandalone() {
+  ownedFileIndexMap_.reserve(files_.size());
+  for (size_t i = 0; i < files_.size(); ++i) {
+    ownedFileIndexMap_[files_[i]] = static_cast<int32_t>(i);
+  }
+  fileIndexMapPtr_ = &ownedFileIndexMap_;
+
+  initCommonOptions();
 
   globals_ = ast::newSymbolTableWithCapacity(arena_, countGlobalSymbols(files_));
 
@@ -350,6 +422,259 @@ Checker::Checker(CheckerHost& program)
   }
 
   initializeChecker();
+}
+
+void Checker::initFromPrelude(const CheckerPrelude& prelude) {
+  const Checker& src = prelude.checker();
+  fileIndexMapPtr_ = src.fileIndexMapPtr_;
+  preludeTypeCount_ = prelude.typeCount();
+  preludeSignatureCount_ = prelude.signatureCount();
+  preludeObjectFlags_.assign(prelude.objectFlags().begin(), prelude.objectFlags().end());
+  preludeTypeOverlays_.assign(static_cast<size_t>(preludeTypeCount_) + 1, nullptr);
+  preludeSigOverlays_.assign(static_cast<size_t>(preludeSignatureCount_) + 1, nullptr);
+
+  initCommonOptions();
+
+  typeCount_ = src.typeCount_;
+  symbolCount_ = src.symbolCount_;
+  signatureCount_ = src.signatureCount_;
+  totalInstantiationCount_ = src.totalInstantiationCount_;
+  memberLayoutCount_ = src.memberLayoutCount_;
+
+  // Frozen global symbols and tables live in the prelude arena.
+  globals_ = src.globals_;
+  activeMergedSymbols_ = &src.mergedSymbols_;
+  undefinedSymbol_ = src.undefinedSymbol_;
+  argumentsSymbol_ = src.argumentsSymbol_;
+  requireSymbol_ = src.requireSymbol_;
+  unknownSymbol_ = src.unknownSymbol_;
+  globalThisSymbol_ = src.globalThisSymbol_;
+  globalNaNSymbol_ = src.globalNaNSymbol_;
+  globalNaNSymbolResolved_ = src.globalNaNSymbolResolved_;
+  primitiveTypeAliasSuggestions_ = src.primitiveTypeAliasSuggestions_;
+  patternAmbientModules_ = src.patternAmbientModules_;
+  patternAmbientModuleAugmentations_ = src.patternAmbientModuleAugmentations_;
+  patternAmbientModuleAugmentationTargets_ = src.patternAmbientModuleAugmentationTargets_;
+
+  nameResolver_ = createNameResolver();
+  nameResolverForSuggestion_ = createNameResolverForSuggestion();
+
+  // Frozen built-in types, mappers, signatures, index infos, and global types.
+  reportUnreliableMapper_ = src.reportUnreliableMapper_;
+  uniqueLiteralMapper_ = src.uniqueLiteralMapper_;
+  reportUnmeasurableMapper_ = src.reportUnmeasurableMapper_;
+  restrictiveMapper_ = src.restrictiveMapper_;
+  permissiveMapper_ = src.permissiveMapper_;
+  anyType_ = src.anyType_;
+  autoType_ = src.autoType_;
+  wildcardType_ = src.wildcardType_;
+  blockedStringType_ = src.blockedStringType_;
+  errorType_ = src.errorType_;
+  unresolvedType_ = src.unresolvedType_;
+  nonInferrableAnyType_ = src.nonInferrableAnyType_;
+  intrinsicMarkerType_ = src.intrinsicMarkerType_;
+  unknownType_ = src.unknownType_;
+  undefinedType_ = src.undefinedType_;
+  undefinedWideningType_ = src.undefinedWideningType_;
+  missingType_ = src.missingType_;
+  undefinedOrMissingType_ = src.undefinedOrMissingType_;
+  optionalType_ = src.optionalType_;
+  nullType_ = src.nullType_;
+  nullWideningType_ = src.nullWideningType_;
+  stringType_ = src.stringType_;
+  numberType_ = src.numberType_;
+  bigintType_ = src.bigintType_;
+  regularFalseType_ = src.regularFalseType_;
+  falseType_ = src.falseType_;
+  regularTrueType_ = src.regularTrueType_;
+  trueType_ = src.trueType_;
+  booleanType_ = src.booleanType_;
+  esSymbolType_ = src.esSymbolType_;
+  voidType_ = src.voidType_;
+  neverType_ = src.neverType_;
+  silentNeverType_ = src.silentNeverType_;
+  implicitNeverType_ = src.implicitNeverType_;
+  unreachableNeverType_ = src.unreachableNeverType_;
+  nonPrimitiveType_ = src.nonPrimitiveType_;
+  stringOrNumberType_ = src.stringOrNumberType_;
+  stringNumberSymbolType_ = src.stringNumberSymbolType_;
+  numberOrBigIntType_ = src.numberOrBigIntType_;
+  numericStringType_ = src.numericStringType_;
+  templateConstraintType_ = src.templateConstraintType_;
+  uniqueLiteralType_ = src.uniqueLiteralType_;
+  emptyObjectType_ = src.emptyObjectType_;
+  emptyJsxObjectType_ = src.emptyJsxObjectType_;
+  emptyFreshJsxObjectType_ = src.emptyFreshJsxObjectType_;
+  emptyTypeLiteralType_ = src.emptyTypeLiteralType_;
+  unknownEmptyObjectType_ = src.unknownEmptyObjectType_;
+  unknownUnionType_ = src.unknownUnionType_;
+  emptyGenericType_ = src.emptyGenericType_;
+  anyFunctionType_ = src.anyFunctionType_;
+  noConstraintType_ = src.noConstraintType_;
+  circularConstraintType_ = src.circularConstraintType_;
+  resolvingDefaultType_ = src.resolvingDefaultType_;
+  markerSuperType_ = src.markerSuperType_;
+  markerSubType_ = src.markerSubType_;
+  markerOtherType_ = src.markerOtherType_;
+  markerSuperTypeForCheck_ = src.markerSuperTypeForCheck_;
+  varianceTypeParameter_ = src.varianceTypeParameter_;
+  markerSubTypeForCheck_ = src.markerSubTypeForCheck_;
+  noTypePredicate_ = src.noTypePredicate_;
+  anySignature_ = src.anySignature_;
+  unknownSignature_ = src.unknownSignature_;
+  resolvingSignature_ = src.resolvingSignature_;
+  silentNeverSignature_ = src.silentNeverSignature_;
+  enumNumberIndexInfo_ = src.enumNumberIndexInfo_;
+  anyBaseTypeIndexInfo_ = src.anyBaseTypeIndexInfo_;
+  emptyStringType_ = src.emptyStringType_;
+  zeroType_ = src.zeroType_;
+  zeroBigIntType_ = src.zeroBigIntType_;
+  typeofType_ = src.typeofType_;
+  nanType_ = src.nanType_;
+
+  globalObjectType_ = src.globalObjectType_;
+  globalFunctionType_ = src.globalFunctionType_;
+  globalCallableFunctionType_ = src.globalCallableFunctionType_;
+  globalNewableFunctionType_ = src.globalNewableFunctionType_;
+  globalArrayType_ = src.globalArrayType_;
+  globalReadonlyArrayType_ = src.globalReadonlyArrayType_;
+  globalStringType_ = src.globalStringType_;
+  globalNumberType_ = src.globalNumberType_;
+  globalBooleanType_ = src.globalBooleanType_;
+  globalBigIntType_ = src.globalBigIntType_;
+  globalESSymbolConstructorTypeSymbolResolved_ = src.globalESSymbolConstructorTypeSymbolResolved_;
+  globalESSymbolConstructorTypeSymbol_ = src.globalESSymbolConstructorTypeSymbol_;
+  globalESSymbolConstructorSymbol_ = src.globalESSymbolConstructorSymbol_;
+  globalESSymbolConstructorSymbolResolved_ = src.globalESSymbolConstructorSymbolResolved_;
+  globalPromiseConstructorSymbol_ = src.globalPromiseConstructorSymbol_;
+  globalPromiseConstructorSymbolResolved_ = src.globalPromiseConstructorSymbolResolved_;
+  globalPromiseConstructorSymbolChecked_ = src.globalPromiseConstructorSymbolChecked_;
+  globalPromiseConstructorSymbolCheckedResolved_ = src.globalPromiseConstructorSymbolCheckedResolved_;
+  globalESSymbolType_ = src.globalESSymbolType_;
+  globalRegExpType_ = src.globalRegExpType_;
+  globalThisType_ = src.globalThisType_;
+  globalImportAttributesType_ = src.globalImportAttributesType_;
+  globalAbstractModuleSourceType_ = src.globalAbstractModuleSourceType_;
+  anyArrayType_ = src.anyArrayType_;
+  autoArrayType_ = src.autoArrayType_;
+  anyReadonlyArrayType_ = src.anyReadonlyArrayType_;
+
+  // Seed startup intern/cache tables (typically ~20 entries total; mergedSymbols_ stays shared read-only).
+  auto copyMap = [](auto& dst, const auto& s) {
+    if (!s.empty()) {
+      dst = s;
+    }
+  };
+  copyMap(stringLiteralTypes_, src.stringLiteralTypes_);
+  copyMap(numberLiteralTypes_, src.numberLiteralTypes_);
+  copyMap(bigintLiteralTypes_, src.bigintLiteralTypes_);
+  copyMap(enumLiteralTypes_, src.enumLiteralTypes_);
+  copyMap(enumNaNLiteralTypes_, src.enumNaNLiteralTypes_);
+  copyMap(enumRelation_, src.enumRelation_);
+  copyMap(moduleImportAttributesTypes_, src.moduleImportAttributesTypes_);
+  copyMap(stringMappingTypes_, src.stringMappingTypes_);
+  copyMap(templateLiteralTypes_, src.templateLiteralTypes_);
+  copyMap(unionTypes_, src.unionTypes_);
+  copyMap(subtypeReductionCache_, src.subtypeReductionCache_);
+  copyMap(errorTypes_, src.errorTypes_);
+  copyMap(tupleTypes_, src.tupleTypes_);
+  copyMap(globalTypeCache_, src.globalTypeCache_);
+  copyMap(globalTypeAliasCache_, src.globalTypeAliasCache_);
+  copyMap(contextFreeTypes_, src.contextFreeTypes_);
+  copyMap(patternForType_, src.patternForType_);
+  copyMap(propertiesTypes_, src.propertiesTypes_);
+  copyMap(indexedAccessTypes_, src.indexedAccessTypes_);
+  copyMap(substitutionTypes_, src.substitutionTypes_);
+  copyMap(reverseMappedCache_, src.reverseMappedCache_);
+  copyMap(reverseHomomorphicMappedCache_, src.reverseHomomorphicMappedCache_);
+  copyMap(iterationTypesCache_, src.iterationTypesCache_);
+  copyMap(unionOfUnionTypes_, src.unionOfUnionTypes_);
+  copyMap(intersectionTypes_, src.intersectionTypes_);
+  copyMap(cachedTypes_, src.cachedTypes_);
+  copyMap(unresolvedSymbols_, src.unresolvedSymbols_);
+  copyMap(markerTypes_, src.markerTypes_);
+  copyMap(signatureInstantiations_, src.signatureInstantiations_);
+  copyMap(cachedSignatures_, src.cachedSignatures_);
+  copyMap(undefinedProperties_, src.undefinedProperties_);
+  copyMap(nonExistentProperties_, src.nonExistentProperties_);
+  copyMap(uniqueESSymbolTypes_, src.uniqueESSymbolTypes_);
+  copyMap(identityRelation_.results, src.identityRelation_.results);
+  copyMap(subtypeRelation_.results, src.subtypeRelation_.results);
+  copyMap(strictSubtypeRelation_.results, src.strictSubtypeRelation_.results);
+  copyMap(assignableRelation_.results, src.assignableRelation_.results);
+  copyMap(comparableRelation_.results, src.comparableRelation_.results);
+  if (!src.memberLayoutCache_.empty()) {
+    for (const auto& [key, layout] : src.memberLayoutCache_) {
+      memberLayoutCache_[key] = layout;
+    }
+  }
+
+  // Seed any link stores populated by initializeChecker() (mergedSymbols_ is read from prelude on miss).
+  symbolReferenceLinks_.copyFromPrelude(src.symbolReferenceLinks_);
+  nodeLinks_.copyFrom(src.nodeLinks_);
+  signatureLinks_.copyFromPrelude(src.signatureLinks_);
+  symbolNodeLinks_.copyFromPrelude(src.symbolNodeLinks_);
+  typeNodeLinks_.copyFromPrelude(src.typeNodeLinks_);
+  valueSymbolLinks_.copyFromPrelude(src.valueSymbolLinks_, [this](ValueSymbolLinks& dst, const ValueSymbolLinks& val) {
+    dst = val;
+    if (val.extra != nullptr) {
+      dst.extra = arena_.make<ValueSymbolExtra>(*val.extra);
+    }
+  });
+  aliasSymbolLinks_.copyFromPrelude(src.aliasSymbolLinks_);
+  lateBoundLinks_.copyFrom(src.lateBoundLinks_);
+  if (!src.typeAliasLinks_.empty()) {
+    src.typeAliasLinks_.forEach([this](ast::Symbol* sym, const TypeAliasLinks& val) {
+      TypeAliasLinks* dst = typeAliasLinks_.get(sym);
+      *dst = val;
+      if (val.instantiations != nullptr) {
+        dst->instantiations = &instantiationMaps_.emplace_back(*val.instantiations);
+      }
+    });
+  }
+  declaredTypeLinks_.copyFrom(src.declaredTypeLinks_);
+  spreadLinks_.copyFrom(src.spreadLinks_);
+  if (!src.membersAndExportsLinks_.empty()) {
+    src.membersAndExportsLinks_.forEach([this](ast::Symbol* sym, const MembersAndExportsLinks& val) {
+      MembersAndExportsLinks* dst = membersAndExportsLinks_.get(sym);
+      dst->tables[0] = val.tables[0] != nullptr ? val.tables[0]->clone(arena_) : nullptr;
+      dst->tables[1] = val.tables[1] != nullptr ? val.tables[1]->clone(arena_) : nullptr;
+    });
+  }
+  deferredSymbolLinks_.copyFromPrelude(src.deferredSymbolLinks_);
+  mappedSymbolLinks_.copyFromPrelude(src.mappedSymbolLinks_);
+  reverseMappedSymbolLinks_.copyFromPrelude(src.reverseMappedSymbolLinks_);
+  if (!src.moduleSymbolLinks_.empty()) {
+    src.moduleSymbolLinks_.forEach([this](ast::Symbol* sym, const ModuleSymbolLinks& val) {
+      ModuleSymbolLinks* dst = moduleSymbolLinks_.get(sym);
+      *dst = val;
+      if (val.resolvedExports != nullptr) {
+        dst->resolvedExports = val.resolvedExports->clone(arena_);
+      }
+    });
+  }
+  exportTypeLinks_.copyFrom(src.exportTypeLinks_);
+  enumMemberLinks_.copyFrom(src.enumMemberLinks_);
+  assertionLinks_.copyFrom(src.assertionLinks_);
+  arrayLiteralLinks_.copyFrom(src.arrayLiteralLinks_);
+  computedNameLinks_.copyFrom(src.computedNameLinks_);
+  sourceFileLinks_.copyFrom(src.sourceFileLinks_);
+  varianceLinks_.copyFrom(src.varianceLinks_);
+  markedAssignmentSymbolLinks_.copyFrom(src.markedAssignmentSymbolLinks_);
+  switchStatementLinks_.copyFrom(src.switchStatementLinks_);
+  jsxElementLinks_.copyFrom(src.jsxElementLinks_);
+  containingSymbolLinks_.copyFrom(src.containingSymbolLinks_);
+  declarationLinks_.copyFrom(src.declarationLinks_);
+  declarationFileLinks_.copyFrom(src.declarationFileLinks_);
+
+  src.diagnostics_.copyInto(diagnostics_);
+  src.suggestionDiagnostics_.copyInto(suggestionDiagnostics_);
+  for (std::string_view fn : src.unportedFunctions_) {
+    recordNotPorted(fn);
+  }
+}
+
+void Checker::registerCensusDupStats() {
 #ifdef TSPP_CENSUS
   censusDup_.snapshotMaps = [this](census::CheckerDupStats& stats) {
     stats.tables[static_cast<size_t>(census::Table::UnionType)].totalMisses = static_cast<int64_t>(unionTypes_.size());
@@ -365,6 +690,256 @@ Checker::Checker(CheckerHost& program)
   };
   census::registerDupStats(&censusDup_);
 #endif
+}
+
+const PreludeTypeOverlay* Checker::preludeOverlaySlow(const Type* t) const {
+  TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
+  return preludeTypeOverlays_[t->id];
+}
+
+const PreludeSignatureOverlay* Checker::preludeSigOverlaySlow(const Signature* s) const {
+  TSPP_ASSERT(s->id <= preludeSignatureCount_, "prelude signature id out of range");
+  return preludeSigOverlays_[s->id];
+}
+
+ObjectFlags Checker::preludeObjectFlagsSlow(const Type* t) const {
+  TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
+  return preludeObjectFlags_[t->id];
+}
+
+void Checker::addPreludeObjectFlagsSlow(Type* t, ObjectFlags flags) {
+  TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
+  preludeObjectFlags_[t->id] |= flags;
+}
+
+void Checker::clearPreludeObjectFlagsSlow(Type* t, ObjectFlags flags) {
+  TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
+  preludeObjectFlags_[t->id] &= ~flags;
+}
+
+const StructuredTypeExtra* Checker::preludeStructuredExtraSlow(const StructuredType* t) const {
+  if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr) {
+    return ov->extra;
+  }
+  return t->extra;
+}
+
+StructuredTypeExtra* Checker::ensurePreludeStructuredExtraSlow(StructuredType* t) {
+  PreludeTypeOverlay* ov = ensurePreludeOverlay(t);
+  if (ov->extra == nullptr || ov->extra == t->extra) {
+    StructuredTypeExtra* copy = arena_.make<StructuredTypeExtra>();
+    if (t->extra != nullptr) {
+      *copy = *t->extra;
+    }
+    ov->extra = copy;
+  }
+  return ov->extra;
+}
+
+ast::SymbolTable* Checker::preludeStructuredMembersSlow(const StructuredType* t) const {
+  if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr) {
+    return ov->members;
+  }
+  return t->members;
+}
+
+std::span<ast::Symbol*> Checker::preludeStructuredPropertiesSlow(const StructuredType* t) const {
+  if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr) {
+    return ov->properties;
+  }
+  return t->properties;
+}
+
+std::span<ast::Symbol*> Checker::ensureMutablePreludeStructuredPropertiesSlow(StructuredType* t) {
+  PreludeTypeOverlay* ov = ensurePreludeOverlay(t);
+  if (!ov->properties.empty() && ov->properties.data() == t->properties.data()) {
+    ov->properties = arena_.copyArray<ast::Symbol*>(ov->properties);
+  }
+  return ov->properties;
+}
+
+std::span<Type* const> Checker::preludeResolvedTypeArgumentsSlow(const TypeReference* t) const {
+  if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr) {
+    return ov->resolvedTypeArguments;
+  }
+  return t->resolvedTypeArguments;
+}
+
+LazyState* Checker::preludeTypeRefLazySlow(const TypeReference* t) const {
+  if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr) {
+    return ov->lazy;
+  }
+  return t->lazy;
+}
+
+LazyState* Checker::ensureMutablePreludeTypeRefLazySlow(TypeReference* t) {
+  PreludeTypeOverlay* ov = ensurePreludeOverlay(t);
+  if (ov->lazy != nullptr && ov->lazy == t->lazy) {
+    ov->lazy = arena_.make<LazyState>(*t->lazy);
+  }
+  return ov->lazy;
+}
+
+const InstantiationMap* Checker::preludeInstantiationsSlow(const ObjectType* t) const {
+  if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr && ov->instantiations != nullptr) {
+    return ov->instantiations;
+  }
+  return t->instantiations;
+}
+
+InstantiationMap& Checker::ensurePreludeInstantiationsSlow(ObjectType* t) {
+  PreludeTypeOverlay* ov = ensurePreludeOverlay(t);
+  if (ov->instantiations == nullptr) {
+    ov->instantiations = &instantiationMaps_.emplace_back();
+    if (t->instantiations != nullptr) {
+      *ov->instantiations = *t->instantiations;
+    }
+  }
+  return *ov->instantiations;
+}
+
+ast::SymbolTable* Checker::ensurePreludeUnionPropertyCacheSlow(UnionOrIntersectionType* t, bool withoutAugment) {
+  PreludeTypeOverlay* ov = ensurePreludeOverlay(t);
+  ast::SymbolTable* orig = withoutAugment ? t->propertyCacheWithoutFunctionPropertyAugment : t->propertyCache;
+  ast::SymbolTable*& slot = withoutAugment ? ov->propertyCacheWithoutFunctionPropertyAugment : ov->propertyCache;
+  if (slot == nullptr) {
+    slot = ast::newSymbolTable(arena_);
+  } else if (slot == orig) {
+    slot = orig->clone(arena_);
+  }
+  return slot;
+}
+
+InstantiationMap& Checker::ensurePreludeConditionalInstantiationsSlow(ConditionalRoot* root) {
+  InstantiationMap*& slot = preludeConditionalInstantiations_[root];
+  if (slot == nullptr) {
+    slot = &instantiationMaps_.emplace_back();
+    if (root->instantiations != nullptr) {
+      *slot = *root->instantiations;
+    }
+  }
+  return *slot;
+}
+
+SignatureFlags Checker::preludeSignatureFlagsSlow(const Signature* s) const {
+  if (const PreludeSignatureOverlay* ov = preludeSigOverlaySlow(s); ov != nullptr) {
+    return ov->flags;
+  }
+  return s->flags;
+}
+
+Type* Checker::preludeSignatureResolvedReturnTypeSlow(const Signature* s) const {
+  if (const PreludeSignatureOverlay* ov = preludeSigOverlaySlow(s); ov != nullptr) {
+    return ov->resolvedReturnType;
+  }
+  return s->resolvedReturnType;
+}
+
+int32_t Checker::preludeSignatureResolvedMinArgumentCountSlow(const Signature* s) const {
+  if (const PreludeSignatureOverlay* ov = preludeSigOverlaySlow(s); ov != nullptr) {
+    return ov->resolvedMinArgumentCount;
+  }
+  return s->resolvedMinArgumentCount;
+}
+
+const SignatureExtra* Checker::preludeSignatureExtraSlow(const Signature* s) const {
+  if (const PreludeSignatureOverlay* ov = preludeSigOverlaySlow(s); ov != nullptr) {
+    return ov->extra;
+  }
+  return s->extra;
+}
+
+PreludeTypeOverlay* Checker::ensurePreludeOverlay(Type* t) {
+  TSPP_ASSERT(isPreludeType(t), "ensurePreludeOverlay called on non-prelude type");
+  PreludeTypeOverlay*& slot = preludeTypeOverlays_[t->id];
+  if (slot != nullptr) {
+    return slot;
+  }
+  PreludeTypeOverlay* ov = arena_.make<PreludeTypeOverlay>();
+  if (t->kind == TypeKind::Literal) {
+    ov->freshType = t->asLiteralType()->freshType;
+  }
+  if (ConstrainedType* c = t->asConstrainedType(); c != nullptr) {
+    ov->resolvedBaseConstraint = c->resolvedBaseConstraint;
+  }
+  if (StructuredType* s = t->asStructuredType(); s != nullptr) {
+    ov->members = s->members;
+    ov->properties = s->properties;
+    ov->extra = s->extra;
+  }
+  if (TypeReference* r = t->asTypeReference(); r != nullptr) {
+    ov->resolvedTypeArguments = r->resolvedTypeArguments;
+    ov->lazy = r->lazy;
+  }
+  if (InterfaceType* iface = t->asInterfaceType(); iface != nullptr) {
+    ov->thisType = iface->thisType;
+    ov->baseTypesResolved = iface->baseTypesResolved;
+    ov->declaredMembersResolved = iface->declaredMembersResolved;
+    ov->resolvedBaseConstructorType = iface->resolvedBaseConstructorType;
+    ov->resolvedBaseTypes = iface->resolvedBaseTypes;
+    ov->declaredMembers = iface->declaredMembers;
+    ov->declaredCallSignatures = iface->declaredCallSignatures;
+    ov->declaredConstructSignatures = iface->declaredConstructSignatures;
+    ov->declaredIndexInfos = iface->declaredIndexInfos;
+  }
+  if (UnionOrIntersectionType* uo = t->asUnionOrIntersectionType(); uo != nullptr) {
+    ov->propertyCache = uo->propertyCache;
+    ov->propertyCacheWithoutFunctionPropertyAugment = uo->propertyCacheWithoutFunctionPropertyAugment;
+    ov->resolvedProperties = uo->resolvedProperties;
+  }
+  if (t->kind == TypeKind::Union) {
+    UnionType* u = t->asUnionType();
+    ov->resolvedReducedType = u->resolvedReducedType;
+    ov->unionRegularType = u->regularType;
+    ov->keyPropertyName = u->keyPropertyName;
+  } else if (t->kind == TypeKind::Intersection) {
+    IntersectionType* inter = t->asIntersectionType();
+    ov->resolvedApparentType = inter->resolvedApparentType;
+    ov->uniqueLiteralFilledInstantiation = inter->uniqueLiteralFilledInstantiation;
+  } else if (t->kind == TypeKind::TypeParameter) {
+    TypeParameter* tp = t->asTypeParameter();
+    ov->tpConstraint = tp->constraint;
+    ov->resolvedDefaultType = tp->resolvedDefaultType;
+    ov->distributedType = tp->distributedType;
+  } else if (t->kind == TypeKind::Mapped) {
+    MappedType* m = t->asMappedType();
+    ov->mappedTypeParameter = m->typeParameter;
+    ov->mappedConstraintType = m->constraintType;
+    ov->mappedNameType = m->nameType;
+    ov->mappedTemplateType = m->templateType;
+    ov->mappedModifiersType = m->modifiersType;
+    ov->resolvedApparentType = m->resolvedApparentType;
+    ov->containsError = m->containsError;
+  } else if (t->kind == TypeKind::EvolvingArray) {
+    ov->finalArrayType = t->asEvolvingArrayType()->finalArrayType;
+  } else if (t->kind == TypeKind::IndexedAccess) {
+    ov->resolvedConstraint = t->asIndexedAccessType()->resolvedConstraint;
+  } else if (t->kind == TypeKind::Conditional) {
+    ConditionalType* cond = t->asConditionalType();
+    ov->resolvedTrueType = cond->resolvedTrueType;
+    ov->resolvedFalseType = cond->resolvedFalseType;
+    ov->resolvedInferredTrueType = cond->resolvedInferredTrueType;
+    ov->resolvedDefaultConstraint = cond->resolvedDefaultConstraint;
+    ov->resolvedConstraintOfDistributive = cond->resolvedConstraintOfDistributive;
+    ov->combinedMapper = cond->combinedMapper;
+  }
+  slot = ov;
+  return ov;
+}
+
+PreludeSignatureOverlay* Checker::ensurePreludeSigOverlay(Signature* s) {
+  TSPP_ASSERT(isPreludeSignature(s), "ensurePreludeSigOverlay called on non-prelude signature");
+  PreludeSignatureOverlay*& slot = preludeSigOverlays_[s->id];
+  if (slot != nullptr) {
+    return slot;
+  }
+  PreludeSignatureOverlay* ov = arena_.make<PreludeSignatureOverlay>();
+  ov->flags = s->flags;
+  ov->resolvedMinArgumentCount = s->resolvedMinArgumentCount;
+  ov->resolvedReturnType = s->resolvedReturnType;
+  ov->extra = s->extra;
+  slot = ov;
+  return ov;
 }
 
 #ifdef TSPP_CENSUS
@@ -383,9 +958,9 @@ void Checker::censusCheckDiagnostic(const ast::DiagnosticPtr& diagnostic) const 
       diagnostic->file() == censusFile_) {
     return;
   }
-  auto curIt = fileIndexMap_.find(censusFile_);
-  auto diagIt = fileIndexMap_.find(diagnostic->file());
-  if (curIt != fileIndexMap_.end() && diagIt != fileIndexMap_.end() && diagIt->second < curIt->second) {
+  auto curIt = fileIndexMap().find(censusFile_);
+  auto diagIt = fileIndexMap().find(diagnostic->file());
+  if (curIt != fileIndexMap().end() && diagIt != fileIndexMap().end() && diagIt->second < curIt->second) {
     TSPP_CENSUS_RECORD(EarlierFileDiagnostic);
   }
 }
@@ -418,6 +993,17 @@ void Checker::recordNotPorted(std::string_view fn) {
 Type* Checker::instantiateType(Type* t, TypeMapper* mapper) { return instantiateTypeWithAlias(t, mapper, nullptr); }
 
 SignatureExtra* Checker::ensureSignatureExtra(Signature* s) {
+  if (isPreludeSignature(s)) [[unlikely]] {
+    PreludeSignatureOverlay* ov = ensurePreludeSigOverlay(s);
+    if (ov->extra == nullptr || ov->extra == s->extra) {
+      SignatureExtra* copy = arena_.make<SignatureExtra>();
+      if (s->extra != nullptr) {
+        *copy = *s->extra;
+      }
+      ov->extra = copy;
+    }
+    return ov->extra;
+  }
   if (s->extra == nullptr) {
     s->extra = arena_.make<SignatureExtra>();
   }
@@ -425,31 +1011,32 @@ SignatureExtra* Checker::ensureSignatureExtra(Signature* s) {
 }
 
 void Checker::setSignatureTypeParameters(Signature* s, std::span<Type* const> types) {
-  if (!types.empty() || s->extra != nullptr) {
+  if (!types.empty() || signatureExtra(s) != nullptr) {
     ensureSignatureExtra(s)->typeParameters = arena_.copyArray(types);
   }
 }
 
 void Checker::setSignatureThisParameter(Signature* s, ast::Symbol* parameter) {
-  if (parameter != nullptr || s->extra != nullptr) {
+  if (parameter != nullptr || signatureExtra(s) != nullptr) {
     ensureSignatureExtra(s)->thisParameter = parameter;
   }
 }
 
 TypePredicate* Checker::getSignatureResolvedTypePredicate(Signature* s) const {
-  if (core::hasFlag(s->flags, SignatureFlags::NoTypePredicate)) {
+  if (core::hasFlag(signatureFlags(s), SignatureFlags::NoTypePredicate)) {
     return noTypePredicate_;
   }
-  return s->extra == nullptr ? nullptr : s->extra->resolvedTypePredicate;
+  const SignatureExtra* extra = signatureExtra(s);
+  return extra == nullptr ? nullptr : extra->resolvedTypePredicate;
 }
 
 void Checker::setSignatureResolvedTypePredicate(Signature* s, TypePredicate* predicate) {
-  s->flags &= ~SignatureFlags::NoTypePredicate;
+  clearSignatureFlags(s, SignatureFlags::NoTypePredicate);
   if (predicate != nullptr && predicate == noTypePredicate_) {
-    s->flags |= SignatureFlags::NoTypePredicate;
+    addSignatureFlags(s, SignatureFlags::NoTypePredicate);
     predicate = nullptr;
   }
-  if (predicate != nullptr || s->extra != nullptr) {
+  if (predicate != nullptr || signatureExtra(s) != nullptr) {
     ensureSignatureExtra(s)->resolvedTypePredicate = predicate;
   }
 }
@@ -881,7 +1468,7 @@ bool Checker::checkAndReportErrorForMissingPrefix(ast::Node* errorLocation, std:
       // No static member is present.
       // Check if we're in an instance method and look for a relevant instance member.
       if (location == container && !ast::isStatic(location)) {
-        Type* instanceType = getDeclaredTypeOfSymbol(classSymbol)->asInterfaceType()->thisType;
+        Type* instanceType = interfaceThisType(getDeclaredTypeOfSymbol(classSymbol)->asInterfaceType());
         if (getPropertyOfType(instanceType, name) != nullptr) {
           error(errorLocation, diagnostics::Cannot_find_name_0_Did_you_mean_the_instance_member_this_0,
                 {std::string(name)});
@@ -3696,12 +4283,12 @@ void Checker::checkClassLikeDeclaration(ast::Node* node) {
         checkSourceElements(baseTypeNode->typeArguments());
         for (Signature* constructor :
              getConstructorsForTypeArguments(staticBaseType, baseTypeNode->typeArguments(), baseTypeNode)) {
-          if (!checkTypeArgumentConstraints(baseTypeNode, constructor->typeParameters())) {
+          if (!checkTypeArgumentConstraints(baseTypeNode, signatureTypeParameters(constructor))) {
             break;
           }
         }
       }
-      Type* baseWithThis = getTypeWithThisArgument(baseType, classTypeData->thisType, false);
+      Type* baseWithThis = getTypeWithThisArgument(baseType, interfaceThisType(classTypeData), false);
       if (!checkTypeAssignableTo(typeWithThis, baseWithThis, nullptr, nullptr)) {
         issueMemberSpecificError(node, typeWithThis, baseWithThis,
                                  diagnostics::Class_0_incorrectly_extends_base_class_1);
@@ -3761,7 +4348,7 @@ void Checker::checkClassLikeDeclaration(ast::Node* node) {
                 ? diagnostics::
                       Class_0_incorrectly_implements_class_1_Did_you_mean_to_extend_1_and_inherit_its_members_as_a_subclass
                 : diagnostics::Class_0_incorrectly_implements_interface_1;
-        Type* baseWithThis = getTypeWithThisArgument(t, classType->asInterfaceType()->thisType, false);
+        Type* baseWithThis = getTypeWithThisArgument(t, interfaceThisType(classType->asInterfaceType()), false);
         if (!checkTypeAssignableTo(typeWithThis, baseWithThis, nullptr, nullptr)) {
           issueMemberSpecificError(node, typeWithThis, baseWithThis, genericDiag);
         }
@@ -3923,7 +4510,7 @@ void Checker::issueMemberSpecificError(ast::Node* node, Type* typeWithThis, Type
 Type* Checker::getTypeWithoutSignatures(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
     StructuredType* resolved = resolveStructuredTypeMembers(t);
-    if (!resolved->getSignatures().empty()) {
+    if (!structuredSignatures(resolved).empty()) {
       Type* result = newObjectType(ObjectFlags::Anonymous, t->symbol);
       result->objectFlags |= ObjectFlags::MembersResolved;
       setStructuredMembers(result->asObjectType(), structuredGetMembers(resolved));
@@ -4164,7 +4751,7 @@ void Checker::checkMembersForOverrideModifier(ast::Node* node, Type* t, Type* ty
   if (baseTypeNode != nullptr) {
     auto baseTypes = getBaseTypes(t);
     if (!baseTypes.empty()) {
-      baseWithThis = getTypeWithThisArgument(baseTypes[0], t->asInterfaceType()->thisType, false);
+      baseWithThis = getTypeWithThisArgument(baseTypes[0], interfaceThisType(t->asInterfaceType()), false);
     }
   }
   Type* baseStaticType = getBaseConstructorTypeOfClass(t);
@@ -4790,11 +5377,11 @@ void Checker::checkDecorator(ast::Node* node) {
   // if we fail to get a signature and return type here, we will have already reported a grammar error in
   // `checkDecorators`.
   Signature* decoratorSignature = getDecoratorCallSignature(node);
-  if (decoratorSignature == nullptr || decoratorSignature->resolvedReturnType == nullptr) {
+  if (decoratorSignature == nullptr || signatureResolvedReturnType(decoratorSignature) == nullptr) {
     return;
   }
   const diagnostics::Message* headMessage = nullptr;
-  Type* expectedReturnType = decoratorSignature->resolvedReturnType;
+  Type* expectedReturnType = signatureResolvedReturnType(decoratorSignature);
   switch (node->parent->kind) {
     case ast::Kind::ClassDeclaration:
     case ast::Kind::ClassExpression:
@@ -5549,7 +6136,8 @@ void Checker::checkInterfaceDeclaration(ast::Node* node) {
         const diagnostics::Message& message = core::hasFlag(baseType->flags, TypeFlags::TypeParameter)
                                                   ? diagnostics::Interface_0_cannot_extend_type_parameter_1
                                                   : diagnostics::Interface_0_incorrectly_extends_interface_1;
-        checkTypeAssignableTo(typeWithThis, getTypeWithThisArgument(baseType, t->asInterfaceType()->thisType, false),
+        checkTypeAssignableTo(typeWithThis,
+                              getTypeWithThisArgument(baseType, interfaceThisType(t->asInterfaceType()), false),
                               firstInterfaceDeclaration->name(), &message);
       }
       checkIndexConstraints(t, symbol, false /*isStaticIndex*/);
@@ -5581,7 +6169,7 @@ bool Checker::checkInheritedPropertiesAreIdentical(Type* t, ast::Node* typeNode)
     Type* containingType = nullptr;
   };
   ankerl::unordered_dense::map<std::string_view, InheritanceInfo> seen;
-  ast::SymbolTable* declared = resolveDeclaredMembers(t)->declaredMembers;
+  ast::SymbolTable* declared = interfaceDeclaredMembers(resolveDeclaredMembers(t));
   if (declared != nullptr) {
     for (size_t i = 0; i < declared->size(); ++i) {
       std::string_view id = declared->keyAt(i);
@@ -5593,7 +6181,8 @@ bool Checker::checkInheritedPropertiesAreIdentical(Type* t, ast::Node* typeNode)
   }
   bool identical = true;
   for (Type* base : baseTypes) {
-    auto properties = getPropertiesOfType(getTypeWithThisArgument(base, t->asInterfaceType()->thisType, false));
+    auto properties =
+        getPropertiesOfType(getTypeWithThisArgument(base, interfaceThisType(t->asInterfaceType()), false));
     for (ast::Symbol* prop : properties) {
       auto it = seen.find(prop->name());
       if (it == seen.end()) {

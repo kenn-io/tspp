@@ -162,7 +162,9 @@ void RelaterDeleter::operator()(Relater* r) const { delete r; }
 
 Checker::~Checker() {
 #ifdef TSPP_CENSUS
-  census::unregisterDupStats(&censusDup_);
+  if (!isBuildingPrelude_) {
+    census::unregisterDupStats(&censusDup_);
+  }
 #endif
 }
 
@@ -1260,7 +1262,9 @@ bool Checker::elaborateArrowFunction(ast::Node* node, Type* source, Type* target
 bool Checker::isWeakType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
     StructuredType* resolved = resolveStructuredTypeMembers(t);
-    if (!resolved->getSignatures().empty() || !resolved->getIndexInfos().empty() || getPropertyCountOfType(t) == 0) {
+    const StructuredTypeExtra* extra = structuredExtra(resolved);
+    if ((extra != nullptr && (!extra->signatures.empty() || !extra->indexInfos.empty())) ||
+        getPropertyCountOfType(t) == 0) {
       return false;
     }
     for (ast::Symbol* p : getLayoutPropertiesOfType(t)) {
@@ -1684,6 +1688,11 @@ bool Checker::isDiscriminantProperty(Type* t, std::string_view name) {
     ast::Symbol* prop = getUnionOrIntersectionProperty(t, name, false /*skipObjectFunctionPropertyAugment*/);
     if (prop != nullptr && core::hasFlag(prop->checkFlags(), ast::CheckFlags::SyntheticProperty)) {
       if (!core::hasFlag(prop->checkFlags(), ast::CheckFlags::IsDiscriminantComputed)) {
+        if (isPreludeSymbol(prop)) {
+          return (prop->checkFlags() & ast::CheckFlags::NonUniformAndLiteral) ==
+                     ast::CheckFlags::NonUniformAndLiteral &&
+                 !isGenericType(getTypeOfSymbol(prop));
+        }
         prop->setCheckFlags(prop->checkFlags() | ast::CheckFlags::IsDiscriminantComputed);
         if ((prop->checkFlags() & ast::CheckFlags::NonUniformAndLiteral) == ast::CheckFlags::NonUniformAndLiteral &&
             !isGenericType(getTypeOfSymbol(prop))) {
@@ -1713,19 +1722,20 @@ Type* Checker::getMatchingUnionConstituentForType(Type* unionType, Type* t) {
 
 std::string_view Checker::getKeyPropertyName(Type* t) {
   UnionType* u = t->asUnionType();
-  if (u->keyPropertyName.empty()) {
+  if (unionKeyPropertyName(u).empty()) {
     computeKeyPropertyNameAndMap(t);
   }
-  if (u->keyPropertyName == ast::internalSymbolNameMissing) {
+  std::string_view keyName = unionKeyPropertyName(u);
+  if (keyName == ast::internalSymbolNameMissing) {
     return {};
   }
-  return u->keyPropertyName;
+  return keyName;
 }
 
 // Given a union type for which getKeyPropertyName returned a non-empty string, return the constituent
 // that corresponds to the given key type for that property name.
 Type* Checker::getConstituentTypeForKeyType(Type* t, Type* keyType) {
-  ConstituentMap* constituentMap = t->asUnionType()->constituentMap;
+  const ConstituentMap* constituentMap = unionConstituentMap(t->asUnionType());
   Type* result = nullptr;
   if (constituentMap != nullptr) {
     if (auto it = constituentMap->find(getRegularTypeOfLiteralType(keyType)); it != constituentMap->end()) {
@@ -1742,7 +1752,7 @@ Type* Checker::getConstituentTypeForKeyType(Type* t, Type* keyType) {
 void Checker::computeKeyPropertyNameAndMap(Type* t) {
   UnionType* u = t->asUnionType();
   std::span<Type* const> types = t->types();
-  u->keyPropertyName = ast::internalSymbolNameMissing;
+  setUnionKeyPropertyName(u, ast::internalSymbolNameMissing);
   if (types.size() < 10 || core::hasFlag(t->objectFlags, ObjectFlags::PrimitiveUnion) ||
       std::ranges::count_if(types, isObjectOrInstantiableNonPrimitive) < 10) {
     return;
@@ -1755,8 +1765,8 @@ void Checker::computeKeyPropertyNameAndMap(Type* t) {
   if (mapByKeyProperty == nullptr) {
     return;
   }
-  u->keyPropertyName = keyPropertyName;
-  u->constituentMap = mapByKeyProperty;
+  setUnionKeyPropertyName(u, keyPropertyName);
+  setUnionConstituentMap(u, mapByKeyProperty);
 }
 
 bool isObjectOrInstantiableNonPrimitive(Type* t) {
@@ -2205,7 +2215,8 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
     }
     return Ternary::False;
   }
-  if (!source->typeParameters().empty() && !std::ranges::equal(source->typeParameters(), target->typeParameters())) {
+  std::span<Type* const> sourceTypeParams = signatureTypeParameters(source);
+  if (!sourceTypeParams.empty() && !std::ranges::equal(sourceTypeParams, signatureTypeParameters(target))) {
     target = getCanonicalSignature(target);
     source = instantiateSignatureInContextOf(source, target, nullptr /*inferenceContext*/, compareTypes);
   }
@@ -2375,8 +2386,8 @@ Ternary Checker::compareTypePredicateRelatedTo(TypePredicate* source, TypePredic
 }
 
 bool Checker::isTopSignature(Signature* s) {
-  if (s->typeParameters().empty() &&
-      (s->thisParameter() == nullptr || isTypeAny(getTypeOfParameter(s->thisParameter()))) &&
+  ast::Symbol* thisParam = signatureThisParameter(s);
+  if (signatureTypeParameters(s).empty() && (thisParam == nullptr || isTypeAny(getTypeOfParameter(thisParam))) &&
       s->parameters.size() == 1 && signatureHasRestParameter(s)) {
     Type* paramType = getTypeOfParameter(s->parameters[0]);
     Type* restType = paramType;
@@ -2411,7 +2422,8 @@ int32_t Checker::getMinArgumentCount(Signature* signature) {
 int32_t Checker::getMinArgumentCountEx(Signature* signature, MinArgumentCountFlags flags) {
   bool strongArityForUntypedJS = core::hasFlag(flags, MinArgumentCountFlags::StrongArityForUntypedJS);
   bool voidIsNonOptional = core::hasFlag(flags, MinArgumentCountFlags::VoidIsNonOptional);
-  if (voidIsNonOptional || signature->resolvedMinArgumentCount == -1) {
+  int32_t cachedMin = signatureResolvedMinArgumentCount(signature);
+  if (voidIsNonOptional || cachedMin == -1) {
     int32_t minArgumentCount = -1;
     if (signatureHasRestParameter(signature)) {
       Type* restType = getTypeOfSymbol(signature->parameters.back());
@@ -2444,9 +2456,10 @@ int32_t Checker::getMinArgumentCountEx(Signature* signature, MinArgumentCountFla
       }
       minArgumentCount = i;
     }
-    signature->resolvedMinArgumentCount = minArgumentCount;
+    setSignatureResolvedMinArgumentCount(signature, minArgumentCount);
+    cachedMin = minArgumentCount;
   }
-  return signature->resolvedMinArgumentCount;
+  return cachedMin;
 }
 
 bool Checker::hasEffectiveRestParameter(Signature* signature) {
@@ -2495,8 +2508,8 @@ Type* Checker::getRestOrAnyTypeAtPosition(Signature* source, int32_t pos) {
 }
 
 Type* Checker::getThisTypeOfSignature(Signature* signature) {
-  if (signature->thisParameter() != nullptr) {
-    return getTypeOfSymbol(signature->thisParameter());
+  if (ast::Symbol* thisParam = signatureThisParameter(signature); thisParam != nullptr) {
+    return getTypeOfSymbol(thisParam);
   }
   return nullptr;
 }
@@ -2603,7 +2616,7 @@ std::string Checker::getTupleElementLabelFromBindingElement(ast::Node* node, int
 
 TypePredicate* Checker::getTypePredicateOfSignature(Signature* sig) {
   if (getSignatureResolvedTypePredicate(sig) == nullptr) {
-    CompositeSignature* composite = sig->extra != nullptr ? sig->extra->composite : nullptr;
+    CompositeSignature* composite = signatureComposite(sig);
     if (sig->target != nullptr) {
       if (TypePredicate* targetTypePredicate = getTypePredicateOfSignature(sig->target);
           targetTypePredicate != nullptr) {
@@ -2618,8 +2631,8 @@ TypePredicate* Checker::getTypePredicateOfSignature(Signature* sig) {
           setSignatureResolvedTypePredicate(sig, createTypePredicateFromTypePredicateNode(typeNode, sig));
         }
       } else if (ast::isFunctionLikeDeclaration(sig->declaration) &&
-                 (sig->resolvedReturnType == nullptr ||
-                  core::hasFlag(sig->resolvedReturnType->flags, TypeFlags::Boolean)) &&
+                 (signatureResolvedReturnType(sig) == nullptr ||
+                  core::hasFlag(signatureResolvedReturnType(sig)->flags, TypeFlags::Boolean)) &&
                  getParameterCount(sig) > 0) {
         setSignatureResolvedTypePredicate(sig, noTypePredicate_);  // avoid infinite loop
         setSignatureResolvedTypePredicate(sig, getTypePredicateFromBody(sig->declaration));
@@ -2703,20 +2716,20 @@ TypePredicate* Checker::newTypePredicate(TypePredicateKind kind, std::string_vie
 }
 
 bool Checker::isResolvingReturnTypeOfSignature(Signature* signature) {
-  if (signature->extra != nullptr && signature->extra->composite != nullptr) {
-    for (Signature* s : signature->extra->composite->signatures) {
+  if (CompositeSignature* composite = signatureComposite(signature); composite != nullptr) {
+    for (Signature* s : composite->signatures) {
       if (isResolvingReturnTypeOfSignature(s)) {
         return true;
       }
     }
   }
-  return signature->resolvedReturnType == nullptr &&
+  return signatureResolvedReturnType(signature) == nullptr &&
          findResolutionCycleStartIndex(signature, TypeSystemPropertyName::ResolvedReturnType) >= 0;
 }
 
 std::vector<Signature*> Checker::findMatchingSignatures(std::span<const std::span<Signature* const>> signatureLists,
                                                         Signature* signature, size_t listIndex) {
-  if (!signature->typeParameters().empty()) {
+  if (!signatureTypeParameters(signature).empty()) {
     // We require an exact match for generic signatures, so we only return signatures from the first
     // signature list and only if they have exact matches in the other signature lists.
     if (listIndex > 0) {
@@ -2778,16 +2791,18 @@ Ternary Checker::compareSignaturesIdentical(Signature* source, Signature* target
   if (!isMatchingSignature(source, target, partialMatch)) {
     return Ternary::False;
   }
-  if (source->typeParameters().size() != target->typeParameters().size()) {
+  std::span<Type* const> sourceTypeParams = signatureTypeParameters(source);
+  std::span<Type* const> targetTypeParams = signatureTypeParameters(target);
+  if (sourceTypeParams.size() != targetTypeParams.size()) {
     return Ternary::False;
   }
   // Check that type parameter constraints and defaults match. If they do, instantiate the source
   // signature with the type parameters of the target signature and continue the comparison.
-  if (!target->typeParameters().empty()) {
-    TypeMapper* mapper = newTypeMapper(arena_, source->typeParameters(), target->typeParameters());
-    for (size_t i = 0; i < target->typeParameters().size(); ++i) {
-      Type* s = source->typeParameters()[i];
-      Type* t = target->typeParameters()[i];
+  if (!targetTypeParams.empty()) {
+    TypeMapper* mapper = newTypeMapper(arena_, sourceTypeParams, targetTypeParams);
+    for (size_t i = 0; i < targetTypeParams.size(); ++i) {
+      Type* s = sourceTypeParams[i];
+      Type* t = targetTypeParams[i];
       if (!(s == t || (compareTypes(instantiateType(getConstraintOrUnknownFromTypeParameter(s), mapper),
                                     getConstraintOrUnknownFromTypeParameter(t)) != Ternary::False &&
                        compareTypes(instantiateType(getDefaultOrUnknownFromTypeParameter(s), mapper),
@@ -3420,7 +3435,7 @@ Ternary Relater::typeRelatedToSomeType(Type* source, Type* target, bool reportEr
          ((relation_ == &c_->subtypeRelation_ || relation_ == &c_->strictSubtypeRelation_) &&
           core::hasFlag(source->flags, TypeFlags::NumberLiteral)))) {
       LiteralType* lit = source->asLiteralType();
-      Type* alternateForm = (source == lit->regularType) ? lit->freshType : lit->regularType;
+      Type* alternateForm = (source == lit->regularType) ? c_->literalFreshType(lit) : lit->regularType;
       Type* primitive = nullptr;
       if (core::hasFlag(source->flags, TypeFlags::StringLiteral)) {
         primitive = c_->stringType_;
@@ -5305,7 +5320,7 @@ void Relater::reportErrorResults(Type* originalSource, Type* originalTarget, Typ
       return;
     }
   } else if (core::hasFlag(originalTarget->flags, TypeFlags::Intersection) &&
-             core::hasFlag(originalTarget->objectFlags, ObjectFlags::IsNeverIntersection)) {
+             core::hasFlag(c_->typeObjectFlags(originalTarget), ObjectFlags::IsNeverIntersection)) {
     const diagnostics::Message* message =
         &diagnostics::
             The_intersection_0_was_reduced_to_never_because_property_1_has_conflicting_types_in_some_constituents;
@@ -5368,7 +5383,7 @@ void Relater::reportRelationError(const diagnostics::Message* message, Type* sou
       target != c_->markerSubTypeForCheck_) {
     Type* constraint = c_->getBaseConstraintOfType(target);
     if (core::hasFlag(target->flags, TypeFlags::TypeParameter) && target->asTypeParameter()->isDistributed &&
-        c_->isTypeAssignableTo(generalizedSource, target->asTypeParameter()->constraint)) {
+        c_->isTypeAssignableTo(generalizedSource, c_->typeParameterConstraint(target->asTypeParameter()))) {
       reportError(&diagnostics::X_0_is_only_assignable_to_the_non_distributed_1_but_1_has_been_distributed_here,
                   {generalizedSourceType, targetType});
     } else if (constraint != nullptr && c_->isTypeAssignableTo(generalizedSource, constraint)) {

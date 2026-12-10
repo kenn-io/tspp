@@ -25,6 +25,7 @@
 #include "checker/census.hpp"
 #include "checker/links.hpp"
 #include "checker/mapper.hpp"
+#include "checker/prelude.hpp"
 #include "checker/types.hpp"
 #include "core/arena.hpp"
 #include "core/compileroptions.hpp"
@@ -89,6 +90,7 @@ class CheckerHost {
   virtual std::pair<std::string_view, ast::Node*> getJSXRuntimeImportSpecifier(const tspath::PathKey& path) const = 0;
   virtual ast::Node* getImportHelpersImportSpecifier(const tspath::PathKey& path) const = 0;
   virtual const DenseLayout& denseLayout() = 0;
+  virtual const CheckerPrelude* checkerPrelude() { return nullptr; }
 #ifdef TSPP_CENSUS
   uint64_t censusProgramId() const { return censusProgramId_; }
 
@@ -466,7 +468,6 @@ bool isIdentifierThatStartsWithUnderscore(ast::Node* node);
 ast::Node* importClauseFromImported(ast::Node* node);
 core::TextRange rangeOfTypeParameters(ast::SourceFile* sourceFile, ast::NodeList* typeParameters);
 bool allDeclarationsInSameSourceFile(ast::Symbol* symbol);
-bool someSignature(std::span<Signature* const> signatures, core::FunctionRef<bool(Signature*)> f);
 bool isSpreadArgument(const ast::Node* arg);
 bool isValidNumberString(std::string_view s, bool roundTripOnly);
 bool isValidBigIntString(std::string_view s, bool roundTripOnly);
@@ -745,35 +746,642 @@ class Checker {
   uint64_t censusProgramId() const { return program_.censusProgramId(); }
 #endif
 
-  // D2 lazy-field accessors: M3 reads/writes struct fields directly; M4 redirects these to shared tables.
-  Type* resolvedBaseConstraint(ConstrainedType* t) const { return t->resolvedBaseConstraint; }
-  void setResolvedBaseConstraint(ConstrainedType* t, Type* v) { t->resolvedBaseConstraint = v; }
-  std::span<Type* const> resolvedTypeArguments(TypeReference* t) const { return t->resolvedTypeArguments; }
-  void setResolvedTypeArguments(TypeReference* t, std::span<Type* const> v) { t->resolvedTypeArguments = v; }
-  InstantiationMap* instantiations(ObjectType* t) const { return t->instantiations; }
-  InstantiationMap& ensureInstantiations(ObjectType* t) {
-    if (t->instantiations == nullptr) {
-      t->instantiations = &instantiationMaps_.emplace_back();
+  // D2 lazy-field accessors: read/write struct fields directly for checker-owned objects, and redirect frozen
+  // prelude types (t->isPrelude) and signatures (SignatureFlags::Prelude) to per-checker overlays via out-of-line
+  // cold helpers so hot functions avoid I-cache bloat and extra Checker-field loads.
+  bool isPreludeType(const Type* t) const { return t->isPrelude; }
+  bool isPreludeSignature(const Signature* s) const { return core::hasFlag(s->flags, SignatureFlags::Prelude); }
+  bool isPreludeSymbol(const ast::Symbol* s) const {
+    if (preludeUid_ == 0 || s == nullptr) {
+      return false;
     }
-    return *t->instantiations;
+    uint64_t raw = s->id.load(std::memory_order_relaxed);
+    return ast::isDenseKey(raw) && ast::denseKeyFileUid(raw) == preludeUid_;
   }
-  ast::SymbolTable* structuredMembers(StructuredType* t) const { return t->members; }
-  void setStructuredMembers(StructuredType* t, ast::SymbolTable* v) { t->members = v; }
-  std::span<ast::Symbol*> structuredProperties(StructuredType* t) const { return t->properties; }
-  void setStructuredProperties(StructuredType* t, std::span<ast::Symbol*> v) { t->properties = v; }
-  StructuredTypeExtra* structuredExtra(StructuredType* t) const { return t->extra; }
-  StructuredTypeExtra* ensureStructuredExtra(StructuredType* t) {
-    if (t->extra == nullptr) {
-      t->extra = arena_.make<StructuredTypeExtra>();
-    }
-    return t->extra;
-  }
-  Type* unionRegularType(UnionType* t) const { return t->regularType; }
-  void setUnionRegularType(UnionType* t, Type* v) { t->regularType = v; }
-  Type* unionReducedType(UnionType* t) const { return t->resolvedReducedType; }
-  void setUnionReducedType(UnionType* t, Type* v) { t->resolvedReducedType = v; }
+  [[gnu::noinline, gnu::cold]] const PreludeTypeOverlay* preludeOverlaySlow(const Type* t) const;
+  [[gnu::noinline, gnu::cold]] PreludeTypeOverlay* ensurePreludeOverlay(Type* t);
+  [[gnu::noinline, gnu::cold]] const PreludeSignatureOverlay* preludeSigOverlaySlow(const Signature* s) const;
+  [[gnu::noinline, gnu::cold]] PreludeSignatureOverlay* ensurePreludeSigOverlay(Signature* s);
+  [[gnu::noinline, gnu::cold]] ObjectFlags preludeObjectFlagsSlow(const Type* t) const;
+  [[gnu::noinline, gnu::cold]] void addPreludeObjectFlagsSlow(Type* t, ObjectFlags flags);
+  [[gnu::noinline, gnu::cold]] void clearPreludeObjectFlagsSlow(Type* t, ObjectFlags flags);
+  [[gnu::noinline, gnu::cold]] const StructuredTypeExtra* preludeStructuredExtraSlow(const StructuredType* t) const;
+  [[gnu::noinline, gnu::cold]] StructuredTypeExtra* ensurePreludeStructuredExtraSlow(StructuredType* t);
+  [[gnu::noinline, gnu::cold]] ast::SymbolTable* preludeStructuredMembersSlow(const StructuredType* t) const;
+  [[gnu::noinline, gnu::cold]] std::span<ast::Symbol*> preludeStructuredPropertiesSlow(const StructuredType* t) const;
+  [[gnu::noinline, gnu::cold]] std::span<ast::Symbol*> ensureMutablePreludeStructuredPropertiesSlow(StructuredType* t);
+  [[gnu::noinline, gnu::cold]] std::span<Type* const> preludeResolvedTypeArgumentsSlow(const TypeReference* t) const;
+  [[gnu::noinline, gnu::cold]] LazyState* preludeTypeRefLazySlow(const TypeReference* t) const;
+  [[gnu::noinline, gnu::cold]] LazyState* ensureMutablePreludeTypeRefLazySlow(TypeReference* t);
+  [[gnu::noinline, gnu::cold]] const InstantiationMap* preludeInstantiationsSlow(const ObjectType* t) const;
+  [[gnu::noinline, gnu::cold]] InstantiationMap& ensurePreludeInstantiationsSlow(ObjectType* t);
+  [[gnu::noinline, gnu::cold]] ast::SymbolTable* ensurePreludeUnionPropertyCacheSlow(UnionOrIntersectionType* t,
+                                                                                     bool withoutAugment);
+  [[gnu::noinline, gnu::cold]] InstantiationMap& ensurePreludeConditionalInstantiationsSlow(ConditionalRoot* root);
+  [[gnu::noinline, gnu::cold]] SignatureFlags preludeSignatureFlagsSlow(const Signature* s) const;
+  [[gnu::noinline, gnu::cold]] Type* preludeSignatureResolvedReturnTypeSlow(const Signature* s) const;
+  [[gnu::noinline, gnu::cold]] int32_t preludeSignatureResolvedMinArgumentCountSlow(const Signature* s) const;
+  [[gnu::noinline, gnu::cold]] const SignatureExtra* preludeSignatureExtraSlow(const Signature* s) const;
 
-  // Signature extra helpers (types.go).
+  template <class T, class Field, class OvField>
+  Field readTypeField(const T* t, Field T::* direct, OvField PreludeTypeOverlay::* ovMember) const {
+    if (!t->isPrelude) [[likely]] {
+      return t->*direct;
+    }
+    if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr) {
+      return ov->*ovMember;
+    }
+    return t->*direct;
+  }
+
+  ObjectFlags typeObjectFlags(const Type* t) const {
+    return !t->isPrelude ? t->objectFlags : preludeObjectFlagsSlow(t);
+  }
+  void addTypeObjectFlags(Type* t, ObjectFlags flags) {
+    if (!t->isPrelude) [[likely]] {
+      t->objectFlags |= flags;
+    } else {
+      addPreludeObjectFlagsSlow(t, flags);
+    }
+  }
+  void clearTypeObjectFlags(Type* t, ObjectFlags flags) {
+    if (!t->isPrelude) [[likely]] {
+      t->objectFlags &= ~flags;
+    } else {
+      clearPreludeObjectFlagsSlow(t, flags);
+    }
+  }
+
+  Type* literalFreshType(const LiteralType* t) const {
+    return readTypeField(t, &LiteralType::freshType, &PreludeTypeOverlay::freshType);
+  }
+  void setLiteralFreshType(LiteralType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->freshType = v;
+    } else {
+      ensurePreludeOverlay(t)->freshType = v;
+    }
+  }
+
+  Type* resolvedBaseConstraint(const ConstrainedType* t) const {
+    return readTypeField(t, &ConstrainedType::resolvedBaseConstraint, &PreludeTypeOverlay::resolvedBaseConstraint);
+  }
+  void setResolvedBaseConstraint(ConstrainedType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedBaseConstraint = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedBaseConstraint = v;
+    }
+  }
+
+  std::span<Type* const> resolvedTypeArguments(const TypeReference* t) const {
+    return !t->isPrelude ? t->resolvedTypeArguments : preludeResolvedTypeArgumentsSlow(t);
+  }
+  void setResolvedTypeArguments(TypeReference* t, std::span<Type* const> v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedTypeArguments = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedTypeArguments = v;
+    }
+  }
+  LazyState* typeRefLazy(const TypeReference* t) const { return !t->isPrelude ? t->lazy : preludeTypeRefLazySlow(t); }
+  void setTypeRefLazy(TypeReference* t, LazyState* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->lazy = v;
+    } else {
+      ensurePreludeOverlay(t)->lazy = v;
+    }
+  }
+  LazyState* ensureMutableTypeRefLazy(TypeReference* t) {
+    return !t->isPrelude ? t->lazy : ensureMutablePreludeTypeRefLazySlow(t);
+  }
+
+  const InstantiationMap* instantiations(const ObjectType* t) const {
+    return !t->isPrelude ? t->instantiations : preludeInstantiationsSlow(t);
+  }
+  InstantiationMap& ensureInstantiations(ObjectType* t) {
+    if (!t->isPrelude) [[likely]] {
+      if (t->instantiations == nullptr) {
+        t->instantiations = &instantiationMaps_.emplace_back();
+      }
+      return *t->instantiations;
+    }
+    return ensurePreludeInstantiationsSlow(t);
+  }
+
+  ast::SymbolTable* structuredMembers(const StructuredType* t) const {
+    return !t->isPrelude ? t->members : preludeStructuredMembersSlow(t);
+  }
+  void setStructuredMembers(StructuredType* t, ast::SymbolTable* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->members = v;
+    } else {
+      ensurePreludeOverlay(t)->members = v;
+    }
+  }
+  std::span<ast::Symbol*> structuredProperties(const StructuredType* t) const {
+    return !t->isPrelude ? t->properties : preludeStructuredPropertiesSlow(t);
+  }
+  void setStructuredProperties(StructuredType* t, std::span<ast::Symbol*> v) {
+    if (!t->isPrelude) [[likely]] {
+      t->properties = v;
+    } else {
+      ensurePreludeOverlay(t)->properties = v;
+    }
+  }
+  std::span<ast::Symbol*> ensureMutableStructuredProperties(StructuredType* t) {
+    return !t->isPrelude ? t->properties : ensureMutablePreludeStructuredPropertiesSlow(t);
+  }
+  const StructuredTypeExtra* structuredExtra(const StructuredType* t) const {
+    return !t->isPrelude ? t->extra : preludeStructuredExtraSlow(t);
+  }
+  StructuredTypeExtra* ensureStructuredExtra(StructuredType* t) {
+    if (!t->isPrelude) [[likely]] {
+      if (t->extra == nullptr) {
+        t->extra = arena_.make<StructuredTypeExtra>();
+      }
+      return t->extra;
+    }
+    return ensurePreludeStructuredExtraSlow(t);
+  }
+  std::span<Signature* const> structuredCallSignatures(const StructuredType* t) const {
+    const StructuredTypeExtra* e = structuredExtra(t);
+    return e == nullptr ? std::span<Signature* const>{}
+                        : e->signatures.subspan(0, static_cast<size_t>(e->callSignatureCount));
+  }
+  std::span<Signature* const> structuredConstructSignatures(const StructuredType* t) const {
+    const StructuredTypeExtra* e = structuredExtra(t);
+    return e == nullptr ? std::span<Signature* const>{}
+                        : e->signatures.subspan(static_cast<size_t>(e->callSignatureCount));
+  }
+  std::span<Signature* const> structuredSignatures(const StructuredType* t) const {
+    const StructuredTypeExtra* e = structuredExtra(t);
+    return e == nullptr ? std::span<Signature* const>{} : e->signatures;
+  }
+  std::span<IndexInfo* const> structuredIndexInfos(const StructuredType* t) const {
+    const StructuredTypeExtra* e = structuredExtra(t);
+    return e == nullptr ? std::span<IndexInfo* const>{} : e->indexInfos;
+  }
+  LazyState* structuredLazyState(StructuredType* t) const {
+    if (core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) {
+      return typeRefLazy(t->asType()->asTypeReference());
+    }
+    return nullptr;
+  }
+  LazyState* ensureMutableStructuredLazyState(StructuredType* t) {
+    if (core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) {
+      return ensureMutableTypeRefLazy(t->asType()->asTypeReference());
+    }
+    return nullptr;
+  }
+  bool structuredHasProperties(StructuredType* t) const {
+    if (!structuredProperties(t).empty()) {
+      return true;
+    }
+    LazyState* lazy = structuredLazyState(t);
+    return lazy != nullptr && ast::symbolTableSize(lazy->layout->members) != 0;
+  }
+
+  Type* interfaceThisType(const InterfaceType* t) const {
+    return readTypeField(t, &InterfaceType::thisType, &PreludeTypeOverlay::thisType);
+  }
+  void setInterfaceThisType(InterfaceType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->thisType = v;
+    } else {
+      ensurePreludeOverlay(t)->thisType = v;
+    }
+  }
+  bool interfaceBaseTypesResolved(const InterfaceType* t) const {
+    return readTypeField(t, &InterfaceType::baseTypesResolved, &PreludeTypeOverlay::baseTypesResolved);
+  }
+  void setInterfaceBaseTypesResolved(InterfaceType* t, bool v) {
+    if (!t->isPrelude) [[likely]] {
+      t->baseTypesResolved = v;
+    } else {
+      ensurePreludeOverlay(t)->baseTypesResolved = v;
+    }
+  }
+  std::span<Type* const> interfaceResolvedBaseTypes(const InterfaceType* t) const {
+    return readTypeField(t, &InterfaceType::resolvedBaseTypes, &PreludeTypeOverlay::resolvedBaseTypes);
+  }
+  void setInterfaceResolvedBaseTypes(InterfaceType* t, std::span<Type* const> v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedBaseTypes = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedBaseTypes = v;
+    }
+  }
+  Type* interfaceResolvedBaseConstructorType(const InterfaceType* t) const {
+    return readTypeField(t, &InterfaceType::resolvedBaseConstructorType,
+                         &PreludeTypeOverlay::resolvedBaseConstructorType);
+  }
+  void setInterfaceResolvedBaseConstructorType(InterfaceType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedBaseConstructorType = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedBaseConstructorType = v;
+    }
+  }
+  bool interfaceDeclaredMembersResolved(const InterfaceType* t) const {
+    return readTypeField(t, &InterfaceType::declaredMembersResolved, &PreludeTypeOverlay::declaredMembersResolved);
+  }
+  void setInterfaceDeclaredMembersResolved(InterfaceType* t, bool v) {
+    if (!t->isPrelude) [[likely]] {
+      t->declaredMembersResolved = v;
+    } else {
+      ensurePreludeOverlay(t)->declaredMembersResolved = v;
+    }
+  }
+  ast::SymbolTable* interfaceDeclaredMembers(const InterfaceType* t) const {
+    return readTypeField(t, &InterfaceType::declaredMembers, &PreludeTypeOverlay::declaredMembers);
+  }
+  void setInterfaceDeclaredMembers(InterfaceType* t, ast::SymbolTable* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->declaredMembers = v;
+    } else {
+      ensurePreludeOverlay(t)->declaredMembers = v;
+    }
+  }
+  std::span<Signature* const> interfaceDeclaredCallSignatures(const InterfaceType* t) const {
+    return readTypeField(t, &InterfaceType::declaredCallSignatures, &PreludeTypeOverlay::declaredCallSignatures);
+  }
+  void setInterfaceDeclaredCallSignatures(InterfaceType* t, std::span<Signature* const> v) {
+    if (!t->isPrelude) [[likely]] {
+      t->declaredCallSignatures = v;
+    } else {
+      ensurePreludeOverlay(t)->declaredCallSignatures = v;
+    }
+  }
+  std::span<Signature* const> interfaceDeclaredConstructSignatures(const InterfaceType* t) const {
+    return readTypeField(t, &InterfaceType::declaredConstructSignatures,
+                         &PreludeTypeOverlay::declaredConstructSignatures);
+  }
+  void setInterfaceDeclaredConstructSignatures(InterfaceType* t, std::span<Signature* const> v) {
+    if (!t->isPrelude) [[likely]] {
+      t->declaredConstructSignatures = v;
+    } else {
+      ensurePreludeOverlay(t)->declaredConstructSignatures = v;
+    }
+  }
+  std::span<IndexInfo* const> interfaceDeclaredIndexInfos(const InterfaceType* t) const {
+    return readTypeField(t, &InterfaceType::declaredIndexInfos, &PreludeTypeOverlay::declaredIndexInfos);
+  }
+  void setInterfaceDeclaredIndexInfos(InterfaceType* t, std::span<IndexInfo* const> v) {
+    if (!t->isPrelude) [[likely]] {
+      t->declaredIndexInfos = v;
+    } else {
+      ensurePreludeOverlay(t)->declaredIndexInfos = v;
+    }
+  }
+
+  const ast::SymbolTable* unionPropertyCache(const UnionOrIntersectionType* t, bool withoutAugment) const {
+    if (!t->isPrelude) [[likely]] {
+      return withoutAugment ? t->propertyCacheWithoutFunctionPropertyAugment : t->propertyCache;
+    }
+    if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr) {
+      return withoutAugment ? ov->propertyCacheWithoutFunctionPropertyAugment : ov->propertyCache;
+    }
+    return withoutAugment ? t->propertyCacheWithoutFunctionPropertyAugment : t->propertyCache;
+  }
+  ast::SymbolTable* ensureUnionPropertyCache(UnionOrIntersectionType* t, bool withoutAugment) {
+    if (!t->isPrelude) [[likely]] {
+      ast::SymbolTable*& slot = withoutAugment ? t->propertyCacheWithoutFunctionPropertyAugment : t->propertyCache;
+      if (slot == nullptr) {
+        slot = ast::newSymbolTable(arena_);
+      }
+      return slot;
+    }
+    return ensurePreludeUnionPropertyCacheSlow(t, withoutAugment);
+  }
+  std::span<ast::Symbol* const> unionResolvedProperties(const UnionOrIntersectionType* t) const {
+    return readTypeField(t, &UnionOrIntersectionType::resolvedProperties, &PreludeTypeOverlay::resolvedProperties);
+  }
+  void setUnionResolvedProperties(UnionOrIntersectionType* t, std::span<ast::Symbol* const> v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedProperties = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedProperties = v;
+    }
+  }
+  Type* unionRegularType(const UnionType* t) const {
+    return readTypeField(t, &UnionType::regularType, &PreludeTypeOverlay::unionRegularType);
+  }
+  void setUnionRegularType(UnionType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->regularType = v;
+    } else {
+      ensurePreludeOverlay(t)->unionRegularType = v;
+    }
+  }
+  Type* unionReducedType(const UnionType* t) const {
+    return readTypeField(t, &UnionType::resolvedReducedType, &PreludeTypeOverlay::resolvedReducedType);
+  }
+  void setUnionReducedType(UnionType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedReducedType = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedReducedType = v;
+    }
+  }
+  std::string_view unionKeyPropertyName(const UnionType* t) const {
+    return readTypeField(t, &UnionType::keyPropertyName, &PreludeTypeOverlay::keyPropertyName);
+  }
+  void setUnionKeyPropertyName(UnionType* t, std::string_view v) {
+    if (!t->isPrelude) [[likely]] {
+      t->keyPropertyName = v;
+    } else {
+      ensurePreludeOverlay(t)->keyPropertyName = v;
+    }
+  }
+  const ConstituentMap* unionConstituentMap(const UnionType* t) const {
+    if (!t->isPrelude) [[likely]] {
+      return t->constituentMap;
+    }
+    if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr && ov->constituentMap != nullptr) {
+      return ov->constituentMap;
+    }
+    return t->constituentMap;
+  }
+  void setUnionConstituentMap(UnionType* t, ConstituentMap* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->constituentMap = v;
+    } else {
+      ensurePreludeOverlay(t)->constituentMap = v;
+    }
+  }
+  Type* intersectionResolvedApparentType(const IntersectionType* t) const {
+    return readTypeField(t, &IntersectionType::resolvedApparentType, &PreludeTypeOverlay::resolvedApparentType);
+  }
+  void setIntersectionResolvedApparentType(IntersectionType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedApparentType = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedApparentType = v;
+    }
+  }
+  Type* intersectionUniqueLiteralFilled(const IntersectionType* t) const {
+    return readTypeField(t, &IntersectionType::uniqueLiteralFilledInstantiation,
+                         &PreludeTypeOverlay::uniqueLiteralFilledInstantiation);
+  }
+  void setIntersectionUniqueLiteralFilled(IntersectionType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->uniqueLiteralFilledInstantiation = v;
+    } else {
+      ensurePreludeOverlay(t)->uniqueLiteralFilledInstantiation = v;
+    }
+  }
+
+  Type* typeParameterConstraint(const TypeParameter* t) const {
+    return readTypeField(t, &TypeParameter::constraint, &PreludeTypeOverlay::tpConstraint);
+  }
+  void setTypeParameterConstraint(TypeParameter* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->constraint = v;
+    } else {
+      ensurePreludeOverlay(t)->tpConstraint = v;
+    }
+  }
+  Type* typeParameterResolvedDefaultType(const TypeParameter* t) const {
+    return readTypeField(t, &TypeParameter::resolvedDefaultType, &PreludeTypeOverlay::resolvedDefaultType);
+  }
+  void setTypeParameterResolvedDefaultType(TypeParameter* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedDefaultType = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedDefaultType = v;
+    }
+  }
+  Type* typeParameterDistributedType(const TypeParameter* t) const {
+    return readTypeField(t, &TypeParameter::distributedType, &PreludeTypeOverlay::distributedType);
+  }
+  void setTypeParameterDistributedType(TypeParameter* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->distributedType = v;
+    } else {
+      ensurePreludeOverlay(t)->distributedType = v;
+    }
+  }
+
+  Type* mappedTypeParameter(const MappedType* t) const {
+    return readTypeField(t, &MappedType::typeParameter, &PreludeTypeOverlay::mappedTypeParameter);
+  }
+  void setMappedTypeParameter(MappedType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->typeParameter = v;
+    } else {
+      ensurePreludeOverlay(t)->mappedTypeParameter = v;
+    }
+  }
+  Type* mappedConstraintType(const MappedType* t) const {
+    return readTypeField(t, &MappedType::constraintType, &PreludeTypeOverlay::mappedConstraintType);
+  }
+  void setMappedConstraintType(MappedType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->constraintType = v;
+    } else {
+      ensurePreludeOverlay(t)->mappedConstraintType = v;
+    }
+  }
+  Type* mappedNameType(const MappedType* t) const {
+    return readTypeField(t, &MappedType::nameType, &PreludeTypeOverlay::mappedNameType);
+  }
+  void setMappedNameType(MappedType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->nameType = v;
+    } else {
+      ensurePreludeOverlay(t)->mappedNameType = v;
+    }
+  }
+  Type* mappedTemplateType(const MappedType* t) const {
+    return readTypeField(t, &MappedType::templateType, &PreludeTypeOverlay::mappedTemplateType);
+  }
+  void setMappedTemplateType(MappedType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->templateType = v;
+    } else {
+      ensurePreludeOverlay(t)->mappedTemplateType = v;
+    }
+  }
+  Type* mappedModifiersType(const MappedType* t) const {
+    return readTypeField(t, &MappedType::modifiersType, &PreludeTypeOverlay::mappedModifiersType);
+  }
+  void setMappedModifiersType(MappedType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->modifiersType = v;
+    } else {
+      ensurePreludeOverlay(t)->mappedModifiersType = v;
+    }
+  }
+  Type* mappedResolvedApparentType(const MappedType* t) const {
+    return readTypeField(t, &MappedType::resolvedApparentType, &PreludeTypeOverlay::resolvedApparentType);
+  }
+  void setMappedResolvedApparentType(MappedType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedApparentType = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedApparentType = v;
+    }
+  }
+  bool mappedContainsError(const MappedType* t) const {
+    return readTypeField(t, &MappedType::containsError, &PreludeTypeOverlay::containsError);
+  }
+  void setMappedContainsError(MappedType* t, bool v) {
+    if (!t->isPrelude) [[likely]] {
+      t->containsError = v;
+    } else {
+      ensurePreludeOverlay(t)->containsError = v;
+    }
+  }
+
+  Type* evolvingFinalArrayType(const EvolvingArrayType* t) const {
+    return readTypeField(t, &EvolvingArrayType::finalArrayType, &PreludeTypeOverlay::finalArrayType);
+  }
+  void setEvolvingFinalArrayType(EvolvingArrayType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->finalArrayType = v;
+    } else {
+      ensurePreludeOverlay(t)->finalArrayType = v;
+    }
+  }
+
+  Type* indexedAccessResolvedConstraint(const IndexedAccessType* t) const {
+    return readTypeField(t, &IndexedAccessType::resolvedConstraint, &PreludeTypeOverlay::resolvedConstraint);
+  }
+  void setIndexedAccessResolvedConstraint(IndexedAccessType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedConstraint = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedConstraint = v;
+    }
+  }
+
+  Type* conditionalResolvedTrueType(const ConditionalType* t) const {
+    return readTypeField(t, &ConditionalType::resolvedTrueType, &PreludeTypeOverlay::resolvedTrueType);
+  }
+  void setConditionalResolvedTrueType(ConditionalType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedTrueType = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedTrueType = v;
+    }
+  }
+  Type* conditionalResolvedFalseType(const ConditionalType* t) const {
+    return readTypeField(t, &ConditionalType::resolvedFalseType, &PreludeTypeOverlay::resolvedFalseType);
+  }
+  void setConditionalResolvedFalseType(ConditionalType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedFalseType = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedFalseType = v;
+    }
+  }
+  Type* conditionalResolvedInferredTrueType(const ConditionalType* t) const {
+    return readTypeField(t, &ConditionalType::resolvedInferredTrueType, &PreludeTypeOverlay::resolvedInferredTrueType);
+  }
+  void setConditionalResolvedInferredTrueType(ConditionalType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedInferredTrueType = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedInferredTrueType = v;
+    }
+  }
+  Type* conditionalResolvedDefaultConstraint(const ConditionalType* t) const {
+    return readTypeField(t, &ConditionalType::resolvedDefaultConstraint,
+                         &PreludeTypeOverlay::resolvedDefaultConstraint);
+  }
+  void setConditionalResolvedDefaultConstraint(ConditionalType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedDefaultConstraint = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedDefaultConstraint = v;
+    }
+  }
+  Type* conditionalResolvedConstraintOfDistributive(const ConditionalType* t) const {
+    return readTypeField(t, &ConditionalType::resolvedConstraintOfDistributive,
+                         &PreludeTypeOverlay::resolvedConstraintOfDistributive);
+  }
+  void setConditionalResolvedConstraintOfDistributive(ConditionalType* t, Type* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->resolvedConstraintOfDistributive = v;
+    } else {
+      ensurePreludeOverlay(t)->resolvedConstraintOfDistributive = v;
+    }
+  }
+  TypeMapper* conditionalCombinedMapper(const ConditionalType* t) const {
+    return readTypeField(t, &ConditionalType::combinedMapper, &PreludeTypeOverlay::combinedMapper);
+  }
+  void setConditionalCombinedMapper(ConditionalType* t, TypeMapper* v) {
+    if (!t->isPrelude) [[likely]] {
+      t->combinedMapper = v;
+    } else {
+      ensurePreludeOverlay(t)->combinedMapper = v;
+    }
+  }
+  InstantiationMap& ensureConditionalInstantiations(ConditionalRoot* root) {
+    if (prelude_ != nullptr && prelude_->hasConditionalRoots() && prelude_->ownsConditionalRoot(root)) [[unlikely]] {
+      return ensurePreludeConditionalInstantiationsSlow(root);
+    }
+    if (root->instantiations == nullptr) {
+      root->instantiations = &instantiationMaps_.emplace_back();
+    }
+    return *root->instantiations;
+  }
+
+  // Signature lazy-field accessors and extra helpers (types.go).
+  SignatureFlags signatureFlags(const Signature* s) const {
+    return !isPreludeSignature(s) ? s->flags : preludeSignatureFlagsSlow(s);
+  }
+  void addSignatureFlags(Signature* s, SignatureFlags flags) {
+    if (!isPreludeSignature(s)) [[likely]] {
+      s->flags |= flags;
+    } else {
+      ensurePreludeSigOverlay(s)->flags |= flags;
+    }
+  }
+  void clearSignatureFlags(Signature* s, SignatureFlags flags) {
+    if (!isPreludeSignature(s)) [[likely]] {
+      s->flags &= ~flags;
+    } else {
+      ensurePreludeSigOverlay(s)->flags &= ~flags;
+    }
+  }
+  Type* signatureResolvedReturnType(const Signature* s) const {
+    return !isPreludeSignature(s) ? s->resolvedReturnType : preludeSignatureResolvedReturnTypeSlow(s);
+  }
+  void setSignatureResolvedReturnType(Signature* s, Type* v) {
+    if (!isPreludeSignature(s)) [[likely]] {
+      s->resolvedReturnType = v;
+    } else {
+      ensurePreludeSigOverlay(s)->resolvedReturnType = v;
+    }
+  }
+  int32_t signatureResolvedMinArgumentCount(const Signature* s) const {
+    return !isPreludeSignature(s) ? s->resolvedMinArgumentCount : preludeSignatureResolvedMinArgumentCountSlow(s);
+  }
+  void setSignatureResolvedMinArgumentCount(Signature* s, int32_t v) {
+    if (!isPreludeSignature(s)) [[likely]] {
+      s->resolvedMinArgumentCount = v;
+    } else {
+      ensurePreludeSigOverlay(s)->resolvedMinArgumentCount = v;
+    }
+  }
+  const SignatureExtra* signatureExtra(const Signature* s) const {
+    return !isPreludeSignature(s) ? s->extra : preludeSignatureExtraSlow(s);
+  }
+  std::span<Type* const> signatureTypeParameters(const Signature* s) const {
+    const SignatureExtra* extra = signatureExtra(s);
+    return extra == nullptr ? std::span<Type* const>{} : extra->typeParameters;
+  }
+  ast::Symbol* signatureThisParameter(const Signature* s) const {
+    const SignatureExtra* extra = signatureExtra(s);
+    return extra == nullptr ? nullptr : extra->thisParameter;
+  }
+  bool someSignature(std::span<Signature* const> signatures, core::FunctionRef<bool(Signature*)> f) const;
+  CompositeSignature* signatureComposite(const Signature* s) const {
+    const SignatureExtra* extra = signatureExtra(s);
+    return extra == nullptr ? nullptr : extra->composite;
+  }
   SignatureExtra* ensureSignatureExtra(Signature* s);
   void setSignatureTypeParameters(Signature* s, std::span<Type* const> types);
   void setSignatureThisParameter(Signature* s, ast::Symbol* parameter);
@@ -889,8 +1497,21 @@ class Checker {
   std::pair<Signature*, std::vector<Signature*>> getResolvedSignatureWorker(ast::Node* node, CheckMode checkMode,
                                                                             int argumentCount);
 
+  friend class CheckerPrelude;
   friend class Relater;
   friend class ObjectLiteralDiscriminator;
+  struct PreludeBuildTag {};
+  static std::unique_ptr<Checker> createPrelude(CheckerHost& program, std::vector<Type*>& typesOut,
+                                                std::vector<Signature*>& signaturesOut);
+  Checker(CheckerHost& program, PreludeBuildTag, std::vector<Type*>& typesOut, std::vector<Signature*>& signaturesOut);
+  void initCommonOptions();
+  void initStandalone();
+  void initFromPrelude(const CheckerPrelude& prelude);
+  void registerCensusDupStats();
+
+  const ankerl::unordered_dense::map<const ast::SourceFile*, int32_t>& fileIndexMap() const {
+    return *fileIndexMapPtr_;
+  }
   friend class TypeDiscriminator;
   friend struct TypePrinter;
   friend class TypeNodeWriter;
@@ -1675,6 +2296,7 @@ class Checker {
                                         std::vector<std::string> args = {});
   ast::Symbol* cloneSymbol(ast::Symbol* symbol);
   ast::Symbol* getMergedSymbol(ast::Symbol* symbol);
+  [[gnu::noinline, gnu::cold]] ast::Symbol* getMergedSymbolSlow(ast::Symbol* symbol);
   void recordMergedSymbol(ast::Symbol* target, ast::Symbol* source);
   ast::Symbol* getExportSymbolOfValueSymbolIfExported(ast::Symbol* symbol);
   ast::Symbol* getSymbolOfDeclaration(ast::Node* node);
@@ -3070,7 +3692,22 @@ class Checker {
   ankerl::unordered_dense::map<ast::Symbol*, module::ModeAwareCache<ModuleSpecifierResult>> specifierCache_;
   const core::CompilerOptions& compilerOptions_;
   std::span<ast::SourceFile* const> files_;
-  ankerl::unordered_dense::map<const ast::SourceFile*, int32_t> fileIndexMap_;
+  ankerl::unordered_dense::map<const ast::SourceFile*, int32_t> ownedFileIndexMap_;
+  const ankerl::unordered_dense::map<const ast::SourceFile*, int32_t>* fileIndexMapPtr_ = &ownedFileIndexMap_;
+
+  const CheckerPrelude* prelude_ = nullptr;
+  uint32_t preludeUid_ = 0;
+  uint32_t preludeTypeCount_ = 0;
+  uint32_t preludeSignatureCount_ = 0;
+  std::vector<ObjectFlags> preludeObjectFlags_;
+  std::vector<PreludeTypeOverlay*> preludeTypeOverlays_;
+  std::vector<PreludeSignatureOverlay*> preludeSigOverlays_;
+  ankerl::unordered_dense::map<const ConditionalRoot*, InstantiationMap*> preludeConditionalInstantiations_;
+  ankerl::unordered_dense::map<const IndexInfo*, ast::Symbol*> preludeIndexInfoSymbols_;
+  std::vector<Type*>* recordPreludeTypes_ = nullptr;
+  std::vector<Signature*>* recordPreludeSignatures_ = nullptr;
+  bool isBuildingPrelude_ = false;
+  const SymbolLinkStore<ast::Symbol*>* activeMergedSymbols_ = &mergedSymbols_;
 
   core::Arena arena_;
   const DenseLayout* denseLayout_ = nullptr;

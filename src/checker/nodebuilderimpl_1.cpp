@@ -411,25 +411,27 @@ ast::Node* NodeBuilderImpl::tryReuseExistingNonParameterTypeNode(ast::Node* exis
 
 Type* NodeBuilderImpl::getResolvedTypeWithoutAbstractConstructSignatures(Type* t) {
   StructuredType* structured = t->asStructuredType();
-  if (structured->constructSignatures().empty()) {
+  auto existingConstructSigs = ch->structuredConstructSignatures(structured);
+  if (existingConstructSigs.empty()) {
     return t;
   }
-  if (structured->extra != nullptr && structured->extra->objectTypeWithoutAbstractConstructSignatures != nullptr) {
-    return structured->extra->objectTypeWithoutAbstractConstructSignatures;
+  if (const StructuredTypeExtra* extra = ch->structuredExtra(structured);
+      extra != nullptr && extra->objectTypeWithoutAbstractConstructSignatures != nullptr) {
+    return extra->objectTypeWithoutAbstractConstructSignatures;
   }
   std::vector<Signature*> constructSignatures;
-  for (Signature* signature : structured->constructSignatures()) {
+  for (Signature* signature : existingConstructSigs) {
     if (!core::hasFlag(signature->flags, SignatureFlags::Abstract)) {
       constructSignatures.push_back(signature);
     }
   }
-  if (constructSignatures.size() == structured->constructSignatures().size()) {
+  if (constructSignatures.size() == existingConstructSigs.size()) {
     ch->ensureStructuredExtra(structured)->objectTypeWithoutAbstractConstructSignatures = t;
     return t;
   }
   Type* typeCopy =
-      ch->newAnonymousType(t->symbol, ch->structuredGetMembers(structured), structured->callSignatures(),
-                           ch->arena_.copyArray<Signature*>(constructSignatures), structured->getIndexInfos());
+      ch->newAnonymousType(t->symbol, ch->structuredGetMembers(structured), ch->structuredCallSignatures(structured),
+                           ch->arena_.copyArray<Signature*>(constructSignatures), ch->structuredIndexInfos(structured));
   ch->ensureStructuredExtra(structured)->objectTypeWithoutAbstractConstructSignatures = typeCopy;
   ch->ensureStructuredExtra(typeCopy->asStructuredType())->objectTypeWithoutAbstractConstructSignatures = typeCopy;
   return typeCopy;

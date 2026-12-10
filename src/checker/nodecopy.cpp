@@ -555,7 +555,8 @@ ast::Node* NodeBuilderImpl::tryReuseExistingNodeHelper(ast::Node* existing) {
           if (ast::isFunctionLike(node)) {
             Signature* sig = ch->getSignatureFromDeclaration(node);
             params.assign(sig->parameters.begin(), sig->parameters.end());
-            typeParams.assign(sig->typeParameters().begin(), sig->typeParameters().end());
+            std::span<Type* const> sigTypeParams = ch->signatureTypeParameters(sig);
+            typeParams.assign(sigTypeParams.begin(), sigTypeParams.end());
           } else {
             typeParams.push_back(ch->getDeclaredTypeOfTypeParameter(
                 ch->getSymbolOfDeclaration(node->asMappedTypeNode()->typeParameter)));

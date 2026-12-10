@@ -513,8 +513,8 @@ std::vector<SignatureHelpItemInfo> itemInfoForTypeParameters(Signature* candidat
   printer::Printer p(printer::PrinterOptions{}, &emitContext);
 
   std::span<Type* const> typeParameters = candidateSignature->target != nullptr
-                                              ? candidateSignature->target->typeParameters()
-                                              : candidateSignature->typeParameters();
+                                              ? c->signatureTypeParameters(candidateSignature->target)
+                                              : c->signatureTypeParameters(candidateSignature);
   std::vector<SignatureHelpParameterInfo> signatureHelpTypeParameters;
   for (Type* typeParameter : typeParameters) {
     signatureHelpTypeParameters.push_back(
@@ -522,9 +522,9 @@ std::vector<SignatureHelpItemInfo> itemInfoForTypeParameters(Signature* candidat
   }
 
   std::vector<SignatureHelpParameterInfo> thisParameter;
-  if (candidateSignature->thisParameter() != nullptr) {
-    thisParameter.push_back(createSignatureHelpParameterForParameter(candidateSignature->thisParameter(),
-                                                                     enclosingDeclaration, builder, p, sourceFile, c));
+  if (ast::Symbol* thisParam = c->signatureThisParameter(candidateSignature); thisParam != nullptr) {
+    thisParameter.push_back(
+        createSignatureHelpParameterForParameter(thisParam, enclosingDeclaration, builder, p, sourceFile, c));
   }
 
   // Creating type parameter display label
@@ -581,7 +581,7 @@ std::vector<SignatureHelpItemInfo> itemInfoForParameters(Signature* candidateSig
   printer::Printer p(printer::PrinterOptions{}, &emitContext);
 
   std::vector<SignatureHelpParameterInfo> signatureHelpTypeParameters;
-  for (Type* typeParameter : candidateSignature->typeParameters()) {
+  for (Type* typeParameter : c->signatureTypeParameters(candidateSignature)) {
     signatureHelpTypeParameters.push_back(
         createSignatureHelpParameterForTypeParameter(typeParameter, sourceFile, enclosingDeclaration, builder, p));
   }

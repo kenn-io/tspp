@@ -1089,7 +1089,7 @@ Type* Checker::getJsxPropsTypeFromClassType(Signature* sig, ast::Node* context) 
 }
 
 Type* Checker::getJsxPropsTypeForSignatureFromMember(Signature* sig, std::string_view forcedLookupLocation) {
-  CompositeSignature* composite = sig->extra != nullptr ? sig->extra->composite : nullptr;
+  CompositeSignature* composite = signatureComposite(sig);
   if (composite != nullptr) {
     // JSX Elements using the legacy `props`-field based lookup (eg, react class components) need to treat the
     // `props` member as an input instead of an output position when resolving the signature. We need to go back to

@@ -872,7 +872,10 @@ void Checker::mergeSymbolTable(ast::SymbolTable* target, const ast::SymbolTable*
     ast::Symbol* merged = targetSymbol != nullptr ? mergeSymbol(targetSymbol, sourceSymbol, unidirectional)
                                                   : getMergedSymbol(sourceSymbol);
     if (mergedParent != nullptr && targetSymbol != nullptr) {
-      if (core::hasFlag(merged->flags(), ast::SymbolFlags::Transient)) {
+      if (core::hasFlag(merged->flags(), ast::SymbolFlags::Transient) && merged->parent() != mergedParent) {
+        if (isPreludeSymbol(merged)) {
+          merged = cloneSymbol(merged);
+        }
         merged->setParent(mergedParent);
       }
     }
@@ -898,6 +901,8 @@ ast::Symbol* Checker::mergeSymbol(ast::Symbol* target, ast::Symbol* source, bool
         reportMergeSymbolError(target, source);
         return source;
       }
+    } else if (isPreludeSymbol(target)) {
+      target = cloneSymbol(target);
     }
     if (core::hasFlag(source->flags(), ast::SymbolFlags::ValueModule) &&
         core::hasFlag(target->flags(), ast::SymbolFlags::ValueModule) &&
@@ -1020,14 +1025,38 @@ ast::Symbol* Checker::cloneSymbol(ast::Symbol* symbol) {
 
 ast::Symbol* Checker::getMergedSymbol(ast::Symbol* symbol) {
   if (symbol != nullptr) {
-    if (ast::Symbol** merged = mergedSymbols_.tryGet(symbol); merged != nullptr && *merged != nullptr) {
-      return *merged;
+    if (const auto* active = activeMergedSymbols_; active != nullptr) [[likely]] {
+      if (ast::Symbol** merged = active->tryGet(symbol); merged != nullptr && *merged != nullptr) {
+        return *merged;
+      }
+      return symbol;
     }
+    return getMergedSymbolSlow(symbol);
+  }
+  return nullptr;
+}
+
+ast::Symbol* Checker::getMergedSymbolSlow(ast::Symbol* symbol) {
+  if (ast::Symbol** merged = mergedSymbols_.tryGet(symbol); merged != nullptr && *merged != nullptr) {
+    return *merged;
+  }
+  if (ast::Symbol** preludeMerged = prelude_->checker().mergedSymbols_.tryGet(symbol);
+      preludeMerged != nullptr && *preludeMerged != nullptr) {
+    ast::Symbol* p = *preludeMerged;
+    if (ast::Symbol** localMerged = mergedSymbols_.tryGet(p); localMerged != nullptr && *localMerged != nullptr) {
+      return *localMerged;
+    }
+    return p;
   }
   return symbol;
 }
 
-void Checker::recordMergedSymbol(ast::Symbol* target, ast::Symbol* source) { *mergedSymbols_.get(source) = target; }
+void Checker::recordMergedSymbol(ast::Symbol* target, ast::Symbol* source) {
+  if (prelude_ != nullptr) [[unlikely]] {
+    activeMergedSymbols_ = nullptr;
+  }
+  *mergedSymbols_.get(source) = target;
+}
 
 ast::Symbol* Checker::getExportSymbolOfValueSymbolIfExported(ast::Symbol* symbol) {
   if (symbol != nullptr && core::hasFlag(symbol->flags(), ast::SymbolFlags::ExportValue) &&
@@ -2525,8 +2554,8 @@ ast::Symbol* Checker::cloneTypeAsModuleType(ast::Symbol* symbol, Type* moduleTyp
   links->target = symbol;
   links->originatingImport = referenceParent;
   StructuredType* resolvedModuleType = resolveStructuredTypeMembers(moduleType);
-  valueSymbolLinks_.get(result)->resolvedType =
-      newAnonymousType(result, structuredGetMembers(resolvedModuleType), {}, {}, resolvedModuleType->getIndexInfos());
+  valueSymbolLinks_.get(result)->resolvedType = newAnonymousType(result, structuredGetMembers(resolvedModuleType), {},
+                                                                 {}, structuredIndexInfos(resolvedModuleType));
   return result;
 }
 
@@ -3242,13 +3271,13 @@ Type* Checker::getBaseTypeVariableOfClass(ast::Symbol* symbol) {
  */
 Type* Checker::getBaseConstructorTypeOfClass(Type* t) {
   InterfaceType* data = t->asInterfaceType();
-  if (data->resolvedBaseConstructorType != nullptr) {
-    return data->resolvedBaseConstructorType;
+  if (Type* cached = interfaceResolvedBaseConstructorType(data); cached != nullptr) {
+    return cached;
   }
   ast::Node* baseTypeNode = getBaseTypeNodeOfClass(t);
   if (baseTypeNode == nullptr) {
-    data->resolvedBaseConstructorType = undefinedType_;
-    return data->resolvedBaseConstructorType;
+    setInterfaceResolvedBaseConstructorType(data, undefinedType_);
+    return undefinedType_;
   }
   if (!pushTypeResolution(t, TypeSystemPropertyName::ResolvedBaseConstructorType)) {
     return errorType_;
@@ -3263,10 +3292,10 @@ Type* Checker::getBaseConstructorTypeOfClass(Type* t) {
     error(t->symbol->valueDeclaration(),
           diagnostics::X_0_is_referenced_directly_or_indirectly_in_its_own_base_expression,
           {symbolToString(t->symbol)});
-    if (data->resolvedBaseConstructorType == nullptr) {
-      data->resolvedBaseConstructorType = errorType_;
+    if (interfaceResolvedBaseConstructorType(data) == nullptr) {
+      setInterfaceResolvedBaseConstructorType(data, errorType_);
     }
-    return data->resolvedBaseConstructorType;
+    return interfaceResolvedBaseConstructorType(data);
   }
   if (!core::hasFlag(baseConstructorType->flags, TypeFlags::Any) && baseConstructorType != nullWideningType_ &&
       !isConstructorType(baseConstructorType)) {
@@ -3288,15 +3317,15 @@ Type* Checker::getBaseConstructorTypeOfClass(Type* t) {
                                  {symbolToString(baseConstructorType->symbol), typeToString(ctorReturn)}));
       }
     }
-    if (data->resolvedBaseConstructorType == nullptr) {
-      data->resolvedBaseConstructorType = errorType_;
+    if (interfaceResolvedBaseConstructorType(data) == nullptr) {
+      setInterfaceResolvedBaseConstructorType(data, errorType_);
     }
-    return data->resolvedBaseConstructorType;
+    return interfaceResolvedBaseConstructorType(data);
   }
-  if (data->resolvedBaseConstructorType == nullptr) {
-    data->resolvedBaseConstructorType = baseConstructorType;
+  if (interfaceResolvedBaseConstructorType(data) == nullptr) {
+    setInterfaceResolvedBaseConstructorType(data, baseConstructorType);
   }
-  return data->resolvedBaseConstructorType;
+  return interfaceResolvedBaseConstructorType(data);
 }
 
 bool Checker::isFunctionType(Type* t) {
@@ -3320,7 +3349,7 @@ bool Checker::isMixinConstructorType(Type* t) {
   auto signatures = getSignaturesOfType(t, SignatureKind::Construct);
   if (signatures.size() == 1) {
     Signature* s = signatures[0];
-    if (s->typeParameters().empty() && s->parameters.size() == 1 && s->hasRestParameter()) {
+    if (signatureTypeParameters(s).empty() && s->parameters.size() == 1 && s->hasRestParameter()) {
       Type* paramType = getTypeOfParameter(s->parameters[0]);
       return isTypeAny(paramType) || getElementTypeOfArrayType(paramType) == anyType_;
     }
@@ -3895,7 +3924,7 @@ Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool in
         if (thisParameter != nullptr && declaration == thisParameter) {
           // Use the type from the *getter*
           TSPP_ASSERT(thisParameter->type() == nullptr, "this parameter of a set accessor has a type annotation");
-          return getTypeOfSymbol(getterSignature->thisParameter());
+          return getTypeOfSymbol(signatureThisParameter(getterSignature));
         }
         return getReturnTypeOfSignature(getterSignature);
       }
@@ -4023,7 +4052,7 @@ Type* Checker::padObjectLiteralType(Type* t, ast::Node* pattern) {
     members->set(arena_, symbol->name(), symbol);
   }
   Type* result = newAnonymousType(t->symbol, members, {}, {}, getIndexInfosOfType(t));
-  result->objectFlags = t->objectFlags;
+  result->objectFlags = typeObjectFlags(t);
   return result;
 }
 
@@ -4133,7 +4162,7 @@ bool Checker::isThislessInterface(ast::Symbol* symbol) {
           ast::Symbol* baseSymbol = resolveEntityName(name, ast::SymbolFlags::Type, true /*ignoreErrors*/,
                                                       false /*dontResolveAlias*/, nullptr /*location*/);
           if (baseSymbol == nullptr || !core::hasFlag(baseSymbol->flags(), ast::SymbolFlags::Interface) ||
-              getDeclaredTypeOfClassOrInterface(baseSymbol)->asInterfaceType()->thisType != nullptr) {
+              interfaceThisType(getDeclaredTypeOfClassOrInterface(baseSymbol)->asInterfaceType()) != nullptr) {
             return false;
           }
         }
@@ -4258,10 +4287,12 @@ std::vector<Type*> Checker::getOuterTypeParameters(ast::Node* node, bool include
              ast::isObjectLiteralMethod(node)) &&
             isContextSensitive(node)) {
           auto sigs = getSignaturesOfType(getTypeOfSymbol(getSymbolOfDeclaration(node)), SignatureKind::Call);
-          if (!sigs.empty() && !sigs[0]->typeParameters().empty()) {
-            outerTypeParameters.insert(outerTypeParameters.end(), sigs[0]->typeParameters().begin(),
-                                       sigs[0]->typeParameters().end());
-            return outerTypeParameters;
+          if (!sigs.empty()) {
+            std::span<Type* const> sigTypeParams = signatureTypeParameters(sigs[0]);
+            if (!sigTypeParams.empty()) {
+              outerTypeParameters.insert(outerTypeParameters.end(), sigTypeParams.begin(), sigTypeParams.end());
+              return outerTypeParameters;
+            }
           }
         }
         if (kind == ast::Kind::MappedType) {
@@ -4277,7 +4308,8 @@ std::vector<Type*> Checker::getOuterTypeParameters(ast::Node* node, bool include
         std::vector<Type*> outerAndOwn = appendTypeParameters(std::move(outerTypeParameters), node->typeParameters());
         if (includeThisTypes && (kind == ast::Kind::ClassDeclaration || kind == ast::Kind::ClassExpression ||
                                  kind == ast::Kind::InterfaceDeclaration)) {
-          Type* thisType = getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(node))->asInterfaceType()->thisType;
+          Type* thisType =
+              interfaceThisType(getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(node))->asInterfaceType());
           if (thisType != nullptr) {
             outerAndOwn.push_back(thisType);
           }
@@ -4556,12 +4588,13 @@ bool Checker::isGenericReducibleType(Type* t) {
 
 bool Checker::isReducibleIntersection(Type* t) {
   IntersectionType* d = t->asIntersectionType();
-  if (d->uniqueLiteralFilledInstantiation == nullptr) {
-    Type* instantiated = instantiateType(t, uniqueLiteralMapper_);
+  Type* filled = intersectionUniqueLiteralFilled(d);
+  if (filled == nullptr) {
+    filled = instantiateType(t, uniqueLiteralMapper_);
     d = t->asIntersectionType();
-    d->uniqueLiteralFilledInstantiation = instantiated;
+    setIntersectionUniqueLiteralFilled(d, filled);
   }
-  return getReducedType(d->uniqueLiteralFilledInstantiation) != d->uniqueLiteralFilledInstantiation;
+  return getReducedType(filled) != filled;
 }
 
 Type* Checker::getUniqueLiteralTypeForTypeParameter(Type* t) {
@@ -4578,7 +4611,7 @@ bool Checker::isGenericIndexType(Type* t) {
 ObjectFlags Checker::getGenericObjectFlags(Type* t) {
   ObjectFlags combinedFlags = ObjectFlags::None;
   if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection | TypeFlags::Substitution)) {
-    if (!core::hasFlag(t->objectFlags, ObjectFlags::IsGenericTypeComputed)) {
+    if (!core::hasFlag(typeObjectFlags(t), ObjectFlags::IsGenericTypeComputed)) {
       if (core::hasFlag(t->flags, TypeFlags::UnionOrIntersection)) {
         for (Type* u : t->types()) {
           combinedFlags |= getGenericObjectFlags(u);
@@ -4587,9 +4620,9 @@ ObjectFlags Checker::getGenericObjectFlags(Type* t) {
         combinedFlags = getGenericObjectFlags(t->asSubstitutionType()->baseType) |
                         getGenericObjectFlags(t->asSubstitutionType()->constraint);
       }
-      t->objectFlags |= ObjectFlags::IsGenericTypeComputed | combinedFlags;
+      addTypeObjectFlags(t, ObjectFlags::IsGenericTypeComputed | combinedFlags);
     }
-    return t->objectFlags & ObjectFlags::IsGenericType;
+    return typeObjectFlags(t) & ObjectFlags::IsGenericType;
   }
   if (core::hasFlag(t->flags, TypeFlags::InstantiableNonPrimitive) || isGenericMappedType(t) ||
       (isTupleType(t) && core::hasFlag(t->target()->asTupleType()->combinedFlags, ElementFlags::Variadic))) {
@@ -5165,23 +5198,24 @@ Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
 }
 
 ast::SymbolTable* Checker::structuredGetMembers(StructuredType* t) {
-  if (structuredMembers(t) == nullptr) {
+  ast::SymbolTable* members = structuredMembers(t);
+  if (members == nullptr) {
     if (std::span<ast::Symbol* const> properties = structuredGetProperties(t); !properties.empty()) {
-      ast::SymbolTable* members = ast::newSymbolTableWithCapacity(arena_, properties.size());
+      members = ast::newSymbolTableWithCapacity(arena_, properties.size());
       for (ast::Symbol* member : properties) {
         members->set(arena_, member->name(), member);
       }
       setStructuredMembers(t, members);
     }
   }
-  return structuredMembers(t);
+  return members;
 }
 
 ast::Symbol* Checker::structuredGetMember(StructuredType* t, std::string_view name) {
-  if (structuredMembers(t) != nullptr) {
-    return structuredMembers(t)->get(name);
+  if (ast::SymbolTable* members = structuredMembers(t); members != nullptr) {
+    return members->get(name);
   }
-  LazyState* lazy = t->getLazyState();
+  LazyState* lazy = structuredLazyState(t);
   if (lazy == nullptr) {
     return nullptr;
   }
@@ -5193,7 +5227,7 @@ ast::Symbol* Checker::structuredGetMember(StructuredType* t, std::string_view na
 }
 
 ast::Symbol* Checker::structuredGetPropertyAt(StructuredType* t, size_t index) {
-  LazyState* lazy = t->getLazyState();
+  LazyState* lazy = structuredLazyState(t);
   if (lazy == nullptr) {
     return structuredProperties(t)[index];
   }
@@ -5212,18 +5246,18 @@ ast::Symbol* Checker::structuredGetPropertyAt(StructuredType* t, size_t index) {
     } else {
       member = getPropertyOfType(lazy->baseTypes[static_cast<size_t>(baseIndex)], symbol->name());
     }
-    props[index] = member;
+    ensureMutableStructuredProperties(t)[index] = member;
   }
   return member;
 }
 
 std::span<ast::Symbol* const> Checker::structuredGetProperties(StructuredType* t) {
-  if (LazyState* lazy = t->getLazyState(); lazy != nullptr && !lazy->propertiesResolved) {
+  if (LazyState* lazy = structuredLazyState(t); lazy != nullptr && !lazy->propertiesResolved) {
     size_t n = ast::symbolTableSize(lazy->layout->members);
     for (size_t i = 0; i < n; ++i) {
       structuredGetPropertyAt(t, i);
     }
-    lazy->propertiesResolved = true;
+    ensureMutableStructuredLazyState(t)->propertiesResolved = true;
   }
   auto props = structuredProperties(t);
   return {props.data(), props.size()};
@@ -5239,7 +5273,8 @@ std::span<ast::Symbol* const> Checker::getPropertiesOfType(Type* t) {
 
 std::span<ast::Symbol* const> Checker::getPropertiesOfUnionOrIntersectionType(Type* t) {
   UnionOrIntersectionType* d = t->asUnionOrIntersectionType();
-  if (d->resolvedProperties.data() == nullptr) {
+  auto resolved = unionResolvedProperties(d);
+  if (resolved.data() == nullptr) {
     ankerl::unordered_dense::set<std::string_view> checked;
     std::vector<ast::Symbol*> props;
     std::span<Type* const> types = d->types;
@@ -5282,10 +5317,11 @@ std::span<ast::Symbol* const> Checker::getPropertiesOfUnionOrIntersectionType(Ty
     std::ranges::copy(props, copied.begin());
     // A non-null data pointer marks the properties as resolved, even when empty.
     static ast::Symbol* const kEmptyMarker = nullptr;
-    d->resolvedProperties = props.empty() ? std::span<ast::Symbol* const>(&kEmptyMarker, 0)
-                                          : std::span<ast::Symbol* const>(copied.data(), copied.size());
+    resolved = props.empty() ? std::span<ast::Symbol* const>(&kEmptyMarker, 0)
+                             : std::span<ast::Symbol* const>(copied.data(), copied.size());
+    setUnionResolvedProperties(d, resolved);
   }
-  return d->resolvedProperties;
+  return resolved;
 }
 
 std::span<ast::Symbol* const> Checker::getPropertiesOfObjectType(Type* t) {
@@ -5323,7 +5359,7 @@ size_t Checker::getPropertyCountOfType(Type* t) {
 
 LazyState* Checker::getLazyStateOfType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
-    return resolveStructuredTypeMembers(t)->getLazyState();
+    return structuredLazyState(resolveStructuredTypeMembers(t));
   }
   return nullptr;
 }
@@ -5336,7 +5372,7 @@ ast::Symbol* Checker::getPropertyOfTypeEx(Type* t, std::string_view name, bool s
                                           bool includeTypeOnlyMembers) {
   t = getReducedApparentType(t);
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
-    if (!core::hasFlag(t->objectFlags, ObjectFlags::MembersResolved) && !resolvingObjectTypeStack_.empty()) {
+    if (!core::hasFlag(typeObjectFlags(t), ObjectFlags::MembersResolved) && !resolvingObjectTypeStack_.empty()) {
       if (ast::Symbol* symbol = getDeclaredPropertyOfResolvingType(t, name); symbol != nullptr) {
         return symbol;
       }
@@ -5361,10 +5397,12 @@ ast::Symbol* Checker::getPropertyOfTypeEx(Type* t, std::string_view name, bool s
     Type* functionType = nullptr;
     if (t == anyFunctionType_) {
       functionType = globalFunctionType_;
-    } else if (!resolved->callSignatures().empty()) {
-      functionType = globalCallableFunctionType_;
-    } else if (!resolved->constructSignatures().empty()) {
-      functionType = globalNewableFunctionType_;
+    } else if (const StructuredTypeExtra* extra = structuredExtra(resolved); extra != nullptr) {
+      if (extra->callSignatureCount != 0) {
+        functionType = globalCallableFunctionType_;
+      } else if (!extra->signatures.empty()) {
+        functionType = globalNewableFunctionType_;
+      }
     }
     if (functionType != nullptr) {
       symbol = getPropertyOfObjectType(functionType, name);
@@ -5409,28 +5447,23 @@ ast::Symbol* Checker::getUnionOrIntersectionProperty(Type* t, std::string_view n
                                                      bool skipObjectFunctionPropertyAugment) {
   UnionOrIntersectionType* data = t->asUnionOrIntersectionType();
   if (skipObjectFunctionPropertyAugment) {
-    if (ast::Symbol* prop = ast::symbolTableGet(data->propertyCacheWithoutFunctionPropertyAugment, name);
-        prop != nullptr) {
+    if (ast::Symbol* prop = ast::symbolTableGet(unionPropertyCache(data, true), name); prop != nullptr) {
       return prop;
     }
   } else {
-    if (ast::Symbol* prop = ast::symbolTableGet(data->propertyCache, name); prop != nullptr) {
+    if (ast::Symbol* prop = ast::symbolTableGet(unionPropertyCache(data, false), name); prop != nullptr) {
       return prop;
     }
     // Complete non-augmented properties are also valid for augmented
     // lookup. Share the entry instead of retaining it in both tables.
-    if (ast::Symbol* prop = ast::symbolTableGet(data->propertyCacheWithoutFunctionPropertyAugment, name);
+    if (ast::Symbol* prop = ast::symbolTableGet(unionPropertyCache(data, true), name);
         prop != nullptr && !core::hasFlag(prop->checkFlags(), ast::CheckFlags::Partial)) {
       return prop;
     }
   }
   ast::Symbol* prop = createUnionOrIntersectionProperty(t, name, skipObjectFunctionPropertyAugment);
   if (prop != nullptr) {
-    ast::SymbolTable*& table =
-        skipObjectFunctionPropertyAugment ? data->propertyCacheWithoutFunctionPropertyAugment : data->propertyCache;
-    if (table == nullptr) {
-      table = ast::newSymbolTable(arena_);
-    }
+    ast::SymbolTable* table = ensureUnionPropertyCache(data, skipObjectFunctionPropertyAugment);
     table->set(arena_, name, prop);
   }
   return prop;
@@ -5439,7 +5472,7 @@ ast::Symbol* Checker::getUnionOrIntersectionProperty(Type* t, std::string_view n
 std::pair<ast::Symbol*, bool> Checker::getValueMemberOfResolvedObjectType(Type* t, std::string_view name,
                                                                           bool skipObjectFunctionPropertyAugment) {
   if (t->flags != TypeFlags::Object ||
-      (t->objectFlags & (ObjectFlags::Mapped | ObjectFlags::MembersResolved)) != ObjectFlags::MembersResolved ||
+      (typeObjectFlags(t) & (ObjectFlags::Mapped | ObjectFlags::MembersResolved)) != ObjectFlags::MembersResolved ||
       (t->symbol != nullptr && core::hasFlag(t->symbol->flags(), ast::SymbolFlags::ValueModule))) {
     return {nullptr, false};
   }
@@ -5740,7 +5773,7 @@ ast::Symbol* Checker::getDeclaredPropertyOfResolvingType(Type* t, std::string_vi
       ast::Symbol* resolved = ast::symbolTableGet(resolvingObjectTypeStack_[idx].resolvedMembers, name);
       if (resolved == nullptr) {
         InterfaceType* decl = resolveDeclaredMembers(getTargetType(t));
-        if (ast::Symbol* symbol = ast::symbolTableGet(decl->declaredMembers, name);
+        if (ast::Symbol* symbol = ast::symbolTableGet(interfaceDeclaredMembers(decl), name);
             symbol != nullptr && isNamedMember(symbol, name)) {
           resolved = instantiateSymbol(symbol, resolvingObjectTypeStack_[idx].mapper);
         } else {
@@ -5784,7 +5817,7 @@ std::span<Signature* const> Checker::getSignaturesOfStructuredType(Type* t, Sign
     return {};
   }
   StructuredType* resolved = resolveStructuredTypeMembers(t);
-  return kind == SignatureKind::Call ? resolved->callSignatures() : resolved->constructSignatures();
+  return kind == SignatureKind::Call ? structuredCallSignatures(resolved) : structuredConstructSignatures(resolved);
 }
 
 Signature* Checker::getSingleCallSignature(Type* t) { return getSingleSignature(t, SignatureKind::Call, false); }
@@ -5799,14 +5832,15 @@ Signature* Checker::getSingleCallOrConstructSignature(Type* t) {
 Signature* Checker::getSingleSignature(Type* t, SignatureKind kind, bool allowMembers) {
   if (core::hasFlag(t->flags, TypeFlags::Object)) {
     StructuredType* resolved = resolveStructuredTypeMembers(t);
-    if (allowMembers || (!resolved->hasProperties() && resolved->getIndexInfos().empty())) {
-      if (kind == SignatureKind::Call && resolved->callSignatures().size() == 1 &&
-          resolved->constructSignatures().empty()) {
-        return resolved->callSignatures()[0];
+    const StructuredTypeExtra* extra = structuredExtra(resolved);
+    if (extra != nullptr && (allowMembers || (!structuredHasProperties(resolved) && extra->indexInfos.empty()))) {
+      auto callSigs = extra->signatures.subspan(0, static_cast<size_t>(extra->callSignatureCount));
+      auto constructSigs = extra->signatures.subspan(static_cast<size_t>(extra->callSignatureCount));
+      if (kind == SignatureKind::Call && callSigs.size() == 1 && constructSigs.empty()) {
+        return callSigs[0];
       }
-      if (kind == SignatureKind::Construct && resolved->constructSignatures().size() == 1 &&
-          resolved->callSignatures().empty()) {
-        return resolved->constructSignatures()[0];
+      if (kind == SignatureKind::Construct && constructSigs.size() == 1 && callSigs.empty()) {
+        return constructSigs[0];
       }
     }
   }
@@ -5819,7 +5853,7 @@ std::span<IndexInfo* const> Checker::getIndexInfosOfType(Type* t) {
 
 std::span<IndexInfo* const> Checker::getIndexInfosOfStructuredType(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::StructuredType)) {
-    return resolveStructuredTypeMembers(t)->getIndexInfos();
+    return structuredIndexInfos(resolveStructuredTypeMembers(t));
   }
   return {};
 }
@@ -5926,8 +5960,8 @@ ast::Symbol* Checker::getSymbolAtLocation(ast::Node* node, bool ignoreErrors) {
           ast::getThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
       if (ast::isFunctionLike(container)) {
         Signature* sig = getSignatureFromDeclaration(container);
-        if (sig->thisParameter() != nullptr) {
-          return sig->thisParameter();
+        if (ast::Symbol* thisParam = signatureThisParameter(sig); thisParam != nullptr) {
+          return thisParam;
         }
       }
       if (ast::isInExpressionContext(node)) {
@@ -6195,7 +6229,7 @@ Type* Checker::getTypeOfNode(ast::Node* node) {
   if (ast::isPartOfTypeNode(node)) {
     Type* typeFromTypeNode = getTypeFromTypeNode(node);
     if (classType != nullptr) {
-      return getTypeWithThisArgument(typeFromTypeNode, classType->asInterfaceType()->thisType,
+      return getTypeWithThisArgument(typeFromTypeNode, interfaceThisType(classType->asInterfaceType()),
                                      false /*needApparentType*/);
     }
     return typeFromTypeNode;
@@ -6208,7 +6242,8 @@ Type* Checker::getTypeOfNode(ast::Node* node) {
     // of a class. We handle that case here.
     std::span<Type* const> baseTypes = getBaseTypes(classType);
     if (!baseTypes.empty()) {
-      return getTypeWithThisArgument(baseTypes[0], classType->asInterfaceType()->thisType, false /*needApparentType*/);
+      return getTypeWithThisArgument(baseTypes[0], interfaceThisType(classType->asInterfaceType()),
+                                     false /*needApparentType*/);
     }
     return errorType_;
   }
@@ -6314,7 +6349,14 @@ ast::Symbol* Checker::getApplicableIndexSymbol(Type* t, Type* keyType) {
   if (info == nullptr || info == anyBaseTypeIndexInfo_) {
     return nullptr;
   }
-  if (info->indexSymbol == nullptr) {
+  bool isPreludeInfo = prelude_ != nullptr && prelude_->ownsIndexInfo(info);
+  ast::Symbol* cached = info->indexSymbol;
+  if (cached == nullptr && isPreludeInfo) {
+    if (auto it = preludeIndexInfoSymbols_.find(info); it != preludeIndexInfoSymbols_.end()) {
+      cached = it->second;
+    }
+  }
+  if (cached == nullptr) {
     std::vector<ast::Node*> declarations;
     if (info->declaration != nullptr) {
       declarations.push_back(info->declaration);
@@ -6332,10 +6374,15 @@ ast::Symbol* Checker::getApplicableIndexSymbol(Type* t, Type* keyType) {
       symbol->setValueDeclaration(declarations[0]);
       symbol->setParent(t->symbol);
       valueSymbolLinks_.get(symbol)->resolvedType = info->valueType;
-      info->indexSymbol = symbol;
+      if (isPreludeInfo) {
+        preludeIndexInfoSymbols_[info] = symbol;
+      } else {
+        info->indexSymbol = symbol;
+      }
+      cached = symbol;
     }
   }
-  return info->indexSymbol;
+  return cached;
 }
 
 Type* Checker::getRegularTypeOfExpression(ast::Node* expr) {
@@ -6433,7 +6480,7 @@ bool Checker::isApplicableIndexType(Type* source, Type* target) {
 }
 
 StructuredType* Checker::resolveStructuredTypeMembers(Type* t) {
-  if (!core::hasFlag(t->objectFlags, ObjectFlags::MembersResolved)) {
+  if (!core::hasFlag(typeObjectFlags(t), ObjectFlags::MembersResolved)) {
     TSPP_CENSUS_TYPE_MISS(StructuredMembers);
     if (core::hasFlag(t->flags, TypeFlags::Object)) {
       if (core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) {
@@ -6544,15 +6591,15 @@ std::vector<Signature*> Checker::getUnionSignatures(std::span<const std::span<Si
           Signature* s = signature;
           // Union the result types when more than one signature matches
           if (unionSignatures.size() > 1) {
-            ast::Symbol* thisParameter = signature->thisParameter();
+            ast::Symbol* thisParameter = signatureThisParameter(signature);
             ast::Symbol* firstThisParameterOfUnionSignatures = nullptr;
             std::vector<Type*> thisTypes;
             for (Signature* sig : unionSignatures) {
-              if (sig->thisParameter() != nullptr) {
+              if (ast::Symbol* sigThis = signatureThisParameter(sig); sigThis != nullptr) {
                 if (firstThisParameterOfUnionSignatures == nullptr) {
-                  firstThisParameterOfUnionSignatures = sig->thisParameter();
+                  firstThisParameterOfUnionSignatures = sigThis;
                 }
-                thisTypes.push_back(getTypeOfSymbol(sig->thisParameter()));
+                thisTypes.push_back(getTypeOfSymbol(sigThis));
               }
             }
             if (firstThisParameterOfUnionSignatures != nullptr) {
@@ -6560,9 +6607,7 @@ std::vector<Signature*> Checker::getUnionSignatures(std::span<const std::span<Si
               thisParameter = createSymbolWithType(firstThisParameterOfUnionSignatures, thisType);
             }
             s = createUnionSignature(signature, unionSignatures);
-            if (thisParameter != nullptr || s->extra != nullptr) {
-              ensureSignatureExtra(s)->thisParameter = thisParameter;
-            }
+            setSignatureThisParameter(s, thisParameter);
           }
           result.push_back(s);
         }
@@ -6582,9 +6627,10 @@ std::vector<Signature*> Checker::getUnionSignatures(std::span<const std::span<Si
         TSPP_ASSERT(
             signature != nullptr,
             "getUnionSignatures bails early on empty signature lists and should not have empty lists on second pass");
-        if (!signature->typeParameters().empty() && std::ranges::any_of(results, [&](Signature* s) {
-              return !s->typeParameters().empty() &&
-                     !compareTypeParametersIdentical(signature->typeParameters(), s->typeParameters());
+        std::span<Type* const> sigTypeParams = signatureTypeParameters(signature);
+        if (!sigTypeParams.empty() && std::ranges::any_of(results, [&](Signature* s) {
+              std::span<Type* const> sTypeParams = signatureTypeParameters(s);
+              return !sTypeParams.empty() && !compareTypeParametersIdentical(sigTypeParams, sTypeParams);
             })) {
           results.clear();
         } else {
@@ -6603,14 +6649,13 @@ std::vector<Signature*> Checker::getUnionSignatures(std::span<const std::span<Si
 }
 
 Signature* Checker::combineUnionOrIntersectionMemberSignatures(Signature* left, Signature* right, bool isUnion) {
-  std::span<Type* const> typeParams = left->typeParameters();
-  if (typeParams.empty()) {
-    typeParams = right->typeParameters();
-  }
+  std::span<Type* const> leftTypeParams = signatureTypeParameters(left);
+  std::span<Type* const> rightTypeParams = signatureTypeParameters(right);
+  std::span<Type* const> typeParams = !leftTypeParams.empty() ? leftTypeParams : rightTypeParams;
   TypeMapper* paramMapper = nullptr;
-  if (!left->typeParameters().empty() && !right->typeParameters().empty()) {
+  if (!leftTypeParams.empty() && !rightTypeParams.empty()) {
     // We just use the type parameter defaults from the first signature
-    paramMapper = newTypeMapper(arena_, right->typeParameters(), left->typeParameters());
+    paramMapper = newTypeMapper(arena_, rightTypeParams, leftTypeParams);
   }
   SignatureFlags flags =
       (left->flags | right->flags) & (SignatureFlags::PropagatingFlags & ~SignatureFlags::HasRestParameter);
@@ -6619,12 +6664,12 @@ Signature* Checker::combineUnionOrIntersectionMemberSignatures(Signature* left, 
   if (!params.empty() && core::hasFlag(params.back()->checkFlags(), ast::CheckFlags::RestParameter)) {
     flags |= SignatureFlags::HasRestParameter;
   }
-  ast::Symbol* thisParam =
-      combineUnionOrIntersectionThisParam(left->thisParameter(), right->thisParameter(), paramMapper, isUnion);
+  ast::Symbol* thisParam = combineUnionOrIntersectionThisParam(signatureThisParameter(left),
+                                                               signatureThisParameter(right), paramMapper, isUnion);
   int32_t minArgCount = std::max(left->minArgumentCount, right->minArgumentCount);
   Signature* result = newSignature(flags, declaration, typeParams, thisParam, arena_.copyArray<ast::Symbol*>(params),
                                    nullptr, nullptr, minArgCount);
-  CompositeSignature* leftComposite = left->extra != nullptr ? left->extra->composite : nullptr;
+  CompositeSignature* leftComposite = signatureComposite(left);
   std::vector<Signature*> signatures;
   if (leftComposite != nullptr && leftComposite->isUnion) {
     signatures.assign(leftComposite->signatures.begin(), leftComposite->signatures.end());
@@ -6885,18 +6930,20 @@ void Checker::resolveObjectTypeMembers(Type* t) {
     }
   }
   InterfaceType* resolved = resolveDeclaredMembers(source);
+  auto declCalls = interfaceDeclaredCallSignatures(resolved);
+  auto declConstructs = interfaceDeclaredConstructSignatures(resolved);
+  auto declIndexInfos = interfaceDeclaredIndexInfos(resolved);
   if (std::ranges::equal(typeParameters, typeArguments)) {
-    callSignatures.assign(resolved->declaredCallSignatures.begin(), resolved->declaredCallSignatures.end());
-    constructSignatures.assign(resolved->declaredConstructSignatures.begin(),
-                               resolved->declaredConstructSignatures.end());
-    indexInfos.assign(resolved->declaredIndexInfos.begin(), resolved->declaredIndexInfos.end());
+    callSignatures.assign(declCalls.begin(), declCalls.end());
+    constructSignatures.assign(declConstructs.begin(), declConstructs.end());
+    indexInfos.assign(declIndexInfos.begin(), declIndexInfos.end());
   } else {
     mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(typeArguments));
-    auto calls = instantiateSignatures(resolved->declaredCallSignatures, mapper);
+    auto calls = instantiateSignatures(declCalls, mapper);
     callSignatures.assign(calls.begin(), calls.end());
-    auto constructs = instantiateSignatures(resolved->declaredConstructSignatures, mapper);
+    auto constructs = instantiateSignatures(declConstructs, mapper);
     constructSignatures.assign(constructs.begin(), constructs.end());
-    auto infos = instantiateIndexInfos(resolved->declaredIndexInfos, mapper);
+    auto infos = instantiateIndexInfos(declIndexInfos, mapper);
     indexInfos.assign(infos.begin(), infos.end());
   }
   auto baseTypes = getBaseTypes(source);
@@ -6935,7 +6982,7 @@ void Checker::resolveObjectTypeMembers(Type* t) {
   lazyState->layout = layout;
   lazyState->mapper = mapper;
   lazyState->baseTypes = instBasesSpan;
-  t->asTypeReference()->lazy = lazyState;
+  setTypeRefLazy(t->asTypeReference(), lazyState);
   propagateResolvedDeclaredMembers();
   resolvingObjectTypeStack_.pop_back();
 }
@@ -6943,15 +6990,15 @@ void Checker::resolveObjectTypeMembers(Type* t) {
 void Checker::propagateResolvedDeclaredMembers() {
   ResolvingObjectType& r = resolvingObjectTypeStack_.back();
   TypeReference* s = r.t->asTypeReference();
-  if (r.resolvedMembers != nullptr && s->lazy != nullptr && s->lazy->layout != nullptr &&
-      s->lazy->layout->members != nullptr) {
+  LazyState* lazy = typeRefLazy(s);
+  if (r.resolvedMembers != nullptr && lazy != nullptr && lazy->layout != nullptr && lazy->layout->members != nullptr) {
     for (size_t i = 0; i < r.resolvedMembers->size(); ++i) {
       ast::Symbol* symbol = r.resolvedMembers->symbolAt(i);
-      int32_t index = s->lazy->layout->members->find(symbol->name());
+      int32_t index = lazy->layout->members->find(symbol->name());
       if (index >= 0) {
-        auto props = structuredProperties(s);
+        auto props = ensureMutableStructuredProperties(s);
         if (props.empty()) {
-          props = arena_.makeArray<ast::Symbol*>(s->lazy->layout->members->size());
+          props = arena_.makeArray<ast::Symbol*>(lazy->layout->members->size());
           setStructuredProperties(s, props);
         }
         props[static_cast<size_t>(index)] = symbol;
@@ -6978,13 +7025,13 @@ MemberLayout* Checker::getMemberLayout(Type* t, std::span<Type* const> baseTypes
 CacheHashKey Checker::getMemberLayoutKey(Type* t, std::span<Type* const> baseTypes) {
   KeyBuilder b;
   b.writeType(t);
-  b.writeInt(static_cast<int64_t>(ast::symbolTableSize(t->asInterfaceType()->declaredMembers)));
+  b.writeInt(static_cast<int64_t>(ast::symbolTableSize(interfaceDeclaredMembers(t->asInterfaceType()))));
   b.writeInt(static_cast<int64_t>(baseTypes.size()));
   for (Type* baseType : baseTypes) {
     if (core::hasFlag(baseType->objectFlags, ObjectFlags::Reference)) {
       resolveStructuredTypeMembers(baseType);
       b.writeByte('+');
-      b.writeUint32(baseType->asTypeReference()->lazy->layout->id);
+      b.writeUint32(typeRefLazy(baseType->asTypeReference())->layout->id);
     } else {
       b.writeByte('-');
       b.writeType(baseType);
@@ -7004,7 +7051,7 @@ MemberLayout* Checker::createMemberLayout(Type* t, std::span<Type* const> baseTy
       layoutBaseIndices.push_back(baseIndex);
     }
   };
-  ast::SymbolTable* declared = t->asInterfaceType()->declaredMembers;
+  ast::SymbolTable* declared = interfaceDeclaredMembers(t->asInterfaceType());
   if (declared != nullptr) {
     for (size_t i = 0; i < declared->size(); ++i) {
       std::string_view id = declared->keyAt(i);
@@ -7018,7 +7065,7 @@ MemberLayout* Checker::createMemberLayout(Type* t, std::span<Type* const> baseTy
     Type* baseType = baseTypes[baseIndex];
     if (core::hasFlag(baseType->objectFlags, ObjectFlags::Reference | ObjectFlags::ClassOrInterface)) {
       resolveStructuredTypeMembers(baseType);
-      ast::SymbolTable* baseLayoutMembers = baseType->asTypeReference()->lazy->layout->members;
+      ast::SymbolTable* baseLayoutMembers = typeRefLazy(baseType->asTypeReference())->layout->members;
       if (baseLayoutMembers != nullptr) {
         for (size_t i = 0; i < baseLayoutMembers->size(); ++i) {
           ast::Symbol* symbol = baseLayoutMembers->symbolAt(i);
@@ -7047,12 +7094,12 @@ std::span<Type* const> Checker::getBaseTypes(Type* t) {
     return {};
   }
   InterfaceType* data = t->asInterfaceType();
-  if (!data->baseTypesResolved) {
+  if (!interfaceBaseTypesResolved(data)) {
     if (!pushTypeResolution(t, TypeSystemPropertyName::ResolvedBaseTypes)) {
-      return data->resolvedBaseTypes;
+      return interfaceResolvedBaseTypes(data);
     }
     if (core::hasFlag(t->objectFlags, ObjectFlags::Tuple)) {
-      data->resolvedBaseTypes = arena_.copyArray<Type*>(std::array<Type*, 1>{getTupleBaseType(t)});
+      setInterfaceResolvedBaseTypes(data, arena_.copyArray<Type*>(std::array<Type*, 1>{getTupleBaseType(t)}));
     } else if (core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Class | ast::SymbolFlags::Interface)) {
       if (core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Class)) {
         resolveBaseTypesOfClass(t);
@@ -7070,10 +7117,10 @@ std::span<Type* const> Checker::getBaseTypes(Type* t) {
         }
       }
     }
-    t->objectFlags &= ~ObjectFlags::MembersResolved;
-    data->baseTypesResolved = true;
+    clearTypeObjectFlags(t, ObjectFlags::MembersResolved);
+    setInterfaceBaseTypesResolved(data, true);
   }
-  return data->resolvedBaseTypes;
+  return interfaceResolvedBaseTypes(data);
 }
 
 Type* Checker::getTupleBaseType(Type* t) {
@@ -7143,7 +7190,7 @@ void Checker::resolveBaseTypesOfClass(Type* t) {
           {typeToString(t)});
     return;
   }
-  t->asInterfaceType()->resolvedBaseTypes = arena_.copyArray<Type*>(std::vector<Type*>{reducedBaseType});
+  setInterfaceResolvedBaseTypes(t->asInterfaceType(), arena_.copyArray<Type*>(std::vector<Type*>{reducedBaseType}));
 }
 
 ast::Node* getBaseTypeNodeOfClass(Type* t) {
@@ -7162,7 +7209,7 @@ std::vector<Signature*> Checker::getInstantiatedConstructorsForTypeArguments(
     typeArguments.push_back(getTypeFromTypeNode(typeArgumentNode));
   }
   for (Signature*& sig : signatures) {
-    if (!sig->typeParameters().empty()) {
+    if (!signatureTypeParameters(sig).empty()) {
       sig = getSignatureInstantiation(sig, typeArguments, ast::isInJSFile(location), {});
     }
   }
@@ -7174,8 +7221,9 @@ std::vector<Signature*> Checker::getConstructorsForTypeArguments(Type* t, std::s
   size_t typeArgCount = typeArgumentNodes.size();
   std::vector<Signature*> result;
   for (Signature* sig : getSignaturesOfType(t, SignatureKind::Construct)) {
-    if (typeArgCount >= static_cast<size_t>(getMinTypeArgumentCount(sig->typeParameters())) &&
-        typeArgCount <= sig->typeParameters().size()) {
+    std::span<Type* const> sigTypeParams = signatureTypeParameters(sig);
+    if (typeArgCount >= static_cast<size_t>(getMinTypeArgumentCount(sigTypeParams)) &&
+        typeArgCount <= sigTypeParams.size()) {
       result.push_back(sig);
     }
   }
@@ -7184,9 +7232,10 @@ std::vector<Signature*> Checker::getConstructorsForTypeArguments(Type* t, std::s
 
 Signature* Checker::getSignatureInstantiation(Signature* sig, std::span<Type* const> typeArguments, bool isJavaScript,
                                               std::span<Type* const> inferredTypeParameters) {
+  std::span<Type* const> sigTypeParams = signatureTypeParameters(sig);
   Signature* instantiatedSignature = getSignatureInstantiationWithoutFillingInTypeArguments(
-      sig, fillMissingTypeArguments(typeArguments, sig->typeParameters(),
-                                    getMinTypeArgumentCount(sig->typeParameters()), isJavaScript));
+      sig,
+      fillMissingTypeArguments(typeArguments, sigTypeParams, getMinTypeArgumentCount(sigTypeParams), isJavaScript));
   if (!inferredTypeParameters.empty()) {
     Signature* returnSignature = getSingleCallOrConstructSignature(getReturnTypeOfSignature(instantiatedSignature));
     if (returnSignature != nullptr) {
@@ -7223,7 +7272,7 @@ TypeMapper* Checker::createSignatureTypeMapper(Signature* sig, std::span<Type* c
 }
 
 std::span<Type* const> Checker::getTypeParametersForMapper(Signature* sig) {
-  std::span<Type* const> typeParameters = sig->typeParameters();
+  std::span<Type* const> typeParameters = signatureTypeParameters(sig);
   std::vector<Type*> mapped;
   bool changed = false;
   for (Type* tp : typeParameters) {
@@ -7237,7 +7286,8 @@ std::span<Type* const> Checker::getTypeParametersForMapper(Signature* sig) {
 
 void Checker::resolveBaseTypesOfInterface(Type* t) {
   InterfaceType* data = t->asInterfaceType();
-  std::vector<Type*> bases(data->resolvedBaseTypes.begin(), data->resolvedBaseTypes.end());
+  auto existingBases = interfaceResolvedBaseTypes(data);
+  std::vector<Type*> bases(existingBases.begin(), existingBases.end());
   for (ast::Node* declaration : t->symbol->declarations()) {
     if (ast::isInterfaceDeclaration(declaration)) {
       for (ast::Node* node : ast::getExtendsHeritageClauseElements(declaration)) {
@@ -7259,7 +7309,7 @@ void Checker::resolveBaseTypesOfInterface(Type* t) {
       }
     }
   }
-  data->resolvedBaseTypes = arena_.copyArray<Type*>(bases);
+  setInterfaceResolvedBaseTypes(data, arena_.copyArray<Type*>(bases));
 }
 
 void Checker::reportCircularBaseType(ast::Node* node, Type* t) {
@@ -7324,7 +7374,7 @@ Type* Checker::getTypeWithThisArgument(Type* t, Type* thisArgument, bool needApp
     auto typeArguments = getTypeArguments(t);
     if (target->asInterfaceType()->typeParameters().size() == typeArguments.size()) {
       if (thisArgument == nullptr) {
-        thisArgument = target->asInterfaceType()->thisType;
+        thisArgument = interfaceThisType(target->asInterfaceType());
       }
       std::vector<Type*> args(typeArguments.begin(), typeArguments.end());
       args.push_back(thisArgument);
@@ -7355,13 +7405,15 @@ Type* Checker::getTypeWithThisArgument(Type* t, Type* thisArgument, bool needApp
 
 InterfaceType* Checker::resolveDeclaredMembers(Type* t) {
   InterfaceType* d = t->asInterfaceType();
-  if (!d->declaredMembersResolved) {
+  if (!interfaceDeclaredMembersResolved(d)) {
     ast::SymbolTable* members = getMembersOfSymbol(t->symbol);
-    d->declaredMembersResolved = true;
-    d->declaredMembers = members;
-    d->declaredCallSignatures = getSignaturesOfSymbol(ast::symbolTableGet(members, ast::internalSymbolNameCall));
-    d->declaredConstructSignatures = getSignaturesOfSymbol(ast::symbolTableGet(members, ast::internalSymbolNameNew));
-    d->declaredIndexInfos = getIndexInfosOfSymbol(t->symbol);
+    setInterfaceDeclaredMembersResolved(d, true);
+    setInterfaceDeclaredMembers(d, members);
+    setInterfaceDeclaredCallSignatures(
+        d, getSignaturesOfSymbol(ast::symbolTableGet(members, ast::internalSymbolNameCall)));
+    setInterfaceDeclaredConstructSignatures(
+        d, getSignaturesOfSymbol(ast::symbolTableGet(members, ast::internalSymbolNameNew)));
+    setInterfaceDeclaredIndexInfos(d, getIndexInfosOfSymbol(t->symbol));
   }
   return d;
 }
@@ -7656,7 +7708,8 @@ Signature* Checker::getSignatureFromDeclaration(ast::Node* declaration) {
 
 std::vector<Type*> Checker::getTypeParametersFromDeclaration(ast::Node* declaration) {
   if (Signature* sig = getSignatureOfFullSignatureType(declaration); sig != nullptr) {
-    return std::vector<Type*>(sig->typeParameters().begin(), sig->typeParameters().end());
+    std::span<Type* const> sigTypeParams = signatureTypeParameters(sig);
+    return std::vector<Type*>(sigTypeParams.begin(), sigTypeParams.end());
   }
   std::vector<Type*> result;
   for (ast::Node* node : declaration->typeParameters()) {
@@ -7686,8 +7739,8 @@ ast::Node* Checker::getAccessorThisParameter(ast::Node* accessor) {
 bool Checker::hasBindableName(ast::Node* node) { return !ast::hasDynamicName(node) || hasLateBindableName(node); }
 
 Type* Checker::getReturnTypeOfSignature(Signature* sig) {
-  if (sig->resolvedReturnType != nullptr) {
-    return sig->resolvedReturnType;
+  if (Type* cached = signatureResolvedReturnType(sig); cached != nullptr) {
+    return cached;
   }
   if (!pushTypeResolution(sig, TypeSystemPropertyName::ResolvedReturnType)) {
     return errorType_;
@@ -7695,13 +7748,13 @@ Type* Checker::getReturnTypeOfSignature(Signature* sig) {
   Type* t = nullptr;
   if (sig->target != nullptr) {
     t = instantiateType(getReturnTypeOfSignature(sig->target), sig->mapper);
-  } else if (sig->extra != nullptr && sig->extra->composite != nullptr) {
+  } else if (CompositeSignature* composite = signatureComposite(sig); composite != nullptr) {
     std::vector<Type*> returnTypes;
-    for (Signature* s : sig->extra->composite->signatures) {
+    for (Signature* s : composite->signatures) {
       returnTypes.push_back(getReturnTypeOfSignature(s));
     }
-    t = instantiateType(
-        getUnionOrIntersectionType(returnTypes, sig->extra->composite->isUnion, UnionReduction::Subtype), sig->mapper);
+    t = instantiateType(getUnionOrIntersectionType(returnTypes, composite->isUnion, UnionReduction::Subtype),
+                        sig->mapper);
   } else {
     t = getReturnTypeFromAnnotation(sig->declaration);
     if (t == nullptr) {
@@ -7740,10 +7793,10 @@ Type* Checker::getReturnTypeOfSignature(Signature* sig) {
     }
     t = anyType_;
   }
-  if (sig->resolvedReturnType == nullptr) {
-    sig->resolvedReturnType = t;
+  if (signatureResolvedReturnType(sig) == nullptr) {
+    setSignatureResolvedReturnType(sig, t);
   }
-  return sig->resolvedReturnType;
+  return signatureResolvedReturnType(sig);
 }
 
 Type* Checker::getNonCircularReturnTypeOfSignature(Signature* sig) {
@@ -8378,7 +8431,7 @@ Type* Checker::getTypeOfMappedSymbol(ast::Symbol* symbol) {
   if (links->resolvedType == nullptr) {
     Type* mappedType = links->getContainingType();
     if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
-      mappedType->asMappedType()->containsError = true;
+      setMappedContainsError(mappedType->asMappedType(), true);
       return errorType_;
     }
     Type* target = mappedType->asMappedType()->target != nullptr ? mappedType->asMappedType()->target : mappedType;
@@ -8771,7 +8824,7 @@ bool Checker::isNoInferType(Type* t) {
 
 ast::DiagnosticPtr Checker::elaborateNeverIntersection(ast::DiagnosticPtr chain, ast::Node* node, Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Intersection) &&
-      core::hasFlag(t->objectFlags, ObjectFlags::IsNeverIntersection)) {
+      core::hasFlag(typeObjectFlags(t), ObjectFlags::IsNeverIntersection)) {
     std::span<ast::Symbol* const> props = getPropertiesOfUnionOrIntersectionType(t);
     auto neverProp = std::ranges::find_if(props, [this](ast::Symbol* p) { return isDiscriminantWithNeverType(p); });
     if (neverProp != props.end()) {
@@ -8863,17 +8916,19 @@ Type* Checker::getDefaultFromTypeParameter(Type* t) {
 
 Type* Checker::getResolvedTypeParameterDefault(Type* t) {
   TypeParameter* d = t->asTypeParameter();
-  if (d->resolvedDefaultType == nullptr) {
+  Type* resolved = typeParameterResolvedDefaultType(d);
+  if (resolved == nullptr) {
     if (d->target != nullptr) {
       Type* targetDefault = getResolvedTypeParameterDefault(d->target);
       if (targetDefault != nullptr) {
-        d->resolvedDefaultType = instantiateType(targetDefault, d->mapper);
+        resolved = instantiateType(targetDefault, d->mapper);
       } else {
-        d->resolvedDefaultType = noConstraintType_;
+        resolved = noConstraintType_;
       }
+      setTypeParameterResolvedDefaultType(d, resolved);
     } else {
       // To block recursion, set the initial value to the resolvingDefaultType.
-      d->resolvedDefaultType = resolvingDefaultType_;
+      setTypeParameterResolvedDefaultType(d, resolvingDefaultType_);
       Type* defaultType = noConstraintType_;
       if (t->symbol != nullptr) {
         ast::Node* defaultDeclaration = nullptr;
@@ -8887,17 +8942,17 @@ Type* Checker::getResolvedTypeParameterDefault(Type* t) {
           defaultType = getTypeFromTypeNode(defaultDeclaration);
         }
       }
-      if (d->resolvedDefaultType == resolvingDefaultType_) {
+      if (typeParameterResolvedDefaultType(d) == resolvingDefaultType_) {
         // If we have not been called recursively, set the correct default type.
-        d->resolvedDefaultType = defaultType;
+        setTypeParameterResolvedDefaultType(d, defaultType);
       }
     }
-  } else if (d->resolvedDefaultType == resolvingDefaultType_) {
+  } else if (resolved == resolvingDefaultType_) {
     TSPP_CENSUS_RECORD(DefaultTypeCycle);
     // If we are called recursively for this type parameter, mark the default as circular.
-    d->resolvedDefaultType = circularConstraintType_;
+    setTypeParameterResolvedDefaultType(d, circularConstraintType_);
   }
-  return d->resolvedDefaultType;
+  return typeParameterResolvedDefaultType(d);
 }
 
 Type* Checker::getDefaultOrUnknownFromTypeParameter(Type* t) {
@@ -8930,14 +8985,15 @@ std::vector<Signature*> Checker::getDefaultConstructSignatures(Type* classType) 
   size_t typeArgCount = typeArguments.size();
   std::vector<Signature*> result;
   for (Signature* baseSig : baseSignatures) {
-    size_t minTypeArgumentCount = static_cast<size_t>(getMinTypeArgumentCount(baseSig->typeParameters()));
-    size_t typeParamCount = baseSig->typeParameters().size();
+    std::span<Type* const> baseTypeParams = signatureTypeParameters(baseSig);
+    size_t minTypeArgumentCount = static_cast<size_t>(getMinTypeArgumentCount(baseTypeParams));
+    size_t typeParamCount = baseTypeParams.size();
     if (isJavaScript || (typeArgCount >= minTypeArgumentCount && typeArgCount <= typeParamCount)) {
       Signature* sig = nullptr;
       if (typeParamCount != 0) {
         sig = createSignatureInstantiation(
-            baseSig, fillMissingTypeArguments(typeArguments, baseSig->typeParameters(),
-                                              static_cast<int32_t>(minTypeArgumentCount), isJavaScript));
+            baseSig, fillMissingTypeArguments(typeArguments, baseTypeParams, static_cast<int32_t>(minTypeArgumentCount),
+                                              isJavaScript));
       } else {
         sig = cloneSignature(baseSig);
       }
@@ -8995,42 +9051,42 @@ Type* Checker::getOrCreateTypeFromSignature(Signature* sig) {
   // using the constructor keyword, and the other is declaring a bare construct signature in an
   // object type literal or interface (using the new keyword). Each way of declaring a constructor
   // will result in a different declaration kind.
-  SignatureExtra* extra = ensureSignatureExtra(sig);
-  if (extra->isolatedSignatureType == nullptr) {
-    ast::Kind kind = sig->declaration != nullptr ? sig->declaration->kind : ast::Kind::Unknown;
-    // If declaration is undefined, it is likely to be the signature of the default constructor.
-    bool isConstructor = kind == ast::Kind::Unknown || kind == ast::Kind::Constructor ||
-                         kind == ast::Kind::ConstructSignature || kind == ast::Kind::ConstructorType;
-    ast::Symbol* symbol = sig->declaration != nullptr ? sig->declaration->declarationData()->symbol : nullptr;
-    Type* t = newObjectType(ObjectFlags::Anonymous | ObjectFlags::SingleSignatureType, symbol);
-    std::array<Signature*, 1> one = {sig};
-    if (isConstructor) {
-      setStructuredTypeMembers(t, nullptr, {}, arena_.copyArray<Signature*>(one), {});
-    } else {
-      setStructuredTypeMembers(t, nullptr, arena_.copyArray<Signature*>(one), {}, {});
-    }
-    extra->isolatedSignatureType = t;
+  if (const SignatureExtra* extra = signatureExtra(sig); extra != nullptr && extra->isolatedSignatureType != nullptr) {
+    return extra->isolatedSignatureType;
   }
-  return extra->isolatedSignatureType;
+  ast::Kind kind = sig->declaration != nullptr ? sig->declaration->kind : ast::Kind::Unknown;
+  // If declaration is undefined, it is likely to be the signature of the default constructor.
+  bool isConstructor = kind == ast::Kind::Unknown || kind == ast::Kind::Constructor ||
+                       kind == ast::Kind::ConstructSignature || kind == ast::Kind::ConstructorType;
+  ast::Symbol* symbol = sig->declaration != nullptr ? sig->declaration->declarationData()->symbol : nullptr;
+  Type* t = newObjectType(ObjectFlags::Anonymous | ObjectFlags::SingleSignatureType, symbol);
+  std::array<Signature*, 1> one = {sig};
+  if (isConstructor) {
+    setStructuredTypeMembers(t, nullptr, {}, arena_.copyArray<Signature*>(one), {});
+  } else {
+    setStructuredTypeMembers(t, nullptr, arena_.copyArray<Signature*>(one), {}, {});
+  }
+  ensureSignatureExtra(sig)->isolatedSignatureType = t;
+  return t;
 }
 
 Signature* Checker::getErasedSignature(Signature* signature) {
-  if (signature->typeParameters().empty()) {
+  std::span<Type* const> sigTypeParams = signatureTypeParameters(signature);
+  if (sigTypeParams.empty()) {
     return signature;
   }
   CachedSignatureKey key{signature, SignatureKeyKind::Erased};
   if (auto it = cachedSignatures_.find(key); it != cachedSignatures_.end()) {
     return it->second;
   }
-  Signature* erased =
-      instantiateSignatureEx(signature, newArrayToSingleTypeMapper(arena_, signature->typeParameters(), anyType_),
-                             true /*eraseTypeParameters*/);
+  Signature* erased = instantiateSignatureEx(signature, newArrayToSingleTypeMapper(arena_, sigTypeParams, anyType_),
+                                             true /*eraseTypeParameters*/);
   cachedSignatures_[key] = erased;
   return erased;
 }
 
 Signature* Checker::getCanonicalSignature(Signature* signature) {
-  if (signature->typeParameters().empty()) {
+  if (signatureTypeParameters(signature).empty()) {
     return signature;
   }
   CachedSignatureKey key{signature, SignatureKeyKind::Canonical};
@@ -9050,7 +9106,7 @@ Signature* Checker::createCanonicalSignature(Signature* signature) {
   // identities, and potentially a lot of work comparing those identities, so here we create an instantiation
   // that uses the original type identities for all unconstrained type parameters.
   std::vector<Type*> typeArguments;
-  for (Type* tp : signature->typeParameters()) {
+  for (Type* tp : signatureTypeParameters(signature)) {
     Type* target = tp->target();
     typeArguments.push_back(target != nullptr && getConstraintOfTypeParameter(target) == nullptr ? target : tp);
   }
@@ -9059,7 +9115,7 @@ Signature* Checker::createCanonicalSignature(Signature* signature) {
 }
 
 Signature* Checker::getBaseSignature(Signature* signature) {
-  std::span<Type* const> typeParameters = signature->typeParameters();
+  std::span<Type* const> typeParameters = signatureTypeParameters(signature);
   if (typeParameters.empty()) {
     return signature;
   }
@@ -9122,12 +9178,12 @@ Signature* Checker::instantiateSignatureInContextOf(Signature* signature, Signat
 
 Signature* Checker::cloneSignature(Signature* sig) {
   Signature* result =
-      newSignature(sig->flags & SignatureFlags::PropagatingFlags, sig->declaration, sig->typeParameters(),
-                   sig->thisParameter(), sig->parameters, nullptr, nullptr, sig->minArgumentCount);
+      newSignature(sig->flags & SignatureFlags::PropagatingFlags, sig->declaration, signatureTypeParameters(sig),
+                   signatureThisParameter(sig), sig->parameters, nullptr, nullptr, sig->minArgumentCount);
   result->target = sig->target;
   result->mapper = sig->mapper;
-  if (sig->extra != nullptr && sig->extra->composite != nullptr) {
-    ensureSignatureExtra(result)->composite = sig->extra->composite;
+  if (CompositeSignature* composite = signatureComposite(sig); composite != nullptr) {
+    ensureSignatureExtra(result)->composite = composite;
   }
   return result;
 }
@@ -9135,10 +9191,12 @@ Signature* Checker::cloneSignature(Signature* sig) {
 Type* Checker::getApparentTypeOfIntersectionType(Type* t, Type* thisArgument) {
   if (t == thisArgument) {
     IntersectionType* d = t->asIntersectionType();
-    if (d->resolvedApparentType == nullptr) {
-      d->resolvedApparentType = getTypeWithThisArgument(t, thisArgument, true /*needApparentType*/);
+    Type* resolved = intersectionResolvedApparentType(d);
+    if (resolved == nullptr) {
+      resolved = getTypeWithThisArgument(t, thisArgument, true /*needApparentType*/);
+      setIntersectionResolvedApparentType(d, resolved);
     }
-    return d->resolvedApparentType;
+    return resolved;
   }
   CachedTypeKey key{CachedTypeKind::ApparentType, thisArgument->id};
   if (auto it = cachedTypes_.find(key); it != cachedTypes_.end()) {
@@ -9150,11 +9208,13 @@ Type* Checker::getApparentTypeOfIntersectionType(Type* t, Type* thisArgument) {
 }
 
 Type* Checker::getApparentTypeOfMappedType(Type* t) {
-  if (t->asMappedType()->resolvedApparentType == nullptr) {
-    Type* resolved = getResolvedApparentTypeOfMappedType(t);
-    t->asMappedType()->resolvedApparentType = resolved;
+  MappedType* m = t->asMappedType();
+  Type* resolved = mappedResolvedApparentType(m);
+  if (resolved == nullptr) {
+    resolved = getResolvedApparentTypeOfMappedType(t);
+    setMappedResolvedApparentType(m, resolved);
   }
-  return t->asMappedType()->resolvedApparentType;
+  return resolved;
 }
 
 Type* Checker::getResolvedApparentTypeOfMappedType(Type* t) {
@@ -9241,21 +9301,21 @@ Type* Checker::getReducedType(Type* t) {
 Type* Checker::getReducedTypeWorker(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::Union)) {
     if (core::hasFlag(t->objectFlags, ObjectFlags::ContainsIntersections)) {
-      if (Type* reducedType = t->asUnionType()->resolvedReducedType; reducedType != nullptr) {
+      if (Type* reducedType = unionReducedType(t->asUnionType()); reducedType != nullptr) {
         return reducedType;
       }
       Type* reducedType = getReducedUnionType(t);
-      t->asUnionType()->resolvedReducedType = reducedType;
+      setUnionReducedType(t->asUnionType(), reducedType);
       return reducedType;
     }
   } else if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
-    if (!core::hasFlag(t->objectFlags, ObjectFlags::IsNeverIntersectionComputed)) {
-      t->objectFlags |= ObjectFlags::IsNeverIntersectionComputed;
+    if (!core::hasFlag(typeObjectFlags(t), ObjectFlags::IsNeverIntersectionComputed)) {
+      addTypeObjectFlags(t, ObjectFlags::IsNeverIntersectionComputed);
       if (!isMappingOfSameObjectType(t->types()) && somePropertyReducesToNever(t)) {
-        t->objectFlags |= ObjectFlags::IsNeverIntersection;
+        addTypeObjectFlags(t, ObjectFlags::IsNeverIntersection);
       }
     }
-    if (core::hasFlag(t->objectFlags, ObjectFlags::IsNeverIntersection)) {
+    if (core::hasFlag(typeObjectFlags(t), ObjectFlags::IsNeverIntersection)) {
       return neverType_;
     }
   }
@@ -9324,7 +9384,7 @@ Type* Checker::getReducedUnionType(Type* unionType) {
   }
   Type* reduced = getUnionType(reducedTypes);
   if (core::hasFlag(reduced->flags, TypeFlags::Union)) {
-    reduced->asUnionType()->resolvedReducedType = reduced;
+    setUnionReducedType(reduced->asUnionType(), reduced);
   }
   return reduced;
 }
@@ -9378,7 +9438,7 @@ Type* Checker::getGlobalESSymbolType() {
 
 bool Checker::typeHasCallOrConstructSignatures(Type* t) {
   return core::hasFlag(t->flags, TypeFlags::StructuredType) &&
-         !resolveStructuredTypeMembers(t)->getSignatures().empty();
+         !structuredSignatures(resolveStructuredTypeMembers(t)).empty();
 }
 
 Type* Checker::getLiteralTypeFromPropertyName(ast::Node* name) {
@@ -9787,11 +9847,11 @@ bool Checker::typeResolutionHasProperty(const TypeResolution& r) {
     case TypeSystemPropertyName::ResolvedTypeArguments:
       return !resolvedTypeArguments(std::get<Type*>(r.target)->asTypeReference()).empty();
     case TypeSystemPropertyName::ResolvedBaseTypes:
-      return std::get<Type*>(r.target)->asInterfaceType()->baseTypesResolved;
+      return interfaceBaseTypesResolved(std::get<Type*>(r.target)->asInterfaceType());
     case TypeSystemPropertyName::ResolvedBaseConstructorType:
-      return std::get<Type*>(r.target)->asInterfaceType()->resolvedBaseConstructorType != nullptr;
+      return interfaceResolvedBaseConstructorType(std::get<Type*>(r.target)->asInterfaceType()) != nullptr;
     case TypeSystemPropertyName::ResolvedReturnType:
-      return std::get<Signature*>(r.target)->resolvedReturnType != nullptr;
+      return signatureResolvedReturnType(std::get<Signature*>(r.target)) != nullptr;
     case TypeSystemPropertyName::ResolvedBaseConstraint:
       return resolvedBaseConstraint(std::get<Type*>(r.target)->asConstrainedType()) != nullptr;
     case TypeSystemPropertyName::InitializerIsUndefined: {

@@ -597,10 +597,12 @@ Type* Checker::finalizeEvolvingArrayType(Type* t) {
 }
 
 Type* Checker::getFinalArrayType(EvolvingArrayType* t) {
-  if (t->finalArrayType == nullptr) {
-    t->finalArrayType = createFinalArrayType(t->elementType);
+  Type* finalType = evolvingFinalArrayType(t);
+  if (finalType == nullptr) {
+    finalType = createFinalArrayType(t->elementType);
+    setEvolvingFinalArrayType(t, finalType);
   }
-  return t->finalArrayType;
+  return finalType;
 }
 
 Type* Checker::createFinalArrayType(Type* elementType) {
@@ -2476,7 +2478,7 @@ Signature* Checker::getEffectsSignature(ast::Node* node) {
     }
     Type* apparentType = funcType != nullptr ? getApparentType(funcType) : unknownType_;
     auto signatures = getSignaturesOfType(apparentType, SignatureKind::Call);
-    if (signatures.size() == 1 && signatures[0]->typeParameters().empty()) {
+    if (signatures.size() == 1 && signatureTypeParameters(signatures[0]).empty()) {
       signature = signatures[0];
     } else {
       bool anyEffect = false;
@@ -2627,8 +2629,8 @@ Type* Checker::getExplicitThisType(ast::Node* node) {
       ast::getThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
   if (container != nullptr && ast::isFunctionLike(container)) {
     Signature* signature = getSignatureFromDeclaration(container);
-    if (signature->thisParameter() != nullptr) {
-      return getExplicitTypeOfSymbol(signature->thisParameter(), nullptr);
+    if (ast::Symbol* thisParam = signatureThisParameter(signature); thisParam != nullptr) {
+      return getExplicitTypeOfSymbol(thisParam, nullptr);
     }
   }
   if (container != nullptr && container->parent != nullptr && ast::isClassLike(container->parent)) {
@@ -2636,7 +2638,7 @@ Type* Checker::getExplicitThisType(ast::Node* node) {
     if (ast::isStatic(container)) {
       return getTypeOfSymbol(symbol);
     }
-    return getDeclaredTypeOfSymbol(symbol)->asInterfaceType()->thisType;
+    return interfaceThisType(getDeclaredTypeOfSymbol(symbol)->asInterfaceType());
   }
   return nullptr;
 }

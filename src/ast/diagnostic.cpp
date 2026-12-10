@@ -294,4 +294,31 @@ std::vector<DiagnosticPtr> DiagnosticsCollection::getDiagnosticsForFile(const So
   return diagnostics;
 }
 
+DiagnosticPtr Diagnostic::clone() const {
+  auto copy = std::make_shared<Diagnostic>(*this);
+  copy->messageChain_.clear();
+  copy->messageChain_.reserve(messageChain_.size());
+  for (const DiagnosticPtr& child : messageChain_) {
+    copy->messageChain_.push_back(child != nullptr ? child->clone() : nullptr);
+  }
+  copy->relatedInformation_.clear();
+  copy->relatedInformation_.reserve(relatedInformation_.size());
+  for (const DiagnosticPtr& rel : relatedInformation_) {
+    copy->relatedInformation_.push_back(rel != nullptr ? rel->clone() : nullptr);
+  }
+  return copy;
+}
+
+void DiagnosticsCollection::copyInto(DiagnosticsCollection& dst) const {
+  std::lock_guard lock(mu_);
+  for (const DiagnosticPtr& d : nonFileDiagnostics_) {
+    dst.add(d->clone());
+  }
+  for (const auto& [path, list] : fileDiagnostics_) {
+    for (const DiagnosticPtr& d : list) {
+      dst.add(d->clone());
+    }
+  }
+}
+
 }  // namespace tspp::ast

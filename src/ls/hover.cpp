@@ -922,7 +922,7 @@ std::vector<Signature*> getSignaturesAtLocation(Checker* c, ast::Symbol* symbol,
                                                 Node* node) {
   std::span<Signature* const> signatures =
       c->getSignaturesOfType(c->removeMissingOrUndefinedType(c->getTypeOfSymbol(symbol)), kind);
-  if (signatures.size() > 1 || (signatures.size() == 1 && !signatures[0]->typeParameters().empty())) {
+  if (signatures.size() > 1 || (signatures.size() == 1 && !c->signatureTypeParameters(signatures[0]).empty())) {
     if (Node* callNode = getCallOrNewExpression(node); callNode != nullptr) {
       // We have a call or new expression, return the resolved signature
       return {c->getResolvedSignature(callNode, nullptr, checker::CheckMode::Normal)};

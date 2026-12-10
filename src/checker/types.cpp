@@ -235,52 +235,6 @@ InterfaceType* Type::targetInterfaceType() { return asTypeReference()->target->a
 
 TupleType* Type::targetTupleType() { return asTypeReference()->target->asTupleType(); }
 
-std::span<Signature* const> StructuredType::callSignatures() const {
-  if (extra == nullptr) {
-    return {};
-  }
-  return extra->signatures.subspan(0, static_cast<size_t>(extra->callSignatureCount));
-}
-
-std::span<Signature* const> StructuredType::constructSignatures() const {
-  if (extra == nullptr) {
-    return {};
-  }
-  return extra->signatures.subspan(static_cast<size_t>(extra->callSignatureCount));
-}
-
-std::span<Signature* const> StructuredType::getSignatures() const {
-  if (extra == nullptr) {
-    return {};
-  }
-  return extra->signatures;
-}
-
-std::span<IndexInfo* const> StructuredType::getIndexInfos() const {
-  if (extra == nullptr) {
-    return {};
-  }
-  return extra->indexInfos;
-}
-
-LazyState* StructuredType::getLazyState() {
-  if (core::hasFlag(objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) {
-    return asType()->asTypeReference()->lazy;
-  }
-  return nullptr;
-}
-
-bool StructuredType::hasProperties() {
-  if (!properties.empty()) {
-    return true;
-  }
-  LazyState* lazy = getLazyState();
-  if (lazy == nullptr) {
-    return false;
-  }
-  return ast::symbolTableSize(lazy->layout->members) != 0;
-}
-
 // KeyBuilder
 
 void KeyBuilder::spill() {

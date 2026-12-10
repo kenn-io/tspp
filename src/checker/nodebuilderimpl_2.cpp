@@ -315,12 +315,12 @@ ast::Node* NodeBuilderImpl::signatureToSignatureDeclarationHelper(
   ctx->approximateLength += 3;  // the least a signature contributes
 
   if (core::hasFlag(ctx->flags, nodebuilder::Flags::WriteTypeArgumentsOfSignature) && signature->target != nullptr &&
-      signature->mapper != nullptr && !signature->target->typeParameters().empty()) {
-    for (Type* parameter : signature->target->typeParameters()) {
+      signature->mapper != nullptr && !ch->signatureTypeParameters(signature->target).empty()) {
+    for (Type* parameter : ch->signatureTypeParameters(signature->target)) {
       typeArguments.push_back(typeToTypeNode(ch->instantiateType(parameter, signature->mapper)));
     }
   } else {
-    for (Type* parameter : signature->typeParameters()) {
+    for (Type* parameter : ch->signatureTypeParameters(signature)) {
       typeParameters.push_back(typeParameterToDeclaration(parameter));
     }
   }
@@ -426,8 +426,8 @@ ast::Node* NodeBuilderImpl::signatureToSignatureDeclarationHelper(
 }
 
 ast::Node* NodeBuilderImpl::tryGetThisParameterDeclaration(Signature* signature) {
-  if (signature->thisParameter() != nullptr) {
-    return symbolToParameterDeclaration(signature->thisParameter(), false);
+  if (ast::Symbol* thisParam = ch->signatureThisParameter(signature); thisParam != nullptr) {
+    return symbolToParameterDeclaration(thisParam, false);
   }
   // Go: JSDoc @this support is still to do.
   return nullptr;
