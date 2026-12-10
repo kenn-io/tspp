@@ -209,8 +209,23 @@ class DenseLinkStore {
   DenseLinkStore(const DenseLinkStore&) = delete;
   DenseLinkStore& operator=(const DenseLinkStore&) = delete;
 
+  // Store mode (M4): objects another task created keep their links in that task's store. Given an object's file uid,
+  // the lookup returns that task's store, or nullptr.
+  using OwnerLookup = DenseLinkStore* (*)(const void* context, uint32_t uid);
+  void setOwnerLookup(OwnerLookup lookup, const void* context) {
+    ownerLookup_ = lookup;
+    ownerContext_ = context;
+  }
+  // Store mode: the store holding the links of every object no task created (AST, prelude), shared by all tasks.
+  void setProgramOwner(DenseLinkStore* owner) { programOwner_ = owner != this ? owner : nullptr; }
+
   V* get(Key* key) {
     uint64_t raw = key->id.load(std::memory_order_relaxed);
+    if (programOwner_ != nullptr) [[unlikely]] {
+      if (!ast::isDenseKey(raw) || ast::denseKeyFileUid(raw) != localUid_) {
+        return programOwner_->get(key);
+      }
+    }
     if (ast::isDenseKeyOfClass(raw, expectedClass)) [[likely]] {
       uint32_t uid = ast::denseKeyFileUid(raw);
       uint32_t localIdx = ast::denseKeyLocalIndex(raw);
@@ -231,6 +246,11 @@ class DenseLinkStore {
 
   V* tryGet(Key* key) const {
     uint64_t raw = key->id.load(std::memory_order_relaxed);
+    if (programOwner_ != nullptr) [[unlikely]] {
+      if (!ast::isDenseKey(raw) || ast::denseKeyFileUid(raw) != localUid_) {
+        return programOwner_->tryGet(key);
+      }
+    }
     if (ast::isDenseKeyOfClass(raw, expectedClass)) [[likely]] {
       uint32_t uid = ast::denseKeyFileUid(raw);
       uint32_t localIdx = ast::denseKeyLocalIndex(raw);
@@ -408,6 +428,10 @@ class DenseLinkStore {
   }
 
  private:
+  OwnerLookup ownerLookup_ = nullptr;
+  const void* ownerContext_ = nullptr;
+  DenseLinkStore* programOwner_ = nullptr;
+
   struct PointerPage {
     V* slots[kDensePageSize];
   };
@@ -516,6 +540,11 @@ class DenseLinkStore {
       if (uid == preludeUid_) {
         return getFromPages(preludePages_, localIdx);
       }
+      if (ownerLookup_ != nullptr) {
+        if (DenseLinkStore* owner = ownerLookup_(ownerContext_, uid); owner != nullptr && owner != this) {
+          return owner->getFromPages(owner->localPages_, localIdx);
+        }
+      }
     }
     return fallback_.get(key);
   }
@@ -531,6 +560,11 @@ class DenseLinkStore {
       }
       if (uid == preludeUid_) {
         return tryGetFromPages(preludePages_, localIdx);
+      }
+      if (ownerLookup_ != nullptr) {
+        if (const DenseLinkStore* owner = ownerLookup_(ownerContext_, uid); owner != nullptr && owner != this) {
+          return owner->tryGetFromPages(owner->localPages_, localIdx);
+        }
       }
     }
     return fallback_.tryGet(key);

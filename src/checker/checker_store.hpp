@@ -135,7 +135,9 @@ class CheckerStoreLayout {
   ankerl::unordered_dense::map<const ast::SourceFile*, store::FileId> fallbackFileIds_;
 };
 
+class Checker;
 class CheckerPrelude;
+struct InternTables;
 struct Signature;
 struct Type;
 
@@ -182,6 +184,7 @@ class CheckerStore {
   static std::unique_ptr<CheckerStore> build(std::span<ast::SourceFile* const> files);
   CheckerStore(const CheckerStore&) = delete;
   CheckerStore& operator=(const CheckerStore&) = delete;
+  ~CheckerStore();
 
   const CheckerStoreLayout& layout() const { return layout_; }
   store::Program& program() { return program_; }
@@ -219,7 +222,32 @@ class CheckerStore {
   const store::SharedTable& resolvedSymbols() const { return resolvedSymbols_; }
 
   IdRegistry<Type>& types() { return types_; }
+  // The intern tables every task shares, so equal types that different tasks make are one object.
+  InternTables& interns() { return *interns_; }
+
+  // Symbols named in shared tables. An AST symbol is named by its store key; any other symbol by an index that the
+  // first task to name it takes. Index 0 is the unknown symbol, which every task names without asking.
+  void setAstSymbol(store::Key key, ast::Symbol* symbol) { astSymbols_.set(key, symbol); }
+  ast::Symbol* astSymbol(store::Key key) const { return astSymbols_.get(key); }
+  uint32_t extraSymbolIndex(ast::Symbol* symbol);
+  ast::Symbol* extraSymbol(uint32_t index) const { return extraSymbols_.get(index); }
   IdRegistry<Signature>& signatures() { return signatures_; }
+  // The checker of each task, by the file uid it gives the symbols and nodes it creates, so another task can find the
+  // links of those objects.
+  void registerTask(uint32_t uid, Checker* checker) {
+    std::lock_guard lock(tasksMu_);
+    tasks_.emplace_back(uid, checker);
+  }
+  // The first task, whose link stores hold the links of every object no task created.
+  Checker* programOwner() const { return tasks_.empty() ? nullptr : tasks_.front().second; }
+  Checker* taskForUid(uint32_t uid) const {
+    for (const auto& [taskUid, checker] : tasks_) {
+      if (taskUid == uid) {
+        return checker;
+      }
+    }
+    return nullptr;
+  }
   // Registers the prelude's types and signatures once, before any task makes its own.
   void adoptPrelude(const CheckerPrelude& prelude);
 
@@ -247,9 +275,16 @@ class CheckerStore {
   store::SharedTable exprTypes_;
   store::SharedTable resolvedSignatures_;
   store::SharedTable resolvedSymbols_;
+  IdRegistry<ast::Symbol> astSymbols_;
+  IdRegistry<ast::Symbol> extraSymbols_{size_t{1} << 26};
+  std::mutex extraSymbolsMu_;
+  ankerl::unordered_dense::map<ast::Symbol*, uint32_t> extraSymbolIndexes_;
   IdRegistry<Type> types_{size_t{1} << 28};
   IdRegistry<Signature> signatures_{size_t{1} << 26};
+  std::unique_ptr<InternTables> interns_;
   std::once_flag adoptPreludeOnce_;
+  std::mutex tasksMu_;
+  std::vector<std::pair<uint32_t, Checker*>> tasks_;
   Stats stats_;
 };
 

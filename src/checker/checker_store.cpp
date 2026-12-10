@@ -1,5 +1,6 @@
 #include "checker/checker_store.hpp"
 
+#include "checker/checker.hpp"
 #include "checker/prelude.hpp"
 #include "checker/types.hpp"
 
@@ -114,13 +115,27 @@ CheckerStore::CheckerStore(CheckerStoreLayout layout, std::vector<store::FileLay
       declarationSignatures_(program_, totalKeys),
       exprTypes_(program_, totalKeys, store::TablePolicy::KeepVisitedFileLocal),
       resolvedSignatures_(program_, totalKeys, store::TablePolicy::KeepVisitedFileLocal),
-      resolvedSymbols_(program_, totalKeys, store::TablePolicy::KeepVisitedFileLocal) {}
+      resolvedSymbols_(program_, totalKeys, store::TablePolicy::KeepVisitedFileLocal),
+      astSymbols_(std::max<size_t>(totalKeys, 1)),
+      interns_(std::make_unique<InternTables>()) {}
+
+CheckerStore::~CheckerStore() = default;
 
 std::unique_ptr<CheckerStore> CheckerStore::build(std::span<ast::SourceFile* const> files) {
   std::vector<store::FileLayout> fileLayouts;
   store::Key totalKeys = 0;
   CheckerStoreLayout layout = CheckerStoreLayout::build(files, fileLayouts, totalKeys);
   return std::unique_ptr<CheckerStore>(new CheckerStore(std::move(layout), std::move(fileLayouts), totalKeys));
+}
+
+uint32_t CheckerStore::extraSymbolIndex(ast::Symbol* symbol) {
+  std::lock_guard lock(extraSymbolsMu_);
+  auto [it, inserted] = extraSymbolIndexes_.try_emplace(symbol, 0);
+  if (inserted) {
+    it->second = extraSymbols_.reserve(1);
+    extraSymbols_.set(it->second, symbol);
+  }
+  return it->second;
 }
 
 void CheckerStore::adoptPrelude(const CheckerPrelude& prelude) {

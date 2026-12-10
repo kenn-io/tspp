@@ -246,10 +246,13 @@ Checker::Checker(CheckerHost& program)
       declarationLinks_(arena_),
       declarationFileLinks_(arena_) {
   if (store_ != nullptr) {
+    interns_ = &store_->interns();
     if (prelude_ != nullptr) {
       store_->adoptPrelude(*prelude_);
     }
     ownedTask_ = std::make_unique<store::Task>(store_->program());
+    store_->registerTask(localUid_, this);
+    wireStoreLinkOwners();
   }
   factory_->setDenseFileUid(localUid_);
   evaluator_ =
@@ -260,9 +263,6 @@ Checker::Checker(CheckerHost& program)
     initFromPrelude(*prelude_);
   } else {
     initStandalone();
-  }
-  if (store_ != nullptr) {
-    extraSymbols_.push_back(unknownSymbol_);
   }
   registerCensusDupStats();
 }
@@ -438,6 +438,53 @@ void Checker::initStandalone() {
   initializeChecker();
 }
 
+// Store mode: objects a task creates keep their links in that task's stores, so every link store forwards keys that
+// another task owns to it.
+void Checker::wireStoreLinkOwners() {
+  mergedSymbols_.setOwnerLookup(&ownerDenseLinks<&Checker::mergedSymbols_>, store_);
+  symbolReferenceLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::symbolReferenceLinks_>, store_);
+  signatureLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::signatureLinks_>, store_);
+  symbolNodeLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::symbolNodeLinks_>, store_);
+  typeNodeLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::typeNodeLinks_>, store_);
+  valueSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::valueSymbolLinks_>, store_);
+  aliasSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::aliasSymbolLinks_>, store_);
+  deferredSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::deferredSymbolLinks_>, store_);
+  mappedSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::mappedSymbolLinks_>, store_);
+  reverseMappedSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::reverseMappedSymbolLinks_>, store_);
+  nodeLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::nodeLinks_>, store_);
+  lateBoundLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::lateBoundLinks_>, store_);
+  typeAliasLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::typeAliasLinks_>, store_);
+  declaredTypeLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::declaredTypeLinks_>, store_);
+  spreadLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::spreadLinks_>, store_);
+  membersAndExportsLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::membersAndExportsLinks_>, store_);
+  moduleSymbolLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::moduleSymbolLinks_>, store_);
+  exportTypeLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::exportTypeLinks_>, store_);
+  enumMemberLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::enumMemberLinks_>, store_);
+  assertionLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::assertionLinks_>, store_);
+  arrayLiteralLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::arrayLiteralLinks_>, store_);
+  computedNameLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::computedNameLinks_>, store_);
+  varianceLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::varianceLinks_>, store_);
+  markedAssignmentSymbolLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::markedAssignmentSymbolLinks_>, store_);
+  switchStatementLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::switchStatementLinks_>, store_);
+  jsxElementLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::jsxElementLinks_>, store_);
+  containingSymbolLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::containingSymbolLinks_>, store_);
+  declarationLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::declarationLinks_>, store_);
+  sourceFileLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::sourceFileLinks_>, store_);
+  declarationFileLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::declarationFileLinks_>, store_);
+  if (Checker* owner = store_->programOwner(); owner != nullptr) {
+    mergedSymbols_.setProgramOwner(&owner->mergedSymbols_);
+    symbolReferenceLinks_.setProgramOwner(&owner->symbolReferenceLinks_);
+    signatureLinks_.setProgramOwner(&owner->signatureLinks_);
+    symbolNodeLinks_.setProgramOwner(&owner->symbolNodeLinks_);
+    typeNodeLinks_.setProgramOwner(&owner->typeNodeLinks_);
+    valueSymbolLinks_.setProgramOwner(&owner->valueSymbolLinks_);
+    aliasSymbolLinks_.setProgramOwner(&owner->aliasSymbolLinks_);
+    deferredSymbolLinks_.setProgramOwner(&owner->deferredSymbolLinks_);
+    mappedSymbolLinks_.setProgramOwner(&owner->mappedSymbolLinks_);
+    reverseMappedSymbolLinks_.setProgramOwner(&owner->reverseMappedSymbolLinks_);
+  }
+}
+
 void Checker::initFromPrelude(const CheckerPrelude& prelude) {
   const Checker& src = prelude.checker();
   fileIndexMapPtr_ = src.fileIndexMapPtr_;
@@ -573,53 +620,58 @@ void Checker::initFromPrelude(const CheckerPrelude& prelude) {
   autoArrayType_ = src.autoArrayType_;
   anyReadonlyArrayType_ = src.anyReadonlyArrayType_;
 
-  // Seed startup intern/cache tables (typically ~20 entries total; mergedSymbols_ stays shared read-only).
+  // Seed startup intern/cache tables (typically ~20 entries total; mergedSymbols_ stays shared read-only). In store
+  // mode the intern tables are the store's, which other tasks may already have added to, so entries are merged in.
   auto copyMap = [](auto& dst, const auto& s) {
     if (!s.empty()) {
-      dst = s;
+      if (dst.empty()) {
+        dst = s;
+      } else {
+        dst.insert(s.begin(), s.end());
+      }
     }
   };
-  copyMap(stringLiteralTypes_, src.stringLiteralTypes_);
-  copyMap(numberLiteralTypes_, src.numberLiteralTypes_);
-  copyMap(bigintLiteralTypes_, src.bigintLiteralTypes_);
-  copyMap(enumLiteralTypes_, src.enumLiteralTypes_);
-  copyMap(enumNaNLiteralTypes_, src.enumNaNLiteralTypes_);
+  copyMap(interns_->stringLiteralTypes_, src.interns_->stringLiteralTypes_);
+  copyMap(interns_->numberLiteralTypes_, src.interns_->numberLiteralTypes_);
+  copyMap(interns_->bigintLiteralTypes_, src.interns_->bigintLiteralTypes_);
+  copyMap(interns_->enumLiteralTypes_, src.interns_->enumLiteralTypes_);
+  copyMap(interns_->enumNaNLiteralTypes_, src.interns_->enumNaNLiteralTypes_);
   copyMap(enumRelation_, src.enumRelation_);
-  copyMap(moduleImportAttributesTypes_, src.moduleImportAttributesTypes_);
-  copyMap(stringMappingTypes_, src.stringMappingTypes_);
-  copyMap(templateLiteralTypes_, src.templateLiteralTypes_);
-  copyMap(unionTypes_, src.unionTypes_);
+  copyMap(interns_->moduleImportAttributesTypes_, src.interns_->moduleImportAttributesTypes_);
+  copyMap(interns_->stringMappingTypes_, src.interns_->stringMappingTypes_);
+  copyMap(interns_->templateLiteralTypes_, src.interns_->templateLiteralTypes_);
+  copyMap(interns_->unionTypes_, src.interns_->unionTypes_);
   copyMap(subtypeReductionCache_, src.subtypeReductionCache_);
-  copyMap(errorTypes_, src.errorTypes_);
-  copyMap(tupleTypes_, src.tupleTypes_);
+  copyMap(interns_->errorTypes_, src.interns_->errorTypes_);
+  copyMap(interns_->tupleTypes_, src.interns_->tupleTypes_);
   copyMap(globalTypeCache_, src.globalTypeCache_);
   copyMap(globalTypeAliasCache_, src.globalTypeAliasCache_);
   copyMap(contextFreeTypes_, src.contextFreeTypes_);
   copyMap(patternForType_, src.patternForType_);
-  copyMap(propertiesTypes_, src.propertiesTypes_);
-  copyMap(indexedAccessTypes_, src.indexedAccessTypes_);
-  copyMap(substitutionTypes_, src.substitutionTypes_);
-  copyMap(reverseMappedCache_, src.reverseMappedCache_);
-  copyMap(reverseHomomorphicMappedCache_, src.reverseHomomorphicMappedCache_);
+  copyMap(interns_->propertiesTypes_, src.interns_->propertiesTypes_);
+  copyMap(interns_->indexedAccessTypes_, src.interns_->indexedAccessTypes_);
+  copyMap(interns_->substitutionTypes_, src.interns_->substitutionTypes_);
+  copyMap(interns_->reverseMappedCache_, src.interns_->reverseMappedCache_);
+  copyMap(interns_->reverseHomomorphicMappedCache_, src.interns_->reverseHomomorphicMappedCache_);
   copyMap(iterationTypesCache_, src.iterationTypesCache_);
-  copyMap(unionOfUnionTypes_, src.unionOfUnionTypes_);
-  copyMap(intersectionTypes_, src.intersectionTypes_);
-  copyMap(cachedTypes_, src.cachedTypes_);
-  copyMap(unresolvedSymbols_, src.unresolvedSymbols_);
+  copyMap(interns_->unionOfUnionTypes_, src.interns_->unionOfUnionTypes_);
+  copyMap(interns_->intersectionTypes_, src.interns_->intersectionTypes_);
+  copyMap(interns_->cachedTypes_, src.interns_->cachedTypes_);
+  copyMap(interns_->unresolvedSymbols_, src.interns_->unresolvedSymbols_);
   copyMap(markerTypes_, src.markerTypes_);
-  copyMap(signatureInstantiations_, src.signatureInstantiations_);
-  copyMap(cachedSignatures_, src.cachedSignatures_);
-  copyMap(undefinedProperties_, src.undefinedProperties_);
+  copyMap(interns_->signatureInstantiations_, src.interns_->signatureInstantiations_);
+  copyMap(interns_->cachedSignatures_, src.interns_->cachedSignatures_);
+  copyMap(interns_->undefinedProperties_, src.interns_->undefinedProperties_);
   copyMap(nonExistentProperties_, src.nonExistentProperties_);
-  copyMap(uniqueESSymbolTypes_, src.uniqueESSymbolTypes_);
+  copyMap(interns_->uniqueESSymbolTypes_, src.interns_->uniqueESSymbolTypes_);
   copyMap(identityRelation_.results, src.identityRelation_.results);
   copyMap(subtypeRelation_.results, src.subtypeRelation_.results);
   copyMap(strictSubtypeRelation_.results, src.strictSubtypeRelation_.results);
   copyMap(assignableRelation_.results, src.assignableRelation_.results);
   copyMap(comparableRelation_.results, src.comparableRelation_.results);
-  if (!src.memberLayoutCache_.empty()) {
-    for (const auto& [key, layout] : src.memberLayoutCache_) {
-      memberLayoutCache_[key] = layout;
+  if (!src.interns_->memberLayoutCache_.empty()) {
+    for (const auto& [key, layout] : src.interns_->memberLayoutCache_) {
+      interns_->memberLayoutCache_[key] = layout;
     }
   }
 
@@ -691,16 +743,17 @@ void Checker::initFromPrelude(const CheckerPrelude& prelude) {
 void Checker::registerCensusDupStats() {
 #ifdef TSPP_CENSUS
   censusDup_.snapshotMaps = [this](census::CheckerDupStats& stats) {
-    stats.tables[static_cast<size_t>(census::Table::UnionType)].totalMisses = static_cast<int64_t>(unionTypes_.size());
+    stats.tables[static_cast<size_t>(census::Table::UnionType)].totalMisses =
+        static_cast<int64_t>(interns_->unionTypes_.size());
     stats.tables[static_cast<size_t>(census::Table::IntersectionType)].totalMisses =
-        static_cast<int64_t>(intersectionTypes_.size());
+        static_cast<int64_t>(interns_->intersectionTypes_.size());
     stats.tables[static_cast<size_t>(census::Table::CachedType)].totalMisses =
-        static_cast<int64_t>(cachedTypes_.size());
+        static_cast<int64_t>(interns_->cachedTypes_.size());
     stats.tables[static_cast<size_t>(census::Table::Relation)].totalMisses =
         static_cast<int64_t>(identityRelation_.size() + subtypeRelation_.size() + strictSubtypeRelation_.size() +
                              assignableRelation_.size() + comparableRelation_.size());
     stats.tables[static_cast<size_t>(census::Table::SignatureInstantiation)].totalMisses =
-        static_cast<int64_t>(signatureInstantiations_.size());
+        static_cast<int64_t>(interns_->signatureInstantiations_.size());
   };
   census::registerDupStats(&censusDup_);
 #endif
@@ -6511,7 +6564,8 @@ Type* Checker::getTypeOfModuleDeclarationImportAttributes(ast::Node* attributes)
 }
 
 Type* Checker::getTypeOfModuleImportAttributes(ast::Symbol* symbol) {
-  if (auto it = moduleImportAttributesTypes_.find(symbol); it != moduleImportAttributesTypes_.end()) {
+  if (auto it = interns_->moduleImportAttributesTypes_.find(symbol);
+      it != interns_->moduleImportAttributesTypes_.end()) {
     return it->second;
   }
   ast::Node* moduleDecl = nullptr;
@@ -6524,7 +6578,7 @@ Type* Checker::getTypeOfModuleImportAttributes(ast::Symbol* symbol) {
   Type* result = moduleDecl == nullptr
                      ? emptyObjectType_
                      : getTypeOfModuleDeclarationImportAttributes(moduleDecl->asModuleDeclaration()->attributes);
-  moduleImportAttributesTypes_[symbol] = result;
+  interns_->moduleImportAttributesTypes_[symbol] = result;
   return result;
 }
 

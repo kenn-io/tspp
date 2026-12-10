@@ -4972,6 +4972,64 @@ export interface Box<T> { value: T; }
   EXPECT_EQ(store->types().get(boxId)->symbol, symBox);
 }
 
+TEST(CheckerStore, SeveralTasksShareTypesAndLinksAcrossFiles) {
+  // Each file goes to the next task in turn, so every type, alias and instantiated member crosses between tasks.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+export type Level = "debug" | "info" | "warn";
+export type Pair<K extends string, V> = Record<K, V>;
+export class Box<T> {
+  private readonly _hidden = 1;
+  constructor(public value: T) {}
+  get(): T { return this.value; }
+  peek() { return () => this._hidden; }
+}
+)"},
+      {"/.src/b.ts", R"(
+import { Level, Pair, Box } from "./a";
+export const level: Level = "info";
+export const pair: Pair<"a" | "b", number> = { a: 1, b: 2 };
+export const text: string = new Box<string>("x").get();
+export const peek = new Box(1).peek();
+export const bad: number = level;
+)"},
+      {"/.src/c.ts", R"(
+import { Box, Level } from "./a";
+export const levels: Level[] = ["debug", "warn"];
+export const box = new Box<Level>("warn");
+export const wrong: Box<number> = box;
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}, {"nounusedlocals", "true"}};
+  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(base->error, "");
+
+  auto diagnosticsWithTasks = [&](int tasks) {
+    std::vector<tspath::RootedFilePath> rootNames;
+    for (const auto& f : files) {
+      rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+    }
+    tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
+        std::make_shared<core::CompilerOptions>(*base->options), std::move(rootNames), {},
+        tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{.config = cmd,
+                                                                       .singleThreaded = core::Tristate::True,
+                                                                       .useStore = true,
+                                                                       .storeTasks = tasks,
+                                                                       .host = base->host.get()});
+    std::vector<std::string> out;
+    for (const ast::DiagnosticPtr& d : prog->getSemanticDiagnostics(nullptr)) {
+      out.push_back(d->file()->fileName().asString() + ":" + std::to_string(d->pos()) + ":" +
+                    std::to_string(d->code()) + ":" + formatChain(*d));
+    }
+    return out;
+  };
+  std::vector<std::string> oneTask = diagnosticsWithTasks(0);
+  ASSERT_EQ(oneTask.size(), 2U);  // bad: Level is not number; wrong: Box<Level> is not Box<number>
+  EXPECT_EQ(diagnosticsWithTasks(2), oneTask);
+  EXPECT_EQ(diagnosticsWithTasks(3), oneTask);
+}
+
 TEST(CheckerStore, DiscardAndRecheckLeavesStoreCleanAndMatchesSemanticAndDeclarationDiagnostics) {
   std::vector<testutil::harnessutil::TestFile> files = {
       {"/.src/dep.ts", R"(

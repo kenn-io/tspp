@@ -202,6 +202,9 @@ struct ProgramOptions {
   // (--store-recheck).
   bool useStore = false;
   bool storeDiscardAndRecheck = false;
+  // M4 step 4b test harness: with useStore, check the files on one thread with this many store-mode checkers taking
+  // them in turn, so results cross between tasks through the store. Output must equal one task's.
+  int storeTasks = 0;
   CompilerHost* host = nullptr;
 
   bool canUseProjectReferenceSource() const;
@@ -285,6 +288,8 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   const ProcessedFiles& processedFiles() const { return processed_; }
   bool singleThreaded() const;
   bool useStore() const { return opts_.useStore || opts_.storeDiscardAndRecheck; }
+  // See ProgramOptions::storeTasks.
+  int storeTasks() const { return opts_.useStore && !opts_.storeDiscardAndRecheck ? opts_.storeTasks : 0; }
   bool storeDiscardAndRecheck() const { return opts_.storeDiscardAndRecheck; }
   checker::CheckerStore* checkerStore();
   std::vector<ast::DiagnosticPtr> getConfigFileParsingDiagnostics() const;
@@ -393,6 +398,9 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithChecker(checker::Checker& c, ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getSuggestionDiagnosticsWithChecker(checker::Checker& c, ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getDeclarationDiagnosticsForFile(ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithStoreTasks(int tasks);
+  // TEST HARNESS: the task that checked file, once the store-task harness has run.
+  checker::Checker* storeTaskOwner(ast::SourceFile* file) const;
   std::vector<ast::DiagnosticPtr> getBindAndCheckDiagnosticsWithChecker(checker::Checker& c,
                                                                         ast::SourceFile* sourceFile);
   // The diagnostics no comment directive suppresses, and the directives by line, with the used ones turned into
@@ -425,6 +433,9 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::unique_ptr<checker::CheckerPrelude> checkerPrelude_;
   std::once_flag checkerStoreOnce_;
   std::unique_ptr<checker::CheckerStore> checkerStore_;
+  std::vector<std::unique_ptr<checker::Checker>> storeTaskCheckers_;  // TEST HARNESS, see storeTasks()
+  std::vector<checker::Checker*> storeTaskOwners_;                    // the task that checked each file
+  bool storeTasksDeclined_ = false;
   std::unique_ptr<CheckerPool> checkerPool_;
 };
 

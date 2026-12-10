@@ -40,6 +40,9 @@ uint32_t CheckerPrelude::typeCount() const { return checker_->typeCount_; }
 uint32_t CheckerPrelude::signatureCount() const { return checker_->signatureCount_; }
 
 void CheckerPrelude::freeze() {
+  // In store mode every task shares the prelude's lazy fields as it shares every other type's, so they are written in
+  // place rather than into per-checker overlays.
+  bool shared = checker_->program_.checkerStore() != nullptr;
   TSPP_ASSERT(types_.size() == static_cast<size_t>(checker_->typeCount_), "prelude type tracking mismatch");
   TSPP_ASSERT(signatures_.size() == static_cast<size_t>(checker_->signatureCount_),
               "prelude signature tracking mismatch");
@@ -56,7 +59,7 @@ void CheckerPrelude::freeze() {
   objectFlags_.assign(static_cast<size_t>(checker_->typeCount_) + 1, ObjectFlags::None);
   for (Type* t : types_) {
     TSPP_ASSERT(t != nullptr && t->id <= checker_->typeCount_, "prelude type id out of range");
-    t->isPrelude = true;
+    t->isPrelude = !shared;
     objectFlags_[t->id] = t->objectFlags;
     if (auto* s = t->asStructuredType(); s != nullptr && s->extra != nullptr) {
       for (const IndexInfo* info : s->extra->indexInfos) {
@@ -83,9 +86,11 @@ void CheckerPrelude::freeze() {
   }
   for (Signature* s : signatures_) {
     TSPP_ASSERT(s != nullptr && s->id <= checker_->signatureCount_, "prelude signature id out of range");
-    s->flags |= SignatureFlags::Prelude;
+    if (!shared) {
+      s->flags |= SignatureFlags::Prelude;
+    }
   }
-  for (auto& [key, layout] : checker_->memberLayoutCache_) {
+  for (auto& [key, layout] : checker_->interns_->memberLayoutCache_) {
     materializeMemberLayout(checker_->arena_, layout);
   }
 }
@@ -230,7 +235,7 @@ uint64_t CheckerPrelude::snapshotHash() const {
     hashPtr(h, info);
     hashPtr(h, info->indexSymbol);
   }
-  for (const auto& [key, layout] : checker_->memberLayoutCache_) {
+  for (const auto& [key, layout] : checker_->interns_->memberLayoutCache_) {
     hashPtr(h, layout);
     if (layout != nullptr) {
       hashPtr(h, layout->layoutProperties.data());

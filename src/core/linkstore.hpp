@@ -58,7 +58,20 @@ class LinkStore {
   LinkStore(const LinkStore&) = delete;
   LinkStore& operator=(const LinkStore&) = delete;
 
+  // Store mode (M4): the links of an object that another task created live in that task's store. The lookup returns
+  // that store for such a key, or nullptr when the key's links live here.
+  using OwnerLookup = LinkStore* (*)(const void* context, const K& key);
+  void setOwnerLookup(OwnerLookup lookup, const void* context) {
+    ownerLookup_ = lookup;
+    ownerContext_ = context;
+  }
+
   V* get(const K& key) {
+    if (ownerLookup_ != nullptr) [[unlikely]] {
+      if (LinkStore* owner = ownerLookup_(ownerContext_, key); owner != nullptr && owner != this) {
+        return owner->get(key);
+      }
+    }
     auto [it, inserted] = entries_.try_emplace(key, nullptr);
     if (inserted) {
       it->second = storage_.create();
@@ -66,9 +79,14 @@ class LinkStore {
     return it->second;
   }
 
-  bool has(const K& key) const { return entries_.contains(key); }
+  bool has(const K& key) const { return tryGet(key) != nullptr; }
 
   V* tryGet(const K& key) const {
+    if (ownerLookup_ != nullptr) [[unlikely]] {
+      if (const LinkStore* owner = ownerLookup_(ownerContext_, key); owner != nullptr && owner != this) {
+        return owner->tryGet(key);
+      }
+    }
     auto it = entries_.find(key);
     return it == entries_.end() ? nullptr : it->second;
   }
@@ -103,6 +121,9 @@ class LinkStore {
   }
 
  private:
+  OwnerLookup ownerLookup_ = nullptr;
+  const void* ownerContext_ = nullptr;
+
   ankerl::unordered_dense::map<K, V*, Hash> entries_;
   detail::LinkStorage<V> storage_;
 };
