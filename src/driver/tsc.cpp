@@ -146,26 +146,19 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
 ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineArgs) {
   bool useStore = false;
   bool storeDiscardAndRecheck = false;
-  for (const std::string& arg : commandLineArgs) {
-    if (arg == "--store") {
-      useStore = true;
-    } else if (arg == "--store-recheck") {
-      useStore = true;
-      storeDiscardAndRecheck = true;
-    }
-  }
-  std::vector<std::string> filteredArgs;
-  if (useStore) {
-    filteredArgs.reserve(commandLineArgs.size());
-    for (const std::string& arg : commandLineArgs) {
-      if (arg != "--store" && arg != "--store-recheck") {
-        filteredArgs.push_back(arg);
-      }
-    }
-    commandLineArgs = filteredArgs;
-  }
   tsoptions::ParsedCommandLinePtr commandLine =
-      tsoptions::parseCommandLine(commandLineArgs, &sys.fs, sys.currentDirectory);
+      tsoptions::parseCommandLine(commandLineArgs, &sys.fs, sys.currentDirectory, [&](std::string_view arg) {
+        if (arg == "--store") {
+          useStore = true;
+          return true;
+        }
+        if (arg == "--store-recheck") {
+          useStore = true;
+          storeDiscardAndRecheck = true;
+          return true;
+        }
+        return false;
+      });
   tspath::RootedFilePath configFileName;
   // Go tsc.CreateDiagnosticReporter: --quiet reports nothing.
   bool quiet = core::isTrue(commandLine->compilerOptions()->quiet);

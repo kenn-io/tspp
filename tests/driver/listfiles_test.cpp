@@ -240,5 +240,29 @@ TEST_F(ListFilesTest, StoreAndStoreRecheckFlagsMatchSingleThreadedDiagnostics) {
   EXPECT_EQ(diagRecheck, diagBase);
 }
 
+TEST_F(ListFilesTest, StoreAndStoreRecheckFlagsWorkInResponseFiles) {
+  write("proj/tsconfig.json", R"({ "compilerOptions": { "strict": true, "noEmit": true }, "include": ["src"] })");
+  write("proj/src/a.ts", "import { x } from \"./b\";\nexport const y: string = x;\n");
+  write("proj/src/b.ts", "export const x = 42;\n");
+  write("proj/store.rsp", "-p tsconfig.json\n--noEmit\n--store\n");
+  write("proj/recheck.rsp", "-p tsconfig.json\n--noEmit\n--store-recheck\n");
+
+  std::string outBase, outStore, outRecheck, outOptVal;
+  std::vector<std::string> diagBase, diagStore, diagRecheck, diagOptVal;
+  EXPECT_EQ(run({"-p", "tsconfig.json", "--noEmit", "--singleThreaded"}, outBase, diagBase),
+            ExitStatus::DiagnosticsPresentOutputsGenerated);
+  EXPECT_EQ(run({"@store.rsp"}, outStore, diagStore), ExitStatus::DiagnosticsPresentOutputsGenerated);
+  EXPECT_EQ(run({"@recheck.rsp"}, outRecheck, diagRecheck), ExitStatus::DiagnosticsPresentOutputsGenerated);
+
+  ASSERT_EQ(diagBase.size(), 1U);
+  EXPECT_EQ(diagStore, diagBase);
+  EXPECT_EQ(diagRecheck, diagBase);
+
+  // --store in an option-value position (after -p) stays the argument to -p rather than being stripped.
+  EXPECT_EQ(run({"-p", "--store"}, outOptVal, diagOptVal), ExitStatus::DiagnosticsPresentOutputsSkipped);
+  ASSERT_EQ(diagOptVal.size(), 1U);
+  EXPECT_TRUE(diagOptVal[0].starts_with("5058 "));
+}
+
 }  // namespace
 }  // namespace tspp::driver

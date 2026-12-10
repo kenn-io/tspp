@@ -298,24 +298,29 @@ std::vector<ast::DiagnosticPtr> compactAndMergeRelatedInfos(std::vector<ast::Dia
 std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile* sourceFile) {
   if (useStore() && storeDiscardAndRecheck()) {
     checker::CheckerStore* store = checkerStore();
-    if (store != nullptr && store->program().lastStored() == 0) {
-      checkerPool();  // ensure checkerHost_ is initialized
-      bool checkUnused = core::isTrue(options().noUnusedLocals) || core::isTrue(options().noUnusedParameters);
-      checker::Checker discardedChecker(*checkerHost_);
-      if (sourceFile != nullptr) {
-        if (!skipTypeChecking(sourceFile, false)) {
-          discardedChecker.checkSourceFileDiscarded(sourceFile, checkUnused);
-        }
-      } else {
-        for (ast::SourceFile* file : processed_.files) {
-          if (!skipTypeChecking(file, false)) {
-            discardedChecker.checkSourceFileDiscarded(file, checkUnused);
+    if (store != nullptr) {
+      // Serialize the initial store check, discarded pass, and post-discard assertions under the sole checker lock so
+      // concurrent first getSemanticDiagnostics calls cannot race a discarded pass against a committing pass.
+      auto [poolChecker, lock] = checkerPool().getChecker();
+      (void)poolChecker;
+      if (store->program().lastStored() == 0) {
+        bool checkUnused = core::isTrue(options().noUnusedLocals) || core::isTrue(options().noUnusedParameters);
+        checker::Checker discardedChecker(*checkerHost_);
+        if (sourceFile != nullptr) {
+          if (!skipTypeChecking(sourceFile, false)) {
+            discardedChecker.checkSourceFileDiscarded(sourceFile, checkUnused);
+          }
+        } else {
+          for (ast::SourceFile* file : processed_.files) {
+            if (!skipTypeChecking(file, false)) {
+              discardedChecker.checkSourceFileDiscarded(file, checkUnused);
+            }
           }
         }
+        TSPP_ASSERT(store->program().lastStored() == 0, "checker store: discarded pass committed to store");
+        TSPP_ASSERT(store->program().diagnosticPayloadCount() == 0,
+                    "checker store: discarded pass published diagnostic payloads");
       }
-      TSPP_ASSERT(store->program().lastStored() == 0, "checker store: discarded pass committed to store");
-      TSPP_ASSERT(store->program().diagnosticPayloadCount() == 0,
-                  "checker store: discarded pass published diagnostic payloads");
     }
   }
   return collectCheckerDiagnostics(sourceFile, [this](checker::Checker& c, ast::SourceFile* file) {

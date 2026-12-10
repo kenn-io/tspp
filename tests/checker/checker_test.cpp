@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -4968,6 +4970,80 @@ export const bad: number = "oops";
     gotDiags.push_back(prefix + ":" + std::to_string(d->code()) + ":" + formatChain(*d));
   }
   EXPECT_EQ(gotDiags, expectedDiags);
+}
+
+TEST(CheckerStore, ConcurrentFirstGetSemanticDiagnosticsWithDiscardAndRecheck) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/dep.ts", R"(
+export type Box<T> = { value: T };
+export enum E { A = 0, B = E.A.valueOf(), C = 1 }
+export const ok: Box<E> = { value: E.C };
+)"},
+      {"/.src/main.ts", R"(
+import { Box, E, ok } from "./dep";
+export const check: Box<E> = ok;
+export const bad: number = "oops";
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(base->error, "");
+  std::vector<std::string> expectedDiags = formatDiagnosticsWithChains(*base);
+  ASSERT_EQ(expectedDiags.size(), 1U);
+
+  auto opts = std::make_shared<core::CompilerOptions>(*base->options);
+  std::vector<tspath::RootedFilePath> rootNames;
+  for (const auto& f : files) {
+    rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+  }
+  tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
+      opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+  auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = cmd,
+      .singleThreaded = core::Tristate::False,
+      .useStore = true,
+      .storeDiscardAndRecheck = true,
+      .host = base->host.get(),
+  });
+
+  constexpr size_t kThreads = 4;
+  std::mutex startMu;
+  std::condition_variable startCv;
+  size_t ready = 0;
+  bool go = false;
+  std::vector<std::vector<std::string>> results(kThreads);
+  std::vector<std::thread> threads;
+  threads.reserve(kThreads);
+  for (size_t i = 0; i < kThreads; ++i) {
+    threads.emplace_back([&, i] {
+      {
+        std::unique_lock lock(startMu);
+        ++ready;
+        if (ready == kThreads) {
+          go = true;
+          startCv.notify_all();
+        } else {
+          startCv.wait(lock, [&] { return go; });
+        }
+      }
+      std::vector<ast::DiagnosticPtr> diags = prog->getSemanticDiagnostics(nullptr);
+      for (const ast::DiagnosticPtr& d : diags) {
+        std::string prefix = d->file() == nullptr ? "<global>" : d->file()->fileName().asString();
+        results[i].push_back(prefix + ":" + std::to_string(d->code()) + ":" + formatChain(*d));
+      }
+    });
+  }
+  for (std::thread& t : threads) {
+    t.join();
+  }
+
+  for (size_t i = 0; i < kThreads; ++i) {
+    EXPECT_EQ(results[i], expectedDiags);
+  }
+  CheckerStore* store = prog->checkerStore();
+  ASSERT_NE(store, nullptr);
+  EXPECT_GE(store->stats().discardedAttempts, 2U);
+  EXPECT_GE(store->stats().commits, 2U);
 }
 
 #ifdef TSPP_CENSUS
