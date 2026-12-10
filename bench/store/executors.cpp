@@ -1,5 +1,6 @@
 #include "executors.hpp"
 
+#include <ankerl/unordered_dense.h>
 #include <oneapi/tbb/parallel_for.h>
 #include <oneapi/tbb/task_arena.h>
 
@@ -324,7 +325,7 @@ Report runStore(const Workload& w, const StoreOptions& options, Counters& counte
   SharedTable plain(program, w.keys.size());
   SharedTable recordResults(program, w.keys.size(), ValueKind::Record);
   OrderedTable ordered(program, w.keys.size());
-  RecordTable properties(program, size_t{1} << 26);
+  RecordTable properties(program, size_t{1} << 26, ValueKind::Plain, EarlyPublish::Allow);
   std::vector<std::vector<std::string>> fileLines(w.files.size());
   std::atomic<uint64_t> computed{0}, hits{0}, misses{0}, recordProperties{0};
 

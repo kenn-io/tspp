@@ -1077,3 +1077,36 @@ What the measurements already settle for M4:
 3. **Calibration.** Either fit the generator's duplication curve to tsrs at every thread count, with tsgo's
    file assignment in the private executor, or replay a recorded trace of the real checker's queries.
 4. **The real check.** Byte equality with `tsgo --singleThreaded` on real projects stays the gate.
+
+### Store upgrades (M4 Step 3a), 2026-12-09
+
+Upgraded `src/store/` ahead of wiring single-task store mode into `src/checker/`: per-table flat visited-file arrays
+with 2-level 64x64 arena-backed `DenseLocalPages` for cross-file keys and `TaskLocalTable` (removing
+`ankerl::unordered_dense::map` from `Task` and `TaskLocalTable`), `TablePolicy::KeepVisitedFileLocal`, wait-free
+read-side sharded bucket tables for `RecordStore` and generic `TypedInterner` / `LocalInterner`, `holdBack` and
+`EarlyPublish::Allow` on `RecordTable`, and opaque `DiagnosticPayload` attachment with `QueryFrameStack`.
+
+Release preset (Clang 21, `-O3`, ThinLTO), `systemd-run --user --scope -p CPUQuota=1600%`, single runs before
+(`f59fa2e`) and after on `store-sim --microbench` (1M keys):
+
+| Operation | Before (`f59fa2e`) | After (Step 3a) | Speedup |
+| --- | ---: | ---: | ---: |
+| `task-write` | 37.87 ns | 12.23 ns | 3.10x |
+| `commit-per-entry` | 30.90 ns | 11.74 ns | 2.63x |
+| `shared-read-hit` | 4.22 ns | 3.95 ns | 1.07x |
+| `shared-read-miss` | 4.30 ns | 3.34 ns | 1.29x |
+| `intern-new` (`RecordStore`) | 700.39 ns | 89.37 ns | 7.84x |
+| `intern-existing` (`RecordStore`) | 306.57 ns | 43.86 ns | 6.99x |
+| `keep-visited-local-write` | n/a | 4.67 ns | n/a |
+| `keep-visited-local-read` | n/a | 4.37 ns | n/a |
+| `early-publish-record` | n/a | 10.60 ns | n/a |
+| `typed-intern-new` | n/a | 56.10 ns | n/a |
+| `typed-intern-existing` | n/a | 12.98 ns | n/a |
+
+On `bench/store/params/t3code-server.params` (`--executor store`, identical digest `761335d2019233c9`, with
+`EarlyPublish::Allow` on the `properties` `RecordTable`):
+
+| Threads | Before (`f59fa2e`) | After (Step 3a) |
+| --- | --- | --- |
+| 1 | wall 8.864 s, user 8.824 s, 1,982,628 computed | wall 8.237 s (-7.1%), user 8.202 s, 1,982,628 computed |
+| 16 | wall 0.854 s, user 12.799 s, 2,962,009 computed | wall 0.836 s (-2.1%), user 12.554 s, 2,870,087 computed (-91,922) |
