@@ -1,6 +1,6 @@
 #pragma once
 
-// Ids for the shared store (docs/superpowers/specs/2026-12-07-m4a-store-prototype-design.md).
+// Ids for the shared store (docs/design/parallel-checker.md).
 
 #include <cstdint>
 

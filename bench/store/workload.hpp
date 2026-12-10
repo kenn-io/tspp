@@ -2,7 +2,7 @@
 
 // A synthetic program shaped like a checker's work: files of statements whose queries request results keyed by
 // symbols. Shared results are requested by many files (the duplication private checkers repeat); local results are
-// about one file's expressions. See docs/superpowers/specs/2026-12-07-m4a-store-prototype-design.md.
+// about one file's expressions. See docs/design/parallel-checker.md.
 
 #include <cstdint>
 #include <string>

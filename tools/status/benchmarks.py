@@ -1,4 +1,4 @@
-"""Static charts for the JSONL rounds written by bench/dashboard.sh."""
+"""Static charts and tables for the JSONL rounds written by bench/dashboard.sh."""
 
 from datetime import datetime
 from html import escape
@@ -17,6 +17,21 @@ def read_rounds(path):
 
 def measured(row):
     return row and row["status"] in ("ok", "incomplete") and row["wall_s"] > 0
+
+
+def format_rss_gib(row):
+    rss = row.get("rss_kib")
+    if not rss:
+        return "—"
+    return f"{rss / (1024 * 1024):.2f}"
+
+
+def format_cpu_s(row):
+    user = row.get("user_s")
+    sys_s = row.get("sys_s")
+    if user is None or sys_s is None:
+        return "—"
+    return f"{user + sys_s:.2f}"
 
 
 def comparison(rows):
@@ -43,20 +58,73 @@ def comparison(rows):
                 width = 100 * value / scale
                 mark = 100 / scale
                 bar = (f'<svg class="ratio" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">'
-                       f'<rect class="{status}" width="{width:.2f}" height="8" y="1"/>'
+                       f'<rect class="{status} tool-{escape(tool)}" width="{width:.2f}" height="8" y="1"/>'
                        f'<line x1="{mark:.2f}" x2="{mark:.2f}" y1="0" y2="10"/></svg>{value:.2f}×')
             errors = row.get("errors")
             count = "—" if errors is None else f"{errors:,}"
             baseline = indexed.get(("tsgo", threads))
             if tool == "tspp" and errors is not None and baseline and baseline.get("errors") is not None:
-                count += f'<small>{errors - baseline["errors"]:+,} vs tsgo</small>'
+                diff = errors - baseline["errors"]
+                if diff:
+                    count += f'<small>{diff:+,} vs tsgo</small>'
             label = name if status == "ok" else f'{name}<small>{escape(status)}</small>'
             wall = f'{row["wall_s"]:.2f}' if "wall_s" in row else "—"
-            body.append(f'<tr><th scope="row">{label}</th><td class="relative">{bar}</td>'
-                        f'<td class="num">{wall}</td><td class="num">{count}</td></tr>')
-        panels.append(f'<div class="table-wrap"><table><caption>{threads} thread{"s" if threads > 1 else ""}</caption>'
-                      '<thead><tr><th>Tool</th><th>vs tsgo</th><th class="num">Wall (s)</th>'
-                      f'<th class="num">Errors</th></tr></thead><tbody>{"".join(body)}</tbody></table></div>')
+            cpu = format_cpu_s(row)
+            rss = format_rss_gib(row)
+            row_cls = ' class="row-tspp"' if tool == "tspp" else ""
+            body.append(
+                f'<tr{row_cls}><th scope="row">{label}</th><td class="relative">{bar}</td>'
+                f'<td class="num">{wall}</td><td class="num">{cpu}</td>'
+                f'<td class="num">{rss}</td><td class="num">{count}</td></tr>'
+            )
+        panels.append(
+            f'<div class="table-wrap"><table><caption>{threads} thread{"s" if threads > 1 else ""}</caption>'
+            '<thead><tr><th>Tool</th><th>vs tsgo</th><th class="num">Wall (s)</th>'
+            '<th class="num">CPU (s)</th><th class="num">RSS (GiB)</th>'
+            f'<th class="num">Errors</th></tr></thead><tbody>{"".join(body)}</tbody></table></div>'
+        )
+    return f'<div class="bench-pair">{"".join(panels)}</div>'
+
+
+def overview_bars(latest_round):
+    """Render compact horizontal wall-time bar charts for the latest check round (16 threads)."""
+    if not latest_round:
+        return ""
+    panels = []
+    for project, info in latest_round.get("projects", {}).items():
+        rows = [
+            r for r in latest_round.get("results", [])
+            if r["project"] == project and r["phase"] == "check" and r["threads"] == 16 and measured(r)
+        ]
+        if not rows:
+            continue
+        by_tool = {r["tool"]: r for r in rows}
+        ordered = [(t, TOOLS[t], by_tool[t]) for t in TOOLS if t in by_tool]
+        vmax = max(r["wall_s"] for _, _, r in ordered)
+        width, left, right, row_h, top = 460, 114, 128, 28, 10
+        height = top + len(ordered) * row_h + 10
+        plot_w = width - left - right
+        svg = []
+        for idx, (tool, label, row) in enumerate(ordered):
+            y = top + idx * row_h
+            bar_w = max(2.0, plot_w * row["wall_s"] / vmax)
+            cls = "bar-tspp" if tool == "tspp" else "bar-other"
+            rss = format_rss_gib(row)
+            svg.append(
+                f'<text class="bar-label" x="{left - 8}" y="{y + 16}" text-anchor="end">{escape(label)}</text>'
+                f'<rect class="{cls}" x="{left}" y="{y + 4}" width="{bar_w:.1f}" height="16" rx="3"/>'
+                f'<text class="bar-val" x="{left + bar_w + 6:.1f}" y="{y + 16}">'
+                f'{row["wall_s"]:.2f}s · {rss} GiB</text>'
+            )
+        panels.append(
+            f'<figure class="overview-chart"><figcaption><strong>{escape(project)}</strong> '
+            f'<code>{escape(info["config"])}</code> · 16 threads (lower is faster)</figcaption>'
+            f'<svg class="chart hbars" viewBox="0 0 {width} {height}" role="img" '
+            f'aria-label="{escape(project)} 16-thread type-checking wall time by tool">'
+            f'{"".join(svg)}</svg></figure>'
+        )
+    if not panels:
+        return ""
     return f'<div class="bench-pair">{"".join(panels)}</div>'
 
 
@@ -143,15 +211,31 @@ def trend(rounds, project, phase):
             f'{"".join(svg)}</svg></figure>')
 
 
+def trends_section(rounds):
+    if not rounds:
+        return ""
+    latest = rounds[-1]
+    parts = ['<section id="timing-history"><h2>Benchmark timing history</h2>'
+             '<p class="lede">tspp wall time (log scale). '
+             'Outlined marks show early partial checks before checker parity completed.</p>'
+             '<div class="legend"><span>1 thread</span><span>16 threads</span></div>']
+    for project, info in latest["projects"].items():
+        charts = "".join(trend(rounds, project, phase) for phase in PHASES)
+        if charts:
+            parts.append(f'<h3>{escape(project)} <code>{escape(info["config"])}</code></h3>'
+                         f'<div class="bench-pair">{charts}</div>')
+    parts.append("</section>")
+    return "".join(parts)
+
+
 def section(rounds):
     if not rounds:
         return ""
     latest = rounds[-1]
-    intro = (f'<section id="benchmarks"><h2>Checker benchmarks</h2><p class="lede">'
-             f'{escape(latest["date"][:16].replace("T", " "))} UTC · tspp <code>{escape(latest["tspp_commit"][:8])}</code> built with '
-             f'{escape(latest.get("tspp_build", "the release preset"))}. '
-             'Each tool runs once with 1 or 16 CPUs available. The mark is tsgo at the same '
-             'thread count and phase. Outlined marks show partial checks that reached unported code.</p>')
+    intro = (f'<section id="live-benchmarks"><h2>Latest recorded round</h2><p class="lede">'
+             f'{escape(latest["date"][:16].replace("T", " "))} UTC · tspp <code>{escape(latest["tspp_commit"][:8])}</code> '
+             f'({escape(latest.get("tspp_build", "the release preset"))}). '
+             'Each tool ran once with 1 or 16 CPUs available. The vertical mark is tsgo at the same thread count and phase.</p>')
     parts = [intro]
     for project, info in latest["projects"].items():
         parts.append(f'<h3>{escape(project)} <code>{escape(info["config"])}</code></h3>')
@@ -163,10 +247,10 @@ def section(rounds):
         if charts:
             parts.append('<h4>tspp timing history (log scale)</h4><div class="legend"><span>1 thread</span>'
                          f'<span>16 threads</span></div><div class="bench-pair">{charts}</div>')
-    parts.append('<details><summary>Versions and project revisions</summary><dl>')
+    parts.append('<details><summary>Exact versions and project commits</summary><dl>')
     for name, version in latest["versions"].items():
         parts.append(f'<dt>{escape(TOOLS.get(name, name))}</dt><dd>{escape(version or "unavailable")}</dd>')
     for name, info in latest["projects"].items():
         parts.append(f'<dt>{escape(name)}</dt><dd><code>{escape(info["commit"] or "unversioned")}</code></dd>')
-    parts.append('</dl><a href="status.json">Full measurements (JSON)</a></details></section>')
+    parts.append('</dl><p><a href="status.json">Download full measurements (status.json)</a></p></details></section>')
     return "".join(parts)
