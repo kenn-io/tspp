@@ -180,8 +180,8 @@ and `CheckerPool` parity green throughout:
    symbols, and global merges once per `Program` and freeze them. Pool checkers read the frozen prelude and write lazy
    fields of prelude types (such as `Array` members) into per-checker overlays, proving immutable published types while
    staying byte-identical to `tsgo`.
-3. **Store upgrades (done) and single-task store mode.** Before running multiple tasks, adapt `src/store/` for real
-   checker density:
+3. **Store upgrades and single-task store mode (done).** Before running multiple tasks, adapt `src/store/` for real
+   checker density and wire single-task store mode (`--store` and `--store-recheck`) into `src/checker/`:
    - Per-table flat vectors for the visited file and dense 64-slot pages for other files, keeping visited-file
      expression caches task-local (`KEEPS_VISITED_FILE_LOCAL`).
    - Lock-free read-side typed interners over program-lifetime per-worker arenas (locking only on miss) with `LOCAL`

@@ -40,7 +40,8 @@ void showConfig(System& sys, const tsoptions::ParsedCommandLine& config, const t
 
 // Go performCompilation and tsc.EmitAndReportStatistics/EmitFilesAndReportErrors for runs without emit.
 ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr& config,
-                              ExtendedConfigCache& extendedConfigCache, CompileTimes& compileTimes,
+                              ExtendedConfigCache& extendedConfigCache, CompileTimes& compileTimes, bool useStore,
+                              bool storeDiscardAndRecheck,
                               const std::function<void(const ast::DiagnosticPtr&)>& reportDiagnostic) {
   const core::CompilerOptions& options = *config->compilerOptions();
   bool listOnly = core::isTrue(options.listFilesOnly);
@@ -60,6 +61,8 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
   auto parseStart = std::chrono::steady_clock::now();
   std::unique_ptr<compiler::Program> program = compiler::Program::newProgram(compiler::ProgramOptions{
       .config = config,
+      .useStore = useStore,
+      .storeDiscardAndRecheck = storeDiscardAndRecheck,
       .host = host.get(),
   });
   // Declared after the program and its host, so it runs before their destructors on every return.
@@ -141,8 +144,21 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
 }  // namespace
 
 ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineArgs) {
+  bool useStore = false;
+  bool storeDiscardAndRecheck = false;
   tsoptions::ParsedCommandLinePtr commandLine =
-      tsoptions::parseCommandLine(commandLineArgs, &sys.fs, sys.currentDirectory);
+      tsoptions::parseCommandLine(commandLineArgs, &sys.fs, sys.currentDirectory, [&](std::string_view arg) {
+        if (arg == "--store") {
+          useStore = true;
+          return true;
+        }
+        if (arg == "--store-recheck") {
+          useStore = true;
+          storeDiscardAndRecheck = true;
+          return true;
+        }
+        return false;
+      });
   tspath::RootedFilePath configFileName;
   // Go tsc.CreateDiagnosticReporter: --quiet reports nothing.
   bool quiet = core::isTrue(commandLine->compilerOptions()->quiet);
@@ -260,7 +276,8 @@ ExitStatus tscCompilation(System& sys, std::span<const std::string> commandLineA
   }
   // Go takes performIncrementalCompilation for incremental configs; with --listFilesOnly that reads the build info
   // and lists the same program, so both paths run performCompilation here.
-  return performCompilation(sys, configForCompilation, extendedConfigCache, compileTimes, reportDiagnostic);
+  return performCompilation(sys, configForCompilation, extendedConfigCache, compileTimes, useStore,
+                            storeDiscardAndRecheck, reportDiagnostic);
 }
 
 }  // namespace tspp::driver

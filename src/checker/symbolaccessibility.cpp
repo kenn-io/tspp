@@ -432,8 +432,8 @@ std::vector<ast::Symbol*> Checker::getContainersOfSymbol(ast::Symbol* symbol, as
         continue;
       }
       checkExpressionCached(left->expression());
-      if (const SymbolNodeLinks* symLinks = symbolNodeLinks_.tryGet(left->expression()); symLinks != nullptr) {
-        addCandidate(symLinks->resolvedSymbol);
+      if (ast::Symbol* resolved = tryGetCachedResolvedSymbol(left->expression()); resolved != nullptr) {
+        addCandidate(resolved);
       }
       continue;
     }

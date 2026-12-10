@@ -1,0 +1,203 @@
+#pragma once
+
+// Per-program shared-store bridge for src/checker (M4 step 3b).
+//
+// Maps bound AST SourceFiles, Symbols, and dense Nodes into one store::Program key space and owns the shared tables
+// used in store mode (--store). Single-task store mode runs one Checker over store::Task in program order, committing
+// each file and publishing diagnostics through QueryFrameStack<store::DiagnosticPayload>.
+
+#include <ankerl/unordered_dense.h>
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <vector>
+
+#include "ast/ast.hpp"
+#include "store/ids.hpp"
+#include "store/program.hpp"
+#include "store/table.hpp"
+
+namespace tspp::checker {
+
+inline constexpr store::FileId kInvalidStoreFile = ~store::FileId{0};
+inline constexpr uint32_t kExtraSymbolBit = uint32_t{1} << 30;
+
+struct StoreKey {
+  store::FileId file = kInvalidStoreFile;
+  store::Key key = 0;
+
+  constexpr bool valid() const { return file != kInvalidStoreFile; }
+};
+
+// Immutable per-program mapping from SourceFile::fileUid + local dense index to (store::FileId, store::Key).
+class CheckerStoreLayout {
+ public:
+  struct SparseEntry {
+    store::FileId fileId = kInvalidStoreFile;
+    store::Key symbolKeyBase = 0;
+    std::array<store::Key, ast::kDenseNodeClassCount> nodeKeyBase = {};
+  };
+
+  struct CompactEntry {
+    store::FileId fileId = kInvalidStoreFile;
+    std::array<store::Key, ast::kDenseNodeClassCount + 1> keyBases = {};
+  };
+
+  static CheckerStoreLayout build(std::span<ast::SourceFile* const> files,
+                                  std::vector<store::FileLayout>& outFileLayouts, store::Key& outTotalKeys);
+
+  store::FileId fileIdOf(const ast::SourceFile* file) const {
+    if (file == nullptr) {
+      return kInvalidStoreFile;
+    }
+    if (uint32_t uid = file->fileUid; uid != 0) {
+      if (uint32_t off = uid - minUid_; off < compactSpan_) [[likely]] {
+        return compact_[off].fileId;
+      }
+      if (compactSpan_ == 0) {
+        auto it = sparse_.find(uid);
+        return it != sparse_.end() ? it->second.fileId : kInvalidStoreFile;
+      }
+      return kInvalidStoreFile;
+    }
+    auto it = fallbackFileIds_.find(file);
+    return it != fallbackFileIds_.end() ? it->second : kInvalidStoreFile;
+  }
+
+  StoreKey symbolKey(const ast::Symbol* sym) const {
+    uint64_t raw = sym->id.load(std::memory_order_relaxed);
+    if (!ast::isDenseKeyOfClass(raw, 0)) {
+      return {};
+    }
+    uint32_t uid = ast::denseKeyFileUid(raw);
+    uint32_t localIdx = ast::denseKeyLocalIndex(raw);
+    if (uint32_t off = uid - minUid_; off < compactSpan_) [[likely]] {
+      const CompactEntry& entry = compact_[off];
+      if (entry.fileId != kInvalidStoreFile) [[likely]] {
+        return StoreKey{.file = entry.fileId, .key = entry.keyBases[0] + localIdx};
+      }
+      return {};
+    }
+    return symbolKeySlow(uid, localIdx);
+  }
+
+  StoreKey nodeKeyOfClass(const ast::Node* node, ast::DenseNodeClass cls) const {
+    uint64_t raw = node->id.load(std::memory_order_relaxed);
+    uint8_t clsIdx = static_cast<uint8_t>(cls);
+    if (!ast::isDenseKeyOfClass(raw, clsIdx)) {
+      return {};
+    }
+    uint32_t uid = ast::denseKeyFileUid(raw);
+    uint32_t localIdx = ast::denseKeyLocalIndex(raw);
+    if (uint32_t off = uid - minUid_; off < compactSpan_) [[likely]] {
+      const CompactEntry& entry = compact_[off];
+      if (entry.fileId != kInvalidStoreFile) [[likely]] {
+        return StoreKey{.file = entry.fileId, .key = entry.keyBases[clsIdx] + localIdx};
+      }
+      return {};
+    }
+    return nodeKeySlow(uid, localIdx, clsIdx - 1);
+  }
+
+  StoreKey nodeKey(const ast::Node* node) const {
+    uint64_t raw = node->id.load(std::memory_order_relaxed);
+    if (!ast::isDenseKey(raw)) {
+      return {};
+    }
+    uint8_t cls = ast::denseKeyClass(raw);
+    if (cls == 0 || cls > ast::kDenseNodeClassCount) {
+      return {};
+    }
+    uint32_t uid = ast::denseKeyFileUid(raw);
+    uint32_t localIdx = ast::denseKeyLocalIndex(raw);
+    if (uint32_t off = uid - minUid_; off < compactSpan_) [[likely]] {
+      const CompactEntry& entry = compact_[off];
+      if (entry.fileId != kInvalidStoreFile) [[likely]] {
+        return StoreKey{.file = entry.fileId, .key = entry.keyBases[cls] + localIdx};
+      }
+      return {};
+    }
+    return nodeKeySlow(uid, localIdx, cls - 1);
+  }
+
+ private:
+  [[gnu::noinline, gnu::cold]] StoreKey symbolKeySlow(uint32_t uid, uint32_t localIdx) const;
+  [[gnu::noinline, gnu::cold]] StoreKey nodeKeySlow(uint32_t uid, uint32_t localIdx, size_t classIdx) const;
+
+  uint32_t minUid_ = 0;
+  uint32_t compactSpan_ = 0;
+  std::vector<CompactEntry> compact_;
+  ankerl::unordered_dense::map<uint32_t, SparseEntry> sparse_;
+  ankerl::unordered_dense::map<const ast::SourceFile*, store::FileId> fallbackFileIds_;
+};
+
+// Program-lifetime store backing checker tables in store mode.
+class CheckerStore {
+ public:
+  static std::unique_ptr<CheckerStore> build(std::span<ast::SourceFile* const> files);
+  CheckerStore(const CheckerStore&) = delete;
+  CheckerStore& operator=(const CheckerStore&) = delete;
+
+  const CheckerStoreLayout& layout() const { return layout_; }
+  store::Program& program() { return program_; }
+  const store::Program& program() const { return program_; }
+
+  store::FileId fileIdOf(const ast::SourceFile* file) const { return layout_.fileIdOf(file); }
+  StoreKey symbolKey(const ast::Symbol* sym) const { return layout_.symbolKey(sym); }
+  StoreKey nodeKey(const ast::Node* node) const { return layout_.nodeKey(node); }
+  StoreKey nodeKeyOfClass(const ast::Node* node, ast::DenseNodeClass cls) const {
+    return layout_.nodeKeyOfClass(node, cls);
+  }
+
+  // Shared cross-file tables (ShareAll): committed at file end.
+  store::SharedTable& valueSymbolTypes() { return valueSymbolTypes_; }
+  const store::SharedTable& valueSymbolTypes() const { return valueSymbolTypes_; }
+  store::SharedTable& declaredTypes() { return declaredTypes_; }
+  const store::SharedTable& declaredTypes() const { return declaredTypes_; }
+  store::SharedTable& typeAliases() { return typeAliases_; }
+  const store::SharedTable& typeAliases() const { return typeAliases_; }
+  store::SharedTable& aliasTargets() { return aliasTargets_; }
+  const store::SharedTable& aliasTargets() const { return aliasTargets_; }
+  store::SharedTable& typeNodes() { return typeNodes_; }
+  const store::SharedTable& typeNodes() const { return typeNodes_; }
+  store::SharedTable& typeReferenceSymbols() { return typeReferenceSymbols_; }
+  const store::SharedTable& typeReferenceSymbols() const { return typeReferenceSymbols_; }
+  store::SharedTable& declarationSignatures() { return declarationSignatures_; }
+  const store::SharedTable& declarationSignatures() const { return declarationSignatures_; }
+
+  // Visited-file local expression tables (KeepVisitedFileLocal): visited-file writes stay in Task::visited.
+  store::SharedTable& exprTypes() { return exprTypes_; }
+  const store::SharedTable& exprTypes() const { return exprTypes_; }
+  store::SharedTable& resolvedSignatures() { return resolvedSignatures_; }
+  const store::SharedTable& resolvedSignatures() const { return resolvedSignatures_; }
+  store::SharedTable& resolvedSymbols() { return resolvedSymbols_; }
+  const store::SharedTable& resolvedSymbols() const { return resolvedSymbols_; }
+
+  struct Stats {
+    uint64_t commits = 0;
+    uint64_t discardedAttempts = 0;
+  };
+  Stats& stats() { return stats_; }
+  const Stats& stats() const { return stats_; }
+
+ private:
+  CheckerStore(CheckerStoreLayout layout, std::vector<store::FileLayout> fileLayouts, store::Key totalKeys);
+
+  CheckerStoreLayout layout_;
+  store::Program program_;
+  store::SharedTable valueSymbolTypes_;
+  store::SharedTable declaredTypes_;
+  store::SharedTable typeAliases_;
+  store::SharedTable aliasTargets_;
+  store::SharedTable typeNodes_;
+  store::SharedTable typeReferenceSymbols_;
+  store::SharedTable declarationSignatures_;
+  store::SharedTable exprTypes_;
+  store::SharedTable resolvedSignatures_;
+  store::SharedTable resolvedSymbols_;
+  Stats stats_;
+};
+
+}  // namespace tspp::checker

@@ -51,6 +51,8 @@ std::invoke_result_t<F> Checker::runWithoutResolvedSignatureCaching(ast::Node* n
   if (ancestorNode != nullptr) {
     std::vector<std::pair<ast::Node*, Signature*>> cachedResolvedSignatures;
     std::vector<std::pair<ast::Symbol*, Type*>> cachedTypes;
+    size_t savedBypassSigs = storeBypassResolvedSignatures_.size();
+    size_t savedBypassSyms = storeBypassValueSymbolTypes_.size();
     while (ancestorNode != nullptr) {
       Signature* prevSignature = nullptr;
       if (SignatureLinks* signatureLinks = signatureLinks_.tryGet(ancestorNode); signatureLinks != nullptr) {
@@ -58,6 +60,9 @@ std::invoke_result_t<F> Checker::runWithoutResolvedSignatureCaching(ast::Node* n
         signatureLinks->resolvedSignature = nullptr;
       }
       cachedResolvedSignatures.emplace_back(ancestorNode, prevSignature);
+      if (store_ != nullptr) {
+        storeBypassResolvedSignatures_.push_back(ancestorNode);
+      }
       if (ast::isFunctionExpressionOrArrowFunction(ancestorNode)) {
         if (ast::Symbol* symbol = getSymbolOfDeclaration(ancestorNode); symbol != nullptr) {
           Type* prevType = nullptr;
@@ -66,11 +71,16 @@ std::invoke_result_t<F> Checker::runWithoutResolvedSignatureCaching(ast::Node* n
             symbolLinks->resolvedType = nullptr;
           }
           cachedTypes.emplace_back(symbol, prevType);
+          if (store_ != nullptr) {
+            storeBypassValueSymbolTypes_.push_back(symbol);
+          }
         }
       }
       ancestorNode = ast::findAncestor(ancestorNode->parent, ast::isCallLikeOrFunctionLikeExpression);
     }
     std::invoke_result_t<F> result = fn();
+    storeBypassResolvedSignatures_.resize(savedBypassSigs);
+    storeBypassValueSymbolTypes_.resize(savedBypassSyms);
     for (auto [sigNode, resolvedSignature] : cachedResolvedSignatures) {
       if (SignatureLinks* signatureLinks = signatureLinks_.tryGet(sigNode); signatureLinks != nullptr) {
         signatureLinks->resolvedSignature = resolvedSignature;
@@ -181,12 +191,11 @@ evaluator::Value Checker::getConstantValue(ast::Node* node) {
   if (node->kind == ast::Kind::EnumMember) {
     return getEnumMemberValue(node).value;
   }
-  const SymbolNodeLinks* symLinks = symbolNodeLinks_.tryGet(node);
-  if (symLinks == nullptr || symLinks->resolvedSymbol == nullptr) {
+  ast::Symbol* symbol = tryGetCachedResolvedSymbol(node);
+  if (symbol == nullptr) {
     checkExpressionCached(node);  // ensure the cached resolved symbol is set
-    symLinks = symbolNodeLinks_.tryGet(node);
+    symbol = tryGetCachedResolvedSymbol(node);
   }
-  ast::Symbol* symbol = symLinks != nullptr ? symLinks->resolvedSymbol : nullptr;
   if (symbol == nullptr && ast::isEntityNameExpression(node)) {
     symbol = resolveEntityName(node, ast::SymbolFlags::Value, true /*ignoreErrors*/, false /*dontResolveAlias*/,
                                nullptr /*location*/);

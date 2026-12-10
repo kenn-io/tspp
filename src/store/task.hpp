@@ -34,7 +34,56 @@ class Task {
   // become visible.
   void endStatement();
 
-  uint32_t read(const SharedTable& table, FileId file, Key key);
+  uint32_t read(const SharedTable& table, FileId file, Key key) {
+    if (file == visited_) {
+      uint32_t rel = key - visitedFirstKey_;
+      TSPP_ASSERT(rel < visitedKeyCount_, "store: key outside its file");
+      if (table.index() < tableLocals_.size()) {
+        const auto& visited = tableLocals_[table.index()].visited;
+        if (rel < visited.size()) {
+          const LocalSlot& slot = visited[rel];
+          if ((slot.meta & kVisitedGenMask) == visitedGen_) {
+            if ((slot.meta & kDiagBit) != 0) [[unlikely]] {
+              holdBackEnclosingQueries();
+            }
+            return slot.value;
+          }
+        }
+      }
+      if (!table.fileHasWrite(file)) {
+        return 0;
+      }
+      uint64_t cell = table.load(key);
+      if (cellValue(cell) != 0 && cellStamp(cell) <= visitedSnapshot_) {
+        return cellValue(cell);
+      }
+      hiddenMisses_ += cellValue(cell) != 0 ? 1 : 0;
+      return 0;
+    }
+#ifndef NDEBUG
+    checkKey(file, key);
+#endif
+    if (file < snapshots_.size()) [[likely]] {
+      uint64_t slot = snapshots_[file];
+      if ((slot >> 32) == epoch_) [[likely]] {
+        CommitNumber snapshot = static_cast<CommitNumber>(slot);
+        uint32_t sharedVal = 0;
+        if (table.fileHasWrite(file)) {
+          uint64_t cell = table.load(key);
+          sharedVal = cellValue(cell);
+          if (sharedVal != 0 && cellStamp(cell) <= snapshot) [[likely]] {
+            return sharedVal;
+          }
+        }
+        if (uint32_t local = readOtherLocal(table, key); local != 0) {
+          return local;
+        }
+        hiddenMisses_ += sharedVal != 0 ? 1 : 0;
+        return 0;
+      }
+    }
+    return readOtherSlow(table, file, key);
+  }
   // Stores `value` for this task and logs it for the next commit (unless `table` is KeepVisitedFileLocal and
   // `file == visited`, in which case the entry stays local and its diagnostics/payloads publish with the file).
   // A key is written once per task. Diagnostics and payloads are published only if this entry wins its key.
@@ -222,6 +271,19 @@ class Task {
   uint32_t writeRecordImpl(RecordTable& table, RecordId id, uint32_t value, std::span<const Diagnostic> diagnostics,
                            std::span<const DiagnosticPayload> payloads);
   void growLocalRecords();
+  uint32_t readOtherLocal(const SharedTable& table, Key key) {
+    if (table.index() < tableLocals_.size()) {
+      if (const LocalSlot* slot = tableLocals_[table.index()].other.tryGet(key);
+          slot != nullptr && (slot->meta & ~kDiagBit) != 0) {
+        if ((slot->meta & kDiagBit) != 0) [[unlikely]] {
+          holdBackEnclosingQueries();
+        }
+        return slot->value;
+      }
+    }
+    return 0;
+  }
+  [[gnu::noinline]] uint32_t readOtherSlow(const SharedTable& table, FileId file, Key key);
   void clearLog();
   CommitNumber snapshotOf(FileId file);
   void checkKey(FileId file, Key key) const;
@@ -233,6 +295,7 @@ class Task {
   Key visitedKeyCount_ = 0;
   uint32_t visitedGen_ = 2;
   CommitNumber visitedSnapshot_ = 0;
+  CommitNumber epochCommit_ = 0;
   uint32_t prefixAtStart_ = 0;
   // Per file, the snapshot taken in the current epoch: (epoch << 32) | commit number. A new statement or file starts
   // a new epoch, which drops every snapshot without touching the array.
@@ -247,6 +310,11 @@ class Task {
   uint64_t earlyPublishes_ = 0;
   std::vector<LogEntry> log_;
   std::vector<RecordLogEntry> recordLog_;
+  std::vector<PreparedEntry> commitPrepared_;
+  std::vector<size_t> commitCandidates_;
+  std::vector<size_t> commitRecordCandidates_;
+  std::vector<size_t> commitWinners_;
+  std::vector<size_t> commitRecordWinners_;
   uint32_t activeProvisionals_ = 0;
   bool hasVisitedLocalWrites_ = false;
   bool rejected_ = false;

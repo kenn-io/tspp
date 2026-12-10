@@ -337,6 +337,10 @@ ast::DiagnosticPtr Checker::addDiagnostic(ast::DiagnosticPtr diagnostic) {
 #ifdef TSPP_CENSUS
     censusCheckDiagnostic(diagnostic);
 #endif
+    if (activeTask_ != nullptr) {
+      diagnosticFrames_.emit(diagnostic);
+      return diagnostic;
+    }
     return diagnostics_.add(std::move(diagnostic));
   }
   TSPP_CENSUS_RECORD(SerializationDrop);
@@ -2772,6 +2776,49 @@ std::string Checker::getFullyQualifiedName(ast::Symbol* symbol, ast::Node* conta
 
 ast::Symbol* Checker::resolveAlias(ast::Symbol* symbol) {
   TSPP_ASSERT(core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias), "Should only get alias here");
+  if (activeTask_ != nullptr) {
+    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+      if (uint32_t id = activeTask_->read(store_->aliasTargets(), sk.file, sk.key); id != 0) {
+        return storeDecodeSymbol(id);
+      }
+      if (const AliasSymbolLinks* existing = aliasSymbolLinks_.tryGet(symbol);
+          existing != nullptr && existing->aliasTarget != nullptr) {
+        activeTask_->writeWithPayloads(store_->aliasTargets(), sk.file, sk.key,
+                                       storeEncodeSymbol(existing->aliasTarget), {});
+        return existing->aliasTarget;
+      }
+      TSPP_CENSUS_SYMBOL_MISS(AliasTarget, symbol);
+      if (!pushTypeResolution(symbol, TypeSystemPropertyName::AliasTarget)) {
+        return unknownSymbol_;
+      }
+      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+      ast::Node* node = getDeclarationOfAliasSymbol(symbol);
+      TSPP_ASSERT(node != nullptr, "Unexpected nil in resolveAlias");
+      ast::Symbol* target = getTargetOfAliasDeclaration(node, false /*dontRecursivelyResolve*/);
+      if (ast::isNonLocalAlias(target,
+                               ast::SymbolFlags::Value | ast::SymbolFlags::Type | ast::SymbolFlags::Namespace)) {
+        target = resolveIndirectionAlias(symbol, target);
+      }
+      ast::Symbol* resolved = target != nullptr ? target : unknownSymbol_;
+      if (!popTypeResolution()) {
+        error(node, diagnostics::Circular_definition_of_import_alias_0, {symbolToString(symbol)});
+        resolved = unknownSymbol_;
+      }
+      if (uint32_t id = activeTask_->read(store_->aliasTargets(), sk.file, sk.key); id != 0) {
+        return storeDecodeSymbol(id);
+      }
+      activeTask_->writeWithPayloads(store_->aliasTargets(), sk.file, sk.key, storeEncodeSymbol(resolved),
+                                     frame.peek());
+      frame.commitAndDrop();
+      return resolved;
+    }
+  } else if (hasCommittedToStore_) [[unlikely]] {
+    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+      if (uint32_t id = store::cellValue(store_->aliasTargets().load(sk.key)); id != 0) {
+        return storeDecodeSymbol(id);
+      }
+    }
+  }
   AliasSymbolLinks* links = aliasSymbolLinks_.get(symbol);
   if (links->aliasTarget == nullptr) {
     TSPP_CENSUS_SYMBOL_MISS(AliasTarget, symbol);
@@ -2806,8 +2853,7 @@ ast::Symbol* Checker::resolveIndirectionAlias(ast::Symbol* source, ast::Symbol* 
 }
 
 ast::Symbol* Checker::tryResolveAlias(ast::Symbol* symbol) {
-  const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(symbol);
-  if ((links != nullptr && links->aliasTarget != nullptr) ||
+  if (tryGetCachedAliasTarget(symbol) != nullptr ||
       findResolutionCycleStartIndex(symbol, TypeSystemPropertyName::AliasTarget) < 0) {
     return resolveAlias(symbol);
   }
@@ -2884,19 +2930,11 @@ ast::Node* Checker::getDeclarationOfAliasSymbol(ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeOfEnumMember(ast::Symbol* symbol) {
-  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
-  if (links->resolvedType == nullptr) {
-    links->resolvedType = getDeclaredTypeOfEnumMember(symbol);
-  }
-  return links->resolvedType;
+  return cachedValueSymbolType(symbol, [&] { return getDeclaredTypeOfEnumMember(symbol); });
 }
 
 Type* Checker::getTypeOfAccessors(ast::Symbol* symbol) {
-  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
-  if (links->resolvedType == nullptr) {
-    if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
-      return errorType_;
-    }
+  auto compute = [&]() -> Type* {
     ast::Node* getter = ast::getDeclarationOfKind(symbol, ast::Kind::GetAccessor);
     ast::Node* setter = ast::getDeclarationOfKind(symbol, ast::Kind::SetAccessor);
     ast::Node* accessor = nullptr;
@@ -2960,6 +2998,46 @@ Type* Checker::getTypeOfAccessors(ast::Symbol* symbol) {
       }
       t = anyType_;
     }
+    return t;
+  };
+  if (!isStoreValueSymbolTypeBypassed(symbol)) {
+    if (activeTask_ != nullptr) {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
+        }
+        if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
+            existing != nullptr && existing->resolvedType != nullptr) {
+          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id, {});
+          return existing->resolvedType;
+        }
+        if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
+          return errorType_;
+        }
+        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+        Type* t = compute();
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
+        }
+        TSPP_CENSUS_SYMBOL_MISS(ValueSymbol, symbol);
+        activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
+        frame.commitAndDrop();
+        return t;
+      }
+    } else if (hasCommittedToStore_) [[unlikely]] {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = store::cellValue(store_->valueSymbolTypes().load(sk.key)); id != 0) {
+          return storeTypeById(id);
+        }
+      }
+    }
+  }
+  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+  if (links->resolvedType == nullptr) {
+    if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
+      return errorType_;
+    }
+    Type* t = compute();
     if (links->resolvedType == nullptr) {
       TSPP_CENSUS_SYMBOL_MISS(ValueSymbol, symbol);
       links->resolvedType = t;
@@ -2998,6 +3076,53 @@ Type* Checker::getWriteTypeOfAccessors(ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeOfAlias(ast::Symbol* symbol) {
+  if (!isStoreValueSymbolTypeBypassed(symbol)) {
+    if (activeTask_ != nullptr) {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
+        }
+        if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
+            existing != nullptr && existing->resolvedType != nullptr) {
+          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id, {});
+          return existing->resolvedType;
+        }
+        if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
+          return errorType_;
+        }
+        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+        ast::Symbol* targetSymbol = resolveAlias(symbol);
+        ast::Symbol* exportSymbol =
+            getTargetOfAliasDeclaration(getDeclarationOfAliasSymbol(symbol), false /*dontRecursivelyResolve*/);
+        Type* t = nullptr;
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          t = storeTypeById(id);
+        } else if (core::hasFlag(getSymbolFlags(targetSymbol), ast::SymbolFlags::Value)) {
+          t = getTypeOfSymbol(targetSymbol);
+        } else {
+          t = errorType_;
+        }
+        if (!popTypeResolution()) {
+          reportCircularityError(exportSymbol != nullptr ? exportSymbol : symbol);
+          if (t == nullptr) {
+            t = errorType_;
+          }
+        }
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
+        }
+        activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
+        frame.commitAndDrop();
+        return t;
+      }
+    } else if (hasCommittedToStore_) [[unlikely]] {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = store::cellValue(store_->valueSymbolTypes().load(sk.key)); id != 0) {
+          return storeTypeById(id);
+        }
+      }
+    }
+  }
   ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
   if (links->resolvedType == nullptr) {
     if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
@@ -3177,8 +3302,8 @@ Type* Checker::getTypeOfSymbolAtLocation(ast::Symbol* symbol, ast::Node* locatio
         } else {
           t = getTypeOfExpression(location);
         }
-        const SymbolNodeLinks* symLinks = symbolNodeLinks_.tryGet(location);
-        if (symLinks != nullptr && getExportSymbolOfValueSymbolIfExported(symLinks->resolvedSymbol) == symbol) {
+        if (ast::Symbol* resolved = tryGetCachedResolvedSymbol(location);
+            resolved != nullptr && getExportSymbolOfValueSymbolIfExported(resolved) == symbol) {
           return removeOptionalTypeMarker(t);
         }
       }
@@ -3213,11 +3338,7 @@ Type* Checker::removeMissingOrUndefinedType(Type* t) {
 }
 
 Type* Checker::getTypeOfFuncClassEnumModule(ast::Symbol* symbol) {
-  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
-  if (links->resolvedType == nullptr) {
-    links->resolvedType = getTypeOfFuncClassEnumModuleWorker(symbol);
-  }
-  return links->resolvedType;
+  return cachedValueSymbolType(symbol, [&] { return getTypeOfFuncClassEnumModuleWorker(symbol); });
 }
 
 Type* Checker::getTypeOfFuncClassEnumModuleWorker(ast::Symbol* symbol) {
@@ -3366,6 +3487,44 @@ Type* Checker::getWriteTypeOfInstantiatedSymbol(ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeOfVariableOrParameterOrProperty(ast::Symbol* symbol) {
+  if (!isStoreValueSymbolTypeBypassed(symbol)) {
+    if (activeTask_ != nullptr) {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
+          return storeTypeById(id);
+        }
+        if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
+            existing != nullptr && existing->resolvedType != nullptr) {
+          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id, {});
+          return existing->resolvedType;
+        }
+        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+        Type* t = getTypeOfVariableOrParameterOrPropertyWorker(symbol);
+        TSPP_ASSERT(t != nullptr, "Unexpected nil type");
+        bool isContextSensitiveParam = false;
+        ast::Node* decl = symbol->valueDeclaration();
+        if (decl != nullptr) {
+          if (ast::isBindingElement(decl)) {
+            decl = ast::walkUpBindingElementsAndPatterns(decl);
+          }
+          if (ast::isParameterDeclaration(decl)) {
+            isContextSensitiveParam = isContextSensitiveFunctionOrObjectLiteralMethod(decl->parent);
+          }
+        }
+        if (!isContextSensitiveParam && activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key) == 0) {
+          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
+          frame.commitAndDrop();
+        }
+        return t;
+      }
+    } else if (hasCommittedToStore_) [[unlikely]] {
+      if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+        if (uint32_t id = store::cellValue(store_->valueSymbolTypes().load(sk.key)); id != 0) {
+          return storeTypeById(id);
+        }
+      }
+    }
+  }
   ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
   if (links->resolvedType == nullptr) {
     Type* t = getTypeOfVariableOrParameterOrPropertyWorker(symbol);
@@ -3498,10 +3657,9 @@ Type* Checker::getTypeForBindingElementParent(ast::Node* node, CheckMode checkMo
   if (checkMode == CheckMode::Normal) {
     // We can use a cached resolved type if no optionality was included in that type.
     if (ast::Symbol* symbol = getSymbolOfDeclaration(node); symbol != nullptr) {
-      if (const ValueSymbolLinks* valLinks = valueSymbolLinks_.tryGet(symbol);
-          valLinks != nullptr && valLinks->resolvedType != nullptr &&
-          !(strictNullChecks_ && isOptionalDeclaration(node))) {
-        return valLinks->resolvedType;
+      if (Type* cached = tryGetCachedValueSymbolType(symbol);
+          cached != nullptr && !(strictNullChecks_ && isOptionalDeclaration(node))) {
+        return cached;
       }
     }
   }
@@ -4122,13 +4280,7 @@ Type* Checker::tryGetTypeFromTypeNode(ast::Node* declaration) {
 }
 
 Type* Checker::getDeclaredTypeOfClassOrInterface(ast::Symbol* symbol) {
-  DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
-  if (links->declaredType == nullptr) {
-    TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
-    ObjectFlags kind =
-        core::hasFlag(symbol->flags(), ast::SymbolFlags::Class) ? ObjectFlags::Class : ObjectFlags::Interface;
-    Type* t = newObjectType(kind, symbol);
-    links->declaredType = t;
+  auto finishType = [&](ObjectFlags kind, Type* t) {
     std::vector<Type*> outerTypeParameters = getOuterTypeParametersOfClassOrInterface(symbol);
     std::vector<Type*> typeParameters =
         appendLocalTypeParametersOfClassOrInterfaceOrTypeAlias(outerTypeParameters, symbol);
@@ -4146,6 +4298,43 @@ Type* Checker::getDeclaredTypeOfClassOrInterface(ast::Symbol* symbol) {
       inst[getTypeListKey(resolvedTypeArguments(d))] = t;
       d->target = t;
     }
+  };
+  if (activeTask_ != nullptr) {
+    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+      if (uint32_t id = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); id != 0) {
+        return storeTypeById(id);
+      }
+      if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol);
+          existing != nullptr && existing->declaredType != nullptr) {
+        activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, existing->declaredType->id, {});
+        return existing->declaredType;
+      }
+      TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
+      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+      ObjectFlags kind =
+          core::hasFlag(symbol->flags(), ast::SymbolFlags::Class) ? ObjectFlags::Class : ObjectFlags::Interface;
+      Type* t = newObjectType(kind, symbol);
+      activeTask_->writeProvisional(store_->declaredTypes(), sk.file, sk.key, t->id);
+      finishType(kind, t);
+      activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, t->id, frame.peek());
+      frame.commitAndDrop();
+      return t;
+    }
+  } else if (hasCommittedToStore_) [[unlikely]] {
+    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+      if (uint32_t id = store::cellValue(store_->declaredTypes().load(sk.key)); id != 0) {
+        return storeTypeById(id);
+      }
+    }
+  }
+  DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
+  if (links->declaredType == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
+    ObjectFlags kind =
+        core::hasFlag(symbol->flags(), ast::SymbolFlags::Class) ? ObjectFlags::Class : ObjectFlags::Interface;
+    Type* t = newObjectType(kind, symbol);
+    links->declaredType = t;
+    finishType(kind, t);
   }
   return links->declaredType;
 }
@@ -4358,12 +4547,7 @@ std::vector<Type*> Checker::appendTypeParameters(std::vector<Type*> typeParamete
 }
 
 Type* Checker::getDeclaredTypeOfTypeParameter(ast::Symbol* symbol) {
-  DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
-  if (links->declaredType == nullptr) {
-    TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
-    links->declaredType = newTypeParameter(symbol);
-  }
-  return links->declaredType;
+  return cachedDeclaredType(symbol, [&] { return newTypeParameter(symbol); });
 }
 
 Type* Checker::createTypeFromGenericGlobalType(Type* genericGlobalType, std::span<Type* const> typeArguments) {
@@ -5158,12 +5342,7 @@ ast::Symbol* Checker::getUndefinedProperty(ast::Symbol* prop) {
 }
 
 Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
-  TypeAliasLinks* links = typeAliasLinks_.get(symbol);
-  if (links->declaredType == nullptr) {
-    TSPP_CENSUS_SYMBOL_MISS(TypeAlias, symbol);
-    if (!pushTypeResolution(symbol, TypeSystemPropertyName::DeclaredType)) {
-      return errorType_;
-    }
+  auto compute = [&]() -> Type* {
     ast::Node* declaration = nullptr;
     for (ast::Node* d : symbol->declarations()) {
       if (ast::isTypeOrJSTypeAliasDeclaration(d)) {
@@ -5178,6 +5357,7 @@ Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
       if (!typeParameters.empty()) {
         // Initialize the instantiation cache for generic type aliases. The declared type corresponds to
         // an instantiation of the type alias with the type parameters supplied as type arguments.
+        TypeAliasLinks* links = typeAliasLinks_.get(symbol);
         links->typeParameters = arena_.copyArray<Type*>(typeParameters);
         links->instantiations = &instantiationMaps_.emplace_back();
         (*links->instantiations)[getTypeListKey(links->typeParameters)] = t;
@@ -5190,6 +5370,45 @@ Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
       error(errorNode, diagnostics::Type_alias_0_circularly_references_itself, {symbolToString(symbol)});
       t = errorType_;
     }
+    return t;
+  };
+  if (activeTask_ != nullptr) {
+    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+      if (uint32_t id = activeTask_->read(store_->typeAliases(), sk.file, sk.key); id != 0) {
+        return storeTypeById(id);
+      }
+      if (const TypeAliasLinks* existing = typeAliasLinks_.tryGet(symbol);
+          existing != nullptr && existing->declaredType != nullptr) {
+        activeTask_->writeWithPayloads(store_->typeAliases(), sk.file, sk.key, existing->declaredType->id, {});
+        return existing->declaredType;
+      }
+      TSPP_CENSUS_SYMBOL_MISS(TypeAlias, symbol);
+      if (!pushTypeResolution(symbol, TypeSystemPropertyName::DeclaredType)) {
+        return errorType_;
+      }
+      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+      Type* t = compute();
+      if (uint32_t id = activeTask_->read(store_->typeAliases(), sk.file, sk.key); id != 0) {
+        return storeTypeById(id);
+      }
+      activeTask_->writeWithPayloads(store_->typeAliases(), sk.file, sk.key, t->id, frame.peek());
+      frame.commitAndDrop();
+      return t;
+    }
+  } else if (hasCommittedToStore_) [[unlikely]] {
+    if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+      if (uint32_t id = store::cellValue(store_->typeAliases().load(sk.key)); id != 0) {
+        return storeTypeById(id);
+      }
+    }
+  }
+  TypeAliasLinks* links = typeAliasLinks_.get(symbol);
+  if (links->declaredType == nullptr) {
+    TSPP_CENSUS_SYMBOL_MISS(TypeAlias, symbol);
+    if (!pushTypeResolution(symbol, TypeSystemPropertyName::DeclaredType)) {
+      return errorType_;
+    }
+    Type* t = compute();
     if (links->declaredType == nullptr) {
       links->declaredType = t;
     }
@@ -6169,14 +6388,12 @@ ast::Symbol* Checker::getSymbolOfNameOrPropertyAccessExpression(ast::Node* name)
       return getSymbolForPrivateIdentifierExpression(name);
     }
     if (ast::isPropertyAccessExpression(name) || ast::isQualifiedName(name)) {
-      const SymbolNodeLinks* links = symbolNodeLinks_.tryGet(name);
-      if (links != nullptr && links->resolvedSymbol != nullptr) {
-        return links->resolvedSymbol;
+      if (ast::Symbol* cached = tryGetCachedResolvedSymbol(name); cached != nullptr) {
+        return cached;
       }
       if (ast::isPropertyAccessExpression(name)) {
         checkPropertyAccessExpression(name, CheckMode::Normal, false /*writeOnly*/);
-        links = symbolNodeLinks_.tryGet(name);
-        if ((links == nullptr || links->resolvedSymbol == nullptr) && !ast::isPrivateIdentifier(name->name())) {
+        if (tryGetCachedResolvedSymbol(name) == nullptr && !ast::isPrivateIdentifier(name->name())) {
           ast::Symbol* indexSymbol = getApplicableIndexSymbol(checkExpressionCached(name->expression()),
                                                               getLiteralTypeFromPropertyName(name->name()));
           if (indexSymbol != nullptr) {
@@ -6187,8 +6404,7 @@ ast::Symbol* Checker::getSymbolOfNameOrPropertyAccessExpression(ast::Node* name)
       } else {
         checkQualifiedName(name, CheckMode::Normal);
       }
-      links = symbolNodeLinks_.tryGet(name);
-      ast::Symbol* resolved = links != nullptr ? links->resolvedSymbol : nullptr;
+      ast::Symbol* resolved = tryGetCachedResolvedSymbol(name);
       if (resolved == nullptr && isJSDoc && ast::isQualifiedName(name)) {
         return resolveJSDocMemberName(name);
       }
@@ -7625,84 +7841,114 @@ std::span<Signature* const> Checker::getSignaturesOfSymbol(ast::Symbol* symbol) 
 }
 
 Signature* Checker::getSignatureFromDeclaration(ast::Node* declaration) {
+  auto compute = [&]() -> Signature* {
+    std::vector<ast::Symbol*> parameters;
+    SignatureFlags flags = SignatureFlags::None;
+    ast::Symbol* thisParameter = nullptr;
+    int32_t minArgumentCount = 0;
+    ast::Node* iife = ast::getImmediatelyInvokedFunctionExpression(declaration);
+    auto declParams = declaration->parameters();
+    bool isUntypedSignatureInJSFile =
+        iife == nullptr && ast::isInJSFile(declaration) &&
+        (ast::isFunctionExpression(declaration) || ast::isArrowFunction(declaration) ||
+         ast::isMethodOrAccessor(declaration) || ast::isFunctionDeclaration(declaration) ||
+         ast::isConstructorDeclaration(declaration)) &&
+        std::ranges::all_of(declParams, [](ast::Node* p) { return p->type() == nullptr; }) &&
+        getContextualType(declaration, ContextFlags::Signature) == nullptr;
+    if (isUntypedSignatureInJSFile) {
+      flags |= SignatureFlags::IsUntypedSignatureInJSFile;
+    }
+    for (size_t i = 0; i < declParams.size(); ++i) {
+      ast::Node* param = declParams[i];
+      ast::Symbol* paramSymbol = param->declarationData() == nullptr ? nullptr : param->declarationData()->symbol;
+      ast::Node* typeNode = param->type();
+      if (paramSymbol != nullptr && core::hasFlag(paramSymbol->flags(), ast::SymbolFlags::Property) &&
+          !ast::isBindingPattern(param->name())) {
+        paramSymbol = resolveName(param, paramSymbol->name(), ast::SymbolFlags::Value, nullptr, false /*isUse*/,
+                                  false /*excludeGlobals*/);
+      }
+      if (i == 0 && paramSymbol != nullptr && paramSymbol->name() == ast::internalSymbolNameThis) {
+        thisParameter = param->declarationData()->symbol;
+      } else {
+        parameters.push_back(paramSymbol);
+      }
+      if (typeNode != nullptr && typeNode->kind == ast::Kind::LiteralType) {
+        flags |= SignatureFlags::HasLiteralTypes;
+      }
+      bool isOptionalParameter =
+          isOptionalDeclaration(param) || param->initializer() != nullptr || isRestParameter(param) ||
+          (iife != nullptr && parameters.size() > iife->arguments().size() && typeNode == nullptr);
+      if (!isOptionalParameter) {
+        minArgumentCount = static_cast<int32_t>(parameters.size());
+      }
+    }
+    // If only one accessor includes a this-type annotation, the other behaves as if it had the same type annotation
+    if ((ast::isGetAccessorDeclaration(declaration) || ast::isSetAccessorDeclaration(declaration)) &&
+        hasBindableName(declaration) && thisParameter == nullptr) {
+      ast::Kind otherKind =
+          ast::isGetAccessorDeclaration(declaration) ? ast::Kind::SetAccessor : ast::Kind::GetAccessor;
+      ast::Node* other = ast::getDeclarationOfKind(getSymbolOfDeclaration(declaration), otherKind);
+      if (other != nullptr) {
+        thisParameter = getAnnotatedAccessorThisParameter(other);
+      }
+    }
+    std::vector<Type*> typeParameters;
+    if (ast::isConstructorDeclaration(declaration)) {
+      Type* classType =
+          getDeclaredTypeOfClassOrInterface(getMergedSymbol(declaration->parent->declarationData()->symbol));
+      auto localTps = classType->asInterfaceType()->localTypeParameters();
+      typeParameters.assign(localTps.begin(), localTps.end());
+    } else {
+      typeParameters = getTypeParametersFromDeclaration(declaration);
+    }
+    if (hasRestParameter(declaration)) {
+      flags |= SignatureFlags::HasRestParameter;
+    }
+    if (ast::isConstructorTypeNode(declaration) || ast::isConstructorDeclaration(declaration) ||
+        ast::isConstructSignatureDeclaration(declaration)) {
+      flags |= SignatureFlags::Construct;
+    }
+    if ((ast::isConstructorTypeNode(declaration) &&
+         ast::hasSyntacticModifier(declaration, ast::ModifierFlags::Abstract)) ||
+        (ast::isConstructorDeclaration(declaration) &&
+         ast::hasSyntacticModifier(declaration->parent, ast::ModifierFlags::Abstract))) {
+      flags |= SignatureFlags::Abstract;
+    }
+    return newSignature(flags, declaration, typeParameters, thisParameter, parameters, nullptr /*resolvedReturnType*/,
+                        nullptr /*resolvedTypePredicate*/, minArgumentCount);
+  };
+  if (activeTask_ != nullptr) {
+    if (StoreKey sk = store_->nodeKey(declaration); sk.valid()) {
+      if (uint32_t id = activeTask_->read(store_->declarationSignatures(), sk.file, sk.key); id != 0) {
+        return storeSignatureById(id);
+      }
+      if (const SignatureLinks* existing = signatureLinks_.tryGet(declaration);
+          existing != nullptr && existing->resolvedSignature != nullptr) {
+        activeTask_->writeWithPayloads(store_->declarationSignatures(), sk.file, sk.key,
+                                       existing->resolvedSignature->id, {});
+        return existing->resolvedSignature;
+      }
+      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+      Signature* sig = compute();
+      if (uint32_t id = activeTask_->read(store_->declarationSignatures(), sk.file, sk.key); id != 0) {
+        return storeSignatureById(id);
+      }
+      activeTask_->writeWithPayloads(store_->declarationSignatures(), sk.file, sk.key, sig->id, frame.peek());
+      frame.commitAndDrop();
+      return sig;
+    }
+  } else if (hasCommittedToStore_) [[unlikely]] {
+    if (StoreKey sk = store_->nodeKey(declaration); sk.valid()) {
+      if (uint32_t id = store::cellValue(store_->declarationSignatures().load(sk.key)); id != 0) {
+        return storeSignatureById(id);
+      }
+    }
+  }
   SignatureLinks* links = signatureLinks_.get(declaration);
   if (links->resolvedSignature != nullptr) {
     return links->resolvedSignature;
   }
-  std::vector<ast::Symbol*> parameters;
-  SignatureFlags flags = SignatureFlags::None;
-  ast::Symbol* thisParameter = nullptr;
-  int32_t minArgumentCount = 0;
-  ast::Node* iife = ast::getImmediatelyInvokedFunctionExpression(declaration);
-  auto declParams = declaration->parameters();
-  bool isUntypedSignatureInJSFile =
-      iife == nullptr && ast::isInJSFile(declaration) &&
-      (ast::isFunctionExpression(declaration) || ast::isArrowFunction(declaration) ||
-       ast::isMethodOrAccessor(declaration) || ast::isFunctionDeclaration(declaration) ||
-       ast::isConstructorDeclaration(declaration)) &&
-      std::ranges::all_of(declParams, [](ast::Node* p) { return p->type() == nullptr; }) &&
-      getContextualType(declaration, ContextFlags::Signature) == nullptr;
-  if (isUntypedSignatureInJSFile) {
-    flags |= SignatureFlags::IsUntypedSignatureInJSFile;
-  }
-  for (size_t i = 0; i < declParams.size(); ++i) {
-    ast::Node* param = declParams[i];
-    ast::Symbol* paramSymbol = param->declarationData() == nullptr ? nullptr : param->declarationData()->symbol;
-    ast::Node* typeNode = param->type();
-    if (paramSymbol != nullptr && core::hasFlag(paramSymbol->flags(), ast::SymbolFlags::Property) &&
-        !ast::isBindingPattern(param->name())) {
-      paramSymbol = resolveName(param, paramSymbol->name(), ast::SymbolFlags::Value, nullptr, false /*isUse*/,
-                                false /*excludeGlobals*/);
-    }
-    if (i == 0 && paramSymbol != nullptr && paramSymbol->name() == ast::internalSymbolNameThis) {
-      thisParameter = param->declarationData()->symbol;
-    } else {
-      parameters.push_back(paramSymbol);
-    }
-    if (typeNode != nullptr && typeNode->kind == ast::Kind::LiteralType) {
-      flags |= SignatureFlags::HasLiteralTypes;
-    }
-    bool isOptionalParameter = isOptionalDeclaration(param) || param->initializer() != nullptr ||
-                               isRestParameter(param) ||
-                               (iife != nullptr && parameters.size() > iife->arguments().size() && typeNode == nullptr);
-    if (!isOptionalParameter) {
-      minArgumentCount = static_cast<int32_t>(parameters.size());
-    }
-  }
-  // If only one accessor includes a this-type annotation, the other behaves as if it had the same type annotation
-  if ((ast::isGetAccessorDeclaration(declaration) || ast::isSetAccessorDeclaration(declaration)) &&
-      hasBindableName(declaration) && thisParameter == nullptr) {
-    ast::Kind otherKind = ast::isGetAccessorDeclaration(declaration) ? ast::Kind::SetAccessor : ast::Kind::GetAccessor;
-    ast::Node* other = ast::getDeclarationOfKind(getSymbolOfDeclaration(declaration), otherKind);
-    if (other != nullptr) {
-      thisParameter = getAnnotatedAccessorThisParameter(other);
-    }
-  }
-  std::vector<Type*> typeParameters;
-  if (ast::isConstructorDeclaration(declaration)) {
-    Type* classType =
-        getDeclaredTypeOfClassOrInterface(getMergedSymbol(declaration->parent->declarationData()->symbol));
-    auto localTps = classType->asInterfaceType()->localTypeParameters();
-    typeParameters.assign(localTps.begin(), localTps.end());
-  } else {
-    typeParameters = getTypeParametersFromDeclaration(declaration);
-  }
-  if (hasRestParameter(declaration)) {
-    flags |= SignatureFlags::HasRestParameter;
-  }
-  if (ast::isConstructorTypeNode(declaration) || ast::isConstructorDeclaration(declaration) ||
-      ast::isConstructSignatureDeclaration(declaration)) {
-    flags |= SignatureFlags::Construct;
-  }
-  if ((ast::isConstructorTypeNode(declaration) &&
-       ast::hasSyntacticModifier(declaration, ast::ModifierFlags::Abstract)) ||
-      (ast::isConstructorDeclaration(declaration) &&
-       ast::hasSyntacticModifier(declaration->parent, ast::ModifierFlags::Abstract))) {
-    flags |= SignatureFlags::Abstract;
-  }
-  links->resolvedSignature =
-      newSignature(flags, declaration, typeParameters, thisParameter, parameters, nullptr /*resolvedReturnType*/,
-                   nullptr /*resolvedTypePredicate*/, minArgumentCount);
+  links->resolvedSignature = compute();
   return links->resolvedSignature;
 }
 
@@ -9018,12 +9264,12 @@ ast::Symbol* Checker::instantiateSymbol(ast::Symbol* symbol, TypeMapper* m) {
     return symbol;
   }
   const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
-  if (links != nullptr && links->resolvedType != nullptr &&
-      !core::hasFlag(links->resolvedType->flags, TypeFlags::StructuredOrInstantiable)) {
+  if (Type* resolvedType = tryGetCachedValueSymbolType(symbol);
+      resolvedType != nullptr && !core::hasFlag(resolvedType->flags, TypeFlags::StructuredOrInstantiable)) {
     if (!core::hasFlag(symbol->flags(), ast::SymbolFlags::SetAccessor)) {
       return symbol;
     }
-    if (links->getWriteType() != nullptr &&
+    if (links != nullptr && links->getWriteType() != nullptr &&
         !core::hasFlag(links->getWriteType()->flags, TypeFlags::StructuredOrInstantiable)) {
       return symbol;
     }
@@ -9837,12 +10083,10 @@ int Checker::findResolutionCycleStartIndex(TypeSystemEntity target, TypeSystemPr
 bool Checker::typeResolutionHasProperty(const TypeResolution& r) {
   switch (r.propertyName) {
     case TypeSystemPropertyName::Type: {
-      const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(std::get<ast::Symbol*>(r.target));
-      return links != nullptr && links->resolvedType != nullptr;
+      return tryGetCachedValueSymbolType(std::get<ast::Symbol*>(r.target)) != nullptr;
     }
     case TypeSystemPropertyName::DeclaredType: {
-      const TypeAliasLinks* links = typeAliasLinks_.tryGet(std::get<ast::Symbol*>(r.target));
-      return links != nullptr && links->declaredType != nullptr;
+      return tryGetCachedTypeAliasType(std::get<ast::Symbol*>(r.target)) != nullptr;
     }
     case TypeSystemPropertyName::ResolvedTypeArguments:
       return !resolvedTypeArguments(std::get<Type*>(r.target)->asTypeReference()).empty();
@@ -9863,8 +10107,7 @@ bool Checker::typeResolutionHasProperty(const TypeResolution& r) {
       return links != nullptr && links->getWriteType() != nullptr;
     }
     case TypeSystemPropertyName::AliasTarget: {
-      const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(std::get<ast::Symbol*>(r.target));
-      return links != nullptr && links->aliasTarget != nullptr;
+      return tryGetCachedAliasTarget(std::get<ast::Symbol*>(r.target)) != nullptr;
     }
   }
   core::fatal("Unhandled case in typeResolutionHasProperty");

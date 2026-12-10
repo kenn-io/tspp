@@ -80,6 +80,22 @@ class Program {
     return diagnosticPayloads_;
   }
 
+  // Number of published diagnostic payloads so far.
+  size_t diagnosticPayloadCount() const {
+    std::lock_guard lock(commitMutex_);
+    return diagnosticPayloads_.size();
+  }
+
+  // Published opaque diagnostic payloads in [from, diagnosticPayloadCount()).
+  std::vector<DiagnosticPayload> diagnosticPayloadsSince(size_t from) const {
+    std::lock_guard lock(commitMutex_);
+    if (from >= diagnosticPayloads_.size()) {
+      return {};
+    }
+    return std::vector<DiagnosticPayload>(diagnosticPayloads_.begin() + static_cast<ptrdiff_t>(from),
+                                          diagnosticPayloads_.end());
+  }
+
 #ifdef TSPP_STORE_TESTING
   void setHooksForTest(CommitHooks hooks) { hooks_ = std::move(hooks); }
   void advanceForTest(CommitNumber number) { lastStored_.store(number, std::memory_order_release); }

@@ -479,7 +479,7 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
   TypeNodeLinks* links = typeNodeLinks_.get(declaration);
   Type* target = nullptr;
   if (core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {  // Deferred type reference
-    target = links->resolvedType;
+    target = tryGetCachedTypeNode(declaration);
   } else if (core::hasFlag(t->objectFlags, ObjectFlags::Instantiated)) {
     target = t->target();
   } else {

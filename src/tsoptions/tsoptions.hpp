@@ -533,7 +533,8 @@ ParsedCommandLinePtr newParsedCommandLine(std::shared_ptr<core::CompilerOptions>
 
 std::pair<core::Slice<Any>, Diagnostics> parseListTypeOption(const CommandLineOption* opt, std::string_view value);
 ParsedCommandLinePtr parseCommandLine(std::span<const std::string> commandLine, vfs::FS* fs,
-                                      const tspath::RootedDirectoryPath& currentDirectory);
+                                      const tspath::RootedDirectoryPath& currentDirectory,
+                                      const std::function<bool(std::string_view)>& extraFlag = {});
 std::pair<Any, Diagnostics> convertJsonOptionOfEnumType(const CommandLineOption* opt, std::string_view value,
                                                         ast::Node* valueExpression, ast::SourceFile* sourceFile);
 

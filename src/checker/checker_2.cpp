@@ -1177,6 +1177,38 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
   if (checkMode != CheckMode::Normal) {
     return checkExpressionEx(node, checkMode);
   }
+  if (activeTask_ != nullptr) {
+    if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+      if (uint32_t id = activeTask_->read(store_->exprTypes(), sk.file, sk.key); id != 0) {
+        return storeTypeById(id);
+      }
+      if (const TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
+          links != nullptr && links->resolvedType != nullptr) {
+        activeTask_->writeWithPayloads(store_->exprTypes(), sk.file, sk.key, links->resolvedType->id, {});
+        return links->resolvedType;
+      }
+      TSPP_CENSUS_NODE_MISS(ExprType, node);
+      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+      auto saveFlowLoopStack = std::move(flowLoopStack_);
+      auto saveFlowTypeCache = std::move(flowTypeCache_);
+      flowLoopStack_.clear();
+      flowTypeCache_.clear();
+      Type* t = checkExpressionEx(node, checkMode);
+      flowTypeCache_ = std::move(saveFlowTypeCache);
+      flowLoopStack_ = std::move(saveFlowLoopStack);
+      if (activeTask_->read(store_->exprTypes(), sk.file, sk.key) == 0) {
+        activeTask_->writeWithPayloads(store_->exprTypes(), sk.file, sk.key, t->id, frame.peek());
+        frame.commitAndDrop();
+      }
+      return t;
+    }
+  } else if (hasCommittedToStore_) [[unlikely]] {
+    if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+      if (uint32_t id = store::cellValue(store_->exprTypes().load(sk.key)); id != 0) {
+        return storeTypeById(id);
+      }
+    }
+  }
   TypeNodeLinks* links = typeNodeLinks_.get(node);
   if (links->resolvedType == nullptr) {
     TSPP_CENSUS_NODE_MISS(ExprType, node);
@@ -1534,6 +1566,10 @@ Type* Checker::checkPrivateIdentifierExpression(ast::Node* node) {
 }
 
 ast::Symbol* Checker::getSymbolForPrivateIdentifierExpression(ast::Node* node) {
+  if (store_ != nullptr) {
+    return cachedResolvedSymbol(node, store_->resolvedSymbols(),
+                                [&] { return lookupSymbolForPrivateIdentifierDeclaration(node->text(), node); });
+  }
   SymbolNodeLinks* links = symbolNodeLinks_.get(node);
   if (links->resolvedSymbol == nullptr) {
     TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
@@ -2180,6 +2216,64 @@ bool Checker::isSymbolOrSymbolForCall(ast::Node* node) {
 
 Signature* Checker::getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
                                          CheckMode checkMode) {
+  if (!isStoreResolvedSignatureBypassed(node)) {
+    if (activeTask_ != nullptr) {
+      if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+        const SignatureLinks* existingLinks = signatureLinks_.tryGet(node);
+        Signature* cached = existingLinks != nullptr ? existingLinks->resolvedSignature : nullptr;
+        if (cached != nullptr && cached != resolvingSignature_ && candidatesOutArray == nullptr) {
+          return cached;
+        }
+        if (cached == nullptr && candidatesOutArray == nullptr) {
+          if (uint32_t id = activeTask_->read(store_->resolvedSignatures(), sk.file, sk.key); id != 0) {
+            return storeSignatureById(id);
+          }
+        }
+        SignatureLinks* links = signatureLinks_.get(node);
+        if (cached == nullptr) {
+          TSPP_CENSUS_NODE_MISS(ResolvedSignature, node);
+        }
+        store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+        size_t saveResolutionStart = resolutionStart_;
+        if (cached == nullptr) {
+          resolutionStart_ = typeResolutions_.size();
+        }
+        links->resolvedSignature = resolvingSignature_;
+        Signature* result = resolveSignature(node, candidatesOutArray, checkMode);
+        resolutionStart_ = saveResolutionStart;
+        if (result != resolvingSignature_) {
+          uint32_t existing = activeTask_->read(store_->resolvedSignatures(), sk.file, sk.key);
+          if (existing != 0) {
+            TSPP_CENSUS_RECORD(SignatureReentry);
+            result = storeSignatureById(existing);
+            links->resolvedSignature = flowLoopStack_.empty() ? nullptr : cached;
+          } else {
+            if (links->resolvedSignature != resolvingSignature_) {
+              TSPP_CENSUS_RECORD(SignatureReentry);
+              result = links->resolvedSignature;
+            }
+            if (flowLoopStack_.empty()) {
+              activeTask_->writeWithPayloads(store_->resolvedSignatures(), sk.file, sk.key, result->id, frame.peek());
+              frame.commitAndDrop();
+              links->resolvedSignature = nullptr;
+            } else {
+              links->resolvedSignature = cached;
+            }
+          }
+        }
+        return result;
+      }
+    } else if (hasCommittedToStore_ && candidatesOutArray == nullptr) [[unlikely]] {
+      if (const SignatureLinks* sigLinks = signatureLinks_.tryGet(node);
+          sigLinks == nullptr || sigLinks->resolvedSignature == nullptr) {
+        if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+          if (uint32_t id = store::cellValue(store_->resolvedSignatures().load(sk.key)); id != 0) {
+            return storeSignatureById(id);
+          }
+        }
+      }
+    }
+  }
   SignatureLinks* links = signatureLinks_.get(node);
   Signature* cached = links->resolvedSignature;
   if (cached != nullptr && cached != resolvingSignature_ && candidatesOutArray == nullptr) {
@@ -4536,6 +4630,38 @@ void Checker::assignNonContextualParameterTypes(Signature* signature) {
 }
 
 void Checker::assignParameterType(ast::Symbol* parameter, Type* contextualType) {
+  if (activeTask_ != nullptr) {
+    if (StoreKey sk = store_->symbolKey(parameter); sk.valid()) {
+      if (tryGetCachedValueSymbolType(parameter) != nullptr) {
+        return;
+      }
+      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+      ast::Node* declaration = parameter->valueDeclaration();
+      Type* t = contextualType;
+      if (t == nullptr) {
+        if (declaration != nullptr) {
+          t = getWidenedTypeForVariableLikeDeclaration(declaration, true /*reportErrors*/);
+        } else {
+          t = getTypeOfSymbol(parameter);
+        }
+      }
+      Type* resolved = addOptionalityEx(
+          t, false /*isProperty*/,
+          declaration != nullptr && declaration->initializer() == nullptr && isOptionalDeclaration(declaration));
+      bool isBinding = declaration != nullptr && !ast::isIdentifier(declaration->name());
+      if (isBinding && resolved == unknownType_) {
+        resolved = getTypeFromBindingPattern(declaration->name(), false, false);
+      }
+      if (activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key) == 0) {
+        activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, resolved->id, frame.peek());
+        frame.commitAndDrop();
+      }
+      if (isBinding) {
+        assignBindingElementTypes(declaration->name(), resolved);
+      }
+      return;
+    }
+  }
   ValueSymbolLinks* links = valueSymbolLinks_.get(parameter);
   if (links->resolvedType != nullptr) {
     return;
@@ -4564,10 +4690,23 @@ void Checker::assignParameterType(ast::Symbol* parameter, Type* contextualType) 
 void Checker::assignBindingElementTypes(ast::Node* pattern, Type* parentType) {
   for (ast::Node* element : pattern->elements()) {
     if (ast::Node* name = element->name(); name != nullptr) {
-      Type* t = getBindingElementTypeFromParentType(element, parentType, false /*noTupleBoundsCheck*/);
       if (ast::isIdentifier(name)) {
-        valueSymbolLinks_.get(getSymbolOfDeclaration(element))->resolvedType = t;
+        ast::Symbol* elemSym = getSymbolOfDeclaration(element);
+        if (activeTask_ != nullptr) {
+          if (StoreKey sk = store_->symbolKey(elemSym); sk.valid()) {
+            store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+            Type* t = getBindingElementTypeFromParentType(element, parentType, false /*noTupleBoundsCheck*/);
+            if (activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key) == 0) {
+              activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, t->id, frame.peek());
+              frame.commitAndDrop();
+            }
+            continue;
+          }
+        }
+        Type* t = getBindingElementTypeFromParentType(element, parentType, false /*noTupleBoundsCheck*/);
+        valueSymbolLinks_.get(elemSym)->resolvedType = t;
       } else {
+        Type* t = getBindingElementTypeFromParentType(element, parentType, false /*noTupleBoundsCheck*/);
         assignBindingElementTypes(name, t);
       }
     }
@@ -8313,8 +8452,7 @@ void Checker::checkAssignmentOperator(ast::Node* left, ast::Kind op, ast::Node* 
   }
   if (left->parent != nullptr && ast::isDeclarationNode(left->parent) &&
       ast::getAssignmentDeclarationKind(left->parent) == ast::JSDeclarationKind::ExportsProperty) {
-    const SymbolNodeLinks* leftLinks = symbolNodeLinks_.tryGet(left);
-    ast::Symbol* sym = leftLinks != nullptr ? leftLinks->resolvedSymbol : nullptr;
+    ast::Symbol* sym = tryGetCachedResolvedSymbol(left);
     if (sym != nullptr && sym->declarations().size() > 1 && core::hasFlag(rightType->flags, TypeFlags::Undefined)) {
       return;
     }
@@ -8392,8 +8530,7 @@ Type* Checker::checkInExpression(ast::Node* left, ast::Node* right, Type* leftTy
     }
     // Unlike in 'checkPrivateIdentifierExpression' we now have access to the RHS type
     // which provides us with the opportunity to emit more detailed errors
-    const SymbolNodeLinks* leftLinks = symbolNodeLinks_.tryGet(left);
-    if ((leftLinks == nullptr || leftLinks->resolvedSymbol == nullptr) && ast::getContainingClass(left) != nullptr) {
+    if (tryGetCachedResolvedSymbol(left) == nullptr && ast::getContainingClass(left) != nullptr) {
       bool isUncheckedJS = isUncheckedJSSuggestion(left, rightType->symbol, true /*excludeClasses*/);
       reportNonexistentProperty(left, rightType, isUncheckedJS);
     }
@@ -8577,24 +8714,27 @@ bool Checker::checkReferenceExpression(ast::Node* expr, const diagnostics::Messa
 }
 
 ast::Symbol* Checker::getResolvedSymbol(ast::Node* node) {
-  SymbolNodeLinks* links = symbolNodeLinks_.get(node);
-  if (links->resolvedSymbol == nullptr) {
-    TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
+  auto compute = [&] {
     ast::Symbol* symbol = nullptr;
     if (!ast::nodeIsMissing(node)) {
       symbol = resolveName(node, node->text(), ast::SymbolFlags::Value | ast::SymbolFlags::ExportValue,
                            getCannotFindNameDiagnosticForName(node), !ast::isWriteOnlyAccess(node),
                            false /*excludeGlobals*/);
     }
-    links->resolvedSymbol = symbol != nullptr ? symbol : unknownSymbol_;
+    return symbol != nullptr ? symbol : unknownSymbol_;
+  };
+  if (store_ != nullptr) {
+    return cachedResolvedSymbol(node, store_->resolvedSymbols(), compute);
+  }
+  SymbolNodeLinks* links = symbolNodeLinks_.get(node);
+  if (links->resolvedSymbol == nullptr) {
+    TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
+    links->resolvedSymbol = compute();
   }
   return links->resolvedSymbol;
 }
 
-ast::Symbol* Checker::getResolvedSymbolOrNil(ast::Node* node) {
-  const SymbolNodeLinks* links = symbolNodeLinks_.tryGet(node);
-  return links != nullptr ? links->resolvedSymbol : nullptr;
-}
+ast::Symbol* Checker::getResolvedSymbolOrNil(ast::Node* node) { return tryGetCachedResolvedSymbol(node); }
 
 const diagnostics::Message* Checker::getCannotFindNameDiagnosticForName(ast::Node* node) {
   std::string_view text = node->text();

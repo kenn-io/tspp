@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -4803,6 +4805,340 @@ TEST(Checker, DeclarationEmitWritesRemappedJSDocNamesByType) {
   ASSERT_EQ(result->error, "");
   EXPECT_EQ(result->unported, std::vector<std::string>{});
   EXPECT_EQ(formatDiagnosticsWithChains(*result), (std::vector<std::string>{}));
+}
+
+TEST(CheckerStore, CrossFileParitySharesTypesKeepsVisitedExprsLocalAndPublishesPayloads) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+import { Box, Mapped, E, aliasVal, makePair, badExport } from "./b";
+export const okBox: Box<number> = { value: 42 };
+export const okMapped: Mapped<Box<number>> = { value: 7 };
+export const okEnum: Extract<E, 1> = E.C;
+export const badAssign: string = aliasVal;
+export const callResult = makePair(1, "x");
+export const badFromB: number = badExport;
+)"},
+      {"/.src/b.ts", R"(
+export interface Box<T> { value: T; }
+export type Mapped<T> = { [K in keyof T]: T[K] };
+export enum E {
+  A = 0,
+  B = E.A.valueOf(),
+  C = 1,
+}
+const rawVal = 123;
+export { rawVal as aliasVal };
+export function makePair<A, B>(a: A, b: B): [A, B] {
+  return [a, b];
+}
+export const badExport: string = 999;
+export type BadAlias = MissingType;
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(base->error, "");
+  EXPECT_EQ(base->unported, std::vector<std::string>{});
+  std::vector<std::string> expectedDiags = formatDiagnosticsWithChains(*base);
+  ASSERT_FALSE(expectedDiags.empty());
+
+  auto opts = std::make_shared<core::CompilerOptions>(*base->options);
+  opts->checkers = 4;  // store mode must force single-checker pool until M4 step 4
+  std::vector<tspath::RootedFilePath> rootNames;
+  for (const auto& f : files) {
+    rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+  }
+  tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
+      opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+  auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = cmd, .singleThreaded = core::Tristate::False, .useStore = true, .host = base->host.get()});
+  ASSERT_EQ(prog->checkerPool().checkerCount(), 1U);
+
+  std::vector<ast::DiagnosticPtr> collected = prog->getProgramDiagnostics();
+  std::ranges::move(prog->getSyntacticDiagnostics(nullptr), std::back_inserter(collected));
+  std::ranges::move(prog->getGlobalDiagnostics(), std::back_inserter(collected));
+  std::ranges::move(prog->getSemanticDiagnostics(nullptr), std::back_inserter(collected));
+  collected = compiler::sortAndDeduplicateDiagnostics(std::move(collected));
+
+  std::vector<std::string> gotDiags;
+  for (const ast::DiagnosticPtr& d : collected) {
+    std::string prefix = d->file() == nullptr ? "<global>" : d->file()->fileName().asString();
+    gotDiags.push_back(prefix + ":" + std::to_string(d->code()) + ":" + formatChain(*d));
+  }
+  EXPECT_EQ(gotDiags, expectedDiags);
+
+  // Verify ShareAll tables published committed entries for b.ts while KeepVisitedFileLocal kept a.ts's visited-only
+  // call/expression entries out of shared storage.
+  CheckerStore* store = prog->checkerStore();
+  ASSERT_NE(store, nullptr);
+  EXPECT_GE(store->stats().commits, 2U);
+  EXPECT_GE(store->program().lastStored(), 2U);
+  EXPECT_GT(store->program().diagnosticPayloadCount(), 0U);
+
+  ast::SourceFile* fileA =
+      prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/a.ts")));
+  ast::SourceFile* fileB =
+      prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/b.ts")));
+  ASSERT_NE(fileA, nullptr);
+  ASSERT_NE(fileB, nullptr);
+
+  // b.ts exports Box (interface), Mapped (type alias), E (enum), makePair (function), badExport (value).
+  ast::Symbol* symBox = fileB->symbol->exports()->get("Box");
+  ast::Symbol* symMapped = fileB->symbol->exports()->get("Mapped");
+  ast::Symbol* symEnum = fileB->symbol->exports()->get("E");
+  ast::Symbol* symBadExport = fileB->symbol->exports()->get("badExport");
+  ast::Symbol* symAliasVal = fileB->symbol->exports()->get("aliasVal");
+  ASSERT_NE(symBox, nullptr);
+  ASSERT_NE(symMapped, nullptr);
+  ASSERT_NE(symEnum, nullptr);
+  ASSERT_NE(symBadExport, nullptr);
+  ASSERT_NE(symAliasVal, nullptr);
+
+  EXPECT_NE(store::cellValue(store->declaredTypes().load(store->symbolKey(symBox).key)), 0U);
+  EXPECT_NE(store::cellValue(store->declaredTypes().load(store->symbolKey(symEnum).key)), 0U);
+  EXPECT_NE(store::cellValue(store->typeAliases().load(store->symbolKey(symMapped).key)), 0U);
+  EXPECT_NE(store::cellValue(store->valueSymbolTypes().load(store->symbolKey(symBadExport).key)), 0U);
+  EXPECT_NE(store::cellValue(store->aliasTargets().load(store->symbolKey(symAliasVal).key)), 0U);
+
+  // a.ts's `makePair(1, "x")` call expression is checked only while visiting a.ts, so resolvedSignatures() stays local.
+  ast::Node* callInit = nullptr;
+  for (ast::Node* stmt : fileA->statements->nodes) {
+    if (stmt->kind == ast::Kind::VariableStatement) {
+      ast::Node* decl =
+          stmt->asVariableStatement()->declarationList->asVariableDeclarationList()->declarations->nodes[0];
+      if (decl->name()->text() == "callResult") {
+        callInit = decl->initializer();
+      }
+    }
+  }
+  ASSERT_NE(callInit, nullptr);
+  StoreKey callKey = store->nodeKey(callInit);
+  ASSERT_TRUE(callKey.valid());
+  EXPECT_EQ(store::cellValue(store->resolvedSignatures().load(callKey.key)), 0U);
+}
+
+TEST(CheckerStore, DiscardAndRecheckLeavesStoreCleanAndMatchesSemanticAndDeclarationDiagnostics) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/dep.ts", R"(
+export type Hidden = { secret: number };
+export type PublicType = Hidden;
+export enum E { A = 0, B = E.A.valueOf(), C = 1 }
+)"},
+      {"/.src/main.ts", R"(
+import { PublicType, E } from "./dep";
+export const okEnum: Extract<E, 1> = E.C;
+export const fn = (x: PublicType) => x;
+export const bad: number = "oops";
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"declaration", "true"}};
+  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(base->error, "");
+  EXPECT_EQ(base->unported, std::vector<std::string>{});
+  std::vector<std::string> expectedDiags = formatDiagnosticsWithChains(*base);
+
+  auto opts = std::make_shared<core::CompilerOptions>(*base->options);
+  std::vector<tspath::RootedFilePath> rootNames;
+  for (const auto& f : files) {
+    rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+  }
+  tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
+      opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+  auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = cmd,
+      .singleThreaded = core::Tristate::True,
+      .useStore = true,
+      .storeDiscardAndRecheck = true,
+      .host = base->host.get(),
+  });
+
+  std::vector<ast::DiagnosticPtr> collected = prog->getProgramDiagnostics();
+  std::ranges::move(prog->getSyntacticDiagnostics(nullptr), std::back_inserter(collected));
+  std::ranges::move(prog->getGlobalDiagnostics(), std::back_inserter(collected));
+  std::ranges::move(prog->getSemanticDiagnostics(nullptr), std::back_inserter(collected));
+  std::ranges::move(prog->getDeclarationDiagnostics(nullptr), std::back_inserter(collected));
+  collected = compiler::sortAndDeduplicateDiagnostics(std::move(collected));
+
+  CheckerStore* store = prog->checkerStore();
+  ASSERT_NE(store, nullptr);
+  EXPECT_GE(store->stats().discardedAttempts, 2U);
+  EXPECT_GE(store->stats().commits, 2U);
+
+  std::vector<std::string> gotDiags;
+  for (const ast::DiagnosticPtr& d : collected) {
+    std::string prefix = d->file() == nullptr ? "<global>" : d->file()->fileName().asString();
+    gotDiags.push_back(prefix + ":" + std::to_string(d->code()) + ":" + formatChain(*d));
+  }
+  EXPECT_EQ(gotDiags, expectedDiags);
+}
+
+TEST(CheckerStore, ConcurrentFirstGetSemanticDiagnosticsWithDiscardAndRecheck) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/dep.ts", R"(
+export type Box<T> = { value: T };
+export enum E { A = 0, B = E.A.valueOf(), C = 1 }
+export const ok: Box<E> = { value: E.C };
+)"},
+      {"/.src/main.ts", R"(
+import { Box, E, ok } from "./dep";
+export const check: Box<E> = ok;
+export const bad: number = "oops";
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(base->error, "");
+  std::vector<std::string> expectedDiags = formatDiagnosticsWithChains(*base);
+  ASSERT_EQ(expectedDiags.size(), 1U);
+
+  auto opts = std::make_shared<core::CompilerOptions>(*base->options);
+  std::vector<tspath::RootedFilePath> rootNames;
+  for (const auto& f : files) {
+    rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+  }
+  tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
+      opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+  auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = cmd,
+      .singleThreaded = core::Tristate::False,
+      .useStore = true,
+      .storeDiscardAndRecheck = true,
+      .host = base->host.get(),
+  });
+
+  constexpr size_t kThreads = 4;
+  std::mutex startMu;
+  std::condition_variable startCv;
+  size_t ready = 0;
+  bool go = false;
+  std::vector<std::vector<std::string>> results(kThreads);
+  std::vector<std::thread> threads;
+  threads.reserve(kThreads);
+  for (size_t i = 0; i < kThreads; ++i) {
+    threads.emplace_back([&, i] {
+      {
+        std::unique_lock lock(startMu);
+        ++ready;
+        if (ready == kThreads) {
+          go = true;
+          startCv.notify_all();
+        } else {
+          startCv.wait(lock, [&] { return go; });
+        }
+      }
+      std::vector<ast::DiagnosticPtr> diags = prog->getSemanticDiagnostics(nullptr);
+      for (const ast::DiagnosticPtr& d : diags) {
+        std::string prefix = d->file() == nullptr ? "<global>" : d->file()->fileName().asString();
+        results[i].push_back(prefix + ":" + std::to_string(d->code()) + ":" + formatChain(*d));
+      }
+    });
+  }
+  for (std::thread& t : threads) {
+    t.join();
+  }
+
+  for (size_t i = 0; i < kThreads; ++i) {
+    EXPECT_EQ(results[i], expectedDiags);
+  }
+  CheckerStore* store = prog->checkerStore();
+  ASSERT_NE(store, nullptr);
+  EXPECT_GE(store->stats().discardedAttempts, 2U);
+  EXPECT_GE(store->stats().commits, 2U);
+}
+
+TEST(CheckerStore, IgnoreNodeInferencesBypassesCommittedSignaturesAndFunctionTypes) {
+  // Put a.ts before b.ts so checking a.ts evaluates b.ts's exported generic calls cross-file and commits their
+  // resolved signatures and arrow-function value symbol types into the shared store.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+import { direct, wrapped } from "./b";
+export const useDirect = direct;
+export const useWrapped = wrapped;
+)"},
+      {"/.src/b.ts", R"(
+export interface Shape { foo: number; bar?: string; }
+export function f<T extends Shape>(x: T): T { return x; }
+export function outer<T extends Shape>(cb: () => T): T { return cb(); }
+export const direct = f({ foo: 1 });
+export const wrapped = outer(() => ({ foo: 1 }));
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(base->error, "");
+
+  auto opts = std::make_shared<core::CompilerOptions>(*base->options);
+  std::vector<tspath::RootedFilePath> rootNames;
+  for (const auto& f : files) {
+    rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+  }
+  tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
+      opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+  auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = cmd, .singleThreaded = core::Tristate::True, .useStore = true, .host = base->host.get()});
+  ast::SourceFile* fileA =
+      prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/a.ts")));
+  ast::SourceFile* fileB =
+      prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/b.ts")));
+  ASSERT_NE(fileA, nullptr);
+  ASSERT_NE(fileB, nullptr);
+  // Check importing file a.ts first so b.ts's generic calls are resolved cross-file and committed to the shared store.
+  EXPECT_TRUE(prog->getSemanticDiagnostics(fileA).empty());
+  EXPECT_TRUE(prog->getSemanticDiagnostics(fileB).empty());
+
+  ast::Node* directCall = nullptr;
+  ast::Node* directObj = nullptr;
+  ast::Node* wrappedCall = nullptr;
+  ast::Node* wrappedArrow = nullptr;
+  ast::Node* wrappedObj = nullptr;
+  for (ast::Node* stmt : fileB->statements->nodes) {
+    if (stmt->kind != ast::Kind::VariableStatement) {
+      continue;
+    }
+    ast::Node* decl = stmt->asVariableStatement()->declarationList->asVariableDeclarationList()->declarations->nodes[0];
+    if (decl->name()->text() == "direct") {
+      directCall = decl->initializer();
+      directObj = directCall->asCallExpression()->arguments->nodes[0];
+    } else if (decl->name()->text() == "wrapped") {
+      wrappedCall = decl->initializer();
+      wrappedArrow = wrappedCall->asCallExpression()->arguments->nodes[0];
+      wrappedObj = wrappedArrow->asArrowFunction()->body->asParenthesizedExpression()->expression;
+    }
+  }
+  ASSERT_NE(directCall, nullptr);
+  ASSERT_NE(directObj, nullptr);
+  ASSERT_NE(wrappedCall, nullptr);
+  ASSERT_NE(wrappedArrow, nullptr);
+  ASSERT_NE(wrappedObj, nullptr);
+
+  CheckerStore* store = prog->checkerStore();
+  ASSERT_NE(store, nullptr);
+  // Both calls and the arrow function must have committed entries in the shared store.
+  ASSERT_NE(store::cellValue(store->resolvedSignatures().load(store->nodeKey(directCall).key)), 0U);
+  ASSERT_NE(store::cellValue(store->resolvedSignatures().load(store->nodeKey(wrappedCall).key)), 0U);
+
+  auto [checker, lock] = prog->getTypeCheckerForFileExclusive(fileB);
+  ASSERT_NE(checker, nullptr);
+  ast::Symbol* arrowSym = ast::nodeSymbol(wrappedArrow);
+  ASSERT_NE(arrowSym, nullptr);
+  ASSERT_NE(store::cellValue(store->valueSymbolTypes().load(store->symbolKey(arrowSym).key)), 0U);
+
+  for (ast::Node* obj : {directObj, wrappedObj}) {
+    Type* normalBefore = checker->getContextualTypeExported(obj, ContextFlags::None);
+    ASSERT_NE(normalBefore, nullptr);
+    EXPECT_NE(checker->getPropertyOfType(normalBefore, "foo"), nullptr);
+    EXPECT_EQ(checker->getPropertyOfType(normalBefore, "bar"), nullptr);
+
+    Type* withoutInferences = checker->getContextualTypeExported(obj, ContextFlags::IgnoreNodeInferences);
+    ASSERT_NE(withoutInferences, nullptr);
+    EXPECT_NE(checker->getPropertyOfType(withoutInferences, "foo"), nullptr);
+    EXPECT_NE(checker->getPropertyOfType(withoutInferences, "bar"), nullptr);
+
+    // Original committed cache must remain intact after the uncached query returns.
+    Type* normalAfter = checker->getContextualTypeExported(obj, ContextFlags::None);
+    ASSERT_NE(normalAfter, nullptr);
+    EXPECT_EQ(checker->getPropertyOfType(normalAfter, "bar"), nullptr);
+  }
 }
 
 #ifdef TSPP_CENSUS

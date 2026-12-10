@@ -296,6 +296,33 @@ std::vector<ast::DiagnosticPtr> compactAndMergeRelatedInfos(std::vector<ast::Dia
 }  // namespace
 
 std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile* sourceFile) {
+  if (useStore() && storeDiscardAndRecheck()) {
+    checker::CheckerStore* store = checkerStore();
+    if (store != nullptr) {
+      // Serialize the initial store check, discarded pass, and post-discard assertions under the sole checker lock so
+      // concurrent first getSemanticDiagnostics calls cannot race a discarded pass against a committing pass.
+      auto [poolChecker, lock] = checkerPool().getChecker();
+      (void)poolChecker;
+      if (store->program().lastStored() == 0) {
+        bool checkUnused = core::isTrue(options().noUnusedLocals) || core::isTrue(options().noUnusedParameters);
+        checker::Checker discardedChecker(*checkerHost_);
+        if (sourceFile != nullptr) {
+          if (!skipTypeChecking(sourceFile, false)) {
+            discardedChecker.checkSourceFileDiscarded(sourceFile, checkUnused);
+          }
+        } else {
+          for (ast::SourceFile* file : processed_.files) {
+            if (!skipTypeChecking(file, false)) {
+              discardedChecker.checkSourceFileDiscarded(file, checkUnused);
+            }
+          }
+        }
+        TSPP_ASSERT(store->program().lastStored() == 0, "checker store: discarded pass committed to store");
+        TSPP_ASSERT(store->program().diagnosticPayloadCount() == 0,
+                    "checker store: discarded pass published diagnostic payloads");
+      }
+    }
+  }
   return collectCheckerDiagnostics(sourceFile, [this](checker::Checker& c, ast::SourceFile* file) {
     return getSemanticDiagnosticsWithChecker(c, file);
   });
@@ -427,6 +454,7 @@ class ProgramCheckerHost final : public checker::CheckerHost {
   const checker::CheckerPrelude* checkerPrelude() override {
     return program_.checkerPool().checkerCount() > 1 ? program_.checkerPrelude() : nullptr;
   }
+  checker::CheckerStore* checkerStore() override { return program_.checkerStore(); }
 
  private:
   Program& program_;
@@ -471,6 +499,15 @@ const checker::CheckerPrelude* Program::checkerPrelude() {
   checkerPool();
   std::call_once(checkerPreludeOnce_, [this] { checkerPrelude_ = checker::CheckerPrelude::build(*checkerHost_); });
   return checkerPrelude_.get();
+}
+
+checker::CheckerStore* Program::checkerStore() {
+  if (!useStore()) {
+    return nullptr;
+  }
+  bindSourceFiles();
+  std::call_once(checkerStoreOnce_, [this] { checkerStore_ = checker::CheckerStore::build(processed_.files); });
+  return checkerStore_.get();
 }
 
 CheckerPool& Program::checkerPool() {

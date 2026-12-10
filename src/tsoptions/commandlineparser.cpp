@@ -18,12 +18,14 @@ namespace {
 class CommandLineParser {
  public:
   CommandLineParser(const ParseCommandLineWorkerDiagnostics& workerDiagnostics, vfs::FS* fs,
-                    tspath::RootedDirectoryPath currentDirectory)
+                    tspath::RootedDirectoryPath currentDirectory,
+                    const std::function<bool(std::string_view)>& extraFlag = {})
       : workerDiagnostics_(workerDiagnostics),
         options_(std::make_shared<AnyMap>()),
         optionsMap_(*workerDiagnostics.didYouMean.optionDeclarations),
         fs_(fs),
-        currentDirectory_(std::move(currentDirectory)) {}
+        currentDirectory_(std::move(currentDirectory)),
+        extraFlag_(extraFlag) {}
 
   const AlternateModeDiagnostics* alternateMode() const { return workerDiagnostics_.didYouMean.alternateMode; }
   const std::vector<const CommandLineOption*>& optionsDeclarations() const {
@@ -54,6 +56,7 @@ class CommandLineParser {
   vfs::FS* fs_;
   tspath::RootedDirectoryPath currentDirectory_;
   std::set<tspath::PathKey> responseFileStack_;
+  const std::function<bool(std::string_view)>& extraFlag_;
 };
 
 // errors.go's method on commandLineParser.
@@ -163,6 +166,9 @@ void CommandLineParser::parseStrings(std::span<const std::string> args) {
         parseResponseFile(std::string_view(s).substr(1));
         break;
       case '-': {
+        if (extraFlag_ && extraFlag_(s)) {
+          break;
+        }
         std::string inputOptionName = getInputOptionName(s);
         const CommandLineOption* opt = optionsMap_.getOptionDeclarationFromName(inputOptionName, true /*allowShort*/);
         if (opt != nullptr) {
@@ -419,8 +425,9 @@ std::pair<core::Slice<Any>, Diagnostics> parseListTypeOption(const CommandLineOp
 }
 
 ParsedCommandLinePtr parseCommandLine(std::span<const std::string> commandLine, vfs::FS* fs,
-                                      const tspath::RootedDirectoryPath& currentDirectory) {
-  CommandLineParser parser(compilerOptionsDidYouMeanDiagnostics(), fs, currentDirectory);
+                                      const tspath::RootedDirectoryPath& currentDirectory,
+                                      const std::function<bool(std::string_view)>& extraFlag) {
+  CommandLineParser parser(compilerOptionsDidYouMeanDiagnostics(), fs, currentDirectory, extraFlag);
   parser.parseStrings(commandLine);
   AnyMapPtr options =
       convertToOptionsWithAbsolutePaths(parser.options_->clone(), commandLineCompilerOptionsMap(), currentDirectory);

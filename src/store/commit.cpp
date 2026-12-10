@@ -10,63 +10,66 @@ CommitResult Task::commit(const Validator& validator) {
   TSPP_ASSERT(!needsLastRound_ || lastRound_, "store: a task that needs the last round cannot commit");
   // 1. Prepare, without the lock: find slots that are still empty, and materialize PreparedEntry only when a
   // validator needs to inspect them.
-  std::vector<PreparedEntry> prepared;
-  std::vector<size_t> candidates;        // indexes into log_ of entries whose slot was empty
-  std::vector<size_t> recordCandidates;  // the same for recordLog_
+  commitPrepared_.clear();
+  commitCandidates_.clear();
+  commitRecordCandidates_.clear();
   if (validator) {
-    prepared.reserve(log_.size() + recordLog_.size());
+    commitPrepared_.reserve(log_.size() + recordLog_.size());
   }
-  candidates.reserve(log_.size());
+  commitCandidates_.reserve(log_.size());
   for (size_t i = 0; i < log_.size(); i++) {
     const LogEntry& entry = log_[i];
     if (validator) {
-      prepared.push_back(
+      commitPrepared_.push_back(
           PreparedEntry{.table = entry.table, .file = entry.file, .key = entry.key, .value = entry.value});
     }
-    if (cellValue(entry.table->load(entry.key)) == 0) {
-      candidates.push_back(i);
+    if (!entry.table->fileHasWrite(entry.file) || cellValue(entry.table->load(entry.key)) == 0) {
+      commitCandidates_.push_back(i);
     }
   }
-  recordCandidates.reserve(recordLog_.size());
+  commitRecordCandidates_.reserve(recordLog_.size());
   for (size_t i = 0; i < recordLog_.size(); i++) {
     const RecordLogEntry& entry = recordLog_[i];
     if (validator) {
-      prepared.push_back(PreparedEntry{.value = entry.value, .recordTable = entry.table, .record = entry.id});
+      commitPrepared_.push_back(PreparedEntry{.value = entry.value, .recordTable = entry.table, .record = entry.id});
     }
     if (cellValue(entry.table->load(entry.id)) == 0) {
-      recordCandidates.push_back(i);
+      commitRecordCandidates_.push_back(i);
     }
   }
   if (program_.hooks_.afterPrepare) {
     program_.hooks_.afterPrepare(*this);
   }
 
-  auto waitStart = std::chrono::steady_clock::now();
-  std::lock_guard lock(program_.commitMutex_);
-  program_.lockWaitNanos_.fetch_add(
-      static_cast<uint64_t>(
-          std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - waitStart).count()),
-      std::memory_order_relaxed);
+  std::unique_lock lock(program_.commitMutex_, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    auto waitStart = std::chrono::steady_clock::now();
+    lock.lock();
+    program_.lockWaitNanos_.fetch_add(
+        static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - waitStart).count()),
+        std::memory_order_relaxed);
+  }
   // 2. Decide: validate against the current shared state, then recheck each slot prepare found empty, since a
   // commit that took the lock first may have filled it.
-  if (validator && !validator(prepared)) {
+  if (validator && !validator(commitPrepared_)) {
     clearLog();
     rejected_ = true;
     return CommitResult::Rejected;
   }
   CommitNumber number = program_.lastCommit_ + 1;
-  std::vector<size_t> winners;
-  winners.reserve(candidates.size());
-  for (size_t i : candidates) {
-    if (cellValue(log_[i].table->load(log_[i].key)) == 0) {
-      winners.push_back(i);
+  commitWinners_.clear();
+  commitWinners_.reserve(commitCandidates_.size());
+  for (size_t i : commitCandidates_) {
+    if (!log_[i].table->fileHasWrite(log_[i].file) || cellValue(log_[i].table->load(log_[i].key)) == 0) {
+      commitWinners_.push_back(i);
     }
   }
-  std::vector<size_t> recordWinners;
-  recordWinners.reserve(recordCandidates.size());
-  for (size_t i : recordCandidates) {
+  commitRecordWinners_.clear();
+  commitRecordWinners_.reserve(commitRecordCandidates_.size());
+  for (size_t i : commitRecordCandidates_) {
     if (cellValue(recordLog_[i].table->load(recordLog_[i].id)) == 0) {
-      recordWinners.push_back(i);
+      commitRecordWinners_.push_back(i);
     }
   }
   if (program_.hooks_.afterDecide) {
@@ -92,7 +95,7 @@ CommitResult Task::commit(const Validator& validator) {
       program_.diagnosticPayloads_.push_back(std::move(entryPayloads_[first + k]));
     }
   };
-  for (size_t i : recordWinners) {
+  for (size_t i : commitRecordWinners_) {
     const RecordLogEntry& entry = recordLog_[i];
     uint64_t expected = 0;
     if (entry.table->cells_.at(entry.id).compare_exchange_strong(
@@ -104,13 +107,14 @@ CommitResult Task::commit(const Validator& validator) {
       }
     }
   }
-  for (size_t i : winners) {
+  for (size_t i : commitWinners_) {
     const LogEntry& entry = log_[i];
     if (entry.rank != kNoRank) {
       // The rank is read after the value's acquire load, so a relaxed store before the value's release suffices.
       static_cast<OrderedTable*>(entry.table)->ranks_.at(entry.key).store(entry.rank, std::memory_order_relaxed);
     }
     entry.table->cells_.at(entry.key).store(packCell(entry.value, number), std::memory_order_release);
+    entry.table->markFileWritten(entry.file);
     publishDiagnostics(entry.firstDiagnostic, entry.diagnosticCount);
     publishPayloads(entry.firstPayload, entry.payloadCount);
   }

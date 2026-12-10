@@ -366,8 +366,7 @@ ast::Symbol* NodeBuilderImpl::tryGetResolvedSymbolFromTypeNode(ast::Node* node) 
     return nullptr;
   }
   ch->getTypeFromTypeNode(node);  // resolves the symbol
-  SymbolNodeLinks* links = ch->symbolNodeLinks_.tryGet(node);
-  return links == nullptr ? nullptr : links->resolvedSymbol;
+  return ch->tryGetCachedResolvedSymbol(node);
 }
 
 bool NodeBuilderImpl::existingTypeNodeIsNotReferenceOrIsReferenceWithCompatibleTypeArgumentCount(ast::Node* existing,
