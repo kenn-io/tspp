@@ -190,6 +190,9 @@ Checker::Checker(CheckerHost& program, PreludeBuildTag, std::vector<Type*>& type
       containingSymbolLinks_(arena_),
       declarationLinks_(arena_),
       declarationFileLinks_(arena_) {
+  if (const CheckerStore* store = program.checkerStore(); store != nullptr) {
+    orderLayout_ = &store->layout();
+  }
   factory_->setDenseFileUid(localUid_);
   evaluator_ =
       evaluator::newEvaluator([this](ast::Node* expr, ast::Node* location) { return evaluateEntity(expr, location); },
@@ -211,6 +214,7 @@ Checker::Checker(CheckerHost& program)
       denseLayout_(&program.denseLayout()),
       localUid_(ast::nextFileUid()),
       store_(program.checkerStore()),
+      orderLayout_(store_ != nullptr ? &store_->layout() : nullptr),
       mergedSymbols_(arena_, denseLayout_, localUid_, preludeUid_),
       symbolReferenceLinks_(arena_, denseLayout_, localUid_, preludeUid_),
       nodeLinks_(arena_),
@@ -242,9 +246,9 @@ Checker::Checker(CheckerHost& program)
       declarationLinks_(arena_),
       declarationFileLinks_(arena_) {
   if (store_ != nullptr) {
-    TSPP_ASSERT(prelude_ == nullptr, "checker store: prelude and store mode are mutually exclusive");
-    typesById_.push_back(nullptr);
-    signaturesById_.push_back(nullptr);
+    if (prelude_ != nullptr) {
+      store_->adoptPrelude(*prelude_);
+    }
     ownedTask_ = std::make_unique<store::Task>(store_->program());
   }
   factory_->setDenseFileUid(localUid_);

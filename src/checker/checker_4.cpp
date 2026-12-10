@@ -722,8 +722,8 @@ Type* Checker::getESSymbolLikeTypeForNode(ast::Node* node) {
       name.push_back('@');
       name.append(symbol->name());
       name.push_back('@');
-      if (store_ != nullptr) {
-        if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+      if (orderLayout_ != nullptr) {
+        if (StoreKey sk = orderLayout_->symbolKey(symbol); sk.valid()) {
           name.append(std::to_string(sk.key));
         } else {
           // Merged and late-bound symbols (e.g. readonly [key]: unique symbol) have no direct CheckerStore key;
@@ -736,7 +736,7 @@ Type* Checker::getESSymbolLikeTypeForNode(ast::Node* node) {
               continue;
             }
             if (ast::Symbol* rawSym = ast::nodeSymbol(decl); rawSym != nullptr) {
-              if (StoreKey declSk = store_->symbolKey(rawSym); declSk.valid()) {
+              if (StoreKey declSk = orderLayout_->symbolKey(rawSym); declSk.valid()) {
                 if (!hasBoundKey || declSk.key < minBoundKey) {
                   minBoundKey = declSk.key;
                   hasBoundKey = true;
@@ -1752,7 +1752,13 @@ Type* Checker::newType(TypeFlags flags, ObjectFlags objectFlags, Type* t, TypeKi
   t->id = typeCount_;
   t->kind = kind;
   if (store_ != nullptr) {
-    typesById_.push_back(t);
+    // Store mode: a program-wide id, so the shared tables name the same type to every task.
+    if (storeTypeIds_.next == storeTypeIds_.end) {
+      storeTypeIds_.next = store_->types().reserve(kStoreIdBlock);
+      storeTypeIds_.end = storeTypeIds_.next + kStoreIdBlock;
+    }
+    t->id = storeTypeIds_.next++;
+    store_->types().set(t->id, t);
   }
   if (recordPreludeTypes_ != nullptr) {
     recordPreludeTypes_->push_back(t);
@@ -1969,7 +1975,12 @@ Signature* Checker::newSignature(SignatureFlags flags, ast::Node* declaration, s
   sig->minArgumentCount = minArgumentCount;
   sig->resolvedMinArgumentCount = -1;
   if (store_ != nullptr) {
-    signaturesById_.push_back(sig);
+    if (storeSignatureIds_.next == storeSignatureIds_.end) {
+      storeSignatureIds_.next = store_->signatures().reserve(kStoreIdBlock);
+      storeSignatureIds_.end = storeSignatureIds_.next + kStoreIdBlock;
+    }
+    sig->id = storeSignatureIds_.next++;
+    store_->signatures().set(sig->id, sig);
   }
   if (recordPreludeSignatures_ != nullptr) {
     recordPreludeSignatures_->push_back(sig);

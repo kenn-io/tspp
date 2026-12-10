@@ -11,10 +11,12 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <vector>
 
 #include "ast/ast.hpp"
+#include "store/cells.hpp"
 #include "store/ids.hpp"
 #include "store/program.hpp"
 #include "store/table.hpp"
@@ -133,6 +135,47 @@ class CheckerStoreLayout {
   ankerl::unordered_dense::map<const ast::SourceFile*, store::FileId> fallbackFileIds_;
 };
 
+class CheckerPrelude;
+struct Signature;
+struct Type;
+
+// Program-wide map from an id to the object it names, over reserved memory, so an id stored in a shared table means
+// the same object to every task. Ids are handed to tasks in blocks; a task's ids increase in creation order.
+template <class T>
+class IdRegistry {
+ public:
+  explicit IdRegistry(size_t capacity) : cells_(capacity) {}
+  IdRegistry(const IdRegistry&) = delete;
+  IdRegistry& operator=(const IdRegistry&) = delete;
+
+  // The first id of a block of n ids no other task holds.
+  uint32_t reserve(uint32_t n) {
+    uint32_t first = next_.fetch_add(n, std::memory_order_relaxed);
+    TSPP_ASSERT(size_t{first} + n <= cells_.capacity(), "checker store: id registry full");
+    return first;
+  }
+  void set(uint32_t id, T* object) {
+    cells_.at(id).store(reinterpret_cast<uintptr_t>(object), std::memory_order_release);
+  }
+  T* get(uint32_t id) const {
+    auto* object = reinterpret_cast<T*>(cells_.at(id).load(std::memory_order_acquire));
+    TSPP_ASSERT(object != nullptr, "checker store: id not registered");
+    return object;
+  }
+  // Registers the prelude's objects under their own ids, which are 1 through their count, and hands out later ids
+  // after them.
+  void adopt(std::span<T* const> objects) {
+    for (T* object : objects) {
+      set(object->id, object);
+    }
+    next_.store(static_cast<uint32_t>(objects.size()) + 1, std::memory_order_relaxed);
+  }
+
+ private:
+  store::CellArray cells_;
+  std::atomic<uint32_t> next_{1};
+};
+
 // Program-lifetime store backing checker tables in store mode.
 class CheckerStore {
  public:
@@ -175,6 +218,11 @@ class CheckerStore {
   store::SharedTable& resolvedSymbols() { return resolvedSymbols_; }
   const store::SharedTable& resolvedSymbols() const { return resolvedSymbols_; }
 
+  IdRegistry<Type>& types() { return types_; }
+  IdRegistry<Signature>& signatures() { return signatures_; }
+  // Registers the prelude's types and signatures once, before any task makes its own.
+  void adoptPrelude(const CheckerPrelude& prelude);
+
   struct Stats {
     uint64_t commits = 0;
     uint64_t discardedAttempts = 0;
@@ -199,6 +247,9 @@ class CheckerStore {
   store::SharedTable exprTypes_;
   store::SharedTable resolvedSignatures_;
   store::SharedTable resolvedSymbols_;
+  IdRegistry<Type> types_{size_t{1} << 28};
+  IdRegistry<Signature> signatures_{size_t{1} << 26};
+  std::once_flag adoptPreludeOnce_;
   Stats stats_;
 };
 

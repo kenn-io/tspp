@@ -1173,3 +1173,18 @@ plus 3 paired alternating rounds, medians, `--noEmit --singleThreaded --extended
 
 Both projects stay within the 5% total-time budget. The extra ~38 MiB (`t3code`) / ~60 MiB (`vscode`) RSS over Step 3b
 comes from `Checker::storeTypeRanks_` (`24 B * typeCount`), which folds into published type records in Step 4b.
+
+### Store mode on the shared prelude (M4 Step 4b.1), 2026-12-10
+
+Store mode now starts every task from the frozen prelude, and `CheckerStore` names types and signatures by
+program-wide ids, handed to tasks in blocks, so an id in a shared table means the same object to every task. The
+prelude orders its own unions by content when store mode is on, as a store-mode checker would.
+
+Output is unchanged: `tools/conformance/run.sh --store` passes the same 14,067 configurations, and so does
+`TS_TEST_STORE_RECHECK=1`; VS Code and t3code give byte-identical diagnostics.
+
+Cost against `main`'s store mode, same session, release preset, one core each: instructions rise 0.65% on t3code
+(52.23G to 52.58G) and 0.5% on VS Code (98.62G to 99.12G). Cycles rose about 3% on t3code and were within noise on
+VS Code; five alternating wall-time rounds on a machine with a load near 15 gave +1.6% to +3.3%. A profile shows no
+single hot spot: `preludeOverlaySlow`, the lazy-field path for frozen types, is 0.09% of cycles. The cost buys the
+shared prelude every task needs once several tasks share records (Step 4b.5).

@@ -153,9 +153,9 @@ int Checker::compareSymbols(ast::Symbol* s1, ast::Symbol* s2) {
   if (int r = compareStrings(s1->name(), s2->name()); r != 0) {
     return r;
   }
-  if (store_ != nullptr) {
-    StoreKey k1 = store_->symbolKey(s1);
-    StoreKey k2 = store_->symbolKey(s2);
+  if (orderLayout_ != nullptr) {
+    StoreKey k1 = orderLayout_->symbolKey(s1);
+    StoreKey k2 = orderLayout_->symbolKey(s2);
     if (k1.valid() && k2.valid()) {
       return k1.key < k2.key ? -1 : (k1.key > k2.key ? 1 : 0);
     }
@@ -404,7 +404,7 @@ int Checker::compareTypes(Type* t1, Type* t2) {
       return c;
     }
   }
-  if (store_ != nullptr) {
+  if (orderLayout_ != nullptr) {
     return compareTypesByContent(t1, t2);
   }
 #ifdef TSPP_CENSUS
@@ -520,11 +520,11 @@ uint64_t Checker::storeNodeOrderKey(ast::Node* node) const {
   if (node == nullptr) {
     return 0;
   }
-  if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
+  if (StoreKey sk = orderLayout_->nodeKey(node); sk.valid()) {
     return (uint64_t{sk.file + 1} << 32) | uint64_t{sk.key};
   }
   const ast::SourceFile* sf = ast::getSourceFileOfNode(node);
-  store::FileId fid = store_->fileIdOf(sf);
+  store::FileId fid = orderLayout_->fileIdOf(sf);
   uint32_t fileRank = fid == kInvalidStoreFile ? 0u : (fid + 1);
   uint32_t pos = node->pos() >= 0 ? static_cast<uint32_t>(node->pos()) : 0u;
   return (uint64_t{fileRank} << 32) | uint64_t{pos};
@@ -534,7 +534,7 @@ uint64_t Checker::storeSymbolOrderKey(const ast::Symbol* symbol) const {
   if (symbol == nullptr) {
     return 0;
   }
-  if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
+  if (StoreKey sk = orderLayout_->symbolKey(symbol); sk.valid()) {
     return (uint64_t{sk.file + 1} << 32) | uint64_t{sk.key};
   }
   if (!symbol->declarations().empty()) {
@@ -631,7 +631,7 @@ Checker::TypeRank Checker::computeTypeRank(Type* t, uint32_t& outMinCycleDepth) 
       hasher.mix(0);
       return;
     }
-    if (StoreKey sk = store_->symbolKey(s); sk.valid()) {
+    if (StoreKey sk = orderLayout_->symbolKey(s); sk.valid()) {
       uint64_t ok = (uint64_t{sk.file + 1} << 32) | uint64_t{sk.key};
       lastSyntax = std::max(lastSyntax, ok);
       hasher.mix(1);
@@ -1860,7 +1860,9 @@ int Checker::compareTypesStructural(Type* t1, Type* t2, StructuralCompareContext
 }
 
 int Checker::compareTypesByContent(Type* t1, Type* t2) {
-  store_->stats().contentOrderTieBreaks++;
+  if (store_ != nullptr) {
+    store_->stats().contentOrderTieBreaks++;
+  }
   TypeRank r1 = typeRank(t1);
   TypeRank r2 = typeRank(t2);
   if (r1.height != r2.height) {
@@ -1876,7 +1878,9 @@ int Checker::compareTypesByContent(Type* t1, Type* t2) {
   if (int c = compareTypesStructural(t1, t2, ctx); c != 0) {
     return c;
   }
-  store_->stats().creationIdTieBreaks++;
+  if (store_ != nullptr) {
+    store_->stats().creationIdTieBreaks++;
+  }
   return t1->id < t2->id ? -1 : (t1->id > t2->id ? 1 : 0);
 }
 

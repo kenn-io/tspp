@@ -4917,6 +4917,61 @@ export type BadAlias = MissingType;
   EXPECT_EQ(store::cellValue(store->resolvedSignatures().load(callKey.key)), 0U);
 }
 
+TEST(CheckerStore, RunsOnThePreludeWithProgramWideIds) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+import { Box } from "./b";
+export const box: Box<number> = { value: 1 };
+export const bad: string = box.value;
+)"},
+      {"/.src/b.ts", R"(
+export interface Box<T> { value: T; }
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(base->error, "");
+  std::vector<std::string> expectedDiags = formatDiagnosticsWithChains(*base);
+  ASSERT_EQ(expectedDiags.size(), 1U);
+
+  std::vector<tspath::RootedFilePath> rootNames;
+  for (const auto& f : files) {
+    rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+  }
+  tsoptions::ParsedCommandLinePtr cmd =
+      tsoptions::newParsedCommandLine(std::make_shared<core::CompilerOptions>(*base->options), std::move(rootNames), {},
+                                      tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+  auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
+      .config = cmd, .singleThreaded = core::Tristate::True, .useStore = true, .host = base->host.get()});
+  std::vector<ast::DiagnosticPtr> semantic = prog->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(semantic.size(), 1U);
+  EXPECT_EQ(semantic[0]->code(), 2322);
+
+  // Every task starts from the frozen prelude, and the store names each prelude object by its own id.
+  const CheckerPrelude* prelude = prog->checkerPrelude();
+  ASSERT_NE(prelude, nullptr);
+  CheckerStore* store = prog->checkerStore();
+  ASSERT_NE(store, nullptr);
+  ASSERT_FALSE(prelude->types().empty());
+  for (Type* t : prelude->types()) {
+    ASSERT_EQ(store->types().get(t->id), t);
+  }
+  for (Signature* sig : prelude->signatures()) {
+    ASSERT_EQ(store->signatures().get(sig->id), sig);
+  }
+
+  // A type the task made gets a program-wide id after the prelude's, and the id resolves to it.
+  ast::SourceFile* fileB =
+      prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/b.ts")));
+  ASSERT_NE(fileB, nullptr);
+  ast::Symbol* symBox = fileB->symbol->exports()->get("Box");
+  ASSERT_NE(symBox, nullptr);
+  uint32_t boxId = store::cellValue(store->declaredTypes().load(store->symbolKey(symBox).key));
+  ASSERT_NE(boxId, 0U);
+  EXPECT_GT(boxId, prelude->typeCount());
+  EXPECT_EQ(store->types().get(boxId)->symbol, symBox);
+}
+
 TEST(CheckerStore, DiscardAndRecheckLeavesStoreCleanAndMatchesSemanticAndDeclarationDiagnostics) {
   std::vector<testutil::harnessutil::TestFile> files = {
       {"/.src/dep.ts", R"(

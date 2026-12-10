@@ -1796,14 +1796,8 @@ class Checker {
   void drainCommittedStoreDiagnostics();
 
   // Store-mode helpers (M4 step 3b).
-  Type* storeTypeById(uint32_t id) const {
-    TSPP_ASSERT(id != 0 && id < typesById_.size(), "checker store: type id out of range");
-    return typesById_[id];
-  }
-  Signature* storeSignatureById(uint32_t id) const {
-    TSPP_ASSERT(id != 0 && id < signaturesById_.size(), "checker store: signature id out of range");
-    return signaturesById_[id];
-  }
+  Type* storeTypeById(uint32_t id) const { return store_->types().get(id); }
+  Signature* storeSignatureById(uint32_t id) const { return store_->signatures().get(id); }
   uint32_t storeEncodeSymbol(ast::Symbol* sym) {
     TSPP_ASSERT(sym != nullptr, "checker store: cannot encode null symbol");
     if (sym == unknownSymbol_) {
@@ -4089,12 +4083,21 @@ class Checker {
 
   // Shared-store state (M4 step 3b; null/unused outside --store mode).
   CheckerStore* store_ = nullptr;
+  // Content ordering (M4 step 4a): the store layout whenever store mode is on, also in the prelude checker, so types
+  // the prelude builds are ordered as a store-mode checker would order them.
+  const CheckerStoreLayout* orderLayout_ = nullptr;
   std::unique_ptr<store::Task> ownedTask_;
   store::Task* activeTask_ = nullptr;
   bool hasCommittedToStore_ = false;
   store::QueryFrameStack<store::DiagnosticPayload> diagnosticFrames_;
-  std::vector<Type*> typesById_;
-  std::vector<Signature*> signaturesById_;
+  // Store mode: the block of program-wide ids this checker hands to its new types and signatures.
+  struct IdBlock {
+    uint32_t next = 0;
+    uint32_t end = 0;
+  };
+  static constexpr uint32_t kStoreIdBlock = 4096;
+  IdBlock storeTypeIds_;
+  IdBlock storeSignatureIds_;
   store::DenseLocalPages<ast::Symbol*> storeAstSymbols_;
   std::vector<ast::Symbol*> extraSymbols_;
   ankerl::unordered_dense::map<ast::Symbol*, uint32_t> extraSymbolIds_;
