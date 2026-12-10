@@ -5540,6 +5540,153 @@ export type SpreadGenericRet = ReturnType<typeof spreadGeneric>;
   EXPECT_EQ(runA.mergedA, runA.mergedB);
 }
 
+TEST(CheckerStore, SpreadPrimitiveGenericPropertiesAndDecoratorOverridesAreOrderIndependent) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/shared.ts", R"(
+export type PrimAlias = number;
+export interface Box<T> {
+  fixed: number;
+  fixedAlias: PrimAlias;
+  value: T;
+}
+export function spreadBox(x: Box<number> | Box<string>) {
+  return { ...x, tag: 1 };
+}
+export declare function dec<C>(value: undefined, ctx: C): void;
+)"},
+      {"/.src/a.ts", R"(
+import { Box, dec } from "./shared";
+export declare const boxNum: Box<number>;
+export const touchNumFixed = boxNum.fixed;
+export const touchNumFixedAlias = boxNum.fixedAlias;
+export class CA {
+  @dec alpha = 1;
+  @dec static beta = 2;
+}
+)"},
+      {"/.src/b.ts", R"(
+import { Box, dec } from "./shared";
+export declare const boxStr: Box<string>;
+export const touchStrFixed = boxStr.fixed;
+export const touchStrFixedAlias = boxStr.fixedAlias;
+export class CB {
+  @dec gamma = 1;
+  @dec #delta = 2;
+}
+)"},
+      {"/.src/c.ts", R"(
+import { spreadBox } from "./shared";
+export type SpreadBoxRet = ReturnType<typeof spreadBox>;
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(base->error, "");
+
+  struct RunResult {
+    std::vector<std::tuple<uint32_t, uint64_t, uint64_t>> spreadRanks;
+    std::string spreadStr;
+    std::vector<std::tuple<uint32_t, uint64_t, uint64_t>> overrideRanks;
+    std::vector<int> overrideCmps;
+  };
+
+  // mode 0: touch Box<number>.fixed first; mode 1: touch Box<string>.fixed first; mode 2: touch neither first.
+  auto runMode = [&](int mode) -> RunResult {
+    auto opts = std::make_shared<core::CompilerOptions>(*base->options);
+    std::vector<tspath::RootedFilePath> rootNames;
+    for (const auto& f : files) {
+      rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+    }
+    tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
+        opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
+        .config = cmd, .singleThreaded = core::Tristate::True, .useStore = true, .host = base->host.get()});
+    ast::SourceFile* fileA =
+        prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/a.ts")));
+    ast::SourceFile* fileB =
+        prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/b.ts")));
+    ast::SourceFile* fileC =
+        prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/c.ts")));
+
+    if (mode == 0) {
+      (void)prog->getSemanticDiagnostics(fileA);
+      (void)prog->getSemanticDiagnostics(fileC);
+      (void)prog->getSemanticDiagnostics(fileB);
+    } else if (mode == 1) {
+      (void)prog->getSemanticDiagnostics(fileB);
+      (void)prog->getSemanticDiagnostics(fileC);
+      (void)prog->getSemanticDiagnostics(fileA);
+    } else {
+      (void)prog->getSemanticDiagnostics(fileC);
+      (void)prog->getSemanticDiagnostics(fileA);
+      (void)prog->getSemanticDiagnostics(fileB);
+    }
+
+    auto [checker, lock] = prog->getTypeCheckerForFileExclusive(fileC);
+    Type* spreadRet = checker->getDeclaredTypeOfSymbol(fileC->symbol->exports()->get("SpreadBoxRet"));
+    EXPECT_TRUE(spreadRet->isUnion());
+    RunResult res;
+    for (Type* m : spreadRet->types()) {
+      Checker::TypeRank r = checker->typeRank(m);
+      res.spreadRanks.emplace_back(r.height, r.lastSyntax, r.contentHash);
+    }
+    res.spreadStr = checker->typeToString(spreadRet);
+
+    // Collect the anonymous decorator context override objects (`{ name, private, static }`) produced while checking
+    // CA and CB. They do not have ObjectFlags::ObjectLiteral, yet their eager newProperty types must distinguish them.
+    auto collectOverride = [&](ast::SourceFile* sf, size_t memberIdx) -> Type* {
+      for (ast::Node* stmt : sf->statements->nodes) {
+        if (ast::isClassDeclaration(stmt)) {
+          ast::Node* member = stmt->members()[memberIdx];
+          ast::Node* decNode = member->modifiers()->nodes[0];
+          Signature* sig = checker->getResolvedSignature(decNode, nullptr, CheckMode::Normal);
+          EXPECT_NE(sig, nullptr);
+          EXPECT_GE(sig->parameters.size(), 2U);
+          Type* ctxType = checker->getTypeOfSymbol(sig->parameters[1]);
+          EXPECT_TRUE(ctxType->isIntersection());
+          EXPECT_EQ(ctxType->types().size(), 2U);
+          return ctxType->types()[1];
+        }
+      }
+      return nullptr;
+    };
+    std::vector<Type*> overrides = {
+        collectOverride(fileA, 0),
+        collectOverride(fileA, 1),
+        collectOverride(fileB, 0),
+        collectOverride(fileB, 1),
+    };
+    for (Type* ov : overrides) {
+      EXPECT_NE(ov, nullptr);
+      Checker::TypeRank r = checker->typeRank(ov);
+      res.overrideRanks.emplace_back(r.height, r.lastSyntax, r.contentHash);
+    }
+    for (size_t i = 0; i < overrides.size(); ++i) {
+      for (size_t j = i + 1; j < overrides.size(); ++j) {
+        EXPECT_NE(res.overrideRanks[i], res.overrideRanks[j]);
+        int c = checker->compareTypes(overrides[i], overrides[j]);
+        EXPECT_NE(c, 0);
+        EXPECT_EQ(checker->compareTypes(overrides[j], overrides[i]), -c);
+        res.overrideCmps.push_back(c);
+      }
+    }
+    EXPECT_EQ(prog->checkerStore()->stats().creationIdTieBreaks, 0U);
+    return res;
+  };
+
+  RunResult r0 = runMode(0);
+  RunResult r1 = runMode(1);
+  RunResult r2 = runMode(2);
+  EXPECT_EQ(r0.spreadRanks, r1.spreadRanks);
+  EXPECT_EQ(r0.spreadRanks, r2.spreadRanks);
+  EXPECT_EQ(r0.spreadStr, r1.spreadStr);
+  EXPECT_EQ(r0.spreadStr, r2.spreadStr);
+  EXPECT_EQ(r0.overrideRanks, r1.overrideRanks);
+  EXPECT_EQ(r0.overrideRanks, r2.overrideRanks);
+  EXPECT_EQ(r0.overrideCmps, r1.overrideCmps);
+  EXPECT_EQ(r0.overrideCmps, r2.overrideCmps);
+}
+
 #ifdef TSPP_CENSUS
 TEST(Census, SeparateProgramsWithSameVirtualFilenameProduceDistinctRows) {
   const char* kVirtualPath = "/.src/census_distinct_programs.ts";

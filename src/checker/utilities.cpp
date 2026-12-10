@@ -1069,7 +1069,7 @@ Checker::TypeRank Checker::computeTypeRank(Type* t, uint32_t& outMinCycleDepth) 
                 incorporateType(vlinks->resolvedType, true, maxH);
                 hasMemberHeight = true;
               }
-            } else if (isEagerObjectLiteral && isEagerPropertySymbol(prop)) {
+            } else if (isEagerPropertySymbol(prop)) {
               hasher.mix(16);
               if (!prop->declarations().empty()) {
                 mixNode(prop->declarations()[0]);
