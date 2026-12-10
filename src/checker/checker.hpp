@@ -4098,13 +4098,23 @@ class Checker {
   store::DenseLocalPages<ast::Symbol*> storeAstSymbols_;
   std::vector<ast::Symbol*> extraSymbols_;
   ankerl::unordered_dense::map<ast::Symbol*, uint32_t> extraSymbolIds_;
+  struct StructuralCompareContext {
+    static constexpr int kMaxDepth = 16;
+    int depth = 0;
+    std::array<std::pair<Type*, Type*>, kMaxDepth> activePairs{};
+    int activeCount = 0;
+  };
   uint64_t storeNodeOrderKey(ast::Node* node) const;
   uint64_t storeSymbolOrderKey(const ast::Symbol* symbol) const;
-  TypeRank computeTypeRank(Type* t);
+  bool isEagerPropertySymbol(ast::Symbol* prop);
+  TypeRank computeTypeRank(Type* t, uint32_t& outMinCycleDepth);
   int compareTypesByContent(Type* t1, Type* t2);
-  int compareTypesStructural(Type* t1, Type* t2, int depth);
-  int compareTypeMappersStructural(const TypeMapper* m1, const TypeMapper* m2, int depth);
+  int compareTypesInContext(Type* t1, Type* t2, StructuralCompareContext& ctx);
+  int compareTypeListsInContext(std::span<Type* const> s1, std::span<Type* const> s2, StructuralCompareContext& ctx);
+  int compareTypesStructural(Type* t1, Type* t2, StructuralCompareContext& ctx);
+  int compareTypeMappersStructural(const TypeMapper* m1, const TypeMapper* m2, StructuralCompareContext& ctx);
   std::vector<TypeRank> storeTypeRanks_;
+  std::vector<uint32_t> activeRankStack_;
   std::vector<ast::Symbol*> activeStoreEnums_;
   std::vector<ast::Node*> storeBypassResolvedSignatures_;
   std::vector<ast::Symbol*> storeBypassValueSymbolTypes_;

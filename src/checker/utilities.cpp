@@ -471,6 +471,33 @@ uint32_t immutableRankObjectFlags(const Type* t) {
   return raw & mask;
 }
 
+uint64_t immutableRankCheckFlags(ast::CheckFlags flags) {
+  constexpr ast::CheckFlags kLazy = ast::CheckFlags::IsDiscriminantComputed | ast::CheckFlags::IsDiscriminant;
+  return static_cast<uint64_t>(flags & ~kLazy);
+}
+
+// Fresh type parameters created by instantiateSignatureEx, instantiateAnonymousType (MappedType), and
+// getInferredTypeParameters point their `mapper` back to the leaf Simple/Array mapper (or a CompositeTypeMapper whose
+// `m1` is that leaf) that maps the original type parameters to the fresh ones. Treat those targets as canonical
+// binders of the leaf mapper rather than recursing back through `mapper`, eliminating the cyclic SCC cleanly and
+// making ranks independent of which fresh parameter is queried first.
+bool isSelfBoundMapperTarget(const TypeMapper* leafMapper, Type* tgt) {
+  if (tgt == nullptr || tgt->kind != TypeKind::TypeParameter) {
+    return false;
+  }
+  const TypeMapper* tm = tgt->asTypeParameter()->mapper;
+  if (tm == nullptr) {
+    return false;
+  }
+  if (tm == leafMapper) {
+    return true;
+  }
+  if (tm->kind == TypeMapperKind::Composite) {
+    return castTypeMapper<CompositeTypeMapper>(tm, TypeMapperKind::Composite)->m1 == leafMapper;
+  }
+  return false;
+}
+
 }  // namespace
 
 uint64_t Checker::storeNodeOrderKey(ast::Node* node) const {
@@ -500,6 +527,39 @@ uint64_t Checker::storeSymbolOrderKey(const ast::Symbol* symbol) const {
   return 0;
 }
 
+bool Checker::isEagerPropertySymbol(ast::Symbol* prop) {
+  if (prop == nullptr || isPreludeSymbol(prop)) {
+    return false;
+  }
+  if (!core::hasFlag(prop->flags(), ast::SymbolFlags::Transient) ||
+      !core::hasFlag(prop->flags(), ast::SymbolFlags::Property)) {
+    return false;
+  }
+  if (core::hasFlag(prop->flags(), ast::SymbolFlags::Type | ast::SymbolFlags::Namespace | ast::SymbolFlags::Alias)) {
+    return false;
+  }
+  constexpr ast::CheckFlags kLazyCheckFlags = ast::CheckFlags::Instantiated | ast::CheckFlags::Synthetic |
+                                              ast::CheckFlags::Mapped | ast::CheckFlags::ReverseMapped |
+                                              ast::CheckFlags::DeferredType;
+  if (core::hasFlag(prop->checkFlags(), kLazyCheckFlags)) {
+    return false;
+  }
+  if (!prop->declarations().empty()) {
+    if (ast::Symbol* rawSym = ast::nodeSymbol(prop->declarations()[0]); rawSym != nullptr) {
+      if (getMergedSymbol(rawSym) == prop) {
+        return false;
+      }
+      if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Late)) {
+        const LateBoundLinks* ll = lateBoundLinks_.tryGet(rawSym);
+        if (ll != nullptr && ll->lateSymbol == prop) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 Checker::TypeRank Checker::typeRank(Type* t) {
   if (t == nullptr) {
     return TypeRank{.height = 0, .lastSyntax = 0, .contentHash = 0};
@@ -508,18 +568,31 @@ Checker::TypeRank Checker::typeRank(Type* t) {
   if (id < storeTypeRanks_.size() && storeTypeRanks_[id].height < TypeRank::kInProgress) {
     return storeTypeRanks_[id];
   }
-  return computeTypeRank(t);
+  uint32_t minCycleDepth = ~uint32_t{0};
+  return computeTypeRank(t, minCycleDepth);
 }
 
-Checker::TypeRank Checker::computeTypeRank(Type* t) {
+Checker::TypeRank Checker::computeTypeRank(Type* t, uint32_t& outMinCycleDepth) {
   uint32_t id = t->id;
+  if (id < storeTypeRanks_.size() && storeTypeRanks_[id].height < TypeRank::kInProgress) {
+    return storeTypeRanks_[id];
+  }
   if (id >= storeTypeRanks_.size()) {
     storeTypeRanks_.resize(static_cast<size_t>(id) + 1);
   }
   if (storeTypeRanks_[id].height == TypeRank::kInProgress) {
+    for (uint32_t i = 0; i < static_cast<uint32_t>(activeRankStack_.size()); ++i) {
+      if (activeRankStack_[i] == id) {
+        outMinCycleDepth = std::min(outMinCycleDepth, i);
+        break;
+      }
+    }
     return TypeRank{.height = 0, .lastSyntax = 0, .contentHash = 0x517cc1b727220a95ULL};
   }
+  uint32_t myDepth = static_cast<uint32_t>(activeRankStack_.size());
+  activeRankStack_.push_back(id);
   storeTypeRanks_[id].height = TypeRank::kInProgress;
+  uint32_t localMinCycleDepth = ~uint32_t{0};
 
   RankHasher hasher;
   uint32_t height = 0;
@@ -557,9 +630,25 @@ Checker::TypeRank Checker::computeTypeRank(Type* t) {
     hasher.mix(3);
     hasher.mixString(s->name());
     hasher.mix(static_cast<uint64_t>(s->flags()));
-    hasher.mix(static_cast<uint64_t>(s->checkFlags()));
-    if (!s->declarations().empty()) {
-      mixNode(s->declarations()[0]);
+    hasher.mix(immutableRankCheckFlags(s->checkFlags()));
+    auto decls = s->declarations();
+    if (decls.size() == 1) {
+      mixNode(decls[0]);
+    } else if (decls.size() > 1) {
+      std::vector<uint64_t> declKeys;
+      declKeys.reserve(decls.size());
+      for (ast::Node* d : decls) {
+        if (d != nullptr) {
+          uint64_t ok = storeNodeOrderKey(d);
+          lastSyntax = std::max(lastSyntax, ok);
+          declKeys.push_back(ok);
+        }
+      }
+      std::ranges::sort(declKeys);
+      hasher.mix(declKeys.size());
+      for (uint64_t ok : declKeys) {
+        hasher.mix(ok);
+      }
     }
   };
 
@@ -568,12 +657,35 @@ Checker::TypeRank Checker::computeTypeRank(Type* t) {
       hasher.mix(0);
       return;
     }
-    TypeRank cr = typeRank(child);
+    TypeRank cr = computeTypeRank(child, localMinCycleDepth);
     lastSyntax = std::max(lastSyntax, cr.lastSyntax);
     hasher.mix(cr.contentHash);
     hasher.mix(cr.height);
     if (contributesHeight) {
       maxChildHeight = std::max(maxChildHeight, cr.height);
+    }
+  };
+
+  auto incorporateSelfBoundTypeParameter = [&](const TypeParameter* btp) {
+    hasher.mix(0xB1D3B1D3ULL);
+    mixSymbol(btp->symbol);
+    hasher.mix(static_cast<uint64_t>(btp->flags));
+    hasher.mix((btp->isThisType ? 1u : 0u) | (btp->isDistributed ? 2u : 0u));
+    uint32_t unusedH = 0;
+    if (btp->target != nullptr && btp->target != btp) {
+      incorporateType(btp->target, false, unusedH);
+    }
+    if (btp->isDistributed && btp->constraint != nullptr) {
+      incorporateType(btp->constraint, false, unusedH);
+    }
+  };
+
+  auto incorporateMapperTarget = [&](const TypeMapper* leafMapper, Type* tgt, uint32_t& childH) {
+    if (isSelfBoundMapperTarget(leafMapper, tgt)) {
+      incorporateSelfBoundTypeParameter(tgt->asTypeParameter());
+    } else {
+      hasher.mix(0x77777777ULL);
+      incorporateType(tgt, true, childH);
     }
   };
 
@@ -588,7 +700,7 @@ Checker::TypeRank Checker::computeTypeRank(Type* t) {
         const auto* s = castTypeMapper<SimpleTypeMapper>(m, TypeMapperKind::Simple);
         uint32_t childH = 0;
         incorporateType(s->source, false, childH);
-        incorporateType(s->target, true, childH);
+        incorporateMapperTarget(m, s->target, childH);
         outHeight = std::max(outHeight, childH);
         break;
       }
@@ -601,7 +713,7 @@ Checker::TypeRank Checker::computeTypeRank(Type* t) {
         }
         hasher.mix(a->targets.size());
         for (Type* tgt : a->targets) {
-          incorporateType(tgt, true, childH);
+          incorporateMapperTarget(m, tgt, childH);
         }
         outHeight = std::max(outHeight, childH);
         break;
@@ -714,6 +826,7 @@ Checker::TypeRank Checker::computeTypeRank(Type* t) {
       break;
     }
     case TypeKind::UniqueESSymbol:
+      hasher.mixString(t->asUniqueESSymbolType()->name);
       break;
     case TypeKind::TypeParameter: {
       const TypeParameter* tp = t->asTypeParameter();
@@ -895,27 +1008,88 @@ Checker::TypeRank Checker::computeTypeRank(Type* t) {
       if (hasChild) {
         height = maxH + 1;
       } else if (isEagerObjectLiteral || obj->symbol == nullptr) {
-        // Object literals (including fresh, regular, widened, spread, JSX, and import-attribute literals) and
-        // synthetic newAnonymousType objects populate members eagerly at creation; read only already-cached property
-        // types without triggering resolution.
+        // Derive member rank strictly from creation-time provenance without reading lazy caches on borrowed
+        // interface, class, merged, late-bound, instantiated, mapped, or deferred properties.
         if (obj->members != nullptr) {
           hasher.mix(obj->members->size());
-          bool hasPropType = false;
+          bool hasMemberHeight = false;
           for (size_t i = 0; i < obj->members->size(); ++i) {
             ast::Symbol* prop = obj->members->symbolAt(i);
             hasher.mixString(prop->name());
             hasher.mix(static_cast<uint64_t>(prop->flags()));
-            if (!prop->declarations().empty()) {
-              mixNode(prop->declarations()[0]);
-            }
-            if (isEagerObjectLiteral) {
-              if (Type* propType = tryGetCachedValueSymbolType(prop); propType != nullptr) {
-                incorporateType(propType, true, maxH);
-                hasPropType = true;
+            hasher.mix(immutableRankCheckFlags(prop->checkFlags()));
+            if (!core::hasFlag(prop->flags(), ast::SymbolFlags::Transient)) {
+              hasher.mix(10);
+              mixSymbol(prop);
+            } else if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Instantiated)) {
+              hasher.mix(11);
+              if (const ValueSymbolLinks* vlinks = valueSymbolLinks_.tryGet(prop); vlinks != nullptr) {
+                mixSymbol(vlinks->target);
+                uint32_t mapH = 0;
+                incorporateMapper(incorporateMapper, vlinks->mapper, mapH);
+                maxH = std::max(maxH, mapH);
+                hasMemberHeight = true;
+              }
+            } else if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Mapped)) {
+              hasher.mix(12);
+              if (const MappedSymbolLinks* mlinks = mappedSymbolLinks_.tryGet(prop); mlinks != nullptr) {
+                incorporateType(mlinks->keyType, true, maxH);
+                mixSymbol(mlinks->syntheticOrigin);
+                hasMemberHeight = true;
+              }
+              if (const ValueSymbolLinks* vlinks = valueSymbolLinks_.tryGet(prop); vlinks != nullptr) {
+                if (Type* ct = vlinks->getContainingType(); ct != nullptr && ct != t) {
+                  uint32_t unusedH = 0;
+                  incorporateType(ct, false, unusedH);
+                }
+              }
+            } else if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::ReverseMapped)) {
+              hasher.mix(13);
+              if (const ReverseMappedSymbolLinks* rlinks = reverseMappedSymbolLinks_.tryGet(prop); rlinks != nullptr) {
+                incorporateType(rlinks->propertyType, true, maxH);
+                uint32_t unusedH = 0;
+                incorporateType(rlinks->mappedType, false, unusedH);
+                incorporateType(rlinks->constraintType, false, unusedH);
+                hasMemberHeight = true;
+              }
+            } else if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::DeferredType)) {
+              hasher.mix(14);
+              if (const DeferredSymbolLinks* dlinks = deferredSymbolLinks_.tryGet(prop); dlinks != nullptr) {
+                hasher.mix(dlinks->constituents.size());
+                for (Type* c : dlinks->constituents) {
+                  incorporateType(c, true, maxH);
+                  hasMemberHeight = true;
+                }
+              }
+            } else if (core::hasFlag(prop->checkFlags(), ast::CheckFlags::Synthetic)) {
+              // Non-deferred synthetic union/intersection properties populate resolvedType eagerly at creation.
+              hasher.mix(15);
+              if (const ValueSymbolLinks* vlinks = valueSymbolLinks_.tryGet(prop);
+                  vlinks != nullptr && vlinks->resolvedType != nullptr) {
+                incorporateType(vlinks->resolvedType, true, maxH);
+                hasMemberHeight = true;
+              }
+            } else if (isEagerObjectLiteral && isEagerPropertySymbol(prop)) {
+              hasher.mix(16);
+              if (!prop->declarations().empty()) {
+                mixNode(prop->declarations()[0]);
+              }
+              if (const ValueSymbolLinks* vlinks = valueSymbolLinks_.tryGet(prop);
+                  vlinks != nullptr && vlinks->resolvedType != nullptr) {
+                incorporateType(vlinks->resolvedType, true, maxH);
+                hasMemberHeight = true;
+              }
+            } else {
+              hasher.mix(17);
+              mixSymbol(prop);
+              if (const ValueSymbolLinks* vlinks = valueSymbolLinks_.tryGet(prop);
+                  vlinks != nullptr && vlinks->getNameType() != nullptr) {
+                uint32_t unusedH = 0;
+                incorporateType(vlinks->getNameType(), false, unusedH);
               }
             }
           }
-          if (hasPropType) {
+          if (hasMemberHeight) {
             height = maxH + 1;
           }
         }
@@ -956,12 +1130,56 @@ Checker::TypeRank Checker::computeTypeRank(Type* t) {
     }
   }
 
+  activeRankStack_.pop_back();
   TypeRank rank{.height = height, .lastSyntax = lastSyntax, .contentHash = hasher.h};
-  storeTypeRanks_[id] = rank;
+  if (localMinCycleDepth < myDepth) {
+    // Rank depended on an active ancestor's kInProgress sentinel; do not poison the cache.
+    storeTypeRanks_[id].height = TypeRank::kUncomputed;
+    outMinCycleDepth = std::min(outMinCycleDepth, localMinCycleDepth);
+  } else {
+    storeTypeRanks_[id] = rank;
+  }
   return rank;
 }
 
-int Checker::compareTypeMappersStructural(const TypeMapper* m1, const TypeMapper* m2, int depth) {
+int Checker::compareTypesInContext(Type* t1, Type* t2, StructuralCompareContext& ctx) {
+  if (t1 == t2) {
+    return 0;
+  }
+  if (t1 == nullptr) {
+    return -1;
+  }
+  if (t2 == nullptr) {
+    return 1;
+  }
+  TypeRank r1 = typeRank(t1);
+  TypeRank r2 = typeRank(t2);
+  if (r1.height != r2.height) {
+    return r1.height < r2.height ? -1 : 1;
+  }
+  if (r1.lastSyntax != r2.lastSyntax) {
+    return r1.lastSyntax < r2.lastSyntax ? -1 : 1;
+  }
+  if (r1.contentHash != r2.contentHash) {
+    return r1.contentHash < r2.contentHash ? -1 : 1;
+  }
+  return compareTypesStructural(t1, t2, ctx);
+}
+
+int Checker::compareTypeListsInContext(std::span<Type* const> s1, std::span<Type* const> s2,
+                                       StructuralCompareContext& ctx) {
+  if (s1.size() != s2.size()) {
+    return s1.size() < s2.size() ? -1 : 1;
+  }
+  for (size_t i = 0; i < s1.size(); ++i) {
+    if (int c = compareTypesInContext(s1[i], s2[i], ctx); c != 0) {
+      return c;
+    }
+  }
+  return 0;
+}
+
+int Checker::compareTypeMappersStructural(const TypeMapper* m1, const TypeMapper* m2, StructuralCompareContext& ctx) {
   if (m1 == m2) {
     return 0;
   }
@@ -974,33 +1192,81 @@ int Checker::compareTypeMappersStructural(const TypeMapper* m1, const TypeMapper
   if (m1->kind != m2->kind) {
     return static_cast<int>(m1->kind) < static_cast<int>(m2->kind) ? -1 : 1;
   }
-  if (depth >= 16) {
+  if (ctx.depth >= StructuralCompareContext::kMaxDepth) {
     return 0;
   }
+  struct DepthGuard {
+    int& depth;
+    explicit DepthGuard(int& d) : depth(d) { ++depth; }
+    ~DepthGuard() { --depth; }
+  } guard(ctx.depth);
+
+  auto compareMapperTarget = [&](Type* tgt1, Type* tgt2) -> int {
+    bool sb1 = isSelfBoundMapperTarget(m1, tgt1);
+    bool sb2 = isSelfBoundMapperTarget(m2, tgt2);
+    if (sb1 != sb2) {
+      return sb1 ? -1 : 1;
+    }
+    if (sb1) {
+      const TypeParameter* p1 = tgt1->asTypeParameter();
+      const TypeParameter* p2 = tgt2->asTypeParameter();
+      if (int c = compareSymbols(p1->symbol, p2->symbol); c != 0) {
+        return c;
+      }
+      if (p1->flags != p2->flags) {
+        return static_cast<uint32_t>(p1->flags) < static_cast<uint32_t>(p2->flags) ? -1 : 1;
+      }
+      if (p1->isThisType != p2->isThisType) {
+        return p1->isThisType ? 1 : -1;
+      }
+      if (p1->isDistributed != p2->isDistributed) {
+        return p1->isDistributed ? 1 : -1;
+      }
+      Type* orig1 = p1->target == tgt1 ? nullptr : p1->target;
+      Type* orig2 = p2->target == tgt2 ? nullptr : p2->target;
+      if (int c = compareTypesInContext(orig1, orig2, ctx); c != 0) {
+        return c;
+      }
+      if (p1->isDistributed) {
+        return compareTypesInContext(p1->constraint, p2->constraint, ctx);
+      }
+      return 0;
+    }
+    return compareTypesInContext(tgt1, tgt2, ctx);
+  };
+
   switch (m1->kind) {
     case TypeMapperKind::Simple: {
       const auto* s1 = castTypeMapper<SimpleTypeMapper>(m1, TypeMapperKind::Simple);
       const auto* s2 = castTypeMapper<SimpleTypeMapper>(m2, TypeMapperKind::Simple);
-      if (int c = compareTypes(s1->source, s2->source); c != 0) {
+      if (int c = compareTypesInContext(s1->source, s2->source, ctx); c != 0) {
         return c;
       }
-      return compareTypes(s1->target, s2->target);
+      return compareMapperTarget(s1->target, s2->target);
     }
     case TypeMapperKind::Array: {
       const auto* a1 = castTypeMapper<ArrayTypeMapper>(m1, TypeMapperKind::Array);
       const auto* a2 = castTypeMapper<ArrayTypeMapper>(m2, TypeMapperKind::Array);
-      if (int c = compareTypeLists(a1->sources, a2->sources); c != 0) {
+      if (int c = compareTypeListsInContext(a1->sources, a2->sources, ctx); c != 0) {
         return c;
       }
-      return compareTypeLists(a1->targets, a2->targets);
+      if (a1->targets.size() != a2->targets.size()) {
+        return a1->targets.size() < a2->targets.size() ? -1 : 1;
+      }
+      for (size_t i = 0; i < a1->targets.size(); ++i) {
+        if (int c = compareMapperTarget(a1->targets[i], a2->targets[i]); c != 0) {
+          return c;
+        }
+      }
+      return 0;
     }
     case TypeMapperKind::ArrayToSingle: {
       const auto* a1 = castTypeMapper<ArrayToSingleTypeMapper>(m1, TypeMapperKind::ArrayToSingle);
       const auto* a2 = castTypeMapper<ArrayToSingleTypeMapper>(m2, TypeMapperKind::ArrayToSingle);
-      if (int c = compareTypeLists(a1->sources, a2->sources); c != 0) {
+      if (int c = compareTypeListsInContext(a1->sources, a2->sources, ctx); c != 0) {
         return c;
       }
-      return compareTypes(a1->target, a2->target);
+      return compareTypesInContext(a1->target, a2->target, ctx);
     }
     case TypeMapperKind::Function: {
       auto fnTag = [&](const TypeMapper* m) -> int {
@@ -1018,18 +1284,18 @@ int Checker::compareTypeMappersStructural(const TypeMapper* m1, const TypeMapper
     case TypeMapperKind::Merged: {
       const auto* g1 = castTypeMapper<MergedTypeMapper>(m1, TypeMapperKind::Merged);
       const auto* g2 = castTypeMapper<MergedTypeMapper>(m2, TypeMapperKind::Merged);
-      if (int c = compareTypeMappersStructural(g1->m1, g2->m1, depth + 1); c != 0) {
+      if (int c = compareTypeMappersStructural(g1->m1, g2->m1, ctx); c != 0) {
         return c;
       }
-      return compareTypeMappersStructural(g1->m2, g2->m2, depth + 1);
+      return compareTypeMappersStructural(g1->m2, g2->m2, ctx);
     }
     case TypeMapperKind::Composite: {
       const auto* g1 = castTypeMapper<CompositeTypeMapper>(m1, TypeMapperKind::Composite);
       const auto* g2 = castTypeMapper<CompositeTypeMapper>(m2, TypeMapperKind::Composite);
-      if (int c = compareTypeMappersStructural(g1->m1, g2->m1, depth + 1); c != 0) {
+      if (int c = compareTypeMappersStructural(g1->m1, g2->m1, ctx); c != 0) {
         return c;
       }
-      return compareTypeMappersStructural(g1->m2, g2->m2, depth + 1);
+      return compareTypeMappersStructural(g1->m2, g2->m2, ctx);
     }
     case TypeMapperKind::Inference: {
       const auto* i1 = castTypeMapper<InferenceTypeMapper>(m1, TypeMapperKind::Inference);
@@ -1042,7 +1308,7 @@ int Checker::compareTypeMappersStructural(const TypeMapper* m1, const TypeMapper
       if (int c = compareNodes(d1->reference, d2->reference); c != 0) {
         return c;
       }
-      return compareTypeLists(d1->sources, d2->sources);
+      return compareTypeListsInContext(d1->sources, d2->sources, ctx);
     }
     case TypeMapperKind::Unknown:
       return 0;
@@ -1050,7 +1316,31 @@ int Checker::compareTypeMappersStructural(const TypeMapper* m1, const TypeMapper
   return 0;
 }
 
-int Checker::compareTypesStructural(Type* t1, Type* t2, int depth) {
+int Checker::compareTypesStructural(Type* t1, Type* t2, StructuralCompareContext& ctx) {
+  if (t1 == t2) {
+    return 0;
+  }
+  if (ctx.depth >= StructuralCompareContext::kMaxDepth) {
+    return 0;
+  }
+  for (int i = 0; i < ctx.activeCount; ++i) {
+    const auto& [a, b] = ctx.activePairs[static_cast<size_t>(i)];
+    if ((a == t1 && b == t2) || (a == t2 && b == t1)) {
+      return 0;
+    }
+  }
+  struct PairGuard {
+    StructuralCompareContext& ctx;
+    PairGuard(StructuralCompareContext& c, Type* a, Type* b) : ctx(c) {
+      ctx.activePairs[static_cast<size_t>(ctx.activeCount++)] = {a, b};
+      ++ctx.depth;
+    }
+    ~PairGuard() {
+      --ctx.depth;
+      --ctx.activeCount;
+    }
+  } guard(ctx, t1, t2);
+
   if (t1->kind != t2->kind) {
     return static_cast<int>(t1->kind) < static_cast<int>(t2->kind) ? -1 : 1;
   }
@@ -1068,16 +1358,13 @@ int Checker::compareTypesStructural(Type* t1, Type* t2, int depth) {
   if ((t1->alias != nullptr) != (t2->alias != nullptr)) {
     return t1->alias != nullptr ? -1 : 1;
   }
-  if (t1->alias != nullptr && depth < 16) {
+  if (t1->alias != nullptr) {
     if (int c = compareSymbols(t1->alias->symbol, t2->alias->symbol); c != 0) {
       return c;
     }
-    if (int c = compareTypeLists(t1->alias->typeArguments, t2->alias->typeArguments); c != 0) {
+    if (int c = compareTypeListsInContext(t1->alias->typeArguments, t2->alias->typeArguments, ctx); c != 0) {
       return c;
     }
-  }
-  if (depth >= 16) {
-    return 0;
   }
   switch (t1->kind) {
     case TypeKind::Intrinsic: {
@@ -1092,13 +1379,33 @@ int Checker::compareTypesStructural(Type* t1, Type* t2, int depth) {
       break;
     }
     case TypeKind::Literal: {
-      bool f1 = t1->asLiteralType()->regularType != nullptr && t1->asLiteralType()->regularType != t1;
-      bool f2 = t2->asLiteralType()->regularType != nullptr && t2->asLiteralType()->regularType != t2;
+      const LiteralType* l1 = t1->asLiteralType();
+      const LiteralType* l2 = t2->asLiteralType();
+      bool f1 = l1->regularType != nullptr && l1->regularType != t1;
+      bool f2 = l2->regularType != nullptr && l2->regularType != t2;
       if (f1 != f2) {
         return f1 ? 1 : -1;
       }
+      if (l1->value.index() != l2->value.index()) {
+        return l1->value.index() < l2->value.index() ? -1 : 1;
+      }
+      if (const auto* s1 = std::get_if<std::string_view>(&l1->value)) {
+        return compareStrings(*s1, std::get<std::string_view>(l2->value));
+      }
+      if (const auto* n1 = std::get_if<jsnum::Number>(&l1->value)) {
+        return compareNumbers(*n1, std::get<jsnum::Number>(l2->value));
+      }
+      if (const auto* b1 = std::get_if<bool>(&l1->value)) {
+        bool b2 = std::get<bool>(l2->value);
+        return *b1 == b2 ? 0 : (*b1 ? 1 : -1);
+      }
+      if (const auto* bi1 = std::get_if<BigIntValue>(&l1->value)) {
+        return bi1->compare(std::get<BigIntValue>(l2->value));
+      }
       break;
     }
+    case TypeKind::UniqueESSymbol:
+      return compareStrings(t1->asUniqueESSymbolType()->name, t2->asUniqueESSymbolType()->name);
     case TypeKind::TypeParameter: {
       const TypeParameter* p1 = t1->asTypeParameter();
       const TypeParameter* p2 = t2->asTypeParameter();
@@ -1108,15 +1415,118 @@ int Checker::compareTypesStructural(Type* t1, Type* t2, int depth) {
       if (p1->isDistributed != p2->isDistributed) {
         return p1->isDistributed ? 1 : -1;
       }
-      if (p1->target != t1 && p2->target != t2) {
-        if (int c = compareTypes(p1->target, p2->target); c != 0) {
+      Type* tgt1 = p1->target == t1 ? nullptr : p1->target;
+      Type* tgt2 = p2->target == t2 ? nullptr : p2->target;
+      if (int c = compareTypesInContext(tgt1, tgt2, ctx); c != 0) {
+        return c;
+      }
+      if (int c = compareTypeMappersStructural(p1->mapper, p2->mapper, ctx); c != 0) {
+        return c;
+      }
+      if (p1->isDistributed) {
+        if (int c = compareTypesInContext(p1->constraint, p2->constraint, ctx); c != 0) {
           return c;
         }
       }
-      if (int c = compareTypeMappersStructural(p1->mapper, p2->mapper, depth + 1); c != 0) {
+      break;
+    }
+    case TypeKind::Index: {
+      const IndexType* i1 = t1->asIndexType();
+      const IndexType* i2 = t2->asIndexType();
+      if (i1->indexFlags != i2->indexFlags) {
+        return static_cast<uint32_t>(i1->indexFlags) < static_cast<uint32_t>(i2->indexFlags) ? -1 : 1;
+      }
+      return compareTypesInContext(i1->target, i2->target, ctx);
+    }
+    case TypeKind::IndexedAccess: {
+      const IndexedAccessType* a1 = t1->asIndexedAccessType();
+      const IndexedAccessType* a2 = t2->asIndexedAccessType();
+      if (a1->accessFlags != a2->accessFlags) {
+        return static_cast<uint32_t>(a1->accessFlags) < static_cast<uint32_t>(a2->accessFlags) ? -1 : 1;
+      }
+      if (int c = compareTypesInContext(a1->objectType, a2->objectType, ctx); c != 0) {
+        return c;
+      }
+      return compareTypesInContext(a1->indexType, a2->indexType, ctx);
+    }
+    case TypeKind::TemplateLiteral: {
+      const TemplateLiteralType* tl1 = t1->asTemplateLiteralType();
+      const TemplateLiteralType* tl2 = t2->asTemplateLiteralType();
+      if (tl1->texts.size() != tl2->texts.size()) {
+        return tl1->texts.size() < tl2->texts.size() ? -1 : 1;
+      }
+      for (size_t i = 0; i < tl1->texts.size(); ++i) {
+        if (int c = compareStrings(tl1->texts[i], tl2->texts[i]); c != 0) {
+          return c;
+        }
+      }
+      return compareTypeListsInContext(tl1->types, tl2->types, ctx);
+    }
+    case TypeKind::StringMapping:
+      return compareTypesInContext(t1->asStringMappingType()->target, t2->asStringMappingType()->target, ctx);
+    case TypeKind::Substitution: {
+      const SubstitutionType* s1 = t1->asSubstitutionType();
+      const SubstitutionType* s2 = t2->asSubstitutionType();
+      if (int c = compareTypesInContext(s1->baseType, s2->baseType, ctx); c != 0) {
+        return c;
+      }
+      return compareTypesInContext(s1->constraint, s2->constraint, ctx);
+    }
+    case TypeKind::Conditional: {
+      const ConditionalType* c1 = t1->asConditionalType();
+      const ConditionalType* c2 = t2->asConditionalType();
+      if ((c1->root != nullptr) != (c2->root != nullptr)) {
+        return c1->root != nullptr ? -1 : 1;
+      }
+      if (c1->root != nullptr) {
+        if (int c = compareNodes(c1->root->node, c2->root->node); c != 0) {
+          return c;
+        }
+        if (c1->root->isDistributive != c2->root->isDistributive) {
+          return c1->root->isDistributive ? 1 : -1;
+        }
+      }
+      if (int c = compareTypesInContext(c1->checkType, c2->checkType, ctx); c != 0) {
+        return c;
+      }
+      if (int c = compareTypesInContext(c1->extendsType, c2->extendsType, ctx); c != 0) {
+        return c;
+      }
+      if (int c = compareTypeMappersStructural(c1->mapper, c2->mapper, ctx); c != 0) {
         return c;
       }
       break;
+    }
+    case TypeKind::Interface:
+      break;
+    case TypeKind::Tuple:
+      return compareTupleTypes(t1->asTupleType(), t2->asTupleType());
+    case TypeKind::TypeReference: {
+      const TypeReference* r1 = t1->asTypeReference();
+      const TypeReference* r2 = t2->asTypeReference();
+      Type* tgt1 = r1->target == t1 ? nullptr : r1->target;
+      Type* tgt2 = r2->target == t2 ? nullptr : r2->target;
+      if (int c = compareTypesInContext(tgt1, tgt2, ctx); c != 0) {
+        return c;
+      }
+      if ((r1->node != nullptr) != (r2->node != nullptr)) {
+        return r1->node != nullptr ? -1 : 1;
+      }
+      if (r1->node != nullptr) {
+        if (int c = compareNodes(r1->node, r2->node); c != 0) {
+          return c;
+        }
+        return compareTypeMappersStructural(r1->mapper, r2->mapper, ctx);
+      }
+      return compareTypeListsInContext(resolvedTypeArguments(r1), resolvedTypeArguments(r2), ctx);
+    }
+    case TypeKind::InstantiationExpression: {
+      const InstantiationExpressionType* ie1 = t1->asInstantiationExpressionType();
+      const InstantiationExpressionType* ie2 = t2->asInstantiationExpressionType();
+      if (int c = compareNodes(ie1->node, ie2->node); c != 0) {
+        return c;
+      }
+      return compareTypeMappersStructural(ie1->mapper, ie2->mapper, ctx);
     }
     case TypeKind::Mapped: {
       const MappedType* m1 = t1->asMappedType();
@@ -1124,53 +1534,51 @@ int Checker::compareTypesStructural(Type* t1, Type* t2, int depth) {
       if (int c = compareNodes(m1->declaration, m2->declaration); c != 0) {
         return c;
       }
-      if (m1->target != t1 && m2->target != t2) {
-        if (int c = compareTypes(m1->target, m2->target); c != 0) {
-          return c;
-        }
-      }
-      if (int c = compareTypeMappersStructural(m1->mapper, m2->mapper, depth + 1); c != 0) {
+      Type* tgt1 = m1->target == t1 ? nullptr : m1->target;
+      Type* tgt2 = m2->target == t2 ? nullptr : m2->target;
+      if (int c = compareTypesInContext(tgt1, tgt2, ctx); c != 0) {
         return c;
       }
-      break;
+      return compareTypeMappersStructural(m1->mapper, m2->mapper, ctx);
     }
-    case TypeKind::Object:
-    case TypeKind::TypeReference:
-    case TypeKind::InstantiationExpression: {
+    case TypeKind::ReverseMapped: {
+      const ReverseMappedType* rm1 = t1->asReverseMappedType();
+      const ReverseMappedType* rm2 = t2->asReverseMappedType();
+      if (int c = compareTypesInContext(rm1->source, rm2->source, ctx); c != 0) {
+        return c;
+      }
+      if (int c = compareTypesInContext(rm1->mappedType, rm2->mappedType, ctx); c != 0) {
+        return c;
+      }
+      return compareTypesInContext(rm1->constraintType, rm2->constraintType, ctx);
+    }
+    case TypeKind::EvolvingArray:
+      return compareTypesInContext(t1->asEvolvingArrayType()->elementType, t2->asEvolvingArrayType()->elementType, ctx);
+    case TypeKind::Object: {
       const ObjectType* o1 = t1->asObjectType();
       const ObjectType* o2 = t2->asObjectType();
       Type* tgt1 = o1->target == t1 ? nullptr : o1->target;
       Type* tgt2 = o2->target == t2 ? nullptr : o2->target;
-      if (int c = compareTypes(tgt1, tgt2); c != 0) {
+      if (int c = compareTypesInContext(tgt1, tgt2, ctx); c != 0) {
         return c;
       }
-      if (int c = compareTypeMappersStructural(o1->mapper, o2->mapper, depth + 1); c != 0) {
-        return c;
-      }
-      break;
-    }
-    case TypeKind::Conditional: {
-      const ConditionalType* c1 = t1->asConditionalType();
-      const ConditionalType* c2 = t2->asConditionalType();
-      if (int c = compareTypes(c1->checkType, c2->checkType); c != 0) {
-        return c;
-      }
-      if (int c = compareTypes(c1->extendsType, c2->extendsType); c != 0) {
-        return c;
-      }
-      if (int c = compareTypeMappersStructural(c1->mapper, c2->mapper, depth + 1); c != 0) {
+      if (int c = compareTypeMappersStructural(o1->mapper, o2->mapper, ctx); c != 0) {
         return c;
       }
       break;
     }
     case TypeKind::Union: {
-      if (int c = compareTypeLists(t1->types(), t2->types()); c != 0) {
+      const UnionType* u1 = t1->asUnionType();
+      const UnionType* u2 = t2->asUnionType();
+      if (int c = compareTypeListsInContext(u1->types, u2->types, ctx); c != 0) {
         return c;
       }
-      break;
+      Type* o1 = u1->origin == t1 ? nullptr : u1->origin;
+      Type* o2 = u2->origin == t2 ? nullptr : u2->origin;
+      return compareTypesInContext(o1, o2, ctx);
     }
-    default:
-      break;
+    case TypeKind::Intersection:
+      return compareTypeListsInContext(t1->types(), t2->types(), ctx);
   }
   return 0;
 }
@@ -1188,7 +1596,8 @@ int Checker::compareTypesByContent(Type* t1, Type* t2) {
   if (r1.contentHash != r2.contentHash) {
     return r1.contentHash < r2.contentHash ? -1 : 1;
   }
-  if (int c = compareTypesStructural(t1, t2, 0); c != 0) {
+  StructuralCompareContext ctx;
+  if (int c = compareTypesStructural(t1, t2, ctx); c != 0) {
     return c;
   }
   store_->stats().creationIdTieBreaks++;

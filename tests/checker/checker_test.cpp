@@ -5281,6 +5281,265 @@ export const combined: never = (null as unknown as (typeof spreadA | typeof spre
   EXPECT_EQ(cmpFwd, cmpRev);
 }
 
+TEST(CheckerStore, CyclicFreshTypeParametersHaveOrderIndependentRankAndTerminateCompare) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+export type Fn1<A> = <T, U>(a: T, b: U) => [A, T, U];
+export type Fn2<A> = Fn1<A>;
+export declare const f1: Fn1<number>;
+export declare const f2: Fn2<number>;
+export declare const f3: Fn1<string>;
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(base->error, "");
+
+  struct RunResult {
+    Checker::TypeRank rankT1;
+    Checker::TypeRank rankU1;
+    Checker::TypeRank rankT3;
+    Checker::TypeRank rankU3;
+  };
+
+  auto runOrder = [&](bool queryUFirst) -> RunResult {
+    auto opts = std::make_shared<core::CompilerOptions>(*base->options);
+    std::vector<tspath::RootedFilePath> rootNames = {tspath::rootedFilePathFromNormalized("/.src/a.ts")};
+    tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
+        opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
+        .config = cmd, .singleThreaded = core::Tristate::True, .useStore = true, .host = base->host.get()});
+    ast::SourceFile* sf =
+        prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/a.ts")));
+    (void)prog->getSemanticDiagnostics(sf);
+    auto [checker, lock] = prog->getTypeCheckerForFileExclusive(sf);
+
+    auto getSigParams = [&](std::string_view exportName) {
+      ast::Symbol* sym = sf->symbol->exports()->get(exportName);
+      EXPECT_NE(sym, nullptr);
+      auto sigs = checker->getSignaturesOfType(checker->getTypeOfSymbol(sym), SignatureKind::Call);
+      EXPECT_EQ(sigs.size(), 1U);
+      auto params = checker->signatureTypeParameters(sigs[0]);
+      EXPECT_EQ(params.size(), 2U);
+      return std::pair{params[0], params[1]};
+    };
+    auto [t1, u1] = getSigParams("f1");
+    auto [t2, u2] = getSigParams("f2");
+    auto [t3, u3] = getSigParams("f3");
+
+    // f1 and f2 are two distinct instantiateSignatureEx calls with equivalent [A -> number] mappers, so their fresh
+    // type parameters are distinct Type* instances with cyclic mappers and equal TypeRanks.
+    EXPECT_NE(t1, t2);
+    EXPECT_NE(u1, u2);
+
+    RunResult res;
+    if (queryUFirst) {
+      res.rankU1 = checker->typeRank(u1);
+      res.rankT1 = checker->typeRank(t1);
+      res.rankU3 = checker->typeRank(u3);
+      res.rankT3 = checker->typeRank(t3);
+    } else {
+      res.rankT1 = checker->typeRank(t1);
+      res.rankU1 = checker->typeRank(u1);
+      res.rankT3 = checker->typeRank(t3);
+      res.rankU3 = checker->typeRank(u3);
+    }
+
+    Checker::TypeRank rankT2 = checker->typeRank(t2);
+    EXPECT_EQ(res.rankT1.height, rankT2.height);
+    EXPECT_EQ(res.rankT1.lastSyntax, rankT2.lastSyntax);
+    EXPECT_EQ(res.rankT1.contentHash, rankT2.contentHash);
+
+    // Comparing corresponding fresh parameters from f1 and f2 enters compareTypesStructural with equal ranks and
+    // cyclic mappers; it must terminate cleanly and satisfy antisymmetry and transitivity.
+    std::vector<Type*> allParams = {t1, u1, t2, u2, t3, u3};
+    for (size_t i = 0; i < allParams.size(); ++i) {
+      EXPECT_EQ(checker->compareTypes(allParams[i], allParams[i]), 0);
+      for (size_t j = i + 1; j < allParams.size(); ++j) {
+        int c = checker->compareTypes(allParams[i], allParams[j]);
+        EXPECT_NE(c, 0);
+        EXPECT_EQ(checker->compareTypes(allParams[j], allParams[i]), -c);
+        for (size_t k = j + 1; k < allParams.size(); ++k) {
+          int c23 = checker->compareTypes(allParams[j], allParams[k]);
+          int c13 = checker->compareTypes(allParams[i], allParams[k]);
+          if (c < 0 && c23 < 0) {
+            EXPECT_LT(c13, 0);
+          } else if (c > 0 && c23 > 0) {
+            EXPECT_GT(c13, 0);
+          }
+        }
+      }
+    }
+    return res;
+  };
+
+  RunResult fwd = runOrder(false);
+  RunResult rev = runOrder(true);
+  EXPECT_EQ(fwd.rankT1.height, rev.rankT1.height);
+  EXPECT_EQ(fwd.rankT1.lastSyntax, rev.rankT1.lastSyntax);
+  EXPECT_EQ(fwd.rankT1.contentHash, rev.rankT1.contentHash);
+  EXPECT_EQ(fwd.rankU1.height, rev.rankU1.height);
+  EXPECT_EQ(fwd.rankU1.lastSyntax, rev.rankU1.lastSyntax);
+  EXPECT_EQ(fwd.rankU1.contentHash, rev.rankU1.contentHash);
+  EXPECT_EQ(fwd.rankT3.height, rev.rankT3.height);
+  EXPECT_EQ(fwd.rankT3.lastSyntax, rev.rankT3.lastSyntax);
+  EXPECT_EQ(fwd.rankT3.contentHash, rev.rankT3.contentHash);
+  EXPECT_EQ(fwd.rankU3.height, rev.rankU3.height);
+  EXPECT_EQ(fwd.rankU3.lastSyntax, rev.rankU3.lastSyntax);
+  EXPECT_EQ(fwd.rankU3.contentHash, rev.rankU3.contentHash);
+}
+
+TEST(CheckerStore, SpreadObjectRankIgnoresLazyPropertyCacheAndLateBoundUniqueSymbolsAreDeterministic) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/shared.ts", R"(
+export interface A { alpha: number; }
+export interface B { beta: string; }
+export interface Box<T> { val: T; }
+export declare const sharedKey: unique symbol;
+export function spreadIface(x: A | B) {
+  return { ...x, tag: 1 };
+}
+export function spreadGeneric(x: Box<number> | Box<string>) {
+  return { ...x, tag: 1 };
+}
+)"},
+      {"/.src/a.ts", R"(
+import { A, Box, sharedKey } from "./shared";
+export declare const aVal: A;
+export const touchA = aVal.alpha;
+export declare const boxNum: Box<number>;
+export const touchBoxNum = boxNum.val;
+const keyA = "x";
+export interface IA { readonly [keyA]: unique symbol; }
+export const symKeyA: unique symbol = Symbol("sa");
+export interface ISA { readonly [symKeyA]: unique symbol; }
+declare global {
+  interface IM { readonly [sharedKey]: unique symbol; }
+}
+export type MergedA = IM[typeof sharedKey];
+export type StrA = IA["x"];
+export type SymA = ISA[typeof symKeyA];
+)"},
+      {"/.src/b.ts", R"(
+import { B, Box, sharedKey } from "./shared";
+export declare const bVal: B;
+export const touchB = bVal.beta;
+export declare const boxStr: Box<string>;
+export const touchBoxStr = boxStr.val;
+const keyB = "x";
+export interface IB { readonly [keyB]: unique symbol; }
+export const symKeyB: unique symbol = Symbol("sb");
+export interface ISB { readonly [symKeyB]: unique symbol; }
+declare global {
+  interface IM { readonly [sharedKey]: unique symbol; }
+}
+export type MergedB = IM[typeof sharedKey];
+export type StrB = IB["x"];
+export type SymB = ISB[typeof symKeyB];
+)"},
+      {"/.src/c.ts", R"(
+import { spreadIface, spreadGeneric } from "./shared";
+export type SpreadIfaceRet = ReturnType<typeof spreadIface>;
+export type SpreadGenericRet = ReturnType<typeof spreadGeneric>;
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(base->error, "");
+
+  struct RunResult {
+    std::vector<std::tuple<uint32_t, uint64_t, uint64_t>> ifaceRanks;
+    std::vector<std::tuple<uint32_t, uint64_t, uint64_t>> genRanks;
+    std::string ifaceStr;
+    std::string genStr;
+    std::string strA;
+    std::string strB;
+    std::string symA;
+    std::string symB;
+    std::string mergedA;
+    std::string mergedB;
+  };
+
+  auto runOrder = [&](bool touchBFirst) -> RunResult {
+    auto opts = std::make_shared<core::CompilerOptions>(*base->options);
+    std::vector<tspath::RootedFilePath> rootNames;
+    for (const auto& f : files) {
+      rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+    }
+    tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
+        opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
+        .config = cmd, .singleThreaded = core::Tristate::True, .useStore = true, .host = base->host.get()});
+    ast::SourceFile* fileA =
+        prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/a.ts")));
+    ast::SourceFile* fileB =
+        prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/b.ts")));
+    ast::SourceFile* fileC =
+        prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/c.ts")));
+
+    // Populate ONLY one side's lazy property caches before checking spreadIface/spreadGeneric in fileC.
+    if (touchBFirst) {
+      (void)prog->getSemanticDiagnostics(fileB);
+      (void)prog->getSemanticDiagnostics(fileC);
+      (void)prog->getSemanticDiagnostics(fileA);
+    } else {
+      (void)prog->getSemanticDiagnostics(fileA);
+      (void)prog->getSemanticDiagnostics(fileC);
+      (void)prog->getSemanticDiagnostics(fileB);
+    }
+
+    auto [checker, lock] = prog->getTypeCheckerForFileExclusive(fileC);
+    auto collectRanks = [&](Type* unionType) {
+      std::vector<std::tuple<uint32_t, uint64_t, uint64_t>> out;
+      EXPECT_TRUE(unionType->isUnion());
+      for (Type* m : unionType->types()) {
+        Checker::TypeRank r = checker->typeRank(m);
+        out.emplace_back(r.height, r.lastSyntax, r.contentHash);
+      }
+      return out;
+    };
+    Type* ifaceRet = checker->getDeclaredTypeOfSymbol(fileC->symbol->exports()->get("SpreadIfaceRet"));
+    Type* genRet = checker->getDeclaredTypeOfSymbol(fileC->symbol->exports()->get("SpreadGenericRet"));
+
+    auto uniqueNameOfAlias = [&](ast::SourceFile* sf, std::string_view aliasName) {
+      Type* t = checker->getDeclaredTypeOfSymbol(sf->symbol->exports()->get(aliasName));
+      EXPECT_EQ(t->kind, TypeKind::UniqueESSymbol);
+      return std::string(t->asUniqueESSymbolType()->name);
+    };
+
+    EXPECT_EQ(prog->checkerStore()->stats().creationIdTieBreaks, 0U);
+    return RunResult{
+        .ifaceRanks = collectRanks(ifaceRet),
+        .genRanks = collectRanks(genRet),
+        .ifaceStr = checker->typeToString(ifaceRet),
+        .genStr = checker->typeToString(genRet),
+        .strA = uniqueNameOfAlias(fileA, "StrA"),
+        .strB = uniqueNameOfAlias(fileB, "StrB"),
+        .symA = uniqueNameOfAlias(fileA, "SymA"),
+        .symB = uniqueNameOfAlias(fileB, "SymB"),
+        .mergedA = uniqueNameOfAlias(fileA, "MergedA"),
+        .mergedB = uniqueNameOfAlias(fileB, "MergedB"),
+    };
+  };
+
+  RunResult runA = runOrder(false);
+  RunResult runB = runOrder(true);
+  EXPECT_EQ(runA.ifaceRanks, runB.ifaceRanks);
+  EXPECT_EQ(runA.genRanks, runB.genRanks);
+  EXPECT_EQ(runA.ifaceStr, runB.ifaceStr);
+  EXPECT_EQ(runA.genStr, runB.genStr);
+  EXPECT_EQ(runA.strA, runB.strA);
+  EXPECT_EQ(runA.strB, runB.strB);
+  EXPECT_EQ(runA.symA, runB.symA);
+  EXPECT_EQ(runA.symB, runB.symB);
+  EXPECT_EQ(runA.mergedA, runB.mergedA);
+  EXPECT_EQ(runA.mergedB, runB.mergedB);
+  // Distinct late-bound declarations get distinct names; merged declarations share one name.
+  EXPECT_NE(runA.strA, runA.strB);
+  EXPECT_NE(runA.symA, runA.symB);
+  EXPECT_EQ(runA.mergedA, runA.mergedB);
+}
+
 #ifdef TSPP_CENSUS
 TEST(Census, SeparateProgramsWithSameVirtualFilenameProduceDistinctRows) {
   const char* kVirtualPath = "/.src/census_distinct_programs.ts";

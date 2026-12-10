@@ -45,6 +45,7 @@ mkdir -p build/conformance
 work=$(mktemp -d "$root/build/conformance/run.XXXXXX")
 trap 'find "$work" -delete' EXIT
 if ((store)); then
+  sort -c "$allowlist" || { echo "conformance (--store): $allowlist is not sorted under LC_ALL=C" >&2; exit 1; }
   TS_TEST_USE_STORE=1 "$runner" --failures "$work/failures" >"$work/results"
   comm -23 "$passing" "$allowlist" >"$work/expected"
 else
@@ -55,7 +56,7 @@ sed -n 's/^PASS //p' "$work/results" >"$work/passing"
 
 # Configurations the ratchet lists that no longer pass, and those that pass but are not listed.
 comm -23 "$work/expected" "$work/passing" >"$work/regressed"
-newly=$(comm -13 "$work/expected" "$work/passing" | wc -l)
+newly=$(comm -13 "$passing" "$work/passing" | wc -l)
 regressed=$(wc -l <"$work/regressed")
 
 if ((regressed && !(update && drop))); then
@@ -70,7 +71,14 @@ if ((regressed && !(update && drop))); then
 fi
 
 if ((store)); then
-  echo "conformance (--store): $(wc -l <"$work/expected") expected passed ($newly allowlisted also passed)"
+  comm -12 "$allowlist" "$work/passing" >"$work/stale_allowlist"
+  stale=$(wc -l <"$work/stale_allowlist")
+  if ((stale)); then
+    echo "conformance (--store): $stale allowlisted configurations in $allowlist now pass; remove them:" >&2
+    head -20 "$work/stale_allowlist" >&2 || true
+    exit 1
+  fi
+  echo "conformance (--store): $(wc -l <"$work/expected") expected passed (0 allowlisted passed, $newly not yet in $passing)"
   exit 0
 fi
 if ((update)); then
