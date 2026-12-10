@@ -2215,7 +2215,8 @@ Ternary Checker::compareSignaturesRelated(Signature* source, Signature* target, 
     }
     return Ternary::False;
   }
-  if (!source->typeParameters().empty() && !std::ranges::equal(source->typeParameters(), target->typeParameters())) {
+  std::span<Type* const> sourceTypeParams = signatureTypeParameters(source);
+  if (!sourceTypeParams.empty() && !std::ranges::equal(sourceTypeParams, signatureTypeParameters(target))) {
     target = getCanonicalSignature(target);
     source = instantiateSignatureInContextOf(source, target, nullptr /*inferenceContext*/, compareTypes);
   }
@@ -2385,8 +2386,8 @@ Ternary Checker::compareTypePredicateRelatedTo(TypePredicate* source, TypePredic
 }
 
 bool Checker::isTopSignature(Signature* s) {
-  if (s->typeParameters().empty() &&
-      (s->thisParameter() == nullptr || isTypeAny(getTypeOfParameter(s->thisParameter()))) &&
+  ast::Symbol* thisParam = signatureThisParameter(s);
+  if (signatureTypeParameters(s).empty() && (thisParam == nullptr || isTypeAny(getTypeOfParameter(thisParam))) &&
       s->parameters.size() == 1 && signatureHasRestParameter(s)) {
     Type* paramType = getTypeOfParameter(s->parameters[0]);
     Type* restType = paramType;
@@ -2507,8 +2508,8 @@ Type* Checker::getRestOrAnyTypeAtPosition(Signature* source, int32_t pos) {
 }
 
 Type* Checker::getThisTypeOfSignature(Signature* signature) {
-  if (signature->thisParameter() != nullptr) {
-    return getTypeOfSymbol(signature->thisParameter());
+  if (ast::Symbol* thisParam = signatureThisParameter(signature); thisParam != nullptr) {
+    return getTypeOfSymbol(thisParam);
   }
   return nullptr;
 }
@@ -2615,7 +2616,7 @@ std::string Checker::getTupleElementLabelFromBindingElement(ast::Node* node, int
 
 TypePredicate* Checker::getTypePredicateOfSignature(Signature* sig) {
   if (getSignatureResolvedTypePredicate(sig) == nullptr) {
-    CompositeSignature* composite = sig->extra != nullptr ? sig->extra->composite : nullptr;
+    CompositeSignature* composite = signatureComposite(sig);
     if (sig->target != nullptr) {
       if (TypePredicate* targetTypePredicate = getTypePredicateOfSignature(sig->target);
           targetTypePredicate != nullptr) {
@@ -2715,8 +2716,8 @@ TypePredicate* Checker::newTypePredicate(TypePredicateKind kind, std::string_vie
 }
 
 bool Checker::isResolvingReturnTypeOfSignature(Signature* signature) {
-  if (signature->extra != nullptr && signature->extra->composite != nullptr) {
-    for (Signature* s : signature->extra->composite->signatures) {
+  if (CompositeSignature* composite = signatureComposite(signature); composite != nullptr) {
+    for (Signature* s : composite->signatures) {
       if (isResolvingReturnTypeOfSignature(s)) {
         return true;
       }
@@ -2728,7 +2729,7 @@ bool Checker::isResolvingReturnTypeOfSignature(Signature* signature) {
 
 std::vector<Signature*> Checker::findMatchingSignatures(std::span<const std::span<Signature* const>> signatureLists,
                                                         Signature* signature, size_t listIndex) {
-  if (!signature->typeParameters().empty()) {
+  if (!signatureTypeParameters(signature).empty()) {
     // We require an exact match for generic signatures, so we only return signatures from the first
     // signature list and only if they have exact matches in the other signature lists.
     if (listIndex > 0) {
@@ -2790,16 +2791,18 @@ Ternary Checker::compareSignaturesIdentical(Signature* source, Signature* target
   if (!isMatchingSignature(source, target, partialMatch)) {
     return Ternary::False;
   }
-  if (source->typeParameters().size() != target->typeParameters().size()) {
+  std::span<Type* const> sourceTypeParams = signatureTypeParameters(source);
+  std::span<Type* const> targetTypeParams = signatureTypeParameters(target);
+  if (sourceTypeParams.size() != targetTypeParams.size()) {
     return Ternary::False;
   }
   // Check that type parameter constraints and defaults match. If they do, instantiate the source
   // signature with the type parameters of the target signature and continue the comparison.
-  if (!target->typeParameters().empty()) {
-    TypeMapper* mapper = newTypeMapper(arena_, source->typeParameters(), target->typeParameters());
-    for (size_t i = 0; i < target->typeParameters().size(); ++i) {
-      Type* s = source->typeParameters()[i];
-      Type* t = target->typeParameters()[i];
+  if (!targetTypeParams.empty()) {
+    TypeMapper* mapper = newTypeMapper(arena_, sourceTypeParams, targetTypeParams);
+    for (size_t i = 0; i < targetTypeParams.size(); ++i) {
+      Type* s = sourceTypeParams[i];
+      Type* t = targetTypeParams[i];
       if (!(s == t || (compareTypes(instantiateType(getConstraintOrUnknownFromTypeParameter(s), mapper),
                                     getConstraintOrUnknownFromTypeParameter(t)) != Ternary::False &&
                        compareTypes(instantiateType(getDefaultOrUnknownFromTypeParameter(s), mapper),

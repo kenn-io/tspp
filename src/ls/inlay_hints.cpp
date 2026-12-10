@@ -293,7 +293,8 @@ void InlayHintState::visitFunctionLikeForParameterType(Node* node) {
   size_t pos = 0;
   for (Node* param : node->parameters()) {
     if (isHintableDeclaration(param)) {
-      ast::Symbol* symbol = ast::isThisParameter(param) ? signature->thisParameter() : signature->parameters[pos];
+      ast::Symbol* symbol =
+          ast::isThisParameter(param) ? checker_->signatureThisParameter(signature) : signature->parameters[pos];
       addParameterTypeHint(param, symbol);
     }
     if (ast::isThisParameter(param)) {

@@ -3349,7 +3349,7 @@ bool Checker::isMixinConstructorType(Type* t) {
   auto signatures = getSignaturesOfType(t, SignatureKind::Construct);
   if (signatures.size() == 1) {
     Signature* s = signatures[0];
-    if (s->typeParameters().empty() && s->parameters.size() == 1 && s->hasRestParameter()) {
+    if (signatureTypeParameters(s).empty() && s->parameters.size() == 1 && s->hasRestParameter()) {
       Type* paramType = getTypeOfParameter(s->parameters[0]);
       return isTypeAny(paramType) || getElementTypeOfArrayType(paramType) == anyType_;
     }
@@ -3924,7 +3924,7 @@ Type* Checker::getTypeForVariableLikeDeclaration(ast::Node* declaration, bool in
         if (thisParameter != nullptr && declaration == thisParameter) {
           // Use the type from the *getter*
           TSPP_ASSERT(thisParameter->type() == nullptr, "this parameter of a set accessor has a type annotation");
-          return getTypeOfSymbol(getterSignature->thisParameter());
+          return getTypeOfSymbol(signatureThisParameter(getterSignature));
         }
         return getReturnTypeOfSignature(getterSignature);
       }
@@ -4287,10 +4287,12 @@ std::vector<Type*> Checker::getOuterTypeParameters(ast::Node* node, bool include
              ast::isObjectLiteralMethod(node)) &&
             isContextSensitive(node)) {
           auto sigs = getSignaturesOfType(getTypeOfSymbol(getSymbolOfDeclaration(node)), SignatureKind::Call);
-          if (!sigs.empty() && !sigs[0]->typeParameters().empty()) {
-            outerTypeParameters.insert(outerTypeParameters.end(), sigs[0]->typeParameters().begin(),
-                                       sigs[0]->typeParameters().end());
-            return outerTypeParameters;
+          if (!sigs.empty()) {
+            std::span<Type* const> sigTypeParams = signatureTypeParameters(sigs[0]);
+            if (!sigTypeParams.empty()) {
+              outerTypeParameters.insert(outerTypeParameters.end(), sigTypeParams.begin(), sigTypeParams.end());
+              return outerTypeParameters;
+            }
           }
         }
         if (kind == ast::Kind::MappedType) {
@@ -5958,8 +5960,8 @@ ast::Symbol* Checker::getSymbolAtLocation(ast::Node* node, bool ignoreErrors) {
           ast::getThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/);
       if (ast::isFunctionLike(container)) {
         Signature* sig = getSignatureFromDeclaration(container);
-        if (sig->thisParameter() != nullptr) {
-          return sig->thisParameter();
+        if (ast::Symbol* thisParam = signatureThisParameter(sig); thisParam != nullptr) {
+          return thisParam;
         }
       }
       if (ast::isInExpressionContext(node)) {
@@ -6589,15 +6591,15 @@ std::vector<Signature*> Checker::getUnionSignatures(std::span<const std::span<Si
           Signature* s = signature;
           // Union the result types when more than one signature matches
           if (unionSignatures.size() > 1) {
-            ast::Symbol* thisParameter = signature->thisParameter();
+            ast::Symbol* thisParameter = signatureThisParameter(signature);
             ast::Symbol* firstThisParameterOfUnionSignatures = nullptr;
             std::vector<Type*> thisTypes;
             for (Signature* sig : unionSignatures) {
-              if (sig->thisParameter() != nullptr) {
+              if (ast::Symbol* sigThis = signatureThisParameter(sig); sigThis != nullptr) {
                 if (firstThisParameterOfUnionSignatures == nullptr) {
-                  firstThisParameterOfUnionSignatures = sig->thisParameter();
+                  firstThisParameterOfUnionSignatures = sigThis;
                 }
-                thisTypes.push_back(getTypeOfSymbol(sig->thisParameter()));
+                thisTypes.push_back(getTypeOfSymbol(sigThis));
               }
             }
             if (firstThisParameterOfUnionSignatures != nullptr) {
@@ -6605,9 +6607,7 @@ std::vector<Signature*> Checker::getUnionSignatures(std::span<const std::span<Si
               thisParameter = createSymbolWithType(firstThisParameterOfUnionSignatures, thisType);
             }
             s = createUnionSignature(signature, unionSignatures);
-            if (thisParameter != nullptr || s->extra != nullptr) {
-              ensureSignatureExtra(s)->thisParameter = thisParameter;
-            }
+            setSignatureThisParameter(s, thisParameter);
           }
           result.push_back(s);
         }
@@ -6627,9 +6627,10 @@ std::vector<Signature*> Checker::getUnionSignatures(std::span<const std::span<Si
         TSPP_ASSERT(
             signature != nullptr,
             "getUnionSignatures bails early on empty signature lists and should not have empty lists on second pass");
-        if (!signature->typeParameters().empty() && std::ranges::any_of(results, [&](Signature* s) {
-              return !s->typeParameters().empty() &&
-                     !compareTypeParametersIdentical(signature->typeParameters(), s->typeParameters());
+        std::span<Type* const> sigTypeParams = signatureTypeParameters(signature);
+        if (!sigTypeParams.empty() && std::ranges::any_of(results, [&](Signature* s) {
+              std::span<Type* const> sTypeParams = signatureTypeParameters(s);
+              return !sTypeParams.empty() && !compareTypeParametersIdentical(sigTypeParams, sTypeParams);
             })) {
           results.clear();
         } else {
@@ -6648,14 +6649,13 @@ std::vector<Signature*> Checker::getUnionSignatures(std::span<const std::span<Si
 }
 
 Signature* Checker::combineUnionOrIntersectionMemberSignatures(Signature* left, Signature* right, bool isUnion) {
-  std::span<Type* const> typeParams = left->typeParameters();
-  if (typeParams.empty()) {
-    typeParams = right->typeParameters();
-  }
+  std::span<Type* const> leftTypeParams = signatureTypeParameters(left);
+  std::span<Type* const> rightTypeParams = signatureTypeParameters(right);
+  std::span<Type* const> typeParams = !leftTypeParams.empty() ? leftTypeParams : rightTypeParams;
   TypeMapper* paramMapper = nullptr;
-  if (!left->typeParameters().empty() && !right->typeParameters().empty()) {
+  if (!leftTypeParams.empty() && !rightTypeParams.empty()) {
     // We just use the type parameter defaults from the first signature
-    paramMapper = newTypeMapper(arena_, right->typeParameters(), left->typeParameters());
+    paramMapper = newTypeMapper(arena_, rightTypeParams, leftTypeParams);
   }
   SignatureFlags flags =
       (left->flags | right->flags) & (SignatureFlags::PropagatingFlags & ~SignatureFlags::HasRestParameter);
@@ -6664,12 +6664,12 @@ Signature* Checker::combineUnionOrIntersectionMemberSignatures(Signature* left, 
   if (!params.empty() && core::hasFlag(params.back()->checkFlags(), ast::CheckFlags::RestParameter)) {
     flags |= SignatureFlags::HasRestParameter;
   }
-  ast::Symbol* thisParam =
-      combineUnionOrIntersectionThisParam(left->thisParameter(), right->thisParameter(), paramMapper, isUnion);
+  ast::Symbol* thisParam = combineUnionOrIntersectionThisParam(signatureThisParameter(left),
+                                                               signatureThisParameter(right), paramMapper, isUnion);
   int32_t minArgCount = std::max(left->minArgumentCount, right->minArgumentCount);
   Signature* result = newSignature(flags, declaration, typeParams, thisParam, arena_.copyArray<ast::Symbol*>(params),
                                    nullptr, nullptr, minArgCount);
-  CompositeSignature* leftComposite = left->extra != nullptr ? left->extra->composite : nullptr;
+  CompositeSignature* leftComposite = signatureComposite(left);
   std::vector<Signature*> signatures;
   if (leftComposite != nullptr && leftComposite->isUnion) {
     signatures.assign(leftComposite->signatures.begin(), leftComposite->signatures.end());
@@ -7209,7 +7209,7 @@ std::vector<Signature*> Checker::getInstantiatedConstructorsForTypeArguments(
     typeArguments.push_back(getTypeFromTypeNode(typeArgumentNode));
   }
   for (Signature*& sig : signatures) {
-    if (!sig->typeParameters().empty()) {
+    if (!signatureTypeParameters(sig).empty()) {
       sig = getSignatureInstantiation(sig, typeArguments, ast::isInJSFile(location), {});
     }
   }
@@ -7221,8 +7221,9 @@ std::vector<Signature*> Checker::getConstructorsForTypeArguments(Type* t, std::s
   size_t typeArgCount = typeArgumentNodes.size();
   std::vector<Signature*> result;
   for (Signature* sig : getSignaturesOfType(t, SignatureKind::Construct)) {
-    if (typeArgCount >= static_cast<size_t>(getMinTypeArgumentCount(sig->typeParameters())) &&
-        typeArgCount <= sig->typeParameters().size()) {
+    std::span<Type* const> sigTypeParams = signatureTypeParameters(sig);
+    if (typeArgCount >= static_cast<size_t>(getMinTypeArgumentCount(sigTypeParams)) &&
+        typeArgCount <= sigTypeParams.size()) {
       result.push_back(sig);
     }
   }
@@ -7231,9 +7232,10 @@ std::vector<Signature*> Checker::getConstructorsForTypeArguments(Type* t, std::s
 
 Signature* Checker::getSignatureInstantiation(Signature* sig, std::span<Type* const> typeArguments, bool isJavaScript,
                                               std::span<Type* const> inferredTypeParameters) {
+  std::span<Type* const> sigTypeParams = signatureTypeParameters(sig);
   Signature* instantiatedSignature = getSignatureInstantiationWithoutFillingInTypeArguments(
-      sig, fillMissingTypeArguments(typeArguments, sig->typeParameters(),
-                                    getMinTypeArgumentCount(sig->typeParameters()), isJavaScript));
+      sig,
+      fillMissingTypeArguments(typeArguments, sigTypeParams, getMinTypeArgumentCount(sigTypeParams), isJavaScript));
   if (!inferredTypeParameters.empty()) {
     Signature* returnSignature = getSingleCallOrConstructSignature(getReturnTypeOfSignature(instantiatedSignature));
     if (returnSignature != nullptr) {
@@ -7270,7 +7272,7 @@ TypeMapper* Checker::createSignatureTypeMapper(Signature* sig, std::span<Type* c
 }
 
 std::span<Type* const> Checker::getTypeParametersForMapper(Signature* sig) {
-  std::span<Type* const> typeParameters = sig->typeParameters();
+  std::span<Type* const> typeParameters = signatureTypeParameters(sig);
   std::vector<Type*> mapped;
   bool changed = false;
   for (Type* tp : typeParameters) {
@@ -7706,7 +7708,8 @@ Signature* Checker::getSignatureFromDeclaration(ast::Node* declaration) {
 
 std::vector<Type*> Checker::getTypeParametersFromDeclaration(ast::Node* declaration) {
   if (Signature* sig = getSignatureOfFullSignatureType(declaration); sig != nullptr) {
-    return std::vector<Type*>(sig->typeParameters().begin(), sig->typeParameters().end());
+    std::span<Type* const> sigTypeParams = signatureTypeParameters(sig);
+    return std::vector<Type*>(sigTypeParams.begin(), sigTypeParams.end());
   }
   std::vector<Type*> result;
   for (ast::Node* node : declaration->typeParameters()) {
@@ -7745,13 +7748,13 @@ Type* Checker::getReturnTypeOfSignature(Signature* sig) {
   Type* t = nullptr;
   if (sig->target != nullptr) {
     t = instantiateType(getReturnTypeOfSignature(sig->target), sig->mapper);
-  } else if (sig->extra != nullptr && sig->extra->composite != nullptr) {
+  } else if (CompositeSignature* composite = signatureComposite(sig); composite != nullptr) {
     std::vector<Type*> returnTypes;
-    for (Signature* s : sig->extra->composite->signatures) {
+    for (Signature* s : composite->signatures) {
       returnTypes.push_back(getReturnTypeOfSignature(s));
     }
-    t = instantiateType(
-        getUnionOrIntersectionType(returnTypes, sig->extra->composite->isUnion, UnionReduction::Subtype), sig->mapper);
+    t = instantiateType(getUnionOrIntersectionType(returnTypes, composite->isUnion, UnionReduction::Subtype),
+                        sig->mapper);
   } else {
     t = getReturnTypeFromAnnotation(sig->declaration);
     if (t == nullptr) {
@@ -8982,14 +8985,15 @@ std::vector<Signature*> Checker::getDefaultConstructSignatures(Type* classType) 
   size_t typeArgCount = typeArguments.size();
   std::vector<Signature*> result;
   for (Signature* baseSig : baseSignatures) {
-    size_t minTypeArgumentCount = static_cast<size_t>(getMinTypeArgumentCount(baseSig->typeParameters()));
-    size_t typeParamCount = baseSig->typeParameters().size();
+    std::span<Type* const> baseTypeParams = signatureTypeParameters(baseSig);
+    size_t minTypeArgumentCount = static_cast<size_t>(getMinTypeArgumentCount(baseTypeParams));
+    size_t typeParamCount = baseTypeParams.size();
     if (isJavaScript || (typeArgCount >= minTypeArgumentCount && typeArgCount <= typeParamCount)) {
       Signature* sig = nullptr;
       if (typeParamCount != 0) {
         sig = createSignatureInstantiation(
-            baseSig, fillMissingTypeArguments(typeArguments, baseSig->typeParameters(),
-                                              static_cast<int32_t>(minTypeArgumentCount), isJavaScript));
+            baseSig, fillMissingTypeArguments(typeArguments, baseTypeParams, static_cast<int32_t>(minTypeArgumentCount),
+                                              isJavaScript));
       } else {
         sig = cloneSignature(baseSig);
       }
@@ -9067,22 +9071,22 @@ Type* Checker::getOrCreateTypeFromSignature(Signature* sig) {
 }
 
 Signature* Checker::getErasedSignature(Signature* signature) {
-  if (signature->typeParameters().empty()) {
+  std::span<Type* const> sigTypeParams = signatureTypeParameters(signature);
+  if (sigTypeParams.empty()) {
     return signature;
   }
   CachedSignatureKey key{signature, SignatureKeyKind::Erased};
   if (auto it = cachedSignatures_.find(key); it != cachedSignatures_.end()) {
     return it->second;
   }
-  Signature* erased =
-      instantiateSignatureEx(signature, newArrayToSingleTypeMapper(arena_, signature->typeParameters(), anyType_),
-                             true /*eraseTypeParameters*/);
+  Signature* erased = instantiateSignatureEx(signature, newArrayToSingleTypeMapper(arena_, sigTypeParams, anyType_),
+                                             true /*eraseTypeParameters*/);
   cachedSignatures_[key] = erased;
   return erased;
 }
 
 Signature* Checker::getCanonicalSignature(Signature* signature) {
-  if (signature->typeParameters().empty()) {
+  if (signatureTypeParameters(signature).empty()) {
     return signature;
   }
   CachedSignatureKey key{signature, SignatureKeyKind::Canonical};
@@ -9102,7 +9106,7 @@ Signature* Checker::createCanonicalSignature(Signature* signature) {
   // identities, and potentially a lot of work comparing those identities, so here we create an instantiation
   // that uses the original type identities for all unconstrained type parameters.
   std::vector<Type*> typeArguments;
-  for (Type* tp : signature->typeParameters()) {
+  for (Type* tp : signatureTypeParameters(signature)) {
     Type* target = tp->target();
     typeArguments.push_back(target != nullptr && getConstraintOfTypeParameter(target) == nullptr ? target : tp);
   }
@@ -9111,7 +9115,7 @@ Signature* Checker::createCanonicalSignature(Signature* signature) {
 }
 
 Signature* Checker::getBaseSignature(Signature* signature) {
-  std::span<Type* const> typeParameters = signature->typeParameters();
+  std::span<Type* const> typeParameters = signatureTypeParameters(signature);
   if (typeParameters.empty()) {
     return signature;
   }
@@ -9174,12 +9178,12 @@ Signature* Checker::instantiateSignatureInContextOf(Signature* signature, Signat
 
 Signature* Checker::cloneSignature(Signature* sig) {
   Signature* result =
-      newSignature(sig->flags & SignatureFlags::PropagatingFlags, sig->declaration, sig->typeParameters(),
-                   sig->thisParameter(), sig->parameters, nullptr, nullptr, sig->minArgumentCount);
+      newSignature(sig->flags & SignatureFlags::PropagatingFlags, sig->declaration, signatureTypeParameters(sig),
+                   signatureThisParameter(sig), sig->parameters, nullptr, nullptr, sig->minArgumentCount);
   result->target = sig->target;
   result->mapper = sig->mapper;
-  if (sig->extra != nullptr && sig->extra->composite != nullptr) {
-    ensureSignatureExtra(result)->composite = sig->extra->composite;
+  if (CompositeSignature* composite = signatureComposite(sig); composite != nullptr) {
+    ensureSignatureExtra(result)->composite = composite;
   }
   return result;
 }

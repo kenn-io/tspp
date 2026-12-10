@@ -219,9 +219,9 @@ bool isTemplateLiteralContextNode(ast::Node* node) {
 
 }  // namespace
 
-bool someSignature(std::span<Signature* const> signatures, core::FunctionRef<bool(Signature*)> f) {
+bool Checker::someSignature(std::span<Signature* const> signatures, core::FunctionRef<bool(Signature*)> f) const {
   for (Signature* sig : signatures) {
-    CompositeSignature* composite = sig->extra != nullptr ? sig->extra->composite : nullptr;
+    CompositeSignature* composite = signatureComposite(sig);
     if ((composite != nullptr && composite->isUnion && std::ranges::any_of(composite->signatures, f)) ||
         (composite == nullptr && f(sig))) {
       return true;
@@ -1065,7 +1065,7 @@ Type* Checker::getQuickTypeOfExpression(ast::Node* node) {
 
 Type* Checker::getReturnTypeOfSingleNonGenericSignature(Type* funcType, SignatureKind kind) {
   Signature* signature = getSingleSignature(funcType, kind, true /*allowMembers*/);
-  if (signature != nullptr && signature->typeParameters().empty()) {
+  if (signature != nullptr && signatureTypeParameters(signature).empty()) {
     return getReturnTypeOfSignature(signature);
   }
   return nullptr;
@@ -1296,7 +1296,9 @@ Type* Checker::instantiateTypeWithSingleGenericCallSignature(ast::Node* node, Ty
   Signature* callSignature = getSingleSignature(t, SignatureKind::Call, true /*allowMembers*/);
   Signature* constructSignature = getSingleSignature(t, SignatureKind::Construct, true /*allowMembers*/);
   Signature* signature = callSignature != nullptr ? callSignature : constructSignature;
-  if (signature == nullptr || signature->typeParameters().empty()) {
+  std::span<Type* const> sigTypeParams =
+      signature != nullptr ? signatureTypeParameters(signature) : std::span<Type* const>{};
+  if (signature == nullptr || sigTypeParams.empty()) {
     return t;
   }
   Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::NoConstraints);
@@ -1306,7 +1308,7 @@ Type* Checker::instantiateTypeWithSingleGenericCallSignature(ast::Node* node, Ty
   Signature* contextualSignature = getSingleSignature(
       getNonNullableType(contextualType), callSignature != nullptr ? SignatureKind::Call : SignatureKind::Construct,
       false /*allowMembers*/);
-  if (contextualSignature == nullptr || !contextualSignature->typeParameters().empty()) {
+  if (contextualSignature == nullptr || !signatureTypeParameters(contextualSignature).empty()) {
     return t;
   }
   if (core::hasFlag(checkMode, CheckMode::SkipGenericFunctions)) {
@@ -1326,11 +1328,11 @@ Type* Checker::instantiateTypeWithSingleGenericCallSignature(ast::Node* node, Ty
       returnSignature = getSingleCallOrConstructSignature(returnType);
     }
   }
-  if (returnSignature != nullptr && returnSignature->typeParameters().empty() &&
+  if (returnSignature != nullptr && signatureTypeParameters(returnSignature).empty() &&
       !std::ranges::all_of(context->inferences, [](InferenceInfo* info) { return hasInferenceCandidates(info); })) {
     // Instantiate the signature with its own type parameters as type arguments, possibly
     // renaming the type parameters to ensure they have unique names.
-    std::vector<Type*> uniqueTypeParameters = getUniqueTypeParameters(context, signature->typeParameters());
+    std::vector<Type*> uniqueTypeParameters = getUniqueTypeParameters(context, sigTypeParams);
     Signature* instantiatedSignature = getSignatureInstantiationWithoutFillingInTypeArguments(
         signature, arena_.copyArray<Type*>(uniqueTypeParameters));
     // Infer from the parameters of the instantiated signature to the parameters of the
@@ -3109,7 +3111,7 @@ Signature* Checker::resolveCall(ast::Node* node, std::span<Signature* const> sig
     return unknownSignature_;
   }
   s.args = getEffectiveCallArguments(node);
-  s.isSingleNonGenericCandidate = s.candidates.size() == 1 && s.candidates[0]->typeParameters().empty();
+  s.isSingleNonGenericCandidate = s.candidates.size() == 1 && signatureTypeParameters(s.candidates[0]).empty();
   if (!ast::isDecorator(node) && !s.isSingleNonGenericCandidate &&
       std::ranges::any_of(s.args, [this](ast::Node* a) { return isContextSensitive(a); })) {
     s.argCheckMode = CheckMode::SkipContextSensitive;
@@ -3232,7 +3234,8 @@ Signature* Checker::chooseOverload(CallState& s, Relation* relation) {
     }
     Signature* checkCandidate = candidate;
     InferenceContext* inferenceContext = nullptr;
-    if (!candidate->typeParameters().empty()) {
+    std::span<Type* const> candidateTypeParams = signatureTypeParameters(candidate);
+    if (!candidateTypeParams.empty()) {
       std::vector<Type*> typeArgumentTypes;
       if (!s.typeArguments.empty()) {
         std::optional<std::vector<Type*>> checked =
@@ -3249,7 +3252,7 @@ Signature* Checker::chooseOverload(CallState& s, Relation* relation) {
             (s.recursiveResolution && s.candidates.size() == 1 ? InferenceFlags::NoConstraintChecks
                                                                : InferenceFlags::None) |
             (ast::isInJSFile(s.node) ? InferenceFlags::AnyDefault : InferenceFlags::None);
-        inferenceContext = newInferenceContext(candidate->typeParameters(), candidate, inferenceFlags, nullptr);
+        inferenceContext = newInferenceContext(candidateTypeParams, candidate, inferenceFlags, nullptr);
         typeArgumentTypes = inferTypeArguments(s.node, candidate, s.args,
                                                s.argCheckMode | CheckMode::SkipGenericFunctions, inferenceContext);
         if (core::hasFlag(inferenceContext->flags, InferenceFlags::SkippedGenericFunction)) {
@@ -3311,8 +3314,9 @@ Signature* Checker::chooseOverload(CallState& s, Relation* relation) {
 bool Checker::hasCorrectTypeArgumentArity(Signature* signature, std::span<ast::Node* const> typeArguments) {
   // If the user supplied type arguments, but the number of type arguments does not match
   // the declared number of type parameters, the call has an incorrect arity.
-  size_t numTypeParameters = signature->typeParameters().size();
-  size_t minTypeArgumentCount = static_cast<size_t>(getMinTypeArgumentCount(signature->typeParameters()));
+  std::span<Type* const> sigTypeParams = signatureTypeParameters(signature);
+  size_t numTypeParameters = sigTypeParams.size();
+  size_t minTypeArgumentCount = static_cast<size_t>(getMinTypeArgumentCount(sigTypeParams));
   return typeArguments.empty() ||
          (typeArguments.size() >= minTypeArgumentCount && typeArguments.size() <= numTypeParameters);
 }
@@ -3322,7 +3326,7 @@ std::optional<std::vector<Type*>> Checker::checkTypeArguments(Signature* signatu
                                                               bool reportErrors,
                                                               const diagnostics::Message* headMessage) {
   bool isJavaScript = ast::isInJSFile(signature->declaration);
-  std::span<Type* const> typeParameters = signature->typeParameters();
+  std::span<Type* const> typeParameters = signatureTypeParameters(signature);
   std::vector<Type*> typeArgumentNodesTypes;
   for (ast::Node* n : typeArgumentNodes) {
     typeArgumentNodesTypes.push_back(getTypeFromTypeNode(n));
@@ -3584,8 +3588,9 @@ std::vector<Type*> Checker::inferTypeArguments(ast::Node* node, Signature* signa
   // 'let f: (x: string) => number = wrap(s => s.length)', we infer from the declared type of 'f' to the
   // return type of 'wrap'.
   if (!ast::isDecorator(node) && !ast::isBinaryExpression(node)) {
-    bool skipBindingPatterns = std::ranges::all_of(
-        signature->typeParameters(), [this](Type* p) { return getDefaultFromTypeParameter(p) != nullptr; });
+    std::span<Type* const> sigTypeParams = signatureTypeParameters(signature);
+    bool skipBindingPatterns =
+        std::ranges::all_of(sigTypeParams, [this](Type* p) { return getDefaultFromTypeParameter(p) != nullptr; });
     Type* contextualType =
         getContextualType(node, skipBindingPatterns ? ContextFlags::SkipBindingPatterns : ContextFlags::None);
     if (contextualType != nullptr) {
@@ -3609,9 +3614,9 @@ std::vector<Type*> Checker::inferTypeArguments(ast::Node* node, Signature* signa
           // be inferred as actual types from the contextual type.
           Signature* contextualSignature = getSingleCallSignature(instantiatedType);
           Type* inferenceSourceType = nullptr;
-          if (contextualSignature != nullptr && !contextualSignature->typeParameters().empty()) {
+          if (contextualSignature != nullptr && !signatureTypeParameters(contextualSignature).empty()) {
             inferenceSourceType = getOrCreateTypeFromSignature(getSignatureInstantiationWithoutFillingInTypeArguments(
-                contextualSignature, contextualSignature->typeParameters()));
+                contextualSignature, signatureTypeParameters(contextualSignature)));
           } else {
             inferenceSourceType = instantiatedType;
           }
@@ -3622,8 +3627,7 @@ std::vector<Type*> Checker::inferTypeArguments(ast::Node* node, Signature* signa
         // from the return type. We need a separate inference pass here because (a) instantiation of
         // the source type uses the outer context's return mapper (which excludes inferences made from
         // outer arguments), and (b) we don't want any further inferences going into this context.
-        InferenceContext* returnContext =
-            newInferenceContext(signature->typeParameters(), signature, context->flags, nullptr);
+        InferenceContext* returnContext = newInferenceContext(sigTypeParams, signature, context->flags, nullptr);
         TypeMapper* outerReturnMapper = outerContext != nullptr ? createOuterReturnMapper(outerContext) : nullptr;
         Type* returnSourceType = instantiateType(contextualType, outerReturnMapper);
         inferTypes(returnContext->inferences, returnSourceType, inferenceTargetType, InferencePriorityReturnType,
@@ -3681,7 +3685,7 @@ Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Si
   // Don't do this if there is a `candidatesOutArray`,
   // because then we want the chosen best candidate to be one of the overloads, not a combination.
   if (hasCandidatesOutArray || candidates.size() == 1 ||
-      std::ranges::any_of(candidates, [](Signature* s) { return !s->typeParameters().empty(); })) {
+      std::ranges::any_of(candidates, [this](Signature* s) { return !signatureTypeParameters(s).empty(); })) {
     return pickLongestCandidateSignature(node, candidates, args, checkMode);
   }
   return createUnionOfSignaturesForOverloadFailure(candidates);
@@ -3690,8 +3694,8 @@ Signature* Checker::getCandidateForOverloadFailure(ast::Node* node, std::span<Si
 Signature* Checker::createUnionOfSignaturesForOverloadFailure(std::span<Signature* const> candidates) {
   std::vector<ast::Symbol*> thisParameters;
   for (Signature* s : candidates) {
-    if (s->thisParameter() != nullptr) {
-      thisParameters.push_back(s->thisParameter());
+    if (ast::Symbol* thisParam = signatureThisParameter(s); thisParam != nullptr) {
+      thisParameters.push_back(thisParam);
     }
   }
   ast::Symbol* thisParameter = nullptr;
@@ -3808,7 +3812,7 @@ Signature* Checker::pickLongestCandidateSignature(ast::Node* node, std::span<Sig
   }
   size_t bestIndex = static_cast<size_t>(getLongestCandidateIndex(candidates, argCount));
   Signature* candidate = candidates[bestIndex];
-  std::span<Type* const> typeParameters = candidate->typeParameters();
+  std::span<Type* const> typeParameters = signatureTypeParameters(candidate);
   if (typeParameters.empty()) {
     return candidate;
   }
@@ -3939,7 +3943,7 @@ void Checker::addImplementationSuccessElaboration(CallState& s, Signature* faile
     Signature* candidate = getSignatureFromDeclaration(implementation);
     CallState localState = s;
     localState.candidates = {candidate};
-    localState.isSingleNonGenericCandidate = candidate->typeParameters().empty();
+    localState.isSingleNonGenericCandidate = signatureTypeParameters(candidate).empty();
     if (chooseOverload(localState, &assignableRelation_) != nullptr) {
       diagnostic->addRelatedInfo(newDiagnosticForNode(
           implementation,
@@ -4027,7 +4031,7 @@ ast::DiagnosticPtr Checker::getArgumentArityError(ast::Node* node, std::span<Sig
         wrapHead(newDiagnosticForNode(errorNode, message, {parameterRange, std::to_string(argCount)}));
     if (closestSignature != nullptr && closestSignature->declaration != nullptr) {
       auto declParams = closestSignature->declaration->parameters();
-      size_t paramIdx = static_cast<size_t>(argCount) + (closestSignature->thisParameter() != nullptr ? 1 : 0);
+      size_t paramIdx = static_cast<size_t>(argCount) + (signatureThisParameter(closestSignature) != nullptr ? 1 : 0);
       if (paramIdx < declParams.size()) {
         ast::Node* parameter = declParams[paramIdx];
         if (ast::isBindingPattern(parameter->name())) {
@@ -4113,8 +4117,9 @@ ast::DiagnosticPtr Checker::getTypeArgumentArityError(ast::Node* node, std::span
   if (signatures.size() == 1) {
     // No overloads exist
     Signature* sig = signatures[0];
-    int32_t minCount = getMinTypeArgumentCount(sig->typeParameters());
-    int32_t maxCount = static_cast<int32_t>(sig->typeParameters().size());
+    std::span<Type* const> sigTypeParams = signatureTypeParameters(sig);
+    int32_t minCount = getMinTypeArgumentCount(sigTypeParams);
+    int32_t maxCount = static_cast<int32_t>(sigTypeParams.size());
     std::string expected = std::to_string(minCount);
     if (minCount < maxCount) {
       expected += "-" + std::to_string(maxCount);
@@ -4126,8 +4131,9 @@ ast::DiagnosticPtr Checker::getTypeArgumentArityError(ast::Node* node, std::span
     int32_t belowArgCount = std::numeric_limits<int32_t>::min();
     int32_t aboveArgCount = std::numeric_limits<int32_t>::max();
     for (Signature* sig : signatures) {
-      int32_t minCount = getMinTypeArgumentCount(sig->typeParameters());
-      int32_t maxCount = static_cast<int32_t>(sig->typeParameters().size());
+      std::span<Type* const> sigTypeParams = signatureTypeParameters(sig);
+      int32_t minCount = getMinTypeArgumentCount(sigTypeParams);
+      int32_t maxCount = static_cast<int32_t>(sigTypeParams.size());
       if (minCount > argCount) {
         aboveArgCount = std::min(aboveArgCount, minCount);
       } else if (maxCount < argCount) {
@@ -4447,7 +4453,7 @@ Signature* Checker::getIntersectedSignatures(std::span<Signature* const> signatu
   for (Signature* sig : signatures) {
     if (combined == sig || combined == nullptr) {
       combined = sig;
-    } else if (compareTypeParametersIdentical(combined->typeParameters(), sig->typeParameters())) {
+    } else if (compareTypeParametersIdentical(signatureTypeParameters(combined), signatureTypeParameters(sig))) {
       combined = combineUnionOrIntersectionMemberSignatures(combined, sig, false /*isUnion*/);
     } else {
       return nullptr;
@@ -4473,20 +4479,22 @@ bool Checker::isAritySmaller(Signature* signature, ast::Node* target) {
 }
 
 void Checker::assignContextualParameterTypes(Signature* sig, Signature* context) {
-  if (!context->typeParameters().empty()) {
-    if (!sig->typeParameters().empty()) {
+  std::span<Type* const> contextTypeParams = signatureTypeParameters(context);
+  if (!contextTypeParams.empty()) {
+    if (!signatureTypeParameters(sig).empty()) {
       return;
     }
-    setSignatureTypeParameters(sig, context->typeParameters());
+    setSignatureTypeParameters(sig, contextTypeParams);
   }
-  if (context->thisParameter() != nullptr) {
-    ast::Symbol* parameter = sig->thisParameter();
+  if (ast::Symbol* contextThisParam = signatureThisParameter(context); contextThisParam != nullptr) {
+    ast::Symbol* parameter = signatureThisParameter(sig);
     if (parameter == nullptr ||
         (parameter->valueDeclaration() != nullptr && parameter->valueDeclaration()->type() == nullptr)) {
       if (parameter == nullptr) {
-        setSignatureThisParameter(sig, createSymbolWithType(context->thisParameter(), nullptr));
+        parameter = createSymbolWithType(contextThisParam, nullptr);
+        setSignatureThisParameter(sig, parameter);
       }
-      assignParameterType(sig->thisParameter(), getTypeOfSymbol(context->thisParameter()));
+      assignParameterType(parameter, getTypeOfSymbol(contextThisParam));
     }
   }
   size_t length = sig->parameters.size() - (sig->hasRestParameter() ? 1 : 0);
@@ -4519,8 +4527,8 @@ void Checker::assignContextualParameterTypes(Signature* sig, Signature* context)
 }
 
 void Checker::assignNonContextualParameterTypes(Signature* signature) {
-  if (signature->thisParameter() != nullptr) {
-    assignParameterType(signature->thisParameter(), nullptr);
+  if (ast::Symbol* thisParam = signatureThisParameter(signature); thisParam != nullptr) {
+    assignParameterType(thisParam, nullptr);
   }
   for (ast::Symbol* parameter : signature->parameters) {
     assignParameterType(parameter, nullptr);
@@ -6458,7 +6466,7 @@ Type* Checker::checkExpressionForMutableLocation(ast::Node* node, CheckMode chec
 }
 
 bool Checker::isGenericFunctionReturningFunction(Signature* signature) {
-  return !signature->typeParameters().empty() && isFunctionType(getReturnTypeOfSignature(signature));
+  return !signatureTypeParameters(signature).empty() && isFunctionType(getReturnTypeOfSignature(signature));
 }
 
 void Checker::skippedGenericFunction(ast::Node* node, CheckMode checkMode) {
@@ -6956,7 +6964,7 @@ Type* Checker::getInstantiationExpressionType(Type* exprType, ast::Node* node) {
   auto getInstantiatedSignatures = [&](std::span<Signature* const> signatures) -> std::vector<Signature*> {
     std::vector<Signature*> result;
     for (Signature* sig : signatures) {
-      if (!sig->typeParameters().empty() && hasCorrectTypeArgumentArity(sig, typeArguments->nodes)) {
+      if (!signatureTypeParameters(sig).empty() && hasCorrectTypeArgumentArity(sig, typeArguments->nodes)) {
         std::optional<std::vector<Type*>> typeArgumentTypes =
             checkTypeArguments(sig, typeArguments->nodes, true /*reportErrors*/, nullptr);
         if (typeArgumentTypes.has_value()) {
@@ -7055,7 +7063,7 @@ Type* Checker::getContextualThisParameterType(ast::Node* fn) {
   if (isContextSensitiveFunctionOrObjectLiteralMethod(fn)) {
     Signature* contextualSignature = getContextualSignature(fn);
     if (contextualSignature != nullptr) {
-      if (ast::Symbol* thisParameter = contextualSignature->thisParameter(); thisParameter != nullptr) {
+      if (ast::Symbol* thisParameter = signatureThisParameter(contextualSignature); thisParameter != nullptr) {
         return getTypeOfSymbol(thisParameter);
       }
     }

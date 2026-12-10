@@ -726,7 +726,8 @@ std::vector<checker::Signature*> getPossibleGenericSignatures(Node* called, int 
                                            : c->getSignaturesOfType(typeAtLocation, checker::SignatureKind::Call);
   std::vector<checker::Signature*> result;
   for (checker::Signature* s : signatures) {
-    if (!s->typeParameters().empty() && static_cast<int>(s->typeParameters().size()) >= typeArgumentCount) {
+    std::span<checker::Type* const> typeParams = c->signatureTypeParameters(s);
+    if (!typeParams.empty() && static_cast<int>(typeParams.size()) >= typeArgumentCount) {
       result.push_back(s);
     }
   }

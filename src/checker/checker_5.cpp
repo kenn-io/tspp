@@ -143,15 +143,15 @@ Signature* Checker::instantiateSignature(Signature* sig, TypeMapper* m) {
 
 Signature* Checker::instantiateSignatureEx(Signature* sig, TypeMapper* m, bool eraseTypeParameters) {
   std::vector<Type*> freshTypeParameters;
-  if (!sig->typeParameters().empty() && !eraseTypeParameters) {
+  std::span<Type* const> sigTypeParams = signatureTypeParameters(sig);
+  if (!sigTypeParams.empty() && !eraseTypeParameters) {
     // First create a fresh set of type parameters, then include a mapping from the old to the
     // new type parameters in the mapper function. Finally store this mapper in the new type
     // parameters such that we can use it when instantiating constraints.
-    for (Type* tp : sig->typeParameters()) {
+    for (Type* tp : sigTypeParams) {
       freshTypeParameters.push_back(cloneTypeParameter(tp));
     }
-    m = combineTypeMappers(newTypeMapper(arena_, sig->typeParameters(), arena_.copyArray<Type*>(freshTypeParameters)),
-                           m);
+    m = combineTypeMappers(newTypeMapper(arena_, sigTypeParams, arena_.copyArray<Type*>(freshTypeParameters)), m);
     for (Type* tp : freshTypeParameters) {
       tp->asTypeParameter()->mapper = m;
     }
@@ -161,7 +161,7 @@ Signature* Checker::instantiateSignatureEx(Signature* sig, TypeMapper* m, bool e
   // See GH#17600.
   Signature* result = newSignature(
       sig->flags & SignatureFlags::PropagatingFlags, sig->declaration, arena_.copyArray<Type*>(freshTypeParameters),
-      instantiateSymbol(sig->thisParameter(), m), instantiateSymbols(sig->parameters, m),
+      instantiateSymbol(signatureThisParameter(sig), m), instantiateSymbols(sig->parameters, m),
       nullptr /*resolvedReturnType*/, nullptr /*resolvedTypePredicate*/, sig->minArgumentCount);
   result->target = sig;
   result->mapper = m;

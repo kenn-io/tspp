@@ -171,8 +171,9 @@ ast::Node* NodeBuilderImpl::pseudoTypeToNode(PseudoType* t) {
       auto* d = t->asPseudoTypeSingleCallSignature();
       Signature* signature = ch->getSignatureFromDeclaration(d->signature);
       std::vector<ast::Symbol*> expandedParams = ch->getExpandedParameters(signature, true /*skipUnionExpanding*/)[0];
-      std::function<void()> cleanup = enterNewScope(d->signature, expandedParams, signature->typeParameters(),
-                                                    signature->parameters, signature->mapper);
+      std::function<void()> cleanup =
+          enterNewScope(d->signature, expandedParams, ch->signatureTypeParameters(signature), signature->parameters,
+                        signature->mapper);
       ast::NodeList* typeParams = nullptr;
       if (!d->typeParameters.empty()) {
         std::vector<ast::Node*> res;
@@ -223,8 +224,8 @@ ast::Node* NodeBuilderImpl::pseudoTypeToNode(PseudoType* t) {
           Signature* signature = ch->getSignatureFromDeclaration(e->signature());
           std::vector<ast::Symbol*> expandedParams =
               ch->getExpandedParameters(signature, true /*skipUnionExpanding*/)[0];
-          cleanup = enterNewScope(e->signature(), expandedParams, signature->typeParameters(), signature->parameters,
-                                  signature->mapper);
+          cleanup = enterNewScope(e->signature(), expandedParams, ch->signatureTypeParameters(signature),
+                                  signature->parameters, signature->mapper);
         }
         ast::Node* newProp = nullptr;
         switch (e->kind) {
@@ -496,7 +497,7 @@ bool NodeBuilderImpl::pseudoTypeEquivalentToType(PseudoType* t, Type* type, bool
         return false;
       }
       auto* pt = t->asPseudoTypeSingleCallSignature();
-      if (targetSig->typeParameters().size() != pt->typeParameters.size()) {
+      if (ch->signatureTypeParameters(targetSig).size() != pt->typeParameters.size()) {
         if (reportErrors) {
           ctx->tracker->reportInferenceFallback(pt->signature);
         }
@@ -531,14 +532,15 @@ bool NodeBuilderImpl::pseudoTypeEquivalentToType(PseudoType* t, Type* type, bool
 bool NodeBuilderImpl::pseudoParametersEquivalentToParameters(std::span<pseudochecker::PseudoParameter* const> params,
                                                              Signature* targetSig, bool reportErrors,
                                                              ast::Node* nonParamErrorLocation) {
-  if (targetSig->thisParameter() != nullptr && params.empty()) {
+  ast::Symbol* targetThisParam = ch->signatureThisParameter(targetSig);
+  if (targetThisParam != nullptr && params.empty()) {
     if (reportErrors) {
       ctx->tracker->reportInferenceFallback(nonParamErrorLocation);  // a missing `this` parameter
     }
     return false;
   }
-  if (targetSig->thisParameter() != nullptr && ast::isThisIdentifier(params[0]->name)) {
-    Type* paramType = ch->getTypeOfParameter(targetSig->thisParameter());
+  if (targetThisParam != nullptr && ast::isThisIdentifier(params[0]->name)) {
+    Type* paramType = ch->getTypeOfParameter(targetThisParam);
     if (!pseudoTypeEquivalentToType(params[0]->type, paramType, params[0]->optional, false)) {
       if (reportErrors) {
         ctx->tracker->reportInferenceFallback(params[0]->name->parent);
@@ -546,7 +548,7 @@ bool NodeBuilderImpl::pseudoParametersEquivalentToParameters(std::span<pseudoche
       return false;
     }
     params = params.subspan(1);
-  } else if (targetSig->thisParameter() != nullptr) {
+  } else if (targetThisParam != nullptr) {
     if (reportErrors) {
       ctx->tracker->reportInferenceFallback(nonParamErrorLocation);
     }

@@ -817,6 +817,67 @@ const checkB: typeof f = (x: string) => {};
   EXPECT_EQ(gotDiags, expectedDiags);
 }
 
+TEST(CheckerPrelude, OverlaysContextualSignatureThisAndTypeParametersAcrossPoolCheckers) {
+  // Comparing wildcard ambient-module attributes can freeze a function-expression Signature during startup before
+  // contextual typing assigns its implicit `this` parameter or contextual type parameters. Workers writing those
+  // fields through the signature overlay must also read them through overlay-aware accessors without crashing or
+  // mutating the frozen prelude.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+const f: (this: { n: number }) => void = function self(): void {
+  this.n;
+  declare module "*.x" with { type: typeof self } {}
+};
+declare module "*.x" with { type: () => void } {}
+const g: <T>(x: T) => T = function id(x) {
+  declare module "*.y" with { type: typeof id } {}
+  return x;
+};
+declare module "*.y" with { type: (x: any) => any } {}
+)"},
+      {"/.src/b.ts", "const b1 = g<number>(1);\nconst b2: string = g<number>(1);\n"},
+      {"/.src/c.ts", "const c1 = f.call({ n: 1 });\nconst c2 = f.call({});\n"},
+      {"/.src/d.ts", "const d1 = g<string>(\"ok\");\nconst d2 = f.call({ n: 2 });\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto single = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(single->error, "");
+  EXPECT_EQ(single->unported, std::vector<std::string>{});
+  std::vector<std::string> expectedDiags = formatDiagnosticsWithChains(*single);
+  ASSERT_FALSE(expectedDiags.empty());
+
+  auto opts4 = std::make_shared<core::CompilerOptions>(*single->options);
+  opts4->checkers = 4;
+  std::vector<tspath::RootedFilePath> rootNames;
+  for (const auto& f : files) {
+    rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+  }
+  tsoptions::ParsedCommandLinePtr cmd4 = tsoptions::newParsedCommandLine(
+      opts4, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+  auto prog4 = compiler::Program::newProgram(
+      compiler::ProgramOptions{.config = cmd4, .singleThreaded = core::Tristate::False, .host = single->host.get()});
+  ASSERT_EQ(prog4->checkerPool().checkerCount(), 4U);
+
+  const CheckerPrelude* prelude = prog4->checkerPrelude();
+  ASSERT_NE(prelude, nullptr);
+  uint64_t hashBefore = prelude->snapshotHash();
+
+  std::vector<ast::DiagnosticPtr> collected = prog4->getProgramDiagnostics();
+  std::ranges::move(prog4->getSyntacticDiagnostics(nullptr), std::back_inserter(collected));
+  std::ranges::move(prog4->getGlobalDiagnostics(), std::back_inserter(collected));
+  std::ranges::move(prog4->getSemanticDiagnostics(nullptr), std::back_inserter(collected));
+  collected = compiler::sortAndDeduplicateDiagnostics(std::move(collected));
+
+  EXPECT_EQ(prelude->snapshotHash(), hashBefore);
+
+  std::vector<std::string> gotDiags;
+  for (const ast::DiagnosticPtr& d : collected) {
+    std::string prefix = d->file() == nullptr ? "<global>" : d->file()->fileName().asString();
+    gotDiags.push_back(prefix + ":" + std::to_string(d->code()) + ":" + formatChain(*d));
+  }
+  EXPECT_EQ(gotDiags, expectedDiags);
+}
+
 TEST(Checker, ReportsGlobalThisAndUndefinedRedeclaration) {
   auto result = compileFiles({{"/.src/g.ts", "var globalThis = 1;\nvar undefined = 2;\n"}}, {}, nullptr, nullptr,
                              tspath::rootedDirectoryPathFromNormalized("/.src"), {});

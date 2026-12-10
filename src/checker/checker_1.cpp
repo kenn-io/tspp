@@ -4283,7 +4283,7 @@ void Checker::checkClassLikeDeclaration(ast::Node* node) {
         checkSourceElements(baseTypeNode->typeArguments());
         for (Signature* constructor :
              getConstructorsForTypeArguments(staticBaseType, baseTypeNode->typeArguments(), baseTypeNode)) {
-          if (!checkTypeArgumentConstraints(baseTypeNode, constructor->typeParameters())) {
+          if (!checkTypeArgumentConstraints(baseTypeNode, signatureTypeParameters(constructor))) {
             break;
           }
         }

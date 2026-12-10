@@ -1109,10 +1109,6 @@ struct Signature {
 
   SignatureId getId() const { return id; }
   SignatureFlags getFlags() const { return flags & ~(SignatureFlags::NoTypePredicate | SignatureFlags::Prelude); }
-  std::span<Type* const> typeParameters() const {
-    return extra == nullptr ? std::span<Type* const>{} : extra->typeParameters;
-  }
-  ast::Symbol* thisParameter() const { return extra == nullptr ? nullptr : extra->thisParameter; }
   bool hasRestParameter() const { return core::hasFlag(flags, SignatureFlags::HasRestParameter); }
 };
 

@@ -468,7 +468,6 @@ bool isIdentifierThatStartsWithUnderscore(ast::Node* node);
 ast::Node* importClauseFromImported(ast::Node* node);
 core::TextRange rangeOfTypeParameters(ast::SourceFile* sourceFile, ast::NodeList* typeParameters);
 bool allDeclarationsInSameSourceFile(ast::Symbol* symbol);
-bool someSignature(std::span<Signature* const> signatures, core::FunctionRef<bool(Signature*)> f);
 bool isSpreadArgument(const ast::Node* arg);
 bool isValidNumberString(std::string_view s, bool roundTripOnly);
 bool isValidBigIntString(std::string_view s, bool roundTripOnly);
@@ -1369,6 +1368,19 @@ class Checker {
   }
   const SignatureExtra* signatureExtra(const Signature* s) const {
     return !isPreludeSignature(s) ? s->extra : preludeSignatureExtraSlow(s);
+  }
+  std::span<Type* const> signatureTypeParameters(const Signature* s) const {
+    const SignatureExtra* extra = signatureExtra(s);
+    return extra == nullptr ? std::span<Type* const>{} : extra->typeParameters;
+  }
+  ast::Symbol* signatureThisParameter(const Signature* s) const {
+    const SignatureExtra* extra = signatureExtra(s);
+    return extra == nullptr ? nullptr : extra->thisParameter;
+  }
+  bool someSignature(std::span<Signature* const> signatures, core::FunctionRef<bool(Signature*)> f) const;
+  CompositeSignature* signatureComposite(const Signature* s) const {
+    const SignatureExtra* extra = signatureExtra(s);
+    return extra == nullptr ? nullptr : extra->composite;
   }
   SignatureExtra* ensureSignatureExtra(Signature* s);
   void setSignatureTypeParameters(Signature* s, std::span<Type* const> types);

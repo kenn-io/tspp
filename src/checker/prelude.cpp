@@ -218,8 +218,12 @@ uint64_t CheckerPrelude::snapshotHash() const {
     hashPtr(h, s->resolvedReturnType);
     hashPtr(h, s->extra);
     if (s->extra != nullptr) {
+      hashPtr(h, s->extra->typeParameters.data());
+      hashMix(h, s->extra->typeParameters.size());
+      hashPtr(h, s->extra->thisParameter);
       hashPtr(h, s->extra->resolvedTypePredicate);
       hashPtr(h, s->extra->isolatedSignatureType);
+      hashPtr(h, s->extra->composite);
     }
   }
   for (const IndexInfo* info : indexInfos_) {
