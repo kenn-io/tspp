@@ -1073,11 +1073,55 @@ PreludeTypeOverlay* Checker::privatizeType(Type* t) {
   PreludeTypeOverlay* ov = arena_.make<PreludeTypeOverlay>();
   snapshotOverlay(ov, t);
   ov->privateFlags = t->allObjectFlags() & ~(ObjectFlags::MembersClaimed | ObjectFlags::MembersComplete);
+  resetUnfinishedGroups(ov, t);
   privateOverlays_[t] = ov;
   hasPrivateOverlays_ = true;
   std::atomic_ref(t->overlayBits).fetch_or(Type::kPrivateOverlay, std::memory_order_relaxed);
   ++privatizedTypes_;
   return ov;
+}
+
+// t is live: other tasks may be filling any group of its lazy fields while this task copies them. Keep only the groups
+// that are complete, whose publication makes the copy safe, and start the others empty, as if never resolved, so this
+// task resolves them in its overlay. A union's property caches are tables other tasks add to under a lock; the
+// overlay starts its own.
+void Checker::resetUnfinishedGroups(PreludeTypeOverlay* ov, Type* t) {
+  uint16_t lazy = t->lazyObjectFlags.load(std::memory_order_acquire);
+  if (t->asStructuredType() != nullptr && (lazy & lazyObjectFlagBits(ObjectFlags::MembersComplete)) == 0) {
+    ov->members = nullptr;
+    ov->properties = {};
+    ov->extra = nullptr;
+    ov->lazy = nullptr;
+    ov->privateFlags &= ~ObjectFlags::MembersResolved;
+  }
+  if (TypeReference* r = t->asTypeReference();
+      r != nullptr && r->node != nullptr && (lazy & Type::kTypeArgumentsCompleteBit) == 0) {
+    ov->resolvedTypeArguments = {};
+  }
+  if (InterfaceType* iface = t->asInterfaceType(); iface != nullptr) {
+    if ((lazy & Type::kBaseTypesCompleteBit) == 0) {
+      ov->baseTypesResolved = false;
+      ov->resolvedBaseTypes = {};
+    }
+    if (iface->declaredMembersState.load(std::memory_order_acquire) != 2) {
+      ov->declaredMembersResolved = false;
+      ov->declaredMembers = nullptr;
+      ov->declaredCallSignatures = {};
+      ov->declaredConstructSignatures = {};
+      ov->declaredIndexInfos = {};
+    }
+  }
+  if (t->asUnionOrIntersectionType() != nullptr) {
+    ov->propertyCache = nullptr;
+    ov->propertyCacheWithoutFunctionPropertyAugment = nullptr;
+    if ((lazy & Type::kUnionPropertiesCompleteBit) == 0) {
+      ov->resolvedProperties = {};
+    }
+  }
+  if (t->kind == TypeKind::Union && (lazy & Type::kKeyPropertyCompleteBit) == 0) {
+    ov->keyPropertyName = {};
+    ov->constituentMap = nullptr;
+  }
 }
 
 void Checker::privatizeTypeMembers(Type* t) {
@@ -1193,7 +1237,7 @@ TypePredicate* Checker::getSignatureResolvedTypePredicate(Signature* s) const {
     return noTypePredicate_;
   }
   const SignatureExtra* extra = signatureExtra(s);
-  return extra == nullptr ? nullptr : extra->resolvedTypePredicate;
+  return extra == nullptr ? nullptr : loadField(extra->resolvedTypePredicate);
 }
 
 void Checker::setSignatureResolvedTypePredicate(Signature* s, TypePredicate* predicate) {
@@ -1210,7 +1254,7 @@ void Checker::setSignatureResolvedTypePredicate(Signature* s, TypePredicate* pre
     predicate = nullptr;
   }
   if (predicate != nullptr || signatureExtra(s) != nullptr) {
-    ensureSignatureExtra(s)->resolvedTypePredicate = predicate;
+    storeField(ensureSignatureExtra(s)->resolvedTypePredicate, predicate);
   }
 }
 

@@ -234,7 +234,7 @@ Type* Checker::getTypeFromMappedTypeNodeInStore(ast::Node* node) {
       if (TypeNodeLinks* existing = typeNodeLinks_.tryGet(node); existing != nullptr) {
         if (Type* published = std::atomic_ref(existing->resolvedType).load(std::memory_order_acquire);
             published != nullptr) {
-          activeTask_->writeWithPayloads(store_->typeNodes(), sk.file, sk.key, published->id, {});
+          recordLinkedResult(store_->typeNodes(), sk.file, sk.key, published->id);
           return published;
         }
       }
@@ -1209,7 +1209,7 @@ Type* Checker::getDeclaredTypeOfEnum(ast::Symbol* symbol) {
       }
       if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol);
           existing != nullptr && existing->declaredType != nullptr) {
-        activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, existing->declaredType->id, {});
+        recordLinkedResult(store_->declaredTypes(), sk.file, sk.key, existing->declaredType->id);
         return existing->declaredType;
       }
       TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
@@ -1382,7 +1382,7 @@ Type* Checker::getDeclaredTypeOfEnumMember(ast::Symbol* symbol) {
       }
       if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol);
           existing != nullptr && existing->declaredType != nullptr) {
-        activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, existing->declaredType->id, {});
+        recordLinkedResult(store_->declaredTypes(), sk.file, sk.key, existing->declaredType->id);
         return existing->declaredType;
       }
       store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
@@ -1420,6 +1420,20 @@ Type* Checker::getDeclaredTypeOfEnumMember(ast::Symbol* symbol) {
 }
 
 void Checker::computeEnumMemberValues(ast::Node* node) {
+  if (shareInstantiationMaps_) {
+    // The EnumValuesComputed flag is set before the values are, to stop recursion. Another task would read it as
+    // "done", so the values are computed under the enum's declared-type claim (getDeclaredTypeOfEnum computes every
+    // member's value), and other tasks wait for it. If that wait would never end, the declared type is computed
+    // unclaimed and reaches here again; this task then computes the values itself.
+    ast::Symbol* symbol = getSymbolOfDeclaration(node);
+    std::atomic<uint8_t>& state = declaredTypeLinks_.get(symbol)->declaredState;
+    if (state.load(std::memory_order_acquire) != 2 && !holdsClaim(&state) &&
+        std::ranges::find(enumValuesAwaited_, symbol) == enumValuesAwaited_.end()) {
+      enumValuesAwaited_.push_back(symbol);
+      getDeclaredTypeOfSymbol(symbol);
+      enumValuesAwaited_.pop_back();
+    }
+  }
   NodeLinks* nodeLinks = nodeLinks_.get(node);
   if (!core::hasFlag(nodeLinks->flags, NodeCheckFlags::EnumValuesComputed)) {
     nodeLinks->flags |= NodeCheckFlags::EnumValuesComputed;

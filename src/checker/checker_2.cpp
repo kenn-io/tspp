@@ -1184,7 +1184,7 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
       }
       if (TypeNodeLinks* links = typeNodeLinks_.tryGet(node); links != nullptr) {
         if (Type* published = loadPublished(links->resolvedType); published != nullptr) {
-          activeTask_->writeWithPayloads(store_->exprTypes(), sk.file, sk.key, published->id, {});
+          recordLinkedResult(store_->exprTypes(), sk.file, sk.key, published->id);
           return published;
         }
       }

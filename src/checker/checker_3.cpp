@@ -2953,8 +2953,7 @@ ast::Symbol* Checker::resolveAlias(ast::Symbol* symbol) {
       }
       if (const AliasSymbolLinks* existing = aliasSymbolLinks_.tryGet(symbol);
           existing != nullptr && existing->aliasTarget != nullptr) {
-        activeTask_->writeWithPayloads(store_->aliasTargets(), sk.file, sk.key,
-                                       storeEncodeSymbol(existing->aliasTarget), {});
+        recordLinkedResult(store_->aliasTargets(), sk.file, sk.key, storeEncodeSymbol(existing->aliasTarget));
         return existing->aliasTarget;
       }
       TSPP_CENSUS_SYMBOL_MISS(AliasTarget, symbol);
@@ -3178,7 +3177,7 @@ Type* Checker::getTypeOfAccessors(ast::Symbol* symbol) {
         }
         if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
             existing != nullptr && existing->resolvedType != nullptr) {
-          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id, {});
+          recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id);
           return existing->resolvedType;
         }
         if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
@@ -3254,7 +3253,7 @@ Type* Checker::getTypeOfAlias(ast::Symbol* symbol) {
         }
         if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
             existing != nullptr && existing->resolvedType != nullptr) {
-          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id, {});
+          recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id);
           return existing->resolvedType;
         }
         if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
@@ -3722,7 +3721,7 @@ Type* Checker::getTypeOfVariableOrParameterOrPropertyInStore(ast::Symbol* symbol
         }
         if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
             existing != nullptr && existing->resolvedType != nullptr) {
-          activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id, {});
+          recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id);
           return existing->resolvedType;
         }
         store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
@@ -4533,7 +4532,7 @@ Type* Checker::getDeclaredTypeOfClassOrInterface(ast::Symbol* symbol) {
       }
       if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol);
           existing != nullptr && existing->declaredType != nullptr) {
-        activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, existing->declaredType->id, {});
+        recordLinkedResult(store_->declaredTypes(), sk.file, sk.key, existing->declaredType->id);
         return existing->declaredType;
       }
       TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
@@ -5652,7 +5651,7 @@ Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
       }
       if (TypeAliasLinks* existing = typeAliasLinks_.tryGet(symbol); existing != nullptr) {
         if (Type* published = loadPublished(existing->declaredType); published != nullptr) {
-          activeTask_->writeWithPayloads(store_->typeAliases(), sk.file, sk.key, published->id, {});
+          recordLinkedResult(store_->typeAliases(), sk.file, sk.key, published->id);
           return published;
         }
       }
@@ -7117,9 +7116,8 @@ void Checker::resolveClaimedStructuredTypeMembers(Type* t) {
     popClaim(t);
     // getBaseTypes may have cleared MembersResolved meanwhile to have the members resolved again; then the claim is
     // released without completing, and the next caller resolves them, as one checker would.
-    uint16_t done = core::hasFlag(typeObjectFlags(t), ObjectFlags::MembersResolved) ? completeBit : 0;
-    t->lazyObjectFlags.fetch_and(static_cast<uint16_t>(~claimedBit), std::memory_order_relaxed);
-    t->lazyObjectFlags.fetch_or(done, std::memory_order_release);
+    releaseTypeGroup(t, claimedBit,
+                     core::hasFlag(typeObjectFlags(t), ObjectFlags::MembersResolved) ? completeBit : uint16_t{0});
     return;
   }
 }
@@ -7175,7 +7173,7 @@ bool Checker::claimWouldDeadlock(const void* key) const {
     if (holder == this) {
       return true;
     }
-    awaited = holder->waitingFor_.load(std::memory_order_acquire);
+    awaited = holder->waitingFor_.load(std::memory_order_seq_cst);
     if (awaited == nullptr) {
       return false;
     }
@@ -8492,7 +8490,7 @@ Signature* Checker::getSignatureFromDeclaration(ast::Node* declaration) {
       }
       if (SignatureLinks* existing = signatureLinks_.tryGet(declaration); existing != nullptr) {
         if (Signature* published = loadPublished(existing->resolvedSignature); published != nullptr) {
-          activeTask_->writeWithPayloads(store_->declarationSignatures(), sk.file, sk.key, published->id, {});
+          recordLinkedResult(store_->declarationSignatures(), sk.file, sk.key, published->id);
           return published;
         }
       }
@@ -10198,9 +10196,22 @@ Type* Checker::getReducedTypeWorker(Type* t) {
     }
   } else if (core::hasFlag(t->flags, TypeFlags::Intersection)) {
     if (!core::hasFlag(typeObjectFlags(t), ObjectFlags::IsNeverIntersectionComputed)) {
-      addTypeObjectFlags(t, ObjectFlags::IsNeverIntersectionComputed);
-      if (!isMappingOfSameObjectType(t->types()) && somePropertyReducesToNever(t)) {
-        addTypeObjectFlags(t, ObjectFlags::IsNeverIntersection);
+      if (shareInstantiationMaps_ && !usesOverlay(t)) {
+        // The Computed flag set before computing stops recursion, but on shared types another task would read it as
+        // the answer. This task's own stack stops its recursion; the type gets both flags at once when done.
+        if (std::ranges::find(reducingIntersections_, t) != reducingIntersections_.end()) {
+          return t;
+        }
+        reducingIntersections_.push_back(t);
+        bool never = !isMappingOfSameObjectType(t->types()) && somePropertyReducesToNever(t);
+        reducingIntersections_.pop_back();
+        addTypeObjectFlags(t, never ? ObjectFlags::IsNeverIntersectionComputed | ObjectFlags::IsNeverIntersection
+                                    : ObjectFlags::IsNeverIntersectionComputed);
+      } else {
+        addTypeObjectFlags(t, ObjectFlags::IsNeverIntersectionComputed);
+        if (!isMappingOfSameObjectType(t->types()) && somePropertyReducesToNever(t)) {
+          addTypeObjectFlags(t, ObjectFlags::IsNeverIntersection);
+        }
       }
     }
     if (core::hasFlag(typeObjectFlags(t), ObjectFlags::IsNeverIntersection)) {

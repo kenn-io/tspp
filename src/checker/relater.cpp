@@ -2709,8 +2709,22 @@ TypePredicate* Checker::getTypePredicateOfSignature(Signature* sig) {
                  (signatureResolvedReturnType(sig) == nullptr ||
                   core::hasFlag(signatureResolvedReturnType(sig)->flags, TypeFlags::Boolean)) &&
                  getParameterCount(sig) > 0) {
-        setSignatureResolvedTypePredicate(sig, noTypePredicate_);  // avoid infinite loop
-        setSignatureResolvedTypePredicate(sig, getTypePredicateFromBody(sig->declaration));
+        if (shareInstantiationMaps_ && !isPreludeSignature(sig)) {
+          // The noTypePredicate marker below would read as "no predicate" to another task inferring through the
+          // same signature; this task's own stack stops its recursion instead.
+          if (std::ranges::find(inferringTypePredicates_, sig) != inferringTypePredicates_.end()) {
+            return nullptr;
+          }
+          inferringTypePredicates_.push_back(sig);
+          TypePredicate* inferred = getTypePredicateFromBody(sig->declaration);
+          inferringTypePredicates_.pop_back();
+          if (inferred != nullptr) {
+            setSignatureResolvedTypePredicate(sig, inferred);
+          }
+        } else {
+          setSignatureResolvedTypePredicate(sig, noTypePredicate_);  // avoid infinite loop
+          setSignatureResolvedTypePredicate(sig, getTypePredicateFromBody(sig->declaration));
+        }
       }
     }
     if (getSignatureResolvedTypePredicate(sig) == nullptr) {

@@ -1084,7 +1084,7 @@ class Checker {
   }
 
   ast::SymbolTable* structuredMembers(const StructuredType* t) const {
-    return !usesOverlay(t) ? t->members : preludeStructuredMembersSlow(t);
+    return !usesOverlay(t) ? loadField(t->members) : preludeStructuredMembersSlow(t);
   }
   void setStructuredMembers(StructuredType* t, ast::SymbolTable* v) {
     if (!usesOverlay(t)) [[likely]] {
@@ -2091,6 +2091,14 @@ class Checker {
     const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(symbol);
     return links != nullptr ? links->aliasTarget : nullptr;
   }
+  // Records in the task's table a result this task found on the links instead of computing it. Store tasks that share
+  // links skip this: the result may come from another task that has not committed yet, and an entry here with no
+  // diagnostics could reach the store first and drop the diagnostics the computing task recorded.
+  void recordLinkedResult(store::SharedTable& table, store::FileId file, store::Key key, uint32_t id) {
+    if (!shareInstantiationMaps_) {
+      activeTask_->writeWithPayloads(table, file, key, id, {});
+    }
+  }
   Type* tryGetCachedTypeNode(ast::Node* node) {
     if (activeTask_ != nullptr || hasCommittedToStore_) {
       if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
@@ -2170,7 +2178,7 @@ class Checker {
         }
         if (const TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
             links != nullptr && links->resolvedType != nullptr) {
-          activeTask_->writeWithPayloads(store_->typeNodes(), sk.file, sk.key, links->resolvedType->id, {});
+          recordLinkedResult(store_->typeNodes(), sk.file, sk.key, links->resolvedType->id);
           return links->resolvedType;
         }
         TSPP_CENSUS_NODE_MISS(TypeNode, node);
@@ -2211,7 +2219,7 @@ class Checker {
           }
           if (const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
               links != nullptr && links->resolvedType != nullptr) {
-            activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, links->resolvedType->id, {});
+            recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, links->resolvedType->id);
             return links->resolvedType;
           }
           store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
@@ -2246,7 +2254,7 @@ class Checker {
         }
         if (DeclaredTypeLinks* links = declaredTypeLinks_.tryGet(symbol); links != nullptr) {
           if (Type* published = loadPublished(links->declaredType); published != nullptr) {
-            activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, published->id, {});
+            recordLinkedResult(store_->declaredTypes(), sk.file, sk.key, published->id);
             return published;
           }
         }
@@ -2288,7 +2296,7 @@ class Checker {
         }
         if (const SymbolNodeLinks* links = symbolNodeLinks_.tryGet(node);
             links != nullptr && links->resolvedSymbol != nullptr) {
-          activeTask_->writeWithPayloads(table, sk.file, sk.key, storeEncodeSymbol(links->resolvedSymbol), {});
+          recordLinkedResult(table, sk.file, sk.key, storeEncodeSymbol(links->resolvedSymbol));
           return links->resolvedSymbol;
         }
         TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
@@ -3073,6 +3081,7 @@ class Checker {
   Type* tryGetDeclaredTypeOfSymbolWorker(ast::Symbol* symbol);
   PreludeTypeOverlay* privatizeType(Type* t);
   void snapshotOverlay(PreludeTypeOverlay* ov, Type* t);
+  void resetUnfinishedGroups(PreludeTypeOverlay* ov, Type* t);
   void resolveMembersOrExportsTable(ast::Symbol* symbol, MembersAndExportsLinks* links,
                                     MembersOrExportsResolutionKind resolutionKind);
   // Claims on lazily computed groups shared by store-mode tasks (a type's members, a symbol's resolved tables),
@@ -3132,15 +3141,19 @@ class Checker {
   V cacheResult(Map& map, const K& key, V value) {
     return map.publish(key, value, localUid_);
   }
-  // Waits until released() says another task has completed or given up its claim on key. Returns false, without
-  // waiting, if waiting would never end.
+  // Waits until released() says another task has completed or given up its claim on key. Returns false if waiting
+  // would never end.
   template <class Released>
   bool waitForClaim(const void* key, Released&& released) {
-    if (claimWouldDeadlock(key)) {
-      return false;
-    }
-    waitingFor_.store(key, std::memory_order_release);
-    while (!released()) {
+    // The wait edge goes up before the cycle check, which runs again while waiting: two tasks that start waiting on
+    // each other at once each see the other's edge (the edges are written and read sequentially consistently), so at
+    // least one of them gives up instead of both spinning.
+    waitingFor_.store(key, std::memory_order_seq_cst);
+    for (uint32_t spins = 0; !released(); ++spins) {
+      if ((spins & 63) == 0 && claimWouldDeadlock(key)) {
+        waitingFor_.store(nullptr, std::memory_order_seq_cst);
+        return false;
+      }
       std::this_thread::yield();
     }
     waitingFor_.store(nullptr, std::memory_order_release);
@@ -3173,12 +3186,19 @@ class Checker {
       pushClaim(key);
       compute();
       popClaim(key);
-      t->lazyObjectFlags.fetch_and(static_cast<uint16_t>(~claimedBit), std::memory_order_relaxed);
-      t->lazyObjectFlags.fetch_or(completeBit, std::memory_order_release);
+      releaseTypeGroup(t, claimedBit, completeBit);
       return;
     }
   }
 
+  // Lets go of a claimed group and marks it complete (completeBit 0: incomplete, to be resolved again) in one release
+  // step, so no task sees the group free and unfinished, or claims it without seeing what the claimer wrote.
+  static void releaseTypeGroup(Type* t, uint16_t claimedBit, uint16_t completeBit) {
+    uint16_t lazy = t->lazyObjectFlags.load(std::memory_order_relaxed);
+    while (!t->lazyObjectFlags.compare_exchange_weak(lazy, static_cast<uint16_t>((lazy & ~claimedBit) | completeBit),
+                                                     std::memory_order_release, std::memory_order_relaxed)) {
+    }
+  }
   void resolveObjectTypeMembers(Type* t);
   void propagateResolvedDeclaredMembers();
   MemberLayout* getMemberLayout(Type* t, std::span<Type* const> baseTypes);
@@ -4604,6 +4624,13 @@ class Checker {
   std::vector<CachedTypeKey> simplifyingIndexedAccess_;
   // Type parameters whose defaults this store-mode task is resolving, and whether it found one circular.
   std::vector<std::pair<Type*, bool>> resolvingTypeParameterDefaults_;
+  // Intersections this store-mode task is reducing, for getReducedTypeWorker.
+  std::vector<Type*> reducingIntersections_;
+  // Signatures whose type predicate this store-mode task is inferring from the body.
+  std::vector<Signature*> inferringTypePredicates_;
+  // Enums whose values computeEnumMemberValues is waiting for through the enum's claim, so that a fallback computing
+  // them unclaimed does not wait again.
+  std::vector<ast::Symbol*> enumValuesAwaited_;
   // Variances this store-mode task computed for itself because waiting for another task's would never end.
   ankerl::unordered_dense::map<ast::Symbol*, std::unique_ptr<VarianceLinks>> privateVarianceLinks_;
   std::vector<Type*> reverseMappedSourceStack_;
