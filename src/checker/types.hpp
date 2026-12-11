@@ -807,7 +807,10 @@ struct Type {
   ObjectFlags objectFlags = ObjectFlags::None;
   TypeId id = 0;
   TypeKind kind = TypeKind::Intrinsic;
-  bool isPrelude = false;  // set by CheckerPrelude::freeze(); uses padding byte so sizeof(Type) stays 32
+  // Whether checkers read this type's lazy fields from overlays of their own: every checker for a frozen prelude
+  // type (kPreludeOverlay, set by CheckerPrelude::freeze()), and the task that resolved some of them privately
+  // (kPrivateOverlay, set by that task, which keeps the overlay). Uses a padding byte so sizeof(Type) stays 32.
+  uint8_t overlayBits = 0;
   // Object flags set after the type was created (MembersResolved and the "computed" caches, all within bits 19-29),
   // shifted down by kLazyObjectFlagsShift. Store-mode tasks on several threads may set them at once, so they live
   // apart from objectFlags, which is written only before the type is shared. Uses the last padding bytes.
@@ -815,6 +818,12 @@ struct Type {
   ast::Symbol* symbol = nullptr;
   TypeAlias* alias = nullptr;
 
+  static constexpr uint8_t kPreludeOverlay = 1;
+  static constexpr uint8_t kPrivateOverlay = 2;
+  uint8_t loadOverlayBits() const {
+    return std::atomic_ref(const_cast<uint8_t&>(overlayBits)).load(std::memory_order_relaxed);
+  }
+  bool isPrelude() const { return (loadOverlayBits() & kPreludeOverlay) != 0; }
   static constexpr unsigned kLazyObjectFlagsShift = 19;
   // Lazy-word bits past the last ObjectFlags bit: a union's key property name and constituent map, claimed by one task
   // and then complete.
@@ -828,6 +837,8 @@ struct Type {
   static constexpr uint16_t kBaseTypesCompleteBit = kKeyPropertyCompleteBit;
   // A union or intersection's resolved property list, published by the first task to finish it.
   static constexpr uint16_t kUnionPropertiesCompleteBit = uint16_t{1} << 15;
+  // The same bit, on a lazily instantiated reference (never a union): its property slot array is installed.
+  static constexpr uint16_t kLazyPropertiesInstalledBit = kUnionPropertiesCompleteBit;
   static constexpr ObjectFlags kLazyObjectFlagsMask =
       static_cast<ObjectFlags>(uint32_t{0xffff} << kLazyObjectFlagsShift);
   // Every object flag: those set at creation and those set lazily.

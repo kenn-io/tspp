@@ -801,8 +801,10 @@ void Checker::registerCensusDupStats() {
 #endif
 }
 
+bool Checker::hasPrivateOverlaySlow(const Type* t) const { return privateOverlays_.contains(t); }
+
 const PreludeTypeOverlay* Checker::preludeOverlaySlow(const Type* t) const {
-  if (!t->isPrelude) {
+  if (!t->isPrelude()) {
     auto it = privateOverlays_.find(t);
     return it != privateOverlays_.end() ? it->second : nullptr;
   }
@@ -816,7 +818,7 @@ const PreludeSignatureOverlay* Checker::preludeSigOverlaySlow(const Signature* s
 }
 
 ObjectFlags Checker::preludeObjectFlagsSlow(const Type* t) const {
-  if (!t->isPrelude) {
+  if (!t->isPrelude()) {
     return privateOverlays_.at(t)->privateFlags;
   }
   TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
@@ -824,7 +826,7 @@ ObjectFlags Checker::preludeObjectFlagsSlow(const Type* t) const {
 }
 
 void Checker::addPreludeObjectFlagsSlow(Type* t, ObjectFlags flags) {
-  if (!t->isPrelude) {
+  if (!t->isPrelude()) {
     privateOverlays_.at(t)->privateFlags |= flags;
     return;
   }
@@ -833,7 +835,7 @@ void Checker::addPreludeObjectFlagsSlow(Type* t, ObjectFlags flags) {
 }
 
 void Checker::clearPreludeObjectFlagsSlow(Type* t, ObjectFlags flags) {
-  if (!t->isPrelude) {
+  if (!t->isPrelude()) {
     privateOverlays_.at(t)->privateFlags &= ~flags;
     return;
   }
@@ -974,7 +976,7 @@ const SignatureExtra* Checker::preludeSignatureExtraSlow(const Signature* s) con
 }
 
 PreludeTypeOverlay* Checker::ensurePreludeOverlay(Type* t) {
-  if (!t->isPrelude) {
+  if (!t->isPrelude()) {
     return privateOverlays_.at(t);
   }
   PreludeTypeOverlay*& slot = preludeTypeOverlays_[t->id];
@@ -1064,8 +1066,6 @@ void Checker::snapshotOverlay(PreludeTypeOverlay* ov, Type* t) {
 // result, when it completes, does not change what this task already saw. The result depends on which task got there
 // first.
 // An overlay of this task's own for t, starting from t's fields; the caller resets the group it resolves privately.
-bool Checker::hasPrivateOverlaySlow(const Type* t) const { return privateOverlays_.contains(t); }
-
 PreludeTypeOverlay* Checker::privatizeType(Type* t) {
   if (auto it = privateOverlays_.find(t); it != privateOverlays_.end()) {
     return it->second;
@@ -1075,6 +1075,7 @@ PreludeTypeOverlay* Checker::privatizeType(Type* t) {
   ov->privateFlags = t->allObjectFlags() & ~(ObjectFlags::MembersClaimed | ObjectFlags::MembersComplete);
   privateOverlays_[t] = ov;
   hasPrivateOverlays_ = true;
+  std::atomic_ref(t->overlayBits).fetch_or(Type::kPrivateOverlay, std::memory_order_relaxed);
   ++privatizedTypes_;
   return ov;
 }

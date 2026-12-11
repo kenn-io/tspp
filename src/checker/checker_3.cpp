@@ -5755,13 +5755,19 @@ ast::Symbol* Checker::structuredGetPropertyAt(StructuredType* t, size_t index) {
 // links.
 ast::Symbol* Checker::structuredGetPropertyAtShared(StructuredType* t, size_t index, LazyState* lazy) {
   std::span<ast::Symbol*> props;
-  {
+  std::atomic<uint16_t>& lazyFlags = t->asType()->lazyObjectFlags;
+  // Member resolution may later replace the array, or empty it, so an empty array takes the locked path.
+  if ((lazyFlags.load(std::memory_order_acquire) & Type::kLazyPropertiesInstalledBit) != 0) [[likely]] {
+    props = t->properties;
+  }
+  if (props.empty()) {
     std::lock_guard lock(store_->stripe(t));
     props = structuredProperties(t);
     if (props.empty()) {
       props = arena_.makeArray<ast::Symbol*>(ast::symbolTableSize(lazy->layout->members));
       setStructuredProperties(t, props);
     }
+    lazyFlags.fetch_or(Type::kLazyPropertiesInstalledBit, std::memory_order_release);
   }
   std::atomic_ref slot(props[index]);
   if (ast::Symbol* member = slot.load(std::memory_order_acquire); member != nullptr) {

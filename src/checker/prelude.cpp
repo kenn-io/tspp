@@ -60,7 +60,7 @@ void CheckerPrelude::freeze() {
   objectFlags_.assign(static_cast<size_t>(checker_->typeCount_) + 1, ObjectFlags::None);
   for (Type* t : types_) {
     TSPP_ASSERT(t != nullptr && t->id <= checker_->typeCount_, "prelude type id out of range");
-    t->isPrelude = !shared;
+    t->overlayBits = shared ? 0 : Type::kPreludeOverlay;
     objectFlags_[t->id] = t->allObjectFlags();
     if (auto* s = t->asStructuredType(); s != nullptr && s->extra != nullptr) {
       for (const IndexInfo* info : s->extra->indexInfos) {

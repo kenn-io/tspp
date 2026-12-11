@@ -871,12 +871,17 @@ class Checker {
   // D2 lazy-field accessors: read/write struct fields directly for checker-owned objects, and redirect frozen
   // prelude types (usesOverlay(t)) and signatures (SignatureFlags::Prelude) to per-checker overlays via out-of-line
   // cold helpers so hot functions avoid I-cache bloat and extra Checker-field loads.
-  bool isPreludeType(const Type* t) const { return t->isPrelude; }
+  bool isPreludeType(const Type* t) const { return t->isPrelude(); }
   // Whether this checker reads and writes t's lazy fields in an overlay: the frozen prelude's types, and a type whose
   // members this task resolved privately because waiting for the task resolving them would never end.
-  // Inlined into every lazy-field accessor, so the rare private-overlay lookup stays out of line.
+  // Inlined into every lazy-field accessor: one byte says whether any overlay is involved, and the rare
+  // private-overlay lookup stays out of line.
   [[gnu::always_inline]] bool usesOverlay(const Type* t) const {
-    return t->isPrelude || (__builtin_expect(hasPrivateOverlays_, 0) && hasPrivateOverlaySlow(t));
+    uint8_t bits = t->loadOverlayBits();
+    if (bits == 0) [[likely]] {
+      return false;
+    }
+    return (bits & Type::kPreludeOverlay) != 0 || hasPrivateOverlaySlow(t);
   }
   [[gnu::noinline, gnu::cold]] bool hasPrivateOverlaySlow(const Type* t) const;
   bool isPreludeSignature(const Signature* s) const { return core::hasFlag(s->flags, SignatureFlags::Prelude); }
