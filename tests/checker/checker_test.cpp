@@ -4972,6 +4972,48 @@ export interface Box<T> { value: T; }
   EXPECT_EQ(store->types().get(boxId)->symbol, symBox);
 }
 
+// A store-mode program over files compiled once with cfg, whose semantic diagnostics come from `tasks` store tasks
+// taking the files in turn (0 means the ordinary single task).
+struct StoreTaskProgram {
+  std::unique_ptr<testutil::harnessutil::CompilationResult> base;
+  std::unique_ptr<compiler::Program> program;
+
+  StoreTaskProgram(const std::vector<testutil::harnessutil::TestFile>& files, const TestConfiguration& cfg, int tasks) {
+    base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+    std::vector<tspath::RootedFilePath> rootNames;
+    for (const auto& f : files) {
+      rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
+    }
+    tsoptions::ParsedCommandLinePtr cmd =
+        tsoptions::newParsedCommandLine(std::make_shared<core::CompilerOptions>(*base->options), std::move(rootNames),
+                                        {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+    program = compiler::Program::newProgram(compiler::ProgramOptions{.config = cmd,
+                                                                     .singleThreaded = core::Tristate::True,
+                                                                     .useStore = true,
+                                                                     .storeTasks = tasks,
+                                                                     .host = base->host.get()});
+  }
+
+  ast::SourceFile* file(std::string_view name) const {
+    return program->getSourceFileByPath(
+        program->pathKeyForFileName(tspath::rootedFilePathFromNormalized(std::string("/.src/") + std::string(name))));
+  }
+
+  std::vector<std::string> semanticDiagnostics() const {
+    std::vector<std::string> out;
+    for (const ast::DiagnosticPtr& d : program->getSemanticDiagnostics(nullptr)) {
+      out.push_back(d->file()->fileName().asString() + ":" + std::to_string(d->pos()) + ":" +
+                    std::to_string(d->code()) + ":" + formatChain(*d));
+    }
+    return out;
+  }
+};
+
+std::vector<std::string> storeTaskDiagnostics(const std::vector<testutil::harnessutil::TestFile>& files,
+                                              const TestConfiguration& cfg, int tasks) {
+  return StoreTaskProgram(files, cfg, tasks).semanticDiagnostics();
+}
+
 TEST(CheckerStore, SeveralTasksShareTypesAndLinksAcrossFiles) {
   // Each file goes to the next task in turn, so every type, alias and instantiated member crosses between tasks.
   std::vector<testutil::harnessutil::TestFile> files = {
@@ -5001,33 +5043,66 @@ export const wrong: Box<number> = box;
 )"},
   };
   TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}, {"nounusedlocals", "true"}};
-  auto base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
-  ASSERT_EQ(base->error, "");
-
-  auto diagnosticsWithTasks = [&](int tasks) {
-    std::vector<tspath::RootedFilePath> rootNames;
-    for (const auto& f : files) {
-      rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
-    }
-    tsoptions::ParsedCommandLinePtr cmd =
-        tsoptions::newParsedCommandLine(std::make_shared<core::CompilerOptions>(*base->options), std::move(rootNames),
-                                        {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
-    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{.config = cmd,
-                                                                       .singleThreaded = core::Tristate::True,
-                                                                       .useStore = true,
-                                                                       .storeTasks = tasks,
-                                                                       .host = base->host.get()});
-    std::vector<std::string> out;
-    for (const ast::DiagnosticPtr& d : prog->getSemanticDiagnostics(nullptr)) {
-      out.push_back(d->file()->fileName().asString() + ":" + std::to_string(d->pos()) + ":" +
-                    std::to_string(d->code()) + ":" + formatChain(*d));
-    }
-    return out;
-  };
-  std::vector<std::string> oneTask = diagnosticsWithTasks(0);
+  std::vector<std::string> oneTask = storeTaskDiagnostics(files, cfg, 0);
   ASSERT_EQ(oneTask.size(), 2U);  // bad: Level is not number; wrong: Box<Level> is not Box<number>
-  EXPECT_EQ(diagnosticsWithTasks(2), oneTask);
-  EXPECT_EQ(diagnosticsWithTasks(3), oneTask);
+  EXPECT_EQ(storeTaskDiagnostics(files, cfg, 2), oneTask);
+  EXPECT_EQ(storeTaskDiagnostics(files, cfg, 3), oneTask);
+}
+
+TEST(CheckerStore, TasksSeeAccessorsMergedByAnotherTask) {
+  // use.ts goes to the first task and resolves C's members, merging the named getter with the computed setter; the
+  // second task then checks C's declaration and must see that merge.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/use.ts", R"(
+declare const c: C;
+const v = c.x;
+)"},
+      {"/.src/c.ts", R"(
+const key = "x";
+class C {
+  private get x() { return 1; }
+  set [key](v: number) {}
+}
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  std::vector<std::string> oneTask = storeTaskDiagnostics(files, cfg, 0);
+  ASSERT_FALSE(oneTask.empty());
+  EXPECT_EQ(storeTaskDiagnostics(files, cfg, 2), oneTask);
+}
+
+TEST(CheckerStore, TasksRunWhenGlobalDiagnosticsComeFirst) {
+  // The command line asks for global diagnostics before semantic ones; the tasks must still check the files.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "export const a: number = 1;\n"},
+      {"/.src/b.ts", "export const b: string = 1;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  StoreTaskProgram p(files, cfg, 2);
+  std::vector<ast::DiagnosticPtr> all = compiler::getDiagnosticsOfAnyProgram(*p.program, nullptr, false);
+  ASSERT_EQ(all.size(), 1U);
+  EXPECT_EQ(all[0]->code(), 2322);
+  EXPECT_NE(&p.program->getTypeCheckerForFile(p.file("a.ts")), &p.program->getTypeCheckerForFile(p.file("b.ts")));
+}
+
+TEST(CheckerStore, UnportedWorkInATaskIsReported) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "export const a = 1;\n"},
+      {"/.src/b.ts", "export const m = import.meta;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"module", "esnext"}, {"noemit", "true"}};
+  StoreTaskProgram p(files, cfg, 2);
+  p.program->getSemanticDiagnostics(nullptr);
+  ast::SourceFile* fileB = p.file("b.ts");
+  ast::Node* meta = fileB->statements->nodes[0]
+                        ->asVariableStatement()
+                        ->declarationList->asVariableDeclarationList()
+                        ->declarations->nodes[0]
+                        ->initializer()
+                        ->name();
+  ASSERT_EQ(p.program->getTypeCheckerForFile(fileB).getSymbolAtLocation(meta), nullptr);
+  std::vector<std::string_view> unported = p.program->checkerUnportedFunctions();
+  EXPECT_NE(std::ranges::find(unported, std::string_view("getSymbolAtLocation:importMeta")), unported.end());
 }
 
 TEST(CheckerStore, DiscardAndRecheckLeavesStoreCleanAndMatchesSemanticAndDeclarationDiagnostics) {

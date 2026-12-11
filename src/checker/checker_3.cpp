@@ -7393,7 +7393,7 @@ MemberLayout* Checker::createMemberLayout(Type* t, std::span<Type* const> baseTy
     }
   }
   MemberLayout* layout = arena_.make<MemberLayout>();
-  layout->id = memberLayoutCount_++;
+  layout->id = interns_->memberLayoutCount_++;
   layout->members = layoutMembers;
   layout->baseIndices = arena_.copyArray<int32_t>(layoutBaseIndices);
   return layout;

@@ -268,6 +268,12 @@ Checker::Checker(CheckerHost& program, bool discardsResults)
   } else {
     initStandalone();
   }
+  // getMergedSymbol's shortcut reads only the prelude's merges, until this task records one. Once a store has a second
+  // task, another task's merge may be the one that counts, so every task reads the shared links instead. A lone task
+  // keeps the shortcut.
+  if (store_ != nullptr && interns_ == &store_->interns() && store_->taskCount() > 1) {
+    store_->forEachTask([](Checker& task) { task.activeMergedSymbols_ = nullptr; });
+  }
   registerCensusDupStats();
 }
 
@@ -504,7 +510,7 @@ void Checker::initFromPrelude(const CheckerPrelude& prelude) {
   symbolCount_ = src.symbolCount_;
   signatureCount_ = src.signatureCount_;
   totalInstantiationCount_ = src.totalInstantiationCount_;
-  memberLayoutCount_ = src.memberLayoutCount_;
+  interns_->memberLayoutCount_ = std::max(interns_->memberLayoutCount_, src.interns_->memberLayoutCount_);
 
   // Frozen global symbols and tables live in the prelude arena.
   globals_ = src.globals_;

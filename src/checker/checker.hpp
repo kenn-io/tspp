@@ -716,6 +716,9 @@ struct InternTables {
   ankerl::unordered_dense::map<ast::Symbol*, ast::Symbol*> undefinedProperties_;
   ankerl::unordered_dense::map<ast::Symbol*, Type*> uniqueESSymbolTypes_;
   ankerl::unordered_dense::map<CacheHashKey, MemberLayout*, CacheHashKeyHash> memberLayoutCache_;
+  // The next MemberLayout id. Layout ids are part of memberLayoutCache_'s keys, so they come from whoever owns the
+  // cache: two tasks sharing it must never give one id to different layouts.
+  uint32_t memberLayoutCount_ = 0;
 };
 
 class Checker;
@@ -4297,7 +4300,6 @@ class Checker {
   bool lastFlowNodeReachable_ = false;
   ankerl::unordered_dense::set<ast::Symbol*> mergedExportsChecked_;
   ankerl::unordered_dense::set<ast::Symbol*> constructorOrFunctionChecked_;
-  uint32_t memberLayoutCount_ = 0;
   std::vector<ResolvingObjectType> resolvingObjectTypeStack_;
   std::vector<ContextualInfo> contextualInfos_;
   std::vector<InferenceContextInfo> inferenceContextInfos_;

@@ -308,7 +308,7 @@ std::vector<ast::DiagnosticPtr> compactAndMergeRelatedInfos(std::vector<ast::Dia
 std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile* sourceFile) {
   // The harness starts from a program no checker has worked on; after emit or a type query, the pool's checker has
   // already checked files, and store mode reports as usual.
-  if (storeTasks() > 1 && storeTaskCheckers_.empty() && !checkerPool().createdCheckers().empty()) {
+  if (storeTasks() > 1 && storeTaskOwners_.empty() && !checkerPool().createdCheckers().empty()) {
     storeTasksDeclined_ = true;
   }
   if (storeTasks() > 1 && !storeTasksDeclined_) {
@@ -576,7 +576,15 @@ std::vector<ast::DiagnosticPtr> Program::getGlobalDiagnostics() {
     return {};
   }
   bindSourceFiles();
-  std::vector<ast::DiagnosticPtr> result = checkerPool().getGlobalDiagnostics();
+  // The command line asks for global diagnostics before semantic ones. The tasks answer them, so the pool's checker
+  // is not created and the harness still runs.
+  if (storeTasks() > 1 && !storeTasksDeclined_ && checkerPool().createdCheckers().empty()) {
+    createStoreTaskCheckers(storeTasks());
+  }
+  std::vector<ast::DiagnosticPtr> result;
+  if (storeTaskCheckers_.empty() || !checkerPool().createdCheckers().empty()) {
+    result = checkerPool().getGlobalDiagnostics();
+  }
   if (storeTaskCheckers_.empty()) {
     return result;
   }
@@ -592,13 +600,17 @@ std::vector<std::string_view> Program::checkerUnportedFunctions() {
   if (checkerPool_ == nullptr) {
     return result;
   }
-  for (const std::unique_ptr<checker::Checker>& c : checkerPool_->createdCheckers()) {
-    for (std::string_view fn : c->unportedFunctions()) {
-      if (std::ranges::find(result, fn) == result.end()) {
-        result.push_back(fn);
+  auto add = [&](const auto& checkers) {
+    for (const std::unique_ptr<checker::Checker>& c : checkers) {
+      for (std::string_view fn : c->unportedFunctions()) {
+        if (std::ranges::find(result, fn) == result.end()) {
+          result.push_back(fn);
+        }
       }
     }
-  }
+  };
+  add(checkerPool_->createdCheckers());
+  add(storeTaskCheckers_);
   return result;
 }
 
@@ -1336,14 +1348,21 @@ std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnosticsWithChecker(che
 // TEST HARNESS (M4 step 4b): several store-mode checkers on one thread take the files in turn, in program order, so
 // each reads what the others committed. A file's diagnostics come from the checker that checked it, after it has
 // taken in every committed diagnostic, as single-task store mode reports them.
+void Program::createStoreTaskCheckers(int tasks) {
+  if (!storeTaskCheckers_.empty()) {
+    return;
+  }
+  checkerPool();
+  checkerPrelude();
+  for (int t = 0; t < tasks; t++) {
+    storeTaskCheckers_.push_back(std::make_unique<checker::Checker>(*checkerHost_));
+  }
+}
+
 std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks(int tasks) {
   std::span<ast::SourceFile* const> files = processed_.files;
-  if (storeTaskCheckers_.empty()) {
-    checkerPool();
-    checkerPrelude();
-    for (int t = 0; t < tasks; t++) {
-      storeTaskCheckers_.push_back(std::make_unique<checker::Checker>(*checkerHost_));
-    }
+  if (storeTaskOwners_.empty()) {
+    createStoreTaskCheckers(tasks);
     storeTaskOwners_.assign(files.size(), nullptr);
     size_t turn = 0;
     for (size_t i = 0; i < files.size(); i++) {
