@@ -1242,7 +1242,8 @@ struct ValueSymbolLinks {
   ast::Symbol* target = nullptr;
   TypeMapper* mapper = nullptr;
   ValueSymbolExtra* extra = nullptr;
-  // Store mode: held by the task computing resolvedType, which publishes it here before letting go.
+  // Store mode: free, claimed by the task computing resolvedType, or complete once it is published here.
+  enum : uint8_t { kFree = 0, kClaimed = 1, kComplete = 2 };
   std::atomic<uint8_t> claim{0};
 
   ValueSymbolLinks() = default;

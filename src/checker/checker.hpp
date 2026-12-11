@@ -1578,6 +1578,7 @@ class Checker {
   Type* getContextualType(ast::Node* node, ContextFlags contextFlags);
   Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Type* getTypeOfVariableOrParameterOrPropertyInStore(ast::Symbol* symbol);
+  Type* getTypeOfSymbolWorker(ast::Symbol* symbol);
   Signature* getResolvedSignatureWorker(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
                                         CheckMode checkMode);
   std::string typeToString(Type* t, ast::Node* enclosingDeclaration = nullptr);
@@ -2142,30 +2143,7 @@ class Checker {
   }
   template <class Compute>
   Type* cachedValueSymbolType(ast::Symbol* symbol, Compute&& compute) {
-    if (shareInstantiationMaps_ && activeTask_ != nullptr && !isStoreValueSymbolTypeBypassed(symbol) &&
-        store_->symbolKey(symbol).valid()) {
-      return claimValueSymbolType(symbol, [&] { return cachedValueSymbolTypeInStore(symbol, compute); });
-    }
     return cachedValueSymbolTypeInStore(symbol, compute);
-  }
-  // Store mode: computes a symbol's type under its claim and publishes it on the symbol's links, if the task recorded
-  // it, so other tasks reuse the object before this task commits. A cycle of tasks computes without publishing.
-  template <class Compute>
-  Type* claimValueSymbolType(ast::Symbol* symbol, Compute&& compute) {
-    ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
-    return withClaimOr(
-        links->claim,
-        [&] {
-          Type* t = compute();
-          StoreKey sk = store_->symbolKey(symbol);
-          if (activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key) != 0) {
-            Type* expected = nullptr;
-            std::atomic_ref(links->resolvedType)
-                .compare_exchange_strong(expected, t, std::memory_order_acq_rel, std::memory_order_acquire);
-          }
-          return t;
-        },
-        [&] { return compute(); });
   }
   template <class Compute>
   Type* cachedValueSymbolTypeInStore(ast::Symbol* symbol, Compute&& compute) {

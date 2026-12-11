@@ -3275,6 +3275,59 @@ Type* Checker::getTypeOfAlias(ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeOfSymbol(ast::Symbol* symbol) {
+  if (!shareInstantiationMaps_) {
+    return getTypeOfSymbolWorker(symbol);
+  }
+  // Store tasks share every symbol's type: one computes it under the claim on its links and publishes it there;
+  // the others read it once complete. If waiting would close a cycle of tasks, this task computes the type itself,
+  // without the claim, and does not publish it.
+  ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+  std::atomic<uint8_t>& state = links->claim;
+  // Some checks clear a published type to have it computed again (contextual parameter types), so a complete state
+  // with no type counts as free.
+  if (state.load(std::memory_order_acquire) == ValueSymbolLinks::kComplete) [[likely]] {
+    if (Type* t = links->resolvedType; t != nullptr) [[likely]] {
+      return t;
+    }
+  }
+  if (holdsClaim(&state)) {
+    return getTypeOfSymbolWorker(symbol);
+  }
+  for (;;) {
+    uint8_t st = state.load(std::memory_order_acquire);
+    if (st == ValueSymbolLinks::kComplete) {
+      if (Type* t = links->resolvedType; t != nullptr) {
+        return t;
+      }
+    }
+    if (st == ValueSymbolLinks::kClaimed) {
+      if (!waitForClaim(&state, [&] { return state.load(std::memory_order_acquire) != ValueSymbolLinks::kClaimed; })) {
+        return getTypeOfSymbolWorker(symbol);
+      }
+      continue;
+    }
+    if (state.compare_exchange_weak(st, ValueSymbolLinks::kClaimed, std::memory_order_acq_rel,
+                                    std::memory_order_acquire)) {
+      break;
+    }
+  }
+  pushClaim(&state);
+  Type* t = getTypeOfSymbolWorker(symbol);
+  popClaim(&state);
+  if (links->resolvedType == nullptr && t != nullptr && activeTask_ != nullptr) {
+    // The store path keeps the type in the task's table; publish it here too, if the task recorded it (it does not
+    // for a context-sensitive parameter).
+    if (StoreKey sk = store_->symbolKey(symbol);
+        sk.valid() && activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key) == t->id) {
+      links->resolvedType = t;
+    }
+  }
+  state.store(links->resolvedType != nullptr ? ValueSymbolLinks::kComplete : ValueSymbolLinks::kFree,
+              std::memory_order_release);
+  return t;
+}
+
+Type* Checker::getTypeOfSymbolWorker(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::DeferredType)) {
     return getTypeOfSymbolWithDeferredType(symbol);
   }
@@ -3612,10 +3665,6 @@ Type* Checker::getWriteTypeOfInstantiatedSymbol(ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeOfVariableOrParameterOrProperty(ast::Symbol* symbol) {
-  if (shareInstantiationMaps_ && activeTask_ != nullptr && !isStoreValueSymbolTypeBypassed(symbol) &&
-      store_->symbolKey(symbol).valid()) {
-    return claimValueSymbolType(symbol, [&] { return getTypeOfVariableOrParameterOrPropertyInStore(symbol); });
-  }
   return getTypeOfVariableOrParameterOrPropertyInStore(symbol);
 }
 
