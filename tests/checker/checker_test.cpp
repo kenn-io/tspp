@@ -4917,6 +4917,27 @@ export type BadAlias = MissingType;
   EXPECT_EQ(store::cellValue(store->resolvedSignatures().load(callKey.key)), 0U);
 }
 
+TEST(Checker, AwaitingAUnionOfInvalidThenablesReportsInsteadOfCaching) {
+  // Each constituent's awaited type is undefined, so the union's is too; that result is reported, not cached.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+declare const x: { kind: "a"; then(): void } | { kind: "b"; then(cb: string): void };
+async function f() {
+  await x;
+  await x;
+}
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto result = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  std::vector<std::string> diags = formatDiagnosticsWithChains(*result);
+  ASSERT_EQ(diags.size(), 2U);
+  for (const std::string& d : diags) {
+    EXPECT_NE(d.find(":1320:"), std::string::npos) << d;
+  }
+}
+
 TEST(CheckerStore, RunsOnThePreludeWithProgramWideIds) {
   std::vector<testutil::harnessutil::TestFile> files = {
       {"/.src/a.ts", R"(

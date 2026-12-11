@@ -8940,7 +8940,11 @@ Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diag
     awaitedTypeStack_.push_back(t);
     Type* mapped = mapType(t, [&](Type* m) { return getAwaitedTypeNoAliasEx(m, errorNode, diagnosticMessage, args); });
     awaitedTypeStack_.pop_back();
-    interns_->cachedTypes_.assign(key, mapped);
+    // An undefined awaited type is reported by the caller and computed again next time; the lookup above has always
+    // treated a cached nullptr as a miss.
+    if (mapped != nullptr) {
+      interns_->cachedTypes_.assign(key, mapped);
+    }
     return mapped;
   }
   // If `type` is generic and should be wrapped in `Awaited<T>`, return it.
