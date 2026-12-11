@@ -241,17 +241,6 @@ class CheckerStore {
       programOwner_ = checker;
     }
   }
-  size_t taskCount() const {
-    std::lock_guard lock(tasksMu_);
-    return tasks_.size();
-  }
-  template <typename F>
-  void forEachTask(F&& f) {
-    std::lock_guard lock(tasksMu_);
-    for (const auto& [uid, checker] : tasks_) {
-      f(*checker);
-    }
-  }
   // The first task, whose link stores hold the links of every object no task created.
   Checker* programOwner() const { return programOwner_; }
   Checker* taskForUid(uint32_t uid) const {

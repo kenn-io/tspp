@@ -5214,6 +5214,35 @@ TEST(CheckerStore, ProgramCheckerAgreesWithFileOwnersAfterTasks) {
   EXPECT_EQ(p.program->getTypeChecker().getTypeAtLocation(fName), fromOwner);
 }
 
+TEST(CheckerStore, TasksRunChecksAnotherTaskDeferredInTheirFiles) {
+  // a.ts goes to the first task and reads C.p, whose type comes from an initializer in b.ts (both are scripts, so a.ts
+  // comes first). Checking that initializer
+  // defers the arrow's body, and reading C.q defers the check of q's assertion. b.ts's own task reuses both types
+  // without checking the initializers again, so it must still run what the first task deferred, with what the first
+  // task recorded for it. Otherwise _secret looks unused, and the assertion check finds no expression type.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "const n = new C().p();\nconst q = new C().q.get();\n"},
+      {"/.src/b.ts", R"(
+declare function derived<T>(f: (r: number) => T): { get(): T };
+class C {
+  private readonly _secret = 1;
+  p = (): number => this._secret + 1;
+  q = derived((r: number) => {
+    if (r > 0) {
+      return undefined;
+    }
+    return r ? String(<any>this._other) : undefined;
+  });
+  private readonly _other = 2;
+}
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}, {"nounusedlocals", "true"}};
+  std::vector<std::string> oneTask = storeTaskDiagnostics(files, cfg, 0);
+  ASSERT_EQ(oneTask, std::vector<std::string>{});
+  EXPECT_EQ(storeTaskDiagnostics(files, cfg, 2), oneTask);
+}
+
 TEST(CheckerStore, DiscardAndRecheckLeavesStoreCleanAndMatchesSemanticAndDeclarationDiagnostics) {
   std::vector<testutil::harnessutil::TestFile> files = {
       {"/.src/dep.ts", R"(

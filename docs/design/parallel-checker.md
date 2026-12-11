@@ -223,11 +223,19 @@ and `CheckerPool` parity green throughout:
        use that rule. Memo caches that store a placeholder while they compute and overwrite it with the result
        (`cachedTypes_`, `propertiesTypes_`, the reverse-mapped caches, `cachedSignatures_`) keep overwriting, and
        are not shared between threads.
-     - Links by kind. Identity links on declarations (declared types, type parameters, alias instantiations) are
-       published once by compare-and-swap when the object is created; a task that loses drops its fresh object and
-       uses the winner's. Value caches (a symbol's type, a node's resolved type) start task-local and are shared
-       later only when untainted. "Already checked" state and diagnostics are always task-local. Links of an object
-       a task created are written by that task before the object is reachable and only read by others.
+     - **4c.2 (done):** 20 of the 30 link stores stay with the task that computed them, so threads never write each
+       other's: node, signature and type-node links, merged and late-bound symbols, resolved members and exports,
+       variances, and the rest. A task that needs one of those links computes its own. Ten stay shared, each for a
+       reason a task cannot recompute: identity (an alias's type parameters and instantiations, declared types, enum
+       member values); links a task writes for the symbols it creates (targets, mappers, deferred and mapped symbol
+       parts), which others reach through shared types; reference marks, which any task's check adds to and a
+       file's unused check reads; and a file's deferred checks, which any task may queue while computing a shared
+       value from that file, with the assertion types they read. A harness sweep found the split: with the 20 per
+       task, the corpus, VS Code and t3code match one task with 2 and 4 tasks.
+     - The ten shared stores get publication rules. Identity links are published once by compare-and-swap when the
+       object is created; a task that loses drops its fresh object and uses the winner's. Links of an object a task
+       created are written by that task before the object is reachable and only read by others. Reference marks are
+       atomic accumulators, and a file's deferred queue takes concurrent pushes.
      - Lazy fields of a type are written in place only by the task that created it; other tasks use overlays, as
        pool mode does for the prelude. Fields written together publish as one group, after a release of a
        "complete" flag.

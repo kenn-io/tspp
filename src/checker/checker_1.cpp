@@ -268,12 +268,6 @@ Checker::Checker(CheckerHost& program, bool discardsResults)
   } else {
     initStandalone();
   }
-  // getMergedSymbol's shortcut reads only the prelude's merges, until this task records one. Once a store has a second
-  // task, another task's merge may be the one that counts, so every task reads the shared links instead. A lone task
-  // keeps the shortcut.
-  if (store_ != nullptr && interns_ == &store_->interns() && store_->taskCount() > 1) {
-    store_->forEachTask([](Checker& task) { task.activeMergedSymbols_ = nullptr; });
-  }
   registerCensusDupStats();
 }
 
@@ -451,47 +445,30 @@ void Checker::initStandalone() {
 // Store mode: objects a task creates keep their links in that task's stores, so every link store forwards keys that
 // another task owns to it.
 void Checker::wireStoreLinkOwners() {
-  mergedSymbols_.setOwnerLookup(&ownerDenseLinks<&Checker::mergedSymbols_>, store_);
+  // Most links stay with the task that computed them: a task that needs one another task already has computes its own,
+  // so threads never write each other's stores. The rest are shared, each for a reason a task cannot recompute:
+  // - identity: an alias's type parameters and instantiations, a declaration's declared type, an enum member's value;
+  // - links a task writes for the symbols it creates (targets, mappers, deferred and mapped symbol parts), which other
+  //   tasks reach through shared types;
+  // - reference marks, which any task's check adds to and a file's unused check reads;
+  // - a file's deferred checks, which any task may queue while computing a shared value from that file, with the
+  //   assertion types they read.
   symbolReferenceLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::symbolReferenceLinks_>, store_);
-  signatureLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::signatureLinks_>, store_);
-  symbolNodeLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::symbolNodeLinks_>, store_);
-  typeNodeLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::typeNodeLinks_>, store_);
   valueSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::valueSymbolLinks_>, store_);
   aliasSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::aliasSymbolLinks_>, store_);
   deferredSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::deferredSymbolLinks_>, store_);
   mappedSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::mappedSymbolLinks_>, store_);
-  reverseMappedSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::reverseMappedSymbolLinks_>, store_);
-  nodeLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::nodeLinks_>, store_);
-  lateBoundLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::lateBoundLinks_>, store_);
   typeAliasLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::typeAliasLinks_>, store_);
   declaredTypeLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::declaredTypeLinks_>, store_);
-  spreadLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::spreadLinks_>, store_);
-  membersAndExportsLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::membersAndExportsLinks_>, store_);
-  moduleSymbolLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::moduleSymbolLinks_>, store_);
-  exportTypeLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::exportTypeLinks_>, store_);
   enumMemberLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::enumMemberLinks_>, store_);
   assertionLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::assertionLinks_>, store_);
-  arrayLiteralLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::arrayLiteralLinks_>, store_);
-  computedNameLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::computedNameLinks_>, store_);
-  varianceLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::varianceLinks_>, store_);
-  markedAssignmentSymbolLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::markedAssignmentSymbolLinks_>, store_);
-  switchStatementLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::switchStatementLinks_>, store_);
-  jsxElementLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::jsxElementLinks_>, store_);
-  containingSymbolLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::containingSymbolLinks_>, store_);
-  declarationLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::declarationLinks_>, store_);
   sourceFileLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::sourceFileLinks_>, store_);
-  declarationFileLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::declarationFileLinks_>, store_);
   if (Checker* owner = store_->programOwner(); owner != nullptr) {
-    mergedSymbols_.setProgramOwner(&owner->mergedSymbols_);
     symbolReferenceLinks_.setProgramOwner(&owner->symbolReferenceLinks_);
-    signatureLinks_.setProgramOwner(&owner->signatureLinks_);
-    symbolNodeLinks_.setProgramOwner(&owner->symbolNodeLinks_);
-    typeNodeLinks_.setProgramOwner(&owner->typeNodeLinks_);
     valueSymbolLinks_.setProgramOwner(&owner->valueSymbolLinks_);
     aliasSymbolLinks_.setProgramOwner(&owner->aliasSymbolLinks_);
     deferredSymbolLinks_.setProgramOwner(&owner->deferredSymbolLinks_);
     mappedSymbolLinks_.setProgramOwner(&owner->mappedSymbolLinks_);
-    reverseMappedSymbolLinks_.setProgramOwner(&owner->reverseMappedSymbolLinks_);
   }
 }
 

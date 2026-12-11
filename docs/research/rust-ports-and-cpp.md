@@ -1232,3 +1232,22 @@ Cost against Step 4b.2, release preset, t3code `apps/server` unless noted:
 Peak RSS with 16 checkers rises 0.8% (5.71 GB to 5.75 GB). A first version kept 16 cache-line-aligned shards inside
 every map, about 55 KB per checker, and cost 3% more cycles at 16 checkers with fewer instructions; keeping a private
 map's single shard on the heap removed most of that.
+
+### Link stores kept per task (M4 Step 4c.2), 2026-12-11
+
+To find which link stores tasks must share, the 2-task harness ran with one store's sharing turned off at a time,
+then all the stores that passed together, on the corpus, t3code and VS Code. Twenty stores can stay per task. The ten
+that cannot, and how each one failed when kept per task:
+
+| Store | Failure when per task |
+| --- | --- |
+| value and alias symbol links | crash: another task's transient symbol has no target |
+| deferred and mapped symbol links | crash on t3code, same cause |
+| type alias, declared type, enum member links | 44, 11 and 3 fewer conformance passes (identity) |
+| symbol reference links | 284 false "declared but never read" errors on VS Code |
+| source file links | 27 more on VS Code: a body another task deferred never ran |
+| assertion links | crash: a deferred assertion check ran without its expression type |
+
+With the twenty per task, the corpus passes 14,064 with 2 tasks (as with every store shared), and VS Code and t3code
+match one task with 2 and 4 tasks. Single-task store mode uses 0.1% fewer instructions on t3code (52.20G to 52.15G);
+plain mode is unchanged.
