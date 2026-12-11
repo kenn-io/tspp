@@ -1103,12 +1103,11 @@ bool Checker::inferToMappedType(InferenceState& n, Type* source, Type* target, T
 // variable T[P] (i.e. we treat the type T[P] as the type variable we're inferring for).
 Type* Checker::inferTypeForHomomorphicMappedType(Type* source, Type* target, Type* constraint) {
   ReverseMappedTypeKey key{source->id, target->id, constraint->id};
-  if (auto it = interns_->reverseHomomorphicMappedCache_.find(key);
-      it != interns_->reverseHomomorphicMappedCache_.end() && it->second != nullptr) {
-    return it->second;
+  if (auto found = interns_->reverseHomomorphicMappedCache_.find(key); found != nullptr) {
+    return found;
   }
   Type* t = createReverseMappedType(source, target, constraint);
-  interns_->reverseHomomorphicMappedCache_[key] = t;
+  interns_->reverseHomomorphicMappedCache_.assign(key, t);
   return t;
 }
 
@@ -1174,8 +1173,8 @@ bool Checker::isPartiallyInferableType(Type* t) {
 
 Type* Checker::inferReverseMappedType(Type* source, Type* target, Type* constraint) {
   ReverseMappedTypeKey key{source->id, target->id, constraint->id};
-  if (auto it = interns_->reverseMappedCache_.find(key); it != interns_->reverseMappedCache_.end()) {
-    return it->second != nullptr ? it->second : unknownType_;
+  if (auto found = interns_->reverseMappedCache_.find(key); found != nullptr) {
+    return found != nullptr ? found : unknownType_;
   }
   reverseMappedSourceStack_.push_back(source);
   reverseMappedTargetStack_.push_back(target);
@@ -1193,7 +1192,7 @@ Type* Checker::inferReverseMappedType(Type* source, Type* target, Type* constrai
   reverseMappedSourceStack_.pop_back();
   reverseMappedTargetStack_.pop_back();
   reverseExpandingFlags_ = saveExpandingFlags;
-  interns_->reverseMappedCache_[key] = t;
+  interns_->reverseMappedCache_.assign(key, t);
   return t;
 }
 

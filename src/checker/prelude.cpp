@@ -91,9 +91,8 @@ void CheckerPrelude::freeze() {
       s->flags |= SignatureFlags::Prelude;
     }
   }
-  for (auto& [key, layout] : checker_->interns_->memberLayoutCache_) {
-    materializeMemberLayout(checker_->arena_, layout);
-  }
+  checker_->interns_->memberLayoutCache_.forEach(
+      [&](const CacheHashKey&, MemberLayout* layout) { materializeMemberLayout(checker_->arena_, layout); });
 }
 
 uint64_t CheckerPrelude::snapshotHash() const {
@@ -236,13 +235,13 @@ uint64_t CheckerPrelude::snapshotHash() const {
     hashPtr(h, info);
     hashPtr(h, info->indexSymbol);
   }
-  for (const auto& [key, layout] : checker_->interns_->memberLayoutCache_) {
+  checker_->interns_->memberLayoutCache_.forEach([&](const CacheHashKey&, const MemberLayout* layout) {
     hashPtr(h, layout);
     if (layout != nullptr) {
       hashPtr(h, layout->layoutProperties.data());
       hashMix(h, layout->layoutProperties.size());
     }
-  }
+  });
   if (checker_->globals_ != nullptr) {
     hashMix(h, checker_->globals_->size());
     for (size_t i = 0; i < checker_->globals_->size(); ++i) {

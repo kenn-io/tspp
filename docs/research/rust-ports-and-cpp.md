@@ -1211,3 +1211,24 @@ checked first.
 Cost, instructions on one core, release preset: single-task store mode falls 0.45% on t3code (52.58G to 52.34G) and
 0.64% on VS Code (99.11G to 98.48G) against Step 4b.1, because the prelude no longer goes through overlays in store
 mode. `--singleThreaded` without the store is within 0.1% of `main` (50.34G to 50.39G, 93.40G to 93.47G).
+
+### Concurrent intern tables (M4 Step 4c.1), 2026-12-10
+
+Running the 4b harness's tasks on threads under ThreadSanitizer, on a four-file project with two threads, reported 48
+races and ended in a bad type cast. Most came from tasks writing links into another task's link stores and arena; the
+rest from inserts into the shared intern tables. `InternMap` replaces the intern tables: lock-free reads, a shard lock
+on insert, first object wins. A map private to one checker keeps one shard and takes no lock.
+
+Cost against Step 4b.2, release preset, t3code `apps/server` unless noted:
+
+| Mode | Instructions | Cycles |
+| --- | --- | --- |
+| `--singleThreaded` | 50.38G to 50.32G | within noise (28.9G to 29.0G, 4 runs each) |
+| `--singleThreaded --store` | 52.23G to 52.20G | within noise (31.2G to 30.9G) |
+| `--checkers 16` | 144.47G to 144.29G | 80.7G to 81.5G (5 runs each, base range 79.1G to 81.5G) |
+| VS Code `--singleThreaded` | 93.48G to 93.37G | |
+| VS Code `--singleThreaded --store` | 98.27G to 98.24G | |
+
+Peak RSS with 16 checkers rises 0.8% (5.71 GB to 5.75 GB). A first version kept 16 cache-line-aligned shards inside
+every map, about 55 KB per checker, and cost 3% more cycles at 16 checkers with fewer instructions; keeping a private
+map's single shard on the heap removed most of that.

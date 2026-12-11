@@ -641,49 +641,45 @@ void Checker::initFromPrelude(const CheckerPrelude& prelude) {
       }
     }
   };
-  copyMap(interns_->stringLiteralTypes_, src.interns_->stringLiteralTypes_);
-  copyMap(interns_->numberLiteralTypes_, src.interns_->numberLiteralTypes_);
-  copyMap(interns_->bigintLiteralTypes_, src.interns_->bigintLiteralTypes_);
-  copyMap(interns_->enumLiteralTypes_, src.interns_->enumLiteralTypes_);
-  copyMap(interns_->enumNaNLiteralTypes_, src.interns_->enumNaNLiteralTypes_);
+  interns_->stringLiteralTypes_.insertAll(src.interns_->stringLiteralTypes_);
+  interns_->numberLiteralTypes_.insertAll(src.interns_->numberLiteralTypes_);
+  interns_->bigintLiteralTypes_.insertAll(src.interns_->bigintLiteralTypes_);
+  interns_->enumLiteralTypes_.insertAll(src.interns_->enumLiteralTypes_);
+  interns_->enumNaNLiteralTypes_.insertAll(src.interns_->enumNaNLiteralTypes_);
   copyMap(enumRelation_, src.enumRelation_);
-  copyMap(interns_->moduleImportAttributesTypes_, src.interns_->moduleImportAttributesTypes_);
-  copyMap(interns_->stringMappingTypes_, src.interns_->stringMappingTypes_);
-  copyMap(interns_->templateLiteralTypes_, src.interns_->templateLiteralTypes_);
-  copyMap(interns_->unionTypes_, src.interns_->unionTypes_);
+  interns_->moduleImportAttributesTypes_.insertAll(src.interns_->moduleImportAttributesTypes_);
+  interns_->stringMappingTypes_.insertAll(src.interns_->stringMappingTypes_);
+  interns_->templateLiteralTypes_.insertAll(src.interns_->templateLiteralTypes_);
+  interns_->unionTypes_.insertAll(src.interns_->unionTypes_);
   copyMap(subtypeReductionCache_, src.subtypeReductionCache_);
-  copyMap(interns_->errorTypes_, src.interns_->errorTypes_);
-  copyMap(interns_->tupleTypes_, src.interns_->tupleTypes_);
+  interns_->errorTypes_.insertAll(src.interns_->errorTypes_);
+  interns_->tupleTypes_.insertAll(src.interns_->tupleTypes_);
   copyMap(globalTypeCache_, src.globalTypeCache_);
   copyMap(globalTypeAliasCache_, src.globalTypeAliasCache_);
   copyMap(contextFreeTypes_, src.contextFreeTypes_);
-  copyMap(interns_->patternForType_, src.interns_->patternForType_);
-  copyMap(interns_->propertiesTypes_, src.interns_->propertiesTypes_);
-  copyMap(interns_->indexedAccessTypes_, src.interns_->indexedAccessTypes_);
-  copyMap(interns_->substitutionTypes_, src.interns_->substitutionTypes_);
-  copyMap(interns_->reverseMappedCache_, src.interns_->reverseMappedCache_);
-  copyMap(interns_->reverseHomomorphicMappedCache_, src.interns_->reverseHomomorphicMappedCache_);
+  interns_->patternForType_.insertAll(src.interns_->patternForType_);
+  interns_->propertiesTypes_.insertAll(src.interns_->propertiesTypes_);
+  interns_->indexedAccessTypes_.insertAll(src.interns_->indexedAccessTypes_);
+  interns_->substitutionTypes_.insertAll(src.interns_->substitutionTypes_);
+  interns_->reverseMappedCache_.insertAll(src.interns_->reverseMappedCache_);
+  interns_->reverseHomomorphicMappedCache_.insertAll(src.interns_->reverseHomomorphicMappedCache_);
   copyMap(iterationTypesCache_, src.iterationTypesCache_);
-  copyMap(interns_->unionOfUnionTypes_, src.interns_->unionOfUnionTypes_);
-  copyMap(interns_->intersectionTypes_, src.interns_->intersectionTypes_);
-  copyMap(interns_->cachedTypes_, src.interns_->cachedTypes_);
-  copyMap(interns_->unresolvedSymbols_, src.interns_->unresolvedSymbols_);
-  copyMap(interns_->markerTypes_, src.interns_->markerTypes_);
-  copyMap(interns_->signatureInstantiations_, src.interns_->signatureInstantiations_);
-  copyMap(interns_->cachedSignatures_, src.interns_->cachedSignatures_);
-  copyMap(interns_->undefinedProperties_, src.interns_->undefinedProperties_);
+  interns_->unionOfUnionTypes_.insertAll(src.interns_->unionOfUnionTypes_);
+  interns_->intersectionTypes_.insertAll(src.interns_->intersectionTypes_);
+  interns_->cachedTypes_.insertAll(src.interns_->cachedTypes_);
+  interns_->unresolvedSymbols_.insertAll(src.interns_->unresolvedSymbols_);
+  interns_->markerTypes_.insertAll(src.interns_->markerTypes_);
+  interns_->signatureInstantiations_.insertAll(src.interns_->signatureInstantiations_);
+  interns_->cachedSignatures_.insertAll(src.interns_->cachedSignatures_);
+  interns_->undefinedProperties_.insertAll(src.interns_->undefinedProperties_);
   copyMap(nonExistentProperties_, src.nonExistentProperties_);
-  copyMap(interns_->uniqueESSymbolTypes_, src.interns_->uniqueESSymbolTypes_);
+  interns_->uniqueESSymbolTypes_.insertAll(src.interns_->uniqueESSymbolTypes_);
   copyMap(identityRelation_.results, src.identityRelation_.results);
   copyMap(subtypeRelation_.results, src.subtypeRelation_.results);
   copyMap(strictSubtypeRelation_.results, src.strictSubtypeRelation_.results);
   copyMap(assignableRelation_.results, src.assignableRelation_.results);
   copyMap(comparableRelation_.results, src.comparableRelation_.results);
-  if (!src.interns_->memberLayoutCache_.empty()) {
-    for (const auto& [key, layout] : src.interns_->memberLayoutCache_) {
-      interns_->memberLayoutCache_[key] = layout;
-    }
-  }
+  interns_->memberLayoutCache_.insertAll(src.interns_->memberLayoutCache_);
 
   // Seed any link stores populated by initializeChecker() (mergedSymbols_ is read from prelude on miss).
   symbolReferenceLinks_.copyFromPrelude(src.symbolReferenceLinks_);
@@ -6574,9 +6570,8 @@ Type* Checker::getTypeOfModuleDeclarationImportAttributes(ast::Node* attributes)
 }
 
 Type* Checker::getTypeOfModuleImportAttributes(ast::Symbol* symbol) {
-  if (auto it = interns_->moduleImportAttributesTypes_.find(symbol);
-      it != interns_->moduleImportAttributesTypes_.end()) {
-    return it->second;
+  if (auto found = interns_->moduleImportAttributesTypes_.find(symbol); found != nullptr) {
+    return found;
   }
   ast::Node* moduleDecl = nullptr;
   for (ast::Node* d : symbol->declarations()) {
@@ -6588,7 +6583,7 @@ Type* Checker::getTypeOfModuleImportAttributes(ast::Symbol* symbol) {
   Type* result = moduleDecl == nullptr
                      ? emptyObjectType_
                      : getTypeOfModuleDeclarationImportAttributes(moduleDecl->asModuleDeclaration()->attributes);
-  interns_->moduleImportAttributesTypes_[symbol] = result;
+  result = interns_->moduleImportAttributesTypes_.insert(symbol, result);
   return result;
 }
 

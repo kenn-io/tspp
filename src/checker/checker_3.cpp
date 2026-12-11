@@ -2547,11 +2547,11 @@ Type* Checker::getTypeWithSyntheticDefaultOnly(Type* t, ast::Symbol* symbol, ast
   bool hasDefaultOnly = isOnlyImportableAsDefault(moduleSpecifier, nullptr, importAttributesType);
   if (hasDefaultOnly && t != nullptr && !isErrorType(t)) {
     CachedTypeKey key{CachedTypeKind::DefaultOnlyType, t->id};
-    if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end()) {
-      return it->second;
+    if (auto found = interns_->cachedTypes_.find(key); found != nullptr) {
+      return found;
     }
     Type* result = createDefaultPropertyWrapperForModule(symbol, originalSymbol, nullptr);
-    interns_->cachedTypes_[key] = result;
+    interns_->cachedTypes_.assign(key, result);
     return result;
   }
   return nullptr;
@@ -2561,8 +2561,8 @@ Type* Checker::getTypeWithSyntheticDefaultImportType(Type* t, ast::Symbol* symbo
                                                      ast::Node* moduleSpecifier) {
   if (t != nullptr && !isErrorType(t)) {
     CachedTypeKey key{CachedTypeKind::SyntheticType, t->id};
-    if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end()) {
-      return it->second;
+    if (auto found = interns_->cachedTypes_.find(key); found != nullptr) {
+      return found;
     }
     ast::Node* file = nullptr;
     for (ast::Node* d : originalSymbol->declarations()) {
@@ -2586,7 +2586,7 @@ Type* Checker::getTypeWithSyntheticDefaultImportType(Type* t, ast::Symbol* symbo
         syntheticType = defaultContainingObject;
       }
     }
-    interns_->cachedTypes_[key] = syntheticType;
+    interns_->cachedTypes_.assign(key, syntheticType);
     return syntheticType;
   }
   return t;
@@ -4028,7 +4028,7 @@ Type* Checker::getTypeFromObjectBindingPattern(ast::Node* pattern, bool includeP
   Type* result = newAnonymousType(nullptr, members, {}, {}, arena_.copyArray<IndexInfo*>(indexInfos));
   result->objectFlags |= objectFlags;
   if (includePatternInType) {
-    interns_->patternForType_[result] = pattern;
+    interns_->patternForType_.insert(result, pattern);
     result->objectFlags |= ObjectFlags::ContainsObjectOrArrayLiteral;
   }
   return result;
@@ -4072,7 +4072,7 @@ Type* Checker::getTypeFromArrayBindingPattern(ast::Node* pattern, bool includePa
   Type* result = createTupleTypeEx(elementTypes, elementInfos, false);
   if (includePatternInType) {
     result = cloneTypeReference(result);
-    interns_->patternForType_[result] = pattern;
+    interns_->patternForType_.insert(result, pattern);
     result->objectFlags |= ObjectFlags::ContainsObjectOrArrayLiteral;
   }
   return result;
@@ -4722,11 +4722,11 @@ Type* Checker::getTupleTargetType(std::span<TupleElementInfo const> elementInfos
     return readonly ? globalReadonlyArrayType_ : globalArrayType_;
   }
   CacheHashKey key = getTupleKey(elementInfos, readonly);
-  if (auto it = interns_->tupleTypes_.find(key); it != interns_->tupleTypes_.end()) {
-    return it->second;
+  if (auto found = interns_->tupleTypes_.find(key); found != nullptr) {
+    return found;
   }
   Type* t = createTupleTargetType(elementInfos, readonly);
-  interns_->tupleTypes_[key] = t;
+  t = interns_->tupleTypes_.insert(key, t);
   return t;
 }
 
@@ -5280,8 +5280,8 @@ Type* Checker::getWidenedTypeWithContext(Type* t, WideningContext* context) {
   if (core::hasFlag(t->objectFlags, ObjectFlags::RequiresWidening)) {
     if (context == nullptr) {
       CachedTypeKey key{CachedTypeKind::Widened, t->id};
-      if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end()) {
-        return it->second;
+      if (auto found = interns_->cachedTypes_.find(key); found != nullptr) {
+        return found;
       }
     }
     Type* result = nullptr;
@@ -5329,7 +5329,7 @@ Type* Checker::getWidenedTypeWithContext(Type* t, WideningContext* context) {
       result = createTypeReference(t->target(), widened);
     }
     if (result != nullptr && context == nullptr) {
-      interns_->cachedTypes_[CachedTypeKey{CachedTypeKind::Widened, t->id}] = result;
+      interns_->cachedTypes_.assign(CachedTypeKey{CachedTypeKind::Widened, t->id}, result);
     }
     return result != nullptr ? result : t;
   }
@@ -5426,12 +5426,12 @@ std::span<Type* const> Checker::getSiblingsOfContext(WideningContext* context) {
 }
 
 ast::Symbol* Checker::getUndefinedProperty(ast::Symbol* prop) {
-  if (auto it = interns_->undefinedProperties_.find(prop); it != interns_->undefinedProperties_.end()) {
-    return it->second;
+  if (auto found = interns_->undefinedProperties_.find(prop); found != nullptr) {
+    return found;
   }
   ast::Symbol* result = createSymbolWithType(prop, undefinedOrMissingType_);
   result->setFlags(result->flags() | ast::SymbolFlags::Optional);
-  interns_->undefinedProperties_[prop] = result;
+  result = interns_->undefinedProperties_.insert(prop, result);
   return result;
 }
 
@@ -7324,11 +7324,11 @@ MemberLayout* Checker::getMemberLayout(Type* t, std::span<Type* const> baseTypes
   }
   Type* source = getTargetType(t);
   CacheHashKey key = getMemberLayoutKey(source, baseTypes);
-  if (auto it = interns_->memberLayoutCache_.find(key); it != interns_->memberLayoutCache_.end()) {
-    return it->second;
+  if (auto found = interns_->memberLayoutCache_.find(key); found != nullptr) {
+    return found;
   }
   MemberLayout* layout = createMemberLayout(source, baseTypes);
-  interns_->memberLayoutCache_[key] = layout;
+  layout = interns_->memberLayoutCache_.insert(key, layout);
   return layout;
 }
 
@@ -7564,12 +7564,11 @@ Signature* Checker::getSignatureInstantiation(Signature* sig, std::span<Type* co
 Signature* Checker::getSignatureInstantiationWithoutFillingInTypeArguments(Signature* sig,
                                                                            std::span<Type* const> typeArguments) {
   SignatureInstantiationKey key{sig, getTypeListKey(typeArguments)};
-  auto it = interns_->signatureInstantiations_.find(key);
-  if (it != interns_->signatureInstantiations_.end()) {
-    return it->second;
+  if (Signature* found = interns_->signatureInstantiations_.find(key); found != nullptr) {
+    return found;
   }
   Signature* instantiation = createSignatureInstantiation(sig, typeArguments);
-  interns_->signatureInstantiations_[key] = instantiation;
+  instantiation = interns_->signatureInstantiations_.insert(key, instantiation);
   return instantiation;
 }
 
@@ -9423,12 +9422,12 @@ Signature* Checker::getErasedSignature(Signature* signature) {
     return signature;
   }
   CachedSignatureKey key{signature, SignatureKeyKind::Erased};
-  if (auto it = interns_->cachedSignatures_.find(key); it != interns_->cachedSignatures_.end()) {
-    return it->second;
+  if (auto found = interns_->cachedSignatures_.find(key); found != nullptr) {
+    return found;
   }
   Signature* erased = instantiateSignatureEx(signature, newArrayToSingleTypeMapper(arena_, sigTypeParams, anyType_),
                                              true /*eraseTypeParameters*/);
-  interns_->cachedSignatures_[key] = erased;
+  interns_->cachedSignatures_.assign(key, erased);
   return erased;
 }
 
@@ -9437,12 +9436,11 @@ Signature* Checker::getCanonicalSignature(Signature* signature) {
     return signature;
   }
   CachedSignatureKey key{signature, SignatureKeyKind::Canonical};
-  if (auto it = interns_->cachedSignatures_.find(key);
-      it != interns_->cachedSignatures_.end() && it->second != nullptr) {
-    return it->second;
+  if (auto found = interns_->cachedSignatures_.find(key); found != nullptr) {
+    return found;
   }
   Signature* canonical = createCanonicalSignature(signature);
-  interns_->cachedSignatures_[key] = canonical;
+  interns_->cachedSignatures_.assign(key, canonical);
   return canonical;
 }
 
@@ -9468,8 +9466,8 @@ Signature* Checker::getBaseSignature(Signature* signature) {
     return signature;
   }
   CachedSignatureKey key{signature, SignatureKeyKind::Base};
-  if (auto it = interns_->cachedSignatures_.find(key); it != interns_->cachedSignatures_.end()) {
-    return it->second;
+  if (auto found = interns_->cachedSignatures_.find(key); found != nullptr) {
+    return found;
   }
   std::vector<Type*> constraints;
   for (Type* tp : typeParameters) {
@@ -9491,7 +9489,7 @@ Signature* Checker::getBaseSignature(Signature* signature) {
   baseConstraints = instantiateTypes(baseConstraints, newArrayToSingleTypeMapper(arena_, typeParameters, anyType_));
   Signature* result = instantiateSignatureEx(signature, newTypeMapper(arena_, typeParameters, baseConstraints),
                                              true /*eraseTypeParameters*/);
-  interns_->cachedSignatures_[key] = result;
+  interns_->cachedSignatures_.assign(key, result);
   return result;
 }
 
@@ -9547,11 +9545,11 @@ Type* Checker::getApparentTypeOfIntersectionType(Type* t, Type* thisArgument) {
     return resolved;
   }
   CachedTypeKey key{CachedTypeKind::ApparentType, thisArgument->id};
-  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end()) {
-    return it->second;
+  if (auto found = interns_->cachedTypes_.find(key); found != nullptr) {
+    return found;
   }
   Type* result = getTypeWithThisArgument(t, thisArgument, true /*needApparentType*/);
-  interns_->cachedTypes_[key] = result;
+  interns_->cachedTypes_.assign(key, result);
   return result;
 }
 
@@ -9851,11 +9849,11 @@ Type* Checker::getIndexTypeForGenericType(Type* t, IndexFlags indexFlags) {
   CachedTypeKey key{
       core::hasFlag(indexFlags, IndexFlags::StringsOnly) ? CachedTypeKind::StringIndexType : CachedTypeKind::IndexType,
       t->id};
-  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end()) {
-    return it->second;
+  if (auto found = interns_->cachedTypes_.find(key); found != nullptr) {
+    return found;
   }
   Type* indexType = newIndexType(t, indexFlags & IndexFlags::StringsOnly);
-  interns_->cachedTypes_[key] = indexType;
+  interns_->cachedTypes_.assign(key, indexType);
   return indexType;
 }
 
@@ -9978,8 +9976,8 @@ Type* Checker::getExtractStringType(Type* t) {
 
 Type* Checker::getLiteralTypeFromProperties(Type* t, TypeFlags include, bool includeOrigin) {
   PropertiesTypesKey key{t->id, include, includeOrigin};
-  if (auto it = interns_->propertiesTypes_.find(key); it != interns_->propertiesTypes_.end()) {
-    return it->second;
+  if (auto found = interns_->propertiesTypes_.find(key); found != nullptr) {
+    return found;
   }
   Type* origin = nullptr;
   if ((includeOrigin && core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) ||
@@ -10003,7 +10001,7 @@ Type* Checker::getLiteralTypeFromProperties(Type* t, TypeFlags include, bool inc
     }
   }
   Type* result = getUnionTypeEx(types, UnionReduction::Literal, nullptr, origin);
-  interns_->propertiesTypes_[key] = result;
+  interns_->propertiesTypes_.assign(key, result);
   return result;
 }
 

@@ -1884,12 +1884,12 @@ Type* Checker::createArrayLiteralType(Type* t) {
     return t;
   }
   CachedTypeKey key{CachedTypeKind::ArrayLiteralType, t->id};
-  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end()) {
-    return it->second;
+  if (auto found = interns_->cachedTypes_.find(key); found != nullptr) {
+    return found;
   }
   Type* literalType = cloneTypeReference(t);
   literalType->objectFlags |= ObjectFlags::ArrayLiteral | ObjectFlags::ContainsObjectOrArrayLiteral;
-  interns_->cachedTypes_[key] = literalType;
+  interns_->cachedTypes_.assign(key, literalType);
   return literalType;
 }
 
@@ -3067,15 +3067,15 @@ Type* Checker::getClassMemberDecoratorContextOverrideType(Type* nameType, bool i
       isPrivate ? (isStatic ? CachedTypeKind::DecoratorContextPrivateStatic : CachedTypeKind::DecoratorContextPrivate)
                 : (isStatic ? CachedTypeKind::DecoratorContextStatic : CachedTypeKind::DecoratorContext);
   CachedTypeKey key{kind, nameType->id};
-  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end() && it->second != nullptr) {
-    return it->second;
+  if (auto found = interns_->cachedTypes_.find(key); found != nullptr) {
+    return found;
   }
   ast::SymbolTable* members = ast::newSymbolTable(arena_);
   members->set(arena_, "name", newProperty("name", nameType));
   members->set(arena_, "private", newProperty("private", isPrivate ? trueType_ : falseType_));
   members->set(arena_, "static", newProperty("static", isStatic ? trueType_ : falseType_));
   Type* overrideType = newAnonymousType(nullptr, members, {}, {}, {});
-  interns_->cachedTypes_[key] = overrideType;
+  interns_->cachedTypes_.assign(key, overrideType);
   return overrideType;
 }
 
@@ -3295,13 +3295,12 @@ Signature* Checker::getOptionalCallSignature(Signature* signature, SignatureFlag
   }
   CachedSignatureKey key{signature, callChainFlags == SignatureFlags::IsInnerCallChain ? SignatureKeyKind::Inner
                                                                                        : SignatureKeyKind::Outer};
-  if (auto it = interns_->cachedSignatures_.find(key);
-      it != interns_->cachedSignatures_.end() && it->second != nullptr) {
-    return it->second;
+  if (auto found = interns_->cachedSignatures_.find(key); found != nullptr) {
+    return found;
   }
   Signature* result = cloneSignature(signature);
   result->flags |= callChainFlags;
-  interns_->cachedSignatures_[key] = result;
+  interns_->cachedSignatures_.assign(key, result);
   return result;
 }
 
@@ -5303,8 +5302,7 @@ Type* Checker::getConstraintOfDistributiveConditionalType(Type* t) {
     // We skip returning a distributive constraint for a restrictive instantiation of a conditional type
     // as the constraint for all type params (check type included) have been replace with `unknown`, which
     // is going to produce even more false positive/negative results than the distribute constraint already does.
-    auto restrictive = interns_->cachedTypes_.find(CachedTypeKey{CachedTypeKind::RestrictiveInstantiation, t->id});
-    Type* restrictiveType = restrictive != interns_->cachedTypes_.end() ? restrictive->second : nullptr;
+    Type* restrictiveType = interns_->cachedTypes_.find(CachedTypeKey{CachedTypeKind::RestrictiveInstantiation, t->id});
     if (d->root->isDistributive && restrictiveType != t) {
       Type* constraint = getSimplifiedType(d->checkType, false /*writing*/);
       if (constraint == d->checkType) {
@@ -6008,9 +6006,8 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
   Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::None);
   bool contextualTypeHasPattern = false;
   if (contextualType != nullptr) {
-    if (auto it = interns_->patternForType_.find(contextualType);
-        it != interns_->patternForType_.end() &&
-        (ast::isObjectBindingPattern(it->second) || ast::isObjectLiteralExpression(it->second))) {
+    if (ast::Node* pattern = interns_->patternForType_.find(contextualType);
+        pattern != nullptr && (ast::isObjectBindingPattern(pattern) || ast::isObjectLiteralExpression(pattern))) {
       contextualTypeHasPattern = true;
     }
   }
@@ -6052,7 +6049,7 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
       result->objectFlags |= ObjectFlags::ObjectLiteralPatternWithComputedProperties;
     }
     if (inDestructuringPattern) {
-      interns_->patternForType_[result] = node;
+      interns_->patternForType_.insert(result, node);
     }
     return result;
   };
@@ -7096,9 +7093,8 @@ Type* Checker::getInstantiationExpressionType(Type* exprType, ast::Node* node) {
     return exprType;
   }
   DiscriminatedContextualTypeKey key{node, exprType->id};
-  if (auto it = interns_->instantiationExpressionTypes_.find(key);
-      it != interns_->instantiationExpressionTypes_.end()) {
-    return it->second;
+  if (Type* found = interns_->instantiationExpressionTypes_.find(key); found != nullptr) {
+    return found;
   }
   bool hasSomeApplicableSignature = false;
   Type* nonApplicableType = nullptr;
@@ -7172,7 +7168,7 @@ Type* Checker::getInstantiationExpressionType(Type* exprType, ast::Node* node) {
     return result;
   };
   Type* result = getInstantiatedType(exprType);
-  interns_->instantiationExpressionTypes_[key] = result;
+  result = interns_->instantiationExpressionTypes_.insert(key, result);
   Type* errorType = hasSomeApplicableSignature ? nonApplicableType : exprType;
   if (errorType != nullptr) {
     ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
@@ -8805,12 +8801,12 @@ Type* Checker::getPromisedTypeOfPromiseEx(Type* t, ast::Node* errorNode, Type** 
     return nullptr;
   }
   CachedTypeKey key{CachedTypeKind::PromisedTypeOfPromise, t->id};
-  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end() && it->second != nullptr) {
-    return it->second;
+  if (auto found = interns_->cachedTypes_.find(key); found != nullptr) {
+    return found;
   }
   if (isReferenceToType(t, getGlobalTypeCached("Promise", 1, false))) {
     Type* result = getTypeArguments(t)[0];
-    interns_->cachedTypes_[key] = result;
+    interns_->cachedTypes_.assign(key, result);
     return result;
   }
   // primitives with a `{ then() }` won't be unwrapped/adopted.
@@ -8873,7 +8869,7 @@ Type* Checker::getPromisedTypeOfPromiseEx(Type* t, ast::Node* errorNode, Type** 
     valueTypes.push_back(getTypeOfFirstParameterOfSignature(s));
   }
   Type* result = getUnionTypeEx(valueTypes, UnionReduction::Subtype, nullptr, nullptr);
-  interns_->cachedTypes_[key] = result;
+  interns_->cachedTypes_.assign(key, result);
   return result;
 }
 
@@ -8928,8 +8924,8 @@ Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diag
   }
   // If we've already cached an awaited type, return a possible `Awaited<T>` for it.
   CachedTypeKey key{CachedTypeKind::AwaitedType, t->id};
-  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end() && it->second != nullptr) {
-    return it->second;
+  if (auto found = interns_->cachedTypes_.find(key); found != nullptr) {
+    return found;
   }
   // For a union, get a union of the awaited types of each constituent.
   if (core::hasFlag(t->flags, TypeFlags::Union)) {
@@ -8944,12 +8940,12 @@ Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diag
     awaitedTypeStack_.push_back(t);
     Type* mapped = mapType(t, [&](Type* m) { return getAwaitedTypeNoAliasEx(m, errorNode, diagnosticMessage, args); });
     awaitedTypeStack_.pop_back();
-    interns_->cachedTypes_[key] = mapped;
+    interns_->cachedTypes_.assign(key, mapped);
     return mapped;
   }
   // If `type` is generic and should be wrapped in `Awaited<T>`, return it.
   if (isAwaitedTypeNeeded(t)) {
-    interns_->cachedTypes_[key] = t;
+    interns_->cachedTypes_.assign(key, t);
     return t;
   }
   Type* thisTypeForError = nullptr;
@@ -8973,7 +8969,7 @@ Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diag
     if (awaitedType == nullptr) {
       return nullptr;
     }
-    interns_->cachedTypes_[key] = awaitedType;
+    interns_->cachedTypes_.assign(key, awaitedType);
     return awaitedType;
   }
   // The type was not a promise, so it could not be unwrapped any further. As long as the type does not have a
@@ -8994,7 +8990,7 @@ Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diag
     }
     return nullptr;
   }
-  interns_->cachedTypes_[key] = t;
+  interns_->cachedTypes_.assign(key, t);
   return t;
 }
 
