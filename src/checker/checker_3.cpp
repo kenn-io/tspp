@@ -8280,6 +8280,44 @@ ast::Node* Checker::getAccessorThisParameter(ast::Node* accessor) {
 bool Checker::hasBindableName(ast::Node* node) { return !ast::hasDynamicName(node) || hasLateBindableName(node); }
 
 Type* Checker::getReturnTypeOfSignature(Signature* sig) {
+  if (!shareInstantiationMaps_ || isPreludeSignature(sig)) {
+    return getReturnTypeOfSignatureWorker(sig);
+  }
+  // As getTypeOfSymbol: one task resolves a signature's return type under the claim and publishes it; others read it
+  // once complete, or compute it themselves without publishing if waiting would close a cycle of tasks.
+  std::atomic<uint8_t>& state = sig->returnTypeState;
+  constexpr uint8_t kFree = 0;
+  constexpr uint8_t kClaimed = 1;
+  constexpr uint8_t kComplete = 2;
+  if (state.load(std::memory_order_acquire) == kComplete) [[likely]] {
+    return sig->resolvedReturnType;
+  }
+  if (holdsClaim(&state)) {
+    return getReturnTypeOfSignatureWorker(sig);
+  }
+  for (;;) {
+    uint8_t st = state.load(std::memory_order_acquire);
+    if (st == kComplete) {
+      return sig->resolvedReturnType;
+    }
+    if (st == kClaimed) {
+      if (!waitForClaim(&state, [&] { return state.load(std::memory_order_acquire) != kClaimed; })) {
+        return getReturnTypeOfSignatureWorker(sig);
+      }
+      continue;
+    }
+    if (state.compare_exchange_weak(st, kClaimed, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      break;
+    }
+  }
+  pushClaim(&state);
+  Type* t = getReturnTypeOfSignatureWorker(sig);
+  popClaim(&state);
+  state.store(sig->resolvedReturnType != nullptr ? kComplete : kFree, std::memory_order_release);
+  return t;
+}
+
+Type* Checker::getReturnTypeOfSignatureWorker(Signature* sig) {
   if (Type* cached = signatureResolvedReturnType(sig); cached != nullptr) {
     return cached;
   }

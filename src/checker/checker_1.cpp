@@ -1113,10 +1113,13 @@ SignatureExtra* Checker::ensureSignatureExtra(Signature* s) {
     }
     return ov->extra;
   }
-  if (s->extra == nullptr) {
-    s->extra = arena_.make<SignatureExtra>();
+  // Installed once: tasks on other threads may reach the signature at the same time.
+  std::atomic_ref ref(s->extra);
+  if (SignatureExtra* cur = ref.load(std::memory_order_acquire); cur == nullptr) {
+    SignatureExtra* fresh = arena_.make<SignatureExtra>();
+    ref.compare_exchange_strong(cur, fresh, std::memory_order_acq_rel, std::memory_order_acquire);
   }
-  return s->extra;
+  return ref.load(std::memory_order_acquire);
 }
 
 void Checker::setSignatureTypeParameters(Signature* s, std::span<Type* const> types) {
@@ -1132,7 +1135,8 @@ void Checker::setSignatureThisParameter(Signature* s, ast::Symbol* parameter) {
 }
 
 TypePredicate* Checker::getSignatureResolvedTypePredicate(Signature* s) const {
-  if (core::hasFlag(signatureFlags(s), SignatureFlags::NoTypePredicate)) {
+  if (isPreludeSignature(s) ? core::hasFlag(signatureFlags(s), SignatureFlags::NoTypePredicate)
+                            : s->noTypePredicate.load(std::memory_order_acquire)) {
     return noTypePredicate_;
   }
   const SignatureExtra* extra = signatureExtra(s);
@@ -1140,9 +1144,16 @@ TypePredicate* Checker::getSignatureResolvedTypePredicate(Signature* s) const {
 }
 
 void Checker::setSignatureResolvedTypePredicate(Signature* s, TypePredicate* predicate) {
-  clearSignatureFlags(s, SignatureFlags::NoTypePredicate);
-  if (predicate != nullptr && predicate == noTypePredicate_) {
-    addSignatureFlags(s, SignatureFlags::NoTypePredicate);
+  bool none = predicate != nullptr && predicate == noTypePredicate_;
+  if (isPreludeSignature(s)) {
+    clearSignatureFlags(s, SignatureFlags::NoTypePredicate);
+    if (none) {
+      addSignatureFlags(s, SignatureFlags::NoTypePredicate);
+    }
+  } else {
+    s->noTypePredicate.store(none, std::memory_order_release);
+  }
+  if (none) {
     predicate = nullptr;
   }
   if (predicate != nullptr || signatureExtra(s) != nullptr) {

@@ -1130,6 +1130,12 @@ struct Signature {
   Signature* target = nullptr;
   TypeMapper* mapper = nullptr;
   SignatureExtra* extra = nullptr;
+  // Store mode: free, claimed by the task resolving the return type, or complete once resolvedReturnType is
+  // published (see Checker::getReturnTypeOfSignature).
+  std::atomic<uint8_t> returnTypeState{0};
+  // SignatureFlags::NoTypePredicate for a signature that is not the frozen prelude's: set after the signature is
+  // shared, so it lives apart from flags, which other tasks read at the same time.
+  std::atomic<bool> noTypePredicate{false};
 
   SignatureId getId() const { return id; }
   SignatureFlags getFlags() const { return flags & ~(SignatureFlags::NoTypePredicate | SignatureFlags::Prelude); }

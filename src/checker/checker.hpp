@@ -1579,6 +1579,7 @@ class Checker {
   Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Type* getTypeOfVariableOrParameterOrPropertyInStore(ast::Symbol* symbol);
   Type* getTypeOfSymbolWorker(ast::Symbol* symbol);
+  Type* getReturnTypeOfSignatureWorker(Signature* sig);
   Signature* getResolvedSignatureWorker(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
                                         CheckMode checkMode);
   std::string typeToString(Type* t, ast::Node* enclosingDeclaration = nullptr);
