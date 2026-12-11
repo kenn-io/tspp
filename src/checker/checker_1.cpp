@@ -2835,7 +2835,7 @@ void Checker::checkTypeParameter(ast::Node* node) {
   }
   checkSourceElement(tpNode->constraint);
   checkSourceElement(tpNode->defaultType);
-  Type* typeParameter = getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node));
+  Type* typeParameter = getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node));
   // Resolve base constraint to reveal circularity errors
   getBaseConstraintOfType(typeParameter);
   if (getResolvedTypeParameterDefault(typeParameter) == circularConstraintType_) {
@@ -2857,7 +2857,7 @@ void Checker::checkTypeParameter(ast::Node* node) {
 void Checker::checkTypeParameterDeferred(ast::Node* node) {
   if (ast::isInterfaceDeclaration(node->parent) || ast::isClassLike(node->parent) ||
       ast::isTypeOrJSTypeAliasDeclaration(node->parent)) {
-    Type* typeParameter = getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node));
+    Type* typeParameter = getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node));
     ast::ModifierFlags modifiers =
         getTypeParameterModifiers(typeParameter) & (ast::ModifierFlags::In | ast::ModifierFlags::Out);
     if (modifiers != ast::ModifierFlags::None) {
@@ -7624,7 +7624,7 @@ void Checker::checkInferType(ast::Node* node) {
 #ifdef TSPP_CENSUS
       censusCheckOnceSymbol(symbol);
 #endif
-      Type* typeParameter = getDeclaredTypeOfTypeParameter(symbol);
+      Type* typeParameter = getDeclaredTypeOfSymbol(symbol);
       std::vector<ast::Node*> declarations;
       for (ast::Node* d : symbol->declarations()) {
         if (d->kind == ast::Kind::TypeParameter) {

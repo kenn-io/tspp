@@ -3554,7 +3554,7 @@ Type* Checker::getTypeOfFuncClassEnumModuleWorker(ast::Symbol* symbol) {
 }
 
 Type* Checker::getBaseTypeVariableOfClass(ast::Symbol* symbol) {
-  Type* baseConstructorType = getBaseConstructorTypeOfClass(getDeclaredTypeOfClassOrInterface(symbol));
+  Type* baseConstructorType = getBaseConstructorTypeOfClass(getDeclaredTypeOfSymbol(symbol));
   if (core::hasFlag(baseConstructorType->flags, TypeFlags::TypeVariable)) {
     return baseConstructorType;
   }
@@ -4541,7 +4541,7 @@ bool Checker::isThislessInterface(ast::Symbol* symbol) {
           ast::Symbol* baseSymbol = resolveEntityName(name, ast::SymbolFlags::Type, true /*ignoreErrors*/,
                                                       false /*dontResolveAlias*/, nullptr /*location*/);
           if (baseSymbol == nullptr || !core::hasFlag(baseSymbol->flags(), ast::SymbolFlags::Interface) ||
-              interfaceThisType(getDeclaredTypeOfClassOrInterface(baseSymbol)->asInterfaceType()) != nullptr) {
+              interfaceThisType(getDeclaredTypeOfSymbol(baseSymbol)->asInterfaceType()) != nullptr) {
             return false;
           }
         }
@@ -4587,6 +4587,40 @@ Type* Checker::getDeclaredTypeOfSymbol(ast::Symbol* symbol) {
 }
 
 Type* Checker::tryGetDeclaredTypeOfSymbol(ast::Symbol* symbol) {
+  if (!shareInstantiationMaps_) {
+    return tryGetDeclaredTypeOfSymbolWorker(symbol);
+  }
+  // As getTypeOfSymbol: one task computes a symbol's declared type under the claim; others call the worker again
+  // only once it is complete, when it returns the cached type.
+  std::atomic<uint8_t>& state = declaredTypeLinks_.get(symbol)->declaredState;
+  if (state.load(std::memory_order_acquire) == 2 || holdsClaim(&state)) [[likely]] {
+    return tryGetDeclaredTypeOfSymbolWorker(symbol);
+  }
+  for (;;) {
+    uint8_t st = state.load(std::memory_order_acquire);
+    if (st == 2) {
+      return tryGetDeclaredTypeOfSymbolWorker(symbol);
+    }
+    if (st == 1) {
+      if (waitForClaim(&state, [&] { return state.load(std::memory_order_acquire) != 1; })) {
+        continue;
+      }
+      // TODO(M4 4c): a declared type is published on the shared links before it is filled in, so a task cannot
+      // compute its own copy; no cycle of tasks has needed one yet.
+      core::fatal("tryGetDeclaredTypeOfSymbol: tasks wait for each other");
+    }
+    if (state.compare_exchange_weak(st, 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      break;
+    }
+  }
+  pushClaim(&state);
+  Type* t = tryGetDeclaredTypeOfSymbolWorker(symbol);
+  popClaim(&state);
+  state.store(2, std::memory_order_release);
+  return t;
+}
+
+Type* Checker::tryGetDeclaredTypeOfSymbolWorker(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class | ast::SymbolFlags::Interface)) {
     return getDeclaredTypeOfClassOrInterface(symbol);
   }
@@ -4676,7 +4710,7 @@ std::vector<Type*> Checker::getOuterTypeParameters(ast::Node* node, bool include
         }
         if (kind == ast::Kind::MappedType) {
           outerTypeParameters.push_back(
-              getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node->asMappedTypeNode()->typeParameter)));
+              getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node->asMappedTypeNode()->typeParameter)));
           return outerTypeParameters;
         }
         if (kind == ast::Kind::ConditionalType) {
@@ -4687,8 +4721,7 @@ std::vector<Type*> Checker::getOuterTypeParameters(ast::Node* node, bool include
         std::vector<Type*> outerAndOwn = appendTypeParameters(std::move(outerTypeParameters), node->typeParameters());
         if (includeThisTypes && (kind == ast::Kind::ClassDeclaration || kind == ast::Kind::ClassExpression ||
                                  kind == ast::Kind::InterfaceDeclaration)) {
-          Type* thisType =
-              interfaceThisType(getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(node))->asInterfaceType());
+          Type* thisType = interfaceThisType(getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node))->asInterfaceType());
           if (thisType != nullptr) {
             outerAndOwn.push_back(thisType);
           }
@@ -4728,7 +4761,7 @@ std::vector<Type*> Checker::appendLocalTypeParametersOfClassOrInterfaceOrTypeAli
 std::vector<Type*> Checker::appendTypeParameters(std::vector<Type*> typeParameters,
                                                  std::span<ast::Node* const> declarations) {
   for (ast::Node* declaration : declarations) {
-    Type* tp = getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(declaration));
+    Type* tp = getDeclaredTypeOfSymbol(getSymbolOfDeclaration(declaration));
     if (std::ranges::find(typeParameters, tp) == typeParameters.end()) {
       typeParameters.push_back(tp);
     }
@@ -6663,8 +6696,7 @@ Type* Checker::getTypeOfNode(ast::Node* node) {
   }
   bool isImplements = false;
   ast::Node* classDecl = ast::tryGetClassImplementingOrExtendingHeritageClauseElement(node, isImplements);
-  Type* classType =
-      classDecl != nullptr ? getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(classDecl)) : nullptr;
+  Type* classType = classDecl != nullptr ? getDeclaredTypeOfSymbol(getSymbolOfDeclaration(classDecl)) : nullptr;
   if (ast::isPartOfTypeNode(node)) {
     Type* typeFromTypeNode = getTypeFromTypeNode(node);
     if (classType != nullptr) {
@@ -8286,8 +8318,7 @@ Signature* Checker::getSignatureFromDeclaration(ast::Node* declaration) {
     }
     std::vector<Type*> typeParameters;
     if (ast::isConstructorDeclaration(declaration)) {
-      Type* classType =
-          getDeclaredTypeOfClassOrInterface(getMergedSymbol(declaration->parent->declarationData()->symbol));
+      Type* classType = getDeclaredTypeOfSymbol(getMergedSymbol(declaration->parent->declarationData()->symbol));
       auto localTps = classType->asInterfaceType()->localTypeParameters();
       typeParameters.assign(localTps.begin(), localTps.end());
     } else {
@@ -8351,7 +8382,7 @@ std::vector<Type*> Checker::getTypeParametersFromDeclaration(ast::Node* declarat
   }
   std::vector<Type*> result;
   for (ast::Node* node : declaration->typeParameters()) {
-    Type* tp = getDeclaredTypeOfTypeParameter(node->declarationData()->symbol);
+    Type* tp = getDeclaredTypeOfSymbol(node->declarationData()->symbol);
     if (std::ranges::find(result, tp) == result.end()) {
       result.push_back(tp);
     }
@@ -8487,7 +8518,7 @@ Type* Checker::getReturnTypeFromAnnotation(ast::Node* declaration) {
     return nullptr;
   }
   if (ast::isConstructorDeclaration(declaration)) {
-    return getDeclaredTypeOfClassOrInterface(getMergedSymbol(declaration->parent->declarationData()->symbol));
+    return getDeclaredTypeOfSymbol(getMergedSymbol(declaration->parent->declarationData()->symbol));
   }
   ast::Node* returnType = declaration->type();
   if (returnType != nullptr) {
@@ -8911,7 +8942,7 @@ void Checker::resolveAnonymousTypeMembers(Type* t) {
   }
   IndexInfo* baseConstructorIndexInfo = nullptr;
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class)) {
-    Type* classType = getDeclaredTypeOfClassOrInterface(symbol);
+    Type* classType = getDeclaredTypeOfSymbol(symbol);
     Type* baseConstructorType = getBaseConstructorTypeOfClass(classType);
     if (core::hasFlag(baseConstructorType->flags,
                       TypeFlags::Object | TypeFlags::Intersection | TypeFlags::TypeVariable)) {
@@ -8972,7 +9003,7 @@ void Checker::resolveAnonymousTypeMembers(Type* t) {
   }
   // And likewise for construct signatures for classes
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class)) {
-    Type* classType = getDeclaredTypeOfClassOrInterface(symbol);
+    Type* classType = getDeclaredTypeOfSymbol(symbol);
     std::span<Signature* const> constructSignatures =
         getSignaturesOfSymbol(ast::symbolTableGet(symbol->members(), ast::internalSymbolNameConstructor));
     std::vector<Signature*> defaults;

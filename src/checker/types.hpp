@@ -1323,6 +1323,25 @@ struct DeclaredTypeLinks {
   bool indexSignaturesChecked = false;
   bool typeParametersChecked = false;
   bool enumChecked = false;
+  // Store mode: free, claimed by the task computing the symbol's declared type, or complete. A declared type is
+  // published on the links before it is filled in, which only the claimer may rely on.
+  std::atomic<uint8_t> declaredState{0};
+
+  DeclaredTypeLinks() = default;
+  DeclaredTypeLinks(const DeclaredTypeLinks& o)
+      : declaredType(o.declaredType),
+        interfaceChecked(o.interfaceChecked),
+        indexSignaturesChecked(o.indexSignaturesChecked),
+        typeParametersChecked(o.typeParametersChecked),
+        enumChecked(o.enumChecked) {}
+  DeclaredTypeLinks& operator=(const DeclaredTypeLinks& o) {
+    declaredType = o.declaredType;
+    interfaceChecked = o.interfaceChecked;
+    indexSignaturesChecked = o.indexSignaturesChecked;
+    typeParametersChecked = o.typeParametersChecked;
+    enumChecked = o.enumChecked;
+    return *this;
+  }
 };
 
 enum class IterationUse : uint32_t {

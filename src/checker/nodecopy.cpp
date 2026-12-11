@@ -558,8 +558,8 @@ ast::Node* NodeBuilderImpl::tryReuseExistingNodeHelper(ast::Node* existing) {
             std::span<Type* const> sigTypeParams = ch->signatureTypeParameters(sig);
             typeParams.assign(sigTypeParams.begin(), sigTypeParams.end());
           } else {
-            typeParams.push_back(ch->getDeclaredTypeOfTypeParameter(
-                ch->getSymbolOfDeclaration(node->asMappedTypeNode()->typeParameter)));
+            typeParams.push_back(
+                ch->getDeclaredTypeOfSymbol(ch->getSymbolOfDeclaration(node->asMappedTypeNode()->typeParameter)));
           }
           exit = enterNewScope(node, params, typeParams, {}, nullptr);
         }

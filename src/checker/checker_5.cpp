@@ -871,7 +871,7 @@ Type* Checker::getTypeParameterFromMappedType(Type* t) {
   MappedType* m = t->asMappedType();
   Type* tp = mappedTypeParameter(m);
   if (tp == nullptr) {
-    tp = getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(m->declaration->asMappedTypeNode()->typeParameter));
+    tp = getDeclaredTypeOfSymbol(getSymbolOfDeclaration(m->declaration->asMappedTypeNode()->typeParameter));
     setMappedTypeParameter(m, tp);
   }
   return tp;

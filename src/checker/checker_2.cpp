@@ -2996,9 +2996,8 @@ Signature* Checker::getESDecoratorCallSignature(ast::Node* decorator) {
         Type* valueType = ast::isMethodDeclaration(node)
                               ? getOrCreateTypeFromSignature(getSignatureFromDeclaration(node))
                               : getTypeOfNode(node);
-        Type* thisType = ast::hasStaticModifier(node)
-                             ? getTypeOfSymbol(getSymbolOfDeclaration(node->parent))
-                             : getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(node->parent));
+        Type* thisType = ast::hasStaticModifier(node) ? getTypeOfSymbol(getSymbolOfDeclaration(node->parent))
+                                                      : getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node->parent));
         // We wrap the "input type", if necessary, to match the decoration target. For getters this is
         // something like `() => inputType`, for setters it's `(value: inputType) => void` and for
         // methods it is just the input type.
@@ -3022,9 +3021,8 @@ Signature* Checker::getESDecoratorCallSignature(ast::Node* decorator) {
         // depending on whether the member was `static`, and the `Value` type argument corresponds to
         // the "final type" of the value stored in the field.
         Type* valueType = getTypeOfNode(node);
-        Type* thisType = ast::hasStaticModifier(node)
-                             ? getTypeOfSymbol(getSymbolOfDeclaration(node->parent))
-                             : getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(node->parent));
+        Type* thisType = ast::hasStaticModifier(node) ? getTypeOfSymbol(getSymbolOfDeclaration(node->parent))
+                                                      : getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node->parent));
         // The `target` of an auto-accessor decorator is a `{ get, set }` object, representing the
         // runtime-generated getter and setter that are added to the class/prototype. The `target` of a
         // regular field decorator is always `undefined` as it isn't installed until it is initialized.
@@ -5487,7 +5485,7 @@ Type* Checker::getInferredTypeParameterConstraint(Type* t, bool omitTypeReferenc
         ast::Node* checkMappedTypeParameter = checkMappedType->asMappedTypeNode()->typeParameter;
         ast::Node* constraintNode = checkMappedTypeParameter->asTypeParameterDeclaration()->constraint;
         TypeMapper* mapper = newSimpleTypeMapper(
-            arena_, getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(checkMappedTypeParameter)),
+            arena_, getDeclaredTypeOfSymbol(getSymbolOfDeclaration(checkMappedTypeParameter)),
             constraintNode != nullptr ? getTypeFromTypeNode(constraintNode) : stringNumberSymbolType_);
         inferences.push_back(instantiateType(nodeType, mapper));
       }

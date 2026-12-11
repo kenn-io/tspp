@@ -3014,6 +3014,7 @@ class Checker {
   void resolveClaimedStructuredTypeMembers(Type* t);
   void privatizeTypeMembers(Type* t);
   void resolveDeclaredMembersWorker(Type* t);
+  Type* tryGetDeclaredTypeOfSymbolWorker(ast::Symbol* symbol);
   PreludeTypeOverlay* privatizeType(Type* t);
   void snapshotOverlay(PreludeTypeOverlay* ov, Type* t);
   void resolveMembersOrExportsTable(ast::Symbol* symbol, MembersAndExportsLinks* links,

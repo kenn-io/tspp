@@ -173,8 +173,7 @@ Type* Checker::getThisType(ast::Node* node) {
     if (parent != nullptr && (ast::isClassLike(parent) || ast::isInterfaceDeclaration(parent))) {
       if (!ast::isStatic(container) &&
           (!ast::isConstructorDeclaration(container) || ast::isNodeDescendantOf(node, container->body()))) {
-        Type* thisType =
-            interfaceThisType(getDeclaredTypeOfClassOrInterface(getSymbolOfDeclaration(parent))->asInterfaceType());
+        Type* thisType = interfaceThisType(getDeclaredTypeOfSymbol(getSymbolOfDeclaration(parent))->asInterfaceType());
         return thisType != nullptr ? thisType : errorType_;
       }
     }
@@ -586,9 +585,8 @@ Type* Checker::getTypeFromTemplateTypeNode(ast::Node* node) {
 }
 
 Type* Checker::getTypeFromInferTypeNode(ast::Node* node) {
-  return cachedTypeNode(node, [&] {
-    return getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node->asInferTypeNode()->typeParameter));
-  });
+  return cachedTypeNode(
+      node, [&] { return getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node->asInferTypeNode()->typeParameter)); });
 }
 
 Type* Checker::getTypeFromImportTypeNode(ast::Node* node) {
@@ -873,7 +871,7 @@ Type* Checker::getTypeReferenceType(ast::Node* node, ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeFromClassOrInterfaceReference(ast::Node* node, ast::Symbol* symbol) {
-  Type* t = getDeclaredTypeOfClassOrInterface(getMergedSymbol(symbol));
+  Type* t = getDeclaredTypeOfSymbol(getMergedSymbol(symbol));
   InterfaceType* d = t->asInterfaceType();
   auto typeParameters = d->localTypeParameters();
   if (!typeParameters.empty()) {
