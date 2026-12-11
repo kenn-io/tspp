@@ -328,7 +328,10 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile*
       (void)poolChecker;
       if (store->program().lastStored() == 0) {
         bool checkUnused = core::isTrue(options().noUnusedLocals) || core::isTrue(options().noUnusedParameters);
-        checker::Checker discardedChecker(*checkerHost_);
+        // The discarded checker's types may sit in the store's shared intern tables, so it lives as long as the
+        // program.
+        checker::Checker& discardedChecker = *discardedCheckers_.emplace_back(
+            std::make_unique<checker::Checker>(*checkerHost_, /*discardsResults=*/true));
         if (sourceFile != nullptr) {
           if (!skipTypeChecking(sourceFile, false)) {
             discardedChecker.checkSourceFileDiscarded(sourceFile, checkUnused);
@@ -478,6 +481,7 @@ class ProgramCheckerHost final : public checker::CheckerHost {
     return program_.checkerPool().checkerCount() > 1 || program_.useStore() ? program_.checkerPrelude() : nullptr;
   }
   checker::CheckerStore* checkerStore() override { return program_.checkerStore(); }
+  bool storeSharesPrelude() override { return program_.useStore() && !program_.storeDiscardAndRecheck(); }
 
  private:
   Program& program_;

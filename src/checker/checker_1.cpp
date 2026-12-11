@@ -204,7 +204,7 @@ Checker::Checker(CheckerHost& program, PreludeBuildTag, std::vector<Type*>& type
   recordPreludeSignatures_ = nullptr;
 }
 
-Checker::Checker(CheckerHost& program)
+Checker::Checker(CheckerHost& program, bool discardsResults)
     : id_(nextCheckerId.fetch_add(1) + 1),
       program_(program),
       compilerOptions_(program.options()),
@@ -246,13 +246,17 @@ Checker::Checker(CheckerHost& program)
       declarationLinks_(arena_),
       declarationFileLinks_(arena_) {
   if (store_ != nullptr) {
-    interns_ = &store_->interns();
     if (prelude_ != nullptr) {
       store_->adoptPrelude(*prelude_);
     }
     ownedTask_ = std::make_unique<store::Task>(store_->program());
-    store_->registerTask(localUid_, this);
-    wireStoreLinkOwners();
+    // A checker whose results are thrown away shares nothing but the store's tables, which its uncommitted task
+    // never writes: objects it made must not reach the tasks whose results are kept.
+    if (!discardsResults) {
+      interns_ = &store_->interns();
+      store_->registerTask(localUid_, this);
+      wireStoreLinkOwners();
+    }
   }
   factory_->setDenseFileUid(localUid_);
   evaluator_ =

@@ -42,7 +42,7 @@ uint32_t CheckerPrelude::signatureCount() const { return checker_->signatureCoun
 void CheckerPrelude::freeze() {
   // In store mode every task shares the prelude's lazy fields as it shares every other type's, so they are written in
   // place rather than into per-checker overlays.
-  bool shared = checker_->program_.checkerStore() != nullptr;
+  bool shared = checker_->program_.storeSharesPrelude();
   TSPP_ASSERT(types_.size() == static_cast<size_t>(checker_->typeCount_), "prelude type tracking mismatch");
   TSPP_ASSERT(signatures_.size() == static_cast<size_t>(checker_->signatureCount_),
               "prelude signature tracking mismatch");

@@ -5009,9 +5009,9 @@ export const wrong: Box<number> = box;
     for (const auto& f : files) {
       rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
     }
-    tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
-        std::make_shared<core::CompilerOptions>(*base->options), std::move(rootNames), {},
-        tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
+    tsoptions::ParsedCommandLinePtr cmd =
+        tsoptions::newParsedCommandLine(std::make_shared<core::CompilerOptions>(*base->options), std::move(rootNames),
+                                        {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
     auto prog = compiler::Program::newProgram(compiler::ProgramOptions{.config = cmd,
                                                                        .singleThreaded = core::Tristate::True,
                                                                        .useStore = true,

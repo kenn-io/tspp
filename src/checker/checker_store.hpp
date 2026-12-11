@@ -237,9 +237,12 @@ class CheckerStore {
   void registerTask(uint32_t uid, Checker* checker) {
     std::lock_guard lock(tasksMu_);
     tasks_.emplace_back(uid, checker);
+    if (programOwner_ == nullptr) {
+      programOwner_ = checker;
+    }
   }
   // The first task, whose link stores hold the links of every object no task created.
-  Checker* programOwner() const { return tasks_.empty() ? nullptr : tasks_.front().second; }
+  Checker* programOwner() const { return programOwner_; }
   Checker* taskForUid(uint32_t uid) const {
     for (const auto& [taskUid, checker] : tasks_) {
       if (taskUid == uid) {
@@ -285,6 +288,7 @@ class CheckerStore {
   std::once_flag adoptPreludeOnce_;
   std::mutex tasksMu_;
   std::vector<std::pair<uint32_t, Checker*>> tasks_;
+  Checker* programOwner_ = nullptr;
   Stats stats_;
 };
 

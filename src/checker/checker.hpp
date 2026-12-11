@@ -96,6 +96,9 @@ class CheckerHost {
   virtual const DenseLayout& denseLayout() = 0;
   virtual const CheckerPrelude* checkerPrelude() { return nullptr; }
   virtual CheckerStore* checkerStore() { return nullptr; }
+  // Store mode: whether tasks write the prelude's lazy fields in place. Under --store-recheck a discarded checker
+  // must stay isolated, so the prelude keeps per-checker overlays there.
+  virtual bool storeSharesPrelude() { return checkerStore() != nullptr; }
 #ifdef TSPP_CENSUS
   uint64_t censusProgramId() const { return censusProgramId_; }
 
@@ -757,7 +760,9 @@ enum class ReferenceHint : uint8_t {
 
 class Checker {
  public:
-  explicit Checker(CheckerHost& program);
+  // A checker whose results are thrown away (--store-recheck) shares nothing with the other tasks: the objects it
+  // makes, and its check state (files and nodes marked checked, deferred nodes), never reach them.
+  explicit Checker(CheckerHost& program, bool discardsResults = false);
   ~Checker();
   Checker(const Checker&) = delete;
   Checker& operator=(const Checker&) = delete;
@@ -783,6 +788,7 @@ class Checker {
     }
     return owner != nullptr ? &(owner->*Member) : nullptr;
   }
+
   void wireStoreLinkOwners();
   // Store mode: takes in the diagnostics other tasks committed since this checker last looked.
   void syncStoreDiagnostics() { drainCommittedStoreDiagnostics(); }

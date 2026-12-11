@@ -434,6 +434,7 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::once_flag checkerStoreOnce_;
   std::unique_ptr<checker::CheckerStore> checkerStore_;
   std::vector<std::unique_ptr<checker::Checker>> storeTaskCheckers_;  // TEST HARNESS, see storeTasks()
+  std::vector<std::unique_ptr<checker::Checker>> discardedCheckers_;  // --store-recheck: see getSemanticDiagnostics
   std::vector<checker::Checker*> storeTaskOwners_;                    // the task that checked each file
   bool storeTasksDeclined_ = false;
   std::unique_ptr<CheckerPool> checkerPool_;
