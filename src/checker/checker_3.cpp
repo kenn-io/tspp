@@ -4505,6 +4505,11 @@ Type* Checker::getDeclaredTypeOfClassOrInterface(ast::Symbol* symbol) {
           core::hasFlag(symbol->flags(), ast::SymbolFlags::Class) ? ObjectFlags::Class : ObjectFlags::Interface;
       Type* t = newObjectType(kind, symbol);
       activeTask_->writeProvisional(store_->declaredTypes(), sk.file, sk.key, t->id);
+      if (shareInstantiationMaps_) {
+        // Other tasks reach the declared type through the shared links before this task commits; it goes there now,
+        // before it is filled in, as the task's own provisional entry does, so no task makes a second one.
+        std::atomic_ref(declaredTypeLinks_.get(symbol)->declaredType).store(t, std::memory_order_release);
+      }
       finishType(kind, t);
       activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, t->id, frame.peek());
       frame.commitAndDrop();
@@ -4605,9 +4610,17 @@ Type* Checker::tryGetDeclaredTypeOfSymbol(ast::Symbol* symbol) {
       if (waitForClaim(&state, [&] { return state.load(std::memory_order_acquire) != 1; })) {
         continue;
       }
-      // TODO(M4 4c): a declared type is published on the shared links before it is filled in, so a task cannot
-      // compute its own copy; no cycle of tasks has needed one yet.
-      core::fatal("tryGetDeclaredTypeOfSymbol: tasks wait for each other");
+      // Waiting would never end. A class or interface's declared type is on the shared links from the moment it is
+      // made, so this task takes it as is, as one checker's recursion would.
+      // TODO(M4 4c): the fields finishType fills in (thisType, type parameters, the Reference flag) are still
+      // written while this task may read them.
+      if (Type* early = std::atomic_ref(declaredTypeLinks_.get(symbol)->declaredType).load(std::memory_order_acquire);
+          early != nullptr) {
+        return early;
+      }
+      // Any other declared type (a type alias's, say) has no early object: this task computes it without the claim
+      // and does not publish it, as for a symbol's type. The result depends on which task got there first.
+      return tryGetDeclaredTypeOfSymbolWorker(symbol);
     }
     if (state.compare_exchange_weak(st, 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
       break;
