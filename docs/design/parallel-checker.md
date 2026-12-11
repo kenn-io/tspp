@@ -223,14 +223,19 @@ and `CheckerPool` parity green throughout:
        use that rule. Memo caches that store a placeholder while they compute and overwrite it with the result
        (`cachedTypes_`, `propertiesTypes_`, the reverse-mapped caches, `cachedSignatures_`) keep overwriting, and
        are not shared between threads.
-     - Links by kind. Identity links on declarations (declared types, type parameters, alias instantiations) are
-       published once by compare-and-swap when the object is created; a task that loses drops its fresh object and
-       uses the winner's. Value caches (a symbol's type, a node's resolved type) start task-local and are shared
-       later only when untainted. "Already checked" state and diagnostics are always task-local. Links of an object
-       a task created are written by that task before the object is reachable and only read by others.
-     - Lazy fields of a type are written in place only by the task that created it; other tasks use overlays, as
-       pool mode does for the prelude. Fields written together publish as one group, after a release of a
-       "complete" flag.
+     - **Links stay shared.** Keeping some link stores per task was tried and dropped: a task that recomputes a
+       link can create a second symbol or type for something shared types already reference (late-bound members,
+       a namespace's type-only export map, a file's deferred checks and the assertion types they read), and state
+       keyed by the object then splits between the twins. Every link store is shared, as in 4b, and made safe for
+       several threads instead.
+     - **4c.3:** link records, pages and page tables are installed once with a compare-and-swap and read with
+       acquire loads; whatever a task installs comes from its own arena, so no thread allocates in another's.
+       Keyed link stores and instantiation maps are `InternMap`s. Next: the fields inside link records and the
+       lazy fields of types. A group of lazy fields (a type's resolved members, an interface's declared members, a
+       mapped type's parts) gets a state: unresolved, claimed by a task, or complete. The task that claims a group
+       fills it in place and publishes it with a release store; a task that finds it complete reads it; a task that
+       finds it claimed by another computes its own copy into a task-local overlay, as pool mode does for the
+       prelude, so it never sees a half-filled group. Lazily set object flags use atomic `fetch_or`.
      - Order-dependent results stay in their task. A value computed while a cycle, a limit, a relation cut short or a
        variance measurement was in progress, or one that read a task-local value, goes to the task's overlay, and
        the query frames from step 3b carry the taint to the result that used it. Only files whose check used a
