@@ -1955,6 +1955,48 @@ std::span<VarianceFlags const> Checker::getAliasVariances(ast::Symbol* symbol) {
 // returns an empty slice when invoked recursively for the given generic type.
 std::span<VarianceFlags const> Checker::getVariancesWorker(ast::Symbol* symbol, std::span<Type* const> typeParameters) {
   VarianceLinks* links = varianceLinks_.get(symbol);
+  if (!shareInstantiationMaps_) {
+    return computeVariances(symbol, typeParameters, links);
+  }
+  // One task computes a symbol's variances and publishes them; others wait. The computing task that reaches the
+  // symbol again computes as one checker does (finding the circularity on its variance stack). If waiting would never
+  // end, this task computes them into links of its own and does not publish them.
+  std::atomic<uint8_t>& state = links->state;
+  if (state.load(std::memory_order_acquire) == VarianceLinks::kComplete) [[likely]] {
+    return links->variances;
+  }
+  if (holdsClaim(&state)) {
+    return computeVariances(symbol, typeParameters, links);
+  }
+  if (auto it = privateVarianceLinks_.find(symbol); it != privateVarianceLinks_.end()) {
+    return computeVariances(symbol, typeParameters, it->second.get());
+  }
+  for (;;) {
+    uint8_t st = state.load(std::memory_order_acquire);
+    if (st == VarianceLinks::kComplete) {
+      return links->variances;
+    }
+    if (st == VarianceLinks::kClaimed) {
+      if (waitForClaim(&state, [&] { return state.load(std::memory_order_acquire) != VarianceLinks::kClaimed; })) {
+        continue;
+      }
+      VarianceLinks* own = privateVarianceLinks_.emplace(symbol, std::make_unique<VarianceLinks>()).first->second.get();
+      return computeVariances(symbol, typeParameters, own);
+    }
+    if (state.compare_exchange_weak(st, VarianceLinks::kClaimed, std::memory_order_acq_rel,
+                                    std::memory_order_acquire)) {
+      break;
+    }
+  }
+  pushClaim(&state);
+  std::span<VarianceFlags const> result = computeVariances(symbol, typeParameters, links);
+  popClaim(&state);
+  state.store(VarianceLinks::kComplete, std::memory_order_release);
+  return result;
+}
+
+std::span<VarianceFlags const> Checker::computeVariances(ast::Symbol* symbol, std::span<Type* const> typeParameters,
+                                                         VarianceLinks* links) {
   if (!links->computed) {
     int stackIndex = getVarianceStackIndex(symbol);
     if (stackIndex < 0) {

@@ -910,10 +910,32 @@ class Checker {
   [[gnu::noinline, gnu::cold]] int32_t preludeSignatureResolvedMinArgumentCountSlow(const Signature* s) const;
   [[gnu::noinline, gnu::cold]] const SignatureExtra* preludeSignatureExtraSlow(const Signature* s) const;
 
+  // A lazily computed field that store-mode tasks on other threads may be writing: a word-size field is read and
+  // written atomically, so a reader sees either nothing or what the writer finished before publishing.
+  template <class F>
+  static constexpr bool kAtomicField = std::is_trivially_copyable_v<F> && sizeof(F) <= sizeof(void*) &&
+                                       std::atomic_ref<F>::required_alignment <= alignof(F);
+  template <class F>
+  static F loadField(const F& f) {
+    if constexpr (kAtomicField<F>) {
+      return std::atomic_ref(const_cast<F&>(f)).load(std::memory_order_acquire);
+    } else {
+      return f;
+    }
+  }
+  template <class F>
+  static void storeField(F& f, F v) {
+    if constexpr (kAtomicField<F>) {
+      std::atomic_ref(f).store(v, std::memory_order_release);
+    } else {
+      f = v;
+    }
+  }
+
   template <class T, class Field, class OvField>
   Field readTypeField(const T* t, Field T::* direct, OvField PreludeTypeOverlay::* ovMember) const {
     if (!usesOverlay(t)) [[likely]] {
-      return t->*direct;
+      return loadField(t->*direct);
     }
     if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr) {
       return ov->*ovMember;
@@ -962,7 +984,7 @@ class Checker {
   }
   void setLiteralFreshType(LiteralType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->freshType = v;
+      storeField(t->freshType, v);
     } else {
       ensurePreludeOverlay(t)->freshType = v;
     }
@@ -973,18 +995,27 @@ class Checker {
   }
   void setResolvedBaseConstraint(ConstrainedType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedBaseConstraint = v;
+      storeField(t->resolvedBaseConstraint, v);
     } else {
       ensurePreludeOverlay(t)->resolvedBaseConstraint = v;
     }
   }
 
   std::span<Type* const> resolvedTypeArguments(const TypeReference* t) const {
-    return !usesOverlay(t) ? t->resolvedTypeArguments : preludeResolvedTypeArgumentsSlow(t);
+    if (usesOverlay(t)) [[unlikely]] {
+      return preludeResolvedTypeArgumentsSlow(t);
+    }
+    // A deferred type reference's arguments are resolved later, by getTypeArguments, as a group that tasks claim;
+    // until that is complete they are not there for anyone to read.
+    if (t->node != nullptr &&
+        (t->lazyObjectFlags.load(std::memory_order_acquire) & Type::kTypeArgumentsCompleteBit) == 0) {
+      return {};
+    }
+    return t->resolvedTypeArguments;
   }
   void setResolvedTypeArguments(TypeReference* t, std::span<Type* const> v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedTypeArguments = v;
+      storeField(t->resolvedTypeArguments, v);
     } else {
       ensurePreludeOverlay(t)->resolvedTypeArguments = v;
     }
@@ -992,7 +1023,7 @@ class Checker {
   LazyState* typeRefLazy(const TypeReference* t) const { return !usesOverlay(t) ? t->lazy : preludeTypeRefLazySlow(t); }
   void setTypeRefLazy(TypeReference* t, LazyState* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->lazy = v;
+      storeField(t->lazy, v);
     } else {
       ensurePreludeOverlay(t)->lazy = v;
     }
@@ -1047,7 +1078,7 @@ class Checker {
   }
   void setStructuredMembers(StructuredType* t, ast::SymbolTable* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->members = v;
+      storeField(t->members, v);
     } else {
       ensurePreludeOverlay(t)->members = v;
     }
@@ -1057,7 +1088,7 @@ class Checker {
   }
   void setStructuredProperties(StructuredType* t, std::span<ast::Symbol*> v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->properties = v;
+      storeField(t->properties, v);
     } else {
       ensurePreludeOverlay(t)->properties = v;
     }
@@ -1120,7 +1151,7 @@ class Checker {
   }
   void setInterfaceThisType(InterfaceType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->thisType = v;
+      storeField(t->thisType, v);
     } else {
       ensurePreludeOverlay(t)->thisType = v;
     }
@@ -1130,7 +1161,7 @@ class Checker {
   }
   void setInterfaceBaseTypesResolved(InterfaceType* t, bool v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->baseTypesResolved = v;
+      storeField(t->baseTypesResolved, v);
     } else {
       ensurePreludeOverlay(t)->baseTypesResolved = v;
     }
@@ -1140,7 +1171,7 @@ class Checker {
   }
   void setInterfaceResolvedBaseTypes(InterfaceType* t, std::span<Type* const> v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedBaseTypes = v;
+      storeField(t->resolvedBaseTypes, v);
     } else {
       ensurePreludeOverlay(t)->resolvedBaseTypes = v;
     }
@@ -1151,7 +1182,7 @@ class Checker {
   }
   void setInterfaceResolvedBaseConstructorType(InterfaceType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedBaseConstructorType = v;
+      storeField(t->resolvedBaseConstructorType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedBaseConstructorType = v;
     }
@@ -1161,7 +1192,7 @@ class Checker {
   }
   void setInterfaceDeclaredMembersResolved(InterfaceType* t, bool v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->declaredMembersResolved = v;
+      storeField(t->declaredMembersResolved, v);
     } else {
       ensurePreludeOverlay(t)->declaredMembersResolved = v;
     }
@@ -1171,7 +1202,7 @@ class Checker {
   }
   void setInterfaceDeclaredMembers(InterfaceType* t, ast::SymbolTable* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->declaredMembers = v;
+      storeField(t->declaredMembers, v);
     } else {
       ensurePreludeOverlay(t)->declaredMembers = v;
     }
@@ -1181,7 +1212,7 @@ class Checker {
   }
   void setInterfaceDeclaredCallSignatures(InterfaceType* t, std::span<Signature* const> v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->declaredCallSignatures = v;
+      storeField(t->declaredCallSignatures, v);
     } else {
       ensurePreludeOverlay(t)->declaredCallSignatures = v;
     }
@@ -1192,7 +1223,7 @@ class Checker {
   }
   void setInterfaceDeclaredConstructSignatures(InterfaceType* t, std::span<Signature* const> v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->declaredConstructSignatures = v;
+      storeField(t->declaredConstructSignatures, v);
     } else {
       ensurePreludeOverlay(t)->declaredConstructSignatures = v;
     }
@@ -1202,7 +1233,7 @@ class Checker {
   }
   void setInterfaceDeclaredIndexInfos(InterfaceType* t, std::span<IndexInfo* const> v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->declaredIndexInfos = v;
+      storeField(t->declaredIndexInfos, v);
     } else {
       ensurePreludeOverlay(t)->declaredIndexInfos = v;
     }
@@ -1232,7 +1263,7 @@ class Checker {
   }
   void setUnionResolvedProperties(UnionOrIntersectionType* t, std::span<ast::Symbol* const> v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedProperties = v;
+      storeField(t->resolvedProperties, v);
     } else {
       ensurePreludeOverlay(t)->resolvedProperties = v;
     }
@@ -1242,7 +1273,7 @@ class Checker {
   }
   void setUnionRegularType(UnionType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->regularType = v;
+      storeField(t->regularType, v);
     } else {
       ensurePreludeOverlay(t)->unionRegularType = v;
     }
@@ -1252,7 +1283,7 @@ class Checker {
   }
   void setUnionReducedType(UnionType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedReducedType = v;
+      storeField(t->resolvedReducedType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedReducedType = v;
     }
@@ -1262,7 +1293,7 @@ class Checker {
   }
   void setUnionKeyPropertyName(UnionType* t, std::string_view v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->keyPropertyName = v;
+      storeField(t->keyPropertyName, v);
     } else {
       ensurePreludeOverlay(t)->keyPropertyName = v;
     }
@@ -1278,7 +1309,7 @@ class Checker {
   }
   void setUnionConstituentMap(UnionType* t, ConstituentMap* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->constituentMap = v;
+      storeField(t->constituentMap, v);
     } else {
       ensurePreludeOverlay(t)->constituentMap = v;
     }
@@ -1288,7 +1319,7 @@ class Checker {
   }
   void setIntersectionResolvedApparentType(IntersectionType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedApparentType = v;
+      storeField(t->resolvedApparentType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedApparentType = v;
     }
@@ -1299,7 +1330,7 @@ class Checker {
   }
   void setIntersectionUniqueLiteralFilled(IntersectionType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->uniqueLiteralFilledInstantiation = v;
+      storeField(t->uniqueLiteralFilledInstantiation, v);
     } else {
       ensurePreludeOverlay(t)->uniqueLiteralFilledInstantiation = v;
     }
@@ -1310,7 +1341,7 @@ class Checker {
   }
   void setTypeParameterConstraint(TypeParameter* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->constraint = v;
+      storeField(t->constraint, v);
     } else {
       ensurePreludeOverlay(t)->tpConstraint = v;
     }
@@ -1320,7 +1351,7 @@ class Checker {
   }
   void setTypeParameterResolvedDefaultType(TypeParameter* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedDefaultType = v;
+      storeField(t->resolvedDefaultType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedDefaultType = v;
     }
@@ -1330,7 +1361,7 @@ class Checker {
   }
   void setTypeParameterDistributedType(TypeParameter* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->distributedType = v;
+      storeField(t->distributedType, v);
     } else {
       ensurePreludeOverlay(t)->distributedType = v;
     }
@@ -1341,7 +1372,7 @@ class Checker {
   }
   void setMappedTypeParameter(MappedType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->typeParameter = v;
+      storeField(t->typeParameter, v);
     } else {
       ensurePreludeOverlay(t)->mappedTypeParameter = v;
     }
@@ -1351,7 +1382,7 @@ class Checker {
   }
   void setMappedConstraintType(MappedType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->constraintType = v;
+      storeField(t->constraintType, v);
     } else {
       ensurePreludeOverlay(t)->mappedConstraintType = v;
     }
@@ -1361,7 +1392,7 @@ class Checker {
   }
   void setMappedNameType(MappedType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->nameType = v;
+      storeField(t->nameType, v);
     } else {
       ensurePreludeOverlay(t)->mappedNameType = v;
     }
@@ -1371,7 +1402,7 @@ class Checker {
   }
   void setMappedTemplateType(MappedType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->templateType = v;
+      storeField(t->templateType, v);
     } else {
       ensurePreludeOverlay(t)->mappedTemplateType = v;
     }
@@ -1381,7 +1412,7 @@ class Checker {
   }
   void setMappedModifiersType(MappedType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->modifiersType = v;
+      storeField(t->modifiersType, v);
     } else {
       ensurePreludeOverlay(t)->mappedModifiersType = v;
     }
@@ -1391,7 +1422,7 @@ class Checker {
   }
   void setMappedResolvedApparentType(MappedType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedApparentType = v;
+      storeField(t->resolvedApparentType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedApparentType = v;
     }
@@ -1401,7 +1432,7 @@ class Checker {
   }
   void setMappedContainsError(MappedType* t, bool v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->containsError = v;
+      storeField(t->containsError, v);
     } else {
       ensurePreludeOverlay(t)->containsError = v;
     }
@@ -1412,7 +1443,7 @@ class Checker {
   }
   void setEvolvingFinalArrayType(EvolvingArrayType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->finalArrayType = v;
+      storeField(t->finalArrayType, v);
     } else {
       ensurePreludeOverlay(t)->finalArrayType = v;
     }
@@ -1423,7 +1454,7 @@ class Checker {
   }
   void setIndexedAccessResolvedConstraint(IndexedAccessType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedConstraint = v;
+      storeField(t->resolvedConstraint, v);
     } else {
       ensurePreludeOverlay(t)->resolvedConstraint = v;
     }
@@ -1434,7 +1465,7 @@ class Checker {
   }
   void setConditionalResolvedTrueType(ConditionalType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedTrueType = v;
+      storeField(t->resolvedTrueType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedTrueType = v;
     }
@@ -1444,7 +1475,7 @@ class Checker {
   }
   void setConditionalResolvedFalseType(ConditionalType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedFalseType = v;
+      storeField(t->resolvedFalseType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedFalseType = v;
     }
@@ -1454,7 +1485,7 @@ class Checker {
   }
   void setConditionalResolvedInferredTrueType(ConditionalType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedInferredTrueType = v;
+      storeField(t->resolvedInferredTrueType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedInferredTrueType = v;
     }
@@ -1465,7 +1496,7 @@ class Checker {
   }
   void setConditionalResolvedDefaultConstraint(ConditionalType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedDefaultConstraint = v;
+      storeField(t->resolvedDefaultConstraint, v);
     } else {
       ensurePreludeOverlay(t)->resolvedDefaultConstraint = v;
     }
@@ -1476,7 +1507,7 @@ class Checker {
   }
   void setConditionalResolvedConstraintOfDistributive(ConditionalType* t, Type* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->resolvedConstraintOfDistributive = v;
+      storeField(t->resolvedConstraintOfDistributive, v);
     } else {
       ensurePreludeOverlay(t)->resolvedConstraintOfDistributive = v;
     }
@@ -1486,7 +1517,7 @@ class Checker {
   }
   void setConditionalCombinedMapper(ConditionalType* t, TypeMapper* v) {
     if (!usesOverlay(t)) [[likely]] {
-      t->combinedMapper = v;
+      storeField(t->combinedMapper, v);
     } else {
       ensurePreludeOverlay(t)->combinedMapper = v;
     }
@@ -1518,27 +1549,28 @@ class Checker {
     }
   }
   Type* signatureResolvedReturnType(const Signature* s) const {
-    return !isPreludeSignature(s) ? s->resolvedReturnType : preludeSignatureResolvedReturnTypeSlow(s);
+    return !isPreludeSignature(s) ? loadField(s->resolvedReturnType) : preludeSignatureResolvedReturnTypeSlow(s);
   }
   void setSignatureResolvedReturnType(Signature* s, Type* v) {
     if (!isPreludeSignature(s)) [[likely]] {
-      s->resolvedReturnType = v;
+      storeField(s->resolvedReturnType, v);
     } else {
       ensurePreludeSigOverlay(s)->resolvedReturnType = v;
     }
   }
   int32_t signatureResolvedMinArgumentCount(const Signature* s) const {
-    return !isPreludeSignature(s) ? s->resolvedMinArgumentCount : preludeSignatureResolvedMinArgumentCountSlow(s);
+    return !isPreludeSignature(s) ? loadField(s->resolvedMinArgumentCount)
+                                  : preludeSignatureResolvedMinArgumentCountSlow(s);
   }
   void setSignatureResolvedMinArgumentCount(Signature* s, int32_t v) {
     if (!isPreludeSignature(s)) [[likely]] {
-      s->resolvedMinArgumentCount = v;
+      storeField(s->resolvedMinArgumentCount, v);
     } else {
       ensurePreludeSigOverlay(s)->resolvedMinArgumentCount = v;
     }
   }
   const SignatureExtra* signatureExtra(const Signature* s) const {
-    return !isPreludeSignature(s) ? s->extra : preludeSignatureExtraSlow(s);
+    return !isPreludeSignature(s) ? loadField(s->extra) : preludeSignatureExtraSlow(s);
   }
   std::span<Type* const> signatureTypeParameters(const Signature* s) const {
     const SignatureExtra* extra = signatureExtra(s);
@@ -1663,6 +1695,7 @@ class Checker {
   Type* getApparentType(Type* t);
   Type* getBaseConstructorTypeOfClass(Type* t);
   std::span<Type* const> getBaseTypes(Type* t);
+  std::span<Type* const> getBaseTypesWorker(Type* t);
   Type* getNonNullableType(Type* t);
   std::span<Signature* const> getSignaturesOfType(Type* t, SignatureKind kind);
   std::vector<Type*> getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(ast::Symbol* symbol);
@@ -1741,6 +1774,7 @@ class Checker {
   Type* getDefaultTypeArgumentType(bool isInJavaScriptFile);
   Type* getDefaultOrUnknownFromTypeParameter(Type* t);
   Type* getResolvedTypeParameterDefault(Type* t);
+  Type* resolveTypeParameterDefaultShared(Type* t);
   std::vector<Type*> getTypeArgumentsFromNode(ast::Node* node);
   std::vector<Signature*> getDefaultConstructSignatures(Type* classType);
 
@@ -2674,6 +2708,7 @@ class Checker {
   bool isLateBindableIndexSignature(ast::Node* node);
   bool isTypeUsableAsIndexSignatureDeclaration(Type* t);
   Type* checkComputedPropertyName(ast::Node* node);
+  Type* checkComputedPropertyNameWorker(ast::Node* node, TypeNodeLinks* links);
   void resolveUnionTypeMembers(Type* t);
   std::vector<Signature*> getArrayMemberCallSignatures(Type* t);
   bool isArrayOrTupleSymbol(ast::Symbol* symbol);
@@ -2971,7 +3006,10 @@ class Checker {
   ast::SymbolTable* structuredGetMembers(StructuredType* t);
   std::span<ast::Symbol* const> getPropertiesOfType(Type* t);
   std::span<ast::Symbol* const> getPropertiesOfUnionOrIntersectionType(Type* t);
+  std::span<ast::Symbol* const> resolvePropertiesOfUnionOrIntersectionType(Type* t);
   ast::Symbol* getPropertyOfUnionOrIntersectionType(Type* t, std::string_view name,
+                                                    bool skipObjectFunctionPropertyAugment);
+  ast::Symbol* getCachedUnionOrIntersectionProperty(UnionOrIntersectionType* data, std::string_view name,
                                                     bool skipObjectFunctionPropertyAugment);
   ast::Symbol* getUnionOrIntersectionProperty(Type* t, std::string_view name, bool skipObjectFunctionPropertyAugment);
   ast::Symbol* createUnionOrIntersectionProperty(Type* containingType, std::string_view name,
@@ -3191,6 +3229,7 @@ class Checker {
   bool typeHasCallOrConstructSignatures(Type* t);
   Type* getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, bool includeNonPublic);
   std::span<Type* const> getTypeArguments(Type* t);
+  std::span<Type* const> getTypeArgumentsWorker(Type* t);
   std::vector<Type*> getEffectiveTypeArguments(ast::Node* node, std::span<Type* const> typeParameters);
   Type* getEffectiveTypeArgumentAtIndex(ast::Node* node, std::span<Type* const> typeParameters, int32_t index);
   Type* getOptionalType(Type* t, bool isProperty);
@@ -4078,6 +4117,8 @@ class Checker {
   std::span<VarianceFlags const> getVariances(Type* t);
   std::span<VarianceFlags const> getAliasVariances(ast::Symbol* symbol);
   std::span<VarianceFlags const> getVariancesWorker(ast::Symbol* symbol, std::span<Type* const> typeParameters);
+  std::span<VarianceFlags const> computeVariances(ast::Symbol* symbol, std::span<Type* const> typeParameters,
+                                                  VarianceLinks* links);
   int getVarianceStackIndex(ast::Symbol* symbol);
   Type* createMarkerType(ast::Symbol* symbol, Type* source, Type* target);
   bool isMarkerType(Type* t);
@@ -4551,6 +4592,10 @@ class Checker {
   std::vector<Type*> awaitedTypeStack_;
   // Indexed access types this store-mode task is simplifying, for getSimplifiedIndexedAccessType.
   std::vector<CachedTypeKey> simplifyingIndexedAccess_;
+  // Type parameters whose defaults this store-mode task is resolving, and whether it found one circular.
+  std::vector<std::pair<Type*, bool>> resolvingTypeParameterDefaults_;
+  // Variances this store-mode task computed for itself because waiting for another task's would never end.
+  ankerl::unordered_dense::map<ast::Symbol*, std::unique_ptr<VarianceLinks>> privateVarianceLinks_;
   std::vector<Type*> reverseMappedSourceStack_;
   std::vector<Type*> reverseMappedTargetStack_;
   ExpandingFlags reverseExpandingFlags_ = ExpandingFlags::None;

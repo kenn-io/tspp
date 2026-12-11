@@ -846,14 +846,30 @@ bool Checker::isTypeUsableAsIndexSignatureDeclaration(Type* t) {
 
 Type* Checker::checkComputedPropertyName(ast::Node* node) {
   TypeNodeLinks* links = typeNodeLinks_.get(node);
+  if (shareInstantiationMaps_) {
+    if (Type* published = loadPublished(links->resolvedType);
+        published != nullptr && published != circularConstraintType_) [[likely]] {
+      return published;
+    }
+    // The circularConstraintType_ marker below means "being checked" only to the task that set it; another task would
+    // read it as the name's type. One task checks the name under the claim on its links; others wait. If waiting
+    // would never end, this task checks the expression for itself, without the marker and without publishing.
+    return withClaimOr(
+        links->claim, [&] { return checkComputedPropertyNameWorker(node, links); },
+        [&] { return getRegularTypeOfLiteralType(checkExpression(node->expression())); });
+  }
+  return checkComputedPropertyNameWorker(node, links);
+}
+
+Type* Checker::checkComputedPropertyNameWorker(ast::Node* node, TypeNodeLinks* links) {
   if (links->resolvedType == nullptr) {
     TSPP_CENSUS_NODE_MISS(ExprType, node);
-    links->resolvedType = circularConstraintType_;
+    storeField(links->resolvedType, circularConstraintType_);
     if (isInvalidComputedPropertyName(node)) {
-      links->resolvedType = errorType_;
+      storeField(links->resolvedType, errorType_);
       return links->resolvedType;
     }
-    links->resolvedType = getRegularTypeOfLiteralType(checkExpression(node->expression()));
+    storeField(links->resolvedType, getRegularTypeOfLiteralType(checkExpression(node->expression())));
     if (core::hasFlag(links->resolvedType->flags, TypeFlags::Nullable) ||
         (!isTypeAssignableToKind(links->resolvedType,
                                  TypeFlags::StringLike | TypeFlags::NumberLike | TypeFlags::ESSymbolLike) &&
@@ -866,6 +882,29 @@ Type* Checker::checkComputedPropertyName(ast::Node* node) {
 
 ast::SymbolTable* Checker::getExportsOfModule(ast::Symbol* moduleSymbol) {
   ModuleSymbolLinks* links = moduleSymbolLinks_.get(moduleSymbol);
+  if (shareInstantiationMaps_) {
+    if (ast::SymbolTable* exports = loadPublished(links->resolvedExports); exports != nullptr) [[likely]] {
+      return exports;
+    }
+    // One task resolves a module's exports; the others wait and read its table. A task that holds the claim further
+    // up its stack resolves them again, as one checker does. If waiting would never end, this task resolves them
+    // for itself and does not publish them.
+    return withClaimOr(
+        links->claim,
+        [&] {
+          if (ast::SymbolTable* exports = loadPublished(links->resolvedExports); exports != nullptr) {
+            return exports;
+          }
+          auto [exports, typeOnlyExportStarMap] = getExportsOfModuleWorker(moduleSymbol);
+          if (ast::SymbolTable* published = loadPublished(links->resolvedExports); published != nullptr) {
+            return published;
+          }
+          links->typeOnlyExportStarMap = std::move(typeOnlyExportStarMap);
+          std::atomic_ref(links->resolvedExports).store(exports, std::memory_order_release);
+          return exports;
+        },
+        [&] { return getExportsOfModuleWorker(moduleSymbol).first; });
+  }
   if (links->resolvedExports == nullptr) {
     auto [exports, typeOnlyExportStarMap] = getExportsOfModuleWorker(moduleSymbol);
     links->resolvedExports = exports;
@@ -5763,8 +5802,33 @@ std::span<ast::Symbol* const> Checker::getPropertiesOfType(Type* t) {
 
 std::span<ast::Symbol* const> Checker::getPropertiesOfUnionOrIntersectionType(Type* t) {
   UnionOrIntersectionType* d = t->asUnionOrIntersectionType();
+  if (shareInstantiationMaps_ && !usesOverlay(t)) {
+    // Tasks on several threads may resolve the properties at once. The list is two words, so it is published by
+    // a bit set after it: the first task to finish installs its list under a lock, and the others use that one.
+    if ((t->lazyObjectFlags.load(std::memory_order_acquire) & Type::kUnionPropertiesCompleteBit) != 0) [[likely]] {
+      return d->resolvedProperties;
+    }
+    std::span<ast::Symbol* const> resolved = resolvePropertiesOfUnionOrIntersectionType(t);
+    std::lock_guard lock(store_->stripe(t));
+    if ((t->lazyObjectFlags.load(std::memory_order_acquire) & Type::kUnionPropertiesCompleteBit) != 0) {
+      return d->resolvedProperties;
+    }
+    d->resolvedProperties = resolved;
+    t->lazyObjectFlags.fetch_or(Type::kUnionPropertiesCompleteBit, std::memory_order_release);
+    return resolved;
+  }
   auto resolved = unionResolvedProperties(d);
   if (resolved.data() == nullptr) {
+    resolved = resolvePropertiesOfUnionOrIntersectionType(t);
+    setUnionResolvedProperties(d, resolved);
+  }
+  return resolved;
+}
+
+std::span<ast::Symbol* const> Checker::resolvePropertiesOfUnionOrIntersectionType(Type* t) {
+  UnionOrIntersectionType* d = t->asUnionOrIntersectionType();
+  std::span<ast::Symbol* const> resolved;
+  {
     ankerl::unordered_dense::set<std::string_view> checked;
     std::vector<ast::Symbol*> props;
     std::span<Type* const> types = d->types;
@@ -5809,7 +5873,6 @@ std::span<ast::Symbol* const> Checker::getPropertiesOfUnionOrIntersectionType(Ty
     static ast::Symbol* const kEmptyMarker = nullptr;
     resolved = props.empty() ? std::span<ast::Symbol* const>(&kEmptyMarker, 0)
                              : std::span<ast::Symbol* const>(copied.data(), copied.size());
-    setUnionResolvedProperties(d, resolved);
   }
   return resolved;
 }
@@ -5935,7 +5998,43 @@ ast::Symbol* Checker::getPropertyOfUnionOrIntersectionType(Type* t, std::string_
 // and do not appear to be present in the union type.
 ast::Symbol* Checker::getUnionOrIntersectionProperty(Type* t, std::string_view name,
                                                      bool skipObjectFunctionPropertyAugment) {
+  if (shareInstantiationMaps_ && !usesOverlay(t)) {
+    // Tasks share a union's property caches, which are symbol tables: read and add to them under a lock. Two tasks
+    // may make the same property at once; both go on with the one added first.
+    UnionOrIntersectionType* data = t->asUnionOrIntersectionType();
+    {
+      std::lock_guard lock(store_->stripe(t));
+      if (ast::Symbol* prop = getCachedUnionOrIntersectionProperty(data, name, skipObjectFunctionPropertyAugment);
+          prop != nullptr) {
+        return prop;
+      }
+    }
+    ast::Symbol* prop = createUnionOrIntersectionProperty(t, name, skipObjectFunctionPropertyAugment);
+    if (prop != nullptr) {
+      std::lock_guard lock(store_->stripe(t));
+      ast::SymbolTable* table = ensureUnionPropertyCache(data, skipObjectFunctionPropertyAugment);
+      if (ast::Symbol* existing = table->get(name); existing != nullptr) {
+        return existing;
+      }
+      table->set(arena_, name, prop);
+    }
+    return prop;
+  }
   UnionOrIntersectionType* data = t->asUnionOrIntersectionType();
+  if (ast::Symbol* prop = getCachedUnionOrIntersectionProperty(data, name, skipObjectFunctionPropertyAugment);
+      prop != nullptr) {
+    return prop;
+  }
+  ast::Symbol* prop = createUnionOrIntersectionProperty(t, name, skipObjectFunctionPropertyAugment);
+  if (prop != nullptr) {
+    ast::SymbolTable* table = ensureUnionPropertyCache(data, skipObjectFunctionPropertyAugment);
+    table->set(arena_, name, prop);
+  }
+  return prop;
+}
+
+ast::Symbol* Checker::getCachedUnionOrIntersectionProperty(UnionOrIntersectionType* data, std::string_view name,
+                                                           bool skipObjectFunctionPropertyAugment) {
   if (skipObjectFunctionPropertyAugment) {
     if (ast::Symbol* prop = ast::symbolTableGet(unionPropertyCache(data, true), name); prop != nullptr) {
       return prop;
@@ -5951,12 +6050,7 @@ ast::Symbol* Checker::getUnionOrIntersectionProperty(Type* t, std::string_view n
       return prop;
     }
   }
-  ast::Symbol* prop = createUnionOrIntersectionProperty(t, name, skipObjectFunctionPropertyAugment);
-  if (prop != nullptr) {
-    ast::SymbolTable* table = ensureUnionPropertyCache(data, skipObjectFunctionPropertyAugment);
-    table->set(arena_, name, prop);
-  }
-  return prop;
+  return nullptr;
 }
 
 std::pair<ast::Symbol*, bool> Checker::getValueMemberOfResolvedObjectType(Type* t, std::string_view name,
@@ -7705,6 +7799,36 @@ std::span<Type* const> Checker::getBaseTypes(Type* t) {
   if (!core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Tuple)) {
     return {};
   }
+  if (!shareInstantiationMaps_ || usesOverlay(t)) {
+    return getBaseTypesWorker(t);
+  }
+  uint16_t lazy = t->lazyObjectFlags.load(std::memory_order_acquire);
+  if ((lazy & Type::kBaseTypesCompleteBit) != 0) [[likely]] {
+    return t->asInterfaceType()->resolvedBaseTypes;
+  }
+  // As getTypeArguments: one task resolves the base types, others wait; the resolving task that reaches the type
+  // again runs the worker, which finds the circularity as one checker does. If waiting would never end, this task
+  // resolves them into an overlay of its own.
+  const void* key = reinterpret_cast<const char*>(t) + 1;
+  if ((lazy & Type::kBaseTypesClaimedBit) != 0 && holdsClaim(key)) {
+    return getBaseTypesWorker(t);
+  }
+  std::span<Type* const> result;
+  resolveTypeGroup(
+      t, key, Type::kBaseTypesClaimedBit, Type::kBaseTypesCompleteBit, [&] { result = getBaseTypesWorker(t); },
+      [&] {
+        PreludeTypeOverlay* ov = privatizeType(t);
+        ov->baseTypesResolved = false;
+        ov->resolvedBaseTypes = {};
+        result = getBaseTypesWorker(t);
+      });
+  if (!usesOverlay(t)) {
+    return t->asInterfaceType()->resolvedBaseTypes;
+  }
+  return result;
+}
+
+std::span<Type* const> Checker::getBaseTypesWorker(Type* t) {
   InterfaceType* data = t->asInterfaceType();
   if (!interfaceBaseTypesResolved(data)) {
     if (!pushTypeResolution(t, TypeSystemPropertyName::ResolvedBaseTypes)) {
@@ -9643,6 +9767,9 @@ Type* Checker::getDefaultFromTypeParameter(Type* t) {
 Type* Checker::getResolvedTypeParameterDefault(Type* t) {
   TypeParameter* d = t->asTypeParameter();
   Type* resolved = typeParameterResolvedDefaultType(d);
+  if (resolved == nullptr && d->target == nullptr && shareInstantiationMaps_ && !usesOverlay(t)) {
+    return resolveTypeParameterDefaultShared(t);
+  }
   if (resolved == nullptr) {
     if (d->target != nullptr) {
       Type* targetDefault = getResolvedTypeParameterDefault(d->target);
@@ -9679,6 +9806,32 @@ Type* Checker::getResolvedTypeParameterDefault(Type* t) {
     setTypeParameterResolvedDefaultType(d, circularConstraintType_);
   }
   return typeParameterResolvedDefaultType(d);
+}
+
+// Store tasks share the type parameter, so the resolvingDefaultType marker that blocks recursion would read as a
+// circular default to another task resolving it at the same time. The marker lives on this task's stack instead, and
+// the type parameter gets only the result, the first one published.
+Type* Checker::resolveTypeParameterDefaultShared(Type* t) {
+  for (std::pair<Type*, bool>& resolving : resolvingTypeParameterDefaults_) {
+    if (resolving.first == t) {
+      TSPP_CENSUS_RECORD(DefaultTypeCycle);
+      resolving.second = true;
+      return circularConstraintType_;
+    }
+  }
+  resolvingTypeParameterDefaults_.emplace_back(t, false);
+  Type* defaultType = noConstraintType_;
+  if (t->symbol != nullptr) {
+    for (ast::Node* decl : t->symbol->declarations()) {
+      if (ast::isTypeParameterDeclaration(decl) && decl->asTypeParameterDeclaration()->defaultType != nullptr) {
+        defaultType = getTypeFromTypeNode(decl->asTypeParameterDeclaration()->defaultType);
+        break;
+      }
+    }
+  }
+  bool circular = resolvingTypeParameterDefaults_.back().second;
+  resolvingTypeParameterDefaults_.pop_back();
+  return publishOnce(t->asTypeParameter()->resolvedDefaultType, circular ? circularConstraintType_ : defaultType);
 }
 
 Type* Checker::getDefaultOrUnknownFromTypeParameter(Type* t) {
@@ -10413,7 +10566,42 @@ Type* Checker::getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, 
 
 std::span<Type* const> Checker::getTypeArguments(Type* t) {
   TypeReference* d = t->asTypeReference();
-  if (resolvedTypeArguments(d).empty() && d->node != nullptr) {
+  if (d->node == nullptr) {
+    return resolvedTypeArguments(d);
+  }
+  if (usesOverlay(t)) [[unlikely]] {
+    return getTypeArgumentsWorker(t);
+  }
+  uint16_t lazy = t->lazyObjectFlags.load(std::memory_order_acquire);
+  if ((lazy & Type::kTypeArgumentsCompleteBit) != 0) [[likely]] {
+    return d->resolvedTypeArguments;
+  }
+  // One task resolves a deferred reference's arguments; others wait for them. The task resolving them that reaches
+  // the reference again resolves them again, as one checker does (and finds the circularity). If waiting would never
+  // end, this task resolves them into an overlay of its own.
+  const void* key = reinterpret_cast<const char*>(t) + 1;
+  if ((lazy & Type::kTypeArgumentsClaimedBit) != 0 && holdsClaim(key)) {
+    return getTypeArgumentsWorker(t);
+  }
+  std::span<Type* const> result;
+  resolveTypeGroup(
+      t, key, Type::kTypeArgumentsClaimedBit, Type::kTypeArgumentsCompleteBit,
+      [&] { result = getTypeArgumentsWorker(t); },
+      [&] {
+        privatizeType(t)->resolvedTypeArguments = {};
+        result = getTypeArgumentsWorker(t);
+      });
+  if (!usesOverlay(t)) {
+    return d->resolvedTypeArguments;
+  }
+  return result;
+}
+
+std::span<Type* const> Checker::getTypeArgumentsWorker(Type* t) {
+  TypeReference* d = t->asTypeReference();
+  // Read the field this task writes, complete or not.
+  auto own = [&] { return usesOverlay(t) ? preludeResolvedTypeArgumentsSlow(d) : d->resolvedTypeArguments; };
+  if (own().empty()) {
     // Only deferred type references (which have a node) resolve their arguments lazily; the others were created with
     // their arguments, so an empty list is their resolved value.
     InterfaceType* n = d->target->asInterfaceType();
@@ -10446,11 +10634,11 @@ std::span<Type* const> Checker::getTypeArguments(Type* t) {
         core::fatal("Unhandled case in getTypeArguments");
     }
     if (popTypeResolution()) {
-      if (resolvedTypeArguments(d).empty()) {
+      if (own().empty()) {
         setResolvedTypeArguments(d, instantiateTypes(arena_.copyArray<Type*>(typeArguments), d->mapper));
       }
     } else {
-      if (resolvedTypeArguments(d).empty()) {
+      if (own().empty()) {
         setResolvedTypeArguments(d, errorArguments());
       }
       ast::Node* errorNode = node != nullptr ? node : currentNode_;
@@ -10462,7 +10650,7 @@ std::span<Type* const> Checker::getTypeArguments(Type* t) {
       }
     }
   }
-  return resolvedTypeArguments(d);
+  return own();
 }
 
 std::vector<Type*> Checker::getEffectiveTypeArguments(ast::Node* node, std::span<Type* const> typeParameters) {

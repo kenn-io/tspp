@@ -820,6 +820,14 @@ struct Type {
   // and then complete.
   static constexpr uint16_t kKeyPropertyClaimedBit = uint16_t{1} << 13;
   static constexpr uint16_t kKeyPropertyCompleteBit = uint16_t{1} << 14;
+  // The same two bits claim other groups on kinds of type that are never unions: a deferred type reference's
+  // arguments, and a class or interface's (or tuple's) base types.
+  static constexpr uint16_t kTypeArgumentsClaimedBit = kKeyPropertyClaimedBit;
+  static constexpr uint16_t kTypeArgumentsCompleteBit = kKeyPropertyCompleteBit;
+  static constexpr uint16_t kBaseTypesClaimedBit = kKeyPropertyClaimedBit;
+  static constexpr uint16_t kBaseTypesCompleteBit = kKeyPropertyCompleteBit;
+  // A union or intersection's resolved property list, published by the first task to finish it.
+  static constexpr uint16_t kUnionPropertiesCompleteBit = uint16_t{1} << 15;
   static constexpr ObjectFlags kLazyObjectFlagsMask =
       static_cast<ObjectFlags>(uint32_t{0xffff} << kLazyObjectFlagsShift);
   // Every object flag: those set at creation and those set lazily.
@@ -1293,6 +1301,21 @@ struct ModuleSymbolLinks {
   ast::SymbolTable* resolvedExports = nullptr;
   ankerl::unordered_dense::map<std::string, ast::Node*> typeOnlyExportStarMap;
   bool exportsChecked = false;
+  // Store mode: held by the task resolving the exports, which publishes resolvedExports (after
+  // typeOnlyExportStarMap) before it lets go.
+  std::atomic<uint8_t> claim{0};
+
+  ModuleSymbolLinks() = default;
+  ModuleSymbolLinks(const ModuleSymbolLinks& o)
+      : resolvedExports(o.resolvedExports),
+        typeOnlyExportStarMap(o.typeOnlyExportStarMap),
+        exportsChecked(o.exportsChecked) {}
+  ModuleSymbolLinks& operator=(const ModuleSymbolLinks& o) {
+    resolvedExports = o.resolvedExports;
+    typeOnlyExportStarMap = o.typeOnlyExportStarMap;
+    exportsChecked = o.exportsChecked;
+    return *this;
+  }
 };
 
 struct ReverseMappedSymbolLinks {
@@ -1617,6 +1640,19 @@ struct VarianceLinks {
   // Go distinguishes a nil slice (not computed) from an empty one (circular); computed marks the latter.
   std::span<VarianceFlags const> variances;
   bool computed = false;
+  // Store mode: claimed by the task computing the variances, complete once they are published.
+  enum : uint8_t { kFree = 0, kClaimed = 1, kComplete = 2 };
+  std::atomic<uint8_t> state{kFree};
+
+  VarianceLinks() = default;
+  VarianceLinks(const VarianceLinks& o)
+      : variances(o.variances), computed(o.computed), state(o.state.load(std::memory_order_relaxed)) {}
+  VarianceLinks& operator=(const VarianceLinks& o) {
+    variances = o.variances;
+    computed = o.computed;
+    state.store(o.state.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    return *this;
+  }
 };
 
 struct VarianceStackEntry {
