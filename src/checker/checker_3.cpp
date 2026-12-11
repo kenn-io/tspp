@@ -7642,6 +7642,15 @@ MemberLayout* Checker::createMemberLayout(Type* t, std::span<Type* const> baseTy
   layout->id = interns_->memberLayoutCount_.fetch_add(1, std::memory_order_relaxed);
   layout->members = layoutMembers;
   layout->baseIndices = arena_.copyArray<int32_t>(layoutBaseIndices);
+  // Store tasks share layouts through the layout cache, so the property list is filled now, before any other task
+  // can reach the layout, rather than on first read.
+  if (shareInstantiationMaps_ && layoutMembers != nullptr && layoutMembers->size() != 0) {
+    std::span<ast::Symbol*> properties = arena_.makeArray<ast::Symbol*>(layoutMembers->size());
+    for (size_t i = 0; i < properties.size(); ++i) {
+      properties[i] = layoutMembers->symbolAt(i);
+    }
+    layout->layoutProperties = properties;
+  }
   return layout;
 }
 
@@ -7960,6 +7969,51 @@ Type* Checker::getTypeWithThisArgument(Type* t, Type* thisArgument, bool needApp
 
 InterfaceType* Checker::resolveDeclaredMembers(Type* t) {
   InterfaceType* d = t->asInterfaceType();
+  if (!shareInstantiationMaps_ || usesOverlay(t)) {
+    resolveDeclaredMembersWorker(t);
+    return d;
+  }
+  // As a type's members: one task resolves them under the claim; others read them once complete; a task whose wait
+  // would never end resolves them into an overlay of its own.
+  std::atomic<uint8_t>& state = d->declaredMembersState;
+  if (state.load(std::memory_order_acquire) == 2) [[likely]] {
+    return d;
+  }
+  if (holdsClaim(&state)) {
+    resolveDeclaredMembersWorker(t);
+    return d;
+  }
+  for (;;) {
+    uint8_t st = state.load(std::memory_order_acquire);
+    if (st == 2) {
+      return d;
+    }
+    if (st == 1) {
+      if (waitForClaim(&state, [&] { return state.load(std::memory_order_acquire) != 1; })) {
+        continue;
+      }
+      PreludeTypeOverlay* ov = privatizeType(t);
+      ov->declaredMembersResolved = false;
+      ov->declaredMembers = nullptr;
+      ov->declaredCallSignatures = {};
+      ov->declaredConstructSignatures = {};
+      ov->declaredIndexInfos = {};
+      resolveDeclaredMembersWorker(t);
+      return d;
+    }
+    if (state.compare_exchange_weak(st, 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      break;
+    }
+  }
+  pushClaim(&state);
+  resolveDeclaredMembersWorker(t);
+  popClaim(&state);
+  state.store(2, std::memory_order_release);
+  return d;
+}
+
+void Checker::resolveDeclaredMembersWorker(Type* t) {
+  InterfaceType* d = t->asInterfaceType();
   if (!interfaceDeclaredMembersResolved(d)) {
     ast::SymbolTable* members = getMembersOfSymbol(t->symbol);
     setInterfaceDeclaredMembersResolved(d, true);
@@ -7970,7 +8024,6 @@ InterfaceType* Checker::resolveDeclaredMembers(Type* t) {
         d, getSignaturesOfSymbol(ast::symbolTableGet(members, ast::internalSymbolNameNew)));
     setInterfaceDeclaredIndexInfos(d, getIndexInfosOfSymbol(t->symbol));
   }
-  return d;
 }
 
 std::span<IndexInfo* const> Checker::getIndexInfosOfSymbol(ast::Symbol* symbol) {

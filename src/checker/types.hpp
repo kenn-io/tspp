@@ -954,6 +954,9 @@ struct InterfaceType : TypeReference {
   Type* thisType = nullptr;
   bool baseTypesResolved = false;
   bool declaredMembersResolved = false;
+  // Store mode: free, claimed by the task resolving the declared members, or complete. declaredMembersResolved is
+  // set before the members are filled, which only the claimer may rely on.
+  std::atomic<uint8_t> declaredMembersState{0};
   Type* resolvedBaseConstructorType = nullptr;
   std::span<Type* const> resolvedBaseTypes;
   ast::SymbolTable* declaredMembers = nullptr;

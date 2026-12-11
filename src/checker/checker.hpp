@@ -3013,6 +3013,7 @@ class Checker {
   void resolveStructuredTypeMembersWorker(Type* t);
   void resolveClaimedStructuredTypeMembers(Type* t);
   void privatizeTypeMembers(Type* t);
+  void resolveDeclaredMembersWorker(Type* t);
   PreludeTypeOverlay* privatizeType(Type* t);
   void snapshotOverlay(PreludeTypeOverlay* ov, Type* t);
   void resolveMembersOrExportsTable(ast::Symbol* symbol, MembersAndExportsLinks* links,
