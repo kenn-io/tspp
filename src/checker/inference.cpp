@@ -1103,12 +1103,14 @@ bool Checker::inferToMappedType(InferenceState& n, Type* source, Type* target, T
 // variable T[P] (i.e. we treat the type T[P] as the type variable we're inferring for).
 Type* Checker::inferTypeForHomomorphicMappedType(Type* source, Type* target, Type* constraint) {
   ReverseMappedTypeKey key{source->id, target->id, constraint->id};
-  if (auto it = interns_->reverseHomomorphicMappedCache_.find(key);
-      it != interns_->reverseHomomorphicMappedCache_.end() && it->second != nullptr) {
-    return it->second;
+  if (auto found = interns_->reverseHomomorphicMappedCache_.find(key); found != nullptr) {
+    return found;
   }
   Type* t = createReverseMappedType(source, target, constraint);
-  interns_->reverseHomomorphicMappedCache_[key] = t;
+  // A failed inference is not cached, as before: the lookup above always treated a cached nullptr as a miss.
+  if (t != nullptr) {
+    interns_->reverseHomomorphicMappedCache_.assign(key, t);
+  }
   return t;
 }
 
@@ -1174,8 +1176,8 @@ bool Checker::isPartiallyInferableType(Type* t) {
 
 Type* Checker::inferReverseMappedType(Type* source, Type* target, Type* constraint) {
   ReverseMappedTypeKey key{source->id, target->id, constraint->id};
-  if (auto it = interns_->reverseMappedCache_.find(key); it != interns_->reverseMappedCache_.end()) {
-    return it->second != nullptr ? it->second : unknownType_;
+  if (Type* found = interns_->reverseMappedCache_.find(key); found != nullptr) {
+    return found;
   }
   reverseMappedSourceStack_.push_back(source);
   reverseMappedTargetStack_.push_back(target);
@@ -1193,7 +1195,9 @@ Type* Checker::inferReverseMappedType(Type* source, Type* target, Type* constrai
   reverseMappedSourceStack_.pop_back();
   reverseMappedTargetStack_.pop_back();
   reverseExpandingFlags_ = saveExpandingFlags;
-  interns_->reverseMappedCache_[key] = t;
+  // An InternMap entry cannot hold nullptr, so a cutoff is cached as the unknown type a later visit returns; this
+  // visit still returns nullptr.
+  interns_->reverseMappedCache_.assign(key, t != nullptr ? t : unknownType_);
   return t;
 }
 

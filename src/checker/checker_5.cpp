@@ -1100,13 +1100,13 @@ Type* Checker::getNonDistributedConditionalType(Type* t) {
     return t;
   }
   CachedTypeKey key{CachedTypeKind::NonDistributedConditionalType, t->id};
-  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end() && it->second != nullptr) {
-    return it->second;
+  if (auto found = interns_->cachedTypes_.find(key); found != nullptr) {
+    return found;
   }
   Type* result = instantiateType(t, newSimpleTypeMapper(arena_, typeParameter, typeParameter));
   TSPP_ASSERT(core::hasFlag(result->flags, TypeFlags::Conditional),
               "Identity instantiation of a conditional type should remain deferred");
-  interns_->cachedTypes_[key] = result;
+  interns_->cachedTypes_.assign(key, result);
   return result;
 }
 

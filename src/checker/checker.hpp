@@ -24,6 +24,7 @@
 #include "binder/nameresolver.hpp"
 #include "checker/census.hpp"
 #include "checker/checker_store.hpp"
+#include "checker/intern_map.hpp"
 #include "checker/links.hpp"
 #include "checker/mapper.hpp"
 #include "checker/prelude.hpp"
@@ -690,41 +691,70 @@ struct StringMappingKeyHash {
 };
 
 struct InternTables {
-  ankerl::unordered_dense::map<std::string_view, Type*> stringLiteralTypes_;
-  ankerl::unordered_dense::map<jsnum::Number, Type*, NumberHash> numberLiteralTypes_;
-  ankerl::unordered_dense::map<BigIntValue, Type*, BigIntKeyHash> bigintLiteralTypes_;
-  ankerl::unordered_dense::map<EnumLiteralKey, Type*, EnumLiteralKeyHash> enumLiteralTypes_;
-  ankerl::unordered_dense::map<ast::Symbol*, Type*> enumNaNLiteralTypes_;
-  ankerl::unordered_dense::map<ast::Symbol*, Type*> moduleImportAttributesTypes_;
-  ankerl::unordered_dense::map<std::pair<ast::Symbol*, Type*>, Type*, StringMappingKeyHash> stringMappingTypes_;
-  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> templateLiteralTypes_;
-  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
-  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> errorTypes_;
-  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> tupleTypes_;
-  ankerl::unordered_dense::map<PropertiesTypesKey, Type*, PropertiesTypesKeyHash> propertiesTypes_;
-  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> indexedAccessTypes_;
-  ankerl::unordered_dense::map<SubstitutionTypeKey, Type*, SubstitutionTypeKeyHash> substitutionTypes_;
-  ankerl::unordered_dense::map<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseMappedCache_;
-  ankerl::unordered_dense::map<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseHomomorphicMappedCache_;
-  ankerl::unordered_dense::map<UnionOfUnionKey, Type*, UnionOfUnionKeyHash> unionOfUnionTypes_;
-  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> intersectionTypes_;
-  ankerl::unordered_dense::map<CachedTypeKey, Type*, CachedTypeKeyHash> cachedTypes_;
-  ankerl::unordered_dense::map<std::string, ast::Symbol*> unresolvedSymbols_;
-  ankerl::unordered_dense::map<SignatureInstantiationKey, Signature*, SignatureInstantiationKeyHash>
-      signatureInstantiations_;
-  ankerl::unordered_dense::map<CachedSignatureKey, Signature*, CachedSignatureKeyHash> cachedSignatures_;
-  ankerl::unordered_dense::map<ast::Symbol*, ast::Symbol*> undefinedProperties_;
-  ankerl::unordered_dense::map<ast::Symbol*, Type*> uniqueESSymbolTypes_;
-  ankerl::unordered_dense::map<CacheHashKey, MemberLayout*, CacheHashKeyHash> memberLayoutCache_;
-  ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
-      instantiationExpressionTypes_;
+  InternMap<std::string_view, Type*> stringLiteralTypes_;
+  InternMap<jsnum::Number, Type*, NumberHash> numberLiteralTypes_;
+  InternMap<BigIntValue, Type*, BigIntKeyHash> bigintLiteralTypes_;
+  InternMap<EnumLiteralKey, Type*, EnumLiteralKeyHash> enumLiteralTypes_;
+  InternMap<ast::Symbol*, Type*> enumNaNLiteralTypes_;
+  InternMap<ast::Symbol*, Type*> moduleImportAttributesTypes_;
+  InternMap<std::pair<ast::Symbol*, Type*>, Type*, StringMappingKeyHash> stringMappingTypes_;
+  InternMap<CacheHashKey, Type*, CacheHashKeyHash> templateLiteralTypes_;
+  InternMap<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
+  InternMap<CacheHashKey, Type*, CacheHashKeyHash> errorTypes_;
+  InternMap<CacheHashKey, Type*, CacheHashKeyHash> tupleTypes_;
+  InternMap<PropertiesTypesKey, Type*, PropertiesTypesKeyHash> propertiesTypes_;
+  InternMap<CacheHashKey, Type*, CacheHashKeyHash> indexedAccessTypes_;
+  InternMap<SubstitutionTypeKey, Type*, SubstitutionTypeKeyHash> substitutionTypes_;
+  InternMap<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseMappedCache_;
+  InternMap<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseHomomorphicMappedCache_;
+  InternMap<UnionOfUnionKey, Type*, UnionOfUnionKeyHash> unionOfUnionTypes_;
+  InternMap<CacheHashKey, Type*, CacheHashKeyHash> intersectionTypes_;
+  InternMap<CachedTypeKey, Type*, CachedTypeKeyHash> cachedTypes_;
+  InternMap<std::string, ast::Symbol*> unresolvedSymbols_;
+  InternMap<SignatureInstantiationKey, Signature*, SignatureInstantiationKeyHash> signatureInstantiations_;
+  InternMap<CachedSignatureKey, Signature*, CachedSignatureKeyHash> cachedSignatures_;
+  InternMap<ast::Symbol*, ast::Symbol*> undefinedProperties_;
+  InternMap<ast::Symbol*, Type*> uniqueESSymbolTypes_;
+  InternMap<CacheHashKey, MemberLayout*, CacheHashKeyHash> memberLayoutCache_;
+  InternMap<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash> instantiationExpressionTypes_;
   // Facts about a type object that any task reaching the type must see: the binding pattern it was made from, and
-  // whether it is a variance marker.
-  ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;
-  ankerl::unordered_dense::set<Type*> markerTypes_;
+  // whether it is a variance marker (a marker maps to itself).
+  InternMap<Type*, ast::Node*> patternForType_;
+  InternMap<Type*, Type*> markerTypes_;
   // The next MemberLayout id. Layout ids are part of memberLayoutCache_'s keys, so they come from whoever owns the
   // cache: two tasks sharing it must never give one id to different layouts.
   uint32_t memberLayoutCount_ = 0;
+  // Spreads every table over locked shards, before any entry exists, for tasks on several threads.
+  void setShared() {
+    stringLiteralTypes_.setShared();
+    numberLiteralTypes_.setShared();
+    bigintLiteralTypes_.setShared();
+    enumLiteralTypes_.setShared();
+    enumNaNLiteralTypes_.setShared();
+    moduleImportAttributesTypes_.setShared();
+    stringMappingTypes_.setShared();
+    templateLiteralTypes_.setShared();
+    unionTypes_.setShared();
+    errorTypes_.setShared();
+    tupleTypes_.setShared();
+    propertiesTypes_.setShared();
+    indexedAccessTypes_.setShared();
+    substitutionTypes_.setShared();
+    reverseMappedCache_.setShared();
+    reverseHomomorphicMappedCache_.setShared();
+    unionOfUnionTypes_.setShared();
+    intersectionTypes_.setShared();
+    cachedTypes_.setShared();
+    unresolvedSymbols_.setShared();
+    signatureInstantiations_.setShared();
+    cachedSignatures_.setShared();
+    undefinedProperties_.setShared();
+    uniqueESSymbolTypes_.setShared();
+    memberLayoutCache_.setShared();
+    instantiationExpressionTypes_.setShared();
+    patternForType_.setShared();
+    markerTypes_.setShared();
+  }
 };
 
 class Checker;

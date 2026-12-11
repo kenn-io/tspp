@@ -528,13 +528,12 @@ ast::Node* Checker::getCandidateDiscriminantPropertyAccess(FlowState* f, ast::No
 // and never escape the getFlowTypeOfReference function.
 Type* Checker::getEvolvingArrayType(Type* elementType) {
   CachedTypeKey key{CachedTypeKind::EvolvingArrayType, elementType->id};
-  Type*& result = interns_->cachedTypes_[key];
-  if (result == nullptr) {
-    Type* t = newObjectType(ObjectFlags::EvolvingArray, nullptr);
-    t->asEvolvingArrayType()->elementType = elementType;
-    result = t;
+  if (Type* found = interns_->cachedTypes_.find(key); found != nullptr) {
+    return found;
   }
-  return result;
+  Type* t = newObjectType(ObjectFlags::EvolvingArray, nullptr);
+  t->asEvolvingArrayType()->elementType = elementType;
+  return interns_->cachedTypes_.insert(key, t);
 }
 
 Type* Checker::getElementTypeOfEvolvingArrayType(Type* t) {

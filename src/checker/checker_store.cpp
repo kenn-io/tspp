@@ -117,7 +117,9 @@ CheckerStore::CheckerStore(CheckerStoreLayout layout, std::vector<store::FileLay
       resolvedSignatures_(program_, totalKeys, store::TablePolicy::KeepVisitedFileLocal),
       resolvedSymbols_(program_, totalKeys, store::TablePolicy::KeepVisitedFileLocal),
       astSymbols_(std::max<size_t>(totalKeys, 1)),
-      interns_(std::make_unique<InternTables>()) {}
+      interns_(std::make_unique<InternTables>()) {
+  interns_->setShared();
+}
 
 CheckerStore::~CheckerStore() = default;
 

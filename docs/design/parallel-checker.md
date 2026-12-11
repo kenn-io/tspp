@@ -213,11 +213,24 @@ and `CheckerPool` parity green throughout:
        thread with several store-mode tasks taking them in turn. It reproduces single-task output on VS Code and
        t3code with 2 and 4 tasks, and on the corpus except three check-order tests whose cycles make the result depend
        on order.
-   - **4c: parallel execution.** Sharing between threads needs publication rules the one-thread harness does not:
-     - Lazy fields and links are write-once: a read is an acquire load, a write publishes with a compare-and-swap
-       from "not computed", and fields written together publish as one group. A task that finds a group claimed but
-       unfinished computes its own copy into a task-local overlay and keeps using it.
-     - The intern tables become `TypedInterner`s: wait-free reads, a shard lock on miss.
+   - **4c: parallel execution.** Running the harness's tasks on threads under ThreadSanitizer showed that 4b's link
+     rule is a one-thread rule: a task that is not an object's owner writes the object's links into the owner's link
+     stores and arena, and tasks insert into the shared intern tables at once. Threads need each task to write only
+     its own state, with sharing through publication:
+     - **4c.1 (done):** the intern tables are `InternMap`s (`src/checker/intern_map.hpp`): reads probe without
+       locks, and an insert takes its shard's lock and keeps the first object published for a key, which every
+       later insert returns. True intern tables (literals, unions, intersections, tuples, instantiations, layouts)
+       use that rule. Memo caches that store a placeholder while they compute and overwrite it with the result
+       (`cachedTypes_`, `propertiesTypes_`, the reverse-mapped caches, `cachedSignatures_`) keep overwriting, and
+       are not shared between threads.
+     - Links by kind. Identity links on declarations (declared types, type parameters, alias instantiations) are
+       published once by compare-and-swap when the object is created; a task that loses drops its fresh object and
+       uses the winner's. Value caches (a symbol's type, a node's resolved type) start task-local and are shared
+       later only when untainted. "Already checked" state and diagnostics are always task-local. Links of an object
+       a task created are written by that task before the object is reachable and only read by others.
+     - Lazy fields of a type are written in place only by the task that created it; other tasks use overlays, as
+       pool mode does for the prelude. Fields written together publish as one group, after a release of a
+       "complete" flag.
      - Order-dependent results stay in their task. A value computed while a cycle, a limit, a relation cut short or a
        variance measurement was in progress, or one that read a task-local value, goes to the task's overlay, and
        the query frames from step 3b carry the taint to the result that used it. Only files whose check used a
