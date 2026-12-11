@@ -158,6 +158,7 @@ Checker::Checker(CheckerHost& program, PreludeBuildTag, std::vector<Type*>& type
       recordPreludeTypes_(&typesOut),
       recordPreludeSignatures_(&signaturesOut),
       isBuildingPrelude_(true),
+      shareInstantiationMaps_(program.storeSharesPrelude()),
       denseLayout_(&program.denseLayout()),
       localUid_(ast::nextFileUid()),
       mergedSymbols_(arena_, denseLayout_, localUid_),
@@ -253,6 +254,7 @@ Checker::Checker(CheckerHost& program, bool discardsResults)
     // A checker whose results are thrown away shares nothing but the store's tables, which its uncommitted task
     // never writes: objects it made must not reach the tasks whose results are kept.
     if (!discardsResults) {
+      shareInstantiationMaps_ = true;
       interns_ = &store_->interns();
       store_->registerTask(localUid_, this);
       wireStoreLinkOwners();

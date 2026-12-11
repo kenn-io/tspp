@@ -987,7 +987,7 @@ class Checker {
   // A new instantiation map; in store mode tasks on several threads may add to it, so its insert takes a lock.
   InstantiationMap* newInstantiationMap() {
     InstantiationMap& map = instantiationMaps_.emplace_back();
-    if (interns_ != &ownInterns_) {
+    if (shareInstantiationMaps_) {
       map.setShared(1);
     }
     return &map;
@@ -4117,6 +4117,9 @@ class Checker {
   std::vector<Type*>* recordPreludeTypes_ = nullptr;
   std::vector<Signature*>* recordPreludeSignatures_ = nullptr;
   bool isBuildingPrelude_ = false;
+  // Store mode: instantiation maps this checker creates may gain entries from tasks on other threads, the prelude's
+  // included when the prelude is shared.
+  bool shareInstantiationMaps_ = false;
   const SymbolLinkStore<ast::Symbol*>* activeMergedSymbols_ = &mergedSymbols_;
 
   core::Arena arena_;
