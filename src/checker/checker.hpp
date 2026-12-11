@@ -913,21 +913,33 @@ class Checker {
   }
 
   ObjectFlags typeObjectFlags(const Type* t) const {
-    return !t->isPrelude ? t->objectFlags : preludeObjectFlagsSlow(t);
+    return !t->isPrelude ? t->allObjectFlags() : preludeObjectFlagsSlow(t);
   }
   void addTypeObjectFlags(Type* t, ObjectFlags flags) {
     if (!t->isPrelude) [[likely]] {
-      t->objectFlags |= flags;
+      ObjectFlags early = flags & ~Type::kLazyObjectFlagsMask;
+      if (early != ObjectFlags::None) [[unlikely]] {
+        t->objectFlags |= early;
+      }
+      t->lazyObjectFlags.fetch_or(lazyObjectFlagBits(flags), std::memory_order_relaxed);
     } else {
       addPreludeObjectFlagsSlow(t, flags);
     }
   }
   void clearTypeObjectFlags(Type* t, ObjectFlags flags) {
     if (!t->isPrelude) [[likely]] {
-      t->objectFlags &= ~flags;
+      ObjectFlags early = flags & ~Type::kLazyObjectFlagsMask;
+      if (early != ObjectFlags::None) [[unlikely]] {
+        t->objectFlags &= ~early;
+      }
+      t->lazyObjectFlags.fetch_and(static_cast<uint16_t>(~lazyObjectFlagBits(flags)), std::memory_order_relaxed);
     } else {
       clearPreludeObjectFlagsSlow(t, flags);
     }
+  }
+  static uint16_t lazyObjectFlagBits(ObjectFlags flags) {
+    return static_cast<uint16_t>(static_cast<uint32_t>(flags & Type::kLazyObjectFlagsMask) >>
+                                 Type::kLazyObjectFlagsShift);
   }
 
   Type* literalFreshType(const LiteralType* t) const {

@@ -8,6 +8,7 @@
 // no single-checker affinity when M4 shares types across threads.
 
 #include <ankerl/unordered_dense.h>
+#include <atomic>
 
 #include <array>
 #include <cstddef>
@@ -802,8 +803,21 @@ struct Type {
   TypeId id = 0;
   TypeKind kind = TypeKind::Intrinsic;
   bool isPrelude = false;  // set by CheckerPrelude::freeze(); uses padding byte so sizeof(Type) stays 32
+  // Object flags set after the type was created (MembersResolved and the "computed" caches, all within bits 19-29),
+  // shifted down by kLazyObjectFlagsShift. Store-mode tasks on several threads may set them at once, so they live
+  // apart from objectFlags, which is written only before the type is shared. Uses the last padding bytes.
+  std::atomic<uint16_t> lazyObjectFlags{0};
   ast::Symbol* symbol = nullptr;
   TypeAlias* alias = nullptr;
+
+  static constexpr unsigned kLazyObjectFlagsShift = 19;
+  static constexpr ObjectFlags kLazyObjectFlagsMask =
+      static_cast<ObjectFlags>(uint32_t{0xffff} << kLazyObjectFlagsShift);
+  // Every object flag: those set at creation and those set lazily.
+  ObjectFlags allObjectFlags() const {
+    return objectFlags |
+           static_cast<ObjectFlags>(uint32_t{lazyObjectFlags.load(std::memory_order_relaxed)} << kLazyObjectFlagsShift);
+  }
 
   TypeId getId() const { return id; }
   TypeFlags getFlags() const { return flags; }

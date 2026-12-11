@@ -61,7 +61,7 @@ void CheckerPrelude::freeze() {
   for (Type* t : types_) {
     TSPP_ASSERT(t != nullptr && t->id <= checker_->typeCount_, "prelude type id out of range");
     t->isPrelude = !shared;
-    objectFlags_[t->id] = t->objectFlags;
+    objectFlags_[t->id] = t->allObjectFlags();
     if (auto* s = t->asStructuredType(); s != nullptr && s->extra != nullptr) {
       for (const IndexInfo* info : s->extra->indexInfos) {
         if (info != nullptr) {
@@ -99,7 +99,7 @@ uint64_t CheckerPrelude::snapshotHash() const {
   uint64_t h = 0xcbf29ce484222325ULL;
   for (Type* t : types_) {
     hashMix(h, static_cast<uint64_t>(t->flags));
-    hashMix(h, static_cast<uint64_t>(t->objectFlags));
+    hashMix(h, static_cast<uint64_t>(t->allObjectFlags()));
     hashMix(h, t->id);
     hashMix(h, static_cast<uint64_t>(t->kind));
     hashPtr(h, t->symbol);
