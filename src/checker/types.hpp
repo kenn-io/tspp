@@ -1242,6 +1242,19 @@ struct ValueSymbolLinks {
   ast::Symbol* target = nullptr;
   TypeMapper* mapper = nullptr;
   ValueSymbolExtra* extra = nullptr;
+  // Store mode: held by the task computing resolvedType, which publishes it here before letting go.
+  std::atomic<uint8_t> claim{0};
+
+  ValueSymbolLinks() = default;
+  ValueSymbolLinks(const ValueSymbolLinks& o)
+      : resolvedType(o.resolvedType), target(o.target), mapper(o.mapper), extra(o.extra) {}
+  ValueSymbolLinks& operator=(const ValueSymbolLinks& o) {
+    resolvedType = o.resolvedType;
+    target = o.target;
+    mapper = o.mapper;
+    extra = o.extra;
+    return *this;
+  }
 
   Type* getWriteType() const { return extra == nullptr ? nullptr : extra->writeType; }
   Type* getNameType() const { return extra == nullptr ? nullptr : extra->nameType; }

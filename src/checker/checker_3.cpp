@@ -3612,6 +3612,14 @@ Type* Checker::getWriteTypeOfInstantiatedSymbol(ast::Symbol* symbol) {
 }
 
 Type* Checker::getTypeOfVariableOrParameterOrProperty(ast::Symbol* symbol) {
+  if (shareInstantiationMaps_ && activeTask_ != nullptr && !isStoreValueSymbolTypeBypassed(symbol) &&
+      store_->symbolKey(symbol).valid()) {
+    return claimValueSymbolType(symbol, [&] { return getTypeOfVariableOrParameterOrPropertyInStore(symbol); });
+  }
+  return getTypeOfVariableOrParameterOrPropertyInStore(symbol);
+}
+
+Type* Checker::getTypeOfVariableOrParameterOrPropertyInStore(ast::Symbol* symbol) {
   if (!isStoreValueSymbolTypeBypassed(symbol)) {
     if (activeTask_ != nullptr) {
       if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
