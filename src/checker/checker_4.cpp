@@ -846,11 +846,11 @@ ast::Symbol* Checker::getUnresolvedSymbolForEntityName(ast::Node* name) {
     if (auto found = interns_->unresolvedSymbols_.find(path); found != nullptr) {
       return found;
     }
+    // The symbol is complete before another task can find it.
     ast::Symbol* result = newSymbolEx(ast::SymbolFlags::TypeAlias, text, ast::CheckFlags::Unresolved);
-    result = interns_->unresolvedSymbols_.insert(std::move(path), result);
     result->setParent(parentSymbol);
     typeAliasLinks_.get(result)->declaredType = unresolvedType_;
-    return result;
+    return interns_->unresolvedSymbols_.insert(std::move(path), result);
   }
   return unknownSymbol_;
 }

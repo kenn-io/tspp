@@ -63,6 +63,7 @@ class InternMap {
 
   // Interns value for key unless the key already has an object, and returns the object the key has now.
   V insert(const K& key, V value) {
+    TSPP_ASSERT(value != nullptr, "InternMap: nullptr means absent and cannot be interned");
     uint64_t hash = Hash{}(key);
     Shard& shard = shards_[shardOf(hash)];
     std::unique_lock lock(shard.mutex, std::defer_lock);
@@ -127,6 +128,7 @@ class InternMap {
   // Sets key's object, replacing any earlier one. Only for memo caches that store a placeholder while they compute,
   // which store-mode tasks on several threads must not share; an intern table uses insert.
   void assign(const K& key, V value) {
+    TSPP_ASSERT(value != nullptr, "InternMap: nullptr means absent and cannot be cached");
     uint64_t hash = Hash{}(key);
     Shard& shard = shards_[shardOf(hash)];
     std::unique_lock lock(shard.mutex, std::defer_lock);
