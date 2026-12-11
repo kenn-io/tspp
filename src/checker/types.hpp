@@ -25,6 +25,7 @@
 #include "core/assert.hpp"
 #include "core/flags.hpp"
 #include "core/intern_map.hpp"
+#include "core/mutex.hpp"
 #include "core/options.gen.hpp"
 #include "core/tristate.gen.hpp"
 #include "diagnostics/diagnostics.hpp"
@@ -1601,6 +1602,21 @@ struct TypeNodeLinks {
   std::span<Type* const> outerTypeParameters;
   // Go tells a computed empty list from an unset one by nil.
   bool outerTypeParametersComputed = false;
+  // Store mode: held by the task computing resolvedType, which other tasks may reach before that task commits (a
+  // deferred type reference names its node), so the result is published here before the claim is let go.
+  std::atomic<uint8_t> claim{0};
+
+  TypeNodeLinks() = default;
+  TypeNodeLinks(const TypeNodeLinks& o)
+      : resolvedType(o.resolvedType),
+        outerTypeParameters(o.outerTypeParameters),
+        outerTypeParametersComputed(o.outerTypeParametersComputed) {}
+  TypeNodeLinks& operator=(const TypeNodeLinks& o) {
+    resolvedType = o.resolvedType;
+    outerTypeParameters = o.outerTypeParameters;
+    outerTypeParametersComputed = o.outerTypeParametersComputed;
+    return *this;
+  }
 };
 
 struct ComputedNameNodeLinks {
@@ -1617,6 +1633,9 @@ struct SourceFileLinks {
   bool unusedChecked = false;
   ast::Symbol* externalHelpersModule = nullptr;
   ExternalEmitHelpers requestedExternalEmitHelpers = ExternalEmitHelpers::None;
+  // Any task may queue a deferred check or an unused-identifier node in this file while its own task runs the queue,
+  // so the queues are used under queueMu.
+  core::CopyableMutex queueMu;
   std::vector<ast::Node*> deferredNodes;
   ankerl::unordered_dense::set<ast::Node*> deferredNodesSet;
   std::vector<ast::Node*> identifierCheckNodes;
@@ -1671,6 +1690,21 @@ struct SignatureLinks {
   Signature* resolvedSignature = nullptr;
   Signature* effectsSignature = nullptr;
   Signature* decoratorSignature = nullptr;
+  // Held by the task resolving resolvedSignature. resolvingSignature marks a resolution in progress, which means a
+  // cycle only to that task; others wait for the claim.
+  std::atomic<uint8_t> claim{0};
+
+  SignatureLinks() = default;
+  SignatureLinks(const SignatureLinks& o)
+      : resolvedSignature(o.resolvedSignature),
+        effectsSignature(o.effectsSignature),
+        decoratorSignature(o.decoratorSignature) {}
+  SignatureLinks& operator=(const SignatureLinks& o) {
+    resolvedSignature = o.resolvedSignature;
+    effectsSignature = o.effectsSignature;
+    decoratorSignature = o.decoratorSignature;
+    return *this;
+  }
 };
 
 static_assert(std::is_trivially_destructible_v<SymbolReferenceLinks>);

@@ -367,6 +367,8 @@ struct DeclarationFileLinks {
 };
 
 struct ContainingSymbolLinks {
+  // Tasks on several threads look up and fill these caches; they are used under mu.
+  core::CopyableMutex mu;
   // Symbols of nodes which which logically contain this one, cached by file the request is made within
   ankerl::unordered_dense::map<ast::SourceFile*, std::vector<ast::Symbol*>> extendedContainersByFile;
   // Containers (other than the parent) which this symbol is aliased in
@@ -1575,6 +1577,8 @@ class Checker {
   Type* getTypeAtLocation(ast::Node* node);
   Type* getContextualType(ast::Node* node, ContextFlags contextFlags);
   Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
+  Signature* getResolvedSignatureWorker(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
+                                        CheckMode checkMode);
   std::string typeToString(Type* t, ast::Node* enclosingDeclaration = nullptr);
   std::string symbolToString(ast::Symbol* symbol);
   std::string signatureToString(Signature* s);
@@ -2041,8 +2045,21 @@ class Checker {
         }
       }
     }
-    const TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
-    return links != nullptr ? links->resolvedType : nullptr;
+    TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
+    if (links == nullptr) {
+      return nullptr;
+    }
+    if (shareInstantiationMaps_) {
+      // Another task may be computing it; its result is published before it lets go of the claim.
+      if (Type* t = std::atomic_ref(links->resolvedType).load(std::memory_order_acquire); t != nullptr) {
+        return t;
+      }
+      if (links->claim.load(std::memory_order_acquire) != 0 && !holdsClaim(&links->claim)) {
+        waitForClaim(&links->claim, [&] { return links->claim.load(std::memory_order_acquire) == 0; });
+      }
+      return std::atomic_ref(links->resolvedType).load(std::memory_order_acquire);
+    }
+    return links->resolvedType;
   }
   Type* tryGetCachedExprType(ast::Node* node) {
     if (activeTask_ != nullptr || hasCommittedToStore_) {
@@ -2074,6 +2091,20 @@ class Checker {
   }
   template <class Compute>
   Type* cachedTypeNode(ast::Node* node, Compute&& compute) {
+    if (shareInstantiationMaps_ && activeTask_ != nullptr && store_->nodeKey(node).valid()) {
+      TypeNodeLinks* links = typeNodeLinks_.get(node);
+      return withClaim(links->claim, [&] {
+        Type* t = cachedTypeNodeInStore(node, compute);
+        Type* expected = nullptr;
+        std::atomic_ref(links->resolvedType)
+            .compare_exchange_strong(expected, t, std::memory_order_acq_rel, std::memory_order_acquire);
+        return t;
+      });
+    }
+    return cachedTypeNodeInStore(node, compute);
+  }
+  template <class Compute>
+  Type* cachedTypeNodeInStore(ast::Node* node, Compute&& compute) {
     if (activeTask_ != nullptr) {
       if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
         if (uint32_t id = activeTask_->read(store_->typeNodes(), sk.file, sk.key); id != 0) {
@@ -2972,6 +3003,28 @@ class Checker {
   void popClaim(const void* key);
   bool holdsClaim(const void* key) const;
   bool claimWouldDeadlock(const void* key) const;
+  // Runs fn while holding claim (0 free, 1 held): at once if this task already holds it further up its stack, else
+  // after taking it, waiting for another task to let go if need be.
+  template <class Fn>
+  auto withClaim(std::atomic<uint8_t>& claim, Fn&& fn) -> decltype(fn()) {
+    if (holdsClaim(&claim)) {
+      return fn();
+    }
+    for (;;) {
+      uint8_t free = 0;
+      if (claim.compare_exchange_weak(free, 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        break;
+      }
+      if (free != 0 && !waitForClaim(&claim, [&] { return claim.load(std::memory_order_acquire) == 0; })) {
+        core::fatal("withClaim: tasks wait for each other");
+      }
+    }
+    pushClaim(&claim);
+    auto result = fn();
+    popClaim(&claim);
+    claim.store(0, std::memory_order_release);
+    return result;
+  }
   // Waits until released() says another task has completed or given up its claim on key. Returns false, without
   // waiting, if waiting would never end.
   template <class Released>

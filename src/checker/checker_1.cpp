@@ -2293,7 +2293,12 @@ void Checker::checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* 
   if (checkUnused && !links->unusedChecked) {
     // The unused identifiers check relies on a full type check having first been performed
     if (!sourceFile->isDeclarationFile) {
-      checkUnusedIdentifiers(links->identifierCheckNodes);
+      std::vector<ast::Node*> nodes;
+      {
+        std::lock_guard lock(links->queueMu);
+        nodes = links->identifierCheckNodes;
+      }
+      checkUnusedIdentifiers(nodes);
     }
     links->unusedChecked = true;
   }
@@ -2603,8 +2608,15 @@ bool Checker::isSourceElementUnreachable(ast::Node* node) {
 
 void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
   SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
-  for (size_t i = 0; i < links->deferredNodes.size(); ++i) {
-    ast::Node* node = links->deferredNodes[i];
+  for (size_t i = 0;; ++i) {
+    ast::Node* node = nullptr;
+    {
+      std::lock_guard lock(links->queueMu);
+      if (i >= links->deferredNodes.size()) {
+        break;
+      }
+      node = links->deferredNodes[i];
+    }
     ast::Node* saveCurrentNode = currentNode_;
     currentNode_ = node;
     instantiationCount_ = 0;
@@ -2661,6 +2673,7 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
     }
     currentNode_ = saveCurrentNode;
   }
+  std::lock_guard lock(links->queueMu);
   links->deferredNodes.clear();
   links->deferredNodesSet.clear();
 }
@@ -2719,6 +2732,7 @@ void Checker::checkNodeDeferred(ast::Node* node) {
   }
 #endif
   SourceFileLinks* links = sourceFileLinks_.get(file);
+  std::lock_guard lock(links->queueMu);
   if (links->deferredNodesSet.insert(node).second) {
     links->deferredNodes.push_back(node);
   }
@@ -5489,6 +5503,7 @@ void Checker::checkTypeParametersNotReferenced(ast::Node* root, std::span<ast::N
 void Checker::registerForUnusedIdentifiersCheck(ast::Node* node) {
   ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
   SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
+  std::lock_guard lock(links->queueMu);
   links->identifierCheckNodes.push_back(node);
 }
 
