@@ -5214,6 +5214,73 @@ TEST(CheckerStore, ProgramCheckerAgreesWithFileOwnersAfterTasks) {
   EXPECT_EQ(p.program->getTypeChecker().getTypeAtLocation(fName), fromOwner);
 }
 
+TEST(CheckerStore, TasksRunChecksAnotherTaskDeferredInTheirFiles) {
+  // a.ts goes to the first task and reads C.p, whose type comes from an initializer in b.ts (both are scripts, so a.ts
+  // comes first). Checking that initializer
+  // defers the arrow's body, and reading C.q defers the check of q's assertion. b.ts's own task reuses both types
+  // without checking the initializers again, so it must still run what the first task deferred, with what the first
+  // task recorded for it. Otherwise _secret looks unused, and the assertion check finds no expression type.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "const n = new C().p();\nconst q = new C().q.get();\n"},
+      {"/.src/b.ts", R"(
+declare function derived<T>(f: (r: number) => T): { get(): T };
+class C {
+  private readonly _secret = 1;
+  p = (): number => this._secret + 1;
+  q = derived((r: number) => {
+    if (r > 0) {
+      return undefined;
+    }
+    return r ? String(<any>this._other) : undefined;
+  });
+  private readonly _other = 2;
+}
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}, {"nounusedlocals", "true"}};
+  std::vector<std::string> oneTask = storeTaskDiagnostics(files, cfg, 0);
+  ASSERT_EQ(oneTask, std::vector<std::string>{});
+  EXPECT_EQ(storeTaskDiagnostics(files, cfg, 2), oneTask);
+}
+
+TEST(CheckerStore, TasksAgreeOnLateBoundPrivateMembers) {
+  // a.ts (first task) resolves C's members, binding its computed members; b.ts's task then checks C. The members it
+  // finds unused must be the ones the shared type holds and the reads marked.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "const r = new C().read() + new C().readIndexed();\n"},
+      {"/.src/b.ts", R"(
+const key = "x";
+const other = "secret";
+class C {
+  private [key] = 1;
+  private [other] = 2;
+  read() { return this.x; }
+  readIndexed() { return this[other]; }
+}
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}, {"nounusedlocals", "true"}};
+  std::vector<std::string> oneTask = storeTaskDiagnostics(files, cfg, 0);
+  ASSERT_EQ(oneTask, std::vector<std::string>{});
+  EXPECT_EQ(storeTaskDiagnostics(files, cfg, 2), oneTask);
+}
+
+TEST(CheckerStore, TasksKeepTypeOnlyExportsOutOfValues) {
+  // holder.ts's task resolves the barrel namespace's exports; use.ts's task reads a member through that namespace and
+  // must still see that x is exported only as a type.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/dep.ts", "export const x = 1;\n"},
+      {"/.src/barrel.ts", "export type * from \"./dep\";\n"},
+      {"/.src/holder.ts", "import * as ns from \"./barrel\";\nexport const cached = ns;\nexport type T = typeof ns;\n"},
+      {"/.src/use.ts", "import { cached } from \"./holder\";\nexport const v = cached.x;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"module", "esnext"}, {"noemit", "true"}};
+  std::vector<std::string> oneTask = storeTaskDiagnostics(files, cfg, 0);
+  ASSERT_FALSE(oneTask.empty());
+  EXPECT_EQ(storeTaskDiagnostics(files, cfg, 2), oneTask);
+  EXPECT_EQ(storeTaskDiagnostics(files, cfg, 3), oneTask);
+}
+
 TEST(CheckerStore, DiscardAndRecheckLeavesStoreCleanAndMatchesSemanticAndDeclarationDiagnostics) {
   std::vector<testutil::harnessutil::TestFile> files = {
       {"/.src/dep.ts", R"(

@@ -24,13 +24,13 @@
 #include "binder/nameresolver.hpp"
 #include "checker/census.hpp"
 #include "checker/checker_store.hpp"
-#include "checker/intern_map.hpp"
 #include "checker/links.hpp"
 #include "checker/mapper.hpp"
 #include "checker/prelude.hpp"
 #include "checker/types.hpp"
 #include "core/arena.hpp"
 #include "core/compileroptions.hpp"
+#include "core/intern_map.hpp"
 #include "core/linkstore.hpp"
 #include "core/options.gen.hpp"
 #include "core/tristate.hpp"
@@ -58,6 +58,8 @@ class ModuleSpecifierGenerationHost;
 }
 
 namespace tspp::checker {
+
+using core::InternMap;
 
 class NodeBuilder;
 struct VerbosityContext;
@@ -723,7 +725,7 @@ struct InternTables {
   InternMap<Type*, Type*> markerTypes_;
   // The next MemberLayout id. Layout ids are part of memberLayoutCache_'s keys, so they come from whoever owns the
   // cache: two tasks sharing it must never give one id to different layouts.
-  uint32_t memberLayoutCount_ = 0;
+  std::atomic<uint32_t> memberLayoutCount_{0};
   // Spreads every table over locked shards, before any entry exists, for tasks on several threads.
   void setShared() {
     stringLiteralTypes_.setShared();
@@ -973,16 +975,44 @@ class Checker {
   }
 
   const InstantiationMap* instantiations(const ObjectType* t) const {
-    return !t->isPrelude ? t->instantiations : preludeInstantiationsSlow(t);
+    return !t->isPrelude ? std::atomic_ref(const_cast<ObjectType*>(t)->instantiations).load(std::memory_order_acquire)
+                         : preludeInstantiationsSlow(t);
   }
   InstantiationMap& ensureInstantiations(ObjectType* t) {
+    return ensureInstantiations(t, [](InstantiationMap&) {});
+  }
+  // As above; seed fills a new map before any other task can see it.
+  template <class Seed>
+  InstantiationMap& ensureInstantiations(ObjectType* t, Seed&& seed) {
     if (!t->isPrelude) [[likely]] {
-      if (t->instantiations == nullptr) {
-        t->instantiations = &instantiationMaps_.emplace_back();
-      }
-      return *t->instantiations;
+      return installInstantiationMap(t->instantiations, seed);
     }
-    return ensurePreludeInstantiationsSlow(t);
+    InstantiationMap& map = ensurePreludeInstantiationsSlow(t);
+    seed(map);
+    return map;
+  }
+  // A new instantiation map; in store mode tasks on several threads may add to it, so its insert takes a lock.
+  InstantiationMap* newInstantiationMap() {
+    InstantiationMap& map = instantiationMaps_.emplace_back();
+    if (shareInstantiationMaps_) {
+      map.setShared(1);
+    }
+    return &map;
+  }
+  // The map in slot, installed once: two tasks that find it empty at once both use the first one installed.
+  InstantiationMap& installInstantiationMap(InstantiationMap*& slot) {
+    return installInstantiationMap(slot, [](InstantiationMap&) {});
+  }
+  template <class Seed>
+  InstantiationMap& installInstantiationMap(InstantiationMap*& slot, Seed&& seed) {
+    std::atomic_ref ref(slot);
+    InstantiationMap* cur = ref.load(std::memory_order_acquire);
+    if (cur == nullptr) {
+      InstantiationMap* fresh = newInstantiationMap();
+      seed(*fresh);
+      cur = ref.compare_exchange_strong(cur, fresh, std::memory_order_acq_rel, std::memory_order_acquire) ? fresh : cur;
+    }
+    return *cur;
   }
 
   ast::SymbolTable* structuredMembers(const StructuredType* t) const {
@@ -1439,10 +1469,7 @@ class Checker {
         prelude_->ownsConditionalRoot(root)) [[unlikely]] {
       return ensurePreludeConditionalInstantiationsSlow(root);
     }
-    if (root->instantiations == nullptr) {
-      root->instantiations = &instantiationMaps_.emplace_back();
-    }
-    return *root->instantiations;
+    return installInstantiationMap(root->instantiations);
   }
 
   // Signature lazy-field accessors and extra helpers (types.go).
@@ -4102,6 +4129,9 @@ class Checker {
   std::vector<Type*>* recordPreludeTypes_ = nullptr;
   std::vector<Signature*>* recordPreludeSignatures_ = nullptr;
   bool isBuildingPrelude_ = false;
+  // Store mode: instantiation maps this checker creates may gain entries from tasks on other threads, the prelude's
+  // included when the prelude is shared.
+  bool shareInstantiationMaps_ = false;
   const SymbolLinkStore<ast::Symbol*>* activeMergedSymbols_ = &mergedSymbols_;
 
   core::Arena arena_;

@@ -4389,7 +4389,7 @@ Type* Checker::getDeclaredTypeOfClassOrInterface(ast::Symbol* symbol) {
       d->outerTypeParameterCount = static_cast<int32_t>(outerTypeParameters.size());
       setResolvedTypeArguments(d, d->typeParameters());
       InstantiationMap& inst = ensureInstantiations(d);
-      inst[getTypeListKey(resolvedTypeArguments(d))] = t;
+      inst.insert(getTypeListKey(resolvedTypeArguments(d)), t);
       d->target = t;
     }
   };
@@ -4780,7 +4780,7 @@ Type* Checker::createTupleTargetType(std::span<TupleElementInfo const> elementIn
   d->thisType->asTypeParameter()->constraint = t;
   typeParameters.push_back(d->thisType);
   d->allTypeParameters = arena_.copyArray<Type*>(typeParameters);
-  ensureInstantiations(d)[getTypeListKey(d->typeParameters())] = t;
+  ensureInstantiations(d).insert(getTypeListKey(d->typeParameters()), t);
   d->target = t;
   setResolvedTypeArguments(d, d->typeParameters());
   d->declaredMembersResolved = true;
@@ -5453,8 +5453,8 @@ Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
         // an instantiation of the type alias with the type parameters supplied as type arguments.
         TypeAliasLinks* links = typeAliasLinks_.get(symbol);
         links->typeParameters = arena_.copyArray<Type*>(typeParameters);
-        links->instantiations = &instantiationMaps_.emplace_back();
-        (*links->instantiations)[getTypeListKey(links->typeParameters)] = t;
+        links->instantiations = newInstantiationMap();
+        links->instantiations->insert(getTypeListKey(links->typeParameters), t);
       }
       if (t == intrinsicMarkerType_ && symbol->name() == "BuiltinIteratorReturn") {
         t = strictBuiltinIteratorReturn_ ? undefinedType_ : anyType_;
@@ -7393,7 +7393,7 @@ MemberLayout* Checker::createMemberLayout(Type* t, std::span<Type* const> baseTy
     }
   }
   MemberLayout* layout = arena_.make<MemberLayout>();
-  layout->id = interns_->memberLayoutCount_++;
+  layout->id = interns_->memberLayoutCount_.fetch_add(1, std::memory_order_relaxed);
   layout->members = layoutMembers;
   layout->baseIndices = arena_.copyArray<int32_t>(layoutBaseIndices);
   return layout;

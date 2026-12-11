@@ -158,6 +158,7 @@ Checker::Checker(CheckerHost& program, PreludeBuildTag, std::vector<Type*>& type
       recordPreludeTypes_(&typesOut),
       recordPreludeSignatures_(&signaturesOut),
       isBuildingPrelude_(true),
+      shareInstantiationMaps_(program.storeSharesPrelude()),
       denseLayout_(&program.denseLayout()),
       localUid_(ast::nextFileUid()),
       mergedSymbols_(arena_, denseLayout_, localUid_),
@@ -253,6 +254,7 @@ Checker::Checker(CheckerHost& program, bool discardsResults)
     // A checker whose results are thrown away shares nothing but the store's tables, which its uncommitted task
     // never writes: objects it made must not reach the tasks whose results are kept.
     if (!discardsResults) {
+      shareInstantiationMaps_ = true;
       interns_ = &store_->interns();
       store_->registerTask(localUid_, this);
       wireStoreLinkOwners();
@@ -452,35 +454,65 @@ void Checker::initStandalone() {
 // another task owns to it.
 void Checker::wireStoreLinkOwners() {
   mergedSymbols_.setOwnerLookup(&ownerDenseLinks<&Checker::mergedSymbols_>, store_);
+  mergedSymbols_.setShared();
   symbolReferenceLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::symbolReferenceLinks_>, store_);
+  symbolReferenceLinks_.setShared();
   signatureLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::signatureLinks_>, store_);
+  signatureLinks_.setShared();
   symbolNodeLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::symbolNodeLinks_>, store_);
+  symbolNodeLinks_.setShared();
   typeNodeLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::typeNodeLinks_>, store_);
+  typeNodeLinks_.setShared();
   valueSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::valueSymbolLinks_>, store_);
+  valueSymbolLinks_.setShared();
   aliasSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::aliasSymbolLinks_>, store_);
+  aliasSymbolLinks_.setShared();
   deferredSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::deferredSymbolLinks_>, store_);
+  deferredSymbolLinks_.setShared();
   mappedSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::mappedSymbolLinks_>, store_);
+  mappedSymbolLinks_.setShared();
   reverseMappedSymbolLinks_.setOwnerLookup(&ownerDenseLinks<&Checker::reverseMappedSymbolLinks_>, store_);
+  reverseMappedSymbolLinks_.setShared();
   nodeLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::nodeLinks_>, store_);
+  nodeLinks_.setShared();
   lateBoundLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::lateBoundLinks_>, store_);
+  lateBoundLinks_.setShared();
   typeAliasLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::typeAliasLinks_>, store_);
+  typeAliasLinks_.setShared();
   declaredTypeLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::declaredTypeLinks_>, store_);
+  declaredTypeLinks_.setShared();
   spreadLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::spreadLinks_>, store_);
+  spreadLinks_.setShared();
   membersAndExportsLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::membersAndExportsLinks_>, store_);
+  membersAndExportsLinks_.setShared();
   moduleSymbolLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::moduleSymbolLinks_>, store_);
+  moduleSymbolLinks_.setShared();
   exportTypeLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::exportTypeLinks_>, store_);
+  exportTypeLinks_.setShared();
   enumMemberLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::enumMemberLinks_>, store_);
+  enumMemberLinks_.setShared();
   assertionLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::assertionLinks_>, store_);
+  assertionLinks_.setShared();
   arrayLiteralLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::arrayLiteralLinks_>, store_);
+  arrayLiteralLinks_.setShared();
   computedNameLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::computedNameLinks_>, store_);
+  computedNameLinks_.setShared();
   varianceLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::varianceLinks_>, store_);
+  varianceLinks_.setShared();
   markedAssignmentSymbolLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::markedAssignmentSymbolLinks_>, store_);
+  markedAssignmentSymbolLinks_.setShared();
   switchStatementLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::switchStatementLinks_>, store_);
+  switchStatementLinks_.setShared();
   jsxElementLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::jsxElementLinks_>, store_);
+  jsxElementLinks_.setShared();
   containingSymbolLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::containingSymbolLinks_>, store_);
+  containingSymbolLinks_.setShared();
   declarationLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::declarationLinks_>, store_);
+  declarationLinks_.setShared();
   sourceFileLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::sourceFileLinks_>, store_);
+  sourceFileLinks_.setShared();
   declarationFileLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::declarationFileLinks_>, store_);
+  declarationFileLinks_.setShared();
   if (Checker* owner = store_->programOwner(); owner != nullptr) {
     mergedSymbols_.setProgramOwner(&owner->mergedSymbols_);
     symbolReferenceLinks_.setProgramOwner(&owner->symbolReferenceLinks_);
@@ -510,7 +542,10 @@ void Checker::initFromPrelude(const CheckerPrelude& prelude) {
   symbolCount_ = src.symbolCount_;
   signatureCount_ = src.signatureCount_;
   totalInstantiationCount_ = src.totalInstantiationCount_;
-  interns_->memberLayoutCount_ = std::max(interns_->memberLayoutCount_, src.interns_->memberLayoutCount_);
+  // Tasks start one at a time, before any runs, so a plain maximum is enough here.
+  interns_->memberLayoutCount_.store(std::max(interns_->memberLayoutCount_.load(std::memory_order_relaxed),
+                                              src.interns_->memberLayoutCount_.load(std::memory_order_relaxed)),
+                                     std::memory_order_relaxed);
 
   // Frozen global symbols and tables live in the prelude arena.
   globals_ = src.globals_;
@@ -700,7 +735,8 @@ void Checker::initFromPrelude(const CheckerPrelude& prelude) {
       TypeAliasLinks* dst = typeAliasLinks_.get(sym);
       *dst = val;
       if (val.instantiations != nullptr) {
-        dst->instantiations = &instantiationMaps_.emplace_back(*val.instantiations);
+        dst->instantiations = newInstantiationMap();
+        dst->instantiations->insertAll(*val.instantiations);
       }
     });
   }
@@ -863,9 +899,9 @@ const InstantiationMap* Checker::preludeInstantiationsSlow(const ObjectType* t) 
 InstantiationMap& Checker::ensurePreludeInstantiationsSlow(ObjectType* t) {
   PreludeTypeOverlay* ov = ensurePreludeOverlay(t);
   if (ov->instantiations == nullptr) {
-    ov->instantiations = &instantiationMaps_.emplace_back();
+    ov->instantiations = newInstantiationMap();
     if (t->instantiations != nullptr) {
-      *ov->instantiations = *t->instantiations;
+      ov->instantiations->insertAll(*t->instantiations);
     }
   }
   return *ov->instantiations;
@@ -886,9 +922,9 @@ ast::SymbolTable* Checker::ensurePreludeUnionPropertyCacheSlow(UnionOrIntersecti
 InstantiationMap& Checker::ensurePreludeConditionalInstantiationsSlow(ConditionalRoot* root) {
   InstantiationMap*& slot = preludeConditionalInstantiations_[root];
   if (slot == nullptr) {
-    slot = &instantiationMaps_.emplace_back();
+    slot = newInstantiationMap();
     if (root->instantiations != nullptr) {
-      *slot = *root->instantiations;
+      slot->insertAll(*root->instantiations);
     }
   }
   return *slot;
