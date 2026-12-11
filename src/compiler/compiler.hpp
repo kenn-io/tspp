@@ -398,9 +398,9 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithChecker(checker::Checker& c, ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getSuggestionDiagnosticsWithChecker(checker::Checker& c, ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getDeclarationDiagnosticsForFile(ast::SourceFile* sourceFile);
-  // TEST HARNESS: the store tasks, created once.
-  void createStoreTaskCheckers(int tasks);
-  std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithStoreTasks(int tasks);
+  // TEST HARNESS: creates the store tasks once; false if the harness declines.
+  bool createStoreTaskCheckers(int tasks);
+  std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithStoreTasks();
   // TEST HARNESS: the task that checked file, once the store-task harness has run.
   checker::Checker* storeTaskOwner(ast::SourceFile* file) const;
   std::vector<ast::DiagnosticPtr> getBindAndCheckDiagnosticsWithChecker(checker::Checker& c,

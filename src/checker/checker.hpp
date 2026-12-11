@@ -772,6 +772,10 @@ class Checker {
 
   std::vector<ast::DiagnosticPtr> getDiagnostics(ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getSuggestionDiagnostics(ast::SourceFile* sourceFile);
+  // The suggestions already reported in sourceFile, without checking it.
+  std::vector<ast::DiagnosticPtr> reportedSuggestions(ast::SourceFile* sourceFile) {
+    return suggestionDiagnostics_.getDiagnosticsForFile(sourceFile);
+  }
   std::vector<ast::DiagnosticPtr> getGlobalDiagnostics();
   // Store mode: the link stores of another task's objects (see CheckerStore::registerTask).
   template <auto Member>
@@ -1395,7 +1399,8 @@ class Checker {
     }
   }
   InstantiationMap& ensureConditionalInstantiations(ConditionalRoot* root) {
-    if (prelude_ != nullptr && prelude_->hasConditionalRoots() && prelude_->ownsConditionalRoot(root)) [[unlikely]] {
+    if (prelude_ != nullptr && prelude_->hasConditionalRoots() && !prelude_->shared() &&
+        prelude_->ownsConditionalRoot(root)) [[unlikely]] {
       return ensurePreludeConditionalInstantiationsSlow(root);
     }
     if (root->instantiations == nullptr) {

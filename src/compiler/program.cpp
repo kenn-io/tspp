@@ -311,13 +311,13 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile*
   if (storeTasks() > 1 && storeTaskOwners_.empty() && !checkerPool().createdCheckers().empty()) {
     storeTasksDeclined_ = true;
   }
-  if (storeTasks() > 1 && !storeTasksDeclined_) {
+  if (storeTasks() > 1 && !storeTasksDeclined_ && createStoreTaskCheckers(storeTasks())) {
     if (sourceFile == nullptr) {
-      return getSemanticDiagnosticsWithStoreTasks(storeTasks());
+      return getSemanticDiagnosticsWithStoreTasks();
     }
     // The harness checks every file once; a file's diagnostics come from the task that checked it
     // (getTypeCheckerForFileExclusive).
-    getSemanticDiagnosticsWithStoreTasks(storeTasks());
+    getSemanticDiagnosticsWithStoreTasks();
   }
   if (useStore() && storeDiscardAndRecheck()) {
     checker::CheckerStore* store = checkerStore();
@@ -1342,27 +1342,40 @@ std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnosticsWithChecker(che
   if (skipTypeChecking(sourceFile, false)) {
     return {};
   }
-  return c.getSuggestionDiagnostics(sourceFile);
+  std::vector<ast::DiagnosticPtr> result = c.getSuggestionDiagnostics(sourceFile);
+  // TEST HARNESS (storeTasks()): another task may have reported a suggestion in this file while checking its own,
+  // and suggestions do not travel through the store as diagnostics do.
+  for (const std::unique_ptr<checker::Checker>& task : storeTaskCheckers_) {
+    if (task.get() != &c) {
+      std::ranges::move(task->reportedSuggestions(sourceFile), std::back_inserter(result));
+    }
+  }
+  return result;
 }
 
 // TEST HARNESS (M4 step 4b): several store-mode checkers on one thread take the files in turn, in program order, so
 // each reads what the others committed. A file's diagnostics come from the checker that checked it, after it has
 // taken in every committed diagnostic, as single-task store mode reports them.
-void Program::createStoreTaskCheckers(int tasks) {
+bool Program::createStoreTaskCheckers(int tasks) {
   if (!storeTaskCheckers_.empty()) {
-    return;
+    return true;
   }
   checkerPool();
-  checkerPrelude();
+  // Without a prelude each task would rerun startup on its own, and startup can leave state behind that depends on
+  // which task ran it, so the program runs as one task.
+  if (storeTasksDeclined_ || checkerPrelude() == nullptr) {
+    storeTasksDeclined_ = true;
+    return false;
+  }
   for (int t = 0; t < tasks; t++) {
     storeTaskCheckers_.push_back(std::make_unique<checker::Checker>(*checkerHost_));
   }
+  return true;
 }
 
-std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks(int tasks) {
+std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks() {
   std::span<ast::SourceFile* const> files = processed_.files;
   if (storeTaskOwners_.empty()) {
-    createStoreTaskCheckers(tasks);
     storeTaskOwners_.assign(files.size(), nullptr);
     size_t turn = 0;
     for (size_t i = 0; i < files.size(); i++) {

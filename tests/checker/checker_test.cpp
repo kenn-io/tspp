@@ -5105,6 +5105,55 @@ TEST(CheckerStore, UnportedWorkInATaskIsReported) {
   EXPECT_NE(std::ranges::find(unported, std::string_view("getSymbolAtLocation:importMeta")), unported.end());
 }
 
+TEST(CheckerStore, TasksWithoutAPreludeMatchOneTask) {
+  // Comparing wildcard ambient-module attributes at startup leaves a live inference context, so the program has no
+  // prelude and every task starts standalone.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+type Ignore<X> = number;
+declare function f<T>(x: T extends Ignore<infer U> ? U : never): void;
+declare module "*.x" with { type: typeof f } {
+  export const a: number;
+}
+const checkA: typeof f = (x: string) => {};
+)"},
+      {"/.src/b.ts", R"(
+declare module "*.x" with { type: <T>(x: never) => void } {
+  export const b: string;
+}
+const checkB: typeof f = (x: string) => {};
+)"},
+      {"/.src/c.ts", "const checkC: typeof f = (x: string) => {};\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  std::vector<std::string> oneTask = storeTaskDiagnostics(files, cfg, 0);
+  ASSERT_FALSE(oneTask.empty());
+  EXPECT_EQ(storeTaskDiagnostics(files, cfg, 2), oneTask);
+}
+
+TEST(CheckerStore, TasksKeepSuggestionsAnotherTaskReported) {
+  // Checking a.ts reads value's initializer in b.ts and reports old's deprecation there; b.ts's own task then finds
+  // the initializer done and reports nothing.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "const use = value;\n"},
+      {"/.src/b.ts", "/** @deprecated */ declare const old: number;\nconst value = old;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  auto suggestions = [&](int tasks) {
+    StoreTaskProgram p(files, cfg, tasks);
+    p.program->getSemanticDiagnostics(nullptr);
+    std::vector<std::string> out;
+    for (const ast::DiagnosticPtr& d : p.program->getSuggestionDiagnostics(nullptr)) {
+      out.push_back(d->file()->fileName().asString() + ":" + std::to_string(d->pos()) + ":" +
+                    std::to_string(d->code()));
+    }
+    return out;
+  };
+  std::vector<std::string> oneTask = suggestions(0);
+  ASSERT_FALSE(oneTask.empty());
+  EXPECT_EQ(suggestions(2), oneTask);
+}
+
 TEST(CheckerStore, DiscardAndRecheckLeavesStoreCleanAndMatchesSemanticAndDeclarationDiagnostics) {
   std::vector<testutil::harnessutil::TestFile> files = {
       {"/.src/dep.ts", R"(
