@@ -1064,6 +1064,8 @@ void Checker::snapshotOverlay(PreludeTypeOverlay* ov, Type* t) {
 // result, when it completes, does not change what this task already saw. The result depends on which task got there
 // first.
 // An overlay of this task's own for t, starting from t's fields; the caller resets the group it resolves privately.
+bool Checker::hasPrivateOverlaySlow(const Type* t) const { return privateOverlays_.contains(t); }
+
 PreludeTypeOverlay* Checker::privatizeType(Type* t) {
   if (auto it = privateOverlays_.find(t); it != privateOverlays_.end()) {
     return it->second;

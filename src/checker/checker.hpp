@@ -874,9 +874,11 @@ class Checker {
   bool isPreludeType(const Type* t) const { return t->isPrelude; }
   // Whether this checker reads and writes t's lazy fields in an overlay: the frozen prelude's types, and a type whose
   // members this task resolved privately because waiting for the task resolving them would never end.
-  bool usesOverlay(const Type* t) const {
-    return t->isPrelude || (hasPrivateOverlays_ && privateOverlays_.contains(t));
+  // Inlined into every lazy-field accessor, so the rare private-overlay lookup stays out of line.
+  [[gnu::always_inline]] bool usesOverlay(const Type* t) const {
+    return t->isPrelude || (__builtin_expect(hasPrivateOverlays_, 0) && hasPrivateOverlaySlow(t));
   }
+  [[gnu::noinline, gnu::cold]] bool hasPrivateOverlaySlow(const Type* t) const;
   bool isPreludeSignature(const Signature* s) const { return core::hasFlag(s->flags, SignatureFlags::Prelude); }
   bool isPreludeSymbol(const ast::Symbol* s) const {
     if (preludeUid_ == 0 || s == nullptr) {
@@ -916,7 +918,7 @@ class Checker {
   static constexpr bool kAtomicField = std::is_trivially_copyable_v<F> && sizeof(F) <= sizeof(void*) &&
                                        std::atomic_ref<F>::required_alignment <= alignof(F);
   template <class F>
-  static F loadField(const F& f) {
+  [[gnu::always_inline]] static F loadField(const F& f) {
     if constexpr (kAtomicField<F>) {
       return std::atomic_ref(const_cast<F&>(f)).load(std::memory_order_acquire);
     } else {
@@ -924,7 +926,7 @@ class Checker {
     }
   }
   template <class F>
-  static void storeField(F& f, F v) {
+  [[gnu::always_inline]] static void storeField(F& f, F v) {
     if constexpr (kAtomicField<F>) {
       std::atomic_ref(f).store(v, std::memory_order_release);
     } else {
@@ -933,7 +935,8 @@ class Checker {
   }
 
   template <class T, class Field, class OvField>
-  Field readTypeField(const T* t, Field T::* direct, OvField PreludeTypeOverlay::* ovMember) const {
+  [[gnu::always_inline]] Field readTypeField(const T* t, Field T::* direct,
+                                             OvField PreludeTypeOverlay::* ovMember) const {
     if (!usesOverlay(t)) [[likely]] {
       return loadField(t->*direct);
     }
@@ -943,7 +946,7 @@ class Checker {
     return t->*direct;
   }
 
-  ObjectFlags typeObjectFlags(const Type* t) const {
+  [[gnu::always_inline]] ObjectFlags typeObjectFlags(const Type* t) const {
     return !usesOverlay(t) ? t->allObjectFlags() : preludeObjectFlagsSlow(t);
   }
   void addTypeObjectFlags(Type* t, ObjectFlags flags) {
@@ -1001,7 +1004,7 @@ class Checker {
     }
   }
 
-  std::span<Type* const> resolvedTypeArguments(const TypeReference* t) const {
+  [[gnu::always_inline]] std::span<Type* const> resolvedTypeArguments(const TypeReference* t) const {
     if (usesOverlay(t)) [[unlikely]] {
       return preludeResolvedTypeArgumentsSlow(t);
     }
@@ -1020,7 +1023,9 @@ class Checker {
       ensurePreludeOverlay(t)->resolvedTypeArguments = v;
     }
   }
-  LazyState* typeRefLazy(const TypeReference* t) const { return !usesOverlay(t) ? t->lazy : preludeTypeRefLazySlow(t); }
+  [[gnu::always_inline]] LazyState* typeRefLazy(const TypeReference* t) const {
+    return !usesOverlay(t) ? t->lazy : preludeTypeRefLazySlow(t);
+  }
   void setTypeRefLazy(TypeReference* t, LazyState* v) {
     if (!usesOverlay(t)) [[likely]] {
       storeField(t->lazy, v);
@@ -1083,7 +1088,7 @@ class Checker {
       ensurePreludeOverlay(t)->members = v;
     }
   }
-  std::span<ast::Symbol*> structuredProperties(const StructuredType* t) const {
+  [[gnu::always_inline]] std::span<ast::Symbol*> structuredProperties(const StructuredType* t) const {
     return !usesOverlay(t) ? t->properties : preludeStructuredPropertiesSlow(t);
   }
   void setStructuredProperties(StructuredType* t, std::span<ast::Symbol*> v) {
@@ -1126,7 +1131,7 @@ class Checker {
     const StructuredTypeExtra* e = structuredExtra(t);
     return e == nullptr ? std::span<IndexInfo* const>{} : e->indexInfos;
   }
-  LazyState* structuredLazyState(StructuredType* t) const {
+  [[gnu::always_inline]] LazyState* structuredLazyState(StructuredType* t) const {
     if (core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) {
       return typeRefLazy(t->asType()->asTypeReference());
     }
