@@ -96,6 +96,9 @@ class CheckerHost {
   virtual const DenseLayout& denseLayout() = 0;
   virtual const CheckerPrelude* checkerPrelude() { return nullptr; }
   virtual CheckerStore* checkerStore() { return nullptr; }
+  // Store mode: whether tasks write the prelude's lazy fields in place. Under --store-recheck a discarded checker
+  // must stay isolated, so the prelude keeps per-checker overlays there.
+  virtual bool storeSharesPrelude() { return checkerStore() != nullptr; }
 #ifdef TSPP_CENSUS
   uint64_t censusProgramId() const { return censusProgramId_; }
 
@@ -676,6 +679,54 @@ bool someContainedType(Type* t, Fn&& predicate) {
   return predicate(t);
 }
 
+// The identity-defining intern tables (M4 step 4b). A checker owns its own; in store mode every task shares the
+// store's, so equal types that different tasks make are one object.
+struct StringMappingKeyHash {
+  using is_avalanching = void;
+  uint64_t operator()(const std::pair<ast::Symbol*, Type*>& k) const noexcept {
+    return ankerl::unordered_dense::hash<uint64_t>{}(reinterpret_cast<uintptr_t>(k.first) * 31 ^
+                                                     reinterpret_cast<uintptr_t>(k.second));
+  }
+};
+
+struct InternTables {
+  ankerl::unordered_dense::map<std::string_view, Type*> stringLiteralTypes_;
+  ankerl::unordered_dense::map<jsnum::Number, Type*, NumberHash> numberLiteralTypes_;
+  ankerl::unordered_dense::map<BigIntValue, Type*, BigIntKeyHash> bigintLiteralTypes_;
+  ankerl::unordered_dense::map<EnumLiteralKey, Type*, EnumLiteralKeyHash> enumLiteralTypes_;
+  ankerl::unordered_dense::map<ast::Symbol*, Type*> enumNaNLiteralTypes_;
+  ankerl::unordered_dense::map<ast::Symbol*, Type*> moduleImportAttributesTypes_;
+  ankerl::unordered_dense::map<std::pair<ast::Symbol*, Type*>, Type*, StringMappingKeyHash> stringMappingTypes_;
+  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> templateLiteralTypes_;
+  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
+  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> errorTypes_;
+  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> tupleTypes_;
+  ankerl::unordered_dense::map<PropertiesTypesKey, Type*, PropertiesTypesKeyHash> propertiesTypes_;
+  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> indexedAccessTypes_;
+  ankerl::unordered_dense::map<SubstitutionTypeKey, Type*, SubstitutionTypeKeyHash> substitutionTypes_;
+  ankerl::unordered_dense::map<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseMappedCache_;
+  ankerl::unordered_dense::map<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseHomomorphicMappedCache_;
+  ankerl::unordered_dense::map<UnionOfUnionKey, Type*, UnionOfUnionKeyHash> unionOfUnionTypes_;
+  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> intersectionTypes_;
+  ankerl::unordered_dense::map<CachedTypeKey, Type*, CachedTypeKeyHash> cachedTypes_;
+  ankerl::unordered_dense::map<std::string, ast::Symbol*> unresolvedSymbols_;
+  ankerl::unordered_dense::map<SignatureInstantiationKey, Signature*, SignatureInstantiationKeyHash>
+      signatureInstantiations_;
+  ankerl::unordered_dense::map<CachedSignatureKey, Signature*, CachedSignatureKeyHash> cachedSignatures_;
+  ankerl::unordered_dense::map<ast::Symbol*, ast::Symbol*> undefinedProperties_;
+  ankerl::unordered_dense::map<ast::Symbol*, Type*> uniqueESSymbolTypes_;
+  ankerl::unordered_dense::map<CacheHashKey, MemberLayout*, CacheHashKeyHash> memberLayoutCache_;
+  ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
+      instantiationExpressionTypes_;
+  // Facts about a type object that any task reaching the type must see: the binding pattern it was made from, and
+  // whether it is a variance marker.
+  ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;
+  ankerl::unordered_dense::set<Type*> markerTypes_;
+  // The next MemberLayout id. Layout ids are part of memberLayoutCache_'s keys, so they come from whoever owns the
+  // cache: two tasks sharing it must never give one id to different layouts.
+  uint32_t memberLayoutCount_ = 0;
+};
+
 class Checker;
 
 // TupleNormalizer normalizes the element list of a tuple type (createNormalizedTupleTypeEx).
@@ -718,14 +769,42 @@ enum class ReferenceHint : uint8_t {
 
 class Checker {
  public:
-  explicit Checker(CheckerHost& program);
+  // A checker whose results are thrown away (--store-recheck) shares nothing with the other tasks: the objects it
+  // makes, and its check state (files and nodes marked checked, deferred nodes), never reach them.
+  explicit Checker(CheckerHost& program, bool discardsResults = false);
   ~Checker();
   Checker(const Checker&) = delete;
   Checker& operator=(const Checker&) = delete;
 
   std::vector<ast::DiagnosticPtr> getDiagnostics(ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getSuggestionDiagnostics(ast::SourceFile* sourceFile);
+  // The suggestions already reported in sourceFile, without checking it.
+  std::vector<ast::DiagnosticPtr> reportedSuggestions(ast::SourceFile* sourceFile) {
+    return suggestionDiagnostics_.getDiagnosticsForFile(sourceFile);
+  }
   std::vector<ast::DiagnosticPtr> getGlobalDiagnostics();
+  // Store mode: the link stores of another task's objects (see CheckerStore::registerTask).
+  template <auto Member>
+  static auto ownerDenseLinks(const void* context, uint32_t uid)
+      -> std::remove_reference_t<decltype(std::declval<Checker&>().*Member)>* {
+    Checker* owner = static_cast<const CheckerStore*>(context)->taskForUid(uid);
+    return owner != nullptr ? &(owner->*Member) : nullptr;
+  }
+  template <auto Member, class K>
+  static auto ownerKeyedLinks(const void* context, K* const& key)
+      -> std::remove_reference_t<decltype(std::declval<Checker&>().*Member)>* {
+    const auto* store = static_cast<const CheckerStore*>(context);
+    uint64_t raw = key->id.load(std::memory_order_relaxed);
+    Checker* owner = ast::isDenseKey(raw) ? store->taskForUid(ast::denseKeyFileUid(raw)) : nullptr;
+    if (owner == nullptr) {
+      owner = store->programOwner();
+    }
+    return owner != nullptr ? &(owner->*Member) : nullptr;
+  }
+
+  void wireStoreLinkOwners();
+  // Store mode: takes in the diagnostics other tasks committed since this checker last looked.
+  void syncStoreDiagnostics() { drainCommittedStoreDiagnostics(); }
   // Checks sourceFile on a fresh store::Task and discards it without committing (M4 step 3b verification).
   void checkSourceFileDiscarded(ast::SourceFile* sourceFile, bool checkUnused);
 
@@ -1326,7 +1405,8 @@ class Checker {
     }
   }
   InstantiationMap& ensureConditionalInstantiations(ConditionalRoot* root) {
-    if (prelude_ != nullptr && prelude_->hasConditionalRoots() && prelude_->ownsConditionalRoot(root)) [[unlikely]] {
+    if (prelude_ != nullptr && prelude_->hasConditionalRoots() && !prelude_->shared() &&
+        prelude_->ownsConditionalRoot(root)) [[unlikely]] {
       return ensurePreludeConditionalInstantiationsSlow(root);
     }
     if (root->instantiations == nullptr) {
@@ -1805,13 +1885,13 @@ class Checker {
     }
     if (StoreKey sk = store_->symbolKey(sym); sk.valid()) {
       TSPP_ASSERT(sk.key + 1 < kExtraSymbolBit, "checker store: AST symbol key overflow");
-      storeAstSymbols_.get(sk.key, arena_) = sym;
+      store_->setAstSymbol(sk.key, sym);
       return sk.key + 1;
     }
-    auto [it, inserted] = extraSymbolIds_.try_emplace(sym, static_cast<uint32_t>(extraSymbols_.size()));
+    auto [it, inserted] = extraSymbolIds_.try_emplace(sym, 0);
     if (inserted) {
-      TSPP_ASSERT(extraSymbols_.size() < kExtraSymbolBit, "checker store: extra symbol id overflow");
-      extraSymbols_.push_back(sym);
+      it->second = store_->extraSymbolIndex(sym);
+      TSPP_ASSERT(it->second < kExtraSymbolBit, "checker store: extra symbol id overflow");
     }
     return kExtraSymbolBit | it->second;
   }
@@ -1819,12 +1899,9 @@ class Checker {
     TSPP_ASSERT(encoded != 0, "checker store: cannot decode 0 symbol");
     if ((encoded & kExtraSymbolBit) != 0) [[unlikely]] {
       uint32_t idx = encoded & ~kExtraSymbolBit;
-      TSPP_ASSERT(idx < extraSymbols_.size(), "checker store: extra symbol id out of range");
-      return extraSymbols_[idx];
+      return idx == 0 ? unknownSymbol_ : store_->extraSymbol(idx);
     }
-    ast::Symbol* const* slot = storeAstSymbols_.tryGet(encoded - 1);
-    TSPP_ASSERT(slot != nullptr && *slot != nullptr, "checker store: AST symbol key not registered");
-    return *slot;
+    return store_->astSymbol(encoded - 1);
   }
   uint32_t readStoreCell(const store::SharedTable& table, StoreKey sk) {
     if (activeTask_ != nullptr) {
@@ -4083,6 +4160,8 @@ class Checker {
 
   // Shared-store state (M4 step 3b; null/unused outside --store mode).
   CheckerStore* store_ = nullptr;
+  InternTables ownInterns_;
+  InternTables* interns_ = &ownInterns_;
   // Content ordering (M4 step 4a): the store layout whenever store mode is on, also in the prelude checker, so types
   // the prelude builds are ordered as a store-mode checker would order them.
   const CheckerStoreLayout* orderLayout_ = nullptr;
@@ -4098,9 +4177,7 @@ class Checker {
   static constexpr uint32_t kStoreIdBlock = 4096;
   IdBlock storeTypeIds_;
   IdBlock storeSignatureIds_;
-  store::DenseLocalPages<ast::Symbol*> storeAstSymbols_;
-  std::vector<ast::Symbol*> extraSymbols_;
-  ankerl::unordered_dense::map<ast::Symbol*, uint32_t> extraSymbolIds_;
+  ankerl::unordered_dense::map<ast::Symbol*, uint32_t> extraSymbolIds_;  // cache of CheckerStore::extraSymbolIndex
   struct StructuralCompareContext {
     static constexpr int kMaxDepth = 16;
     int depth = 0;
@@ -4185,30 +4262,12 @@ class Checker {
   size_t resolutionStart_ = 0;
 
   // Intern & cache tables
-  ankerl::unordered_dense::map<std::string_view, Type*> stringLiteralTypes_;
-  ankerl::unordered_dense::map<jsnum::Number, Type*, NumberHash> numberLiteralTypes_;
   Type* nanType_ = nullptr;
-  ankerl::unordered_dense::map<BigIntValue, Type*, BigIntKeyHash> bigintLiteralTypes_;
-  ankerl::unordered_dense::map<EnumLiteralKey, Type*, EnumLiteralKeyHash> enumLiteralTypes_;
-  ankerl::unordered_dense::map<ast::Symbol*, Type*> enumNaNLiteralTypes_;
   ankerl::unordered_dense::map<EnumRelationKey, RelationComparisonResult, EnumRelationKeyHash> enumRelation_;
-  ankerl::unordered_dense::map<ast::Symbol*, Type*> moduleImportAttributesTypes_;
   ast::SymbolTable* patternAmbientModuleAugmentations_ = nullptr;
   ast::SymbolTable* patternAmbientModuleAugmentationTargets_ = nullptr;
   evaluator::Evaluator evaluator_;
-  struct StringMappingKeyHash {
-    using is_avalanching = void;
-    uint64_t operator()(const std::pair<ast::Symbol*, Type*>& k) const noexcept {
-      return ankerl::unordered_dense::hash<uint64_t>{}(reinterpret_cast<uintptr_t>(k.first) * 31 ^
-                                                       reinterpret_cast<uintptr_t>(k.second));
-    }
-  };
-  ankerl::unordered_dense::map<std::pair<ast::Symbol*, Type*>, Type*, StringMappingKeyHash> stringMappingTypes_;
-  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> templateLiteralTypes_;
-  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
   ankerl::unordered_dense::map<CacheHashKey, std::vector<Type*>, CacheHashKeyHash> subtypeReductionCache_;
-  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> errorTypes_;
-  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> tupleTypes_;
   ankerl::unordered_dense::map<std::string, Type*> globalTypeCache_;
   ankerl::unordered_dense::map<std::string, ast::Symbol*> globalTypeAliasCache_;
   ankerl::unordered_dense::map<ast::Node*, Type*> contextFreeTypes_;
@@ -4218,9 +4277,6 @@ class Checker {
   std::unique_ptr<printer::EmitContext> printerEmitContext_;
   std::unique_ptr<printer::EmitContext> declarationEmitContext_;
   std::unique_ptr<NodeBuilder> printerNodeBuilder_;
-  ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;
-  ankerl::unordered_dense::map<PropertiesTypesKey, Type*, PropertiesTypesKeyHash> propertiesTypes_;
-  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> indexedAccessTypes_;
   TypeMapper* uniqueLiteralMapper_ = nullptr;
   std::vector<ast::Node*> contextualBindingPatterns_;
   std::vector<ast::Node*> renamedBindingElementsInTypes_;
@@ -4232,27 +4288,17 @@ class Checker {
   ankerl::unordered_dense::map<ast::Node*, std::optional<std::vector<std::string_view>>> switchClauseTypeOfWitnesses_;
   ankerl::unordered_dense::map<NarrowedTypeKey, Type*, NarrowedTypeKeyHash> narrowedTypes_;
   ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
-      instantiationExpressionTypes_;
-  ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
       discriminatedContextualTypes_;
-  ankerl::unordered_dense::map<SubstitutionTypeKey, Type*, SubstitutionTypeKeyHash> substitutionTypes_;
   TypeMapper* permissiveMapper_ = nullptr;
   TypeMapper* restrictiveMapper_ = nullptr;
   int32_t conditionalConstraintDepth_ = 0;
-  ankerl::unordered_dense::map<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseMappedCache_;
-  ankerl::unordered_dense::map<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseHomomorphicMappedCache_;
   std::vector<Type*> awaitedTypeStack_;
   std::vector<Type*> reverseMappedSourceStack_;
   std::vector<Type*> reverseMappedTargetStack_;
   ExpandingFlags reverseExpandingFlags_ = ExpandingFlags::None;
   ankerl::unordered_dense::map<IterationTypesKey, IterationTypes, IterationTypesKeyHash> iterationTypesCache_;
-  ankerl::unordered_dense::map<UnionOfUnionKey, Type*, UnionOfUnionKeyHash> unionOfUnionTypes_;
-  ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash> intersectionTypes_;
-  ankerl::unordered_dense::map<CachedTypeKey, Type*, CachedTypeKeyHash> cachedTypes_;
-  ankerl::unordered_dense::map<std::string, ast::Symbol*> unresolvedSymbols_;
   ankerl::unordered_dense::map<ast::Node*, Type*> flowTypeCache_;
   std::vector<VarianceStackEntry> varianceStack_;
-  ankerl::unordered_dense::set<Type*> markerTypes_;
   TypeMapper* reportUnreliableMapper_ = nullptr;
   TypeMapper* reportUnmeasurableMapper_ = nullptr;
   ankerl::unordered_dense::map<ast::FlowNode*, bool> flowNodeReachable_;
@@ -4261,18 +4307,11 @@ class Checker {
   bool lastFlowNodeReachable_ = false;
   ankerl::unordered_dense::set<ast::Symbol*> mergedExportsChecked_;
   ankerl::unordered_dense::set<ast::Symbol*> constructorOrFunctionChecked_;
-  ankerl::unordered_dense::map<CacheHashKey, MemberLayout*, CacheHashKeyHash> memberLayoutCache_;
-  uint32_t memberLayoutCount_ = 0;
   std::vector<ResolvingObjectType> resolvingObjectTypeStack_;
   std::vector<ContextualInfo> contextualInfos_;
   std::vector<InferenceContextInfo> inferenceContextInfos_;
   std::vector<ast::Node*> callResolutionStack_;
-  ankerl::unordered_dense::map<SignatureInstantiationKey, Signature*, SignatureInstantiationKeyHash>
-      signatureInstantiations_;
-  ankerl::unordered_dense::map<CachedSignatureKey, Signature*, CachedSignatureKeyHash> cachedSignatures_;
-  ankerl::unordered_dense::map<ast::Symbol*, ast::Symbol*> undefinedProperties_;
   ankerl::unordered_dense::set<NonExistentPropertyKey, NonExistentPropertyKeyHash> nonExistentProperties_;
-  ankerl::unordered_dense::map<ast::Symbol*, Type*> uniqueESSymbolTypes_;
   ankerl::unordered_dense::set<ast::Symbol*> resolvingExplicitTypeOfSymbol_;
   std::unique_ptr<scanner::Scanner> regExpScanner_;
 

@@ -112,6 +112,9 @@ class CheckerPrelude {
   std::span<Signature* const> signatures() const { return signatures_; }
   std::span<const ObjectFlags> objectFlags() const { return objectFlags_; }
   bool hasConditionalRoots() const { return !conditionalRoots_.empty(); }
+  // Whether store-mode tasks write the prelude's lazy fields and instantiation maps in place instead of into
+  // per-checker overlays.
+  bool shared() const { return shared_; }
   bool ownsConditionalRoot(const ConditionalRoot* root) const { return conditionalRoots_.contains(root); }
   bool ownsIndexInfo(const IndexInfo* info) const { return indexInfos_.contains(info); }
   const Checker& checker() const { return *checker_; }
@@ -129,6 +132,7 @@ class CheckerPrelude {
   std::vector<Signature*> signatures_;
   std::vector<ObjectFlags> objectFlags_;
   ankerl::unordered_dense::set<const ConditionalRoot*> conditionalRoots_;
+  bool shared_ = false;
   ankerl::unordered_dense::set<const IndexInfo*> indexInfos_;
 };
 

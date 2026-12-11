@@ -84,6 +84,7 @@ bool testProgramIsSingleThreaded();
 // M4 step 3b: whether test programs run in single-task shared-store mode (TS_TEST_USE_STORE / TS_TEST_STORE_RECHECK).
 bool testProgramUsesStore();
 bool testProgramStoreRecheck();
+int testProgramStoreTasks();
 
 std::unique_ptr<CompilationResult> compileFiles(const std::vector<TestFile>& inputFiles,
                                                 const std::vector<TestFile>& otherFiles,

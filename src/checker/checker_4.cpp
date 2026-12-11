@@ -482,11 +482,11 @@ Type* Checker::getPermissiveInstantiation(Type* t) {
     return t;
   }
   CachedTypeKey key{CachedTypeKind::PermissiveInstantiation, t->id};
-  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end() && it->second != nullptr) {
     return it->second;
   }
   Type* result = instantiateType(t, permissiveMapper_);
-  cachedTypes_[key] = result;
+  interns_->cachedTypes_[key] = result;
   return result;
 }
 
@@ -495,16 +495,16 @@ Type* Checker::getRestrictiveInstantiation(Type* t) {
     return t;
   }
   CachedTypeKey key{CachedTypeKind::RestrictiveInstantiation, t->id};
-  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end() && it->second != nullptr) {
     return it->second;
   }
   Type* result = instantiateType(t, restrictiveMapper_);
-  cachedTypes_[key] = result;
+  interns_->cachedTypes_[key] = result;
   // We set the following so we don't attempt to set the restrictive instance of a restrictive instance
   // which is redundant - we'll produce new type identities, but all type params have already been mapped.
   // This also gives us a way to detect restrictive instances upon comparisons and _disable_ the "distributive
   // constraint" assignability check for them.
-  cachedTypes_[CachedTypeKey{CachedTypeKind::RestrictiveInstantiation, result->id}] = result;
+  interns_->cachedTypes_[CachedTypeKey{CachedTypeKind::RestrictiveInstantiation, result->id}] = result;
   return result;
 }
 
@@ -514,12 +514,12 @@ Type* Checker::getRestrictiveTypeParameter(Type* t) {
     return t;
   }
   CachedTypeKey key{CachedTypeKind::RestrictiveTypeParameter, t->id};
-  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end() && it->second != nullptr) {
     return it->second;
   }
   Type* result = newTypeParameter(t->symbol);
   result->asTypeParameter()->constraint = noConstraintType_;
-  cachedTypes_[key] = result;
+  interns_->cachedTypes_[key] = result;
   return result;
 }
 
@@ -713,8 +713,8 @@ Type* Checker::getESSymbolLikeTypeForNode(ast::Node* node) {
   if (valid) {
     ast::Symbol* symbol = getSymbolOfDeclaration(node);
     if (symbol != nullptr) {
-      auto it = uniqueESSymbolTypes_.find(symbol);
-      if (it != uniqueESSymbolTypes_.end()) {
+      auto it = interns_->uniqueESSymbolTypes_.find(symbol);
+      if (it != interns_->uniqueESSymbolTypes_.end()) {
         return it->second;
       }
       std::string name;
@@ -761,7 +761,7 @@ Type* Checker::getESSymbolLikeTypeForNode(ast::Node* node) {
         name.append(std::to_string(ast::getSymbolId(symbol)));
       }
       Type* uniqueType = newUniqueESSymbolType(symbol, name);
-      uniqueESSymbolTypes_.emplace(symbol, uniqueType);
+      interns_->uniqueESSymbolTypes_.emplace(symbol, uniqueType);
       return uniqueType;
     }
   }
@@ -845,11 +845,11 @@ ast::Symbol* Checker::getUnresolvedSymbolForEntityName(ast::Node* name) {
     }
     std::string path =
         parentSymbol != nullptr ? getSymbolPath(parentSymbol) + "." + std::string(text) : std::string(text);
-    if (auto it = unresolvedSymbols_.find(path); it != unresolvedSymbols_.end()) {
+    if (auto it = interns_->unresolvedSymbols_.find(path); it != interns_->unresolvedSymbols_.end()) {
       return it->second;
     }
     ast::Symbol* result = newSymbolEx(ast::SymbolFlags::TypeAlias, text, ast::CheckFlags::Unresolved);
-    unresolvedSymbols_[std::move(path)] = result;
+    interns_->unresolvedSymbols_[std::move(path)] = result;
     result->setParent(parentSymbol);
     typeAliasLinks_.get(result)->declaredType = unresolvedType_;
     return result;
@@ -938,7 +938,7 @@ Type* Checker::getTypeFromTypeAliasReference(ast::Node* node, ast::Symbol* symbo
     alias->symbol = symbol;
     alias->typeArguments = arena_.copyArray<Type*>(aliasTypeArguments);
     CacheHashKey key = getAliasKey(alias);
-    Type*& errorType = errorTypes_[key];
+    Type*& errorType = interns_->errorTypes_[key];
     if (errorType == nullptr) {
       errorType = newIntrinsicType(TypeFlags::Any, "error");
       errorType->alias = alias;
@@ -2018,12 +2018,12 @@ Type* Checker::getFreshTypeOfLiteralType(Type* t) {
 }
 
 Type* Checker::getStringLiteralType(std::string_view value) {
-  if (auto it = stringLiteralTypes_.find(value); it != stringLiteralTypes_.end()) {
+  if (auto it = interns_->stringLiteralTypes_.find(value); it != interns_->stringLiteralTypes_.end()) {
     return it->second;
   }
   std::string_view owned = arena_.copyString(value);
   Type* t = newLiteralType(TypeFlags::StringLiteral, owned, nullptr);
-  stringLiteralTypes_[owned] = t;
+  interns_->stringLiteralTypes_[owned] = t;
   return t;
 }
 
@@ -2034,21 +2034,21 @@ Type* Checker::getNumberLiteralType(jsnum::Number value) {
     }
     return nanType_;
   }
-  if (auto it = numberLiteralTypes_.find(value); it != numberLiteralTypes_.end()) {
+  if (auto it = interns_->numberLiteralTypes_.find(value); it != interns_->numberLiteralTypes_.end()) {
     return it->second;
   }
   Type* t = newLiteralType(TypeFlags::NumberLiteral, value, nullptr);
-  numberLiteralTypes_[value] = t;
+  interns_->numberLiteralTypes_[value] = t;
   return t;
 }
 
 Type* Checker::getBigIntLiteralType(BigIntValue value) {
-  if (auto it = bigintLiteralTypes_.find(value); it != bigintLiteralTypes_.end()) {
+  if (auto it = interns_->bigintLiteralTypes_.find(value); it != interns_->bigintLiteralTypes_.end()) {
     return it->second;
   }
   BigIntValue owned{value.negative, arena_.copyString(value.base10Value)};
   Type* t = newLiteralType(TypeFlags::BigIntLiteral, owned, nullptr);
-  bigintLiteralTypes_[owned] = t;
+  interns_->bigintLiteralTypes_[owned] = t;
   return t;
 }
 
@@ -2060,35 +2060,35 @@ Type* Checker::getEnumLiteralType(const evaluator::Value& value, ast::Symbol* en
     flags = TypeFlags::EnumLiteral | TypeFlags::StringLiteral;
     key.tag = 0;
     key.stringValue = *s;
-    if (auto it = enumLiteralTypes_.find(key); it != enumLiteralTypes_.end()) {
+    if (auto it = interns_->enumLiteralTypes_.find(key); it != interns_->enumLiteralTypes_.end()) {
       return it->second;
     }
     std::string_view owned = arena_.copyString(*s);
     key.stringValue = owned;
     Type* t = newLiteralType(flags, owned, nullptr);
     t->symbol = symbol;
-    enumLiteralTypes_[key] = t;
+    interns_->enumLiteralTypes_[key] = t;
     return t;
   }
   if (const auto* num = std::get_if<jsnum::Number>(&value)) {
     flags = TypeFlags::EnumLiteral | TypeFlags::NumberLiteral;
     if (num->isNaN()) {
-      if (auto it = enumNaNLiteralTypes_.find(enumSymbol); it != enumNaNLiteralTypes_.end()) {
+      if (auto it = interns_->enumNaNLiteralTypes_.find(enumSymbol); it != interns_->enumNaNLiteralTypes_.end()) {
         return it->second;
       }
       Type* t = newLiteralType(flags, *num, nullptr);
       t->symbol = symbol;
-      enumNaNLiteralTypes_[enumSymbol] = t;
+      interns_->enumNaNLiteralTypes_[enumSymbol] = t;
       return t;
     }
     key.tag = 1;
     key.numberValue = num->value == 0.0 ? 0.0 : num->value;
-    if (auto it = enumLiteralTypes_.find(key); it != enumLiteralTypes_.end()) {
+    if (auto it = interns_->enumLiteralTypes_.find(key); it != interns_->enumLiteralTypes_.end()) {
       return it->second;
     }
     Type* t = newLiteralType(flags, *num, nullptr);
     t->symbol = symbol;
-    enumLiteralTypes_[key] = t;
+    interns_->enumLiteralTypes_[key] = t;
     return t;
   }
   core::fatal("Unhandled case in getEnumLiteralType");
@@ -2097,12 +2097,12 @@ Type* Checker::getEnumLiteralType(const evaluator::Value& value, ast::Symbol* en
 Type* Checker::getMatchingNonEnumLiteral(Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::EnumLiteral)) {
     if (core::hasFlag(t->flags, TypeFlags::StringLiteral)) {
-      auto it = stringLiteralTypes_.find(getStringLiteralValue(t));
-      return it != stringLiteralTypes_.end() ? it->second : nullptr;
+      auto it = interns_->stringLiteralTypes_.find(getStringLiteralValue(t));
+      return it != interns_->stringLiteralTypes_.end() ? it->second : nullptr;
     }
     if (core::hasFlag(t->flags, TypeFlags::NumberLiteral)) {
-      auto it = numberLiteralTypes_.find(getNumberLiteralValue(t));
-      return it != numberLiteralTypes_.end() ? it->second : nullptr;
+      auto it = interns_->numberLiteralTypes_.find(getNumberLiteralValue(t));
+      return it != interns_->numberLiteralTypes_.end() ? it->second : nullptr;
     }
   }
   return nullptr;
@@ -2180,11 +2180,11 @@ Type* Checker::getBaseTypeOfEnumLikeType(Type* t) {
 
 Type* Checker::getBaseTypeOfLiteralTypeUnion(Type* t) {
   CachedTypeKey key{CachedTypeKind::LiteralUnionBaseType, t->id};
-  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end()) {
+  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end()) {
     return it->second;
   }
   Type* result = mapType(t, [this](Type* m) { return getBaseTypeOfLiteralType(m); });
-  cachedTypes_[key] = result;
+  interns_->cachedTypes_[key] = result;
   return result;
 }
 
@@ -2237,11 +2237,11 @@ Type* Checker::getUnionTypeEx(std::span<Type* const> types, UnionReduction union
       std::swap(id1, id2);
     }
     UnionOfUnionKey key{id1, id2, unionReduction, getAliasKey(alias)};
-    if (auto it = unionOfUnionTypes_.find(key); it != unionOfUnionTypes_.end()) {
+    if (auto it = interns_->unionOfUnionTypes_.find(key); it != interns_->unionOfUnionTypes_.end()) {
       return it->second;
     }
     Type* t = getUnionTypeWorker(types, unionReduction, alias, nullptr);
-    unionOfUnionTypes_[key] = t;
+    interns_->unionOfUnionTypes_[key] = t;
     return t;
   }
   return getUnionTypeWorker(types, unionReduction, alias, origin);
@@ -2338,7 +2338,7 @@ Type* Checker::getUnionTypeFromSortedList(std::span<Type* const> types, ObjectFl
     return types[0];
   }
   CacheHashKey key = getUnionKey(types, origin, alias);
-  if (auto it = unionTypes_.find(key); it != unionTypes_.end()) {
+  if (auto it = interns_->unionTypes_.find(key); it != interns_->unionTypes_.end()) {
     return it->second;
   }
   Type* t = newUnionType(precomputedObjectFlags | getPropagatingFlagsOfTypes(types, TypeFlags::Nullable), types);
@@ -2348,7 +2348,7 @@ Type* Checker::getUnionTypeFromSortedList(std::span<Type* const> types, ObjectFl
       core::hasFlag(types[1]->flags, TypeFlags::BooleanLiteral)) {
     t->flags |= TypeFlags::Boolean;
   }
-  unionTypes_[key] = t;
+  interns_->unionTypes_[key] = t;
   return t;
 }
 
@@ -2758,7 +2758,7 @@ Type* Checker::getIntersectionTypeEx(std::span<Type* const> types, IntersectionF
     }
   }
   CacheHashKey key = getIntersectionKey(typeSet, flags, alias);
-  if (auto it = intersectionTypes_.find(key); it != intersectionTypes_.end()) {
+  if (auto it = interns_->intersectionTypes_.find(key); it != interns_->intersectionTypes_.end()) {
     return it->second;
   }
   Type* result = nullptr;
@@ -2822,7 +2822,7 @@ Type* Checker::getIntersectionTypeEx(std::span<Type* const> types, IntersectionF
     result = newIntersectionType(objectFlags | getPropagatingFlagsOfTypes(types, TypeFlags::Nullable), typeSet);
     result->alias = alias;
   }
-  intersectionTypes_[key] = result;
+  interns_->intersectionTypes_[key] = result;
   return result;
 }
 
@@ -3164,11 +3164,11 @@ Type* Checker::getSubstitutionType(Type* baseType, Type* constraint) {
 
 Type* Checker::getOrCreateSubstitutionType(Type* baseType, Type* constraint) {
   SubstitutionTypeKey key{baseType->id, constraint->id};
-  if (auto it = substitutionTypes_.find(key); it != substitutionTypes_.end()) {
+  if (auto it = interns_->substitutionTypes_.find(key); it != interns_->substitutionTypes_.end()) {
     return it->second;
   }
   Type* result = newSubstitutionType(baseType, constraint);
-  substitutionTypes_[key] = result;
+  interns_->substitutionTypes_[key] = result;
   return result;
 }
 
@@ -3532,11 +3532,11 @@ Type* Checker::getTemplateLiteralType(std::span<std::string_view const> texts, s
     }
   }
   CacheHashKey key = getTemplateTypeKey(newTexts, newTypes);
-  if (auto it = templateLiteralTypes_.find(key); it != templateLiteralTypes_.end()) {
+  if (auto it = interns_->templateLiteralTypes_.find(key); it != interns_->templateLiteralTypes_.end()) {
     return it->second;
   }
   Type* t = newTemplateLiteralType(newTexts, newTypes);
-  templateLiteralTypes_[key] = t;
+  interns_->templateLiteralTypes_[key] = t;
   return t;
 }
 
@@ -3627,11 +3627,11 @@ std::pair<std::vector<std::string>, std::vector<Type*>> Checker::applyTemplateSt
 
 Type* Checker::getStringMappingTypeForGenericType(ast::Symbol* symbol, Type* t) {
   std::pair<ast::Symbol*, Type*> key{symbol, t};
-  if (auto it = stringMappingTypes_.find(key); it != stringMappingTypes_.end()) {
+  if (auto it = interns_->stringMappingTypes_.find(key); it != interns_->stringMappingTypes_.end()) {
     return it->second;
   }
   Type* result = newStringMappingType(symbol, t);
-  stringMappingTypes_[key] = result;
+  interns_->stringMappingTypes_[key] = result;
   return result;
 }
 
@@ -3990,15 +3990,15 @@ Type* Checker::getSimplifiedIndexType(Type* t) {
 // the target of an assignment.
 Type* Checker::getSimplifiedIndexedAccessType(Type* t, bool writing) {
   CachedTypeKey key{writing ? CachedTypeKind::IndexedAccessForWriting : CachedTypeKind::IndexedAccessForReading, t->id};
-  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end() && it->second != nullptr) {
+  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end() && it->second != nullptr) {
     return it->second == circularConstraintType_ ? t : it->second;
   }
-  cachedTypes_[key] = t;
+  interns_->cachedTypes_[key] = t;
   Type* result = getSimplifiedIndexedAccessTypeWorker(t, writing);
   if (result != t) {
     // If the simplification is a union type that includes t, remove t from the type.
     result = removeType(result, t);
-    cachedTypes_[key] = result;
+    interns_->cachedTypes_[key] = result;
   }
   return result;
 }
@@ -4083,11 +4083,11 @@ Type* Checker::getSimplifiedConditionalType(Type* t, bool writing) {
   CachedTypeKey key{writing ? CachedTypeKind::SimplifiedConditionalTypeForWriting
                             : CachedTypeKind::SimplifiedConditionalTypeForReading,
                     t->id};
-  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end()) {
+  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end()) {
     return it->second;
   }
   Type* result = getSimplifiedConditionalTypeWorker(t, writing);
-  cachedTypes_[key] = result;
+  interns_->cachedTypes_[key] = result;
   return result;
 }
 
@@ -4259,8 +4259,8 @@ Type* Checker::getSingleBaseForNonAugmentingSubtype(Type* t) {
   }
   CachedTypeKey key{.kind = CachedTypeKind::EquivalentBaseType, .typeId = t->id};
   if (core::hasFlag(typeObjectFlags(t), ObjectFlags::IdenticalBaseTypeCalculated)) {
-    auto it = cachedTypes_.find(key);
-    return it == cachedTypes_.end() ? nullptr : it->second;
+    auto it = interns_->cachedTypes_.find(key);
+    return it == interns_->cachedTypes_.end() ? nullptr : it->second;
   }
   addTypeObjectFlags(t, ObjectFlags::IdenticalBaseTypeCalculated);
   Type* target = t->target();
@@ -4294,7 +4294,7 @@ Type* Checker::getSingleBaseForNonAugmentingSubtype(Type* t) {
   if (typeArguments.size() > typeParameters.size()) {
     instantiatedBase = getTypeWithThisArgument(instantiatedBase, typeArguments.back(), false);
   }
-  cachedTypes_[key] = instantiatedBase;
+  interns_->cachedTypes_[key] = instantiatedBase;
   return instantiatedBase;
 }
 
@@ -4759,7 +4759,7 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
     // Defer the operation by creating an indexed access type.
     AccessFlags persistentAccessFlags = accessFlags & AccessFlags::Persistent;
     CacheHashKey key = getIndexedAccessKey(objectType, indexType, persistentAccessFlags, alias);
-    Type*& t = indexedAccessTypes_[key];
+    Type*& t = interns_->indexedAccessTypes_[key];
     if (t == nullptr) {
       Type* created = newIndexedAccessType(objectType, indexType, persistentAccessFlags);
       created->alias = alias;
@@ -5124,7 +5124,7 @@ Type* Checker::getRegularTypeOfObjectLiteral(Type* t) {
     return t;
   }
   CachedTypeKey key{CachedTypeKind::RegularObjectLiteral, t->id};
-  if (auto it = cachedTypes_.find(key); it != cachedTypes_.end()) {
+  if (auto it = interns_->cachedTypes_.find(key); it != interns_->cachedTypes_.end()) {
     return it->second;
   }
   StructuredType* resolved = resolveStructuredTypeMembers(t);
@@ -5134,7 +5134,7 @@ Type* Checker::getRegularTypeOfObjectLiteral(Type* t) {
                                    structuredConstructSignatures(resolved), structuredIndexInfos(resolved));
   regular->flags = resolved->flags;
   regular->objectFlags |= typeObjectFlags(resolved) & ~ObjectFlags::FreshLiteral;
-  cachedTypes_[key] = regular;
+  interns_->cachedTypes_[key] = regular;
   return regular;
 }
 
@@ -5837,7 +5837,7 @@ Type* Checker::getContextualTypeForBinaryOperand(ast::Node* node, ContextFlags c
       // by the type of the left operand, except for the special case of Javascript declarations of the form
       // `namespace.prop = namespace.prop || {}`.
       Type* t = getContextualType(node->parent, contextFlags);
-      if (node == binary->right && (t == nullptr || patternForType_.contains(t))) {
+      if (node == binary->right && (t == nullptr || interns_->patternForType_.contains(t))) {
         return getTypeOfExpression(binary->left);
       }
       return t;

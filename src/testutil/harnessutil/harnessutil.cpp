@@ -53,6 +53,14 @@ bool testProgramUsesStore() {
   return useStore;
 }
 
+int testProgramStoreTasks() {
+  static const int tasks = [] {
+    const char* s = std::getenv("TS_TEST_STORE_TASKS");
+    return s != nullptr ? std::atoi(s) : 0;
+  }();
+  return tasks;
+}
+
 namespace {
 
 // Posix-style path to additional test libraries
@@ -693,6 +701,7 @@ std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compila
           .singleThreaded = testProgramIsSingleThreaded() ? core::Tristate::True : core::Tristate::Unknown,
           .useStore = testProgramUsesStore(),
           .storeDiscardAndRecheck = testProgramStoreRecheck(),
+          .storeTasks = testProgramStoreTasks(),
           .host = &*compilation.host});
       ast::SourceFile* isolatedFile = isolated->getSourceFileByPath(isolated->pathKeyForFileName(file->fileName()));
       std::ranges::move(isolated->getSemanticDiagnostics(isolatedFile), std::back_inserter(result));
@@ -781,6 +790,7 @@ void emitInOrder(CompilationResult& compilation, compiler::Program& program,
           .singleThreaded = testProgramIsSingleThreaded() ? core::Tristate::True : core::Tristate::Unknown,
           .useStore = testProgramUsesStore(),
           .storeDiscardAndRecheck = testProgramStoreRecheck(),
+          .storeTasks = testProgramStoreTasks(),
           .host = &*compilation.host});
       std::vector<ast::SourceFile*> target{
           isolated->getSourceFileByPath(isolated->pathKeyForFileName(file->fileName()))};
@@ -943,6 +953,7 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
       .singleThreaded = testProgramIsSingleThreaded() ? core::Tristate::True : core::Tristate::Unknown,
       .useStore = testProgramUsesStore(),
       .storeDiscardAndRecheck = testProgramStoreRecheck(),
+      .storeTasks = testProgramStoreTasks(),
       .host = &*result->host});
   std::vector<ast::DiagnosticPtr> preErrors = collectDiagnostics(*result->preProgram, true);
   result->program = compiler::Program::newProgram(compiler::ProgramOptions{
@@ -950,6 +961,7 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
       .singleThreaded = testProgramIsSingleThreaded() ? core::Tristate::True : core::Tristate::Unknown,
       .useStore = testProgramUsesStore(),
       .storeDiscardAndRecheck = testProgramStoreRecheck(),
+      .storeTasks = testProgramStoreTasks(),
       .host = &*result->host});
   emitInOrder(*result, *result->program, config, result->harnessOptions.checkOrder);
   std::vector<ast::DiagnosticPtr> postErrors = collectDiagnostics(*result->program, false);

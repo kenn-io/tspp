@@ -15,8 +15,8 @@ just like `tsgo`. The shared-store parallel architecture described here is parti
   single-task store mode (`CheckerStore`, `--store`, `--store-recheck`, query-frame diagnostic ownership); and Step
   4a's deterministic structural ordering (`TypeRank`, `compareTypesByContent`, height-based `isDeeplyNestedType`,
   dense-key `compareSymbols`, and `tools/conformance/store-order-allowlist.txt`).
-- **Not yet wired into `src/checker/`:** shared published immutable `Type`/`Signature`/`Mapper`/`Symbol` records and
-  multi-task checking over the store (Steps 4b and 4c).
+- **Not yet wired into `src/checker/`:** checking on several threads over the store (Step 4c). Step 4b shares
+  types, symbols, intern tables and links between store-mode tasks on one thread.
 
 The full mutable-state inventory of `src/checker/` (about 286 `Checker` data members, ~50 lazy object fields, and 30
 link stores) lives in [m4-checker-state-inventory.md](../research/m4-checker-state-inventory.md).
@@ -197,26 +197,36 @@ and `CheckerPool` parity green throughout:
    - **4a (done):** deterministic structural content/nesting order in store mode (`TypeRank`, `compareTypesByContent`,
      height-based `isDeeplyNestedType`, dense-key `compareSymbols`, deterministic unique ES symbol names, and
      `tools/conformance/run.sh --store` gated against `tools/conformance/store-order-allowlist.txt`).
-   - **4b: shared published records,** built in increments that each keep store mode's output identical to
-     `--singleThreaded --store` and stay within the single-thread overhead budget:
-     1. Store mode runs on the frozen prelude, and `CheckerStore` owns program-wide id registries for types and
-        signatures, so an id in a shared table means the same object to every task.
-     2. Publish at commit: the types and signatures a task created and reachable from its committed entries are
-        frozen, as prelude types are. Their lazy fields are written through the step 2 accessors into published
-        record tables (first writer wins) or, for results that depend on order (cycles, limits), task-local
-        overlays. A debug mode hashes published records after every commit to prove nothing writes them in place.
-     3. Transient symbols and the symbol tables that hold them are published as part of the result that finishes
-        them (resolved members, late-bound members), and are never mutated after.
-     4. Shared interners: the intern maps (unions, intersections, literals, instantiations, `cachedTypes_`) become
-        `TypedInterner`s keyed by published ids; keys with a task-local id stay in a task-local map.
-     5. Sequential multi-task store mode: several tasks on one thread, files dealt out in a seeded order, sharing
-        through the store. Output must equal single-task store mode on the corpus and both projects. This tests
-        sharing without threads.
-   - **4c: parallel execution** over `store::runProgram`, with order-dependent results kept in their task and a
-     serial last round only for files whose results depended on them. Gate: identical output across 1, 4, 16, and 64
-     threads and forced commit orders, and TSan. Checking with private checkers that pull files dynamically was
-     measured as a shortcut: output varied between runs in tsgo's check-order tests, and a deterministic last round
-     cost more than dynamic scheduling saved, because without shared results it rechecks from cold caches.
+   - **4b: one set of types for every task.** Bun keeps a task's records local and hash-conses them into the store
+     at commit, rewriting local ids. tspp's types are pointer graphs, so replacing a duplicate at commit would mean
+     rewriting every pointer to it. tspp shares at creation instead:
+     - **4b.1 (done):** store mode runs on the prelude, and `CheckerStore` names types and signatures by program-wide
+       ids, so an id in a shared table means the same object to every task.
+     - **4b.2 (done):** identity is shared. `CheckerStore` names symbols program-wide (AST symbols by store key,
+       others by an index the first task to name them takes). The identity-defining intern tables (literals, unions,
+       intersections, instantiations, cached types and signatures) are one `InternTables` that every task uses. The
+       prelude is not frozen in store mode, so its lazy fields are written in place like any type's. An object's links
+       live with its owner: a task owns the symbols and nodes it creates, and the first task owns everything else
+       (AST, prelude, source files); link stores forward other owners' keys. Pool mode keeps per-checker interns and
+       prelude overlays, so `--checkers N` still matches tsgo.
+     - **Harness:** `ProgramOptions::storeTasks` (`TSPP_STORE_TASKS`, `TS_TEST_STORE_TASKS`) checks the files on one
+       thread with several store-mode tasks taking them in turn. It reproduces single-task output on VS Code and
+       t3code with 2 and 4 tasks, and on the corpus except three check-order tests whose cycles make the result depend
+       on order.
+   - **4c: parallel execution.** Sharing between threads needs publication rules the one-thread harness does not:
+     - Lazy fields and links are write-once: a read is an acquire load, a write publishes with a compare-and-swap
+       from "not computed", and fields written together publish as one group. A task that finds a group claimed but
+       unfinished computes its own copy into a task-local overlay and keeps using it.
+     - The intern tables become `TypedInterner`s: wait-free reads, a shard lock on miss.
+     - Order-dependent results stay in their task. A value computed while a cycle, a limit, a relation cut short or a
+       variance measurement was in progress, or one that read a task-local value, goes to the task's overlay, and
+       the query frames from step 3b carry the taint to the result that used it. Only files whose check used a
+       tainted value go to the serial last round, which shared results keep warm.
+     - Gate: identical output across 1, 4, 16 and 64 threads and forced commit orders, and TSan.
+
+     Checking with private checkers that pull files dynamically was measured as a shortcut: output varied between
+     runs in tsgo's check-order tests, and a deterministic last round cost more than dynamic scheduling saved,
+     because without shared results it rechecks from cold caches.
 5. **Selective rule relaxation.** Add finer Bun-style rules (cycle trust, variance claims, mid-file commits,
    work-stealing scheduler) one at a time, each with a unit test reproducing the ordering edge case it guards, only if
    measurements show the residual last round or imbalance matters.
