@@ -403,6 +403,7 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithStoreTasks();
   // TEST HARNESS: the task that checked file, once the store-task harness has run.
   checker::Checker* storeTaskOwner(ast::SourceFile* file) const;
+  checker::Checker* storeTaskForQueries() const;
   std::vector<ast::DiagnosticPtr> getBindAndCheckDiagnosticsWithChecker(checker::Checker& c,
                                                                         ast::SourceFile* sourceFile);
   // The diagnostics no comment directive suppresses, and the directives by line, with the used ones turned into

@@ -545,11 +545,19 @@ CheckerPool& Program::checkerPool() {
   return *checkerPool_;
 }
 
-checker::Checker& Program::getTypeChecker() { return checkerPool().getCheckerNonExclusive(); }
+checker::Checker& Program::getTypeChecker() {
+  if (checker::Checker* task = storeTaskForQueries(); task != nullptr) {
+    return *task;
+  }
+  return checkerPool().getCheckerNonExclusive();
+}
 
 checker::Checker& Program::getTypeCheckerForFile(ast::SourceFile* file) {
   if (checker::Checker* owner = storeTaskOwner(file); owner != nullptr) {
     return *owner;
+  }
+  if (checker::Checker* task = storeTaskForQueries(); task != nullptr) {
+    return *task;
   }
   return checkerPool().getCheckerForFileNonExclusive(file);
 }
@@ -559,7 +567,16 @@ std::pair<checker::Checker*, std::unique_lock<std::mutex>> Program::getTypeCheck
   if (checker::Checker* owner = storeTaskOwner(file); owner != nullptr) {
     return {owner, std::unique_lock<std::mutex>()};
   }
+  if (checker::Checker* task = storeTaskForQueries(); task != nullptr) {
+    return {task, std::unique_lock<std::mutex>()};
+  }
   return checkerPool().getCheckerForFileExclusive(file);
+}
+
+checker::Checker* Program::storeTaskForQueries() const {
+  // TEST HARNESS: once the tasks have checked the files, a new pool checker would not see what they committed, so
+  // queries about files no task checked go to the first task.
+  return !storeTaskOwners_.empty() ? storeTaskCheckers_.front().get() : nullptr;
 }
 
 checker::Checker* Program::storeTaskOwner(ast::SourceFile* file) const {

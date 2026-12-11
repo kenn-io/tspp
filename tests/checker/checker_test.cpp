@@ -5178,6 +5178,21 @@ TEST(CheckerStore, TasksShareInstantiationExpressionTypes) {
   EXPECT_EQ(ownerOfB.getTypeAtLocation(expr), fromA);
 }
 
+TEST(CheckerStore, ProgramCheckerAgreesWithFileOwnersAfterTasks) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "export function f() {}\nexport const g = f;\n"},
+      {"/.src/b.ts", "import { g } from \"./a\";\nexport const h = g;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  StoreTaskProgram p(files, cfg, 2);
+  p.program->getSemanticDiagnostics(nullptr);
+  ast::SourceFile* fileA = p.file("a.ts");
+  ast::Node* fName = fileA->statements->nodes[0]->name();
+  Type* fromOwner = p.program->getTypeCheckerForFile(fileA).getTypeAtLocation(fName);
+  ASSERT_NE(fromOwner, nullptr);
+  EXPECT_EQ(p.program->getTypeChecker().getTypeAtLocation(fName), fromOwner);
+}
+
 TEST(CheckerStore, DiscardAndRecheckLeavesStoreCleanAndMatchesSemanticAndDeclarationDiagnostics) {
   std::vector<testutil::harnessutil::TestFile> files = {
       {"/.src/dep.ts", R"(
