@@ -211,15 +211,32 @@ Type* Checker::getTypeFromIndexedAccessTypeNode(ast::Node* node) {
 }
 
 Type* Checker::getTypeFromMappedTypeNode(ast::Node* node) {
+  if (shareInstantiationMaps_ && activeTask_ != nullptr && store_->nodeKey(node).valid()) {
+    // As cachedTypeNode, except that the mapped type is published as soon as it is made, before its constraint is
+    // resolved: a task that would wait forever on this node's claim takes it as is, as one checker's recursion does.
+    TypeNodeLinks* links = typeNodeLinks_.get(node);
+    return withClaimOr(
+        links->claim, [&] { return getTypeFromMappedTypeNodeInStore(node); },
+        [&] {
+          Type* early = std::atomic_ref(links->resolvedType).load(std::memory_order_acquire);
+          return early != nullptr ? early : getTypeFromMappedTypeNodeInStore(node);
+        });
+  }
+  return getTypeFromMappedTypeNodeInStore(node);
+}
+
+Type* Checker::getTypeFromMappedTypeNodeInStore(ast::Node* node) {
   if (activeTask_ != nullptr) {
     if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
       if (uint32_t id = activeTask_->read(store_->typeNodes(), sk.file, sk.key); id != 0) {
         return storeTypeById(id);
       }
-      if (const TypeNodeLinks* existing = typeNodeLinks_.tryGet(node);
-          existing != nullptr && existing->resolvedType != nullptr) {
-        activeTask_->writeWithPayloads(store_->typeNodes(), sk.file, sk.key, existing->resolvedType->id, {});
-        return existing->resolvedType;
+      if (TypeNodeLinks* existing = typeNodeLinks_.tryGet(node); existing != nullptr) {
+        if (Type* published = std::atomic_ref(existing->resolvedType).load(std::memory_order_acquire);
+            published != nullptr) {
+          activeTask_->writeWithPayloads(store_->typeNodes(), sk.file, sk.key, published->id, {});
+          return published;
+        }
       }
       TSPP_CENSUS_NODE_MISS(TypeNode, node);
       store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
@@ -227,6 +244,9 @@ Type* Checker::getTypeFromMappedTypeNode(ast::Node* node) {
       t->asMappedType()->declaration = node;
       t->alias = getAliasForTypeNode(node);
       activeTask_->writeProvisional(store_->typeNodes(), sk.file, sk.key, t->id);
+      if (shareInstantiationMaps_ && holdsClaim(&typeNodeLinks_.get(node)->claim)) {
+        std::atomic_ref(typeNodeLinks_.get(node)->resolvedType).store(t, std::memory_order_release);
+      }
       // Eagerly resolve the constraint type which forces an error if the constraint type circularly
       // references itself through one or more type aliases.
       getConstraintTypeFromMappedType(t);
@@ -485,8 +505,7 @@ Type* Checker::getPermissiveInstantiation(Type* t) {
     return found;
   }
   Type* result = instantiateType(t, permissiveMapper_);
-  interns_->cachedTypes_.assign(key, result);
-  return result;
+  return cacheResult(interns_->cachedTypes_, key, result);
 }
 
 Type* Checker::getRestrictiveInstantiation(Type* t) {
@@ -497,14 +516,13 @@ Type* Checker::getRestrictiveInstantiation(Type* t) {
   if (auto found = interns_->cachedTypes_.find(key); found != nullptr) {
     return found;
   }
-  Type* result = instantiateType(t, restrictiveMapper_);
-  interns_->cachedTypes_.assign(key, result);
+  Type* result = cacheResult(interns_->cachedTypes_, key, instantiateType(t, restrictiveMapper_));
   // We set the following so we don't attempt to set the restrictive instance of a restrictive instance
   // which is redundant - we'll produce new type identities, but all type params have already been mapped.
   // This also gives us a way to detect restrictive instances upon comparisons and _disable_ the "distributive
   // constraint" assignability check for them.
-  interns_->cachedTypes_.assign(CachedTypeKey{CachedTypeKind::RestrictiveInstantiation, result->id}, result);
-  return result;
+  return cacheResult(interns_->cachedTypes_, CachedTypeKey{CachedTypeKind::RestrictiveInstantiation, result->id},
+                     result);
 }
 
 Type* Checker::getRestrictiveTypeParameter(Type* t) {
@@ -518,8 +536,7 @@ Type* Checker::getRestrictiveTypeParameter(Type* t) {
   }
   Type* result = newTypeParameter(t->symbol);
   result->asTypeParameter()->constraint = noConstraintType_;
-  interns_->cachedTypes_.assign(key, result);
-  return result;
+  return cacheResult(interns_->cachedTypes_, key, result);
 }
 
 Type* Checker::restrictiveMapperWorker(Type* t) {
@@ -1276,6 +1293,16 @@ Type* Checker::getDeclaredTypeOfEnum(ast::Symbol* symbol) {
           }
           memberLinks->declaredType = freshType;
         }
+      }
+      if (shareInstantiationMaps_) {
+        // The enum's claim (tryGetDeclaredTypeOfSymbol) lets one task compute it; publish the enum and its members'
+        // types for the others, whose own tables do not have them until this task commits.
+        for (auto [memberSymbol, freshType] : memberDeclaredTypes) {
+          if (store_->symbolKey(memberSymbol).valid()) {
+            publishOnce(declaredTypeLinks_.get(memberSymbol)->declaredType, freshType);
+          }
+        }
+        enumType = publishOnce(declaredTypeLinks_.get(symbol)->declaredType, enumType);
       }
       activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, enumType->id, frame.peek());
       frame.commitAndDrop();
@@ -2176,8 +2203,7 @@ Type* Checker::getBaseTypeOfLiteralTypeUnion(Type* t) {
     return found;
   }
   Type* result = mapType(t, [this](Type* m) { return getBaseTypeOfLiteralType(m); });
-  interns_->cachedTypes_.assign(key, result);
-  return result;
+  return cacheResult(interns_->cachedTypes_, key, result);
 }
 
 Type* Checker::getWidenedLiteralType(Type* t) {
@@ -3985,6 +4011,17 @@ Type* Checker::getSimplifiedIndexedAccessType(Type* t, bool writing) {
   if (auto found = interns_->cachedTypes_.find(key); found != nullptr) {
     return found == circularConstraintType_ ? t : found;
   }
+  if (shareInstantiationMaps_) {
+    // The placeholder below stands for t while this task simplifies it. Tasks on other threads must not see it, so
+    // it lives on this task's stack, and the shared cache gets only the result.
+    if (std::ranges::find(simplifyingIndexedAccess_, key) != simplifyingIndexedAccess_.end()) {
+      return t;
+    }
+    simplifyingIndexedAccess_.push_back(key);
+    Type* result = getSimplifiedIndexedAccessTypeWorker(t, writing);
+    simplifyingIndexedAccess_.pop_back();
+    return cacheResult(interns_->cachedTypes_, key, result != t ? removeType(result, t) : t);
+  }
   interns_->cachedTypes_.assign(key, t);
   Type* result = getSimplifiedIndexedAccessTypeWorker(t, writing);
   if (result != t) {
@@ -4079,8 +4116,7 @@ Type* Checker::getSimplifiedConditionalType(Type* t, bool writing) {
     return found;
   }
   Type* result = getSimplifiedConditionalTypeWorker(t, writing);
-  interns_->cachedTypes_.assign(key, result);
-  return result;
+  return cacheResult(interns_->cachedTypes_, key, result);
 }
 
 Type* Checker::getSimplifiedConditionalTypeWorker(Type* t, bool writing) {
@@ -4285,8 +4321,7 @@ Type* Checker::getSingleBaseForNonAugmentingSubtype(Type* t) {
   if (typeArguments.size() > typeParameters.size()) {
     instantiatedBase = getTypeWithThisArgument(instantiatedBase, typeArguments.back(), false);
   }
-  interns_->cachedTypes_.assign(key, instantiatedBase);
-  return instantiatedBase;
+  return cacheResult(interns_->cachedTypes_, key, instantiatedBase);
 }
 
 bool Checker::isUnknownLikeUnionType(Type* t) {
@@ -5124,8 +5159,7 @@ Type* Checker::getRegularTypeOfObjectLiteral(Type* t) {
                                    structuredConstructSignatures(resolved), structuredIndexInfos(resolved));
   regular->flags = resolved->flags;
   regular->objectFlags |= typeObjectFlags(resolved) & ~ObjectFlags::FreshLiteral;
-  interns_->cachedTypes_.assign(key, regular);
-  return regular;
+  return cacheResult(interns_->cachedTypes_, key, regular);
 }
 
 ast::SymbolTable* Checker::transformTypeOfMembers(Type* t, core::FunctionRef<Type*(Type*)> f) {

@@ -1126,8 +1126,7 @@ Type* Checker::getNonDistributedConditionalType(Type* t) {
   Type* result = instantiateType(t, newSimpleTypeMapper(arena_, typeParameter, typeParameter));
   TSPP_ASSERT(core::hasFlag(result->flags, TypeFlags::Conditional),
               "Identity instantiation of a conditional type should remain deferred");
-  interns_->cachedTypes_.assign(key, result);
-  return result;
+  return cacheResult(interns_->cachedTypes_, key, result);
 }
 
 Type* Checker::getDistributedTypeParameter(ast::Node* node, Type* t) {

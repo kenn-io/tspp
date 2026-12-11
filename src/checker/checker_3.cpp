@@ -2590,8 +2590,7 @@ Type* Checker::getTypeWithSyntheticDefaultOnly(Type* t, ast::Symbol* symbol, ast
       return found;
     }
     Type* result = createDefaultPropertyWrapperForModule(symbol, originalSymbol, nullptr);
-    interns_->cachedTypes_.assign(key, result);
-    return result;
+    return cacheResult(interns_->cachedTypes_, key, result);
   }
   return nullptr;
 }
@@ -2625,8 +2624,7 @@ Type* Checker::getTypeWithSyntheticDefaultImportType(Type* t, ast::Symbol* symbo
         syntheticType = defaultContainingObject;
       }
     }
-    interns_->cachedTypes_.assign(key, syntheticType);
-    return syntheticType;
+    return cacheResult(interns_->cachedTypes_, key, syntheticType);
   }
   return t;
 }
@@ -5471,7 +5469,7 @@ Type* Checker::getWidenedTypeWithContext(Type* t, WideningContext* context) {
       result = createTypeReference(t->target(), widened);
     }
     if (result != nullptr && context == nullptr) {
-      interns_->cachedTypes_.assign(CachedTypeKey{CachedTypeKind::Widened, t->id}, result);
+      result = cacheResult(interns_->cachedTypes_, CachedTypeKey{CachedTypeKind::Widened, t->id}, result);
     }
     return result != nullptr ? result : t;
   }
@@ -5613,10 +5611,11 @@ Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
       if (uint32_t id = activeTask_->read(store_->typeAliases(), sk.file, sk.key); id != 0) {
         return storeTypeById(id);
       }
-      if (const TypeAliasLinks* existing = typeAliasLinks_.tryGet(symbol);
-          existing != nullptr && existing->declaredType != nullptr) {
-        activeTask_->writeWithPayloads(store_->typeAliases(), sk.file, sk.key, existing->declaredType->id, {});
-        return existing->declaredType;
+      if (TypeAliasLinks* existing = typeAliasLinks_.tryGet(symbol); existing != nullptr) {
+        if (Type* published = loadPublished(existing->declaredType); published != nullptr) {
+          activeTask_->writeWithPayloads(store_->typeAliases(), sk.file, sk.key, published->id, {});
+          return published;
+        }
       }
       TSPP_CENSUS_SYMBOL_MISS(TypeAlias, symbol);
       if (!pushTypeResolution(symbol, TypeSystemPropertyName::DeclaredType)) {
@@ -5629,7 +5628,10 @@ Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
       }
       activeTask_->writeWithPayloads(store_->typeAliases(), sk.file, sk.key, t->id, frame.peek());
       frame.commitAndDrop();
-      return t;
+      // compute() set up the alias's instantiation cache on the shared links; a task that computed the alias again
+      // would replace it, and the instantiations already made would have twins. Publish the result so other tasks
+      // reuse it.
+      return shareInstantiationMaps_ ? publishOnce(typeAliasLinks_.get(symbol)->declaredType, t) : t;
     }
   } else if (hasCommittedToStore_) [[unlikely]] {
     if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
@@ -8358,16 +8360,20 @@ Signature* Checker::getSignatureFromDeclaration(ast::Node* declaration) {
       if (uint32_t id = activeTask_->read(store_->declarationSignatures(), sk.file, sk.key); id != 0) {
         return storeSignatureById(id);
       }
-      if (const SignatureLinks* existing = signatureLinks_.tryGet(declaration);
-          existing != nullptr && existing->resolvedSignature != nullptr) {
-        activeTask_->writeWithPayloads(store_->declarationSignatures(), sk.file, sk.key,
-                                       existing->resolvedSignature->id, {});
-        return existing->resolvedSignature;
+      if (SignatureLinks* existing = signatureLinks_.tryGet(declaration); existing != nullptr) {
+        if (Signature* published = loadPublished(existing->resolvedSignature); published != nullptr) {
+          activeTask_->writeWithPayloads(store_->declarationSignatures(), sk.file, sk.key, published->id, {});
+          return published;
+        }
       }
       store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
       Signature* sig = compute();
       if (uint32_t id = activeTask_->read(store_->declarationSignatures(), sk.file, sk.key); id != 0) {
         return storeSignatureById(id);
+      }
+      if (shareInstantiationMaps_) {
+        // Two tasks may make a declaration's signature at once; all go on with the first one published.
+        sig = publishOnce(signatureLinks_.get(declaration)->resolvedSignature, sig);
       }
       activeTask_->writeWithPayloads(store_->declarationSignatures(), sk.file, sk.key, sig->id, frame.peek());
       frame.commitAndDrop();
@@ -9808,8 +9814,7 @@ Signature* Checker::getErasedSignature(Signature* signature) {
   }
   Signature* erased = instantiateSignatureEx(signature, newArrayToSingleTypeMapper(arena_, sigTypeParams, anyType_),
                                              true /*eraseTypeParameters*/);
-  interns_->cachedSignatures_.assign(key, erased);
-  return erased;
+  return cacheResult(interns_->cachedSignatures_, key, erased);
 }
 
 Signature* Checker::getCanonicalSignature(Signature* signature) {
@@ -9821,8 +9826,7 @@ Signature* Checker::getCanonicalSignature(Signature* signature) {
     return found;
   }
   Signature* canonical = createCanonicalSignature(signature);
-  interns_->cachedSignatures_.assign(key, canonical);
-  return canonical;
+  return cacheResult(interns_->cachedSignatures_, key, canonical);
 }
 
 Signature* Checker::createCanonicalSignature(Signature* signature) {
@@ -9870,8 +9874,7 @@ Signature* Checker::getBaseSignature(Signature* signature) {
   baseConstraints = instantiateTypes(baseConstraints, newArrayToSingleTypeMapper(arena_, typeParameters, anyType_));
   Signature* result = instantiateSignatureEx(signature, newTypeMapper(arena_, typeParameters, baseConstraints),
                                              true /*eraseTypeParameters*/);
-  interns_->cachedSignatures_.assign(key, result);
-  return result;
+  return cacheResult(interns_->cachedSignatures_, key, result);
 }
 
 Signature* Checker::instantiateSignatureInContextOf(Signature* signature, Signature* contextualSignature,
@@ -9930,8 +9933,7 @@ Type* Checker::getApparentTypeOfIntersectionType(Type* t, Type* thisArgument) {
     return found;
   }
   Type* result = getTypeWithThisArgument(t, thisArgument, true /*needApparentType*/);
-  interns_->cachedTypes_.assign(key, result);
-  return result;
+  return cacheResult(interns_->cachedTypes_, key, result);
 }
 
 Type* Checker::getApparentTypeOfMappedType(Type* t) {
@@ -10234,8 +10236,7 @@ Type* Checker::getIndexTypeForGenericType(Type* t, IndexFlags indexFlags) {
     return found;
   }
   Type* indexType = newIndexType(t, indexFlags & IndexFlags::StringsOnly);
-  interns_->cachedTypes_.assign(key, indexType);
-  return indexType;
+  return cacheResult(interns_->cachedTypes_, key, indexType);
 }
 
 Type* Checker::getIndexTypeForMappedType(Type* t, IndexFlags indexFlags) {
@@ -10382,8 +10383,7 @@ Type* Checker::getLiteralTypeFromProperties(Type* t, TypeFlags include, bool inc
     }
   }
   Type* result = getUnionTypeEx(types, UnionReduction::Literal, nullptr, origin);
-  interns_->propertiesTypes_.assign(key, result);
-  return result;
+  return cacheResult(interns_->propertiesTypes_, key, result);
 }
 
 Type* Checker::getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, bool includeNonPublic) {

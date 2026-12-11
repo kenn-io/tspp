@@ -30,7 +30,9 @@
 
 namespace tspp::core {
 
-template <class K, class V, class Hash = ankerl::unordered_dense::hash<K>, class Eq = std::equal_to<K>>
+// Owned maps record which writer made each entry, for publish.
+template <class K, class V, class Hash = ankerl::unordered_dense::hash<K>, class Eq = std::equal_to<K>,
+          bool Owned = false>
 class InternMap {
   static_assert(std::is_pointer_v<V>, "InternMap values are pointers; nullptr means absent");
 
@@ -111,7 +113,7 @@ class InternMap {
     }
   }
 
-  void insertLocked(Shard& shard, uint64_t hash, const K& key, V value) {
+  Entry* insertLocked(Shard& shard, uint64_t hash, const K& key, V value) {
     Table* table = shard.table.load(std::memory_order_relaxed);
     if (table == nullptr || table->count.load(std::memory_order_relaxed) >= table->maxLoad) {
       table = shard.grow();
@@ -124,11 +126,37 @@ class InternMap {
     }
     table->slots[i].store(packSlot(hash, e), std::memory_order_release);
     table->count.store(table->count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    return e;
   }
 
  public:
   // Sets key's object, replacing any earlier one. Only for memo caches that store a placeholder while they compute,
   // which store-mode tasks on several threads must not share; an intern table uses insert.
+  // For a memo cache that writers on several threads share. Sets key's object to value if the key has none, or if
+  // owner made the entry: a writer whose own nested computation cached the key overwrites it with its final result,
+  // as one map assignment does. Another writer's entry stays. Returns the object the key has now.
+  V publish(const K& key, V value, uint32_t owner)
+    requires Owned
+  {
+    TSPP_ASSERT(value != nullptr, "InternMap: nullptr means absent and cannot be cached");
+    uint64_t hash = Hash{}(key);
+    Shard& shard = shards_[shardOf(hash)];
+    std::unique_lock lock(shard.mutex, std::defer_lock);
+    if (shared_) {
+      lock.lock();
+    }
+    if (const Entry* e = probe(shard.table.load(std::memory_order_relaxed), hash, key, std::memory_order_relaxed);
+        e != nullptr) {
+      if (e->owner != owner) {
+        return e->value.load(std::memory_order_relaxed);
+      }
+      const_cast<Entry*>(e)->value.store(value, std::memory_order_release);
+      return value;
+    }
+    insertLocked(shard, hash, key, value)->owner = owner;
+    return value;
+  }
+
   void assign(const K& key, V value) {
     TSPP_ASSERT(value != nullptr, "InternMap: nullptr means absent and cannot be cached");
     uint64_t hash = Hash{}(key);
@@ -182,10 +210,13 @@ class InternMap {
 
   size_t shardOf(uint64_t hash) const { return static_cast<size_t>(hash >> (64 - kShardBits)) & shardMask_; }
 
+  struct NoOwner {};
   struct Entry {
     uint64_t hash;
     K key;
     std::atomic<V> value;
+    // Set under the shard's lock before the entry is reachable.
+    [[no_unique_address]] std::conditional_t<Owned, uint32_t, NoOwner> owner{};
   };
 
   struct Table {
@@ -265,5 +296,9 @@ class InternMap {
   size_t shardMask_ = 0;
   bool shared_ = false;
 };
+
+// A create-on-miss memo cache: an InternMap whose entries remember their writer, for publish.
+template <class K, class V, class Hash = ankerl::unordered_dense::hash<K>>
+using MemoMap = InternMap<K, V, Hash, std::equal_to<K>, true>;
 
 }  // namespace tspp::core

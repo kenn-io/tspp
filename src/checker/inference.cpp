@@ -1109,7 +1109,7 @@ Type* Checker::inferTypeForHomomorphicMappedType(Type* source, Type* target, Typ
   Type* t = createReverseMappedType(source, target, constraint);
   // A failed inference is not cached, as before: the lookup above always treated a cached nullptr as a miss.
   if (t != nullptr) {
-    interns_->reverseHomomorphicMappedCache_.assign(key, t);
+    t = cacheResult(interns_->reverseHomomorphicMappedCache_, key, t);
   }
   return t;
 }
@@ -1197,8 +1197,9 @@ Type* Checker::inferReverseMappedType(Type* source, Type* target, Type* constrai
   reverseExpandingFlags_ = saveExpandingFlags;
   // An InternMap entry cannot hold nullptr, so a cutoff is cached as the unknown type a later visit returns; this
   // visit still returns nullptr.
-  interns_->reverseMappedCache_.assign(key, t != nullptr ? t : unknownType_);
-  return t;
+  Type* cached = cacheResult(interns_->reverseMappedCache_, key, t != nullptr ? t : unknownType_);
+  // Another task's result, if one got there first; a cutoff still returns nullptr.
+  return t != nullptr ? cached : nullptr;
 }
 
 Type* Checker::inferReverseMappedTypeWorker(Type* source, Type* target, Type* constraint) {

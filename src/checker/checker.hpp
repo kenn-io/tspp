@@ -61,6 +61,7 @@ class ModuleSpecifierGenerationHost;
 namespace tspp::checker {
 
 using core::InternMap;
+using core::MemoMap;
 
 class NodeBuilder;
 struct VerbosityContext;
@@ -707,17 +708,17 @@ struct InternTables {
   InternMap<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
   InternMap<CacheHashKey, Type*, CacheHashKeyHash> errorTypes_;
   InternMap<CacheHashKey, Type*, CacheHashKeyHash> tupleTypes_;
-  InternMap<PropertiesTypesKey, Type*, PropertiesTypesKeyHash> propertiesTypes_;
+  MemoMap<PropertiesTypesKey, Type*, PropertiesTypesKeyHash> propertiesTypes_;
   InternMap<CacheHashKey, Type*, CacheHashKeyHash> indexedAccessTypes_;
   InternMap<SubstitutionTypeKey, Type*, SubstitutionTypeKeyHash> substitutionTypes_;
-  InternMap<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseMappedCache_;
-  InternMap<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseHomomorphicMappedCache_;
+  MemoMap<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseMappedCache_;
+  MemoMap<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseHomomorphicMappedCache_;
   InternMap<UnionOfUnionKey, Type*, UnionOfUnionKeyHash> unionOfUnionTypes_;
   InternMap<CacheHashKey, Type*, CacheHashKeyHash> intersectionTypes_;
-  InternMap<CachedTypeKey, Type*, CachedTypeKeyHash> cachedTypes_;
+  MemoMap<CachedTypeKey, Type*, CachedTypeKeyHash> cachedTypes_;
   InternMap<std::string, ast::Symbol*> unresolvedSymbols_;
   InternMap<SignatureInstantiationKey, Signature*, SignatureInstantiationKeyHash> signatureInstantiations_;
-  InternMap<CachedSignatureKey, Signature*, CachedSignatureKeyHash> cachedSignatures_;
+  MemoMap<CachedSignatureKey, Signature*, CachedSignatureKeyHash> cachedSignatures_;
   InternMap<ast::Symbol*, ast::Symbol*> undefinedProperties_;
   InternMap<ast::Symbol*, Type*> uniqueESSymbolTypes_;
   InternMap<CacheHashKey, MemberLayout*, CacheHashKeyHash> memberLayoutCache_;
@@ -2199,16 +2200,22 @@ class Checker {
         if (uint32_t id = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); id != 0) {
           return storeTypeById(id);
         }
-        if (const DeclaredTypeLinks* links = declaredTypeLinks_.tryGet(symbol);
-            links != nullptr && links->declaredType != nullptr) {
-          activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, links->declaredType->id, {});
-          return links->declaredType;
+        if (DeclaredTypeLinks* links = declaredTypeLinks_.tryGet(symbol); links != nullptr) {
+          if (Type* published = loadPublished(links->declaredType); published != nullptr) {
+            activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, published->id, {});
+            return published;
+          }
         }
         TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
         store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
         Type* t = compute();
         if (uint32_t existing = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); existing != 0) {
           return storeTypeById(existing);
+        }
+        if (shareInstantiationMaps_) {
+          // Other tasks' tables have the type only once this task commits; publish it so they reuse it (a type
+          // parameter made twice is two types).
+          t = publishOnce(declaredTypeLinks_.get(symbol)->declaredType, t);
         }
         activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, t->id, frame.peek());
         frame.commitAndDrop();
@@ -2875,6 +2882,7 @@ class Checker {
   MappedTypeNameTypeKind getMappedTypeNameTypeKind(Type* t);
   Type* getIndexTypeForMappedType(Type* t, IndexFlags indexFlags);
   Type* getTypeFromMappedTypeNode(ast::Node* node);
+  Type* getTypeFromMappedTypeNodeInStore(ast::Node* node);
   // Conditional types.
   Type* getTypeFromConditionalTypeNode(ast::Node* node);
   Type* getConditionalType(ConditionalRoot* root, TypeMapper* mapper, bool forConstraint, TypeAlias* alias);
@@ -3052,6 +3060,29 @@ class Checker {
     popClaim(&claim);
     claim.store(0, std::memory_order_release);
     return result;
+  }
+  // A result that store-mode tasks share through a link field: what another task published there, if anything.
+  template <class T>
+  static T* loadPublished(T*& field) {
+    return std::atomic_ref(field).load(std::memory_order_acquire);
+  }
+  // Publishes value in field unless another task got there first, and returns what the field holds, so every task
+  // goes on with one object.
+  template <class T>
+  static T* publishOnce(T*& field, T* value) {
+    T* expected = nullptr;
+    if (std::atomic_ref(field).compare_exchange_strong(expected, value, std::memory_order_acq_rel,
+                                                       std::memory_order_acquire)) {
+      return value;
+    }
+    return expected;
+  }
+  // Caches value for key in a create-on-miss memo table and returns what the table holds. A checker overwrites what
+  // its own nested computation cached, as tsgo's map assignment does. A store-mode task keeps another task's entry,
+  // so tasks that computed the same entry at once all go on with one object.
+  template <class Map, class K, class V>
+  V cacheResult(Map& map, const K& key, V value) {
+    return map.publish(key, value, localUid_);
   }
   // Waits until released() says another task has completed or given up its claim on key. Returns false, without
   // waiting, if waiting would never end.
@@ -4518,6 +4549,8 @@ class Checker {
   TypeMapper* restrictiveMapper_ = nullptr;
   int32_t conditionalConstraintDepth_ = 0;
   std::vector<Type*> awaitedTypeStack_;
+  // Indexed access types this store-mode task is simplifying, for getSimplifiedIndexedAccessType.
+  std::vector<CachedTypeKey> simplifyingIndexedAccess_;
   std::vector<Type*> reverseMappedSourceStack_;
   std::vector<Type*> reverseMappedTargetStack_;
   ExpandingFlags reverseExpandingFlags_ = ExpandingFlags::None;

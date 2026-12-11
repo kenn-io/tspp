@@ -1182,10 +1182,11 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
       if (uint32_t id = activeTask_->read(store_->exprTypes(), sk.file, sk.key); id != 0) {
         return storeTypeById(id);
       }
-      if (const TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
-          links != nullptr && links->resolvedType != nullptr) {
-        activeTask_->writeWithPayloads(store_->exprTypes(), sk.file, sk.key, links->resolvedType->id, {});
-        return links->resolvedType;
+      if (TypeNodeLinks* links = typeNodeLinks_.tryGet(node); links != nullptr) {
+        if (Type* published = loadPublished(links->resolvedType); published != nullptr) {
+          activeTask_->writeWithPayloads(store_->exprTypes(), sk.file, sk.key, published->id, {});
+          return published;
+        }
       }
       TSPP_CENSUS_NODE_MISS(ExprType, node);
       store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
@@ -1197,6 +1198,11 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
       flowTypeCache_ = std::move(saveFlowTypeCache);
       flowLoopStack_ = std::move(saveFlowLoopStack);
       if (activeTask_->read(store_->exprTypes(), sk.file, sk.key) == 0) {
+        if (shareInstantiationMaps_) {
+          // Another task may check the same expression at once (one reached it through a symbol's type, the other
+          // checks the file); all go on with the first type published.
+          t = publishOnce(typeNodeLinks_.get(node)->resolvedType, t);
+        }
         activeTask_->writeWithPayloads(store_->exprTypes(), sk.file, sk.key, t->id, frame.peek());
         frame.commitAndDrop();
       }
@@ -1889,8 +1895,7 @@ Type* Checker::createArrayLiteralType(Type* t) {
   }
   Type* literalType = cloneTypeReference(t);
   literalType->objectFlags |= ObjectFlags::ArrayLiteral | ObjectFlags::ContainsObjectOrArrayLiteral;
-  interns_->cachedTypes_.assign(key, literalType);
-  return literalType;
+  return cacheResult(interns_->cachedTypes_, key, literalType);
 }
 
 bool isSpreadIntoCallOrNew(ast::Node* node) {
@@ -3094,8 +3099,7 @@ Type* Checker::getClassMemberDecoratorContextOverrideType(Type* nameType, bool i
   members->set(arena_, "private", newProperty("private", isPrivate ? trueType_ : falseType_));
   members->set(arena_, "static", newProperty("static", isStatic ? trueType_ : falseType_));
   Type* overrideType = newAnonymousType(nullptr, members, {}, {}, {});
-  interns_->cachedTypes_.assign(key, overrideType);
-  return overrideType;
+  return cacheResult(interns_->cachedTypes_, key, overrideType);
 }
 
 Type* Checker::newClassMemberDecoratorContextTypeForNode(ast::Node* node, Type* thisType, Type* valueType) {
@@ -3319,8 +3323,7 @@ Signature* Checker::getOptionalCallSignature(Signature* signature, SignatureFlag
   }
   Signature* result = cloneSignature(signature);
   result->flags |= callChainFlags;
-  interns_->cachedSignatures_.assign(key, result);
-  return result;
+  return cacheResult(interns_->cachedSignatures_, key, result);
 }
 
 Signature* Checker::chooseOverload(CallState& s, Relation* relation) {
@@ -8825,8 +8828,7 @@ Type* Checker::getPromisedTypeOfPromiseEx(Type* t, ast::Node* errorNode, Type** 
   }
   if (isReferenceToType(t, getGlobalTypeCached("Promise", 1, false))) {
     Type* result = getTypeArguments(t)[0];
-    interns_->cachedTypes_.assign(key, result);
-    return result;
+    return cacheResult(interns_->cachedTypes_, key, result);
   }
   // primitives with a `{ then() }` won't be unwrapped/adopted.
   if (allTypesAssignableToKind(getBaseConstraintOrType(t), TypeFlags::Primitive | TypeFlags::Never)) {
@@ -8888,8 +8890,7 @@ Type* Checker::getPromisedTypeOfPromiseEx(Type* t, ast::Node* errorNode, Type** 
     valueTypes.push_back(getTypeOfFirstParameterOfSignature(s));
   }
   Type* result = getUnionTypeEx(valueTypes, UnionReduction::Subtype, nullptr, nullptr);
-  interns_->cachedTypes_.assign(key, result);
-  return result;
+  return cacheResult(interns_->cachedTypes_, key, result);
 }
 
 Type* Checker::getTypeOfFirstParameterOfSignature(Signature* signature) {
@@ -8962,14 +8963,13 @@ Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diag
     // An undefined awaited type is reported by the caller and computed again next time; the lookup above has always
     // treated a cached nullptr as a miss.
     if (mapped != nullptr) {
-      interns_->cachedTypes_.assign(key, mapped);
+      mapped = cacheResult(interns_->cachedTypes_, key, mapped);
     }
     return mapped;
   }
   // If `type` is generic and should be wrapped in `Awaited<T>`, return it.
   if (isAwaitedTypeNeeded(t)) {
-    interns_->cachedTypes_.assign(key, t);
-    return t;
+    return cacheResult(interns_->cachedTypes_, key, t);
   }
   Type* thisTypeForError = nullptr;
   Type* promisedType = getPromisedTypeOfPromiseEx(t, nullptr /*errorNode*/, &thisTypeForError);
@@ -8992,8 +8992,7 @@ Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diag
     if (awaitedType == nullptr) {
       return nullptr;
     }
-    interns_->cachedTypes_.assign(key, awaitedType);
-    return awaitedType;
+    return cacheResult(interns_->cachedTypes_, key, awaitedType);
   }
   // The type was not a promise, so it could not be unwrapped any further. As long as the type does not have a
   // callable "then" property, it is safe to return the type; otherwise, an error is reported and we return
@@ -9013,8 +9012,7 @@ Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diag
     }
     return nullptr;
   }
-  interns_->cachedTypes_.assign(key, t);
-  return t;
+  return cacheResult(interns_->cachedTypes_, key, t);
 }
 
 bool Checker::isAwaitedTypeInstantiation(Type* t) {
