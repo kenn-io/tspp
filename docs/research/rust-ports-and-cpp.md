@@ -1232,3 +1232,40 @@ Cost against Step 4b.2, release preset, t3code `apps/server` unless noted:
 Peak RSS with 16 checkers rises 0.8% (5.71 GB to 5.75 GB). A first version kept 16 cache-line-aligned shards inside
 every map, about 55 KB per checker, and cost 3% more cycles at 16 checkers with fewer instructions; keeping a private
 map's single shard on the heap removed most of that.
+
+### Store tasks on threads (M4 Step 4c.4), 2026-12-11
+
+Lazy fields claimed or published among store tasks, with the harness's tasks on threads of their own
+(`TSPP_STORE_TASKS=N TSPP_STORE_THREADS=1 --singleThreaded --store`). Release preset, 16 cores (`taskset`, CPU quota
+1600%), best of 3 runs; files go to tasks round-robin.
+
+t3code `apps/server`:
+
+| Mode | Wall | Peak RSS | Errors against one store task |
+| --- | --- | --- | --- |
+| Pool, 1 checker | 7.18 s | 2.20 GB | (pool order) |
+| Pool, 4 / 8 / 16 checkers | 3.84 / 3.22 / 3.07 s | 3.79 / 5.24 / 5.98 GB | (pool order) |
+| Store, 1 task | 7.84 s | 2.34 GB | |
+| Store, 2 / 4 tasks on threads | 5.12 / 3.14 s | 2.48 / 2.61 GB | identical |
+| Store, 8 tasks on threads | 2.49 s | 2.85 GB | some runs add one error (inference order) |
+| Store, 16 tasks on threads | 2.31 s | 3.27 GB | identical |
+
+At 16 threads the store tasks take 0.75x the pool's wall time in 0.55x its memory.
+
+VS Code `src`: output is identical at 4, 8 and 16 tasks, but the tasks scale poorly: one store task takes 16.3 s, 16
+tasks 4.07 s (6.5 GB), against 2.15 s (6.6 GB) for the 16-checker pool. VS Code duplicates less work between
+checkers than t3code, so the pool loses less. Waiting on claims and the fixed round-robin split are the next things
+to measure.
+
+Cost on one thread, against `main` (`96e6a78`), minimum of five interleaved runs on t3code and one run on VS Code:
+
+| Project, mode | Instructions | Cycles |
+| --- | --- | --- |
+| t3code `--singleThreaded` | 50.63G to 52.52G (+3.7%) | 29.44G to 30.39G (+3.3%) |
+| t3code `--singleThreaded --store` | 52.78G to 54.31G (+2.9%) | 31.29G to 32.34G (+3.4%) |
+| VS Code `--singleThreaded` | 94.29G to 95.88G (+1.7%) | 65.99G to 66.67G (+1.0%) |
+| VS Code `--singleThreaded --store` | 99.63G to 101.60G (+2.0%) | 70.80G to 72.69G (+2.7%) |
+
+The largest single cost was an overlay check that every lazy-field accessor inlined. It reached 7.6% more
+instructions on t3code until the check became one byte on the type. Atomic acquire loads on lazy fields and the
+claim checks account for most of the rest.
