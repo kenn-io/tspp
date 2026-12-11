@@ -25,25 +25,14 @@ PLATFORMS = {
         "hash": "linux-x86_64",
         "short": "Linux x86-64 · 16 CPUs",
         "hardware": "Linux x86-64 · 16 CPUs (AMD Ryzen Threadripper PRO 5995WX)",
-        "reading": (
-            "On one thread tspp is fastest of all five checkers on both VS Code (12.72 s vs tsrs 13.44 s) "
-            "and t3code (5.62 s vs tsrs 5.95 s). At 16 threads tsrs and bun check edge ahead on VS Code "
-            "(1.56 s and 1.57 s vs 1.71 s), and bun check wins t3code by 43% (1.29 s vs 2.28 s) because "
-            "tspp's independent checkers rebuild shared generic types. tsrs and bun check use between a half "
-            "and a fifth of tspp's memory."
-        ),
+        "reading": "On t3code, independent checkers rebuild shared generic types, limiting scaling across threads.",
     },
     "darwin-arm64": {
         "tab": "Apple M4",
         "hash": "apple-m4",
         "short": "Apple M4 · 10 cores (4P + 6E)",
         "hardware": "Apple M4 · 10 cores (4 performance, 6 efficiency) · 24 GiB · macOS arm64",
-        "reading": (
-            "With Clang PGO (BOLT targets Linux ELF and does not run on macOS), tspp runs 2.2× to 4.2× faster "
-            "than tsgo and uses less memory than tsgo on every run. tsrs leads at one thread by about 10% on "
-            "both projects (5.48 s vs 6.04 s on VS Code; 2.57 s vs 2.88 s on t3code), and bun check leads at "
-            "10 threads (1.44 s on VS Code; 0.84 s on t3code) while staying under 2 GiB."
-        ),
+        "reading": "These results use Clang PGO; BOLT supports Linux executables only.",
     },
 }
 
@@ -136,10 +125,10 @@ def read_run_json(path, platform_id, build_label):
             "errors": row.get("errors"),
         }
         results.append(item)
-    return {
+    record = {
         "date": meta["date"],
         "platform": platform_id,
-        "tspp_commit": meta.get("tspp_commit") or meta.get("runner_commit") or "",
+        "tspp_commit": meta.get("tspp_commit") or "",
         "build_label": build_label,
         "tspp_build": build_label,
         "rounds": meta.get("rounds", 1),
@@ -147,20 +136,64 @@ def read_run_json(path, platform_id, build_label):
         "projects": meta.get("projects", {}),
         "results": results,
     }
+    if meta.get("runner_commit"):
+        record["runner_commit"] = meta["runner_commit"]
+    return record
+
+
+def _merge_pair(prev, incoming):
+    """Merge two records for the same (platform, commit), keeping the stronger sample per cell."""
+    prev_rank = (prev.get("rounds", 1), prev.get("date", ""))
+    inc_rank = (incoming.get("rounds", 1), incoming.get("date", ""))
+    primary, secondary = (incoming, prev) if inc_rank >= prev_rank else (prev, incoming)
+    top_rounds = primary.get("rounds", 1)
+    top_date = primary.get("date", "")
+
+    cells = {}
+    order = []
+    for rec in (prev, incoming):
+        rec_rounds = rec.get("rounds", 1)
+        rec_date = rec.get("date", "")
+        for raw in rec.get("results", []):
+            cell_key = (raw["project"], raw["phase"], raw["tool"], raw["threads"])
+            cell_rank = (raw.get("status") == "ok", raw.get("rounds", rec_rounds), raw.get("date", rec_date))
+            if cell_key not in cells:
+                order.append(cell_key)
+                cells[cell_key] = (cell_rank, dict(raw))
+            elif cell_rank >= cells[cell_key][0]:
+                cells[cell_key] = (cell_rank, dict(raw))
+
+    merged_results = []
+    for cell_key in order:
+        (_, cell_rounds, cell_date), row = cells[cell_key]
+        if cell_rounds != top_rounds:
+            row["rounds"] = cell_rounds
+        else:
+            row.pop("rounds", None)
+        if cell_date != top_date:
+            row["date"] = cell_date
+        else:
+            row.pop("date", None)
+        merged_results.append(row)
+
+    merged = dict(primary)
+    merged["projects"] = {**secondary.get("projects", {}), **primary.get("projects", {})}
+    merged["versions"] = {**secondary.get("versions", {}), **primary.get("versions", {})}
+    merged["results"] = merged_results
+    return merged
 
 
 def merge_rounds(existing, incoming):
-    """Merge benchmark rounds across platforms, keeping the strongest sample per (platform, commit)."""
+    """Merge benchmark rounds across platforms, preserving disjoint cells per (platform, commit)."""
     by_key = {}
     for rec in list(existing or []) + list(incoming or []):
         item = dict(rec)
         plat = round_platform(item)
         item["platform"] = plat
         commit = (item.get("tspp_commit") or "")[:7]
-        key = (plat, commit) if commit else (plat, item.get("date", ""))
+        key = (plat, "commit", commit) if commit else (plat, "uncommitted", item.get("date", ""))
         prev = by_key.get(key)
-        if prev is None or (item.get("rounds", 1), item.get("date", "")) >= (prev.get("rounds", 1), prev.get("date", "")):
-            by_key[key] = item
+        by_key[key] = item if prev is None else _merge_pair(prev, item)
     return sorted(by_key.values(), key=lambda r: (r.get("date", ""), r["platform"]))
 
 
@@ -568,7 +601,8 @@ def trend(rounds, project, phase):
             if previous and previous[2] == status:
                 svg.append(f'<line class="{s_cls}" x1="{previous[0]:.2f}" y1="{previous[1]:.2f}" '
                            f'x2="{x:.2f}" y2="{y:.2f}"/>')
-            title = escape(f'{date.isoformat()[:16]} · {commit[:8]} · {threads} threads · {row["wall_s"]:.2f} s · {status}')
+            commit_part = f" · {commit[:8]}" if commit else ""
+            title = escape(f'{date.isoformat()[:16]}{commit_part} · {threads} threads · {row["wall_s"]:.2f} s · {status}')
             svg.append(f'<circle class="{s_cls} {status}" cx="{x:.2f}" cy="{y:.2f}" r="3">'
                        f'<title>{title}</title></circle>')
             previous = (x, y, status)

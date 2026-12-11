@@ -160,6 +160,106 @@ class BenchmarkComponentsTest(unittest.TestCase):
         self.assertIn('cx="244.00"', svg)
         self.assertIn('text-anchor="middle"', svg)
 
+    def test_read_run_json_preserves_unknown_binary_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "run.json"
+            p.write_text(json.dumps({
+                "metadata": {
+                    "date": "2026-12-10T14:00:00+00:00",
+                    "rounds": 3,
+                    "tspp_commit": None,
+                    "runner_commit": "77d13551704903271c81f3964e6abb7850c97efa",
+                    "versions": {"tspp": "0.0.0"},
+                    "projects": {"vscode": {"config": "src/tsconfig.json", "commit": "9cf0128b"}},
+                },
+                "results": [
+                    {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 1,
+                     "status": "ok", "wall_median_s": 13.0, "cpu_median_s": 13.0, "samples": []},
+                ],
+            }))
+            rec = benchmarks.read_run_json(p, "linux-x86_64", "Custom")
+            self.assertEqual(rec["tspp_commit"], "")
+            self.assertEqual(rec["runner_commit"], "77d13551704903271c81f3964e6abb7850c97efa")
+
+            # Must not overwrite a genuine measurement for runner_commit.
+            existing = [{
+                "date": "2026-12-10T12:39:43+00:00",
+                "platform": "linux-x86_64",
+                "tspp_commit": "77d1355",
+                "rounds": 3,
+                "results": [
+                    {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 1,
+                     "status": "ok", "wall_s": 12.72},
+                ],
+            }]
+            merged = benchmarks.merge_rounds(existing, [rec])
+            self.assertEqual(len(merged), 2)
+            committed = [r for r in merged if r["tspp_commit"] == "77d1355"]
+            self.assertEqual(committed[0]["results"][0]["wall_s"], 12.72)
+
+    def test_merge_rounds_preserves_disjoint_phases_for_same_commit(self):
+        existing = [{
+            "date": "2026-12-10T12:39:43+00:00",
+            "platform": "linux-x86_64",
+            "tspp_commit": "77d1355",
+            "rounds": 3,
+            "projects": {"vscode": {"config": "src/tsconfig.json", "commit": "9cf0128b"}},
+            "results": [
+                {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 1, "status": "ok", "wall_s": 12.72},
+                {"project": "vscode", "phase": "listFilesOnly", "tool": "tspp", "threads": 1, "status": "ok", "wall_s": 2.25},
+            ],
+        }]
+        check_only = [{
+            "date": "2026-12-10T15:00:00+00:00",
+            "platform": "linux-x86_64",
+            "tspp_commit": "77d1355",
+            "rounds": 3,
+            "projects": {"vscode": {"config": "src/tsconfig.json", "commit": "9cf0128b"}},
+            "results": [
+                {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 1, "status": "ok", "wall_s": 12.50},
+            ],
+        }]
+        merged = benchmarks.merge_rounds(existing, check_only)
+        self.assertEqual(len(merged), 1)
+        by_phase = {r["phase"]: r for r in merged[0]["results"]}
+        self.assertEqual(by_phase["check"]["wall_s"], 12.50)
+        self.assertEqual(by_phase["listFilesOnly"]["wall_s"], 2.25)
+
+    def test_merge_rounds_upgrades_preserved_weaker_cells_on_later_stronger_import(self):
+        one_round_both = [{
+            "date": "2026-12-10T12:00:00+00:00",
+            "platform": "linux-x86_64",
+            "tspp_commit": "77d1355",
+            "rounds": 1,
+            "results": [
+                {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 1, "status": "ok", "wall_s": 14.0},
+                {"project": "vscode", "phase": "listFilesOnly", "tool": "tspp", "threads": 1, "status": "ok", "wall_s": 2.6},
+            ],
+        }]
+        three_round_check = [{
+            "date": "2026-12-10T12:30:00+00:00",
+            "platform": "linux-x86_64",
+            "tspp_commit": "77d1355",
+            "rounds": 3,
+            "results": [
+                {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 1, "status": "ok", "wall_s": 12.72},
+            ],
+        }]
+        two_round_fe = [{
+            "date": "2026-12-10T12:45:00+00:00",
+            "platform": "linux-x86_64",
+            "tspp_commit": "77d1355",
+            "rounds": 2,
+            "results": [
+                {"project": "vscode", "phase": "listFilesOnly", "tool": "tspp", "threads": 1, "status": "ok", "wall_s": 2.25},
+            ],
+        }]
+        step1 = benchmarks.merge_rounds(one_round_both, three_round_check)
+        step2 = benchmarks.merge_rounds(step1, two_round_fe)
+        by_phase = {r["phase"]: r for r in step2[0]["results"]}
+        self.assertEqual(by_phase["check"]["wall_s"], 12.72)
+        self.assertEqual(by_phase["listFilesOnly"]["wall_s"], 2.25)
+
 
 class MultiPageSiteRenderTest(unittest.TestCase):
     def _sample_rounds(self):
@@ -226,6 +326,11 @@ class MultiPageSiteRenderTest(unittest.TestCase):
             self.assertNotIn('class="tiles"', index_html)
             self.assertNotIn('class="cards"', index_html)
             self.assertNotIn("Checker port", index_html)
+            # Compact conformance chart retains endpoint dot without repeating the count label.
+            self.assertNotIn('class="end-label"', index_html)
+            self.assertIn('<circle class="dot"', index_html)
+            status_html = (out / "status.html").read_text()
+            self.assertNotIn("Conformance ratchet", status_html)
             arch_html = (out / "architecture.html").read_text()
             self.assertIn('id="shared-store-parallel-checker"', arch_html)
             status_data = json.loads((out / "status.json").read_text())

@@ -438,7 +438,7 @@ def history_chart(points, compact=False):
         return ""
     if compact:
         width, height = 440, 168
-        left, right, top, bottom = 58, 56, 16, 28
+        left, right, top, bottom = 58, 16, 16, 28
     else:
         width, height = 720, 224
         left, right, top, bottom = 68, 16, 16, 32
@@ -460,9 +460,8 @@ def history_chart(points, compact=False):
     path = " ".join(f"{'M' if k == 0 else 'L'}{x:.1f},{y:.1f}" for k, (x, y) in enumerate(zip(xs, ys)))
     dots = []
     if compact:
-        lx, ly, lp = xs[-1], ys[-1], points[-1]
-        dots.append(f'<circle class="dot" cx="{lx:.1f}" cy="{ly:.1f}" r="3.5"/>'
-                    f'<text class="end-label" x="{lx + 7:.1f}" y="{ly + 4:.1f}">{lp["passing"]:,}</text>')
+        lx, ly = xs[-1], ys[-1]
+        dots.append(f'<circle class="dot" cx="{lx:.1f}" cy="{ly:.1f}" r="3.5"/>')
     else:
         for x, y, p in zip(xs, ys, points):
             label = html.escape(f"{p['date']} · {p['passing']:,} passing · {p['subject']}")
@@ -635,10 +634,10 @@ def build_overview_page(history, rounds, ts_version):
   library and framework types their files need. On t3code, 16 checkers do 3.0× the work of one and create 3.6× as
   many types. bun check shares results across threads, which is why it wins that project.</p>
   <ol class="roadmap">
-    <li class="done"><span class="step-text">Dense per-file keys and allocation-free reads.</span><span class="step-state">Merged</span></li>
+    <li class="done"><span class="step-text">Read shared data without allocating memory.</span><span class="step-state">Merged</span></li>
     <li class="done"><span class="step-text">Built-in types built once per program and frozen.</span><span class="step-state">Merged</span></li>
     <li class="done"><span class="step-text">Shared store sized for real checker load.</span><span class="step-state">Merged</span></li>
-    <li class="next"><span class="step-text">One task checking through the store.</span><span class="step-state">Next</span></li>
+    <li class="next"><span class="step-text">Check using shared types.</span><span class="step-state">Next</span></li>
     <li class="planned"><span class="step-text">Many tasks, with identical output at 1, 4, 16, and 64 threads.</span><span class="step-state">Planned</span></li>
   </ol>
   <p class="note">Targets: t3code at 16 threads in at most 0.6× of today's wall time, peak memory no higher than
@@ -750,7 +749,6 @@ def build_status_page(history, summary, failures, stages, packages, rounds, labe
     meta_dl = "".join(f"<div><dt>{html.escape(k)}</dt><dd>{v}</dd></div>" for k, v in meta_rows)
     parts = [
         '<section class="page-head"><h1>Port status</h1>'
-        '<p class="lede">Conformance ratchet, multi-platform timing history, and Go-to-C++ function coverage.</p>'
         f'<dl class="status-meta">{meta_dl}</dl></section>'
     ]
 
@@ -1207,7 +1205,6 @@ table caption {
 .chart .grid { stroke: var(--rule); stroke-width: 1; }
 .chart .axis { stroke: var(--rule-strong); stroke-width: 1; }
 .chart .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.chart .end-label { fill: var(--text); font-size: 11.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .chart .line { fill: none; stroke: var(--bar-tspp); stroke-width: 2; stroke-linejoin: round; }
 .chart .dot { fill: var(--bar-tspp); }
 .chart .hit { fill: transparent; }
