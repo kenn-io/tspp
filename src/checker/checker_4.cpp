@@ -5837,7 +5837,7 @@ Type* Checker::getContextualTypeForBinaryOperand(ast::Node* node, ContextFlags c
       // by the type of the left operand, except for the special case of Javascript declarations of the form
       // `namespace.prop = namespace.prop || {}`.
       Type* t = getContextualType(node->parent, contextFlags);
-      if (node == binary->right && (t == nullptr || patternForType_.contains(t))) {
+      if (node == binary->right && (t == nullptr || interns_->patternForType_.contains(t))) {
         return getTypeOfExpression(binary->left);
       }
       return t;

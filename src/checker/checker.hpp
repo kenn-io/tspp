@@ -716,6 +716,12 @@ struct InternTables {
   ankerl::unordered_dense::map<ast::Symbol*, ast::Symbol*> undefinedProperties_;
   ankerl::unordered_dense::map<ast::Symbol*, Type*> uniqueESSymbolTypes_;
   ankerl::unordered_dense::map<CacheHashKey, MemberLayout*, CacheHashKeyHash> memberLayoutCache_;
+  ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
+      instantiationExpressionTypes_;
+  // Facts about a type object that any task reaching the type must see: the binding pattern it was made from, and
+  // whether it is a variance marker.
+  ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;
+  ankerl::unordered_dense::set<Type*> markerTypes_;
   // The next MemberLayout id. Layout ids are part of memberLayoutCache_'s keys, so they come from whoever owns the
   // cache: two tasks sharing it must never give one id to different layouts.
   uint32_t memberLayoutCount_ = 0;
@@ -4271,7 +4277,6 @@ class Checker {
   std::unique_ptr<printer::EmitContext> printerEmitContext_;
   std::unique_ptr<printer::EmitContext> declarationEmitContext_;
   std::unique_ptr<NodeBuilder> printerNodeBuilder_;
-  ankerl::unordered_dense::map<Type*, ast::Node*> patternForType_;
   TypeMapper* uniqueLiteralMapper_ = nullptr;
   std::vector<ast::Node*> contextualBindingPatterns_;
   std::vector<ast::Node*> renamedBindingElementsInTypes_;
@@ -4282,8 +4287,6 @@ class Checker {
   // Go keeps the typeof witnesses in SwitchStatementLinks; a nil slice there is std::nullopt here.
   ankerl::unordered_dense::map<ast::Node*, std::optional<std::vector<std::string_view>>> switchClauseTypeOfWitnesses_;
   ankerl::unordered_dense::map<NarrowedTypeKey, Type*, NarrowedTypeKeyHash> narrowedTypes_;
-  ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
-      instantiationExpressionTypes_;
   ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
       discriminatedContextualTypes_;
   TypeMapper* permissiveMapper_ = nullptr;
@@ -4296,7 +4299,6 @@ class Checker {
   ankerl::unordered_dense::map<IterationTypesKey, IterationTypes, IterationTypesKeyHash> iterationTypesCache_;
   ankerl::unordered_dense::map<ast::Node*, Type*> flowTypeCache_;
   std::vector<VarianceStackEntry> varianceStack_;
-  ankerl::unordered_dense::set<Type*> markerTypes_;
   TypeMapper* reportUnreliableMapper_ = nullptr;
   TypeMapper* reportUnmeasurableMapper_ = nullptr;
   ankerl::unordered_dense::map<ast::FlowNode*, bool> flowNodeReachable_;

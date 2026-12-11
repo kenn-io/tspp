@@ -5154,6 +5154,30 @@ TEST(CheckerStore, TasksKeepSuggestionsAnotherTaskReported) {
   EXPECT_EQ(suggestions(2), oneTask);
 }
 
+TEST(CheckerStore, TasksShareInstantiationExpressionTypes) {
+  // The first task resolves f<number> while checking a.ts; asking another task for the type of the same expression
+  // must give the same object.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "declare function f<T>(x: T): T;\nexport const g = f<number>;\n"},
+      {"/.src/b.ts", "import { g } from \"./a\";\nexport const n: number = g(1);\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noemit", "true"}};
+  StoreTaskProgram p(files, cfg, 2);
+  p.program->getSemanticDiagnostics(nullptr);
+  ast::SourceFile* fileA = p.file("a.ts");
+  ast::Node* expr = fileA->statements->nodes[1]
+                        ->asVariableStatement()
+                        ->declarationList->asVariableDeclarationList()
+                        ->declarations->nodes[0]
+                        ->initializer();
+  Checker& ownerOfA = p.program->getTypeCheckerForFile(fileA);
+  Checker& ownerOfB = p.program->getTypeCheckerForFile(p.file("b.ts"));
+  ASSERT_NE(&ownerOfA, &ownerOfB);
+  Type* fromA = ownerOfA.getTypeAtLocation(expr);
+  ASSERT_NE(fromA, nullptr);
+  EXPECT_EQ(ownerOfB.getTypeAtLocation(expr), fromA);
+}
+
 TEST(CheckerStore, DiscardAndRecheckLeavesStoreCleanAndMatchesSemanticAndDeclarationDiagnostics) {
   std::vector<testutil::harnessutil::TestFile> files = {
       {"/.src/dep.ts", R"(

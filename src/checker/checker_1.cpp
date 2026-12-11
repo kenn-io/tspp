@@ -657,7 +657,7 @@ void Checker::initFromPrelude(const CheckerPrelude& prelude) {
   copyMap(globalTypeCache_, src.globalTypeCache_);
   copyMap(globalTypeAliasCache_, src.globalTypeAliasCache_);
   copyMap(contextFreeTypes_, src.contextFreeTypes_);
-  copyMap(patternForType_, src.patternForType_);
+  copyMap(interns_->patternForType_, src.interns_->patternForType_);
   copyMap(interns_->propertiesTypes_, src.interns_->propertiesTypes_);
   copyMap(interns_->indexedAccessTypes_, src.interns_->indexedAccessTypes_);
   copyMap(interns_->substitutionTypes_, src.interns_->substitutionTypes_);
@@ -668,7 +668,7 @@ void Checker::initFromPrelude(const CheckerPrelude& prelude) {
   copyMap(interns_->intersectionTypes_, src.interns_->intersectionTypes_);
   copyMap(interns_->cachedTypes_, src.interns_->cachedTypes_);
   copyMap(interns_->unresolvedSymbols_, src.interns_->unresolvedSymbols_);
-  copyMap(markerTypes_, src.markerTypes_);
+  copyMap(interns_->markerTypes_, src.interns_->markerTypes_);
   copyMap(interns_->signatureInstantiations_, src.interns_->signatureInstantiations_);
   copyMap(interns_->cachedSignatures_, src.interns_->cachedSignatures_);
   copyMap(interns_->undefinedProperties_, src.interns_->undefinedProperties_);

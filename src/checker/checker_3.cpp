@@ -4028,7 +4028,7 @@ Type* Checker::getTypeFromObjectBindingPattern(ast::Node* pattern, bool includeP
   Type* result = newAnonymousType(nullptr, members, {}, {}, arena_.copyArray<IndexInfo*>(indexInfos));
   result->objectFlags |= objectFlags;
   if (includePatternInType) {
-    patternForType_[result] = pattern;
+    interns_->patternForType_[result] = pattern;
     result->objectFlags |= ObjectFlags::ContainsObjectOrArrayLiteral;
   }
   return result;
@@ -4072,7 +4072,7 @@ Type* Checker::getTypeFromArrayBindingPattern(ast::Node* pattern, bool includePa
   Type* result = createTupleTypeEx(elementTypes, elementInfos, false);
   if (includePatternInType) {
     result = cloneTypeReference(result);
-    patternForType_[result] = pattern;
+    interns_->patternForType_[result] = pattern;
     result->objectFlags |= ObjectFlags::ContainsObjectOrArrayLiteral;
   }
   return result;

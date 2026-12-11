@@ -1070,9 +1070,10 @@ bool Checker::inferToMappedType(InferenceState& n, Type* source, Type* target, T
   if (core::hasFlag(constraintType->flags, TypeFlags::TypeParameter)) {
     // We're inferring from some source type S to a mapped type { [P in K]: X }, where K is a type
     // parameter. First infer from 'keyof S' to K.
-    inferWithPriority(
-        n, getIndexTypeEx(source, patternForType_.contains(source) ? IndexFlags::NoIndexSignatures : IndexFlags::None),
-        constraintType, InferencePriorityMappedTypeConstraint);
+    inferWithPriority(n,
+                      getIndexTypeEx(source, interns_->patternForType_.contains(source) ? IndexFlags::NoIndexSignatures
+                                                                                        : IndexFlags::None),
+                      constraintType, InferencePriorityMappedTypeConstraint);
     // If K is constrained to a type C, also infer to C. Thus, for a mapped type { [P in K]: X },
     // where K extends keyof T, we make the same inferences as for a homomorphic mapped type
     // { [P in keyof T]: X }. This enables us to make meaningful inferences when the target is a

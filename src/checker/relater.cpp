@@ -2055,11 +2055,11 @@ Type* Checker::createMarkerType(ast::Symbol* symbol, Type* source, Type* target)
   } else {
     result = createTypeReference(t, instantiateTypes(t->asInterfaceType()->typeParameters(), mapper));
   }
-  markerTypes_.insert(result);
+  interns_->markerTypes_.insert(result);
   return result;
 }
 
-bool Checker::isMarkerType(Type* t) { return markerTypes_.contains(t); }
+bool Checker::isMarkerType(Type* t) { return interns_->markerTypes_.contains(t); }
 
 ast::ModifierFlags Checker::getTypeParameterModifiers(Type* tp) {
   ast::ModifierFlags flags = ast::ModifierFlags::None;

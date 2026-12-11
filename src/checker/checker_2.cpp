@@ -6008,8 +6008,8 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
   Type* contextualType = getApparentTypeOfContextualType(node, ContextFlags::None);
   bool contextualTypeHasPattern = false;
   if (contextualType != nullptr) {
-    if (auto it = patternForType_.find(contextualType);
-        it != patternForType_.end() &&
+    if (auto it = interns_->patternForType_.find(contextualType);
+        it != interns_->patternForType_.end() &&
         (ast::isObjectBindingPattern(it->second) || ast::isObjectLiteralExpression(it->second))) {
       contextualTypeHasPattern = true;
     }
@@ -6052,7 +6052,7 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
       result->objectFlags |= ObjectFlags::ObjectLiteralPatternWithComputedProperties;
     }
     if (inDestructuringPattern) {
-      patternForType_[result] = node;
+      interns_->patternForType_[result] = node;
     }
     return result;
   };
@@ -7096,7 +7096,8 @@ Type* Checker::getInstantiationExpressionType(Type* exprType, ast::Node* node) {
     return exprType;
   }
   DiscriminatedContextualTypeKey key{node, exprType->id};
-  if (auto it = instantiationExpressionTypes_.find(key); it != instantiationExpressionTypes_.end()) {
+  if (auto it = interns_->instantiationExpressionTypes_.find(key);
+      it != interns_->instantiationExpressionTypes_.end()) {
     return it->second;
   }
   bool hasSomeApplicableSignature = false;
@@ -7171,7 +7172,7 @@ Type* Checker::getInstantiationExpressionType(Type* exprType, ast::Node* node) {
     return result;
   };
   Type* result = getInstantiatedType(exprType);
-  instantiationExpressionTypes_[key] = result;
+  interns_->instantiationExpressionTypes_[key] = result;
   Type* errorType = hasSomeApplicableSignature ? nonApplicableType : exprType;
   if (errorType != nullptr) {
     ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
