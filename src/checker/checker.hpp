@@ -979,10 +979,17 @@ class Checker {
                          : preludeInstantiationsSlow(t);
   }
   InstantiationMap& ensureInstantiations(ObjectType* t) {
+    return ensureInstantiations(t, [](InstantiationMap&) {});
+  }
+  // As above; seed fills a new map before any other task can see it.
+  template <class Seed>
+  InstantiationMap& ensureInstantiations(ObjectType* t, Seed&& seed) {
     if (!t->isPrelude) [[likely]] {
-      return installInstantiationMap(t->instantiations);
+      return installInstantiationMap(t->instantiations, seed);
     }
-    return ensurePreludeInstantiationsSlow(t);
+    InstantiationMap& map = ensurePreludeInstantiationsSlow(t);
+    seed(map);
+    return map;
   }
   // A new instantiation map; in store mode tasks on several threads may add to it, so its insert takes a lock.
   InstantiationMap* newInstantiationMap() {
@@ -994,10 +1001,15 @@ class Checker {
   }
   // The map in slot, installed once: two tasks that find it empty at once both use the first one installed.
   InstantiationMap& installInstantiationMap(InstantiationMap*& slot) {
+    return installInstantiationMap(slot, [](InstantiationMap&) {});
+  }
+  template <class Seed>
+  InstantiationMap& installInstantiationMap(InstantiationMap*& slot, Seed&& seed) {
     std::atomic_ref ref(slot);
     InstantiationMap* cur = ref.load(std::memory_order_acquire);
     if (cur == nullptr) {
       InstantiationMap* fresh = newInstantiationMap();
+      seed(*fresh);
       cur = ref.compare_exchange_strong(cur, fresh, std::memory_order_acq_rel, std::memory_order_acquire) ? fresh : cur;
     }
     return *cur;

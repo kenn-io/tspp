@@ -524,14 +524,16 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
       getTypeInstantiationKey(typeArguments, newAlias, core::hasFlag(t->objectFlags, ObjectFlags::SingleSignatureType));
   const InstantiationMap* instantiationMap = instantiations(data);
   if (instantiationMap == nullptr) {
-    InstantiationMap& created = ensureInstantiations(data);
     // The identity instantiation isn't the declared type itself when the type is declared in a
     // distributive context, as instantiation maps distributed type parameters back to their
-    // non-distributed form.
-    if (!isInDistributiveContext(declaration, nullptr /*symbol*/)) {
-      created.insert(getTypeInstantiationKey(typeParameters, target->alias, false), target);
-    }
-    instantiationMap = &created;
+    // non-distributed form. It goes in before the map is published, so no task finds the map without it.
+    bool seedIdentity = !isInDistributiveContext(declaration, nullptr /*symbol*/);
+    CacheHashKey identityKey = getTypeInstantiationKey(typeParameters, target->alias, false);
+    instantiationMap = &ensureInstantiations(data, [&](InstantiationMap& map) {
+      if (seedIdentity) {
+        map.insert(identityKey, target);
+      }
+    });
   }
   Type* result = instantiationMap->find(key);
   if (result == nullptr) {
