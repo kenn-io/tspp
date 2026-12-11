@@ -1580,6 +1580,7 @@ class Checker {
   Type* getTypeOfVariableOrParameterOrPropertyInStore(ast::Symbol* symbol);
   Type* getTypeOfSymbolWorker(ast::Symbol* symbol);
   Type* getReturnTypeOfSignatureWorker(Signature* sig);
+  ast::Symbol* structuredGetPropertyAtShared(StructuredType* t, size_t index, LazyState* lazy);
   Signature* getResolvedSignatureWorker(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
                                         CheckMode checkMode);
   std::string typeToString(Type* t, ast::Node* enclosingDeclaration = nullptr);

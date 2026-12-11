@@ -485,24 +485,40 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
   } else {
     target = t;
   }
-  if (!links->outerTypeParametersComputed) {
-    // The first time an anonymous type is instantiated we compute and store a list of the type
-    // parameters that are in scope (and therefore potentially referenced). For type literals that
-    // aren't the right hand side of a generic type alias declaration we optimize by reducing the
-    // set of type parameters to those that are possibly referenced in the literal.
-    std::vector<Type*> typeParameters = getOuterTypeParameters(declaration, true /*includeThisTypes*/);
-    if (aliasTypeArguments(target->alias).empty()) {
-      if (core::hasFlag(t->objectFlags, ObjectFlags::Reference | ObjectFlags::InstantiationExpressionType)) {
-        std::erase_if(typeParameters, [&](Type* tp) { return !isTypeParameterPossiblyReferenced(tp, declaration); });
-      } else if (core::hasFlag(target->symbol->flags(), ast::SymbolFlags::Method | ast::SymbolFlags::TypeLiteral)) {
-        std::erase_if(typeParameters, [&](Type* tp) {
-          return std::ranges::none_of(t->symbol->declarations(),
-                                      [&](ast::Node* d) { return isTypeParameterPossiblyReferenced(tp, d); });
-        });
+  // Store tasks share the node's links: one computes the outer type parameters under the node's claim and publishes
+  // them before the flag, so no task reads the flag without the list.
+  auto outerComputed = [&] {
+    return std::atomic_ref(links->outerTypeParametersComputed).load(std::memory_order_acquire);
+  };
+  if (!outerComputed()) {
+    auto computeOuter = [&]() -> int {
+      if (outerComputed()) {
+        return 0;
       }
+      // The first time an anonymous type is instantiated we compute and store a list of the type
+      // parameters that are in scope (and therefore potentially referenced). For type literals that
+      // aren't the right hand side of a generic type alias declaration we optimize by reducing the
+      // set of type parameters to those that are possibly referenced in the literal.
+      std::vector<Type*> typeParameters = getOuterTypeParameters(declaration, true /*includeThisTypes*/);
+      if (aliasTypeArguments(target->alias).empty()) {
+        if (core::hasFlag(t->objectFlags, ObjectFlags::Reference | ObjectFlags::InstantiationExpressionType)) {
+          std::erase_if(typeParameters, [&](Type* tp) { return !isTypeParameterPossiblyReferenced(tp, declaration); });
+        } else if (core::hasFlag(target->symbol->flags(), ast::SymbolFlags::Method | ast::SymbolFlags::TypeLiteral)) {
+          std::erase_if(typeParameters, [&](Type* tp) {
+            return std::ranges::none_of(t->symbol->declarations(),
+                                        [&](ast::Node* d) { return isTypeParameterPossiblyReferenced(tp, d); });
+          });
+        }
+      }
+      links->outerTypeParameters = arena_.copyArray<Type*>(typeParameters);
+      std::atomic_ref(links->outerTypeParametersComputed).store(true, std::memory_order_release);
+      return 0;
+    };
+    if (shareInstantiationMaps_) {
+      withClaim(links->claim, computeOuter);
+    } else {
+      computeOuter();
     }
-    links->outerTypeParameters = arena_.copyArray<Type*>(typeParameters);
-    links->outerTypeParametersComputed = true;
   }
   std::span<Type* const> typeParameters = links->outerTypeParameters;
   if (typeParameters.empty()) {

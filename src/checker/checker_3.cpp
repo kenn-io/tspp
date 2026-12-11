@@ -5632,6 +5632,9 @@ ast::Symbol* Checker::structuredGetPropertyAt(StructuredType* t, size_t index) {
   if (lazy == nullptr) {
     return structuredProperties(t)[index];
   }
+  if (shareInstantiationMaps_ && store_ != nullptr && !t->isPrelude) {
+    return structuredGetPropertyAtShared(t, index, lazy);
+  }
   auto props = structuredProperties(t);
   if (props.empty()) {
     size_t n = ast::symbolTableSize(lazy->layout->members);
@@ -5652,13 +5655,43 @@ ast::Symbol* Checker::structuredGetPropertyAt(StructuredType* t, size_t index) {
   return member;
 }
 
+// Store tasks on several threads materialize a lazily instantiated type's properties at once: the array is installed
+// once under a lock, and each slot is published with a compare-and-swap, so a task that reads a symbol also sees its
+// links.
+ast::Symbol* Checker::structuredGetPropertyAtShared(StructuredType* t, size_t index, LazyState* lazy) {
+  std::span<ast::Symbol*> props;
+  {
+    std::lock_guard lock(store_->stripe(t));
+    props = structuredProperties(t);
+    if (props.empty()) {
+      props = arena_.makeArray<ast::Symbol*>(ast::symbolTableSize(lazy->layout->members));
+      setStructuredProperties(t, props);
+    }
+  }
+  std::atomic_ref slot(props[index]);
+  if (ast::Symbol* member = slot.load(std::memory_order_acquire); member != nullptr) {
+    return member;
+  }
+  ast::Symbol* symbol = lazy->layout->members->symbolAt(index);
+  int32_t baseIndex = lazy->layout->baseIndices[index];
+  ast::Symbol* member = baseIndex < 0
+                            ? instantiateSymbol(symbol, lazy->mapper)
+                            : getPropertyOfType(lazy->baseTypes[static_cast<size_t>(baseIndex)], symbol->name());
+  ast::Symbol* expected = nullptr;
+  if (!slot.compare_exchange_strong(expected, member, std::memory_order_acq_rel, std::memory_order_acquire)) {
+    member = expected;
+  }
+  return member;
+}
+
 std::span<ast::Symbol* const> Checker::structuredGetProperties(StructuredType* t) {
-  if (LazyState* lazy = structuredLazyState(t); lazy != nullptr && !lazy->propertiesResolved) {
+  if (LazyState* lazy = structuredLazyState(t);
+      lazy != nullptr && !std::atomic_ref(lazy->propertiesResolved).load(std::memory_order_acquire)) {
     size_t n = ast::symbolTableSize(lazy->layout->members);
     for (size_t i = 0; i < n; ++i) {
       structuredGetPropertyAt(t, i);
     }
-    ensureMutableStructuredLazyState(t)->propertiesResolved = true;
+    std::atomic_ref(ensureMutableStructuredLazyState(t)->propertiesResolved).store(true, std::memory_order_release);
   }
   auto props = structuredProperties(t);
   return {props.data(), props.size()};
