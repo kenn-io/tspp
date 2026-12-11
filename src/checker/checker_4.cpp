@@ -282,13 +282,13 @@ Type* Checker::getTypeFromConditionalTypeNode(ast::Node* node) {
     root->alias = alias;
     Type* resolved = getConditionalType(root, nullptr /*mapper*/, false /*forConstraint*/, nullptr);
     if (!outerTypeParameters.empty()) {
-      root->instantiations = &instantiationMaps_.emplace_back();
+      root->instantiations = newInstantiationMap();
       // The identity instantiation isn't the declared type itself when the type is declared in a
       // distributive context, as instantiation maps distributed type parameters back to their
       // non-distributed form.
       if (!isInDistributiveContext(node, nullptr /*symbol*/)) {
-        (*root->instantiations)[getConditionalTypeKey(root->outerTypeParameters, nullptr /*alias*/,
-                                                      false /*forConstraint*/)] = resolved;
+        root->instantiations->insert(
+            getConditionalTypeKey(root->outerTypeParameters, nullptr /*alias*/, false /*forConstraint*/), resolved);
       }
     }
     return resolved;
@@ -1010,9 +1010,8 @@ Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* co
   TypeAliasLinks* links = typeAliasLinks_.get(symbol);
   std::span<Type* const> typeParameters = links->typeParameters;
   CacheHashKey key = getTypeInstantiationKey(typeArguments, alias, false);
-  auto it = links->instantiations->find(key);
-  if (it != links->instantiations->end()) {
-    return it->second;
+  if (Type* found = links->instantiations->find(key); found != nullptr) {
+    return found;
   }
   TSPP_CENSUS_TYPE_MISS(TypeAliasInstantiation);
   std::vector<Type*> filled =
@@ -1020,8 +1019,7 @@ Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* co
                                ast::isInJSFile(symbol->valueDeclaration()));
   TypeMapper* mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(filled));
   Type* instantiation = instantiateTypeWithAlias(t, mapper, alias);
-  (*links->instantiations)[key] = instantiation;
-  return instantiation;
+  return links->instantiations->insert(key, instantiation);
 }
 
 bool isLocalTypeAlias(ast::Symbol* symbol) {
@@ -1858,8 +1856,8 @@ Type* Checker::createTypeReferenceEx(Type* target, std::span<Type* const> typeAr
   CacheHashKey id = getTypeListKey(typeArguments);
   InterfaceType* intf = target->asInterfaceType();
   InstantiationMap& inst = ensureInstantiations(intf);
-  if (auto it = inst.find(id); it != inst.end()) {
-    return it->second;
+  if (Type* found = inst.find(id); found != nullptr) {
+    return found;
   }
   TSPP_CENSUS_TYPE_MISS(TypeReference);
   Type* t =
@@ -1868,7 +1866,7 @@ Type* Checker::createTypeReferenceEx(Type* target, std::span<Type* const> typeAr
   TypeReference* d = t->asTypeReference();
   d->target = target;
   setResolvedTypeArguments(d, arena_.copyArray(typeArguments));
-  inst[id] = t;
+  t = inst.insert(id, t);
   return t;
 }
 

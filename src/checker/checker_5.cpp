@@ -529,14 +529,11 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
     // distributive context, as instantiation maps distributed type parameters back to their
     // non-distributed form.
     if (!isInDistributiveContext(declaration, nullptr /*symbol*/)) {
-      created[getTypeInstantiationKey(typeParameters, target->alias, false)] = target;
+      created.insert(getTypeInstantiationKey(typeParameters, target->alias, false), target);
     }
     instantiationMap = &created;
   }
-  Type* result = nullptr;
-  if (auto it = instantiationMap->find(key); it != instantiationMap->end()) {
-    result = it->second;
-  }
+  Type* result = instantiationMap->find(key);
   if (result == nullptr) {
     TSPP_CENSUS_TYPE_MISS(ObjectInstantiation);
     TypeMapper* newMapper = newTypeMapper(arena_, typeParameters, typeArguments);
@@ -550,7 +547,7 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
     } else {
       result = instantiateAnonymousType(target, newMapper, newAlias);
     }
-    ensureInstantiations(data)[key] = result;
+    result = ensureInstantiations(data).insert(key, result);
     if (core::hasFlag(result->flags, TypeFlags::ObjectFlagsType) &&
         !core::hasFlag(typeObjectFlags(result), ObjectFlags::CouldContainTypeVariablesComputed)) {
       // if `result` is one of the object types we tried to make (it may not be, due to how `instantiateMappedType`
@@ -748,12 +745,11 @@ Type* Checker::getMappedTypeConstituentInstantiation(Type* t, std::span<Type* co
   }
   CacheHashKey key = getTypeInstantiationKey(mappedTypeParameters, alias, false /*singleSignature*/);
   const InstantiationMap* map = instantiations(t->asObjectType());
-  if (auto it = map->find(key); it != map->end() && it->second != nullptr) {
-    return it->second;
+  if (Type* found = map->find(key); found != nullptr) {
+    return found;
   }
   Type* result = instantiateAnonymousType(t, mapper, alias);
-  ensureInstantiations(t->asObjectType())[key] = result;
-  return result;
+  return ensureInstantiations(t->asObjectType()).insert(key, result);
 }
 
 bool Checker::hasArrayOrTypeTypeConstraint(Type* typeVariable) {
@@ -980,8 +976,7 @@ Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool
     }
     CacheHashKey key = getConditionalTypeKey(typeArguments, alias, forConstraint);
     InstantiationMap& inst = ensureConditionalInstantiations(root);
-    auto it = inst.find(key);
-    Type* result = it != inst.end() ? it->second : nullptr;
+    Type* result = inst.find(key);
     if (result == nullptr) {
       TSPP_CENSUS_TYPE_MISS(ConditionalInstantiation);
       TypeMapper* newMapper = newTypeMapper(arena_, root->outerTypeParameters, arena_.copyArray<Type*>(typeArguments));
@@ -1005,7 +1000,7 @@ Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool
       } else {
         result = getConditionalType(root, newMapper, forConstraint, alias);
       }
-      ensureConditionalInstantiations(root)[key] = result;
+      result = ensureConditionalInstantiations(root).insert(key, result);
     }
     return result;
   }

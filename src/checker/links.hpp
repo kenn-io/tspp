@@ -219,6 +219,10 @@ class DenseLinkStore {
   // Store mode: the store holding the links of every object no task created (AST, prelude), shared by all tasks.
   // Turning off this store's AST page lookup sends those keys down the slow path, which forwards them, so the fast
   // path of the other modes carries no extra test.
+  // Store mode with several threads: other tasks add links here, so the fallback map takes shard locks. Call before the
+  // store has links.
+  void setShared() { fallback_.setShared(); }
+
   void setProgramOwner(DenseLinkStore* owner) {
     programOwner_ = owner != this ? owner : nullptr;
     if (programOwner_ != nullptr) {
@@ -281,63 +285,13 @@ class DenseLinkStore {
       return;
     }
     TSPP_ASSERT(src.localUid_ == preludeUid_, "copyFromPrelude requires matching preludeUid");
-    auto copyAstPage = [&](uint32_t pageIdx, const AstPage* page) {
-      if (page == nullptr) {
-        return;
-      }
-      if constexpr (AstLayout == core::LinkPages::Pointers) {
-        for (uint32_t slot = 0; slot < kDensePageSize; ++slot) {
-          if (const V* val = page->slots[slot]; val != nullptr) {
-            clone(*getAst(pageIdx, slot), *val);
-          }
-        }
-      } else {
-        uint64_t bits = page->present;
-        while (bits != 0) {
-          uint32_t slot = static_cast<uint32_t>(__builtin_ctzll(bits));
-          clone(*getAst(pageIdx, slot), page->slots[slot]);
-          bits &= bits - 1;
-        }
-      }
-    };
-    if (src.astTable_ != nullptr) {
-      if constexpr (FlatPageTable) {
-        for (uint32_t p = 0; p < src.totalPages_; ++p) {
-          copyAstPage(p, src.astTable_[p]);
-        }
-      } else {
-        for (uint32_t m = 0; m < src.midCount_; ++m) {
-          const MidPage* mid = src.astTable_[m];
-          if (mid == nullptr) {
-            continue;
-          }
-          for (uint32_t sub = 0; sub < kDenseMidSize; ++sub) {
-            copyAstPage((m << kDenseMidShift) | sub, mid->pages[sub]);
-          }
-        }
-      }
-    }
-    for (size_t p = 0; p < src.localPages_.size(); ++p) {
-      const LocalPage* page = src.localPages_[p];
-      if (page == nullptr) {
-        continue;
-      }
+    src.forEachAstPage([&](uint32_t pageIdx, const AstPage* page) {
+      forEachLink(page, [&](uint32_t slot, const V& val) { clone(*getAst(pageIdx, slot), val); });
+    });
+    src.localPages_.forEach([&](size_t p, const LocalPage* page) {
       uint32_t baseIdx = static_cast<uint32_t>(p << kDensePageShift);
-      if constexpr (LocalLayout == core::LinkPages::Pointers) {
-        for (uint32_t slot = 0; slot < kDensePageSize; ++slot) {
-          if (const V* val = page->slots[slot]; val != nullptr) {
-            clone(*getFromPages(preludePages_, baseIdx + slot), *val);
-          }
-        }
-      } else {
-        uint64_t bits = page->present;
-        while (bits != 0) {
-          uint32_t slot = static_cast<uint32_t>(__builtin_ctzll(bits));
-          clone(*getFromPages(preludePages_, baseIdx + slot), page->slots[slot]);
-          bits &= bits - 1;
-        }
-      }
-    }
+      forEachLink(page, [&](uint32_t slot, const V& val) { clone(*getFromPages(preludePages_, baseIdx + slot), val); });
+    });
     fallback_.copyFrom(src.fallback_, clone);
   }
 
@@ -356,64 +310,27 @@ class DenseLinkStore {
   Stats stats() const {
     Stats s;
     s.fallbackBytes = fallback_.bytesAllocated();
-    auto countAstPage = [&](const AstPage* page) {
-      if (page == nullptr) {
-        return;
-      }
+    if (astTable_.load(std::memory_order_acquire) != nullptr) {
+      s.astPageBytes += FlatPageTable ? size_t{totalPages_} * sizeof(AstPage*) : size_t{midCount_} * sizeof(MidPage*);
+    }
+    forEachAstPage([&](uint32_t, const AstPage* page) {
       s.astPages++;
       s.astPageBytes += sizeof(AstPage);
-      if constexpr (AstLayout == core::LinkPages::Pointers) {
-        for (const V* slot : page->slots) {
-          if (slot != nullptr) {
-            s.astEntries++;
-            s.astObjBytes += sizeof(V);
-          }
-        }
-      } else {
-        s.astEntries += static_cast<size_t>(__builtin_popcountll(page->present));
-      }
-    };
-    if constexpr (FlatPageTable) {
-      if (astTable_ != nullptr) {
-        s.astPageBytes += size_t{totalPages_} * sizeof(AstPage*);
-        for (uint32_t p = 0; p < totalPages_; ++p) {
-          countAstPage(astTable_[p]);
-        }
-      }
-    } else {
-      if (astTable_ != nullptr) {
-        s.astPageBytes += size_t{midCount_} * sizeof(MidPage*);
-        for (uint32_t m = 0; m < midCount_; ++m) {
-          const MidPage* mid = astTable_[m];
-          if (mid == nullptr) {
-            continue;
-          }
-          s.astPageBytes += sizeof(MidPage);
-          for (const AstPage* page : mid->pages) {
-            countAstPage(page);
-          }
-        }
-      }
-    }
-    auto countLocalPages = [&](const std::vector<LocalPage*>& pages) {
-      s.localPageBytes += pages.capacity() * sizeof(LocalPage*);
-      for (const LocalPage* page : pages) {
-        if (page == nullptr) {
-          continue;
-        }
+      forEachLink(page, [&](uint32_t, const V&) {
+        s.astEntries++;
+        s.astObjBytes += AstLayout == core::LinkPages::Pointers ? sizeof(V) : 0;
+      });
+    });
+    auto countLocalPages = [&](const PageVector& pages) {
+      s.localPageBytes += pages.tableBytes();
+      pages.forEach([&](size_t, const LocalPage* page) {
         s.localPages++;
         s.localPageBytes += sizeof(LocalPage);
-        if constexpr (LocalLayout == core::LinkPages::Pointers) {
-          for (const V* slot : page->slots) {
-            if (slot != nullptr) {
-              s.localEntries++;
-              s.localObjBytes += sizeof(V);
-            }
-          }
-        } else {
-          s.localEntries += static_cast<size_t>(__builtin_popcountll(page->present));
-        }
-      }
+        forEachLink(page, [&](uint32_t, const V&) {
+          s.localEntries++;
+          s.localObjBytes += LocalLayout == core::LinkPages::Pointers ? sizeof(V) : 0;
+        });
+      });
     };
     countLocalPages(localPages_);
     countLocalPages(preludePages_);
@@ -430,11 +347,14 @@ class DenseLinkStore {
   const void* ownerContext_ = nullptr;
   DenseLinkStore* programOwner_ = nullptr;
 
+  // Every page pointer and slot is installed once with a compare-and-swap and read with an acquire load: in store
+  // mode another task's thread may add links here (forwarded keys) while this task reads. Memory for what a caller
+  // installs comes from the caller's arena and storage, which only its thread touches; a losing candidate is dropped.
   struct PointerPage {
-    V* slots[kDensePageSize];
+    std::atomic<V*> slots[kDensePageSize];
   };
   struct InlinePage {
-    uint64_t present = 0;
+    std::atomic<uint64_t> present{0};
     V slots[kDensePageSize];
   };
   using AstPage = std::conditional_t<AstLayout == core::LinkPages::Inline, InlinePage, PointerPage>;
@@ -444,7 +364,76 @@ class DenseLinkStore {
   static_assert(LocalLayout == core::LinkPages::Pointers || std::is_trivially_destructible_v<V>,
                 "inline pages live in the arena, which runs no destructors");
   struct MidPage {
-    AstPage* pages[kDenseMidSize];
+    std::atomic<AstPage*> pages[kDenseMidSize];
+  };
+
+  template <class T, class Make>
+  static T* installOnce(std::atomic<T*>& slot, Make&& make) {
+    T* cur = slot.load(std::memory_order_acquire);
+    if (cur != nullptr) [[likely]] {
+      return cur;
+    }
+    T* fresh = make();
+    if (slot.compare_exchange_strong(cur, fresh, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      return fresh;
+    }
+    return cur;
+  }
+
+  // A page table that grows without moving: fixed segments of 1024 pages under an inline directory that covers every
+  // dense local index, so a reader never sees a table being reallocated.
+  class PageVector {
+   public:
+    LocalPage* get(size_t i) const {
+      auto [seg, off] = locate(i);
+      const std::atomic<LocalPage*>* segment = segments_[seg].load(std::memory_order_acquire);
+      return segment != nullptr ? segment[off].load(std::memory_order_acquire) : nullptr;
+    }
+    std::atomic<LocalPage*>& slot(size_t i, core::Arena& arena) {
+      auto [seg, off] = locate(i);
+      std::atomic<LocalPage*>* segment =
+          installOnce(segments_[seg], [&] { return arena.makeArray<std::atomic<LocalPage*>>(kSegmentPages).data(); });
+      return segment[off];
+    }
+    bool empty() const {
+      for (const auto& segment : segments_) {
+        if (segment.load(std::memory_order_acquire) != nullptr) {
+          return false;
+        }
+      }
+      return true;
+    }
+    template <class Fn>
+    void forEach(Fn&& fn) const {
+      for (size_t seg = 0; seg < kSegments; ++seg) {
+        const std::atomic<LocalPage*>* segment = segments_[seg].load(std::memory_order_acquire);
+        if (segment == nullptr) {
+          continue;
+        }
+        size_t first = seg * kSegmentPages;
+        for (size_t off = 0; off < kSegmentPages; ++off) {
+          if (LocalPage* page = segment[off].load(std::memory_order_acquire); page != nullptr) {
+            fn(first + off, page);
+          }
+        }
+      }
+    }
+    size_t tableBytes() const {
+      size_t bytes = 0;
+      for (size_t seg = 0; seg < kSegments; ++seg) {
+        if (segments_[seg].load(std::memory_order_acquire) != nullptr) {
+          bytes += kSegmentPages * sizeof(LocalPage*);
+        }
+      }
+      return bytes;
+    }
+
+   private:
+    static constexpr size_t kSegmentShift = 10;
+    static constexpr size_t kSegmentPages = size_t{1} << kSegmentShift;
+    static constexpr size_t kSegments = ((size_t{ast::kMaxDenseLocalIndex} >> kDensePageShift) >> kSegmentShift) + 1;
+    static std::pair<size_t, size_t> locate(size_t i) { return {i >> kSegmentShift, i & (kSegmentPages - 1)}; }
+    std::atomic<std::atomic<LocalPage*>*> segments_[kSegments] = {};
   };
 
   uint32_t lookupPageBase(uint32_t uid) const {
@@ -461,74 +450,106 @@ class DenseLinkStore {
     return kInvalidPageBase;
   }
 
-  V* getAst(uint32_t pageIdx, uint32_t slotIdx) {
+  V* getAst(uint32_t pageIdx, uint32_t slotIdx) { return getAstWith(pageIdx, slotIdx, *arena_, storage_); }
+
+  V* getAstWith(uint32_t pageIdx, uint32_t slotIdx, core::Arena& arena, core::detail::LinkStorage<V>& storage) {
+    if (const AstPage* page = astPage(pageIdx); page != nullptr) [[likely]] {
+      if (V* link = trySlotLink(page, slotIdx); link != nullptr) [[likely]] {
+        return link;
+      }
+    }
+    return installAst(pageIdx, slotIdx, arena, storage);
+  }
+
+  [[gnu::noinline]] V* installAst(uint32_t pageIdx, uint32_t slotIdx, core::Arena& arena,
+                                  core::detail::LinkStorage<V>& storage) {
     TSPP_ASSERT(pageIdx < totalPages_, "DenseLinkStore AST page index out of range");
     AstPage* page;
     if constexpr (FlatPageTable) {
-      if (astTable_ == nullptr) [[unlikely]] {
-        astTable_ = arena_->makeArray<AstPage*>(totalPages_).data();
-      }
-      AstPage*& slot = astTable_[pageIdx];
-      if (slot == nullptr) [[unlikely]] {
-        slot = arena_->make<AstPage>();
-      }
-      page = slot;
+      std::atomic<AstPage*>* table =
+          installOnce(astTable_, [&] { return arena.makeArray<std::atomic<AstPage*>>(totalPages_).data(); });
+      page = installOnce(table[pageIdx], [&] { return arena.make<AstPage>(); });
     } else {
-      if (astTable_ == nullptr) [[unlikely]] {
-        astTable_ = arena_->makeArray<MidPage*>(midCount_).data();
-      }
-      MidPage*& mid = astTable_[pageIdx >> kDenseMidShift];
-      if (mid == nullptr) [[unlikely]] {
-        mid = arena_->make<MidPage>();
-      }
-      AstPage*& slot = mid->pages[pageIdx & kDenseMidMask];
-      if (slot == nullptr) [[unlikely]] {
-        slot = arena_->make<AstPage>();
-      }
-      page = slot;
+      std::atomic<MidPage*>* table =
+          installOnce(astTable_, [&] { return arena.makeArray<std::atomic<MidPage*>>(midCount_).data(); });
+      MidPage* mid = installOnce(table[pageIdx >> kDenseMidShift], [&] { return arena.make<MidPage>(); });
+      page = installOnce(mid->pages[pageIdx & kDenseMidMask], [&] { return arena.make<AstPage>(); });
     }
-    if constexpr (AstLayout == core::LinkPages::Inline) {
-      page->present |= uint64_t{1} << slotIdx;
+    return slotLink(page, slotIdx, storage);
+  }
+
+  template <class Page>
+  static V* slotLink(Page* page, uint32_t slotIdx, core::detail::LinkStorage<V>& storage) {
+    if constexpr (std::is_same_v<Page, InlinePage>) {
+      uint64_t bit = uint64_t{1} << slotIdx;
+      if ((page->present.load(std::memory_order_acquire) & bit) == 0) {
+        page->present.fetch_or(bit, std::memory_order_acq_rel);
+      }
       return &page->slots[slotIdx];
     } else {
-      V*& link = page->slots[slotIdx];
-      if (link == nullptr) {
-        link = storage_.create();
+      return installOnce(page->slots[slotIdx], [&] { return storage.create(); });
+    }
+  }
+
+  template <class Page>
+  static V* trySlotLink(const Page* page, uint32_t slotIdx) {
+    if constexpr (std::is_same_v<Page, InlinePage>) {
+      return (page->present.load(std::memory_order_acquire) & (uint64_t{1} << slotIdx)) != 0
+                 ? const_cast<V*>(&page->slots[slotIdx])
+                 : nullptr;
+    } else {
+      return page->slots[slotIdx].load(std::memory_order_acquire);
+    }
+  }
+
+  template <class Fn>
+  void forEachAstPage(Fn&& fn) const {
+    for (uint32_t p = 0; p < totalPages_; ++p) {
+      if (const AstPage* page = astPage(p); page != nullptr) {
+        fn(p, page);
       }
-      return link;
+    }
+  }
+
+  template <class Page, class Fn>
+  static void forEachLink(const Page* page, Fn&& fn) {
+    if constexpr (std::is_same_v<Page, InlinePage>) {
+      uint64_t bits = page->present.load(std::memory_order_acquire);
+      while (bits != 0) {
+        uint32_t slot = static_cast<uint32_t>(__builtin_ctzll(bits));
+        fn(slot, page->slots[slot]);
+        bits &= bits - 1;
+      }
+    } else {
+      for (uint32_t slot = 0; slot < kDensePageSize; ++slot) {
+        if (const V* val = page->slots[slot].load(std::memory_order_acquire); val != nullptr) {
+          fn(slot, *val);
+        }
+      }
+    }
+  }
+
+  const AstPage* astPage(uint32_t pageIdx) const {
+    auto* table = astTable_.load(std::memory_order_acquire);
+    if (table == nullptr || pageIdx >= totalPages_) {
+      return nullptr;
+    }
+    if constexpr (FlatPageTable) {
+      return table[pageIdx].load(std::memory_order_acquire);
+    } else {
+      const MidPage* mid = table[pageIdx >> kDenseMidShift].load(std::memory_order_acquire);
+      return mid != nullptr ? mid->pages[pageIdx & kDenseMidMask].load(std::memory_order_acquire) : nullptr;
     }
   }
 
   V* tryGetAst(uint32_t pageIdx, uint32_t slotIdx) const {
-    AstPage* page;
-    if constexpr (FlatPageTable) {
-      if (astTable_ == nullptr || pageIdx >= totalPages_) {
-        return nullptr;
-      }
-      page = astTable_[pageIdx];
-    } else {
-      if (astTable_ == nullptr || pageIdx >= totalPages_) {
-        return nullptr;
-      }
-      const MidPage* mid = astTable_[pageIdx >> kDenseMidShift];
-      if (mid == nullptr) {
-        return nullptr;
-      }
-      page = mid->pages[pageIdx & kDenseMidMask];
-    }
-    if (page == nullptr) {
-      return nullptr;
-    }
-    if constexpr (AstLayout == core::LinkPages::Inline) {
-      return (page->present & (uint64_t{1} << slotIdx)) != 0 ? &page->slots[slotIdx] : nullptr;
-    } else {
-      return page->slots[slotIdx];
-    }
+    const AstPage* page = astPage(pageIdx);
+    return page != nullptr ? trySlotLink(page, slotIdx) : nullptr;
   }
 
   [[gnu::noinline, gnu::cold]] V* getSlow(Key* key, uint64_t raw) {
     if (programOwner_ != nullptr && (!ast::isDenseKey(raw) || ast::denseKeyFileUid(raw) != localUid_)) {
-      return programOwner_->get(key);
+      return programOwner_->getForwarded(key, raw, *arena_, storage_);
     }
     if (ast::isDenseKeyOfClass(raw, expectedClass)) {
       uint32_t uid = ast::denseKeyFileUid(raw);
@@ -543,7 +564,7 @@ class DenseLinkStore {
       }
       if (ownerLookup_ != nullptr) {
         if (DenseLinkStore* owner = ownerLookup_(ownerContext_, uid); owner != nullptr && owner != this) {
-          return owner->getFromPages(owner->localPages_, localIdx);
+          return owner->getFromPagesWith(owner->localPages_, localIdx, *arena_, storage_);
         }
       }
     }
@@ -574,43 +595,51 @@ class DenseLinkStore {
     return fallback_.tryGet(key);
   }
 
-  V* getFromPages(std::vector<LocalPage*>& pages, uint32_t localIdx) {
-    size_t pageIdx = localIdx >> kDensePageShift;
-    if (pageIdx >= pages.size()) [[unlikely]] {
-      pages.resize(pageIdx + 1, nullptr);
-    }
-    LocalPage*& page = pages[pageIdx];
-    if (page == nullptr) [[unlikely]] {
-      page = arena_->make<LocalPage>();
-    }
-    uint32_t slotIdx = localIdx & kDensePageMask;
-    if constexpr (LocalLayout == core::LinkPages::Inline) {
-      page->present |= uint64_t{1} << slotIdx;
-      return &page->slots[slotIdx];
-    } else {
-      V*& link = page->slots[slotIdx];
-      if (link == nullptr) {
-        link = storage_.create();
+  V* getFromPages(PageVector& pages, uint32_t localIdx) { return getFromPagesWith(pages, localIdx, *arena_, storage_); }
+
+  static V* getFromPagesWith(PageVector& pages, uint32_t localIdx, core::Arena& arena,
+                             core::detail::LinkStorage<V>& storage) {
+    if (const LocalPage* page = pages.get(localIdx >> kDensePageShift); page != nullptr) [[likely]] {
+      if (V* link = trySlotLink(page, localIdx & kDensePageMask); link != nullptr) [[likely]] {
+        return link;
       }
-      return link;
     }
+    return installLocal(pages, localIdx, arena, storage);
   }
 
-  V* tryGetFromPages(const std::vector<LocalPage*>& pages, uint32_t localIdx) const {
-    size_t pageIdx = localIdx >> kDensePageShift;
-    if (pageIdx >= pages.size()) {
-      return nullptr;
+  [[gnu::noinline]] static V* installLocal(PageVector& pages, uint32_t localIdx, core::Arena& arena,
+                                           core::detail::LinkStorage<V>& storage) {
+    LocalPage* page =
+        installOnce(pages.slot(localIdx >> kDensePageShift, arena), [&] { return arena.make<LocalPage>(); });
+    return slotLink(page, localIdx & kDensePageMask, storage);
+  }
+
+  static V* tryGetFromPages(const PageVector& pages, uint32_t localIdx) {
+    const LocalPage* page = pages.get(localIdx >> kDensePageShift);
+    return page != nullptr ? trySlotLink(page, localIdx & kDensePageMask) : nullptr;
+  }
+
+  // The program owner's get for a key another task forwarded: like get, but what it installs comes from the caller.
+  V* getForwarded(Key* key, uint64_t raw, core::Arena& arena, core::detail::LinkStorage<V>& storage) {
+    if (ast::isDenseKeyOfClass(raw, expectedClass)) {
+      uint32_t uid = ast::denseKeyFileUid(raw);
+      uint32_t localIdx = ast::denseKeyLocalIndex(raw);
+      if (uid == localUid_) {
+        return getFromPagesWith(localPages_, localIdx, arena, storage);
+      }
+      if (uint32_t base = lookupPageBase(uid); base != kInvalidPageBase) {
+        return getAstWith(base + (localIdx >> kDensePageShift), localIdx & kDensePageMask, arena, storage);
+      }
+      if (uid == preludeUid_) {
+        return getFromPagesWith(preludePages_, localIdx, arena, storage);
+      }
+      if (ownerLookup_ != nullptr) {
+        if (DenseLinkStore* owner = ownerLookup_(ownerContext_, uid); owner != nullptr && owner != this) {
+          return owner->getFromPagesWith(owner->localPages_, localIdx, arena, storage);
+        }
+      }
     }
-    LocalPage* page = pages[pageIdx];
-    if (page == nullptr) {
-      return nullptr;
-    }
-    uint32_t slotIdx = localIdx & kDensePageMask;
-    if constexpr (LocalLayout == core::LinkPages::Inline) {
-      return (page->present & (uint64_t{1} << slotIdx)) != 0 ? &page->slots[slotIdx] : nullptr;
-    } else {
-      return page->slots[slotIdx];
-    }
+    return fallback_.getWith(key, storage);
   }
 
   core::Arena* arena_;
@@ -623,9 +652,9 @@ class DenseLinkStore {
   uint32_t preludeUid_;
   uint32_t midCount_;
   uint32_t totalPages_;
-  std::conditional_t<FlatPageTable, AstPage**, MidPage**> astTable_ = nullptr;
-  std::vector<LocalPage*> localPages_;
-  std::vector<LocalPage*> preludePages_;
+  std::atomic<std::conditional_t<FlatPageTable, std::atomic<AstPage*>*, std::atomic<MidPage*>*>> astTable_ = nullptr;
+  PageVector localPages_;
+  PageVector preludePages_;
   core::LinkStore<const Key*, V> fallback_;
 };
 

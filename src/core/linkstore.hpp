@@ -15,6 +15,7 @@
 
 #include "core/arena.hpp"
 #include "core/assert.hpp"
+#include "core/intern_map.hpp"
 
 namespace tspp::core {
 
@@ -66,18 +67,11 @@ class LinkStore {
     ownerContext_ = context;
   }
 
-  V* get(const K& key) {
-    if (ownerLookup_ != nullptr) [[unlikely]] {
-      if (LinkStore* owner = ownerLookup_(ownerContext_, key); owner != nullptr && owner != this) {
-        return owner->get(key);
-      }
-    }
-    auto [it, inserted] = entries_.try_emplace(key, nullptr);
-    if (inserted) {
-      it->second = storage_.create();
-    }
-    return it->second;
-  }
+  // Store mode with several threads: tasks insert into each other's stores, so the entries take shard locks. Call
+  // before the store has entries.
+  void setShared() { entries_.setShared(); }
+
+  V* get(const K& key) { return getWith(key, storage_); }
 
   bool has(const K& key) const { return tryGet(key) != nullptr; }
 
@@ -87,17 +81,14 @@ class LinkStore {
         return owner->tryGet(key);
       }
     }
-    auto it = entries_.find(key);
-    return it == entries_.end() ? nullptr : it->second;
+    return entries_.find(key);
   }
 
   bool empty() const { return entries_.empty(); }
 
   template <class Fn>
   void forEach(Fn&& fn) const {
-    for (const auto& [key, val] : entries_) {
-      fn(key, *val);
-    }
+    entries_.forEach([&](const K& key, V* val) { fn(key, *val); });
   }
 
   void copyFrom(const LinkStore& src) {
@@ -109,22 +100,30 @@ class LinkStore {
     if (src.empty()) {
       return;
     }
-    for (const auto& [key, val] : src.entries_) {
-      clone(*get(key), *val);
-    }
+    src.entries_.forEach([&](const K& key, const V* val) { clone(*get(key), *val); });
   }
 
-  size_t bytesAllocated() const {
-    size_t mapBytes = entries_.values().capacity() * sizeof(typename decltype(entries_)::value_type) +
-                      entries_.bucket_count() * sizeof(uint64_t);
-    return mapBytes + entries_.size() * sizeof(V);
+  size_t bytesAllocated() const { return entries_.size() * (sizeof(K) + sizeof(V*) * 3 + sizeof(V)); }
+
+  // A record another task asks for is created in that task's storage, which only its thread touches, and installed
+  // here; if two tasks create one at once, both use the one installed first.
+  V* getWith(const K& key, detail::LinkStorage<V>& storage) {
+    if (ownerLookup_ != nullptr) [[unlikely]] {
+      if (LinkStore* owner = ownerLookup_(ownerContext_, key); owner != nullptr && owner != this) {
+        return owner->getWith(key, storage);
+      }
+    }
+    if (V* found = entries_.find(key); found != nullptr) {
+      return found;
+    }
+    return entries_.insert(key, storage.create());
   }
 
  private:
   OwnerLookup ownerLookup_ = nullptr;
   const void* ownerContext_ = nullptr;
 
-  ankerl::unordered_dense::map<K, V*, Hash> entries_;
+  InternMap<K, V*, Hash> entries_;
   detail::LinkStorage<V> storage_;
 };
 

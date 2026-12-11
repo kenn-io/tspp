@@ -23,6 +23,7 @@
 #include "ast/ast.hpp"
 #include "core/assert.hpp"
 #include "core/flags.hpp"
+#include "core/intern_map.hpp"
 #include "core/options.gen.hpp"
 #include "core/tristate.gen.hpp"
 #include "diagnostics/diagnostics.hpp"
@@ -85,7 +86,7 @@ struct CacheHashKeyHash {
   }
 };
 
-using InstantiationMap = ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash>;
+using InstantiationMap = core::InternMap<CacheHashKey, Type*, CacheHashKeyHash>;
 using ConstituentMap = ankerl::unordered_dense::map<Type*, Type*>;
 
 // Ids

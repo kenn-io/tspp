@@ -28,7 +28,7 @@
 #include "ankerl/unordered_dense.h"
 #include "core/assert.hpp"
 
-namespace tspp::checker {
+namespace tspp::core {
 
 template <class K, class V, class Hash = ankerl::unordered_dense::hash<K>, class Eq = std::equal_to<K>>
 class InternMap {
@@ -44,10 +44,12 @@ class InternMap {
     }
   }
 
-  void setShared() {
+  // shards must be a power of two no larger than 16; a small map that few writers share can use one.
+  void setShared(size_t shards = kShards) {
     TSPP_ASSERT(empty(), "InternMap: shared after entries were added");
-    shards_ = std::make_unique<Shard[]>(kShards);
-    shardMask_ = kShards - 1;
+    TSPP_ASSERT(shards != 0 && shards <= kShards && (shards & (shards - 1)) == 0, "InternMap: bad shard count");
+    shards_ = std::make_unique<Shard[]>(shards);
+    shardMask_ = shards - 1;
     shared_ = true;
   }
 
@@ -264,4 +266,4 @@ class InternMap {
   bool shared_ = false;
 };
 
-}  // namespace tspp::checker
+}  // namespace tspp::core

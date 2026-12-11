@@ -1,4 +1,4 @@
-#include "checker/intern_map.hpp"
+#include "core/intern_map.hpp"
 
 #include <gtest/gtest.h>
 
@@ -9,7 +9,7 @@
 #include <thread>
 #include <vector>
 
-namespace tspp::checker {
+namespace tspp::core {
 namespace {
 
 TEST(InternMap, FirstInsertWinsAndLaterInsertsReturnIt) {
@@ -81,4 +81,4 @@ TEST(InternMap, ThreadsInterningTheSameKeysAgreeOnOneObjectEach) {
 }
 
 }  // namespace
-}  // namespace tspp::checker
+}  // namespace tspp::core
