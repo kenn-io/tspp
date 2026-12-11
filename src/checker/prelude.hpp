@@ -26,6 +26,8 @@ class CheckerHost;
 // Per-checker copy-on-write overlay for lazy fields on a frozen prelude Type (id <= preludeTypeCount_).
 // Seeded once from the frozen Type on first write so every read simply returns the overlay field when present.
 struct PreludeTypeOverlay {
+  // A private overlay's object flags (Checker::privatizeTypeMembers); the prelude keeps its flags in their own table.
+  ObjectFlags privateFlags = ObjectFlags::None;
   // LiteralType
   Type* freshType = nullptr;
   // ConstrainedType

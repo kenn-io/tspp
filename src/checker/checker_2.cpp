@@ -2217,9 +2217,20 @@ bool Checker::isSymbolOrSymbolForCall(ast::Node* node) {
 Signature* Checker::getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
                                          CheckMode checkMode) {
   if (shareInstantiationMaps_) {
-    // Store tasks share a call's signature links; one resolves the call at a time.
-    return withClaim(signatureLinks_.get(node)->claim,
-                     [&] { return getResolvedSignatureWorker(node, candidatesOutArray, checkMode); });
+    // Store tasks share a call's signature links; one resolves the call at a time. If waiting would never end, this
+    // task resolves the call itself without touching the shared links; its own set of such calls stands in for the
+    // resolvingSignature marker, so a call that reaches itself again sees a cycle as with one checker.
+    return withClaimOr(
+        signatureLinks_.get(node)->claim,
+        [&] { return getResolvedSignatureWorker(node, candidatesOutArray, checkMode); },
+        [&]() -> Signature* {
+          if (!privatelyResolvingSignatures_.insert(node).second) {
+            return resolvingSignature_;
+          }
+          Signature* result = resolveSignature(node, candidatesOutArray, checkMode);
+          privatelyResolvingSignatures_.erase(node);
+          return result;
+        });
   }
   return getResolvedSignatureWorker(node, candidatesOutArray, checkMode);
 }

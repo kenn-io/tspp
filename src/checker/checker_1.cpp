@@ -802,6 +802,10 @@ void Checker::registerCensusDupStats() {
 }
 
 const PreludeTypeOverlay* Checker::preludeOverlaySlow(const Type* t) const {
+  if (!t->isPrelude) {
+    auto it = privateOverlays_.find(t);
+    return it != privateOverlays_.end() ? it->second : nullptr;
+  }
   TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
   return preludeTypeOverlays_[t->id];
 }
@@ -812,16 +816,27 @@ const PreludeSignatureOverlay* Checker::preludeSigOverlaySlow(const Signature* s
 }
 
 ObjectFlags Checker::preludeObjectFlagsSlow(const Type* t) const {
+  if (!t->isPrelude) {
+    return privateOverlays_.at(t)->privateFlags;
+  }
   TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
   return preludeObjectFlags_[t->id];
 }
 
 void Checker::addPreludeObjectFlagsSlow(Type* t, ObjectFlags flags) {
+  if (!t->isPrelude) {
+    privateOverlays_.at(t)->privateFlags |= flags;
+    return;
+  }
   TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
   preludeObjectFlags_[t->id] |= flags;
 }
 
 void Checker::clearPreludeObjectFlagsSlow(Type* t, ObjectFlags flags) {
+  if (!t->isPrelude) {
+    privateOverlays_.at(t)->privateFlags &= ~flags;
+    return;
+  }
   TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
   preludeObjectFlags_[t->id] &= ~flags;
 }
@@ -959,12 +974,21 @@ const SignatureExtra* Checker::preludeSignatureExtraSlow(const Signature* s) con
 }
 
 PreludeTypeOverlay* Checker::ensurePreludeOverlay(Type* t) {
-  TSPP_ASSERT(isPreludeType(t), "ensurePreludeOverlay called on non-prelude type");
+  if (!t->isPrelude) {
+    return privateOverlays_.at(t);
+  }
   PreludeTypeOverlay*& slot = preludeTypeOverlays_[t->id];
   if (slot != nullptr) {
     return slot;
   }
   PreludeTypeOverlay* ov = arena_.make<PreludeTypeOverlay>();
+  snapshotOverlay(ov, t);
+  slot = ov;
+  return ov;
+}
+
+// Copies t's lazy fields into an overlay that starts from them.
+void Checker::snapshotOverlay(PreludeTypeOverlay* ov, Type* t) {
   if (t->kind == TypeKind::Literal) {
     ov->freshType = t->asLiteralType()->freshType;
   }
@@ -1032,8 +1056,34 @@ PreludeTypeOverlay* Checker::ensurePreludeOverlay(Type* t) {
     ov->resolvedConstraintOfDistributive = cond->resolvedConstraintOfDistributive;
     ov->combinedMapper = cond->combinedMapper;
   }
-  slot = ov;
+}
+
+// Store mode: this task needs t's members while another task resolves them, and waiting would never end (that task
+// waits, directly or not, for a group this task holds). As one checker would when it re-enters a cycle, this task
+// resolves t's members itself, but into an overlay of its own: it never writes the shared type, and the other task's
+// result, when it completes, does not change what this task already saw. The result depends on which task got there
+// first.
+// An overlay of this task's own for t, starting from t's fields; the caller resets the group it resolves privately.
+PreludeTypeOverlay* Checker::privatizeType(Type* t) {
+  if (auto it = privateOverlays_.find(t); it != privateOverlays_.end()) {
+    return it->second;
+  }
+  PreludeTypeOverlay* ov = arena_.make<PreludeTypeOverlay>();
+  snapshotOverlay(ov, t);
+  ov->privateFlags = t->allObjectFlags() & ~(ObjectFlags::MembersClaimed | ObjectFlags::MembersComplete);
+  privateOverlays_[t] = ov;
+  hasPrivateOverlays_ = true;
+  ++privatizedTypes_;
   return ov;
+}
+
+void Checker::privatizeTypeMembers(Type* t) {
+  PreludeTypeOverlay* ov = privatizeType(t);
+  ov->members = nullptr;
+  ov->properties = {};
+  ov->extra = nullptr;
+  ov->lazy = nullptr;
+  ov->privateFlags &= ~ObjectFlags::MembersResolved;
 }
 
 PreludeSignatureOverlay* Checker::ensurePreludeSigOverlay(Signature* s) {

@@ -608,11 +608,19 @@ ast::SymbolTable* Checker::getResolvedMembersOrExportsOfSymbol(ast::Symbol* symb
       if (holdsClaim(&state)) {
         return links->tables[idx];
       }
+      if (auto it = privateMemberTables_.find(&state); it != privateMemberTables_.end()) {
+        return it->second->tables[idx];
+      }
       if (waitForClaim(&state,
                        [&] { return state.load(std::memory_order_acquire) != MembersAndExportsLinks::kClaimed; })) {
         continue;
       }
-      core::fatal("getResolvedMembersOrExportsOfSymbol: tasks wait for each other's tables");
+      // Waiting would never end: resolve the table into links of this task's own, remembered so that this task
+      // reads the same table again (and, while resolving it, the early table, as one checker does).
+      MembersAndExportsLinks* local = arena_.make<MembersAndExportsLinks>();
+      privateMemberTables_[&state] = local;
+      resolveMembersOrExportsTable(symbol, local, resolutionKind);
+      return local->tables[idx];
     }
     if (state.compare_exchange_weak(st, MembersAndExportsLinks::kClaimed, std::memory_order_acq_rel,
                                     std::memory_order_acquire)) {
@@ -5632,7 +5640,7 @@ ast::Symbol* Checker::structuredGetPropertyAt(StructuredType* t, size_t index) {
   if (lazy == nullptr) {
     return structuredProperties(t)[index];
   }
-  if (shareInstantiationMaps_ && store_ != nullptr && !t->isPrelude) {
+  if (shareInstantiationMaps_ && store_ != nullptr && !usesOverlay(t)) {
     return structuredGetPropertyAtShared(t, index, lazy);
   }
   auto props = structuredProperties(t);
@@ -6911,8 +6919,9 @@ bool Checker::isApplicableIndexType(Type* source, Type* target) {
 }
 
 StructuredType* Checker::resolveStructuredTypeMembers(Type* t) {
-  if (t->isPrelude) [[unlikely]] {
-    // A frozen prelude type resolves into this checker's overlay, which no other thread reads.
+  if (usesOverlay(t)) [[unlikely]] {
+    // A frozen prelude type, or one this task privatized, resolves into this checker's overlay, which no other thread
+    // reads.
     if (!core::hasFlag(typeObjectFlags(t), ObjectFlags::MembersResolved)) {
       resolveStructuredTypeMembersWorker(t);
     }
@@ -6946,7 +6955,9 @@ void Checker::resolveClaimedStructuredTypeMembers(Type* t) {
       if (waitForClaim(t, [&] { return (t->lazyObjectFlags.load(std::memory_order_acquire) & claimedBit) == 0; })) {
         continue;
       }
-      core::fatal("resolveStructuredTypeMembers: tasks wait for each other's members");
+      privatizeTypeMembers(t);
+      resolveStructuredTypeMembersWorker(t);
+      return;
     }
     if (!t->lazyObjectFlags.compare_exchange_weak(lazy, lazy | claimedBit, std::memory_order_acq_rel,
                                                   std::memory_order_acquire)) {

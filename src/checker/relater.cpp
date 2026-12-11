@@ -1745,12 +1745,18 @@ std::string_view Checker::getKeyPropertyName(Type* t) {
       computeKeyPropertyNameAndMap(t);
     }
   };
-  if (t->isPrelude) {
+  if (usesOverlay(t)) {
     compute();
   } else {
     // The key property name and constituent map are one group, claimed like a type's members.
+    // If waiting would never end, this task computes them into an overlay of its own.
     resolveTypeGroup(t, reinterpret_cast<const char*>(t) + 1, Type::kKeyPropertyClaimedBit,
-                     Type::kKeyPropertyCompleteBit, compute);
+                     Type::kKeyPropertyCompleteBit, compute, [&] {
+                       PreludeTypeOverlay* ov = privatizeType(t);
+                       ov->keyPropertyName = {};
+                       ov->constituentMap = nullptr;
+                       compute();
+                     });
   }
   std::string_view keyName = unionKeyPropertyName(u);
   if (keyName == ast::internalSymbolNameMissing) {

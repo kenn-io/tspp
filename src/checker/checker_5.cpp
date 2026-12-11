@@ -490,10 +490,12 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
   auto outerComputed = [&] {
     return std::atomic_ref(links->outerTypeParametersComputed).load(std::memory_order_acquire);
   };
+  std::span<Type* const> outerTypeParameters;
   if (!outerComputed()) {
-    auto computeOuter = [&]() -> int {
+    // Computes the list; publish says whether to store it on the node's links.
+    auto computeOuter = [&](bool publish) -> std::span<Type* const> {
       if (outerComputed()) {
-        return 0;
+        return links->outerTypeParameters;
       }
       // The first time an anonymous type is instantiated we compute and store a list of the type
       // parameters that are in scope (and therefore potentially referenced). For type literals that
@@ -510,17 +512,22 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
           });
         }
       }
-      links->outerTypeParameters = arena_.copyArray<Type*>(typeParameters);
-      std::atomic_ref(links->outerTypeParametersComputed).store(true, std::memory_order_release);
-      return 0;
+      std::span<Type* const> list = arena_.copyArray<Type*>(typeParameters);
+      if (publish) {
+        links->outerTypeParameters = list;
+        std::atomic_ref(links->outerTypeParametersComputed).store(true, std::memory_order_release);
+      }
+      return list;
     };
-    if (shareInstantiationMaps_) {
-      withClaim(links->claim, computeOuter);
-    } else {
-      computeOuter();
-    }
+    // If waiting for the task computing them would never end, this task uses its own list without storing it.
+    outerTypeParameters = shareInstantiationMaps_ ? withClaimOr(
+                                                        links->claim, [&] { return computeOuter(true); },
+                                                        [&] { return computeOuter(false); })
+                                                  : computeOuter(true);
+  } else {
+    outerTypeParameters = links->outerTypeParameters;
   }
-  std::span<Type* const> typeParameters = links->outerTypeParameters;
+  std::span<Type* const> typeParameters = outerTypeParameters;
   if (typeParameters.empty()) {
     return t;
   }
