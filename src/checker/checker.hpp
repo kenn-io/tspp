@@ -932,12 +932,18 @@ class Checker {
       if (early != ObjectFlags::None) [[unlikely]] {
         t->objectFlags &= ~early;
       }
+      // Clearing MembersResolved asks for the members to be resolved again (getBaseTypes, after circular base
+      // types), so they are no longer complete either. TODO(M4 4c): re-resolving members other tasks may be reading
+      // is not yet safe on threads; it only follows a circular base type.
+      if (core::hasFlag(flags, ObjectFlags::MembersResolved)) {
+        flags |= ObjectFlags::MembersComplete;
+      }
       t->lazyObjectFlags.fetch_and(static_cast<uint16_t>(~lazyObjectFlagBits(flags)), std::memory_order_relaxed);
     } else {
       clearPreludeObjectFlagsSlow(t, flags);
     }
   }
-  static uint16_t lazyObjectFlagBits(ObjectFlags flags) {
+  static constexpr uint16_t lazyObjectFlagBits(ObjectFlags flags) {
     return static_cast<uint16_t>(static_cast<uint32_t>(flags & Type::kLazyObjectFlagsMask) >>
                                  Type::kLazyObjectFlagsShift);
   }
@@ -2955,6 +2961,10 @@ class Checker {
   IndexInfo* findApplicableIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
   bool isApplicableIndexType(Type* source, Type* target);
   StructuredType* resolveStructuredTypeMembers(Type* t);
+  void resolveStructuredTypeMembersWorker(Type* t);
+  void resolveClaimedStructuredTypeMembers(Type* t);
+  bool holdsMembersClaim(const Type* t) const;
+  bool waitForMembers(Type* t);
   void resolveObjectTypeMembers(Type* t);
   void propagateResolvedDeclaredMembers();
   MemberLayout* getMemberLayout(Type* t, std::span<Type* const> baseTypes);
@@ -4380,6 +4390,14 @@ class Checker {
   ankerl::unordered_dense::set<ast::Symbol*> mergedExportsChecked_;
   ankerl::unordered_dense::set<ast::Symbol*> constructorOrFunctionChecked_;
   std::vector<ResolvingObjectType> resolvingObjectTypeStack_;
+  // The types whose members this task has claimed and not yet completed, innermost last. In store mode other tasks
+  // read it to find who holds a claim, so its slots are atomic; claims nest only as deep as member resolution does.
+  static constexpr size_t kMaxMembersClaims = 4096;
+  std::unique_ptr<std::atomic<const Type*>[]> membersClaims_ =
+      std::make_unique<std::atomic<const Type*>[]>(kMaxMembersClaims);
+  std::atomic<size_t> membersClaimCount_{0};
+  // The type whose members this task waits for another task to complete, or nullptr.
+  std::atomic<const Type*> waitingForMembers_{nullptr};
   std::vector<ContextualInfo> contextualInfos_;
   std::vector<InferenceContextInfo> inferenceContextInfos_;
   std::vector<ast::Node*> callResolutionStack_;

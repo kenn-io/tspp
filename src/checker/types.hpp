@@ -415,6 +415,10 @@ enum class ObjectFlags : uint32_t {
   IsNeverIntersectionComputed = 1U << 25,
   IsNeverIntersection = 1U << 26,
   IsConstrainedTypeVariable = 1U << 27,
+  // tspp, not tsgo: a type's resolved members are claimed by one task, then complete. Other tasks on other threads
+  // read them only once complete; MembersResolved, set before the members are filled, means that only to the claimer.
+  MembersClaimed = 1U << 30,
+  MembersComplete = 1U << 31,
 };
 TSPP_BITMASK(ObjectFlags)
 

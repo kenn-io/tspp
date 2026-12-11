@@ -254,6 +254,8 @@ class CheckerStore {
   }
   // The first task, whose link stores hold the links of every object no task created.
   Checker* programOwner() const { return programOwner_; }
+  // Every registered task. Tasks register before any runs on a thread, so reading the list needs no lock then.
+  std::span<const std::pair<uint32_t, Checker*>> tasks() const { return tasks_; }
   Checker* taskForUid(uint32_t uid) const {
     for (const auto& [taskUid, checker] : tasks_) {
       if (taskUid == uid) {
