@@ -598,6 +598,37 @@ ast::SymbolTable* Checker::getResolvedMembersOrExportsOfSymbol(ast::Symbol* symb
                                                                MembersOrExportsResolutionKind resolutionKind) {
   MembersAndExportsLinks* links = membersAndExportsLinks_.get(symbol);
   size_t idx = static_cast<size_t>(resolutionKind);
+  std::atomic<uint8_t>& state = links->state[idx];
+  for (;;) {
+    uint8_t st = state.load(std::memory_order_acquire);
+    if (st == MembersAndExportsLinks::kComplete) {
+      return links->tables[idx];
+    }
+    if (st == MembersAndExportsLinks::kClaimed) {
+      if (holdsClaim(&state)) {
+        return links->tables[idx];
+      }
+      if (waitForClaim(&state,
+                       [&] { return state.load(std::memory_order_acquire) != MembersAndExportsLinks::kClaimed; })) {
+        continue;
+      }
+      core::fatal("getResolvedMembersOrExportsOfSymbol: tasks wait for each other's tables");
+    }
+    if (state.compare_exchange_weak(st, MembersAndExportsLinks::kClaimed, std::memory_order_acq_rel,
+                                    std::memory_order_acquire)) {
+      break;
+    }
+  }
+  pushClaim(&state);
+  resolveMembersOrExportsTable(symbol, links, resolutionKind);
+  popClaim(&state);
+  state.store(MembersAndExportsLinks::kComplete, std::memory_order_release);
+  return links->tables[idx];
+}
+
+void Checker::resolveMembersOrExportsTable(ast::Symbol* symbol, MembersAndExportsLinks* links,
+                                           MembersOrExportsResolutionKind resolutionKind) {
+  size_t idx = static_cast<size_t>(resolutionKind);
   if (links->tables[idx] == nullptr) {
     TSPP_CENSUS_SYMBOL_MISS(MembersAndExports, symbol);
     bool isStatic = resolutionKind == MembersOrExportsResolutionKind::ResolvedExports;
@@ -641,7 +672,6 @@ ast::SymbolTable* Checker::getResolvedMembersOrExportsOfSymbol(ast::Symbol* symb
     }
     links->tables[idx] = combineSymbolTables(earlySymbols, lateSymbols);
   }
-  return links->tables[idx];
 }
 
 void Checker::lateBindIndexSignature(ast::Symbol* /*parent*/, ast::SymbolTable* earlySymbols,
@@ -6817,13 +6847,13 @@ void Checker::resolveClaimedStructuredTypeMembers(Type* t) {
       return;
     }
     if ((lazy & claimedBit) != 0) {
-      if (holdsMembersClaim(t)) {
+      if (holdsClaim(t)) {
         if (!core::hasFlag(typeObjectFlags(t), ObjectFlags::MembersResolved)) {
           resolveStructuredTypeMembersWorker(t);
         }
         return;
       }
-      if (waitForMembers(t)) {
+      if (waitForClaim(t, [&] { return (t->lazyObjectFlags.load(std::memory_order_acquire) & claimedBit) == 0; })) {
         continue;
       }
       core::fatal("resolveStructuredTypeMembers: tasks wait for each other's members");
@@ -6832,15 +6862,11 @@ void Checker::resolveClaimedStructuredTypeMembers(Type* t) {
                                                   std::memory_order_acquire)) {
       continue;
     }
-    size_t depth = membersClaimCount_.load(std::memory_order_relaxed);
-    TSPP_ASSERT(depth < kMaxMembersClaims, "resolveStructuredTypeMembers: claims nest too deeply");
-    membersClaims_[depth].store(t, std::memory_order_release);
-    membersClaimCount_.store(depth + 1, std::memory_order_release);
+    pushClaim(t);
     if (!core::hasFlag(typeObjectFlags(t), ObjectFlags::MembersResolved)) {
       resolveStructuredTypeMembersWorker(t);
     }
-    membersClaims_[depth].store(nullptr, std::memory_order_relaxed);
-    membersClaimCount_.store(depth, std::memory_order_release);
+    popClaim(t);
     // getBaseTypes may have cleared MembersResolved meanwhile to have the members resolved again; then the claim is
     // released without completing, and the next caller resolves them, as one checker would.
     uint16_t done = core::hasFlag(typeObjectFlags(t), ObjectFlags::MembersResolved) ? completeBit : 0;
@@ -6850,55 +6876,63 @@ void Checker::resolveClaimedStructuredTypeMembers(Type* t) {
   }
 }
 
-bool Checker::holdsMembersClaim(const Type* t) const {
-  size_t depth = membersClaimCount_.load(std::memory_order_relaxed);
+void Checker::pushClaim(const void* key) {
+  size_t depth = claimCount_.load(std::memory_order_relaxed);
+  TSPP_ASSERT(depth < kMaxClaims, "lazy resolution claims nest too deeply");
+  claims_[depth].store(key, std::memory_order_release);
+  claimCount_.store(depth + 1, std::memory_order_release);
+}
+
+void Checker::popClaim(const void* key) {
+  size_t depth = claimCount_.load(std::memory_order_relaxed);
+  TSPP_ASSERT(depth > 0 && claims_[depth - 1].load(std::memory_order_relaxed) == key,
+              "lazy resolution claims unbalanced");
+  claims_[depth - 1].store(nullptr, std::memory_order_relaxed);
+  claimCount_.store(depth - 1, std::memory_order_release);
+}
+
+bool Checker::holdsClaim(const void* key) const {
+  size_t depth = claimCount_.load(std::memory_order_relaxed);
   for (size_t i = depth; i > 0; --i) {
-    if (membersClaims_[i - 1].load(std::memory_order_relaxed) == t) {
+    if (claims_[i - 1].load(std::memory_order_relaxed) == key) {
       return true;
     }
   }
   return false;
 }
 
-// Waits for another task to complete or release its claim on t's members. Returns false if waiting would close a
-// cycle of tasks waiting for each other.
-bool Checker::waitForMembers(Type* t) {
+// Whether waiting for key would never end: the task holding it waits, directly or through other tasks, for a group
+// this task holds.
+bool Checker::claimWouldDeadlock(const void* key) const {
   if (store_ == nullptr) {
-    return false;
+    return true;
   }
-  auto holderOf = [this](const Type* type) -> const Checker* {
+  auto holderOf = [this](const void* k) -> const Checker* {
     for (const auto& [uid, task] : store_->tasks()) {
-      size_t depth = task->membersClaimCount_.load(std::memory_order_acquire);
-      for (size_t i = 0; i < depth && i < kMaxMembersClaims; ++i) {
-        if (task->membersClaims_[i].load(std::memory_order_acquire) == type) {
+      size_t depth = task->claimCount_.load(std::memory_order_acquire);
+      for (size_t i = 0; i < depth && i < kMaxClaims; ++i) {
+        if (task->claims_[i].load(std::memory_order_acquire) == k) {
           return task;
         }
       }
     }
     return nullptr;
   };
-  // Follow the chain of claims: if it comes back to this task, waiting would never end.
-  const Type* awaited = t;
+  const void* awaited = key;
   for (size_t hops = 0; hops <= store_->tasks().size(); ++hops) {
     const Checker* holder = holderOf(awaited);
     if (holder == nullptr) {
-      break;
-    }
-    if (holder == this) {
       return false;
     }
-    awaited = holder->waitingForMembers_.load(std::memory_order_acquire);
+    if (holder == this) {
+      return true;
+    }
+    awaited = holder->waitingFor_.load(std::memory_order_acquire);
     if (awaited == nullptr) {
-      break;
+      return false;
     }
   }
-  const uint16_t claimedBit = lazyObjectFlagBits(ObjectFlags::MembersClaimed);
-  waitingForMembers_.store(t, std::memory_order_release);
-  while ((t->lazyObjectFlags.load(std::memory_order_acquire) & claimedBit) != 0) {
-    std::this_thread::yield();
-  }
-  waitingForMembers_.store(nullptr, std::memory_order_release);
-  return true;
+  return false;
 }
 
 void Checker::resolveStructuredTypeMembersWorker(Type* t) {

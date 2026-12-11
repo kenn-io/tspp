@@ -2234,7 +2234,7 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
       store::CommitResult res = ownedTask_->commit();
       TSPP_ASSERT(res == store::CommitResult::Committed, "checker store: single-task commit must succeed");
       store_->program().markFinal(fileId);
-      store_->stats().commits++;
+      store_->stats().commits.fetch_add(1, std::memory_order_relaxed);
       hasCommittedToStore_ = true;
       drainCommittedStoreDiagnostics();
       return;
@@ -2259,7 +2259,7 @@ void Checker::checkSourceFileDiscarded(ast::SourceFile* sourceFile, bool checkUn
   activeTask_ = nullptr;
   TSPP_ASSERT(diagnosticFrames_.empty(), "checker store: unbalanced diagnostic frames in discarded pass");
   (void)diagnosticFrames_.drainTopLevel();
-  store_->stats().discardedAttempts++;
+  store_->stats().discardedAttempts.fetch_add(1, std::memory_order_relaxed);
 }
 
 void Checker::checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* links, bool checkUnused) {
@@ -4563,8 +4563,8 @@ void Checker::checkTypeParameterListsIdentical(ast::Symbol* symbol) {
     return;
   }
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
-  if (!links->typeParametersChecked) {
-    links->typeParametersChecked = true;
+  // Tasks checking files that declare the symbol may get here at once; the first checks.
+  if (!std::atomic_ref(links->typeParametersChecked).exchange(true, std::memory_order_acq_rel)) {
 #ifdef TSPP_CENSUS
     censusCheckOnceSymbol(symbol);
 #endif
@@ -5179,8 +5179,7 @@ void Checker::checkIndexConstraintForIndexSignature(Type* t, IndexInfo* checkInf
 void Checker::checkClassOrInterfaceForDuplicateIndexSignatures(ast::Node* node) {
   ast::Symbol* sym = getSymbolOfDeclaration(node);
   DeclaredTypeLinks* links = declaredTypeLinks_.get(sym);
-  if (!links->indexSignaturesChecked) {
-    links->indexSignaturesChecked = true;
+  if (!std::atomic_ref(links->indexSignaturesChecked).exchange(true, std::memory_order_acq_rel)) {
 #ifdef TSPP_CENSUS
     censusCheckOnceSymbol(sym);
 #endif
@@ -6297,8 +6296,7 @@ void Checker::checkInterfaceDeclaration(ast::Node* node) {
   ast::Symbol* symbol = getSymbolOfDeclaration(node);
   checkTypeParameterListsIdentical(symbol);
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
-  if (!links->interfaceChecked) {
-    links->interfaceChecked = true;
+  if (!std::atomic_ref(links->interfaceChecked).exchange(true, std::memory_order_acq_rel)) {
 #ifdef TSPP_CENSUS
     censusCheckOnceSymbol(symbol);
 #endif
@@ -6412,8 +6410,7 @@ void Checker::checkEnumDeclaration(ast::Node* node) {
   computeEnumMemberValues(node);
   ast::Symbol* enumSymbol = getSymbolOfDeclaration(node);
   DeclaredTypeLinks* links = declaredTypeLinks_.get(enumSymbol);
-  if (!links->enumChecked) {
-    links->enumChecked = true;
+  if (!std::atomic_ref(links->enumChecked).exchange(true, std::memory_order_acq_rel)) {
 #ifdef TSPP_CENSUS
     censusCheckOnceSymbol(enumSymbol);
 #endif

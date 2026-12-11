@@ -17,6 +17,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -2963,8 +2964,59 @@ class Checker {
   StructuredType* resolveStructuredTypeMembers(Type* t);
   void resolveStructuredTypeMembersWorker(Type* t);
   void resolveClaimedStructuredTypeMembers(Type* t);
-  bool holdsMembersClaim(const Type* t) const;
-  bool waitForMembers(Type* t);
+  void resolveMembersOrExportsTable(ast::Symbol* symbol, MembersAndExportsLinks* links,
+                                    MembersOrExportsResolutionKind resolutionKind);
+  // Claims on lazily computed groups shared by store-mode tasks (a type's members, a symbol's resolved tables),
+  // keyed by the group's address. The claimer computes the group; other tasks wait for it.
+  void pushClaim(const void* key);
+  void popClaim(const void* key);
+  bool holdsClaim(const void* key) const;
+  bool claimWouldDeadlock(const void* key) const;
+  // Waits until released() says another task has completed or given up its claim on key. Returns false, without
+  // waiting, if waiting would never end.
+  template <class Released>
+  bool waitForClaim(const void* key, Released&& released) {
+    if (claimWouldDeadlock(key)) {
+      return false;
+    }
+    waitingFor_.store(key, std::memory_order_release);
+    while (!released()) {
+      std::this_thread::yield();
+    }
+    waitingFor_.store(nullptr, std::memory_order_release);
+    return true;
+  }
+  // Computes a group of t's lazy fields once among tasks: claims it, or waits for the task that has, or, while this
+  // task holds the claim, returns at once so the caller reads what is there, as one checker does.
+  template <class Compute>
+  void resolveTypeGroup(Type* t, const void* key, uint16_t claimedBit, uint16_t completeBit, Compute&& compute) {
+    for (;;) {
+      uint16_t lazy = t->lazyObjectFlags.load(std::memory_order_acquire);
+      if ((lazy & completeBit) != 0) {
+        return;
+      }
+      if ((lazy & claimedBit) != 0) {
+        if (holdsClaim(key)) {
+          return;
+        }
+        if (waitForClaim(key, [&] { return (t->lazyObjectFlags.load(std::memory_order_acquire) & claimedBit) == 0; })) {
+          continue;
+        }
+        core::fatal("resolveTypeGroup: tasks wait for each other");
+      }
+      if (!t->lazyObjectFlags.compare_exchange_weak(lazy, lazy | claimedBit, std::memory_order_acq_rel,
+                                                    std::memory_order_acquire)) {
+        continue;
+      }
+      pushClaim(key);
+      compute();
+      popClaim(key);
+      t->lazyObjectFlags.fetch_and(static_cast<uint16_t>(~claimedBit), std::memory_order_relaxed);
+      t->lazyObjectFlags.fetch_or(completeBit, std::memory_order_release);
+      return;
+    }
+  }
+
   void resolveObjectTypeMembers(Type* t);
   void propagateResolvedDeclaredMembers();
   MemberLayout* getMemberLayout(Type* t, std::span<Type* const> baseTypes);
@@ -4390,14 +4442,13 @@ class Checker {
   ankerl::unordered_dense::set<ast::Symbol*> mergedExportsChecked_;
   ankerl::unordered_dense::set<ast::Symbol*> constructorOrFunctionChecked_;
   std::vector<ResolvingObjectType> resolvingObjectTypeStack_;
-  // The types whose members this task has claimed and not yet completed, innermost last. In store mode other tasks
-  // read it to find who holds a claim, so its slots are atomic; claims nest only as deep as member resolution does.
-  static constexpr size_t kMaxMembersClaims = 4096;
-  std::unique_ptr<std::atomic<const Type*>[]> membersClaims_ =
-      std::make_unique<std::atomic<const Type*>[]>(kMaxMembersClaims);
-  std::atomic<size_t> membersClaimCount_{0};
-  // The type whose members this task waits for another task to complete, or nullptr.
-  std::atomic<const Type*> waitingForMembers_{nullptr};
+  // The groups this task has claimed and not yet completed, innermost last. In store mode other tasks read it to find
+  // who holds a claim, so its slots are atomic; claims nest only as deep as lazy resolution does.
+  static constexpr size_t kMaxClaims = 4096;
+  std::unique_ptr<std::atomic<const void*>[]> claims_ = std::make_unique<std::atomic<const void*>[]>(kMaxClaims);
+  std::atomic<size_t> claimCount_{0};
+  // The group this task waits for another task to complete, or nullptr.
+  std::atomic<const void*> waitingFor_{nullptr};
   std::vector<ContextualInfo> contextualInfos_;
   std::vector<InferenceContextInfo> inferenceContextInfos_;
   std::vector<ast::Node*> callResolutionStack_;

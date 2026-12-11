@@ -815,6 +815,10 @@ struct Type {
   TypeAlias* alias = nullptr;
 
   static constexpr unsigned kLazyObjectFlagsShift = 19;
+  // Lazy-word bits past the last ObjectFlags bit: a union's key property name and constituent map, claimed by one task
+  // and then complete.
+  static constexpr uint16_t kKeyPropertyClaimedBit = uint16_t{1} << 13;
+  static constexpr uint16_t kKeyPropertyCompleteBit = uint16_t{1} << 14;
   static constexpr ObjectFlags kLazyObjectFlagsMask =
       static_cast<ObjectFlags>(uint32_t{0xffff} << kLazyObjectFlagsShift);
   // Every object flag: those set at creation and those set lazily.
@@ -1222,7 +1226,8 @@ static_assert(std::is_trivially_destructible_v<TypeAlias>);
 // Link structs (types.go)
 
 struct SymbolReferenceLinks {
-  ast::SymbolFlags referenceKinds = ast::SymbolFlags::None;
+  // Any task's check may add a mark while another reads them.
+  core::RelaxedFlags<ast::SymbolFlags> referenceKinds;
 };
 
 struct ValueSymbolExtra {
@@ -1471,6 +1476,25 @@ struct ArrayLiteralLinks {
 
 struct MembersAndExportsLinks {
   std::array<ast::SymbolTable*, 2> tables = {nullptr, nullptr};
+  // Per table: unresolved, claimed by the task resolving it, or complete. A task reads another task's table only once
+  // it is complete; the claimer reads its own while resolving, as one checker does.
+  enum : uint8_t { kUnresolved = 0, kClaimed = 1, kComplete = 2 };
+  std::array<std::atomic<uint8_t>, 2> state = {};
+
+  MembersAndExportsLinks() = default;
+  MembersAndExportsLinks(const MembersAndExportsLinks& o) : tables(o.tables) { copyState(o); }
+  MembersAndExportsLinks& operator=(const MembersAndExportsLinks& o) {
+    tables = o.tables;
+    copyState(o);
+    return *this;
+  }
+
+ private:
+  void copyState(const MembersAndExportsLinks& o) {
+    for (size_t i = 0; i < state.size(); ++i) {
+      state[i].store(o.state[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
+  }
 };
 
 struct SpreadLinks {

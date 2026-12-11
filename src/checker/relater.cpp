@@ -1740,8 +1740,17 @@ Type* Checker::getMatchingUnionConstituentForType(Type* unionType, Type* t) {
 
 std::string_view Checker::getKeyPropertyName(Type* t) {
   UnionType* u = t->asUnionType();
-  if (unionKeyPropertyName(u).empty()) {
-    computeKeyPropertyNameAndMap(t);
+  auto compute = [&] {
+    if (unionKeyPropertyName(u).empty()) {
+      computeKeyPropertyNameAndMap(t);
+    }
+  };
+  if (t->isPrelude) {
+    compute();
+  } else {
+    // The key property name and constituent map are one group, claimed like a type's members.
+    resolveTypeGroup(t, reinterpret_cast<const char*>(t) + 1, Type::kKeyPropertyClaimedBit,
+                     Type::kKeyPropertyCompleteBit, compute);
   }
   std::string_view keyName = unionKeyPropertyName(u);
   if (keyName == ast::internalSymbolNameMissing) {

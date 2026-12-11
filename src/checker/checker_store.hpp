@@ -267,11 +267,12 @@ class CheckerStore {
   // Registers the prelude's types and signatures once, before any task makes its own.
   void adoptPrelude(const CheckerPrelude& prelude);
 
+  // Counted by tasks that may run on several threads.
   struct Stats {
-    uint64_t commits = 0;
-    uint64_t discardedAttempts = 0;
-    uint64_t contentOrderTieBreaks = 0;
-    uint64_t creationIdTieBreaks = 0;
+    std::atomic<uint64_t> commits{0};
+    std::atomic<uint64_t> discardedAttempts{0};
+    std::atomic<uint64_t> contentOrderTieBreaks{0};
+    std::atomic<uint64_t> creationIdTieBreaks{0};
   };
   Stats& stats() { return stats_; }
   const Stats& stats() const { return stats_; }
