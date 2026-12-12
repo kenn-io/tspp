@@ -9,6 +9,7 @@
 
 #include <ankerl/unordered_dense.h>
 
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -3164,12 +3165,22 @@ class Checker {
     // each other at once each see the other's edge (the edges are written and read sequentially consistently), so at
     // least one of them gives up instead of both spinning.
     waitingFor_.store(key, std::memory_order_seq_cst);
-    for (uint32_t spins = 0; !released(); ++spins) {
-      if ((spins & 63) == 0 && claimWouldDeadlock(key)) {
+    constexpr uint32_t cycleCheckInterval = 64;
+    constexpr uint32_t yieldLimit = 16 * cycleCheckInterval;
+    uint32_t yields = 0;
+    while (!released()) {
+      if (yields % cycleCheckInterval == 0 && claimWouldDeadlock(key)) {
         waitingFor_.store(nullptr, std::memory_order_seq_cst);
         return false;
       }
-      std::this_thread::yield();
+      if (yields < yieldLimit) {
+        ++yields;
+        std::this_thread::yield();
+      } else {
+        // Long resolutions can keep several cores yielding for the same result. Wake periodically
+        // to check for a new wait cycle even if the claim itself hasn't changed.
+        std::this_thread::sleep_for(std::chrono::microseconds{10});
+      }
     }
     waitingFor_.store(nullptr, std::memory_order_release);
     return true;

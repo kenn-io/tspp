@@ -4994,13 +4994,14 @@ export interface Box<T> { value: T; }
   EXPECT_EQ(store->types().get(boxId)->symbol, symBox);
 }
 
-// A store-mode program over files compiled once with cfg, whose semantic diagnostics come from `tasks` store tasks
-// taking the files in turn (0 means the ordinary single task).
+// A store-mode program over files compiled once with cfg. Tasks take files in turn or run on separate threads
+// with the same file assignments. Zero tasks selects ordinary single-task mode.
 struct StoreTaskProgram {
   std::unique_ptr<testutil::harnessutil::CompilationResult> base;
   std::unique_ptr<compiler::Program> program;
 
-  StoreTaskProgram(const std::vector<testutil::harnessutil::TestFile>& files, const TestConfiguration& cfg, int tasks) {
+  StoreTaskProgram(const std::vector<testutil::harnessutil::TestFile>& files, const TestConfiguration& cfg, int tasks,
+                   bool threaded = false) {
     base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
     std::vector<tspath::RootedFilePath> rootNames;
     for (const auto& f : files) {
@@ -5013,6 +5014,7 @@ struct StoreTaskProgram {
                                                                      .singleThreaded = core::Tristate::True,
                                                                      .useStore = true,
                                                                      .storeTasks = tasks,
+                                                                     .storeTaskThreads = threaded,
                                                                      .host = base->host.get()});
   }
 
@@ -5091,6 +5093,10 @@ export const wrong: Box<number> = box;
   ASSERT_EQ(oneTask.size(), 2U);  // bad: Level is not number; wrong: Box<Level> is not Box<number>
   EXPECT_EQ(storeTaskDiagnostics(files, cfg, 2), oneTask);
   EXPECT_EQ(storeTaskDiagnostics(files, cfg, 3), oneTask);
+  StoreTaskProgram threaded(files, cfg, 3, true);
+  EXPECT_EQ(threaded.semanticDiagnostics(), oneTask);
+  EXPECT_NE(&threaded.program->getTypeCheckerForFile(threaded.file("b.ts")),
+            &threaded.program->getTypeCheckerForFile(threaded.file("c.ts")));
 }
 
 TEST(CheckerStore, TasksRankUnionsFromDifferentTypeIdBlocks) {
