@@ -13,6 +13,7 @@ import collections
 import datetime
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -370,6 +371,53 @@ def markdown_to_html(markdown, heading_offset=0, min_heading=3, add_ids=False, s
     return "\n".join(out)
 
 
+def strip_milestone_m4(text):
+    """Replace internal milestone labels (M4, M4a, M4 step N) so 'M4' refers only to Apple M4 on the site."""
+    text = re.sub(r"\(M4a\)", "(store prototype)", text)
+    text = re.sub(r"\bM4 step 0,\s*part\s*(\d+)", r"Shared-store census, part \1", text)
+    text = re.sub(r"\bM4 step 0\b", "Shared-store census", text)
+    text = re.sub(r"\bM4 step (\d+[a-z]?)\b", r"Shared-store step \1", text)
+    text = re.sub(r"\bM4a\b", "the store prototype", text)
+    text = re.sub(r"(?<!Apple )\bM4\b", "shared-store", text)
+    return text
+
+
+def strip_markdown_section(markdown, heading_title):
+    """Remove a level-2 Markdown section (## <heading_title>) up to the next ## heading."""
+    lines = markdown.splitlines()
+    out = []
+    skipping = False
+    target = f"## {heading_title}".lower()
+    for line in lines:
+        if line.startswith("## "):
+            if line.strip().lower() == target:
+                skipping = True
+                continue
+            if skipping:
+                skipping = False
+        if not skipping:
+            out.append(line)
+    return "\n".join(out)
+
+
+def split_markdown_intro(markdown):
+    """Return (intro_before_first_h2, rest_from_first_h2) stripping the leading # H1."""
+    lines = markdown.splitlines()
+    intro = []
+    rest = []
+    in_rest = False
+    for line in lines:
+        if not in_rest and line.startswith("# ") and not line.startswith("## "):
+            continue
+        if not in_rest and line.startswith("## "):
+            in_rest = True
+        if in_rest:
+            rest.append(line)
+        else:
+            intro.append(line)
+    return "\n".join(intro).strip(), "\n".join(rest).strip()
+
+
 def measurements_html():
     path = ROOT / "docs/research/rust-ports-and-cpp.md"
     if not path.is_file():
@@ -382,58 +430,67 @@ def measurements_html():
     following = re.search(r"^## ", body, re.M)
     if following:
         body = body[: following.start()]
-    return markdown_to_html(body, min_heading=3)
+    return markdown_to_html(strip_milestone_m4(body), min_heading=3)
 
 
-def history_chart(points):
+def history_chart(points, compact=False):
     if len(points) < 2:
         return ""
-    width, height = 720, 240
-    left, right, top, bottom = 56, 16, 16, 32
+    if compact:
+        width, height = 440, 168
+        left, right, top, bottom = 58, 16, 16, 28
+    else:
+        width, height = 720, 224
+        left, right, top, bottom = 68, 16, 16, 32
     values = [p["passing"] for p in points]
     vmax = max(values)
     step = 1000
     ymax = ((vmax // step) + 1) * step
     xs = [left + (width - left - right) * k / (len(points) - 1) for k in range(len(points))]
     ys = [top + (height - top - bottom) * (1 - v / ymax) for v in values]
+
+    tick_step = step * (4 if compact and ymax > 8000 else (2 if ymax > 8000 else 1))
+    ticks = list(range(0, ymax + 1, tick_step))
     grid = []
-    for tick in range(0, ymax + 1, step * (2 if ymax > 8000 else 1)):
+    for idx, tick in enumerate(ticks):
         y = top + (height - top - bottom) * (1 - tick / ymax)
+        cls = "tick" if idx in (0, len(ticks) - 1) or len(ticks) <= 4 else "tick tick-minor"
         grid.append(f'<line class="grid" x1="{left}" x2="{width - right}" y1="{y:.1f}" y2="{y:.1f}"/>'
-                    f'<text class="tick" x="{left - 8}" y="{y + 4:.1f}" text-anchor="end">{tick:,}</text>')
+                    f'<text class="{cls}" x="{left - 8}" y="{y + 4:.1f}" text-anchor="end">{tick:,}</text>')
     path = " ".join(f"{'M' if k == 0 else 'L'}{x:.1f},{y:.1f}" for k, (x, y) in enumerate(zip(xs, ys)))
     dots = []
-    for x, y, p in zip(xs, ys, points):
-        label = html.escape(f"{p['date']} · {p['passing']:,} passing · {p['subject']}")
-        dots.append(f'<g class="pt"><circle class="hit" cx="{x:.1f}" cy="{y:.1f}" r="12"><title>{label}</title></circle>'
-                    f'<circle class="dot" cx="{x:.1f}" cy="{y:.1f}" r="4"/></g>')
+    if compact:
+        lx, ly = xs[-1], ys[-1]
+        dots.append(f'<circle class="dot" cx="{lx:.1f}" cy="{ly:.1f}" r="3.5"/>')
+    else:
+        for x, y, p in zip(xs, ys, points):
+            label = html.escape(f"{p['date']} · {p['passing']:,} passing · {p['subject']}")
+            dots.append(f'<g class="pt"><circle class="hit" cx="{x:.1f}" cy="{y:.1f}" r="11"><title>{label}</title></circle>'
+                        f'<circle class="dot" cx="{x:.1f}" cy="{y:.1f}" r="3"/></g>')
     first = points[0]["date"]
     last = points[-1]["date"]
     return f'''<svg class="chart" viewBox="0 0 {width} {height}" role="img" aria-label="Passing conformance configurations per merged change">
 {''.join(grid)}
 <line class="axis" x1="{left}" x2="{width - right}" y1="{height - bottom}" y2="{height - bottom}"/>
-<text class="tick" x="{left}" y="{height - 10}">{first}</text>
-<text class="tick" x="{width - right}" y="{height - 10}" text-anchor="end">{last}</text>
+<text class="tick" x="{left}" y="{height - 8}">{first}</text>
+<text class="tick" x="{width - right}" y="{height - 8}" text-anchor="end">{last}</text>
 <path class="line" d="{path}"/>
 {''.join(dots)}
 </svg>'''
 
 
-def latest_metric(rounds, project, threads, tool="tspp"):
-    if not rounds:
-        return None
-    for r in rounds[-1].get("results", []):
-        if (r.get("project"), r.get("phase"), r.get("tool"), r.get("threads")) == (project, "check", tool, threads):
-            if benchmarks.measured(r):
-                return r
-    return None
+HASH_SYNC_SCRIPT = (
+    '<script>(function(){function s(){var h=location.hash.slice(1);if(!h)return;'
+    'var r=document.querySelector(\'.plat-input[data-hash="\'+h+\'"]\');if(r)r.checked=true;}'
+    's();addEventListener("hashchange",s);})();</script>'
+)
 
 
-def page_shell(*, title, description, active, body, head, generated, site_url, canonical_path=""):
+def page_shell(*, title, description, active, body, updated_date, site_url, canonical_path="", include_hash_sync=False):
     nav_items = [
         ("index", "index.html", "Overview"),
-        ("architecture", "architecture.html", "Architecture"),
         ("benchmarks", "benchmarks.html", "Benchmarks"),
+        ("architecture", "architecture.html", "Architecture"),
         ("status", "status.html", "Status"),
     ]
     nav_parts = []
@@ -442,6 +499,7 @@ def page_shell(*, title, description, active, body, head, generated, site_url, c
         nav_parts.append(f'<a href="{href}"{current}>{label}</a>')
     nav_html = "".join(nav_parts)
     canonical = site_url.rstrip("/") + "/" + canonical_path.lstrip("/")
+    script = HASH_SYNC_SCRIPT if include_hash_sync else ""
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -457,7 +515,7 @@ def page_shell(*, title, description, active, body, head, generated, site_url, c
 <header class="site-header">
   <div class="header-inner">
     <a class="brand" href="index.html">
-      <img src="icon.svg" width="28" height="28" alt="">
+      <img src="icon.svg" width="26" height="26" alt="">
       <span>tspp</span>
     </a>
     <nav aria-label="Primary">{nav_html}</nav>
@@ -468,135 +526,154 @@ def page_shell(*, title, description, active, body, head, generated, site_url, c
 </main>
 <footer class="site-footer">
   <div class="footer-inner">
-    <p><strong>tspp.kenn.io</strong> · Apache License 2.0, Copyright (c) 2026 Kenn Software, Inc. · Derivative port of Microsoft TypeScript 7 (see <code>NOTICE</code>).</p>
-    <p class="muted">Main at <code>{html.escape(head)}</code> · Generated {html.escape(generated)} · <a href="status.json">status.json</a></p>
+    <p><strong>tspp.kenn.io</strong> · Apache License 2.0, Copyright (c) 2026 Kenn Software, Inc. · Derivative port of Microsoft TypeScript 7.</p>
+    <p class="muted">Updated {html.escape(updated_date)} · <a href="status.json">status.json</a></p>
   </div>
 </footer>
+{script}
 </body>
 </html>
 """
 
 
-def build_overview_page(history, packages, rounds, ts_version):
+def build_overview_page(history, rounds, ts_version):
     passing_main = history[-1]["passing"] if history else 0
-    checker = next((p for p in packages if p["package"] == "checker"), None)
-    bars = benchmarks.overview_bars(rounds[-1]) if rounds else ""
+    latest_platforms = benchmarks.latest_by_platform(rounds)
+    sp_range = benchmarks.speedup_range(latest_platforms)
+    if sp_range:
+        range_text = f"{sp_range[0]:.1f}× to {sp_range[1]:.1f}×"
+    else:
+        range_text = "2× to 4×"
 
-    tiles = [
-        ("Conformance baselines", f"{passing_main:,}", "compiler and conformance configs matching tsgo"),
-    ]
-    if bars:
-        # The 16-thread chart below shows 16-thread times and memory; tiles show 1-thread times only.
-        vscode_1 = latest_metric(rounds, "vscode", 1, "tspp")
-        vscode_go_1 = latest_metric(rounds, "vscode", 1, "tsgo")
-        if vscode_1 and vscode_go_1:
-            speedup = vscode_go_1["wall_s"] / vscode_1["wall_s"]
-            tiles.append(("VS Code src (1t)", f"{vscode_1['wall_s']:.2f} s",
-                          f"{speedup:.1f}x faster than tsgo ({vscode_go_1['wall_s']:.2f} s)"))
-        t3_1 = latest_metric(rounds, "t3code", 1, "tspp")
-        t3_go_1 = latest_metric(rounds, "t3code", 1, "tsgo")
-        if t3_1 and t3_go_1:
-            speedup1 = t3_go_1["wall_s"] / t3_1["wall_s"]
-            tiles.append(("t3code server (1t)", f"{t3_1['wall_s']:.2f} s",
-                          f"{speedup1:.1f}x faster than tsgo ({t3_go_1['wall_s']:.2f} s)"))
+    apple_run = dict(latest_platforms).get("darwin-arm64")
+    apple_name = benchmarks.platform_meta("darwin-arm64", apple_run)["tab"] if apple_run else "Apple Silicon"
 
-    if checker:
-        tiles.append(("Checker port", f"{100 * checker['ported'] / checker['total']:.0f}%",
-                      f"{checker['ported']:,} of {checker['total']:,} Go functions ported"))
-
-    tiles_html = '<section class="tiles">' + "".join(
-        f'<div class="tile"><div class="tile-label">{html.escape(a)}</div>'
-        f'<div class="tile-value">{html.escape(b)}</div>'
-        f'<div class="tile-note">{html.escape(c)}</div></div>'
-        for a, b, c in tiles
-    ) + "</section>"
-
-    bench_block = ""
-    if bars:
-        latest = rounds[-1]
-        bench_block = (
-            '<section><h2>16-thread snapshot</h2>'
-            f'<p class="lede">Latest recorded run ({html.escape(latest.get("tspp_build", "release build"))}). '
-            '<a href="benchmarks.html">Full tables, memory breakdown, and caveats</a>.</p>'
-            f'{bars}</section>'
-        )
-
-    if not bench_block:
-        bench_block = (
-            '<section><h2>Benchmark snapshot (PGO + BOLT)</h2>'
-            '<p class="lede">Recorded on Linux x86-64 (16 CPUs, held-out PGO + BOLT training). '
-            'tsrs and bun check use less peak memory. <a href="benchmarks.html">Read full tables and caveats</a>.</p>'
-            '<div class="table-wrap"><table><thead><tr><th>Project</th><th>Threads</th>'
-            '<th class="num">tspp</th><th class="num">tsgo</th><th class="num">tsrs</th>'
-            '<th class="num">tsc-rs</th><th class="num">bun check</th></tr></thead><tbody>'
-            '<tr><td>VS Code <code>src</code></td><td>1 / 16</td>'
-            '<td class="num">13.10 / 1.71 s</td><td class="num">39.83 / 5.69 s</td>'
-            '<td class="num">11.18 / 1.80 s</td><td class="num">17.09 / 2.71 s</td>'
-            '<td class="num">17.55 / 1.55 s</td></tr>'
-            '<tr><td>t3code <code>apps/server</code></td><td>1 / 16</td>'
-            '<td class="num">5.12 / 2.17 s</td><td class="num">24.20 / 10.89 s</td>'
-            '<td class="num">5.30 / 2.32 s</td><td class="num">12.66 / 3.45 s</td>'
-            '<td class="num">8.97 / 1.53 s</td></tr>'
-            '</tbody></table></div></section>'
-        )
-
-    return f"""<section class="hero">
-  <h1>TypeScript 7 type checking in C++20</h1>
-  <p class="hero-lead">A oneTBB port of Microsoft's <code>tsgo</code> {html.escape(ts_version)}, targeting
-  identical diagnostics, fast single-thread execution without garbage collection, and scaling across cores.</p>
+    hero_html = f"""<section class="hero">
+  <h1>The TypeScript 7 type checker, ported to C++20</h1>
+  <p class="hero-lead">tspp type-checks {range_text} faster than tsgo, Microsoft's Go compiler, and reports the
+  same diagnostics byte for byte. On one thread on Linux it leads all five native checkers, and on {html.escape(apple_name)} it stays
+  close behind tsrs. tsrs and bun check still use less memory.</p>
+  <p class="hero-meta">Tracks TypeScript {html.escape(ts_version)} · Type checking only (<code>--noEmit</code>) · Linux x86-64 and macOS arm64 · Apache 2.0</p>
   <div class="actions">
-    <a class="btn btn-primary" href="architecture.html">Read architecture</a>
-    <a class="btn" href="benchmarks.html">Benchmarks &amp; caveats</a>
-    <a class="btn" href="status.html">Port status</a>
+    <a class="btn btn-primary" href="benchmarks.html">Benchmarks</a>
+    <a class="text-link" href="architecture.html">Architecture</a>
   </div>
-</section>
-{tiles_html}
-{bench_block}
-<section>
-  <h2>How tspp is built</h2>
-  <div class="cards">
-    <div class="card">
-      <h3>Memory management</h3>
-      <p><code>mimalloc</code> v3.6.1 manages memory for syntax trees, symbols, and types. Types use 32 bytes
-      (half a cache line) without virtual calls; small cache entries avoid extra allocations.</p>
-    </div>
-    <div class="card">
-      <h3>Parallel front end on oneTBB</h3>
-      <p>Each file is scanned, parsed, and bound on one worker to reuse cached data. Files then follow tsgo's
-      depth-first order and are grouped by imports for parallel checking.</p>
-    </div>
-    <div class="card">
-      <h3>Verification</h3>
-      <p>Every stage compares byte-for-byte against Go programs built from <code>microsoft/TypeScript</code> at the
-      pin: scanner, parser, binder, JSDoc, tsconfig, program order, 14,077 conformance baselines, and full checks on
-      VS Code and t3code.</p>
-    </div>
-    <div class="card">
-      <h3>Next: sharing work across threads</h3>
-      <p>Independent checkers repeat work on t3code's generic types (3.0x CPU at 16 threads). A tested prototype
-      prepares for sharing types across threads. <a href="architecture.html#shared-store-parallel-checker">See the design</a>.</p>
-    </div>
+</section>"""
+
+    summary_tables = benchmarks.tsgo_summary_tables(latest_platforms)
+    if summary_tables:
+        n_rounds = max((r.get("rounds", 1) for _, r in latest_platforms), default=1)
+        run_note = (f"Median wall time across {n_rounds} rotated rounds for a full check (<code>--noEmit</code>)."
+                    if n_rounds > 1 else
+                    "Wall time for a full check (<code>--noEmit</code>). One run per cell; treat gaps under 10% as noise.")
+        tsgo_section = f"""<section>
+  <h2>Speed against tsgo</h2>
+  {summary_tables}
+  <p class="note">{run_note} Shorter bar means faster. <a href="benchmarks.html#methodology-and-caveats">Methodology</a>.</p>
+</section>"""
+    else:
+        tsgo_section = ""
+
+    all_checkers_body = benchmarks.overview_all_checkers(latest_platforms)
+    all_checkers_section = f"""<section>
+  <h2>All five checkers</h2>
+  {all_checkers_body}
+</section>""" if all_checkers_body else ""
+
+    conf_chart = history_chart(history, compact=True)
+    conf_figure = (
+        f'<figure class="conf-figure">{conf_chart}'
+        '<figcaption>Configurations matching tsgo, per merged change. '
+        '<a href="status.html">Port status</a>.</figcaption></figure>'
+        if conf_chart else
+        '<p class="muted"><a href="status.html">Port status</a>.</p>'
+    )
+    conformance_section = f"""<section>
+  <h2>Same diagnostics as tsgo</h2>
+  <p class="lede">tsgo is the specification. tspp must print the same errors at the same positions, in the same order,
+  with the same text.</p>
+  <div class="split-2">
+    <ul class="fact-list">
+      <li><strong>{passing_main:,} conformance configurations.</strong> Every runnable configuration in TypeScript's
+      compiler and conformance suites produces the error baseline tsgo produces.</li>
+      <li><strong>Whole projects.</strong> Full checks of VS Code and t3code match tsgo with 1, 4, and 16 checkers.</li>
+      <li><strong>Each stage.</strong> Tokens, syntax trees, bound symbols, JSDoc, tsconfig parsing, and file order
+      are compared byte for byte with tsgo's.</li>
+      <li><strong>Sanitizers.</strong> The conformance suite also runs under AddressSanitizer and
+      UndefinedBehaviorSanitizer.</li>
+    </ul>
+    {conf_figure}
   </div>
-</section>
-<section>
-  <h2>Build and reproduce benchmarks</h2>
+</section>"""
+
+    design_section = """<section>
+  <h2>Design</h2>
+  <dl class="def-rows">
+    <div>
+      <dt>Arenas, no garbage collector</dt>
+      <dd>mimalloc manages syntax trees, symbols, and types in groups that are freed together.</dd>
+    </div>
+    <div>
+      <dt>32-byte types</dt>
+      <dd>A type header is half a cache line with no virtual calls. tsgo's is 40 bytes.</dd>
+    </div>
+    <div>
+      <dt>Parallel front end</dt>
+      <dd>Each file is scanned, parsed, and bound on one worker while its syntax tree is still in cache. File order
+      is recomputed afterward, so output never depends on thread timing.</dd>
+    </div>
+    <div>
+      <dt>A port, function by function</dt>
+      <dd>Checker code follows tsgo's Go source in the same file and function order, so an upstream change maps to
+      a small C++ diff.</dd>
+    </div>
+  </dl>
+</section>"""
+
+    sharing_section = """<section>
+  <h2>Next: sharing checker work across threads</h2>
+  <p class="lede">Today tspp checks in parallel the way tsgo does, with independent checkers that each rebuild the
+  library and framework types their files need. On t3code, 16 checkers do 3.0× the work of one and create 3.6× as
+  many types. bun check shares results across threads, which is why it wins that project.</p>
+  <ol class="roadmap">
+    <li class="done"><span class="step-text">Read shared data without allocating memory.</span><span class="step-state">Merged</span></li>
+    <li class="done"><span class="step-text">Built-in types built once per program and frozen.</span><span class="step-state">Merged</span></li>
+    <li class="done"><span class="step-text">Shared store sized for real checker load.</span><span class="step-state">Merged</span></li>
+    <li class="next"><span class="step-text">Check using shared types.</span><span class="step-state">Next</span></li>
+    <li class="planned"><span class="step-text">Many tasks, with identical output at 1, 4, 16, and 64 threads.</span><span class="step-state">Planned</span></li>
+  </ol>
+  <p class="note">Targets: t3code at 16 threads in at most 0.6× of today's wall time, peak memory no higher than
+  today, single-thread cost within 5%. <a href="architecture.html#shared-store-parallel-checker">Read the design</a>.</p>
+</section>"""
+
+    build_section = """<section>
+  <h2>Build and reproduce</h2>
   <p class="lede">Requires Clang 21 (or GCC 15), CMake 3.28+, and Ninja. Libraries download at fixed, verified
   versions during configuration.</p>
   <pre><code>scripts/ts-ref.sh setup
 cmake --preset release
 cmake --build build/release --target tspp
 
-# Clone pinned public projects (VS Code, t3code) and compare against tsgo, tsrs, tsc-rs, and bun
+# Clone VS Code + t3code and benchmark
 bench/setup.sh
 python3 bench/run.py --rounds 3</code></pre>
-  <p><a href="benchmarks.html#run-the-benchmarks-yourself">Full benchmark setup and PGO + BOLT instructions</a>.</p>
-</section>
-"""
+  <p class="note"><a href="benchmarks.html#run-the-benchmarks-yourself">Full benchmark setup and PGO + BOLT instructions</a>.</p>
+</section>"""
+
+    return "\n".join(p for p in (
+        hero_html,
+        tsgo_section,
+        all_checkers_section,
+        conformance_section,
+        design_section,
+        sharing_section,
+        build_section,
+    ) if p)
 
 
 def build_architecture_page():
-    arch_md = (ROOT / "docs/design/architecture.md").read_text()
-    par_md = (ROOT / "docs/design/parallel-checker.md").read_text()
+    arch_md = strip_milestone_m4((ROOT / "docs/design/architecture.md").read_text())
+    par_md = strip_milestone_m4((ROOT / "docs/design/parallel-checker.md").read_text())
     arch_html = markdown_to_html(arch_md, min_heading=2, add_ids=True, strip_h1=True)
     par_html = markdown_to_html(par_md, min_heading=3, heading_offset=1, add_ids=True, strip_h1=True)
     return f"""<section class="page-head">
@@ -622,24 +699,29 @@ def build_architecture_page():
 
 def build_benchmarks_page(rounds):
     bench_md = (ROOT / "docs/benchmarks.md").read_text()
-    bench_doc_html = markdown_to_html(bench_md, min_heading=2, add_ids=True, strip_h1=True)
-    live_html = benchmarks.section(rounds) if rounds else ""
+    latest_platforms = benchmarks.latest_by_platform(rounds)
+    if latest_platforms:
+        trimmed = strip_markdown_section(bench_md, "Latest comparison")
+        intro_md, rest_md = split_markdown_intro(trimmed)
+        intro_html = markdown_to_html(intro_md, min_heading=2, add_ids=True) if intro_md else ""
+        results_html = benchmarks.benchmarks_results_section(latest_platforms)
+        rest_html = markdown_to_html(rest_md, min_heading=2, add_ids=True) if rest_md else ""
+        body_html = f'<article class="prose">{intro_html}</article>{results_html}<article class="prose">{rest_html}</article>'
+    else:
+        body_html = f'<article class="prose">{markdown_to_html(bench_md, min_heading=2, add_ids=True, strip_h1=True)}</article>'
     archive_html = measurements_html()
     return f"""<section class="page-head">
   <h1>Benchmarks</h1>
   <nav class="subnav" aria-label="On this page">
-    <a href="#latest-comparison-pgo-bolt">Latest comparison</a>
+    <a href="#results">Results</a>
     <a href="#where-tspp-leads-and-where-competitors-lead">Tradeoffs</a>
     <a href="#release-build-vs-pgo-bolt">PGO + BOLT</a>
     <a href="#methodology-and-caveats">Methodology</a>
-    <a href="#run-the-benchmarks-yourself">Run it yourself</a>
+    <a href="#run-the-benchmarks-yourself">Reproduce</a>
     <a href="#measurements-archive">History log</a>
   </nav>
 </section>
-<article class="prose">
-{bench_doc_html}
-</article>
-{live_html}
+{body_html}
 <section id="measurements-archive">
   <h2>Detailed measurements log</h2>
   <p class="lede">Source: <code>docs/research/rust-ports-and-cpp.md</code>.</p>
@@ -651,30 +733,32 @@ def build_benchmarks_page(rounds):
 """
 
 
-def build_status_page(history, summary, failures, stages, packages, rounds, label):
+def build_status_page(history, summary, failures, stages, packages, rounds, label, head):
     passing_main = history[-1]["passing"] if history else 0
     checked = summary.get("passed", 0) + summary.get("failed", 0)
-    tiles = [("Passing on main", f"{passing_main:,}", "configurations in passing.txt")]
-    if summary:
-        tiles.append(("Latest run", f"{summary.get('passed', 0):,}",
-                      f"{label or 'run'}: passing of {checked:,} checked; {summary.get('skipped', 0):,} skipped"))
-    if failures:
-        tiles.append(("Baseline mismatches", f"{len(failures[3])}", "must be 0 to merge"))
     checker = next((p for p in packages if p["package"] == "checker"), None)
-    if checker:
-        tiles.append(("Checker functions", f"{100 * checker['ported'] / checker['total']:.0f}%",
-                      f"{checker['ported']:,} of {checker['total']:,} Go functions have a C++ definition"))
+    meta_rows = [
+        ("Passing on main", f"{passing_main:,} configurations in passing.txt"),
+        ("Main commit", f"<code>{html.escape(head)}</code>"),
+    ]
+    if summary:
+        meta_rows.append(("Latest run",
+                          f"{html.escape(label or 'run')}: {summary.get('passed', 0):,} passing of {checked:,} checked; "
+                          f"{summary.get('skipped', 0):,} skipped"))
+    if failures:
+        meta_rows.append(("Baseline mismatches", f"{len(failures[3])} (must be 0 to merge)"))
 
-    parts = ['<section class="page-head"><h1>Port status</h1></section>']
-    parts.append('<section class="tiles">' + "".join(
-        f'<div class="tile"><div class="tile-label">{html.escape(a)}</div><div class="tile-value">{html.escape(b)}</div>'
-        f'<div class="tile-note">{html.escape(c)}</div></div>' for a, b, c in tiles) + "</section>")
+    meta_dl = "".join(f"<div><dt>{html.escape(k)}</dt><dd>{v}</dd></div>" for k, v in meta_rows)
+    parts = [
+        '<section class="page-head"><h1>Port status</h1>'
+        f'<dl class="status-meta">{meta_dl}</dl></section>'
+    ]
 
     parts.append('<section><h2>Conformance over time</h2><p class="lede">tsgo compiler and conformance test '
                  'configurations whose errors match tsgo exactly, at each merge to main since tests reaching '
                  'unfinished code began counting as failures.</p>')
-    parts.append(history_chart(history))
-    parts.append('<details><summary>Table view</summary><div class="table-wrap"><table><thead><tr><th>Date</th>'
+    parts.append(history_chart(history, compact=False))
+    parts.append('<details><summary>Table view</summary><div class="table-wrap"><table class="open-table"><thead><tr><th>Date</th>'
                  '<th>Commit</th><th class="num">Passing</th><th>Change</th></tr></thead><tbody>')
     for p in reversed(history):
         parts.append(f'<tr><td>{p["date"]}</td><td><code>{p["sha"]}</code></td><td class="num">{p["passing"]:,}</td>'
@@ -687,13 +771,13 @@ def build_status_page(history, summary, failures, stages, packages, rounds, labe
     if failures:
         _, reasons, sole, mismatches = failures
         parts.append('<section><h2>What blocks the rest</h2><p class="lede">Unported code paths reached by failing '
-                     'configurations in the latest run.</p><div class="table-wrap"><table><thead><tr><th>Unported path</th>'
+                     'configurations in the latest run.</p><div class="table-wrap"><table class="open-table"><thead><tr><th>Unported path</th>'
                      '<th class="num">Configurations</th><th class="barcol"></th><th class="num">Only blocker</th></tr></thead><tbody>')
         top = max(reasons.values()) if reasons else 1
         for name, count in reasons.most_common(30):
             bar = 100 * count / top
             parts.append(f'<tr><td><code>{html.escape(name)}</code></td><td class="num">{count:,}</td>'
-                         f'<td class="barcol"><span class="bar" style="width:{bar:.1f}%"></span></td>'
+                         f'<td class="barcol"><div class="bar-track"><span class="bar bar-tspp" style="width:{bar:.1f}%"></span></div></td>'
                          f'<td class="num">{sole.get(name, 0):,}</td></tr>')
         parts.append("</tbody></table></div>")
         if mismatches:
@@ -704,24 +788,24 @@ def build_status_page(history, summary, failures, stages, packages, rounds, labe
     if packages:
         parts.append('<section><h2>Port completeness</h2><p class="lede">Go functions in the pinned version with matching '
                      'C++ definitions, by package. Only functions in use are ported, so 100% is not the goal.</p>'
-                     '<div class="table-wrap"><table><thead><tr><th>Package</th>'
+                     '<div class="table-wrap"><table class="open-table"><thead><tr><th>Package</th>'
                      '<th class="num">Ported</th><th class="num">Go functions</th><th class="num">Share</th>'
                      '<th class="barcol"></th></tr></thead><tbody>')
         for p in sorted(packages, key=lambda r: -r["total"]):
             share = 100 * p["ported"] / p["total"]
             parts.append(f'<tr><td><code>{p["package"]}</code></td><td class="num">{p["ported"]:,}</td>'
                          f'<td class="num">{p["total"]:,}</td><td class="num">{share:.0f}%</td>'
-                         f'<td class="barcol"><span class="bar" style="width:{share:.1f}%"></span></td></tr>')
+                         f'<td class="barcol"><div class="bar-track"><span class="bar bar-tspp" style="width:{share:.1f}%"></span></div></td></tr>')
         parts.append("</tbody></table></div>")
         if checker:
-            parts.append('<details><summary>Checker by Go file</summary><div class="table-wrap"><table><thead><tr><th>File</th>'
+            parts.append('<details><summary>Checker by Go file</summary><div class="table-wrap"><table class="open-table"><thead><tr><th>File</th>'
                          '<th class="num">Ported</th><th class="num">Go functions</th><th class="num">Share</th>'
                          '<th class="barcol"></th></tr></thead><tbody>')
             for f in sorted(checker["files"], key=lambda r: -r["total"]):
                 share = 100 * f["ported"] / f["total"]
                 parts.append(f'<tr><td><code>{f["file"]}</code></td><td class="num">{f["ported"]:,}</td>'
                              f'<td class="num">{f["total"]:,}</td><td class="num">{share:.0f}%</td>'
-                             f'<td class="barcol"><span class="bar" style="width:{share:.1f}%"></span></td></tr>')
+                             f'<td class="barcol"><div class="bar-track"><span class="bar bar-tspp" style="width:{share:.1f}%"></span></div></td></tr>')
             parts.append("</tbody></table></div></details>")
         parts.append("</section>")
 
@@ -737,32 +821,34 @@ def build_status_page(history, summary, failures, stages, packages, rounds, labe
 STYLESHEET = """/* tspp.kenn.io static stylesheet */
 :root {
   color-scheme: light;
-  --bg: #f8fafc;
+  --bg: #fafaf8;
   --surface: #ffffff;
-  --surface-alt: #f1f5f9;
-  --text: #0f172a;
-  --muted: #475569;
-  --rule: #e2e8f0;
-  --accent: #0f766e;
-  --accent-hover: #115e59;
-  --accent-soft: #ccfbf1;
-  --series: #0d9488;
-  --bar-other: #94a3b8;
+  --surface-alt: #f2f2ef;
+  --text: #17191c;
+  --muted: #5a616c;
+  --rule: #e3e3df;
+  --rule-strong: #c8c8c3;
+  --accent: #0b6b63;
+  --accent-hover: #08524c;
+  --btn-text: #ffffff;
+  --bar-tspp: #0b6b63;
+  --bar-other: #a3a9b3;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --bg: #0e1319;
-    --surface: #151c25;
-    --surface-alt: #1b2430;
-    --text: #f1f5f9;
-    --muted: #94a3b8;
-    --rule: #253140;
-    --accent: #2dd4bf;
-    --accent-hover: #5eead4;
-    --accent-soft: #134e4a;
-    --series: #2dd4bf;
-    --bar-other: #475569;
+    --bg: #0f1113;
+    --surface: #16181b;
+    --surface-alt: #1e2125;
+    --text: #e9ebee;
+    --muted: #9ba2ad;
+    --rule: #2a2e33;
+    --rule-strong: #3a3f46;
+    --accent: #4fd1c0;
+    --accent-hover: #7ce2d4;
+    --btn-text: #0f1113;
+    --bar-tspp: #34c3b3;
+    --bar-other: #5f6670;
   }
 }
 * { box-sizing: border-box; }
@@ -770,50 +856,61 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 15px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 16px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
-strong { font-weight: 700; }
+strong { font-weight: 650; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 code, .mono {
   font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   font-size: 0.88em;
 }
 :not(pre) > code {
   background: var(--surface-alt);
-  padding: 1px 5px;
-  border-radius: 4px;
+  padding: 1px 4px;
+  border-radius: 3px;
 }
 pre {
   background: var(--surface);
   border: 1px solid var(--rule);
-  border-radius: 10px;
-  padding: 14px 16px;
+  border-radius: 6px;
+  padding: 16px 18px;
   overflow-x: auto;
   line-height: 1.5;
-  margin: 14px 0;
+  margin: 16px 0;
 }
-pre code { background: none; padding: 0; font-size: 13px; }
-hr { border: 0; border-top: 1px solid var(--rule); margin: 36px 0; }
+pre code { background: none; padding: 0; font-size: 13.5px; }
+hr { border: 0; border-top: 1px solid var(--rule); margin: 40px 0; }
 blockquote {
   margin: 16px 0;
   padding: 8px 16px;
   border-left: 3px solid var(--accent);
   background: var(--surface);
-  border-radius: 0 8px 8px 0;
 }
 
 .site-header {
   position: sticky;
   top: 0;
   z-index: 10;
-  background: var(--surface);
+  background: var(--bg);
   border-bottom: 1px solid var(--rule);
 }
 .header-inner {
-  max-width: 1020px;
+  max-width: 1080px;
   margin: 0 auto;
-  padding: 12px 20px;
+  padding: 12px 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -823,164 +920,303 @@ blockquote {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   font-weight: 700;
-  font-size: 18px;
+  font-size: 17px;
   letter-spacing: -0.02em;
   color: var(--text);
 }
 .brand:hover { text-decoration: none; }
-.site-header nav { display: flex; gap: 6px; flex-wrap: wrap; }
+.site-header nav { display: flex; gap: 4px; flex-wrap: wrap; }
 .site-header nav a {
   color: var(--muted);
   font-size: 14px;
   font-weight: 500;
-  padding: 6px 12px;
-  border-radius: 7px;
+  padding: 6px 11px;
+  border-radius: 6px;
 }
 .site-header nav a:hover { color: var(--text); background: var(--surface-alt); text-decoration: none; }
 .site-header nav a[aria-current="page"] {
-  color: var(--accent);
+  color: var(--text);
   background: var(--surface-alt);
   font-weight: 600;
 }
 
-main { max-width: 1020px; margin: 0 auto; padding: 32px 20px 64px; }
-.hero, .page-head { padding: 8px 0 12px; }
-h1 { margin: 0; font-size: 32px; line-height: 1.2; letter-spacing: -0.025em; font-weight: 700; }
-.hero-lead {
-  font-size: 17px;
-  line-height: 1.55;
-  color: var(--muted);
-  margin: 10px 0 20px;
-  max-width: 68ch;
+main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 72px; }
+.hero { padding: 12px 0 8px; }
+.hero h1 {
+  margin: 0;
+  font-size: clamp(2rem, 1.2rem + 3.2vw, 3.25rem);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  font-weight: 700;
+  max-width: 20ch;
 }
-.actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.hero-lead {
+  font-size: 19px;
+  line-height: 1.5;
+  color: var(--text);
+  margin: 20px 0 16px;
+  max-width: 62ch;
+}
+.hero-meta {
+  font-size: 13.5px;
+  color: var(--muted);
+  margin: 0 0 24px;
+}
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 18px; }
 .btn {
   display: inline-block;
-  padding: 9px 16px;
-  border-radius: 8px;
-  font-size: 14px;
+  padding: 9px 18px;
+  border-radius: 6px;
+  font-size: 14.5px;
   font-weight: 600;
-  border: 1px solid var(--rule);
+  border: 1px solid var(--rule-strong);
   background: var(--surface);
   color: var(--text);
 }
 .btn:hover { text-decoration: none; border-color: var(--accent); color: var(--accent); }
-.btn-primary { background: #0f766e; border-color: #0f766e; color: #ffffff; }
-.btn-primary:hover { background: #115e59; border-color: #115e59; color: #ffffff; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--btn-text); }
+.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--btn-text); }
+.text-link { font-size: 15px; font-weight: 600; color: var(--accent); }
 
-.subnav { display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 10px; font-size: 14px; }
+.page-head { padding: 4px 0 12px; }
+.page-head h1 { margin: 0; font-size: 2rem; line-height: 1.15; letter-spacing: -0.025em; font-weight: 700; }
+.subnav { display: flex; flex-wrap: wrap; gap: 8px 18px; padding-top: 12px; font-size: 14px; }
 .subnav a { color: var(--muted); }
 .subnav a:hover { color: var(--accent); }
 
-h2 { font-size: 21px; letter-spacing: -0.015em; margin: 40px 0 8px; font-weight: 650; }
-h3 { font-size: 16px; margin: 24px 0 8px; font-weight: 650; }
-h4 { font-size: 14px; margin: 18px 0 6px; font-weight: 600; color: var(--muted); }
+h2 { font-size: 1.5rem; letter-spacing: -0.02em; margin: 72px 0 14px; font-weight: 650; }
+main > section:first-child + section h2 { margin-top: 56px; }
+.page-head + article h2:first-child, .page-head + section h2 { margin-top: 28px; }
+h3 { font-size: 17px; margin: 28px 0 10px; font-weight: 650; letter-spacing: -0.01em; }
+h4 { font-size: 14px; margin: 20px 0 6px; font-weight: 600; color: var(--muted); }
 h2[id], h3[id], h4[id], section[id] { scroll-margin-top: 72px; }
-.lede, .muted { color: var(--muted); }
-.lede { margin: 0 0 16px; max-width: 74ch; }
-.prose p, .prose li { max-width: 78ch; }
+.lede, .muted, .note { color: var(--muted); }
+.lede { margin: 0 0 18px; max-width: 70ch; }
+.note { font-size: 13.5px; margin: 14px 0 0; max-width: 72ch; }
+.platform-reading { margin: 18px 0 0; max-width: 72ch; color: var(--muted); font-size: 15px; }
+.prose p, .prose li { max-width: 72ch; }
 .prose ul, .prose ol { padding-left: 22px; }
-.prose li { margin: 4px 0; }
+.prose li { margin: 5px 0; }
 
-.tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 12px;
-  margin: 20px 0 8px;
+/* Open tables */
+.table-wrap { overflow-x: auto; margin: 10px 0 16px; }
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
 }
-.tile {
-  background: var(--surface);
-  border: 1px solid var(--rule);
-  border-radius: 10px;
-  padding: 14px 16px;
+th, td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: middle;
 }
-.tile-label { color: var(--muted); font-size: 13px; }
-.tile-value { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 2px 0; }
-.tile-note { color: var(--muted); font-size: 12px; }
+thead th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 12.5px;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--rule-strong);
+  padding-top: 6px;
+  padding-bottom: 8px;
+}
+tbody th { font-weight: 500; color: var(--text); white-space: nowrap; }
+tbody th.tool-tspp { font-weight: 650; }
+tbody tr:last-child th, tbody tr:last-child td { border-bottom: 0; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+td.strong-num { font-weight: 650; }
+.comp-table td.num { color: var(--muted); }
+.comp-table td.num strong { color: var(--text); font-weight: 650; }
+table caption {
+  text-align: left;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0 0 8px;
+}
+.fe-table { max-width: 520px; }
 
-.cards {
+/* CSS bars */
+.barcol { width: 28%; min-width: 84px; }
+.bar-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  display: flex;
+  align-items: center;
+}
+.bar {
+  display: block;
+  height: 8px;
+  min-width: 2px;
+  border-radius: 0 2px 2px 0;
+}
+.bar-tspp { background: var(--bar-tspp); }
+.bar-other { background: var(--bar-other); }
+.bar-incomplete { background: transparent; border: 1.5px solid var(--bar-tspp); }
+.bar-tick {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 1.5px;
+  background: var(--text);
+  opacity: 0.55;
+}
+.pair-bars { display: flex; flex-direction: column; gap: 3px; }
+.pair-bars .bar { height: 6px; }
+
+.summary-grid, .bench-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  margin-top: 14px;
+  gap: 28px 36px;
 }
-@media (max-width: 700px) {
-  .cards { grid-template-columns: 1fr; }
+@media (max-width: 840px) {
+  .summary-grid, .bench-pair { grid-template-columns: 1fr; gap: 24px; }
 }
-.card {
-  background: var(--surface);
-  border: 1px solid var(--rule);
-  border-radius: 10px;
-  padding: 16px 18px;
-}
-.card h3 { margin: 0 0 6px; font-size: 15px; }
-.card p { margin: 0; font-size: 14px; color: var(--muted); }
 
+/* CSS-only platform switch */
+.platforms { position: relative; }
+.plat-input { position: absolute; opacity: 0; pointer-events: none; }
+.plat-switch {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--surface-alt);
+  border-radius: 7px;
+  margin-bottom: 18px;
+}
+.plat-switch label {
+  cursor: pointer;
+  padding: 6px 14px;
+  border-radius: 5px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+  user-select: none;
+}
+.plat-switch label:hover { color: var(--text); }
+#plat-linux-x86_64:checked ~ .plat-panel[data-plat="darwin-arm64"],
+#plat-darwin-arm64:checked ~ .plat-panel[data-plat="linux-x86_64"] { display: none; }
+#plat-linux-x86_64:checked ~ .plat-switch label[for="plat-linux-x86_64"],
+#plat-darwin-arm64:checked ~ .plat-switch label[for="plat-darwin-arm64"] {
+  color: var(--text);
+  background: var(--surface);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--rule-strong);
+}
+#plat-linux-x86_64:focus-visible ~ .plat-switch label[for="plat-linux-x86_64"],
+#plat-darwin-arm64:focus-visible ~ .plat-switch label[for="plat-darwin-arm64"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media print {
+  .plat-panel { display: block !important; }
+  .plat-switch { display: none; }
+}
+
+/* Conformance split */
+.split-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 28px 36px;
+  align-items: start;
+}
+@media (max-width: 820px) {
+  .split-2 { grid-template-columns: 1fr; }
+}
+.fact-list { list-style: none; padding: 0; margin: 0; }
+.fact-list li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 15px;
+}
+.fact-list li:first-child { padding-top: 0; }
+.fact-list li:last-child { border-bottom: 0; }
+.conf-figure { margin: 0; }
+.conf-figure figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; }
+
+/* Hairline definition rows */
+.def-rows { margin: 0; display: block; }
+.def-rows > div {
+  display: grid;
+  grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
+  gap: 8px 32px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.def-rows > div:first-child { border-top: 1px solid var(--rule); }
+.def-rows dt { font-weight: 650; color: var(--text); font-size: 15.5px; }
+.def-rows dd { margin: 0; color: var(--muted); font-size: 15px; max-width: 60ch; }
+@media (max-width: 660px) {
+  .def-rows > div { grid-template-columns: 1fr; gap: 4px; }
+}
+
+/* Shared-store progress list */
+.roadmap { list-style: none; padding: 0; margin: 18px 0 0; max-width: 68ch; }
+.roadmap li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 15px;
+}
+.roadmap li:first-child { border-top: 1px solid var(--rule); }
+.roadmap .step-text { display: flex; align-items: baseline; gap: 10px; }
+.roadmap .step-text::before {
+  content: "";
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  transform: translateY(-1px);
+}
+.roadmap li.done .step-text::before { background: var(--accent); }
+.roadmap li.next .step-text::before { border: 2px solid var(--accent); background: transparent; }
+.roadmap li.planned .step-text::before { border: 1.5px solid var(--muted); background: transparent; }
+.roadmap .step-state { font-size: 13px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.roadmap li.done .step-state { color: var(--accent); }
+.roadmap li.next .step-state { color: var(--text); }
+
+/* Status header metadata */
+.status-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 28px;
+  margin: 18px 0 0;
+  padding: 14px 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+.status-meta > div { display: flex; flex-direction: column; gap: 2px; }
+.status-meta dt { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.status-meta dd { margin: 0; font-size: 14.5px; color: var(--text); font-variant-numeric: tabular-nums; }
+
+/* Charts */
 .chart {
   width: 100%;
   height: auto;
   background: var(--surface);
   border: 1px solid var(--rule);
-  border-radius: 10px;
+  border-radius: 6px;
 }
 .chart .grid { stroke: var(--rule); stroke-width: 1; }
-.chart .axis { stroke: var(--muted); stroke-width: 1; }
+.chart .axis { stroke: var(--rule-strong); stroke-width: 1; }
 .chart .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.chart .line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; }
-.chart .dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
+.chart .line { fill: none; stroke: var(--bar-tspp); stroke-width: 2; stroke-linejoin: round; }
+.chart .dot { fill: var(--bar-tspp); }
 .chart .hit { fill: transparent; }
-.chart .pt:hover .dot { r: 6; }
+.chart .pt:hover .dot { r: 5; }
 
-.hbars .bar-label { fill: var(--text); font-size: 12px; font-weight: 500; }
-.hbars .bar-val { fill: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
-.hbars .bar-tspp { fill: var(--series); }
-.hbars .bar-other { fill: var(--bar-other); opacity: 0.72; }
-
-.table-wrap { overflow-x: auto; margin: 12px 0; }
-table {
-  border-collapse: collapse;
-  width: 100%;
-  background: var(--surface);
-  border: 1px solid var(--rule);
-  border-radius: 10px;
-  overflow: hidden;
-  font-size: 13.5px;
-  font-variant-numeric: tabular-nums;
-}
-th, td { text-align: left; padding: 7px 11px; border-bottom: 1px solid var(--rule); vertical-align: top; }
-tbody tr:last-child th, tbody tr:last-child td { border-bottom: 0; }
-th { color: var(--muted); font-weight: 600; font-size: 12.5px; white-space: nowrap; }
-td.num, th.num { text-align: right; white-space: nowrap; }
-tr.row-tspp { background: var(--surface-alt); }
-.barcol { width: 26%; min-width: 80px; }
-.bar { display: block; height: 11px; margin-top: 5px; background: var(--series); opacity: 0.65; border-radius: 0 4px 4px 0; }
-
-.bench-pair {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
-  gap: 14px;
-}
-.bench-pair caption, .bench-pair figcaption {
-  text-align: left;
-  color: var(--muted);
-  font-size: 13px;
-  padding: 4px 0 6px;
-}
-.bench-pair th, .bench-pair td { padding: 5px 8px; }
-.bench-pair tbody th { color: var(--text); font-weight: 500; }
-.bench-pair small { display: block; color: var(--muted); font-size: 11px; }
-.relative { width: 22%; min-width: 78px; font-variant-numeric: tabular-nums; }
-.ratio { display: block; width: 100%; height: 9px; }
-.ratio rect { fill: var(--bar-other); opacity: 0.75; }
-.ratio rect.tool-tspp { fill: var(--series); opacity: 1; }
-.ratio line { stroke: var(--text); vector-effect: non-scaling-stroke; }
-.ratio .incomplete { stroke: var(--series); fill: var(--surface); }
 .bench-pair figure { margin: 0; }
-.bench-trend .series-1 { stroke: var(--series); fill: var(--series); stroke-width: 2; }
-.bench-trend .series-16 { stroke: var(--text); fill: var(--text); stroke-width: 2; }
-.bench-trend line.series-16 { stroke-dasharray: 5 3; }
+.bench-pair figcaption { color: var(--muted); font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.bench-trend .series-low { stroke: var(--bar-tspp); fill: var(--bar-tspp); stroke-width: 2; }
+.bench-trend .series-high { stroke: var(--text); fill: var(--text); stroke-width: 2; }
+.bench-trend line.series-high { stroke-dasharray: 5 3; }
 .bench-trend .incomplete { fill: var(--surface); }
 .legend { font-size: 13px; color: var(--muted); display: flex; gap: 16px; margin-bottom: 10px; }
 .legend span::before {
@@ -988,31 +1224,56 @@ tr.row-tspp { background: var(--surface-alt); }
   display: inline-block;
   vertical-align: middle;
   width: 18px;
-  margin-right: 5px;
-  border-top: 2px solid var(--series);
+  margin-right: 6px;
 }
-.legend span + span::before { border-top: 2px dashed var(--text); }
+.legend .leg-low::before { border-top: 2px solid var(--bar-tspp); }
+.legend .leg-high::before { border-top: 2px dashed var(--text); }
 
-dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 13.5px; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 14px; }
 dt { font-weight: 600; }
 dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
-details { margin-top: 12px; }
+details { margin-top: 14px; }
 summary { cursor: pointer; color: var(--accent); font-weight: 500; font-size: 14px; }
 .archive-body { margin-top: 16px; }
 
 .site-footer {
   border-top: 1px solid var(--rule);
-  background: var(--surface);
-  margin-top: 40px;
+  margin-top: 56px;
 }
 .footer-inner {
-  max-width: 1020px;
+  max-width: 1080px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 24px;
   font-size: 13px;
 }
 .footer-inner p { margin: 4px 0; }
+
+@media (max-width: 560px) {
+  .site-header { position: static; }
+  .col-cpu { display: none; }
+  .summary-table .barcol { display: none; }
+  .chart .tick { font-size: 17px; }
+  .chart .tick-minor { display: none; }
+}
+@media (max-width: 480px) {
+  .header-inner, main, .footer-inner { padding-left: 16px; padding-right: 16px; }
+  table { font-size: 13px; }
+  th, td { padding: 7px 6px; }
+  .barcol { min-width: 56px; }
+}
 """
+
+
+def parse_import_run_spec(spec):
+    """Parse PLATFORM=PATH:LABEL (or PLATFORM=PATH) into (platform_id, path, build_label)."""
+    if "=" not in spec:
+        raise ValueError(f"invalid --import-run {spec!r}; expected PLATFORM=PATH[:BUILD_LABEL]")
+    plat, rest = spec.split("=", 1)
+    if ":" in rest:
+        path_str, build_label = rest.rsplit(":", 1)
+    else:
+        path_str, build_label = rest, "Release"
+    return plat.strip(), Path(path_str.strip()), build_label.strip()
 
 
 def render(args):
@@ -1022,17 +1283,22 @@ def render(args):
     failures = parse_failures(args.failures) if args.failures else None
     stages = parse_check_log(args.check_log) if args.check_log else []
     packages = completeness(fallback=site_data.get("packages"))
+
     if args.bench_history == "":
         rounds = []
     elif args.bench_history is not None:
-        rounds = benchmarks.read_rounds(args.bench_history)
+        rounds = benchmarks.merge_rounds(site_data.get("benchmarks", []), benchmarks.read_rounds(args.bench_history))
     else:
         data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
         local_history = data_home / "tspp-bench/history.jsonl"
-        if local_history.is_file():
-            rounds = benchmarks.read_rounds(local_history)
-        else:
-            rounds = list(site_data.get("benchmarks", []))
+        local_rounds = benchmarks.read_rounds(local_history) if local_history.is_file() else []
+        rounds = benchmarks.merge_rounds(site_data.get("benchmarks", []), local_rounds)
+
+    for spec in args.import_run or []:
+        plat, run_path, build_label = parse_import_run_spec(spec)
+        imported = benchmarks.read_run_json(run_path, plat, build_label)
+        rounds = benchmarks.merge_rounds(rounds, [imported])
+
     ts_version, ts_commit = read_pin()
     try:
         try:
@@ -1057,7 +1323,9 @@ def render(args):
     if not args.out:
         return
 
-    generated = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    generated = now_utc.strftime("%Y-%m-%d %H:%M UTC")
+    updated_date = now_utc.strftime("%Y-%m-%d")
     site_url = args.site_url
 
     out = Path(args.out)
@@ -1071,10 +1339,11 @@ def render(args):
         (
             "index.html",
             "tspp: TypeScript 7 type checker in C++20",
-            "C++20 and oneTBB port of Microsoft's TypeScript 7 type checker (tsgo), built for many-core machines.",
+            "C++20 and oneTBB port of Microsoft's TypeScript 7 type checker (tsgo), built for Linux x86-64 and Apple Silicon.",
             "index",
             "",
-            build_overview_page(history, packages, rounds, ts_version),
+            build_overview_page(history, rounds, ts_version),
+            True,
         ),
         (
             "architecture.html",
@@ -1083,14 +1352,16 @@ def render(args):
             "architecture",
             "architecture.html",
             build_architecture_page(),
+            False,
         ),
         (
             "benchmarks.html",
             "Benchmarks | tspp",
-            "Performance and memory comparison of tspp against tsgo, tsrs, tsc-rs, and bun check, with reproducible setup.",
+            "Linux x86-64 and Apple Silicon performance and memory comparison of tspp against tsgo, tsrs, tsc-rs, and bun check.",
             "benchmarks",
             "benchmarks.html",
             build_benchmarks_page(rounds),
+            True,
         ),
         (
             "status.html",
@@ -1098,19 +1369,20 @@ def render(args):
             "Conformance history, Go-to-C++ port completeness, differential oracle results, and timing trends.",
             "status",
             "status.html",
-            build_status_page(history, summary, failures, stages, packages, rounds, args.label),
+            build_status_page(history, summary, failures, stages, packages, rounds, args.label, head),
+            False,
         ),
     ]
-    for filename, title, desc, active, canonical_path, body in pages:
+    for filename, title, desc, active, canonical_path, body, hash_sync in pages:
         (out / filename).write_text(page_shell(
             title=title,
             description=desc,
             active=active,
             body=body,
-            head=head,
-            generated=generated,
+            updated_date=updated_date,
             site_url=site_url,
             canonical_path=canonical_path,
+            include_hash_sync=hash_sync,
         ))
 
     data = {
@@ -1135,6 +1407,8 @@ def main(argv=None):
     parser.add_argument("--out")
     parser.add_argument("--update-data", action="store_true",
                         help="refresh checked-in site data snapshot from local git, ts-ref, and benchmark history")
+    parser.add_argument("--import-run", action="append", default=[], metavar="PLATFORM=PATH:LABEL",
+                        help="import a bench/run.py --json-out file for PLATFORM (repeatable)")
     parser.add_argument("--failures")
     parser.add_argument("--summary")
     parser.add_argument("--label", help="what the latest run measured, such as a branch name")
@@ -1144,7 +1418,7 @@ def main(argv=None):
     parser.add_argument("--site-data", default=str(DEFAULT_SITE_DATA),
                         help="checked-in JSON fallback for shallow or CI builds (pass '' to disable)")
     parser.add_argument("--bench-history", default=None,
-                        help="JSONL from bench/dashboard.sh (defaults to local durable history or site-data.json; pass '' to disable)")
+                        help="JSONL from bench/dashboard.sh (defaults to local durable history merged with site-data.json; pass '' to disable)")
     args = parser.parse_args(argv)
     if not args.out and not args.update_data:
         parser.error("--out or --update-data is required")

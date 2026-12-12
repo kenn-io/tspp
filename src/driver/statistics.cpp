@@ -50,7 +50,11 @@ int64_t peakResidentSetKiB() {
   if (getrusage(RUSAGE_SELF, &usage) != 0) {
     return 0;
   }
+#ifdef __APPLE__
+  return usage.ru_maxrss / 1024;  // bytes on macOS
+#else
   return usage.ru_maxrss;  // KiB on Linux
+#endif
 }
 
 }  // namespace

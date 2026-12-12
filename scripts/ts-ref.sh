@@ -90,12 +90,13 @@ cmd_gen_deps() {
     [[ $(node -p 'require(process.argv[1]).version' "$ref/node_modules/tinyexec/package.json") == "$version" ]]; then
     return
   fi
-  local tmp
-  tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' RETURN
-  (cd "$tmp" && npm pack --silent "tinyexec@$version" >/dev/null)
-  mkdir -p "$ref/node_modules/tinyexec"
-  tar -xzf "$tmp"/tinyexec-*.tgz -C "$ref/node_modules/tinyexec" --strip-components=1
+  (
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    (cd "$tmp" && npm pack --silent "tinyexec@$version" >/dev/null)
+    mkdir -p "$ref/node_modules/tinyexec"
+    tar -xzf "$tmp"/tinyexec-*.tgz -C "$ref/node_modules/tinyexec" --strip-components=1
+  )
 }
 
 case ${1:-} in

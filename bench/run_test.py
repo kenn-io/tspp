@@ -198,6 +198,13 @@ class BenchmarkRunHelpersTest(unittest.TestCase):
             self.assertIn(root.name, projects)
             self.assertEqual(projects[root.name]["config"], "tsconfig.json")
 
+    def test_cpu_model_reads_darwin_sysctl_brand(self):
+        with mock.patch.object(bench_run.Path, "is_file", return_value=False), \
+             mock.patch.object(bench_run.sys, "platform", "darwin"), \
+             mock.patch.object(bench_run, "safe_output", return_value="Apple M5 Max") as mock_out:
+            self.assertEqual(bench_run.cpu_model(), "Apple M5 Max")
+            mock_out.assert_called_once_with(["sysctl", "-n", "machdep.cpu.brand_string"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,14 +24,14 @@ TEST(Messages, FlagsComeFromTheJsonSource) {
 }
 
 TEST(Format, ReplacesPlaceholders) {
-  EXPECT_EQ(format("'{0}' expected.", std::vector<std::string>{";"}), "';' expected.");
-  EXPECT_EQ(format("{1} then {0} then {1}", std::vector<std::string>{"a", "b"}), "b then a then b");
-  EXPECT_EQ(format("no args {0}", std::vector<std::string>{}), "no args {0}");
+  EXPECT_EQ(diagnostics::format("'{0}' expected.", std::vector<std::string>{";"}), "';' expected.");
+  EXPECT_EQ(diagnostics::format("{1} then {0} then {1}", std::vector<std::string>{"a", "b"}), "b then a then b");
+  EXPECT_EQ(diagnostics::format("no args {0}", std::vector<std::string>{}), "no args {0}");
 }
 
 TEST(Format, ReplacesInvalidUtf8InArguments) {
   // A lone surrogate is stored as three bytes that are not valid UTF-8; Go replaces the run with one U+FFFD.
-  EXPECT_EQ(format("[{0}]", std::vector<std::string>{"a\xED\xA0\x80z"}), "[a\xEF\xBF\xBDz]");
+  EXPECT_EQ(diagnostics::format("[{0}]", std::vector<std::string>{"a\xED\xA0\x80z"}), "[a\xEF\xBF\xBDz]");
 }
 
 TEST(Category, NamesAreLowercase) {
