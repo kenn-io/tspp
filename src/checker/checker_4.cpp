@@ -1207,10 +1207,11 @@ Type* Checker::getDeclaredTypeOfEnum(ast::Symbol* symbol) {
       if (uint32_t id = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); id != 0) {
         return storeTypeById(id);
       }
-      if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol);
-          existing != nullptr && existing->declaredType != nullptr) {
-        recordLinkedResult(store_->declaredTypes(), sk.file, sk.key, existing->declaredType->id);
-        return existing->declaredType;
+      if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol); existing != nullptr) {
+        if (Type* published = loadField(existing->declaredType); published != nullptr) {
+          recordLinkedResult(store_->declaredTypes(), sk.file, sk.key, published->id);
+          return published;
+        }
       }
       TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
       // An enum member initializer (e.g. `B = E.A.valueOf()`) can re-enter getDeclaredTypeOfEnum(E) while
@@ -1380,20 +1381,23 @@ Type* Checker::getDeclaredTypeOfEnumMember(ast::Symbol* symbol) {
       if (uint32_t id = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); id != 0) {
         return storeTypeById(id);
       }
-      if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol);
-          existing != nullptr && existing->declaredType != nullptr) {
-        recordLinkedResult(store_->declaredTypes(), sk.file, sk.key, existing->declaredType->id);
-        return existing->declaredType;
+      if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol); existing != nullptr) {
+        if (Type* published = loadField(existing->declaredType); published != nullptr) {
+          recordLinkedResult(store_->declaredTypes(), sk.file, sk.key, published->id);
+          return published;
+        }
       }
       store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
-      Type* enumType = getDeclaredTypeOfEnum(getParentOfSymbol(symbol));
+      // Through getDeclaredTypeOfSymbol, so the parent enum's claim decides which task computes it.
+      Type* enumType = shareInstantiationMaps_ ? getDeclaredTypeOfSymbol(getParentOfSymbol(symbol))
+                                               : getDeclaredTypeOfEnum(getParentOfSymbol(symbol));
       if (uint32_t id = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); id != 0) {
         return storeTypeById(id);
       }
       Type* resolved = enumType;
       if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol);
-          existing != nullptr && existing->declaredType != nullptr) {
-        resolved = existing->declaredType;
+          existing != nullptr && loadField(existing->declaredType) != nullptr) {
+        resolved = loadField(existing->declaredType);
       } else {
         TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
       }

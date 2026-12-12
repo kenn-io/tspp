@@ -3175,10 +3175,11 @@ Type* Checker::getTypeOfAccessors(ast::Symbol* symbol) {
         if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
           return storeTypeById(id);
         }
-        if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
-            existing != nullptr && existing->resolvedType != nullptr) {
-          recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id);
-          return existing->resolvedType;
+        if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol); existing != nullptr) {
+          if (Type* published = loadField(existing->resolvedType); published != nullptr) {
+            recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, published->id);
+            return published;
+          }
         }
         if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
           return errorType_;
@@ -3251,10 +3252,11 @@ Type* Checker::getTypeOfAlias(ast::Symbol* symbol) {
         if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
           return storeTypeById(id);
         }
-        if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
-            existing != nullptr && existing->resolvedType != nullptr) {
-          recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id);
-          return existing->resolvedType;
+        if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol); existing != nullptr) {
+          if (Type* published = loadField(existing->resolvedType); published != nullptr) {
+            recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, published->id);
+            return published;
+          }
         }
         if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
           return errorType_;
@@ -3464,6 +3466,32 @@ Type* Checker::getTypeOfSymbolWithDeferredType(ast::Symbol* symbol) {
 
 Type* Checker::getWriteTypeOfSymbolWithDeferredType(ast::Symbol* symbol) {
   ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
+  if (shareInstantiationMaps_ && store_ != nullptr) {
+    // A shared union property: its read type goes through getTypeOfSymbol's claim, and its write type, kept in
+    // the links' extra record with other fields, is installed under a lock, first one winning.
+    {
+      std::lock_guard lock(store_->stripe(links));
+      if (Type* cached = links->getWriteType(); cached != nullptr) {
+        return cached;
+      }
+    }
+    const DeferredSymbolLinks* deferred = deferredSymbolLinks_.tryGet(symbol);
+    TSPP_ASSERT(deferred != nullptr, "DeferredType symbol must have DeferredSymbolLinks");
+    Type* writeType = nullptr;
+    if (!deferred->writeConstituents.empty()) {
+      writeType = core::hasFlag(deferred->parent->flags, TypeFlags::Union)
+                      ? getUnionType(deferred->writeConstituents)
+                      : getIntersectionType(deferred->writeConstituents);
+    } else {
+      writeType = getTypeOfSymbol(symbol);
+    }
+    std::lock_guard lock(store_->stripe(links));
+    if (Type* cached = links->getWriteType(); cached != nullptr) {
+      return cached;
+    }
+    setValueSymbolWriteType(arena_, links, writeType);
+    return writeType;
+  }
   if (links->getWriteType() == nullptr) {
     const DeferredSymbolLinks* deferred = deferredSymbolLinks_.tryGet(symbol);
     TSPP_ASSERT(deferred != nullptr, "DeferredType symbol must have DeferredSymbolLinks");
@@ -3720,10 +3748,11 @@ Type* Checker::getTypeOfVariableOrParameterOrPropertyInStore(ast::Symbol* symbol
         if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
           return storeTypeById(id);
         }
-        if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol);
-            existing != nullptr && existing->resolvedType != nullptr) {
-          recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, existing->resolvedType->id);
-          return existing->resolvedType;
+        if (const ValueSymbolLinks* existing = valueSymbolLinks_.tryGet(symbol); existing != nullptr) {
+          if (Type* published = loadField(existing->resolvedType); published != nullptr) {
+            recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, published->id);
+            return published;
+          }
         }
         store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
         Type* t = getTypeOfVariableOrParameterOrPropertyWorker(symbol);
@@ -4531,10 +4560,11 @@ Type* Checker::getDeclaredTypeOfClassOrInterface(ast::Symbol* symbol) {
       if (uint32_t id = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); id != 0) {
         return storeTypeById(id);
       }
-      if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol);
-          existing != nullptr && existing->declaredType != nullptr) {
-        recordLinkedResult(store_->declaredTypes(), sk.file, sk.key, existing->declaredType->id);
-        return existing->declaredType;
+      if (const DeclaredTypeLinks* existing = declaredTypeLinks_.tryGet(symbol); existing != nullptr) {
+        if (Type* published = loadField(existing->declaredType); published != nullptr) {
+          recordLinkedResult(store_->declaredTypes(), sk.file, sk.key, published->id);
+          return published;
+        }
       }
       TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
       store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
@@ -9957,8 +9987,9 @@ Type* Checker::getOrCreateTypeFromSignature(Signature* sig) {
   // using the constructor keyword, and the other is declaring a bare construct signature in an
   // object type literal or interface (using the new keyword). Each way of declaring a constructor
   // will result in a different declaration kind.
-  if (const SignatureExtra* extra = signatureExtra(sig); extra != nullptr && extra->isolatedSignatureType != nullptr) {
-    return extra->isolatedSignatureType;
+  if (const SignatureExtra* extra = signatureExtra(sig);
+      extra != nullptr && loadField(extra->isolatedSignatureType) != nullptr) {
+    return loadField(extra->isolatedSignatureType);
   }
   ast::Kind kind = sig->declaration != nullptr ? sig->declaration->kind : ast::Kind::Unknown;
   // If declaration is undefined, it is likely to be the signature of the default constructor.
@@ -9971,6 +10002,10 @@ Type* Checker::getOrCreateTypeFromSignature(Signature* sig) {
     setStructuredTypeMembers(t, nullptr, {}, arena_.copyArray<Signature*>(one), {});
   } else {
     setStructuredTypeMembers(t, nullptr, arena_.copyArray<Signature*>(one), {}, {});
+  }
+  if (shareInstantiationMaps_ && !isPreludeSignature(sig)) {
+    // Tasks that reach one interned signature at once go on with the first type published.
+    return publishOnce(ensureSignatureExtra(sig)->isolatedSignatureType, t);
   }
   ensureSignatureExtra(sig)->isolatedSignatureType = t;
   return t;
