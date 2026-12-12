@@ -6975,7 +6975,7 @@ Type* Checker::getTypeFromImportAttributes(ast::Node* node) {
 
 Type* Checker::checkImportAttributesExpression(ast::Node* node) {
   TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
+  if (loadField(links->resolvedType) == nullptr) {
     TSPP_CENSUS_NODE_MISS(ExprType, node);
     ast::Symbol* symbol = newSymbol(ast::SymbolFlags::ObjectLiteral, ast::internalSymbolNameImportAttributes);
     ast::SymbolTable* members = ast::newSymbolTable(arena_);
@@ -6989,9 +6989,11 @@ Type* Checker::checkImportAttributesExpression(ast::Node* node) {
     }
     Type* t = newAnonymousType(symbol, members, {}, {}, {});
     t->objectFlags |= ObjectFlags::ObjectLiteral | ObjectFlags::NonInferrableType;
-    links->resolvedType = t;
+    // Store tasks resolving modules that re-export the same declaration can reach this node at once; all go on
+    // with the first type published.
+    return publishOnce(links->resolvedType, t);
   }
-  return links->resolvedType;
+  return loadField(links->resolvedType);
 }
 
 Type* Checker::getImportAttributesTypeForModuleSpecifier(ast::Node* moduleSpecifier) {

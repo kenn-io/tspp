@@ -138,23 +138,17 @@ bool isShorthandAmbientModuleSymbol(ast::Symbol* symbol) {
 }
 
 void setValueSymbolContainingType(core::Arena& arena, ValueSymbolLinks* links, Type* t) {
-  if (links->extra == nullptr) {
-    if (t == nullptr) {
-      return;
-    }
-    links->extra = arena.make<ValueSymbolExtra>();
+  if (t == nullptr && links->loadExtra() == nullptr) {
+    return;
   }
-  links->extra->containingType = t;
+  links->setExtraField(arena, &ValueSymbolExtra::containingType, t);
 }
 
 void setValueSymbolWriteType(core::Arena& arena, ValueSymbolLinks* links, Type* t) {
-  if (links->extra == nullptr) {
-    if (t == nullptr) {
-      return;
-    }
-    links->extra = arena.make<ValueSymbolExtra>();
+  if (t == nullptr && links->loadExtra() == nullptr) {
+    return;
   }
-  links->extra->writeType = t;
+  links->setExtraField(arena, &ValueSymbolExtra::writeType, t);
 }
 
 WideningContext* getWideningChildContext(WideningContext* w, std::string_view propertyName) {
@@ -384,13 +378,10 @@ bool isInvalidComputedPropertyName(ast::Node* node) {
 }
 
 void setValueSymbolNameType(core::Arena& arena, ValueSymbolLinks* links, Type* t) {
-  if (t == nullptr && links->extra == nullptr) {
+  if (t == nullptr && links->loadExtra() == nullptr) {
     return;
   }
-  if (links->extra == nullptr) {
-    links->extra = arena.make<ValueSymbolExtra>();
-  }
-  links->extra->nameType = t;
+  links->setExtraField(arena, &ValueSymbolExtra::nameType, t);
 }
 
 std::vector<ast::DiagnosticPtr> Checker::getDiagnostics(ast::SourceFile* sourceFile) {
@@ -2700,10 +2691,7 @@ Type* Checker::createDefaultPropertyWrapperForModule(ast::Symbol* symbol, ast::S
   ast::Symbol* newSym = newSymbol(ast::SymbolFlags::Alias, ast::internalSymbolNameDefault);
   newSym->setParent(originalSymbol);
   ValueSymbolLinks* vLinks = valueSymbolLinks_.get(newSym);
-  if (vLinks->extra == nullptr) {
-    vLinks->extra = arena_.make<ValueSymbolExtra>();
-  }
-  vLinks->extra->nameType = getStringLiteralType("default");
+  vLinks->setExtraField(arena_, &ValueSymbolExtra::nameType, getStringLiteralType("default"));
   aliasSymbolLinks_.get(newSym)->aliasTarget = resolveSymbol(symbol);
   memberTable->set(arena_, ast::internalSymbolNameDefault, newSym);
   if (anonymousSymbol == nullptr && originalSymbol != nullptr) {

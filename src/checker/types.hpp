@@ -1285,9 +1285,36 @@ struct ValueSymbolLinks {
     return *this;
   }
 
-  Type* getWriteType() const { return extra == nullptr ? nullptr : extra->writeType; }
-  Type* getNameType() const { return extra == nullptr ? nullptr : extra->nameType; }
-  Type* getContainingType() const { return extra == nullptr ? nullptr : extra->containingType; }
+  // Store tasks on several threads may install the extra record and set its fields at once (ensureExtra): reads
+  // are acquire loads.
+  ValueSymbolExtra* loadExtra() const {
+    return std::atomic_ref(const_cast<ValueSymbolExtra*&>(extra)).load(std::memory_order_acquire);
+  }
+  Type* getWriteType() const { return loadExtraField(&ValueSymbolExtra::writeType); }
+  Type* getNameType() const { return loadExtraField(&ValueSymbolExtra::nameType); }
+  Type* getContainingType() const { return loadExtraField(&ValueSymbolExtra::containingType); }
+  // The extra record, installed once: a task that loses the race uses the winner's.
+  ValueSymbolExtra* ensureExtra(core::Arena& arena) {
+    if (ValueSymbolExtra* e = loadExtra(); e != nullptr) {
+      return e;
+    }
+    ValueSymbolExtra* fresh = arena.make<ValueSymbolExtra>();
+    ValueSymbolExtra* expected = nullptr;
+    if (std::atomic_ref(extra).compare_exchange_strong(expected, fresh, std::memory_order_acq_rel,
+                                                       std::memory_order_acquire)) {
+      return fresh;
+    }
+    return expected;
+  }
+  void setExtraField(core::Arena& arena, Type* ValueSymbolExtra::* field, Type* t) {
+    std::atomic_ref(ensureExtra(arena)->*field).store(t, std::memory_order_release);
+  }
+
+ private:
+  Type* loadExtraField(Type* ValueSymbolExtra::* field) const {
+    ValueSymbolExtra* e = loadExtra();
+    return e == nullptr ? nullptr : std::atomic_ref(e->*field).load(std::memory_order_acquire);
+  }
 };
 
 struct MappedSymbolLinks {
