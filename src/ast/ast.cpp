@@ -1162,8 +1162,8 @@ std::span<Node* const> Node::eagerJSDoc(SourceFile* file) {
 // Determines if `n` contains `descendant` by walking up the `Parent` pointers from `descendant`. This method panics if
 // `descendant` or one of its ancestors is not parented except when that node is a `SourceFile`.
 
-NodeFactory::NodeFactory(NodeFactoryHooks hooks, size_t initialArenaSize)
-    : arena_(initialArenaSize), hooks_(std::move(hooks)) {}
+// Each file keeps its last chunk for the life of the program. Bound the unused tail even in large files.
+NodeFactory::NodeFactory(NodeFactoryHooks hooks) : arena_(4 * 1024, 16 * 1024), hooks_(std::move(hooks)) {}
 
 NodeFactory::~NodeFactory() {
   if (denseFileUid_ != 0) {

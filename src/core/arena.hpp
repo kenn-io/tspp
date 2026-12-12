@@ -19,7 +19,10 @@ namespace tspp::core {
 
 class Arena {
  public:
-  explicit Arena(size_t initialChunkSize = 4 * 1024) : nextChunkSize_(std::max<size_t>(initialChunkSize, 1024)) {}
+  // The growth limit applies to ordinary chunks. A larger single allocation still gets a chunk that fits.
+  explicit Arena(size_t initialChunkSize = 4 * 1024, size_t maxChunkSize = 1024 * 1024)
+      : maxChunkSize_(std::max<size_t>(maxChunkSize, 1024)),
+        nextChunkSize_(std::clamp<size_t>(initialChunkSize, 1024, maxChunkSize_)) {}
   Arena(const Arena&) = delete;
   Arena& operator=(const Arena&) = delete;
   // Nothing moves an arena, and a defaulted move would leave the source's cursor in the destination's chunks.
@@ -78,7 +81,8 @@ class Arena {
 
   std::byte* cursor_ = nullptr;
   std::byte* limit_ = nullptr;
-  size_t nextChunkSize_ = 4 * 1024;
+  const size_t maxChunkSize_;
+  size_t nextChunkSize_;
   size_t used_ = 0;
   std::vector<Chunk> chunks_;
 };

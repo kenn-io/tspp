@@ -83,8 +83,10 @@ Directories under `src/` mirror Go's `tsc/internal/<pkg>` packages, with namespa
 
 ## Memory and ownership
 
-- **Arenas own graph objects.** `core::Arena` (`src/core/arena.hpp`) is a bump allocator that allocates 16-byte aligned
-  chunks up to 1 MiB through global `operator new`. Every object placed in an arena must satisfy
+- **Arenas own graph objects.** `core::Arena` (`src/core/arena.hpp`) is a bump allocator that gets 16-byte aligned
+  chunks through global `operator new`. Chunks grow from 4 KiB to 1 MiB by default. Node factories stop growing
+  chunks at 16 KiB because every source file keeps its unused tail until the program releases it. A single larger
+  allocation still gets a chunk that fits. Every object placed in an arena must satisfy
   `static_assert(std::is_trivially_destructible_v<T>)`, so freeing an arena releases chunks without running per-object
   destructors.
 - **No smart pointers for graph edges.** `const ast::Node*`, `ast::Symbol*`, and `checker::Type*` are non-owning plain

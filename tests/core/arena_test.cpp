@@ -47,14 +47,20 @@ TEST(Arena, ArraysAreValueInitialized) {
   EXPECT_TRUE(arena.makeArray<int64_t>(0).empty());
 }
 
-TEST(Arena, AllocationsLargerThanAChunkWork) {
-  Arena arena;
-  std::span<char> big = arena.makeArray<char>(4 << 20);
-  big[0] = 'x';
-  big[big.size() - 1] = 'y';
-  EXPECT_EQ(big.size(), size_t{4} << 20);
-  Point* after = arena.make<Point>(Point{1, 2});
-  EXPECT_EQ(after->x, 1);
+TEST(Arena, ArrayCanExceedChunkLimitBetweenSmallerAllocations) {
+  Arena arena(1024, 2048);
+  Point* before = arena.make<Point>(Point{1, 2});
+  auto big = arena.makeArray<Wide>(100);
+  ASSERT_EQ(big.size(), 100U);
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(big.data()) % alignof(Wide), 0u);
+  big.front().bytes[0] = 'x';
+  big.back().bytes[31] = 'y';
+  auto after = arena.makeArray<Point>(128);
+  after.back() = {3, 4};
+  EXPECT_EQ(before->x, 1);
+  EXPECT_EQ(big.front().bytes[0], 'x');
+  EXPECT_EQ(big.back().bytes[31], 'y');
+  EXPECT_EQ(after.back().x, 3);
 }
 
 TEST(Arena, CopiesStrings) {
