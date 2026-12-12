@@ -29,7 +29,7 @@ PLATFORMS = {
     },
     "darwin-arm64": {
         "tab": "Apple M4",
-        "hash": "apple-m4",
+        "hash": "apple-silicon",
         "short": "Apple M4 · 10 cores (4P + 6E)",
         "hardware": "Apple M4 · 10 cores (4 performance, 6 efficiency) · 24 GiB · macOS arm64",
         "reading": "These results use Clang PGO; BOLT supports Linux executables only.",
@@ -41,14 +41,26 @@ def round_platform(run):
     return run.get("platform") or "linux-x86_64"
 
 
-def platform_meta(platform_id):
-    return PLATFORMS.get(platform_id, {
+def platform_meta(platform_id, run=None):
+    base = dict(PLATFORMS.get(platform_id, {
         "tab": platform_id,
         "hash": platform_id,
         "short": platform_id,
         "hardware": platform_id,
         "reading": "",
-    })
+    }))
+    if not run:
+        return base
+    if platform_id == "darwin-arm64":
+        cpu = (run.get("cpu") or "").strip()
+        cpus = run.get("available_cpus")
+        if cpu.startswith("Apple "):
+            base["tab"] = cpu
+            if cpu != "Apple M4":
+                core_str = f"{cpus} cores" if cpus else f"{max(round_threads(run.get('results', [])), default=1)} threads"
+                base["short"] = f"{cpu} · {core_str}"
+                base["hardware"] = f"{cpu} · {core_str} · macOS arm64"
+    return base
 
 
 def project_heading(project_id, config=None):
@@ -138,11 +150,38 @@ def read_run_json(path, platform_id, build_label):
     }
     if meta.get("runner_commit"):
         record["runner_commit"] = meta["runner_commit"]
+    cpu = (meta.get("cpu") or "").strip()
+    if cpu and cpu.lower() not in ("arm", "arm64", "x86_64", "amd64"):
+        record["cpu"] = cpu
+    if meta.get("available_cpus"):
+        record["available_cpus"] = meta["available_cpus"]
     return record
 
 
+def _runs_compatible(prev, incoming):
+    """Two runs for the same (platform, commit) may merge cells only when build and workload match."""
+    if short_build_label(prev) != short_build_label(incoming):
+        return False
+    prev_cpu = (prev.get("cpu") or "").strip()
+    inc_cpu = (incoming.get("cpu") or "").strip()
+    if prev_cpu and inc_cpu and prev_cpu != inc_cpu:
+        return False
+    prev_projects = prev.get("projects") or {}
+    inc_projects = incoming.get("projects") or {}
+    for proj in set(prev_projects) & set(inc_projects):
+        a, b = prev_projects[proj] or {}, inc_projects[proj] or {}
+        if (a.get("config"), a.get("commit")) != (b.get("config"), b.get("commit")):
+            return False
+    prev_vers = prev.get("versions") or {}
+    inc_vers = incoming.get("versions") or {}
+    for tool in (set(prev_vers) & set(inc_vers)) - {"tspp"}:
+        if prev_vers[tool] != inc_vers[tool]:
+            return False
+    return True
+
+
 def _merge_pair(prev, incoming):
-    """Merge two records for the same (platform, commit), keeping the stronger sample per cell."""
+    """Merge two compatible records for the same (platform, commit), keeping the stronger sample per cell."""
     prev_rank = (prev.get("rounds", 1), prev.get("date", ""))
     inc_rank = (incoming.get("rounds", 1), incoming.get("date", ""))
     primary, secondary = (incoming, prev) if inc_rank >= prev_rank else (prev, incoming)
@@ -184,17 +223,23 @@ def _merge_pair(prev, incoming):
 
 
 def merge_rounds(existing, incoming):
-    """Merge benchmark rounds across platforms, preserving disjoint cells per (platform, commit)."""
-    by_key = {}
+    """Merge benchmark rounds across platforms, preserving disjoint cells only for compatible runs."""
+    buckets = {}
     for rec in list(existing or []) + list(incoming or []):
         item = dict(rec)
         plat = round_platform(item)
         item["platform"] = plat
         commit = (item.get("tspp_commit") or "")[:7]
         key = (plat, "commit", commit) if commit else (plat, "uncommitted", item.get("date", ""))
-        prev = by_key.get(key)
-        by_key[key] = item if prev is None else _merge_pair(prev, item)
-    return sorted(by_key.values(), key=lambda r: (r.get("date", ""), r["platform"]))
+        group = buckets.setdefault(key, [])
+        for idx, prev in enumerate(group):
+            if _runs_compatible(prev, item):
+                group[idx] = _merge_pair(prev, item)
+                break
+        else:
+            group.append(item)
+    merged = [rec for group in buckets.values() for rec in group]
+    return sorted(merged, key=lambda r: (r.get("date", ""), r["platform"]))
 
 
 def latest_by_platform(rounds):
@@ -259,7 +304,7 @@ def tsgo_summary_tables(latest_platforms):
         return ""
     panels = []
     for plat, run in latest_platforms:
-        meta = platform_meta(plat)
+        meta = platform_meta(plat, run)
         build = short_build_label(run)
         indexed = {
             (r["project"], r["threads"], r["tool"]): r
@@ -460,7 +505,7 @@ def overview_all_checkers(latest_platforms):
     """Render Homepage Section 3: all five checkers behind the CSS-only platform switch."""
     panels = []
     for plat, run in latest_platforms:
-        meta = platform_meta(plat)
+        meta = platform_meta(plat, run)
         blocks = []
         for proj, info in run.get("projects", {}).items():
             rows = [r for r in run.get("results", []) if r["project"] == proj and r["phase"] == "check"]
@@ -480,7 +525,7 @@ def benchmarks_results_section(latest_platforms):
         return ""
     panels = []
     for plat, run in latest_platforms:
-        meta = platform_meta(plat)
+        meta = platform_meta(plat, run)
         build = short_build_label(run)
         date_str = run.get("date", "")[:10]
         n_rounds = run.get("rounds", 1)
@@ -629,7 +674,7 @@ def trends_section(rounds):
     for plat in ordered_plats:
         plat_rounds = by_plat[plat]
         latest = plat_rounds[-1]
-        meta = platform_meta(plat)
+        meta = platform_meta(plat, latest)
         all_rows = [r for run in plat_rounds for r in run.get("results", []) if r.get("tool") == "tspp"]
         t_list = round_threads(all_rows)
         legend_items = "".join(

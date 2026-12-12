@@ -63,6 +63,10 @@ def cpu_model():
         for line in cpuinfo.read_text(errors="replace").splitlines():
             if line.startswith("model name") and ":" in line:
                 return line.split(":", 1)[1].strip()
+    if sys.platform == "darwin":
+        brand = safe_output(["sysctl", "-n", "machdep.cpu.brand_string"])
+        if brand:
+            return brand
     return platform.processor() or platform.machine()
 
 

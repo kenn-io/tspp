@@ -260,6 +260,81 @@ class BenchmarkComponentsTest(unittest.TestCase):
         self.assertEqual(by_phase["check"]["wall_s"], 12.72)
         self.assertEqual(by_phase["listFilesOnly"]["wall_s"], 2.25)
 
+    def test_merge_rounds_does_not_mix_incompatible_builds_or_workloads(self):
+        pgo_both = [{
+            "date": "2026-12-10T12:39:43+00:00",
+            "platform": "linux-x86_64",
+            "tspp_commit": "77d1355",
+            "build_label": "PGO + BOLT",
+            "rounds": 3,
+            "projects": {"vscode": {"config": "src/tsconfig.json", "commit": "9cf0128b"}},
+            "versions": {"tsgo": "7.1.0-beta"},
+            "results": [
+                {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 1, "status": "ok", "wall_s": 12.72},
+                {"project": "vscode", "phase": "listFilesOnly", "tool": "tspp", "threads": 1, "status": "ok", "wall_s": 2.25},
+            ],
+        }]
+        release_check = [{
+            "date": "2026-12-10T15:00:00+00:00",
+            "platform": "linux-x86_64",
+            "tspp_commit": "77d1355",
+            "build_label": "Release",
+            "rounds": 3,
+            "projects": {"vscode": {"config": "src/tsconfig.json", "commit": "9cf0128b"}},
+            "versions": {"tsgo": "7.1.0-beta"},
+            "results": [
+                {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 1, "status": "ok", "wall_s": 15.50},
+            ],
+        }]
+        diff_project_commit = [{
+            "date": "2026-12-10T16:00:00+00:00",
+            "platform": "linux-x86_64",
+            "tspp_commit": "77d1355",
+            "build_label": "PGO + BOLT",
+            "rounds": 3,
+            "projects": {"vscode": {"config": "src/tsconfig.json", "commit": "deadbeef"}},
+            "versions": {"tsgo": "7.1.0-beta"},
+            "results": [
+                {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 1, "status": "ok", "wall_s": 12.40},
+            ],
+        }]
+        merged_build = benchmarks.merge_rounds(pgo_both, release_check)
+        self.assertEqual(len(merged_build), 2)
+        rel = [r for r in merged_build if r["build_label"] == "Release"][0]
+        self.assertEqual([r["phase"] for r in rel["results"]], ["check"])
+
+        merged_proj = benchmarks.merge_rounds(pgo_both, diff_project_commit)
+        self.assertEqual(len(merged_proj), 2)
+        new_proj = [r for r in merged_proj if r["projects"]["vscode"]["commit"] == "deadbeef"][0]
+        self.assertEqual([r["phase"] for r in new_proj["results"]], ["check"])
+
+    def test_apple_silicon_metadata_adapts_to_imported_chip_model(self):
+        m5_run = {
+            "date": "2026-12-12T18:00:00+00:00",
+            "platform": "darwin-arm64",
+            "tspp_commit": "28b1b0b",
+            "build_label": "PGO",
+            "cpu": "Apple M5 Max",
+            "available_cpus": 16,
+            "rounds": 3,
+            "versions": {"tspp": "0.0.0", "tsgo": "7.1.0-beta"},
+            "projects": {"vscode": {"config": "src/tsconfig.json", "commit": "9cf0128b"}},
+            "results": [
+                {"project": "vscode", "phase": "check", "tool": "tspp", "threads": 1, "status": "ok",
+                 "wall_s": 4.50, "cpu_s": 4.50, "rss_kib": 3500000, "errors": 359},
+                {"project": "vscode", "phase": "check", "tool": "tsgo", "threads": 1, "status": "ok",
+                 "wall_s": 11.00, "cpu_s": 13.00, "rss_kib": 4800000, "errors": 371},
+            ],
+        }
+        meta = benchmarks.platform_meta("darwin-arm64", m5_run)
+        self.assertEqual(meta["tab"], "Apple M5 Max")
+        self.assertEqual(meta["hash"], "apple-silicon")
+        self.assertEqual(meta["short"], "Apple M5 Max · 16 cores")
+        self.assertIn("Apple M5 Max · 16 cores · macOS arm64", meta["hardware"])
+        overview = render.build_overview_page([], [m5_run], "7.1.1-rc")
+        self.assertIn("Apple M5 Max", overview)
+        self.assertNotIn("Apple M4", overview)
+
 
 class MultiPageSiteRenderTest(unittest.TestCase):
     def _sample_rounds(self):

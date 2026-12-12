@@ -545,10 +545,13 @@ def build_overview_page(history, rounds, ts_version):
     else:
         range_text = "2× to 4×"
 
+    apple_run = dict(latest_platforms).get("darwin-arm64")
+    apple_name = benchmarks.platform_meta("darwin-arm64", apple_run)["tab"] if apple_run else "Apple Silicon"
+
     hero_html = f"""<section class="hero">
   <h1>The TypeScript 7 type checker, ported to C++20</h1>
   <p class="hero-lead">tspp type-checks {range_text} faster than tsgo, Microsoft's Go compiler, and reports the
-  same diagnostics byte for byte. On one thread on Linux it leads all five native checkers, and on Apple M4 it stays
+  same diagnostics byte for byte. On one thread on Linux it leads all five native checkers, and on {html.escape(apple_name)} it stays
   close behind tsrs. tsrs and bun check still use less memory.</p>
   <p class="hero-meta">Tracks TypeScript {html.escape(ts_version)} · Type checking only (<code>--noEmit</code>) · Linux x86-64 and macOS arm64 · Apache 2.0</p>
   <div class="actions">
@@ -608,8 +611,7 @@ def build_overview_page(history, rounds, ts_version):
   <dl class="def-rows">
     <div>
       <dt>Arenas, no garbage collector</dt>
-      <dd>Syntax trees, symbols, and types live in bump-allocated arenas backed by mimalloc and are freed together.
-      Graph edges are plain pointers.</dd>
+      <dd>mimalloc manages syntax trees, symbols, and types in groups that are freed together.</dd>
     </div>
     <div>
       <dt>32-byte types</dt>
@@ -1355,7 +1357,7 @@ def render(args):
         (
             "benchmarks.html",
             "Benchmarks | tspp",
-            "Linux x86-64 and Apple M4 performance and memory comparison of tspp against tsgo, tsrs, tsc-rs, and bun check.",
+            "Linux x86-64 and Apple Silicon performance and memory comparison of tspp against tsgo, tsrs, tsc-rs, and bun check.",
             "benchmarks",
             "benchmarks.html",
             build_benchmarks_page(rounds),

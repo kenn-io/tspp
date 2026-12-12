@@ -56,11 +56,27 @@ Unit tests never assert timing.
 
 ## Site and status dashboard
 
-`tools/status/render.py --update-data` refreshes `tools/status/data/site-data.json` (conformance history, package
-completeness, and benchmark rounds) for self-contained static site builds (`vercel.json`).
-`tools/status/publish.sh DEST` renders the `tspp.kenn.io` static site and copies it to `DEST`; pass a conformance
-`--failures` file and its `--summary` line to include the latest run. Republish or refresh the snapshot after each
-merge and after each full conformance or benchmark run.
+To refresh benchmark results on `tspp.kenn.io`:
+
+1. Run 3 rotated rounds on each target host with `bench/run.py --rounds 3 --phase both --json-out <file.json>`. When
+   measuring a prebuilt binary (`--tspp-bin build/pgo/tspp`), pass `--tspp-commit $(git rev-parse --short HEAD)` so
+   provenance is recorded. On Linux, run under `systemd-run --user --scope -p CPUQuota=1600%` using the `scripts/pgo.sh`
+   build; on Apple Silicon, build with Clang PGO (or `release`) and run `bench/run.py` directly (`cpu` is detected via
+   `sysctl`).
+2. Import one or both run files into `tools/status/data/site-data.json` and render locally:
+
+   ```sh
+   python3 tools/status/render.py --out build/site --update-data \
+     --import-run "linux-x86_64=linux.json:PGO + BOLT" \
+     --import-run "darwin-arm64=macos.json:PGO"
+   ```
+
+   `--import-run` merges per platform without dropping other platforms' history and derives the Apple Silicon chip label
+   (for example `Apple M5 Max`) from `metadata.cpu`.
+3. Update `docs/benchmarks.md` tables and caveats to match the imported numbers, and update the hero summary or roadmap
+   steps in `tools/status/render.py` if rankings or shared-store milestones changed.
+4. `tools/status/render.py --out build/site` is the Vercel build command (`vercel.json`); `tools/status/publish.sh DEST`
+   also syncs a rendered copy to an rsync destination. Refresh `site-data.json` after each merge or benchmark run.
 
 ## Pull requests
 
