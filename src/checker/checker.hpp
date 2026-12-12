@@ -2082,7 +2082,7 @@ class Checker {
       }
     }
     const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
-    return links != nullptr ? links->resolvedType : nullptr;
+    return links != nullptr ? loadField(links->resolvedType) : nullptr;
   }
   Type* tryGetCachedTypeAliasType(ast::Symbol* symbol) {
     if (activeTask_ != nullptr || hasCommittedToStore_) {
@@ -2093,7 +2093,7 @@ class Checker {
       }
     }
     const TypeAliasLinks* links = typeAliasLinks_.tryGet(symbol);
-    return links != nullptr ? links->declaredType : nullptr;
+    return links != nullptr ? loadField(links->declaredType) : nullptr;
   }
   ast::Symbol* tryGetCachedAliasTarget(ast::Symbol* symbol) {
     if (activeTask_ != nullptr || hasCommittedToStore_) {
@@ -2104,7 +2104,7 @@ class Checker {
       }
     }
     const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(symbol);
-    return links != nullptr ? links->aliasTarget : nullptr;
+    return links != nullptr ? loadField(links->aliasTarget) : nullptr;
   }
   // Records in the task's table a result this task found on the links instead of computing it. Store tasks that share
   // links skip this: the result may come from another task that has not committed yet, and an entry here with no
@@ -2147,7 +2147,7 @@ class Checker {
       }
     }
     const TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
-    return links != nullptr ? links->resolvedType : nullptr;
+    return links != nullptr ? loadField(links->resolvedType) : nullptr;
   }
   store::SharedTable& resolvedSymbolTableFor(const ast::Node* node) {
     uint64_t raw = node->id.load(std::memory_order_relaxed);
@@ -4665,11 +4665,22 @@ class Checker {
   ankerl::unordered_dense::set<ast::Symbol*> mergedExportsChecked_;
   ankerl::unordered_dense::set<ast::Symbol*> constructorOrFunctionChecked_;
   std::vector<ResolvingObjectType> resolvingObjectTypeStack_;
-  // The groups this task has claimed and not yet completed, innermost last. In store mode other tasks read it to find
-  // who holds a claim, so its slots are atomic; claims nest only as deep as lazy resolution does.
-  static constexpr size_t kMaxClaims = 4096;
-  std::unique_ptr<std::atomic<const void*>[]> claims_ = std::make_unique<std::atomic<const void*>[]>(kMaxClaims);
+  // The groups this task has claimed and not yet completed, innermost last, kept only while store tasks share types
+  // (sharesClaims); a checker that shares nothing holds every claim it sees. Other tasks read it to find who holds a
+  // claim, so the slots are atomic and live in chunks that never move: a chunk is installed before the count that
+  // reaches it is published. Claims nest as deep as lazy resolution does, which deep inputs make deep.
+  static constexpr size_t kClaimChunkBits = 12;
+  static constexpr size_t kClaimChunk = size_t{1} << kClaimChunkBits;
+  static constexpr size_t kMaxClaimChunks = 4096;
+  using ClaimChunk = std::atomic<const void*>[];
+  std::unique_ptr<std::atomic<std::atomic<const void*>*>[]> claimChunks_ =
+      std::make_unique<std::atomic<std::atomic<const void*>*>[]>(kMaxClaimChunks);
+  std::vector<std::unique_ptr<ClaimChunk>> claimChunkStorage_;
   std::atomic<size_t> claimCount_{0};
+  bool sharesClaims() const { return shareInstantiationMaps_ && store_ != nullptr; }
+  std::atomic<const void*>& claimSlot(size_t i) const {
+    return claimChunks_[i >> kClaimChunkBits].load(std::memory_order_acquire)[i & (kClaimChunk - 1)];
+  }
   // The group this task waits for another task to complete, or nullptr.
   std::atomic<const void*> waitingFor_{nullptr};
   std::vector<ContextualInfo> contextualInfos_;

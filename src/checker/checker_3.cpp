@@ -3363,7 +3363,8 @@ Type* Checker::getTypeOfSymbol(ast::Symbol* symbol) {
     // for a context-sensitive parameter).
     if (StoreKey sk = store_->symbolKey(symbol);
         sk.valid() && activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key) == t->id) {
-      links->resolvedType = t;
+      // Readers that skip the claim (tryGetCachedValueSymbolType) load it with acquire.
+      storeField(links->resolvedType, t);
     }
   }
   state.store(links->resolvedType != nullptr ? ValueSymbolLinks::kComplete : ValueSymbolLinks::kFree,
@@ -5807,7 +5808,7 @@ std::span<ast::Symbol* const> Checker::getPropertiesOfType(Type* t) {
 
 std::span<ast::Symbol* const> Checker::getPropertiesOfUnionOrIntersectionType(Type* t) {
   UnionOrIntersectionType* d = t->asUnionOrIntersectionType();
-  if (shareInstantiationMaps_ && !usesOverlay(t)) {
+  if (shareInstantiationMaps_ && store_ != nullptr && !usesOverlay(t)) {
     // Tasks on several threads may resolve the properties at once. The list is two words, so it is published by
     // a bit set after it: the first task to finish installs its list under a lock, and the others use that one.
     if ((t->lazyObjectFlags.load(std::memory_order_acquire) & Type::kUnionPropertiesCompleteBit) != 0) [[likely]] {
@@ -6003,7 +6004,7 @@ ast::Symbol* Checker::getPropertyOfUnionOrIntersectionType(Type* t, std::string_
 // and do not appear to be present in the union type.
 ast::Symbol* Checker::getUnionOrIntersectionProperty(Type* t, std::string_view name,
                                                      bool skipObjectFunctionPropertyAugment) {
-  if (shareInstantiationMaps_ && !usesOverlay(t)) {
+  if (shareInstantiationMaps_ && store_ != nullptr && !usesOverlay(t)) {
     // Tasks share a union's property caches, which are symbol tables: read and add to them under a lock. Two tasks
     // may make the same property at once; both go on with the one added first.
     UnionOrIntersectionType* data = t->asUnionOrIntersectionType();
@@ -7123,24 +7124,39 @@ void Checker::resolveClaimedStructuredTypeMembers(Type* t) {
 }
 
 void Checker::pushClaim(const void* key) {
+  if (!sharesClaims()) {
+    return;
+  }
   size_t depth = claimCount_.load(std::memory_order_relaxed);
-  TSPP_ASSERT(depth < kMaxClaims, "lazy resolution claims nest too deeply");
-  claims_[depth].store(key, std::memory_order_release);
+  size_t chunk = depth >> kClaimChunkBits;
+  TSPP_ASSERT(chunk < kMaxClaimChunks, "lazy resolution claims nest too deeply");
+  if (claimChunks_[chunk].load(std::memory_order_relaxed) == nullptr) {
+    claimChunkStorage_.push_back(std::make_unique<ClaimChunk>(kClaimChunk));
+    claimChunks_[chunk].store(claimChunkStorage_.back().get(), std::memory_order_release);
+  }
+  claimSlot(depth).store(key, std::memory_order_release);
   claimCount_.store(depth + 1, std::memory_order_release);
 }
 
 void Checker::popClaim(const void* key) {
+  if (!sharesClaims()) {
+    return;
+  }
   size_t depth = claimCount_.load(std::memory_order_relaxed);
-  TSPP_ASSERT(depth > 0 && claims_[depth - 1].load(std::memory_order_relaxed) == key,
+  TSPP_ASSERT(depth > 0 && claimSlot(depth - 1).load(std::memory_order_relaxed) == key,
               "lazy resolution claims unbalanced");
-  claims_[depth - 1].store(nullptr, std::memory_order_relaxed);
+  claimSlot(depth - 1).store(nullptr, std::memory_order_relaxed);
   claimCount_.store(depth - 1, std::memory_order_release);
 }
 
 bool Checker::holdsClaim(const void* key) const {
+  if (!sharesClaims()) {
+    // Nothing else can have claimed this checker's groups.
+    return true;
+  }
   size_t depth = claimCount_.load(std::memory_order_relaxed);
   for (size_t i = depth; i > 0; --i) {
-    if (claims_[i - 1].load(std::memory_order_relaxed) == key) {
+    if (claimSlot(i - 1).load(std::memory_order_relaxed) == key) {
       return true;
     }
   }
@@ -7156,8 +7172,8 @@ bool Checker::claimWouldDeadlock(const void* key) const {
   auto holderOf = [this](const void* k) -> const Checker* {
     for (const auto& [uid, task] : store_->tasks()) {
       size_t depth = task->claimCount_.load(std::memory_order_acquire);
-      for (size_t i = 0; i < depth && i < kMaxClaims; ++i) {
-        if (task->claims_[i].load(std::memory_order_acquire) == k) {
+      for (size_t i = 0; i < depth; ++i) {
+        if (task->claimSlot(i).load(std::memory_order_acquire) == k) {
           return task;
         }
       }

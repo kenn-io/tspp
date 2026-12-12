@@ -14,6 +14,7 @@
 #include "compiler/checkerpool.hpp"
 #include "core/arena.hpp"
 #include "core/linkstore.hpp"
+#include "core/stack.hpp"
 #include "parser/parser.hpp"
 #include "testutil/harnessutil/harnessutil.hpp"
 
@@ -5033,6 +5034,28 @@ struct StoreTaskProgram {
 std::vector<std::string> storeTaskDiagnostics(const std::vector<testutil::harnessutil::TestFile>& files,
                                               const TestConfiguration& cfg, int tasks) {
   return StoreTaskProgram(files, cfg, tasks).semanticDiagnostics();
+}
+
+TEST(CheckerStore, TasksNestMoreClaimsThanOneChunkHolds) {
+  // Each call's signature is claimed while its argument is checked, so 5,000 nested calls nest 5,000 claims, more than
+  // the first chunk of the claim registry holds.
+  std::string nested = "0";
+  for (int i = 0; i < 5000; i++) {
+    nested = "f(" + nested + ")";
+  }
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "declare const f: any;\nexport const x: string = " + nested + ";\nexport const y: string = 1;\n"},
+      {"/.src/b.ts", "export const z: number = 2;\n"},
+  };
+  TestConfiguration cfg = {{"strict", "true"}, {"noEmit", "true"}};
+  std::vector<std::string> one;
+  std::vector<std::string> two;
+  core::callWithStack(core::goMaxStackSize, [&] {
+    one = storeTaskDiagnostics(files, cfg, 0);
+    two = storeTaskDiagnostics(files, cfg, 2);
+  });
+  ASSERT_EQ(one.size(), 1U);
+  EXPECT_EQ(two, one);
 }
 
 TEST(CheckerStore, SeveralTasksShareTypesAndLinksAcrossFiles) {
