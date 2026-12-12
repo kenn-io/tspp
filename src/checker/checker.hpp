@@ -4536,7 +4536,9 @@ class Checker {
   int compareTypesStructural(Type* t1, Type* t2, StructuralCompareContext& ctx);
   int compareSignaturesStructural(const Signature* s1, const Signature* s2, StructuralCompareContext& ctx);
   int compareTypeMappersStructural(const TypeMapper* m1, const TypeMapper* m2, StructuralCompareContext& ctx);
-  std::vector<TypeRank> storeTypeRanks_;
+  // Type ids span the program, but each task ranks only a fraction of them. Keep the pages and
+  // in-progress markers local to the task whose stack determines cycle depth.
+  store::DenseLocalPages<TypeRank> storeTypeRanks_;
   std::vector<uint32_t> activeRankStack_;
   std::vector<ast::Symbol*> activeStoreEnums_;
   std::vector<ast::Node*> storeBypassResolvedSignatures_;

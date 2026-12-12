@@ -5093,6 +5093,30 @@ export const wrong: Box<number> = box;
   EXPECT_EQ(storeTaskDiagnostics(files, cfg, 3), oneTask);
 }
 
+TEST(CheckerStore, TasksRankUnionsFromDifferentTypeIdBlocks) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "export type Color = 'red' | 'green';\n"},
+      {"/.src/b.ts", "export type State = 'open' | 'closed';\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"noEmit", "true"}};
+  StoreTaskProgram p(files, cfg, 2);
+  ASSERT_TRUE(p.semanticDiagnostics().empty());
+  Checker& a = p.program->getTypeCheckerForFile(p.file("a.ts"));
+  Checker& b = p.program->getTypeCheckerForFile(p.file("b.ts"));
+  ASSERT_NE(&a, &b);
+  Type* color = a.getDeclaredTypeOfSymbol(p.file("a.ts")->symbol->exports()->get("Color"));
+  Type* state = b.getDeclaredTypeOfSymbol(p.file("b.ts")->symbol->exports()->get("State"));
+
+  // Each task ranks its own union first. Looking up the other task's types must use the full program-wide id.
+  auto colorRank = a.typeRank(color);
+  auto stateRank = b.typeRank(state);
+  EXPECT_EQ(colorRank.height, 1U);
+  EXPECT_EQ(stateRank.height, 1U);
+  EXPECT_NE(colorRank.contentHash, stateRank.contentHash);
+  EXPECT_EQ(a.typeRank(state).contentHash, stateRank.contentHash);
+  EXPECT_EQ(b.typeRank(color).contentHash, colorRank.contentHash);
+}
+
 TEST(CheckerStore, TasksSeeAccessorsMergedByAnotherTask) {
   // use.ts goes to the first task and resolves C's members, merging the named getter with the computed setter; the
   // second task then checks C's declaration and must see that merge.
