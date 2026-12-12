@@ -10,9 +10,10 @@
 // A map starts private to one checker: one shard and no locks. setShared, called before any entry exists, spreads it
 // over shards that lock their writers, for the intern tables tasks on several threads share.
 //
-// Entries are never removed or replaced. Each shard keeps its entries in insertion order and its retired bucket tables
-// until the map is destroyed, so a reader never sees freed memory.
+// Entries stay at stable addresses in insertion order. Shared shards also retain old bucket tables until
+// destruction because a concurrent reader may still be probing one.
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -40,11 +41,6 @@ class InternMap {
   InternMap() : shards_(std::make_unique<Shard[]>(1)) {}
   InternMap(const InternMap&) = delete;
   InternMap& operator=(const InternMap&) = delete;
-  ~InternMap() {
-    for (Shard& shard : std::span(shards_.get(), shardMask_ + 1)) {
-      shard.destroyEntries();
-    }
-  }
 
   // shards must be a power of two no larger than 16; a small map that few writers share can use one.
   void setShared(size_t shards = kShards) {
@@ -116,7 +112,7 @@ class InternMap {
   Entry* insertLocked(Shard& shard, uint64_t hash, const K& key, V value) {
     Table* table = shard.table.load(std::memory_order_relaxed);
     if (table == nullptr || table->count.load(std::memory_order_relaxed) >= table->maxLoad) {
-      table = shard.grow();
+      table = shard.grow(shared_);
     }
     Entry* e = shard.append(hash, key, value);
     TSPP_ASSERT((reinterpret_cast<uintptr_t>(e) & ~kAddressMask) == 0, "InternMap: entry address above 48 bits");
@@ -188,9 +184,9 @@ class InternMap {
   template <class F>
   void forEach(F&& f) const {
     for (const Shard& shard : std::span(shards_.get(), shardMask_ + 1)) {
-      for (const std::unique_ptr<Chunk>& chunk : shard.chunks) {
-        for (size_t i = 0; i < chunk->used; i++) {
-          const Entry& e = chunk->entries()[i];
+      for (const Chunk& chunk : shard.chunks) {
+        for (size_t i = 0; i < chunk.used; i++) {
+          const Entry& e = chunk.entries[i];
           f(e.key, e.value.load(std::memory_order_acquire));
         }
       }
@@ -206,7 +202,7 @@ class InternMap {
   static constexpr size_t kShardBits = 4;
   static constexpr size_t kShards = size_t{1} << kShardBits;
   static constexpr size_t kInitialCapacity = 16;
-  static constexpr size_t kChunkEntries = 64;
+  static constexpr size_t kMaxChunkEntries = 64;
 
   size_t shardOf(uint64_t hash) const { return static_cast<size_t>(hash >> (64 - kShardBits)) & shardMask_; }
 
@@ -235,30 +231,41 @@ class InternMap {
     }
   };
 
+  // Only the descriptors move when the vector grows. Slots in every table point into the entry arrays.
   struct Chunk {
+    Entry* entries;
+    size_t capacity;
     size_t used = 0;
-    alignas(Entry) std::byte storage[sizeof(Entry) * kChunkEntries];
-    Entry* entries() { return std::launder(reinterpret_cast<Entry*>(storage)); }
-    const Entry* entries() const { return std::launder(reinterpret_cast<const Entry*>(storage)); }
+
+    explicit Chunk(size_t n) : entries(std::allocator<Entry>{}.allocate(n)), capacity(n) {}
+    Chunk(Chunk&& other) noexcept
+        : entries(std::exchange(other.entries, nullptr)), capacity(other.capacity), used(other.used) {}
+    ~Chunk() {
+      if (entries != nullptr) {
+        std::destroy_n(entries, used);
+        std::allocator<Entry>{}.deallocate(entries, capacity);
+      }
+    }
   };
 
   struct alignas(64) Shard {
     std::atomic<Table*> table{nullptr};
     std::mutex mutex;
     std::vector<std::unique_ptr<Table>> tables;
-    std::vector<std::unique_ptr<Chunk>> chunks;
+    std::vector<Chunk> chunks;
 
     Entry* append(uint64_t hash, const K& key, V value) {
-      if (chunks.empty() || chunks.back()->used == kChunkEntries) {
-        chunks.push_back(std::make_unique<Chunk>());
+      if (chunks.empty() || chunks.back().used == chunks.back().capacity) {
+        // Most per-type instantiation maps have only a few keys. Grow to full chunks in two steps.
+        chunks.emplace_back(chunks.empty() ? 4 : std::min(chunks.back().capacity * 4, kMaxChunkEntries));
       }
-      Chunk& chunk = *chunks.back();
-      Entry* e = new (&chunk.entries()[chunk.used]) Entry{hash, key, value};
+      Chunk& chunk = chunks.back();
+      Entry* e = new (&chunk.entries[chunk.used]) Entry{hash, key, value};
       chunk.used++;
       return e;
     }
 
-    Table* grow() {
+    Table* grow(bool shared) {
       Table* old = table.load(std::memory_order_relaxed);
       auto grown = std::make_unique<Table>(old == nullptr ? kInitialCapacity : (old->mask + 1) * 2);
       if (old != nullptr) {
@@ -276,19 +283,13 @@ class InternMap {
         grown->count.store(old->count.load(std::memory_order_relaxed), std::memory_order_relaxed);
       }
       Table* next = grown.get();
-      tables.push_back(std::move(grown));
+      if (shared || old == nullptr) {
+        tables.push_back(std::move(grown));
+      } else {
+        tables.back() = std::move(grown);
+      }
       table.store(next, std::memory_order_release);
       return next;
-    }
-
-    void destroyEntries() {
-      if constexpr (!std::is_trivially_destructible_v<Entry>) {
-        for (std::unique_ptr<Chunk>& chunk : chunks) {
-          for (size_t i = 0; i < chunk->used; i++) {
-            chunk->entries()[i].~Entry();
-          }
-        }
-      }
     }
   };
 

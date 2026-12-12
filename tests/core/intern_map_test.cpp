@@ -5,6 +5,9 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
+#include <latch>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -54,6 +57,79 @@ TEST(InternMap, KeepsEveryKeyAcrossGrowth) {
     seen++;
   });
   EXPECT_EQ(seen, values.size());
+}
+
+TEST(InternMap, KeepsKeysInInsertionOrderAndReleasesThemOnDestruction) {
+  using Key = std::shared_ptr<const int>;
+  std::vector<std::weak_ptr<const int>> keys;
+  {
+    InternMap<Key, const int*, std::hash<Key>> map;
+    for (int i = 0; i < 100; i++) {
+      auto key = std::make_shared<const int>(i);
+      keys.push_back(key);
+      map.insert(key, key.get());
+    }
+    size_t seen = 0;
+    map.forEach([&](const Key& key, const int* value) {
+      ASSERT_LT(seen, keys.size());
+      EXPECT_EQ(key, keys[seen].lock());
+      EXPECT_EQ(key.get(), value);
+      seen++;
+    });
+    EXPECT_EQ(seen, keys.size());
+  }
+  for (const auto& key : keys) {
+    EXPECT_TRUE(key.expired());
+  }
+}
+
+TEST(InternMap, ReaderCanFinishProbingASingleSharedShardAfterGrowth) {
+  struct Key {
+    int id;
+    std::function<void()> onCompare{};
+
+    bool operator==(const Key& other) const {
+      if (onCompare) {
+        onCompare();
+      }
+      if (other.onCompare) {
+        other.onCompare();
+      }
+      return id == other.id;
+    }
+  };
+  struct CollisionHash {
+    uint64_t operator()(const Key&) const { return 0; }
+  };
+  InternMap<Key, const int*, CollisionHash> map;
+  map.setShared(1);
+  int first = 0;
+  int second = 1;
+  map.insert(Key{0}, &first);
+  map.insert(Key{1}, &second);
+
+  // Stop at the first collision so the reader needs the next slot of the original table after growth.
+  std::latch probing(1);
+  std::latch resume(1);
+  const int* found = nullptr;
+  std::thread reader([&] {
+    bool paused = false;
+    auto pauseOnce = [&] {
+      if (!paused) {
+        paused = true;
+        probing.count_down();
+        resume.wait();
+      }
+    };
+    found = map.find(Key{1, pauseOnce});
+  });
+  probing.wait();
+  for (int i = 2; i < 40; i++) {
+    map.insert(Key{i}, &first);
+  }
+  resume.count_down();
+  reader.join();
+  EXPECT_EQ(found, &second);
 }
 
 TEST(InternMap, ThreadsInterningTheSameKeysAgreeOnOneObjectEach) {

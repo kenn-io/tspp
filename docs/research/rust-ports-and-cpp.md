@@ -1354,3 +1354,37 @@ Median peak RSS changed by less than 0.4% in each case. With four t3code tasks, 
 cost 5.0% in wall time on one set of cores and 2.5% on another. With 1,024 yields, six more pairs on the
 second set gave 2.67 s for both builds and 7.2% less CPU time. The extra TS2345 on t3code still varied at
 16 tasks. The default checker pool does not wait on shared claims.
+
+### Allocate intern map entries in smaller chunks, 2026-12-12
+
+The default checker pool created 83,242 per-type instantiation maps on VS Code. Of these, 73,767 held
+at most four entries, but the first insert allocated space for 64. Each shard now allocates four slots,
+then another 16, then chunks of 64. The arrays stay in place as the list of chunks grows. Private maps
+free the old bucket array after rehashing. Shared maps retain it until destruction because a reader can
+still be probing it, even when the map has only one shard.
+
+At the end of checking, the debugger showed the same entry counts on both builds. On VS Code the
+per-type maps reserved 45.2 MiB for 1,157,394 entries, down from 188.7 MiB. On t3code they reserved
+64.0 MiB for 1,919,983 entries, down from 101.4 MiB. Their chunk descriptor vectors grew by 1.9 and
+1.2 MiB respectively. Across those maps and the four checkers' own intern tables, retired buckets
+fell from 38.9 and 49.8 MiB to zero. Peak RSS also includes other caches and allocator overhead.
+
+Medians of five paired release runs against `28b1b0b`, alternating build order on 16 physical cores
+of a Threadripper PRO 5995WX with a 1600% CPU quota and mimalloc. The pinned projects ran with
+`-p <config> --noEmit --pretty false` using the default four checkers, `--checkers 16`, or
+`--store` with `TSPP_STORE_TASKS=16 TSPP_STORE_THREADS=1`.
+
+| Project | Mode | Peak RSS before | Peak RSS after | Wall before | Wall after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| VS Code | Default | 4,853 MiB | 4,573 MiB | 4.984 s | 5.121 s |
+| VS Code | 16 checkers | 5,882 MiB | 5,478 MiB | 2.349 s | 2.331 s |
+| VS Code | 16 store tasks | 5,229 MiB | 5,086 MiB | 2.046 s | 2.050 s |
+| t3code | Default | 3,523 MiB | 3,390 MiB | 4.172 s | 4.104 s |
+| t3code | 16 checkers | 5,770 MiB | 5,496 MiB | 3.058 s | 3.111 s |
+| t3code | 16 store tasks | 2,857 MiB | 2,844 MiB | 1.683 s | 1.705 s |
+
+Peak RSS fell in all 20 checker-pool pairs. Default VS Code wall time rose in all five pairs.
+Six more pairs on a second set of cores gave 5.209 vs 5.215 s and 4,848 vs 4,574 MiB. Median CPU
+time for that case rose 1.9% in the first batch and 1.5% in the second. With 16 checkers, six more
+t3code pairs gave 3.190 vs 3.172 s and 5,783 vs 5,509 MiB. The small difference on t3code in store
+mode is inconclusive given the intermittent extra TS2345 in threaded runs.
