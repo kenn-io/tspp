@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <ranges>
+#include <thread>
 
 #include <tbb/task_arena.h>
 
@@ -12,6 +13,7 @@
 #include "compiler/loader.hpp"
 #include "core/assert.hpp"
 #include "core/compileroptions.hpp"
+#include "core/stack.hpp"
 #include "core/tristate.hpp"
 #include "core/workgroup.hpp"
 #include "declarations/transform.hpp"
@@ -1399,9 +1401,30 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks() 
       if (skipTypeChecking(files[i], false)) {
         continue;
       }
-      checker::Checker* c = storeTaskCheckers_[turn++ % storeTaskCheckers_.size()].get();
-      c->getDiagnostics(files[i]);
-      storeTaskOwners_[i] = c;
+      storeTaskOwners_[i] = storeTaskCheckers_[turn++ % storeTaskCheckers_.size()].get();
+    }
+    auto run = [&](checker::Checker* c) {
+      for (size_t i = 0; i < files.size(); i++) {
+        if (storeTaskOwners_[i] == c) {
+          c->getDiagnostics(files[i]);
+        }
+      }
+    };
+    if (opts_.storeTaskThreads) {
+      std::vector<std::thread> threads;
+      for (const std::unique_ptr<checker::Checker>& c : storeTaskCheckers_) {
+        // Each task recurses over the AST as deeply as one checker does, so it gets the same large stack.
+        threads.emplace_back([&run, task = c.get()] { core::callWithStack(core::goMaxStackSize, [&] { run(task); }); });
+      }
+      for (std::thread& t : threads) {
+        t.join();
+      }
+    } else {
+      for (size_t i = 0; i < files.size(); i++) {
+        if (checker::Checker* c = storeTaskOwners_[i]; c != nullptr) {
+          c->getDiagnostics(files[i]);
+        }
+      }
     }
   }
   for (const std::unique_ptr<checker::Checker>& c : storeTaskCheckers_) {

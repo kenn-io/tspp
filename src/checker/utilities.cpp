@@ -1861,7 +1861,7 @@ int Checker::compareTypesStructural(Type* t1, Type* t2, StructuralCompareContext
 
 int Checker::compareTypesByContent(Type* t1, Type* t2) {
   if (store_ != nullptr) {
-    store_->stats().contentOrderTieBreaks++;
+    store_->stats().contentOrderTieBreaks.fetch_add(1, std::memory_order_relaxed);
   }
   TypeRank r1 = typeRank(t1);
   TypeRank r2 = typeRank(t2);
@@ -1879,7 +1879,7 @@ int Checker::compareTypesByContent(Type* t1, Type* t2) {
     return c;
   }
   if (store_ != nullptr) {
-    store_->stats().creationIdTieBreaks++;
+    store_->stats().creationIdTieBreaks.fetch_add(1, std::memory_order_relaxed);
   }
   return t1->id < t2->id ? -1 : (t1->id > t2->id ? 1 : 0);
 }

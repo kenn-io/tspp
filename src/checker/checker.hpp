@@ -17,6 +17,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -60,6 +61,7 @@ class ModuleSpecifierGenerationHost;
 namespace tspp::checker {
 
 using core::InternMap;
+using core::MemoMap;
 
 class NodeBuilder;
 struct VerbosityContext;
@@ -366,6 +368,8 @@ struct DeclarationFileLinks {
 };
 
 struct ContainingSymbolLinks {
+  // Tasks on several threads look up and fill these caches; they are used under mu.
+  core::CopyableMutex mu;
   // Symbols of nodes which which logically contain this one, cached by file the request is made within
   ankerl::unordered_dense::map<ast::SourceFile*, std::vector<ast::Symbol*>> extendedContainersByFile;
   // Containers (other than the parent) which this symbol is aliased in
@@ -704,17 +708,17 @@ struct InternTables {
   InternMap<CacheHashKey, Type*, CacheHashKeyHash> unionTypes_;
   InternMap<CacheHashKey, Type*, CacheHashKeyHash> errorTypes_;
   InternMap<CacheHashKey, Type*, CacheHashKeyHash> tupleTypes_;
-  InternMap<PropertiesTypesKey, Type*, PropertiesTypesKeyHash> propertiesTypes_;
+  MemoMap<PropertiesTypesKey, Type*, PropertiesTypesKeyHash> propertiesTypes_;
   InternMap<CacheHashKey, Type*, CacheHashKeyHash> indexedAccessTypes_;
   InternMap<SubstitutionTypeKey, Type*, SubstitutionTypeKeyHash> substitutionTypes_;
-  InternMap<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseMappedCache_;
-  InternMap<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseHomomorphicMappedCache_;
+  MemoMap<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseMappedCache_;
+  MemoMap<ReverseMappedTypeKey, Type*, ReverseMappedTypeKeyHash> reverseHomomorphicMappedCache_;
   InternMap<UnionOfUnionKey, Type*, UnionOfUnionKeyHash> unionOfUnionTypes_;
   InternMap<CacheHashKey, Type*, CacheHashKeyHash> intersectionTypes_;
-  InternMap<CachedTypeKey, Type*, CachedTypeKeyHash> cachedTypes_;
+  MemoMap<CachedTypeKey, Type*, CachedTypeKeyHash> cachedTypes_;
   InternMap<std::string, ast::Symbol*> unresolvedSymbols_;
   InternMap<SignatureInstantiationKey, Signature*, SignatureInstantiationKeyHash> signatureInstantiations_;
-  InternMap<CachedSignatureKey, Signature*, CachedSignatureKeyHash> cachedSignatures_;
+  MemoMap<CachedSignatureKey, Signature*, CachedSignatureKeyHash> cachedSignatures_;
   InternMap<ast::Symbol*, ast::Symbol*> undefinedProperties_;
   InternMap<ast::Symbol*, Type*> uniqueESSymbolTypes_;
   InternMap<CacheHashKey, MemberLayout*, CacheHashKeyHash> memberLayoutCache_;
@@ -865,9 +869,21 @@ class Checker {
 #endif
 
   // D2 lazy-field accessors: read/write struct fields directly for checker-owned objects, and redirect frozen
-  // prelude types (t->isPrelude) and signatures (SignatureFlags::Prelude) to per-checker overlays via out-of-line
+  // prelude types (usesOverlay(t)) and signatures (SignatureFlags::Prelude) to per-checker overlays via out-of-line
   // cold helpers so hot functions avoid I-cache bloat and extra Checker-field loads.
-  bool isPreludeType(const Type* t) const { return t->isPrelude; }
+  bool isPreludeType(const Type* t) const { return t->isPrelude(); }
+  // Whether this checker reads and writes t's lazy fields in an overlay: the frozen prelude's types, and a type whose
+  // members this task resolved privately because waiting for the task resolving them would never end.
+  // Inlined into every lazy-field accessor: one byte says whether any overlay is involved, and the rare
+  // private-overlay lookup stays out of line.
+  [[gnu::always_inline]] bool usesOverlay(const Type* t) const {
+    uint8_t bits = t->loadOverlayBits();
+    if (bits == 0) [[likely]] {
+      return false;
+    }
+    return (bits & Type::kPreludeOverlay) != 0 || hasPrivateOverlaySlow(t);
+  }
+  [[gnu::noinline, gnu::cold]] bool hasPrivateOverlaySlow(const Type* t) const;
   bool isPreludeSignature(const Signature* s) const { return core::hasFlag(s->flags, SignatureFlags::Prelude); }
   bool isPreludeSymbol(const ast::Symbol* s) const {
     if (preludeUid_ == 0 || s == nullptr) {
@@ -901,10 +917,33 @@ class Checker {
   [[gnu::noinline, gnu::cold]] int32_t preludeSignatureResolvedMinArgumentCountSlow(const Signature* s) const;
   [[gnu::noinline, gnu::cold]] const SignatureExtra* preludeSignatureExtraSlow(const Signature* s) const;
 
+  // A lazily computed field that store-mode tasks on other threads may be writing: a word-size field is read and
+  // written atomically, so a reader sees either nothing or what the writer finished before publishing.
+  template <class F>
+  static constexpr bool kAtomicField = std::is_trivially_copyable_v<F> && sizeof(F) <= sizeof(void*) &&
+                                       std::atomic_ref<F>::required_alignment <= alignof(F);
+  template <class F>
+  [[gnu::always_inline]] static F loadField(const F& f) {
+    if constexpr (kAtomicField<F>) {
+      return std::atomic_ref(const_cast<F&>(f)).load(std::memory_order_acquire);
+    } else {
+      return f;
+    }
+  }
+  template <class F>
+  [[gnu::always_inline]] static void storeField(F& f, F v) {
+    if constexpr (kAtomicField<F>) {
+      std::atomic_ref(f).store(v, std::memory_order_release);
+    } else {
+      f = v;
+    }
+  }
+
   template <class T, class Field, class OvField>
-  Field readTypeField(const T* t, Field T::* direct, OvField PreludeTypeOverlay::* ovMember) const {
-    if (!t->isPrelude) [[likely]] {
-      return t->*direct;
+  [[gnu::always_inline]] Field readTypeField(const T* t, Field T::* direct,
+                                             OvField PreludeTypeOverlay::* ovMember) const {
+    if (!usesOverlay(t)) [[likely]] {
+      return loadField(t->*direct);
     }
     if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr) {
       return ov->*ovMember;
@@ -912,30 +951,63 @@ class Checker {
     return t->*direct;
   }
 
-  ObjectFlags typeObjectFlags(const Type* t) const {
-    return !t->isPrelude ? t->objectFlags : preludeObjectFlagsSlow(t);
+  [[gnu::always_inline]] ObjectFlags typeObjectFlags(const Type* t) const {
+    return !usesOverlay(t) ? t->allObjectFlags() : preludeObjectFlagsSlow(t);
   }
   void addTypeObjectFlags(Type* t, ObjectFlags flags) {
-    if (!t->isPrelude) [[likely]] {
-      t->objectFlags |= flags;
+    if (!usesOverlay(t)) [[likely]] {
+      ObjectFlags early = flags & ~Type::kLazyObjectFlagsMask;
+      if (early != ObjectFlags::None) [[unlikely]] {
+        t->objectFlags |= early;
+      }
+      t->lazyObjectFlags.fetch_or(lazyObjectFlagBits(flags), std::memory_order_relaxed);
     } else {
       addPreludeObjectFlagsSlow(t, flags);
     }
   }
   void clearTypeObjectFlags(Type* t, ObjectFlags flags) {
-    if (!t->isPrelude) [[likely]] {
-      t->objectFlags &= ~flags;
+    if (!usesOverlay(t)) [[likely]] {
+      ObjectFlags early = flags & ~Type::kLazyObjectFlagsMask;
+      if (early != ObjectFlags::None) [[unlikely]] {
+        t->objectFlags &= ~early;
+      }
+      // Clearing MembersResolved asks for the members to be resolved again (getBaseTypes, after circular base
+      // types), so they are no longer complete either. TODO(M4 4c): re-resolving members other tasks may be reading
+      // is not yet safe on threads; it only follows a circular base type.
+      if (core::hasFlag(flags, ObjectFlags::MembersResolved)) {
+        flags |= ObjectFlags::MembersComplete;
+      }
+      t->lazyObjectFlags.fetch_and(static_cast<uint16_t>(~lazyObjectFlagBits(flags)), std::memory_order_relaxed);
     } else {
       clearPreludeObjectFlagsSlow(t, flags);
     }
+  }
+  // Whether t's members are resolved for a reader that does not go through resolveStructuredTypeMembers. On a
+  // shared type the task holding the members claim sets MembersResolved before it fills the members, so other tasks
+  // read them only once that claim is let go.
+  bool membersResolvedForReader(const Type* t) const {
+    if (!core::hasFlag(typeObjectFlags(t), ObjectFlags::MembersResolved)) {
+      return false;
+    }
+    if (!shareInstantiationMaps_ || usesOverlay(t)) {
+      return true;
+    }
+    // A type made with its members (never claimed) is as good as complete.
+    uint16_t lazy = t->lazyObjectFlags.load(std::memory_order_acquire);
+    return (lazy & lazyObjectFlagBits(ObjectFlags::MembersComplete)) != 0 ||
+           (lazy & lazyObjectFlagBits(ObjectFlags::MembersClaimed)) == 0 || holdsClaim(t);
+  }
+  static constexpr uint16_t lazyObjectFlagBits(ObjectFlags flags) {
+    return static_cast<uint16_t>(static_cast<uint32_t>(flags & Type::kLazyObjectFlagsMask) >>
+                                 Type::kLazyObjectFlagsShift);
   }
 
   Type* literalFreshType(const LiteralType* t) const {
     return readTypeField(t, &LiteralType::freshType, &PreludeTypeOverlay::freshType);
   }
   void setLiteralFreshType(LiteralType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->freshType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->freshType, v);
     } else {
       ensurePreludeOverlay(t)->freshType = v;
     }
@@ -945,38 +1017,49 @@ class Checker {
     return readTypeField(t, &ConstrainedType::resolvedBaseConstraint, &PreludeTypeOverlay::resolvedBaseConstraint);
   }
   void setResolvedBaseConstraint(ConstrainedType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedBaseConstraint = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedBaseConstraint, v);
     } else {
       ensurePreludeOverlay(t)->resolvedBaseConstraint = v;
     }
   }
 
-  std::span<Type* const> resolvedTypeArguments(const TypeReference* t) const {
-    return !t->isPrelude ? t->resolvedTypeArguments : preludeResolvedTypeArgumentsSlow(t);
+  [[gnu::always_inline]] std::span<Type* const> resolvedTypeArguments(const TypeReference* t) const {
+    if (usesOverlay(t)) [[unlikely]] {
+      return preludeResolvedTypeArgumentsSlow(t);
+    }
+    // A deferred type reference's arguments are resolved later, by getTypeArguments, as a group that tasks claim;
+    // until that is complete they are not there for anyone to read.
+    if (t->node != nullptr &&
+        (t->lazyObjectFlags.load(std::memory_order_acquire) & Type::kTypeArgumentsCompleteBit) == 0) {
+      return {};
+    }
+    return t->resolvedTypeArguments;
   }
   void setResolvedTypeArguments(TypeReference* t, std::span<Type* const> v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedTypeArguments = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedTypeArguments, v);
     } else {
       ensurePreludeOverlay(t)->resolvedTypeArguments = v;
     }
   }
-  LazyState* typeRefLazy(const TypeReference* t) const { return !t->isPrelude ? t->lazy : preludeTypeRefLazySlow(t); }
+  [[gnu::always_inline]] LazyState* typeRefLazy(const TypeReference* t) const {
+    return !usesOverlay(t) ? t->lazy : preludeTypeRefLazySlow(t);
+  }
   void setTypeRefLazy(TypeReference* t, LazyState* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->lazy = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->lazy, v);
     } else {
       ensurePreludeOverlay(t)->lazy = v;
     }
   }
   LazyState* ensureMutableTypeRefLazy(TypeReference* t) {
-    return !t->isPrelude ? t->lazy : ensureMutablePreludeTypeRefLazySlow(t);
+    return !usesOverlay(t) ? t->lazy : ensureMutablePreludeTypeRefLazySlow(t);
   }
 
   const InstantiationMap* instantiations(const ObjectType* t) const {
-    return !t->isPrelude ? std::atomic_ref(const_cast<ObjectType*>(t)->instantiations).load(std::memory_order_acquire)
-                         : preludeInstantiationsSlow(t);
+    return !usesOverlay(t) ? std::atomic_ref(const_cast<ObjectType*>(t)->instantiations).load(std::memory_order_acquire)
+                           : preludeInstantiationsSlow(t);
   }
   InstantiationMap& ensureInstantiations(ObjectType* t) {
     return ensureInstantiations(t, [](InstantiationMap&) {});
@@ -984,7 +1067,7 @@ class Checker {
   // As above; seed fills a new map before any other task can see it.
   template <class Seed>
   InstantiationMap& ensureInstantiations(ObjectType* t, Seed&& seed) {
-    if (!t->isPrelude) [[likely]] {
+    if (!usesOverlay(t)) [[likely]] {
       return installInstantiationMap(t->instantiations, seed);
     }
     InstantiationMap& map = ensurePreludeInstantiationsSlow(t);
@@ -1016,33 +1099,33 @@ class Checker {
   }
 
   ast::SymbolTable* structuredMembers(const StructuredType* t) const {
-    return !t->isPrelude ? t->members : preludeStructuredMembersSlow(t);
+    return !usesOverlay(t) ? loadField(t->members) : preludeStructuredMembersSlow(t);
   }
   void setStructuredMembers(StructuredType* t, ast::SymbolTable* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->members = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->members, v);
     } else {
       ensurePreludeOverlay(t)->members = v;
     }
   }
-  std::span<ast::Symbol*> structuredProperties(const StructuredType* t) const {
-    return !t->isPrelude ? t->properties : preludeStructuredPropertiesSlow(t);
+  [[gnu::always_inline]] std::span<ast::Symbol*> structuredProperties(const StructuredType* t) const {
+    return !usesOverlay(t) ? t->properties : preludeStructuredPropertiesSlow(t);
   }
   void setStructuredProperties(StructuredType* t, std::span<ast::Symbol*> v) {
-    if (!t->isPrelude) [[likely]] {
-      t->properties = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->properties, v);
     } else {
       ensurePreludeOverlay(t)->properties = v;
     }
   }
   std::span<ast::Symbol*> ensureMutableStructuredProperties(StructuredType* t) {
-    return !t->isPrelude ? t->properties : ensureMutablePreludeStructuredPropertiesSlow(t);
+    return !usesOverlay(t) ? t->properties : ensureMutablePreludeStructuredPropertiesSlow(t);
   }
   const StructuredTypeExtra* structuredExtra(const StructuredType* t) const {
-    return !t->isPrelude ? t->extra : preludeStructuredExtraSlow(t);
+    return !usesOverlay(t) ? t->extra : preludeStructuredExtraSlow(t);
   }
   StructuredTypeExtra* ensureStructuredExtra(StructuredType* t) {
-    if (!t->isPrelude) [[likely]] {
+    if (!usesOverlay(t)) [[likely]] {
       if (t->extra == nullptr) {
         t->extra = arena_.make<StructuredTypeExtra>();
       }
@@ -1068,7 +1151,7 @@ class Checker {
     const StructuredTypeExtra* e = structuredExtra(t);
     return e == nullptr ? std::span<IndexInfo* const>{} : e->indexInfos;
   }
-  LazyState* structuredLazyState(StructuredType* t) const {
+  [[gnu::always_inline]] LazyState* structuredLazyState(StructuredType* t) const {
     if (core::hasFlag(t->objectFlags, ObjectFlags::ClassOrInterface | ObjectFlags::Reference)) {
       return typeRefLazy(t->asType()->asTypeReference());
     }
@@ -1092,8 +1175,8 @@ class Checker {
     return readTypeField(t, &InterfaceType::thisType, &PreludeTypeOverlay::thisType);
   }
   void setInterfaceThisType(InterfaceType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->thisType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->thisType, v);
     } else {
       ensurePreludeOverlay(t)->thisType = v;
     }
@@ -1102,8 +1185,8 @@ class Checker {
     return readTypeField(t, &InterfaceType::baseTypesResolved, &PreludeTypeOverlay::baseTypesResolved);
   }
   void setInterfaceBaseTypesResolved(InterfaceType* t, bool v) {
-    if (!t->isPrelude) [[likely]] {
-      t->baseTypesResolved = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->baseTypesResolved, v);
     } else {
       ensurePreludeOverlay(t)->baseTypesResolved = v;
     }
@@ -1112,8 +1195,8 @@ class Checker {
     return readTypeField(t, &InterfaceType::resolvedBaseTypes, &PreludeTypeOverlay::resolvedBaseTypes);
   }
   void setInterfaceResolvedBaseTypes(InterfaceType* t, std::span<Type* const> v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedBaseTypes = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedBaseTypes, v);
     } else {
       ensurePreludeOverlay(t)->resolvedBaseTypes = v;
     }
@@ -1123,8 +1206,8 @@ class Checker {
                          &PreludeTypeOverlay::resolvedBaseConstructorType);
   }
   void setInterfaceResolvedBaseConstructorType(InterfaceType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedBaseConstructorType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedBaseConstructorType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedBaseConstructorType = v;
     }
@@ -1133,8 +1216,8 @@ class Checker {
     return readTypeField(t, &InterfaceType::declaredMembersResolved, &PreludeTypeOverlay::declaredMembersResolved);
   }
   void setInterfaceDeclaredMembersResolved(InterfaceType* t, bool v) {
-    if (!t->isPrelude) [[likely]] {
-      t->declaredMembersResolved = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->declaredMembersResolved, v);
     } else {
       ensurePreludeOverlay(t)->declaredMembersResolved = v;
     }
@@ -1143,8 +1226,8 @@ class Checker {
     return readTypeField(t, &InterfaceType::declaredMembers, &PreludeTypeOverlay::declaredMembers);
   }
   void setInterfaceDeclaredMembers(InterfaceType* t, ast::SymbolTable* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->declaredMembers = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->declaredMembers, v);
     } else {
       ensurePreludeOverlay(t)->declaredMembers = v;
     }
@@ -1153,8 +1236,8 @@ class Checker {
     return readTypeField(t, &InterfaceType::declaredCallSignatures, &PreludeTypeOverlay::declaredCallSignatures);
   }
   void setInterfaceDeclaredCallSignatures(InterfaceType* t, std::span<Signature* const> v) {
-    if (!t->isPrelude) [[likely]] {
-      t->declaredCallSignatures = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->declaredCallSignatures, v);
     } else {
       ensurePreludeOverlay(t)->declaredCallSignatures = v;
     }
@@ -1164,8 +1247,8 @@ class Checker {
                          &PreludeTypeOverlay::declaredConstructSignatures);
   }
   void setInterfaceDeclaredConstructSignatures(InterfaceType* t, std::span<Signature* const> v) {
-    if (!t->isPrelude) [[likely]] {
-      t->declaredConstructSignatures = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->declaredConstructSignatures, v);
     } else {
       ensurePreludeOverlay(t)->declaredConstructSignatures = v;
     }
@@ -1174,15 +1257,15 @@ class Checker {
     return readTypeField(t, &InterfaceType::declaredIndexInfos, &PreludeTypeOverlay::declaredIndexInfos);
   }
   void setInterfaceDeclaredIndexInfos(InterfaceType* t, std::span<IndexInfo* const> v) {
-    if (!t->isPrelude) [[likely]] {
-      t->declaredIndexInfos = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->declaredIndexInfos, v);
     } else {
       ensurePreludeOverlay(t)->declaredIndexInfos = v;
     }
   }
 
   const ast::SymbolTable* unionPropertyCache(const UnionOrIntersectionType* t, bool withoutAugment) const {
-    if (!t->isPrelude) [[likely]] {
+    if (!usesOverlay(t)) [[likely]] {
       return withoutAugment ? t->propertyCacheWithoutFunctionPropertyAugment : t->propertyCache;
     }
     if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr) {
@@ -1191,7 +1274,7 @@ class Checker {
     return withoutAugment ? t->propertyCacheWithoutFunctionPropertyAugment : t->propertyCache;
   }
   ast::SymbolTable* ensureUnionPropertyCache(UnionOrIntersectionType* t, bool withoutAugment) {
-    if (!t->isPrelude) [[likely]] {
+    if (!usesOverlay(t)) [[likely]] {
       ast::SymbolTable*& slot = withoutAugment ? t->propertyCacheWithoutFunctionPropertyAugment : t->propertyCache;
       if (slot == nullptr) {
         slot = ast::newSymbolTable(arena_);
@@ -1204,8 +1287,8 @@ class Checker {
     return readTypeField(t, &UnionOrIntersectionType::resolvedProperties, &PreludeTypeOverlay::resolvedProperties);
   }
   void setUnionResolvedProperties(UnionOrIntersectionType* t, std::span<ast::Symbol* const> v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedProperties = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedProperties, v);
     } else {
       ensurePreludeOverlay(t)->resolvedProperties = v;
     }
@@ -1214,8 +1297,8 @@ class Checker {
     return readTypeField(t, &UnionType::regularType, &PreludeTypeOverlay::unionRegularType);
   }
   void setUnionRegularType(UnionType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->regularType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->regularType, v);
     } else {
       ensurePreludeOverlay(t)->unionRegularType = v;
     }
@@ -1224,8 +1307,8 @@ class Checker {
     return readTypeField(t, &UnionType::resolvedReducedType, &PreludeTypeOverlay::resolvedReducedType);
   }
   void setUnionReducedType(UnionType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedReducedType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedReducedType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedReducedType = v;
     }
@@ -1234,14 +1317,14 @@ class Checker {
     return readTypeField(t, &UnionType::keyPropertyName, &PreludeTypeOverlay::keyPropertyName);
   }
   void setUnionKeyPropertyName(UnionType* t, std::string_view v) {
-    if (!t->isPrelude) [[likely]] {
-      t->keyPropertyName = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->keyPropertyName, v);
     } else {
       ensurePreludeOverlay(t)->keyPropertyName = v;
     }
   }
   const ConstituentMap* unionConstituentMap(const UnionType* t) const {
-    if (!t->isPrelude) [[likely]] {
+    if (!usesOverlay(t)) [[likely]] {
       return t->constituentMap;
     }
     if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr && ov->constituentMap != nullptr) {
@@ -1250,8 +1333,8 @@ class Checker {
     return t->constituentMap;
   }
   void setUnionConstituentMap(UnionType* t, ConstituentMap* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->constituentMap = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->constituentMap, v);
     } else {
       ensurePreludeOverlay(t)->constituentMap = v;
     }
@@ -1260,8 +1343,8 @@ class Checker {
     return readTypeField(t, &IntersectionType::resolvedApparentType, &PreludeTypeOverlay::resolvedApparentType);
   }
   void setIntersectionResolvedApparentType(IntersectionType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedApparentType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedApparentType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedApparentType = v;
     }
@@ -1271,8 +1354,8 @@ class Checker {
                          &PreludeTypeOverlay::uniqueLiteralFilledInstantiation);
   }
   void setIntersectionUniqueLiteralFilled(IntersectionType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->uniqueLiteralFilledInstantiation = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->uniqueLiteralFilledInstantiation, v);
     } else {
       ensurePreludeOverlay(t)->uniqueLiteralFilledInstantiation = v;
     }
@@ -1282,8 +1365,8 @@ class Checker {
     return readTypeField(t, &TypeParameter::constraint, &PreludeTypeOverlay::tpConstraint);
   }
   void setTypeParameterConstraint(TypeParameter* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->constraint = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->constraint, v);
     } else {
       ensurePreludeOverlay(t)->tpConstraint = v;
     }
@@ -1292,8 +1375,8 @@ class Checker {
     return readTypeField(t, &TypeParameter::resolvedDefaultType, &PreludeTypeOverlay::resolvedDefaultType);
   }
   void setTypeParameterResolvedDefaultType(TypeParameter* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedDefaultType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedDefaultType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedDefaultType = v;
     }
@@ -1302,8 +1385,8 @@ class Checker {
     return readTypeField(t, &TypeParameter::distributedType, &PreludeTypeOverlay::distributedType);
   }
   void setTypeParameterDistributedType(TypeParameter* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->distributedType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->distributedType, v);
     } else {
       ensurePreludeOverlay(t)->distributedType = v;
     }
@@ -1313,8 +1396,8 @@ class Checker {
     return readTypeField(t, &MappedType::typeParameter, &PreludeTypeOverlay::mappedTypeParameter);
   }
   void setMappedTypeParameter(MappedType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->typeParameter = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->typeParameter, v);
     } else {
       ensurePreludeOverlay(t)->mappedTypeParameter = v;
     }
@@ -1323,8 +1406,8 @@ class Checker {
     return readTypeField(t, &MappedType::constraintType, &PreludeTypeOverlay::mappedConstraintType);
   }
   void setMappedConstraintType(MappedType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->constraintType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->constraintType, v);
     } else {
       ensurePreludeOverlay(t)->mappedConstraintType = v;
     }
@@ -1333,8 +1416,8 @@ class Checker {
     return readTypeField(t, &MappedType::nameType, &PreludeTypeOverlay::mappedNameType);
   }
   void setMappedNameType(MappedType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->nameType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->nameType, v);
     } else {
       ensurePreludeOverlay(t)->mappedNameType = v;
     }
@@ -1343,8 +1426,8 @@ class Checker {
     return readTypeField(t, &MappedType::templateType, &PreludeTypeOverlay::mappedTemplateType);
   }
   void setMappedTemplateType(MappedType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->templateType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->templateType, v);
     } else {
       ensurePreludeOverlay(t)->mappedTemplateType = v;
     }
@@ -1353,8 +1436,8 @@ class Checker {
     return readTypeField(t, &MappedType::modifiersType, &PreludeTypeOverlay::mappedModifiersType);
   }
   void setMappedModifiersType(MappedType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->modifiersType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->modifiersType, v);
     } else {
       ensurePreludeOverlay(t)->mappedModifiersType = v;
     }
@@ -1363,8 +1446,8 @@ class Checker {
     return readTypeField(t, &MappedType::resolvedApparentType, &PreludeTypeOverlay::resolvedApparentType);
   }
   void setMappedResolvedApparentType(MappedType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedApparentType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedApparentType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedApparentType = v;
     }
@@ -1373,8 +1456,8 @@ class Checker {
     return readTypeField(t, &MappedType::containsError, &PreludeTypeOverlay::containsError);
   }
   void setMappedContainsError(MappedType* t, bool v) {
-    if (!t->isPrelude) [[likely]] {
-      t->containsError = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->containsError, v);
     } else {
       ensurePreludeOverlay(t)->containsError = v;
     }
@@ -1384,8 +1467,8 @@ class Checker {
     return readTypeField(t, &EvolvingArrayType::finalArrayType, &PreludeTypeOverlay::finalArrayType);
   }
   void setEvolvingFinalArrayType(EvolvingArrayType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->finalArrayType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->finalArrayType, v);
     } else {
       ensurePreludeOverlay(t)->finalArrayType = v;
     }
@@ -1395,8 +1478,8 @@ class Checker {
     return readTypeField(t, &IndexedAccessType::resolvedConstraint, &PreludeTypeOverlay::resolvedConstraint);
   }
   void setIndexedAccessResolvedConstraint(IndexedAccessType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedConstraint = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedConstraint, v);
     } else {
       ensurePreludeOverlay(t)->resolvedConstraint = v;
     }
@@ -1406,8 +1489,8 @@ class Checker {
     return readTypeField(t, &ConditionalType::resolvedTrueType, &PreludeTypeOverlay::resolvedTrueType);
   }
   void setConditionalResolvedTrueType(ConditionalType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedTrueType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedTrueType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedTrueType = v;
     }
@@ -1416,8 +1499,8 @@ class Checker {
     return readTypeField(t, &ConditionalType::resolvedFalseType, &PreludeTypeOverlay::resolvedFalseType);
   }
   void setConditionalResolvedFalseType(ConditionalType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedFalseType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedFalseType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedFalseType = v;
     }
@@ -1426,8 +1509,8 @@ class Checker {
     return readTypeField(t, &ConditionalType::resolvedInferredTrueType, &PreludeTypeOverlay::resolvedInferredTrueType);
   }
   void setConditionalResolvedInferredTrueType(ConditionalType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedInferredTrueType = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedInferredTrueType, v);
     } else {
       ensurePreludeOverlay(t)->resolvedInferredTrueType = v;
     }
@@ -1437,8 +1520,8 @@ class Checker {
                          &PreludeTypeOverlay::resolvedDefaultConstraint);
   }
   void setConditionalResolvedDefaultConstraint(ConditionalType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedDefaultConstraint = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedDefaultConstraint, v);
     } else {
       ensurePreludeOverlay(t)->resolvedDefaultConstraint = v;
     }
@@ -1448,8 +1531,8 @@ class Checker {
                          &PreludeTypeOverlay::resolvedConstraintOfDistributive);
   }
   void setConditionalResolvedConstraintOfDistributive(ConditionalType* t, Type* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->resolvedConstraintOfDistributive = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->resolvedConstraintOfDistributive, v);
     } else {
       ensurePreludeOverlay(t)->resolvedConstraintOfDistributive = v;
     }
@@ -1458,8 +1541,8 @@ class Checker {
     return readTypeField(t, &ConditionalType::combinedMapper, &PreludeTypeOverlay::combinedMapper);
   }
   void setConditionalCombinedMapper(ConditionalType* t, TypeMapper* v) {
-    if (!t->isPrelude) [[likely]] {
-      t->combinedMapper = v;
+    if (!usesOverlay(t)) [[likely]] {
+      storeField(t->combinedMapper, v);
     } else {
       ensurePreludeOverlay(t)->combinedMapper = v;
     }
@@ -1491,27 +1574,28 @@ class Checker {
     }
   }
   Type* signatureResolvedReturnType(const Signature* s) const {
-    return !isPreludeSignature(s) ? s->resolvedReturnType : preludeSignatureResolvedReturnTypeSlow(s);
+    return !isPreludeSignature(s) ? loadField(s->resolvedReturnType) : preludeSignatureResolvedReturnTypeSlow(s);
   }
   void setSignatureResolvedReturnType(Signature* s, Type* v) {
     if (!isPreludeSignature(s)) [[likely]] {
-      s->resolvedReturnType = v;
+      storeField(s->resolvedReturnType, v);
     } else {
       ensurePreludeSigOverlay(s)->resolvedReturnType = v;
     }
   }
   int32_t signatureResolvedMinArgumentCount(const Signature* s) const {
-    return !isPreludeSignature(s) ? s->resolvedMinArgumentCount : preludeSignatureResolvedMinArgumentCountSlow(s);
+    return !isPreludeSignature(s) ? loadField(s->resolvedMinArgumentCount)
+                                  : preludeSignatureResolvedMinArgumentCountSlow(s);
   }
   void setSignatureResolvedMinArgumentCount(Signature* s, int32_t v) {
     if (!isPreludeSignature(s)) [[likely]] {
-      s->resolvedMinArgumentCount = v;
+      storeField(s->resolvedMinArgumentCount, v);
     } else {
       ensurePreludeSigOverlay(s)->resolvedMinArgumentCount = v;
     }
   }
   const SignatureExtra* signatureExtra(const Signature* s) const {
-    return !isPreludeSignature(s) ? s->extra : preludeSignatureExtraSlow(s);
+    return !isPreludeSignature(s) ? loadField(s->extra) : preludeSignatureExtraSlow(s);
   }
   std::span<Type* const> signatureTypeParameters(const Signature* s) const {
     const SignatureExtra* extra = signatureExtra(s);
@@ -1556,6 +1640,12 @@ class Checker {
   Type* getTypeAtLocation(ast::Node* node);
   Type* getContextualType(ast::Node* node, ContextFlags contextFlags);
   Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
+  Type* getTypeOfVariableOrParameterOrPropertyInStore(ast::Symbol* symbol);
+  Type* getTypeOfSymbolWorker(ast::Symbol* symbol);
+  Type* getReturnTypeOfSignatureWorker(Signature* sig);
+  ast::Symbol* structuredGetPropertyAtShared(StructuredType* t, size_t index, LazyState* lazy);
+  Signature* getResolvedSignatureWorker(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
+                                        CheckMode checkMode);
   std::string typeToString(Type* t, ast::Node* enclosingDeclaration = nullptr);
   std::string symbolToString(ast::Symbol* symbol);
   std::string signatureToString(Signature* s);
@@ -1630,6 +1720,7 @@ class Checker {
   Type* getApparentType(Type* t);
   Type* getBaseConstructorTypeOfClass(Type* t);
   std::span<Type* const> getBaseTypes(Type* t);
+  std::span<Type* const> getBaseTypesWorker(Type* t);
   Type* getNonNullableType(Type* t);
   std::span<Signature* const> getSignaturesOfType(Type* t, SignatureKind kind);
   std::vector<Type*> getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(ast::Symbol* symbol);
@@ -1708,6 +1799,7 @@ class Checker {
   Type* getDefaultTypeArgumentType(bool isInJavaScriptFile);
   Type* getDefaultOrUnknownFromTypeParameter(Type* t);
   Type* getResolvedTypeParameterDefault(Type* t);
+  Type* resolveTypeParameterDefaultShared(Type* t);
   std::vector<Type*> getTypeArgumentsFromNode(ast::Node* node);
   std::vector<Signature*> getDefaultConstructSignatures(Type* classType);
 
@@ -1990,7 +2082,7 @@ class Checker {
       }
     }
     const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
-    return links != nullptr ? links->resolvedType : nullptr;
+    return links != nullptr ? loadField(links->resolvedType) : nullptr;
   }
   Type* tryGetCachedTypeAliasType(ast::Symbol* symbol) {
     if (activeTask_ != nullptr || hasCommittedToStore_) {
@@ -2001,7 +2093,7 @@ class Checker {
       }
     }
     const TypeAliasLinks* links = typeAliasLinks_.tryGet(symbol);
-    return links != nullptr ? links->declaredType : nullptr;
+    return links != nullptr ? loadField(links->declaredType) : nullptr;
   }
   ast::Symbol* tryGetCachedAliasTarget(ast::Symbol* symbol) {
     if (activeTask_ != nullptr || hasCommittedToStore_) {
@@ -2012,7 +2104,15 @@ class Checker {
       }
     }
     const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(symbol);
-    return links != nullptr ? links->aliasTarget : nullptr;
+    return links != nullptr ? loadField(links->aliasTarget) : nullptr;
+  }
+  // Records in the task's table a result this task found on the links instead of computing it. Store tasks that share
+  // links skip this: the result may come from another task that has not committed yet, and an entry here with no
+  // diagnostics could reach the store first and drop the diagnostics the computing task recorded.
+  void recordLinkedResult(store::SharedTable& table, store::FileId file, store::Key key, uint32_t id) {
+    if (!shareInstantiationMaps_) {
+      activeTask_->writeWithPayloads(table, file, key, id, {});
+    }
   }
   Type* tryGetCachedTypeNode(ast::Node* node) {
     if (activeTask_ != nullptr || hasCommittedToStore_) {
@@ -2022,8 +2122,21 @@ class Checker {
         }
       }
     }
-    const TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
-    return links != nullptr ? links->resolvedType : nullptr;
+    TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
+    if (links == nullptr) {
+      return nullptr;
+    }
+    if (shareInstantiationMaps_) {
+      // Another task may be computing it; its result is published before it lets go of the claim.
+      if (Type* t = std::atomic_ref(links->resolvedType).load(std::memory_order_acquire); t != nullptr) {
+        return t;
+      }
+      if (links->claim.load(std::memory_order_acquire) != 0 && !holdsClaim(&links->claim)) {
+        waitForClaim(&links->claim, [&] { return links->claim.load(std::memory_order_acquire) == 0; });
+      }
+      return std::atomic_ref(links->resolvedType).load(std::memory_order_acquire);
+    }
+    return links->resolvedType;
   }
   Type* tryGetCachedExprType(ast::Node* node) {
     if (activeTask_ != nullptr || hasCommittedToStore_) {
@@ -2034,7 +2147,7 @@ class Checker {
       }
     }
     const TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
-    return links != nullptr ? links->resolvedType : nullptr;
+    return links != nullptr ? loadField(links->resolvedType) : nullptr;
   }
   store::SharedTable& resolvedSymbolTableFor(const ast::Node* node) {
     uint64_t raw = node->id.load(std::memory_order_relaxed);
@@ -2055,6 +2168,24 @@ class Checker {
   }
   template <class Compute>
   Type* cachedTypeNode(ast::Node* node, Compute&& compute) {
+    if (shareInstantiationMaps_ && activeTask_ != nullptr && store_->nodeKey(node).valid()) {
+      TypeNodeLinks* links = typeNodeLinks_.get(node);
+      // If waiting would never end, compute without the claim and do not publish.
+      return withClaimOr(
+          links->claim,
+          [&] {
+            Type* t = cachedTypeNodeInStore(node, compute);
+            Type* expected = nullptr;
+            std::atomic_ref(links->resolvedType)
+                .compare_exchange_strong(expected, t, std::memory_order_acq_rel, std::memory_order_acquire);
+            return t;
+          },
+          [&] { return cachedTypeNodeInStore(node, compute); });
+    }
+    return cachedTypeNodeInStore(node, compute);
+  }
+  template <class Compute>
+  Type* cachedTypeNodeInStore(ast::Node* node, Compute&& compute) {
     if (activeTask_ != nullptr) {
       if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
         if (uint32_t id = activeTask_->read(store_->typeNodes(), sk.file, sk.key); id != 0) {
@@ -2062,7 +2193,7 @@ class Checker {
         }
         if (const TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
             links != nullptr && links->resolvedType != nullptr) {
-          activeTask_->writeWithPayloads(store_->typeNodes(), sk.file, sk.key, links->resolvedType->id, {});
+          recordLinkedResult(store_->typeNodes(), sk.file, sk.key, links->resolvedType->id);
           return links->resolvedType;
         }
         TSPP_CENSUS_NODE_MISS(TypeNode, node);
@@ -2091,6 +2222,10 @@ class Checker {
   }
   template <class Compute>
   Type* cachedValueSymbolType(ast::Symbol* symbol, Compute&& compute) {
+    return cachedValueSymbolTypeInStore(symbol, compute);
+  }
+  template <class Compute>
+  Type* cachedValueSymbolTypeInStore(ast::Symbol* symbol, Compute&& compute) {
     if (!isStoreValueSymbolTypeBypassed(symbol)) {
       if (activeTask_ != nullptr) {
         if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
@@ -2099,7 +2234,7 @@ class Checker {
           }
           if (const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
               links != nullptr && links->resolvedType != nullptr) {
-            activeTask_->writeWithPayloads(store_->valueSymbolTypes(), sk.file, sk.key, links->resolvedType->id, {});
+            recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, links->resolvedType->id);
             return links->resolvedType;
           }
           store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
@@ -2132,16 +2267,22 @@ class Checker {
         if (uint32_t id = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); id != 0) {
           return storeTypeById(id);
         }
-        if (const DeclaredTypeLinks* links = declaredTypeLinks_.tryGet(symbol);
-            links != nullptr && links->declaredType != nullptr) {
-          activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, links->declaredType->id, {});
-          return links->declaredType;
+        if (DeclaredTypeLinks* links = declaredTypeLinks_.tryGet(symbol); links != nullptr) {
+          if (Type* published = loadPublished(links->declaredType); published != nullptr) {
+            recordLinkedResult(store_->declaredTypes(), sk.file, sk.key, published->id);
+            return published;
+          }
         }
         TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
         store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
         Type* t = compute();
         if (uint32_t existing = activeTask_->read(store_->declaredTypes(), sk.file, sk.key); existing != 0) {
           return storeTypeById(existing);
+        }
+        if (shareInstantiationMaps_) {
+          // Other tasks' tables have the type only once this task commits; publish it so they reuse it (a type
+          // parameter made twice is two types).
+          t = publishOnce(declaredTypeLinks_.get(symbol)->declaredType, t);
         }
         activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, t->id, frame.peek());
         frame.commitAndDrop();
@@ -2170,7 +2311,7 @@ class Checker {
         }
         if (const SymbolNodeLinks* links = symbolNodeLinks_.tryGet(node);
             links != nullptr && links->resolvedSymbol != nullptr) {
-          activeTask_->writeWithPayloads(table, sk.file, sk.key, storeEncodeSymbol(links->resolvedSymbol), {});
+          recordLinkedResult(table, sk.file, sk.key, storeEncodeSymbol(links->resolvedSymbol));
           return links->resolvedSymbol;
         }
         TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
@@ -2600,6 +2741,7 @@ class Checker {
   bool isLateBindableIndexSignature(ast::Node* node);
   bool isTypeUsableAsIndexSignatureDeclaration(Type* t);
   Type* checkComputedPropertyName(ast::Node* node);
+  Type* checkComputedPropertyNameWorker(ast::Node* node, TypeNodeLinks* links);
   void resolveUnionTypeMembers(Type* t);
   std::vector<Signature*> getArrayMemberCallSignatures(Type* t);
   bool isArrayOrTupleSymbol(ast::Symbol* symbol);
@@ -2808,6 +2950,7 @@ class Checker {
   MappedTypeNameTypeKind getMappedTypeNameTypeKind(Type* t);
   Type* getIndexTypeForMappedType(Type* t, IndexFlags indexFlags);
   Type* getTypeFromMappedTypeNode(ast::Node* node);
+  Type* getTypeFromMappedTypeNodeInStore(ast::Node* node);
   // Conditional types.
   Type* getTypeFromConditionalTypeNode(ast::Node* node);
   Type* getConditionalType(ConditionalRoot* root, TypeMapper* mapper, bool forConstraint, TypeAlias* alias);
@@ -2896,7 +3039,10 @@ class Checker {
   ast::SymbolTable* structuredGetMembers(StructuredType* t);
   std::span<ast::Symbol* const> getPropertiesOfType(Type* t);
   std::span<ast::Symbol* const> getPropertiesOfUnionOrIntersectionType(Type* t);
+  std::span<ast::Symbol* const> resolvePropertiesOfUnionOrIntersectionType(Type* t);
   ast::Symbol* getPropertyOfUnionOrIntersectionType(Type* t, std::string_view name,
+                                                    bool skipObjectFunctionPropertyAugment);
+  ast::Symbol* getCachedUnionOrIntersectionProperty(UnionOrIntersectionType* data, std::string_view name,
                                                     bool skipObjectFunctionPropertyAugment);
   ast::Symbol* getUnionOrIntersectionProperty(Type* t, std::string_view name, bool skipObjectFunctionPropertyAugment);
   ast::Symbol* createUnionOrIntersectionProperty(Type* containingType, std::string_view name,
@@ -2943,6 +3089,131 @@ class Checker {
   IndexInfo* findApplicableIndexInfo(std::span<IndexInfo* const> indexInfos, Type* keyType);
   bool isApplicableIndexType(Type* source, Type* target);
   StructuredType* resolveStructuredTypeMembers(Type* t);
+  void resolveStructuredTypeMembersWorker(Type* t);
+  void resolveClaimedStructuredTypeMembers(Type* t);
+  void privatizeTypeMembers(Type* t);
+  void resolveDeclaredMembersWorker(Type* t);
+  Type* tryGetDeclaredTypeOfSymbolWorker(ast::Symbol* symbol);
+  PreludeTypeOverlay* privatizeType(Type* t);
+  void snapshotOverlay(PreludeTypeOverlay* ov, Type* t);
+  void resetUnfinishedGroups(PreludeTypeOverlay* ov, Type* t);
+  void resolveMembersOrExportsTable(ast::Symbol* symbol, MembersAndExportsLinks* links,
+                                    MembersOrExportsResolutionKind resolutionKind);
+  // Claims on lazily computed groups shared by store-mode tasks (a type's members, a symbol's resolved tables),
+  // keyed by the group's address. The claimer computes the group; other tasks wait for it.
+  void pushClaim(const void* key);
+  void popClaim(const void* key);
+  bool holdsClaim(const void* key) const;
+  bool claimWouldDeadlock(const void* key) const;
+  // Runs fn while holding claim (0 free, 1 held): at once if this task already holds it further up its stack, else
+  // after taking it, waiting for another task to let go if need be.
+  template <class Fn>
+  auto withClaim(std::atomic<uint8_t>& claim, Fn&& fn) -> decltype(fn()) {
+    return withClaimOr(claim, fn, []() -> decltype(fn()) { core::fatal("withClaim: tasks wait for each other"); });
+  }
+  // As withClaim, but if waiting would never end (tasks waiting on each other in a cycle) runs onCycle instead,
+  // without the claim.
+  template <class Fn, class OnCycle>
+  auto withClaimOr(std::atomic<uint8_t>& claim, Fn&& fn, OnCycle&& onCycle) -> decltype(fn()) {
+    if (holdsClaim(&claim)) {
+      return fn();
+    }
+    for (;;) {
+      uint8_t free = 0;
+      if (claim.compare_exchange_weak(free, 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        break;
+      }
+      if (free != 0 && !waitForClaim(&claim, [&] { return claim.load(std::memory_order_acquire) == 0; })) {
+        return onCycle();
+      }
+    }
+    pushClaim(&claim);
+    auto result = fn();
+    popClaim(&claim);
+    claim.store(0, std::memory_order_release);
+    return result;
+  }
+  // A result that store-mode tasks share through a link field: what another task published there, if anything.
+  template <class T>
+  static T* loadPublished(T*& field) {
+    return std::atomic_ref(field).load(std::memory_order_acquire);
+  }
+  // Publishes value in field unless another task got there first, and returns what the field holds, so every task
+  // goes on with one object.
+  template <class T>
+  static T* publishOnce(T*& field, T* value) {
+    T* expected = nullptr;
+    if (std::atomic_ref(field).compare_exchange_strong(expected, value, std::memory_order_acq_rel,
+                                                       std::memory_order_acquire)) {
+      return value;
+    }
+    return expected;
+  }
+  // Caches value for key in a create-on-miss memo table and returns what the table holds. A checker overwrites what
+  // its own nested computation cached, as tsgo's map assignment does. A store-mode task keeps another task's entry,
+  // so tasks that computed the same entry at once all go on with one object.
+  template <class Map, class K, class V>
+  V cacheResult(Map& map, const K& key, V value) {
+    return map.publish(key, value, localUid_);
+  }
+  // Waits until released() says another task has completed or given up its claim on key. Returns false if waiting
+  // would never end.
+  template <class Released>
+  bool waitForClaim(const void* key, Released&& released) {
+    // The wait edge goes up before the cycle check, which runs again while waiting: two tasks that start waiting on
+    // each other at once each see the other's edge (the edges are written and read sequentially consistently), so at
+    // least one of them gives up instead of both spinning.
+    waitingFor_.store(key, std::memory_order_seq_cst);
+    for (uint32_t spins = 0; !released(); ++spins) {
+      if ((spins & 63) == 0 && claimWouldDeadlock(key)) {
+        waitingFor_.store(nullptr, std::memory_order_seq_cst);
+        return false;
+      }
+      std::this_thread::yield();
+    }
+    waitingFor_.store(nullptr, std::memory_order_release);
+    return true;
+  }
+  // Computes a group of t's lazy fields once among tasks: claims it, or waits for the task that has, or, while this
+  // task holds the claim, returns at once so the caller reads what is there, as one checker does.
+  template <class Compute, class OnCycle>
+  void resolveTypeGroup(Type* t, const void* key, uint16_t claimedBit, uint16_t completeBit, Compute&& compute,
+                        OnCycle&& onCycle) {
+    for (;;) {
+      uint16_t lazy = t->lazyObjectFlags.load(std::memory_order_acquire);
+      if ((lazy & completeBit) != 0) {
+        return;
+      }
+      if ((lazy & claimedBit) != 0) {
+        if (holdsClaim(key)) {
+          return;
+        }
+        if (waitForClaim(key, [&] { return (t->lazyObjectFlags.load(std::memory_order_acquire) & claimedBit) == 0; })) {
+          continue;
+        }
+        onCycle();
+        return;
+      }
+      if (!t->lazyObjectFlags.compare_exchange_weak(lazy, lazy | claimedBit, std::memory_order_acq_rel,
+                                                    std::memory_order_acquire)) {
+        continue;
+      }
+      pushClaim(key);
+      compute();
+      popClaim(key);
+      releaseTypeGroup(t, claimedBit, completeBit);
+      return;
+    }
+  }
+
+  // Lets go of a claimed group and marks it complete (completeBit 0: incomplete, to be resolved again) in one release
+  // step, so no task sees the group free and unfinished, or claims it without seeing what the claimer wrote.
+  static void releaseTypeGroup(Type* t, uint16_t claimedBit, uint16_t completeBit) {
+    uint16_t lazy = t->lazyObjectFlags.load(std::memory_order_relaxed);
+    while (!t->lazyObjectFlags.compare_exchange_weak(lazy, static_cast<uint16_t>((lazy & ~claimedBit) | completeBit),
+                                                     std::memory_order_release, std::memory_order_relaxed)) {
+    }
+  }
   void resolveObjectTypeMembers(Type* t);
   void propagateResolvedDeclaredMembers();
   MemberLayout* getMemberLayout(Type* t, std::span<Type* const> baseTypes);
@@ -3003,6 +3274,7 @@ class Checker {
   bool typeHasCallOrConstructSignatures(Type* t);
   Type* getLiteralTypeFromProperty(ast::Symbol* prop, TypeFlags include, bool includeNonPublic);
   std::span<Type* const> getTypeArguments(Type* t);
+  std::span<Type* const> getTypeArgumentsWorker(Type* t);
   std::vector<Type*> getEffectiveTypeArguments(ast::Node* node, std::span<Type* const> typeParameters);
   Type* getEffectiveTypeArgumentAtIndex(ast::Node* node, std::span<Type* const> typeParameters, int32_t index);
   Type* getOptionalType(Type* t, bool isProperty);
@@ -3890,6 +4162,8 @@ class Checker {
   std::span<VarianceFlags const> getVariances(Type* t);
   std::span<VarianceFlags const> getAliasVariances(ast::Symbol* symbol);
   std::span<VarianceFlags const> getVariancesWorker(ast::Symbol* symbol, std::span<Type* const> typeParameters);
+  std::span<VarianceFlags const> computeVariances(ast::Symbol* symbol, std::span<Type* const> typeParameters,
+                                                  VarianceLinks* links);
   int getVarianceStackIndex(ast::Symbol* symbol);
   Type* createMarkerType(ast::Symbol* symbol, Type* source, Type* target);
   bool isMarkerType(Type* t);
@@ -4123,6 +4397,14 @@ class Checker {
   uint32_t preludeSignatureCount_ = 0;
   std::vector<ObjectFlags> preludeObjectFlags_;
   std::vector<PreludeTypeOverlay*> preludeTypeOverlays_;
+  // Types whose members this task resolved into an overlay of its own (privatizeTypeMembers).
+  bool hasPrivateOverlays_ = false;
+  ankerl::unordered_dense::map<const Type*, PreludeTypeOverlay*> privateOverlays_;
+  // Calls this task resolves without the shared links because waiting for the task holding them would never end.
+  ankerl::unordered_dense::set<const ast::Node*> privatelyResolvingSignatures_;
+  // Member and export tables this task resolved into links of its own, keyed by the shared table's state.
+  ankerl::unordered_dense::map<const void*, MembersAndExportsLinks*> privateMemberTables_;
+  uint64_t privatizedTypes_ = 0;
   std::vector<PreludeSignatureOverlay*> preludeSigOverlays_;
   ankerl::unordered_dense::map<const ConditionalRoot*, InstantiationMap*> preludeConditionalInstantiations_;
   ankerl::unordered_dense::map<const IndexInfo*, ast::Symbol*> preludeIndexInfoSymbols_;
@@ -4353,6 +4635,21 @@ class Checker {
   TypeMapper* restrictiveMapper_ = nullptr;
   int32_t conditionalConstraintDepth_ = 0;
   std::vector<Type*> awaitedTypeStack_;
+  // Indexed access types this store-mode task is simplifying, for getSimplifiedIndexedAccessType.
+  std::vector<CachedTypeKey> simplifyingIndexedAccess_;
+  // Type parameters whose defaults this store-mode task is resolving, and whether it found one circular.
+  std::vector<std::pair<Type*, bool>> resolvingTypeParameterDefaults_;
+  // Intersections this store-mode task is reducing, for getReducedTypeWorker.
+  std::vector<Type*> reducingIntersections_;
+  // Signatures whose type predicate this store-mode task is inferring from the body.
+  std::vector<Signature*> inferringTypePredicates_;
+  // Union properties whose discriminant status this store-mode task is computing, for isDiscriminantProperty.
+  std::vector<ast::Symbol*> computingDiscriminants_;
+  // Enums whose values computeEnumMemberValues is waiting for through the enum's claim, so that a fallback computing
+  // them unclaimed does not wait again.
+  std::vector<ast::Symbol*> enumValuesAwaited_;
+  // Variances this store-mode task computed for itself because waiting for another task's would never end.
+  ankerl::unordered_dense::map<ast::Symbol*, std::unique_ptr<VarianceLinks>> privateVarianceLinks_;
   std::vector<Type*> reverseMappedSourceStack_;
   std::vector<Type*> reverseMappedTargetStack_;
   ExpandingFlags reverseExpandingFlags_ = ExpandingFlags::None;
@@ -4368,6 +4665,24 @@ class Checker {
   ankerl::unordered_dense::set<ast::Symbol*> mergedExportsChecked_;
   ankerl::unordered_dense::set<ast::Symbol*> constructorOrFunctionChecked_;
   std::vector<ResolvingObjectType> resolvingObjectTypeStack_;
+  // The groups this task has claimed and not yet completed, innermost last, kept only while store tasks share types
+  // (sharesClaims); a checker that shares nothing holds every claim it sees. Other tasks read it to find who holds a
+  // claim, so the slots are atomic and live in chunks that never move: a chunk is installed before the count that
+  // reaches it is published. Claims nest as deep as lazy resolution does, which deep inputs make deep.
+  static constexpr size_t kClaimChunkBits = 12;
+  static constexpr size_t kClaimChunk = size_t{1} << kClaimChunkBits;
+  static constexpr size_t kMaxClaimChunks = 4096;
+  using ClaimChunk = std::atomic<const void*>[];
+  std::unique_ptr<std::atomic<std::atomic<const void*>*>[]> claimChunks_ =
+      std::make_unique<std::atomic<std::atomic<const void*>*>[]>(kMaxClaimChunks);
+  std::vector<std::unique_ptr<ClaimChunk>> claimChunkStorage_;
+  std::atomic<size_t> claimCount_{0};
+  bool sharesClaims() const { return shareInstantiationMaps_ && store_ != nullptr; }
+  std::atomic<const void*>& claimSlot(size_t i) const {
+    return claimChunks_[i >> kClaimChunkBits].load(std::memory_order_acquire)[i & (kClaimChunk - 1)];
+  }
+  // The group this task waits for another task to complete, or nullptr.
+  std::atomic<const void*> waitingFor_{nullptr};
   std::vector<ContextualInfo> contextualInfos_;
   std::vector<InferenceContextInfo> inferenceContextInfos_;
   std::vector<ast::Node*> callResolutionStack_;

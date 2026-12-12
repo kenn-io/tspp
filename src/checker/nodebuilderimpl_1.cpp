@@ -204,7 +204,7 @@ ast::Node* NodeBuilderImpl::appendReferenceToType(ast::Node* root, ast::Node* re
 
 bool isClassInstanceSide(Checker* c, Type* t) {
   return t->symbol != nullptr && core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Class) &&
-         (t == c->getDeclaredTypeOfClassOrInterface(t->symbol) ||
+         (t == c->getDeclaredTypeOfSymbol(t->symbol) ||
           (core::hasFlag(t->flags, TypeFlags::Object) &&
            core::hasFlag(t->objectFlags, ObjectFlags::IsClassInstanceClone)));
 }

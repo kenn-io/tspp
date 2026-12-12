@@ -8,6 +8,7 @@
 // no single-checker affinity when M4 shares types across threads.
 
 #include <ankerl/unordered_dense.h>
+#include <atomic>
 
 #include <array>
 #include <cstddef>
@@ -24,6 +25,7 @@
 #include "core/assert.hpp"
 #include "core/flags.hpp"
 #include "core/intern_map.hpp"
+#include "core/mutex.hpp"
 #include "core/options.gen.hpp"
 #include "core/tristate.gen.hpp"
 #include "diagnostics/diagnostics.hpp"
@@ -414,6 +416,10 @@ enum class ObjectFlags : uint32_t {
   IsNeverIntersectionComputed = 1U << 25,
   IsNeverIntersection = 1U << 26,
   IsConstrainedTypeVariable = 1U << 27,
+  // tspp, not tsgo: a type's resolved members are claimed by one task, then complete. Other tasks on other threads
+  // read them only once complete; MembersResolved, set before the members are filled, means that only to the claimer.
+  MembersClaimed = 1U << 30,
+  MembersComplete = 1U << 31,
 };
 TSPP_BITMASK(ObjectFlags)
 
@@ -801,9 +807,45 @@ struct Type {
   ObjectFlags objectFlags = ObjectFlags::None;
   TypeId id = 0;
   TypeKind kind = TypeKind::Intrinsic;
-  bool isPrelude = false;  // set by CheckerPrelude::freeze(); uses padding byte so sizeof(Type) stays 32
+  // Whether checkers read this type's lazy fields from overlays of their own: every checker for a frozen prelude
+  // type (kPreludeOverlay, set by CheckerPrelude::freeze()), and the task that resolved some of them privately
+  // (kPrivateOverlay, set by that task, which keeps the overlay). Uses a padding byte so sizeof(Type) stays 32.
+  uint8_t overlayBits = 0;
+  // Object flags set after the type was created (MembersResolved and the "computed" caches, all within bits 19-29),
+  // shifted down by kLazyObjectFlagsShift. Store-mode tasks on several threads may set them at once, so they live
+  // apart from objectFlags, which is written only before the type is shared. Uses the last padding bytes.
+  std::atomic<uint16_t> lazyObjectFlags{0};
   ast::Symbol* symbol = nullptr;
   TypeAlias* alias = nullptr;
+
+  static constexpr uint8_t kPreludeOverlay = 1;
+  static constexpr uint8_t kPrivateOverlay = 2;
+  uint8_t loadOverlayBits() const {
+    return std::atomic_ref(const_cast<uint8_t&>(overlayBits)).load(std::memory_order_relaxed);
+  }
+  bool isPrelude() const { return (loadOverlayBits() & kPreludeOverlay) != 0; }
+  static constexpr unsigned kLazyObjectFlagsShift = 19;
+  // Lazy-word bits past the last ObjectFlags bit: a union's key property name and constituent map, claimed by one task
+  // and then complete.
+  static constexpr uint16_t kKeyPropertyClaimedBit = uint16_t{1} << 13;
+  static constexpr uint16_t kKeyPropertyCompleteBit = uint16_t{1} << 14;
+  // The same two bits claim other groups on kinds of type that are never unions: a deferred type reference's
+  // arguments, and a class or interface's (or tuple's) base types.
+  static constexpr uint16_t kTypeArgumentsClaimedBit = kKeyPropertyClaimedBit;
+  static constexpr uint16_t kTypeArgumentsCompleteBit = kKeyPropertyCompleteBit;
+  static constexpr uint16_t kBaseTypesClaimedBit = kKeyPropertyClaimedBit;
+  static constexpr uint16_t kBaseTypesCompleteBit = kKeyPropertyCompleteBit;
+  // A union or intersection's resolved property list, published by the first task to finish it.
+  static constexpr uint16_t kUnionPropertiesCompleteBit = uint16_t{1} << 15;
+  // The same bit, on a lazily instantiated reference (never a union): its property slot array is installed.
+  static constexpr uint16_t kLazyPropertiesInstalledBit = kUnionPropertiesCompleteBit;
+  static constexpr ObjectFlags kLazyObjectFlagsMask =
+      static_cast<ObjectFlags>(uint32_t{0xffff} << kLazyObjectFlagsShift);
+  // Every object flag: those set at creation and those set lazily.
+  ObjectFlags allObjectFlags() const {
+    return objectFlags |
+           static_cast<ObjectFlags>(uint32_t{lazyObjectFlags.load(std::memory_order_relaxed)} << kLazyObjectFlagsShift);
+  }
 
   TypeId getId() const { return id; }
   TypeFlags getFlags() const { return flags; }
@@ -931,6 +973,9 @@ struct InterfaceType : TypeReference {
   Type* thisType = nullptr;
   bool baseTypesResolved = false;
   bool declaredMembersResolved = false;
+  // Store mode: free, claimed by the task resolving the declared members, or complete. declaredMembersResolved is
+  // set before the members are filled, which only the claimer may rely on.
+  std::atomic<uint8_t> declaredMembersState{0};
   Type* resolvedBaseConstructorType = nullptr;
   std::span<Type* const> resolvedBaseTypes;
   ast::SymbolTable* declaredMembers = nullptr;
@@ -1107,6 +1152,12 @@ struct Signature {
   Signature* target = nullptr;
   TypeMapper* mapper = nullptr;
   SignatureExtra* extra = nullptr;
+  // Store mode: free, claimed by the task resolving the return type, or complete once resolvedReturnType is
+  // published (see Checker::getReturnTypeOfSignature).
+  std::atomic<uint8_t> returnTypeState{0};
+  // SignatureFlags::NoTypePredicate for a signature that is not the frozen prelude's: set after the signature is
+  // shared, so it lives apart from flags, which other tasks read at the same time.
+  std::atomic<bool> noTypePredicate{false};
 
   SignatureId getId() const { return id; }
   SignatureFlags getFlags() const { return flags & ~(SignatureFlags::NoTypePredicate | SignatureFlags::Prelude); }
@@ -1204,7 +1255,8 @@ static_assert(std::is_trivially_destructible_v<TypeAlias>);
 // Link structs (types.go)
 
 struct SymbolReferenceLinks {
-  ast::SymbolFlags referenceKinds = ast::SymbolFlags::None;
+  // Any task's check may add a mark while another reads them.
+  core::RelaxedFlags<ast::SymbolFlags> referenceKinds;
 };
 
 struct ValueSymbolExtra {
@@ -1218,10 +1270,51 @@ struct ValueSymbolLinks {
   ast::Symbol* target = nullptr;
   TypeMapper* mapper = nullptr;
   ValueSymbolExtra* extra = nullptr;
+  // Store mode: free, claimed by the task computing resolvedType, or complete once it is published here.
+  enum : uint8_t { kFree = 0, kClaimed = 1, kComplete = 2 };
+  std::atomic<uint8_t> claim{0};
 
-  Type* getWriteType() const { return extra == nullptr ? nullptr : extra->writeType; }
-  Type* getNameType() const { return extra == nullptr ? nullptr : extra->nameType; }
-  Type* getContainingType() const { return extra == nullptr ? nullptr : extra->containingType; }
+  ValueSymbolLinks() = default;
+  ValueSymbolLinks(const ValueSymbolLinks& o)
+      : resolvedType(o.resolvedType), target(o.target), mapper(o.mapper), extra(o.extra) {}
+  ValueSymbolLinks& operator=(const ValueSymbolLinks& o) {
+    resolvedType = o.resolvedType;
+    target = o.target;
+    mapper = o.mapper;
+    extra = o.extra;
+    return *this;
+  }
+
+  // Store tasks on several threads may install the extra record and set its fields at once (ensureExtra): reads
+  // are acquire loads.
+  ValueSymbolExtra* loadExtra() const {
+    return std::atomic_ref(const_cast<ValueSymbolExtra*&>(extra)).load(std::memory_order_acquire);
+  }
+  Type* getWriteType() const { return loadExtraField(&ValueSymbolExtra::writeType); }
+  Type* getNameType() const { return loadExtraField(&ValueSymbolExtra::nameType); }
+  Type* getContainingType() const { return loadExtraField(&ValueSymbolExtra::containingType); }
+  // The extra record, installed once: a task that loses the race uses the winner's.
+  ValueSymbolExtra* ensureExtra(core::Arena& arena) {
+    if (ValueSymbolExtra* e = loadExtra(); e != nullptr) {
+      return e;
+    }
+    ValueSymbolExtra* fresh = arena.make<ValueSymbolExtra>();
+    ValueSymbolExtra* expected = nullptr;
+    if (std::atomic_ref(extra).compare_exchange_strong(expected, fresh, std::memory_order_acq_rel,
+                                                       std::memory_order_acquire)) {
+      return fresh;
+    }
+    return expected;
+  }
+  void setExtraField(core::Arena& arena, Type* ValueSymbolExtra::* field, Type* t) {
+    std::atomic_ref(ensureExtra(arena)->*field).store(t, std::memory_order_release);
+  }
+
+ private:
+  Type* loadExtraField(Type* ValueSymbolExtra::* field) const {
+    ValueSymbolExtra* e = loadExtra();
+    return e == nullptr ? nullptr : std::atomic_ref(e->*field).load(std::memory_order_acquire);
+  }
 };
 
 struct MappedSymbolLinks {
@@ -1246,6 +1339,21 @@ struct ModuleSymbolLinks {
   ast::SymbolTable* resolvedExports = nullptr;
   ankerl::unordered_dense::map<std::string, ast::Node*> typeOnlyExportStarMap;
   bool exportsChecked = false;
+  // Store mode: held by the task resolving the exports, which publishes resolvedExports (after
+  // typeOnlyExportStarMap) before it lets go.
+  std::atomic<uint8_t> claim{0};
+
+  ModuleSymbolLinks() = default;
+  ModuleSymbolLinks(const ModuleSymbolLinks& o)
+      : resolvedExports(o.resolvedExports),
+        typeOnlyExportStarMap(o.typeOnlyExportStarMap),
+        exportsChecked(o.exportsChecked) {}
+  ModuleSymbolLinks& operator=(const ModuleSymbolLinks& o) {
+    resolvedExports = o.resolvedExports;
+    typeOnlyExportStarMap = o.typeOnlyExportStarMap;
+    exportsChecked = o.exportsChecked;
+    return *this;
+  }
 };
 
 struct ReverseMappedSymbolLinks {
@@ -1276,6 +1384,25 @@ struct DeclaredTypeLinks {
   bool indexSignaturesChecked = false;
   bool typeParametersChecked = false;
   bool enumChecked = false;
+  // Store mode: free, claimed by the task computing the symbol's declared type, or complete. A declared type is
+  // published on the links before it is filled in, which only the claimer may rely on.
+  std::atomic<uint8_t> declaredState{0};
+
+  DeclaredTypeLinks() = default;
+  DeclaredTypeLinks(const DeclaredTypeLinks& o)
+      : declaredType(o.declaredType),
+        interfaceChecked(o.interfaceChecked),
+        indexSignaturesChecked(o.indexSignaturesChecked),
+        typeParametersChecked(o.typeParametersChecked),
+        enumChecked(o.enumChecked) {}
+  DeclaredTypeLinks& operator=(const DeclaredTypeLinks& o) {
+    declaredType = o.declaredType;
+    interfaceChecked = o.interfaceChecked;
+    indexSignaturesChecked = o.indexSignaturesChecked;
+    typeParametersChecked = o.typeParametersChecked;
+    enumChecked = o.enumChecked;
+    return *this;
+  }
 };
 
 enum class IterationUse : uint32_t {
@@ -1453,6 +1580,25 @@ struct ArrayLiteralLinks {
 
 struct MembersAndExportsLinks {
   std::array<ast::SymbolTable*, 2> tables = {nullptr, nullptr};
+  // Per table: unresolved, claimed by the task resolving it, or complete. A task reads another task's table only once
+  // it is complete; the claimer reads its own while resolving, as one checker does.
+  enum : uint8_t { kUnresolved = 0, kClaimed = 1, kComplete = 2 };
+  std::array<std::atomic<uint8_t>, 2> state = {};
+
+  MembersAndExportsLinks() = default;
+  MembersAndExportsLinks(const MembersAndExportsLinks& o) : tables(o.tables) { copyState(o); }
+  MembersAndExportsLinks& operator=(const MembersAndExportsLinks& o) {
+    tables = o.tables;
+    copyState(o);
+    return *this;
+  }
+
+ private:
+  void copyState(const MembersAndExportsLinks& o) {
+    for (size_t i = 0; i < state.size(); ++i) {
+      state[i].store(o.state[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
+  }
 };
 
 struct SpreadLinks {
@@ -1532,6 +1678,19 @@ struct VarianceLinks {
   // Go distinguishes a nil slice (not computed) from an empty one (circular); computed marks the latter.
   std::span<VarianceFlags const> variances;
   bool computed = false;
+  // Store mode: claimed by the task computing the variances, complete once they are published.
+  enum : uint8_t { kFree = 0, kClaimed = 1, kComplete = 2 };
+  std::atomic<uint8_t> state{kFree};
+
+  VarianceLinks() = default;
+  VarianceLinks(const VarianceLinks& o)
+      : variances(o.variances), computed(o.computed), state(o.state.load(std::memory_order_relaxed)) {}
+  VarianceLinks& operator=(const VarianceLinks& o) {
+    variances = o.variances;
+    computed = o.computed;
+    state.store(o.state.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    return *this;
+  }
 };
 
 struct VarianceStackEntry {
@@ -1559,6 +1718,21 @@ struct TypeNodeLinks {
   std::span<Type* const> outerTypeParameters;
   // Go tells a computed empty list from an unset one by nil.
   bool outerTypeParametersComputed = false;
+  // Store mode: held by the task computing resolvedType, which other tasks may reach before that task commits (a
+  // deferred type reference names its node), so the result is published here before the claim is let go.
+  std::atomic<uint8_t> claim{0};
+
+  TypeNodeLinks() = default;
+  TypeNodeLinks(const TypeNodeLinks& o)
+      : resolvedType(o.resolvedType),
+        outerTypeParameters(o.outerTypeParameters),
+        outerTypeParametersComputed(o.outerTypeParametersComputed) {}
+  TypeNodeLinks& operator=(const TypeNodeLinks& o) {
+    resolvedType = o.resolvedType;
+    outerTypeParameters = o.outerTypeParameters;
+    outerTypeParametersComputed = o.outerTypeParametersComputed;
+    return *this;
+  }
 };
 
 struct ComputedNameNodeLinks {
@@ -1575,6 +1749,9 @@ struct SourceFileLinks {
   bool unusedChecked = false;
   ast::Symbol* externalHelpersModule = nullptr;
   ExternalEmitHelpers requestedExternalEmitHelpers = ExternalEmitHelpers::None;
+  // Any task may queue a deferred check or an unused-identifier node in this file while its own task runs the queue,
+  // so the queues are used under queueMu.
+  core::CopyableMutex queueMu;
   std::vector<ast::Node*> deferredNodes;
   ankerl::unordered_dense::set<ast::Node*> deferredNodesSet;
   std::vector<ast::Node*> identifierCheckNodes;
@@ -1629,6 +1806,21 @@ struct SignatureLinks {
   Signature* resolvedSignature = nullptr;
   Signature* effectsSignature = nullptr;
   Signature* decoratorSignature = nullptr;
+  // Held by the task resolving resolvedSignature. resolvingSignature marks a resolution in progress, which means a
+  // cycle only to that task; others wait for the claim.
+  std::atomic<uint8_t> claim{0};
+
+  SignatureLinks() = default;
+  SignatureLinks(const SignatureLinks& o)
+      : resolvedSignature(o.resolvedSignature),
+        effectsSignature(o.effectsSignature),
+        decoratorSignature(o.decoratorSignature) {}
+  SignatureLinks& operator=(const SignatureLinks& o) {
+    resolvedSignature = o.resolvedSignature;
+    effectsSignature = o.effectsSignature;
+    decoratorSignature = o.decoratorSignature;
+    return *this;
+  }
 };
 
 static_assert(std::is_trivially_destructible_v<SymbolReferenceLinks>);

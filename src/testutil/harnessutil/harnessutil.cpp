@@ -53,6 +53,11 @@ bool testProgramUsesStore() {
   return useStore;
 }
 
+bool testProgramStoreTaskThreads() {
+  static const bool threads = std::getenv("TS_TEST_STORE_THREADS") != nullptr;
+  return threads;
+}
+
 int testProgramStoreTasks() {
   static const int tasks = [] {
     const char* s = std::getenv("TS_TEST_STORE_TASKS");
@@ -702,6 +707,7 @@ std::vector<ast::DiagnosticPtr> getCheckerDiagnostics(CompilationResult& compila
           .useStore = testProgramUsesStore(),
           .storeDiscardAndRecheck = testProgramStoreRecheck(),
           .storeTasks = testProgramStoreTasks(),
+          .storeTaskThreads = testProgramStoreTaskThreads(),
           .host = &*compilation.host});
       ast::SourceFile* isolatedFile = isolated->getSourceFileByPath(isolated->pathKeyForFileName(file->fileName()));
       std::ranges::move(isolated->getSemanticDiagnostics(isolatedFile), std::back_inserter(result));
@@ -791,6 +797,7 @@ void emitInOrder(CompilationResult& compilation, compiler::Program& program,
           .useStore = testProgramUsesStore(),
           .storeDiscardAndRecheck = testProgramStoreRecheck(),
           .storeTasks = testProgramStoreTasks(),
+          .storeTaskThreads = testProgramStoreTaskThreads(),
           .host = &*compilation.host});
       std::vector<ast::SourceFile*> target{
           isolated->getSourceFileByPath(isolated->pathKeyForFileName(file->fileName()))};
@@ -954,6 +961,7 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
       .useStore = testProgramUsesStore(),
       .storeDiscardAndRecheck = testProgramStoreRecheck(),
       .storeTasks = testProgramStoreTasks(),
+      .storeTaskThreads = testProgramStoreTaskThreads(),
       .host = &*result->host});
   std::vector<ast::DiagnosticPtr> preErrors = collectDiagnostics(*result->preProgram, true);
   result->program = compiler::Program::newProgram(compiler::ProgramOptions{
@@ -962,6 +970,7 @@ std::unique_ptr<CompilationResult> compileFilesEx(const std::vector<TestFile>& i
       .useStore = testProgramUsesStore(),
       .storeDiscardAndRecheck = testProgramStoreRecheck(),
       .storeTasks = testProgramStoreTasks(),
+      .storeTaskThreads = testProgramStoreTaskThreads(),
       .host = &*result->host});
   emitInOrder(*result, *result->program, config, result->harnessOptions.checkOrder);
   std::vector<ast::DiagnosticPtr> postErrors = collectDiagnostics(*result->program, false);

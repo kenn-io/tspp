@@ -40,3 +40,38 @@ constexpr bool hasAllFlags(E value, E flags) {
 }
 
 }  // namespace tspp::core
+
+#include <atomic>
+
+namespace tspp::core {
+
+// A flag word that tasks on several threads may set at once, such as a symbol's reference marks. Reads and writes
+// are relaxed atomics; setting bits is an atomic OR. It orders nothing else.
+template <class E>
+class RelaxedFlags {
+  using U = std::underlying_type_t<E>;
+
+ public:
+  constexpr RelaxedFlags() : v_(U{}) {}
+  constexpr explicit RelaxedFlags(E v) : v_(static_cast<U>(v)) {}
+  RelaxedFlags(const RelaxedFlags& o) : v_(o.v_.load(std::memory_order_relaxed)) {}
+  RelaxedFlags& operator=(const RelaxedFlags& o) {
+    v_.store(o.v_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    return *this;
+  }
+  operator E() const { return static_cast<E>(v_.load(std::memory_order_relaxed)); }  // NOLINT
+  RelaxedFlags& operator|=(E v) {
+    v_.fetch_or(static_cast<U>(v), std::memory_order_relaxed);
+    return *this;
+  }
+
+ private:
+  std::atomic<U> v_;
+};
+
+template <class E>
+bool hasFlag(const RelaxedFlags<E>& value, E flag) {
+  return hasFlag(static_cast<E>(value), flag);
+}
+
+}  // namespace tspp::core

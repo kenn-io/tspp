@@ -23,6 +23,20 @@ TEST(InternMap, FirstInsertWinsAndLaterInsertsReturnIt) {
   EXPECT_EQ(map.size(), 1U);
 }
 
+TEST(MemoMap, PublishOverwritesOnlyTheWritersOwnEntry) {
+  MemoMap<std::string, const int*> map;
+  map.setShared();
+  int inner = 1;
+  int outer = 2;
+  int other = 3;
+  // Writer 1's nested computation cached "x"; its outer computation replaces that with its final result.
+  EXPECT_EQ(map.publish("x", &inner, 1), &inner);
+  EXPECT_EQ(map.publish("x", &outer, 1), &outer);
+  // Writer 2 computed "x" at the same time and goes on with writer 1's object.
+  EXPECT_EQ(map.publish("x", &other, 2), &outer);
+  EXPECT_EQ(map.find("x"), &outer);
+}
+
 TEST(InternMap, KeepsEveryKeyAcrossGrowth) {
   InternMap<uint64_t, const uint64_t*> map;
   std::vector<uint64_t> values(10000);

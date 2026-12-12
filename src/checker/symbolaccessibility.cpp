@@ -238,9 +238,12 @@ std::vector<ast::Symbol*> Checker::getAlternativeContainingModules(ast::Symbol* 
   }
   ast::SourceFile* containingFile = ast::getSourceFileOfNode(enclosingDeclaration);
   ContainingSymbolLinks* links = containingSymbolLinks_.get(symbol);
-  if (auto it = links->extendedContainersByFile.find(containingFile);
-      it != links->extendedContainersByFile.end() && !it->second.empty()) {
-    return it->second;
+  {
+    std::lock_guard lock(links->mu);
+    if (auto it = links->extendedContainersByFile.find(containingFile);
+        it != links->extendedContainersByFile.end() && !it->second.empty()) {
+      return it->second;
+    }
   }
   std::vector<ast::Symbol*> results;
   if (!containingFile->imports.empty()) {
@@ -261,15 +264,20 @@ std::vector<ast::Symbol*> Checker::getAlternativeContainingModules(ast::Symbol* 
       results.push_back(resolvedModule);
     }
     if (!results.empty()) {
+      std::lock_guard lock(links->mu);
       links->extendedContainersByFile[containingFile] = results;
       return results;
     }
   }
-  if (links->extendedContainers.has_value()) {
-    return *links->extendedContainers;
+  {
+    std::lock_guard lock(links->mu);
+    if (links->extendedContainers.has_value()) {
+      return *links->extendedContainers;
+    }
   }
   // No results from files already being imported by this file - expand search (not location-specific, so cached)
   results = getExternalModuleContainers(symbol);
+  std::lock_guard lock(links->mu);
   links->extendedContainers = results;
   return results;
 }
@@ -514,8 +522,11 @@ std::vector<ast::Symbol*> Checker::getAccessibleSymbolChainEx(const AccessibleSy
                          });
   ContainingSymbolLinks* links = containingSymbolLinks_.get(ctx.symbol);
   AccessibleChainCacheKey linkKey{ctx.useOnlyExternalAliasing, firstRelevantLocation, ctx.meaning};
-  if (auto it = links->accessibleChainCache.find(linkKey); it != links->accessibleChainCache.end()) {
-    return it->second;
+  {
+    std::lock_guard lock(links->mu);
+    if (auto it = links->accessibleChainCache.find(linkKey); it != links->accessibleChainCache.end()) {
+      return it->second;
+    }
   }
   std::vector<ast::Symbol*> result;
   someSymbolTableInScope(ctx.enclosingDeclaration, [&](const ast::SymbolTable* t, SymbolTableID tableId,
@@ -529,7 +540,9 @@ std::vector<ast::Symbol*> Checker::getAccessibleSymbolChainEx(const AccessibleSy
     return false;
   });
   // The callbacks above may have added entries to the cache; look the slot up again.
-  containingSymbolLinks_.get(ctx.symbol)->accessibleChainCache[linkKey] = result;
+  ContainingSymbolLinks* done = containingSymbolLinks_.get(ctx.symbol);
+  std::lock_guard lock(done->mu);
+  done->accessibleChainCache[linkKey] = result;
   return result;
 }
 

@@ -1711,6 +1711,21 @@ bool Checker::isDiscriminantProperty(Type* t, std::string_view name) {
                      ast::CheckFlags::NonUniformAndLiteral &&
                  !isGenericType(getTypeOfSymbol(prop));
         }
+        if (shareInstantiationMaps_) {
+          // IsDiscriminantComputed set first stops recursion, but another task would read it as "not a
+          // discriminant". This task's stack stops its recursion; the symbol gets both flags at once when done.
+          if (std::ranges::find(computingDiscriminants_, prop) != computingDiscriminants_.end()) {
+            return false;
+          }
+          computingDiscriminants_.push_back(prop);
+          bool discriminant =
+              (prop->checkFlags() & ast::CheckFlags::NonUniformAndLiteral) == ast::CheckFlags::NonUniformAndLiteral &&
+              !isGenericType(getTypeOfSymbol(prop));
+          computingDiscriminants_.pop_back();
+          prop->orCheckFlags(discriminant ? ast::CheckFlags::IsDiscriminantComputed | ast::CheckFlags::IsDiscriminant
+                                          : ast::CheckFlags::IsDiscriminantComputed);
+          return discriminant;
+        }
         prop->setCheckFlags(prop->checkFlags() | ast::CheckFlags::IsDiscriminantComputed);
         if ((prop->checkFlags() & ast::CheckFlags::NonUniformAndLiteral) == ast::CheckFlags::NonUniformAndLiteral &&
             !isGenericType(getTypeOfSymbol(prop))) {
@@ -1740,8 +1755,23 @@ Type* Checker::getMatchingUnionConstituentForType(Type* unionType, Type* t) {
 
 std::string_view Checker::getKeyPropertyName(Type* t) {
   UnionType* u = t->asUnionType();
-  if (unionKeyPropertyName(u).empty()) {
-    computeKeyPropertyNameAndMap(t);
+  auto compute = [&] {
+    if (unionKeyPropertyName(u).empty()) {
+      computeKeyPropertyNameAndMap(t);
+    }
+  };
+  if (usesOverlay(t)) {
+    compute();
+  } else {
+    // The key property name and constituent map are one group, claimed like a type's members.
+    // If waiting would never end, this task computes them into an overlay of its own.
+    resolveTypeGroup(t, reinterpret_cast<const char*>(t) + 1, Type::kKeyPropertyClaimedBit,
+                     Type::kKeyPropertyCompleteBit, compute, [&] {
+                       PreludeTypeOverlay* ov = privatizeType(t);
+                       ov->keyPropertyName = {};
+                       ov->constituentMap = nullptr;
+                       compute();
+                     });
   }
   std::string_view keyName = unionKeyPropertyName(u);
   if (keyName == ast::internalSymbolNameMissing) {
@@ -1940,6 +1970,48 @@ std::span<VarianceFlags const> Checker::getAliasVariances(ast::Symbol* symbol) {
 // returns an empty slice when invoked recursively for the given generic type.
 std::span<VarianceFlags const> Checker::getVariancesWorker(ast::Symbol* symbol, std::span<Type* const> typeParameters) {
   VarianceLinks* links = varianceLinks_.get(symbol);
+  if (!shareInstantiationMaps_) {
+    return computeVariances(symbol, typeParameters, links);
+  }
+  // One task computes a symbol's variances and publishes them; others wait. The computing task that reaches the
+  // symbol again computes as one checker does (finding the circularity on its variance stack). If waiting would never
+  // end, this task computes them into links of its own and does not publish them.
+  std::atomic<uint8_t>& state = links->state;
+  if (state.load(std::memory_order_acquire) == VarianceLinks::kComplete) [[likely]] {
+    return links->variances;
+  }
+  if (holdsClaim(&state)) {
+    return computeVariances(symbol, typeParameters, links);
+  }
+  if (auto it = privateVarianceLinks_.find(symbol); it != privateVarianceLinks_.end()) {
+    return computeVariances(symbol, typeParameters, it->second.get());
+  }
+  for (;;) {
+    uint8_t st = state.load(std::memory_order_acquire);
+    if (st == VarianceLinks::kComplete) {
+      return links->variances;
+    }
+    if (st == VarianceLinks::kClaimed) {
+      if (waitForClaim(&state, [&] { return state.load(std::memory_order_acquire) != VarianceLinks::kClaimed; })) {
+        continue;
+      }
+      VarianceLinks* own = privateVarianceLinks_.emplace(symbol, std::make_unique<VarianceLinks>()).first->second.get();
+      return computeVariances(symbol, typeParameters, own);
+    }
+    if (state.compare_exchange_weak(st, VarianceLinks::kClaimed, std::memory_order_acq_rel,
+                                    std::memory_order_acquire)) {
+      break;
+    }
+  }
+  pushClaim(&state);
+  std::span<VarianceFlags const> result = computeVariances(symbol, typeParameters, links);
+  popClaim(&state);
+  state.store(VarianceLinks::kComplete, std::memory_order_release);
+  return result;
+}
+
+std::span<VarianceFlags const> Checker::computeVariances(ast::Symbol* symbol, std::span<Type* const> typeParameters,
+                                                         VarianceLinks* links) {
   if (!links->computed) {
     int stackIndex = getVarianceStackIndex(symbol);
     if (stackIndex < 0) {
@@ -2652,8 +2724,22 @@ TypePredicate* Checker::getTypePredicateOfSignature(Signature* sig) {
                  (signatureResolvedReturnType(sig) == nullptr ||
                   core::hasFlag(signatureResolvedReturnType(sig)->flags, TypeFlags::Boolean)) &&
                  getParameterCount(sig) > 0) {
-        setSignatureResolvedTypePredicate(sig, noTypePredicate_);  // avoid infinite loop
-        setSignatureResolvedTypePredicate(sig, getTypePredicateFromBody(sig->declaration));
+        if (shareInstantiationMaps_ && !isPreludeSignature(sig)) {
+          // The noTypePredicate marker below would read as "no predicate" to another task inferring through the
+          // same signature; this task's own stack stops its recursion instead.
+          if (std::ranges::find(inferringTypePredicates_, sig) != inferringTypePredicates_.end()) {
+            return nullptr;
+          }
+          inferringTypePredicates_.push_back(sig);
+          TypePredicate* inferred = getTypePredicateFromBody(sig->declaration);
+          inferringTypePredicates_.pop_back();
+          if (inferred != nullptr) {
+            setSignatureResolvedTypePredicate(sig, inferred);
+          }
+        } else {
+          setSignatureResolvedTypePredicate(sig, noTypePredicate_);  // avoid infinite loop
+          setSignatureResolvedTypePredicate(sig, getTypePredicateFromBody(sig->declaration));
+        }
       }
     }
     if (getSignatureResolvedTypePredicate(sig) == nullptr) {

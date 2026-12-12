@@ -485,26 +485,49 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
   } else {
     target = t;
   }
-  if (!links->outerTypeParametersComputed) {
-    // The first time an anonymous type is instantiated we compute and store a list of the type
-    // parameters that are in scope (and therefore potentially referenced). For type literals that
-    // aren't the right hand side of a generic type alias declaration we optimize by reducing the
-    // set of type parameters to those that are possibly referenced in the literal.
-    std::vector<Type*> typeParameters = getOuterTypeParameters(declaration, true /*includeThisTypes*/);
-    if (aliasTypeArguments(target->alias).empty()) {
-      if (core::hasFlag(t->objectFlags, ObjectFlags::Reference | ObjectFlags::InstantiationExpressionType)) {
-        std::erase_if(typeParameters, [&](Type* tp) { return !isTypeParameterPossiblyReferenced(tp, declaration); });
-      } else if (core::hasFlag(target->symbol->flags(), ast::SymbolFlags::Method | ast::SymbolFlags::TypeLiteral)) {
-        std::erase_if(typeParameters, [&](Type* tp) {
-          return std::ranges::none_of(t->symbol->declarations(),
-                                      [&](ast::Node* d) { return isTypeParameterPossiblyReferenced(tp, d); });
-        });
+  // Store tasks share the node's links: one computes the outer type parameters under the node's claim and publishes
+  // them before the flag, so no task reads the flag without the list.
+  auto outerComputed = [&] {
+    return std::atomic_ref(links->outerTypeParametersComputed).load(std::memory_order_acquire);
+  };
+  std::span<Type* const> outerTypeParameters;
+  if (!outerComputed()) {
+    // Computes the list; publish says whether to store it on the node's links.
+    auto computeOuter = [&](bool publish) -> std::span<Type* const> {
+      if (outerComputed()) {
+        return links->outerTypeParameters;
       }
-    }
-    links->outerTypeParameters = arena_.copyArray<Type*>(typeParameters);
-    links->outerTypeParametersComputed = true;
+      // The first time an anonymous type is instantiated we compute and store a list of the type
+      // parameters that are in scope (and therefore potentially referenced). For type literals that
+      // aren't the right hand side of a generic type alias declaration we optimize by reducing the
+      // set of type parameters to those that are possibly referenced in the literal.
+      std::vector<Type*> typeParameters = getOuterTypeParameters(declaration, true /*includeThisTypes*/);
+      if (aliasTypeArguments(target->alias).empty()) {
+        if (core::hasFlag(t->objectFlags, ObjectFlags::Reference | ObjectFlags::InstantiationExpressionType)) {
+          std::erase_if(typeParameters, [&](Type* tp) { return !isTypeParameterPossiblyReferenced(tp, declaration); });
+        } else if (core::hasFlag(target->symbol->flags(), ast::SymbolFlags::Method | ast::SymbolFlags::TypeLiteral)) {
+          std::erase_if(typeParameters, [&](Type* tp) {
+            return std::ranges::none_of(t->symbol->declarations(),
+                                        [&](ast::Node* d) { return isTypeParameterPossiblyReferenced(tp, d); });
+          });
+        }
+      }
+      std::span<Type* const> list = arena_.copyArray<Type*>(typeParameters);
+      if (publish) {
+        links->outerTypeParameters = list;
+        std::atomic_ref(links->outerTypeParametersComputed).store(true, std::memory_order_release);
+      }
+      return list;
+    };
+    // If waiting for the task computing them would never end, this task uses its own list without storing it.
+    outerTypeParameters = shareInstantiationMaps_ ? withClaimOr(
+                                                        links->claim, [&] { return computeOuter(true); },
+                                                        [&] { return computeOuter(false); })
+                                                  : computeOuter(true);
+  } else {
+    outerTypeParameters = links->outerTypeParameters;
   }
-  std::span<Type* const> typeParameters = links->outerTypeParameters;
+  std::span<Type* const> typeParameters = outerTypeParameters;
   if (typeParameters.empty()) {
     return t;
   }
@@ -848,7 +871,7 @@ Type* Checker::getTypeParameterFromMappedType(Type* t) {
   MappedType* m = t->asMappedType();
   Type* tp = mappedTypeParameter(m);
   if (tp == nullptr) {
-    tp = getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(m->declaration->asMappedTypeNode()->typeParameter));
+    tp = getDeclaredTypeOfSymbol(getSymbolOfDeclaration(m->declaration->asMappedTypeNode()->typeParameter));
     setMappedTypeParameter(m, tp);
   }
   return tp;
@@ -1103,8 +1126,7 @@ Type* Checker::getNonDistributedConditionalType(Type* t) {
   Type* result = instantiateType(t, newSimpleTypeMapper(arena_, typeParameter, typeParameter));
   TSPP_ASSERT(core::hasFlag(result->flags, TypeFlags::Conditional),
               "Identity instantiation of a conditional type should remain deferred");
-  interns_->cachedTypes_.assign(key, result);
-  return result;
+  return cacheResult(interns_->cachedTypes_, key, result);
 }
 
 Type* Checker::getDistributedTypeParameter(ast::Node* node, Type* t) {

@@ -801,7 +801,13 @@ void Checker::registerCensusDupStats() {
 #endif
 }
 
+bool Checker::hasPrivateOverlaySlow(const Type* t) const { return privateOverlays_.contains(t); }
+
 const PreludeTypeOverlay* Checker::preludeOverlaySlow(const Type* t) const {
+  if (!t->isPrelude()) {
+    auto it = privateOverlays_.find(t);
+    return it != privateOverlays_.end() ? it->second : nullptr;
+  }
   TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
   return preludeTypeOverlays_[t->id];
 }
@@ -812,16 +818,27 @@ const PreludeSignatureOverlay* Checker::preludeSigOverlaySlow(const Signature* s
 }
 
 ObjectFlags Checker::preludeObjectFlagsSlow(const Type* t) const {
+  if (!t->isPrelude()) {
+    return privateOverlays_.at(t)->privateFlags;
+  }
   TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
   return preludeObjectFlags_[t->id];
 }
 
 void Checker::addPreludeObjectFlagsSlow(Type* t, ObjectFlags flags) {
+  if (!t->isPrelude()) {
+    privateOverlays_.at(t)->privateFlags |= flags;
+    return;
+  }
   TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
   preludeObjectFlags_[t->id] |= flags;
 }
 
 void Checker::clearPreludeObjectFlagsSlow(Type* t, ObjectFlags flags) {
+  if (!t->isPrelude()) {
+    privateOverlays_.at(t)->privateFlags &= ~flags;
+    return;
+  }
   TSPP_ASSERT(t->id <= preludeTypeCount_, "prelude type id out of range");
   preludeObjectFlags_[t->id] &= ~flags;
 }
@@ -959,12 +976,21 @@ const SignatureExtra* Checker::preludeSignatureExtraSlow(const Signature* s) con
 }
 
 PreludeTypeOverlay* Checker::ensurePreludeOverlay(Type* t) {
-  TSPP_ASSERT(isPreludeType(t), "ensurePreludeOverlay called on non-prelude type");
+  if (!t->isPrelude()) {
+    return privateOverlays_.at(t);
+  }
   PreludeTypeOverlay*& slot = preludeTypeOverlays_[t->id];
   if (slot != nullptr) {
     return slot;
   }
   PreludeTypeOverlay* ov = arena_.make<PreludeTypeOverlay>();
+  snapshotOverlay(ov, t);
+  slot = ov;
+  return ov;
+}
+
+// Copies t's lazy fields into an overlay that starts from them.
+void Checker::snapshotOverlay(PreludeTypeOverlay* ov, Type* t) {
   if (t->kind == TypeKind::Literal) {
     ov->freshType = t->asLiteralType()->freshType;
   }
@@ -1032,8 +1058,79 @@ PreludeTypeOverlay* Checker::ensurePreludeOverlay(Type* t) {
     ov->resolvedConstraintOfDistributive = cond->resolvedConstraintOfDistributive;
     ov->combinedMapper = cond->combinedMapper;
   }
-  slot = ov;
+}
+
+// Store mode: this task needs t's members while another task resolves them, and waiting would never end (that task
+// waits, directly or not, for a group this task holds). As one checker would when it re-enters a cycle, this task
+// resolves t's members itself, but into an overlay of its own: it never writes the shared type, and the other task's
+// result, when it completes, does not change what this task already saw. The result depends on which task got there
+// first.
+// An overlay of this task's own for t, starting from t's fields; the caller resets the group it resolves privately.
+PreludeTypeOverlay* Checker::privatizeType(Type* t) {
+  if (auto it = privateOverlays_.find(t); it != privateOverlays_.end()) {
+    return it->second;
+  }
+  PreludeTypeOverlay* ov = arena_.make<PreludeTypeOverlay>();
+  snapshotOverlay(ov, t);
+  ov->privateFlags = t->allObjectFlags() & ~(ObjectFlags::MembersClaimed | ObjectFlags::MembersComplete);
+  resetUnfinishedGroups(ov, t);
+  privateOverlays_[t] = ov;
+  hasPrivateOverlays_ = true;
+  std::atomic_ref(t->overlayBits).fetch_or(Type::kPrivateOverlay, std::memory_order_relaxed);
+  ++privatizedTypes_;
   return ov;
+}
+
+// t is live: other tasks may be filling any group of its lazy fields while this task copies them. Keep only the groups
+// that are complete, whose publication makes the copy safe, and start the others empty, as if never resolved, so this
+// task resolves them in its overlay. A union's property caches are tables other tasks add to under a lock; the
+// overlay starts its own.
+void Checker::resetUnfinishedGroups(PreludeTypeOverlay* ov, Type* t) {
+  uint16_t lazy = t->lazyObjectFlags.load(std::memory_order_acquire);
+  if (t->asStructuredType() != nullptr && (lazy & lazyObjectFlagBits(ObjectFlags::MembersComplete)) == 0) {
+    ov->members = nullptr;
+    ov->properties = {};
+    ov->extra = nullptr;
+    ov->lazy = nullptr;
+    ov->privateFlags &= ~ObjectFlags::MembersResolved;
+  }
+  if (TypeReference* r = t->asTypeReference();
+      r != nullptr && r->node != nullptr && (lazy & Type::kTypeArgumentsCompleteBit) == 0) {
+    ov->resolvedTypeArguments = {};
+  }
+  if (InterfaceType* iface = t->asInterfaceType(); iface != nullptr) {
+    if ((lazy & Type::kBaseTypesCompleteBit) == 0) {
+      ov->baseTypesResolved = false;
+      ov->resolvedBaseTypes = {};
+    }
+    if (iface->declaredMembersState.load(std::memory_order_acquire) != 2) {
+      ov->declaredMembersResolved = false;
+      ov->declaredMembers = nullptr;
+      ov->declaredCallSignatures = {};
+      ov->declaredConstructSignatures = {};
+      ov->declaredIndexInfos = {};
+    }
+  }
+  if (t->asUnionOrIntersectionType() != nullptr) {
+    ov->propertyCache = nullptr;
+    ov->propertyCacheWithoutFunctionPropertyAugment = nullptr;
+    if ((lazy & Type::kUnionPropertiesCompleteBit) == 0) {
+      ov->resolvedProperties = {};
+    }
+  }
+  if (t->kind == TypeKind::Union && (lazy & Type::kKeyPropertyCompleteBit) == 0) {
+    ov->keyPropertyName = {};
+    ov->constituentMap = nullptr;
+  }
+}
+
+void Checker::privatizeTypeMembers(Type* t) {
+  PreludeTypeOverlay* ov = privatizeType(t);
+  ov->members = nullptr;
+  ov->properties = {};
+  ov->extra = nullptr;
+  ov->lazy = nullptr;
+  ov->privateFlags &= ~ObjectFlags::MembersResolved;
 }
 
 PreludeSignatureOverlay* Checker::ensurePreludeSigOverlay(Signature* s) {
@@ -1113,10 +1210,13 @@ SignatureExtra* Checker::ensureSignatureExtra(Signature* s) {
     }
     return ov->extra;
   }
-  if (s->extra == nullptr) {
-    s->extra = arena_.make<SignatureExtra>();
+  // Installed once: tasks on other threads may reach the signature at the same time.
+  std::atomic_ref ref(s->extra);
+  if (SignatureExtra* cur = ref.load(std::memory_order_acquire); cur == nullptr) {
+    SignatureExtra* fresh = arena_.make<SignatureExtra>();
+    ref.compare_exchange_strong(cur, fresh, std::memory_order_acq_rel, std::memory_order_acquire);
   }
-  return s->extra;
+  return ref.load(std::memory_order_acquire);
 }
 
 void Checker::setSignatureTypeParameters(Signature* s, std::span<Type* const> types) {
@@ -1132,21 +1232,29 @@ void Checker::setSignatureThisParameter(Signature* s, ast::Symbol* parameter) {
 }
 
 TypePredicate* Checker::getSignatureResolvedTypePredicate(Signature* s) const {
-  if (core::hasFlag(signatureFlags(s), SignatureFlags::NoTypePredicate)) {
+  if (isPreludeSignature(s) ? core::hasFlag(signatureFlags(s), SignatureFlags::NoTypePredicate)
+                            : s->noTypePredicate.load(std::memory_order_acquire)) {
     return noTypePredicate_;
   }
   const SignatureExtra* extra = signatureExtra(s);
-  return extra == nullptr ? nullptr : extra->resolvedTypePredicate;
+  return extra == nullptr ? nullptr : loadField(extra->resolvedTypePredicate);
 }
 
 void Checker::setSignatureResolvedTypePredicate(Signature* s, TypePredicate* predicate) {
-  clearSignatureFlags(s, SignatureFlags::NoTypePredicate);
-  if (predicate != nullptr && predicate == noTypePredicate_) {
-    addSignatureFlags(s, SignatureFlags::NoTypePredicate);
+  bool none = predicate != nullptr && predicate == noTypePredicate_;
+  if (isPreludeSignature(s)) {
+    clearSignatureFlags(s, SignatureFlags::NoTypePredicate);
+    if (none) {
+      addSignatureFlags(s, SignatureFlags::NoTypePredicate);
+    }
+  } else {
+    s->noTypePredicate.store(none, std::memory_order_release);
+  }
+  if (none) {
     predicate = nullptr;
   }
   if (predicate != nullptr || signatureExtra(s) != nullptr) {
-    ensureSignatureExtra(s)->resolvedTypePredicate = predicate;
+    storeField(ensureSignatureExtra(s)->resolvedTypePredicate, predicate);
   }
 }
 
@@ -2234,7 +2342,7 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
       store::CommitResult res = ownedTask_->commit();
       TSPP_ASSERT(res == store::CommitResult::Committed, "checker store: single-task commit must succeed");
       store_->program().markFinal(fileId);
-      store_->stats().commits++;
+      store_->stats().commits.fetch_add(1, std::memory_order_relaxed);
       hasCommittedToStore_ = true;
       drainCommittedStoreDiagnostics();
       return;
@@ -2259,7 +2367,7 @@ void Checker::checkSourceFileDiscarded(ast::SourceFile* sourceFile, bool checkUn
   activeTask_ = nullptr;
   TSPP_ASSERT(diagnosticFrames_.empty(), "checker store: unbalanced diagnostic frames in discarded pass");
   (void)diagnosticFrames_.drainTopLevel();
-  store_->stats().discardedAttempts++;
+  store_->stats().discardedAttempts.fetch_add(1, std::memory_order_relaxed);
 }
 
 void Checker::checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* links, bool checkUnused) {
@@ -2293,7 +2401,12 @@ void Checker::checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* 
   if (checkUnused && !links->unusedChecked) {
     // The unused identifiers check relies on a full type check having first been performed
     if (!sourceFile->isDeclarationFile) {
-      checkUnusedIdentifiers(links->identifierCheckNodes);
+      std::vector<ast::Node*> nodes;
+      {
+        std::lock_guard lock(links->queueMu);
+        nodes = links->identifierCheckNodes;
+      }
+      checkUnusedIdentifiers(nodes);
     }
     links->unusedChecked = true;
   }
@@ -2603,8 +2716,15 @@ bool Checker::isSourceElementUnreachable(ast::Node* node) {
 
 void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
   SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
-  for (size_t i = 0; i < links->deferredNodes.size(); ++i) {
-    ast::Node* node = links->deferredNodes[i];
+  for (size_t i = 0;; ++i) {
+    ast::Node* node = nullptr;
+    {
+      std::lock_guard lock(links->queueMu);
+      if (i >= links->deferredNodes.size()) {
+        break;
+      }
+      node = links->deferredNodes[i];
+    }
     ast::Node* saveCurrentNode = currentNode_;
     currentNode_ = node;
     instantiationCount_ = 0;
@@ -2661,6 +2781,7 @@ void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
     }
     currentNode_ = saveCurrentNode;
   }
+  std::lock_guard lock(links->queueMu);
   links->deferredNodes.clear();
   links->deferredNodesSet.clear();
 }
@@ -2719,6 +2840,7 @@ void Checker::checkNodeDeferred(ast::Node* node) {
   }
 #endif
   SourceFileLinks* links = sourceFileLinks_.get(file);
+  std::lock_guard lock(links->queueMu);
   if (links->deferredNodesSet.insert(node).second) {
     links->deferredNodes.push_back(node);
   }
@@ -2760,7 +2882,7 @@ void Checker::checkTypeParameter(ast::Node* node) {
   }
   checkSourceElement(tpNode->constraint);
   checkSourceElement(tpNode->defaultType);
-  Type* typeParameter = getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node));
+  Type* typeParameter = getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node));
   // Resolve base constraint to reveal circularity errors
   getBaseConstraintOfType(typeParameter);
   if (getResolvedTypeParameterDefault(typeParameter) == circularConstraintType_) {
@@ -2782,7 +2904,7 @@ void Checker::checkTypeParameter(ast::Node* node) {
 void Checker::checkTypeParameterDeferred(ast::Node* node) {
   if (ast::isInterfaceDeclaration(node->parent) || ast::isClassLike(node->parent) ||
       ast::isTypeOrJSTypeAliasDeclaration(node->parent)) {
-    Type* typeParameter = getDeclaredTypeOfTypeParameter(getSymbolOfDeclaration(node));
+    Type* typeParameter = getDeclaredTypeOfSymbol(getSymbolOfDeclaration(node));
     ast::ModifierFlags modifiers =
         getTypeParameterModifiers(typeParameter) & (ast::ModifierFlags::In | ast::ModifierFlags::Out);
     if (modifiers != ast::ModifierFlags::None) {
@@ -4563,8 +4685,8 @@ void Checker::checkTypeParameterListsIdentical(ast::Symbol* symbol) {
     return;
   }
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
-  if (!links->typeParametersChecked) {
-    links->typeParametersChecked = true;
+  // Tasks checking files that declare the symbol may get here at once; the first checks.
+  if (!std::atomic_ref(links->typeParametersChecked).exchange(true, std::memory_order_acq_rel)) {
 #ifdef TSPP_CENSUS
     censusCheckOnceSymbol(symbol);
 #endif
@@ -5179,8 +5301,7 @@ void Checker::checkIndexConstraintForIndexSignature(Type* t, IndexInfo* checkInf
 void Checker::checkClassOrInterfaceForDuplicateIndexSignatures(ast::Node* node) {
   ast::Symbol* sym = getSymbolOfDeclaration(node);
   DeclaredTypeLinks* links = declaredTypeLinks_.get(sym);
-  if (!links->indexSignaturesChecked) {
-    links->indexSignaturesChecked = true;
+  if (!std::atomic_ref(links->indexSignaturesChecked).exchange(true, std::memory_order_acq_rel)) {
 #ifdef TSPP_CENSUS
     censusCheckOnceSymbol(sym);
 #endif
@@ -5490,6 +5611,7 @@ void Checker::checkTypeParametersNotReferenced(ast::Node* root, std::span<ast::N
 void Checker::registerForUnusedIdentifiersCheck(ast::Node* node) {
   ast::SourceFile* sourceFile = ast::getSourceFileOfNode(node);
   SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
+  std::lock_guard lock(links->queueMu);
   links->identifierCheckNodes.push_back(node);
 }
 
@@ -6297,8 +6419,7 @@ void Checker::checkInterfaceDeclaration(ast::Node* node) {
   ast::Symbol* symbol = getSymbolOfDeclaration(node);
   checkTypeParameterListsIdentical(symbol);
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
-  if (!links->interfaceChecked) {
-    links->interfaceChecked = true;
+  if (!std::atomic_ref(links->interfaceChecked).exchange(true, std::memory_order_acq_rel)) {
 #ifdef TSPP_CENSUS
     censusCheckOnceSymbol(symbol);
 #endif
@@ -6412,8 +6533,7 @@ void Checker::checkEnumDeclaration(ast::Node* node) {
   computeEnumMemberValues(node);
   ast::Symbol* enumSymbol = getSymbolOfDeclaration(node);
   DeclaredTypeLinks* links = declaredTypeLinks_.get(enumSymbol);
-  if (!links->enumChecked) {
-    links->enumChecked = true;
+  if (!std::atomic_ref(links->enumChecked).exchange(true, std::memory_order_acq_rel)) {
 #ifdef TSPP_CENSUS
     censusCheckOnceSymbol(enumSymbol);
 #endif
@@ -6855,7 +6975,7 @@ Type* Checker::getTypeFromImportAttributes(ast::Node* node) {
 
 Type* Checker::checkImportAttributesExpression(ast::Node* node) {
   TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
+  if (loadField(links->resolvedType) == nullptr) {
     TSPP_CENSUS_NODE_MISS(ExprType, node);
     ast::Symbol* symbol = newSymbol(ast::SymbolFlags::ObjectLiteral, ast::internalSymbolNameImportAttributes);
     ast::SymbolTable* members = ast::newSymbolTable(arena_);
@@ -6869,9 +6989,11 @@ Type* Checker::checkImportAttributesExpression(ast::Node* node) {
     }
     Type* t = newAnonymousType(symbol, members, {}, {}, {});
     t->objectFlags |= ObjectFlags::ObjectLiteral | ObjectFlags::NonInferrableType;
-    links->resolvedType = t;
+    // Store tasks resolving modules that re-export the same declaration can reach this node at once; all go on
+    // with the first type published.
+    return publishOnce(links->resolvedType, t);
   }
-  return links->resolvedType;
+  return loadField(links->resolvedType);
 }
 
 Type* Checker::getImportAttributesTypeForModuleSpecifier(ast::Node* moduleSpecifier) {
@@ -7551,7 +7673,7 @@ void Checker::checkInferType(ast::Node* node) {
 #ifdef TSPP_CENSUS
       censusCheckOnceSymbol(symbol);
 #endif
-      Type* typeParameter = getDeclaredTypeOfTypeParameter(symbol);
+      Type* typeParameter = getDeclaredTypeOfSymbol(symbol);
       std::vector<ast::Node*> declarations;
       for (ast::Node* d : symbol->declarations()) {
         if (d->kind == ast::Kind::TypeParameter) {

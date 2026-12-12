@@ -15,8 +15,10 @@ just like `tsgo`. The shared-store parallel architecture described here is parti
   single-task store mode (`CheckerStore`, `--store`, `--store-recheck`, query-frame diagnostic ownership); and Step
   4a's deterministic structural ordering (`TypeRank`, `compareTypesByContent`, height-based `isDeeplyNestedType`,
   dense-key `compareSymbols`, and `tools/conformance/store-order-allowlist.txt`).
-- **Not yet wired into `src/checker/`:** checking on several threads over the store (Step 4c). Step 4b shares
-  types, symbols, intern tables and links between store-mode tasks on one thread.
+- **Not yet wired into `src/checker/`:** checking on several threads over the store (Step 4c) outside its test
+  harness. Step 4b shares types, symbols, intern tables and links between store-mode tasks; Step 4c makes that safe
+  for tasks on threads of their own (`ProgramOptions::storeTaskThreads`), but order-dependent results are not yet
+  sent to a serial last round.
 
 The full mutable-state inventory of `src/checker/` (about 286 `Checker` data members, ~50 lazy object fields, and 30
 link stores) lives in [m4-checker-state-inventory.md](../research/m4-checker-state-inventory.md).
@@ -220,22 +222,37 @@ and `CheckerPool` parity green throughout:
      - **4c.1 (done):** the intern tables are `InternMap`s (`src/checker/intern_map.hpp`): reads probe without
        locks, and an insert takes its shard's lock and keeps the first object published for a key, which every
        later insert returns. True intern tables (literals, unions, intersections, tuples, instantiations, layouts)
-       use that rule. Memo caches that store a placeholder while they compute and overwrite it with the result
-       (`cachedTypes_`, `propertiesTypes_`, the reverse-mapped caches, `cachedSignatures_`) keep overwriting, and
-       are not shared between threads.
+       use that rule. Memo caches (`cachedTypes_`, `propertiesTypes_`, the reverse-mapped caches,
+       `cachedSignatures_`) are `MemoMap`s, whose entries record the task that wrote them: a task overwrites its own
+       entry, as tsgo's map assignment does when a nested computation cached the key first, and keeps another task's.
+       A placeholder stored while computing (`getSimplifiedIndexedAccessType`) stays on the task's own stack.
      - **Links stay shared.** Keeping some link stores per task was tried and dropped: a task that recomputes a
        link can create a second symbol or type for something shared types already reference (late-bound members,
        a namespace's type-only export map, a file's deferred checks and the assertion types they read), and state
        keyed by the object then splits between the twins. Every link store is shared, as in 4b, and made safe for
        several threads instead.
-     - **4c.3:** link records, pages and page tables are installed once with a compare-and-swap and read with
+     - **4c.3 (done):** link records, pages and page tables are installed once with a compare-and-swap and read with
        acquire loads; whatever a task installs comes from its own arena, so no thread allocates in another's.
-       Keyed link stores and instantiation maps are `InternMap`s. Next: the fields inside link records and the
-       lazy fields of types. A group of lazy fields (a type's resolved members, an interface's declared members, a
-       mapped type's parts) gets a state: unresolved, claimed by a task, or complete. The task that claims a group
-       fills it in place and publishes it with a release store; a task that finds it complete reads it; a task that
-       finds it claimed by another computes its own copy into a task-local overlay, as pool mode does for the
-       prelude, so it never sees a half-filled group. Lazily set object flags use atomic `fetch_or`.
+       Keyed link stores and instantiation maps are `InternMap`s.
+     - **4c.4 (done): lazy fields.** A group of lazy fields gets a state: free, claimed by a task, or complete. The
+       claimer fills the group in place and publishes it with a release store; a task that finds it complete reads
+       it; a task that finds it claimed waits, and the claimer itself, reaching the group again further down its
+       stack, runs the computation as one checker does (and finds the same cycles). Claimed groups: a type's
+       resolved members, an interface's declared members, a symbol's type and declared type, a signature's return
+       type, a call's resolved signature, a type node's type, a deferred reference's type arguments, a class or
+       interface's base types, a symbol's variances and member tables, a module's exports, a computed property name,
+       and a union's key property. Lazily set object flags live in an atomic word apart from the creation-time
+       flags, and single-word lazy fields are read with acquire and written with release. Results that a store task
+       keeps in its own table until it commits (declared types, type parameters, aliases, enum members, declaration
+       signatures, expression types) are also published on the shared links, first publication winning, so a second
+       task never builds a twin. A task that would wait forever (tasks waiting on each other in a cycle;
+       `claimWouldDeadlock`) resolves the group into a task-local overlay instead (`privatizeType`, one byte on the
+       type says an overlay may be involved), and its result depends on which task got there first.
+     - **Status.** With the harness's tasks on threads (`TSPP_STORE_THREADS`, `TS_TEST_STORE_THREADS`), t3code gives
+       one checker's errors at 2, 4 and 16 tasks, and at 8 tasks some runs add one error from inference order;
+       ThreadSanitizer reports 7 races there. On two threads the corpus fails 16
+       configurations, against 13 run serially; the extra 3 are check-order tests. One checker on t3code costs 3.3%
+       more cycles than before 4c.4, and single-task store mode 3.4% more.
      - Order-dependent results stay in their task. A value computed while a cycle, a limit, a relation cut short or a
        variance measurement was in progress, or one that read a task-local value, goes to the task's overlay, and
        the query frames from step 3b carry the taint to the result that used it. Only files whose check used a

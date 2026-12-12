@@ -205,6 +205,8 @@ struct ProgramOptions {
   // M4 step 4b test harness: with useStore, check the files on one thread with this many store-mode checkers taking
   // them in turn, so results cross between tasks through the store. Output must equal one task's.
   int storeTasks = 0;
+  // M4 step 4c test harness: with storeTasks, each task checks its files on a thread of its own, all at once.
+  bool storeTaskThreads = false;
   CompilerHost* host = nullptr;
 
   bool canUseProjectReferenceSource() const;

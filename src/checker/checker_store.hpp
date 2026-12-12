@@ -254,6 +254,11 @@ class CheckerStore {
   }
   // The first task, whose link stores hold the links of every object no task created.
   Checker* programOwner() const { return programOwner_; }
+  // Locks for rare one-time installs on shared objects that have no lock of their own (a lazily instantiated type's
+  // property array), striped by the object's address.
+  std::mutex& stripe(const void* p) { return stripes_[(reinterpret_cast<uintptr_t>(p) >> 4) % stripes_.size()]; }
+  // Every registered task. Tasks register before any runs on a thread, so reading the list needs no lock then.
+  std::span<const std::pair<uint32_t, Checker*>> tasks() const { return tasks_; }
   Checker* taskForUid(uint32_t uid) const {
     for (const auto& [taskUid, checker] : tasks_) {
       if (taskUid == uid) {
@@ -265,11 +270,12 @@ class CheckerStore {
   // Registers the prelude's types and signatures once, before any task makes its own.
   void adoptPrelude(const CheckerPrelude& prelude);
 
+  // Counted by tasks that may run on several threads.
   struct Stats {
-    uint64_t commits = 0;
-    uint64_t discardedAttempts = 0;
-    uint64_t contentOrderTieBreaks = 0;
-    uint64_t creationIdTieBreaks = 0;
+    std::atomic<uint64_t> commits{0};
+    std::atomic<uint64_t> discardedAttempts{0};
+    std::atomic<uint64_t> contentOrderTieBreaks{0};
+    std::atomic<uint64_t> creationIdTieBreaks{0};
   };
   Stats& stats() { return stats_; }
   const Stats& stats() const { return stats_; }
@@ -299,6 +305,7 @@ class CheckerStore {
   std::once_flag adoptPreludeOnce_;
   mutable std::mutex tasksMu_;
   std::vector<std::pair<uint32_t, Checker*>> tasks_;
+  std::array<std::mutex, 256> stripes_;
   Checker* programOwner_ = nullptr;
   Stats stats_;
 };

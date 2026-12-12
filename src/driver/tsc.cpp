@@ -65,6 +65,7 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
       .storeDiscardAndRecheck = storeDiscardAndRecheck,
       // M4 step 4b test harness; see ProgramOptions::storeTasks.
       .storeTasks = std::getenv("TSPP_STORE_TASKS") != nullptr ? std::atoi(std::getenv("TSPP_STORE_TASKS")) : 0,
+      .storeTaskThreads = std::getenv("TSPP_STORE_THREADS") != nullptr,
       .host = host.get(),
   });
   // Declared after the program and its host, so it runs before their destructors on every return.

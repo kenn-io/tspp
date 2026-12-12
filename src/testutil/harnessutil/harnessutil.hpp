@@ -85,6 +85,8 @@ bool testProgramIsSingleThreaded();
 bool testProgramUsesStore();
 bool testProgramStoreRecheck();
 int testProgramStoreTasks();
+// TS_TEST_STORE_THREADS: run those tasks on threads of their own, all at once.
+bool testProgramStoreTaskThreads();
 
 std::unique_ptr<CompilationResult> compileFiles(const std::vector<TestFile>& inputFiles,
                                                 const std::vector<TestFile>& otherFiles,

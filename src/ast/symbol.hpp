@@ -48,7 +48,10 @@ struct Symbol {
   SymbolData* data = nullptr;
 
   SymbolFlags flags() const { return flags_; }
-  CheckFlags checkFlags() const { return checkFlags_; }
+  // Store-mode tasks on several threads may add flags to a shared transient symbol (orCheckFlags) while others read.
+  CheckFlags checkFlags() const {
+    return std::atomic_ref(const_cast<CheckFlags&>(checkFlags_)).load(std::memory_order_relaxed);
+  }
   std::string_view name() const { return data->name; }
   std::span<Node* const> declarations() const { return {data->declarations, data->declarationCount}; }
   Node* valueDeclaration() const { return data->valueDeclaration; }
@@ -59,6 +62,13 @@ struct Symbol {
 
   void setFlags(SymbolFlags value) { flags_ = value; }
   void setCheckFlags(CheckFlags value) { checkFlags_ = value; }
+  // Adds flags in one atomic step, publishing what the caller computed before.
+  void orCheckFlags(CheckFlags value) {
+    std::atomic_ref ref(checkFlags_);
+    CheckFlags old = ref.load(std::memory_order_relaxed);
+    while (!ref.compare_exchange_weak(old, old | value, std::memory_order_release, std::memory_order_relaxed)) {
+    }
+  }
   void setName(std::string_view value) { data->name = value; }
   void setDeclarations(core::Arena& arena, std::span<Node* const> value);
   // Go's SetDeclarations(append(Declarations(), node)).
