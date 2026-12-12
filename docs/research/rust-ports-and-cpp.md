@@ -1172,7 +1172,7 @@ plus 3 paired alternating rounds, medians, `--noEmit --singleThreaded --extended
 | | Peak RSS | 4,343 MiB | 4,564 MiB | +5.07% |
 
 Both projects stay within the 5% total-time budget. The extra ~38 MiB (`t3code`) / ~60 MiB (`vscode`) RSS over Step 3b
-comes from `Checker::storeTypeRanks_` (`24 B * typeCount`), which folds into published type records in Step 4b.
+comes from `Checker::storeTypeRanks_` (`24 B * typeCount`). Step 4b made type IDs global and kept ranks local to each task.
 
 ### Store mode on the shared prelude (M4 Step 4b.1), 2026-12-10
 
@@ -1252,10 +1252,9 @@ t3code `apps/server`:
 
 At 16 threads the store tasks take 0.75x the pool's wall time in 0.55x its memory.
 
-VS Code `src`: output is identical at 4, 8 and 16 tasks, but the tasks scale poorly: one store task takes 16.3 s, 16
-tasks 4.07 s (6.5 GB), against 2.15 s (6.6 GB) for the 16-checker pool. VS Code duplicates less work between
-checkers than t3code, so the pool loses less. Waiting on claims and the fixed round-robin split are the next things
-to measure.
+VS Code `src` gave identical output at 4, 8 and 16 tasks. One store task took 16.3 s and 16 tasks took 4.07 s
+(6.5 GB), against 2.15 s (6.6 GB) for the 16-checker pool. The store runs used `--singleThreaded` to load files
+while the pool loaded them in parallel. The next measurement isolates that difference.
 
 Cost on one thread, against `main` (`96e6a78`), minimum of five interleaved runs on t3code and one run on VS Code:
 
@@ -1269,3 +1268,30 @@ Cost on one thread, against `main` (`96e6a78`), minimum of five interleaved runs
 The largest single cost was an overlay check that every lazy-field accessor inlined. It reached 7.6% more
 instructions on t3code until the check became one byte on the type. Atomic acquire loads on lazy fields and the
 claim checks account for most of the rest.
+
+### Allocate type ranks on demand, 2026-12-12
+
+On `ca31bfb`, 16 store tasks checking VS Code took 4.26 s with `--singleThreaded` and 2.22 s without it.
+The flag serializes parsing and binding even when the store runs its tasks on threads. With `--extendedDiagnostics`,
+median parse time fell from 2.30 s to 0.30 s and check time changed from 1.66 s to 1.64 s. The 16-checker pool
+took 2.30 s with parallel loading. All three modes printed the same diagnostics over three runs.
+
+Each task grew a vector of 24-byte ranks up to the largest program-wide type ID it ranked. At the end of a
+16-task VS Code check, the vectors held 38.4 million slots (880 MiB) across all tasks. Only 595,000 ranks
+(14 MiB) were complete. On t3code, 470 MiB of slots held 10 MiB of completed ranks. These are debugger counts
+of initialized slots, excluding unused vector capacity. Allocating 64 ranks at a time with `DenseLocalPages`
+took 111 MiB on VS Code and 90 MiB on t3code including page tables. Each task still tracks its own cycles.
+
+The table gives medians of five paired runs alternating the release builds on 16 physical cores of a
+Threadripper PRO 5995WX with a 1600% CPU quota. Both builds used parallel loading on the projects pinned
+in `bench/projects.json` with `TSPP_STORE_TASKS=16 TSPP_STORE_THREADS=1 tspp -p <config> --noEmit --pretty false --store`.
+
+| Project | Peak RSS before | Peak RSS after | Wall before | Wall after |
+| --- | ---: | ---: | ---: | ---: |
+| VS Code `src` | 6.47 GiB | 5.67 GiB | 2.17 s | 2.11 s |
+| t3code `apps/server` | 3.52 GiB | 3.09 GiB | 1.71 s | 1.83 s |
+
+Six more t3code pairs on a second set of 16 cores gave 3.52 vs 3.06 GiB and 1.79 s for both builds.
+The memory savings reproduced. The wall-time difference varied. Both builds printed 359 diagnostics on VS Code.
+On t3code both produced the same two outputs, seven diagnostics or eight with the intermittent TS2345 at
+`packages/contracts/src/model.ts(71,5)`. The default checker pool does not use structural ranks.
