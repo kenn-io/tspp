@@ -982,6 +982,21 @@ class Checker {
       clearPreludeObjectFlagsSlow(t, flags);
     }
   }
+  // Whether t's members are resolved for a reader that does not go through resolveStructuredTypeMembers. On a
+  // shared type the task holding the members claim sets MembersResolved before it fills the members, so other tasks
+  // read them only once that claim is let go.
+  bool membersResolvedForReader(const Type* t) const {
+    if (!core::hasFlag(typeObjectFlags(t), ObjectFlags::MembersResolved)) {
+      return false;
+    }
+    if (!shareInstantiationMaps_ || usesOverlay(t)) {
+      return true;
+    }
+    // A type made with its members (never claimed) is as good as complete.
+    uint16_t lazy = t->lazyObjectFlags.load(std::memory_order_acquire);
+    return (lazy & lazyObjectFlagBits(ObjectFlags::MembersComplete)) != 0 ||
+           (lazy & lazyObjectFlagBits(ObjectFlags::MembersClaimed)) == 0 || holdsClaim(t);
+  }
   static constexpr uint16_t lazyObjectFlagBits(ObjectFlags flags) {
     return static_cast<uint16_t>(static_cast<uint32_t>(flags & Type::kLazyObjectFlagsMask) >>
                                  Type::kLazyObjectFlagsShift);
@@ -4628,6 +4643,8 @@ class Checker {
   std::vector<Type*> reducingIntersections_;
   // Signatures whose type predicate this store-mode task is inferring from the body.
   std::vector<Signature*> inferringTypePredicates_;
+  // Union properties whose discriminant status this store-mode task is computing, for isDiscriminantProperty.
+  std::vector<ast::Symbol*> computingDiscriminants_;
   // Enums whose values computeEnumMemberValues is waiting for through the enum's claim, so that a fallback computing
   // them unclaimed does not wait again.
   std::vector<ast::Symbol*> enumValuesAwaited_;

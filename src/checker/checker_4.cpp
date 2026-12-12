@@ -4393,8 +4393,7 @@ bool Checker::computeIsUniformUnionType(std::span<Type* const> types) {
 
 bool Checker::isEmptyAnonymousObjectType(Type* t) {
   return core::hasFlag(t->objectFlags, ObjectFlags::Anonymous) &&
-         ((core::hasFlag(typeObjectFlags(t), ObjectFlags::MembersResolved) &&
-           isEmptyResolvedType(t->asStructuredType())) ||
+         ((membersResolvedForReader(t) && isEmptyResolvedType(t->asStructuredType())) ||
           (t->symbol != nullptr && core::hasFlag(t->symbol->flags(), ast::SymbolFlags::TypeLiteral) &&
            (getMembersOfSymbol(t->symbol) == nullptr || getMembersOfSymbol(t->symbol)->size() == 0)));
 }

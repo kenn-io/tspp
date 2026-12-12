@@ -1711,6 +1711,21 @@ bool Checker::isDiscriminantProperty(Type* t, std::string_view name) {
                      ast::CheckFlags::NonUniformAndLiteral &&
                  !isGenericType(getTypeOfSymbol(prop));
         }
+        if (shareInstantiationMaps_) {
+          // IsDiscriminantComputed set first stops recursion, but another task would read it as "not a
+          // discriminant". This task's stack stops its recursion; the symbol gets both flags at once when done.
+          if (std::ranges::find(computingDiscriminants_, prop) != computingDiscriminants_.end()) {
+            return false;
+          }
+          computingDiscriminants_.push_back(prop);
+          bool discriminant =
+              (prop->checkFlags() & ast::CheckFlags::NonUniformAndLiteral) == ast::CheckFlags::NonUniformAndLiteral &&
+              !isGenericType(getTypeOfSymbol(prop));
+          computingDiscriminants_.pop_back();
+          prop->orCheckFlags(discriminant ? ast::CheckFlags::IsDiscriminantComputed | ast::CheckFlags::IsDiscriminant
+                                          : ast::CheckFlags::IsDiscriminantComputed);
+          return discriminant;
+        }
         prop->setCheckFlags(prop->checkFlags() | ast::CheckFlags::IsDiscriminantComputed);
         if ((prop->checkFlags() & ast::CheckFlags::NonUniformAndLiteral) == ast::CheckFlags::NonUniformAndLiteral &&
             !isGenericType(getTypeOfSymbol(prop))) {

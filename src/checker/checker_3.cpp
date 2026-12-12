@@ -6060,8 +6060,8 @@ ast::Symbol* Checker::getCachedUnionOrIntersectionProperty(UnionOrIntersectionTy
 
 std::pair<ast::Symbol*, bool> Checker::getValueMemberOfResolvedObjectType(Type* t, std::string_view name,
                                                                           bool skipObjectFunctionPropertyAugment) {
-  if (t->flags != TypeFlags::Object ||
-      (typeObjectFlags(t) & (ObjectFlags::Mapped | ObjectFlags::MembersResolved)) != ObjectFlags::MembersResolved ||
+  if (t->flags != TypeFlags::Object || core::hasFlag(typeObjectFlags(t), ObjectFlags::Mapped) ||
+      !membersResolvedForReader(t) ||
       (t->symbol != nullptr && core::hasFlag(t->symbol->flags(), ast::SymbolFlags::ValueModule))) {
     return {nullptr, false};
   }
