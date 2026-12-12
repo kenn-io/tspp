@@ -1326,3 +1326,31 @@ on the pinned projects. The default pool has four checkers. The other runs added
 Peak RSS fell in all six cases. Wall time varied in both directions. The t3code store runs had seven or
 eight diagnostics on the baseline and seven on the new build. The intermittent TS2345 remains a source of
 variation in threaded store measurements.
+
+### Back off during long waits for shared types, 2026-12-12
+
+A store task that needs a type another task is resolving used to keep calling `std::this_thread::yield`
+until the result was ready or the tasks formed a wait cycle. Yielding leaves the waiter runnable even
+when the work takes a long time. With 16 tasks on t3code, median system CPU time fell from 3.63 to 1.54 s
+when each waiter started requesting 10 µs sleeps after 1,024 yields. The sleep can last longer than requested.
+The task checks for cycles every 64 yields and on each wake while the claim is still held. A cycle can form
+without the claim changing, so a waiter must be able to wake without a release.
+
+Medians of six alternating pairs of release builds against `f011d72`, on 16 physical cores of the same
+Threadripper with a 1600% CPU quota. The pinned projects ran with parallel loading and
+`TSPP_STORE_TASKS=N TSPP_STORE_THREADS=1 tspp -p <config> --noEmit --pretty false --store`.
+CPU time sums user and system time across all threads.
+
+| Project | Tasks | CPU before | CPU after | Wall before | Wall after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| t3code | 4 | 10.92 s | 10.04 s | 2.69 s | 2.68 s |
+| t3code | 8 | 12.61 s | 11.04 s | 1.92 s | 1.91 s |
+| t3code | 16 | 15.49 s | 12.32 s | 1.72 s | 1.70 s |
+| VS Code | 4 | 20.00 s | 19.67 s | 4.83 s | 4.77 s |
+| VS Code | 8 | 21.30 s | 21.50 s | 3.00 s | 3.02 s |
+| VS Code | 16 | 22.37 s | 22.42 s | 2.04 s | 2.04 s |
+
+Median peak RSS changed by less than 0.4% in each case. With four t3code tasks, sleeping after only 64 yields
+cost 5.0% in wall time on one set of cores and 2.5% on another. With 1,024 yields, six more pairs on the
+second set gave 2.67 s for both builds and 7.2% less CPU time. The extra TS2345 on t3code still varied at
+16 tasks. The default checker pool does not wait on shared claims.
