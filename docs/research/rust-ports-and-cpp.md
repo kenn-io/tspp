@@ -1295,3 +1295,34 @@ Six more t3code pairs on a second set of 16 cores gave 3.52 vs 3.06 GiB and 1.79
 The memory savings reproduced. The wall-time difference varied. Both builds printed 359 diagnostics on VS Code.
 On t3code both produced the same two outputs, seven diagnostics or eight with the intermittent TS2345 at
 `packages/contracts/src/model.ts(71,5)`. The default checker pool does not use structural ranks.
+
+### Limit file arena growth, 2026-12-12
+
+On `7ecd2a3`, the parser estimated the first arena chunk at nine times the source length. When a file needed
+just a little more, the next chunk could add half that much again. Every file retained its unused space
+through checking. Node factories now start at 4 KiB and double up to 16 KiB. Larger individual requests
+still get contiguous storage. Checker arenas keep their 1 MiB growth limit.
+
+With `--listFilesOnly`, limits of 8, 16 and 32 KiB gave median peak RSS of 2,499, 2,348 and 2,459 MiB on VS Code
+and 1,002, 942 and 978 MiB on t3code (six rotating rounds). At the end of a 16-checker run, unused file arena
+space measured in the debugger fell from 412 to 77 MiB on VS Code and from 144 to 22 MiB on t3code. The VS Code
+chunk count rose from 18,043 to 115,633. Its chunk descriptors grew from 0.3 to 2.4 MiB. RSS also includes allocator overhead
+and resident pages outside these arenas.
+
+Medians of five paired release runs against `7ecd2a3`, alternating build order on the same 16 physical cores
+(Threadripper PRO 5995WX, 1600% CPU quota, mimalloc). Both builds used `-p <config> --noEmit --pretty false`
+on the pinned projects. The default pool has four checkers. The other runs added `--checkers 16` or
+`--store` with `TSPP_STORE_TASKS=16 TSPP_STORE_THREADS=1`.
+
+| Project | Mode | Peak RSS before | Peak RSS after | Wall before | Wall after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| VS Code | Default | 5,404 MiB | 4,845 MiB | 4.639 s | 4.529 s |
+| VS Code | 16 checkers | 6,413 MiB | 5,886 MiB | 2.133 s | 2.155 s |
+| VS Code | 16 store tasks | 5,817 MiB | 5,235 MiB | 2.021 s | 2.030 s |
+| t3code | Default | 3,811 MiB | 3,531 MiB | 3.824 s | 3.866 s |
+| t3code | 16 checkers | 5,970 MiB | 5,767 MiB | 3.020 s | 3.002 s |
+| t3code | 16 store tasks | 3,139 MiB | 2,867 MiB | 1.774 s | 1.696 s |
+
+Peak RSS fell in all six cases. Wall time varied in both directions. The t3code store runs had seven or
+eight diagnostics on the baseline and seven on the new build. The intermittent TS2345 remains a source of
+variation in threaded store measurements.

@@ -25,7 +25,7 @@ struct NodeFactoryHooks {
 
 class NodeFactory {
  public:
-  explicit NodeFactory(NodeFactoryHooks hooks = {}, size_t initialArenaSize = 4 * 1024);
+  explicit NodeFactory(NodeFactoryHooks hooks = {});
   ~NodeFactory();
   NodeFactory(const NodeFactory&) = delete;
   NodeFactory& operator=(const NodeFactory&) = delete;
