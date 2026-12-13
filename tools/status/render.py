@@ -633,8 +633,8 @@ def build_overview_page(history, rounds, ts_version):
     sharing_section = """<section>
   <h2>Sharing checker work across threads</h2>
   <p class="lede">The benchmarks use the default pool of independent checkers. Several checkers can rebuild the
-  same library types. In the experimental shared store, tasks can now check files in parallel and reuse each
-  other’s results. The order in which tasks finish can still change which errors they report.</p>
+  same library types. The shared store is experimental. The order in which tasks finish can still change
+  which errors they report.</p>
   <ol class="roadmap">
     <li class="done"><span class="step-text">Read shared data without allocating memory.</span><span class="step-state">Merged</span></li>
     <li class="done"><span class="step-text">Build and freeze built-in types once per program.</span><span class="step-state">Merged</span></li>
