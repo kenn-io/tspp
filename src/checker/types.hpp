@@ -947,9 +947,22 @@ struct ObjectType : StructuredType {
 
 struct MemberLayout {
   uint32_t id = 0;
-  ast::SymbolTable* members = nullptr;
+  uint32_t declaredCount = 0;
+  const ast::SymbolTable* members = nullptr;
   std::span<int32_t const> baseIndices;
-  std::span<ast::Symbol* const> layoutProperties;
+
+  // Declared members come first. With a single base all remaining members come from base zero.
+  int32_t baseIndex(size_t i) const {
+    if (i < declaredCount) {
+      return -1;
+    }
+    return baseIndices.empty() ? 0 : baseIndices[i - declaredCount];
+  }
+
+  // Layouts only insert symbols under their own names, so the entries never contain name proxies.
+  std::span<ast::Symbol* const> properties() const {
+    return members == nullptr ? std::span<ast::Symbol* const>{} : members->rawEntries();
+  }
 };
 
 struct LazyState {

@@ -221,7 +221,7 @@ bool SymbolTable::setOrAdd(core::Arena& arena, std::string_view key, Symbol* sym
   if (indexSize_ != 0 && size_ * 4 <= indexSize_ * 3) {
     insertIndex(key, i);
   } else if (size_ > linearMax) {
-    buildIndex(arena);
+    buildIndex(arena, indexSizeFor(size_));
   }
   return true;
 }
@@ -235,13 +235,14 @@ void SymbolTable::insertIndex(std::string_view key, size_t i) {
   index_[slot] = static_cast<int32_t>(i + 1);
 }
 
-void SymbolTable::buildIndex(core::Arena& arena) {
-  size_t indexLen = indexSizeFor(size_);
-  if (indexSize_ < indexLen) {
+void SymbolTable::buildIndex(core::Arena& arena, size_t indexLen) {
+  if (indexCapacity_ < indexLen) {
     index_ = arena.makeArray<int32_t>(indexLen).data();
-    indexSize_ = static_cast<uint32_t>(indexLen);
+    indexCapacity_ = static_cast<uint32_t>(indexLen);
+  } else {
+    std::fill_n(index_, indexLen, 0);
   }
-  std::fill(index_, index_ + indexSize_, 0);
+  indexSize_ = static_cast<uint32_t>(indexLen);
   for (size_t i = 0; i < size_; i++) {
     insertIndex(keyAt(i), i);
   }
@@ -263,14 +264,11 @@ void SymbolTable::erase(std::string_view key) {
 }
 
 void SymbolTable::clear() {
-  if (size_ != 0) {
-    std::fill(entries_, entries_ + size_, nullptr);
-    if (index_ != nullptr) {
-      std::fill(index_, index_ + indexSize_, 0);
-    }
-    size_ = 0;
-    filter_ = 0;
-  }
+  // A large table can be reused for many small layouts. Rebuild only the active part of its index
+  // when the next table crosses linearMax. No entry past size_ is visible.
+  size_ = 0;
+  indexSize_ = 0;
+  filter_ = 0;
 }
 
 SymbolTable* SymbolTable::clone(core::Arena& arena) const {
@@ -284,7 +282,13 @@ SymbolTable* SymbolTable::clone(core::Arena& arena) const {
     copy->filter_ = filter_;
   }
   if (size_ > linearMax) {
-    copy->buildIndex(arena);
+    size_t indexLen = indexSizeFor(size_);
+    if (indexLen == indexSize_) {
+      copy->index_ = arena.copyArray<int32_t>({index_, indexLen}).data();
+      copy->indexCapacity_ = copy->indexSize_ = indexSize_;
+    } else {
+      copy->buildIndex(arena, indexLen);
+    }
   }
   return copy;
 }
@@ -299,11 +303,7 @@ void SymbolTable::reserve(core::Arena& arena, size_t capacity) {
   if (capacity > linearMax) {
     size_t indexLen = indexSizeFor(capacity);
     if (indexSize_ < indexLen) {
-      index_ = arena.makeArray<int32_t>(indexLen).data();
-      indexSize_ = static_cast<uint32_t>(indexLen);
-      for (size_t i = 0; i < size_; i++) {
-        insertIndex(keyAt(i), i);
-      }
+      buildIndex(arena, indexLen);
     }
   }
 }

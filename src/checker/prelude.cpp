@@ -10,17 +10,6 @@ void hashMix(uint64_t& h, uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6
 
 void hashPtr(uint64_t& h, const void* p) { hashMix(h, reinterpret_cast<uintptr_t>(p)); }
 
-void materializeMemberLayout(core::Arena& arena, MemberLayout* layout) {
-  if (layout != nullptr && layout->layoutProperties.empty() && ast::symbolTableSize(layout->members) != 0) {
-    size_t n = layout->members->size();
-    std::span<ast::Symbol*> arr = arena.makeArray<ast::Symbol*>(n);
-    for (size_t i = 0; i < n; ++i) {
-      arr[i] = layout->members->symbolAt(i);
-    }
-    layout->layoutProperties = arr;
-  }
-}
-
 }  // namespace
 
 std::unique_ptr<CheckerPrelude> CheckerPrelude::build(CheckerHost& host) {
@@ -69,9 +58,6 @@ void CheckerPrelude::freeze() {
         }
       }
     }
-    if (auto* r = t->asTypeReference(); r != nullptr && r->lazy != nullptr) {
-      materializeMemberLayout(checker_->arena_, r->lazy->layout);
-    }
     if (auto* iface = t->asInterfaceType(); iface != nullptr) {
       for (const IndexInfo* info : iface->declaredIndexInfos) {
         if (info != nullptr) {
@@ -91,8 +77,6 @@ void CheckerPrelude::freeze() {
       s->flags |= SignatureFlags::Prelude;
     }
   }
-  checker_->interns_->memberLayoutCache_.forEach(
-      [&](const CacheHashKey&, MemberLayout* layout) { materializeMemberLayout(checker_->arena_, layout); });
 }
 
 uint64_t CheckerPrelude::snapshotHash() const {
@@ -142,8 +126,8 @@ uint64_t CheckerPrelude::snapshotHash() const {
       if (r->lazy != nullptr) {
         hashPtr(h, r->lazy->layout);
         if (r->lazy->layout != nullptr) {
-          hashPtr(h, r->lazy->layout->layoutProperties.data());
-          hashMix(h, r->lazy->layout->layoutProperties.size());
+          hashPtr(h, r->lazy->layout->properties().data());
+          hashMix(h, r->lazy->layout->properties().size());
         }
         hashMix(h, static_cast<uint64_t>(r->lazy->propertiesResolved));
       }
@@ -238,8 +222,8 @@ uint64_t CheckerPrelude::snapshotHash() const {
   checker_->interns_->memberLayoutCache_.forEach([&](const CacheHashKey&, const MemberLayout* layout) {
     hashPtr(h, layout);
     if (layout != nullptr) {
-      hashPtr(h, layout->layoutProperties.data());
-      hashMix(h, layout->layoutProperties.size());
+      hashPtr(h, layout->properties().data());
+      hashMix(h, layout->properties().size());
     }
   });
   if (checker_->globals_ != nullptr) {

@@ -1892,3 +1892,122 @@ of each other at 1.490, 1.505 and 1.495 s. The store still used about
 2.6 times Bun's peak RSS on both projects. Bun matched the VS Code
 diagnostic locations and codes but missed one of the six server errors
 in every run, the same TS2322 as in the queue comparison.
+
+### Compact member layouts, 2026-12-13
+
+A checker used to grow a symbol table for each member layout. The arena
+kept every intermediate array. Now each checker reuses a temporary table
+and copies the finished entries and lookup index into the layout. Resolving
+a base type can build another layout, so the outer table stays in use until
+the copy is complete.
+
+The entries already give the property order. Declared members come first
+and override inherited members. With one base, every remaining member
+comes from that base. Only layouts with multiple bases need an array of
+base indexes, and only inherited members need entries in it.
+
+In one instrumented VS Code run with 16 private checkers, I replayed the
+unique insertions for 142,216 nonempty tables in separate arenas. Growing
+each table individually requested 137.72 MiB. Reusing storage took
+0.79 MiB for temporary tables and 63.30 MiB for the finished copies.
+Base indexes went from 16.05 to 1.02 MiB. These are cumulative allocation
+requests. The figures below measure peak resident memory for the process.
+
+I compared `3eb281d` with this change on 16 physical cores of a Linux
+Threadripper PRO 5995WX under a 1600% CPU quota. The commands used the
+check phase of `bench/run.py` with 16 checkers. The experimental store
+also used `--store`, `TSPP_STORE_TASKS=16` and `TSPP_STORE_THREADS=1`.
+I alternated which release build went first for six pairs per row. For
+PGO + BOLT I rotated the four tspp commands and Bun 1.4.5 ten times per
+project. Each command ran twice in each position. Both optimized builds
+trained on conformance and the TypeScript compiler.
+
+| Project | Build | Mode | Median peak RSS, MiB | Median elapsed time, s |
+| --- | --- | --- | ---: | ---: |
+| t3code server | Release | Default | 4,931 → 4,912 | 2.950 → 3.000 |
+| VS Code | Release | Default | 5,385 → 5,280 | 2.430 → 2.135 |
+| t3code server | Release | Store | 2,698 → 2,691 | 1.325 → 1.320 |
+| VS Code | Release | Store | 5,042 → 4,978 | 1.780 → 1.750 |
+| t3code server | PGO + BOLT | Default | 4,922 → 4,914 | 2.560 → 2.470 |
+| VS Code | PGO + BOLT | Default | 5,386 → 5,278 | 1.745 → 1.660 |
+| t3code server | PGO + BOLT | Store | 2,715 → 2,704 | 1.285 → 1.305 |
+| VS Code | PGO + BOLT | Store | 5,037 → 4,992 | 1.760 → 1.670 |
+
+Peak RSS fell in 59 of the 64 pairs, including all 32 on VS Code. The
+server savings were smaller. It built 29,849 nonempty member tables in
+the instrumented pool run, saving 14.98 MiB on tables and 2.21 MiB on
+base indexes.
+
+Elapsed times varied with other work on the host. The release pool
+finished sooner on VS Code in only three of six pairs. Other jobs used a
+median of 7.0 sibling hardware threads during baseline checks and 4.4
+during checks with the patch. In the optimized pool, VS Code used 2.3%
+more CPU time despite the lower median elapsed time. The optimized store
+took 20 ms longer on the server. User-space instruction counts changed by
+less than 0.3% in all eight comparisons.
+
+On the server the optimized pool executed 133 billion instructions,
+compared with 53 billion for the store and 70 billion for Bun. The store
+and Bun took almost the same time, 1.305 and 1.315 seconds. Dividing CPU
+time by elapsed time per run gives medians of 9.1 cores busy for the store
+and 11.9 for Bun. The store still used 2.6 times Bun's peak RSS on both
+projects. On VS Code each tspp mode finished ahead of Bun in eight of
+ten rounds. Bun took 1.820 seconds at the median and matched the 359
+diagnostic locations and codes. It missed the same server TS2322 as in
+the queue comparison in all ten rounds.
+
+In six more release pairs per project with the default pool, the patch
+used less memory every time. Median savings were 23 MiB on the server
+and 101 MiB on VS Code. Each build won three pairs on each project.
+
+With four physical cores, peak RSS fell in all 16 optimized pairs across
+the two projects and both modes. The server took 95 ms longer with the
+pool and 35 ms longer with the store. VS Code took 380 ms less with the
+pool and 60 ms less with the store.
+
+To check single-core performance I started both commands together on
+separate physical cores with separate L3 caches, swapping cores for each
+of four pairs per build. Peak RSS fell by 7–8 MiB on the server and
+41–42 MiB on VS Code. Release took 4.1% longer on the server and 3.3%
+less time on VS Code. The optimized builds took 0.9% and 2.6% less time.
+In earlier alternating runs under varying load the optimized server took
+27.7% longer and release took 16.7% longer on VS Code. Instruction counts
+fell by less than 0.2% in both experiments. Other jobs shared the memory
+bus and sometimes ran on the sibling hardware threads.
+
+In eight further optimized rotations, the t3code web app saved 42 MiB
+in the default pool and 8 MiB in the store. Both medians were 5 ms faster,
+below the timer's 10 ms resolution. On the TypeScript compiler the pool
+took 10 ms longer and the store 5 ms longer. Median peak RSS fell by
+only 2 and 1 MiB respectively. It fell in just three of eight pairs in
+each mode. In an earlier three-pair comparison the compiler used 16 MiB
+more with the pool.
+
+A reusable table can also waste time if clearing it erases the entire
+index after every layout. I checked one interface with 32,768 properties
+followed by 4,096 two-property interfaces on one core. In six release
+rotations a prototype that cleared the full index used 631 million
+user-space instructions, up from 571 million on the baseline. Rebuilding
+only the part needed by the next layout brought that down to 569 million.
+All three builds matched both tsgo diagnostics.
+
+Every tspp run on the four projects matched the full output of pinned tsgo.
+A separate input varied the number of extra base properties from zero to
+1,025 and used 16 files that instantiated the same generic interface. Both
+release and PGO + BOLT matched all 204 diagnostics. ThreadSanitizer
+reported no warnings in two runs each of that input, the server and VS Code.
+I used the extra GCC build settings from the queue comparison.
+
+The single-task store passed the expected 14,068 configurations, including
+after discarding and rechecking results. The threaded store still depends
+on check order. Across three two-task and two four-task runs it missed
+10–12 configurations per run, including the nine known exceptions. The
+baseline missed 11–14.
+
+One case, `moduleExportsSelfReferenceCircularity`, failed only on the
+patch during those runs. On its own it failed 599 times on the baseline
+and 516 times with the patch in 2,880 tries each. The harness compares
+two programs and reported different combinations of diagnostics. I also
+ran the two JavaScript files directly through the CLI. In 480 threaded runs
+per build, both produced the same two incorrect outputs. One omitted TS7022
+on `exports`. The other replaced TS7022 on `export=` with TS2339 on `z`.

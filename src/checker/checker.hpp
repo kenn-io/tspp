@@ -4680,6 +4680,7 @@ class Checker {
   ankerl::unordered_dense::set<ast::Symbol*> mergedExportsChecked_;
   ankerl::unordered_dense::set<ast::Symbol*> constructorOrFunctionChecked_;
   std::vector<ResolvingObjectType> resolvingObjectTypeStack_;
+  std::vector<ast::SymbolTable*> freeLayoutMembers_;
   // The groups this task has claimed and not yet completed, innermost last, kept only while store tasks share types
   // (sharesClaims); a checker that shares nothing holds every claim it sees. Other tasks read it to find who holds a
   // claim, so the slots are atomic and live in chunks that never move: a chunk is installed before the count that

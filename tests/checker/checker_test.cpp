@@ -695,10 +695,10 @@ declare module "*.x" with { type: string } {
   EXPECT_EQ(gotDiags, expectedDiags);
 }
 
-TEST(CheckerPrelude, MaterializesUncachedStartupMemberLayoutsAcrossPoolCheckers) {
+TEST(CheckerPrelude, SharesUncachedStartupMemberLayoutsAcrossPoolCheckers) {
   // Two wildcard ambient modules referencing structurally identical non-generic interfaces resolve those interfaces
   // during startup with uncached MemberLayouts (no ObjectFlags::Reference). Concurrent weak-type checks in workers
-  // must read pre-materialized layoutProperties without mutating the shared MemberLayout.
+  // must read the same property list without mutating the shared MemberLayout.
   std::vector<testutil::harnessutil::TestFile> files = {
       {"/.src/a.ts", R"(
 declare const bad: { c: number };
@@ -2432,6 +2432,50 @@ TEST(Checker, ChecksConditionalTypes) {
           "/.src/a.ts:2322:Type '\"n\"' is not assignable to type '\"o\"'.",
           "/.src/a.ts:2322:Type 'number[]' is not assignable to type 'string[]'.\n"
           "  Type 'number' is not assignable to type 'string'.",
+      }));
+}
+
+TEST(Checker, KeepsDeclaredAndInheritedMembersInOrderAcrossInstantiations) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts", R"(
+interface Left<T> {
+  first: T;
+  common: boolean;
+  next(): this;
+}
+interface Right<T> {
+  common: boolean;
+  last: T;
+}
+interface One<T> extends Left<T> {
+  middle: T[];
+}
+interface Both<X, Y> extends One<X>, Right<Y> {
+  first: X;
+  own: Y;
+}
+declare const a: Both<string, number>;
+declare const b: Both<number, string>;
+const own: number = a.next().own;
+const inherited: string = b.next().last;
+const middle: number = b.middle[0];
+const copy: Both<string, number> = { ...a };
+const shared: boolean = copy.common;
+const wrongFirst: number = a.first;
+const wrongMiddle: string = b.next().middle[0];
+const wrongLast: string = copy.last;
+const missing: Pick<Both<number, string>, "common" | "own"> = { common: true };
+)"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(
+      formatDiagnosticsWithChains(*result),
+      (std::vector<std::string>{
+          "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+          "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+          "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+          R"(/.src/a.ts:2741:Property 'own' is missing in type '{ common: true; }' but required in type 'Pick<Both<number, string>, "common" | "own">'.)",
       }));
 }
 

@@ -5757,7 +5757,7 @@ ast::Symbol* Checker::structuredGetPropertyAt(StructuredType* t, size_t index) {
   ast::Symbol* member = props[index];
   if (member == nullptr) {
     ast::Symbol* symbol = lazy->layout->members->symbolAt(index);
-    int32_t baseIndex = lazy->layout->baseIndices[index];
+    int32_t baseIndex = lazy->layout->baseIndex(index);
     if (baseIndex < 0) {
       member = instantiateSymbol(symbol, lazy->mapper);
     } else {
@@ -5788,7 +5788,7 @@ ast::Symbol* Checker::structuredGetPropertyAtShared(StructuredType* t, size_t in
     }
   }
   ast::Symbol* symbol = lazy->layout->members->symbolAt(index);
-  int32_t baseIndex = lazy->layout->baseIndices[index];
+  int32_t baseIndex = lazy->layout->baseIndex(index);
   ast::Symbol* member = baseIndex < 0
                             ? instantiateSymbol(symbol, lazy->mapper)
                             : getPropertyOfType(lazy->baseTypes[static_cast<size_t>(baseIndex)], symbol->name());
@@ -5914,16 +5914,7 @@ std::span<ast::Symbol* const> Checker::getLayoutPropertiesOfType(Type* t) {
   if (lazy == nullptr) {
     return getPropertiesOfType(t);
   }
-  MemberLayout* layout = lazy->layout;
-  if (layout->layoutProperties.empty() && ast::symbolTableSize(layout->members) != 0) {
-    size_t n = layout->members->size();
-    std::span<ast::Symbol*> arr = arena_.makeArray<ast::Symbol*>(n);
-    for (size_t i = 0; i < n; ++i) {
-      arr[i] = layout->members->symbolAt(i);
-    }
-    layout->layoutProperties = arr;
-  }
-  return layout->layoutProperties;
+  return lazy->layout->properties();
 }
 
 size_t Checker::getPropertyCountOfType(Type* t) {
@@ -7784,9 +7775,15 @@ MemberLayout* Checker::createMemberLayout(Type* t, std::span<Type* const> baseTy
   std::vector<int32_t> layoutBaseIndices;
   auto addMember = [&](ast::Symbol* symbol, int32_t baseIndex) {
     if (layoutMembers == nullptr) {
-      layoutMembers = ast::newSymbolTable(arena_);
+      // A base can itself need a layout. Keep this table out of the pool until its clone is complete.
+      if (freeLayoutMembers_.empty()) {
+        layoutMembers = ast::newSymbolTable(arena_);
+      } else {
+        layoutMembers = freeLayoutMembers_.back();
+        freeLayoutMembers_.pop_back();
+      }
     }
-    if (layoutMembers->addIfAbsent(arena_, symbol->name(), symbol)) {
+    if (layoutMembers->addIfAbsent(arena_, symbol->name(), symbol) && baseIndex >= 0 && baseTypes.size() > 1) {
       layoutBaseIndices.push_back(baseIndex);
     }
   };
@@ -7800,11 +7797,12 @@ MemberLayout* Checker::createMemberLayout(Type* t, std::span<Type* const> baseTy
       }
     }
   }
+  const size_t declaredCount = ast::symbolTableSize(layoutMembers);
   for (size_t baseIndex = 0; baseIndex < baseTypes.size(); ++baseIndex) {
     Type* baseType = baseTypes[baseIndex];
     if (core::hasFlag(baseType->objectFlags, ObjectFlags::Reference | ObjectFlags::ClassOrInterface)) {
       resolveStructuredTypeMembers(baseType);
-      ast::SymbolTable* baseLayoutMembers = typeRefLazy(baseType->asTypeReference())->layout->members;
+      const ast::SymbolTable* baseLayoutMembers = typeRefLazy(baseType->asTypeReference())->layout->members;
       if (baseLayoutMembers != nullptr) {
         for (size_t i = 0; i < baseLayoutMembers->size(); ++i) {
           ast::Symbol* symbol = baseLayoutMembers->symbolAt(i);
@@ -7823,16 +7821,12 @@ MemberLayout* Checker::createMemberLayout(Type* t, std::span<Type* const> baseTy
   }
   MemberLayout* layout = arena_.make<MemberLayout>();
   layout->id = interns_->memberLayoutCount_.fetch_add(1, std::memory_order_relaxed);
-  layout->members = layoutMembers;
-  layout->baseIndices = arena_.copyArray<int32_t>(layoutBaseIndices);
-  // Store tasks share layouts through the layout cache, so the property list is filled now, before any other task
-  // can reach the layout, rather than on first read.
-  if (shareInstantiationMaps_ && layoutMembers != nullptr && layoutMembers->size() != 0) {
-    std::span<ast::Symbol*> properties = arena_.makeArray<ast::Symbol*>(layoutMembers->size());
-    for (size_t i = 0; i < properties.size(); ++i) {
-      properties[i] = layoutMembers->symbolAt(i);
-    }
-    layout->layoutProperties = properties;
+  if (layoutMembers != nullptr) {
+    layout->declaredCount = static_cast<uint32_t>(declaredCount);
+    layout->members = layoutMembers->clone(arena_);
+    layout->baseIndices = arena_.copyArray<int32_t>(layoutBaseIndices);
+    layoutMembers->clear();
+    freeLayoutMembers_.push_back(layoutMembers);
   }
   return layout;
 }
