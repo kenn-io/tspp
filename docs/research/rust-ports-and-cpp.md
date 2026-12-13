@@ -1805,3 +1805,90 @@ runs and 228 of 240 isolated runs on the baseline. Both passed all 240
 runs with the queue. Whole-program checking still depends on order. The
 same test failed in 172 of 240 default runs, down from 217. The threaded
 store remains experimental.
+
+### Reusing type argument arrays, 2026-12-13
+
+The checker kept temporary arrays until it released the whole arena.
+An array mapper copied both lists even when another object in the arena
+already owned them. A reference lookup could allocate a new list even on
+a cache hit. On a miss the cache made its own copy.
+
+Array mappers now reuse immutable parameters and arguments when their
+storage outlives the mapper. A conditional type owns its parameters but
+builds its arguments in a local vector, so its mapper still copies those
+arguments. An interface that needs an implicit `this` gets a separate array
+with that argument appended. The original reference stays unchanged.
+
+Reference lookups can now use a local buffer of eight pointers. Longer
+lists still use the arena. In an instrumented release run with 16 private
+checkers, eight slots covered 95.29% of the 3,134,452 lists that changed
+during substitution on the t3code server and 99.99% of 466,337 on VS Code.
+On the server, lists of five to eight arguments alone account for 64.8 MiB of
+pointer storage over the run. This is a cumulative count.
+
+I compared `453cc79` with this change on 16 physical cores of a Linux
+Threadripper PRO 5995WX under a 1600% CPU quota. I alternated
+which build went first. The commands used the check phase of `bench/run.py`
+with 16 checkers. The experimental rows add `--store`, `TSPP_STORE_TASKS=16`
+and `TSPP_STORE_THREADS=1`. Both optimized builds used `scripts/pgo.sh`
+with the TypeScript compiler configuration. The table shows process medians
+over six release pairs and eight PGO + BOLT pairs per row. The release store
+runs overlapped other jobs on separate CPUs.
+
+| Project | Checker | Build | Peak RSS before → after (MiB) | Elapsed before → after (s) |
+| --- | --- | --- | ---: | ---: |
+| t3code server | Default | Release | 5,175 → 4,928 | 2.795 → 2.800 |
+| VS Code | Default | Release | 5,425 → 5,378 | 1.820 → 1.820 |
+| t3code server | Store | Release | 2,747 → 2,701 | 1.425 → 1.395 |
+| VS Code | Store | Release | 5,054 → 5,045 | 2.810 → 2.785 |
+| t3code server | Default | PGO + BOLT | 5,166 → 4,930 | 2.360 → 2.325 |
+| VS Code | Default | PGO + BOLT | 5,419 → 5,380 | 1.470 → 1.495 |
+| t3code server | Store | PGO + BOLT | 2,752 → 2,712 | 1.140 → 1.170 |
+| VS Code | Store | PGO + BOLT | 5,084 → 5,049 | 1.510 → 1.505 |
+
+Peak RSS fell in all 28 default-pool pairs in the table. Elapsed time
+varied by project. With PGO + BOLT the server finished 35 ms sooner, but
+VS Code took 25 ms longer. VS Code used more CPU time in all eight pairs,
+with a median increase of 1.7%. User-space instruction counts changed by
+less than 0.1% on both optimized default-pool workloads.
+
+The store saved less because it already shares instantiations between
+tasks. Peak RSS fell in 26 of the 28 store pairs. In the optimized build
+the server took 30 ms longer. VS Code finished 5 ms sooner, below the
+timer's 10 ms resolution. In an earlier six-pair optimized comparison
+both projects took longer, by 5 ms and 20 ms respectively.
+
+In a separate six-round release comparison, I rotated the baseline, the
+mapper changes alone and the full change. Median peak RSS on the server
+was 5,167, 5,023 and 4,923 MiB respectively. On VS Code it was 5,417,
+5,371 and 5,377 MiB. The local buffer accounts for much of the additional
+saving on the server, where generic references have longer argument lists.
+
+With one core pinned, peak RSS fell in all four optimized pairs per project.
+Median savings were 53 MiB on the server and 18 MiB on VS Code. Elapsed
+time fell by 1.8% and 0.6%. In three earlier pairs per project under heavier
+load it rose by 0.9% and 5.4%. At 16 private checkers, three
+optimized pairs on the t3code web app saved 103 MiB and took 10 ms longer.
+The TypeScript compiler used 2 MiB less and took 10 ms longer.
+
+All tspp benchmark runs matched the full output of pinned tsgo. A separate
+check of 18 generic argument counts, from one to 128, matched all 180
+diagnostics. As a negative control I deliberately retained the local buffer
+in a cached type. AddressSanitizer caught a read after return in the new
+lazy member test. With the fix, the test passed and ThreadSanitizer reported
+no warnings in two 16-task runs each on the server and VS Code. I used
+the same extra GCC sanitizer build settings as for the queue comparison.
+
+The single-task store passed all 14,068 expected configurations both on
+the first run and after discarding and rechecking results. The nine known
+exceptions remain. Across three two-task and two four-task runs, the
+threaded store missed 10 to 13 of 14,077 configurations per run, including
+those nine. Every failing case also appeared in the five baseline runs.
+
+In six further rotations against Bun 1.4.5 at 16 workers, the optimized
+pool, store and Bun took 2.200, 1.160 and 1.215 s on the server. The store
+finished first every time. On VS Code the three medians were within 15 ms
+of each other at 1.490, 1.505 and 1.495 s. The store still used about
+2.6 times Bun's peak RSS on both projects. Bun matched the VS Code
+diagnostic locations and codes but missed one of the six server errors
+in every run, the same TS2322 as in the queue comparison.

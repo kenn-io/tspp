@@ -2435,6 +2435,41 @@ TEST(Checker, ChecksConditionalTypes) {
       }));
 }
 
+TEST(Checker, KeepsTypeArgumentsForLazyMembersAcrossInstantiations) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts", R"(
+interface Pair<K, V> {
+  key: K;
+  value: V;
+  next(): this;
+}
+interface Entry<K, V> extends Pair<K, V> { extra: V }
+type Choose<K, V> = K extends string
+  ? { get(): Entry<K, V>; swap(): Pair<V, K> }
+  : never;
+declare const left: Choose<"left", number>;
+declare const right: Choose<"right", boolean>;
+const a = left.get();
+const b = right.get();
+const key: "right" = b.next().key;
+const value: number = a.next().extra;
+const wrong: boolean = a.next().value;
+const swapped: number = right.swap().key;
+type Many<T> = [T, T, T, T, T, T, T, T, T, Pair<T, string>];
+declare const wide: Many<number>;
+const tail: string = wide[9].key;
+)"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'boolean'.",
+                "/.src/a.ts:2322:Type 'boolean' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+            }));
+}
+
 TEST(Checker, KeepsInferredTypesDistinctAcrossDistributedConditionals) {
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
   auto result = compileFiles({{"/.src/a.ts", R"(

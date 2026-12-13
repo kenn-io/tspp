@@ -124,11 +124,15 @@ inline const T* castTypeMapper(const TypeMapper* m, TypeMapperKind kind) {
   return static_cast<const T*>(m);
 }
 
+// A mapper can outlive the call that creates it. Only borrow immutable arrays that live as long as the mapper.
+enum class MapperStorage : uint8_t { CopyBoth, BorrowSources, BorrowBoth };
+
 // Go newTypeMapper: a simple mapper for one source, an array mapper otherwise.
-// These constructors copy the supplied spans into the arena when they need to keep them.
-TypeMapper* newTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets);
+TypeMapper* newTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets,
+                          MapperStorage storage = MapperStorage::CopyBoth);
 TypeMapper* newSimpleTypeMapper(core::Arena& arena, Type* source, Type* target);
-TypeMapper* newArrayTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets);
+TypeMapper* newArrayTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets,
+                               MapperStorage storage = MapperStorage::CopyBoth);
 TypeMapper* newArrayToSingleTypeMapper(core::Arena& arena, std::span<Type* const> sources, Type* target);
 TypeMapper* newFunctionTypeMapper(core::Arena& arena, CheckerMapperFn fn);
 TypeMapper* newMergedTypeMapper(core::Arena& arena, TypeMapper* m1, TypeMapper* m2);

@@ -987,7 +987,7 @@ Type* Checker::getTypeFromClassOrInterfaceReference(ast::Node* node, ast::Symbol
         fillMissingTypeArguments(getTypeArgumentsFromNode(node), typeParameters, minTypeArgumentCount, isJs);
     std::vector<Type*> typeArguments(d->outerTypeParameters().begin(), d->outerTypeParameters().end());
     typeArguments.insert(typeArguments.end(), localTypeArguments.begin(), localTypeArguments.end());
-    return createTypeReferenceEx(t, arena_.copyArray<Type*>(typeArguments), ObjectFlags::FromTypeNode);
+    return createTypeReferenceEx(t, typeArguments, ObjectFlags::FromTypeNode);
   }
   if (checkNoTypeArguments(node, symbol)) {
     return t;
