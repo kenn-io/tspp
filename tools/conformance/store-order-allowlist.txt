@@ -6,5 +6,4 @@ compiler/inferenceThroughSortOfFlattenedIterable.ts
 compiler/nestedGenericArrayAssignabilityAfterErrors.ts
 compiler/relationDeeplyNestedCheckOrder.ts
 compiler/relationTruncatedCacheCheckOrder.ts checkorder=typesfirst
-compiler/strictOptionalProperties1.ts
 compiler/typeReferenceRecursionIdentityCheckOrder.ts checkorder=default

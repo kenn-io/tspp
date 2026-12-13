@@ -168,9 +168,13 @@ projects and all 14,077 conformance configurations:
 - **Conformance corpus:** **14,067 of 14,077** configurations match `tsgo` identically (3 differences from content
   order, 7 from nesting order, 5 of which are `tsgo`'s own `*CheckOrder` and `*UnionOrder` tests, zero hangs).
 
-Store mode adopts both deterministic structural rules (with a pinned 10-configuration conformance allowlist) and becomes
-the default parallel mode once verified, while `--singleThreaded` and `--checkers N` stay on `tsgo`'s creation-ID
-order for byte-for-byte parity.
+Store mode uses both structural rules with one exception for union reduction. The checker creates the
+`undefined`, missing-property and optional-chain intrinsics in that order at startup. They share the same type
+flags. The union reducer removes the missing-property marker when it immediately follows `undefined`, so the
+store keeps their startup order. This fixes the extra t3code diagnostic above and brings the single-task
+store to **14,068 of 14,077** configurations. The nine exceptions are in
+[`store-order-allowlist.txt`](../../tools/conformance/store-order-allowlist.txt).
+The default checker pool still uses `tsgo`'s creation order.
 
 ## Integration plan and key architectural decisions
 
@@ -245,14 +249,18 @@ and `CheckerPool` parity green throughout:
        flags, and single-word lazy fields are read with acquire and written with release. Results that a store task
        keeps in its own table until it commits (declared types, type parameters, aliases, enum members, declaration
        signatures, expression types) are also published on the shared links, first publication winning, so a second
-       task never builds a twin. A task that would wait forever (tasks waiting on each other in a cycle;
-       `claimWouldDeadlock`) resolves the group into a task-local overlay instead (`privatizeType`, one byte on the
+       task never builds a twin. A task keeps a completed call signature on the shared link before releasing
+       the claim. This matters even for a file-local table entry. A second task can already see the contextual
+       types of the callbacks and could otherwise repeat inference without visiting their bodies. Only the
+       task holding the claim can treat an in-progress call as recursion when looking up an argument's
+       contextual type. Temporary results from flow loops stay uncached. A task that detects a wait cycle
+       (`claimWouldDeadlock`) resolves the group into a task-local overlay instead (`privatizeType`, one byte on the
        type says an overlay may be involved), and its result depends on which task got there first.
-     - **Status.** With the harness's tasks on threads (`TSPP_STORE_THREADS`, `TS_TEST_STORE_THREADS`), t3code gives
-       one checker's errors at 2, 4 and 16 tasks, and at 8 tasks some runs add one error from inference order;
-       ThreadSanitizer reports 7 races there. On two threads the corpus fails 16
-       configurations, against 13 run serially; the extra 3 are check-order tests. One checker on t3code costs 3.3%
-       more cycles than before 4c.4, and single-task store mode 3.4% more.
+     - **Status.** With `TSPP_STORE_THREADS=1`, the t3code server matched all six pinned tsgo diagnostics
+       at 2, 4, 8 and 16 tasks after the union and signature fixes. With `TS_TEST_STORE_THREADS=1`, one
+       two-task corpus run still had 15 differences, including five check-order configurations and a
+       subclass test beyond the nine single-task exceptions. The set varies across runs. The original
+       4c.4 ThreadSanitizer run reported seven races on t3code. Threaded checking remains experimental.
      - Order-dependent results stay in their task. A value computed while a cycle, a limit, a relation cut short or a
        variance measurement was in progress, or one that read a task-local value, goes to the task's overlay, and
        the query frames from step 3b carry the taint to the result that used it. Only files whose check used a

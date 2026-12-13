@@ -405,6 +405,11 @@ int Checker::compareTypes(Type* t1, Type* t2) {
     }
   }
   if (orderLayout_ != nullptr) {
+    // Union reduction expects undefined immediately before the missing-property
+    // marker. Both are startup intrinsics with a fixed order in every checker.
+    if (t1->flags == TypeFlags::Undefined) {
+      return t1->id < t2->id ? -1 : 1;
+    }
     return compareTypesByContent(t1, t2);
   }
 #ifdef TSPP_CENSUS
