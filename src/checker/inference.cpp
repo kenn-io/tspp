@@ -24,9 +24,46 @@ struct InferenceState {
   ankerl::unordered_dense::map<CacheHashKey, InferencePriority, CacheHashKeyHash> visited;
   std::vector<Type*> sourceStack;
   std::vector<Type*> targetStack;
+
+  CacheHashKey key(Type* source, Type* target) const {
+    return {(static_cast<uint64_t>(source->id) << 32) | static_cast<uint64_t>(target->id),
+            (static_cast<uint64_t>(static_cast<uint32_t>(priority)) << 2) |
+                static_cast<uint64_t>(contravariant ? 2 : 0) | static_cast<uint64_t>(bivariant ? 1 : 0)};
+  }
 };
 
 namespace {
+
+// Extract<A | B, Pattern> can produce several conditionals with a true branch like
+// A & Pattern and a false branch of never. For an intersection of ordinary objects,
+// inference visits each member separately. Only one can contribute here. Require
+// cached answers throughout so the shortcut never resolves a type out of order.
+Type* singleConditionalInferenceTarget(const Checker& checker, ConditionalType* target) {
+  Type* yes = checker.conditionalResolvedTrueType(target);
+  Type* no = checker.conditionalResolvedFalseType(target);
+  if (no == nullptr || no->flags != TypeFlags::Never || yes == nullptr || yes->flags != TypeFlags::Intersection ||
+      yes->alias != nullptr || yes->types().size() != 2 ||
+      !core::hasFlag(checker.typeObjectFlags(yes), ObjectFlags::CouldContainTypeVariables)) {
+    return nullptr;
+  }
+  Type* result = nullptr;
+  for (Type* part : yes->types()) {
+    if (part->flags != TypeFlags::Object || core::hasFlag(part->objectFlags, ObjectFlags::Mapped)) {
+      return nullptr;
+    }
+    ObjectFlags flags = checker.typeObjectFlags(part);
+    if (!core::hasFlag(flags, ObjectFlags::CouldContainTypeVariablesComputed)) {
+      return nullptr;
+    }
+    if (core::hasFlag(flags, ObjectFlags::CouldContainTypeVariables)) {
+      if (result != nullptr) {
+        return nullptr;
+      }
+      result = part;
+    }
+  }
+  return result;
+}
 
 InferenceInfo* getInferenceInfoForType(InferenceState& n, Type* t) {
   if (core::hasFlag(t->flags, TypeFlags::TypeVariable)) {
@@ -359,14 +396,28 @@ void Checker::inferFromContravariantTypesWithPriority(InferenceState& n, Type* s
 // and avoiding circularly inferring between source and target types.
 void Checker::invokeOnce(InferenceState& n, Type* source, Type* target,
                          void (Checker::*action)(InferenceState&, Type*, Type*)) {
-  CacheHashKey key{(static_cast<uint64_t>(source->id) << 32) | static_cast<uint64_t>(target->id),
-                   (static_cast<uint64_t>(static_cast<uint32_t>(n.priority)) << 2) |
-                       static_cast<uint64_t>(n.contravariant ? 2 : 0) | static_cast<uint64_t>(n.bivariant ? 1 : 0)};
-  if (auto it = n.visited.find(key); it != n.visited.end()) {
+  auto [it, inserted] = n.visited.try_emplace(n.key(source, target), InferencePriorityCircularity);
+  if (!inserted) {
     n.inferencePriority = std::min(n.inferencePriority, it->second);
     return;
   }
-  n.visited[key] = InferencePriorityCircularity;
+  // At the root there is no nesting cutoff. A plain object reaches invokeOnce on
+  // the one generic member with this same priority. Replay that hit and keep the
+  // outer pair too, since a recursive visit can depend on its recorded priority.
+  if (action == &Checker::inferToConditionalType && n.sourceStack.empty() && !n.contravariant && store_ == nullptr &&
+      source->flags == TypeFlags::Object && source->alias == nullptr &&
+      !core::hasFlag(source->objectFlags, ObjectFlags::Reference | ObjectFlags::Mapped)) {
+    if (Type* part = singleConditionalInferenceTarget(*this, target->asConditionalType())) {
+      if (auto hit = n.visited.find(n.key(source, part)); hit != n.visited.end()) {
+        it->second = hit->second;
+        n.inferencePriority = std::min(n.inferencePriority, it->second);
+        return;
+      }
+    }
+  }
+  // Recursion can reallocate the dense map's values. We only append during inference, so the
+  // index survives even when the iterator does not.
+  const auto slot = it - n.visited.begin();
   InferencePriority saveInferencePriority = n.inferencePriority;
   n.inferencePriority = InferencePriorityMaxValue;
   // We stop inferring and report a circularity if we encounter duplicate recursion identities on both
@@ -388,7 +439,7 @@ void Checker::invokeOnce(InferenceState& n, Type* source, Type* target,
   n.targetStack.pop_back();
   n.sourceStack.pop_back();
   n.expandingFlags = saveExpandingFlags;
-  n.visited[key] = n.inferencePriority;
+  n.visited.begin()[slot].second = n.inferencePriority;
   n.inferencePriority = std::min(n.inferencePriority, saveInferencePriority);
 }
 
@@ -403,7 +454,16 @@ std::pair<std::vector<Type*>, std::vector<Type*>> Checker::inferFromMatchingType
     }
   };
   for (Type* t : targets) {
+    // Identity compares normalized flags. A non-reference object normalizes to itself, so it
+    // cannot match a conditional that stayed conditional when normalized for writing. Consult
+    // only the private checker's existing result to keep first-time resolution in source order.
+    const bool staysConditional =
+        t->flags == TypeFlags::Conditional && matches == &Checker::isTypeOrBaseIdenticalTo && store_ == nullptr &&
+        interns_->cachedTypes_.find({CachedTypeKind::SimplifiedConditionalTypeForWriting, t->id}) == t;
     for (Type* s : sources) {
+      if (staysConditional && s->flags == TypeFlags::Object && !core::hasFlag(s->objectFlags, ObjectFlags::Reference)) {
+        continue;
+      }
       if ((this->*matches)(s, t)) {
         if (!sort) {
           inferFromTypes(n, s, t);

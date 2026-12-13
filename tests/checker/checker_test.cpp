@@ -2435,6 +2435,43 @@ TEST(Checker, ChecksConditionalTypes) {
       }));
 }
 
+TEST(Checker, InfersDiscriminantsAcrossRepeatedConditionalUnions) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts", R"(
+interface Start { kind: "start"; data: number }
+interface Stop { kind: "stop"; data: string }
+interface Packet<T> { kind: "packet"; data: T }
+type Message = Start | Stop | Packet<boolean> | ({ kind: "end" } & { data: null });
+declare function read<K extends Message["kind"]>(kind: K): Extract<Message, { kind: K }>;
+const first: Message = read("start");
+const second: Message = read("stop");
+const messages: Message[] = [read("packet"), read("end"), read("start"), read("stop")];
+const data: number = first.data;
+const bad: number = second.data;
+const packet: Packet<boolean> = read("packet");
+const wrong: Stop = read("end");
+
+type PickOne<T, K, V> = T extends { kind: K } ? T & { data: V } : never;
+declare function listen<K, V>(f: (m: PickOne<Message, K, V>) => void): [K, V];
+declare const handle: (m: Start | Stop) => void;
+const both = listen(handle);
+const badKind: never = both[0];
+const badData: never = both[1];
+)"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type '{ kind: \"end\"; } & { data: null; }' is not assignable to type 'Stop'.\n"
+                "  Types of property 'kind' are incompatible.\n"
+                "    Type '\"end\"' is not assignable to type '\"stop\"'.",
+                "/.src/a.ts:2322:Type '\"start\"' is not assignable to type 'never'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'never'.",
+            }));
+}
+
 TEST(Checker, ChecksMappedTypes) {
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
   auto result = compileFiles({{"/.src/a.ts",
