@@ -1395,37 +1395,43 @@ bool Program::createStoreTaskCheckers(int tasks) {
 std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks() {
   std::span<ast::SourceFile* const> files = processed_.files;
   if (storeTaskOwners_.empty()) {
-    storeTaskOwners_.assign(files.size(), nullptr);
-    size_t turn = 0;
+    std::vector<checker::Checker*> owners(files.size());
+    std::vector<size_t> work;
     for (size_t i = 0; i < files.size(); i++) {
-      if (skipTypeChecking(files[i], false)) {
-        continue;
+      if (!skipTypeChecking(files[i], false)) {
+        work.push_back(i);
       }
-      storeTaskOwners_[i] = storeTaskCheckers_[turn++ % storeTaskCheckers_.size()].get();
     }
-    auto run = [&](checker::Checker* c) {
-      for (size_t i = 0; i < files.size(); i++) {
-        if (storeTaskOwners_[i] == c) {
-          c->getDiagnostics(files[i]);
-        }
-      }
+    const size_t tasks = storeTaskCheckers_.size();
+    auto check = [&](size_t task, size_t index) {
+      size_t i = work[index];
+      checker::Checker* c = storeTaskCheckers_[task].get();
+      c->getDiagnostics(files[i]);
+      owners[i] = c;
     };
     if (opts_.storeTaskThreads) {
+      // Start each task with a distinct file. After that, take the next file in program order as soon as
+      // a checker is free. The cursor only assigns indices. Joining publishes each file's unique owner.
+      std::atomic<size_t> next{tasks};
       std::vector<std::thread> threads;
-      for (const std::unique_ptr<checker::Checker>& c : storeTaskCheckers_) {
-        // Each task recurses over the AST as deeply as one checker does, so it gets the same large stack.
-        threads.emplace_back([&run, task = c.get()] { core::callWithStack(core::goMaxStackSize, [&] { run(task); }); });
+      for (size_t task = 0; task < std::min(tasks, work.size()); task++) {
+        threads.emplace_back([&, task] {
+          core::callWithStack(core::goMaxStackSize, [&] {
+            for (size_t index = task; index < work.size(); index = next.fetch_add(1, std::memory_order_relaxed)) {
+              check(task, index);
+            }
+          });
+        });
       }
       for (std::thread& t : threads) {
         t.join();
       }
     } else {
-      for (size_t i = 0; i < files.size(); i++) {
-        if (checker::Checker* c = storeTaskOwners_[i]; c != nullptr) {
-          c->getDiagnostics(files[i]);
-        }
+      for (size_t index = 0; index < work.size(); index++) {
+        check(index % tasks, index);
       }
     }
+    storeTaskOwners_ = std::move(owners);
   }
   for (const std::unique_ptr<checker::Checker>& c : storeTaskCheckers_) {
     c->syncStoreDiagnostics();

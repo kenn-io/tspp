@@ -268,7 +268,7 @@ bool Checker::isFlowRunNode(ast::FlowNode* flow) {
 // true.
 bool Checker::isCallWithoutEffects(ast::FlowNode* flow) {
   SignatureLinks* links = signatureLinks_.tryGet(flow->node);
-  return links != nullptr && links->effectsSignature == unknownSignature_;
+  return links != nullptr && loadField(links->effectsSignature) == unknownSignature_;
 }
 
 // Not in tsgo. FOR SPEED: tsgo's walk visits every node on its way, so n references after n declarations take n * n
@@ -2459,7 +2459,7 @@ FlowType Checker::getTypeAtFlowArrayMutation(FlowState* f, ast::FlowNode* flow) 
 
 Signature* Checker::getEffectsSignature(ast::Node* node) {
   SignatureLinks* links = signatureLinks_.get(node);
-  Signature* signature = links->effectsSignature;
+  Signature* signature = loadField(links->effectsSignature);
   if (signature == nullptr) {
     Type* funcType = nullptr;
     if (ast::isBinaryExpression(node)) {
@@ -2494,7 +2494,7 @@ Signature* Checker::getEffectsSignature(ast::Node* node) {
     if (!(signature != nullptr && hasTypePredicateOrNeverReturnType(signature))) {
       signature = unknownSignature_;
     }
-    links->effectsSignature = signature;
+    storeField(links->effectsSignature, signature);
   }
   if (signature == unknownSignature_) {
     return nullptr;

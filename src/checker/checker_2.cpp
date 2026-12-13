@@ -1216,7 +1216,7 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
     }
   }
   TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (links->resolvedType == nullptr) {
+  if (loadField(links->resolvedType) == nullptr) {
     TSPP_CENSUS_NODE_MISS(ExprType, node);
     // When computing a type that we're going to cache, we need to ignore any ongoing control flow
     // analysis because variables may have transient types in indeterminable states. Moving flowLoopStart
@@ -1226,12 +1226,16 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
     flowLoopStack_.clear();
     flowTypeCache_.clear();
     Type* t = checkExpressionEx(node, checkMode);
-    links->resolvedType = t;
     flowTypeCache_ = std::move(saveFlowTypeCache);
     flowLoopStack_ = std::move(saveFlowLoopStack);
+    if (shareInstantiationMaps_) {
+      // Expressions without a dense key still share their node links.
+      return publishOnce(links->resolvedType, t);
+    }
+    storeField(links->resolvedType, t);
     return t;
   }
-  return links->resolvedType;
+  return loadField(links->resolvedType);
 }
 
 Type* Checker::checkExpressionWithContextualType(ast::Node* node, Type* contextualType,
@@ -4408,8 +4412,18 @@ Type* Checker::checkFunctionExpressionOrObjectLiteralMethod(ast::Node* node, Che
             diagnostics::A_JSDoc_type_tag_on_a_function_must_have_a_signature_with_the_correct_number_of_arguments);
     }
   }
-  contextuallyCheckFunctionExpressionOrObjectLiteralMethod(node, checkMode);
-  return getTypeOfSymbol(getSymbolOfDeclaration(node));
+  auto type = [&] { return getTypeOfSymbol(getSymbolOfDeclaration(node)); };
+  auto check = [&] {
+    contextuallyCheckFunctionExpressionOrObjectLiteralMethod(node, checkMode);
+    return type();
+  };
+  if (shareInstantiationMaps_) {
+    // Checking a return statement and inferring the enclosing function's return type can both reach this
+    // callback. ContextChecked is set before its parameters are ready. Wait for the whole check unless that
+    // closes a wait cycle, in which case use the function's type as a recursive lookup would.
+    return withClaimOr(typeNodeLinks_.get(node)->claim, check, type);
+  }
+  return check();
 }
 
 void Checker::contextuallyCheckFunctionExpressionOrObjectLiteralMethod(ast::Node* node, CheckMode checkMode) {
@@ -4959,10 +4973,10 @@ Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast
     checkPropertyNotUsedBeforeDeclaration(prop, node, right);
     markPropertyAsReferenced(prop, node, isSelfTypeAccess(left, parentSymbol));
     SymbolNodeLinks* symLinks = symbolNodeLinks_.get(node);
-    if (symLinks->resolvedSymbol == nullptr) {
+    if (loadField(symLinks->resolvedSymbol) == nullptr) {
       TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
     }
-    symLinks->resolvedSymbol = prop;
+    storeField(symLinks->resolvedSymbol, prop);
     checkPropertyAccessibility(node, left->kind == ast::Kind::SuperKeyword, ast::isWriteAccess(node), apparentType,
                                prop);
     if (isAssignmentToReadonlyEntity(node, prop, assignmentKind)) {

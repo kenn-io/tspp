@@ -1165,11 +1165,9 @@ class Checker {
     return nullptr;
   }
   bool structuredHasProperties(StructuredType* t) const {
-    if (!structuredProperties(t).empty()) {
-      return true;
-    }
     LazyState* lazy = structuredLazyState(t);
-    return lazy != nullptr && ast::symbolTableSize(lazy->layout->members) != 0;
+    // A lazy reference can still be installing the property array. Its layout already has the final size.
+    return lazy != nullptr ? ast::symbolTableSize(lazy->layout->members) != 0 : !structuredProperties(t).empty();
   }
 
   Type* interfaceThisType(const InterfaceType* t) const {
@@ -2165,7 +2163,7 @@ class Checker {
       }
     }
     const SymbolNodeLinks* links = symbolNodeLinks_.tryGet(node);
-    return links != nullptr ? links->resolvedSymbol : nullptr;
+    return links != nullptr ? loadField(links->resolvedSymbol) : nullptr;
   }
   template <class Compute>
   Type* cachedTypeNode(ast::Node* node, Compute&& compute) {
@@ -2310,10 +2308,11 @@ class Checker {
         if (uint32_t id = activeTask_->read(table, sk.file, sk.key); id != 0) {
           return storeDecodeSymbol(id);
         }
-        if (const SymbolNodeLinks* links = symbolNodeLinks_.tryGet(node);
-            links != nullptr && links->resolvedSymbol != nullptr) {
-          recordLinkedResult(table, sk.file, sk.key, storeEncodeSymbol(links->resolvedSymbol));
-          return links->resolvedSymbol;
+        if (const SymbolNodeLinks* links = symbolNodeLinks_.tryGet(node)) {
+          if (ast::Symbol* sym = loadField(links->resolvedSymbol)) {
+            recordLinkedResult(table, sk.file, sk.key, storeEncodeSymbol(sym));
+            return sym;
+          }
         }
         TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
         store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
@@ -2335,11 +2334,13 @@ class Checker {
       }
     }
     SymbolNodeLinks* links = symbolNodeLinks_.get(node);
-    if (links->resolvedSymbol == nullptr) {
-      TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
-      links->resolvedSymbol = compute();
+    if (ast::Symbol* sym = loadField(links->resolvedSymbol)) {
+      return sym;
     }
-    return links->resolvedSymbol;
+    TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
+    ast::Symbol* sym = compute();
+    storeField(links->resolvedSymbol, sym);
+    return sym;
   }
   void checkSourceElements(std::span<ast::Node* const> nodes);
   bool checkSourceElement(ast::Node* node);

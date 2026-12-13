@@ -5069,8 +5069,8 @@ export interface Box<T> { value: T; }
   EXPECT_EQ(store->types().get(boxId)->symbol, symBox);
 }
 
-// A store-mode program over files compiled once with cfg. Tasks take files in turn or run on separate threads
-// with the same file assignments. Zero tasks selects ordinary single-task mode.
+// A store-mode program over files compiled once with cfg. Tasks take files in turn or pull from a shared
+// queue on separate threads. Zero tasks selects ordinary single-task mode.
 struct StoreTaskProgram {
   std::unique_ptr<testutil::harnessutil::CompilationResult> base;
   std::unique_ptr<compiler::Program> program;
@@ -5172,6 +5172,58 @@ export const wrong: Box<number> = box;
   EXPECT_EQ(threaded.semanticDiagnostics(), oneTask);
   EXPECT_NE(&threaded.program->getTypeCheckerForFile(threaded.file("b.ts")),
             &threaded.program->getTypeCheckerForFile(threaded.file("c.ts")));
+}
+
+TEST(CheckerStore, ThreadedTasksKeepDiagnosticsForQueuedFiles) {
+  // The first two files supply the shared types. Later files both look up and enumerate the same inherited
+  // members and use a type-only re-export as a value, directly and through a namespace.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/types.ts", R"(
+export interface Base<T> { value: T }
+export interface Box<T> extends Base<T> { next?: Box<T> }
+export declare class Item {}
+)"},
+      {"/.src/alias.ts", R"(
+export type * from "./types";
+)"},
+      {"/.src/lookup.ts", R"(
+import { Box } from "./alias";
+export declare const box: Box<string>;
+export const bad: number = box.value;
+)"},
+      {"/.src/enumerate.ts", R"(
+import { Box, Item } from "./alias";
+export const copy = (box: Box<string>) => ({ ...box });
+export function reader() { return (box: Box<string>) => box.value; }
+export const item = new Item();
+)"},
+      {"/.src/consumer.ts", R"(
+import { box } from "./lookup";
+import { copy, reader } from "./enumerate";
+export const good: string = reader()(box);
+export const wrong: boolean = copy(box).value;
+)"},
+      {"/.src/tail.ts", R"(
+import * as types from "./alias";
+export const another = new types.Item();
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"skipLibCheck", "true"}, {"noEmit", "true"}};
+  StoreTaskProgram single(files, cfg, 0);
+  std::vector<int32_t> codes;
+  for (const ast::DiagnosticPtr& d : single.program->getSemanticDiagnostics(nullptr)) {
+    codes.push_back(d->code());
+  }
+  EXPECT_EQ(codes, (std::vector<int32_t>{2322, 1362, 2322, 2339}));
+  auto expected = single.semanticDiagnostics();
+  StoreTaskProgram threaded(files, cfg, 2, true);
+  EXPECT_EQ(threaded.semanticDiagnostics(), expected);
+  // A later request for one queued file must still reach the checker that handled it.
+  ast::SourceFile* file = threaded.file("enumerate.ts");
+  auto diagnostics = threaded.program->getSemanticDiagnostics(file);
+  ASSERT_EQ(diagnostics.size(), 1U);
+  EXPECT_EQ(diagnostics[0]->file(), file);
+  EXPECT_EQ(diagnostics[0]->code(), 1362);
 }
 
 TEST(CheckerStore, ExhaustiveSwitchOnOptionalPropertyWithExplicitUndefined) {

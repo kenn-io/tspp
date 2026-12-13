@@ -754,10 +754,10 @@ std::vector<ast::Node*> Checker::getIdentifierChain(ast::Node* node) {
 Type* Checker::resolveImportSymbolType(ast::Node* node, ast::Symbol* symbol, ast::SymbolFlags meaning) {
   ast::Symbol* resolvedSymbol = resolveSymbol(symbol);
   SymbolNodeLinks* symLinks = symbolNodeLinks_.get(node);
-  if (symLinks->resolvedSymbol == nullptr) {
+  if (loadField(symLinks->resolvedSymbol) == nullptr) {
     TSPP_CENSUS_NODE_MISS(ResolvedSymbol, node);
   }
-  symLinks->resolvedSymbol = resolvedSymbol;
+  storeField(symLinks->resolvedSymbol, resolvedSymbol);
   if (meaning == ast::SymbolFlags::Value) {
     // intentionally doesn't use resolved symbol so type is cached as expected on the alias
     return getInstantiationExpressionType(getTypeOfSymbol(symbol), node);
@@ -4902,10 +4902,10 @@ Type* Checker::getIndexedAccessTypeOrUndefined(Type* objectType, Type* indexType
           }
           if (core::hasFlag(flags, AccessFlags::CacheSymbol)) {
             SymbolNodeLinks* symLinks = symbolNodeLinks_.get(accessNode);
-            if (symLinks->resolvedSymbol == nullptr) {
+            if (loadField(symLinks->resolvedSymbol) == nullptr) {
               TSPP_CENSUS_NODE_MISS(ResolvedSymbol, accessNode);
             }
-            symLinks->resolvedSymbol = prop;
+            storeField(symLinks->resolvedSymbol, prop);
           }
         }
         Type* propType =
@@ -6332,7 +6332,7 @@ bool Checker::isExcludedMappedPropertyName(Type* t, Type* propertyNameType) {
 bool Checker::isCircularMappedProperty(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Mapped)) {
     const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
-    return (links == nullptr || links->resolvedType == nullptr) &&
+    return (links == nullptr || loadField(links->resolvedType) == nullptr) &&
            findResolutionCycleStartIndex(symbol, TypeSystemPropertyName::Type) >= 0;
   }
   return false;
@@ -7152,8 +7152,7 @@ void Checker::markAliasReferenced(ast::Symbol* symbol, ast::Node* location) {
 
 void Checker::markAliasSymbolAsReferenced(ast::Symbol* symbol) {
   AliasSymbolLinks* links = aliasSymbolLinks_.get(symbol);
-  if (!links->referenced) {
-    links->referenced = true;
+  if (!loadField(links->referenced) && !std::atomic_ref(links->referenced).exchange(true, std::memory_order_relaxed)) {
     ast::Node* node = getDeclarationOfAliasSymbol(symbol);
     TSPP_ASSERT(node != nullptr, "Unexpected nil in markAliasSymbolAsReferenced");
     if (ast::isImportEqualsDeclaration(node) &&
