@@ -6060,11 +6060,12 @@ Type* Checker::getContextualTypeForArgumentAtIndex(ast::Node* callTarget, int32_
         return anyType_;
     }
   }
-  // If we're already in the process of resolving the given signature, don't resolve again as
-  // that could cause infinite recursion. Instead, return anySignature.
+  // Only the task resolving this call can see its own recursion. Other tasks must
+  // acquire the claim in getResolvedSignature before reading the shared signature.
   Signature* signature = nullptr;
   if (const SignatureLinks* sigLinks = signatureLinks_.tryGet(callTarget);
-      sigLinks != nullptr && sigLinks->resolvedSignature == resolvingSignature_) {
+      sigLinks != nullptr && (!shareInstantiationMaps_ || holdsClaim(&sigLinks->claim)) &&
+      sigLinks->resolvedSignature == resolvingSignature_) {
     signature = resolvingSignature_;
   } else {
     signature = getResolvedSignature(callTarget, nullptr, CheckMode::Normal);

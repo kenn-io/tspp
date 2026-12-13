@@ -1599,3 +1599,92 @@ instructions in six release pairs. Giving each client a distinct owner took
 per Effect alias across six checkers. In three 16-task traces the shared store already
 computed just 178 per alias, each key once. The prototype left the server at about
 65.5 billion instructions in four pairs. Both store builds produced extra diagnostics.
+
+### Reusing completed calls in the shared store, 2026-12-13
+
+The experimental store had two sources of extra errors on t3code. The union reducer
+expects the missing-property marker immediately after `undefined`. Preserving the
+startup order of the three undefined intrinsics removed TS2322 in `GitLabCli.ts`.
+On the separate `apps/web` project, this change alone took a single store task from
+110 errors to zero, matching pinned tsgo. Of those errors, 107 were TS2326.
+
+The intermittent TS2345 in `packages/contracts/src/model.ts` came from resolving a
+call twice. A task could reuse the contextual types of the callbacks before it could
+read the signature from the other task's table. Repeating inference skipped the
+callback bodies and narrowed a type argument. In a four-line example the second
+checker inferred `Codec<number, string>` in place of `Codec<number, string | number>`.
+Keeping the completed signature on the call's shared link lets both tasks use the
+original answer. When looking up an argument's contextual type, only the task that
+holds the call's claim can treat the in-progress marker as recursion.
+
+In three pairs of instrumented release runs isolating signature reuse after the
+union fix, the median number of call resolutions on t3code fell from 284,350 to
+262,918. On VS Code the count barely moved, from 1,105,065 to 1,104,426.
+
+The following medians compare the complete change with `f111167` on a Linux
+Threadripper PRO 5995WX. Each pair alternated which build ran first. Both builds
+used the same 16 physical cores and a 1600% CPU quota, with parallel loading and
+`TSPP_STORE_TASKS=16 TSPP_STORE_THREADS=1` and `--store`. Instructions are billions
+in user space. The PGO + BOLT builds trained on conformance and the TypeScript
+compiler. Other work on the host made elapsed times variable.
+
+| Project | Build | Pairs | Instructions before | After | Peak MiB before | After | Exact matches before | After |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| t3code server | Release | 8 | 65.43 | 59.23 | 2,782 | 2,723 | 0 | 8 |
+| t3code server | PGO + BOLT | 6 | 58.01 | 52.82 | 2,785 | 2,716 | 0 | 6 |
+| VS Code | Release | 6 | 110.15 | 109.74 | 5,064 | 5,061 | 6 | 6 |
+| VS Code | PGO + BOLT | 6 | 97.62 | 97.66 | 5,067 | 5,061 | 6 | 6 |
+
+Exact matches compare the full diagnostic output with pinned tsgo. All 14
+baseline server runs had the extra TS2322 and nine also had TS2345. The new build
+matched all six server errors and all 359 VS Code errors in every pair. Both the
+release and optimized builds also matched tsgo on the web app and the TypeScript
+compiler in three eight-task runs each.
+
+With less load on the host, six more release pairs took the server from 1.750 to
+1.470 s and VS Code from 2.060 to 2.045 s. Eight rotated rounds with the optimized
+builds on those cores gave the following medians. The pool used 16 private checkers.
+Bun 1.4.5 ran with `--threads=16` and the flags in `bench/run.py`.
+
+| Checker | Server time | Server peak RSS | VS Code time | VS Code peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| tspp pool | 2.285 s | 5,162 MiB | 1.695 s | 5,421 MiB |
+| tspp store before | 1.470 s | 2,773 MiB | 1.805 s | 5,062 MiB |
+| tspp store after | 1.290 s | 2,726 MiB | 1.820 s | 5,067 MiB |
+| bun check | 1.240 s | 1,045 MiB | 1.695 s | 1,921 MiB |
+
+The corrected store finished sooner in all eight server rounds and in four of
+eight VS Code rounds. The pool and corrected store matched tsgo throughout.
+Bun matched the VS Code diagnostic locations and codes but missed TS2322 in
+`record-pi-rpc-replay-fixture.ts` in all eight server runs. The server's time
+gap narrowed to 50 ms while the store still used 2.6 times Bun's peak memory.
+
+The two-task corpus still varies across runs. The JavaScript setter in
+`checkObjectDefineProperty.ts` sometimes lost its contextual type when one task
+saw the other task's recursion marker. In 240 randomized rounds per build, the test
+failed three times with the union fix alone, 56 times after adding signature
+sharing, and zero times after checking which task holds the claim.
+The complete change still left 15 mismatches in one two-task run. An additional
+ThreadSanitizer run on t3code matched the six errors but reported races in lazy
+property arrays and alias links. The shared store remains experimental.
+
+#### How much does file assignment cost?
+
+A separate release build gave each of 16 store tasks its next file from a shared
+queue. One policy kept files in program order. A second put files with more
+identifiers first. The control used the current round-robin assignment. Median
+whole-process time in seconds across six rotated rounds per policy, on the same
+16 cores. All 36 runs matched tsgo's complete diagnostic output.
+
+| Project | Round-robin | Queue in program order | Queue by identifier count |
+| --- | ---: | ---: | ---: |
+| t3code server | 1.575 | 1.335 | 1.345 |
+| VS Code | 2.105 | 1.750 | 1.725 |
+
+In six more rounds with per-file timestamps, the median gap between the eighth
+and last task finishing fell from 637 to 240 ms on t3code and from 505 to 61 ms
+on VS Code with the program-order queue. The two-task corpus had 15 mismatches
+with round-robin and 16 with either queue in one run each. The failing cases
+include check-order tests whose results already vary with round-robin. These
+measurements isolate the effect of scheduling on the two projects. They do
+not establish that either queue preserves diagnostics in general.

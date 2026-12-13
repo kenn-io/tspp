@@ -5174,6 +5174,55 @@ export const wrong: Box<number> = box;
             &threaded.program->getTypeCheckerForFile(threaded.file("c.ts")));
 }
 
+TEST(CheckerStore, ExhaustiveSwitchOnOptionalPropertyWithExplicitUndefined) {
+  TestConfiguration cfg{{"strict", "true"}, {"exactOptionalPropertyTypes", "true"}, {"noEmit", "true"}};
+  std::vector<testutil::harnessutil::TestFile> files = {{"/.src/a.ts", R"(
+type RequestState = { status?: "ok" | "failed" | undefined };
+function describe(r: RequestState): string {
+  switch (r.status) {
+    case "ok": return "done";
+    case "failed": return "error";
+    case undefined: return "waiting";
+  }
+}
+function incomplete(r: RequestState): string {
+  switch (r.status) {
+    case "ok": return "done";
+    case "failed": return "error";
+  }
+}
+)"}};
+  StoreTaskProgram p(files, cfg, 0);
+  ASSERT_EQ(p.base->error, "");
+  auto diagnostics = p.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(diagnostics.size(), 1U);
+  EXPECT_EQ(diagnostics[0]->code(), 2366);
+  EXPECT_EQ(diagnostics[0]->pos(), static_cast<int32_t>(files[0].content.rfind("string")));
+}
+
+TEST(CheckerStore, AnotherTaskSeesTheCallSignatureInferredWithItsCallbacks) {
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noEmit", "true"}};
+  std::vector<testutil::harnessutil::TestFile> files = {{"/.src/a.ts", R"(
+interface Codec<T, E> { decode: (e: E) => T; encode: (t: T) => E }
+declare function create<T, E>(c: Codec<T, E>): Codec<T, E>;
+declare function use(c: Codec<NoInfer<number>, NoInfer<string | number>>): void;
+use(create({ decode: x => Number(x), encode: v => String(v) }));
+)"},
+                                                        {"/.src/b.ts", "export const b = 0;"}};
+  StoreTaskProgram p(files, cfg, 2);
+  ASSERT_EQ(p.base->error, "");
+  ASSERT_TRUE(p.semanticDiagnostics().empty());
+
+  // The owner checked create() in its own file, so its table entry stayed local.
+  // Replaying inference with already checked callbacks would narrow E to string.
+  auto* file = p.file("a.ts");
+  auto& other = p.program->getTypeCheckerForFile(p.file("b.ts"));
+  ASSERT_NE(&other, &p.program->getTypeCheckerForFile(file));
+  auto* use = file->statements->nodes.back()->expression()->asCallExpression();
+  auto* signature = other.getResolvedSignature(use->arguments->nodes[0], nullptr, CheckMode::Normal);
+  EXPECT_EQ(other.typeToString(other.getReturnTypeOfSignature(signature)), "Codec<number, string | number>");
+}
+
 TEST(CheckerStore, TasksRankUnionsFromDifferentTypeIdBlocks) {
   std::vector<testutil::harnessutil::TestFile> files = {
       {"/.src/a.ts", "export type Color = 'red' | 'green';\n"},

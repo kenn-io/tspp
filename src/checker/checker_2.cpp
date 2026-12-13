@@ -2246,11 +2246,13 @@ Signature* Checker::getResolvedSignatureWorker(ast::Node* node, std::vector<Sign
       if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
         const SignatureLinks* existingLinks = signatureLinks_.tryGet(node);
         Signature* cached = existingLinks != nullptr ? existingLinks->resolvedSignature : nullptr;
-        if (cached != nullptr && cached != resolvingSignature_ && candidatesOutArray == nullptr) {
-          return cached;
-        }
-        if (cached == nullptr && candidatesOutArray == nullptr) {
-          if (uint32_t id = activeTask_->read(store_->resolvedSignatures(), sk.file, sk.key); id != 0) {
+        if (cached != resolvingSignature_ && candidatesOutArray == nullptr) {
+          // Reading a local entry with diagnostics holds back enclosing queries, even on a link hit.
+          uint32_t id = activeTask_->read(store_->resolvedSignatures(), sk.file, sk.key);
+          if (cached != nullptr) {
+            return cached;
+          }
+          if (id != 0) {
             return storeSignatureById(id);
           }
         }
@@ -2271,7 +2273,6 @@ Signature* Checker::getResolvedSignatureWorker(ast::Node* node, std::vector<Sign
           if (existing != 0) {
             TSPP_CENSUS_RECORD(SignatureReentry);
             result = storeSignatureById(existing);
-            links->resolvedSignature = flowLoopStack_.empty() ? nullptr : cached;
           } else {
             if (links->resolvedSignature != resolvingSignature_) {
               TSPP_CENSUS_RECORD(SignatureReentry);
@@ -2280,10 +2281,15 @@ Signature* Checker::getResolvedSignatureWorker(ast::Node* node, std::vector<Sign
             if (flowLoopStack_.empty()) {
               activeTask_->writeWithPayloads(store_->resolvedSignatures(), sk.file, sk.key, result->id, frame.peek());
               frame.commitAndDrop();
-              links->resolvedSignature = nullptr;
-            } else {
-              links->resolvedSignature = cached;
             }
+          }
+          // Other tasks can already see the contextual types of the callbacks. Give them the
+          // completed signature under the same claim, even when the table entry stays file-local.
+          // Replaying inference without visiting the callbacks can infer different type arguments.
+          if (flowLoopStack_.empty()) {
+            links->resolvedSignature = shareInstantiationMaps_ ? result : nullptr;
+          } else {
+            links->resolvedSignature = cached;
           }
         }
         return result;
