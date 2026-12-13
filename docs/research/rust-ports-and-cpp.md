@@ -1688,3 +1688,120 @@ with round-robin and 16 with either queue in one run each. The failing cases
 include check-order tests whose results already vary with round-robin. These
 measurements isolate the effect of scheduling on the two projects. They do
 not establish that either queue preserves diagnostics in general.
+
+### Sharing the file queue between store tasks, 2026-12-13
+
+The threaded store gives each worker one file. When it finishes, it takes the
+next eligible file in program order. The program remembers which checker
+handled each file for later queries. If the first request names one file, the
+store finishes it before starting the queue. Otherwise a different file can
+resolve a cycle first and change where the error appears. The default checker
+pool and the single-threaded store harness keep their file assignments.
+
+To separate scheduling from synchronization, I compared three release builds.
+The baseline was `351cc87`. The control used the new checker with the baseline
+`program.cpp`, which assigned every sixteenth file to the same task. The third
+build also used the queue. I rotated the builds for six rounds with
+`--store --checkers 16`, `TSPP_STORE_TASKS=16` and `TSPP_STORE_THREADS=1` on
+16 physical cores of a Linux Threadripper PRO 5995WX under a 1600% CPU quota.
+Other builds and tests ran on separate CPUs. These are whole-process medians.
+
+| Project | Baseline | Control | Queue | Peak RSS, baseline → queue |
+| --- | ---: | ---: | ---: | ---: |
+| t3code server | 1.450 s | 1.480 s | 1.315 s | 2,722 → 2,757 MiB |
+| VS Code | 2.640 s | 2.675 s | 2.275 s | 5,065 → 5,063 MiB |
+
+The queue beat the baseline in all six rounds on both projects. All 36 runs
+matched the complete output from pinned tsgo, including six errors on the
+server and 359 on VS Code. The queue kept more workers busy. Median CPU time
+rose from 11.55 to 12.37 seconds on the server and from 27.95 to 28.55 seconds
+on VS Code. Both instruction counts rose by less than 1%.
+
+In six more rotations with less load on the host the queue again beat the
+baseline in every round. Server time fell from 1.445 to 1.295 seconds and
+VS Code from 2.000 to 1.735 seconds. The control took 1.460 and 2.020 seconds
+respectively. All 36 outputs still matched tsgo.
+
+The effect depended on the worker count. In three alternating release pairs
+at each of two, four and eight workers the server took 0.5–2.0% longer.
+VS Code took 1% longer at two, 3% less at four and 8% less at eight. With
+the default pool, median elapsed times at one and 16 checkers changed by at
+most 1.4% on either project. Peak RSS changed by less than 0.2%.
+
+On the TypeScript compiler and t3code web app, the queue finished sooner
+in all three pairs at eight and 16 workers with both release and PGO + BOLT
+builds. Both builds matched tsgo throughout. At 16 workers, the optimized
+compiler check fell from 0.32 to 0.30 seconds and peak RSS rose from 599 to
+627 MiB. The web app went from 0.70 to 0.67 seconds and 1,843 to 1,859 MiB.
+
+#### Comparing with Bun at 16 workers
+
+I rotated four commands for eight more rounds after the other jobs finished.
+The tspp builds used PGO + BOLT trained on conformance and the TypeScript
+compiler. The default pool ran 16 private checkers. Bun 1.4.5 used
+`--threads=16` and the flags in `bench/run.py`.
+
+| Checker | Server time | Server peak RSS | VS Code time | VS Code peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| tspp pool | 2.210 s | 5,170 MiB | 1.480 s | 5,424 MiB |
+| Store before | 1.275 s | 2,726 MiB | 1.720 s | 5,073 MiB |
+| Store with queue | 1.145 s | 2,757 MiB | 1.500 s | 5,072 MiB |
+| bun check | 1.220 s | 1,049 MiB | 1.505 s | 1,924 MiB |
+
+The queue beat the previous store in every round. It finished 75 ms ahead
+of Bun on the server. The 5 ms gap on VS Code is smaller than the timer's
+10 ms resolution. On both projects the store with the queue still used
+about 2.6 times Bun's peak memory. All tspp runs matched tsgo byte for byte.
+Bun matched the VS Code diagnostic locations and codes but missed TS2322
+at line 284 of `record-pi-rpc-replay-fixture.ts` in every server run.
+
+To compare scaling, I also ran three single-threaded rounds and four
+alternating rounds pinned to four and eight physical cores. CPU affinity
+matters because `--checkers` alone leaves more cores available for loading
+and binding. The server changed leaders twice.
+
+| Threads | Server, store | Server, Bun | VS Code, store | VS Code, Bun |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 6.140 s | 7.610 s | 13.070 s | 17.160 s |
+| 4 | 2.165 s | 2.295 s | 3.845 s | 4.640 s |
+| 8 | 1.580 s | 1.395 s | 2.310 s | 2.630 s |
+
+At eight cores the store used fewer CPU seconds on the server (8.58 vs
+10.71), yet took 185 ms longer. Dividing CPU time by elapsed time for each
+run gives a median of 5.4 cores busy for the store and 7.7 for Bun. On VS
+Code the difference was smaller at 7.2 vs 7.7 cores busy. These process
+totals cannot separate waiting on other tasks from running out of files.
+
+#### What the concurrency checks cover
+
+A worker can look up one inherited property while another enumerates the
+same generic type. Enumeration now freezes the array under the same lock
+used to install individual entries. Workers also synchronize accesses to
+alias, expression, property and flow links. A worker checking a callback
+holds the node's claim while it assigns contextual parameter types.
+
+The six-file regression case combines property lookup, object spread, a
+returned callback and a type-only re-export. With GCC ThreadSanitizer, the
+baseline reported a race in 6 of 24 runs and the queue in 0 of 24, with 12
+runs per build at each of two and four tasks. Both builds matched tsgo's four
+errors every time. At 16 tasks the baseline reported six warnings on t3code
+and five on VS Code in one run each. The queue matched tsgo with no warnings
+in two runs per project. This additional checker build used `-O1` except for
+`inference.cpp`, where GCC 15 rejected an optimized standard-library copy
+under `-Werror=array-bounds` and I used `-O0`.
+
+Single-task store checks and discard-and-recheck passed all 14,068 expected
+configurations with the same nine exceptions. The following counts include
+those exceptions. Each threaded run covered 14,077 configurations. Every
+mismatch with the queue also appeared in the baseline runs.
+
+| Tasks | Baseline mismatches per run | Queue mismatches per run |
+| --- | --- | --- |
+| 2 | 16, 14, 16 | 11, 14, 14 |
+| 4 | 16, 15 | 13, 12 |
+
+With four workers, `checkOrderAwaitedCycle` failed in 87 of 240 reverse
+runs and 228 of 240 isolated runs on the baseline. Both passed all 240
+runs with the queue. Whole-program checking still depends on order. The
+same test failed in 172 of 240 default runs, down from 217. The threaded
+store remains experimental.
