@@ -15,7 +15,7 @@ Everything in `bench/` runs against public repositories with no private accounts
 `bench/projects.json` pins the public repositories and exact commits used for comparisons:
 
 - `vscode`: `microsoft/vscode` (`src/tsconfig.json`, ~10,427 files)
-- `t3code`: `pingdotgg/t3code` (`apps/server/tsconfig.json`, ~2,948 Effect-heavy files)
+- `t3code`: `pingdotgg/t3code` (`apps/server/tsconfig.json`, ~3,000 Effect-heavy files)
 - `train/typescript` (optional, `--with-train`): `microsoft/TypeScript` (`src/compiler/tsconfig.json`), kept separate
   from measured projects for PGO + BOLT training
 

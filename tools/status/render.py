@@ -550,9 +550,9 @@ def build_overview_page(history, rounds, ts_version):
 
     hero_html = f"""<section class="hero">
   <h1>The TypeScript 7 type checker, ported to C++20</h1>
-  <p class="hero-lead">tspp type-checks {range_text} faster than tsgo, Microsoft's Go compiler, and reports the
-  same diagnostics byte for byte. On one thread on Linux it leads all five native checkers, and on {html.escape(apple_name)} it stays
-  close behind tsrs. tsrs and bun check still use less memory.</p>
+  <p class="hero-lead">On Linux and {html.escape(apple_name)}, tspp checked VS Code and t3code {range_text} as fast
+  as the npm release of tsgo, Microsoft’s Go compiler. tsrs had the lowest single-thread times.
+  At 16 threads, bun check led on t3code. Both used less memory than tspp.</p>
   <p class="hero-meta">Tracks TypeScript {html.escape(ts_version)} · Type checking only (<code>--noEmit</code>) · Linux x86-64 and macOS arm64 · Apache 2.0</p>
   <div class="actions">
     <a class="btn btn-primary" href="benchmarks.html">Benchmarks</a>
@@ -590,8 +590,8 @@ def build_overview_page(history, rounds, ts_version):
     )
     conformance_section = f"""<section>
   <h2>Same diagnostics as tsgo</h2>
-  <p class="lede">tsgo is the specification. tspp must print the same errors at the same positions, in the same order,
-  with the same text.</p>
+  <p class="lede">We compare diagnostics byte for byte with tsgo built from the TypeScript revision that tspp
+  tracks. The npm release in the benchmarks uses a different revision.</p>
   <div class="split-2">
     <ul class="fact-list">
       <li><strong>{passing_main:,} conformance configurations.</strong> Every runnable configuration in TypeScript's
@@ -631,19 +631,20 @@ def build_overview_page(history, rounds, ts_version):
 </section>"""
 
     sharing_section = """<section>
-  <h2>Next: sharing checker work across threads</h2>
-  <p class="lede">Today tspp checks in parallel the way tsgo does, with independent checkers that each rebuild the
-  library and framework types their files need. On t3code, 16 checkers do 3.0× the work of one and create 3.6× as
-  many types. bun check shares results across threads, which is why it wins that project.</p>
+  <h2>Sharing checker work across threads</h2>
+  <p class="lede">The benchmarks use the default pool of independent checkers. Several checkers can rebuild the
+  same library types. The shared store is experimental. The order in which tasks finish can still change
+  which errors they report.</p>
   <ol class="roadmap">
     <li class="done"><span class="step-text">Read shared data without allocating memory.</span><span class="step-state">Merged</span></li>
-    <li class="done"><span class="step-text">Built-in types built once per program and frozen.</span><span class="step-state">Merged</span></li>
-    <li class="done"><span class="step-text">Shared store sized for real checker load.</span><span class="step-state">Merged</span></li>
-    <li class="next"><span class="step-text">Check using shared types.</span><span class="step-state">Next</span></li>
-    <li class="planned"><span class="step-text">Many tasks, with identical output at 1, 4, 16, and 64 threads.</span><span class="step-state">Planned</span></li>
+    <li class="done"><span class="step-text">Build and freeze built-in types once per program.</span><span class="step-state">Merged</span></li>
+    <li class="done"><span class="step-text">Size the store using measurements from real projects.</span><span class="step-state">Merged</span></li>
+    <li class="done"><span class="step-text">Share types, symbols and cached results across tasks.</span><span class="step-state">Merged</span></li>
+    <li class="next"><span class="step-text">Match diagnostics at 1, 4, 16 and 64 threads in any task order.</span><span class="step-state">In progress</span></li>
   </ol>
-  <p class="note">Targets: t3code at 16 threads in at most 0.6× of today's wall time, peak memory no higher than
-  today, single-thread cost within 5%. <a href="architecture.html#shared-store-parallel-checker">Read the design</a>.</p>
+  <p class="note">The goal is to cut t3code wall time by at least 40% at 16 threads without raising peak memory
+  and to keep single-thread overhead within 5% of the checker pool.
+  <a href="architecture.html#shared-store-parallel-checker">Read the design</a>.</p>
 </section>"""
 
     build_section = """<section>
