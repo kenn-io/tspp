@@ -115,6 +115,40 @@ TEST(SymbolTable, KeepsInsertionOrderAcrossTheHashIndex) {
   EXPECT_EQ(table->get("s39"), symbols[39]);
 }
 
+TEST(SymbolTable, ReusesClearedTableWithoutChangingEarlierClones) {
+  core::Arena arena;
+  SymbolTable* table = newSymbolTable(arena);
+  auto fill = [&](std::string_view prefix, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+      Symbol* sym = named(arena, std::string(prefix) + std::to_string(i));
+      ASSERT_TRUE(table->addIfAbsent(arena, sym->name(), sym));
+    }
+  };
+  fill("old", 64);
+  SymbolTable* large = table->clone(arena);
+  table->clear();
+  fill("small", 2);
+  EXPECT_EQ(table->get("old1"), nullptr);
+  table->reserve(arena, 64);
+  EXPECT_EQ(table->get("small1"), table->symbolAt(1));
+  fill("new", 17);
+  SymbolTable* reserved = table->clone(arena);
+  table->clear();
+  fill("again", 40);
+  EXPECT_EQ(table->get("small1"), nullptr);
+  EXPECT_EQ(table->get("new0"), nullptr);
+  EXPECT_EQ(reserved->get("old1"), nullptr);
+  EXPECT_EQ(large->get("again0"), nullptr);
+  for (const SymbolTable* snapshot : {large, reserved, table}) {
+    for (size_t i = 0; i < snapshot->size(); ++i) {
+      EXPECT_EQ(snapshot->get(snapshot->keyAt(i)), snapshot->symbolAt(i));
+    }
+  }
+  EXPECT_EQ(large->keyAt(63), "old63");
+  EXPECT_EQ(reserved->keyAt(18), "new16");
+  EXPECT_EQ(table->keyAt(39), "again39");
+}
+
 TEST(SymbolTable, StoresAProxyWhenTheKeyIsNotTheName) {
   core::Arena arena;
   SymbolTable* table = newSymbolTable(arena);

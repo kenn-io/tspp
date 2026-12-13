@@ -112,6 +112,8 @@ class SymbolTable {
 
   std::string_view keyAt(size_t i) const { return entries_[i]->name(); }
   Symbol* symbolAt(size_t i) const;
+  // Entries in insertion order, including name proxies. Use symbolAt to unwrap aliases.
+  std::span<Symbol* const> rawEntries() const { return {entries_, size_}; }
   // The entry's index, or -1.
   int32_t find(std::string_view key) const;
   size_t size() const { return size_; }
@@ -128,13 +130,14 @@ class SymbolTable {
  private:
   bool setOrAdd(core::Arena& arena, std::string_view key, Symbol* symbol, bool replace);
   void insertIndex(std::string_view key, size_t i);
-  void buildIndex(core::Arena& arena);
+  void buildIndex(core::Arena& arena, size_t indexLen);
 
   Symbol** entries_ = nullptr;
   uint32_t size_ = 0;
   uint32_t capacity_ = 0;
   int32_t* index_ = nullptr;  // open addressing table of entry positions plus one (0 is empty), only past linearMax
   uint32_t indexSize_ = 0;
+  uint32_t indexCapacity_ = 0;
   // A Bloom filter of the keys of a table without an index, two bits per key. Most lookups in small tables miss (a
   // property lookup walks the apparent type's tables down to Object's), and the filter answers most misses without
   // reading the entries, each of which is two dependent loads away from its name.
