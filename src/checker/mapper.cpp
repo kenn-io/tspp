@@ -76,11 +76,12 @@ Type* CompositeTypeMapper::map(Checker& c, Type* t) const {
   return m2->map(c, t);
 }
 
-TypeMapper* newTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets) {
+TypeMapper* newTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets,
+                          MapperStorage storage) {
   if (sources.size() == 1) {
     return newSimpleTypeMapper(arena, sources[0], targets[0]);
   }
-  return newArrayTypeMapper(arena, sources, targets);
+  return newArrayTypeMapper(arena, sources, targets, storage);
 }
 
 TypeMapper* newSimpleTypeMapper(core::Arena& arena, Type* source, Type* target) {
@@ -91,11 +92,12 @@ TypeMapper* newSimpleTypeMapper(core::Arena& arena, Type* source, Type* target) 
   return m;
 }
 
-TypeMapper* newArrayTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets) {
+TypeMapper* newArrayTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets,
+                               MapperStorage storage) {
   auto* m = arena.make<ArrayTypeMapper>();
   m->kind = TypeMapperKind::Array;
-  m->sources = arena.copyArray(sources);
-  m->targets = arena.copyArray(targets);
+  m->sources = storage == MapperStorage::CopyBoth ? arena.copyArray(sources) : sources;
+  m->targets = storage == MapperStorage::BorrowBoth ? targets : arena.copyArray(targets);
   return m;
 }
 

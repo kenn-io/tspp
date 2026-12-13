@@ -4,6 +4,7 @@
 // Functions appear in Go's order so subsequent slices slot in cleanly.
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -380,7 +381,10 @@ Type* Checker::instantiateTypeWorker(Type* t, TypeMapper* m, TypeAlias* alias) {
     if (core::hasFlag(objectFlags, ObjectFlags::Reference | ObjectFlags::Anonymous | ObjectFlags::Mapped)) {
       if (core::hasFlag(objectFlags, ObjectFlags::Reference) && t->asTypeReference()->node == nullptr) {
         std::span<Type* const> typeArguments = resolvedTypeArguments(t->asTypeReference());
-        std::span<Type* const> newTypeArguments = instantiateTypes(typeArguments, m);
+        // Normalization and the reference cache copy the arguments they keep. Most references fit here,
+        // so a cache hit need not leave an argument array in the checker arena.
+        std::array<Type*, 8> scratch;
+        std::span<Type* const> newTypeArguments = instantiateTypes(typeArguments, m, scratch);
         if (newTypeArguments.data() == typeArguments.data()) {
           return t;
         }
@@ -561,7 +565,7 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
   Type* result = instantiationMap->find(key);
   if (result == nullptr) {
     TSPP_CENSUS_TYPE_MISS(ObjectInstantiation);
-    TypeMapper* newMapper = newTypeMapper(arena_, typeParameters, typeArguments);
+    TypeMapper* newMapper = newTypeMapper(arena_, typeParameters, typeArguments, MapperStorage::BorrowBoth);
     if (core::hasFlag(target->objectFlags, ObjectFlags::SingleSignatureType) && m != nullptr) {
       newMapper = combineTypeMappers(newMapper, m);
     }
@@ -1004,7 +1008,9 @@ Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool
     Type* result = inst.find(key);
     if (result == nullptr) {
       TSPP_CENSUS_TYPE_MISS(ConditionalInstantiation);
-      TypeMapper* newMapper = newTypeMapper(arena_, root->outerTypeParameters, typeArguments);
+      // The root owns the parameters, but the argument vector is local to this instantiation.
+      TypeMapper* newMapper =
+          newTypeMapper(arena_, root->outerTypeParameters, typeArguments, MapperStorage::BorrowSources);
       Type* checkType = root->checkType;
       Type* distributionType = nullptr;
       if (root->isDistributive) {
@@ -1050,11 +1056,13 @@ TypeAlias* Checker::instantiateTypeAlias(TypeAlias* alias, TypeMapper* m) {
 }
 
 // The instantiate* list functions return their input when nothing changes, so callers can compare data pointers.
-std::span<Type* const> Checker::instantiateTypes(std::span<Type* const> types, TypeMapper* m) {
+std::span<Type* const> Checker::instantiateTypes(std::span<Type* const> types, TypeMapper* m,
+                                                 std::span<Type*> scratch) {
   for (size_t i = 0; i < types.size(); ++i) {
     Type* mapped = instantiateType(types[i], m);
     if (mapped != types[i]) {
-      std::span<Type*> result = arena_.makeArray<Type*>(types.size());
+      auto result =
+          types.size() <= scratch.size() ? scratch.first(types.size()) : arena_.makeArray<Type*>(types.size());
       std::ranges::copy(types.subspan(0, i), result.begin());
       result[i] = mapped;
       for (size_t j = i + 1; j < types.size(); ++j) {

@@ -7651,7 +7651,7 @@ std::vector<IndexInfo*> Checker::getUnionIndexInfos(std::span<Type* const> types
 void Checker::resolveObjectTypeMembers(Type* t) {
   TypeMapper* mapper = nullptr;
   std::span<Type* const> typeParameters;
-  std::vector<Type*> typeArguments;
+  std::span<Type* const> typeArguments;
   std::vector<Signature*> callSignatures;
   std::vector<Signature*> constructSignatures;
   std::vector<IndexInfo*> indexInfos;
@@ -7659,10 +7659,13 @@ void Checker::resolveObjectTypeMembers(Type* t) {
   Type* source = getTargetType(t);
   if (core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
     typeParameters = source->asInterfaceType()->allTypeParameters;
-    auto resolvedArgs = getTypeArguments(t);
-    typeArguments.assign(resolvedArgs.begin(), resolvedArgs.end());
+    typeArguments = getTypeArguments(t);
     if (typeArguments.size() + 1 == typeParameters.size()) {
-      typeArguments.push_back(t);
+      // Keep the reference's arguments intact. Only the member mapper needs the implicit this argument.
+      auto withThis = arena_.makeArray<Type*>(typeParameters.size());
+      std::ranges::copy(typeArguments, withThis.begin());
+      withThis.back() = t;
+      typeArguments = withThis;
     }
   }
   InterfaceType* resolved = resolveDeclaredMembers(source);
@@ -7674,7 +7677,7 @@ void Checker::resolveObjectTypeMembers(Type* t) {
     constructSignatures.assign(declConstructs.begin(), declConstructs.end());
     indexInfos.assign(declIndexInfos.begin(), declIndexInfos.end());
   } else {
-    mapper = newTypeMapper(arena_, typeParameters, typeArguments);
+    mapper = newTypeMapper(arena_, typeParameters, typeArguments, MapperStorage::BorrowBoth);
     auto calls = instantiateSignatures(declCalls, mapper);
     callSignatures.assign(calls.begin(), calls.end());
     auto constructs = instantiateSignatures(declConstructs, mapper);

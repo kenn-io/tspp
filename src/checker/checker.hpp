@@ -1951,7 +1951,7 @@ class Checker {
   Type* instantiateAnonymousType(Type* t, TypeMapper* m, TypeAlias* alias);
   Type* cloneTypeParameter(Type* tp);
   TypeAlias* instantiateTypeAlias(TypeAlias* alias, TypeMapper* m);
-  std::span<Type* const> instantiateTypes(std::span<Type* const> types, TypeMapper* m);
+  std::span<Type* const> instantiateTypes(std::span<Type* const> types, TypeMapper* m, std::span<Type*> scratch = {});
   std::span<ast::Symbol* const> instantiateSymbols(std::span<ast::Symbol* const> symbols, TypeMapper* m);
   std::span<Signature* const> instantiateSignatures(std::span<Signature* const> signatures, TypeMapper* m);
   std::span<IndexInfo* const> instantiateIndexInfos(std::span<IndexInfo* const> indexInfos, TypeMapper* m);
