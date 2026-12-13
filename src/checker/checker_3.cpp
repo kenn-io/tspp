@@ -1397,13 +1397,13 @@ ast::Symbol* Checker::getTargetOfImportClause(ast::Node* node) {
   if (clause->phaseModifier == ast::Kind::SourceKeyword) {
     ast::Symbol* alias = getSymbolOfDeclaration(node);
     AliasSymbolLinks* links = aliasSymbolLinks_.get(alias);
-    if (links->immediateTarget == nullptr) {
-      ast::Symbol* symbol = newSymbol(ast::SymbolFlags::FunctionScopedVariable, clause->name()->text());
-      symbol->setDeclarations(arena_, alias->declarations());
-      valueSymbolLinks_.get(symbol)->resolvedType = getGlobalAbstractModuleSourceType();
-      links->immediateTarget = symbol;
+    if (ast::Symbol* target = loadField(links->immediateTarget)) {
+      return target;
     }
-    return links->immediateTarget;
+    ast::Symbol* symbol = newSymbol(ast::SymbolFlags::FunctionScopedVariable, clause->name()->text());
+    symbol->setDeclarations(arena_, alias->declarations());
+    valueSymbolLinks_.get(symbol)->resolvedType = getGlobalAbstractModuleSourceType();
+    return publishOnce(links->immediateTarget, symbol);
   }
   ast::Symbol* moduleSymbol =
       resolveExternalModuleName(node, getModuleSpecifierFromNode(node->parent), false /*ignoreErrors*/,
@@ -1683,7 +1683,8 @@ ast::Symbol* Checker::getExportOfModule(ast::Symbol* symbol, std::string_view na
     ast::Symbol* exportSymbol = ast::symbolTableGet(getExportsOfSymbol(symbol), nameText);
     ast::Symbol* resolved = resolveSymbolEx(exportSymbol, dontResolveAlias);
     ast::Node* exportStarDeclaration = nullptr;
-    if (const ModuleSymbolLinks* modLinks = moduleSymbolLinks_.tryGet(symbol); modLinks != nullptr) {
+    if (const ModuleSymbolLinks* modLinks = moduleSymbolLinks_.tryGet(symbol);
+        modLinks != nullptr && loadField(modLinks->resolvedExports) != nullptr) {
       auto it = modLinks->typeOnlyExportStarMap.find(std::string(nameText));
       if (it != modLinks->typeOnlyExportStarMap.end()) {
         exportStarDeclaration = it->second;
@@ -1959,15 +1960,16 @@ bool Checker::markSymbolOfAliasDeclarationIfTypeOnly(ast::Node* aliasDeclaration
     return false;
   }
   AliasSymbolLinks* links = aliasSymbolLinks_.get(sourceSymbol);
-  if (links->typeOnlyDeclaration == nullptr && ast::isTypeOnlyImportOrExportDeclaration(aliasDeclaration)) {
-    links->typeOnlyDeclaration = aliasDeclaration;
+  if (loadField(links->typeOnlyDeclaration) != nullptr) {
     return true;
   }
-  if (links->typeOnlyDeclaration == nullptr && exportStarDeclaration != nullptr) {
-    links->typeOnlyDeclaration = exportStarDeclaration;
-    return true;
+  ast::Node* declaration =
+      ast::isTypeOnlyImportOrExportDeclaration(aliasDeclaration) ? aliasDeclaration : exportStarDeclaration;
+  if (declaration == nullptr) {
+    return false;
   }
-  return links->typeOnlyDeclaration != nullptr;
+  publishOnce(links->typeOnlyDeclaration, declaration);
+  return true;
 }
 
 ast::Symbol* Checker::resolveExternalModuleName(ast::Node* location, ast::Node* moduleReferenceExpression,
@@ -2999,11 +3001,9 @@ ast::Symbol* Checker::resolveAlias(ast::Symbol* symbol) {
 
 ast::Symbol* Checker::resolveIndirectionAlias(ast::Symbol* source, ast::Symbol* target) {
   ast::Symbol* result = getMergedSymbol(resolveAlias(target));
-  if (const AliasSymbolLinks* targetLinks = aliasSymbolLinks_.tryGet(target);
-      targetLinks != nullptr && targetLinks->typeOnlyDeclaration != nullptr) {
-    AliasSymbolLinks* sourceLinks = aliasSymbolLinks_.get(source);
-    if (sourceLinks->typeOnlyDeclaration == nullptr) {
-      sourceLinks->typeOnlyDeclaration = targetLinks->typeOnlyDeclaration;
+  if (const AliasSymbolLinks* targetLinks = aliasSymbolLinks_.tryGet(target)) {
+    if (ast::Node* declaration = loadField(targetLinks->typeOnlyDeclaration)) {
+      publishOnce(aliasSymbolLinks_.get(source)->typeOnlyDeclaration, declaration);
     }
   }
   return result;
@@ -5768,49 +5768,49 @@ ast::Symbol* Checker::structuredGetPropertyAt(StructuredType* t, size_t index) {
   return member;
 }
 
-// Store tasks on several threads materialize a lazily instantiated type's properties at once: the array is installed
-// once under a lock, and each slot is published with a compare-and-swap, so a task that reads a symbol also sees its
-// links.
+// Enumeration hands out an ordinary span. Until then, guard the partial array with the type's stripe and
+// compute each missing member outside the lock, since that can recurse into other types.
 ast::Symbol* Checker::structuredGetPropertyAtShared(StructuredType* t, size_t index, LazyState* lazy) {
-  std::span<ast::Symbol*> props;
-  std::atomic<uint16_t>& lazyFlags = t->asType()->lazyObjectFlags;
-  // Member resolution may later replace the array, or empty it, so an empty array takes the locked path.
-  if ((lazyFlags.load(std::memory_order_acquire) & Type::kLazyPropertiesInstalledBit) != 0) [[likely]] {
-    props = t->properties;
+  if (loadField(lazy->propertiesResolved)) {
+    return t->properties[index];
   }
-  if (props.empty()) {
-    std::lock_guard lock(store_->stripe(t));
-    props = structuredProperties(t);
-    if (props.empty()) {
-      props = arena_.makeArray<ast::Symbol*>(ast::symbolTableSize(lazy->layout->members));
-      setStructuredProperties(t, props);
+  auto& stripe = store_->stripe(t);
+  ast::Symbol** slot;
+  {
+    std::lock_guard lock(stripe);
+    if (t->properties.empty()) {
+      t->properties = arena_.makeArray<ast::Symbol*>(ast::symbolTableSize(lazy->layout->members));
     }
-    lazyFlags.fetch_or(Type::kLazyPropertiesInstalledBit, std::memory_order_release);
-  }
-  std::atomic_ref slot(props[index]);
-  if (ast::Symbol* member = slot.load(std::memory_order_acquire); member != nullptr) {
-    return member;
+    // Re-entering member resolution can replace the array. Finish the slot we started with.
+    slot = &t->properties[index];
+    if (*slot != nullptr) {
+      return *slot;
+    }
   }
   ast::Symbol* symbol = lazy->layout->members->symbolAt(index);
   int32_t baseIndex = lazy->layout->baseIndices[index];
   ast::Symbol* member = baseIndex < 0
                             ? instantiateSymbol(symbol, lazy->mapper)
                             : getPropertyOfType(lazy->baseTypes[static_cast<size_t>(baseIndex)], symbol->name());
-  ast::Symbol* expected = nullptr;
-  if (!slot.compare_exchange_strong(expected, member, std::memory_order_acq_rel, std::memory_order_acquire)) {
-    member = expected;
+  std::lock_guard lock(stripe);
+  if (*slot == nullptr && !loadField(lazy->propertiesResolved)) {
+    *slot = member;
   }
-  return member;
+  return *slot;
 }
 
 std::span<ast::Symbol* const> Checker::structuredGetProperties(StructuredType* t) {
-  if (LazyState* lazy = structuredLazyState(t);
-      lazy != nullptr && !std::atomic_ref(lazy->propertiesResolved).load(std::memory_order_acquire)) {
+  if (LazyState* lazy = structuredLazyState(t); lazy != nullptr && !loadField(lazy->propertiesResolved)) {
     size_t n = ast::symbolTableSize(lazy->layout->members);
     for (size_t i = 0; i < n; ++i) {
       structuredGetPropertyAt(t, i);
     }
-    std::atomic_ref(ensureMutableStructuredLazyState(t)->propertiesResolved).store(true, std::memory_order_release);
+    if (shareInstantiationMaps_ && store_ != nullptr && !usesOverlay(t)) {
+      std::lock_guard lock(store_->stripe(t));
+      storeField(lazy->propertiesResolved, true);
+    } else {
+      storeField(ensureMutableStructuredLazyState(t)->propertiesResolved, true);
+    }
   }
   auto props = structuredProperties(t);
   return {props.data(), props.size()};
@@ -5960,7 +5960,8 @@ ast::Symbol* Checker::getPropertyOfTypeEx(Type* t, std::string_view name, bool s
       if (!includeTypeOnlyMembers && t->symbol != nullptr &&
           core::hasFlag(t->symbol->flags(), ast::SymbolFlags::ValueModule)) {
         if (const ModuleSymbolLinks* modLinks = moduleSymbolLinks_.tryGet(t->symbol);
-            modLinks != nullptr && modLinks->typeOnlyExportStarMap.contains(std::string(name))) {
+            modLinks != nullptr && loadField(modLinks->resolvedExports) != nullptr &&
+            modLinks->typeOnlyExportStarMap.contains(std::string(name))) {
           return nullptr;
         }
       }
@@ -9316,7 +9317,7 @@ void Checker::resolveMappedTypeMembers(Type* t) {
 
 Type* Checker::getTypeOfMappedSymbol(ast::Symbol* symbol) {
   ValueSymbolLinks* links = valueSymbolLinks_.get(symbol);
-  if (links->resolvedType == nullptr) {
+  if (loadField(links->resolvedType) == nullptr) {
     Type* mappedType = links->getContainingType();
     if (!pushTypeResolution(symbol, TypeSystemPropertyName::Type)) {
       setMappedContainsError(mappedType->asMappedType(), true);
@@ -9339,18 +9340,13 @@ Type* Checker::getTypeOfMappedSymbol(ast::Symbol* symbol) {
       propType = removeMissingOrUndefinedType(propType);
     }
     if (popTypeResolution()) {
-      if (links->resolvedType == nullptr) {
-        links->resolvedType = propType;
-      }
-    } else {
-      if (links->resolvedType == nullptr) {
-        links->resolvedType = errorType_;
-      }
-      error(currentNode_, diagnostics::Type_of_property_0_circularly_references_itself_in_mapped_type_1,
-            {symbolToString(symbol), typeToString(mappedType)});
+      return publishOnce(links->resolvedType, propType);
     }
+    publishOnce(links->resolvedType, errorType_);
+    error(currentNode_, diagnostics::Type_of_property_0_circularly_references_itself_in_mapped_type_1,
+          {symbolToString(symbol), typeToString(mappedType)});
   }
-  return links->resolvedType;
+  return loadField(links->resolvedType);
 }
 
 // Return the lower bound of the key type in a mapped type. Intuitively, the lower

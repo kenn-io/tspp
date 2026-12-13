@@ -256,11 +256,25 @@ and `CheckerPool` parity green throughout:
        contextual type. Temporary results from flow loops stay uncached. A task that detects a wait cycle
        (`claimWouldDeadlock`) resolves the group into a task-local overlay instead (`privatizeType`, one byte on the
        type says an overlay may be involved), and its result depends on which task got there first.
-     - **Status.** With `TSPP_STORE_THREADS=1`, the t3code server matched all six pinned tsgo diagnostics
-       at 2, 4, 8 and 16 tasks after the union and signature fixes. With `TS_TEST_STORE_THREADS=1`, one
-       two-task corpus run still had 15 differences, including five check-order configurations and a
-       subclass test beyond the nine single-task exceptions. The set varies across runs. The original
-       4c.4 ThreadSanitizer run reported seven races on t3code. Threaded checking remains experimental.
+     - **Lazy properties.** The immutable layout gives the number of properties before any task allocates
+       the array. Until a task finishes enumeration, lookups use the type's lock to read or install a slot.
+       They instantiate the symbol outside the lock because that can recurse. Enumeration publishes
+       `propertiesResolved` under the same lock. No task can change a slot after that, so callers can read
+       the returned span without locks. A module's type-only export map becomes readable when the task
+       that built it publishes `resolvedExports`.
+     - **Contextual types.** A return statement and the function's inferred return type can lead different
+       tasks to the same callback. Its context check sets `ContextChecked` before it assigns parameter
+       types. The task holds the type node's claim through the check so another task can distinguish a
+       finished check from recursion. If waiting would close a cycle, the other task uses the function's type.
+     - **File assignment.** With `TSPP_STORE_THREADS=1` or `TS_TEST_STORE_THREADS=1`, a whole-program check
+       starts each task with one eligible file. A task that finishes takes the next available file in program
+       order. If the first request names a particular file, that file runs before the queue starts. Otherwise,
+       another file can cache a cycle's result and change which file reports the error. Only the task that
+       checks a file writes its owner entry. After all threads join, the program uses the entries to collect
+       diagnostics and answer later queries. On one thread the harness still assigns files to tasks in turn.
+     - **Status.** Threaded checking remains experimental. Check-order and cycle tests still vary between
+       runs. See the [shared-store measurements](../research/rust-ports-and-cpp.md#tspp-measurements)
+       for the observed differences and ThreadSanitizer coverage.
      - Order-dependent results stay in their task. A value computed while a cycle, a limit, a relation cut short or a
        variance measurement was in progress, or one that read a task-local value, goes to the task's overlay, and
        the query frames from step 3b carry the taint to the result that used it. Only files whose check used a

@@ -837,8 +837,6 @@ struct Type {
   static constexpr uint16_t kBaseTypesCompleteBit = kKeyPropertyCompleteBit;
   // A union or intersection's resolved property list, published by the first task to finish it.
   static constexpr uint16_t kUnionPropertiesCompleteBit = uint16_t{1} << 15;
-  // The same bit, on a lazily instantiated reference (never a union): its property slot array is installed.
-  static constexpr uint16_t kLazyPropertiesInstalledBit = kUnionPropertiesCompleteBit;
   static constexpr ObjectFlags kLazyObjectFlagsMask =
       static_cast<ObjectFlags>(uint32_t{0xffff} << kLazyObjectFlagsShift);
   // Every object flag: those set at creation and those set lazily.

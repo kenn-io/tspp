@@ -2261,7 +2261,7 @@ ast::Node* Checker::getTypeOnlyAliasDeclaration(ast::Symbol* symbol) {
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias)) {
     resolveAlias(symbol);
     const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(symbol);
-    return links != nullptr ? links->typeOnlyDeclaration : nullptr;
+    return links != nullptr ? loadField(links->typeOnlyDeclaration) : nullptr;
   }
   return nullptr;
 }
@@ -2269,9 +2269,10 @@ ast::Node* Checker::getTypeOnlyAliasDeclaration(ast::Symbol* symbol) {
 ast::Node* Checker::getTypeOnlyAliasDeclarationEx(ast::Symbol* symbol, ast::SymbolFlags meaning) {
   while (core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias) && !core::hasFlag(symbol->flags(), meaning)) {
     ast::Symbol* resolved = resolveAlias(symbol);
-    if (const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(symbol);
-        links != nullptr && links->typeOnlyDeclaration != nullptr) {
-      return links->typeOnlyDeclaration;
+    if (const AliasSymbolLinks* links = aliasSymbolLinks_.tryGet(symbol)) {
+      if (ast::Node* declaration = loadField(links->typeOnlyDeclaration)) {
+        return declaration;
+      }
     }
     symbol = resolved;
   }
@@ -2281,12 +2282,12 @@ ast::Node* Checker::getTypeOnlyAliasDeclarationEx(ast::Symbol* symbol, ast::Symb
 ast::Symbol* Checker::getImmediateAliasedSymbol(ast::Symbol* symbol) {
   TSPP_ASSERT(core::hasFlag(symbol->flags(), ast::SymbolFlags::Alias), "Should only get Alias here.");
   AliasSymbolLinks* links = aliasSymbolLinks_.get(symbol);
-  if (links->immediateTarget == nullptr) {
-    ast::Node* node = getDeclarationOfAliasSymbol(symbol);
-    TSPP_ASSERT(node != nullptr, "Unexpected nil in getImmediateAliasedSymbol");
-    links->immediateTarget = getTargetOfAliasDeclaration(node, true /*dontRecursivelyResolve*/);
+  if (ast::Symbol* target = loadField(links->immediateTarget)) {
+    return target;
   }
-  return links->immediateTarget;
+  ast::Node* node = getDeclarationOfAliasSymbol(symbol);
+  TSPP_ASSERT(node != nullptr, "Unexpected nil in getImmediateAliasedSymbol");
+  return publishOnce(links->immediateTarget, getTargetOfAliasDeclaration(node, true /*dontRecursivelyResolve*/));
 }
 
 ast::DiagnosticPtr Checker::addTypeOnlyDeclarationRelatedInfo(ast::DiagnosticPtr diagnostic,
