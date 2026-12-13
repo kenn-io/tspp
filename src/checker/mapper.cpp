@@ -80,7 +80,7 @@ TypeMapper* newTypeMapper(core::Arena& arena, std::span<Type* const> sources, st
   if (sources.size() == 1) {
     return newSimpleTypeMapper(arena, sources[0], targets[0]);
   }
-  return newArrayTypeMapper(arena, arena.copyArray(sources), arena.copyArray(targets));
+  return newArrayTypeMapper(arena, sources, targets);
 }
 
 TypeMapper* newSimpleTypeMapper(core::Arena& arena, Type* source, Type* target) {
@@ -146,6 +146,9 @@ TypeMapper* newInferenceTypeMapper(core::Arena& arena, InferenceContext* n, bool
 }
 
 Type* InferenceTypeMapper::map(Checker& c, Type* t) const {
+  if (fixed != nullptr) {
+    return fixed->map(t);
+  }
   for (size_t i = 0; i < n->inferences.size(); ++i) {
     InferenceInfo* inference = n->inferences[i];
     if (t == inference->typeParameter) {
@@ -169,7 +172,7 @@ TypeMapper* Checker::newBackreferenceMapper(InferenceContext* context, size_t in
   for (size_t i = index; i < context->inferences.size(); ++i) {
     typeParameters.push_back(context->inferences[i]->typeParameter);
   }
-  return newArrayToSingleTypeMapper(arena_, arena_.copyArray<Type*>(typeParameters), unknownType_);
+  return newArrayToSingleTypeMapper(arena_, typeParameters, unknownType_);
 }
 
 Type* DeferredTypeMapper::map(Checker& c, Type* t) const {

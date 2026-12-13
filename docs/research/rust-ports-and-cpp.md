@@ -1499,3 +1499,103 @@ the same 16 errors as pinned tsgo. Medians of three rotated runs with PGO + BOLT
 
 The columns in billions count user-space instructions. Sharing removes most of the repeated work
 in this example. The shared store still has diagnostic differences on the full server project.
+
+### Reusing conditional inference buffers, 2026-12-13
+
+The 16-checker pool on t3code's server created 666,199 inference contexts for conditional
+types, with 3,320,902 parameter records. The checker kept each record and its candidate
+vectors until the end of the check. Once a union member has fixed every inferred type,
+the two mappers that lazy types can still reach only need the answers. Saving those
+answers let the next member reuse the context 585,098 times. Unfinished inferences keep
+their context. This reuse is local to one distribution in a private checker.
+
+In three pairs, a build with just the reuse change saved 356 MiB on t3code at 16 checkers.
+The complete patch also removes duplicate copies of type parameter and argument arrays.
+An array mapper already copies both inputs into the arena.
+
+Medians of three alternating pairs against `1efd572` on the Linux Threadripper PRO 5995WX,
+release preset, CPUs 48–63 with a 16-CPU quota. One checker uses `--singleThreaded`.
+Each run used `bench/run.py`'s check flags and matched pinned tsgo's diagnostics byte for byte.
+Other jobs ran on the host, including the correctness gate during the one-checker runs.
+
+| Project | Checkers | Peak RSS before | After | Instructions before | After | Wall before | After |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| t3code | 1 | 1,978 MiB | 1,857 MiB | 52.38G | 52.21G | 8.80 s | 8.49 s |
+| t3code | 4 | 3,459 MiB | 3,137 MiB | 91.82G | 91.37G | 4.01 s | 4.02 s |
+| t3code | 16 | 5,836 MiB | 5,177 MiB | 163.34G | 162.45G | 2.88 s | 2.84 s |
+| VS Code | 1 | 3,892 MiB | 3,855 MiB | 90.72G | 90.63G | 20.03 s | 20.09 s |
+| VS Code | 4 | 4,569 MiB | 4,533 MiB | 98.56G | 98.43G | 4.71 s | 4.67 s |
+| VS Code | 16 | 5,482 MiB | 5,418 MiB | 113.15G | 112.97G | 1.81 s | 1.84 s |
+
+Six PGO + BOLT pairs per group on CPUs 48–63 overlapped the local gate. The
+repeat used six pairs on CPUs 32–47 after the gate finished. Other builds were
+active on the host. Both versions trained on the conformance suite and the
+TypeScript compiler. Each process matched pinned tsgo.
+
+| Project | Checkers | Peak RSS before | After | Wall before | After | Repeat before | After |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| t3code | 4 | 3,468 MiB | 3,136 MiB | 3.195 s | 3.135 s | 3.370 s | 3.225 s |
+| t3code | 16 | 5,834 MiB | 5,174 MiB | 2.340 s | 2.310 s | 2.500 s | 2.450 s |
+| VS Code | 4 | 4,581 MiB | 4,529 MiB | 3.515 s | 3.585 s | 3.650 s | 3.745 s |
+| VS Code | 16 | 5,481 MiB | 5,420 MiB | 1.525 s | 1.500 s | 1.645 s | 1.680 s |
+
+At 16 checkers the server used 11.3% less memory in the first set of PGO + BOLT
+pairs. The t3code web app went from 4,150 to 3,973 MiB in three additional pairs.
+On VS Code at four checkers, PGO + BOLT took 2.0% longer and the repeat took
+2.6% longer despite 0.6% fewer instructions in both sets. Six more release pairs
+on VS Code gave 4.69 to 4.70 s at four checkers and 1.81 to 1.83 s at 16.
+With PGO alone at four checkers, each version won three of six pairs. Times
+ranged from 3.43 to 4.75 s across those runs, so the cause remains unclear.
+
+#### What still costs CPU time
+
+Across `Rpc.IsStream`, `Rpc.ExtractProvides` and `Rpc.ExtractRequires` at 16 checkers,
+568,210 of 571,600 visits already had different first string literal arguments before
+inference. Tracing the three conditionals counted 4.95 million instantiations preparing
+the types, 963 collecting candidates, 10.85 million applying the inferred types to the
+`extends` clause, and 3.99 million in the comparison and false branch on paths returning
+that branch directly. These counts include nested work. The low count for candidate
+collection measures instantiations only, excluding the cost of traversing the types.
+
+An experimental early return for mismatched arguments cut instructions on t3code by
+14.2% but changed diagnostics. A generic can ignore the argument. Even for a required,
+invariant tag, a mapped lookup over a union of 650 jobs reached TS2589 in both tsgo
+and Bun 1.4.5. Skipping the mismatches took tspp from 5,015,654 instantiations to
+2,979,003 and replaced TS2589 with TS2322. The patch keeps the original checks.
+
+#### When parallel tasks compute the same key
+
+A variant of the 180-job example gives the job input an extra field `owner: X` in
+`Registry<X>`. The generic `Scopes<T>` looks up each key in a registry `T`.
+
+```ts
+type Keys = Registry<unknown>["key"];
+type JobContext<J, K extends string> = J extends Job<K, infer I, infer O, infer C> ? C : never;
+type Scopes<T> = { [K in Keys]: JobContext<T, K> }[Keys];
+```
+
+Each of 16 clients either defines `type Local = Scopes<Registry<10>>` or imports the
+result of that same expression declared once in the library. The assignments and the
+resulting set of context strings are the same. All builds matched the 16 expected
+errors for each project. Medians of three rotated runs in billions of user-space
+instructions, PGO + BOLT for tspp.
+
+| Checker | Per file, 1 thread | Per file, 16 threads | Imported, 1 thread | Imported, 16 threads |
+| --- | ---: | ---: | ---: | ---: |
+| tspp private pool | 0.57 | 6.10 | 0.57 | 6.10 |
+| tspp experimental shared store | 0.60 | 6.31 | 0.59 | 0.62 |
+| bun check 1.4.5 | 0.73 | 5.31 | 0.71 | 5.01 |
+
+A trace of the per-file case counted 2,879 computations of `JobContext` across 180
+distinct keys in one shared instantiation map. In 2,386 cases another computation
+had already published the answer by the time the task was ready to insert it.
+Running the same 16 tasks serially reduced the count to 180. Computing the expression
+in the library also took 180 in parallel.
+
+A prototype let one task compute a distribution of at least 64 members while
+others waited for the key. This took the per-file case from 7.17 to 0.76 billion
+instructions in six release pairs. Giving each client a distinct owner took
+8.61 billion with either build. On t3code's server, the private pool made 1,068 large distributions
+per Effect alias across six checkers. In three 16-task traces the shared store already
+computed just 178 per alias, each key once. The prototype left the server at about
+65.5 billion instructions in four pairs. Both store builds produced extra diagnostics.

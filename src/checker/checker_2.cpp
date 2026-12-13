@@ -1428,8 +1428,7 @@ std::vector<Type*> Checker::getUniqueTypeParameters(InferenceContext* context, s
     }
   }
   if (!newTypeParameters.empty()) {
-    TypeMapper* mapper =
-        newTypeMapper(arena_, arena_.copyArray<Type*>(oldTypeParameters), arena_.copyArray<Type*>(newTypeParameters));
+    TypeMapper* mapper = newTypeMapper(arena_, oldTypeParameters, newTypeParameters);
     for (Type* tp : newTypeParameters) {
       tp->asTypeParameter()->mapper = mapper;
     }
@@ -3457,7 +3456,7 @@ std::optional<std::vector<Type*>> Checker::checkTypeArguments(Signature* signatu
       const diagnostics::Message* typeArgumentHeadMessage =
           headMessage != nullptr ? headMessage : &diagnostics::Type_0_does_not_satisfy_the_constraint_1;
       if (mapper == nullptr) {
-        mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(typeArgumentTypes));
+        mapper = newTypeMapper(arena_, typeParameters, typeArgumentTypes);
       }
       Type* typeArgument = typeArgumentTypes[i];
       ast::Node* errorNode = reportErrors ? typeArgumentNodes[i] : nullptr;

@@ -1074,9 +1074,8 @@ Type* Checker::getJsxPropsTypeFromClassType(Signature* sig, ast::Node* context) 
       std::array<Type*, 1> hostArgs = {hostClassType};
       std::vector<Type*> inferredArgs =
           fillMissingTypeArguments(hostArgs, typeParams, getMinTypeArgumentCount(typeParams), ast::isInJSFile(context));
-      libraryManagedAttributeType = instantiateType(
-          intrinsicClassAttribs,
-          newTypeMapper(arena_, arena_.copyArray<Type*>(typeParams), arena_.copyArray<Type*>(inferredArgs)));
+      libraryManagedAttributeType =
+          instantiateType(intrinsicClassAttribs, newTypeMapper(arena_, typeParams, inferredArgs));
     } else {
       libraryManagedAttributeType = intrinsicClassAttribs;
     }
