@@ -5226,6 +5226,32 @@ export const another = new types.Item();
   EXPECT_EQ(diagnostics[0]->code(), 1362);
 }
 
+TEST(CheckerStore, ThreadedTasksCheckTheRequestedFileFirst) {
+  // The first await reports the cycle. Checking the other file reuses the cached awaited type.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+type S = string | Promise<S>;
+declare const p: Promise<S>;
+async function a() { const x: number = await p; }
+)"},
+      {"/.src/b.ts", R"(
+declare const s: S;
+async function b() { const y: number = await s; }
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "esnext"}, {"noEmit", "true"}};
+  StoreTaskProgram threaded(files, cfg, 4, true);
+  ast::SourceFile* b = threaded.file("b.ts");
+  auto first = threaded.program->getSemanticDiagnostics(b);
+  ASSERT_EQ(first.size(), 2U);
+  EXPECT_EQ(first[0]->code(), 2322);
+  EXPECT_EQ(first[1]->code(), 1062);
+  EXPECT_EQ(first[1]->file(), b);
+  auto second = threaded.program->getSemanticDiagnostics(threaded.file("a.ts"));
+  ASSERT_EQ(second.size(), 1U);
+  EXPECT_EQ(second[0]->code(), 2322);
+}
+
 TEST(CheckerStore, ExhaustiveSwitchOnOptionalPropertyWithExplicitUndefined) {
   TestConfiguration cfg{{"strict", "true"}, {"exactOptionalPropertyTypes", "true"}, {"noEmit", "true"}};
   std::vector<testutil::harnessutil::TestFile> files = {{"/.src/a.ts", R"(

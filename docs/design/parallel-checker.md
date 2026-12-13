@@ -266,10 +266,12 @@ and `CheckerPool` parity green throughout:
        tasks to the same callback. Its context check sets `ContextChecked` before it assigns parameter
        types. The task holds the type node's claim through the check so another task can distinguish a
        finished check from recursion. If waiting would close a cycle, the other task uses the function's type.
-     - **File assignment.** With `TSPP_STORE_THREADS=1` or `TS_TEST_STORE_THREADS=1`, each task starts with
-       one eligible file, then takes the next available file in program order. Only the task that checks a file
-       writes its owner entry. Once all threads join, the program uses those entries to collect diagnostics
-       and answer later queries. On one thread the harness still assigns files to tasks in turn.
+     - **File assignment.** With `TSPP_STORE_THREADS=1` or `TS_TEST_STORE_THREADS=1`, a whole-program check
+       starts each task with one eligible file. A task that finishes takes the next available file in program
+       order. If the first request names a particular file, that file runs before the queue starts. Otherwise,
+       another file can cache a cycle's result and change which file reports the error. Only the task that
+       checks a file writes its owner entry. After all threads join, the program uses the entries to collect
+       diagnostics and answer later queries. On one thread the harness still assigns files to tasks in turn.
      - **Status.** Threaded checking remains experimental. Check-order and cycle tests still vary between
        runs. See the [shared-store measurements](../research/rust-ports-and-cpp.md#tspp-measurements)
        for the observed differences and ThreadSanitizer coverage.

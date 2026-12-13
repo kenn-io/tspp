@@ -315,11 +315,11 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile*
   }
   if (storeTasks() > 1 && !storeTasksDeclined_ && createStoreTaskCheckers(storeTasks())) {
     if (sourceFile == nullptr) {
-      return getSemanticDiagnosticsWithStoreTasks();
+      return getSemanticDiagnosticsWithStoreTasks(nullptr);
     }
     // The harness checks every file once; a file's diagnostics come from the task that checked it
     // (getTypeCheckerForFileExclusive).
-    getSemanticDiagnosticsWithStoreTasks();
+    getSemanticDiagnosticsWithStoreTasks(sourceFile);
   }
   if (useStore() && storeDiscardAndRecheck()) {
     checker::CheckerStore* store = checkerStore();
@@ -1392,23 +1392,29 @@ bool Program::createStoreTaskCheckers(int tasks) {
   return true;
 }
 
-std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks() {
+std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks(ast::SourceFile* firstFile) {
   std::span<ast::SourceFile* const> files = processed_.files;
   if (storeTaskOwners_.empty()) {
     std::vector<checker::Checker*> owners(files.size());
-    std::vector<size_t> work;
-    for (size_t i = 0; i < files.size(); i++) {
-      if (!skipTypeChecking(files[i], false)) {
-        work.push_back(i);
-      }
-    }
     const size_t tasks = storeTaskCheckers_.size();
-    auto check = [&](size_t task, size_t index) {
-      size_t i = work[index];
+    auto check = [&](size_t task, size_t i) {
       checker::Checker* c = storeTaskCheckers_[task].get();
       c->getDiagnostics(files[i]);
       owners[i] = c;
     };
+    std::vector<size_t> work;
+    for (size_t i = 0; i < files.size(); i++) {
+      if (skipTypeChecking(files[i], false)) {
+        continue;
+      }
+      if (opts_.storeTaskThreads && files[i] == firstFile) {
+        // A file-specific query sets the check order. Finish it before another file can cache the result
+        // of a cycle and move its diagnostic. The first tasks can then start the other files.
+        check(tasks - 1, i);
+      } else {
+        work.push_back(i);
+      }
+    }
     if (opts_.storeTaskThreads) {
       // Start each task with a distinct file. After that, take the next file in program order as soon as
       // a checker is free. The cursor only assigns indices. Joining publishes each file's unique owner.
@@ -1418,7 +1424,7 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks() 
         threads.emplace_back([&, task] {
           core::callWithStack(core::goMaxStackSize, [&] {
             for (size_t index = task; index < work.size(); index = next.fetch_add(1, std::memory_order_relaxed)) {
-              check(task, index);
+              check(task, work[index]);
             }
           });
         });
@@ -1428,7 +1434,7 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks() 
       }
     } else {
       for (size_t index = 0; index < work.size(); index++) {
-        check(index % tasks, index);
+        check(index % tasks, work[index]);
       }
     }
     storeTaskOwners_ = std::move(owners);
