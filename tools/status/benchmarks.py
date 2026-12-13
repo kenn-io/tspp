@@ -16,7 +16,7 @@ TOOLS = {
 }
 PROJECTS = {
     "vscode": ("VS Code src", "10,427 files"),
-    "t3code": ("t3code server", "2,948 files, generic-heavy"),
+    "t3code": ("t3code server", "3,014 files, generic-heavy"),
 }
 PLATFORM_ORDER = ("linux-x86_64", "darwin-arm64")
 PLATFORMS = {
@@ -32,7 +32,7 @@ PLATFORMS = {
         "hash": "apple-silicon",
         "short": "Apple M4 · 10 cores (4P + 6E)",
         "hardware": "Apple M4 · 10 cores (4 performance, 6 efficiency) · 24 GiB · macOS arm64",
-        "reading": "These results use Clang PGO; BOLT supports Linux executables only.",
+        "reading": "The macOS build uses Clang PGO. The Linux build also uses BOLT.",
     },
 }
 
@@ -686,7 +686,9 @@ def trends_section(rounds):
         for proj, info in latest.get("projects", {}).items():
             charts = "".join(trend(plat_rounds, proj, phase) for phase in PHASES)
             if charts:
-                parts.append(f'<h4>{escape(project_heading(proj, info.get("config")))}</h4>'
+                # Older checkouts can have a different file count from the latest run.
+                name = PROJECTS[proj][0] if proj in PROJECTS else project_heading(proj, info.get("config"))
+                parts.append(f'<h4>{escape(name)}</h4>'
                              f'<div class="bench-pair">{charts}</div>')
     parts.append("</section>")
     return "".join(parts)

@@ -1,139 +1,112 @@
 # Benchmarks
 
-This page compares tspp against the TypeScript 7 compiler ecosystem: Microsoft's Go compiler (tsgo), two file-by-file
-Rust ports (tsrs and tsc-rs), and Bun's redesigned Rust/Zig checker (bun check). It reports both where tspp leads and
-where other checkers still beat it, across Linux x86-64 and Apple Silicon, along with the commits, flags, hardware, and
-caveats needed to reproduce the numbers yourself.
+We measured five checkers on VS Code and t3code at one and 16 threads. Each value is the median of three
+runs, rotating tool order each round. We divide tsgo’s median wall time by each tool’s median wall time
+to calculate speedup. CPU time sums work across threads. Peak RSS measures resident memory.
 
 ## Latest comparison
 
-Measured on 2026-12-10 at commit `77d1355` across 3 rotated rounds per cell (median wall time, CPU time, and peak RSS)
-using `bench/run.py --rounds 3 --phase both`. Neither measured project was in tspp's PGO training set.
+Both hosts ran tspp at `0a349d2` with the default checker pool. Bold values mark the lowest wall time and
+peak RSS at each thread count. Smaller differences can fall within run-to-run variation.
 
 ### Linux x86-64 (16 CPUs, PGO + BOLT)
 
-Measured on a 64-core / 128-thread AMD Ryzen Threadripper PRO 5995WX running Linux x86-64, capped to 16 CPUs
-(`CPUQuota=1600%`). tspp was built with `scripts/pgo.sh` (Clang 21 `-O3` ThinLTO + PGO + BOLT), trained on the
-conformance suite and `microsoft/TypeScript@c63de15a992d` (`src/compiler/tsconfig.json`).
+#### VS Code `src` (10,427 files)
+
+| Tool | Threads | Wall (s) | Speedup vs tsgo | CPU (s) | Peak RSS (GiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **tspp** | 1 | 11.58 | 2.7× | 11.57 | 3.80 |
+| tsgo 7.1.0-beta | 1 | 31.20 | 1.0× | 38.05 | 4.58 |
+| tsrs 7.1.0-beta.tsrs9 | 1 | **11.09** | 2.8× | 11.13 | 2.01 |
+| tsc-rs 0.8.0 | 1 | 16.82 | 1.9× | 16.82 | 4.41 |
+| bun check 1.4.5 | 1 | 17.60 | 1.8× | 17.72 | **1.52** |
+| **tspp** | 16 | 1.76 | 3.0× | 18.04 | 5.37 |
+| tsgo 7.1.0-beta | 16 | 5.27 | 1.0× | 57.99 | 6.71 |
+| tsrs 7.1.0-beta.tsrs9 | 16 | 1.55 | 3.4× | 16.55 | 2.76 |
+| tsc-rs 0.8.0 | 16 | 2.50 | 2.1× | 25.59 | 6.08 |
+| bun check 1.4.5 | 16 | **1.50** | 3.5× | 21.95 | **1.87** |
+
+With `--listFilesOnly`, tspp took 2.01 s at one thread and 0.36 s at 16 threads. tsgo took 5.59 s and 1.10 s.
+
+#### t3code `apps/server` (3,014 files, generic-heavy)
+
+| Tool | Threads | Wall (s) | Speedup vs tsgo | CPU (s) | Peak RSS (GiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **tspp** | 1 | 5.57 | 3.6× | 5.57 | 1.94 |
+| tsgo 7.1.0-beta | 1 | 20.07 | 1.0× | 23.56 | 2.40 |
+| tsrs 7.1.0-beta.tsrs9 | 1 | **5.40** | 3.7× | 5.41 | 1.02 |
+| tsc-rs 0.8.0 | 1 | 12.09 | 1.7× | 12.09 | 2.45 |
+| bun check 1.4.5 | 1 | 7.95 | 2.5× | 7.98 | **0.81** |
+| **tspp** | 16 | 2.29 | 4.8× | 19.25 | 5.69 |
+| tsgo 7.1.0-beta | 16 | 11.07 | 1.0× | 86.34 | 7.26 |
+| tsrs 7.1.0-beta.tsrs9 | 16 | 2.30 | 4.8× | 18.15 | 2.98 |
+| tsc-rs 0.8.0 | 16 | 3.43 | 3.2× | 32.07 | 6.71 |
+| bun check 1.4.5 | 16 | **1.22** | 9.1× | 14.74 | **1.03** |
+
+With `--listFilesOnly`, tspp took 0.69 s at one thread and 0.15 s at 16 threads. tsgo took 1.92 s and 0.37 s.
+
+### Apple M5 Max (18 cores, 128 GiB, Clang PGO)
 
 #### VS Code `src` (10,427 files)
 
 | Tool | Threads | Wall (s) | Speedup vs tsgo | CPU (s) | Peak RSS (GiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **tspp** (PGO + BOLT) | 1 | **12.72** | 2.8× | 12.72 | 4.24 |
-| tsgo 7.1.0-beta | 1 | 35.02 | 1.0× | 42.24 | 4.54 |
-| tsrs 7.1.0-beta.tsrs9 | 1 | 13.44 | 2.6× | 13.49 | 2.00 |
-| tsc-rs 0.8.0 | 1 | 19.75 | 1.8× | 19.76 | 4.40 |
-| bun check 1.4.5 | 1 | 20.64 | 1.7× | 20.81 | **1.51** |
-| **tspp** (PGO + BOLT) | 16 | 1.71 | 3.3× | 16.60 | 5.72 |
-| tsgo 7.1.0-beta | 16 | 5.67 | 1.0× | 63.77 | 6.79 |
-| tsrs 7.1.0-beta.tsrs9 | 16 | **1.56** | 3.6× | 16.47 | 2.74 |
-| tsc-rs 0.8.0 | 16 | 2.51 | 2.3× | 25.65 | 6.07 |
-| bun check 1.4.5 | 16 | 1.57 | 3.6× | 23.13 | **1.85** |
+| **tspp** | 1 | 6.04 | 2.0× | 6.04 | 3.66 |
+| tsgo 7.1.0-beta | 1 | 12.39 | 1.0× | 16.17 | 4.60 |
+| tsrs 7.1.0-beta.tsrs9 | 1 | **5.14** | 2.4× | 5.40 | 2.02 |
+| tsc-rs 0.8.0 | 1 | 8.04 | 1.5× | 7.99 | 4.52 |
+| bun check 1.4.5 | 1 | 6.66 | 1.9× | 6.68 | **1.59** |
+| **tspp** | 16 | 1.12 | 2.2× | 11.41 | 4.85 |
+| tsgo 7.1.0-beta | 16 | 2.43 | 1.0× | 30.73 | 6.75 |
+| tsrs 7.1.0-beta.tsrs9 | 16 | **0.82** | 3.0× | 9.47 | 2.77 |
+| tsc-rs 0.8.0 | 16 | 1.56 | 1.6× | 13.48 | 6.17 |
+| bun check 1.4.5 | 16 | 0.85 | 2.9× | 11.44 | **1.99** |
 
-Front end only (`--listFilesOnly`, parse + module resolution; tsgo also binds): tspp takes **2.25 s** (1 thread) and
-**0.38 s** (16 threads) versus tsgo's **6.21 s** and **1.17 s** (2.8× and 3.1× faster).
+With `--listFilesOnly`, tspp took 1.33 s at one thread and 0.31 s at 16 threads. tsgo took 2.30 s and 0.55 s.
 
-#### t3code `apps/server` (2,948 files, generic-heavy)
-
-| Tool | Threads | Wall (s) | Speedup vs tsgo | CPU (s) | Peak RSS (GiB) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **tspp** (PGO + BOLT) | 1 | **5.62** | 4.0× | 5.61 | 2.06 |
-| tsgo 7.1.0-beta | 1 | 22.21 | 1.0× | 25.92 | 2.37 |
-| tsrs 7.1.0-beta.tsrs9 | 1 | 5.95 | 3.7× | 5.96 | 1.02 |
-| tsc-rs 0.8.0 | 1 | 13.55 | 1.6× | 13.56 | 2.44 |
-| bun check 1.4.5 | 1 | 8.68 | 2.6× | 8.72 | **0.81** |
-| **tspp** (PGO + BOLT) | 16 | 2.28 | 4.8× | 16.38 | 5.45 |
-| tsgo 7.1.0-beta | 16 | 10.96 | 1.0× | 82.10 | 6.94 |
-| tsrs 7.1.0-beta.tsrs9 | 16 | 2.23 | 4.9× | 16.90 | 2.75 |
-| tsc-rs 0.8.0 | 16 | 3.19 | 3.4× | 26.67 | 5.45 |
-| bun check 1.4.5 | 16 | **1.29** | 8.5× | 15.27 | **1.01** |
-
-Front end only (`--listFilesOnly`): tspp takes **0.73 s** (1 thread) and **0.15 s** (16 threads) versus tsgo's
-**2.01 s** and **0.40 s** (2.8× and 2.7× faster).
-
-### Apple M4 (10 cores: 4P + 6E, 24 GiB, macOS arm64, Clang PGO)
-
-Measured on Apple M4 (10 cores: 4 performance, 6 efficiency, 24 GiB unified memory, macOS arm64). tspp was built with
-Apple Clang 21 (`-O3` ThinLTO + PGO, trained on the same held-out conformance suite and TypeScript compiler project;
-BOLT targets ELF binaries and does not run on macOS Mach-O).
-
-#### VS Code `src` (10,427 files)
+#### t3code `apps/server` (3,014 files, generic-heavy)
 
 | Tool | Threads | Wall (s) | Speedup vs tsgo | CPU (s) | Peak RSS (GiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **tspp** (PGO) | 1 | 6.04 | 2.2× | 6.03 | 3.57 |
-| tsgo 7.1.0-beta | 1 | 13.04 | 1.0× | 16.20 | 4.84 |
-| tsrs 7.1.0-beta.tsrs9 | 1 | **5.48** | 2.4× | 5.71 | 2.02 |
-| tsc-rs 0.8.0 | 1 | 8.35 | 1.6× | 8.35 | 4.52 |
-| bun check 1.4.5 | 1 | 7.13 | 1.8× | 7.16 | **1.58** |
-| **tspp** (PGO) | 10 | 1.59 | 2.7× | 11.95 | 4.43 |
-| tsgo 7.1.0-beta | 10 | 4.32 | 1.0× | 34.71 | 6.15 |
-| tsrs 7.1.0-beta.tsrs9 | 10 | 1.49 | 2.9× | 11.20 | 2.58 |
-| tsc-rs 0.8.0 | 10 | 2.28 | 1.9× | 17.03 | 5.71 |
-| bun check 1.4.5 | 10 | **1.44** | 3.0× | 13.32 | **1.86** |
+| **tspp** | 1 | 2.88 | 3.2× | 2.87 | 1.83 |
+| tsgo 7.1.0-beta | 1 | 9.09 | 1.0× | 10.64 | 2.55 |
+| tsrs 7.1.0-beta.tsrs9 | 1 | **2.51** | 3.6× | 2.52 | 1.03 |
+| tsc-rs 0.8.0 | 1 | 5.98 | 1.5× | 5.94 | 2.49 |
+| bun check 1.4.5 | 1 | 3.01 | 3.0× | 3.00 | **0.85** |
+| **tspp** | 16 | 1.40 | 4.0× | 11.60 | 5.13 |
+| tsgo 7.1.0-beta | 16 | 5.57 | 1.0× | 46.67 | 7.31 |
+| tsrs 7.1.0-beta.tsrs9 | 16 | 1.18 | 4.7× | 9.93 | 3.00 |
+| tsc-rs 0.8.0 | 16 | 2.07 | 2.7× | 18.57 | 6.80 |
+| bun check 1.4.5 | 16 | **0.81** | 6.9× | 8.61 | **1.13** |
 
-Front end only (`--listFilesOnly`): tspp takes **1.38 s** (1 thread) and **0.37 s** (10 threads) versus tsgo's
-**2.43 s** and **0.82 s** (1.8× and 2.2× faster). Without PGO, Apple M4 `release` (`-O3` ThinLTO) runs VS Code in
-**7.27 s** (1 thread) and **1.82 s** (10 threads).
-
-#### t3code `apps/server` (2,948 files, generic-heavy)
-
-| Tool | Threads | Wall (s) | Speedup vs tsgo | CPU (s) | Peak RSS (GiB) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **tspp** (PGO) | 1 | 2.88 | 3.4× | 2.88 | 1.79 |
-| tsgo 7.1.0-beta | 1 | 9.89 | 1.0× | 12.16 | 2.56 |
-| tsrs 7.1.0-beta.tsrs9 | 1 | **2.57** | 3.8× | 2.58 | 1.03 |
-| tsc-rs 0.8.0 | 1 | 6.46 | 1.5× | 6.45 | 2.49 |
-| bun check 1.4.5 | 1 | 3.16 | 3.1× | 3.16 | **0.85** |
-| **tspp** (PGO) | 10 | 1.69 | 4.2× | 11.46 | 4.33 |
-| tsgo 7.1.0-beta | 10 | 7.06 | 1.0× | 41.66 | 5.48 |
-| tsrs 7.1.0-beta.tsrs9 | 10 | 1.50 | 4.7× | 8.79 | 2.30 |
-| tsc-rs 0.8.0 | 10 | 2.64 | 2.7× | 18.57 | 5.45 |
-| bun check 1.4.5 | 10 | **0.84** | 8.4× | 7.57 | **1.02** |
-
-Front end only (`--listFilesOnly`): tspp takes **0.47 s** (1 thread) and **0.14 s** (10 threads) versus tsgo's
-**0.81 s** and **0.26 s** (1.7× and 1.9× faster). Without PGO, Apple M4 `release` (`-O3` ThinLTO) runs t3code in
-**3.38 s** (1 thread) and **1.91 s** (10 threads).
+With `--listFilesOnly`, tspp took 0.44 s at one thread and 0.11 s at 16 threads. tsgo took 0.76 s and 0.18 s.
 
 ## Where tspp leads, and where competitors lead
 
-Where tspp leads today:
+- **Against tsgo**, tspp ran 2.7× to 4.8× as fast on Linux and 2.0× to 4.0× as fast on the M5 Max.
+  Median peak RSS was 17% to 30% lower across the eight full checks.
+- **At one thread**, tsrs had the lowest median wall time on both projects and both hosts. tspp came
+  second in all four comparisons. On Linux the VS Code ranges overlap, with tsrs at 10.97–11.63 s
+  and tspp at 11.36–11.71 s.
+- **At 16 threads**, bun check led on t3code on both hosts. On VS Code, bun check led on Linux and
+  tsrs led on the M5 Max. On Linux t3code, tspp and tsrs were effectively tied at 2.29 s and 2.30 s,
+  with overlapping ranges. Bun took 1.22 s.
+- **Peak memory** remains a gap. On t3code at 16 threads, tspp used 5.69 GiB on Linux and 5.13 GiB
+  on the M5 Max. tsrs used about 3 GiB and bun check used just over 1 GiB on each host.
 
-- Against tsgo: 2.8× to 4.8× faster wall time on Linux x86-64 and 2.2× to 4.2× faster on Apple M4, with lower peak RSS
-  than tsgo on every run on both platforms and byte-identical diagnostics at the pinned 7.1.1-rc commit across 1, 4,
-  and 16 checkers.
-- Single-thread Linux checking: fastest of all five checkers on both VS Code (12.72 s vs tsrs 13.44 s) and t3code
-  (5.62 s vs tsrs 5.95 s).
-- Against tsc-rs: 1.4× to 2.4× faster across both platforms and both projects (noting that tsc-rs also runs Effect
-  language-service rules on t3code).
-- Single-thread checking against bun check: faster on both platforms and both projects (1.6× on Linux VS Code, 1.5× on
-  Linux t3code, 1.2× on Apple M4 VS Code, 1.1× on Apple M4 t3code).
-
-Where competitors beat tspp today:
-
-- Peak memory (tsrs and bun check win clearly): tspp uses 4.24 to 5.72 GiB on Linux VS Code (3.57 to 4.43 GiB on
-  macOS) and 2.06 to 5.45 GiB on Linux t3code (1.79 to 4.33 GiB on macOS), roughly 2× tsrs and 2.5× to 5.4× bun check.
-  Three factors cause this: native 64-bit pointers instead of tsrs's 32-bit compressed handles, Linux transparent
-  huge-page padding from mimalloc (absent on macOS, which accounts for most of the Linux vs macOS RSS gap), and
-  private caches duplicated across independent pool checkers.
-- Multi-thread scaling on generic-heavy projects (bun check wins clearly): on t3code, bun check finishes in 1.29 s at
-  16 threads on Linux (0.84 s at 10 threads on Apple M4) with ~1.0 GiB RSS versus tspp's 2.28 s (1.69 s on Apple M4).
-  Because tspp currently runs independent checkers like tsgo, 16 checkers spend ~3.0× the single-thread CPU rebuilding
-  shared Effect types. Closing that gap is the goal of the
-  [shared-store parallel checker design](design/parallel-checker.md).
-- Apple M4 single-thread and multi-thread VS Code wall time (tsrs and bun check lead): on Apple M4 without BOLT, tsrs
-  leads at 1 thread by ~10% on both projects (5.48 s vs 6.04 s on VS Code; 2.57 s vs 2.88 s on t3code), and bun check
-  and tsrs edge ahead at 10 threads on VS Code (1.44 s and 1.49 s vs 1.59 s).
+Checking t3code with 16 independent checkers took 3.5× the CPU time of one checker on Linux and 4.0× on
+the M5 Max. Several checkers can rebuild the same generic types. The experimental
+[shared store](design/parallel-checker.md) lets tasks reuse those results. The remaining challenge is to
+produce the same diagnostics in any task order.
 
 ## Release build vs PGO + BOLT
 
-tsrs ships a PGO + BOLT binary on Linux (and PGO on macOS), so head-to-head comparisons use tspp's `scripts/pgo.sh`
-build on Linux and Clang PGO on macOS. Without PGO and BOLT, Clang's plain `release` preset (`-O3 -g -DNDEBUG
--flto=thin`) is roughly 25% to 35% slower on Linux x86-64 and 15% to 17% slower on Apple M4.
+The main tables use optimized builds on both platforms. An earlier Linux experiment isolated the effect
+of each optimization on VS Code. With the same source and core, PGO reduced median wall time from
+15.57 s to 12.80 s. Adding BOLT reduced it to 11.60 s.
 
-Controlled 5-round rotated medians on Linux x86-64 VS Code `src` (`--noEmit --singleThreaded --checkers 1`, pinned to
-1 core, commit `7138ee7`):
+These are five rotated rounds at commit `7138ee7`, pinned to one core with
+`--noEmit --singleThreaded --checkers 1`. The original measurements use decimal GB for memory.
 
 | Build | Wall (s) | Parse (s) | Bind (s) | Check (s) | Peak RSS (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -142,68 +115,104 @@ Controlled 5-round rotated medians on Linux x86-64 VS Code `src` (`--noEmit --si
 | tspp, PGO + BOLT (`scripts/pgo.sh`) | 11.60 | 1.87 | 0.59 | 8.85 | 4.67 |
 | tsrs 7.1.0-beta.tsrs9 | 12.20 | 1.36 | 0.60 | 10.10 | 2.11 |
 
-On Apple M4 (3-round rotated medians at `77d1355`), Clang PGO cuts single-thread VS Code from 7.27 s to 6.04 s (-17%)
-and t3code from 3.38 s to 2.88 s (-15%), and cuts 10-thread times from 1.82 s to 1.59 s (VS Code) and 1.91 s to 1.69 s
-(t3code) with identical peak RSS.
-
-Historical optimization studies, allocator comparisons (mimalloc, jemalloc, tbbmalloc, glibc), and synthetic store
-measurements are archived in [research/rust-ports-and-cpp.md](research/rust-ports-and-cpp.md).
+See the [measurements log](research/rust-ports-and-cpp.md) for earlier optimization studies, allocator
+comparisons and shared-store experiments.
 
 ## Methodology and caveats
 
-Exact versions and commits:
+We ran `bench/run.py --rounds 3 --phase both` at tspp commit `0a349d2` on 2026-12-12 UTC (Linux) and
+2026-12-13 UTC (macOS). Both hosts used the default checker pool and the same project commits and locked
+dependencies. Compare tools within a host. The processors, operating systems and available compiler
+optimizations differ.
 
-- tspp: commit `77d1355`, porting `microsoft/TypeScript@7528064209` (`7.1.1-rc`).
-- tsgo: npm `typescript@7.1.0-beta`.
-- tsrs: npm `tsrs@7.1.0-beta.tsrs9` (`microsoft/TypeScript@3e9236361fa9`).
-- tsc-rs: npm `tsc-rs@0.8.0` (`Version 7.1.0-dev`).
-- bun check: `bun 1.4.5`.
-- VS Code: `https://github.com/microsoft/vscode` at `9cf0128b9822dcd8a533f08ef7312956a4390301` (`src/tsconfig.json`).
-- t3code: `https://github.com/pingdotgg/t3code` at `9bd1d8009a6b7c50f9dd9458e2bf27d481ff3b43`
-  (`apps/server/tsconfig.json`).
-- PGO training project: `https://github.com/microsoft/TypeScript` at `c63de15a992d37f0d6cec03ac7631872838602cb`
-  (`src/compiler/tsconfig.json`).
+- **Linux x86-64** used 16 physical cores on an AMD Ryzen Threadripper PRO 5995WX. The benchmark process
+  and its children shared a 1600% CPU quota and CPU affinity mask. Clang 21 built tspp with ThinLTO,
+  profile-guided optimization (PGO) and BOLT.
+- **Apple M5 Max** used macOS arm64 with 18 cores and 128 GiB of unified memory. We requested one and 16
+  threads and let macOS schedule them. Apple Clang 21 built tspp with ThinLTO and PGO.
+- **Training** used the TypeScript conformance suite and a separate checkout of the TypeScript compiler.
+  BOLT used only the compiler project. We held VS Code and t3code out of training.
+- **Scope** covers full checks with no emit and separate file listing runs for tspp and tsgo. The file listing
+  includes parsing and module resolution. tsgo also binds files. The shared store is experimental and was
+  disabled throughout.
+- **Variation** matters most for the short file listing runs. For example, tspp listed t3code at 16 threads
+  in 144–162 ms on Linux and 100–112 ms on the M5 Max. The tables show medians.
+- **Build warnings** included five object hash collisions during BOLT instrumentation and two during
+  layout on Linux. On macOS, Apple Clang discarded profile counts for five functions whose control flow
+  differed from the training build. We allowed those backend warnings for this build.
+- **Project size** comes from tspp's file listing. A fresh install of t3code's locked dependencies brings
+  in 66 more declaration files than the earlier Linux runs (3,014 files vs 2,948). Changes in that series
+  can reflect both the checker and its inputs.
 
-Diagnostic counts differ across tools because each pins a different upstream TypeScript version (counts do not vary by
-thread count or platform):
+### Projects and versions
 
-| Tool | VS Code `src` | t3code `apps/server` | Upstream version / notes |
+| Repository | Commit | Configuration |
+| --- | --- | --- |
+| microsoft/vscode | `9cf0128b9822dcd8a533f08ef7312956a4390301` | `src/tsconfig.json` |
+| pingdotgg/t3code | `9bd1d8009a6b7c50f9dd9458e2bf27d481ff3b43` | `apps/server/tsconfig.json` |
+| microsoft/TypeScript (training) | `c63de15a992d37f0d6cec03ac7631872838602cb` | `src/compiler/tsconfig.json` |
+
+The tools target different TypeScript revisions and can report different errors. We timed the npm release
+of tsgo. In a separate correctness check on Linux, tspp matched tsgo built from the pinned TypeScript
+commit `7528064209` byte for byte on both projects at 1, 4 and 16 checkers.
+
+| Tool | VS Code errors | t3code errors | Version and scope |
 | --- | ---: | ---: | --- |
-| tspp | 359 | 6 | Matches tsgo built from the pinned 7.1.1-rc commit (`7528064209`) byte for byte at 1, 4, and 16 checkers |
-| tsgo | 371 | 6 | npm `typescript@7.1.0-beta` |
-| tsrs | 371 | 6 | npm `tsrs@7.1.0-beta.tsrs9` (`microsoft/TypeScript@3e9236361fa9`) |
-| tsc-rs | 371 | 60 | npm `tsc-rs@0.8.0`; enables Effect language-service rules on t3code |
-| bun check | 359 | 5 | `bun 1.4.5` (TypeScript 7.0 semantics) |
+| tspp | 359 | 6 | TypeScript 7.1.1-rc at `7528064209` |
+| tsgo | 371 | 6 | `typescript@7.1.0-beta` |
+| tsrs | 371 | 6 | `tsrs@7.1.0-beta.tsrs9` at `3e9236361fa9` |
+| tsc-rs | 371 | 60 | `tsc-rs@0.8.0` also runs Effect rules on t3code |
+| bun check | 359 | 5 | Bun 1.4.5 |
 
-Flags and measurement setup:
-
-- Every tsc-compatible binary runs with `-p <tsconfig> --noEmit --incremental false --composite false --noCheck false
-  --pretty false` plus `--singleThreaded true --checkers 1` (for 1 thread) or `--singleThreaded false --checkers N`
-  (for N threads). Bun runs with `bun check --no-script --all --no-pretty --noCheck=false --threads=N -p <tsconfig>`.
-- Do not compare raw wall times directly across platforms: 10 heterogeneous Apple M4 cores (4 performance, 6 efficiency)
-  on macOS arm64 are not comparable to 16 symmetric x86-64 CPUs capped on a 64-core workstation. Compare tools within
-  each platform.
+For full checks the runner passes `--noEmit --incremental false --composite false --noCheck false --pretty false`
+with `--checkers N` and `--singleThreaded` set to true only at one thread. Bun uses
+`bun check --no-script --all --no-pretty --noCheck=false --threads=N -p <tsconfig>`.
 
 ## Run the benchmarks yourself
 
-Everything needed to reproduce these benchmarks against public repositories lives in `bench/`. No private repos,
-credentials, or custom infrastructure are required.
+Start from a clean checkout with Bun, npm and pnpm available. We used Node.js 26.15.0 and pnpm 11.10.0.
+Install the reference sources, other checkers, both test projects and the separate training project.
 
 ```sh
-# 1. Fetch pinned TypeScript bundled libs and reference sources (once per clone)
 scripts/ts-ref.sh setup
-
-# 2. Install reference compilers (tsgo, tsrs, tsc-rs) and clone pinned public projects (vscode, t3code)
-bench/setup.sh
-
-# 3. Build tspp (Clang release preset) and run 3 rotated rounds across available tools
-python3 bench/run.py --rounds 3
-
-# Optional (Linux x86-64): build a PGO + BOLT binary using a held-out TypeScript checkout
 bench/setup.sh --with-train
-scripts/pgo.sh bench/.train/typescript/src/compiler/tsconfig.json
-python3 bench/run.py --tspp-bin build/pgo/tspp --rounds 3
+config=bench/.train/typescript/src/compiler/tsconfig.json
+commit=$(git rev-parse --short HEAD)
 ```
 
-See [bench/README.md](../bench/README.md) for all flags (custom projects, thread counts, CPU pinning, and JSON/Markdown
-output).
+On Linux, choose 16 physical cores for the affinity mask. We used CPUs 16–31.
+
+```sh
+systemd-run --user --scope -p CPUQuota=1600% env JOBS=16 scripts/pgo.sh "$config"
+systemd-run --user --scope -p CPUQuota=1600% taskset -c 16-31 \
+  python3 bench/run.py --rounds 3 --phase both --tspp-bin build/pgo/tspp \
+    --tspp-commit "$commit" --json-out linux.json
+```
+
+On macOS, use Apple Clang and the linker flags below to omit the Linux relocation option. Start with an
+empty profile directory. As in `scripts/pgo.sh`, diagnostics during training can produce exit codes 1 or 2.
+
+```sh
+set -e
+profile="$PWD/build/pgo-profile"
+mkdir -p "$profile/raw"
+cmake --preset pgo-generate -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
+cmake --build build/pgo-generate --target tspp tspp-conformance -j12
+LLVM_PROFILE_FILE="$profile/raw/conformance-%m.profraw" \
+  build/pgo-generate/tools/conformance/tspp-conformance || test "$?" -le 2
+LLVM_PROFILE_FILE="$profile/raw/compiler-%m.profraw" \
+  build/pgo-generate/src/driver/tspp -p "$config" --noEmit --singleThreaded \
+    --incremental false --composite false || test "$?" -le 2
+xcrun llvm-profdata merge -o "$profile/tspp.profdata" "$profile"/raw/*.profraw
+flags="-O3 -DNDEBUG -flto=thin -fprofile-use=$profile/tspp.profdata"
+flags="$flags -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
+cmake --preset pgo -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+  -DCMAKE_CXX_FLAGS_RELEASE="$flags -Wno-error=backend-plugin" \
+  -DCMAKE_EXE_LINKER_FLAGS="-flto=thin -fprofile-use=$profile/tspp.profdata"
+cmake --build build/pgo --target tspp --clean-first -j12
+python3 bench/run.py --rounds 3 --phase both --tspp-bin build/pgo/src/driver/tspp \
+  --tspp-commit "$commit" --json-out macos.json
+```
+
+For a plain release build, run `python3 bench/run.py --rounds 3 --phase both` after setup.
+See [bench/README.md](../bench/README.md) for custom projects, thread counts and output formats.

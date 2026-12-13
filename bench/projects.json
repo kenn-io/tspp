@@ -12,7 +12,7 @@
       "commit": "9bd1d8009a6b7c50f9dd9458e2bf27d481ff3b43",
       "config": "apps/server/tsconfig.json",
       "install": ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"],
-      "description": "t3code server (~2,948 TypeScript files, Effect-heavy generic types)"
+      "description": "t3code server (~3,000 TypeScript files, Effect-heavy generic types)"
     }
   },
   "train": {
