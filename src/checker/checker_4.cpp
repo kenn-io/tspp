@@ -35,6 +35,48 @@ std::string getSymbolPath(ast::Symbol* symbol) {
 
 bool isZeroBigInt(Type* t) { return getBigIntLiteralValue(t) == BigIntValue{}; }
 
+// A distribution visits the same infer parameters for each member. Retain the
+// candidate vectors' capacity but start each member with no inferences.
+void resetConditionalInferences(core::Arena& arena, InferenceContext* context) {
+  for (InferenceInfo* info : context->inferences) {
+    info->candidates.clear();
+    info->contraCandidates.clear();
+    info->inferredType = nullptr;
+    info->priority = InferencePriorityMaxValue;
+    info->topLevel = true;
+    info->isFixed = false;
+    info->impliedArity = -1;
+  }
+  context->mapper = newInferenceTypeMapper(arena, context, true);
+  context->nonFixingMapper = newInferenceTypeMapper(arena, context, false);
+}
+
+// Both inference mappers can escape through a lazy type. Once every inference
+// is fixed they always give the same answers. Save those answers on the two
+// original mappers before reusing the context. Never force a lazy inference.
+bool saveFixedInferences(core::Arena& arena, const ConditionalRoot* root, InferenceContext* context,
+                         TypeMapper* nonFixing) {
+  for (const InferenceInfo* info : context->inferences) {
+    if (!info->isFixed || info->inferredType == nullptr) {
+      return false;
+    }
+  }
+  auto answers = arena.makeArray<Type*>(context->inferences.size());
+  for (size_t i = 0; i < answers.size(); ++i) {
+    answers[i] = context->inferences[i]->inferredType;
+  }
+  auto* fixed = arena.make<ArrayTypeMapper>();
+  fixed->kind = TypeMapperKind::Array;
+  fixed->sources = root->inferTypeParameters;
+  fixed->targets = answers;
+  for (TypeMapper* m : {context->mapper, nonFixing}) {
+    auto* inference = castTypeMapper<InferenceTypeMapper>(m, TypeMapperKind::Inference);
+    inference->fixed = fixed;
+    inference->n = nullptr;
+  }
+  return true;
+}
+
 }  // namespace
 
 Type* Checker::getTypeFromTypeNode(ast::Node* node) {
@@ -314,7 +356,8 @@ Type* Checker::getTypeFromConditionalTypeNode(ast::Node* node) {
   });
 }
 
-Type* Checker::getConditionalType(ConditionalRoot* root, TypeMapper* mapper, bool forConstraint, TypeAlias* alias) {
+Type* Checker::getConditionalType(ConditionalRoot* root, TypeMapper* mapper, bool forConstraint, TypeAlias* alias,
+                                  InferenceContext** reusable) {
   Type* result = nullptr;
   std::vector<Type*> extraTypes;
   int32_t tailCount = 0;
@@ -346,15 +389,25 @@ Type* Checker::getConditionalType(ConditionalRoot* root, TypeMapper* mapper, boo
     bool checkTuples = isSimpleTupleType(checkTypeNode) && isSimpleTupleType(extendsTypeNode) &&
                        checkTypeNode->elements().size() == extendsTypeNode->elements().size();
     bool checkTypeDeferred = isDeferredType(checkType, checkTuples);
+    // Only the initial root is common to all members of this distribution. A tail call
+    // may introduce a different set of infer parameters.
+    InferenceContext** slot = std::exchange(reusable, nullptr);
     TypeMapper* combinedMapper = nullptr;
+    InferenceContext* context = nullptr;
+    TypeMapper* nonFixing = nullptr;
     if (!root->inferTypeParameters.empty()) {
       // When we're looking at making an inference for an infer type, when we get its constraint, it'll
       // automagically be instantiated with the context, so it doesn't need the mapper for the inference context -
       // however the constraint may refer to another _root_, _uncloned_ `infer` type parameter, or to something
       // mapped by `mapper`. So we combine `context.nonFixingMapper` with `mapper` and incorporate all of the
       // component mappers into the combined mapper for the true and false members.
-      InferenceContext* context =
-          newInferenceContext(root->inferTypeParameters, nullptr /*signature*/, InferenceFlags::None, nullptr);
+      if (slot != nullptr && *slot != nullptr) {
+        context = std::exchange(*slot, nullptr);
+        resetConditionalInferences(arena_, context);
+      } else {
+        context = newInferenceContext(root->inferTypeParameters, nullptr /*signature*/, InferenceFlags::None, nullptr);
+      }
+      nonFixing = context->nonFixingMapper;
       if (mapper != nullptr) {
         context->nonFixingMapper = combineTypeMappers(context->nonFixingMapper, mapper);
       }
@@ -373,6 +426,9 @@ Type* Checker::getConditionalType(ConditionalRoot* root, TypeMapper* mapper, boo
     // Instantiate the extends type including inferences for 'infer T' type parameters
     Type* inferredExtendsType =
         combinedMapper != nullptr ? instantiateType(root->extendsType, combinedMapper) : extendsType;
+    if (slot != nullptr && context != nullptr && saveFixedInferences(arena_, root, context, nonFixing)) {
+      *slot = context;
+    }
     // We attempt to resolve the conditional type only when the check and extends types are non-generic
     if (!checkTypeDeferred && !isDeferredType(inferredExtendsType, checkTuples)) {
       // Return falseType for a definitely false extends check. We check an instantiations of the two
@@ -467,8 +523,7 @@ std::pair<ConditionalRoot*, TypeMapper*> Checker::getTailRecursionRoot(Type* new
       for (Type* tp : newRoot->outerTypeParameters) {
         typeArguments.push_back(typeParamMapper->map(*this, tp));
       }
-      TypeMapper* newRootMapper =
-          newTypeMapper(arena_, newRoot->outerTypeParameters, arena_.copyArray<Type*>(typeArguments));
+      TypeMapper* newRootMapper = newTypeMapper(arena_, newRoot->outerTypeParameters, typeArguments);
       Type* newCheckType = nullptr;
       if (newRoot->isDistributive) {
         newCheckType = getMappedType(*this, newRoot->checkType, newRootMapper);
@@ -1032,7 +1087,7 @@ Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* co
   std::vector<Type*> filled =
       fillMissingTypeArguments(typeArguments, typeParameters, getMinTypeArgumentCount(typeParameters),
                                ast::isInJSFile(symbol->valueDeclaration()));
-  TypeMapper* mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(filled));
+  TypeMapper* mapper = newTypeMapper(arena_, typeParameters, filled);
   Type* instantiation = instantiateTypeWithAlias(t, mapper, alias);
   return links->instantiations->insert(key, instantiation);
 }

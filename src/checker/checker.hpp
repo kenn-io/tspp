@@ -2954,7 +2954,8 @@ class Checker {
   Type* getTypeFromMappedTypeNodeInStore(ast::Node* node);
   // Conditional types.
   Type* getTypeFromConditionalTypeNode(ast::Node* node);
-  Type* getConditionalType(ConditionalRoot* root, TypeMapper* mapper, bool forConstraint, TypeAlias* alias);
+  Type* getConditionalType(ConditionalRoot* root, TypeMapper* mapper, bool forConstraint, TypeAlias* alias,
+                           InferenceContext** reusable = nullptr);
   std::pair<ConditionalRoot*, TypeMapper*> getTailRecursionRoot(Type* newType, TypeMapper* newMapper);
   bool isSimpleTupleType(ast::Node* node);
   bool isDeferredType(Type* t, bool checkTuples);

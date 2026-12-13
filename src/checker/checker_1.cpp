@@ -5419,7 +5419,7 @@ bool Checker::checkTypeArgumentConstraints(ast::Node* node, std::span<Type* cons
     if (constraint != nullptr) {
       if (!typeArgumentsComputed) {
         typeArguments = getEffectiveTypeArguments(node, typeParameters);
-        mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(typeArguments));
+        mapper = newTypeMapper(arena_, typeParameters, typeArguments);
         typeArgumentsComputed = true;
       }
       auto nodeTypeArguments = node->typeArguments();

@@ -85,8 +85,9 @@ struct CompositeTypeMapper : TypeMapperBase {
 // Go InferenceTypeMapper: maps the context's type parameters to their current inferences, fixing them first when
 // the mapper is the context's fixing mapper.
 struct InferenceTypeMapper : TypeMapperBase {
-  InferenceContext* n = nullptr;
   bool fixing = false;
+  InferenceContext* n = nullptr;
+  const ArrayTypeMapper* fixed = nullptr;
 
   Type* map(Checker& c, Type* t) const;
 };
@@ -124,6 +125,7 @@ inline const T* castTypeMapper(const TypeMapper* m, TypeMapperKind kind) {
 }
 
 // Go newTypeMapper: a simple mapper for one source, an array mapper otherwise.
+// These constructors copy the supplied spans into the arena when they need to keep them.
 TypeMapper* newTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets);
 TypeMapper* newSimpleTypeMapper(core::Arena& arena, Type* source, Type* target);
 TypeMapper* newArrayTypeMapper(core::Arena& arena, std::span<Type* const> sources, std::span<Type* const> targets);

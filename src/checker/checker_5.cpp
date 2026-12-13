@@ -151,7 +151,7 @@ Signature* Checker::instantiateSignatureEx(Signature* sig, TypeMapper* m, bool e
     for (Type* tp : sigTypeParams) {
       freshTypeParameters.push_back(cloneTypeParameter(tp));
     }
-    m = combineTypeMappers(newTypeMapper(arena_, sigTypeParams, arena_.copyArray<Type*>(freshTypeParameters)), m);
+    m = combineTypeMappers(newTypeMapper(arena_, sigTypeParams, freshTypeParameters), m);
     for (Type* tp : freshTypeParameters) {
       tp->asTypeParameter()->mapper = m;
     }
@@ -1004,7 +1004,7 @@ Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool
     Type* result = inst.find(key);
     if (result == nullptr) {
       TSPP_CENSUS_TYPE_MISS(ConditionalInstantiation);
-      TypeMapper* newMapper = newTypeMapper(arena_, root->outerTypeParameters, arena_.copyArray<Type*>(typeArguments));
+      TypeMapper* newMapper = newTypeMapper(arena_, root->outerTypeParameters, typeArguments);
       Type* checkType = root->checkType;
       Type* distributionType = nullptr;
       if (root->isDistributive) {
@@ -1015,11 +1015,12 @@ Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool
       // result is (A extends U ? X : Y) | (B extends U ? X : Y).
       if (distributionType != nullptr && checkType != distributionType &&
           core::hasFlag(distributionType->flags, TypeFlags::Union | TypeFlags::Never)) {
+        InferenceContext* reusable = nullptr;
         result = mapTypeWithAlias(
             distributionType,
             [&](Type* d) {
               return getConditionalType(root, prependTypeMapping(arena_, checkType, d, newMapper), forConstraint,
-                                        nullptr);
+                                        nullptr, store_ == nullptr && !isBuildingPrelude_ ? &reusable : nullptr);
             },
             alias);
       } else {

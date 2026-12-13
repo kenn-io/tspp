@@ -7673,7 +7673,7 @@ void Checker::resolveObjectTypeMembers(Type* t) {
     constructSignatures.assign(declConstructs.begin(), declConstructs.end());
     indexInfos.assign(declIndexInfos.begin(), declIndexInfos.end());
   } else {
-    mapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(typeArguments));
+    mapper = newTypeMapper(arena_, typeParameters, typeArguments);
     auto calls = instantiateSignatures(declCalls, mapper);
     callSignatures.assign(calls.begin(), calls.end());
     auto constructs = instantiateSignatures(declConstructs, mapper);
@@ -8041,7 +8041,7 @@ Signature* Checker::createSignatureInstantiation(Signature* sig, std::span<Type*
 }
 
 TypeMapper* Checker::createSignatureTypeMapper(Signature* sig, std::span<Type* const> typeArguments) {
-  return newTypeMapper(arena_, getTypeParametersForMapper(sig), arena_.copyArray<Type*>(typeArguments));
+  return newTypeMapper(arena_, getTypeParametersForMapper(sig), typeArguments);
 }
 
 std::span<Type* const> Checker::getTypeParametersForMapper(Signature* sig) {
@@ -10055,7 +10055,7 @@ Signature* Checker::getBaseSignature(Signature* signature) {
     Type* constraint = getConstraintOfTypeParameter(tp);
     constraints.push_back(constraint != nullptr ? constraint : unknownType_);
   }
-  TypeMapper* baseConstraintMapper = newTypeMapper(arena_, typeParameters, arena_.copyArray<Type*>(constraints));
+  TypeMapper* baseConstraintMapper = newTypeMapper(arena_, typeParameters, constraints);
   std::vector<Type*> baseConstraintsVector;
   for (Type* tp : typeParameters) {
     baseConstraintsVector.push_back(instantiateType(tp, baseConstraintMapper));

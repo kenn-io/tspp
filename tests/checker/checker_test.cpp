@@ -2435,6 +2435,44 @@ TEST(Checker, ChecksConditionalTypes) {
       }));
 }
 
+TEST(Checker, KeepsInferredTypesDistinctAcrossDistributedConditionals) {
+  TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts", R"(
+interface EventBox<Tag, Payload> { tag: Tag; data: Payload }
+type Inbox = EventBox<"open", number> | EventBox<"close", string> | EventBox<"ready", boolean>;
+type Details<T> = T extends EventBox<infer K extends string, infer V>
+  ? { kind: K; read: () => V; later: { [P in K]: V } }
+  : never;
+declare const events: Details<Inbox>;
+if (events.kind === "open") {
+  const a: number = events.read();
+  const b: string = events.later.open;
+}
+if (events.kind === "close") {
+  const c: string = events.read();
+  const d: number = events.later.close;
+}
+type Route<T> = T extends EventBox<infer K, infer V>
+  ? V extends string ? [K, V] : () => K
+  : never;
+const ok: Route<Inbox> = ["close", "done"];
+const bad: Route<Inbox> = ["open", "done"];
+type Hidden<X> = string;
+type Erased<T> = T extends Hidden<infer U> ? U : T;
+const erased: never = null as Erased<"x" | "y" | 7>;
+)"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(result->unported, std::vector<std::string>{});
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
+                "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
+                "/.src/a.ts:2322:Type '\"open\"' is not assignable to type '\"close\"'.",
+                "/.src/a.ts:2322:Type 'unknown' is not assignable to type 'never'.",
+            }));
+}
+
 TEST(Checker, InfersDiscriminantsAcrossRepeatedConditionalUnions) {
   TestConfiguration cfg = {{"strict", "true"}, {"target", "es2022"}};
   auto result = compileFiles({{"/.src/a.ts", R"(
