@@ -1388,3 +1388,114 @@ Six more pairs on a second set of cores gave 5.209 vs 5.215 s and 4,848 vs 4,574
 time for that case rose 1.9% in the first batch and 1.5% in the second. With 16 checkers, six more
 t3code pairs gave 3.190 vs 3.172 s and 5,783 vs 5,509 MiB. The small difference on t3code in store
 mode is inconclusive given the intermittent extra TS2345 in threaded runs.
+
+### Where bun check scales better, 2026-12-12
+
+The default tspp pool assigns files to independent checkers with private caches. Bun 1.4.5
+[publishes results for other tasks to read](https://github.com/oven-sh/bun/blob/a7733435cf40429e3b35c36072769df2052b80f1/src/sema/check/commit.rs#L1-L29)
+while a check is running. It also [starts expensive files early and lets idle workers take files from busy ones](https://github.com/oven-sh/bun/blob/a7733435cf40429e3b35c36072769df2052b80f1/src/sema/driver/lib.rs#L4100-L4133).
+The two projects expose different costs of tspp's design.
+
+With `--listFilesOnly`, both tools listed the same 10,353 paths on VS Code and 2,920 on the t3code
+server, excluding bundled libraries. Both matched pinned tsgo's 359 diagnostic locations and codes
+on VS Code. On t3code, tspp matched all six. Bun reported five, missing TS2322 on line 284 of
+`record-pi-rpc-replay-fixture.ts`.
+
+#### Inference on the last VS Code checker
+
+In VS Code, the checker that owned `mapSessionEvents.test.ts` finished last. The file asks for event
+payloads through `Extract`. A trace counted 212 inferences between the same two 141-member unions,
+or 4.2 million source and target pairs. In four alternating pairs of release runs with per-file
+timers, the file took a median 792 ms of thread CPU time before and 338 ms after. The CPU time
+gap between the two busiest checkers fell from 559 ms to 103 ms (difference of medians).
+
+[Bun also filters identity comparisons](https://github.com/oven-sh/bun/blob/a7733435cf40429e3b35c36072769df2052b80f1/src/sema/check/infer.rs#L894-L944)
+and [recognizes repeated conditional branches](https://github.com/oven-sh/bun/blob/a7733435cf40429e3b35c36072769df2052b80f1/src/sema/check/infer.rs#L1005-L1050).
+tspp keeps tsgo's visit order. It skips an identity comparison when a cached normalization proves
+the flags differ. For a conditional with one generic object in its true branch and `never` in its
+false branch, it can reuse the priority already recorded for that object. The checker still records
+the outer visit so recursive inference sees it. Both shortcuts use private checker caches only.
+
+A verification build ran the full path for every shortcut on VS Code with 16 checkers. All
+4,263,854 skipped comparisons returned false. All 4,185,985 reused priorities matched, with the
+same inference candidates and no additional types, symbols, signatures or instantiations.
+
+Release preset against `91319ff`, Linux Threadripper PRO 5995WX, 16 physical cores and a 16-CPU
+quota. The projects and flags come from `bench/run.py`. Medians of six alternating pairs at 16
+checkers and three at 1 and 4. Instructions are user-space counts from `perf stat` for the whole process.
+
+| Project | Checkers | Instructions before | After | Wall before | After | Peak RSS before | After |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| VS Code | 1 | 95.49G | 90.72G | 19.17 s | 19.08 s | 3,891 MiB | 3,891 MiB |
+| VS Code | 4 | 103.33G | 98.55G | 5.55 s | 5.42 s | 4,577 MiB | 4,591 MiB |
+| VS Code | 16 | 117.94G | 113.15G | 2.56 s | 2.45 s | 5,487 MiB | 5,489 MiB |
+| t3code | 1 | 52.45G | 52.38G | 11.02 s | 10.57 s | 1,975 MiB | 1,976 MiB |
+| t3code | 4 | 91.90G | 91.75G | 5.18 s | 5.75 s | 3,455 MiB | 3,446 MiB |
+| t3code | 16 | 163.55G | 163.35G | 3.46 s | 3.04 s | 5,839 MiB | 5,825 MiB |
+
+VS Code used about 4.8 billion fewer instructions at every checker count. The shared host was
+busy during these runs. Wall times on t3code varied in both directions with less than 0.2% change
+in instructions. Peak RSS changed by less than 0.4% throughout. Both builds matched pinned tsgo's
+diagnostics byte for byte on the two projects.
+
+Follow-up pairs used the PGO + BOLT builds, alternating the build that ran first. Each pair
+checked both outputs against pinned tsgo. The 16-checker runs started after the corpus jobs
+finished. Other users were active on the host.
+
+| Project | Checkers | Pairs | Median time before | After | Faster pairs | Instructions before | After |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| VS Code | 4 | 6 | 4.015 s | 3.865 s | 6 | 85.65G | 81.95G |
+| VS Code | 16 | 8 | 1.925 s | 1.740 s | 5 | 97.60G | 93.94G |
+| t3code | 4 | 12 | 3.330 s | 3.385 s | 1 | 75.91G | 75.70G |
+| t3code | 16 | 8 | 2.400 s | 2.395 s | 5 | 134.73G | 134.28G |
+
+On a second set of 16 cores, VS Code improved in all eight pairs, from a median 1.810 to
+1.550 s. Total CPU time held at 18.59 vs 18.58 s. Finishing the slowest file sooner made
+a larger difference to wall time than to total CPU time. Peak RSS changed by less than 0.2%
+in all five groups of PGO + BOLT pairs.
+
+The four-checker slowdown on t3code also appeared with PGO alone (3.395 to 3.460 s in
+six pairs). Six more pairs using the release preset on the same cores went from 4.230 to
+4.195 s. The instruction count fell slightly in all three builds. The cause of the extra
+cycles in the profile-guided builds remains open.
+
+#### Repeated work on t3code
+
+With PGO + BOLT, the patched tspp used 43.29 billion instructions on one thread and 134.31 billion
+on 16. Bun went from 44.52 to 68.03 billion. These are whole-process medians of three rotated runs
+at one thread and six at 16. The runs overlapped other work on the host.
+
+t3code's server has a different bottleneck. The private pool made 9.75 million type instantiations
+with one checker and 45.74 million with 16. Four conditional types in Effect's RPC declarations
+accounted for 52% of the increase. The counts charge each instantiation inside `getConditionalType`
+to the innermost active call, by the source location of its initial conditional. Tail calls in the
+same loop stay with that location.
+
+| Effect type | 1 checker | 16 checkers | 16, related files together |
+| --- | ---: | ---: | ---: |
+| `Rpc.IsStream` | 1,280,864 | 7,623,048 | 1,281,415 |
+| `Rpc.ExtractProvides` | 1,188,583 | 7,064,570 | 1,188,827 |
+| `Rpc.ExtractRequires` | 860,857 | 5,117,093 | 860,985 |
+| `RpcGroup.HandlersServices` | 477,985 | 2,828,482 | 478,007 |
+
+The last column groups files that import many modules with the files that depend on them,
+directly or transitively. Moving 15 files cut instructions from 163.54 to 118.63 billion and
+peak RSS from 5,847 to 4,445 MiB (medians of three pairs on the release build at 16 checkers).
+All six t3code diagnostics matched, but the same rule lost TS5114 on a small recursive type.
+One file computed `Deep<30>`, so a second file on that checker could reuse the result to reach
+`Deep<60>`. With four checkers, pinned tsgo put the files on separate checkers and reported the
+error. The default partition stays unchanged.
+
+In a controlled example, 16 files import a type that looks up the context for each of 180 jobs.
+Each lookup distributes a conditional over a union of all jobs. A second version spells out the same
+180 context strings. Each client assigns a valid string and an invalid one. All modes reported exactly
+the same 16 errors as pinned tsgo. Medians of three rotated runs with PGO + BOLT and Bun 1.4.5 on Linux.
+
+| Checker | One thread, derived | 16 threads, derived | 16 threads, explicit | 16 threads, derived peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| tspp private pool | 0.69G | 7.86G | 0.15G | 901 MiB |
+| tspp experimental shared store | 0.70G | 0.74G | 0.15G | 161 MiB |
+| bun check | 0.72G | 1.86G | 0.14G | 93 MiB |
+
+The columns in billions count user-space instructions. Sharing removes most of the repeated work
+in this example. The shared store still has diagnostic differences on the full server project.
