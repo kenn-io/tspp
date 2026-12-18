@@ -677,26 +677,243 @@ python3 bench/run.py --rounds 3</code></pre>
 def build_architecture_page():
     arch_md = strip_milestone_m4((ROOT / "docs/design/architecture.md").read_text())
     par_md = strip_milestone_m4((ROOT / "docs/design/parallel-checker.md").read_text())
-    arch_html = markdown_to_html(arch_md, min_heading=2, add_ids=True, strip_h1=True)
-    par_html = markdown_to_html(par_md, min_heading=3, heading_offset=1, add_ids=True, strip_h1=True)
+    arch_full_html = markdown_to_html(arch_md, min_heading=3, heading_offset=1, add_ids=False, strip_h1=True)
+    par_full_html = markdown_to_html(par_md, min_heading=3, heading_offset=1, add_ids=False, strip_h1=True)
+    gh_tree = "https://github.com/kenn-io/tspp/tree/main"
+    gh_blob = "https://github.com/kenn-io/tspp/blob/main"
+
+    pipeline_svg = """<svg class="arch-diagram" viewBox="0 0 920 148" width="920" height="148" role="img" aria-label="tspp compilation pipeline from tsconfig through parallel front end, deterministic file ordering, type checking, and sorted diagnostics">
+  <defs>
+    <marker id="arch-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--muted)"/>
+    </marker>
+  </defs>
+  <rect x="6" y="18" width="150" height="96" rx="7" fill="var(--surface)" stroke="var(--rule-strong)"/>
+  <text x="18" y="42" class="diag-kicker">1. CONFIG &amp; VFS</text>
+  <text x="18" y="64" class="diag-title">tsconfig &amp; files</text>
+  <text x="18" y="84" class="diag-sub">tsoptions, vfs,</text>
+  <text x="18" y="100" class="diag-sub">bundled lib.*.d.ts</text>
+  <line x1="156" y1="66" x2="180" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arch-arrow)"/>
+
+  <rect x="184" y="18" width="186" height="96" rx="7" fill="var(--accent-soft)" stroke="var(--accent)"/>
+  <text x="196" y="42" class="diag-kicker diag-accent">2. PARALLEL FRONT END</text>
+  <text x="196" y="64" class="diag-title">scan + parse + bind</text>
+  <text x="196" y="84" class="diag-sub">oneTBB WorkGroup; inline</text>
+  <text x="196" y="100" class="diag-sub">bind while AST is in cache</text>
+  <line x1="370" y1="66" x2="394" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arch-arrow)"/>
+
+  <rect x="398" y="18" width="144" height="96" rx="7" fill="var(--surface)" stroke="var(--rule-strong)"/>
+  <text x="410" y="42" class="diag-kicker">3. PROGRAM</text>
+  <text x="410" y="64" class="diag-title">DFS file order</text>
+  <text x="410" y="84" class="diag-sub">deterministic order</text>
+  <text x="410" y="100" class="diag-sub">independent of threads</text>
+  <line x1="542" y1="66" x2="566" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arch-arrow)"/>
+
+  <rect x="570" y="18" width="186" height="96" rx="7" fill="var(--accent-soft)" stroke="var(--accent)"/>
+  <text x="582" y="42" class="diag-kicker diag-accent">4. TYPE CHECKER</text>
+  <text x="582" y="64" class="diag-title">CheckerPool / Store</text>
+  <text x="582" y="84" class="diag-sub">FENNEL partition (default)</text>
+  <text x="582" y="100" class="diag-sub">or shared store (exp.)</text>
+  <line x1="756" y1="66" x2="780" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arch-arrow)"/>
+
+  <rect x="784" y="18" width="130" height="96" rx="7" fill="var(--surface)" stroke="var(--rule-strong)"/>
+  <text x="796" y="42" class="diag-kicker">5. OUTPUT</text>
+  <text x="796" y="64" class="diag-title">Diagnostics</text>
+  <text x="796" y="84" class="diag-sub">sorted, byte-exact</text>
+  <text x="796" y="100" class="diag-sub">with tsgo --noEmit</text>
+
+  <text x="184" y="136" class="diag-note">All AST nodes, symbols, and types live in trivially destructible bump arenas backed by mimalloc.</text>
+</svg>"""
+
+    type_layout_svg = """<svg class="arch-diagram" viewBox="0 0 460 198" width="460" height="198" role="img" aria-label="Comparison of 32-byte Type header in tspp against 40-byte Type header in tsgo">
+  <text x="14" y="24" class="diag-kicker">TYPE HEADER SIZE</text>
+  <text x="14" y="44" class="diag-title">Half a cache line, no virtual calls</text>
+
+  <text x="14" y="74" class="diag-label">tspp (C++20)</text>
+  <text x="446" y="74" text-anchor="end" class="diag-mono diag-accent">32 bytes</text>
+  <rect x="14" y="82" width="110" height="28" rx="4" fill="var(--accent-soft)" stroke="var(--accent)"/>
+  <text x="69" y="100" text-anchor="middle" class="diag-cell">flags + id</text>
+  <rect x="128" y="82" width="110" height="28" rx="4" fill="var(--accent-soft)" stroke="var(--accent)"/>
+  <text x="183" y="100" text-anchor="middle" class="diag-cell">symbol*</text>
+  <rect x="242" y="82" width="110" height="28" rx="4" fill="var(--accent-soft)" stroke="var(--accent)"/>
+  <text x="297" y="100" text-anchor="middle" class="diag-cell">alias / data</text>
+  <rect x="356" y="82" width="90" height="28" rx="4" fill="none" stroke="var(--rule-strong)" stroke-dasharray="3 3"/>
+  <text x="401" y="100" text-anchor="middle" class="diag-sub">8 B saved</text>
+
+  <text x="14" y="138" class="diag-label">tsgo (Go)</text>
+  <text x="446" y="138" text-anchor="end" class="diag-mono">40 bytes</text>
+  <rect x="14" y="146" width="104" height="28" rx="4" fill="var(--surface-alt)" stroke="var(--rule-strong)"/>
+  <text x="66" y="164" text-anchor="middle" class="diag-cell">flags + id</text>
+  <rect x="122" y="146" width="104" height="28" rx="4" fill="var(--surface-alt)" stroke="var(--rule-strong)"/>
+  <text x="174" y="164" text-anchor="middle" class="diag-cell">symbol*</text>
+  <rect x="230" y="146" width="104" height="28" rx="4" fill="var(--surface-alt)" stroke="var(--rule-strong)"/>
+  <text x="282" y="164" text-anchor="middle" class="diag-cell">alias / data</text>
+  <rect x="338" y="146" width="108" height="28" rx="4" fill="var(--surface-alt)" stroke="var(--rule-strong)"/>
+  <text x="392" y="164" text-anchor="middle" class="diag-cell">checker*</text>
+</svg>"""
+
     return f"""<section class="page-head">
   <h1>Architecture</h1>
+  <p class="lede">tspp is a hybrid C++20 port of Microsoft's Go TypeScript 7 type checker (<code>tsgo</code>).
+  The front end, arena memory model, and shared-store infrastructure are written in C++20 for many-core machines;
+  checker logic mirrors Go's files and function order so upstream diffs stay small.</p>
   <nav class="subnav" aria-label="On this page">
-    <a href="#goals-and-scope">Goals</a>
     <a href="#pipeline-and-source-layout">Pipeline</a>
     <a href="#memory-and-ownership">Memory</a>
-    <a href="#front-end">Front end</a>
-    <a href="#type-checker">Checker</a>
+    <a href="#type-checker">Front end &amp; checker</a>
     <a href="#verification">Verification</a>
-    <a href="#shared-store-parallel-checker">Shared-store parallel checker</a>
+    <a href="#shared-store-parallel-checker">Shared store</a>
+    <a href="#full-design-docs">Full specs</a>
   </nav>
 </section>
-<article class="prose">
-{arch_html}
-<hr>
-<h2 id="shared-store-parallel-checker">Shared-store parallel checker design</h2>
-{par_html}
-</article>
+
+<section id="pipeline-and-source-layout">
+  <h2>Pipeline and source layout</h2>
+  <p class="lede">Files are scanned, parsed, and bound in parallel on oneTBB, ordered deterministically by import
+  graph DFS, and checked with byte-identical diagnostics to <code>tsgo --noEmit</code>.</p>
+  <figure class="arch-figure">{pipeline_svg}</figure>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Directories</th><th>Role</th></tr></thead>
+      <tbody>
+        <tr><td><a href="{gh_tree}/src/core"><code>src/core</code></a>, <a href="{gh_tree}/src/collections"><code>collections</code></a>, <a href="{gh_tree}/src/gostd"><code>gostd</code></a></td><td><code>Arena</code>, <code>LinkStore</code>, <code>WorkGroup</code>, Go UTF-8/Unicode semantics, JS numbers, paths</td></tr>
+        <tr><td><a href="{gh_tree}/src/ast"><code>src/ast</code></a>, <a href="{gh_tree}/src/scanner"><code>scanner</code></a>, <a href="{gh_tree}/src/parser"><code>parser</code></a>, <a href="{gh_tree}/src/binder"><code>binder</code></a></td><td>Generated node kinds, AST factories, JSX/JSDoc lexer, parser, symbol binder</td></tr>
+        <tr><td><a href="{gh_tree}/src/vfs"><code>src/vfs</code></a>, <a href="{gh_tree}/src/bundled"><code>bundled</code></a>, <a href="{gh_tree}/src/tsoptions"><code>tsoptions</code></a>, <a href="{gh_tree}/src/module"><code>module</code></a></td><td>Virtual filesystem, bundled <code>lib.*.d.ts</code>, tsconfig parsing, sharded module resolution</td></tr>
+        <tr><td><a href="{gh_tree}/src/compiler"><code>src/compiler</code></a>, <a href="{gh_tree}/src/driver"><code>driver</code></a></td><td><code>Program</code>, parallel <code>FilesParser</code>/<code>FileLoader</code>, <code>CheckerPool</code>, CLI entry point</td></tr>
+        <tr><td><a href="{gh_tree}/src/checker"><code>src/checker</code></a>, <a href="{gh_tree}/src/evaluator"><code>evaluator</code></a>, <a href="{gh_tree}/src/nodebuilder"><code>nodebuilder</code></a></td><td>Type checker (Go file and function order), constant evaluation, diagnostic type printing</td></tr>
+        <tr><td><a href="{gh_tree}/src/store"><code>src/store</code></a></td><td>Experimental shared-store layer (dense <code>mmap</code> tables, hash-consed records, commit protocol)</td></tr>
+        <tr><td><a href="{gh_tree}/tools"><code>tools/</code></a></td><td>Code generators (<code>gen</code>), Go differential oracles (<code>oracle</code>), conformance runner, status site</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="memory-and-ownership">
+  <h2>Memory and ownership</h2>
+  <p class="lede">Graph nodes live in bump arenas with no garbage collector and no reference counting. Lifetimes map
+  directly to compilation stages.</p>
+  <dl class="def-rows">
+    <div>
+      <dt>Bump arenas</dt>
+      <dd><code>core::Arena</code> allocates 16-byte aligned chunks (4 KiB to 1 MiB, capped at 16 KiB per source file
+      for ASTs) and requires <code>std::is_trivially_destructible_v&lt;T&gt;</code>, so teardown frees chunks without
+      per-object destructors.</dd>
+    </div>
+    <div>
+      <dt>Plain pointers for graph edges</dt>
+      <dd>AST nodes, symbols, and types are non-owning raw pointers into arena memory. Top-level
+      <code>Program</code>, <code>SourceFile</code>, and <code>Checker</code> objects hold owning
+      <code>std::unique_ptr</code>s; CLI runs hand them to <code>core::buryPointer</code> so the OS reclaims pages
+      on exit.</dd>
+    </div>
+    <div>
+      <dt>mimalloc and huge pages</dt>
+      <dd>Non-ASan builds statically link <code>mimalloc v3.6.1</code> as the global allocator. On Linux, transparent
+      huge pages speed up 1-thread VS Code checks by ~17% at the cost of ~1.2 to 1.5 GB of 2 MiB page padding.</dd>
+    </div>
+    <div>
+      <dt>64-bit pointers today</dt>
+      <dd>Nodes, symbols, and types use native 64-bit pointers (averaging 76 B per AST node on VS Code). Shrinking
+      record layouts and moving to 32-bit arena handles remain straightforward memory headroom.</dd>
+    </div>
+  </dl>
+</section>
+
+<section id="type-checker">
+  <h2 id="front-end">Front end and type checker</h2>
+  <p class="lede">The front end exploits file independence on oneTBB, while the checker stays close to Go's structure
+  and tightens hot data layouts.</p>
+  <div class="split-2">
+    <figure class="arch-figure">{type_layout_svg}<figcaption>Dropping Go's per-type <code>checker*</code> back-pointer keeps <code>sizeof(Type) == 32</code> (enforced by <code>static_assert</code>) and decouples types from single-checker ownership.</figcaption></figure>
+    <ul class="fact-list">
+      <li><strong>Inline bind after parse.</strong> Each worker scans, parses, queues imports, and immediately binds
+      the file while its AST is still hot in cache. Afterward the AST and symbol arena are immutable.</li>
+      <li><strong>Paged link stores.</strong> Checker state routes through ~30 link stores in a 3-level 256-slot radix
+      tree; pointer-sized links live inline with a presence bitset, larger structs live in arena pages.</li>
+      <li><strong>Control-flow indexing.</strong> Straight runs of top-level declarations are indexed so generated
+      files with thousands of <code>export const</code> bindings avoid quadratic flow walks.</li>
+      <li><strong>Function-for-function port.</strong> Each Go file maps to a C++ file in Go's order (split into
+      numbered parts for large files), using <code>enum class</code> flags, <code>std::optional</code>, and no
+      exceptions below <code>src/driver</code>.</li>
+    </ul>
+  </div>
+</section>
+
+<section id="verification">
+  <h2>Verification and oracles</h2>
+  <p class="lede">Correctness is defined by source-built <code>tsgo</code> at pinned TypeScript commit
+  <code>7528064</code> (<code>7.1.1-rc</code>), enforced by <code>scripts/check.sh --full --asan</code>.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Gate</th><th>Coverage</th><th>Entry point</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Differential Go oracles</strong></td><td>Scanner tokens, ASTs, bound symbols, JSDoc, <code>astnav</code>, tsconfig, and program file order streamed directly into <code>cmp</code></td><td><code>tools/oracle/run-*.sh</code></td></tr>
+        <tr><td><strong>Conformance ratchet</strong></td><td>All 14,077 runnable TypeScript compiler and conformance configurations match reference <code>.errors.txt</code> baselines</td><td><code>tools/conformance/run.sh</code></td></tr>
+        <tr><td><strong>Whole-project parity</strong></td><td>Byte-identical diagnostics against <code>tsgo</code> on VS Code <code>src</code> and <code>t3code</code> at 1, 4, and 16 checkers</td><td><code>tools/oracle/run-check.sh</code></td></tr>
+        <tr><td><strong>Sanitizers &amp; PGO/BOLT</strong></td><td>Clang 21 <code>dev</code>/<code>release</code>, GCC 15 ASan/UBSan across all 14,077 tests, TSan on <code>src/store</code>, Clang PGO + LLVM BOLT</td><td><code>scripts/check.sh</code>, <code>scripts/pgo.sh</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="shared-store-parallel-checker">
+  <h2>Shared-store parallel checker <span class="badge-exp">Experimental</span></h2>
+  <p class="lede">The default <code>CheckerPool</code> runs independent workers just like <code>tsgo</code>, so 16
+  checkers on generic-heavy <code>t3code</code> execute 3.7× the CPU time of one checker. Because <code>tsgo</code>
+  routes checker state through ~30 link stores, tspp can swap in shared tables without rewriting TypeScript's rules.</p>
+  <div class="table-wrap" style="margin: 18px 0 24px">
+    <table>
+      <caption>t3code server · Linux · 16 threads (10 rotated rounds)</caption>
+      <thead><tr><th>Mode</th><th class="num">Wall</th><th class="num">Peak RSS</th><th class="num">User instr.</th><th class="num">Conformance</th></tr></thead>
+      <tbody>
+        <tr><td>tspp default (<code>CheckerPool</code>)</td><td class="num">2.47 s</td><td class="num">4.80 GiB</td><td class="num">133B</td><td class="num">14,077 / 14,077</td></tr>
+        <tr><th class="tool-tspp">tspp shared store (experimental)</th><td class="num strong-num">1.31 s (-47%)</td><td class="num strong-num">2.64 GiB (-45%)</td><td class="num strong-num">53B (-60%)</td><td class="num">9 to 12 failures remaining</td></tr>
+        <tr><td>bun check 1.4.5</td><td class="num">1.32 s</td><td class="num">1.02 GiB</td><td class="num">70B</td><td class="num">reference comparator</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <dl class="def-rows">
+    <div>
+      <dt>Dense keys &amp; closure invariant</dt>
+      <dd>Every node and symbol gets a 32-bit dense <code>Key</code> in program order; published types and signatures
+      get 32-bit <code>RecordId</code>s. Task-private IDs never enter shared tables.</dd>
+    </div>
+    <div>
+      <dt>Zero-fill <code>mmap</code> tables</dt>
+      <dd><code>CellArray</code> reserves virtual memory and packs a 32-bit value and 32-bit <code>CommitNumber</code>
+      per 64-bit cell across five policies: <code>Frozen</code>, <code>Shared</code>, <code>Record</code>,
+      <code>Ordered</code>, and <code>TaskLocal</code>.</dd>
+    </div>
+    <div>
+      <dt>Snapshots &amp; serialized commits</dt>
+      <dd>Tasks pin per-file commit snapshots per statement, buffer provisional recursive placeholders locally, and
+      commit first-writer-wins under a short commit lock.</dd>
+    </div>
+    <div>
+      <dt>Remaining open problem</dt>
+      <dd>TypeScript's instantiation-depth errors can depend on which files ran on the same checker earlier. Closing
+      the last 9 to 12 order-sensitive conformance cases is the main remaining work.</dd>
+    </div>
+  </dl>
+</section>
+
+<section id="full-design-docs">
+  <h2>Full internal design specs</h2>
+  <p class="lede">The complete 5,000-word implementation specifications live in the repository at
+  <a href="{gh_blob}/docs/design/architecture.md"><code>docs/design/architecture.md</code></a> and
+  <a href="{gh_blob}/docs/design/parallel-checker.md"><code>docs/design/parallel-checker.md</code></a>
+  (MIT License; Microsoft TypeScript Apache-2.0 notices in
+  <a href="{gh_blob}/LICENSE-TYPESCRIPT"><code>LICENSE-TYPESCRIPT</code></a> and
+  <a href="{gh_blob}/NOTICE"><code>NOTICE</code></a>).</p>
+  <details>
+    <summary>Read full architecture.md</summary>
+    <div class="prose archive-body">{arch_full_html}</div>
+  </details>
+  <details>
+    <summary>Read full parallel-checker.md</summary>
+    <div class="prose archive-body">{par_full_html}</div>
+  </details>
+</section>
 """
 
 
@@ -836,6 +1053,8 @@ STYLESHEET = """/* tspp.kenn.io static stylesheet */
   --btn-text: #ffffff;
   --bar-tspp: #0b6b63;
   --bar-other: #a3a9b3;
+  --accent-soft: #e8f4f2;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -852,6 +1071,7 @@ STYLESHEET = """/* tspp.kenn.io static stylesheet */
     --btn-text: #0f1113;
     --bar-tspp: #34c3b3;
     --bar-other: #5f6670;
+    --accent-soft: #132b28;
   }
 }
 * { box-sizing: border-box; }
@@ -1231,6 +1451,37 @@ table caption {
 }
 .legend .leg-low::before { border-top: 2px solid var(--bar-tspp); }
 .legend .leg-high::before { border-top: 2px dashed var(--text); }
+
+/* Architecture diagrams */
+.arch-figure { margin: 18px 0 24px; }
+.arch-figure figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; }
+.arch-diagram {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+.arch-diagram .diag-kicker { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; fill: var(--muted); }
+.arch-diagram .diag-accent { fill: var(--accent); }
+.arch-diagram .diag-title { font-size: 14px; font-weight: 650; fill: var(--text); }
+.arch-diagram .diag-label { font-size: 13px; font-weight: 600; fill: var(--text); }
+.arch-diagram .diag-sub { font-size: 11.5px; fill: var(--muted); }
+.arch-diagram .diag-cell { font-size: 11.5px; font-weight: 500; fill: var(--text); font-family: var(--mono); }
+.arch-diagram .diag-mono { font-size: 12.5px; font-weight: 650; fill: var(--muted); font-family: var(--mono); }
+.arch-diagram .diag-note { font-size: 11.5px; fill: var(--muted); }
+.badge-exp {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 8px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 999px;
+}
 
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 14px; }
 dt { font-weight: 600; }
