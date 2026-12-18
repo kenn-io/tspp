@@ -80,7 +80,7 @@ To refresh benchmark results on `tspp.kenn.io`:
 
 ## Pull requests
 
-- Work on a feature branch and open a PR against `main`. `wesm/tspp` is private.
+- Work on a feature branch and open a PR against `main` on `kenn-io/tspp`.
 - Merges are squash merges only. The PR title becomes the commit subject and the PR description becomes the commit
   body, so write the description as the commit message: what changed, why, the evidence, and the limits.
 - `main` requires linear history and rejects force pushes.

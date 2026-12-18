@@ -5,7 +5,7 @@
 A TypeScript 7 type checker in C++20 and oneTBB, built for many-core machines. tspp ports Microsoft's Go compiler
 (`tsgo`) and verifies every stage against Go differential oracles and 14,077 compiler and conformance baselines.
 
-Documentation:
+Documentation ([tspp.kenn.io](https://tspp.kenn.io)):
 
 - [Architecture](docs/design/architecture.md)
 - [Shared-store parallel checker design](docs/design/parallel-checker.md)
