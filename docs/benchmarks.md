@@ -90,7 +90,7 @@ peak RSS at each thread count. Smaller differences can fall within run-to-run va
 Checking t3code with 16 independent checkers took 3.7× the CPU time of one checker on Linux and 3.8× on
 the M5 Max. Several checkers can rebuild the same generic types. The experimental
 [shared store](design/parallel-checker.md) lets tasks reuse those results, cutting 16-thread t3code wall
-time by 47% (to 1.31 s, matching bun check) and peak memory by 45% (to 2.70 GiB) in separate Linux runs.
+time by 47% (to 1.31 s, matching bun check) and peak memory by 45% (to 2.64 GiB) in separate Linux runs.
 The remaining challenge is to produce the same diagnostics in any task order.
 
 ## Release build vs PGO + BOLT
