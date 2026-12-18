@@ -526,7 +526,7 @@ def page_shell(*, title, description, active, body, updated_date, site_url, cano
 </main>
 <footer class="site-footer">
   <div class="footer-inner">
-    <p><strong>tspp.kenn.io</strong> · <a href="https://github.com/kenn-io/tspp">github.com/kenn-io/tspp</a> · Apache License 2.0, Copyright (c) 2026 Kenn Software, Inc. · Derivative port of Microsoft TypeScript 7.</p>
+    <p><strong>tspp.kenn.io</strong> · <a href="https://github.com/kenn-io/tspp">github.com/kenn-io/tspp</a> · MIT License, Copyright (c) 2026 Kenn Software, Inc. · Derivative port of Microsoft TypeScript 7 (Apache-2.0).</p>
     <p class="muted">Updated {html.escape(updated_date)} · <a href="status.json">status.json</a></p>
   </div>
 </footer>
@@ -554,7 +554,7 @@ def build_overview_page(history, rounds, ts_version):
   as the npm release of tsgo, Microsoft’s Go compiler. On Linux, tspp and tsrs tied at one thread and stayed within
   tens of milliseconds on VS Code at 16 threads; bun check led on t3code at 16 threads, and both Rust checkers used
   less memory.</p>
-  <p class="hero-meta">Tracks TypeScript {html.escape(ts_version)} · Type checking only (<code>--noEmit</code>) · Linux x86-64 and macOS arm64 · Apache 2.0</p>
+  <p class="hero-meta">Tracks TypeScript {html.escape(ts_version)} · Type checking only (<code>--noEmit</code>) · Linux x86-64 and macOS arm64 · MIT License</p>
   <div class="actions">
     <a class="btn btn-primary" href="benchmarks.html">Benchmarks</a>
     <a class="text-link" href="architecture.html">Architecture</a>

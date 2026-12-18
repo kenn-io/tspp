@@ -51,7 +51,7 @@ python3 tools/status/render.py --out build/site
 
 ## License
 
-Apache License 2.0, Copyright (c) 2026 Kenn Software, Inc. See [LICENSE](LICENSE).
+MIT License, Copyright (c) 2026 Kenn Software, Inc. See [LICENSE](LICENSE).
 
-tspp is a derivative port of Microsoft's TypeScript 7 (Apache-2.0) and bundles TypeScript's `lib.*.d.ts` files; see
-[NOTICE](NOTICE).
+tspp is a derivative port of Microsoft's TypeScript 7 (Apache-2.0, see [LICENSE-TYPESCRIPT](LICENSE-TYPESCRIPT)) and
+bundles TypeScript's `lib.*.d.ts` files; see [NOTICE](NOTICE).
