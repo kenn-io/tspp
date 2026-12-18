@@ -526,7 +526,7 @@ def page_shell(*, title, description, active, body, updated_date, site_url, cano
 </main>
 <footer class="site-footer">
   <div class="footer-inner">
-    <p><strong>tspp.kenn.io</strong> · Apache License 2.0, Copyright (c) 2026 Kenn Software, Inc. · Derivative port of Microsoft TypeScript 7.</p>
+    <p><strong>tspp.kenn.io</strong> · <a href="https://github.com/kenn-io/tspp">github.com/kenn-io/tspp</a> · Apache License 2.0, Copyright (c) 2026 Kenn Software, Inc. · Derivative port of Microsoft TypeScript 7.</p>
     <p class="muted">Updated {html.escape(updated_date)} · <a href="status.json">status.json</a></p>
   </div>
 </footer>
@@ -551,12 +551,14 @@ def build_overview_page(history, rounds, ts_version):
     hero_html = f"""<section class="hero">
   <h1>The TypeScript 7 type checker, ported to C++20</h1>
   <p class="hero-lead">On Linux and {html.escape(apple_name)}, tspp checked VS Code and t3code {range_text} as fast
-  as the npm release of tsgo, Microsoft’s Go compiler. tsrs had the lowest single-thread times.
-  At 16 threads, bun check led on t3code. Both used less memory than tspp.</p>
+  as the npm release of tsgo, Microsoft’s Go compiler. On Linux, tspp and tsrs tied at one thread and stayed within
+  tens of milliseconds on VS Code at 16 threads; bun check led on t3code at 16 threads, and both Rust checkers used
+  less memory.</p>
   <p class="hero-meta">Tracks TypeScript {html.escape(ts_version)} · Type checking only (<code>--noEmit</code>) · Linux x86-64 and macOS arm64 · Apache 2.0</p>
   <div class="actions">
     <a class="btn btn-primary" href="benchmarks.html">Benchmarks</a>
     <a class="text-link" href="architecture.html">Architecture</a>
+    <a class="text-link" href="https://github.com/kenn-io/tspp">GitHub</a>
   </div>
 </section>"""
 

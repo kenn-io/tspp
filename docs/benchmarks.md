@@ -1,12 +1,13 @@
 # Benchmarks
 
-We measured five checkers on VS Code and t3code at one and 16 threads. Each value is the median of three
-runs, rotating tool order each round. We divide tsgo’s median wall time by each tool’s median wall time
-to calculate speedup. CPU time sums work across threads. Peak RSS measures resident memory.
+We measured five checkers on VS Code and t3code at one and 16 threads. Each value is the median of ten
+rotated runs, placing every checker in every position twice. We divide tsgo’s median wall time by each
+tool’s median wall time to calculate speedup. CPU time sums work across threads. Peak RSS measures resident
+memory.
 
 ## Latest comparison
 
-Both hosts ran tspp at `0a349d2` with the default checker pool. Bold values mark the lowest wall time and
+Both hosts ran tspp at `66b7215` with the default checker pool. Bold values mark the lowest wall time and
 peak RSS at each thread count. Smaller differences can fall within run-to-run variation.
 
 ### Linux x86-64 (16 CPUs, PGO + BOLT)
@@ -15,35 +16,31 @@ peak RSS at each thread count. Smaller differences can fall within run-to-run va
 
 | Tool | Threads | Wall (s) | Speedup vs tsgo | CPU (s) | Peak RSS (GiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **tspp** | 1 | 11.58 | 2.7× | 11.57 | 3.80 |
-| tsgo 7.1.0-beta | 1 | 31.20 | 1.0× | 38.05 | 4.58 |
-| tsrs 7.1.0-beta.tsrs9 | 1 | **11.09** | 2.8× | 11.13 | 2.01 |
-| tsc-rs 0.8.0 | 1 | 16.82 | 1.9× | 16.82 | 4.41 |
-| bun check 1.4.5 | 1 | 17.60 | 1.8× | 17.72 | **1.52** |
-| **tspp** | 16 | 1.76 | 3.0× | 18.04 | 5.37 |
-| tsgo 7.1.0-beta | 16 | 5.27 | 1.0× | 57.99 | 6.71 |
-| tsrs 7.1.0-beta.tsrs9 | 16 | 1.55 | 3.4× | 16.55 | 2.76 |
-| tsc-rs 0.8.0 | 16 | 2.50 | 2.1× | 25.59 | 6.08 |
-| bun check 1.4.5 | 16 | **1.50** | 3.5× | 21.95 | **1.87** |
-
-With `--listFilesOnly`, tspp took 2.01 s at one thread and 0.36 s at 16 threads. tsgo took 5.59 s and 1.10 s.
+| **tspp** | 1 | 12.55 | 2.8× | 12.54 | 3.71 |
+| tsgo 7.1.0-beta | 1 | 34.92 | 1.0× | 41.68 | 4.57 |
+| tsrs 7.1.0-beta.tsrs9 | 1 | **12.38** | 2.8× | 12.43 | 2.01 |
+| tsc-rs 0.8.0 | 1 | 19.15 | 1.8× | 19.16 | 4.40 |
+| bun check 1.4.5 | 1 | 19.67 | 1.8× | 19.82 | **1.52** |
+| **tspp** | 16 | **1.53** | 3.7× | 18.00 | 5.15 |
+| tsgo 7.1.0-beta | 16 | 5.70 | 1.0× | 61.51 | 6.64 |
+| tsrs 7.1.0-beta.tsrs9 | 16 | 1.60 | 3.6× | 17.04 | 2.76 |
+| tsc-rs 0.8.0 | 16 | 2.57 | 2.2× | 26.74 | 6.07 |
+| bun check 1.4.5 | 16 | 1.58 | 3.6× | 22.90 | **1.88** |
 
 #### t3code `apps/server` (3,014 files, generic-heavy)
 
 | Tool | Threads | Wall (s) | Speedup vs tsgo | CPU (s) | Peak RSS (GiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **tspp** | 1 | 5.57 | 3.6× | 5.57 | 1.94 |
-| tsgo 7.1.0-beta | 1 | 20.07 | 1.0× | 23.56 | 2.40 |
-| tsrs 7.1.0-beta.tsrs9 | 1 | **5.40** | 3.7× | 5.41 | 1.02 |
-| tsc-rs 0.8.0 | 1 | 12.09 | 1.7× | 12.09 | 2.45 |
-| bun check 1.4.5 | 1 | 7.95 | 2.5× | 7.98 | **0.81** |
-| **tspp** | 16 | 2.29 | 4.8× | 19.25 | 5.69 |
-| tsgo 7.1.0-beta | 16 | 11.07 | 1.0× | 86.34 | 7.26 |
-| tsrs 7.1.0-beta.tsrs9 | 16 | 2.30 | 4.8× | 18.15 | 2.98 |
-| tsc-rs 0.8.0 | 16 | 3.43 | 3.2× | 32.07 | 6.71 |
-| bun check 1.4.5 | 16 | **1.22** | 9.1× | 14.74 | **1.03** |
-
-With `--listFilesOnly`, tspp took 0.69 s at one thread and 0.15 s at 16 threads. tsgo took 1.92 s and 0.37 s.
+| **tspp** | 1 | **5.36** | 3.8× | 5.36 | 1.75 |
+| tsgo 7.1.0-beta | 1 | 20.19 | 1.0× | 23.43 | 2.40 |
+| tsrs 7.1.0-beta.tsrs9 | 1 | 5.38 | 3.8× | 5.38 | 1.02 |
+| tsc-rs 0.8.0 | 1 | 12.06 | 1.7× | 12.06 | 2.44 |
+| bun check 1.4.5 | 1 | 7.76 | 2.6× | 7.79 | **0.81** |
+| **tspp** | 16 | 2.68 | 4.2× | 19.78 | 4.58 |
+| tsgo 7.1.0-beta | 16 | 11.21 | 1.0× | 82.00 | 6.93 |
+| tsrs 7.1.0-beta.tsrs9 | 16 | 2.38 | 4.7× | 18.05 | 2.76 |
+| tsc-rs 0.8.0 | 16 | 3.24 | 3.5× | 28.45 | 5.45 |
+| bun check 1.4.5 | 16 | **1.28** | 8.8× | 15.23 | **1.02** |
 
 ### Apple M5 Max (18 cores, 128 GiB, Clang PGO)
 
@@ -51,53 +48,50 @@ With `--listFilesOnly`, tspp took 0.69 s at one thread and 0.15 s at 16 threads.
 
 | Tool | Threads | Wall (s) | Speedup vs tsgo | CPU (s) | Peak RSS (GiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **tspp** | 1 | 6.04 | 2.0× | 6.04 | 3.66 |
-| tsgo 7.1.0-beta | 1 | 12.39 | 1.0× | 16.17 | 4.60 |
-| tsrs 7.1.0-beta.tsrs9 | 1 | **5.14** | 2.4× | 5.40 | 2.02 |
-| tsc-rs 0.8.0 | 1 | 8.04 | 1.5× | 7.99 | 4.52 |
-| bun check 1.4.5 | 1 | 6.66 | 1.9× | 6.68 | **1.59** |
-| **tspp** | 16 | 1.12 | 2.2× | 11.41 | 4.85 |
-| tsgo 7.1.0-beta | 16 | 2.43 | 1.0× | 30.73 | 6.75 |
-| tsrs 7.1.0-beta.tsrs9 | 16 | **0.82** | 3.0× | 9.47 | 2.77 |
-| tsc-rs 0.8.0 | 16 | 1.56 | 1.6× | 13.48 | 6.17 |
-| bun check 1.4.5 | 16 | 0.85 | 2.9× | 11.44 | **1.99** |
-
-With `--listFilesOnly`, tspp took 1.33 s at one thread and 0.31 s at 16 threads. tsgo took 2.30 s and 0.55 s.
+| **tspp** | 1 | 6.02 | 2.1× | 5.95 | 3.58 |
+| tsgo 7.1.0-beta | 1 | 12.47 | 1.0× | 16.17 | 4.59 |
+| tsrs 7.1.0-beta.tsrs9 | 1 | **5.41** | 2.3× | 5.65 | 2.02 |
+| tsc-rs 0.8.0 | 1 | 8.20 | 1.5× | 8.12 | 4.52 |
+| bun check 1.4.5 | 1 | 6.84 | 1.8× | 6.82 | **1.59** |
+| **tspp** | 16 | 1.02 | 2.6× | 11.41 | 4.66 |
+| tsgo 7.1.0-beta | 16 | 2.67 | 1.0× | 32.95 | 6.73 |
+| tsrs 7.1.0-beta.tsrs9 | 16 | **0.88** | 3.0× | 10.01 | 2.78 |
+| tsc-rs 0.8.0 | 16 | 1.75 | 1.5× | 14.88 | 6.17 |
+| bun check 1.4.5 | 16 | 0.89 | 3.0× | 11.90 | **1.99** |
 
 #### t3code `apps/server` (3,014 files, generic-heavy)
 
 | Tool | Threads | Wall (s) | Speedup vs tsgo | CPU (s) | Peak RSS (GiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **tspp** | 1 | 2.88 | 3.2× | 2.87 | 1.83 |
-| tsgo 7.1.0-beta | 1 | 9.09 | 1.0× | 10.64 | 2.55 |
-| tsrs 7.1.0-beta.tsrs9 | 1 | **2.51** | 3.6× | 2.52 | 1.03 |
-| tsc-rs 0.8.0 | 1 | 5.98 | 1.5× | 5.94 | 2.49 |
-| bun check 1.4.5 | 1 | 3.01 | 3.0× | 3.00 | **0.85** |
-| **tspp** | 16 | 1.40 | 4.0× | 11.60 | 5.13 |
-| tsgo 7.1.0-beta | 16 | 5.57 | 1.0× | 46.67 | 7.31 |
-| tsrs 7.1.0-beta.tsrs9 | 16 | 1.18 | 4.7× | 9.93 | 3.00 |
-| tsc-rs 0.8.0 | 16 | 2.07 | 2.7× | 18.57 | 6.80 |
-| bun check 1.4.5 | 16 | **0.81** | 6.9× | 8.61 | **1.13** |
-
-With `--listFilesOnly`, tspp took 0.44 s at one thread and 0.11 s at 16 threads. tsgo took 0.76 s and 0.18 s.
+| **tspp** | 1 | 2.78 | 3.3× | 2.77 | 1.66 |
+| tsgo 7.1.0-beta | 1 | 9.08 | 1.0× | 10.65 | 2.55 |
+| tsrs 7.1.0-beta.tsrs9 | 1 | **2.46** | 3.7× | 2.46 | 1.03 |
+| tsc-rs 0.8.0 | 1 | 5.94 | 1.5× | 5.93 | 2.49 |
+| bun check 1.4.5 | 1 | 2.89 | 3.1× | 2.86 | **0.85** |
+| **tspp** | 16 | 1.27 | 4.1× | 10.56 | 4.27 |
+| tsgo 7.1.0-beta | 16 | 5.27 | 1.0× | 44.29 | 7.31 |
+| tsrs 7.1.0-beta.tsrs9 | 16 | 1.09 | 4.9× | 9.20 | 3.00 |
+| tsc-rs 0.8.0 | 16 | 1.91 | 2.8× | 17.26 | 6.80 |
+| bun check 1.4.5 | 16 | **0.78** | 6.7× | 8.20 | **1.13** |
 
 ## Where tspp leads, and where competitors lead
 
-- **Against tsgo**, tspp ran 2.7× to 4.8× as fast on Linux and 2.0× to 4.0× as fast on the M5 Max.
-  Median peak RSS was 17% to 30% lower across the eight full checks.
-- **At one thread**, tsrs had the lowest median wall time on both projects and both hosts. tspp came
-  second in all four comparisons. On Linux the VS Code ranges overlap, with tsrs at 10.97–11.63 s
-  and tspp at 11.36–11.71 s.
-- **At 16 threads**, bun check led on t3code on both hosts. On VS Code, bun check led on Linux and
-  tsrs led on the M5 Max. On Linux t3code, tspp and tsrs were effectively tied at 2.29 s and 2.30 s,
-  with overlapping ranges. Bun took 1.22 s.
-- **Peak memory** remains a gap. On t3code at 16 threads, tspp used 5.69 GiB on Linux and 5.13 GiB
-  on the M5 Max. tsrs used about 3 GiB and bun check used just over 1 GiB on each host.
+- **Against tsgo**, tspp ran 2.8× to 4.2× as fast on Linux and 2.1× to 4.1× as fast on the M5 Max.
+  Median peak RSS was 19% to 42% lower across the eight full checks.
+- **At one thread**, tspp and tsrs were effectively tied on Linux (12.55 s vs 12.38 s on VS Code;
+  5.36 s vs 5.38 s on t3code, with overlapping ranges). On the M5 Max, tsrs led by about 10%.
+- **At 16 threads**, tspp, tsrs, and bun check were within 72 ms on VS Code on Linux (1.53 s, 1.60 s,
+  and 1.58 s), while tsrs and bun check edged ahead on the M5 Max. On t3code, bun check led on both
+  hosts (1.28 s on Linux, 0.78 s on the M5 Max).
+- **Peak memory** fell materially between `0a349d2` and `66b7215` (on t3code at 16 threads, from
+  5.69 GiB to 4.58 GiB on Linux and from 5.13 GiB to 4.27 GiB on the M5 Max), but remains behind
+  tsrs (2.76–3.00 GiB) and bun check (1.02–1.13 GiB).
 
-Checking t3code with 16 independent checkers took 3.5× the CPU time of one checker on Linux and 4.0× on
+Checking t3code with 16 independent checkers took 3.7× the CPU time of one checker on Linux and 3.8× on
 the M5 Max. Several checkers can rebuild the same generic types. The experimental
-[shared store](design/parallel-checker.md) lets tasks reuse those results. The remaining challenge is to
-produce the same diagnostics in any task order.
+[shared store](design/parallel-checker.md) lets tasks reuse those results, cutting 16-thread t3code wall
+time by 47% (to 1.31 s, matching bun check) and peak memory by 45% (to 2.70 GiB) in separate Linux runs.
+The remaining challenge is to produce the same diagnostics in any task order.
 
 ## Release build vs PGO + BOLT
 
@@ -120,8 +114,8 @@ comparisons and shared-store experiments.
 
 ## Methodology and caveats
 
-We ran `bench/run.py --rounds 3 --phase both` at tspp commit `0a349d2` on 2026-12-12 UTC (Linux) and
-2026-12-13 UTC (macOS). Both hosts used the default checker pool and the same project commits and locked
+We ran ten rotated rounds per configuration at tspp commit `66b7215` on 2026-12-13 UTC on both Linux and
+macOS. Both hosts used the default checker pool and the same project commits and locked
 dependencies. Compare tools within a host. The processors, operating systems and available compiler
 optimizations differ.
 
