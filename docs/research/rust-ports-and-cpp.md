@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: "Native TypeScript checkers"
+description: Research on Rust TypeScript checker ports and C++ performance.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:45Z" }
+---
+
 # Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them
 
 Research notes from 2026-12-05. Measurements are from one 128-core Linux x86-64 host with a load average of 7 to 20 from

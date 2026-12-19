@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: "Shared-store parallel checker design"
+description: Design and implementation status of the shared-store parallel checker.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:45Z" }
+---
+
 # Shared-store parallel checker design
 
 ## Status and boundary

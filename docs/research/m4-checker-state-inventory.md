@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: "M4 inventory: tspp's checker state against the shared store"
+description: Inventory of checker state and its migration to the shared store.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:45Z" }
+---
+
 # M4 inventory: tspp's checker state against the shared store
 
 Read-only research for M4, at tspp `main` `129d478` and Bun (github.com/oven-sh/bun) at `f5e8f628`. File and line
