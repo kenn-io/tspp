@@ -1,8 +1,8 @@
 ---
 type: Reference
-title: "Benchmarks"
+title: Benchmarks
 description: Benchmark results and methodology for tspp and other TypeScript checkers.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:45Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-18T20:44:56Z" }
 ---
 
 # Benchmarks

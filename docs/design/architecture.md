@@ -1,8 +1,8 @@
 ---
 type: Explanation
-title: "tspp architecture"
+title: tspp architecture
 description: Architecture, goals, and implementation of the tspp TypeScript checker.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:45Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-18T20:44:56Z" }
 ---
 
 # tspp architecture

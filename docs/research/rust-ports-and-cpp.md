@@ -1,8 +1,8 @@
 ---
 type: Explanation
-title: "Native TypeScript checkers"
+title: Native TypeScript checkers
 description: Research on Rust TypeScript checker ports and C++ performance.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:45Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-13T17:27:36Z" }
 ---
 
 # Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them

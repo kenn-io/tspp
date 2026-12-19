@@ -1,8 +1,8 @@
 ---
 type: Explanation
-title: "M4 inventory: tspp's checker state against the shared store"
+title: M4 inventory of tspp's checker state against the shared store
 description: Inventory of checker state and its migration to the shared store.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:45Z" }
+generated: { by: claude-code/claude-opus-5.5, at: "2026-12-09T03:02:13Z" }
 ---
 
 # M4 inventory: tspp's checker state against the shared store
