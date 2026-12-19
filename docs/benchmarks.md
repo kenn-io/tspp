@@ -2,7 +2,7 @@
 type: Reference
 title: "Benchmarks"
 description: Benchmark results and methodology for tspp and other TypeScript checkers.
-generated: { by: codex/gpt-6, at: "2026-12-19T08:30:45Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:45Z" }
 ---
 
 # Benchmarks
