@@ -27,6 +27,19 @@ scripts/check.sh          # local gate: dev, gcc, tsan, and census builds, unit 
 Clang sanitizer builds and PGO/BOLT builds (`scripts/pgo.sh`) need Clang's runtime libraries (`libclang-rt-21-dev`,
 `llvm-21`, and `bolt-21` on Debian and Ubuntu).
 
+## Contributing documentation
+
+Follow [Kit's OKF profile](https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md). Stage new files, then
+run `scripts/check-docs.sh` with Go 1.27.5. It checks changed Markdown in the working tree against `HEAD`, including
+unstaged edits. Pass a base commit to check an entire branch. No C++ build is needed.
+
+For an optional local check, add this to an executable `.git/hooks/pre-commit` in a standard checkout:
+
+```sh
+#!/bin/sh
+scripts/check-docs.sh || exit 1
+```
+
 ## Reproduce benchmarks
 
 Clone the pinned public benchmark repositories (`microsoft/vscode` and `pingdotgg/t3code`), install pinned reference
