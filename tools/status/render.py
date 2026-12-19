@@ -272,6 +272,15 @@ def inline(text):
     return text
 
 
+def read_document(path):
+    text = path.read_text()
+    if text.startswith("---\n"):
+        _, separator, body = text[4:].partition("\n---\n")
+        if separator:
+            return body.lstrip("\n")
+    return text
+
+
 def markdown_to_html(markdown, heading_offset=0, min_heading=3, add_ids=False, strip_h1=False):
     out = []
     lines = markdown.strip("\n").splitlines()
@@ -675,8 +684,8 @@ python3 bench/run.py --rounds 3</code></pre>
 
 
 def build_architecture_page():
-    arch_md = strip_milestone_m4((ROOT / "docs/design/architecture.md").read_text())
-    par_md = strip_milestone_m4((ROOT / "docs/design/parallel-checker.md").read_text())
+    arch_md = strip_milestone_m4(read_document(ROOT / "docs/design/architecture.md"))
+    par_md = strip_milestone_m4(read_document(ROOT / "docs/design/parallel-checker.md"))
     arch_full_html = markdown_to_html(arch_md, min_heading=3, heading_offset=1, add_ids=False, strip_h1=True)
     par_full_html = markdown_to_html(par_md, min_heading=3, heading_offset=1, add_ids=False, strip_h1=True)
     gh_tree = "https://github.com/kenn-io/tspp/tree/main"
@@ -918,7 +927,7 @@ def build_architecture_page():
 
 
 def build_benchmarks_page(rounds):
-    bench_md = (ROOT / "docs/benchmarks.md").read_text()
+    bench_md = read_document(ROOT / "docs/benchmarks.md")
     latest_platforms = benchmarks.latest_by_platform(rounds)
     if latest_platforms:
         trimmed = strip_markdown_section(bench_md, "Latest comparison")

@@ -1,3 +1,10 @@
+---
+type: Reference
+title: "Benchmarks"
+description: Benchmark results and methodology for tspp and other TypeScript checkers.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:45Z" }
+---
+
 # Benchmarks
 
 We measured five checkers on VS Code and t3code at one and 16 threads. Each value is the median of ten
