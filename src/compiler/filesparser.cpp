@@ -17,6 +17,9 @@ void ParseTask::load(FileLoader& loader) {
   if (result == nullptr) {
     result = std::make_unique<ParseTaskResult>();
   }
+  if (loader.caseSensitivity.isCaseSensitive()) {
+    result->pathLowerCase = path.caseInsensitiveKey();
+  }
   if (isForAutomaticTypeDirective) {
     loadAutomaticTypeDirectives(loader);
     return;
@@ -151,6 +154,7 @@ void FilesParser::start(FileLoader& loader, std::vector<std::unique_ptr<ParseTas
       candidate->tasks[task->normalizedFilePath] = task;
       return candidate;
     });
+    task->data = data.get();
     wg_.queue([this, &loader, task, data, loaded, depth] {
       std::lock_guard lock(data->mu);
       bool startSubtasks = false;
@@ -240,145 +244,144 @@ ProcessedFiles FilesParser::getProcessedFiles(FileLoader& loader) {
     return id.name + '\0' + id.subModuleName + '\0' + id.version + '\0' + id.peerDependencies;
   };
 
-  using SeenMap = ankerl::unordered_dense::map<ParseTaskData*, tspath::RootedFilePath>;
-  std::function<void(std::vector<std::unique_ptr<ParseTask>>&, SeenMap&)> collectFiles =
-      [&](std::vector<std::unique_ptr<ParseTask>>& tasks, SeenMap& seen) {
-        for (std::unique_ptr<ParseTask>& taskOwner : tasks) {
-          ParseTask* task = taskOwner.get();
-          FileIncludeReasonPtr includeReason = task->includeReason;
-          // Exclude automatic type directive tasks from include reason processing,
-          // as these are internal implementation details and should not contribute
-          // to the reasons for including files.
-          if (task->redirectedParseTask == nullptr && !task->isForAutomaticTypeDirective) {
-            if (task->loadedTask != nullptr) {
-              task = task->loadedTask;
-            }
-            addIncludeReason(includeData, task, includeReason);
-          }
-          std::shared_ptr<ParseTaskData> data = taskDataByPath_.load(task->path).value_or(nullptr);
-          if (!task->loaded) {
-            continue;
-          }
+  auto collectFiles = [&](auto& self, std::vector<std::unique_ptr<ParseTask>>& tasks) -> void {
+    for (std::unique_ptr<ParseTask>& taskOwner : tasks) {
+      ParseTask* task = taskOwner.get();
+      FileIncludeReasonPtr includeReason = task->includeReason;
+      // Exclude automatic type directive tasks from include reason processing,
+      // as these are internal implementation details and should not contribute
+      // to the reasons for including files.
+      if (task->redirectedParseTask == nullptr && !task->isForAutomaticTypeDirective) {
+        if (task->loadedTask != nullptr) {
+          task = task->loadedTask;
+        }
+        addIncludeReason(task, includeReason);
+      }
+      if (!task->loaded) {
+        continue;
+      }
+      ParseTaskData* data = task->data;
 
-          // ensure we only walk each task once
-          if (auto it = seen.find(data.get()); it != seen.end()) {
-            const tspath::RootedFilePath& checkedName = it->second;
-            // Go records a dropped casing in duplicateSourceFiles; the loader owns every parsed file here.
-            if (!core::isFalse(compilerOptions.forceConsistentCasingInFileNames)) {
-              // Check if it differs only in drive letters its ok to ignore that error:
-              std::string checkedAbsolutePath = checkedName.withoutRoot();
-              std::string inputAbsolutePath = task->normalizedFilePath.withoutRoot();
-              if (checkedAbsolutePath != inputAbsolutePath) {
-                includeData.addProcessingDiagnosticsForFileCasing(task->path, checkedName.asString(),
-                                                                  task->normalizedFilePath.asString(), includeReason);
-              }
-            }
-            continue;
-          }
-          seen[data.get()] = task->normalizedFilePath;
-
-          if (tasksSeenByNameIgnoreCase.has_value()) {
-            tspath::PathKey pathLowerCase = task->path.caseInsensitiveKey();
-            if (auto existing = tasksSeenByNameIgnoreCase->find(pathLowerCase);
-                existing != tasksSeenByNameIgnoreCase->end()) {
-              includeData.addProcessingDiagnosticsForFileCasing(existing->second->path,
-                                                                existing->second->normalizedFilePath.asString(),
-                                                                task->normalizedFilePath.asString(), includeReason);
-            } else {
-              (*tasksSeenByNameIgnoreCase)[pathLowerCase] = task;
-            }
-          }
-
-          for (const module::DiagAndArgs& trace : task->result->typeResolutionsTrace) {
-            loader.host.trace(*trace.message, trace.args);
-          }
-          for (const module::DiagAndArgs& trace : task->result->resolutionsTrace) {
-            loader.host.trace(*trace.message, trace.args);
-          }
-
-          ast::SourceFile* file = task->file;
-          if (deduplicatePackages && !data->packageId.name.empty()) {
-            std::string key = packageIdKey(data->packageId);
-            if (auto packageIdFile = packageIdToSourceFile.find(key); packageIdFile != packageIdToSourceFile.end()) {
-              const tspath::PathKey& target = packageIdFile->second->parseOptions.pathKey;
-              result.redirectTargetsMap[target].push_back(task->normalizedFilePath);
-              auto redirectsFile = std::make_shared<RedirectsFile>();
-              redirectsFile->index = files.size() + result.redirectFilesByPath.size();
-              redirectsFile->fileName = task->normalizedFilePath;
-              redirectsFile->path = task->path;
-              redirectsFile->target = target;
-              result.redirectFilesByPath[task->path] = std::move(redirectsFile);
-              result.filesByPath[task->path] = packageIdFile->second;
-              if (data->lowestDepth > 0) {
-                result.sourceFilesFoundSearchingNodeModules.insert(task->path);
-              }
-              continue;
-            }
-            if (file != nullptr) {
-              packageIdToSourceFile[key] = file;
-            }
-          }
-
-          if (!task->subTasks.empty()) {
-            collectFiles(task->subTasks, seen);
-          }
-
-          // Exclude automatic type directive tasks from include reason processing,
-          // as these are internal implementation details and should not contribute
-          // to the reasons for including files.
-          if (task->redirectedParseTask != nullptr) {
-            if (!canUseProjectReferenceSource) {
-              result.outputFileToProjectReferenceSource[task->redirectedParseTask->path] = task->normalizedFilePath;
-            }
-            continue;
-          }
-
-          if (task->isForAutomaticTypeDirective) {
-            result.typeResolutionsInFile[task->path] = std::move(task->result->typeResolutionsInFile);
-            includeData.processingDiagnostics.insert(includeData.processingDiagnostics.end(),
-                                                     task->result->processingDiagnostics.begin(),
-                                                     task->result->processingDiagnostics.end());
-            continue;
-          }
-          const tspath::PathKey& path = task->path;
-
-          includeData.processingDiagnostics.insert(includeData.processingDiagnostics.end(),
-                                                   task->result->processingDiagnostics.begin(),
-                                                   task->result->processingDiagnostics.end());
-
-          if (file == nullptr) {
-            result.missingFiles.insert(path);
-            continue;
-          }
-
-          if (task->libFile != nullptr) {
-            libFiles.push_back(file);
-            result.libFiles[path] = task->libFile;
-          } else {
-            files.push_back(file);
-          }
-          result.filesByPath[path] = file;
-          result.resolvedModules[path] = std::move(task->result->resolutionsInFile);
-          if (!task->result->typeResolutionsInFile.empty()) {
-            result.typeResolutionsInFile[path] = std::move(task->result->typeResolutionsInFile);
-          }
-          result.sourceFileMetaDatas[path] = std::move(task->result->metadata);
-
-          if (task->result->jsxRuntimeImportSpecifier != nullptr) {
-            result.jsxRuntimeImportSpecifiers[path] = task->result->jsxRuntimeImportSpecifier;
-          }
-          if (task->result->importHelpersImportSpecifier != nullptr) {
-            result.importHelpersImportSpecifiers[path] = task->result->importHelpersImportSpecifier;
-          }
-          if (data->lowestDepth > 0) {
-            result.sourceFilesFoundSearchingNodeModules.insert(path);
+      // ensure we only walk each task once
+      if (data->seenName != nullptr) {
+        const tspath::RootedFilePath& checkedName = *data->seenName;
+        // Go records a dropped casing in duplicateSourceFiles; the loader owns every parsed file here.
+        if (!core::isFalse(compilerOptions.forceConsistentCasingInFileNames)) {
+          // Check if it differs only in drive letters its ok to ignore that error:
+          std::string checkedAbsolutePath = checkedName.withoutRoot();
+          std::string inputAbsolutePath = task->normalizedFilePath.withoutRoot();
+          if (checkedAbsolutePath != inputAbsolutePath) {
+            includeData.addProcessingDiagnosticsForFileCasing(task->path, checkedName.asString(),
+                                                              task->normalizedFilePath.asString(), includeReason);
           }
         }
-      };
+        continue;
+      }
+      data->seenName = &task->normalizedFilePath;
 
-  SeenMap seen;
-  seen.reserve(totalFileCount);
-  collectFiles(loader.rootTasks, seen);
+      if (tasksSeenByNameIgnoreCase.has_value()) {
+        const tspath::PathKey& pathLowerCase = task->result->pathLowerCase;
+        if (auto existing = tasksSeenByNameIgnoreCase->find(pathLowerCase);
+            existing != tasksSeenByNameIgnoreCase->end()) {
+          includeData.addProcessingDiagnosticsForFileCasing(existing->second->path,
+                                                            existing->second->normalizedFilePath.asString(),
+                                                            task->normalizedFilePath.asString(), includeReason);
+        } else {
+          (*tasksSeenByNameIgnoreCase)[pathLowerCase] = task;
+        }
+      }
+
+      for (const module::DiagAndArgs& trace : task->result->typeResolutionsTrace) {
+        loader.host.trace(*trace.message, trace.args);
+      }
+      for (const module::DiagAndArgs& trace : task->result->resolutionsTrace) {
+        loader.host.trace(*trace.message, trace.args);
+      }
+
+      ast::SourceFile* file = task->file;
+      if (deduplicatePackages && !data->packageId.name.empty()) {
+        std::string key = packageIdKey(data->packageId);
+        if (auto packageIdFile = packageIdToSourceFile.find(key); packageIdFile != packageIdToSourceFile.end()) {
+          const tspath::PathKey& target = packageIdFile->second->parseOptions.pathKey;
+          result.redirectTargetsMap[target].push_back(task->normalizedFilePath);
+          auto redirectsFile = std::make_shared<RedirectsFile>();
+          redirectsFile->index = files.size() + result.redirectFilesByPath.size();
+          redirectsFile->fileName = task->normalizedFilePath;
+          redirectsFile->path = task->path;
+          redirectsFile->target = target;
+          result.redirectFilesByPath[task->path] = std::move(redirectsFile);
+          result.filesByPath[task->path] = packageIdFile->second;
+          if (data->lowestDepth > 0) {
+            result.sourceFilesFoundSearchingNodeModules.insert(task->path);
+          }
+          continue;
+        }
+        if (file != nullptr) {
+          packageIdToSourceFile[key] = file;
+        }
+      }
+
+      if (!task->subTasks.empty()) {
+        self(self, task->subTasks);
+      }
+
+      // Exclude automatic type directive tasks from include reason processing,
+      // as these are internal implementation details and should not contribute
+      // to the reasons for including files.
+      if (task->redirectedParseTask != nullptr) {
+        if (!canUseProjectReferenceSource) {
+          result.outputFileToProjectReferenceSource[task->redirectedParseTask->path] = task->normalizedFilePath;
+        }
+        continue;
+      }
+
+      if (task->isForAutomaticTypeDirective) {
+        result.typeResolutionsInFile[task->path] = std::move(task->result->typeResolutionsInFile);
+        includeData.processingDiagnostics.insert(includeData.processingDiagnostics.end(),
+                                                 task->result->processingDiagnostics.begin(),
+                                                 task->result->processingDiagnostics.end());
+        continue;
+      }
+      const tspath::PathKey& path = task->path;
+
+      includeData.processingDiagnostics.insert(includeData.processingDiagnostics.end(),
+                                               task->result->processingDiagnostics.begin(),
+                                               task->result->processingDiagnostics.end());
+
+      if (file == nullptr) {
+        result.missingFiles.insert(path);
+        continue;
+      }
+
+      if (task->libFile != nullptr) {
+        libFiles.push_back(file);
+        result.libFiles[path] = task->libFile;
+      } else {
+        files.push_back(file);
+      }
+      result.filesByPath[path] = file;
+      result.resolvedModules[path] = std::move(task->result->resolutionsInFile);
+      if (!task->result->typeResolutionsInFile.empty()) {
+        result.typeResolutionsInFile[path] = std::move(task->result->typeResolutionsInFile);
+      }
+      result.sourceFileMetaDatas[path] = std::move(task->result->metadata);
+
+      if (task->result->jsxRuntimeImportSpecifier != nullptr) {
+        result.jsxRuntimeImportSpecifiers[path] = task->result->jsxRuntimeImportSpecifier;
+      }
+      if (task->result->importHelpersImportSpecifier != nullptr) {
+        result.importHelpersImportSpecifiers[path] = task->result->importHelpersImportSpecifier;
+      }
+      if (data->lowestDepth > 0) {
+        result.sourceFilesFoundSearchingNodeModules.insert(path);
+      }
+    }
+  };
+
+  collectFiles(collectFiles, loader.rootTasks);
+  for (auto& [path, data] : includedData_) {
+    includeData.fileIncludeReasons[*path] = std::move(data->includeReasons);
+  }
 
   loader.sortLibs(libFiles);
 
@@ -412,12 +415,14 @@ ProcessedFiles FilesParser::getProcessedFiles(FileLoader& loader) {
   return result;
 }
 
-void FilesParser::addIncludeReason(FileIncludeData& includeProcessor, ParseTask* task,
-                                   const FileIncludeReasonPtr& reason) {
+void FilesParser::addIncludeReason(ParseTask* task, const FileIncludeReasonPtr& reason) {
   if (task->redirectedParseTask != nullptr) {
-    addIncludeReason(includeProcessor, task->redirectedParseTask, reason);
+    addIncludeReason(task->redirectedParseTask, reason);
   } else if (task->loaded) {
-    includeProcessor.fileIncludeReasons[task->path].push_back(reason);
+    if (task->data->includeReasons.empty()) {
+      includedData_.emplace_back(&task->path, task->data);
+    }
+    task->data->includeReasons.push_back(reason);
   }
 }
 

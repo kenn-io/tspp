@@ -101,9 +101,12 @@ struct ParseTaskResult {
   std::vector<ProcessingDiagnosticPtr> processingDiagnostics;
   ast::Node* importHelpersImportSpecifier = nullptr;
   std::shared_ptr<JsxRuntimeImportSpecifier> jsxRuntimeImportSpecifier;
+  // The task's path ignoring case, on a case-sensitive file system. Computed here because tasks load in parallel.
+  tspath::PathKey pathLowerCase;
 };
 
 class FileLoader;
+struct ParseTaskData;
 
 struct ResolvedRef {
   tspath::RootedFilePath fileName;
@@ -130,6 +133,7 @@ struct ParseTask {
   bool increaseDepth = false;
   bool elideOnDepth = false;
   ParseTask* loadedTask = nullptr;
+  ParseTaskData* data = nullptr;  // the record shared by every task for this path, once the task is started
   // Most tasks are duplicate references to an already-loaded file, so state produced by loading lives in a separately
   // allocated record that is only created when the task is loaded.
   std::unique_ptr<ParseTaskResult> result;
@@ -147,6 +151,9 @@ struct ParseTaskData {
   int64_t lowestDepth = std::numeric_limits<int64_t>::max();  // Go int
   bool startedSubTasks = false;
   module::PackageId packageId;
+  // For getProcessedFiles: why the file is included, in the order of the walk, and whether the walk has reached it.
+  std::vector<FileIncludeReasonPtr> includeReasons;
+  const tspath::RootedFilePath* seenName = nullptr;
 };
 
 class FilesParser {
@@ -158,10 +165,12 @@ class FilesParser {
 
  private:
   void start(FileLoader& loader, std::vector<std::unique_ptr<ParseTask>>& tasks, int64_t depth);
-  void addIncludeReason(FileIncludeData& includeProcessor, ParseTask* task, const FileIncludeReasonPtr& reason);
+  // Go adds to the include data's map by path; the reasons gather in the task data until the walk is done.
+  void addIncludeReason(ParseTask* task, const FileIncludeReasonPtr& reason);
 
   core::WorkGroup wg_;
   collections::SyncMap<tspath::PathKey, std::shared_ptr<ParseTaskData>> taskDataByPath_;
+  std::vector<std::pair<const tspath::PathKey*, ParseTaskData*>> includedData_;  // in the order of their first reason
   int64_t maxDepth_;
 };
 
@@ -210,8 +219,9 @@ class FileLoader {
 
   tspath::PathKey toPath(const tspath::RootedPath& file) const { return caseSensitivity.pathKey(file); }
   void addRootTask(const tspath::RootedFilePath& fileName, LibFilePtr libFile, FileIncludeReasonPtr includeReason);
-  void addRootFileTask(const tspath::RootedFilePath& fileName, const std::string& referenceText, LibFilePtr libFile,
-                       FileIncludeReasonPtr includeReason);
+  // Go addRootFileTask, returning the task instead of adding it.
+  std::unique_ptr<ParseTask> newRootFileTask(const tspath::RootedFilePath& fileName, const std::string& referenceText,
+                                             LibFilePtr libFile, FileIncludeReasonPtr includeReason);
   void addAutomaticTypeDirectiveTasks();
   void resolveAutomaticTypeDirectives(const tspath::RootedFilePath& containingFileName, ParseTask& task);
   void addProjectReferenceTasks(bool singleThreaded);
@@ -246,8 +256,11 @@ core::ModuleKind getEmitSyntaxForUsageLocationWorker(const tspath::RootedFilePat
                                                      const ast::SourceFileMetaData& meta, ast::Node* usage,
                                                      const core::CompilerOptions& options);
 
+// Unless singleThreaded, cleanup frees the loader in the background: a large program's tasks take tens of milliseconds
+// to free, with nothing else to run meanwhile.
 ProcessedFiles processAllProgramFiles(const ProgramOptions& opts, bool singleThreaded,
-                                      std::shared_ptr<module::ResolutionData>& resolutionData);
+                                      std::shared_ptr<module::ResolutionData>& resolutionData,
+                                      core::BackgroundWork& cleanup);
 
 // projectreferenceparser.go
 

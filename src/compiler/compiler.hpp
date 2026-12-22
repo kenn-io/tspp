@@ -28,6 +28,7 @@
 #include "collections/syncmap.hpp"
 #include "core/options.gen.hpp"
 #include "core/tristate.gen.hpp"
+#include "core/workgroup.hpp"
 #include "module/module.hpp"
 #include "modulespecifiers/types.hpp"
 #include "tsoptions/tsoptions.hpp"
@@ -444,6 +445,7 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::vector<checker::Checker*> storeTaskOwners_;                    // the task that checked each file
   bool storeTasksDeclined_ = false;
   std::unique_ptr<CheckerPool> checkerPool_;
+  core::BackgroundWork cleanup_;  // frees what loading the files left behind
 };
 
 // emitter.go

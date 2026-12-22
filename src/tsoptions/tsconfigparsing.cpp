@@ -1776,7 +1776,8 @@ std::pair<std::vector<tspath::RootedFilePath>, int> getFileNamesFromConfigSpecs(
       includes.push_back(include.asString());
     }
     std::vector<tspath::RootedFilePath> files =
-        vfs::vfsmatch::readDirectory(host, basePath, extensions, excludes, includes, vfs::vfsmatch::unlimitedDepth);
+        vfs::vfsmatch::readDirectory(host, basePath, extensions, excludes, includes, vfs::vfsmatch::unlimitedDepth,
+                                     core::isTrue(options.singleThreaded));
     for (const tspath::RootedFilePath& file : files) {
       if (file.extensionIs(tspath::extensionJson)) {
         if (!jsonOnlyIncludeMatchersComputed) {

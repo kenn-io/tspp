@@ -1,4 +1,4 @@
-// Port of tsc/internal/vfs/vfsmatch/vfsmatch.go (without prefetch.go; see vfsmatch.hpp).
+// Port of tsc/internal/vfs/vfsmatch/vfsmatch.go.
 
 #include "vfs/vfsmatch/vfsmatch.hpp"
 
@@ -8,6 +8,7 @@
 #include "core/assert.hpp"
 #include "gostd/strings.hpp"
 #include "gostd/utf8.hpp"
+#include "vfs/vfsmatch/prefetch.hpp"
 
 namespace tspp::vfs::vfsmatch {
 
@@ -543,6 +544,7 @@ struct GlobVisitor {
   tspath::CaseSensitivity caseSensitivity;
   std::unordered_set<tspath::PathKey> visited;
   std::vector<std::vector<tspath::RootedFilePath>> results;
+  PrefetchedDirectories prefetched;
 
   // visit walks a directory tree, collecting files that match the glob patterns. resolvedRealPath, when non-empty,
   // is the already-resolved real path for this directory (computed incrementally from the parent). When empty,
@@ -550,16 +552,20 @@ struct GlobVisitor {
   void visit(const tspath::RootedDirectoryPath& absolutePath, int depth,
              const tspath::RootedDirectoryPath& resolvedRealPath) {
     // Detect symlink cycles
+    auto prefetchedDirectory = prefetched.find(absolutePath);
+    bool hasPrefetched = prefetchedDirectory != prefetched.end();
     tspath::RootedDirectoryPath realPath;
     if (!resolvedRealPath.empty()) {
       realPath = resolvedRealPath;
+    } else if (hasPrefetched) {
+      realPath = prefetchedDirectory->second.realPath;
     } else {
       realPath = tspath::rootedDirectoryPathFromPath(host.realpath(absolutePath.asPath()));
     }
     if (!visited.insert(caseSensitivity.pathKey(realPath.asPath())).second) {
       return;
     }
-    EntriesPtr entries = host.getAccessibleEntries(absolutePath);
+    EntriesPtr entries = hasPrefetched ? prefetchedDirectory->second.entries : host.getAccessibleEntries(absolutePath);
     std::string absPrefix = tspath::ensureTrailingDirectorySeparator(absolutePath.asString());
     for (const std::string& file : entries->files) {
       if (!extensions.empty() && !tspath::fileExtensionIsOneOf(file, extensions)) {
@@ -600,13 +606,21 @@ struct GlobVisitor {
 std::vector<tspath::RootedFilePath> readDirectory(FS& host, const tspath::RootedDirectoryPath& path,
                                                   std::span<const std::string_view> extensions,
                                                   std::span<const std::string> excludes,
-                                                  std::span<const std::string> includes, int depth) {
+                                                  std::span<const std::string> includes, int depth,
+                                                  bool singleThreaded) {
   tspath::CaseSensitivity caseSensitivity = host.caseSensitivity();
   GlobMatcher fileMatcher = newGlobMatcher(includes, excludes, path, caseSensitivity, Usage::Files);
   GlobMatcher directoryMatcher = newGlobMatcher(includes, excludes, path, caseSensitivity, Usage::Directories);
-  GlobVisitor v{host, fileMatcher, directoryMatcher, extensions, caseSensitivity, {}, {}};
+  GlobVisitor v{host, fileMatcher, directoryMatcher, extensions, caseSensitivity, {}, {}, {}};
   v.results.resize(std::max<size_t>(fileMatcher.includes.size(), 1));
-  for (const tspath::RootedDirectoryPath& basePath : getBasePaths(path, includes, caseSensitivity)) {
+  std::vector<tspath::RootedDirectoryPath> basePaths = getBasePaths(path, includes, caseSensitivity);
+  if (!singleThreaded) {
+    auto matchesDirectoryParts = [&](std::string_view prefix, std::string_view suffix) {
+      return directoryMatcher.matchesDirectoryParts(prefix, suffix);
+    };
+    v.prefetched = prefetchDirectories(host, matchesDirectoryParts, caseSensitivity, basePaths, depth);
+  }
+  for (const tspath::RootedDirectoryPath& basePath : basePaths) {
     v.visit(basePath, depth, tspath::RootedDirectoryPath());
   }
   // Fast path: a single include bucket (or no includes) doesn't need flattening.

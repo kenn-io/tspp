@@ -5,6 +5,8 @@
 #include <limits>
 #include <numeric>
 
+#include <tbb/parallel_for.h>
+
 #include "compiler/compiler.hpp"
 #include "core/workgroup.hpp"
 
@@ -274,11 +276,12 @@ std::vector<std::vector<int>> CheckerPool::getImportAdjacency() {
   for (size_t i = 0; i < files.size(); i++) {
     fileIndices[files[i]] = static_cast<int>(i);
   }
-  std::vector<std::vector<int>> adjacentFiles(files.size());
-  for (size_t fileIndex = 0; fileIndex < files.size(); fileIndex++) {
+  // Go looks the imports up in one pass. Here the lookups run in parallel, and one pass joins them in file order.
+  std::vector<std::vector<int>> importedFiles(files.size());
+  auto findImportedFiles = [&](size_t fileIndex) {
     auto it = program_.processedFiles().resolvedModules.find(files[fileIndex]->parseOptions.pathKey);
     if (it == program_.processedFiles().resolvedModules.end()) {
-      continue;
+      return;
     }
     for (const auto& [key, resolved] : it->second) {
       if (resolved == nullptr || !resolved->isResolved()) {
@@ -289,8 +292,15 @@ std::vector<std::vector<int>> CheckerPool::getImportAdjacency() {
       if (found == fileIndices.end() || found->second == static_cast<int>(fileIndex)) {
         continue;
       }
-      adjacentFiles[fileIndex].push_back(found->second);
-      adjacentFiles[found->second].push_back(static_cast<int>(fileIndex));
+      importedFiles[fileIndex].push_back(found->second);
+    }
+  };
+  tbb::parallel_for(size_t{0}, files.size(), findImportedFiles);
+  std::vector<std::vector<int>> adjacentFiles(files.size());
+  for (size_t fileIndex = 0; fileIndex < files.size(); fileIndex++) {
+    for (int importedIndex : importedFiles[fileIndex]) {
+      adjacentFiles[fileIndex].push_back(importedIndex);
+      adjacentFiles[static_cast<size_t>(importedIndex)].push_back(static_cast<int>(fileIndex));
     }
   }
   return adjacentFiles;

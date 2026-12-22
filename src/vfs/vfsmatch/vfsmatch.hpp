@@ -1,8 +1,7 @@
 #pragma once
 
 // Port of tsc/internal/vfs/vfsmatch/vfsmatch.go: include/exclude glob matching and the directory walk that finds a
-// config's files. Go reads directories ahead of the walk on several goroutines (prefetch.go); the walk's result does
-// not depend on that, and tspp walks on the calling thread for now.
+// config's files.
 
 #include <climits>
 #include <cstdint>
@@ -27,11 +26,13 @@ enum class Usage : int8_t {
 // UnlimitedDepth can be passed as the depth argument to indicate there is no depth limit.
 inline constexpr int unlimitedDepth = INT_MAX;
 
-// The files below path matching the include and exclude patterns.
+// The files below path matching the include and exclude patterns. Unless singleThreaded (Go
+// ReadDirectorySingleThreaded), directories are read several at a time ahead of the walk, so host must allow that.
 std::vector<tspath::RootedFilePath> readDirectory(FS& host, const tspath::RootedDirectoryPath& path,
                                                   std::span<const std::string_view> extensions,
                                                   std::span<const std::string> excludes,
-                                                  std::span<const std::string> includes, int depth);
+                                                  std::span<const std::string> includes, int depth,
+                                                  bool singleThreaded);
 
 // Whether a path component is implicitly a glob: an "includes" path "foo" is implicitly "foo/**/*" if its last
 // component has no extension and no glob characters.

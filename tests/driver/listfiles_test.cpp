@@ -174,6 +174,28 @@ TEST_F(ListFilesTest, QuietReportsNoDiagnostics) {
 
 // The program's option and file-inclusion diagnostics, in the order tsc reports them (tsgo's output for the same
 // project; the oracle also compares their message chains and related information).
+// Files that never load have different paths, so they do not count as one file spelled with different casing.
+TEST_F(ListFilesTest, ReportsEachMissingRootFile) {
+  write("proj/tsconfig.json",
+        R"({ "compilerOptions": { "noLib": true }, "files": ["a.ts", "missing.ts", "gone.ts", "data.txt"] })");
+  write("proj/a.ts", "");
+  write("proj/data.txt", "");
+  for (const char* threads : {"--checkers", "--singleThreaded"}) {
+    std::vector<std::string> args = {"-p", "tsconfig.json", "--listFilesOnly", threads};
+    if (args.back() == "--checkers") {
+      args.emplace_back("4");
+    }
+    std::string output;
+    std::vector<std::string> diagnostics;
+    run(args, output, diagnostics);
+    ASSERT_EQ(diagnostics.size(), 3u) << threads;
+    EXPECT_TRUE(diagnostics[0].starts_with("6053 ")) << diagnostics[0];
+    EXPECT_TRUE(diagnostics[1].starts_with("6053 ")) << diagnostics[1];
+    EXPECT_TRUE(diagnostics[2].starts_with("6054 ")) << diagnostics[2];
+    EXPECT_EQ(output, (root_ / "proj/a.ts").string() + "\n");
+  }
+}
+
 TEST_F(ListFilesTest, ReportsProgramDiagnostics) {
   write("proj/tsconfig.json",
         R"({ "compilerOptions": { "rootDir": "src", "outDir": "out", "composite": true, "lib": ["es5"],
