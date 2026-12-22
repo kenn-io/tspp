@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: M4 inventory of tspp's checker state against the shared store
+description: Inventory of checker state and its migration to the shared store.
+generated: { by: claude-code/claude-opus-5.5, at: "2026-12-09T03:02:13Z" }
+---
+
 # M4 inventory: tspp's checker state against the shared store
 
 Read-only research for M4, at tspp `main` `129d478` and Bun (github.com/oven-sh/bun) at `f5e8f628`. File and line
