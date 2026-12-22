@@ -303,6 +303,7 @@ int32_t Checker::findActiveMapper(TypeMapper* mapper) {
 }
 
 void Checker::clearActiveMapperCaches() {
+  activeMapperCacheClears_++;
   for (size_t i = 0; i < activeMappers_.size(); ++i) {
     activeTypeMappersCaches_[i].clear();
   }
@@ -1022,15 +1023,31 @@ Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool
       if (distributionType != nullptr && checkType != distributionType &&
           core::hasFlag(distributionType->flags, TypeFlags::Union | TypeFlags::Never)) {
         InferenceContext* reusable = nullptr;
+        auto evaluate = [&](Type* d) {
+          return getConditionalType(root, prependTypeMapping(arena_, checkType, d, newMapper), forConstraint, nullptr,
+                                    store_ == nullptr && !isBuildingPrelude_ ? &reusable : nullptr);
+        };
+        // The filter reads what evaluating the first member has resolved, so that it resolves nothing itself.
+        std::optional<TagFilter> filter;
+        size_t evaluated = 0;
         result = mapTypeWithAlias(
             distributionType,
             [&](Type* d) {
-              return getConditionalType(root, prependTypeMapping(arena_, checkType, d, newMapper), forConstraint,
-                                        nullptr, store_ == nullptr && !isBuildingPrelude_ ? &reusable : nullptr);
+              if (evaluated++ == 1 && !forConstraint && distributionType->types().size() >= 8) {
+                filter = getTagFilter(root, newMapper);
+              }
+              return filter.has_value() ? filterByTag(*filter, d, evaluate) : evaluate(d);
             },
             alias);
       } else {
-        result = getConditionalType(root, newMapper, forConstraint, alias);
+        auto evaluate = [&](Type*) { return getConditionalType(root, newMapper, forConstraint, alias); };
+        // With a tag that was generic before, the members of a union arrive here one by one.
+        std::optional<TagFilter> filter;
+        if (distributionType != nullptr && !forConstraint &&
+            core::hasFlag(distributionType->flags, TypeFlags::Object)) {
+          filter = getTagFilter(root, newMapper);
+        }
+        result = filter.has_value() ? filterByTag(*filter, distributionType, evaluate) : evaluate(distributionType);
       }
       result = ensureConditionalInstantiations(root).insert(key, result);
     }

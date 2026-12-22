@@ -2988,6 +2988,15 @@ class Checker {
   Type* getConstraintFromConditionalType(Type* t);
   Type* getDefaultConstraintOfConditionalType(Type* t);
   Type* getConstraintOfDistributiveConditionalType(Type* t);
+  // See tagfilter.cpp.
+  struct TagFilter {
+    ConditionalRoot* root = nullptr;
+    Type* target = nullptr;  // the generic type the conditional extends
+    size_t position = 0;     // of the tag among its type arguments
+    Type* tag = nullptr;
+  };
+  std::optional<TagFilter> getTagFilter(ConditionalRoot* root, TypeMapper* mapper);
+  Type* filterByTag(const TagFilter& filter, Type* member, core::FunctionRef<Type*(Type*)> evaluate);
   Type* getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool forConstraint, TypeAlias* alias);
   Type* getNonDistributedConditionalType(Type* t);
   bool isDistributionDependent(ConditionalRoot* root);
@@ -4470,6 +4479,31 @@ class Checker {
   uint32_t totalInstantiationCount_ = 0;
   std::vector<Type*> instantiationStack_;
   std::vector<TypeMapper*> activeMappers_;
+  uint32_t activeMapperCacheClears_ = 0;
+  struct FilteredMemberKey {
+    ConditionalRoot* root = nullptr;
+    Type* member = nullptr;
+    uint32_t depth = 0;
+    uint32_t activeMappers = 0;
+    friend bool operator==(const FilteredMemberKey&, const FilteredMemberKey&) = default;
+  };
+  struct FilteredMemberKeyHash {
+    using is_avalanching = void;
+    uint64_t operator()(const FilteredMemberKey& k) const noexcept {
+      return ankerl::unordered_dense::hash<uint64_t>{}(
+          reinterpret_cast<uintptr_t>(k.root) ^ (reinterpret_cast<uintptr_t>(k.member) * 0x9E3779B97F4A7C15u) ^
+          (uint64_t{k.depth} << 32 | k.activeMappers) * 0xC2B2AE3D27D4EB4Fu);
+    }
+  };
+  struct FilteredMember {
+    Type* tag = nullptr;
+    // What evaluating the member adds to instantiationCount_. 0 after the first time, which also counts what is cached
+    // from then on.
+    uint32_t instantiations = 0;
+    // Whether evaluating it clears the active mappers' caches, so that the next member's instantiations count again.
+    bool clearsMapperCaches = false;
+  };
+  ankerl::unordered_dense::map<FilteredMemberKey, FilteredMember, FilteredMemberKeyHash> membersFilteredByTag_;
   std::vector<ankerl::unordered_dense::map<CacheHashKey, Type*, CacheHashKeyHash>> activeTypeMappersCaches_;
   int32_t serializationLevel_ = 0;
   uint32_t flowInvocationCount_ = 0;
