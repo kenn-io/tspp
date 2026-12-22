@@ -1260,8 +1260,8 @@ ast::Symbol* Checker::getLateBoundSymbol(ast::Symbol* symbol) {
   }
   LateBoundLinks* links = lateBoundLinks_.get(symbol);
   ast::Symbol* late = loadField(links->lateSymbol);
-  // While a task builds the parent's member table, its late symbols are already on the links but still gain declarations
-  // and flags. Another task must have the finished table before it reads one.
+  // While a task builds the parent's member table, its late symbols are already on the links but still gain
+  // declarations and flags. Another task must have the finished table before it reads one.
   bool mayBeUnfinished = shareInstantiationMaps_ && late != nullptr && late != symbol;
   if (late == nullptr || mayBeUnfinished) {
     bool anyLateBindable = mayBeUnfinished;
