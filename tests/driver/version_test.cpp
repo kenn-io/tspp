@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <fcntl.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include <array>
 #include <cstdio>
@@ -84,6 +86,66 @@ TEST(Driver, NoEmitReportsSemanticErrorsAndLeavesNoOutputFiles) {
   EXPECT_FALSE(std::filesystem::exists(root / "a.js"));
   std::filesystem::remove_all(root);
 }
+
+// A process that shares the pipe, such as a Node parent, can make it non-blocking. A full pipe must delay the output,
+// not cut it short.
+TEST(Driver, WritesAllOutputToANonBlockingPipe) {
+  std::string pattern = ::testing::TempDir() + "tspp-nonblock-XXXXXX";
+  ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
+  std::filesystem::path root = pattern;
+  std::ofstream(root / "tsconfig.json") << R"({ "compilerOptions": { "noLib": true }, "files": ["a.ts"] })";
+  std::string source;
+  for (int i = 0; i < 4000; i++) {
+    source += "1 +;\n";
+  }
+  std::ofstream(root / "a.ts") << source;
+  std::string command =
+      "cd " + root.string() + " && exec " + std::string(TSPP_BINARY) + " -p . --noEmit --pretty false";
+  int expectedStatus = -1;
+  std::string expected = runAndCapture(command, &expectedStatus);
+  ASSERT_GT(expected.size(), size_t{128} * 1024);  // more than a pipe holds
+
+  std::array<int, 2> pipe{};
+  ASSERT_EQ(::pipe(pipe.data()), 0);
+#ifdef F_SETPIPE_SZ
+  ::fcntl(pipe[1], F_SETPIPE_SZ, 4096);
+#endif
+  ASSERT_EQ(::fcntl(pipe[1], F_SETFL, O_WRONLY | O_NONBLOCK), 0);
+  pid_t child = ::fork();
+  if (child == 0) {
+    ::dup2(pipe[1], STDOUT_FILENO);
+    ::close(pipe[0]);
+    ::close(pipe[1]);
+    ::execl("/bin/sh", "sh", "-c", command.c_str(), nullptr);
+    ::_exit(127);
+  }
+  ASSERT_GT(child, 0);
+  ::close(pipe[1]);
+  // Reading a byte at a time is slower than tspp writes, so the pipe fills.
+  std::string output;
+  char byte = 0;
+  while (ssize_t n = ::read(pipe[0], &byte, 1)) {
+    ASSERT_EQ(n, 1);
+    output += byte;
+  }
+  ::close(pipe[0]);
+  int status = -1;
+  ASSERT_EQ(::waitpid(child, &status, 0), child);
+  EXPECT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(WEXITSTATUS(status), expectedStatus);
+  EXPECT_EQ(output.size(), expected.size());
+  EXPECT_TRUE(output == expected);
+  std::filesystem::remove_all(root);
+}
+
+#ifdef __linux__
+TEST(Driver, FailsWhenOutputCannotBeWritten) {
+  int status = -1;
+  EXPECT_EQ(runAndCapture(std::string(TSPP_BINARY) + " --version 2>&1 >/dev/full", &status),
+            "tspp: cannot write output: No space left on device\n");
+  EXPECT_EQ(status, 1);
+}
+#endif
 
 }  // namespace
 

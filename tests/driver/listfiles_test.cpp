@@ -259,6 +259,33 @@ TEST_F(ListFilesTest, NoEmitReportsDeclarationDiagnostics) {
   EXPECT_EQ(diagnostics, (std::vector<std::string>{"2322 Type 'string' is not assignable to type 'number'."}));
 }
 
+// An import of a referenced project's source file means the declaration file built from it (tsgo's results).
+TEST_F(ListFilesTest, ImportsReferencedProjectSourcesThroughTheirOutputs) {
+  write("proj/lib/tsconfig.json",
+        R"({ "compilerOptions": { "composite": true, "outDir": "./dist", "rootDir": "./src" }, "include": ["src"] })");
+  write("proj/lib/src/api.ts", "export const id: number = 1;\n");
+  write("proj/tsconfig.json",
+        R"({ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "strict": true, "noEmit": true,
+             "paths": { "@lib/*": ["./lib/src/*"] } }, "include": ["src"], "references": [{ "path": "./lib" }] })");
+  write("proj/src/relative.ts", "import { id } from \"../lib/src/api\";\nexport const a: string = id;\n");
+  write("proj/src/alias.ts", "import { id } from \"@lib/api\";\nexport const b: string = id;\n");
+
+  // Not built yet.
+  std::string output;
+  std::vector<std::string> diagnostics;
+  std::string notBuilt = "6305 Output file '" + (root_ / "proj/lib/dist/api.d.ts").string() +
+                         "' has not been built from source file '" + (root_ / "proj/lib/src/api.ts").string() + "'.";
+  EXPECT_EQ(run({"-p", "tsconfig.json"}, output, diagnostics), ExitStatus::DiagnosticsPresentOutputsGenerated);
+  EXPECT_EQ(diagnostics, (std::vector<std::string>{notBuilt, notBuilt}));
+
+  // Built: the imports have the declared type.
+  write("proj/lib/dist/api.d.ts", "export declare const id: number;\n");
+  diagnostics.clear();
+  std::string mismatch = "2322 Type 'number' is not assignable to type 'string'.";
+  EXPECT_EQ(run({"-p", "tsconfig.json"}, output, diagnostics), ExitStatus::DiagnosticsPresentOutputsGenerated);
+  EXPECT_EQ(diagnostics, (std::vector<std::string>{mismatch, mismatch}));
+}
+
 TEST_F(ListFilesTest, StoreAndStoreRecheckFlagsMatchSingleThreadedDiagnostics) {
   write("proj/tsconfig.json", R"({ "compilerOptions": { "strict": true, "noEmit": true }, "include": ["src"] })");
   write("proj/src/a.ts", "import { x } from \"./b\";\nexport const y: string = x;\n");

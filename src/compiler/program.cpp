@@ -96,12 +96,9 @@ ast::SourceFile* Program::getSourceFileForResolvedModule(const module::ResolvedM
       return target;
     }
   }
-  auto [redirect, redirectName] =
-      processed_.projectReferenceFileMapper->getRedirectForResolution(resolved.resolvedFileName, resolved.resolvedPath);
-  if (redirect != nullptr && !redirectName.empty()) {
-    return getSourceFileByPath(pathKeyForFileName(redirectName));
-  }
-  return nullptr;
+  auto [redirectName, redirectPath] =
+      processed_.projectReferenceFileMapper->getParseFileRedirect(resolved.resolvedFileName, resolved.resolvedPath);
+  return redirectName.empty() ? nullptr : getSourceFileByPath(redirectPath);
 }
 
 const ankerl::unordered_dense::map<std::string, bool>& Program::getPackagesMap() {
