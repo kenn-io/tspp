@@ -1617,8 +1617,14 @@ TypeScript then compares the types by structure, where a member can match
 another tag. The filter now leaves such types alone. I also compared 7,400
 generated programs with tsgo, with random generic types, variances, constraints
 and unions of 8 to 12 members. Without that fix, 7 of the first 400 programs
-had different diagnostics. With it, none of the 7,400 do. Skipped members made
-the instantiation count too high in 74 of them, by 0.1% to 0.4% where I looked.
+had different diagnostics. With it, none of the 7,400 do.
+
+The count was too high in 74 of the 7,400, by 0.08% to 0.57%, and too low in
+none. This happens when a second conditional type looks up the same union. In
+tsgo it reuses types that the first one created. Here the first one skipped
+them, so the second creates and counts them. An exact count would need the work
+that the filter avoids. A statement that ends just under the limit of 5,000,000
+in tsgo could therefore report TS2589 here.
 
 #### When parallel tasks compute the same key
 
