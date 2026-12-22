@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -14,6 +15,7 @@
 #include "checker/census.hpp"
 #include "core/cpuprofile.hpp"
 #include "core/stack.hpp"
+#include "driver/output.hpp"
 #include "driver/tsc.hpp"
 #include "gostd/utf8.hpp"
 #include "scanner/scanner.hpp"
@@ -83,23 +85,29 @@ int main(int argc, char** argv) {
   cwd.resize(cwd.find('\0'));
   std::unique_ptr<tspp::vfs::FS> fs = tspp::bundled::wrapFS(tspp::vfs::osvfs::fs());
   tspp::tspath::RootedDirectoryPath currentDirectory = tspp::tspath::rootedDirectoryPathFromAbsolute(cwd);
+  tspp::driver::Output output(STDOUT_FILENO);
   tspp::driver::System sys{
       .fs = *fs,
       .currentDirectory = currentDirectory,
       .defaultLibraryPath = tspp::bundled::libPath(),
       .reportDiagnostic =
           [&](const tspp::ast::DiagnosticPtr& d) {
-            std::string text = formatDiagnostic(*d, currentDirectory, fs->caseSensitivity());
-            std::fwrite(text.data(), 1, text.size(), stdout);
+            output.write(formatDiagnostic(*d, currentDirectory, fs->caseSensitivity()));
           },
       .versionBanner = versionBanner(),
-      .write = [](std::string_view text) { std::fwrite(text.data(), 1, text.size(), stdout); },
+      .write = [&](std::string_view text) { output.write(text); },
       .disableFree = true,
   };
   auto status = tspp::driver::ExitStatus::Success;
   // Parsing recurses as deep as the input nests; every worker gets a stack as large as Go's limit.
   tbb::global_control stack(tbb::global_control::thread_stack_size, tspp::core::goMaxStackSize);
   tspp::core::callWithStack(tspp::core::goMaxStackSize, [&] { status = tspp::driver::tscCompilation(sys, args); });
+  if (int error = output.flush(); error != 0) {
+    std::fprintf(stderr, "tspp: cannot write output: %s\n", std::strerror(error));
+    if (status == tspp::driver::ExitStatus::Success) {
+      status = tspp::driver::ExitStatus::DiagnosticsPresentOutputsSkipped;
+    }
+  }
 #ifdef TSPP_CENSUS
   tspp::checker::census::writeReport();
 #endif
