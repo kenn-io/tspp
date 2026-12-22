@@ -6534,6 +6534,33 @@ export class CB {
   EXPECT_EQ(fwd.synthCmps, rev.synthCmps);
 }
 
+// An argument that does not satisfy its infer parameter's constraint is replaced by the constraint. If that is void,
+// the types are compared by structure, and then a member can match a tag that is not its own.
+TEST(Checker, PickingUnionMembersByTagComparesStructureWhenTheConstraintIsVoid) {
+  TestConfiguration config = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts", R"(
+interface Handler<in Tag extends string, out Body> {
+  accept: (tag: Tag & ("a" | "b" | "c")) => void;
+  body: () => Body;
+}
+type All = Handler<"a", 1> | Handler<"b", 2> | Handler<"c", 3> | Handler<"d", 4> | Handler<"e", 5>
+  | Handler<"f", 6> | Handler<"g", 7> | Handler<"h", 8>;
+type BodyOf<M, Tag extends string> =
+  M extends Handler<Tag, infer Body extends void> ? M extends Handler<any, infer B> ? B : 0 : never;
+export const bodies: { [K in "a" | "b" | "c" | "d" | "e"]: [BodyOf<All, K>] } = { a: 0, b: 0, c: 0, d: 0, e: 0 };
+)"}},
+                             {}, &config, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:2322:Type 'number' is not assignable to type '[1]'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type '[2]'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type '[3]'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type '[1 | 2 | 3 | 4 | 5 | 6 | 7 | 8]'.",
+                "/.src/a.ts:2322:Type 'number' is not assignable to type '[1 | 2 | 3 | 4 | 5 | 6 | 7 | 8]'.",
+            }));
+}
+
 #ifdef TSPP_CENSUS
 TEST(Census, SeparateProgramsWithSameVirtualFilenameProduceDistinctRows) {
   const char* kVirtualPath = "/.src/census_distinct_programs.ts";

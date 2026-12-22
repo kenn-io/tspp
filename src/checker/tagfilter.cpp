@@ -68,8 +68,9 @@ std::optional<Checker::TagFilter> Checker::getTagFilter(ConditionalRoot* root, T
   std::optional<TagFilter> filter;
   std::vector<Type*> inferred;
   // Whether a type argument other than the tag stays the same under every mapper: only the member decides what is
-  // inferred for it. A parameter that occurs once is void only where the member's argument is (see
-  // hasCovariantVoidArgument).
+  // inferred for it. Nor may it become void, which permits a structural comparison (see hasCovariantVoidArgument): a
+  // parameter that occurs once does so where the member's argument is void, or where its constraint is and the argument
+  // does not satisfy it.
   auto isIndependentOfMapper = [&](auto& self, Type* t) -> bool {
     if (core::hasFlag(t->flags, TypeFlags::TypeParameter)) {
       if (std::ranges::find(root->inferTypeParameters, t) == root->inferTypeParameters.end() ||
@@ -78,7 +79,8 @@ std::optional<Checker::TagFilter> Checker::getTagFilter(ConditionalRoot* root, T
       }
       inferred.push_back(t);
       Type* constraint = typeParameterConstraint(t->asTypeParameter());
-      return constraint != nullptr && !couldContainTypeVariables(constraint);
+      return constraint != nullptr && !core::hasFlag(constraint->flags, TypeFlags::Void) &&
+             !couldContainTypeVariables(constraint);
     }
     if (!couldContainTypeVariables(t)) {
       return !core::hasFlag(t->flags, TypeFlags::Void);

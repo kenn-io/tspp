@@ -1611,6 +1611,15 @@ before and 49.0G after. VS Code at 16 threads stayed within 0.1%.
 All runs matched the diagnostics of pinned tsgo, as did 465 configs from VS
 Code, t3code and the TypeScript compiler.
 
+None of those projects showed a mistake that review found. For
+`infer Body extends void`, a body that is not void is replaced by `void`, and
+TypeScript then compares the types by structure, where a member can match
+another tag. The filter now leaves such types alone. I also compared 7,400
+generated programs with tsgo, with random generic types, variances, constraints
+and unions of 8 to 12 members. Without that fix, 7 of the first 400 programs
+had different diagnostics. With it, none of the 7,400 do. Skipped members made
+the instantiation count too high in 74 of them, by 0.1% to 0.4% where I looked.
+
 #### When parallel tasks compute the same key
 
 A variant of the 180-job example gives the job input an extra field `owner: X` in
