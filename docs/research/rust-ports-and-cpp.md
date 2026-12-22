@@ -1570,6 +1570,47 @@ invariant tag, a mapped lookup over a union of 650 jobs reached TS2589 in both t
 and Bun 1.4.5. Skipping the mismatches took tspp from 5,015,654 instantiations to
 2,979,003 and replaced TS2589 with TS2322. The patch keeps the original checks.
 
+#### Evaluating members with another tag twice, 2026-12-22
+
+The comparison above can be skipped if the count is kept. Bun's checker does
+this in `src/sema/check/tag_filter.rs`, and `src/checker/tagfilter.cpp` follows
+it. When the variances of the generic type decide alone and the tag's parameter
+is not independent, two different string tags never match. What the checker does
+before it reaches them does not depend on the tag. It evaluates such a member
+twice and records what the second time adds to the instantiation count. After
+that it adds the count and returns `never`.
+
+Inferring a type also clears the caches of the active mappers, so the next
+member counts one instantiation more. A first version did not repeat that. On a
+lookup of n tags over n members it counted (n - 1)(n - 3) too few, and tsgo
+reported TS2589 from 488 members while tspp still reported TS2322. The count is
+now exact on that input from 10 to 600 members, including every size from 480
+to 495.
+
+A verification build evaluated every skipped member as well. On the t3code
+server with 16 private checkers, all 465,483 skips would have returned `never`.
+Five of them differed in count, by 50 of 16.1 million in total. The final build
+counts 41,070,611 instantiations against 41,070,031 without the filter. VS Code
+does not use this pattern.
+
+I alternated PGO + BOLT builds with and without the change on the t3code server,
+on physical cores of a Linux Threadripper PRO 5995WX. The store rows use
+`--store`, `TSPP_STORE_TASKS` and `TSPP_STORE_THREADS=1`. Instructions are from
+one run of the release preset.
+
+| Mode | Threads | Pairs | Before (s) | After (s) | Faster pairs | Peak RSS, MiB | Instructions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Default | 4 | 6 | 3.230 | 2.828 | 6 | 2,784 → 2,605 | 91.2G → 78.9G |
+| Default | 16 | 12 | 2.411 | 2.022 | 12 | 4,669 → 4,372 | 151.7G → 131.1G |
+| Store | 16 | 12 | 1.149 | 0.825 | 12 | 2,677 → 2,565 | |
+
+The store gains more because one file, `ws.ts`, computed these types while up to
+eight others waited for it. On one thread the server ran 53.2G instructions
+before and 49.0G after. VS Code at 16 threads stayed within 0.1%.
+
+All runs matched the diagnostics of pinned tsgo, as did 465 configs from VS
+Code, t3code and the TypeScript compiler.
+
 #### When parallel tasks compute the same key
 
 A variant of the 180-job example gives the job input an extra field `owner: X` in
