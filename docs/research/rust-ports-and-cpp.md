@@ -2011,3 +2011,52 @@ two programs and reported different combinations of diagnostics. I also
 ran the two JavaScript files directly through the CLI. In 480 threaded runs
 per build, both produced the same two incorrect outputs. One omitted TS7022
 on `exports`. The other replaced TS7022 on `export=` with TS2339 on `z`.
+
+### Loading files on every core, 2026-12-22
+
+I compared how tspp and Bun 1.5.0 use 16 threads. Each run used the flags in
+`bench/run.py` on 16 physical cores of a Linux Threadripper PRO 5995WX. The
+tspp build was PGO + BOLT at `66b7215`. One-thread figures come from one run
+and 16-thread figures are medians of four.
+
+| Project | Checker | Extra user instructions, 1 → 16 threads | Cores busy at 16 | Elapsed at 1 → 16 (s) |
+| --- | --- | ---: | ---: | ---: |
+| VS Code | tspp pool | +24% | 11.0 | 12.89 → 1.68 |
+| VS Code | tspp store | +12% | 12.2 | 15.09 → 1.58 |
+| VS Code | Bun | +3% | 13.3 | 19.68 → 1.77 |
+| t3code server | tspp pool | +187% | 7.4 | 6.15 → 2.48 |
+| t3code server | tspp store | +12% | 9.2 | 7.22 → 1.26 |
+| t3code server | Bun | +26% | 10.3 | 8.91 → 1.17 |
+
+Bun ran about as many instructions as the pool on one thread and took 45–53%
+longer. It scales better because it repeats less work and leaves fewer cores
+idle.
+
+Part of tspp's idle time came before checking. On VS Code about 180 ms ran on
+one core. The program listed directories for the config's `include` patterns,
+tested whether 10,000 root files exist, joined the parsed files into a list,
+freed the loader, and looked up every import to assign files to checkers.
+
+Directories are now read in parallel ahead of the ordered walk, as in tsgo's
+`prefetch.go`. Root files are tested in parallel, the loader is freed in the
+background, and imports are looked up in parallel. Joining the files no longer
+looks up each import's record by path. With `--singleThreaded` all of this
+stays on one thread. The serial walks still decide the order of files.
+
+I alternated the two PGO + BOLT builds on 16 physical cores, against `2d7d01d`.
+Both trained on conformance and the TypeScript compiler. Other users were
+active on the host.
+
+| Project | Command | Pairs | Before (s) | After (s) | Faster pairs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| VS Code | `--listFilesOnly` | 16 | 0.421 | 0.297 | 16 |
+| t3code server | `--listFilesOnly` | 16 | 0.171 | 0.148 | 16 |
+| VS Code | full check | 12 | 1.784 | 1.711 | 8 |
+| t3code server | full check | 12 | 2.895 | 2.809 | 5 |
+
+Loading got faster in every pair. The full checks varied by more than the
+124 ms and 23 ms saved, so they do not measure the gain on their own. Peak
+memory changed by less than 0.5%. On 465 configs from VS Code, t3code and the
+TypeScript compiler, the file list and `--explainFiles` output matched pinned
+tsgo. ThreadSanitizer reported no races while loading both projects or
+checking two smaller ones with eight checkers.
