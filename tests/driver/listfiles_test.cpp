@@ -196,6 +196,32 @@ TEST_F(ListFilesTest, ReportsEachMissingRootFile) {
   }
 }
 
+#ifdef __linux__
+// Two files whose names differ only in casing. Which name the error calls the included one depends on whether an import
+// or the config reached the first file (tsgo's results).
+TEST_F(ListFilesTest, ReportsCasingByHowTheFirstFileWasIncluded) {
+  write("proj/main.ts", "import { x } from \"./a\";\nexport const y = x;\n");
+  write("proj/a.ts", "export const x = 1;\n");
+  write("proj/A.ts", "export const z = 1;\n");
+  auto casingError = [&](const std::string& files) {
+    write("proj/tsconfig.json",
+          R"({ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "types": [], "noEmit": true },
+               "files": [)" +
+              files + "] }");
+    std::string output;
+    std::vector<std::string> diagnostics;
+    run({"-p", "tsconfig.json"}, output, diagnostics);
+    return diagnostics.empty() ? "" : diagnostics[0];
+  };
+  std::string lower = (root_ / "proj/a.ts").string();
+  std::string upper = (root_ / "proj/A.ts").string();
+  EXPECT_EQ(casingError(R"("main.ts", "A.ts")"),
+            "1261 Already included file name '" + lower + "' differs from file name '" + upper + "' only in casing.");
+  EXPECT_EQ(casingError(R"("A.ts", "main.ts")"),
+            "1149 File name '" + lower + "' differs from already included file name '" + upper + "' only in casing.");
+}
+#endif
+
 TEST_F(ListFilesTest, ReportsProgramDiagnostics) {
   write("proj/tsconfig.json",
         R"({ "compilerOptions": { "rootDir": "src", "outDir": "out", "composite": true, "lib": ["es5"],

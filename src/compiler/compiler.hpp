@@ -129,8 +129,11 @@ struct FileIncludeData {
   std::vector<ProcessingDiagnosticPtr> processingDiagnostics;
 
   void addProcessingDiagnostic(ProcessingDiagnosticPtr d) { processingDiagnostics.push_back(std::move(d)); }
-  void addProcessingDiagnosticsForFileCasing(const tspath::PathKey& file, const std::string& existingCasing,
-                                             const std::string& currentCasing, const FileIncludeReasonPtr& reason);
+  // reasonsSoFar: why file is included, as far as the walk that found the difference has come.
+  void addProcessingDiagnosticsForFileCasing(const tspath::PathKey& file,
+                                             std::span<const FileIncludeReasonPtr> reasonsSoFar,
+                                             const std::string& existingCasing, const std::string& currentCasing,
+                                             const FileIncludeReasonPtr& reason);
 };
 
 // fileloader.go

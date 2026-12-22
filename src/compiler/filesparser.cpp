@@ -271,7 +271,7 @@ ProcessedFiles FilesParser::getProcessedFiles(FileLoader& loader) {
           std::string checkedAbsolutePath = checkedName.withoutRoot();
           std::string inputAbsolutePath = task->normalizedFilePath.withoutRoot();
           if (checkedAbsolutePath != inputAbsolutePath) {
-            includeData.addProcessingDiagnosticsForFileCasing(task->path, checkedName.asString(),
+            includeData.addProcessingDiagnosticsForFileCasing(task->path, data->includeReasons, checkedName.asString(),
                                                               task->normalizedFilePath.asString(), includeReason);
           }
         }
@@ -283,9 +283,9 @@ ProcessedFiles FilesParser::getProcessedFiles(FileLoader& loader) {
         const tspath::PathKey& pathLowerCase = task->result->pathLowerCase;
         if (auto existing = tasksSeenByNameIgnoreCase->find(pathLowerCase);
             existing != tasksSeenByNameIgnoreCase->end()) {
-          includeData.addProcessingDiagnosticsForFileCasing(existing->second->path,
-                                                            existing->second->normalizedFilePath.asString(),
-                                                            task->normalizedFilePath.asString(), includeReason);
+          includeData.addProcessingDiagnosticsForFileCasing(
+              existing->second->path, existing->second->data->includeReasons,
+              existing->second->normalizedFilePath.asString(), task->normalizedFilePath.asString(), includeReason);
         } else {
           (*tasksSeenByNameIgnoreCase)[pathLowerCase] = task;
         }

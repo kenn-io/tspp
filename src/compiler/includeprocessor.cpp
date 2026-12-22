@@ -44,17 +44,15 @@ ast::DiagnosticsCollection& IncludeProcessor::getDiagnostics(Program& p) {
 }
 
 void FileIncludeData::addProcessingDiagnosticsForFileCasing(const tspath::PathKey& file,
+                                                            std::span<const FileIncludeReasonPtr> reasonsSoFar,
                                                             const std::string& existingCasing,
                                                             const std::string& currentCasing,
                                                             const FileIncludeReasonPtr& reason) {
   auto explanation = std::make_shared<IncludeExplainingDiagnostic>();
   explanation->file = file;
   explanation->diagnosticReason = reason;
-  bool hasReferencedReason = false;
-  if (auto it = fileIncludeReasons.find(file); it != fileIncludeReasons.end()) {
-    hasReferencedReason = std::any_of(it->second.begin(), it->second.end(),
-                                      [](const FileIncludeReasonPtr& r) { return r->isReferencedFile(); });
-  }
+  bool hasReferencedReason =
+      std::ranges::any_of(reasonsSoFar, [](const FileIncludeReasonPtr& r) { return r->isReferencedFile(); });
   if ((reason == nullptr || !reason->isReferencedFile()) && hasReferencedReason) {
     explanation->message = &diagnostics::Already_included_file_name_0_differs_from_file_name_1_only_in_casing;
     explanation->args = {existingCasing, currentCasing};
