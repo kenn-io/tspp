@@ -194,3 +194,63 @@ TEST(Driver, DiagnosticsReportsTheProgramCountsAsTsgoDoes) {
   EXPECT_TRUE(rows.contains("Total time")) << output;
   std::filesystem::remove_all(root);
 }
+
+// A conditional type that picks a union member by its tag skips the members with other tags (checker/tagfilter.cpp).
+// The errors and the instantiation count, which decides where TS2589 is reported, stay tsgo's.
+TEST(Driver, PickingUnionMembersByTagCountsInstantiationsAsTsgoDoes) {
+  std::string pattern = ::testing::TempDir() + "tspp-tags-XXXXXX";
+  ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
+  std::filesystem::path root = pattern;
+  std::ofstream(root / "tsconfig.json") << R"({ "compilerOptions": { "strict": true, "noLib": true, "noEmit": true },
+    "files": ["globals.d.ts", "a.ts"] })";
+  std::ofstream(root / "globals.d.ts")
+      << "interface Array<T> { length: number }\ninterface Boolean {}\ninterface CallableFunction {}\n"
+         "interface Function {}\ninterface IArguments {}\ninterface NewableFunction {}\ninterface Number {}\n"
+         "interface Object {}\ninterface RegExp {}\ninterface String {}\n";
+  std::ofstream(root / "a.ts") << R"(
+interface Message<in out Tag extends string, out Body> {
+  readonly tag: Tag; readonly set: (tag: Tag) => void; readonly body: Body;
+}
+type BodyOf<M, Tag extends string> = M extends Message<Tag, infer Body> ? Body : never;
+// Two members share a tag.
+type Messages = Message<"a", 1> | Message<"b", 2> | Message<"c", 3> | Message<"d", 4> | Message<"e", 5>
+  | Message<"f", 6> | Message<"g", 7> | Message<"h", 8> | Message<"i", 9> | Message<"a", 10>;
+export const byKey: { [K in Messages["tag"]]: BodyOf<Messages, K> } =
+  { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 0 };
+export const byName: [BodyOf<Messages, "a">, BodyOf<Messages, "b">, BodyOf<Messages, "c">, BodyOf<Messages, "d">] = 0;
+// Tags that are not one string, and a body that is void.
+type Odd = Messages | Message<string, 11> | Message<"b" | "c", 12> | Message<"d", void>;
+export const odd: { [K in "b" | "c" | "d" | "e"]: BodyOf<Odd, K> } = { b: 0, c: 0, d: 0, e: 0 };
+// A tag that no member uses does not decide anything.
+interface Loose<Tag extends string, Body> { readonly body: Body }
+type LooseBodyOf<M, Tag extends string> = M extends Loose<Tag, infer Body> ? Body : never;
+type AllLoose = Loose<"a", 1> | Loose<"b", 2> | Loose<"c", 3> | Loose<"d", 4> | Loose<"e", 5> | Loose<"f", 6>
+  | Loose<"g", 7> | Loose<"h", 8>;
+export const loose: { [K in "a" | "b" | "c" | "d"]: LooseBodyOf<AllLoose, K> } = { a: 0, b: 0, c: 0, d: 0 };
+)";
+  std::string output = runAndCapture("cd " + root.string() + " && " + std::string(TSPP_BINARY) +
+                                     " -p . --pretty false --singleThreaded --diagnostics");
+  EXPECT_EQ(output.substr(0, output.find("Files:")),
+            "a.ts(10,5): error TS2322: Type '0' is not assignable to type '1 | 10'.\n"
+            "a.ts(10,11): error TS2322: Type '0' is not assignable to type '2'.\n"
+            "a.ts(10,17): error TS2322: Type '0' is not assignable to type '3'.\n"
+            "a.ts(10,23): error TS2322: Type '0' is not assignable to type '4'.\n"
+            "a.ts(10,29): error TS2322: Type '0' is not assignable to type '5'.\n"
+            "a.ts(10,35): error TS2322: Type '0' is not assignable to type '6'.\n"
+            "a.ts(10,41): error TS2322: Type '0' is not assignable to type '7'.\n"
+            "a.ts(10,47): error TS2322: Type '0' is not assignable to type '8'.\n"
+            "a.ts(10,53): error TS2322: Type '0' is not assignable to type '9'.\n"
+            "a.ts(11,14): error TS2322: Type 'number' is not assignable to type '[1 | 10, 2, 3, 4]'.\n"
+            "a.ts(14,72): error TS2322: Type '0' is not assignable to type '2'.\n"
+            "a.ts(14,78): error TS2322: Type '0' is not assignable to type '3'.\n"
+            "a.ts(14,84): error TS2322: Type '0' is not assignable to type 'void | 4'.\n"
+            "a.ts(14,90): error TS2322: Type '0' is not assignable to type '5'.\n"
+            "a.ts(20,84): error TS2322: Type '0' is not assignable to type '1 | 2 | 3 | 4 | 5 | 6 | 7 | 8'.\n"
+            "a.ts(20,90): error TS2322: Type '0' is not assignable to type '1 | 2 | 3 | 4 | 5 | 6 | 7 | 8'.\n"
+            "a.ts(20,96): error TS2322: Type '0' is not assignable to type '1 | 2 | 3 | 4 | 5 | 6 | 7 | 8'.\n"
+            "a.ts(20,102): error TS2322: Type '0' is not assignable to type '1 | 2 | 3 | 4 | 5 | 6 | 7 | 8'.\n");
+  std::map<std::string, std::string> rows = statisticsRows(output);
+  EXPECT_EQ(rows["Instantiations"], "1813");
+  EXPECT_LT(std::stoi(rows["Types"]), 423);  // skipped members create no types
+  std::filesystem::remove_all(root);
+}
