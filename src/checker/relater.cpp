@@ -902,6 +902,7 @@ bool Checker::checkTypeRelatedToEx(Type* source, Type* target, Relation* relatio
         getRelationKey(source, target, IntersectionState::None, relation == &identityRelation_, false).first;
     relation->set(id, RelationComparisonResult::Failed | RelationComparisonResult::ComplexityOverflow);
     TSPP_CENSUS_RECORD(RelationComplexity);
+    noteOrderDependence();
     ast::Node* node = errorNode != nullptr ? errorNode : currentNode_;
     reportDiagnostic(newDiagnosticForNode(node, diagnostics::Excessive_complexity_comparing_types_0_and_1,
                                           {typeToString(source), typeToString(target)}),
@@ -1992,7 +1993,11 @@ std::span<VarianceFlags const> Checker::getVariancesWorker(ast::Symbol* symbol, 
       return links->variances;
     }
     if (st == VarianceLinks::kClaimed) {
-      if (waitForClaim(&state, [&] { return state.load(std::memory_order_acquire) != VarianceLinks::kClaimed; })) {
+      // Circular generic types send tasks into this wait cycle. computeVariances restarts a circular measurement at the
+      // smallest symbol so that the result does not depend on where it was entered, here or in another task.
+      if (waitForClaim(
+              &state, [&] { return state.load(std::memory_order_acquire) != VarianceLinks::kClaimed; },
+              false /*cycleAffectsResult*/)) {
         continue;
       }
       VarianceLinks* own = privateVarianceLinks_.emplace(symbol, std::make_unique<VarianceLinks>()).first->second.get();
@@ -3659,6 +3664,7 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
     }
   }
   if (sourceStack_.size() == 100 || targetStack_.size() == 100) {
+    c_->noteOrderDependence();
 #ifdef TSPP_CENSUS
     ::tspp::checker::census::record(::tspp::checker::census::Event::RelationDepth, c_->censusProgramId(),
                                     c_->censusFile_);

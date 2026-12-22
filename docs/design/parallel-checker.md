@@ -2,7 +2,7 @@
 type: Explanation
 title: Shared-store parallel checker design
 description: Design and implementation status of the shared-store parallel checker.
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-13T15:14:45Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-22T22:44:06Z" }
 ---
 
 # Shared-store parallel checker design
@@ -24,8 +24,8 @@ just like `tsgo`. The shared-store parallel architecture described here is parti
   dense-key `compareSymbols`, and `tools/conformance/store-order-allowlist.txt`).
 - **Not yet wired into `src/checker/`:** checking on several threads over the store (Step 4c) outside its test
   harness. Step 4b shares types, symbols, intern tables and links between store-mode tasks; Step 4c makes that safe
-  for tasks on threads of their own (`ProgramOptions::storeTaskThreads`), but order-dependent results are not yet
-  sent to a serial last round.
+  for tasks on threads of their own (`ProgramOptions::storeTaskThreads`). A program whose results depend on the order
+  of its files is checked again by one task.
 
 The full mutable-state inventory of `src/checker/` (about 286 `Checker` data members, ~50 lazy object fields, and 30
 link stores) lives in [m4-checker-state-inventory.md](../research/m4-checker-state-inventory.md).
@@ -179,7 +179,9 @@ Store mode uses both structural rules with one exception for union reduction. Th
 `undefined`, missing-property and optional-chain intrinsics in that order at startup. They share the same type
 flags. The union reducer removes the missing-property marker when it immediately follows `undefined`, so the
 store keeps their startup order. This fixes the extra t3code diagnostic above and brings the single-task
-store to **14,068 of 14,077** configurations. The nine exceptions are in
+store to **14,068 of 14,077** configurations. A tenth test differs for another reason: tsgo queues
+missing-property errors until the end of a file and drops any that running the queue adds, so it reports one or two
+errors depending on file order. The store always reports both. The ten exceptions are in
 [`store-order-allowlist.txt`](../../tools/conformance/store-order-allowlist.txt).
 The default checker pool still uses `tsgo`'s creation order.
 
@@ -279,13 +281,24 @@ and `CheckerPool` parity green throughout:
        another file can cache a cycle's result and change which file reports the error. Only the task that
        checks a file writes its owner entry. After all threads join, the program uses the entries to collect
        diagnostics and answer later queries. On one thread the harness still assigns files to tasks in turn.
-     - **Status.** Threaded checking remains experimental. Check-order and cycle tests still vary between
-       runs. See the [shared-store measurements](../research/rust-ports-and-cpp.md#tspp-measurements)
-       for the observed differences and ThreadSanitizer coverage.
-     - Order-dependent results stay in their task. A value computed while a cycle, a limit, a relation cut short or a
-       variance measurement was in progress, or one that read a task-local value, goes to the task's overlay, and
-       the query frames from step 3b carry the taint to the result that used it. Only files whose check used a
-       tainted value go to the serial last round, which shared results keep warm.
+     - **Rechecking.** Some results depend on which file reaches them first: a resolution, awaited-type or default-type
+       cycle, a size or depth limit, an error dropped while printing a type, and a wait cycle between tasks (except for
+       variances, which come out the same from any starting point). A task that meets one calls
+       `CheckerStore::noteOrderDependence`. Once the threads join, `recheckWithOneStoreTask` drops the store and one
+       task checks the files in program order, so the output is the single-task store's. This costs a full one-thread
+       check, but in real projects these events almost never happen. The first design kept such results in their task
+       and carried a taint to the files that used them. Rechecking the whole program needs no tracking of what used
+       what.
+     - **What rechecking does not catch.** The note comes from the order that ran. If one task would hit a depth limit
+       or drop an error but the threaded order happens not to, nothing is noted and the outputs can differ. No
+       conformance configuration did this in eight threaded runs. Variance restarts, kept inner signatures and
+       relations cut short happen in most large projects without changing their output, so they do not cause a recheck.
+     - **What a published result needs.** A result that other tasks can see before its task commits must bring
+       everything a reader asks for next. A type reference's symbol is published before its type, or the reader skips
+       the check of its type arguments. A late-bound member's symbol is read only once its parent's member table is
+       complete.
+     - **Status.** Threaded checking remains experimental. See the
+       [shared-store measurements](../research/rust-ports-and-cpp.md#tspp-measurements) for how it was tested.
      - Gate: identical output across 1, 4, 16 and 64 threads and forced commit orders, and TSan.
 
      Checking with private checkers that pull files dynamically was measured as a shortcut: output varied between

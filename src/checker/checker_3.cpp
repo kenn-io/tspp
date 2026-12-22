@@ -408,8 +408,10 @@ std::vector<ast::DiagnosticPtr> Checker::getGlobalDiagnostics() {
 void Checker::produceDeferredDiagnostics() {
   // Match Go's `for _, cb := range c.deferredDiagnosticCallbacks { cb() }; c.deferredDiagnosticCallbacks = nil`:
   // iterate over the callbacks queued before this pass, then discard any callbacks appended while running them.
-  size_t count = deferredDiagnosticCallbacks_.size();
-  for (size_t i = 0; i < count; ++i) {
+  // Store tasks run those too. They come from code that printing a type checked for the first time, and the result is
+  // cached, so whether tsgo reports their errors depends on which file it checks first.
+  size_t queued = deferredDiagnosticCallbacks_.size();
+  for (size_t i = 0; i < (shareInstantiationMaps_ ? deferredDiagnosticCallbacks_.size() : queued); ++i) {
     auto cb = deferredDiagnosticCallbacks_[i];
     cb();
   }
@@ -430,6 +432,7 @@ ast::DiagnosticPtr Checker::addDiagnostic(ast::DiagnosticPtr diagnostic) {
     return diagnostics_.add(std::move(diagnostic));
   }
   TSPP_CENSUS_RECORD(SerializationDrop);
+  noteOrderDependence();
   return diagnostic;
 }
 
@@ -755,7 +758,7 @@ void Checker::addDeclarationToLateBoundSymbol(ast::Symbol* symbol, ast::Node* me
   TSPP_ASSERT(core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Late), "Expected a late-bound symbol.");
   ast::Symbol* memberSym = member->declarationData() != nullptr ? member->declarationData()->symbol : nullptr;
   if (memberSym != nullptr) {
-    lateBoundLinks_.get(memberSym)->lateSymbol = symbol;
+    storeField(lateBoundLinks_.get(memberSym)->lateSymbol, symbol);
   }
   if (symbol->declarations().empty() ||
       (memberSym != nullptr && !core::hasFlag(memberSym->flags(), ast::SymbolFlags::ReplaceableByMethod))) {
@@ -1256,11 +1259,15 @@ ast::Symbol* Checker::getLateBoundSymbol(ast::Symbol* symbol) {
     return symbol;
   }
   LateBoundLinks* links = lateBoundLinks_.get(symbol);
-  if (links->lateSymbol == nullptr) {
-    bool anyLateBindable = false;
+  ast::Symbol* late = loadField(links->lateSymbol);
+  // While a task builds the parent's member table, its late symbols are already on the links but still gain declarations
+  // and flags. Another task must have the finished table before it reads one.
+  bool mayBeUnfinished = shareInstantiationMaps_ && late != nullptr && late != symbol;
+  if (late == nullptr || mayBeUnfinished) {
+    bool anyLateBindable = mayBeUnfinished;
     bool anyStatic = false;
     for (ast::Node* d : symbol->declarations()) {
-      if (hasLateBindableName(d)) {
+      if (!anyLateBindable && hasLateBindableName(d)) {
         anyLateBindable = true;
       }
       if (ast::hasStaticModifier(d)) {
@@ -1276,10 +1283,10 @@ ast::Symbol* Checker::getLateBoundSymbol(ast::Symbol* symbol) {
       }
     }
   }
-  if (links->lateSymbol == nullptr) {
-    links->lateSymbol = symbol;
+  if (loadField(links->lateSymbol) == nullptr) {
+    storeField(links->lateSymbol, symbol);
   }
-  return links->lateSymbol;
+  return loadField(links->lateSymbol);
 }
 
 ast::Symbol* Checker::resolveSymbol(ast::Symbol* symbol) { return resolveSymbolEx(symbol, false); }
@@ -9833,6 +9840,7 @@ Type* Checker::getResolvedTypeParameterDefault(Type* t) {
     }
   } else if (resolved == resolvingDefaultType_) {
     TSPP_CENSUS_RECORD(DefaultTypeCycle);
+    noteOrderDependence();
     // If we are called recursively for this type parameter, mark the default as circular.
     setTypeParameterResolvedDefaultType(d, circularConstraintType_);
   }
@@ -9846,6 +9854,7 @@ Type* Checker::resolveTypeParameterDefaultShared(Type* t) {
   for (std::pair<Type*, bool>& resolving : resolvingTypeParameterDefaults_) {
     if (resolving.first == t) {
       TSPP_CENSUS_RECORD(DefaultTypeCycle);
+      noteOrderDependence();
       resolving.second = true;
       return circularConstraintType_;
     }
@@ -10769,6 +10778,7 @@ bool Checker::containsUndefinedType(Type* t) {
 bool Checker::pushTypeResolution(TypeSystemEntity target, TypeSystemPropertyName propertyName) {
   int cycleStart = findResolutionCycleStartIndex(target, propertyName);
   if (cycleStart >= 0) {
+    noteOrderDependence();
     for (size_t i = static_cast<size_t>(cycleStart); i < typeResolutions_.size(); ++i) {
       typeResolutions_[i].result = false;
     }
