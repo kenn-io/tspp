@@ -355,11 +355,29 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile*
 
 std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnostics(ast::SourceFile* sourceFile) {
   // Go collectDiagnostics: every file, whether or not it is type checked.
-  return collectDiagnostics(sourceFile,
-                            [this](ast::SourceFile* file) { return getDeclarationDiagnosticsForFile(file); });
+  if (sourceFile != nullptr || !storeTaskOwners_.empty()) {
+    return collectDiagnostics(sourceFile, [this](ast::SourceFile* file) {
+      auto [c, lock] = getTypeCheckerForFileExclusive(file);
+      return getDeclarationDiagnosticsWithChecker(*c, file);
+    });
+  }
+  // Go queues one task per file. Here each checker takes its files in reverse program order, the order of Go's
+  // single-threaded work group (see emit), so that the results do not depend on scheduling.
+  std::vector<ast::SourceFile*> files(processed_.files.rbegin(), processed_.files.rend());
+  std::vector<std::vector<ast::DiagnosticPtr>> diagnostics(files.size());
+  checkerPool().forEachCheckerGroupDo(files, singleThreaded(),
+                                      [&](checker::Checker& c, size_t fileIndex, ast::SourceFile* file) {
+                                        diagnostics[fileIndex] = getDeclarationDiagnosticsWithChecker(c, file);
+                                      });
+  std::vector<ast::DiagnosticPtr> result;
+  for (std::vector<ast::DiagnosticPtr>& fileDiagnostics : std::views::reverse(diagnostics)) {
+    std::ranges::move(fileDiagnostics, std::back_inserter(result));
+  }
+  return sortAndDeduplicateDiagnostics(std::move(result));
 }
 
-std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnosticsForFile(ast::SourceFile* sourceFile) {
+std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnosticsWithChecker(checker::Checker& c,
+                                                                              ast::SourceFile* sourceFile) {
   if (sourceFile->isDeclarationFile) {
     return {};
   }
@@ -368,8 +386,7 @@ std::vector<ast::DiagnosticPtr> Program::getDeclarationDiagnosticsForFile(ast::S
       ast::isJsonSourceFile(sourceFile)) {
     return {};
   }
-  auto [c, lock] = getTypeCheckerForFileExclusive(sourceFile);
-  checker::EmitResolver resolver(*c);
+  checker::EmitResolver resolver(c);
   return declarations::getDeclarationDiagnostics(resolver, options(), sourceFile);
 }
 

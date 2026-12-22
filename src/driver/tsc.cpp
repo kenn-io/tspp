@@ -83,7 +83,6 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
   compileTimes.parseTime = std::chrono::steady_clock::now() - parseStart;
 
   // Go GetDiagnosticsOfAnyProgram. Config parsing errors alone do not suppress the later stages.
-  bool missingDeclarationCheck = false;
   std::vector<ast::DiagnosticPtr> allDiagnostics = program->getConfigFileParsingDiagnostics();
   size_t configFileParsingDiagnosticsLength = allDiagnostics.size();
   auto append = [&](std::vector<ast::DiagnosticPtr> diagnostics) {
@@ -103,11 +102,9 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
         compileTimes.checkTime = std::chrono::steady_clock::now() - checkStart;
         append(program->getGlobalDiagnostics());
       }
-      missingDeclarationCheck = allDiagnostics.size() == configFileParsingDiagnosticsLength &&
-                                core::getEmitDeclarations(options) &&
-                                std::ranges::any_of(program->getSourceFiles(), [](ast::SourceFile* file) {
-                                  return !file->isDeclarationFile && !ast::isJsonSourceFile(file);
-                                });
+      if (core::getEmitDeclarations(options) && allDiagnostics.size() == configFileParsingDiagnosticsLength) {
+        append(program->getDeclarationDiagnostics(nullptr));
+      }
     }
   }
 
@@ -131,7 +128,7 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
     statisticsFromProgram(*program, compileTimes).report(sys.write);
   }
 
-  if (missingDeclarationCheck || !program->checkerUnportedFunctions().empty()) {
+  if (!program->checkerUnportedFunctions().empty()) {
     if (!core::isTrue(options.quiet)) {
       sys.write("tspp: checking reached unported code\n");
     }
