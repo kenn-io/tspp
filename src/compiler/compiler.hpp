@@ -399,7 +399,8 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   bool canIncludeBindAndCheckDiagnostics(const ast::SourceFile* sourceFile) const;
   std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithChecker(checker::Checker& c, ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getSuggestionDiagnosticsWithChecker(checker::Checker& c, ast::SourceFile* sourceFile);
-  std::vector<ast::DiagnosticPtr> getDeclarationDiagnosticsForFile(ast::SourceFile* sourceFile);
+  std::vector<ast::DiagnosticPtr> getDeclarationDiagnosticsWithChecker(checker::Checker& c,
+                                                                       ast::SourceFile* sourceFile);
   // TEST HARNESS: creates the store tasks once; false if the harness declines.
   bool createStoreTaskCheckers(int tasks);
   std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithStoreTasks(ast::SourceFile* firstFile);

@@ -220,6 +220,45 @@ TEST_F(ListFilesTest, KeepsMaxNodeModuleJsDepthWide) {
   EXPECT_EQ(output, (root_ / "proj/node_modules/foo/index.js").string() + "\n" + (root_ / "proj/a.ts").string() + "\n");
 }
 
+// A project that emits declarations also gets their diagnostics, once it has no others (tsgo's results).
+TEST_F(ListFilesTest, NoEmitReportsDeclarationDiagnostics) {
+  write("proj/tsconfig.json",
+        R"({ "compilerOptions": { "strict": true, "declaration": true, "noEmit": true }, "include": ["src"] })");
+  write("proj/src/a.ts", "export const a: number = 1;\n");
+  for (const char* mode : {"--singleThreaded", "--store"}) {
+    std::string output;
+    std::vector<std::string> diagnostics;
+    EXPECT_EQ(run({"-p", "tsconfig.json", mode}, output, diagnostics), ExitStatus::Success);
+    EXPECT_EQ(output, "");
+    EXPECT_TRUE(diagnostics.empty());
+  }
+
+  // Files of several checkers each report theirs, in file order.
+  std::vector<std::string> expected;
+  for (const char* name : {"b", "c", "d"}) {
+    write(std::string("proj/src/") + name + ".ts",
+          std::string("export const ") + name + " = class { private p = 1; };\n");
+    expected.push_back("4094 Property 'p' of exported anonymous class type may not be private or protected.");
+  }
+  for (std::vector<std::string> flags :
+       {std::vector<std::string>{"--singleThreaded"}, {"--checkers", "4"}, {"--store"}}) {
+    std::vector<std::string> args = {"-p", "tsconfig.json"};
+    args.insert(args.end(), flags.begin(), flags.end());
+    std::string output;
+    std::vector<std::string> diagnostics;
+    EXPECT_EQ(run(args, output, diagnostics), ExitStatus::DiagnosticsPresentOutputsGenerated);
+    EXPECT_EQ(output, "");
+    EXPECT_EQ(diagnostics, expected);
+  }
+
+  // A type error hides them.
+  write("proj/src/a.ts", "export const a: number = 's';\n");
+  std::string output;
+  std::vector<std::string> diagnostics;
+  EXPECT_EQ(run({"-p", "tsconfig.json"}, output, diagnostics), ExitStatus::DiagnosticsPresentOutputsGenerated);
+  EXPECT_EQ(diagnostics, (std::vector<std::string>{"2322 Type 'string' is not assignable to type 'number'."}));
+}
+
 TEST_F(ListFilesTest, StoreAndStoreRecheckFlagsMatchSingleThreadedDiagnostics) {
   write("proj/tsconfig.json", R"({ "compilerOptions": { "strict": true, "noEmit": true }, "include": ["src"] })");
   write("proj/src/a.ts", "import { x } from \"./b\";\nexport const y: string = x;\n");
