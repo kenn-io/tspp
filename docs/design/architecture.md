@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: tspp architecture
+description: Architecture, goals, and implementation of the tspp TypeScript checker.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-18T20:44:56Z" }
+---
+
 # tspp architecture
 
 tspp is a TypeScript 7 type checker written in C++20 with oneTBB. It ports Microsoft's Go compiler (`tsgo`, in
