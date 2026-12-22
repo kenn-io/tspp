@@ -36,7 +36,7 @@ std::unique_ptr<Program> Program::newProgram(const ProgramOptions& opts) {
   std::unique_ptr<Program> p(new Program());
   p->opts_ = opts;
   p->caseSensitivity_ = opts.host->fs().caseSensitivity();
-  p->processed_ = processAllProgramFiles(p->opts_, p->singleThreaded(), p->resolutionData_);
+  p->processed_ = processAllProgramFiles(p->opts_, p->singleThreaded(), p->resolutionData_, p->cleanup_);
   // Go creates the checker pool here; tspp's checker is not ported yet. Content mapper option diagnostics never
   // arise, since tspp runs no content mappers.
   p->verifyCompilerOptions();

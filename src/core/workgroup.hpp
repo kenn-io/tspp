@@ -57,4 +57,18 @@ class WorkGroup {
   std::vector<std::function<void()>> fns_;
 };
 
+// Runs functions on the TBB pool while the owner goes on with other work. Destroying it waits for them.
+class BackgroundWork {
+ public:
+  BackgroundWork() = default;
+  BackgroundWork(const BackgroundWork&) = delete;
+  BackgroundWork& operator=(const BackgroundWork&) = delete;
+  ~BackgroundWork() noexcept { group_.wait(); }
+
+  void run(std::function<void()> fn) { group_.run(std::move(fn)); }
+
+ private:
+  tbb::task_group group_;
+};
+
 }  // namespace tspp::core

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include <tbb/parallel_for.h>
+
 #include "compiler/loader.hpp"
 #include "core/compileroptions.hpp"
 #include "core/tristate.hpp"
@@ -61,10 +63,12 @@ FileLoader::FileLoader(const ProgramOptions& programOptions, bool singleThreaded
       factory(std::make_unique<ast::NodeFactory>()) {}
 
 ProcessedFiles processAllProgramFiles(const ProgramOptions& opts, bool singleThreaded,
-                                      std::shared_ptr<module::ResolutionData>& resolutionData) {
+                                      std::shared_ptr<module::ResolutionData>& resolutionData,
+                                      core::BackgroundWork& cleanup) {
   const core::CompilerOptions& compilerOptions = *opts.config->compilerOptions();
   const std::vector<tspath::RootedFilePath>& rootFiles = opts.config->fileNames();
-  FileLoader loader(opts, singleThreaded);
+  auto ownedLoader = std::make_unique<FileLoader>(opts, singleThreaded);
+  FileLoader& loader = *ownedLoader;
   loader.rootTasks.reserve(rootFiles.size() + compilerOptions.lib.size());
   loader.addProjectReferenceTasks(singleThreaded);
   module::ResolverOptions resolverOptions;
@@ -73,9 +77,19 @@ ProcessedFiles processAllProgramFiles(const ProgramOptions& opts, bool singleThr
   resolverOptions.typingsLocation = opts.typingsLocation;
   resolverOptions.projectName = opts.projectName;
   loader.resolver = module::newResolver(resolverOptions);
-  for (size_t index = 0; index < rootFiles.size(); ++index) {
-    loader.addRootFileTask(rootFiles[index], opts.config->rootFileNameForDiagnostic(index), nullptr,
-                           newFileIncludeReason(FileIncludeKind::RootFile, static_cast<int>(index)));
+  // Go checks that each root file exists on the calling goroutine.
+  loader.rootTasks.resize(rootFiles.size());
+  auto addRootFileTask = [&](size_t index) {
+    loader.rootTasks[index] =
+        loader.newRootFileTask(rootFiles[index], opts.config->rootFileNameForDiagnostic(index), nullptr,
+                               newFileIncludeReason(FileIncludeKind::RootFile, static_cast<int>(index)));
+  };
+  if (singleThreaded) {
+    for (size_t index = 0; index < rootFiles.size(); ++index) {
+      addRootFileTask(index);
+    }
+  } else {
+    tbb::parallel_for(size_t{0}, rootFiles.size(), addRootFileTask);
   }
   if (!rootFiles.empty() && core::isFalseOrUnknown(compilerOptions.noLib)) {
     if (compilerOptions.lib.isNil()) {
@@ -102,6 +116,9 @@ ProcessedFiles processAllProgramFiles(const ProgramOptions& opts, bool singleThr
 
   ProcessedFiles result = loader.filesParser.getProcessedFiles(loader);
   resolutionData = loader.resolver->getResolutionData();
+  if (!singleThreaded) {
+    cleanup.run([loader = std::shared_ptr<FileLoader>(std::move(ownedLoader))]() mutable { loader.reset(); });
+  }
   return result;
 }
 
@@ -117,8 +134,9 @@ void FileLoader::addRootTask(const tspath::RootedFilePath& fileName, LibFilePtr 
   }
 }
 
-void FileLoader::addRootFileTask(const tspath::RootedFilePath& fileName, const std::string& referenceText,
-                                 LibFilePtr libFile, FileIncludeReasonPtr includeReason) {
+std::unique_ptr<ParseTask> FileLoader::newRootFileTask(const tspath::RootedFilePath& fileName,
+                                                       const std::string& referenceText, LibFilePtr libFile,
+                                                       FileIncludeReasonPtr includeReason) {
   auto rootTask = std::make_unique<ParseTask>();
   std::optional<SourceFileFromReferenceDiagnostic> diagnostic =
       getSourceFileFromReference(fileName, referenceText, rootTask->normalizedFilePath, rootTask->path);
@@ -132,7 +150,7 @@ void FileLoader::addRootFileTask(const tspath::RootedFilePath& fileName, const s
     rootTask->result->processingDiagnostics = {
         explainingDiagnostic(includeReason, *diagnostic->message, std::move(diagnostic->args))};
   }
-  rootTasks.push_back(std::move(rootTask));
+  return rootTask;
 }
 
 void FileLoader::addAutomaticTypeDirectiveTasks() {

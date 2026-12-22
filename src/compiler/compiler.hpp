@@ -28,6 +28,7 @@
 #include "collections/syncmap.hpp"
 #include "core/options.gen.hpp"
 #include "core/tristate.gen.hpp"
+#include "core/workgroup.hpp"
 #include "module/module.hpp"
 #include "modulespecifiers/types.hpp"
 #include "tsoptions/tsoptions.hpp"
@@ -128,8 +129,11 @@ struct FileIncludeData {
   std::vector<ProcessingDiagnosticPtr> processingDiagnostics;
 
   void addProcessingDiagnostic(ProcessingDiagnosticPtr d) { processingDiagnostics.push_back(std::move(d)); }
-  void addProcessingDiagnosticsForFileCasing(const tspath::PathKey& file, const std::string& existingCasing,
-                                             const std::string& currentCasing, const FileIncludeReasonPtr& reason);
+  // reasonsSoFar: why file is included, as far as the walk that found the difference has come.
+  void addProcessingDiagnosticsForFileCasing(const tspath::PathKey& file,
+                                             std::span<const FileIncludeReasonPtr> reasonsSoFar,
+                                             const std::string& existingCasing, const std::string& currentCasing,
+                                             const FileIncludeReasonPtr& reason);
 };
 
 // fileloader.go
@@ -444,6 +448,7 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::vector<checker::Checker*> storeTaskOwners_;                    // the task that checked each file
   bool storeTasksDeclined_ = false;
   std::unique_ptr<CheckerPool> checkerPool_;
+  core::BackgroundWork cleanup_;  // frees what loading the files left behind
 };
 
 // emitter.go
