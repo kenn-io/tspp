@@ -16,7 +16,10 @@ scripts/check.sh --full --asan # also the conformance tests under the gcc preset
 scripts/pgo.sh [tsconfig...]   # Clang PGO (conformance suite + configs) and BOLT (configs) build: build/pgo/tspp
 ```
 
-There is no CI. Run `scripts/check.sh --full --asan` on your machine before asking for a merge and say what you ran.
+CI checks Markdown only. Follow [Kit's OKF profile](https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md),
+stage new files and run `scripts/check-docs.sh` after editing documentation.
+
+Run `scripts/check.sh --full --asan` on your machine before asking for a merge and say what you ran.
 The `--full` stages run concurrently, one per 16 CPUs, and log to `build/gate/`. The corpus scan, parse, bind and JSDoc
 oracles are skipped when the front end and the corpus match an earlier passing run in any worktree of the checkout;
 `--no-cache` runs them all.
