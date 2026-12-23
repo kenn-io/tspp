@@ -36,7 +36,7 @@ or `.d.ts` files. It runs on Linux x86-64 and Apple Silicon Macs.
 - **See what a check covers and costs.** `--listFilesOnly` prints the program's files without checking them, and
   `--extendedDiagnostics` prints statistics for a run.
 - **Compare it with other checkers.** The [benchmarks](docs/benchmarks.md) measure tspp against `tsgo`, `tsrs`,
-  `tsc-rs` and `bun check`, and you can [reproduce them](#reproduce-benchmarks) on your own machine.
+  `tsc-rs` and `bun check`, and you can [run the comparison yourself](#reproduce-benchmarks).
 - **Follow the design.** Read the [shared-store parallel checker design](docs/design/parallel-checker.md), which is
   still experimental, and the [background research and engineering log](docs/research/rust-ports-and-cpp.md).
 
