@@ -1,16 +1,44 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center">
+  <img src="assets/icon.svg" width="160" height="160" alt="tspp logo">
+</p>
 
-# tspp
+<h1 align="center">tspp</h1>
 
-A TypeScript 7 type checker in C++20 and oneTBB, built for many-core machines. tspp ports Microsoft's Go compiler
-(`tsgo`) and verifies every stage against Go differential oracles and 14,077 compiler and conformance baselines.
+<p align="center">
+  <a href="CMakeLists.txt"><img src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&amp;logoColor=white" alt="C++20"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+  <a href="https://tspp.kenn.io"><img src="https://img.shields.io/badge/Docs-tspp.kenn.io-blue" alt="Docs"></a>
+  <a href="https://discord.gg/fDnmxB8Wkq"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
+</p>
 
-Documentation ([tspp.kenn.io](https://tspp.kenn.io)):
+<p align="center">
+  <a href="https://tspp.kenn.io">Documentation</a> ·
+  <a href="#build">Setup Guide</a> ·
+  <a href="https://tspp.kenn.io/benchmarks.html">Benchmarks</a>
+</p>
 
-- [Architecture](docs/design/architecture.md)
-- [Shared-store parallel checker design](docs/design/parallel-checker.md)
-- [Benchmarks and methodology](docs/benchmarks.md)
-- [Background research and engineering log](docs/research/rust-ports-and-cpp.md)
+**A TypeScript 7 type checker in C++20 and oneTBB, built for many-core machines.**
+
+tspp ports Microsoft's Go compiler (`tsgo`) and verifies every stage against Go differential oracles and 14,077
+compiler and conformance baselines. It checks types only: run it with `--noEmit`, since it does not write JavaScript
+or `.d.ts` files. It runs on Linux x86-64 and Apple Silicon Macs.
+
+<p align="center">
+  <img src=".github/assets/benchmarks-overview.png" alt="The tspp website's overview page, with tables comparing tspp and tsgo check times for VS Code and t3code on Linux and an Apple M5 Max.">
+</p>
+
+## What you can do
+
+- **Type-check a project.** `tspp -p tsconfig.json --noEmit` aims to report the same diagnostics as `tsgo` at the
+  pinned TypeScript commit, in the same order. See [Architecture](docs/design/architecture.md).
+- **Use more cores.** Files are loaded, parsed and bound in parallel, then checked by a pool of four checkers. Change
+  the pool size with `--checkers N`, or use one thread with `--singleThreaded`.
+- **See what a check covers and costs.** `--listFilesOnly` prints the program's files without checking them, and
+  `--extendedDiagnostics` prints statistics for a run.
+- **Compare it with other checkers.** The [benchmarks](docs/benchmarks.md) measure tspp against `tsgo`, `tsrs`,
+  `tsc-rs` and `bun check`, and you can [run the comparison yourself](#reproduce-benchmarks).
+- **Follow the design.** Read the [shared-store parallel checker design](docs/design/parallel-checker.md), which is
+  still experimental, and the [background research and engineering log](docs/research/rust-ports-and-cpp.md).
 
 ## Build
 
@@ -23,6 +51,8 @@ cmake --preset release    # Clang -O3 ThinLTO; also: dev (Clang debug), gcc (GCC
 cmake --build build/release --target tspp
 scripts/check.sh          # local gate: dev, gcc, tsan, and census builds, unit tests, formatting
 ```
+
+The built checker is `build/release/src/driver/tspp`.
 
 Clang sanitizer builds and PGO/BOLT builds (`scripts/pgo.sh`) need Clang's runtime libraries (`libclang-rt-21-dev`,
 `llvm-21`, and `bolt-21` on Debian and Ubuntu).
