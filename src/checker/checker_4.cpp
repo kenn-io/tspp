@@ -2683,7 +2683,7 @@ bool Checker::removeSubtypes(std::vector<Type*>& types, bool hasObjectTypes) {
       if (keyProperty != nullptr) {
         keyPropertyType = getRegularTypeOfLiteralType(getTypeOfSymbol(keyProperty));
       }
-      for (Type* target : std::vector<Type*>(types)) {
+      for (Type* target : types) {
         if (source != target) {
           if (count == 100000) {
             // After 100000 subtype checks we estimate the remaining amount of work by assuming the
@@ -5499,14 +5499,13 @@ Type* Checker::getContextualType(ast::Node* node, ContextFlags contextFlags) {
     case ast::Kind::ArrayLiteralExpression: {
       Type* t = getApparentTypeOfContextualType(parent, contextFlags);
       std::span<ast::Node* const> elements = parent->elements();
-      auto it = std::ranges::find(elements, node);
-      if (it == elements.end()) {
+      int32_t elementIndex = ast::indexOfNode(elements, node);
+      if (elementIndex < 0) {
         return nullptr;
       }
       auto [firstSpreadIndex, lastSpreadIndex] = getSpreadIndices(parent);
-      return getContextualTypeForElementExpression(t, static_cast<int32_t>(it - elements.begin()),
-                                                   static_cast<int32_t>(elements.size()), firstSpreadIndex,
-                                                   lastSpreadIndex);
+      return getContextualTypeForElementExpression(t, elementIndex, static_cast<int32_t>(elements.size()),
+                                                   firstSpreadIndex, lastSpreadIndex);
     }
     case ast::Kind::ConditionalExpression: {
       auto* cond = parent->asConditionalExpression();
