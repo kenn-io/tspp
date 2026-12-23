@@ -296,6 +296,9 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   bool useStore() const { return opts_.useStore || opts_.storeDiscardAndRecheck; }
   // See ProgramOptions::storeTasks.
   int storeTasks() const { return opts_.useStore && !opts_.storeDiscardAndRecheck ? opts_.storeTasks : 0; }
+  // Whether the store's threaded tasks met a result that depends on the order of the files, so one task checked them
+  // again.
+  bool recheckedWithOneTask() const { return recheckedWithOneTask_; }
   bool storeDiscardAndRecheck() const { return opts_.storeDiscardAndRecheck; }
   checker::CheckerStore* checkerStore();
   std::vector<ast::DiagnosticPtr> getConfigFileParsingDiagnostics() const;
@@ -408,6 +411,7 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   // TEST HARNESS: creates the store tasks once; false if the harness declines.
   bool createStoreTaskCheckers(int tasks);
   std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithStoreTasks(ast::SourceFile* firstFile);
+  void recheckWithOneStoreTask(ast::SourceFile* firstFile);
   // TEST HARNESS: the task that checked file, once the store-task harness has run.
   checker::Checker* storeTaskOwner(ast::SourceFile* file) const;
   checker::Checker* storeTaskForQueries() const;
@@ -439,14 +443,19 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   checker::DenseLayout denseLayout_;
   std::once_flag checkerPoolOnce_;
   std::unique_ptr<checker::CheckerHost> checkerHost_;
-  std::once_flag checkerPreludeOnce_;
-  std::unique_ptr<checker::CheckerPrelude> checkerPrelude_;
-  std::once_flag checkerStoreOnce_;
-  std::unique_ptr<checker::CheckerStore> checkerStore_;
+  // What this program's checkers share, each built on first use. recheckWithOneStoreTask replaces it.
+  struct SharedCheckerState {
+    std::once_flag preludeOnce;
+    std::unique_ptr<checker::CheckerPrelude> prelude;
+    std::once_flag storeOnce;
+    std::unique_ptr<checker::CheckerStore> store;
+  };
+  std::unique_ptr<SharedCheckerState> sharedCheckerState_ = std::make_unique<SharedCheckerState>();
   std::vector<std::unique_ptr<checker::Checker>> storeTaskCheckers_;  // TEST HARNESS, see storeTasks()
   std::vector<std::unique_ptr<checker::Checker>> discardedCheckers_;  // --store-recheck: see getSemanticDiagnostics
   std::vector<checker::Checker*> storeTaskOwners_;                    // the task that checked each file
   bool storeTasksDeclined_ = false;
+  bool recheckedWithOneTask_ = false;  // see recheckWithOneStoreTask
   std::unique_ptr<CheckerPool> checkerPool_;
   core::BackgroundWork cleanup_;  // frees what loading the files left behind
 };

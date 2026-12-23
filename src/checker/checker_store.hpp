@@ -277,6 +277,11 @@ class CheckerStore {
     std::atomic<uint64_t> contentOrderTieBreaks{0};
     std::atomic<uint64_t> creationIdTieBreaks{0};
   };
+  // Notes that a result may depend on which file reached it first: a cycle (cut where it was entered), a limit (hit at
+  // some depth from where the work began), or an error dropped while printing a type. One task reaches files in
+  // program order, as tsgo does; tasks on several threads do not, so Program checks the files again with one task.
+  void noteOrderDependence() { orderDependent_.store(true, std::memory_order_relaxed); }
+  bool orderDependent() const { return orderDependent_.load(std::memory_order_relaxed); }
   Stats& stats() { return stats_; }
   const Stats& stats() const { return stats_; }
 
@@ -308,6 +313,7 @@ class CheckerStore {
   std::array<std::mutex, 256> stripes_;
   Checker* programOwner_ = nullptr;
   Stats stats_;
+  std::atomic<bool> orderDependent_{false};
 };
 
 }  // namespace tspp::checker
