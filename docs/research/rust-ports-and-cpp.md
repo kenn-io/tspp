@@ -2,7 +2,7 @@
 type: Explanation
 title: Native TypeScript checkers
 description: Research on Rust TypeScript checker ports and C++ performance.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T21:00:07Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T21:34:50Z" }
 ---
 
 # Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them
@@ -508,6 +508,9 @@ with 16 threads.
 
 On VS Code the store ran 6% more instructions than the pool before and 0.5%
 more now. Peak memory and output did not change.
+
+A second build with the new script gave the same instruction counts to within
+0.2%. The host was busier then, and the store's cache misses fell by only 5–7%.
 
 Elapsed times at 16 threads varied too much to compare, because other jobs
 kept the host busy. With four threads on the four idlest cores, the store
