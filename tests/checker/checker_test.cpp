@@ -5331,6 +5331,103 @@ async function b() { const y: number = await s; }
   EXPECT_EQ(second[0]->code(), 2322);
 }
 
+TEST(CheckerStore, ATypeAnotherTaskPublishedStillHasItsArgumentsChecked) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/types.ts", R"(
+interface Constrained<T extends { a: string }> { value: T }
+export interface Holder<State> { field: Constrained<State> }
+)"},
+      {"/.src/user.ts", R"(
+import { Holder } from "./types";
+declare const holder: Holder<number>;
+export const field = holder.field;
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noEmit", "true"}};
+  StoreTaskProgram store(files, cfg, 0);
+  // Checking user.ts resolves the type of Constrained<State>. Its results are never committed, so checking types.ts
+  // next finds what a task finds while another one is still checking user.ts.
+  store.program->getTypeChecker().checkSourceFileDiscarded(store.file("user.ts"), false);
+  auto diagnostics = store.program->getSemanticDiagnostics(store.file("types.ts"));
+  ASSERT_EQ(diagnostics.size(), 1U);
+  EXPECT_EQ(diagnostics[0]->code(), 2344);
+}
+
+TEST(CheckerStore, MissingPropertyErrorsDoNotDependOnFileOrder) {
+  // Reporting b.ts's error prints the type of Obj, which checks a.ts's arrow function for the first time and queues
+  // an error of its own.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+export const Obj = { Updaters: { Template: { commit: (v: number) => Obj.Updaters.Core.commit(v) } } };
+)"},
+      {"/.src/b.ts", R"(
+import { Obj } from "./a";
+export const x = Obj.Updaters.Core.simpleModal;
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noEmit", "true"}};
+  for (const char* first : {"a.ts", "b.ts"}) {
+    StoreTaskProgram store(files, cfg, 0);
+    (void)store.program->getSemanticDiagnostics(store.file(first));
+    for (const char* name : {"a.ts", "b.ts"}) {
+      auto diagnostics = store.program->getSemanticDiagnostics(store.file(name));
+      ASSERT_EQ(diagnostics.size(), 1U) << name << " after " << first;
+      EXPECT_EQ(diagnostics[0]->code(), 2339);
+    }
+  }
+}
+
+TEST(CheckerStore, ThreadedTasksRecheckOrderDependentProgramsWithOneTask) {
+  std::string recur = R"(
+type Dec<N extends number> = N extends 3 ? 2 : N extends 2 ? any : 0;
+export type Recur<N extends number, S> = N extends 0 ? S : Recur<Dec<N>, [S]>;
+)";
+  struct Case {
+    const char* what;
+    std::vector<testutil::harnessutil::TestFile> files;
+    bool rechecked;
+  };
+  std::vector<Case> cases = {
+      // Whichever file awaits first reports the cycle.
+      {"awaited cycle",
+       {{"/.src/a.ts",
+         "type S = string | Promise<S>;\ndeclare const p: Promise<S>;\n"
+         "async function a() { const x: number = await p; }\n"},
+        {"/.src/b.ts", "declare const s: S;\nasync function b() { const y: number = await s; }\n"}},
+       true},
+      // Whichever file instantiates Recur first reports the limit.
+      {"instantiation limit",
+       {{"/.src/lib.ts", recur},
+        {"/.src/a.ts", "import { Recur } from \"./lib\";\nexport let a: Recur<3, \"a\">;\n"},
+        {"/.src/b.ts", "import { Recur } from \"./lib\";\nexport let b: Recur<3, \"a\">;\n"}},
+       true},
+      {"no order dependence",
+       {{"/.src/a.ts", "export const a: number = \"a\";\n"},
+        {"/.src/b.ts", "import { a } from \"./a\";\nexport const b: string = a;\n"}},
+       false},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "esnext"}, {"skipLibCheck", "true"}, {"noEmit", "true"}};
+  for (const Case& c : cases) {
+    std::vector<std::string> oneTask = storeTaskDiagnostics(c.files, cfg, 0);
+    EXPECT_FALSE(oneTask.empty()) << c.what;
+    StoreTaskProgram threaded(c.files, cfg, 3, true);
+    EXPECT_EQ(threaded.semanticDiagnostics(), oneTask) << c.what;
+    EXPECT_EQ(threaded.program->recheckedWithOneTask(), c.rechecked) << c.what;
+    // Asked for in another order, each file reports what one task reports when asked in that order.
+    StoreTaskProgram single(c.files, cfg, 0);
+    StoreTaskProgram asked(c.files, cfg, 3, true);
+    for (auto it = c.files.rbegin(); it != c.files.rend(); ++it) {
+      std::string name = it->unitName.substr(std::string("/.src/").size());
+      auto want = single.program->getSemanticDiagnostics(single.file(name));
+      auto got = asked.program->getSemanticDiagnostics(asked.file(name));
+      ASSERT_EQ(got.size(), want.size()) << c.what << " " << name;
+      for (size_t i = 0; i < got.size(); i++) {
+        EXPECT_EQ(formatChain(*got[i]), formatChain(*want[i])) << c.what << " " << name;
+      }
+    }
+  }
+}
+
 TEST(CheckerStore, ExhaustiveSwitchOnOptionalPropertyWithExplicitUndefined) {
   TestConfiguration cfg{{"strict", "true"}, {"exactOptionalPropertyTypes", "true"}, {"noEmit", "true"}};
   std::vector<testutil::harnessutil::TestFile> files = {{"/.src/a.ts", R"(
