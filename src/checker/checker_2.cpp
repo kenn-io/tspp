@@ -8969,6 +8969,7 @@ Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diag
   // For a union, get a union of the awaited types of each constituent.
   if (core::hasFlag(t->flags, TypeFlags::Union)) {
     if (std::ranges::find(awaitedTypeStack_, t) != awaitedTypeStack_.end()) {
+      noteOrderDependence();
       if (errorNode != nullptr) {
         error(
             errorNode,
@@ -8994,6 +8995,7 @@ Type* Checker::getAwaitedTypeNoAliasEx(Type* t, ast::Node* errorNode, const diag
   Type* promisedType = getPromisedTypeOfPromiseEx(t, nullptr /*errorNode*/, &thisTypeForError);
   if (promisedType != nullptr) {
     if (t == promisedType || std::ranges::find(awaitedTypeStack_, promisedType) != awaitedTypeStack_.end()) {
+      noteOrderDependence();
       // Verify that we don't have a bad actor in the form of a promise whose promised type is the same as the
       // promise type, or a mutually recursive promise. If so, we return undefined as we cannot guess the shape.
       // If this were the actual case in the JavaScript, this Promise would never resolve.

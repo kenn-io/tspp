@@ -2,7 +2,7 @@
 type: Explanation
 title: Native TypeScript checkers
 description: Research on Rust TypeScript checker ports and C++ performance.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-22T12:45:42Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-22T22:44:06Z" }
 ---
 
 # Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them
@@ -2123,3 +2123,52 @@ memory changed by less than 0.5%. On 465 configs from VS Code, t3code and the
 TypeScript compiler, the file list and `--explainFiles` output matched pinned
 tsgo. ThreadSanitizer reported no races while loading both projects or
 checking two smaller ones with eight checkers.
+
+### Repeatable output from the threaded store, 2026-12-22
+
+The threaded store's output still varied between runs in six conformance configurations. Three causes were bugs or
+tsgo behavior that the store can avoid, and the rest are results that depend on the order of files.
+
+- **Lost errors.** A task publishes the type of a type reference at once but kept the reference's symbol to itself
+  until it committed. Another task that found the type and no symbol skipped the check of the type arguments. In
+  `subclassThisTypeAssignable01`, 212 of 1,600 runs at four and eight tasks missed one or two TS2344 errors. None of
+  1,600 did after publishing the symbol too.
+- **Half-built symbols.** ThreadSanitizer found tasks reading the symbol of a member with a computed name while
+  another task was still adding its declarations. Readers now wait for the member table.
+- **Errors queued late.** tsgo runs missing-property errors at the end of a file and drops any that running them
+  queues. Whether it reports the error in `a.ts` of `selfReferencingObjectLiteralErrorSharedChecker` depends on which
+  file comes first. The store now runs them all, so that test joins the list of expected differences.
+- **Order-dependent results.** After a cycle, a limit, an error dropped while printing a type, or a wait cycle, the
+  program is checked again by one task.
+
+tsgo itself printed the same output with `--singleThreaded`, four and eight checkers on 465 configs from VS Code,
+t3code and the TypeScript compiler. Its reference baselines are single-threaded, so that is the output to match.
+
+| Check | Runs | Result |
+| --- | ---: | --- |
+| Conformance corpus, 3 to 16 threaded tasks | 8 | the ten listed differences each time, as with one task |
+| 465 configs, 4 and 16 threaded tasks | 1,860 | no config varied; 464 match tsgo |
+| 464 configs, 4 and 8 threaded tasks, overloaded host | 9,587 | no config varied |
+| Four of the varying tests on their own, 4, 8 and 16 tasks | 6,000 | one output per test |
+
+The config that differs is t3code's `tsconfig.base.json`, which the store orders differently on any number of tasks:
+two errors among 46,039 lines name another union member.
+
+Rechecks are rare in real projects. The TypeScript compiler's `tsconfig-base.json` is rechecked every time. Among the
+others it happened once in the 1,860 runs and once in the 9,587, where a type's base constraint led back to itself only
+in the order those threads took. The first version also rechecked when two tasks each waited for the other's variances,
+once in about 90 runs of VS Code on an overloaded host. That is not needed: `computeVariances` already gives the same
+result wherever a circular measurement starts. In a build that never waits for another task's variances, 9 to 67 types
+per run were measured twice, and the output of VS Code, t3code and the corpus stayed the same.
+
+ThreadSanitizer reported no races on the t3code server, the store's unit tests, or 40 runs of five small programs that
+also check the library files. Unpinned on 128 CPUs it sometimes hung in oneTBB's idle workers while loading files,
+before any checking, so those runs were pinned to a few CPUs each.
+
+I alternated release builds on 16 physical cores of a Linux Threadripper PRO 5995WX, against `6e941dd`, with 16
+threaded tasks. Other users were active on the host. Medians of 12 pairs:
+
+| Project | Before (s) | After (s) | Faster pairs | User instructions | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| t3code server | 1.220 | 1.210 | 6 | 54.6B → 54.6B | 2,566 → 2,566 |
+| VS Code | 2.250 | 2.290 | 6 | 110.5B → 111.0B | 4,980 → 4,998 |

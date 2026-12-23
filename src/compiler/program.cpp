@@ -540,8 +540,9 @@ const checker::DenseLayout& Program::denseLayout() {
 const checker::CheckerPrelude* Program::checkerPrelude() {
   denseLayout();
   checkerPool();
-  std::call_once(checkerPreludeOnce_, [this] { checkerPrelude_ = checker::CheckerPrelude::build(*checkerHost_); });
-  return checkerPrelude_.get();
+  SharedCheckerState& state = *sharedCheckerState_;
+  std::call_once(state.preludeOnce, [&] { state.prelude = checker::CheckerPrelude::build(*checkerHost_); });
+  return state.prelude.get();
 }
 
 checker::CheckerStore* Program::checkerStore() {
@@ -549,8 +550,9 @@ checker::CheckerStore* Program::checkerStore() {
     return nullptr;
   }
   bindSourceFiles();
-  std::call_once(checkerStoreOnce_, [this] { checkerStore_ = checker::CheckerStore::build(processed_.files); });
-  return checkerStore_.get();
+  SharedCheckerState& state = *sharedCheckerState_;
+  std::call_once(state.storeOnce, [&] { state.store = checker::CheckerStore::build(processed_.files); });
+  return state.store.get();
 }
 
 CheckerPool& Program::checkerPool() {
@@ -1452,9 +1454,17 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks(as
       }
     }
     storeTaskOwners_ = std::move(owners);
+    if (opts_.storeTaskThreads && checkerStore()->orderDependent()) {
+      recheckWithOneStoreTask(firstFile);
+    }
   }
   for (const std::unique_ptr<checker::Checker>& c : storeTaskCheckers_) {
     c->syncStoreDiagnostics();
+  }
+  if (firstFile != nullptr) {
+    // The caller asks the file's owner for its diagnostics. After a recheck, asking for the others here would check
+    // them before their turn.
+    return {};
   }
   std::vector<ast::DiagnosticPtr> result;
   for (size_t i = 0; i < files.size(); i++) {
@@ -1464,6 +1474,26 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks(as
     }
   }
   return sortAndDeduplicateDiagnostics(std::move(result));
+}
+
+// Tasks on several threads reach files in no fixed order. If one of them met a result that depends on that order, drops
+// everything they computed and checks the files with one task, as a single checker does: in program order, or, once a
+// query has named firstFile, in the order queries ask for them.
+void Program::recheckWithOneStoreTask(ast::SourceFile* firstFile) {
+  storeTaskCheckers_.clear();
+  sharedCheckerState_ = std::make_unique<SharedCheckerState>();
+  TSPP_ASSERT(createStoreTaskCheckers(1), "checker store: the prelude was built before");
+  checker::Checker* c = storeTaskCheckers_.front().get();
+  std::span<ast::SourceFile* const> files = processed_.files;
+  for (size_t i = 0; i < files.size(); i++) {
+    if (storeTaskOwners_[i] != nullptr) {
+      storeTaskOwners_[i] = c;
+      if (firstFile == nullptr) {
+        c->getDiagnostics(files[i]);
+      }
+    }
+  }
+  recheckedWithOneTask_ = true;
 }
 
 // getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file, including bind diagnostics,

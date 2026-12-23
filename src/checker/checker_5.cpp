@@ -202,6 +202,7 @@ Type* Checker::instantiateTypeWithAlias(Type* t, TypeMapper* m, TypeAlias* alias
   }
   if (instantiationStack_.size() == 100 || instantiationCount_ >= 5'000'000) {
     TSPP_CENSUS_RECORD(InstantiationLimit);
+    noteOrderDependence();
     // We have reached 100 recursive type instantiations, or 5M type instantiations caused by the same statement
     // or expression. There is a very high likelihood we're dealing with a combination of infinite generic types
     // that perpetually generate new type identities, so we stop the recursion here by yielding the error type.

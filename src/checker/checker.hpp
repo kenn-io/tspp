@@ -2321,6 +2321,12 @@ class Checker {
           if (uint32_t existing = activeTask_->read(table, sk.file, sk.key); existing != 0) {
             return storeDecodeSymbol(existing);
           }
+          if (shareInstantiationMaps_) {
+            // This task's table reaches the others only when it commits, but they can already see the type this
+            // symbol leads to. Without the symbol they would skip checks on the node, such as its type arguments'
+            // constraints.
+            sym = publishOnce(symbolNodeLinks_.get(node)->resolvedSymbol, sym);
+          }
           activeTask_->writeWithPayloads(table, sk.file, sk.key, storeEncodeSymbol(sym), frame.peek());
           frame.commitAndDrop();
         }
@@ -3170,8 +3176,10 @@ class Checker {
   }
   // Waits until released() says another task has completed or given up its claim on key. Returns false if waiting
   // would never end.
+  // A task that gives up computes the group itself, so its result usually depends on which task came first; pass false
+  // for cycleAffectsResult when it does not.
   template <class Released>
-  bool waitForClaim(const void* key, Released&& released) {
+  bool waitForClaim(const void* key, Released&& released, bool cycleAffectsResult = true) {
     // The wait edge goes up before the cycle check, which runs again while waiting: two tasks that start waiting on
     // each other at once each see the other's edge (the edges are written and read sequentially consistently), so at
     // least one of them gives up instead of both spinning.
@@ -3181,6 +3189,9 @@ class Checker {
     uint32_t yields = 0;
     while (!released()) {
       if (yields % cycleCheckInterval == 0 && claimWouldDeadlock(key)) {
+        if (cycleAffectsResult) {
+          noteOrderDependence();
+        }
         waitingFor_.store(nullptr, std::memory_order_seq_cst);
         return false;
       }
@@ -4727,6 +4738,11 @@ class Checker {
       std::make_unique<std::atomic<std::atomic<const void*>*>[]>(kMaxClaimChunks);
   std::vector<std::unique_ptr<ClaimChunk>> claimChunkStorage_;
   std::atomic<size_t> claimCount_{0};
+  void noteOrderDependence() const {
+    if (store_ != nullptr) {
+      store_->noteOrderDependence();
+    }
+  }
   bool sharesClaims() const { return shareInstantiationMaps_ && store_ != nullptr; }
   std::atomic<const void*>& claimSlot(size_t i) const {
     return claimChunks_[i >> kClaimChunkBits].load(std::memory_order_acquire)[i & (kClaimChunk - 1)];
