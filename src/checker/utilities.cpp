@@ -585,8 +585,10 @@ Checker::TypeRank Checker::typeRank(Type* t) {
   if (t == nullptr) {
     return TypeRank{.height = 0, .lastSyntax = 0, .contentHash = 0};
   }
-  if (const TypeRank* rank = storeTypeRanks_.tryGet(t->id); rank != nullptr && rank->height < TypeRank::kInProgress) {
-    return *rank;
+  if (const uint32_t* slot = storeTypeRankSlots_.tryGet(t->id); slot != nullptr && *slot != 0) {
+    if (const TypeRank& rank = storeTypeRanks_[*slot - 1]; rank.height < TypeRank::kInProgress) {
+      return rank;
+    }
   }
   uint32_t minCycleDepth = ~uint32_t{0};
   return computeTypeRank(t, minCycleDepth);
@@ -594,12 +596,17 @@ Checker::TypeRank Checker::typeRank(Type* t) {
 
 Checker::TypeRank Checker::computeTypeRank(Type* t, uint32_t& outMinCycleDepth) {
   uint32_t id = t->id;
-  // Arena-backed slots stay put when ranking a child adds another page.
-  TypeRank& cached = storeTypeRanks_.get(id, arena_);
-  if (cached.height < TypeRank::kInProgress) {
-    return cached;
+  uint32_t& slot = storeTypeRankSlots_.get(id, arena_);
+  if (slot == 0) {
+    storeTypeRanks_.emplace_back();
+    slot = static_cast<uint32_t>(storeTypeRanks_.size());
   }
-  if (cached.height == TypeRank::kInProgress) {
+  // Ranking a child can move the entries, so keep the position.
+  const size_t position = slot - 1;
+  if (storeTypeRanks_[position].height < TypeRank::kInProgress) {
+    return storeTypeRanks_[position];
+  }
+  if (storeTypeRanks_[position].height == TypeRank::kInProgress) {
     for (uint32_t i = 0; i < static_cast<uint32_t>(activeRankStack_.size()); ++i) {
       if (activeRankStack_[i] == id) {
         outMinCycleDepth = std::min(outMinCycleDepth, i);
@@ -610,7 +617,7 @@ Checker::TypeRank Checker::computeTypeRank(Type* t, uint32_t& outMinCycleDepth) 
   }
   uint32_t myDepth = static_cast<uint32_t>(activeRankStack_.size());
   activeRankStack_.push_back(id);
-  cached.height = TypeRank::kInProgress;
+  storeTypeRanks_[position].height = TypeRank::kInProgress;
   uint32_t localMinCycleDepth = ~uint32_t{0};
 
   RankHasher hasher;
@@ -1248,10 +1255,10 @@ Checker::TypeRank Checker::computeTypeRank(Type* t, uint32_t& outMinCycleDepth) 
   TypeRank rank{.height = height, .lastSyntax = lastSyntax, .contentHash = hasher.h};
   if (localMinCycleDepth < myDepth) {
     // Rank depended on an active ancestor's kInProgress sentinel; do not poison the cache.
-    cached.height = TypeRank::kUncomputed;
+    storeTypeRanks_[position].height = TypeRank::kUncomputed;
     outMinCycleDepth = std::min(outMinCycleDepth, localMinCycleDepth);
   } else {
-    cached = rank;
+    storeTypeRanks_[position] = rank;
   }
   return rank;
 }
