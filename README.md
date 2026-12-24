@@ -92,6 +92,13 @@ See [bench/README.md](bench/README.md) for PGO + BOLT training, CPU pinning, cus
 python3 tools/status/render.py --out build/site
 ```
 
+## Contributing
+
+We welcome bug reports and feature requests from everyone. To protect our users'
+security, we accept pull requests only from trusted collaborators, so please do
+not send unsolicited ones. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+report a problem, request a feature, or become a collaborator.
+
 ## License
 
 MIT License, Copyright (c) 2026 Kenn Software, Inc. See [LICENSE](LICENSE).
