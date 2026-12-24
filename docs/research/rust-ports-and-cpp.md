@@ -2,7 +2,7 @@
 type: Explanation
 title: Native TypeScript checkers
 description: Research on Rust TypeScript checker ports and C++ performance.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T21:34:50Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-24T07:25:30Z" }
 ---
 
 # Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them
@@ -2203,3 +2203,35 @@ threaded tasks. Other users were active on the host. Medians of 12 pairs:
 | --- | ---: | ---: | ---: | ---: | ---: |
 | t3code server | 1.220 | 1.210 | 6 | 54.6B → 54.6B | 2,566 → 2,566 |
 | VS Code | 2.250 | 2.290 | 6 | 110.5B → 111.0B | 4,980 → 4,998 |
+
+### Large array literals, 2026-12-23
+
+Checking a long array literal took time that grew with the square of its
+length ([#119](https://github.com/kenn-io/tspp/issues/119)). Two steps did
+work for every element that tsgo does not do. `getContextualType` searched
+the array from the start for each element, where tsgo uses a binary search.
+`removeSubtypes` copied the whole list of element types before it compared
+each one.
+
+These are user instructions, in billions, for a file with one array of
+`{id, name}` rows. I used release builds with `--singleThreaded`. The middle
+column has only the first fix.
+
+| Elements | tsgo | Binary search only | Both fixes |
+| ---: | ---: | ---: | ---: |
+| 50,000 | 4.2 | 3.2 | 2.2 |
+| 100,000 | 7.7 | 7.8 | 3.8 |
+| 200,000 | 12.5 | 22.8 | 7.1 |
+| 400,000 | 24.7 | 75.5 | 13.7 |
+
+At 400,000 elements tspp took 1.8 seconds and tsgo took 4.5. With the first
+fix alone it took 14.7. At 100,000 elements it took 24.6 seconds without
+either fix. Other jobs were running on the host, so the times are rough.
+
+To look for other cases like this, I generated 72 kinds of source, such as
+long unions, switches, classes and argument lists, and compared the
+instruction counts of the two checkers. Before the fixes, tspp ran up to 3.5
+times tsgo's instructions on arrays of 8,000 objects. On the other kinds that
+cost enough to measure, it ran at most about 30% more. I then checked the 39
+cheapest kinds with 80,000 items and both fixes. tspp ran fewer instructions
+than tsgo on all of them. Every output matched tsgo's.
