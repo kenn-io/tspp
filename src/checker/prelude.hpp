@@ -84,7 +84,7 @@ struct PreludeTypeOverlay {
   Type* resolvedInferredTrueType = nullptr;
   Type* resolvedDefaultConstraint = nullptr;
   Type* resolvedConstraintOfDistributive = nullptr;
-  TypeMapper* combinedMapper = nullptr;
+  StoredMapper combinedMapper;
 };
 static_assert(std::is_trivially_destructible_v<PreludeTypeOverlay>);
 

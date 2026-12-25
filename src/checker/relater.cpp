@@ -4283,11 +4283,13 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       std::span<Type* const> sourceParams = s->asConditionalType()->root->inferTypeParameters;
       Type* sourceExtends = s->asConditionalType()->extendsType;
       TypeMapper* mapper = nullptr;
+      ScopedInferenceContext scope(*c_);
       if (!sourceParams.empty()) {
         // If the source has infer type parameters, we instantiate them in the context of the target
         InferenceContext* ctx =
             c_->newInferenceContext(sourceParams, nullptr /*signature*/, InferenceFlags::None,
                                     [this](Type* a, Type* b, bool report) { return isRelatedToWorker(a, b, report); });
+        scope.reset(ctx);
         c_->inferTypes(ctx->inferences, t->asConditionalType()->extendsType, sourceExtends,
                        InferencePriorityNoConstraints | InferencePriorityAlwaysStrict, false);
         sourceExtends = c_->instantiateType(sourceExtends, ctx->mapper);

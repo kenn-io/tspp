@@ -13,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <span>
 #include <string>
@@ -69,7 +70,49 @@ struct SignatureExtra;
 struct CompositeSignature;
 struct TypePredicate;
 struct IndexInfo;
-struct TypeMapper;
+enum class TypeMapperKind : uint8_t {
+  Unknown = 0,
+  Simple,
+  Array,
+  ArrayToSingle,
+  Function,
+  Merged,
+  Composite,
+  Inference,
+  Deferred,
+};
+
+struct TypeMapper {
+  TypeMapperKind kind = TypeMapperKind::Unknown;
+  // Whether a type, symbol or signature can reach this mapper, so that it outlives the call that made it. Relaxed is
+  // enough: a mapper is marked before the object holding it is published.
+  std::atomic<bool> kept{false};
+
+  Type* map(Checker& c, Type* t);
+  bool mapsThisOnly() const;
+};
+
+// Marks m, the mappers it is made of and those of the inference contexts it reads as kept.
+void keepTypeMapper(TypeMapper* m);
+
+// A field of a type, symbol or signature that holds a mapper. Every such field uses this type, because
+// Checker::releaseInferenceContext reuses a context that no kept mapper reads.
+class StoredMapper {
+ public:
+  StoredMapper() = default;
+  StoredMapper& operator=(TypeMapper* m) {
+    if (m != nullptr && !m->kept.load(std::memory_order_relaxed)) {
+      keepTypeMapper(m);
+    }
+    mapper_ = m;
+    return *this;
+  }
+  operator TypeMapper*() const { return mapper_; }
+  TypeMapper* operator->() const { return mapper_; }
+
+ private:
+  TypeMapper* mapper_ = nullptr;
+};
 
 // 128-bit cache key for interning type lists, unions, intersections, instantiations, etc. (Go's xxh3.Uint128).
 struct CacheHashKey {
@@ -941,7 +984,7 @@ struct StructuredType : ConstrainedType {
 
 struct ObjectType : StructuredType {
   Type* target = nullptr;
-  TypeMapper* mapper = nullptr;
+  StoredMapper mapper;
   InstantiationMap* instantiations = nullptr;  // owned by Checker's instantiationMaps_ deque
 };
 
@@ -967,7 +1010,7 @@ struct MemberLayout {
 
 struct LazyState {
   MemberLayout* layout = nullptr;
-  TypeMapper* mapper = nullptr;
+  StoredMapper mapper;
   std::span<Type* const> baseTypes;
   bool propertiesResolved = false;
 };
@@ -1073,7 +1116,7 @@ struct IntersectionType : UnionOrIntersectionType {
 struct TypeParameter : ConstrainedType {
   Type* constraint = nullptr;
   Type* target = nullptr;
-  TypeMapper* mapper = nullptr;
+  StoredMapper mapper;
   bool isThisType = false;
   bool isDistributed = false;
   Type* resolvedDefaultType = nullptr;
@@ -1126,8 +1169,8 @@ struct ConditionalType : ConstrainedType {
   Type* resolvedInferredTrueType = nullptr;
   Type* resolvedDefaultConstraint = nullptr;
   Type* resolvedConstraintOfDistributive = nullptr;
-  TypeMapper* mapper = nullptr;
-  TypeMapper* combinedMapper = nullptr;
+  StoredMapper mapper;
+  StoredMapper combinedMapper;
 };
 
 // Signature, TypePredicate, IndexInfo
@@ -1161,7 +1204,7 @@ struct Signature {
   std::span<ast::Symbol* const> parameters;
   Type* resolvedReturnType = nullptr;
   Signature* target = nullptr;
-  TypeMapper* mapper = nullptr;
+  StoredMapper mapper;
   SignatureExtra* extra = nullptr;
   // Store mode: free, claimed by the task resolving the return type, or complete once resolvedReturnType is
   // published (see Checker::getReturnTypeOfSignature).
@@ -1279,7 +1322,7 @@ struct ValueSymbolExtra {
 struct ValueSymbolLinks {
   Type* resolvedType = nullptr;
   ast::Symbol* target = nullptr;
-  TypeMapper* mapper = nullptr;
+  StoredMapper mapper;
   ValueSymbolExtra* extra = nullptr;
   // Store mode: free, claimed by the task computing resolvedType, or complete once it is published here.
   enum : uint8_t { kFree = 0, kClaimed = 1, kComplete = 2 };
@@ -1683,6 +1726,44 @@ struct InferenceContext {
   TypeMapper* outerReturnMapper = nullptr;    // Type mapper for inferences from return types of outer function (if any)
   std::vector<Type*> inferredTypeParameters;  // Inferred type parameters for function result
   std::vector<IntraExpressionInferenceSite> intraExpressionInferenceSites;
+};
+
+// Owns a checker's inference contexts and infos. Go's garbage collector frees them; here a released one is used again.
+class InferenceStorage {
+ public:
+  InferenceStorage() = default;
+  InferenceStorage(const InferenceStorage&) = delete;
+  InferenceStorage& operator=(const InferenceStorage&) = delete;
+  ~InferenceStorage();
+
+  InferenceContext* takeContext();
+  InferenceInfo* takeInfo();
+  void release(InferenceContext* n);
+  // Whether no context was ever made.
+  bool empty() const { return contexts_.empty() && infos_.empty(); }
+
+ private:
+  std::deque<InferenceContext> contexts_;
+  std::deque<InferenceInfo> infos_;
+  std::vector<InferenceContext*> freeContexts_;
+  std::vector<InferenceInfo*> freeInfos_;
+};
+
+// Releases a context when the caller is done with it.
+class ScopedInferenceContext {
+ public:
+  explicit ScopedInferenceContext(Checker& c, InferenceContext* n = nullptr) : checker_(c), n_(n) {}
+  ScopedInferenceContext(const ScopedInferenceContext&) = delete;
+  ScopedInferenceContext& operator=(const ScopedInferenceContext&) = delete;
+  ~ScopedInferenceContext();
+
+  InferenceContext* get() const { return n_; }
+  // Replaces the context, releasing the one held before.
+  void reset(InferenceContext* n);
+
+ private:
+  Checker& checker_;
+  InferenceContext* n_;
 };
 
 struct VarianceLinks {

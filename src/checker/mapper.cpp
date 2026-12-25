@@ -139,6 +139,40 @@ TypeMapper* mergeTypeMappers(core::Arena& arena, TypeMapper* m1, TypeMapper* m2)
   return m2;
 }
 
+void keepTypeMapper(TypeMapper* m) {
+  if (m == nullptr || m->kept.load(std::memory_order_relaxed)) {
+    return;
+  }
+  m->kept.store(true, std::memory_order_relaxed);
+  switch (m->kind) {
+    case TypeMapperKind::Merged:
+      keepTypeMapper(castTypeMapper<MergedTypeMapper>(m, TypeMapperKind::Merged)->m1);
+      keepTypeMapper(castTypeMapper<MergedTypeMapper>(m, TypeMapperKind::Merged)->m2);
+      break;
+    case TypeMapperKind::Composite:
+      keepTypeMapper(castTypeMapper<CompositeTypeMapper>(m, TypeMapperKind::Composite)->m1);
+      keepTypeMapper(castTypeMapper<CompositeTypeMapper>(m, TypeMapperKind::Composite)->m2);
+      break;
+    case TypeMapperKind::Inference:
+      if (InferenceContext* n = castTypeMapper<InferenceTypeMapper>(m, TypeMapperKind::Inference)->n; n != nullptr) {
+        keepTypeMapper(n->mapper);
+        keepTypeMapper(n->nonFixingMapper);
+        keepTypeMapper(n->returnMapper);
+        keepTypeMapper(n->outerReturnMapper);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+void setContextMapper(InferenceContext* n, TypeMapper* InferenceContext::* field, TypeMapper* m) {
+  if (n->mapper->kept.load(std::memory_order_relaxed)) {
+    keepTypeMapper(m);
+  }
+  n->*field = m;
+}
+
 TypeMapper* newInferenceTypeMapper(core::Arena& arena, InferenceContext* n, bool fixing) {
   auto* m = arena.make<InferenceTypeMapper>();
   m->kind = TypeMapperKind::Inference;

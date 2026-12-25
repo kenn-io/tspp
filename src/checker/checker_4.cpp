@@ -39,13 +39,7 @@ bool isZeroBigInt(Type* t) { return getBigIntLiteralValue(t) == BigIntValue{}; }
 // candidate vectors' capacity but start each member with no inferences.
 void resetConditionalInferences(core::Arena& arena, InferenceContext* context) {
   for (InferenceInfo* info : context->inferences) {
-    info->candidates.clear();
-    info->contraCandidates.clear();
-    info->inferredType = nullptr;
-    info->priority = InferencePriorityMaxValue;
-    info->topLevel = true;
-    info->isFixed = false;
-    info->impliedArity = -1;
+    resetInferenceInfo(info);
   }
   context->mapper = newInferenceTypeMapper(arena, context, true);
   context->nonFixingMapper = newInferenceTypeMapper(arena, context, false);
@@ -361,6 +355,27 @@ Type* Checker::getConditionalType(ConditionalRoot* root, TypeMapper* mapper, boo
   Type* result = nullptr;
   std::vector<Type*> extraTypes;
   int32_t tailCount = 0;
+  // A tail call's mapper can be made of an earlier context's, so every context lasts until the loop is done. Most
+  // types need only one.
+  struct Contexts {
+    Checker& c;
+    InferenceContext* first = nullptr;
+    std::vector<InferenceContext*> rest;
+
+    void add(InferenceContext* n) {
+      if (first == nullptr) {
+        first = n;
+      } else {
+        rest.push_back(n);
+      }
+    }
+    ~Contexts() {
+      c.releaseInferenceContext(first);
+      for (InferenceContext* n : rest) {
+        c.releaseInferenceContext(n);
+      }
+    }
+  } contexts{.c = *this};
   // We loop here for an immediately nested conditional type in the false position, effectively treating
   // types of the form 'A extends B ? X : C extends D ? Y : E extends F ? Z : ...' as a single construct for
   // purposes of resolution. We also loop here when resolution of a conditional type ends in resolution of
@@ -410,7 +425,8 @@ Type* Checker::getConditionalType(ConditionalRoot* root, TypeMapper* mapper, boo
       }
       nonFixing = context->nonFixingMapper;
       if (mapper != nullptr) {
-        context->nonFixingMapper = combineTypeMappers(context->nonFixingMapper, mapper);
+        setContextMapper(context, &InferenceContext::nonFixingMapper,
+                         combineTypeMappers(context->nonFixingMapper, mapper));
       }
       if (!checkTypeDeferred) {
         // We don't want inferences from constraints as they may cause us to eagerly resolve the
@@ -429,6 +445,8 @@ Type* Checker::getConditionalType(ConditionalRoot* root, TypeMapper* mapper, boo
         combinedMapper != nullptr ? instantiateType(root->extendsType, combinedMapper) : extendsType;
     if (slot != nullptr && context != nullptr && saveFixedInferences(arena_, root, context, nonFixing)) {
       *slot = context;
+    } else if (context != nullptr) {
+      contexts.add(context);
     }
     // We attempt to resolve the conditional type only when the check and extends types are non-generic
     if (!checkTypeDeferred && !isDeferredType(inferredExtendsType, checkTuples)) {

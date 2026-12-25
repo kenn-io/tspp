@@ -15,7 +15,7 @@ void hashPtr(uint64_t& h, const void* p) { hashMix(h, reinterpret_cast<uintptr_t
 std::unique_ptr<CheckerPrelude> CheckerPrelude::build(CheckerHost& host) {
   auto prelude = std::unique_ptr<CheckerPrelude>(new CheckerPrelude());
   prelude->checker_ = Checker::createPrelude(host, prelude->types_, prelude->signatures_);
-  if (!prelude->checker_->inferenceContextStorage_.empty() || !prelude->checker_->inferenceInfoStorage_.empty()) {
+  if (!prelude->checker_->inferenceStorage_.empty()) {
     return nullptr;
   }
   prelude->freeze();
@@ -37,8 +37,7 @@ void CheckerPrelude::freeze() {
   TSPP_ASSERT(signatures_.size() == static_cast<size_t>(checker_->signatureCount_),
               "prelude signature tracking mismatch");
   TSPP_ASSERT(checker_->deferredDiagnosticCallbacks_.empty(), "prelude deferred diagnostics must be materialized");
-  TSPP_ASSERT(checker_->inferenceContextStorage_.empty(), "prelude must not contain live inference contexts");
-  TSPP_ASSERT(checker_->inferenceInfoStorage_.empty(), "prelude must not contain live inference infos");
+  TSPP_ASSERT(checker_->inferenceStorage_.empty(), "prelude must not contain live inference contexts");
 
   if (checker_->enumNumberIndexInfo_ != nullptr) {
     indexInfos_.insert(checker_->enumNumberIndexInfo_);
