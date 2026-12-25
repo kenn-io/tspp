@@ -52,8 +52,7 @@ train_projects() {
     # tspp does not implement incremental checking and refuses such projects; check them as plain projects.
     train "$tspp" -p "$config" --noEmit --singleThreaded --incremental false --composite false
     # Four threads, so that waiting for another task's result is in the profile too.
-    TSPP_STORE_TASKS=4 TSPP_STORE_THREADS=1 \
-      train "$tspp" -p "$config" --noEmit --store --checkers 4 --incremental false --composite false
+    train "$tspp" -p "$config" --noEmit --store --checkers 4 --incremental false --composite false
   done
 }
 

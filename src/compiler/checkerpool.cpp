@@ -171,14 +171,14 @@ std::vector<int64_t> getCheckerAssociationWeights(std::span<const int64_t> baseW
 
 // Go newCheckerPoolWithAssignment, without the assignment hook.
 CheckerPool::CheckerPool(Program& program, checker::CheckerHost& host) : program_(program), host_(host) {
-  int64_t checkerCount = 4;
+  int64_t checkerCount = defaultCheckerCount;
   if (program.singleThreaded() || program.useStore()) {
     checkerCount = 1;
   } else if (std::optional<int64_t> c = program.options().checkers; c.has_value()) {
     checkerCount = *c;
   }
   checkerCount = std::max<int64_t>(
-      std::min<int64_t>({checkerCount, static_cast<int64_t>(program.getSourceFiles().size()), 256}), 1);
+      std::min<int64_t>({checkerCount, static_cast<int64_t>(program.getSourceFiles().size()), maxCheckerCount}), 1);
   checkers_.resize(static_cast<size_t>(checkerCount));
   for (int64_t i = 0; i < checkerCount; i++) {
     locks_.push_back(std::make_unique<std::mutex>());

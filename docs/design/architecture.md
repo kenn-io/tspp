@@ -2,7 +2,7 @@
 type: Explanation
 title: tspp architecture
 description: Architecture, goals, and implementation of the tspp TypeScript checker.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T20:56:43Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T21:04:51Z" }
 ---
 
 # tspp architecture
@@ -160,8 +160,10 @@ diagnostic.
 `compiler::CheckerPool` (`src/compiler/checkerpool.hpp`) ports `tsgo`'s `compiler/checkerpool.go`. By default tspp
 creates 4 checkers (or `N` with `--checkers N`, or 1 with `--singleThreaded`), partitioning files across checkers using
 `tsgo`'s FENNEL weighted streaming import-graph partitioner. Each checker owns its own arena, type IDs, and link stores,
-producing byte-identical diagnostics to `tsgo --checkers N`. Moving beyond independent checkers to shared results across
-threads is documented in [parallel-checker.md](parallel-checker.md).
+producing byte-identical diagnostics to `tsgo --checkers N`.
+
+With the experimental `--store` option, the same number of checkers share their results instead, and each takes the next
+unchecked file when it is free. [parallel-checker.md](parallel-checker.md) describes how.
 
 ### Porting rules
 

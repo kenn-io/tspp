@@ -3,6 +3,7 @@
 #include "driver/tsc.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <iterator>
 
 #include "compiler/compiler.hpp"
@@ -58,14 +59,18 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
                                         [&sys](const diagnostics::Message& message, std::span<const std::string> args) {
                                           sys.write(diagnostics::format(message.text, args) + "\n");
                                         });
+  // --store checks files on as many threads as there would be checkers without it.
+  int storeTasks = core::isTrue(options.singleThreaded)
+                       ? 1
+                       : static_cast<int>(std::clamp<int64_t>(options.checkers.value_or(compiler::defaultCheckerCount),
+                                                              1, compiler::maxCheckerCount));
   auto parseStart = std::chrono::steady_clock::now();
   std::unique_ptr<compiler::Program> program = compiler::Program::newProgram(compiler::ProgramOptions{
       .config = config,
       .useStore = useStore,
       .storeDiscardAndRecheck = storeDiscardAndRecheck,
-      // M4 step 4b test harness; see ProgramOptions::storeTasks.
-      .storeTasks = std::getenv("TSPP_STORE_TASKS") != nullptr ? std::atoi(std::getenv("TSPP_STORE_TASKS")) : 0,
-      .storeTaskThreads = std::getenv("TSPP_STORE_THREADS") != nullptr,
+      .storeTasks = storeTasks,
+      .storeTaskThreads = true,
       .host = host.get(),
   });
   // Declared after the program and its host, so it runs before their destructors on every return.
