@@ -2,7 +2,7 @@
 type: Explanation
 title: Native TypeScript checkers
 description: Research on Rust TypeScript checker ports and C++ performance.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-24T07:25:30Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T20:56:53Z" }
 ---
 
 # Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them
@@ -2235,3 +2235,69 @@ times tsgo's instructions on arrays of 8,000 objects. On the other kinds that
 cost enough to measure, it ran at most about 30% more. I then checked the 39
 cheapest kinds with 80,000 items and both fixes. tspp ran fewer instructions
 than tsgo on all of them. Every output matched tsgo's.
+
+### Unused allocator pages, 2026-12-24
+
+After a check with 16 store tasks, 652 MiB of the t3code server's resident
+memory and 814 MiB of VS Code's had never been written. I stopped the process
+at exit and looked for resident pages that held only zeros.
+
+Almost all of it was in mimalloc's 4 MiB pages. Each thread keeps one of these
+for every block size it uses between 64 and 512 KiB, about 15 sizes. Most of
+the pages held one to three blocks. On t3code, for example, 105 MiB was
+reserved for 160 KiB blocks and 10 MiB of it was in use. Transparent huge pages
+make the empty parts resident too. The arenas wasted very little.
+
+Building mimalloc with `MI_ENABLE_LARGE_PAGES=0` gives each block above 64 KiB
+its own allocation.
+
+With 16 threads I ran three release builds at once on separate sets of 16 cores
+of a Threadripper PRO 5995WX and rotated the sets for 10 or 11 rounds. The
+third build was a copy of the old one, to show the noise. Time and cycles are
+medians of the per-round ratios.
+
+| Project | Mode | Peak RSS (MiB) | Wall time | User cycles | Faster rounds |
+| --- | --- | ---: | ---: | ---: | ---: |
+| VS Code | 16 checkers | 5,269 → 4,991 | +0.2% | +1.5% | 3 of 10 |
+| VS Code | 16 store tasks | 4,994 → 4,558 | +2.3% | +2.5% | 5 of 11 |
+| t3code server | 16 checkers | 4,370 → 4,137 | +0.9% | +1.1% | 2 of 10 |
+| t3code server | 16 store tasks | 2,567 → 2,187 | 0.0% | -1.0% | 5 of 11 |
+
+The two copies of the old build differed by up to 1%. An earlier set of 40
+pairs, 10 for each row, had the new build faster in 14. So the change probably
+costs about 1% of the time. Instruction counts and output are the same.
+
+Single runs of the other modes:
+
+| Mode | VS Code peak RSS (MiB) | t3code peak RSS (MiB) |
+| --- | ---: | ---: |
+| `--listFilesOnly`, 16 cores | 2,439 → 2,192 | 990 → 849 |
+| Default, 4 checkers | 4,505 → 4,240 | 2,841 → 2,648 |
+| `--singleThreaded` | 3,775 → 3,757 | 1,718 → 1,698 |
+
+Turning huge pages off (`MIMALLOC_ALLOW_THP=0`) saved more, 942 MiB on VS Code
+and 785 MiB on t3code with 16 store tasks, but earlier measurements showed that
+checking gets slower.
+
+### Packing the type ranks, 2026-12-24
+
+In store mode each task remembers how the types it has compared sort. It kept
+these 24-byte ranks in pages of 64 consecutive type ids, but a task ranks few
+of the ids in each page. With 16 tasks the pages took 105 MiB on VS Code and
+82 MiB on the t3code server. An earlier count found about 14 and 10 MiB of
+finished ranks.
+
+The pages now hold a 4-byte position for each id, and the ranks sit next to
+each other in a separate array.
+
+I ran three release builds at once on separate sets of 16 cores and rotated
+the sets for eight rounds. The third build was a copy of the first, to show
+the noise. Each run used 16 threaded store tasks.
+
+| Project | Peak RSS before (MiB) | Peak RSS after (MiB) |
+| --- | ---: | ---: |
+| VS Code | 4,989 | 4,931 |
+| t3code server | 2,565 | 2,513 |
+
+The output is the same. User cycles rose by about 1%, no more than between the
+two copies of the old build. The default checker pool does not use ranks.
