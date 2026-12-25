@@ -1505,6 +1505,8 @@ constexpr bool kPoisonReleased = false;
 template <class T>
 void poison([[maybe_unused]] T* released) {
   if constexpr (kPoisonReleased) {
+    // The leak checker does not look inside poisoned memory, so nothing may be owned from there.
+    *released = T{};
     ASAN_POISON_MEMORY_REGION(released, sizeof(T));
   }
 }
