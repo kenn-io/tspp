@@ -2,7 +2,7 @@
 type: Explanation
 title: tspp architecture
 description: Architecture, goals, and implementation of the tspp TypeScript checker.
-generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-18T20:44:56Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T20:56:43Z" }
 ---
 
 # tspp architecture
@@ -104,6 +104,8 @@ Directories under `src/` mirror Go's `tsc/internal/<pkg>` packages, with namespa
   `MI_OVERRIDE=ON`), overriding global allocation for arenas and STL containers alike. On Linux, mimalloc's default
   transparent huge pages cut single-threaded VS Code wall time by ~17% at the cost of ~1.2 to 1.5 GB of extra resident
   memory from 2 MiB page padding (measured in [rust-ports-and-cpp.md](../research/rust-ports-and-cpp.md)).
+  `MI_ENABLE_LARGE_PAGES=0` gives each block above 64 KiB its own allocation. By default every thread keeps a 4 MiB
+  page for each block size from 64 to 512 KiB, and with many threads most of that space is never used.
 - **No exit teardown on CLI runs.** `src/driver/main.cpp` sets `disableFree = true`, causing `src/driver/tsc.cpp` to
   hand `Program` and `CompilerHost` to `core::buryPointer` so the OS reclaims process memory on exit, matching `tsgo`.
 - **Pointer compression.** tspp uses native 64-bit pointers for AST nodes, symbols, and types. `tsrs` measured 14%
@@ -187,4 +189,4 @@ Every ported stage is gated against `tsgo` built from `ts-ref` at the pinned com
   (Clang debug), `gcc` (GCC debug + ASan/UBSan, plus full conformance under ASan/UBSan), `tsan` (GCC ThreadSanitizer
   on `src/store` tests), and `census` (`TSPP_CENSUS` build), along with `clang-format` and generator freshness checks.
 - **PGO and BOLT (`scripts/pgo.sh`).** Trains Clang profile-guided optimization on the conformance suite and optional
-  held-out tsconfigs, then applies LLVM BOLT basic-block layout optimization to produce `build/pgo/tspp`.
+  held-out tsconfigs, in the default mode and with the shared store, then applies LLVM BOLT basic-block layout optimization to produce `build/pgo/tspp`.

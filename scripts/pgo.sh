@@ -4,7 +4,8 @@
 # Usage: scripts/pgo.sh [<tsconfig.json>...]
 #
 # 1. Builds the pgo-generate preset and trains it on the conformance suite and on each tsconfig given (checked with
-#    --noEmit, single-threaded, incremental and composite off).
+#    --noEmit, incremental and composite off). Both run twice, in the default mode on one thread and with the shared
+#    store, so that the compiler does not treat the store's code as cold.
 # 2. Builds the pgo preset from the merged profile.
 # 3. With tsconfigs given, instruments that binary with BOLT, runs it on the same tsconfigs, and lays out its code
 #    from that profile. Without them, build/pgo/tspp is the PGO binary.
@@ -50,6 +51,9 @@ train_projects() {
     echo "pgo: training on $config" >&2
     # tspp does not implement incremental checking and refuses such projects; check them as plain projects.
     train "$tspp" -p "$config" --noEmit --singleThreaded --incremental false --composite false
+    # Four threads, so that waiting for another task's result is in the profile too.
+    TSPP_STORE_TASKS=4 TSPP_STORE_THREADS=1 \
+      train "$tspp" -p "$config" --noEmit --store --checkers 4 --incremental false --composite false
   done
 }
 
@@ -62,6 +66,7 @@ cmake --build build/pgo-generate --target tspp tspp-conformance -j"$jobs"
 
 echo "pgo: training on the conformance suite" >&2
 train build/pgo-generate/tools/conformance/tspp-conformance
+TS_TEST_USE_STORE=1 train build/pgo-generate/tools/conformance/tspp-conformance
 train_projects build/pgo-generate/src/driver/tspp "$@"
 "$llvm_bin/llvm-profdata" merge -o "$profile/tspp.profdata" "$profile"/raw/*.profraw
 

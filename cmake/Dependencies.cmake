@@ -42,6 +42,9 @@ if(TSPP_ALLOCATOR STREQUAL "mimalloc" AND NOT TSPP_HAS_ASAN)
   set(MI_BUILD_OBJECT ON CACHE BOOL "" FORCE)
   set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   set(MI_OVERRIDE ON CACHE BOOL "" FORCE)
+  # By default each thread keeps a 4 MiB page for every block size it uses between 64 and 512 KiB. With many threads
+  # most of that space is never used, and Linux still backs it with huge pages. Allocate such blocks one by one.
+  set(MI_EXTRA_CPPDEFS "MI_ENABLE_LARGE_PAGES=0" CACHE STRING "" FORCE)
   list(APPEND _tspp_fetch_deps mimalloc)
 endif()
 

@@ -3630,9 +3630,8 @@ class Checker {
   bool isExhaustiveSwitchStatement(ast::Node* node);
   bool computeExhaustiveSwitchStatement(ast::Node* node);
   bool eachTypeContainedIn(Type* source, std::span<Type* const> types);
-  const std::vector<std::string_view>* getSwitchClauseTypeOfWitnesses(ast::Node* node);
-  TypeFacts getNotEqualFactsFromTypeofSwitch(int32_t start, int32_t end,
-                                             const std::vector<std::string_view>& witnesses);
+  std::optional<std::span<const std::string_view>> getSwitchClauseTypeOfWitnesses(ast::Node* node);
+  TypeFacts getNotEqualFactsFromTypeofSwitch(int32_t start, int32_t end, std::span<const std::string_view> witnesses);
   std::span<Type* const> getSwitchClauseTypes(ast::Node* node);
   Type* getTypeOfSwitchClause(ast::Node* clause);
   Type* extractUnitType(Type* t);
@@ -4688,8 +4687,10 @@ class Checker {
   std::vector<FlowLoopInfo> flowLoopStack_;
   std::vector<Type*> antecedentTypes_;
   ankerl::unordered_dense::map<uint64_t, Type*> assignmentReducedTypes_;
-  // Go keeps the typeof witnesses in SwitchStatementLinks; a nil slice there is std::nullopt here.
-  ankerl::unordered_dense::map<ast::Node*, std::optional<std::vector<std::string_view>>> switchClauseTypeOfWitnesses_;
+  // Go keeps the typeof witnesses in SwitchStatementLinks; a nil slice there is std::nullopt here. The names are in the
+  // arena, because checking a switch can add entries for others while the caller still reads its own.
+  ankerl::unordered_dense::map<ast::Node*, std::optional<std::span<const std::string_view>>>
+      switchClauseTypeOfWitnesses_;
   ankerl::unordered_dense::map<NarrowedTypeKey, Type*, NarrowedTypeKeyHash> narrowedTypes_;
   ankerl::unordered_dense::map<DiscriminatedContextualTypeKey, Type*, DiscriminatedContextualTypeKeyHash>
       discriminatedContextualTypes_;

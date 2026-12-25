@@ -126,7 +126,8 @@ Symbol* makeEntry(core::Arena& arena, std::string_view key, Symbol* symbol) {
   }
   Symbol* proxy = newSymbol(arena);
   proxy->flags_ = SymbolFlags::NameProxy;
-  proxy->data->name = key;
+  // The key can be a caller's temporary string, and the table outlives it.
+  proxy->data->name = arena.copyString(key);
   proxy->data->parent = symbol;
   return proxy;
 }
