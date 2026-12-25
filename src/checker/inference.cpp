@@ -1242,10 +1242,12 @@ Type* Checker::inferReverseMappedType(Type* source, Type* target, Type* constrai
   reverseMappedSourceStack_.push_back(source);
   reverseMappedTargetStack_.push_back(target);
   ExpandingFlags saveExpandingFlags = reverseExpandingFlags_;
-  if (isDeeplyNestedType(source, reverseMappedSourceStack_, 2)) {
+  // Finding a type's recursion identity can infer another reverse mapped type, which pushes onto these stacks. Go's
+  // slices keep the old elements when that reallocates, so test copies.
+  if (isDeeplyNestedType(source, std::vector<Type*>(reverseMappedSourceStack_), 2)) {
     reverseExpandingFlags_ |= ExpandingFlags::Source;
   }
-  if (isDeeplyNestedType(target, reverseMappedTargetStack_, 2)) {
+  if (isDeeplyNestedType(target, std::vector<Type*>(reverseMappedTargetStack_), 2)) {
     reverseExpandingFlags_ |= ExpandingFlags::Target;
   }
   Type* t = nullptr;
@@ -1531,16 +1533,18 @@ Type* Checker::getInferredType(InferenceContext* n, size_t index) {
         // parameter and has inferences that would conflict. Otherwise, we prefer the contra-variant inference.
         // Similarly ignore co-variant `any` inference when both are available as almost everything is assignable to
         // it and it would spoil the overall inference.
+        // Comparing types can add candidates to these inferences, so each loop runs over a copy, as Go's range over a
+        // slice does.
         bool preferCovariantType =
             inferredCovariantType != nullptr &&
             (inferredContravariantType == nullptr ||
              (!core::hasFlag(inferredCovariantType->flags, TypeFlags::Never | TypeFlags::Any) &&
-              std::ranges::any_of(inference->contraCandidates,
+              std::ranges::any_of(std::vector<Type*>(inference->contraCandidates),
                                   [&](Type* t) { return isTypeAssignableTo(inferredCovariantType, t); }) &&
               std::ranges::all_of(n->inferences, [&](InferenceInfo* other) {
                 return (other != inference &&
                         getConstraintOfTypeParameter(other->typeParameter) != inference->typeParameter) ||
-                       std::ranges::all_of(other->candidates,
+                       std::ranges::all_of(std::vector<Type*>(other->candidates),
                                            [&](Type* t) { return isTypeAssignableTo(t, inferredCovariantType); });
               })));
         if (preferCovariantType) {
@@ -1677,10 +1681,12 @@ Type* Checker::getCovariantInference(InferenceInfo* inference, Signature* signat
 }
 
 Type* Checker::getContravariantInference(InferenceInfo* inference) {
+  // Comparing or combining the candidates can add more to this inference.
+  std::vector<Type*> contraCandidates = inference->contraCandidates;
   if ((inference->priority & InferencePriorityPriorityImpliesCombination) != 0) {
-    return getIntersectionType(inference->contraCandidates);
+    return getIntersectionType(contraCandidates);
   }
-  return getCommonSubtype(inference->contraCandidates);
+  return getCommonSubtype(contraCandidates);
 }
 
 std::vector<Type*> Checker::unionObjectAndArrayLiteralCandidates(std::span<Type* const> candidates) {
@@ -1735,11 +1741,12 @@ bool Checker::isTypeParameterAtTopLevelInReturnType(Signature* signature, Type* 
 }
 
 Type* Checker::getTypeFromInference(InferenceInfo* inference) {
+  // As in getContravariantInference, combine a copy.
   if (!inference->candidates.empty()) {
-    return getUnionTypeEx(inference->candidates, UnionReduction::Subtype, nullptr, nullptr);
+    return getUnionTypeEx(std::vector<Type*>(inference->candidates), UnionReduction::Subtype, nullptr, nullptr);
   }
   if (!inference->contraCandidates.empty()) {
-    return getIntersectionType(inference->contraCandidates);
+    return getIntersectionType(std::vector<Type*>(inference->contraCandidates));
   }
   return nullptr;
 }
