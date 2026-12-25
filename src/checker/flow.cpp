@@ -1038,8 +1038,8 @@ bool Checker::isExhaustiveSwitchStatement(ast::Node* node) {
 
 bool Checker::computeExhaustiveSwitchStatement(ast::Node* node) {
   if (ast::isTypeOfExpression(node->expression())) {
-    const std::vector<std::string_view>* witnesses = getSwitchClauseTypeOfWitnesses(node);
-    if (witnesses == nullptr) {
+    std::optional<std::span<const std::string_view>> witnesses = getSwitchClauseTypeOfWitnesses(node);
+    if (!witnesses.has_value()) {
       return false;
     }
     Type* operandConstraint = getBaseConstraintOrType(checkExpressionCached(node->expression()->expression()));
@@ -1072,7 +1072,7 @@ bool Checker::eachTypeContainedIn(Type* source, std::span<Type* const> types) {
 
 // Get the type names from all cases in a switch on `typeof`. The default clause and/or duplicate type names are
 // represented as empty strings. Return nil if one or more case clause expressions are not string literals.
-const std::vector<std::string_view>* Checker::getSwitchClauseTypeOfWitnesses(ast::Node* node) {
+std::optional<std::span<const std::string_view>> Checker::getSwitchClauseTypeOfWitnesses(ast::Node* node) {
   auto it = switchClauseTypeOfWitnesses_.find(node);
   if (it == switchClauseTypeOfWitnesses_.end()) {
     auto clauses = node->asSwitchStatement()->caseBlock->asCaseBlock()->clauses->nodes;
@@ -1090,14 +1090,18 @@ const std::vector<std::string_view>* Checker::getSwitchClauseTypeOfWitnesses(ast
         }
       }
     }
-    it = switchClauseTypeOfWitnesses_.emplace(node, std::move(witnesses)).first;
+    std::optional<std::span<const std::string_view>> stored;
+    if (witnesses.has_value()) {
+      stored = arena_.copyArray<std::string_view>(*witnesses);
+    }
+    it = switchClauseTypeOfWitnesses_.emplace(node, stored).first;
   }
-  return it->second.has_value() ? &*it->second : nullptr;
+  return it->second;
 }
 
 // Return the combined not-equal type facts for all cases except those between the start and end indices.
 TypeFacts Checker::getNotEqualFactsFromTypeofSwitch(int32_t start, int32_t end,
-                                                    const std::vector<std::string_view>& witnesses) {
+                                                    std::span<const std::string_view> witnesses) {
   TypeFacts facts = TypeFacts::None;
   for (size_t i = 0; i < witnesses.size(); ++i) {
     int32_t index = static_cast<int32_t>(i);
@@ -2155,8 +2159,8 @@ Type* Checker::narrowTypeBySwitchOnDiscriminant(Type* t, ast::FlowSwitchClauseDa
 }
 
 Type* Checker::narrowTypeBySwitchOnTypeOf(Type* t, ast::FlowSwitchClauseData* data) {
-  const std::vector<std::string_view>* witnesses = getSwitchClauseTypeOfWitnesses(data->switchStatement);
-  if (witnesses == nullptr) {
+  std::optional<std::span<const std::string_view>> witnesses = getSwitchClauseTypeOfWitnesses(data->switchStatement);
+  if (!witnesses.has_value()) {
     return t;
   }
   auto clauses = data->switchStatement->asSwitchStatement()->caseBlock->asCaseBlock()->clauses->nodes;

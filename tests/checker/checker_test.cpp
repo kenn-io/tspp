@@ -6658,6 +6658,91 @@ export const bodies: { [K in "a" | "b" | "c" | "d" | "e"]: [BodyOf<All, K>] } = 
             }));
 }
 
+// The next three inputs make the checker re-enter code that is still reading a list or a name. The AddressSanitizer
+// build fails on them if that data does not outlive the inner call.
+TEST(Checker, LooksUpARenamedExportThroughAnIntersectionTwice) {
+  TestConfiguration config = {{"strict", "true"}, {"target", "es2022"}, {"module", "esnext"}};
+  auto result =
+      compileFiles({{"/.src/a.ts", "class foo { n = 1 }\nexport { foo as a_renamed_export_with_a_long_name };\n"},
+                    {"/.src/b.ts", R"(
+export {};
+declare module "./a" { interface a_renamed_export_with_a_long_name { m: string } }
+)"},
+                    {"/.src/c.ts", R"(
+import * as ns from "./a";
+type T = typeof ns & { z: 1 };
+export let found: T["a_renamed_export_with_a_long_name"];
+export let missing: T["a_missing_export_with_a_long_name"];
+)"}},
+                   {}, &config, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{
+                "/.src/c.ts:2339:Property 'a_missing_export_with_a_long_name' does not exist on type 'T'."}));
+}
+
+TEST(Checker, ChecksTypeofSwitchesWhoseOperandsHaveTypeofSwitches) {
+  TestConfiguration config = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts", R"(
+declare const x: string | number;
+export const r: 1 | 2 | undefined = f0();
+function f0() { switch (typeof f1()) { case "undefined": return 1; } }
+function f1() { switch (typeof f2()) { case "number": return 2; } }
+function f2() { switch (typeof f3()) { case "number": return 2; } }
+function f3() { switch (typeof f4()) { case "number": return 2; } }
+function f4() { switch (typeof x) { case "number": return 2; } }
+export const exhaustive: number = g0();
+function g0() { switch (typeof g1()) { case "number": return 1; } }
+function g1() { switch (typeof x) { case "number": return 1; case "string": return 2; } }
+)"}},
+                             {}, &config, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(formatDiagnostics(*result), std::vector<std::string>{});
+}
+
+TEST(Checker, InfersAReverseMappedTypeWhileTestingAnotherForNesting) {
+  TestConfiguration config = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts", R"(
+type Leaf<V> = { w: V };
+type Box<U> = { [P in keyof U]: Leaf<U[P]> };
+type Outer<T> = { [K in keyof T]: Box<T[K]> };
+type Un<T> = T extends Box<infer U> ? U : never;
+type Pk<T, K extends keyof Un<T>> = { [P in K]: 1 };
+declare function f<T>(x: Outer<T>): T;
+f(x);
+declare var x: Pk<Leaf<number>[], any>[][];
+)"}},
+                             {}, &config, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{
+                "/.src/a.ts:5114:Instantiations of type 'Un' appear infinitely circular.",
+                "/.src/a.ts:2345:Argument of type 'Pk<Leaf<number>[], any>[][]' is not assignable to parameter of type "
+                "'Leaf<unknown>[][]'.",
+            }));
+}
+
+// Some<"b"> reduces to never, so WithCall<"b", ...> has one call signature and WithCall<"a", ...> has two. tsgo panics
+// on this comparison.
+TEST(Checker, ComparesReferencesToOneInterfaceWithDifferentSignatureCounts) {
+  TestConfiguration config = {{"strict", "true"}, {"target", "es2022"}};
+  auto result = compileFiles({{"/.src/a.ts", R"(
+type Some<T> = { k: T } & { k: "a"; (): void };
+interface WithCall<T, V> extends Some<T> { (): void; k: any; v: () => V }
+declare let one: WithCall<"b", number>;
+export let two: WithCall<"a", void> = one;
+type Other<T> = { k: T } & { k: "a"; (x: string): number };
+interface Overloaded<T, V> extends Other<T> { (): void; k: any; v: () => V }
+declare let single: Overloaded<"b", number>;
+export let both: Overloaded<"a", void> = single;
+)"}},
+                             {}, &config, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(formatDiagnostics(*result),
+            (std::vector<std::string>{"/.src/a.ts:2322:Type 'Overloaded<\"b\", number>' is not assignable to type "
+                                      "'Overloaded<\"a\", void>'."}));
+}
+
 #ifdef TSPP_CENSUS
 TEST(Census, SeparateProgramsWithSameVirtualFilenameProduceDistinctRows) {
   const char* kVirtualPath = "/.src/census_distinct_programs.ts";
