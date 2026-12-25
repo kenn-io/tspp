@@ -2,7 +2,7 @@
 type: Explanation
 title: Native TypeScript checkers
 description: Research on Rust TypeScript checker ports and C++ performance.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T20:56:43Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T20:56:53Z" }
 ---
 
 # Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them
@@ -2278,3 +2278,26 @@ Single runs of the other modes:
 Turning huge pages off (`MIMALLOC_ALLOW_THP=0`) saved more, 942 MiB on VS Code
 and 785 MiB on t3code with 16 store tasks, but earlier measurements showed that
 checking gets slower.
+
+### Packing the type ranks, 2026-12-24
+
+In store mode each task remembers how the types it has compared sort. It kept
+these 24-byte ranks in pages of 64 consecutive type ids, but a task ranks few
+of the ids in each page. With 16 tasks the pages took 105 MiB on VS Code and
+82 MiB on the t3code server. An earlier count found about 14 and 10 MiB of
+finished ranks.
+
+The pages now hold a 4-byte position for each id, and the ranks sit next to
+each other in a separate array.
+
+I ran three release builds at once on separate sets of 16 cores and rotated
+the sets for eight rounds. The third build was a copy of the first, to show
+the noise. Each run used 16 threaded store tasks.
+
+| Project | Peak RSS before (MiB) | Peak RSS after (MiB) |
+| --- | ---: | ---: |
+| VS Code | 4,989 | 4,931 |
+| t3code server | 2,565 | 2,513 |
+
+The output is the same. User cycles rose by about 1%, no more than between the
+two copies of the old build. The default checker pool does not use ranks.
