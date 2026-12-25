@@ -83,9 +83,10 @@ cmd_tsgo_build() {
 }
 
 cmd_gen_deps() {
-  local version
-  version=$(node -e 'console.log(require(process.argv[1]).packages["node_modules/tinyexec"].version)' \
-    "$ref/package-lock.json")
+  local version integrity
+  read -r version integrity < <(node -e '
+    const { version, integrity } = require(process.argv[1]).packages["node_modules/tinyexec"];
+    console.log(version, integrity);' "$ref/package-lock.json")
   if [[ -f $ref/node_modules/tinyexec/package.json ]] &&
     [[ $(node -p 'require(process.argv[1]).version' "$ref/node_modules/tinyexec/package.json") == "$version" ]]; then
     return
@@ -93,7 +94,13 @@ cmd_gen_deps() {
   (
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
-    (cd "$tmp" && npm pack --silent "tinyexec@$version" >/dev/null)
+    # Without --prefix, npm looks for a project, and its .npmrc, in the directories above $tmp.
+    (cd "$tmp" && npm pack --silent --prefix "$tmp" "tinyexec@$version" >/dev/null)
+    actual=sha512-$(openssl dgst -sha512 -binary "$tmp"/tinyexec-*.tgz | openssl base64 -A)
+    if [[ $actual != "$integrity" ]]; then
+      echo "ts-ref.sh: tinyexec@$version has integrity $actual, but ts-ref's package-lock.json pins $integrity" >&2
+      exit 1
+    fi
     mkdir -p "$ref/node_modules/tinyexec"
     tar -xzf "$tmp"/tinyexec-*.tgz -C "$ref/node_modules/tinyexec" --strip-components=1
   )
