@@ -2,7 +2,7 @@
 type: Explanation
 title: Shared-store parallel checker design
 description: Design and implementation status of the shared-store parallel checker.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-22T22:44:06Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T20:59:13Z" }
 ---
 
 # Shared-store parallel checker design
@@ -10,22 +10,21 @@ generated: { by: claude-code/claude-opus-5.6, at: "2026-12-22T22:44:06Z" }
 ## Status and boundary
 
 Today, tspp checks in parallel through `compiler::CheckerPool` (`--checkers N`), which runs `N` independent checkers
-just like `tsgo`. The shared-store parallel architecture described here is partially built:
+just like `tsgo`. The experimental `--store` option uses the shared-store architecture described here. It checks with
+`--checkers N` tasks, each on its own thread. The default is 4, as in the pool, and `--singleThreaded` gives one task.
 
-- **Implemented and tested:** the storage layer (`src/store/`) with per-table flat visited-file arrays, dense 64-slot
-  pages, `KeepVisitedFileLocal`, lock-free read-side interners (`RecordStore`, `TypedInterner`, `LocalInterner`),
-  `QueryFrameStack` + `DiagnosticPayload` ownership, and `holdBack` / `EarlyPublish::Allow` on `RecordTable`; its
-  ThreadSanitizer-gated unit and controlled-interleaving tests (`tests/store/`); its synthetic workload driver
-  (`bench/store/`); the checker order-dependence census behind `TSPP_CENSUS` (`src/checker/census.hpp`); Step 1's
-  immutable per-file dense keys and non-allocating link reads (`DenseLinkStore` in `src/checker/links.hpp` and
-  `Program::denseLayout()`); Step 2's frozen `CheckerPrelude` with per-checker lazy-field overlays; Step 3b's
-  single-task store mode (`CheckerStore`, `--store`, `--store-recheck`, query-frame diagnostic ownership); and Step
-  4a's deterministic structural ordering (`TypeRank`, `compareTypesByContent`, height-based `isDeeplyNestedType`,
-  dense-key `compareSymbols`, and `tools/conformance/store-order-allowlist.txt`).
-- **Not yet wired into `src/checker/`:** checking on several threads over the store (Step 4c) outside its test
-  harness. Step 4b shares types, symbols, intern tables and links between store-mode tasks; Step 4c makes that safe
-  for tasks on threads of their own (`ProgramOptions::storeTaskThreads`). A program whose results depend on the order
-  of its files is checked again by one task.
+- **The store.** The storage layer (`src/store/`) has per-table flat visited-file arrays, dense 64-slot pages,
+  `KeepVisitedFileLocal`, lock-free read-side interners (`RecordStore`, `TypedInterner`, `LocalInterner`),
+  `QueryFrameStack` + `DiagnosticPayload` ownership, and `holdBack` / `EarlyPublish::Allow` on `RecordTable`. It has
+  ThreadSanitizer-gated unit and controlled-interleaving tests (`tests/store/`) and a synthetic workload driver
+  (`bench/store/`).
+- **The checker.** `CheckerStore` connects the store to `src/checker/`. It builds on immutable per-file dense keys
+  (`DenseLinkStore` in `src/checker/links.hpp` and `Program::denseLayout()`), the shared `CheckerPrelude`, and
+  deterministic structural ordering (`TypeRank`, `compareTypesByContent`, height-based `isDeeplyNestedType`, dense-key
+  `compareSymbols`, and `tools/conformance/store-order-allowlist.txt`). `TSPP_CENSUS` (`src/checker/census.hpp`) counts
+  results that depend on order.
+- **Several tasks.** Tasks share types, symbols, intern tables and links (Steps 4b and 4c below). A program whose
+  results depend on the order of its files is checked again by one task.
 
 The full mutable-state inventory of `src/checker/` (about 286 `Checker` data members, ~50 lazy object fields, and 30
 link stores) lives in [m4-checker-state-inventory.md](../research/m4-checker-state-inventory.md).
@@ -208,7 +207,7 @@ and `CheckerPool` parity green throughout:
      owned `ast::DiagnosticPtr`s attach to cached entries, verified by a single-task discard-and-recheck test mode.
    - A `holdBack` counter on `Task` so pure record-keyed entries (such as resolved `StructuredType` member shapes) can
      publish early without redesigning the store.
-4. **Multi-task store mode with conservative fallback (4a done; 4b/4c next).**
+4. **Multi-task store mode with conservative fallback (4a to 4c done).**
    - **4a (done):** deterministic structural content/nesting order in store mode (`TypeRank`, `compareTypesByContent`,
      height-based `isDeeplyNestedType`, dense-key `compareSymbols`, deterministic unique ES symbol names, and
      `tools/conformance/run.sh --store` gated against `tools/conformance/store-order-allowlist.txt`).
@@ -224,8 +223,8 @@ and `CheckerPool` parity green throughout:
        live with its owner: a task owns the symbols and nodes it creates, and the first task owns everything else
        (AST, prelude, source files); link stores forward other owners' keys. Pool mode keeps per-checker interns and
        prelude overlays, so `--checkers N` still matches tsgo.
-     - **Harness:** `ProgramOptions::storeTasks` (`TSPP_STORE_TASKS`, `TS_TEST_STORE_TASKS`) checks the files on one
-       thread with several store-mode tasks taking them in turn. It reproduces single-task output on VS Code and
+     - **Harness:** `ProgramOptions::storeTasks` without `storeTaskThreads` (`TS_TEST_STORE_TASKS` in the conformance
+       runner) checks the files on one thread with several store-mode tasks taking them in turn. It reproduces single-task output on VS Code and
        t3code with 2 and 4 tasks, and on the corpus except three check-order tests whose cycles make the result depend
        on order.
    - **4c: parallel execution.** Running the harness's tasks on threads under ThreadSanitizer showed that 4b's link
@@ -275,7 +274,7 @@ and `CheckerPool` parity green throughout:
        tasks to the same callback. Its context check sets `ContextChecked` before it assigns parameter
        types. The task holds the type node's claim through the check so another task can distinguish a
        finished check from recursion. If waiting would close a cycle, the other task uses the function's type.
-     - **File assignment.** With `TSPP_STORE_THREADS=1` or `TS_TEST_STORE_THREADS=1`, a whole-program check
+     - **File assignment.** With `--store`, or `TS_TEST_STORE_THREADS=1` in the conformance runner, a whole-program check
        starts each task with one eligible file. A task that finishes takes the next available file in program
        order. If the first request names a particular file, that file runs before the queue starts. Otherwise,
        another file can cache a cycle's result and change which file reports the error. Only the task that

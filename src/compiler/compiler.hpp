@@ -26,6 +26,7 @@
 #include "checker/checker.hpp"
 #include "checker/emitresolver.hpp"
 #include "collections/syncmap.hpp"
+#include "core/function_ref.hpp"
 #include "core/options.gen.hpp"
 #include "core/tristate.gen.hpp"
 #include "core/workgroup.hpp"
@@ -193,6 +194,10 @@ struct ProcessedFiles {
 
 // program.go
 
+// Go newCheckerPoolWithAssignment's literals: the checkers without --checkers, and the most it accepts.
+inline constexpr int64_t defaultCheckerCount = 4;
+inline constexpr int64_t maxCheckerCount = 256;
+
 struct ProgramOptions {
   tsoptions::ParsedCommandLinePtr config;
   bool useSourceOfProjectReference = false;
@@ -202,14 +207,15 @@ struct ProgramOptions {
   // SkipModuleResolution avoids all module and type reference resolution while
   // still collecting import metadata needed for emit.
   bool skipModuleResolution = false;
-  // M4 step 3b: single-task shared-store checking mode (--store) and discard-and-recheck verification
-  // (--store-recheck).
+  // Checkers share what they compute through one store (--store), and one task checks that a discarded pass leaves the
+  // store empty (--store-recheck).
   bool useStore = false;
   bool storeDiscardAndRecheck = false;
-  // M4 step 4b test harness: with useStore, check the files on one thread with this many store-mode checkers taking
-  // them in turn, so results cross between tasks through the store. Output must equal one task's.
+  // With useStore, how many checkers (tasks) check the files; 0 and 1 are the pool's one checker. Output must equal one
+  // task's.
   int storeTasks = 0;
-  // M4 step 4c test harness: with storeTasks, each task checks its files on a thread of its own, all at once.
+  // With storeTasks, each task checks on a thread of its own, as --store does. Without it, tests run the tasks on one
+  // thread, where they take the files in turn.
   bool storeTaskThreads = false;
   CompilerHost* host = nullptr;
 
@@ -408,11 +414,12 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   std::vector<ast::DiagnosticPtr> getSuggestionDiagnosticsWithChecker(checker::Checker& c, ast::SourceFile* sourceFile);
   std::vector<ast::DiagnosticPtr> getDeclarationDiagnosticsWithChecker(checker::Checker& c,
                                                                        ast::SourceFile* sourceFile);
-  // TEST HARNESS: creates the store tasks once; false if the harness declines.
+  // Creates the store tasks once; false if the program has to run as one task.
   bool createStoreTaskCheckers(int tasks);
   std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithStoreTasks(ast::SourceFile* firstFile);
+  void forEachChecker(core::FunctionRef<void(checker::Checker& c)> cb);
   void recheckWithOneStoreTask(ast::SourceFile* firstFile);
-  // TEST HARNESS: the task that checked file, once the store-task harness has run.
+  // The task that checked file, once the store tasks have run.
   checker::Checker* storeTaskOwner(ast::SourceFile* file) const;
   checker::Checker* storeTaskForQueries() const;
   std::vector<ast::DiagnosticPtr> getBindAndCheckDiagnosticsWithChecker(checker::Checker& c,
@@ -451,7 +458,7 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
     std::unique_ptr<checker::CheckerStore> store;
   };
   std::unique_ptr<SharedCheckerState> sharedCheckerState_ = std::make_unique<SharedCheckerState>();
-  std::vector<std::unique_ptr<checker::Checker>> storeTaskCheckers_;  // TEST HARNESS, see storeTasks()
+  std::vector<std::unique_ptr<checker::Checker>> storeTaskCheckers_;  // see storeTasks()
   std::vector<std::unique_ptr<checker::Checker>> discardedCheckers_;  // --store-recheck: see getSemanticDiagnostics
   std::vector<checker::Checker*> storeTaskOwners_;                    // the task that checked each file
   bool storeTasksDeclined_ = false;

@@ -185,7 +185,7 @@ std::vector<ast::DiagnosticPtr> Program::collectCheckerDiagnostics(
   std::span<ast::SourceFile* const> files = processed_.files;
   std::vector<std::vector<ast::DiagnosticPtr>> diagnostics(files.size());
   if (!storeTaskOwners_.empty()) {
-    // TEST HARNESS (storeTasks()): each file's diagnostics come from the task that checked it.
+    // storeTasks(): each file's diagnostics come from the task that checked it.
     std::vector<ast::DiagnosticPtr> result;
     for (size_t i = 0; i < files.size(); i++) {
       if (storeTaskOwners_[i] != nullptr) {
@@ -305,7 +305,7 @@ std::vector<ast::DiagnosticPtr> compactAndMergeRelatedInfos(std::vector<ast::Dia
 }  // namespace
 
 std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile* sourceFile) {
-  // The harness starts from a program no checker has worked on; after emit or a type query, the pool's checker has
+  // The tasks start from a program no checker has worked on; after emit or a type query, the pool's checker has
   // already checked files, and store mode reports as usual.
   if (storeTasks() > 1 && storeTaskOwners_.empty() && !checkerPool().createdCheckers().empty()) {
     storeTasksDeclined_ = true;
@@ -314,7 +314,7 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile*
     if (sourceFile == nullptr) {
       return getSemanticDiagnosticsWithStoreTasks(nullptr);
     }
-    // The harness checks every file once; a file's diagnostics come from the task that checked it
+    // The tasks check every file once; a file's diagnostics come from the task that checked it
     // (getTypeCheckerForFileExclusive).
     getSemanticDiagnosticsWithStoreTasks(sourceFile);
   }
@@ -592,8 +592,8 @@ std::pair<checker::Checker*, std::unique_lock<std::mutex>> Program::getTypeCheck
 }
 
 checker::Checker* Program::storeTaskForQueries() const {
-  // TEST HARNESS: once the tasks have checked the files, a new pool checker would not see what they committed, so
-  // queries about files no task checked go to the first task.
+  // Once the tasks have checked the files, a new pool checker would not see what they committed, so queries about files
+  // no task checked go to the first task.
   return !storeTaskOwners_.empty() ? storeTaskCheckers_.front().get() : nullptr;
 }
 
@@ -612,7 +612,7 @@ std::vector<ast::DiagnosticPtr> Program::getGlobalDiagnostics() {
   }
   bindSourceFiles();
   // The command line asks for global diagnostics before semantic ones. The tasks answer them, so the pool's checker
-  // is not created and the harness still runs.
+  // is not created and the tasks still run.
   if (storeTasks() > 1 && !storeTasksDeclined_ && checkerPool().createdCheckers().empty()) {
     createStoreTaskCheckers(storeTasks());
   }
@@ -1378,8 +1378,8 @@ std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnosticsWithChecker(che
     return {};
   }
   std::vector<ast::DiagnosticPtr> result = c.getSuggestionDiagnostics(sourceFile);
-  // TEST HARNESS (storeTasks()): another task may have reported a suggestion in this file while checking its own,
-  // and suggestions do not travel through the store as diagnostics do.
+  // storeTasks(): another task may have reported a suggestion in this file while checking its own, and suggestions do
+  // not travel through the store as diagnostics do.
   for (const std::unique_ptr<checker::Checker>& task : storeTaskCheckers_) {
     if (task.get() != &c) {
       std::ranges::move(task->reportedSuggestions(sourceFile), std::back_inserter(result));
@@ -1388,9 +1388,9 @@ std::vector<ast::DiagnosticPtr> Program::getSuggestionDiagnosticsWithChecker(che
   return result;
 }
 
-// TEST HARNESS (M4 step 4b): several store-mode checkers on one thread take the files in turn, in program order, so
-// each reads what the others committed. A file's diagnostics come from the checker that checked it, after it has
-// taken in every committed diagnostic, as single-task store mode reports them.
+// Several store-mode checkers share the program's files, so each reads what the others committed. A file's diagnostics
+// come from the checker that checked it, after it has taken in every committed diagnostic, as single-task store mode
+// reports them.
 bool Program::createStoreTaskCheckers(int tasks) {
   if (!storeTaskCheckers_.empty()) {
     return true;
@@ -1402,7 +1402,9 @@ bool Program::createStoreTaskCheckers(int tasks) {
     storeTasksDeclined_ = true;
     return false;
   }
-  for (int t = 0; t < tasks; t++) {
+  // As in CheckerPool, more checkers than files would be idle.
+  const size_t count = std::min(static_cast<size_t>(tasks), processed_.files.size());
+  for (size_t t = 0; t < count; t++) {
     storeTaskCheckers_.push_back(std::make_unique<checker::Checker>(*checkerHost_));
   }
   return true;
@@ -1613,6 +1615,17 @@ int64_t Program::identifierCount() const {
   return count;
 }
 
+// Every checker of the program: the store's tasks when they ran, otherwise the pool's.
+void Program::forEachChecker(core::FunctionRef<void(checker::Checker& c)> cb) {
+  if (storeTaskCheckers_.empty()) {
+    checkerPool().forEachCheckerParallel([&](size_t, checker::Checker& c) { cb(c); });
+    return;
+  }
+  for (const std::unique_ptr<checker::Checker>& c : storeTaskCheckers_) {
+    cb(*c);
+  }
+}
+
 // Go creates every checker of the pool and sums their counts.
 int64_t Program::symbolCount() {
   std::atomic<int64_t> count = 0;
@@ -1623,19 +1636,19 @@ int64_t Program::symbolCount() {
       count += file->symbolCount;
     }
   }
-  checkerPool().forEachCheckerParallel([&](size_t, checker::Checker& c) { count += c.symbolCount(); });
+  forEachChecker([&](checker::Checker& c) { count += c.symbolCount(); });
   return count.load();
 }
 
 int64_t Program::typeCount() {
   std::atomic<int64_t> count = 0;
-  checkerPool().forEachCheckerParallel([&](size_t, checker::Checker& c) { count += c.typeCount(); });
+  forEachChecker([&](checker::Checker& c) { count += c.typeCount(); });
   return count.load();
 }
 
 int64_t Program::instantiationCount() {
   std::atomic<int64_t> count = 0;
-  checkerPool().forEachCheckerParallel([&](size_t, checker::Checker& c) { count += c.totalInstantiationCount(); });
+  forEachChecker([&](checker::Checker& c) { count += c.totalInstantiationCount(); });
   return count.load();
 }
 

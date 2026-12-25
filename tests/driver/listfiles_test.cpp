@@ -288,8 +288,11 @@ TEST_F(ListFilesTest, NoEmitReportsDeclarationDiagnostics) {
           std::string("export const ") + name + " = class { private p = 1; };\n");
     expected.push_back("4094 Property 'p' of exported anonymous class type may not be private or protected.");
   }
-  for (std::vector<std::string> flags :
-       {std::vector<std::string>{"--singleThreaded"}, {"--checkers", "4"}, {"--store"}}) {
+  for (std::vector<std::string> flags : {std::vector<std::string>{"--singleThreaded"},
+                                         {"--checkers", "4"},
+                                         {"--store"},
+                                         {"--store", "--checkers", "2"},
+                                         {"--store", "--singleThreaded"}}) {
     std::vector<std::string> args = {"-p", "tsconfig.json"};
     args.insert(args.end(), flags.begin(), flags.end());
     std::string output;
@@ -352,6 +355,26 @@ TEST_F(ListFilesTest, StoreAndStoreRecheckFlagsMatchSingleThreadedDiagnostics) {
   EXPECT_TRUE(diagBase[0].starts_with("2322 "));
   EXPECT_EQ(diagStore, diagBase);
   EXPECT_EQ(diagRecheck, diagBase);
+}
+
+// Each store task creates its own checker, so the statistics must add up the tasks that checked the files.
+TEST_F(ListFilesTest, StoreStatisticsCountEveryTask) {
+  write("proj/tsconfig.json", R"({ "compilerOptions": { "noEmit": true }, "files": ["a.ts", "b.ts"] })");
+  for (const char* name : {"a", "b"}) {
+    std::string text;
+    for (int i = 0; i < 2000; i++) {
+      text += "export const " + std::string(name) + std::to_string(i) + ": \"" + name + std::to_string(i) + "\" = \"" +
+              name + std::to_string(i) + "\";\n";
+    }
+    write(std::string("proj/") + name + ".ts", text);
+  }
+  std::string output;
+  std::vector<std::string> diagnostics;
+  run({"-p", "tsconfig.json", "--store", "--checkers", "2", "--extendedDiagnostics"}, output, diagnostics);
+  size_t types = output.find("Types:");
+  ASSERT_NE(types, std::string::npos) << output;
+  // One string literal type for each of the 4,000 constants.
+  EXPECT_GE(std::stoi(output.substr(types + std::string("Types:").size())), 4000);
 }
 
 TEST_F(ListFilesTest, StoreAndStoreRecheckFlagsWorkInResponseFiles) {
