@@ -2,7 +2,7 @@
 type: Explanation
 title: Native TypeScript checkers
 description: Research on Rust TypeScript checker ports and C++ performance.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T20:59:48Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-24T07:25:30Z" }
 ---
 
 # Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them
@@ -486,6 +486,37 @@ Cachegrind (simulated caches, same VS Code check) shows where the rest of the ga
 build executed 81.4G instructions against tsrs's 78.4G (+4%), but made 33.2G data references against 26.6G (+25%)
 and 126M last-level cache misses against 78M (+62%), most of them writes of newly allocated memory, spread over
 every allocation site. A smaller footprint, not fewer instructions, is the remaining lever.
+
+#### Training on the shared store, 2026-12-23
+
+With 16 threads the plain release build checks VS Code slightly faster with
+the threaded store than with the default pool, but the PGO + BOLT build was
+slower with the store. `scripts/pgo.sh` trained only the default mode, so the
+compiler and BOLT treated the store's own code as cold. The script now also
+trains on the conformance suite and the given projects with the store.
+
+I built `fc00fd1` with both versions of the script, training on the
+conformance suite and the TypeScript compiler. These are medians of 12 runs
+with 16 threads.
+
+| Project | Mode | User instructions, old → new | Instruction-cache misses, old → new |
+| --- | --- | ---: | ---: |
+| VS Code | store | 98.5B → 93.8B | 200M → 130M |
+| VS Code | pool | 93.1B → 93.3B | 159M → 138M |
+| t3code server | store | 48.4B → 46.0B | 66M → 49M |
+| t3code server | pool | 105.8B → 106.8B | 111M → 106M |
+
+On VS Code the store ran 6% more instructions than the pool before and 0.5%
+more now. Peak memory and output did not change.
+
+A second build with the new script gave the same instruction counts to within
+0.2%. The host was busier then, and the store's cache misses fell by only 5–7%.
+
+Elapsed times at 16 threads varied too much to compare, because other jobs
+kept the host busy. With four threads on the four idlest cores, the store
+took less time with the new training in 11 of 14 pairs on VS Code (median
+8.10 → 7.08 s) and 12 of 14 on t3code (3.53 → 3.12 s). The direction is
+clear, but the size of the gain needs a quiet host.
 
 ### Checker pool, 2026-12-08
 

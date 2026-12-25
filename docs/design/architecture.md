@@ -2,7 +2,7 @@
 type: Explanation
 title: tspp architecture
 description: Architecture, goals, and implementation of the tspp TypeScript checker.
-generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-18T20:44:56Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T20:45:00Z" }
 ---
 
 # tspp architecture
@@ -187,4 +187,4 @@ Every ported stage is gated against `tsgo` built from `ts-ref` at the pinned com
   (Clang debug), `gcc` (GCC debug + ASan/UBSan, plus full conformance under ASan/UBSan), `tsan` (GCC ThreadSanitizer
   on `src/store` tests), and `census` (`TSPP_CENSUS` build), along with `clang-format` and generator freshness checks.
 - **PGO and BOLT (`scripts/pgo.sh`).** Trains Clang profile-guided optimization on the conformance suite and optional
-  held-out tsconfigs, then applies LLVM BOLT basic-block layout optimization to produce `build/pgo/tspp`.
+  held-out tsconfigs, in the default mode and with the shared store, then applies LLVM BOLT basic-block layout optimization to produce `build/pgo/tspp`.
