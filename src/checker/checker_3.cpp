@@ -10079,6 +10079,7 @@ Signature* Checker::instantiateSignatureInContextOf(Signature* signature, Signat
                                                     InferenceContext* inferenceContext, TypeComparer compareTypes) {
   InferenceContext* context = newInferenceContext(getTypeParametersForMapper(signature), signature,
                                                   InferenceFlags::None, std::move(compareTypes));
+  ScopedInferenceContext scope(*this, context);
   // We clone the inferenceContext to avoid fixing. For example, when the source signature is <T>(x: T) => T[] and
   // the contextual signature is (...args: A) => B, we want to infer the element type of A's constraint (say 'any')
   // for T but leave it possible to later infer '[any]' back to A.

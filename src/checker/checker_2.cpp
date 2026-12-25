@@ -3359,6 +3359,7 @@ Signature* Checker::chooseOverload(CallState& s, Relation* relation) {
     }
     Signature* checkCandidate = candidate;
     InferenceContext* inferenceContext = nullptr;
+    ScopedInferenceContext scope(*this);
     std::span<Type* const> candidateTypeParams = signatureTypeParameters(candidate);
     if (!candidateTypeParams.empty()) {
       std::vector<Type*> typeArgumentTypes;
@@ -3378,6 +3379,7 @@ Signature* Checker::chooseOverload(CallState& s, Relation* relation) {
                                                                : InferenceFlags::None) |
             (ast::isInJSFile(s.node) ? InferenceFlags::AnyDefault : InferenceFlags::None);
         inferenceContext = newInferenceContext(candidateTypeParams, candidate, inferenceFlags, nullptr);
+        scope.reset(inferenceContext);
         typeArgumentTypes = inferTypeArguments(s.node, candidate, s.args,
                                                s.argCheckMode | CheckMode::SkipGenericFunctions, inferenceContext);
         if (core::hasFlag(inferenceContext->flags, InferenceFlags::SkippedGenericFunction)) {
@@ -3730,8 +3732,8 @@ std::vector<Type*> Checker::inferTypeArguments(ast::Node* node, Signature* signa
           // We clone the inference context to avoid disturbing a resolution in progress for an
           // outer call expression. Effectively we just want a snapshot of whatever has been
           // inferred for any outer call expression so far.
-          TypeMapper* outerMapper =
-              getMapperFromContext(cloneInferenceContext(outerContext, InferenceFlags::NoDefault));
+          ScopedInferenceContext outerClone(*this, cloneInferenceContext(outerContext, InferenceFlags::NoDefault));
+          TypeMapper* outerMapper = getMapperFromContext(outerClone.get());
           Type* instantiatedType = instantiateType(contextualType, outerMapper);
           // If the contextual type is a generic function type with a single call signature, we
           // instantiate the type with its own type parameters and type arguments. This ensures that
@@ -3753,12 +3755,14 @@ std::vector<Type*> Checker::inferTypeArguments(ast::Node* node, Signature* signa
         // the source type uses the outer context's return mapper (which excludes inferences made from
         // outer arguments), and (b) we don't want any further inferences going into this context.
         InferenceContext* returnContext = newInferenceContext(sigTypeParams, signature, context->flags, nullptr);
+        ScopedInferenceContext returnScope(*this, returnContext);
         TypeMapper* outerReturnMapper = outerContext != nullptr ? createOuterReturnMapper(outerContext) : nullptr;
         Type* returnSourceType = instantiateType(contextualType, outerReturnMapper);
         inferTypes(returnContext->inferences, returnSourceType, inferenceTargetType, InferencePriorityReturnType,
                    false);
         if (std::ranges::any_of(returnContext->inferences, hasInferenceCandidates)) {
-          context->returnMapper = getMapperFromContext(cloneInferredPartOfContext(returnContext));
+          setContextMapper(context, &InferenceContext::returnMapper,
+                           getMapperFromContext(cloneInferredPartOfContext(returnContext)));
         } else {
           context->returnMapper = nullptr;
         }
@@ -3979,6 +3983,7 @@ Signature* Checker::inferSignatureInstantiationForOverloadFailure(ast::Node* nod
                                                                   CheckMode checkMode) {
   InferenceContext* inferenceContext = newInferenceContext(
       typeParameters, candidate, ast::isInJSFile(node) ? InferenceFlags::AnyDefault : InferenceFlags::None, nullptr);
+  ScopedInferenceContext scope(*this, inferenceContext);
   std::vector<Type*> typeArgumentTypes = inferTypeArguments(
       node, candidate, args, checkMode | CheckMode::SkipContextSensitive | CheckMode::SkipGenericFunctions,
       inferenceContext);

@@ -14,25 +14,6 @@ namespace tspp::checker {
 
 class Checker;
 
-enum class TypeMapperKind : uint8_t {
-  Unknown = 0,
-  Simple,
-  Array,
-  ArrayToSingle,
-  Function,
-  Merged,
-  Composite,
-  Inference,
-  Deferred,
-};
-
-struct TypeMapper {
-  TypeMapperKind kind = TypeMapperKind::Unknown;
-
-  Type* map(Checker& c, Type* t);
-  bool mapsThisOnly() const;
-};
-
 struct TypeMapperBase : TypeMapper {};
 
 struct SimpleTypeMapper : TypeMapperBase {
@@ -138,6 +119,8 @@ TypeMapper* newFunctionTypeMapper(core::Arena& arena, CheckerMapperFn fn);
 TypeMapper* newMergedTypeMapper(core::Arena& arena, TypeMapper* m1, TypeMapper* m2);
 TypeMapper* newCompositeTypeMapper(core::Arena& arena, TypeMapper* m1, TypeMapper* m2);
 TypeMapper* mergeTypeMappers(core::Arena& arena, TypeMapper* m1, TypeMapper* m2);
+// Sets one of n's mappers, keeping it if n's own mappers are kept.
+void setContextMapper(InferenceContext* n, TypeMapper* InferenceContext::* field, TypeMapper* m);
 TypeMapper* newInferenceTypeMapper(core::Arena& arena, InferenceContext* n, bool fixing);
 TypeMapper* newDeferredTypeMapper(core::Arena& arena, std::span<Type* const> sources, ast::Node* reference);
 

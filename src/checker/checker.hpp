@@ -461,6 +461,7 @@ ast::DiagnosticPtr newDiagnosticForNode(ast::Node* node, const diagnostics::Mess
 ast::DiagnosticPtr newDiagnosticChainForNode(ast::DiagnosticPtr next, ast::Node* node,
                                              const diagnostics::Message& message, std::vector<std::string> args = {});
 void clearCachedInferences(std::span<InferenceInfo* const> inferences);
+void resetInferenceInfo(InferenceInfo* info);
 bool hasInferenceCandidates(const InferenceInfo* info);
 bool hasInferenceCandidatesOrDefault(const InferenceInfo* info);
 bool hasTypeParameterDefaultDeclaration(Type* tp);
@@ -938,6 +939,11 @@ class Checker {
     } else {
       f = v;
     }
+  }
+  static void storeField(StoredMapper& f, TypeMapper* m) {
+    StoredMapper kept;
+    kept = m;
+    storeField<StoredMapper>(f, kept);
   }
 
   template <class T, class Field, class OvField>
@@ -1758,6 +1764,7 @@ class Checker {
   friend struct TypePrinter;
   friend class TypeNodeWriter;
   friend class EmitResolver;
+  friend class ScopedInferenceContext;
   friend class NodeBuilderImpl;
   friend bool isClassInstanceSide(Checker* c, Type* t);
   friend ast::Symbol* getTypeAliasForTypeLiteral(Checker* c, Type* t);
@@ -4354,8 +4361,10 @@ class Checker {
                                         InferenceFlags flags, TypeComparer compareTypes);
   InferenceContext* cloneInferenceContext(InferenceContext* n, InferenceFlags extraFlags);
   InferenceContext* cloneInferredPartOfContext(InferenceContext* n);
-  InferenceContext* newInferenceContextWorker(std::vector<InferenceInfo*> inferences, Signature* signature,
-                                              InferenceFlags flags, TypeComparer compareTypes);
+  // Gives n's storage back for the next context, unless a kept mapper reads it. The caller must not use n again.
+  void releaseInferenceContext(InferenceContext* n);
+  InferenceContext* newInferenceContextWorker(InferenceContext* n, Signature* signature, InferenceFlags flags,
+                                              TypeComparer compareTypes);
   void addIntraExpressionInferenceSite(InferenceContext* n, ast::Node* node, Type* t);
   void inferFromIntraExpressionSites(InferenceContext* n);
   Type* getInferredType(InferenceContext* n, size_t index);
@@ -4408,8 +4417,7 @@ class Checker {
   bool isMutableArrayLikeType(Type* t);
   bool isConstTypeVariable(Type* t, int depth);
   bool isNoInferType(Type* t);
-  std::deque<InferenceInfo> inferenceInfoStorage_;
-  std::deque<InferenceContext> inferenceContextStorage_;
+  InferenceStorage inferenceStorage_;
 
   // Unported telemetry (D4)
   ankerl::unordered_dense::set<std::string_view> unportedSet_;

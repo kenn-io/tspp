@@ -2,7 +2,7 @@
 type: Explanation
 title: Native TypeScript checkers
 description: Research on Rust TypeScript checker ports and C++ performance.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T20:56:53Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T21:23:01Z" }
 ---
 
 # Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them
@@ -2301,3 +2301,35 @@ the noise. Each run used 16 threaded store tasks.
 
 The output is the same. User cycles rose by about 1%, no more than between the
 two copies of the old build. The default checker pool does not use ranks.
+
+### Reusing inference contexts, 2026-12-25
+
+A checker makes an inference context, with one record per type parameter,
+each time it infers type arguments. Go's garbage collector frees them. tspp
+kept them all until it exited, about 400,000 on each project. A checker now
+uses a context again after the call that made it, unless a type, symbol or
+signature can still reach one of its mappers. That is rare: 94% of the
+contexts could be reused on t3code and 91% on VS Code.
+
+The fields that can keep a mapper have their own type, `StoredMapper`, which
+marks the mapper when it is assigned. A released context is also cut off from
+its mappers, so a mark that is missing causes a crash, not a wrong result. I
+checked this with a build that ignored the marks. It crashed on both projects.
+AddressSanitizer builds do not reuse contexts and report any access to a
+released one.
+
+Peak memory in MiB, release builds on a Linux Threadripper PRO 5995WX. The
+rows for the store are medians of two runs, and the others are single runs.
+
+| Project | Mode | Before | After |
+| --- | --- | ---: | ---: |
+| t3code server | one checker | 1,703 | 1,584 |
+| t3code server | 4 checkers | 2,525 | 2,343 |
+| t3code server | store, 16 threads | 2,127 | 2,010 |
+| VS Code | one checker | 3,770 | 3,660 |
+| VS Code | 4 checkers | 4,149 | 4,042 |
+| VS Code | store, 16 threads | 4,482 | 4,382 |
+
+User instructions changed by less than 0.2%, about as much as between two
+copies of the same build. The host was too busy to compare times. The output
+was the same with one checker and with the store on 16 threads.

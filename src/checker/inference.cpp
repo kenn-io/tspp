@@ -1,6 +1,8 @@
 // Port of tsc/internal/checker/inference.go: type inference for generic calls. Mapped types, reverse-mapped types,
 // template literal types, conditional types, and tuples are not ported here.
 
+#include <sanitizer/asan_interface.h>
+
 #include <algorithm>
 #include <ranges>
 
@@ -1445,47 +1447,161 @@ InferenceContext* Checker::newInferenceContext(std::span<Type* const> typeParame
   if (!compareTypes) {
     compareTypes = [this](Type* s, Type* t, bool reportErrors) { return compareTypesAssignable(s, t, reportErrors); };
   }
-  std::vector<InferenceInfo*> inferences;
+  InferenceContext* n = inferenceStorage_.takeContext();
   for (Type* tp : typeParameters) {
-    inferences.push_back(newInferenceInfo(tp));
+    n->inferences.push_back(newInferenceInfo(tp));
   }
-  return newInferenceContextWorker(std::move(inferences), signature, flags, std::move(compareTypes));
+  return newInferenceContextWorker(n, signature, flags, std::move(compareTypes));
 }
 
 InferenceContext* Checker::cloneInferenceContext(InferenceContext* n, InferenceFlags extraFlags) {
   if (n == nullptr) {
     return nullptr;
   }
-  std::vector<InferenceInfo*> inferences;
+  InferenceContext* clone = inferenceStorage_.takeContext();
   for (InferenceInfo* info : n->inferences) {
-    inferences.push_back(cloneInferenceInfo(info));
+    clone->inferences.push_back(cloneInferenceInfo(info));
   }
-  return newInferenceContextWorker(std::move(inferences), n->signature, n->flags | extraFlags, n->compareTypes);
+  return newInferenceContextWorker(clone, n->signature, n->flags | extraFlags, n->compareTypes);
 }
 
 InferenceContext* Checker::cloneInferredPartOfContext(InferenceContext* n) {
-  std::vector<InferenceInfo*> inferences;
-  for (InferenceInfo* info : n->inferences) {
-    if (hasInferenceCandidates(info)) {
-      inferences.push_back(cloneInferenceInfo(info));
-    }
-  }
-  if (inferences.empty()) {
+  if (std::ranges::none_of(n->inferences, hasInferenceCandidates)) {
     return nullptr;
   }
-  return newInferenceContextWorker(std::move(inferences), n->signature, n->flags, n->compareTypes);
+  InferenceContext* clone = inferenceStorage_.takeContext();
+  for (InferenceInfo* info : n->inferences) {
+    if (hasInferenceCandidates(info)) {
+      clone->inferences.push_back(cloneInferenceInfo(info));
+    }
+  }
+  return newInferenceContextWorker(clone, n->signature, n->flags, n->compareTypes);
 }
 
-InferenceContext* Checker::newInferenceContextWorker(std::vector<InferenceInfo*> inferences, Signature* signature,
-                                                     InferenceFlags flags, TypeComparer compareTypes) {
-  InferenceContext* n = &inferenceContextStorage_.emplace_back();
-  n->inferences = std::move(inferences);
+InferenceContext* Checker::newInferenceContextWorker(InferenceContext* n, Signature* signature, InferenceFlags flags,
+                                                     TypeComparer compareTypes) {
   n->signature = signature;
   n->flags = flags;
   n->compareTypes = std::move(compareTypes);
   n->mapper = newInferenceTypeMapper(arena_, n, true /*fixing*/);
   n->nonFixingMapper = newInferenceTypeMapper(arena_, n, false /*fixing*/);
   return n;
+}
+
+namespace {
+
+// Under AddressSanitizer released storage is poisoned instead of used again, so that any later use is reported.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define TSPP_ASAN 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(TSPP_ASAN)
+constexpr bool kPoisonReleased = true;
+#else
+constexpr bool kPoisonReleased = false;
+#endif
+
+template <class T>
+void poison([[maybe_unused]] T* released) {
+  if constexpr (kPoisonReleased) {
+    // The leak checker does not look inside poisoned memory, so nothing may be owned from there.
+    *released = T{};
+    ASAN_POISON_MEMORY_REGION(released, sizeof(T));
+  }
+}
+
+}  // namespace
+
+InferenceContext* InferenceStorage::takeContext() {
+  if (kPoisonReleased || freeContexts_.empty()) {
+    return &contexts_.emplace_back();
+  }
+  InferenceContext* n = freeContexts_.back();
+  freeContexts_.pop_back();
+  return n;
+}
+
+InferenceInfo* InferenceStorage::takeInfo() {
+  if (kPoisonReleased || freeInfos_.empty()) {
+    return &infos_.emplace_back();
+  }
+  InferenceInfo* info = freeInfos_.back();
+  freeInfos_.pop_back();
+  return info;
+}
+
+// Resets n and its infos to how they are made, except that the vectors keep their capacity.
+void InferenceStorage::release(InferenceContext* n) {
+  for (InferenceInfo* info : n->inferences) {
+    resetInferenceInfo(info);
+    info->typeParameter = nullptr;
+    freeInfos_.push_back(info);
+    poison(info);
+  }
+  n->inferences.clear();
+  n->signature = nullptr;
+  n->flags = InferenceFlags::None;
+  n->compareTypes = nullptr;
+  n->mapper = nullptr;
+  n->nonFixingMapper = nullptr;
+  n->returnMapper = nullptr;
+  n->outerReturnMapper = nullptr;
+  n->inferredTypeParameters.clear();
+  n->intraExpressionInferenceSites.clear();
+  freeContexts_.push_back(n);
+  poison(n);
+}
+
+InferenceStorage::~InferenceStorage() {
+  if constexpr (kPoisonReleased) {
+    for (InferenceContext* n : freeContexts_) {
+      ASAN_UNPOISON_MEMORY_REGION(n, sizeof *n);
+    }
+    for (InferenceInfo* info : freeInfos_) {
+      ASAN_UNPOISON_MEMORY_REGION(info, sizeof *info);
+    }
+  }
+}
+
+ScopedInferenceContext::~ScopedInferenceContext() { checker_.releaseInferenceContext(n_); }
+
+void ScopedInferenceContext::reset(InferenceContext* n) {
+  checker_.releaseInferenceContext(n_);
+  n_ = n;
+}
+
+void Checker::releaseInferenceContext(InferenceContext* n) {
+  if (n == nullptr) {
+    return;
+  }
+  auto* mapper = castTypeMapper<InferenceTypeMapper>(n->mapper, TypeMapperKind::Inference);
+  // Once saveFixedInferences has saved the answers, the mappers no longer read the context.
+  if (mapper->n != nullptr) {
+    if (mapper->kept.load(std::memory_order_relaxed)) {
+      return;
+    }
+    // A mapper that something still used in spite of kept would now fail at once.
+    mapper->n = nullptr;
+    TypeMapper* nonFixing = n->nonFixingMapper;
+    if (nonFixing->kind == TypeMapperKind::Merged) {
+      nonFixing = castTypeMapper<MergedTypeMapper>(nonFixing, TypeMapperKind::Merged)->m1;
+    } else if (nonFixing->kind == TypeMapperKind::Composite) {
+      nonFixing = castTypeMapper<CompositeTypeMapper>(nonFixing, TypeMapperKind::Composite)->m1;
+    }
+    castTypeMapper<InferenceTypeMapper>(nonFixing, TypeMapperKind::Inference)->n = nullptr;
+    // The clones that inferTypeArguments and createOuterReturnMapper made for n are only reachable through it.
+    TypeMapper* outer = n->outerReturnMapper;
+    if (outer != nullptr && outer->kind == TypeMapperKind::Merged) {
+      outer = castTypeMapper<MergedTypeMapper>(outer, TypeMapperKind::Merged)->m2;
+    }
+    for (TypeMapper* m : {outer, n->returnMapper}) {
+      if (m != nullptr) {
+        releaseInferenceContext(castTypeMapper<InferenceTypeMapper>(m, TypeMapperKind::Inference)->n);
+      }
+    }
+  }
+  inferenceStorage_.release(n);
 }
 
 void Checker::addIntraExpressionInferenceSite(InferenceContext* n, ast::Node* node, Type* t) {
@@ -1640,7 +1756,7 @@ TypeMapper* Checker::createOuterReturnMapper(InferenceContext* context) {
     if (context->returnMapper != nullptr) {
       mapper = newMergedTypeMapper(arena_, context->returnMapper, mapper);
     }
-    context->outerReturnMapper = mapper;
+    setContextMapper(context, &InferenceContext::outerReturnMapper, mapper);
   }
   return context->outerReturnMapper;
 }
@@ -1845,14 +1961,25 @@ bool Checker::isFromInferenceBlockedSource(Type* t) {
 bool Checker::isSkipDirectInferenceNode(ast::Node* node) { return skipDirectInferenceNodes_.contains(node); }
 
 InferenceInfo* Checker::newInferenceInfo(Type* typeParameter) {
-  InferenceInfo* info = &inferenceInfoStorage_.emplace_back();
+  InferenceInfo* info = inferenceStorage_.takeInfo();
   info->typeParameter = typeParameter;
   return info;
 }
 
 InferenceInfo* Checker::cloneInferenceInfo(InferenceInfo* info) {
-  InferenceInfo* clone = &inferenceInfoStorage_.emplace_back(*info);
+  InferenceInfo* clone = inferenceStorage_.takeInfo();
+  *clone = *info;
   return clone;
+}
+
+void resetInferenceInfo(InferenceInfo* info) {
+  info->candidates.clear();
+  info->contraCandidates.clear();
+  info->inferredType = nullptr;
+  info->priority = InferencePriorityMaxValue;
+  info->topLevel = true;
+  info->isFixed = false;
+  info->impliedArity = -1;
 }
 
 void clearCachedInferences(std::span<InferenceInfo* const> inferences) {

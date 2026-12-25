@@ -1040,6 +1040,7 @@ Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool
               return filter.has_value() ? filterByTag(*filter, d, evaluate) : evaluate(d);
             },
             alias);
+        releaseInferenceContext(reusable);
       } else {
         auto evaluate = [&](Type*) { return getConditionalType(root, newMapper, forConstraint, alias); };
         // With a tag that was generic before, the members of a union arrive here one by one.
