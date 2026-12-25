@@ -5160,10 +5160,13 @@ Ternary Relater::signaturesRelatedTo(Type* source, Type* target, SignatureKind k
     }
   }
   Ternary result = Ternary::True;
-  if ((core::hasFlag(source->objectFlags, ObjectFlags::Instantiated) &&
-       core::hasFlag(target->objectFlags, ObjectFlags::Instantiated) && source->symbol == target->symbol) ||
-      (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
-       core::hasFlag(target->objectFlags, ObjectFlags::Reference) && source->target() == target->target())) {
+  // Two references to one interface can have different signature counts: a base type that reduces to never adds none.
+  // tsgo panics when the source has fewer than the target; compare every pair then, as for unrelated types.
+  if (sourceSignatures.size() >= targetSignatures.size() &&
+      ((core::hasFlag(source->objectFlags, ObjectFlags::Instantiated) &&
+        core::hasFlag(target->objectFlags, ObjectFlags::Instantiated) && source->symbol == target->symbol) ||
+       (core::hasFlag(source->objectFlags, ObjectFlags::Reference) &&
+        core::hasFlag(target->objectFlags, ObjectFlags::Reference) && source->target() == target->target()))) {
     for (size_t i = 0; i < targetSignatures.size(); ++i) {
       Ternary related =
           signatureRelatedTo(sourceSignatures[i], targetSignatures[i], true /*erase*/, reportErrors, intersectionState);

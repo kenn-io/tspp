@@ -161,6 +161,18 @@ TEST(SymbolTable, StoresAProxyWhenTheKeyIsNotTheName) {
   EXPECT_EQ(table->get("original"), nullptr);
 }
 
+TEST(SymbolTable, AProxyKeepsItsKeyWhenTheCallersStringChanges) {
+  core::Arena arena;
+  SymbolTable* table = newSymbolTable(arena);
+  Symbol* symbol = named(arena, "original");
+  std::string key = "alias";
+  table->set(arena, key, symbol);
+  key[1] = 'x';
+  EXPECT_EQ(table->keyAt(0), "alias");
+  EXPECT_EQ(table->get("alias"), symbol);
+  EXPECT_EQ(table->get("axias"), nullptr);
+}
+
 TEST(SymbolTable, SmallTablesFindEveryKeyAndNothingElse) {
   core::Arena arena;
   SymbolTable* table = newSymbolTable(arena);
