@@ -2,7 +2,7 @@
 type: Explanation
 title: Native TypeScript checkers
 description: Research on Rust TypeScript checker ports and C++ performance.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T12:37:12Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T13:34:29Z" }
 ---
 
 # Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them
@@ -2391,3 +2391,40 @@ it changed tsgo's own errors in six of the eight tests.
 
 User instructions fell by 0.0% to 0.7% on both projects, with one task and
 with 16 threads. Peak memory changed by less than 1%.
+
+### Comparing the store with tsgo on 24 more projects, 2026-12-26
+
+The 465 configs came from three codebases, so I compared 2,246 more, every
+`tsconfig*.json` in 24 public projects, most of them libraries with difficult
+types: Effect, zod, tRPC, TanStack Query, Router and Table, Vue, Drizzle,
+Kysely, Hono, Playwright, Nest, TypeORM, Excalidraw, tldraw, fp-ts, type-fest,
+RxJS, ArkType, XState, Redux Toolkit, Remeda, Valibot and Astro. I installed
+dependencies without running scripts, and three installs failed. That is
+useful here, because missing modules give many errors: tsgo printed 171,353
+lines for 1,930 of the configs.
+
+| Mode | Configs that match tsgo |
+| --- | ---: |
+| Default checkers, one thread | 2,246 |
+| Store, 4 and 16 threads, before | 2,238 |
+| Store, 4 and 16 threads, after | 2,240 |
+
+**False errors.** On both XState configs that differed, the threaded store
+reported two circular return types that tsgo does not. tsgo finds these cycles
+as well, but only while it checks later files. By then it has collected the
+diagnostics of the file they are in, so it never prints them. When the store
+rechecks a program with one task, it checked every file before it collected any
+diagnostics. It now collects each file's as it goes.
+
+**What still differs.**
+
+- Two TanStack Router configs and three from type-fest report the same errors
+  with a different explanation. The rule for deeply nested types decides them.
+  With tsgo's type ids they match.
+- RxJS has 22,030 errors with the store, at every thread count. The
+  explanation under some of them varies between runs. tsgo also varies: it has
+  22,031 errors with one checker and 22,030 with four.
+
+**Rechecks.** With four threads, 72 configs in 16 projects were checked again
+by one task. In 63 of them a base constraint led back to itself. These
+programs gain nothing from the store.

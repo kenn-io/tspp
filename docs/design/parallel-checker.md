@@ -2,7 +2,7 @@
 type: Explanation
 title: Shared-store parallel checker design
 description: Design and implementation status of the shared-store parallel checker.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T12:37:12Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T13:34:29Z" }
 ---
 
 # Shared-store parallel checker design
@@ -187,8 +187,8 @@ Store mode uses these structural rules with four exceptions, each of which recov
 - **Method types in `isDeeplyNestedType`.** Height stands in for age because a type is made after its parts. A method's
   type is instantiated only when a relation reaches it, so it counts as newer whatever its height.
 
-The store matches `tsgo` on 465 of 465 configurations from VS Code, t3code and the TypeScript compiler, and on
-**14,069 of 14,077** conformance configurations. The other eight are in
+The store matches `tsgo` on 465 of 465 configurations from VS Code, t3code and the TypeScript compiler, on 2,240 of
+2,246 from 24 other public projects, and on **14,069 of 14,077** conformance configurations. The last eight are in
 [`store-order-allowlist.txt`](../../tools/conformance/store-order-allowlist.txt). In seven, `tsgo`'s own
 errors change with the order it checks things in, so no rule that ignores order can always match it, though for
 `inferenceThroughGenericAliasCallSignature` that was shown for only one of the two errors that differ. In the eighth,
@@ -297,8 +297,11 @@ and `CheckerPool` parity green throughout:
        cycle, a size or depth limit, an error dropped while printing a type, and a wait cycle between tasks (except for
        variances, which come out the same from any starting point). A task that meets one calls
        `CheckerStore::noteOrderDependence`. Once the threads join, `recheckWithOneStoreTask` drops the store and one
-       task checks the files in program order, so the output is the single-task store's. This costs a full one-thread
-       check, but in real projects these events almost never happen. The first design kept such results in their task
+       task checks the files in program order, so the output is the single-task store's. It takes each file's
+       diagnostics before it checks the next file, because a later file can report a cycle in an earlier one and tsgo
+       drops those errors. A recheck costs a full one-thread check. On 2,246 configurations from 24 public projects,
+       72 were rechecked, most of them because a base constraint led back to itself, so making those cycles
+       independent of order is the next step. The first design kept such results in their task
        and carried a taint to the files that used them. Rechecking the whole program needs no tracking of what used
        what.
      - **What rechecking does not catch.** The note comes from the order that ran. If one task would hit a depth limit

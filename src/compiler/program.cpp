@@ -1457,7 +1457,7 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks(as
     }
     storeTaskOwners_ = std::move(owners);
     if (opts_.storeTaskThreads && checkerStore()->orderDependent()) {
-      recheckWithOneStoreTask(firstFile);
+      return recheckWithOneStoreTask(firstFile);
     }
   }
   for (const std::unique_ptr<checker::Checker>& c : storeTaskCheckers_) {
@@ -1480,22 +1480,28 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks(as
 
 // Tasks on several threads reach files in no fixed order. If one of them met a result that depends on that order, drops
 // everything they computed and checks the files with one task, as a single checker does: in program order, or, once a
-// query has named firstFile, in the order queries ask for them.
-void Program::recheckWithOneStoreTask(ast::SourceFile* firstFile) {
+// query has named firstFile, in the order queries ask for them. Returns every file's diagnostics, or none with
+// firstFile.
+std::vector<ast::DiagnosticPtr> Program::recheckWithOneStoreTask(ast::SourceFile* firstFile) {
   storeTaskCheckers_.clear();
   sharedCheckerState_ = std::make_unique<SharedCheckerState>();
   TSPP_ASSERT(createStoreTaskCheckers(1), "checker store: the prelude was built before");
   checker::Checker* c = storeTaskCheckers_.front().get();
   std::span<ast::SourceFile* const> files = processed_.files;
+  std::vector<ast::DiagnosticPtr> result;
   for (size_t i = 0; i < files.size(); i++) {
     if (storeTaskOwners_[i] != nullptr) {
       storeTaskOwners_[i] = c;
       if (firstFile == nullptr) {
-        c->getDiagnostics(files[i]);
+        // Take a file's diagnostics before checking the next one. Checking a later file can report a cycle in this
+        // one, and tsgo drops an error in a file whose diagnostics it already has.
+        std::vector<ast::DiagnosticPtr> d = getSemanticDiagnosticsWithChecker(*c, files[i]);
+        result.insert(result.end(), std::make_move_iterator(d.begin()), std::make_move_iterator(d.end()));
       }
     }
   }
   recheckedWithOneTask_ = true;
+  return sortAndDeduplicateDiagnostics(std::move(result));
 }
 
 // getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file, including bind diagnostics,
