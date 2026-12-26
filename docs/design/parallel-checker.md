@@ -181,8 +181,9 @@ Store mode uses these structural rules with four exceptions, each of which recov
   their startup order.
 - **Fresh literals.** A literal's regular type comes before its fresh one.
 - **Spread unions.** `{ ...a, ...b }` makes one object type for each pair of constituents, all with the literal's
-  symbol. Checking a literal numbers them as it makes them (`SpreadOrder`), and unions list them in that order. One
-  task runs the whole check, so the numbers do not depend on threads.
+  symbol. Checking a literal numbers them as it makes them (`SpreadOrder`), and unions list them in that order. Their
+  widened, regular and instantiated copies have the same numbers. One task runs the whole check, so the numbers do not
+  depend on threads.
 - **Method types in `isDeeplyNestedType`.** Height stands in for age because a type is made after its parts. A method's
   type is instantiated only when a relation reaches it, so it counts as newer whatever its height.
 

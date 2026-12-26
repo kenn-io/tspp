@@ -6430,9 +6430,16 @@ void Checker::copySpreadOrder(const Type* from, const Type* to) {
   }
 }
 
-uint32_t Checker::spreadOrderOf(const Type* t) const {
+uint32_t Checker::spreadOrderOf(Type* t) const {
   if (t->kind != TypeKind::Object) {
     return 0;
+  }
+  // Instantiating a union instantiates its constituents in order, so an instance takes its target's number.
+  while (Type* target = t->asObjectType()->target) {
+    if (target == t || target->kind != TypeKind::Object) {
+      break;
+    }
+    t = target;
   }
   const uint32_t* order = interns_->spreadOrders_.find(t);
   return order == nullptr ? 0 : *order;

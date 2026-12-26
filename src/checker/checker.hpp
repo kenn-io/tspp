@@ -4623,7 +4623,7 @@ class Checker {
   void numberSpreadType(const Type* t);
   // Gives a regular or widened copy of an object literal type the number of the type it was made from.
   void copySpreadOrder(const Type* from, const Type* to);
-  uint32_t spreadOrderOf(const Type* t) const;
+  uint32_t spreadOrderOf(Type* t) const;
   int compareTypesInContext(Type* t1, Type* t2, StructuralCompareContext& ctx);
   int compareTypeListsInContext(std::span<Type* const> s1, std::span<Type* const> s2, StructuralCompareContext& ctx);
   int compareTypesStructural(Type* t1, Type* t2, StructuralCompareContext& ctx);
