@@ -560,9 +560,9 @@ def build_overview_page(history, rounds, ts_version):
     hero_html = f"""<section class="hero">
   <h1>The TypeScript 7 type checker, ported to C++20</h1>
   <p class="hero-lead">On Linux and {html.escape(apple_name)}, tspp checked VS Code and t3code {range_text} as fast
-  as the npm release of tsgo, Microsoft’s Go compiler. On Linux, tspp and tsrs tied at one thread and stayed within
-  tens of milliseconds on VS Code at 16 threads; bun check led on t3code at 16 threads, and both Rust checkers used
-  less memory.</p>
+  as the npm release of tsgo, Microsoft’s Go compiler. On Linux at 16 threads it was the fastest of the five checkers
+  we measured on both projects: its experimental shared store checked t3code in 0.93 s, against 1.42 s for bun check.
+  bun check used the least memory.</p>
   <p class="hero-meta">Tracks TypeScript {html.escape(ts_version)} · Type checking only (<code>--noEmit</code>) · Linux x86-64 and macOS arm64 · MIT License</p>
   <div class="actions">
     <a class="btn btn-primary" href="benchmarks.html">Benchmarks</a>
@@ -573,8 +573,10 @@ def build_overview_page(history, rounds, ts_version):
 
     summary_tables = benchmarks.tsgo_summary_tables(latest_platforms)
     if summary_tables:
-        n_rounds = max((r.get("rounds", 1) for _, r in latest_platforms), default=1)
-        run_note = (f"Median wall time across {n_rounds} rotated rounds for a full check (<code>--noEmit</code>)."
+        rounds_run = sorted({r.get("rounds", 1) for _, r in latest_platforms})
+        n_rounds = rounds_run[-1]
+        rounds_text = f"{rounds_run[0]} to {n_rounds}" if len(rounds_run) > 1 else str(n_rounds)
+        run_note = (f"Median wall time across {rounds_text} rotated rounds for a full check (<code>--noEmit</code>)."
                     if n_rounds > 1 else
                     "Wall time for a full check (<code>--noEmit</code>). One run per cell; treat gaps under 10% as noise.")
         tsgo_section = f"""<section>
@@ -643,18 +645,20 @@ def build_overview_page(history, rounds, ts_version):
 
     sharing_section = """<section>
   <h2>Sharing checker work across threads</h2>
-  <p class="lede">The benchmarks use the default pool of independent checkers. Several checkers can rebuild the
-  same library types. The shared store is experimental. The order in which tasks finish can still change
-  which errors they report.</p>
+  <p class="lede">By default, tspp checks files with a pool of independent checkers, and several can build the same
+  types. With <code>--store</code> they share their results. That cut t3code from 2.35 s to 0.93 s at 16 threads and
+  halved its peak memory. It is experimental, because a few errors can still differ from tsgo’s.</p>
   <ol class="roadmap">
     <li class="done"><span class="step-text">Read shared data without allocating memory.</span><span class="step-state">Merged</span></li>
     <li class="done"><span class="step-text">Build and freeze built-in types once per program.</span><span class="step-state">Merged</span></li>
     <li class="done"><span class="step-text">Size the store using measurements from real projects.</span><span class="step-state">Merged</span></li>
     <li class="done"><span class="step-text">Share types, symbols and cached results across tasks.</span><span class="step-state">Merged</span></li>
-    <li class="next"><span class="step-text">Match diagnostics at 1, 4, 16 and 64 threads in any task order.</span><span class="step-state">In progress</span></li>
+    <li class="done"><span class="step-text">Report the same errors at any number of threads.</span><span class="step-state">Merged</span></li>
+    <li class="next"><span class="step-text">Close the last differences from tsgo and use the store by default.</span><span class="step-state">In progress</span></li>
   </ol>
-  <p class="note">The goal is to cut t3code wall time by at least 40% at 16 threads without raising peak memory
-  and to keep single-thread overhead within 5% of the checker pool.
+  <p class="note">The goal was to cut t3code wall time by at least 40% at 16 threads without raising peak memory, and
+  to keep single-thread overhead within 5% of the checker pool. The first is met. At one thread the store still takes
+  9% to 13% longer.
   <a href="architecture.html#shared-store-parallel-checker">Read the design</a>.</p>
 </section>"""
 
@@ -872,12 +876,12 @@ def build_architecture_page():
   routes checker state through ~30 link stores, tspp can swap in shared tables without rewriting TypeScript's rules.</p>
   <div class="table-wrap" style="margin: 18px 0 24px">
     <table>
-      <caption>t3code server · Linux · 16 threads (10 rotated rounds)</caption>
-      <thead><tr><th>Mode</th><th class="num">Wall</th><th class="num">Peak RSS</th><th class="num">User instr.</th><th class="num">Conformance</th></tr></thead>
+      <caption>t3code server · Linux · 16 threads (12 rotated rounds)</caption>
+      <thead><tr><th>Mode</th><th class="num">Wall</th><th class="num">Peak RSS</th><th class="num">CPU</th><th class="num">Conformance</th></tr></thead>
       <tbody>
-        <tr><td>tspp default (<code>CheckerPool</code>)</td><td class="num">2.47 s</td><td class="num">4.80 GiB</td><td class="num">133B</td><td class="num">14,077 / 14,077</td></tr>
-        <tr><th class="tool-tspp">tspp shared store (experimental)</th><td class="num strong-num">1.31 s (-47%)</td><td class="num strong-num">2.64 GiB (-45%)</td><td class="num strong-num">53B (-60%)</td><td class="num">9 to 12 failures remaining</td></tr>
-        <tr><td>bun check 1.4.5</td><td class="num">1.32 s</td><td class="num">1.02 GiB</td><td class="num">70B</td><td class="num">reference comparator</td></tr>
+        <tr><td>tspp default (<code>CheckerPool</code>)</td><td class="num">2.35 s</td><td class="num">3.90 GiB</td><td class="num">20.8 s</td><td class="num">14,077 / 14,077</td></tr>
+        <tr><th class="tool-tspp">tspp shared store (experimental)</th><td class="num strong-num">0.93 s (-61%)</td><td class="num strong-num">1.98 GiB (-49%)</td><td class="num strong-num">11.3 s (-45%)</td><td class="num">14,069 / 14,077</td></tr>
+        <tr><td>bun check 1.5.0</td><td class="num">1.42 s</td><td class="num">0.80 GiB</td><td class="num">14.6 s</td><td class="num">reference comparator</td></tr>
       </tbody>
     </table>
   </div>
@@ -900,8 +904,9 @@ def build_architecture_page():
     </div>
     <div>
       <dt>Remaining open problem</dt>
-      <dd>TypeScript's instantiation-depth errors can depend on which files ran on the same checker earlier. Closing
-      the last 9 to 12 order-sensitive conformance cases is the main remaining work.</dd>
+      <dd>Some errors depend on the order in which tsgo makes types. The store matches tsgo on 465 of 465 real
+      configurations we compare, but differs on eight conformance tests, where tsgo's own errors or baselines depend on
+      that order.</dd>
     </div>
   </dl>
 </section>

@@ -104,6 +104,19 @@ class BenchmarkComponentsTest(unittest.TestCase):
         cy_values = [float(m) for m in re.findall(r'cy="([0-9.]+)"', svg)]
         self.assertEqual(cy_values, [24.0, 78.0, 78.0, 132.0])
 
+    def test_trend_line_breaks_when_the_cpu_changes(self):
+        def run(day, cpu, wall_s):
+            return {"date": f"2026-12-{day:02}T00:00:00+00:00", "cpu": cpu, "results": [
+                {"project": "p", "phase": "check", "tool": "tspp", "threads": 1, "status": "ok", "wall_s": wall_s}]}
+
+        threadripper = "AMD Ryzen Threadripper PRO 5995WX 64-Cores"
+        epyc = "AMD EPYC 7763 64-Core Processor"
+        rounds = [run(7, None, 9.0), run(8, threadripper, 8.0), run(9, epyc, 10.0), run(10, epyc, 9.0)]
+        svg = benchmarks.trend(rounds, "p", "check")
+        self.assertEqual(svg.count("<circle"), 4)
+        self.assertEqual(svg.count('<line class="series'), 2)
+        self.assertIn("ok · AMD EPYC 7763</title>", svg)
+
     def test_comparison_uses_dynamic_threads_speedup_and_bolds_leaders(self):
         rows = [
             {"tool": "tspp", "threads": 10, "status": "ok", "wall_s": 2.0, "user_s": 15.0, "sys_s": 1.0,

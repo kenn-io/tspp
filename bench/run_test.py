@@ -29,6 +29,11 @@ class BenchmarkRunHelpersTest(unittest.TestCase):
         self.assertNotIn("--noCheck", cmd16)
         self.assertIn("--listFilesOnly", cmd16)
 
+        self.assertNotIn("--store", cmd1)
+        cmd_store = bench_run.build_command("tspp-store", Path("/bin/tspp"), "src/tsconfig.json", "check", 16)
+        self.assertIn("--store", cmd_store)
+        self.assertEqual(cmd_store[cmd_store.index("--checkers") + 1], "16")
+
         cmd_bun = bench_run.build_command("bun", Path("/bin/bun"), "apps/server/tsconfig.json", "check", 8)
         self.assertEqual(cmd_bun[:4], ["/bin/bun", "check", "--no-script", "--all"])
         self.assertIn("--noCheck=false", cmd_bun)
