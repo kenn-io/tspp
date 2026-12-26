@@ -5254,6 +5254,7 @@ Type* Checker::getRegularTypeOfObjectLiteral(Type* t) {
                                    structuredConstructSignatures(resolved), structuredIndexInfos(resolved));
   regular->flags = resolved->flags;
   regular->objectFlags |= typeObjectFlags(resolved) & ~ObjectFlags::FreshLiteral;
+  copySpreadOrder(t, regular);
   return cacheResult(interns_->cachedTypes_, key, regular);
 }
 

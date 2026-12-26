@@ -1320,6 +1320,15 @@ bool Checker::isKnownProperty(Type* targetType, std::string_view name, bool isCo
   return false;
 }
 
+namespace {
+
+bool isInstantiatedMethodType(Type* t) {
+  return t->kind == TypeKind::Object && t->asObjectType()->mapper != nullptr && t->symbol != nullptr &&
+         core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Method);
+}
+
+}  // namespace
+
 bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth) {
   if (stack.size() >= maxDepth) {
     Type* target = getRecursionIdentityTarget(t);
@@ -1338,7 +1347,10 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
         for (Type* s : stack) {
           if (hasMatchingRecursionIdentity(s, identity)) {
             uint32_t h = typeRank(s).height;
-            if (!hasLast || h >= lastHeight) {
+            // Height stands in for tsgo's id test: a type is made after its parts, so a taller type is usually newer.
+            // tsgo instantiates a method's type only when a relation or inference gets to it, so however short it is,
+            // it is newer than the one before it.
+            if (!hasLast || h >= lastHeight || isInstantiatedMethodType(s)) {
               ++count;
               if (count >= maxDepth) {
                 return true;

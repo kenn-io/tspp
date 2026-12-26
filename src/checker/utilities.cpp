@@ -1873,6 +1873,15 @@ int Checker::compareTypesByContent(Type* t1, Type* t2) {
   if (store_ != nullptr) {
     store_->stats().contentOrderTieBreaks.fetch_add(1, std::memory_order_relaxed);
   }
+  // tsgo makes a literal's regular type before its fresh one, so its ids put the regular one first.
+  if (t1->kind == TypeKind::Literal && t2->kind == TypeKind::Literal) {
+    if (bool f1 = isFreshLiteralType(t1), f2 = isFreshLiteralType(t2); f1 != f2) {
+      return f1 ? 1 : -1;
+    }
+  }
+  if (uint32_t o1 = spreadOrderOf(t1), o2 = spreadOrderOf(t2); o1 != o2) {
+    return o1 < o2 ? -1 : 1;
+  }
   TypeRank r1 = typeRank(t1);
   TypeRank r2 = typeRank(t2);
   if (r1.height != r2.height) {

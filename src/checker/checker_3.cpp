@@ -2657,6 +2657,8 @@ Type* Checker::getTypeWithSyntheticDefaultImportType(Type* t, ast::Symbol* symbo
       Type* defaultContainingObject = createDefaultPropertyWrapperForModule(symbol, originalSymbol, anonymousSymbol);
       valueSymbolLinks_.get(anonymousSymbol)->resolvedType = defaultContainingObject;
       if (isValidSpreadType(t)) {
+        // Not part of the literal being checked, if any.
+        ScopedSpreadOrder noNumbering(*this, nullptr);
         syntheticType =
             getSpreadType(t, defaultContainingObject, anonymousSymbol, ObjectFlags::None, false /*readonly*/);
       } else {
@@ -5571,6 +5573,7 @@ Type* Checker::getWidenedTypeOfObjectLiteral(Type* t, WideningContext* context) 
   }
   Type* result = newAnonymousType(t->symbol, members, {}, {}, widenedInfos);
   result->objectFlags |= t->objectFlags & (ObjectFlags::JSLiteral | ObjectFlags::NonInferrableType);
+  copySpreadOrder(t, result);
   if (context != nullptr && context->parent != nullptr) {
     context->widenedTypes[t] = result;
   }

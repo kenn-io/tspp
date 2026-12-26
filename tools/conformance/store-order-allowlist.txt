@@ -1,8 +1,6 @@
 compiler/indexedAccessAccessFlagsUnionOrder.ts checkorder=typesfirst
 compiler/inferenceDeeplyNestedCheckOrder.ts
-compiler/inferenceFromUnionOfTypeParameterAndPromiseLike.ts
 compiler/inferenceThroughGenericAliasCallSignature.ts
-compiler/inferenceThroughSortOfFlattenedIterable.ts
 compiler/nestedGenericArrayAssignabilityAfterErrors.ts
 compiler/relationDeeplyNestedCheckOrder.ts
 compiler/relationTruncatedCacheCheckOrder.ts checkorder=typesfirst

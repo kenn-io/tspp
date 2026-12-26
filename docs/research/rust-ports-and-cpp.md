@@ -2,7 +2,7 @@
 type: Explanation
 title: Native TypeScript checkers
 description: Research on Rust TypeScript checker ports and C++ performance.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T21:23:01Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T12:37:12Z" }
 ---
 
 # Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them
@@ -2333,3 +2333,61 @@ rows for the store are medians of two runs, and the others are single runs.
 User instructions changed by less than 0.2%, about as much as between two
 copies of the same build. The host was too busy to compare times. The output
 was the same with one checker and with the store on 16 threads.
+
+### Matching tsgo's order in the store, 2026-12-26
+
+tsgo breaks ties by type id, the order in which it made the types. Store
+tasks make types in a different order on every run, so the store breaks ties
+by content instead. I ran the store on one task with tsgo's ids and counted
+how often the content rules agree with them.
+
+**Union order.** On VS Code and t3code, leaving out types with equal content,
+the content rules were no better than chance. Most tied pairs were of two
+kinds:
+
+- The fresh and regular types of one literal. tsgo makes the regular one
+  first. A hash of the content decided, and was wrong for half of them.
+- Object types from spreading a union. They share a symbol, and the taller
+  type or the hash decided. tsgo makes them in the order of the constituents.
+
+The store now follows tsgo in both cases. Before, `{ ...u, ...v }` with two
+unions listed its types in a scrambled order in errors. This was the cause of
+the one config of 465 that differed, t3code's `tsconfig.base.json`.
+
+**Nesting.** `isDeeplyNestedType` counts a type only if it is newer than the
+last one with the same identity. The store takes a type at least as tall as
+the last to be newer. This is already close: it was right for every pair where
+one type contains the other. Decisions that differ from tsgo's, of those with
+enough matches for order to matter:
+
+| Rule | VS Code | t3code server | Conformance |
+| --- | ---: | ---: | ---: |
+| Height | 4,617 of 137,202 | 6,306 of 88,685 | 138,298 of 588,278 |
+| Height, and methods are newer (used) | 4,599 | 6,306 | 138,366 |
+| A shorter type is older only if the last was built from it | 10,416 | 11,433 | 216,994 |
+
+A method's type is instantiated when a relation reaches it, so it is newer
+than the type before it. That rule fixes two conformance tests. In one,
+`inferenceFromUnionOfTypeParameterAndPromiseLike`, tsgo gives the same answer
+in any order, so the store was simply different.
+
+**The eight that remain.** tsgo has a test mode, `TS_CHECK_ORDER_FUZZ`, that
+asks for types in random orders before it checks a file. With 60 orders each,
+it changed tsgo's own errors in six of the eight tests.
+
+- `nestedGenericArrayAssignabilityAfterErrors`: no change in 1,260 orders, but
+  the tsgo command prints all four errors, as the store does. Its baseline
+  has two.
+- `inferenceThroughGenericAliasCallSignature`: no change in 1,260 orders.
+  Using the types earlier in the file makes tsgo's first error the same as the
+  store's. I found nothing that changes the second, which the store does not
+  report.
+
+| Check | Result |
+| --- | --- |
+| 465 configs, 4 and 16 threaded tasks | all match tsgo (464 before) |
+| Conformance, one task and four threads | 14,069 of 14,077 (14,067 before) |
+| Conformance, default checker pool | 14,077 of 14,077 |
+
+User instructions fell by 0.0% to 0.7% on both projects, with one task and
+with 16 threads. Peak memory changed by less than 1%.

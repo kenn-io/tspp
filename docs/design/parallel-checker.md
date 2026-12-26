@@ -2,7 +2,7 @@
 type: Explanation
 title: Shared-store parallel checker design
 description: Design and implementation status of the shared-store parallel checker.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T20:59:13Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T12:37:12Z" }
 ---
 
 # Shared-store parallel checker design
@@ -174,14 +174,26 @@ projects and all 14,077 conformance configurations:
 - **Conformance corpus:** **14,067 of 14,077** configurations match `tsgo` identically (3 differences from content
   order, 7 from nesting order, 5 of which are `tsgo`'s own `*CheckOrder` and `*UnionOrder` tests, zero hangs).
 
-Store mode uses both structural rules with one exception for union reduction. The checker creates the
-`undefined`, missing-property and optional-chain intrinsics in that order at startup. They share the same type
-flags. The union reducer removes the missing-property marker when it immediately follows `undefined`, so the
-store keeps their startup order. This fixes the extra t3code diagnostic above and brings the single-task
-store to **14,068 of 14,077** configurations. A tenth test differs for another reason: tsgo queues
-missing-property errors until the end of a file and drops any that running the queue adds, so it reports one or two
-errors depending on file order. The store always reports both. The ten exceptions are in
-[`store-order-allowlist.txt`](../../tools/conformance/store-order-allowlist.txt).
+Store mode uses these structural rules with four exceptions, each of which recovers the order `tsgo` creates types in:
+
+- **Startup types.** The checker creates the `undefined`, missing-property and optional-chain intrinsics in that order.
+  The union reducer removes the missing-property marker when it immediately follows `undefined`, so the store keeps
+  their startup order.
+- **Fresh literals.** A literal's regular type comes before its fresh one.
+- **Spread unions.** `{ ...a, ...b }` makes one object type for each pair of constituents, all with the literal's
+  symbol. Checking a literal numbers them as it makes them (`SpreadOrder`), and unions list them in that order. One
+  task runs the whole check, so the numbers do not depend on threads.
+- **Method types in `isDeeplyNestedType`.** Height stands in for age because a type is made after its parts. A method's
+  type is instantiated only when a relation reaches it, so it counts as newer whatever its height.
+
+The store matches `tsgo` on 465 of 465 configurations from VS Code, t3code and the TypeScript compiler, and on
+**14,069 of 14,077** conformance configurations. The other eight are in
+[`store-order-allowlist.txt`](../../tools/conformance/store-order-allowlist.txt). In seven, `tsgo`'s own
+errors change with the order it checks things in, so no rule that ignores order can always match it, though for
+`inferenceThroughGenericAliasCallSignature` that was shown for only one of the two errors that differ. In the eighth,
+`nestedGenericArrayAssignabilityAfterErrors`, the `tsgo` command prints what the store does and only its test baseline
+differs. See
+[the measurements](../research/rust-ports-and-cpp.md#matching-tsgos-order-in-the-store-2026-12-26).
 The default checker pool still uses `tsgo`'s creation order.
 
 ## Integration plan and key architectural decisions
