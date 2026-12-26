@@ -4,11 +4,14 @@ from datetime import datetime
 from html import escape
 import json
 import math
+import re
+import statistics
 from pathlib import Path
 
 PHASES = {"check": "Type checking", "listFilesOnly": "File listing"}
 TOOLS = {
     "tspp": "tspp",
+    "tspp-store": "tspp --store",
     "tsgo": "tsgo",
     "tsrs": "tsrs",
     "tsc-rs": "tsc-rs",
@@ -25,7 +28,7 @@ PLATFORMS = {
         "hash": "linux-x86_64",
         "short": "Linux x86-64 · 16 CPUs",
         "hardware": "Linux x86-64 · 16 CPUs (AMD Ryzen Threadripper PRO 5995WX)",
-        "reading": "On t3code, independent checkers rebuild shared generic types, limiting scaling across threads.",
+        "reading": "On t3code, independent checkers rebuild shared generic types. With --store they share them.",
     },
     "darwin-arm64": {
         "tab": "Apple M4",
@@ -39,6 +42,11 @@ PLATFORMS = {
 
 def round_platform(run):
     return run.get("platform") or "linux-x86_64"
+
+
+def cpu_name(cpu):
+    """Drop the core count that AMD appends: a run may use only some of the cores."""
+    return re.sub(r"\s+\d+-Cores?( Processor)?$", "", cpu.strip())
 
 
 def platform_meta(platform_id, run=None):
@@ -60,6 +68,8 @@ def platform_meta(platform_id, run=None):
                 core_str = f"{cpus} cores" if cpus else f"{max(round_threads(run.get('results', [])), default=1)} threads"
                 base["short"] = f"{cpu} · {core_str}"
                 base["hardware"] = f"{cpu} · {core_str} · macOS arm64"
+    elif platform_id == "linux-x86_64" and run.get("cpu"):
+        base["hardware"] = f"{base['short']} ({cpu_name(run['cpu'])})"
     return base
 
 
@@ -114,11 +124,11 @@ def read_run_json(path, platform_id, build_label):
             sys_vals = sorted(s["sys_s"] for s in ok_samples if "sys_s" in s)
             rss_vals = sorted(s["rss_kib"] for s in ok_samples if "rss_kib" in s)
             if user_vals:
-                user_s = user_vals[len(user_vals) // 2]
+                user_s = round(statistics.median(user_vals), 3)
             if sys_vals:
-                sys_s = sys_vals[len(sys_vals) // 2]
+                sys_s = round(statistics.median(sys_vals), 3)
             if rss_vals:
-                rss_kib = rss_vals[len(rss_vals) // 2]
+                rss_kib = int(statistics.median(rss_vals))
         elif row.get("rss_median_gib") is not None:
             rss_kib = int(round(row["rss_median_gib"] * 1024 * 1024))
         item = {
@@ -380,7 +390,7 @@ def comparison(rows, include_cpu=False):
             if not row:
                 continue
             status = row["status"]
-            is_tspp = tool == "tspp"
+            is_tspp = tool in ("tspp", "tspp-store")
             if measured(row) and max_wall > 0:
                 width_pct = 100.0 * row["wall_s"] / max_wall
                 cls = "bar-tspp" if is_tspp else "bar-other"
@@ -597,7 +607,7 @@ def trend(rounds, project, phase):
         rows = [r for r in run["results"] if (r["project"], r["phase"]) == (project, phase)]
         for r in rows:
             if r["tool"] == "tspp":
-                series.setdefault(r["threads"], []).append((date, run.get("tspp_commit", ""), r))
+                series.setdefault(r["threads"], []).append((date, run.get("tspp_commit", ""), r, run.get("cpu")))
     if not series:
         return ""
     ordered_threads = sorted(series)
@@ -636,10 +646,15 @@ def trend(rounds, project, phase):
         points = series[threads]
         s_cls = "series-low" if idx == 0 else "series-high"
         previous = None
-        for date, commit, row in points:
+        previous_cpu = None
+        for date, commit, row, cpu in points:
             if not measured(row):
                 previous = None
                 continue
+            # Times on different CPUs are not a trend. The first runs did not record theirs.
+            if cpu and previous_cpu and cpu != previous_cpu:
+                previous = None
+            previous_cpu = cpu or previous_cpu
             x = left + (right - left) * (date - first).total_seconds() / span if span else mid
             y = y_of(row["wall_s"])
             status = row["status"]
@@ -647,7 +662,8 @@ def trend(rounds, project, phase):
                 svg.append(f'<line class="{s_cls}" x1="{previous[0]:.2f}" y1="{previous[1]:.2f}" '
                            f'x2="{x:.2f}" y2="{y:.2f}"/>')
             commit_part = f" · {commit[:8]}" if commit else ""
-            title = escape(f'{date.isoformat()[:16]}{commit_part} · {threads} threads · {row["wall_s"]:.2f} s · {status}')
+            cpu_part = f" · {cpu_name(cpu)}" if cpu else ""
+            title = escape(f'{date.isoformat()[:16]}{commit_part} · {threads} threads · {row["wall_s"]:.2f} s · {status}{cpu_part}')
             svg.append(f'<circle class="{s_cls} {status}" cx="{x:.2f}" cy="{y:.2f}" r="3">'
                        f'<title>{title}</title></circle>')
             previous = (x, y, status)
@@ -669,7 +685,8 @@ def trends_section(rounds):
     parts = [
         '<section id="timing-history"><h2>Benchmark timing history</h2>'
         '<p class="lede">tspp wall time (log scale). '
-        'Outlined marks show early partial checks before checker parity completed.</p>'
+        'Outlined marks show early partial checks before checker parity completed. '
+        'A line breaks where the runs moved to a different CPU.</p>'
     ]
     for plat in ordered_plats:
         plat_rounds = by_plat[plat]

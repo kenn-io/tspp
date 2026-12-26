@@ -34,8 +34,9 @@ or `.d.ts` files. It runs on Linux x86-64 and Apple Silicon Macs.
 - **Use more cores.** Files are loaded, parsed and bound in parallel, then checked by a pool of four checkers. Change
   the pool size with `--checkers N`, or use one thread with `--singleThreaded`.
 - **Share work between checkers (experimental).** Normally each checker works alone, so several can build the same types.
-  With `--store` they share results, which saves the most time and memory on projects that use many generic types. In
-  rare cases an error message names a different member of a union than `tsgo` does.
+  With `--store` they share results. On a project with many generic types this
+  [cut the time by 61% and halved the memory](docs/benchmarks.md#when-to-use---store). In rare cases it reports
+  different errors than `tsgo` does.
 - **See what a check covers and costs.** `--listFilesOnly` prints the program's files without checking them, and
   `--extendedDiagnostics` prints statistics for a run.
 - **Compare it with other checkers.** The [benchmarks](docs/benchmarks.md) measure tspp against `tsgo`, `tsrs`,

@@ -32,7 +32,8 @@ BENCH = Path(__file__).resolve().parent
 ROOT = BENCH.parent
 MANIFEST = BENCH / "projects.json"
 
-ALL_TOOLS = ("tspp", "tsgo", "tsrs", "tsc-rs", "bun")
+# "tspp-store" is the tspp binary with --store, its shared-store checker.
+ALL_TOOLS = ("tspp", "tspp-store", "tsgo", "tsrs", "tsc-rs", "bun")
 DIAGNOSTIC_RE = re.compile(rb"^(?:(?P<file>.+)\(\d+,\d+\): )?error TS(?P<code>\d+):")
 # Diagnostic codes that report CLI, tsconfig, or program-loading failures before full checking.
 PROGRAM_LOAD_ERROR_CODES = frozenset({
@@ -102,10 +103,10 @@ def detect_tools(bench_dir, tspp_bin, requested):
     """Return {tool_name: (executable_path, version_string)} for available requested tools."""
     found = {}
     for name in requested:
-        if name == "tspp":
+        if name in ("tspp", "tspp-store"):
             if tspp_bin and tspp_bin.is_file() and os.access(tspp_bin, os.X_OK):
                 ver = safe_output([str(tspp_bin), "--version"])
-                found["tspp"] = (tspp_bin, ver or str(tspp_bin))
+                found[name] = (tspp_bin, ver or str(tspp_bin))
         elif name == "tsgo":
             exe, pkg_ver = resolve_npm_binary(bench_dir, "@typescript/typescript-*", "lib/tsc", "tsc")
             if exe:
@@ -146,6 +147,8 @@ def build_command(tool, binary, config, phase, threads):
         "--singleThreaded", "true" if threads == 1 else "false",
         "--checkers", str(threads),
     ]
+    if tool == "tspp-store":
+        cmd.append("--store")
     if phase == "check":
         cmd.extend(["--noCheck", "false"])
     cmd.append(mode)
@@ -466,7 +469,8 @@ def main(argv=None):
     bench_dir = args.bench_dir.resolve()
     tspp_bin = args.tspp_bin.resolve() if args.tspp_bin else ROOT / "build/release/src/driver/tspp"
     built_tspp_here = False
-    if "tspp" in requested_tools and not args.tspp_bin and not args.no_build:
+    needs_tspp = "tspp" in requested_tools or "tspp-store" in requested_tools
+    if needs_tspp and not args.tspp_bin and not args.no_build:
         print("==> Building tspp (release preset)", file=sys.stderr)
         tspp_bin = build_tspp_release(ROOT, min(len(cpus), 16))
         built_tspp_here = True
@@ -488,8 +492,8 @@ def main(argv=None):
     tool_names = [t for t in requested_tools if t in tools]
 
     provenance = (
-        tspp_provenance(ROOT, tools["tspp"][0], built_tspp_here, explicit_commit=args.tspp_commit)
-        if "tspp" in tools else {}
+        tspp_provenance(ROOT, tspp_bin, built_tspp_here, explicit_commit=args.tspp_commit)
+        if "tspp" in tools or "tspp-store" in tools else {}
     )
     meta = {
         "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -531,7 +535,7 @@ def main(argv=None):
                         samples_by_key[(tool, threads)].append(sample)
                         print(
                             f"[{proj_name} {phase} r{round_idx + 1}/{args.rounds}] "
-                            f"{tool:6s} t={threads:2d} wall={sample['wall_s']:.2f}s "
+                            f"{tool:10s} t={threads:2d} wall={sample['wall_s']:.2f}s "
                             f"cpu={sample['cpu_s']:.2f}s rss={sample['rss_kib'] / (1024 * 1024):.2f}GiB "
                             f"errs={sample['errors']} ({sample['status']})",
                             file=sys.stderr,
