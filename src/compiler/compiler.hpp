@@ -418,7 +418,7 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   bool createStoreTaskCheckers(int tasks);
   std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithStoreTasks(ast::SourceFile* firstFile);
   void forEachChecker(core::FunctionRef<void(checker::Checker& c)> cb);
-  void recheckWithOneStoreTask(ast::SourceFile* firstFile);
+  std::vector<ast::DiagnosticPtr> recheckWithOneStoreTask(ast::SourceFile* firstFile);
   // The task that checked file, once the store tasks have run.
   checker::Checker* storeTaskOwner(ast::SourceFile* file) const;
   checker::Checker* storeTaskForQueries() const;

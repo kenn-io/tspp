@@ -5442,6 +5442,18 @@ export type Recur<N extends number, S> = N extends 0 ? S : Recur<Dec<N>, [S]>;
         {"/.src/a.ts", "import { Recur } from \"./lib\";\nexport let a: Recur<3, \"a\">;\n"},
         {"/.src/b.ts", "import { Recur } from \"./lib\";\nexport let b: Recur<3, \"a\">;\n"}},
        true},
+      // Checking b.ts finds a cycle between the return types in a.ts. One task has a.ts's diagnostics by then, and so
+      // does tsgo, which reports only the error in b.ts.
+      {"cycle found after its file was checked",
+       {{"/.src/a.ts",
+         "export declare class Machine {\n"
+         "  transition(): this extends { initial(): infer S } ? [S] : never;\n"
+         "  initial(): this extends { transition(): infer S } ? [S] : never;\n"
+         "}\n"},
+        {"/.src/b.ts",
+         "import { Machine } from \"./a\";\ndeclare const m: Machine;\n"
+         "export const r = m.transition();\nexport const x: number = \"\";\n"}},
+       true},
       {"no order dependence",
        {{"/.src/a.ts", "export const a: number = \"a\";\n"},
         {"/.src/b.ts", "import { a } from \"./a\";\nexport const b: string = a;\n"}},
