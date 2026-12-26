@@ -729,6 +729,8 @@ struct InternTables {
   // whether it is a variance marker (a marker maps to itself).
   InternMap<Type*, ast::Node*> patternForType_;
   InternMap<Type*, Type*> markerTypes_;
+  // Store mode: the place of an object type among those that spreading unions made for one literal (SpreadOrder).
+  InternMap<const Type*, const uint32_t*> spreadOrders_;
   // The next MemberLayout id. Layout ids are part of memberLayoutCache_'s keys, so they come from whoever owns the
   // cache: two tasks sharing it must never give one id to different layouts.
   std::atomic<uint32_t> memberLayoutCount_{0};
@@ -762,6 +764,7 @@ struct InternTables {
     instantiationExpressionTypes_.setShared();
     patternForType_.setShared();
     markerTypes_.setShared();
+    spreadOrders_.setShared();
   }
 };
 
@@ -4596,6 +4599,31 @@ class Checker {
   bool isEagerPropertySymbol(ast::Symbol* prop);
   TypeRank computeTypeRank(Type* t, uint32_t& outMinCycleDepth);
   int compareTypesByContent(Type* t1, Type* t2);
+  // Spreading a union into an object literal makes one object type per constituent, all with the literal's symbol.
+  // tsgo's type ids order them as they were made. Store tasks cannot compare ids, so checking a literal numbers them
+  // from 1, and compareTypesByContent orders them by that. One task runs the whole check, so the numbers repeat.
+  struct SpreadOrder {
+    uint32_t last = 0;
+    uint32_t unions = 0;  // unions being spread now; types made outside one need no number
+  };
+  // Makes order the one that getSpreadType numbers with until it is destroyed; nullptr stops numbering.
+  class ScopedSpreadOrder {
+   public:
+    ScopedSpreadOrder(Checker& c, SpreadOrder* order) : c_(c), outer_(std::exchange(c.spreadOrder_, order)) {}
+    ~ScopedSpreadOrder() { c_.spreadOrder_ = outer_; }
+    ScopedSpreadOrder(const ScopedSpreadOrder&) = delete;
+    ScopedSpreadOrder& operator=(const ScopedSpreadOrder&) = delete;
+
+   private:
+    Checker& c_;
+    SpreadOrder* outer_;
+  };
+  SpreadOrder* spreadOrder_ = nullptr;
+  Type* mapSpreadUnion(Type* unionType, core::FunctionRef<Type*(Type*)> f);
+  void numberSpreadType(const Type* t);
+  // Gives a regular or widened copy of an object literal type the number of the type it was made from.
+  void copySpreadOrder(const Type* from, const Type* to);
+  uint32_t spreadOrderOf(Type* t) const;
   int compareTypesInContext(Type* t1, Type* t2, StructuralCompareContext& ctx);
   int compareTypeListsInContext(std::span<Type* const> s1, std::span<Type* const> s2, StructuralCompareContext& ctx);
   int compareTypesStructural(Type* t1, Type* t2, StructuralCompareContext& ctx);

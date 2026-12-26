@@ -789,6 +789,8 @@ bool Checker::checkApplicableSignatureForJsxCallLikeElement(ast::Node* node, Sig
 // @remarks Because this function calls getSpreadType, it needs to use the same checks as checkObjectLiteral,
 // which also calls getSpreadType.
 Type* Checker::createJsxAttributesTypeFromAttributesProperty(ast::Node* openingLikeElement, CheckMode checkMode) {
+  SpreadOrder spreadOrder;
+  ScopedSpreadOrder numbering(*this, &spreadOrder);
   ast::SymbolTable* allAttributesTable = strictNullChecks_ ? ast::newSymbolTable(arena_) : nullptr;
   ast::SymbolTable* attributesTable = ast::newSymbolTable(arena_);
   ast::Symbol* attributesSymbol = nullptr;

@@ -6040,6 +6040,8 @@ Type* Checker::checkObjectLiteral(ast::Node* node, CheckMode checkMode) {
     }
     return result;
   }
+  SpreadOrder spreadOrder;
+  ScopedSpreadOrder numbering(*this, &spreadOrder);
   checkNodeDeferred(node);
   bool inDestructuringPattern = ast::isAssignmentTarget(node);
   // Grammar checking
@@ -6300,7 +6302,7 @@ Type* Checker::getSpreadType(Type* left, Type* right, ast::Symbol* symbol, Objec
   if (core::hasFlag(left->flags, TypeFlags::Union)) {
     std::array<Type*, 2> pair = {left, right};
     if (checkCrossProductUnion(pair)) {
-      return mapType(left, [&](Type* t) { return getSpreadType(t, right, symbol, objectFlags, readonly); });
+      return mapSpreadUnion(left, [&](Type* t) { return getSpreadType(t, right, symbol, objectFlags, readonly); });
     }
     return errorType_;
   }
@@ -6308,7 +6310,7 @@ Type* Checker::getSpreadType(Type* left, Type* right, ast::Symbol* symbol, Objec
   if (core::hasFlag(right->flags, TypeFlags::Union)) {
     std::array<Type*, 2> pair = {left, right};
     if (checkCrossProductUnion(pair)) {
-      return mapType(right, [&](Type* t) { return getSpreadType(left, t, symbol, objectFlags, readonly); });
+      return mapSpreadUnion(right, [&](Type* t) { return getSpreadType(left, t, symbol, objectFlags, readonly); });
     }
     return errorType_;
   }
@@ -6400,7 +6402,47 @@ Type* Checker::getSpreadType(Type* left, Type* right, ast::Symbol* symbol, Objec
   Type* result = newAnonymousType(symbol, members, {}, {}, arena_.copyArray<IndexInfo*>(spreadIndexInfos));
   result->objectFlags |= ObjectFlags::ObjectLiteral | ObjectFlags::ContainsObjectOrArrayLiteral |
                          ObjectFlags::ContainsSpread | objectFlags;
+  numberSpreadType(result);
   return result;
+}
+
+Type* Checker::mapSpreadUnion(Type* unionType, core::FunctionRef<Type*(Type*)> f) {
+  if (spreadOrder_ == nullptr) {
+    return mapType(unionType, f);
+  }
+  ++spreadOrder_->unions;
+  Type* result = mapType(unionType, f);
+  --spreadOrder_->unions;
+  return result;
+}
+
+void Checker::numberSpreadType(const Type* t) {
+  if (orderLayout_ != nullptr && spreadOrder_ != nullptr && spreadOrder_->unions != 0) {
+    interns_->spreadOrders_.insert(t, arena_.make<uint32_t>(++spreadOrder_->last));
+  }
+}
+
+void Checker::copySpreadOrder(const Type* from, const Type* to) {
+  if (orderLayout_ != nullptr) {
+    if (const uint32_t* order = interns_->spreadOrders_.find(from); order != nullptr) {
+      interns_->spreadOrders_.insert(to, order);
+    }
+  }
+}
+
+uint32_t Checker::spreadOrderOf(Type* t) const {
+  if (t->kind != TypeKind::Object) {
+    return 0;
+  }
+  // Instantiating a union instantiates its constituents in order, so an instance takes its target's number.
+  while (Type* target = t->asObjectType()->target) {
+    if (target == t || target->kind != TypeKind::Object) {
+      break;
+    }
+    t = target;
+  }
+  const uint32_t* order = interns_->spreadOrders_.find(t);
+  return order == nullptr ? 0 : *order;
 }
 
 IndexInfo* Checker::getIndexInfoWithReadonly(IndexInfo* info, bool readonly) {

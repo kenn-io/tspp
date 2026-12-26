@@ -5192,6 +5192,47 @@ std::vector<std::string> storeTaskDiagnostics(const std::vector<testutil::harnes
   return StoreTaskProgram(files, cfg, tasks).semanticDiagnostics();
 }
 
+// Checks that the one error of a.ts names parts in this order, with one store task and with two.
+void expectStoreErrorOrder(const std::string& text, std::initializer_list<std::string_view> parts) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", text},
+      {"/.src/b.ts", "export const t: number = 2;\n"},
+  };
+  TestConfiguration cfg = {{"strict", "true"}, {"noEmit", "true"}, {"noErrorTruncation", "true"}};
+  std::vector<std::string> one = storeTaskDiagnostics(files, cfg, 0);
+  ASSERT_EQ(one.size(), 1U);
+  size_t last = 0;
+  for (std::string_view part : parts) {
+    size_t at = one[0].find(part);
+    ASSERT_NE(at, std::string::npos) << part << " in " << one[0];
+    EXPECT_GT(at, last) << part << " in " << one[0];
+    last = at;
+  }
+  EXPECT_EQ(storeTaskDiagnostics(files, cfg, 2), one);
+}
+
+TEST(CheckerStore, SpreadUnionsKeepTheOrderTheirTypesWereMadeIn) {
+  // The six object types share the literal's symbol, so tsgo's error lists them in the order spreading made them: by
+  // the first union's constituents, then the second's.
+  expectStoreErrorOrder(
+      "declare const u: { k: 'c'; z: number } | { k: 'a'; y: number } | { k: 'b'; x: number };\n"
+      "declare const v: { p: number } | { p: string };\n"
+      "export const s: null = { ...u, ...v, id: 1 };\n",
+      {"z: number; p: number", "z: number; p: string", "y: number; p: number", "y: number; p: string",
+       "x: number; p: number", "x: number; p: string"});
+}
+
+TEST(CheckerStore, InstantiatedSpreadUnionsKeepTheirOrder) {
+  // The constituents nest to different depths, which must not decide the order of their instances.
+  expectStoreErrorOrder(
+      "interface Box<T> { b: T }\n"
+      "function f<T>(u: { k: 'c'; v: Box<T> } | { k: 'a'; v: Box<Box<Box<T>>> } | { k: 'b'; v: T }) {\n"
+      "  return { ...u, z: 1 };\n"
+      "}\n"
+      "export const s: null = f<string>(null!);\n",
+      {"k: \"c\"", "k: \"a\"", "k: \"b\""});
+}
+
 TEST(CheckerStore, TasksNestMoreClaimsThanOneChunkHolds) {
   // Each call's signature is claimed while its argument is checked, so 5,000 nested calls nest 5,000 claims, more than
   // the first chunk of the claim registry holds.
