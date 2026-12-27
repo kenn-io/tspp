@@ -290,8 +290,14 @@ void Checker::pushActiveMapper(TypeMapper* mapper) {
 
 void Checker::popActiveMapper() {
   activeMappers_.pop_back();
-  // Clear the cache, but leave it in the list for later reuse.
-  activeTypeMappersCaches_[activeMappers_.size()].clear();
+  // A single large tuple can leave thousands of buckets at this depth. Clearing
+  // them on each subsequent small instantiation costs more than the lookups.
+  auto& cache = activeTypeMappersCaches_[activeMappers_.size()];
+  size_t used = cache.size();
+  cache.clear();
+  if (used != 0 && cache.bucket_count() > 256 && used < cache.bucket_count() / 16) {
+    cache.rehash(used);
+  }
 }
 
 int32_t Checker::findActiveMapper(TypeMapper* mapper) {

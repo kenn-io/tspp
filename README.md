@@ -35,8 +35,9 @@ or `.d.ts` files. It runs on Linux x86-64 and Apple Silicon Macs.
   the pool size with `--checkers N`, or use one thread with `--singleThreaded`.
 - **Share work between checkers (experimental).** Normally each checker works alone, so several can build the same types.
   With `--store` they share results. On a project with many generic types this
-  [cut the time by 61% and halved the memory](docs/benchmarks.md#when-to-use---store). In rare cases it reports
-  different errors than `tsgo` does.
+  [cut the time by 61% and halved the memory](docs/benchmarks.md#when-to-use---store). The store aims to match
+  `tsgo --singleThreaded` at every thread count. When file order can change an error, one checker may have to
+  start over. On those projects the default pool is usually faster.
 - **See what a check covers and costs.** `--listFilesOnly` prints the program's files without checking them, and
   `--extendedDiagnostics` prints statistics for a run.
 - **Compare it with other checkers.** The [benchmarks](docs/benchmarks.md) measure tspp against `tsgo`, `tsrs`,

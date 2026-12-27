@@ -2,7 +2,7 @@
 type: Reference
 title: Benchmarks
 description: Benchmark results and methodology for tspp and other TypeScript checkers.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T13:04:40Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-27T19:29:54Z" }
 ---
 
 # Benchmarks
@@ -108,8 +108,10 @@ the CPU time of one. The [shared store](design/parallel-checker.md) lets them re
 wall time by 61% and peak memory by 49%. VS Code repeats much less work: the store took 2% longer and used 10% less
 memory.
 
-At one thread there is nothing to share, and the store’s bookkeeping took 13% more time on VS Code and 9% more on
-t3code. The store is experimental, because a few errors can still differ from tsgo’s.
+At one thread there is nothing to share. At `cfa977e` the store’s bookkeeping took 13% more time on VS Code and
+9% more on t3code. [Later release measurements](research/rust-ports-and-cpp.md#checking-the-store-in-program-order-2026-12-27)
+cover the cheaper single-task path and the cost of repeating a check when file order matters. The store remains
+experimental.
 
 ## Release build vs PGO + BOLT
 

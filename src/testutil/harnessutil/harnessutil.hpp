@@ -81,11 +81,11 @@ struct CompilationResult {
 // Go testutil.TestProgramIsSingleThreaded: whether test programs check on one checker (TS_TEST_PROGRAM_SINGLE_THREADED,
 // true by default).
 bool testProgramIsSingleThreaded();
-// M4 step 3b: whether test programs run in single-task shared-store mode (TS_TEST_USE_STORE / TS_TEST_STORE_RECHECK).
+// TS_TEST_USE_STORE and TS_TEST_STORE_RECHECK select the store. TS_TEST_STORE_TASKS sets the task count.
 bool testProgramUsesStore();
 bool testProgramStoreRecheck();
 int testProgramStoreTasks();
-// TS_TEST_STORE_THREADS: run those tasks on threads of their own, all at once.
+// TS_TEST_STORE_THREADS runs tasks on the worker pool. Otherwise they take turns on one thread.
 bool testProgramStoreTaskThreads();
 
 std::unique_ptr<CompilationResult> compileFiles(const std::vector<TestFile>& inputFiles,

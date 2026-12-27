@@ -316,7 +316,6 @@ enum class NodeCheckFlags : uint32_t {
   TypeChecked = 1U << 0,
   ContextChecked = 1U << 6,
   EnumValuesComputed = 1U << 10,
-  AssignmentsMarked = 1U << 17,
   ContainsClassWithPrivateIdentifiers = 1U << 20,
   ContainsSuperPropertyInStaticInitializer = 1U << 21,
   InCheckIdentifier = 1U << 22,
@@ -1770,24 +1769,14 @@ struct VarianceLinks {
   // Go distinguishes a nil slice (not computed) from an empty one (circular); computed marks the latter.
   std::span<VarianceFlags const> variances;
   bool computed = false;
-  // Store mode: claimed by the task computing the variances, complete once they are published.
-  enum : uint8_t { kFree = 0, kClaimed = 1, kComplete = 2 };
-  std::atomic<uint8_t> state{kFree};
-
-  VarianceLinks() = default;
-  VarianceLinks(const VarianceLinks& o)
-      : variances(o.variances), computed(o.computed), state(o.state.load(std::memory_order_relaxed)) {}
-  VarianceLinks& operator=(const VarianceLinks& o) {
-    variances = o.variances;
-    computed = o.computed;
-    state.store(o.state.load(std::memory_order_relaxed), std::memory_order_relaxed);
-    return *this;
-  }
+  bool recursive = false;  // used an unfinished measurement, possibly through another symbol
+  bool compared = false;   // used in a relation, where reliability flags also matter
 };
 
 struct VarianceStackEntry {
   ast::Symbol* symbol = nullptr;
   std::span<Type* const> typeParameters;
+  bool recursive = false;
 };
 
 struct MarkedAssignmentSymbolLinks {
@@ -1847,8 +1836,6 @@ struct SourceFileLinks {
   std::vector<ast::Node*> deferredNodes;
   ankerl::unordered_dense::set<ast::Node*> deferredNodesSet;
   std::vector<ast::Node*> identifierCheckNodes;
-  std::string localJsxNamespace;
-  std::string localJsxFragmentNamespace;
   ast::Node* localJsxFactory = nullptr;
   ast::Node* localJsxFragmentFactory = nullptr;
   Type* jsxFragmentType = nullptr;

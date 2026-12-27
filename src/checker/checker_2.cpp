@@ -1177,50 +1177,28 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
   if (checkMode != CheckMode::Normal) {
     return checkExpressionEx(node, checkMode);
   }
-  if (activeTask_ != nullptr) {
-    if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
-      if (uint32_t id = activeTask_->read(store_->exprTypes(), sk.file, sk.key); id != 0) {
-        return storeTypeById(id);
-      }
-      if (TypeNodeLinks* links = typeNodeLinks_.tryGet(node); links != nullptr) {
-        if (Type* published = loadPublished(links->resolvedType); published != nullptr) {
-          recordLinkedResult(store_->exprTypes(), sk.file, sk.key, published->id);
-          return published;
-        }
-      }
-      TSPP_CENSUS_NODE_MISS(ExprType, node);
-      store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
-      auto saveFlowLoopStack = std::move(flowLoopStack_);
-      auto saveFlowTypeCache = std::move(flowTypeCache_);
-      flowLoopStack_.clear();
-      flowTypeCache_.clear();
-      Type* t = checkExpressionEx(node, checkMode);
-      flowTypeCache_ = std::move(saveFlowTypeCache);
-      flowLoopStack_ = std::move(saveFlowLoopStack);
-      if (activeTask_->read(store_->exprTypes(), sk.file, sk.key) == 0) {
-        if (shareInstantiationMaps_) {
-          // Another task may check the same expression at once (one reached it through a symbol's type, the other
-          // checks the file); all go on with the first type published.
-          t = publishOnce(typeNodeLinks_.get(node)->resolvedType, t);
-        }
-        activeTask_->writeWithPayloads(store_->exprTypes(), sk.file, sk.key, t->id, frame.peek());
-        frame.commitAndDrop();
-      }
-      return t;
-    }
-  } else if (hasCommittedToStore_) [[unlikely]] {
-    if (StoreKey sk = store_->nodeKey(node); sk.valid()) {
-      if (uint32_t id = store::cellValue(store_->exprTypes().load(sk.key)); id != 0) {
+  StoreKey sk;
+  if (activeTask_ != nullptr || hasCommittedToStore_) {
+    sk = store_->nodeKey(node);
+    if (sk.valid()) {
+      if (uint32_t id = readStoreCell(store_->exprTypes(), sk); id != 0) {
         return storeTypeById(id);
       }
     }
   }
-  TypeNodeLinks* links = typeNodeLinks_.get(node);
-  if (loadField(links->resolvedType) == nullptr) {
+  bool inTable = activeTask_ != nullptr && sk.valid();
+  TypeNodeLinks* links = inTable && !sharesClaims() ? typeNodeLinks_.tryGet(node) : typeNodeLinks_.get(node);
+  if (links != nullptr) {
+    if (Type* t = loadPublished(links->resolvedType); t != nullptr) {
+      if (inTable) {
+        recordLinkedResult(store_->exprTypes(), sk.file, sk.key, t->id);
+      }
+      return t;
+    }
+  }
+  auto compute = [&] {
     TSPP_CENSUS_NODE_MISS(ExprType, node);
-    // When computing a type that we're going to cache, we need to ignore any ongoing control flow
-    // analysis because variables may have transient types in indeterminable states. Moving flowLoopStart
-    // to the top of the stack ensures all transient types are computed from a known point.
+    // Ignore transient flow types when computing a type that will be cached.
     auto saveFlowLoopStack = std::move(flowLoopStack_);
     auto saveFlowTypeCache = std::move(flowTypeCache_);
     flowLoopStack_.clear();
@@ -1228,14 +1206,41 @@ Type* Checker::checkExpressionCachedEx(ast::Node* node, CheckMode checkMode) {
     Type* t = checkExpressionEx(node, checkMode);
     flowTypeCache_ = std::move(saveFlowTypeCache);
     flowLoopStack_ = std::move(saveFlowLoopStack);
-    if (shareInstantiationMaps_) {
-      // Expressions without a dense key still share their node links.
-      return publishOnce(links->resolvedType, t);
-    }
-    storeField(links->resolvedType, t);
     return t;
+  };
+  auto check = [&]() -> Type* {
+    if (!inTable) {
+      Type* t = compute();
+      if (sharesClaims()) {
+        return publishOnce(links->resolvedType, t);
+      }
+      storeField(links->resolvedType, t);
+      return t;
+    }
+    store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
+    Type* t = compute();
+    if (activeTask_->read(store_->exprTypes(), sk.file, sk.key) == 0) {
+      if (sharesClaims()) {
+        t = publishOnce(links->resolvedType, t);
+      }
+      activeTask_->writeWithPayloads(store_->exprTypes(), sk.file, sk.key, t->id, frame.peek());
+      frame.commitAndDrop();
+    }
+    return t;
+  };
+  if (!sharesClaims()) {
+    return check();
   }
-  return loadField(links->resolvedType);
+  // A file checks an export or return expression directly. An importer can reach
+  // the same expression through a symbol or signature. Claim it before checking
+  // its children and queuing deferred work. A wait cycle already requires a recheck.
+  return withClaimOr(
+      links->claim,
+      [&] {
+        Type* published = loadPublished(links->resolvedType);
+        return published != nullptr ? published : check();
+      },
+      [&] { return errorType_; });
 }
 
 Type* Checker::checkExpressionWithContextualType(ast::Node* node, Type* contextualType,
@@ -1575,7 +1580,7 @@ Type* Checker::checkPrivateIdentifierExpression(ast::Node* node) {
 }
 
 ast::Symbol* Checker::getSymbolForPrivateIdentifierExpression(ast::Node* node) {
-  if (store_ != nullptr) {
+  if (sharesClaims()) {
     return cachedResolvedSymbol(node, store_->resolvedSymbols(),
                                 [&] { return lookupSymbolForPrivateIdentifierDeclaration(node->text(), node); });
   }
@@ -4947,6 +4952,15 @@ Type* Checker::checkPropertyAccessExpressionOrQualifiedName(ast::Node* node, ast
       }
       if (!right->text().empty() && !checkAndReportErrorForExtendingInterface(node)) {
         Type* reportedType = isThisTypeParameter(leftType) ? apparentType : leftType;
+        // A missing property inside its own object literal may first be checked while another
+        // file prints the object in an error. tsgo discards callbacks queued during that print.
+        // The task checking the literal itself can get here first and see no discarded callback.
+        if (store_ != nullptr && reportedType->symbol != nullptr && !reportedType->symbol->declarations().empty()) {
+          ast::Node* decl = reportedType->symbol->declarations().front();
+          if (ast::isObjectLiteralExpression(decl) && ast::isNodeDescendantOf(right, decl)) {
+            noteOrderDependence();
+          }
+        }
         deferredDiagnosticCallbacks_.push_back([this, right, reportedType, isUncheckedJS]() {
           reportNonexistentProperty(right, reportedType, isUncheckedJS);
         });
@@ -5546,9 +5560,8 @@ std::span<Type* const> Checker::getTypeParametersForTypeReferenceOrImport(ast::N
 std::span<Type* const> Checker::getTypeParametersForTypeAndSymbol(Type* t, ast::Symbol* symbol) {
   if (!isErrorType(t)) {
     if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias)) {
-      if (const TypeAliasLinks* aliasLinks = typeAliasLinks_.tryGet(symbol);
-          aliasLinks != nullptr && !aliasLinks->typeParameters.empty()) {
-        return aliasLinks->typeParameters;
+      if (auto parameters = cachedTypeAliasParameters(symbol); !parameters.empty()) {
+        return parameters;
       }
     }
     if (core::hasFlag(t->objectFlags, ObjectFlags::Reference)) {
@@ -7525,7 +7538,9 @@ Type* Checker::checkAssertion(ast::Node* node, CheckMode checkMode) {
     return getRegularTypeOfLiteralType(exprType);
   }
   AssertionLinks* links = assertionLinks_.get(node);
-  links->exprType = exprType;
+  // An importer can check an export's expression concurrently with its own file.
+  // The deferred check can read either task's result while the other is publishing.
+  storeField(links->exprType, exprType);
   checkNodeDeferred(node);
   return getTypeFromTypeNode(typeNode);
 }
@@ -7534,7 +7549,7 @@ void Checker::checkAssertionDeferred(ast::Node* node) {
   ast::Node* typeNode = node->type();
   const AssertionLinks* links = assertionLinks_.tryGet(node);
   Type* exprType =
-      getRegularTypeOfObjectLiteral(getBaseTypeOfLiteralType(links != nullptr ? links->exprType : nullptr));
+      getRegularTypeOfObjectLiteral(getBaseTypeOfLiteralType(links != nullptr ? loadField(links->exprType) : nullptr));
   Type* targetType = getTypeFromTypeNode(typeNode);
   if (!isErrorType(targetType)) {
     Type* widenedType = getWidenedType(exprType);
@@ -8809,7 +8824,9 @@ ast::Symbol* Checker::getResolvedSymbol(ast::Node* node) {
     }
     return symbol != nullptr ? symbol : unknownSymbol_;
   };
-  if (store_ != nullptr) {
+  // A lone checker keeps these expression results in its own links across file visits.
+  // Only another task needs a published symbol and the diagnostics from resolving it.
+  if (sharesClaims()) {
     return cachedResolvedSymbol(node, store_->resolvedSymbols(), compute);
   }
   SymbolNodeLinks* links = symbolNodeLinks_.get(node);

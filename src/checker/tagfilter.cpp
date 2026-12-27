@@ -46,17 +46,11 @@ std::optional<Checker::TagFilter> Checker::getTagFilter(ConditionalRoot* root, T
     return std::nullopt;
   }
   Type* target = extendsType->target();
-  const VarianceLinks* links = varianceLinks_.tryGet(target->symbol);
-  if (links == nullptr) {
+  VarianceLinks* links = varianceLinks_.tryGet(target->symbol);
+  if (links == nullptr || !links->computed || links->variances.empty()) {
     return std::nullopt;
   }
-  // Another store-mode task may still be computing them.
-  if (shareInstantiationMaps_ && links->state.load(std::memory_order_acquire) != VarianceLinks::kComplete) {
-    return std::nullopt;
-  }
-  if (!links->computed || links->variances.empty()) {
-    return std::nullopt;
-  }
+  links->compared = true;
   std::span<VarianceFlags const> variances = links->variances;
   std::span<Type* const> arguments = getTypeArguments(extendsType);
   if (arguments.size() < variances.size() || std::ranges::any_of(variances, [](VarianceFlags v) {

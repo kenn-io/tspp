@@ -424,6 +424,11 @@ class MultiPageSiteRenderTest(unittest.TestCase):
             self.assertIn('class="arch-diagram"', arch_html)
             self.assertIn("Read full architecture.md", arch_html)
             self.assertIn("Read full parallel-checker.md", arch_html)
+            bench_html = (out / "benchmarks.html").read_text()
+            datasets = re.findall(r'href="([^"/]+\.csv)"', bench_html)
+            self.assertTrue(datasets)
+            for name in datasets:
+                self.assertEqual((out / name).read_bytes(), (render.ROOT / "docs/research" / name).read_bytes())
             status_data = json.loads((out / "status.json").read_text())
             self.assertEqual(status_data["site"], "https://tspp.kenn.io/")
             self.assertGreater(status_data["history"][-1]["passing"], 0)
@@ -445,6 +450,8 @@ class MultiPageSiteRenderTest(unittest.TestCase):
             self.assertIn("2.2× to 3.3×", index_html)
             bench_html = (out / "benchmarks.html").read_text()
             self.assertIn('id="results"', bench_html)
+            for target in re.findall(r'href="(?:benchmarks\.html)?#([^"]+)"', bench_html):
+                self.assertIn(f'id="{target}"', bench_html)
             self.assertIn("Front end only", bench_html)
             # Duplicate Markdown Latest comparison section must be stripped when live results render.
             self.assertNotIn('id="latest-comparison"', bench_html)

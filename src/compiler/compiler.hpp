@@ -211,11 +211,11 @@ struct ProgramOptions {
   // store empty (--store-recheck).
   bool useStore = false;
   bool storeDiscardAndRecheck = false;
-  // With useStore, how many checkers (tasks) check the files; 0 and 1 are the pool's one checker. Output must equal one
-  // task's.
+  // With useStore, how many checkers (tasks) check the files. Zero and one use the pool's single
+  // checker. Threaded diagnostics should match a single tsgo checker in program order.
   int storeTasks = 0;
-  // With storeTasks, each task checks on a thread of its own, as --store does. Without it, tests run the tasks on one
-  // thread, where they take the files in turn.
+  // With storeTasks, run the tasks on the TBB pool, as --store does. Without it, tests run the tasks on
+  // one thread, where they take the files in turn.
   bool storeTaskThreads = false;
   CompilerHost* host = nullptr;
 
@@ -299,11 +299,10 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   const tsoptions::ParsedCommandLine& commandLine() const { return *opts_.config; }
   const ProcessedFiles& processedFiles() const { return processed_; }
   bool singleThreaded() const;
-  bool useStore() const { return opts_.useStore || opts_.storeDiscardAndRecheck; }
+  bool useStore() const { return (opts_.useStore || opts_.storeDiscardAndRecheck) && !recheckedWithOneTask_; }
   // See ProgramOptions::storeTasks.
-  int storeTasks() const { return opts_.useStore && !opts_.storeDiscardAndRecheck ? opts_.storeTasks : 0; }
-  // Whether the store's threaded tasks met a result that depends on the order of the files, so one task checked them
-  // again.
+  int storeTasks() const { return useStore() && !opts_.storeDiscardAndRecheck ? opts_.storeTasks : 0; }
+  // Whether the store tasks met a result that depends on file order and fell back to one checker.
   bool recheckedWithOneTask() const { return recheckedWithOneTask_; }
   bool storeDiscardAndRecheck() const { return opts_.storeDiscardAndRecheck; }
   checker::CheckerStore* checkerStore();
@@ -416,9 +415,8 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
                                                                        ast::SourceFile* sourceFile);
   // Creates the store tasks once; false if the program has to run as one task.
   bool createStoreTaskCheckers(int tasks);
-  std::vector<ast::DiagnosticPtr> getSemanticDiagnosticsWithStoreTasks(ast::SourceFile* firstFile);
+  void checkWithStoreTasks(ast::SourceFile* firstFile);
   void forEachChecker(core::FunctionRef<void(checker::Checker& c)> cb);
-  std::vector<ast::DiagnosticPtr> recheckWithOneStoreTask(ast::SourceFile* firstFile);
   // The task that checked file, once the store tasks have run.
   checker::Checker* storeTaskOwner(ast::SourceFile* file) const;
   checker::Checker* storeTaskForQueries() const;
@@ -450,19 +448,16 @@ class Program final : public modulespecifiers::ModuleSpecifierGenerationHost {
   checker::DenseLayout denseLayout_;
   std::once_flag checkerPoolOnce_;
   std::unique_ptr<checker::CheckerHost> checkerHost_;
-  // What this program's checkers share, each built on first use. recheckWithOneStoreTask replaces it.
-  struct SharedCheckerState {
-    std::once_flag preludeOnce;
-    std::unique_ptr<checker::CheckerPrelude> prelude;
-    std::once_flag storeOnce;
-    std::unique_ptr<checker::CheckerStore> store;
-  };
-  std::unique_ptr<SharedCheckerState> sharedCheckerState_ = std::make_unique<SharedCheckerState>();
+  // Shared by the program's checkers until a recheck drops them.
+  std::once_flag preludeOnce_;
+  std::unique_ptr<checker::CheckerPrelude> prelude_;
+  std::once_flag storeOnce_;
+  std::unique_ptr<checker::CheckerStore> store_;
   std::vector<std::unique_ptr<checker::Checker>> storeTaskCheckers_;  // see storeTasks()
   std::vector<std::unique_ptr<checker::Checker>> discardedCheckers_;  // --store-recheck: see getSemanticDiagnostics
   std::vector<checker::Checker*> storeTaskOwners_;                    // the task that checked each file
   bool storeTasksDeclined_ = false;
-  bool recheckedWithOneTask_ = false;  // see recheckWithOneStoreTask
+  bool recheckedWithOneTask_ = false;  // see checkWithStoreTasks
   std::unique_ptr<CheckerPool> checkerPool_;
   core::BackgroundWork cleanup_;  // frees what loading the files left behind
 };

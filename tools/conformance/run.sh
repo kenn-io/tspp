@@ -5,7 +5,7 @@
 #
 # Usage: tools/conformance/run.sh [--build <dir>] [--store] [--update [--drop-regressions]]
 #   --build <dir>        CMake build directory holding tools/conformance/tspp-conformance (default: build/dev)
-#   --store              run with TS_TEST_USE_STORE=1 and exclude tools/conformance/store-order-allowlist.txt
+#   --store              check the same configurations with TS_TEST_USE_STORE=1
 #   --update             rewrite tools/conformance/passing.txt to the configurations that pass now, if every listed
 #                        one still passes
 #   --drop-regressions   with --update, also drop listed configurations that no longer pass (say why in the PR)
@@ -39,23 +39,18 @@ export LC_ALL=C
 runner=$build/tools/conformance/tspp-conformance
 [[ -x $runner ]] || { echo "conformance: $runner not built" >&2; exit 1; }
 passing=tools/conformance/passing.txt
-allowlist=tools/conformance/store-order-allowlist.txt
 
 mkdir -p build/conformance
 work=$(mktemp -d "$root/build/conformance/run.XXXXXX")
 trap 'find "$work" -delete' EXIT
 if ((store)); then
-  sort -c "$allowlist" || { echo "conformance (--store): $allowlist is not sorted under LC_ALL=C" >&2; exit 1; }
-  TS_TEST_USE_STORE=1 "$runner" --failures "$work/failures" >"$work/results"
-  comm -23 "$passing" "$allowlist" >"$work/expected"
-else
-  "$runner" --failures "$work/failures" >"$work/results"
-  cp "$passing" "$work/expected"
+  export TS_TEST_USE_STORE=1
 fi
+"$runner" --failures "$work/failures" >"$work/results"
 sed -n 's/^PASS //p' "$work/results" >"$work/passing"
 
 # Configurations the ratchet lists that no longer pass, and those that pass but are not listed.
-comm -23 "$work/expected" "$work/passing" >"$work/regressed"
+comm -23 "$passing" "$work/passing" >"$work/regressed"
 newly=$(comm -13 "$passing" "$work/passing" | wc -l)
 regressed=$(wc -l <"$work/regressed")
 
@@ -70,17 +65,6 @@ if ((regressed && !(update && drop))); then
   exit 1
 fi
 
-if ((store)); then
-  comm -12 "$allowlist" "$work/passing" >"$work/stale_allowlist"
-  stale=$(wc -l <"$work/stale_allowlist")
-  if ((stale)); then
-    echo "conformance (--store): $stale allowlisted configurations in $allowlist now pass; remove them:" >&2
-    head -20 "$work/stale_allowlist" >&2 || true
-    exit 1
-  fi
-  echo "conformance (--store): $(wc -l <"$work/expected") expected passed (0 allowlisted passed, $newly not yet in $passing)"
-  exit 0
-fi
 if ((update)); then
   cp "$work/passing" "$passing"
   echo "conformance: $passing now lists $(wc -l <"$passing") configurations ($newly added, $regressed dropped)"

@@ -531,8 +531,8 @@ ast::Symbol* Checker::getSuggestedSymbolForNonexistentJSXAttribute(std::string_v
 Type* Checker::getJSXFragmentType(ast::Node* node) {
   // An opening fragment is required in order for `getJsxNamespace` to give the fragment factory
   SourceFileLinks* links = sourceFileLinks_.get(ast::getSourceFileOfNode(node));
-  if (links->jsxFragmentType != nullptr) {
-    return links->jsxFragmentType;
+  if (Type* t = loadPublished(links->jsxFragmentType); t != nullptr) {
+    return t;
   }
   std::string jsxFragmentFactoryName = getJsxNamespace(node);
   // #38720/60122, allow null as jsxFragmentFactory
@@ -540,8 +540,7 @@ Type* Checker::getJSXFragmentType(ast::Node* node) {
       (compilerOptions_.jsx == core::JsxEmit::React || !compilerOptions_.jsxFragmentFactory.empty()) &&
       jsxFragmentFactoryName != "null";
   if (!shouldResolveFactoryReference) {
-    links->jsxFragmentType = anyType_;
-    return links->jsxFragmentType;
+    return publishOnce(links->jsxFragmentType, anyType_);
   }
   ast::Symbol* jsxFactorySymbol = getJsxNamespaceContainerForImplicitImport(node);
   if (jsxFactorySymbol == nullptr) {
@@ -557,12 +556,10 @@ Type* Checker::getJSXFragmentType(ast::Node* node) {
         true /*isUse*/, false /*excludeGlobals*/);
   }
   if (jsxFactorySymbol == nullptr) {
-    links->jsxFragmentType = errorType_;
-    return links->jsxFragmentType;
+    return publishOnce(links->jsxFragmentType, errorType_);
   }
   if (jsxFactorySymbol->name() == ReactNames::Fragment) {
-    links->jsxFragmentType = getTypeOfSymbol(jsxFactorySymbol);
-    return links->jsxFragmentType;
+    return publishOnce(links->jsxFragmentType, getTypeOfSymbol(jsxFactorySymbol));
   }
   ast::Symbol* resolvedAlias = jsxFactorySymbol;
   if (core::hasFlag(jsxFactorySymbol->flags(), ast::SymbolFlags::Alias)) {
@@ -570,12 +567,7 @@ Type* Checker::getJSXFragmentType(ast::Node* node) {
   }
   ast::SymbolTable* reactExports = getExportsOfSymbol(resolvedAlias);
   ast::Symbol* typeSymbol = getSymbol(reactExports, ReactNames::Fragment, ast::SymbolFlags::BlockScopedVariable);
-  if (typeSymbol != nullptr) {
-    links->jsxFragmentType = getTypeOfSymbol(typeSymbol);
-  } else {
-    links->jsxFragmentType = errorType_;
-  }
-  return links->jsxFragmentType;
+  return publishOnce(links->jsxFragmentType, typeSymbol != nullptr ? getTypeOfSymbol(typeSymbol) : errorType_);
 }
 
 Signature* Checker::resolveJsxOpeningLikeElement(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
@@ -1140,8 +1132,7 @@ Type* Checker::instantiateAliasOrInterfaceWithDefaults(ast::Symbol* managedSym, 
   Type* declaredManagedType = getDeclaredTypeOfSymbol(managedSym);
   // fetches interface type, or initializes symbol links type parameters
   if (core::hasFlag(managedSym->flags(), ast::SymbolFlags::TypeAlias)) {
-    const TypeAliasLinks* aliasLinks = typeAliasLinks_.tryGet(managedSym);
-    std::span<Type* const> params = aliasLinks != nullptr ? aliasLinks->typeParameters : std::span<Type* const>{};
+    std::span<Type* const> params = cachedTypeAliasParameters(managedSym);
     if (params.size() >= typeArguments.size()) {
       std::vector<Type*> args =
           fillMissingTypeArguments(typeArguments, params, static_cast<int32_t>(typeArguments.size()), inJavaScript);
@@ -1427,10 +1418,11 @@ Type* Checker::getJsxType(std::string_view name, ast::Node* location) {
 
 ast::Symbol* Checker::getJsxNamespaceAt(ast::Node* location) {
   JsxElementLinks* links = location != nullptr ? jsxElementLinks_.get(location) : nullptr;
-  if (links != nullptr && links->jsxNamespace != nullptr && links->jsxNamespace != unknownSymbol_) {
-    return links->jsxNamespace;
+  ast::Symbol* cached = links != nullptr ? loadPublished(links->jsxNamespace) : nullptr;
+  if (cached != nullptr && cached != unknownSymbol_) {
+    return cached;
   }
-  if (links == nullptr || links->jsxNamespace != unknownSymbol_) {
+  if (cached == nullptr) {
     ast::Symbol* resolvedNamespace = getJsxNamespaceContainerForImplicitImport(location);
     if (resolvedNamespace == nullptr || resolvedNamespace == unknownSymbol_) {
       std::string namespaceName = getJsxNamespace(location);
@@ -1442,13 +1434,13 @@ ast::Symbol* Checker::getJsxNamespaceAt(ast::Node* location) {
           getSymbol(getExportsOfSymbol(resolveSymbol(resolvedNamespace)), JsxNames::JSX, ast::SymbolFlags::Namespace));
       if (candidate != nullptr && candidate != unknownSymbol_) {
         if (links != nullptr) {
-          links->jsxNamespace = candidate;
+          storeField(links->jsxNamespace, candidate);
         }
         return candidate;
       }
     }
     if (links != nullptr) {
-      links->jsxNamespace = unknownSymbol_;
+      storeField(links->jsxNamespace, unknownSymbol_);
     }
   }
   // JSX global fallback
@@ -1463,32 +1455,12 @@ std::string Checker::getJsxNamespace(ast::Node* location) {
   if (location != nullptr) {
     ast::SourceFile* file = ast::getSourceFileOfNode(location);
     if (file != nullptr) {
-      SourceFileLinks* links = sourceFileLinks_.get(file);
       if (ast::isJsxOpeningFragment(location)) {
-        if (!links->localJsxFragmentNamespace.empty()) {
-          return links->localJsxFragmentNamespace;
+        if (ast::Node* entity = getJsxFragmentFactoryEntity(location); entity != nullptr) {
+          return std::string(ast::getFirstIdentifier(entity)->text());
         }
-        const ast::Pragma* jsxFragmentPragma = ast::getPragmaFromSourceFile(file, "jsxfrag");
-        if (jsxFragmentPragma != nullptr) {
-          links->localJsxFragmentFactory =
-              parseIsolatedEntityName(ast::getPragmaArgument(jsxFragmentPragma, "factory"));
-          if (links->localJsxFragmentFactory != nullptr) {
-            links->localJsxFragmentNamespace = ast::getFirstIdentifier(links->localJsxFragmentFactory)->text();
-            return links->localJsxFragmentNamespace;
-          }
-        }
-        ast::Node* entity = getJsxFragmentFactoryEntity(location);
-        if (entity != nullptr) {
-          links->localJsxFragmentFactory = entity;
-          links->localJsxFragmentNamespace = ast::getFirstIdentifier(entity)->text();
-          return links->localJsxFragmentNamespace;
-        }
-      } else {
-        std::string localJsxNamespace = getLocalJsxNamespace(file);
-        if (!localJsxNamespace.empty()) {
-          links->localJsxNamespace = localJsxNamespace;
-          return links->localJsxNamespace;
-        }
+      } else if (std::string local = getLocalJsxNamespace(file); !local.empty()) {
+        return local;
       }
     }
   }
@@ -1511,53 +1483,47 @@ std::string Checker::getJsxNamespace(ast::Node* location) {
 }
 
 std::string Checker::getLocalJsxNamespace(ast::SourceFile* file) {
-  if (const SourceFileLinks* existing = sourceFileLinks_.tryGet(file);
-      existing != nullptr && !existing->localJsxNamespace.empty()) {
-    return existing->localJsxNamespace;
-  }
-  const ast::Pragma* jsxPragma = ast::getPragmaFromSourceFile(file, "jsx");
-  if (jsxPragma != nullptr) {
-    SourceFileLinks* links = sourceFileLinks_.get(file);
-    links->localJsxFactory = parseIsolatedEntityName(ast::getPragmaArgument(jsxPragma, "factory"));
-    if (links->localJsxFactory != nullptr) {
-      links->localJsxNamespace = ast::getFirstIdentifier(links->localJsxFactory)->text();
-      return links->localJsxNamespace;
+  // Two tasks can check different expressions from the same file. Publish the
+  // parsed factory once and read its name from the immutable node.
+  SourceFileLinks* links = sourceFileLinks_.get(file);
+  ast::Node* entity = loadPublished(links->localJsxFactory);
+  if (entity == nullptr) {
+    if (const ast::Pragma* pragma = ast::getPragmaFromSourceFile(file, "jsx"); pragma != nullptr) {
+      entity = publishOnce(links->localJsxFactory, parseIsolatedEntityName(ast::getPragmaArgument(pragma, "factory")));
     }
   }
-  return "";
+  return entity != nullptr ? std::string(ast::getFirstIdentifier(entity)->text()) : "";
 }
 
 ast::Node* Checker::getJsxFactoryEntity(ast::Node* location) {
   if (location != nullptr) {
     getJsxNamespace(location);
-    if (const SourceFileLinks* links = sourceFileLinks_.tryGet(ast::getSourceFileOfNode(location));
-        links != nullptr && links->localJsxFactory != nullptr) {
-      return links->localJsxFactory;
+    if (SourceFileLinks* links = sourceFileLinks_.tryGet(ast::getSourceFileOfNode(location)); links != nullptr) {
+      if (ast::Node* entity = loadPublished(links->localJsxFactory); entity != nullptr) {
+        return entity;
+      }
     }
   }
   return jsxFactoryEntity_;
 }
 
 ast::Node* Checker::getJsxFragmentFactoryEntity(ast::Node* location) {
-  if (location != nullptr) {
-    ast::SourceFile* file = ast::getSourceFileOfNode(location);
-    if (file != nullptr) {
-      if (const SourceFileLinks* existing = sourceFileLinks_.tryGet(file);
-          existing != nullptr && existing->localJsxFragmentFactory != nullptr) {
-        return existing->localJsxFragmentFactory;
-      }
-      const ast::Pragma* jsxFragPragma = ast::getPragmaFromSourceFile(file, "jsxfrag");
-      if (jsxFragPragma != nullptr) {
-        SourceFileLinks* links = sourceFileLinks_.get(file);
-        links->localJsxFragmentFactory = parseIsolatedEntityName(ast::getPragmaArgument(jsxFragPragma, "factory"));
-        return links->localJsxFragmentFactory;
-      }
+  ast::SourceFile* file = location != nullptr ? ast::getSourceFileOfNode(location) : nullptr;
+  SourceFileLinks* links = file != nullptr ? sourceFileLinks_.get(file) : nullptr;
+  if (links != nullptr) {
+    if (ast::Node* entity = loadPublished(links->localJsxFragmentFactory); entity != nullptr) {
+      return entity;
+    }
+    if (const ast::Pragma* pragma = ast::getPragmaFromSourceFile(file, "jsxfrag"); pragma != nullptr) {
+      return publishOnce(links->localJsxFragmentFactory,
+                         parseIsolatedEntityName(ast::getPragmaArgument(pragma, "factory")));
     }
   }
-  if (!compilerOptions_.jsxFragmentFactory.empty()) {
-    return parseIsolatedEntityName(compilerOptions_.jsxFragmentFactory);
+  if (compilerOptions_.jsxFragmentFactory.empty()) {
+    return nullptr;
   }
-  return nullptr;
+  ast::Node* entity = parseIsolatedEntityName(compilerOptions_.jsxFragmentFactory);
+  return links != nullptr ? publishOnce(links->localJsxFragmentFactory, entity) : entity;
 }
 
 // Go parseIsolatedEntityName and markAsSynthetic: the parsed name lives in the checker's factory with synthetic
@@ -1569,25 +1535,25 @@ ast::Node* Checker::parseIsolatedEntityName(std::string_view name) {
 ast::Symbol* Checker::getJsxNamespaceContainerForImplicitImport(ast::Node* location) {
   ast::SourceFile* file = ast::getSourceFileOfNode(location);
   JsxElementLinks* links = jsxElementLinks_.get(file);
-  if (links->jsxImplicitImportContainer != nullptr) {
-    return links->jsxImplicitImportContainer == unknownSymbol_ ? nullptr : links->jsxImplicitImportContainer;
+  if (ast::Symbol* cached = loadPublished(links->jsxImplicitImportContainer); cached != nullptr) {
+    return cached == unknownSymbol_ ? nullptr : cached;
   }
-  ast::Node* canonicalErrorTag = links->firstJSXTagInFile;
+  ast::Node* canonicalErrorTag = loadPublished(links->firstJSXTagInFile);
   if (canonicalErrorTag == nullptr) {
     std::function<bool(ast::Node*)> visit = [&](ast::Node* node) -> bool {
       if (ast::isJsxElement(node) || ast::isJsxSelfClosingElement(node)) {
-        links->firstJSXTagInFile = node;
+        canonicalErrorTag = node;
         return true;
       }
       if (ast::isJsxFragment(node)) {
         // to match strada, fragments issue errors on the opening fragment instead of the whole tag
-        links->firstJSXTagInFile = node->asJsxFragment()->openingFragment;
+        canonicalErrorTag = node->asJsxFragment()->openingFragment;
         return true;
       }
       return node->forEachChild(visit);
     };
     file->forEachChild(visit);
-    canonicalErrorTag = links->firstJSXTagInFile;
+    canonicalErrorTag = publishOnce(links->firstJSXTagInFile, canonicalErrorTag);
   }
   auto [moduleReference, specifier] = getJSXRuntimeImportSpecifier(file);
   if (moduleReference.empty()) {
@@ -1602,8 +1568,8 @@ ast::Symbol* Checker::getJsxNamespaceContainerForImplicitImport(ast::Node* locat
   if (mod != nullptr && mod != unknownSymbol_) {
     result = getMergedSymbol(resolveSymbol(mod));
   }
-  links->jsxImplicitImportContainer = result != nullptr ? result : unknownSymbol_;
-  return result;
+  result = publishOnce(links->jsxImplicitImportContainer, result != nullptr ? result : unknownSymbol_);
+  return result == unknownSymbol_ ? nullptr : result;
 }
 
 std::pair<std::string_view, ast::Node*> Checker::getJSXRuntimeImportSpecifier(ast::SourceFile* file) {

@@ -2,7 +2,7 @@
 type: Explanation
 title: Native TypeScript checkers
 description: Research on Rust TypeScript checker ports and C++ performance.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T13:34:29Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-27T19:29:54Z" }
 ---
 
 # Native TypeScript checkers: what the Rust ports did, and whether C++20 can beat them
@@ -2188,9 +2188,10 @@ two errors among 46,039 lines name another union member.
 Rechecks are rare in real projects. The TypeScript compiler's `tsconfig-base.json` is rechecked every time. Among the
 others it happened once in the 1,860 runs and once in the 9,587, where a type's base constraint led back to itself only
 in the order those threads took. The first version also rechecked when two tasks each waited for the other's variances,
-once in about 90 runs of VS Code on an overloaded host. That is not needed: `computeVariances` already gives the same
-result wherever a circular measurement starts. In a build that never waits for another task's variances, 9 to 67 types
-per run were measured twice, and the output of VS Code, t3code and the corpus stayed the same.
+once in about 90 runs of VS Code on an overloaded host. In a build that never waits for another task's variances,
+9 to 67 types per run were measured twice, and the output of VS Code, t3code and the corpus stayed the same.
+The conclusion that every starting point gave the same result was too broad. See the
+[overlapping cycles in TanStack Table](#overlapping-variance-cycles-in-tsgo-2026-12-27).
 
 ThreadSanitizer reported no races on the t3code server, the store's unit tests, or 40 runs of five small programs that
 also check the library files. Unpinned on 128 CPUs it sometimes hung in oneTBB's idle workers while loading files,
@@ -2428,3 +2429,366 @@ diagnostics. It now collects each file's as it goes.
 **Rechecks.** With four threads, 72 configs in 16 projects were checked again
 by one task. In 63 of them a base constraint led back to itself. These
 programs gain nothing from the store.
+
+### Overlapping variance cycles in tsgo, 2026-12-27
+
+On [TanStack Table at 1c9b275](https://github.com/TanStack/table/tree/1c9b27536fba1a39c809392a47a0554dbcabbf9e/packages/table-core),
+the pinned tsgo (7.1.1-rc, `7528064209`) checks `packages/table-core/tsconfig.json` cleanly with
+`--singleThreaded`. With `--checkers 6` it can report TS2345 at
+`src/core/headers/buildHeaderGroups.ts(138,30)`. I also saw that error with 12 and 24 checkers.
+
+The `--generateTrace` output shows two answers for the last type parameter of `Header_Core` in the same
+six-checker run. Starting from `Cell` in `coreCellsFeature.ts` gives `out`, as in the single-checker run.
+Starting from `Header` in `constructHeader.ts` gives `in out`. Restarting a cycle at its smallest symbol
+doesn't settle the order in which the checker encounters overlapping cycles.
+
+Use one tsgo checker in program order as the reference for every store task count. The default pool still
+tracks tsgo with the same number of checkers. The small `CheckerStore.OverlappingVarianceCyclesFollowFileOrder`
+test exercises both entry points by swapping the files.
+
+### Checking the store in program order, 2026-12-27
+
+Keep `--store` opt-in for now. It met the time targets on t3code and VS Code. Across 24 other
+projects, a second pass on a few expensive configs outweighed the savings everywhere else.
+At four workers the release store took 37% longer in total than the pool. Most of the extra
+time went to checking again on one thread.
+
+The store now passes all 14,077 configurations on the conformance list, including the eight previously
+excluded. I ran the release build with one task, four tasks taking turns, 4, 16 and 64 threaded tasks,
+and a discarded first pass. The runner skipped the same 1,762 unsupported configurations. Many tests have
+only one file to check. Adding an unrelated file before and after the eight cases also gave the same
+diagnostics as the single-threaded tsgo command.
+
+**Where order matters.** In a nested generic, tsgo counts repeated types that get newer. Resolving a
+property can make an inner type after the outer one, even when the inner type is shorter. Two workers
+can make those types in either order. The difference can change an inferred type to `unknown`, hide an
+error or change the property named in the explanation.
+
+A worker knows which types it made in the current file and in what order. It still estimates age by
+height between types it picked up elsewhere. Each worker measures variance with its own marker types.
+If measurements disagree in a way that affects a comparison, or a worker sees a potentially
+order-dependent error or inference, the program uses one ordinary checker. Workers finish active files
+to release their claims and stop taking new files. The second pass starts with empty caches and collects
+each file's diagnostics before moving on to the next one.
+
+To find out whether a project needs a second pass, build with the existing census counters.
+
+```sh
+cmake --preset census
+cmake --build build/census --target tspp
+TSPP_CENSUS_OUT=build/store.tsv build/census/src/driver/tspp --store --checkers 4 \
+  --noEmit --incremental false --composite false -p path/to/tsconfig.json
+python3 tools/census/summarize.py build/store.tsv
+```
+
+`store_recheck` counts discarded passes in the `<none>` row, once per program that retried.
+`store_order_warning` counts warnings in the file being checked. Several files can raise warnings
+before the workers stop. Conflicting variances can force a retry after the workers finish even
+without a warning in any file. Counting events changes the schedule, so time the release build.
+
+For example, in a four-task census of type-fest with dependencies installed, the TSV showed two
+warnings in `test-d/apply-default-options.ts` and one retry for the project. The compiler reported
+no errors. On t3code server and VS Code both counters were zero.
+
+On Table core I saw a retry in all 108 runs, 12 each at 2, 3, 4, 6, 8, 12, 16, 24 and 32 tasks.
+All were clean. On t3code server an earlier build retried once in 48 runs. At 24 tasks it discarded
+work on 476 of 1,518 files and took 9.47 s. With the current changes I saw no retries in the same
+48 runs or in another 100 runs each at 4, 16 and 24 tasks. All matched the reference. A schedule
+that rarely triggers a retry can still matter for latency.
+
+**Where work went away.** A single task needs neither shared intern tables nor another task's symbol
+links. It can use its own type ids to order unions and decide when to stop recursion. The store also
+uses two shortcuts from the pool for conditional inference. The first reuses an entry in the current
+inference's visited pairs. The second skips impossible matches when a conditional is already known to
+stay conditional after normalization. An instrumented build ran the full comparisons as well and
+checked their results and side effects.
+
+Symbol keys and node keys occupy different parts of a file's key range. Pairing three symbol tables
+with three node tables lets each pair use one array per task and one set of committed pages. The
+tables still have separate accessors so callers identify which kind of result they expect.
+
+**Checking the result.** In both the release build and the PGO and BOLT build, the store matched
+`tsgo --singleThreaded` on all 2,711 configs at each of `--checkers 1`, `4`, `16` and `64`. I compared
+the exit status and the SHA-256 of stdout and checked that stderr was empty. Both compilers ran
+from the directory containing the config with `-p` and
+`--noEmit --pretty false --incremental false --composite false --noErrorTruncation --diagnostics false
+--extendedDiagnostics false`.
+
+- VS Code (136 configs at `9cf0128b98`), t3code (313 at `9bd1d8009a`) and TypeScript (16 at
+  `c63de15a99`) accounted for 465 configs. Of those, 429 had diagnostics.
+- The [24 other projects](store-corpus-2026-12-27.csv) accounted for 2,246 configs, every tracked
+  `tsconfig*.json`. Of those, 1,930 had diagnostics. Some include errors from missing dependencies.
+  I used `pnpm install --frozen-lockfile --ignore-scripts` or `npm ci --ignore-scripts` where the
+  CSV names a package manager. Four projects had no dependencies installed.
+
+I repeated 214 of those configs with dependencies installed for ArkType, Zod, Nest and type-fest.
+For Zod I used pnpm with the workspaces in `package.json` and let it resolve missing packages in the
+lockfile. All 214 matched in both builds at all four counts, including the 32 that checked cleanly.
+Installing the dependencies exposed two problems.
+
+- On type-fest, both the pool and the store gave `unknown` for `{ [K in T as string]: K }[string]`
+  when `T` was `never`. The mapped type has to visit the key once. It can still make a string index
+  signature, with value type `never`.
+- Two Zod configs trace module resolution. Two imports can find the same package. Whichever goes
+  first fills the cache and gets a different trace message. The store now loads files in order when
+  tracing is on, then checks them in parallel.
+
+Clang ThreadSanitizer found races when two files reached the same expression, accessor, JSX factory,
+module or enum. The checker now claims the expression or symbol while resolving it and publishes
+single fields atomically.
+
+I also split recursive types, functions and initializers across pairs of files so that workers
+could enter the same cycle from opposite sides. When two interfaces extended each other, a worker
+that could no longer wait took a private copy of the other worker's data and cleared the unfinished
+fields. Copying those fields was itself a race. The reader now checks which fields are ready before
+it copies anything. Checking only the final diagnostics missed this problem because the program
+discarded the first pass.
+
+Other examples involved circular return types, annotations, enum members, closures and generic
+aliases. The checker keeps assignment positions private to the worker that walked the function.
+It publishes an alias's parameters with its instantiation map. In a wait cycle, the worker can
+temporarily use the error type for a return type or an unknown enum value. The single checker
+recomputes the result.
+
+I ran 51 variations under both Clang and GCC ThreadSanitizer. The tests used 12 or 16 files per
+program, 2 to 16 tasks and extra runs of the two cases involving closures and generic aliases.
+All 1,268 runs per compiler matched single-threaded tsgo with no sanitizer reports.
+Both compilers also passed the conformance list under ThreadSanitizer with 4 and 16 threaded tasks.
+With Clang I checked Table core, t3code server, VS Code and type-fest under ThreadSanitizer as well.
+All four matched the reference without a sanitizer report.
+
+I generated 32,700 small programs to stress variance. Each had a file of mutually recursive generic
+interfaces and three files making assignments that entered the cycles in different places. I varied the
+edges, made some references function parameters, and changed the order of members and interfaces.
+With two to four tasks, the store at `943fb6e` differed from tsgo on 6,783 programs in this run.
+The new store matched on all 32,700. It rechecked 29,380, including 6,511 of the previous misses.
+The other 272 matched on the first pass. This set deliberately concentrates the hard cases. The
+exact counts vary with the schedule.
+
+Another 60,000 generated cases varied nested arrays, generic references and aliases. Some files
+accessed an inner type before another file tried to infer its arguments. The store matched the
+reference on all of them and rechecked 24,169. These counts include different programs that
+can produce the same types.
+
+**Worker reuse.** The store now runs tasks on the same TBB pool that parses and binds files. Previously
+each task started a thread that started a second thread with a large stack. At 16 tasks, reusing workers
+cut peak RSS from 2,000 to 1,923 MiB on t3code and from 4,337 to 4,279 MiB on VS Code. Across four
+and 16 tasks, wall times changed by at most 2.5% in either direction. I used the same six-round method
+as for the two large projects below, changing only how the store ran its tasks.
+
+One worker may run several tasks in succession. With the process restricted to a single CPU, the
+prototype matched tsgo on 679 configs at 4 and 64 tasks. I also checked eight files with 5,000 or more
+nested calls each, asking for up to 64 tasks with one, two or eight CPUs available.
+
+#### What a second pass costs
+
+I used 16 physical cores of one AMD EPYC 7763 socket on Linux, with a 16-CPU quota. Other work
+ran on the machine. The timing runs used the same flags as the output comparisons. Each check
+started a new process. Release means Clang 21 with `-O3` and ThinLTO.
+
+For PGO and BOLT I ran `scripts/pgo.sh` with the TypeScript compiler config at `c63de15a99`.
+Clang trained on the conformance suite and that config. BOLT trained on the config. Neither
+trained on VS Code or t3code. BOLT warned of seven object hash collisions during instrumentation
+and four during layout. The [benchmark page](../benchmarks.md) reports a separate run.
+
+**24 projects.** I ran each of the 2,246 configs three times in each mode at four workers. I
+rotated the order of the modes for each config and each round. The table gives the median of
+the three round totals in seconds, including process startup and capturing diagnostics. I timed
+one check at a time. Each row has its own median, so rows need not add up. A separate run with
+a counter identified which configs retried. That set can change with the schedule.
+
+| Release at 4 workers | Configs | Store at `943fb6e` | Store | Pool |
+| --- | ---: | ---: | ---: | ---: |
+| All | 2,246 | 217.08 | 188.31 | 137.58 |
+| Retried in the separate run | 59 | 116.62 | 90.71 | 37.85 |
+| Others | 2,187 | 100.45 | 97.57 | 99.68 |
+| Clean | 316 | 34.18 | 33.93 | 22.07 |
+| Clean and retried | 15 | 20.26 | 20.02 | 8.05 |
+| All three modes matched the reference | 2,238 | 162.23 | 161.94 | 124.64 |
+
+Every store check on the new build matched the single-checker reference. The old store differed on
+six configs and the new pool on three, with one in common. All 6,738 pool checks matched tsgo
+with four checkers, including the differences on RxJS, Drizzle and Table's declaration test.
+Even on the 2,238 where all three agreed, the store took 30% longer than the pool. The 59 configs
+that retried accounted for more than the whole gap on the full set. They included 29 of the 52
+configs that took at least 250 ms in the pool. On the other 2,187 the store took 2% less time in
+total.
+
+With PGO and BOLT I ran four rounds. Each mode occupied each position once per config. The
+same separate run identified retries at each worker count. The totals below are medians in
+seconds. All 17,968 store checks matched single-threaded tsgo and all 17,968 pool checks matched
+tsgo at the same count.
+
+| PGO and BOLT | Store, 4 | Pool, 4 | Store, 16 | Pool, 16 |
+| --- | ---: | ---: | ---: | ---: |
+| All 2,246 configs | 157.32 | 116.26 | 154.11 | 100.63 |
+| Retried (59 at 4, 61 at 16) | 72.40 | 30.59 | 72.41 | 19.70 |
+| Others | 84.87 | 85.70 | 81.74 | 80.90 |
+| All 316 clean configs | 27.70 | 18.38 | 26.74 | 14.89 |
+| Clean and retried (15 at 4, 16 at 16) | 15.66 | 6.45 | 15.76 | 4.19 |
+
+At 16 workers the pool got faster and the store spent almost as long on the configs that retried.
+Even on the clean configs the gap grew. The [project results](store-corpus-2026-12-27.csv) give
+the commit, dependency setup and timings for each repository. Columns without a build or worker
+count use release at four workers. A mismatch counts a config once if any round differed from
+single-threaded tsgo, including the expected differences for the pool.
+
+**Time in the second pass.** I added timers around semantic checking in a release build and
+ran another three rotated rounds on the 59 configs. At four workers, 56 or 57 retried in each round.
+At 16 workers, 57 or 58 did. The first-pass and retry times below cover only the checks that
+actually retried. The total includes all 59, with loading, binding and writing diagnostics.
+Each column gives the median total in seconds.
+
+| Mode | Total | Discarded first pass | Of which, freeing the store | Checking again |
+| --- | ---: | ---: | ---: | ---: |
+| Store, 4 workers | 90.04 | 9.76 | 0.14 | 76.85 |
+| Store, 16 workers | 88.93 | 8.31 | 0.25 | 77.03 |
+| Pool, `--checkers 1` with parallel front end | 80.97 | | | |
+
+At four workers the second pass alone took twice as long as the ordinary four-checker pool took
+for the whole set. Even detecting every retry before starting the first file would leave that cost.
+The [individual results](store-rechecks-2026-12-27.csv) show four-worker medians in seconds,
+how often each config retried and which warnings fired when allowed to finish. A blank timer
+means there was no timed retry. The three configs flagged only at 16 workers have no timed runs
+with the extra counters.
+
+**Reducing the cost of instantiation.** On type-fest the single checker made about three billion
+pointer comparisons looking up type parameters in long tuples. It also kept clearing tables of
+2,048 or 4,096 slots after caching just a few results. The mapper now indexes the initial run of
+parameters with consecutive ids. When a later instantiation uses only a small fraction of a large
+table, the checker shrinks it before reuse.
+
+On [type-fest at `3e07917`](https://github.com/sindresorhus/type-fest/tree/3e079170b4a928a045d02d10af7a1c5c8c044f2c)
+with dependencies installed, these two changes cut the four-worker store from 23.25 to 20.24 s
+and from 187.93 to 164.34 billion user instructions. Both builds included the mapped type fix.
+The pool took 7.64 s. These are medians of three rotated rounds on the root config. All nine checks
+were clean. The store still spent most of its time on a single checker.
+
+On that same project a single checker called `compareTypes` 300 million times. Sorting unions with
+at least 64 members that were already in order accounted for 175 million of those comparisons.
+The checker now scans large unions before sorting. It still removes duplicates in both paths.
+I checked 1,800 generated programs with 61 to 512 initial members, including duplicate members and
+out-of-order pairs at the end. The pool on one thread and the store with 1, 4 and 64 tasks all
+matched the reference.
+
+I isolated that change in four rotated rounds on a Threadripper PRO 5995WX, with a 12-CPU quota
+and four store tasks. Median user instructions fell from 164.31 to 137.62 billion. Median wall time
+fell from 25.37 to 22.79 s, with individual times from 18.42 to 29.69 s on the shared machine.
+The check was clean in all eight runs. On t3code and VS Code at 4 and 16 tasks, the instruction
+counts changed by less than 1%.
+
+Back on the EPYC I measured the type-fest root config with dependencies installed. In six
+rotated release rounds the four-worker store took 23.300 s before the mapper changes, 20.295 s
+in the build with those changes and worker reuse, and 17.935 s with all the changes. I also ran
+four rounds with PGO and BOLT. All 52 runs, including the two intermediate builds, were clean.
+The table gives medians in seconds and billions of user instructions from `perf stat`.
+
+| Build | Workers | Store time | Pool time | Store instructions | Pool instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Release | 4 | 17.935 | 6.480 | 137.67 | 137.12 |
+| Release | 16 | 17.725 | 2.630 | 143.03 | 141.93 |
+| PGO and BOLT | 4 | 14.795 | 5.415 | 116.41 | 115.82 |
+| PGO and BOLT | 16 | 14.660 | 2.220 | 121.26 | 119.68 |
+
+The two modes executed almost the same number of instructions. On this project the pool can
+spread that work over more cores. The store does most of it on the one checker that starts over.
+
+**Which warnings mattered.** A retry is expensive, but keeping the first answer is unsafe. A
+separate build let the first pass finish, recorded every warning and returned that pass's diagnostics.
+I ran it on all 62 configs that retried with four or 16 workers, three times at each count. The first
+answer differed from the reference in 25 of 372 runs. RxJS, Table core and two XState configs differed
+in all six runs each. Table's declaration test differed once. Every wrong answer raised a warning
+or had conflicting variance measurements.
+
+Of the 59 configs flagged at four workers, 11 showed only nested inference across those six runs.
+All 66 answers matched. The ordinary four-worker store took 16.76 s for the 11, against 6.78 s in
+the pool. In the separate build without retries they took 6.00 s. These are medians of three round
+totals. The last figure includes writing the warnings and comes from a separate run.
+
+I tried those 11 at 2, 3, 6, 8, 12, 24, 32 and 64 workers. All 88 runs with retries disabled
+matched the reference. So did the 88 with retries enabled, 84 of which retried.
+
+The same warning protects real errors. I took the three programs from
+`CheckerStore.NestedReferencesKeepTheInferenceCutoffAcrossFiles` and
+`CheckerStore.NestedAliasesFollowTheFirstPropertyRead` and ran each 20 times at two workers.
+Nested inference was the only warning in all 60 runs without retries. They missed TS2571
+(`Object is of type 'unknown'`) 20 times and added it 19 times. With retries enabled the store
+matched the reference every time. To save the 11 expensive checks, the checker needs to establish
+whether reading a property in another file can change the order of the two types it compares.
+
+The same caution applies when the project has no errors. On a separate Linux machine (Threadripper
+PRO 5995WX, 12-CPU quota) I tested the 32 clean configs with dependencies installed. In a separate
+run at four workers, eight called for a retry. These were six ArkType configs, one Zod config and
+one type-fest config. Each cell below gives the median total in seconds over three rotated rounds.
+Medians for separate groups need not add up. The machine was busy.
+
+| Configs | Count | Store at `943fb6e` | Store | Pool |
+| --- | ---: | ---: | ---: | ---: |
+| All | 32 | 78.04 | 44.16 | 17.96 |
+| Called for a retry | 8 | 69.33 | 42.69 | 16.20 |
+| Others | 24 | 8.71 | 1.46 | 1.76 |
+| Clean on every build | 31 | 40.01 | 23.01 | 9.81 |
+
+The old store gave errors on type-fest in all three rounds. Both modes of the new binary checked
+all 32 cleanly. Even excluding type-fest, the store took more than twice the pool's time.
+
+All eight were clean even with the retry disabled in three runs each at 4 and 16 workers. Every
+one of the 48 runs hit at least two places that request a retry. On ArkType the first warning
+came from a cycle while resolving a union's base constraint. On type-fest the checker also saw
+recursive comparisons, nested inference and the 1,000-step limit on conditional types. Relaxing
+any one of those checks would have saved no retries on this set.
+
+#### Two large projects
+
+Medians of six rotated rounds on `t3code/apps/server` and `vscode/src`, in seconds and MiB of peak
+RSS from GNU time. The first store column is the release build at `943fb6e`. The other two columns
+use the same new binary, with and without `--store`. The first row for each project uses
+`--singleThreaded` for the whole compiler. The others use `--checkers N` and a parallel front end.
+All 108 runs matched the single-checker reference.
+
+| Project | Workers | Store at `943fb6e` | Store | Pool |
+| --- | ---: | ---: | ---: | ---: |
+| t3code server | 1 | 9.900 s / 1,740 | 9.530 s / 1,645 | 9.220 s / 1,597 |
+| | 4 | 2.845 s / 1,901 | 2.820 s / 1,860 | 4.505 s / 2,466 |
+| | 16 | 1.095 s / 2,027 | 1.080 s / 1,925 | 2.990 s / 3,994 |
+| VS Code | 1 | 23.470 s / 4,066 | 21.940 s / 3,738 | 21.175 s / 3,665 |
+| | 4 | 5.895 s / 4,214 | 5.885 s / 4,135 | 5.920 s / 4,098 |
+| | 16 | 2.055 s / 4,380 | 1.940 s / 4,276 | 2.165 s / 4,874 |
+
+The store met the [time targets](../design/parallel-checker.md#goals-and-tradeoffs) in this run.
+One thread cost 3.4% more than the pool on t3code and 3.6% more on VS Code. At 16 workers the store
+took 36% and 90% of the pool's time respectively, with lower peak memory on both. At four workers,
+the default count, VS Code took 5.76 to 5.91 s in the store and 5.77 to 6.01 s in the pool. The
+store used 37 MiB more. Small timing differences on a shared machine can be noise.
+
+Peak memory grew by 17% on t3code and 14% on VS Code from one thread to 16, above the 10% goal.
+That comparison includes parallel file loading and binding. I also tried `--checkers 1` to
+keep the front end parallel, in four more rotated release rounds. All 16 checks matched. The
+store took 8.605 s and 1,743 MiB on t3code, against 8.285 s and 1,695 MiB in the pool. On VS Code
+it took 19.200 s and 3,807 MiB, against 18.375 s and 3,729 MiB. From that starting point the
+store's peak memory grew 10.5% and 12.3% at 16 workers.
+
+With PGO and BOLT I repeated the same six-round comparison on the new binary. All 72 runs
+matched the reference. Neither project was in the training set.
+
+| Project | Workers | Store | Pool |
+| --- | ---: | ---: | ---: |
+| t3code server | 1 | 7.265 s / 1,653 | 7.060 s / 1,602 |
+| | 4 | 2.245 s / 1,864 | 3.460 s / 2,464 |
+| | 16 | 0.925 s / 1,931 | 2.335 s / 3,995 |
+| VS Code | 1 | 16.390 s / 3,744 | 15.755 s / 3,673 |
+| | 4 | 4.380 s / 4,139 | 4.345 s / 4,103 |
+| | 16 | 1.520 s / 4,285 | 1.720 s / 4,878 |
+
+One thread cost 2.9% more on t3code and 4.0% more on VS Code. At 16 workers the store took
+40% and 88% of the pool's time respectively. As in the release build, VS Code was close at four
+workers, with a small increase in peak memory. Peak memory grew by 17% and 14% from one thread to
+16, much as it did without the profiles.
+
+In a separate instrumented release build that still used dedicated threads,
+I kept the front end parallel and counted the space for links after checking. From one to two
+workers, the VS Code checker's links grew from 279 to 416 MiB. Links for value symbols and type
+nodes accounted for 114 MiB of the increase. The first task to compute a type publishes it there
+so another task can read it before the file commits. Adding 14 more workers cost only another 11 MiB
+of links. The shared tables and id registries also grew little after the second worker, from 201
+to 204 MiB resident according to `/proc/self/smaps`.

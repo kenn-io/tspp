@@ -404,7 +404,8 @@ int Checker::compareTypes(Type* t1, Type* t2) {
       return c;
     }
   }
-  if (orderLayout_ != nullptr) {
+  // A lone store task owns every type id block, so its ids follow creation order as in tsgo.
+  if (shareInstantiationMaps_) {
     // Union reduction expects undefined immediately before the missing-property
     // marker. Both are startup intrinsics with a fixed order in every checker.
     if (t1->flags == TypeFlags::Undefined) {

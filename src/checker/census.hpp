@@ -49,6 +49,8 @@ enum class Event : uint8_t {
   SerializationDrop,       // a diagnostic was dropped because serializationLevel_ >= maxSerializationLevel
   RelationCutShort,        // a relation returned Maybe because both stacks were deeply nested (expandingFlags == Both)
   RelationUnreliable,      // a relation cached a result carrying ReportsUnmeasurable or ReportsUnreliable
+  StoreOrderWarning,       // a shared task encountered a result that can depend on file order
+  StoreRecheck,            // the program discarded the shared pass and switched to one checker
   Count,
 };
 
@@ -75,6 +77,8 @@ inline constexpr const char* kEventNames[] = {
     "serialization_drop",
     "relation_cut_short",
     "relation_unreliable",
+    "store_order_warning",
+    "store_recheck",
 };
 static_assert(std::size(kEventNames) == static_cast<size_t>(Event::Count));
 

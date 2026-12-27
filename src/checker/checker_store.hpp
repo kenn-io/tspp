@@ -197,21 +197,24 @@ class CheckerStore {
     return layout_.nodeKeyOfClass(node, cls);
   }
 
-  // Shared cross-file tables (ShareAll): committed at file end.
-  store::SharedTable& valueSymbolTypes() { return valueSymbolTypes_; }
-  const store::SharedTable& valueSymbolTypes() const { return valueSymbolTypes_; }
-  store::SharedTable& declaredTypes() { return declaredTypes_; }
-  const store::SharedTable& declaredTypes() const { return declaredTypes_; }
+  // CheckerStoreLayout puts a file's symbol keys before all its node keys. Pair each
+  // node table with a symbol table of the same policy so the two share one visited-file
+  // array per task and one set of pages for committed entries. The key determines which
+  // id a cell holds, including TypeId vs SignatureId in declarations_.
+  store::SharedTable& valueSymbolTypes() { return resolvedTypes_; }
+  const store::SharedTable& valueSymbolTypes() const { return resolvedTypes_; }
+  store::SharedTable& typeNodes() { return resolvedTypes_; }
+  const store::SharedTable& typeNodes() const { return resolvedTypes_; }
+  store::SharedTable& declaredTypes() { return declarations_; }
+  const store::SharedTable& declaredTypes() const { return declarations_; }
+  store::SharedTable& declarationSignatures() { return declarations_; }
+  const store::SharedTable& declarationSignatures() const { return declarations_; }
+  store::SharedTable& aliasTargets() { return referencedSymbols_; }
+  const store::SharedTable& aliasTargets() const { return referencedSymbols_; }
+  store::SharedTable& typeReferenceSymbols() { return referencedSymbols_; }
+  const store::SharedTable& typeReferenceSymbols() const { return referencedSymbols_; }
   store::SharedTable& typeAliases() { return typeAliases_; }
   const store::SharedTable& typeAliases() const { return typeAliases_; }
-  store::SharedTable& aliasTargets() { return aliasTargets_; }
-  const store::SharedTable& aliasTargets() const { return aliasTargets_; }
-  store::SharedTable& typeNodes() { return typeNodes_; }
-  const store::SharedTable& typeNodes() const { return typeNodes_; }
-  store::SharedTable& typeReferenceSymbols() { return typeReferenceSymbols_; }
-  const store::SharedTable& typeReferenceSymbols() const { return typeReferenceSymbols_; }
-  store::SharedTable& declarationSignatures() { return declarationSignatures_; }
-  const store::SharedTable& declarationSignatures() const { return declarationSignatures_; }
 
   // Visited-file local expression tables (KeepVisitedFileLocal): visited-file writes stay in Task::visited.
   store::SharedTable& exprTypes() { return exprTypes_; }
@@ -245,13 +248,6 @@ class CheckerStore {
     std::lock_guard lock(tasksMu_);
     return tasks_.size();
   }
-  template <typename F>
-  void forEachTask(F&& f) {
-    std::lock_guard lock(tasksMu_);
-    for (const auto& [uid, checker] : tasks_) {
-      f(*checker);
-    }
-  }
   // The first task, whose link stores hold the links of every object no task created.
   Checker* programOwner() const { return programOwner_; }
   // Locks for rare one-time installs on shared objects that have no lock of their own (a lazily instantiated type's
@@ -277,9 +273,8 @@ class CheckerStore {
     std::atomic<uint64_t> contentOrderTieBreaks{0};
     std::atomic<uint64_t> creationIdTieBreaks{0};
   };
-  // Notes that a result may depend on which file reached it first: a cycle (cut where it was entered), a limit (hit at
-  // some depth from where the work began), or an error dropped while printing a type. One task reaches files in
-  // program order, as tsgo does; tasks on several threads do not, so Program checks the files again with one task.
+  // Cycles, limits and the explanation of an error can depend on which file reached a type
+  // first. Stop taking new files and let one checker repeat the check in program order.
   void noteOrderDependence() { orderDependent_.store(true, std::memory_order_relaxed); }
   bool orderDependent() const { return orderDependent_.load(std::memory_order_relaxed); }
   Stats& stats() { return stats_; }
@@ -290,13 +285,10 @@ class CheckerStore {
 
   CheckerStoreLayout layout_;
   store::Program program_;
-  store::SharedTable valueSymbolTypes_;
-  store::SharedTable declaredTypes_;
+  store::SharedTable resolvedTypes_;
+  store::SharedTable declarations_;
+  store::SharedTable referencedSymbols_;
   store::SharedTable typeAliases_;
-  store::SharedTable aliasTargets_;
-  store::SharedTable typeNodes_;
-  store::SharedTable typeReferenceSymbols_;
-  store::SharedTable declarationSignatures_;
   store::SharedTable exprTypes_;
   store::SharedTable resolvedSignatures_;
   store::SharedTable resolvedSymbols_;

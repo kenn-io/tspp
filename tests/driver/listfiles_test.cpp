@@ -357,6 +357,24 @@ TEST_F(ListFilesTest, StoreAndStoreRecheckFlagsMatchSingleThreadedDiagnostics) {
   EXPECT_EQ(diagRecheck, diagBase);
 }
 
+TEST_F(ListFilesTest, StoreTracesPackageLookupsInSingleCheckerOrder) {
+  write("proj/tsconfig.json", R"({
+    "compilerOptions": { "module": "nodenext", "traceResolution": true, "noEmit": true, "types": [], "lib": ["es5"] },
+    "files": ["a/a.ts", "b/b.ts"]
+  })");
+  write("proj/node_modules/pkg/package.json", R"({"name":"pkg","version":"1.0.0","types":"index.d.ts"})");
+  write("proj/node_modules/pkg/index.d.ts", "export declare const value: number;\n");
+  write("proj/a/a.ts", "import { value } from 'pkg'; export const a = value;\n");
+  write("proj/b/b.ts", "import { value } from 'pkg'; export const b = value;\n");
+
+  std::string reference, threaded;
+  std::vector<std::string> diagnostics;
+  ASSERT_EQ(run({"-p", "tsconfig.json", "--singleThreaded"}, reference, diagnostics), ExitStatus::Success);
+  ASSERT_NE(reference.find("Resolving module 'pkg'"), std::string::npos);
+  ASSERT_EQ(run({"-p", "tsconfig.json", "--store", "--checkers", "2"}, threaded, diagnostics), ExitStatus::Success);
+  EXPECT_EQ(threaded, reference);
+}
+
 // Each store task creates its own checker, so the statistics must add up the tasks that checked the files.
 TEST_F(ListFilesTest, StoreStatisticsCountEveryTask) {
   write("proj/tsconfig.json", R"({ "compilerOptions": { "noEmit": true }, "files": ["a.ts", "b.ts"] })");

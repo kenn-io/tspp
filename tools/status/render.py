@@ -5,7 +5,8 @@ usage: tools/status/render.py [--out DIR] [--update-data] [--failures FILE] [--s
                               [--check-log FILE] [--bench-history FILE] [--site-data FILE] [--site-url URL]
 
 Zero external dependencies (Python 3 standard library only). Outputs index.html,
-architecture.html, benchmarks.html, status.html, style.css, icon.svg, and status.json.
+architecture.html, benchmarks.html, status.html, style.css, icon.svg, status.json,
+and the store measurements linked from the benchmark archive.
 """
 
 import argparse
@@ -35,6 +36,7 @@ DOC_LINK_MAP = {
     "design/architecture.md": "architecture.html",
     "parallel-checker.md": "architecture.html#shared-store-parallel-checker",
     "design/parallel-checker.md": "architecture.html#shared-store-parallel-checker",
+    "../design/parallel-checker.md": "architecture.html#shared-store-parallel-checker",
     "benchmarks.md": "benchmarks.html",
     "../benchmarks.md": "benchmarks.html",
     "research/rust-ports-and-cpp.md": "benchmarks.html#measurements-archive",
@@ -240,6 +242,8 @@ def rewrite_link(href):
     path_part, _, frag = href.partition("#")
     mapped = DOC_LINK_MAP.get(path_part)
     if mapped:
+        if frag and mapped == "benchmarks.html#measurements-archive":
+            return f"benchmarks.html#{frag}"
         if frag and "#" not in mapped:
             return f"{mapped}#{frag}"
         return mapped
@@ -439,7 +443,7 @@ def measurements_html():
     following = re.search(r"^## ", body, re.M)
     if following:
         body = body[: following.start()]
-    return markdown_to_html(strip_milestone_m4(body), min_heading=3)
+    return markdown_to_html(strip_milestone_m4(body), min_heading=3, add_ids=True)
 
 
 def history_chart(points, compact=False):
@@ -646,19 +650,18 @@ def build_overview_page(history, rounds, ts_version):
     sharing_section = """<section>
   <h2>Sharing checker work across threads</h2>
   <p class="lede">By default, tspp checks files with a pool of independent checkers, and several can build the same
-  types. With <code>--store</code> they share their results. That cut t3code from 2.35 s to 0.93 s at 16 threads and
-  halved its peak memory. It is experimental, because a few errors can still differ from tsgo’s.</p>
+  types. With <code>--store</code> they share their results. In the December 26 Linux benchmark that cut t3code
+  from 2.35 s to 0.93 s at 16 threads and halved its peak memory.</p>
   <ol class="roadmap">
     <li class="done"><span class="step-text">Read shared data without allocating memory.</span><span class="step-state">Merged</span></li>
     <li class="done"><span class="step-text">Build and freeze built-in types once per program.</span><span class="step-state">Merged</span></li>
     <li class="done"><span class="step-text">Size the store using measurements from real projects.</span><span class="step-state">Merged</span></li>
     <li class="done"><span class="step-text">Share types, symbols and cached results across tasks.</span><span class="step-state">Merged</span></li>
-    <li class="done"><span class="step-text">Report the same errors at any number of threads.</span><span class="step-state">Merged</span></li>
-    <li class="next"><span class="step-text">Close the last differences from tsgo and use the store by default.</span><span class="step-state">In progress</span></li>
+    <li class="done"><span class="step-text">Check the store against the full conformance list.</span><span class="step-state">Done</span></li>
+    <li class="next"><span class="step-text">Reduce the cost of checking some projects twice before making the store the default.</span><span class="step-state">In progress</span></li>
   </ol>
-  <p class="note">The goal was to cut t3code wall time by at least 40% at 16 threads without raising peak memory, and
-  to keep single-thread overhead within 5% of the checker pool. The first is met. At one thread the store still takes
-  9% to 13% longer.
+  <p class="note">The store is experimental. When the order of files can change a result, one checker repeats the
+  check in program order. This can take longer than the default pool.
   <a href="architecture.html#shared-store-parallel-checker">Read the design</a>.</p>
 </section>"""
 
@@ -876,11 +879,11 @@ def build_architecture_page():
   routes checker state through ~30 link stores, tspp can swap in shared tables without rewriting TypeScript's rules.</p>
   <div class="table-wrap" style="margin: 18px 0 24px">
     <table>
-      <caption>t3code server · Linux · 16 threads (12 rotated rounds)</caption>
+      <caption>t3code server · Linux · 16 threads (12 rotated rounds at cfa977e) · current conformance</caption>
       <thead><tr><th>Mode</th><th class="num">Wall</th><th class="num">Peak RSS</th><th class="num">CPU</th><th class="num">Conformance</th></tr></thead>
       <tbody>
         <tr><td>tspp default (<code>CheckerPool</code>)</td><td class="num">2.35 s</td><td class="num">3.90 GiB</td><td class="num">20.8 s</td><td class="num">14,077 / 14,077</td></tr>
-        <tr><th class="tool-tspp">tspp shared store (experimental)</th><td class="num strong-num">0.93 s (-61%)</td><td class="num strong-num">1.98 GiB (-49%)</td><td class="num strong-num">11.3 s (-45%)</td><td class="num">14,069 / 14,077</td></tr>
+        <tr><th class="tool-tspp">tspp shared store (experimental)</th><td class="num strong-num">0.93 s (-61%)</td><td class="num strong-num">1.98 GiB (-49%)</td><td class="num strong-num">11.3 s (-45%)</td><td class="num">14,077 / 14,077</td></tr>
         <tr><td>bun check 1.5.0</td><td class="num">1.42 s</td><td class="num">0.80 GiB</td><td class="num">14.6 s</td><td class="num">reference comparator</td></tr>
       </tbody>
     </table>
@@ -904,9 +907,10 @@ def build_architecture_page():
     </div>
     <div>
       <dt>Remaining open problem</dt>
-      <dd>Some errors depend on the order in which tsgo makes types. The store matches tsgo on 465 of 465 real
-      configurations we compare, but differs on eight conformance tests, where tsgo's own errors or baselines depend on
-      that order.</dd>
+      <dd>Some errors depend on the order in which tsgo makes types. The store uses single-threaded tsgo as its
+      reference at every thread count. A worker can detect a conflict that forces one checker to start over, and
+      a different schedule can expose other conflicts.
+      <a href="{gh_blob}/docs/research/rust-ports-and-cpp.md#tspp-measurements">Read the measurements</a>.</dd>
     </div>
   </dl>
 </section>
@@ -1602,6 +1606,8 @@ def render(args):
     icon_src = ROOT / "assets/icon.svg"
     if icon_src.is_file():
         shutil.copyfile(icon_src, out / "icon.svg")
+    for name in ("store-corpus-2026-12-27.csv", "store-rechecks-2026-12-27.csv"):
+        shutil.copyfile(ROOT / "docs/research" / name, out / name)
 
     pages = [
         (

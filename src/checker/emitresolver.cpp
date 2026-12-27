@@ -59,13 +59,7 @@ bool EmitResolver::isLateBound(ast::Node* node) {
   return core::hasFlag(symbol->checkFlags(), ast::CheckFlags::Late);
 }
 
-evaluator::Result EmitResolver::getEnumMemberValue(ast::Node* node) {
-  checker_->computeEnumMemberValues(node->parent);
-  if (const EnumMemberLinks* links = checker_->enumMemberLinks_.tryGet(node); links != nullptr) {
-    return links->value;
-  }
-  return evaluator::newResult({}, false, false, false);
-}
+evaluator::Result EmitResolver::getEnumMemberValue(ast::Node* node) { return checker_->getEnumMemberValue(node); }
 
 bool EmitResolver::isDeclarationVisible(ast::Node* node) { return checker_->isDeclarationVisible(node); }
 
@@ -118,7 +112,7 @@ void EmitResolver::markLinkedAliases(ast::Node* node) {
     }
     ast::Symbol* nextSymbol = nullptr;
     for (ast::Node* declaration : exportSymbol->declarations()) {
-      checker_->declarationLinks_.get(declaration)->isVisible = core::Tristate::True;
+      checker_->storeField(checker_->declarationLinks_.get(declaration)->isVisible, core::Tristate::True);
       if (ast::isInternalModuleImportEqualsDeclaration(declaration)) {
         // Add the referenced top container visible
         ast::Node* internalModuleReference = declaration->asImportEqualsDeclaration()->moduleReference;

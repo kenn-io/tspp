@@ -49,6 +49,12 @@ bool TypeMapper::mapsThisOnly() const {
 bool SimpleTypeMapper::mapsThisOnly() const { return isThisTypeParameter(source); }
 
 Type* ArrayTypeMapper::map(Type* t) const {
+  if (consecutiveSources != 0 && t != nullptr) {
+    TypeId index = t->id - sources.front()->id;
+    if (index < consecutiveSources && sources[index] == t) {
+      return targets[index];
+    }
+  }
   for (size_t i = 0; i < sources.size(); ++i) {
     if (t == sources[i]) {
       return targets[i];
@@ -98,6 +104,19 @@ TypeMapper* newArrayTypeMapper(core::Arena& arena, std::span<Type* const> source
   m->kind = TypeMapperKind::Array;
   m->sources = storage == MapperStorage::CopyBoth ? arena.copyArray(sources) : sources;
   m->targets = storage == MapperStorage::BorrowBoth ? targets : arena.copyArray(targets);
+  // A long tuple can map thousands of parameters, one lookup per element. Index
+  // the prefix with consecutive type ids. The extra this parameter or a worker
+  // switching id blocks can end that run. A repeated source must still map to
+  // its first target, so never guess an offset beyond the verified prefix.
+  if (sources.size() >= 64 && sources.front() != nullptr) {
+    TypeId first = sources.front()->id;
+    for (Type* source : sources) {
+      if (source == nullptr || source->id != first + m->consecutiveSources) {
+        break;
+      }
+      ++m->consecutiveSources;
+    }
+  }
   return m;
 }
 

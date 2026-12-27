@@ -1,7 +1,9 @@
 #include "checker/checker.hpp"
 
 #include <gtest/gtest.h>
+#include <tbb/task_arena.h>
 
+#include <array>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -2639,6 +2641,40 @@ TEST(Checker, ChecksMappedTypes) {
                 "/.src/a.ts:2322:Type 'number' is not assignable to type 'string'.",
                 "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'.",
             }));
+}
+
+TEST(Checker, RemappingNeverCanStillMakeAnIndexSignature) {
+  TestConfiguration cfg = {{"strict", "true"}};
+  auto result = compileFiles({{"/.src/a.ts",
+                               "type Values<T> = { [K in T as string]: K }[string];\n"
+                               "declare const item: Values<never>;\n"
+                               "const empty: never = item;\n"
+                               "const bad: Values<never> = 1;\n"}},
+                             {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+  ASSERT_EQ(result->error, "");
+  EXPECT_EQ(formatDiagnosticsWithChains(*result),
+            (std::vector<std::string>{"/.src/a.ts:2322:Type '1' is not assignable to type 'never'."}));
+}
+
+TEST(Checker, ArrayMapperKeepsTheFirstMatchAcrossGapsInTypeIds) {
+  core::Arena arena;
+  std::array<Type, 70> parameters;
+  std::array<Type*, 70> sources;
+  std::array<Type*, 70> targets;
+  for (size_t i = 0; i < sources.size(); ++i) {
+    parameters[i].id = static_cast<TypeId>(100 + i);
+    sources[i] = &parameters[i];
+    targets[i] = &parameters[sources.size() - i - 1];
+  }
+  // A block change ends the run of consecutive ids. The parameter with id 168
+  // now appears twice, and looking up id 168 by offset alone would find it last.
+  parameters[64].id = 5000;
+  sources[65] = sources[68];
+  auto* mapper = static_cast<ArrayTypeMapper*>(newArrayTypeMapper(arena, sources, targets));
+  EXPECT_EQ(mapper->map(sources[63]), targets[63]);
+  EXPECT_EQ(mapper->map(sources[64]), targets[64]);
+  EXPECT_EQ(mapper->map(sources[68]), targets[65]);
+  EXPECT_EQ(mapper->map(&parameters[65]), &parameters[65]);
 }
 
 TEST(Checker, ChecksNoInferTypes) {
@@ -5294,6 +5330,28 @@ export const wrong: Box<number> = box;
             &threaded.program->getTypeCheckerForFile(threaded.file("c.ts")));
 }
 
+TEST(CheckerStore, SkippedFilesNeedNoChecker) {
+  TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"skipLibCheck", "true"}, {"noEmit", "true"}};
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/lib.d.ts", "declare const text: string;\n"},
+      {"/.src/a.ts", "const n: number = text;\n"},
+  };
+  for (size_t count : {1U, 2U}) {
+    if (count == 2) {
+      files.push_back({"/.src/b.ts", "const s: string = text;\n"});
+    }
+    StoreTaskProgram store(files, cfg, 8, true);
+    // The number of available threads can be smaller than the number of tasks.
+    tbb::task_arena arena(1);
+    auto errors = arena.execute([&] { return store.program->getSemanticDiagnostics(nullptr); });
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors[0]->code(), 2322);
+    EXPECT_EQ(errors[0]->file(), store.file("a.ts"));
+    ASSERT_NE(store.program->checkerStore(), nullptr);
+    EXPECT_EQ(store.program->checkerStore()->taskCount(), count);
+  }
+}
+
 TEST(CheckerStore, ThreadedTasksKeepDiagnosticsForQueuedFiles) {
   // The first two files supply the shared types. Later files both look up and enumerate the same inherited
   // members and use a type-only re-export as a value, directly and through a namespace.
@@ -5394,9 +5452,9 @@ export const field = holder.field;
   EXPECT_EQ(diagnostics[0]->code(), 2344);
 }
 
-TEST(CheckerStore, MissingPropertyErrorsDoNotDependOnFileOrder) {
-  // Reporting b.ts's error prints the type of Obj, which checks a.ts's arrow function for the first time and queues
-  // an error of its own.
+TEST(CheckerStore, MissingPropertyErrorsFollowTheFirstQuery) {
+  // If b.ts goes first, printing Obj checks a.ts's arrow and queues another callback.
+  // tsgo discards this callback and the cached type prevents checking the arrow twice.
   std::vector<testutil::harnessutil::TestFile> files = {
       {"/.src/a.ts", R"(
 export const Obj = { Updaters: { Template: { commit: (v: number) => Obj.Updaters.Core.commit(v) } } };
@@ -5408,14 +5466,267 @@ export const x = Obj.Updaters.Core.simpleModal;
   };
   TestConfiguration cfg{{"strict", "true"}, {"target", "es2022"}, {"noEmit", "true"}};
   for (const char* first : {"a.ts", "b.ts"}) {
-    StoreTaskProgram store(files, cfg, 0);
-    (void)store.program->getSemanticDiagnostics(store.file(first));
-    for (const char* name : {"a.ts", "b.ts"}) {
-      auto diagnostics = store.program->getSemanticDiagnostics(store.file(name));
-      ASSERT_EQ(diagnostics.size(), 1U) << name << " after " << first;
-      EXPECT_EQ(diagnostics[0]->code(), 2339);
+    for (int tasks : {0, 2}) {
+      StoreTaskProgram store(files, cfg, tasks, true);
+      auto initial = store.program->getSemanticDiagnostics(store.file(first));
+      ASSERT_EQ(initial.size(), 1U);
+      EXPECT_EQ(initial[0]->code(), 2339);
+      auto all = store.program->getSemanticDiagnostics(nullptr);
+      ASSERT_EQ(all.size(), std::string_view(first) == "b.ts" ? 1U : 2U) << "after " << first;
+      EXPECT_EQ(all.back()->file(), store.file("b.ts"));
+      EXPECT_EQ(all.back()->code(), 2339);
     }
   }
+}
+
+TEST(CheckerStore, NestingFollowsTheCreationOrderWithinEachFile) {
+  // Resolving the properties creates the inner array after the outer one. Height alone
+  // says it is older. That changes the variance of Data and adds a spurious error.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+type Data<T> = { first: { second: { third: T[] }[] }[] };
+declare const x: Data<number>;
+const y: Data<boolean> = x;
+)"},
+      {"/.src/b.ts", "export const other = 0;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "esnext"}, {"skipLibCheck", "true"}, {"noEmit", "true"}};
+  StoreTaskProgram store(files, cfg, 2, true);
+  EXPECT_TRUE(store.semanticDiagnostics().empty());
+  EXPECT_FALSE(store.program->recheckedWithOneTask());
+}
+
+TEST(CheckerStore, NestedReferencesKeepTheInferenceCutoffAcrossFiles) {
+  // Reading the properties first materializes both boxes in a different task. The inner one
+  // is newer even though its type is shorter. Inferring past it would incorrectly find label.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+interface Box<T> { value: T }
+type Rows<T> = { rows: Box<T> };
+type Cells<T> = { cells: Box<T> };
+declare const data: Rows<Cells<{ label: string }>>;
+const seen = data.rows.value.cells.value;
+)"},
+      {"/.src/b.ts", R"(
+type Row<T> = { rows: Box<{ cells: Box<T> }> };
+declare function first<T>(x: Row<T>): T;
+const p = first(data).label;
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"},
+                        {"target", "esnext"},
+                        {"moduleDetection", "legacy"},
+                        {"skipLibCheck", "true"},
+                        {"noEmit", "true"}};
+  for (bool threaded : {false, true}) {
+    StoreTaskProgram store(files, cfg, 2, threaded);
+    auto errors = store.program->getSemanticDiagnostics(nullptr);
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors[0]->file(), store.file("b.ts"));
+    EXPECT_EQ(errors[0]->code(), 2571);
+  }
+}
+
+TEST(CheckerStore, NestedAliasesFollowTheFirstPropertyRead) {
+  // Visiting the declaration first makes the inner box before the outer one. Reading
+  // the property first reverses that order, so tsgo stops inference at unknown.
+  const std::string declarations = R"(
+type Box<T> = { value: T };
+type Other<T> = { value: T };
+type Row<T> = { rows: Box<{ cells: Box<T> }> };
+declare const data: { rows: Other<{ cells: Other<{ label: string }> }> };
+declare function first<T>(arg: Row<T>): T;
+)";
+  const std::string use = "const label = first(data).label;\n";
+  TestConfiguration cfg{{"strict", "true"},
+                        {"target", "esnext"},
+                        {"moduleDetection", "legacy"},
+                        {"skipLibCheck", "true"},
+                        {"noEmit", "true"}};
+  for (bool threaded : {false, true}) {
+    StoreTaskProgram declared({{"/.src/a.ts", declarations}, {"/.src/b.ts", use}}, cfg, 2, threaded);
+    EXPECT_TRUE(declared.semanticDiagnostics().empty());
+    StoreTaskProgram read(
+        {{"/.src/a.ts", "const seen = data.rows.value.cells.value;\n"}, {"/.src/b.ts", declarations + use}}, cfg, 2,
+        threaded);
+    auto errors = read.program->getSemanticDiagnostics(nullptr);
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors[0]->file(), read.file("b.ts"));
+    EXPECT_EQ(errors[0]->code(), 2571);
+  }
+}
+
+TEST(CheckerStore, AnExplicitReferencePredatesTheOuterType) {
+  // The first task creates Box<string>. The annotation on Fn puts it before outer in
+  // the second file too. This time inference must reach string.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+interface Box<T> { value: T }
+declare function wrap<T>(x: T): Box<T>;
+const earlier = wrap(String(1));
+)"},
+      {"/.src/b.ts", R"(
+type Fn = () => Box<string>;
+declare const fn: Fn;
+const outer = wrap(fn);
+declare function select<U>(): <T>(x: Box<() => Box<T>>) => T | U;
+const result: string = select<string>()(outer);
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"},
+                        {"target", "esnext"},
+                        {"moduleDetection", "legacy"},
+                        {"skipLibCheck", "true"},
+                        {"noEmit", "true"}};
+  StoreTaskProgram store(files, cfg, 2);
+  EXPECT_TRUE(store.semanticDiagnostics().empty());
+  EXPECT_FALSE(store.program->recheckedWithOneTask());
+}
+
+TEST(CheckerStore, TasksMeasureNestedReferencesWithTheirOwnMarkers) {
+  // tsgo stops at the third Box and measures Row as independent. If tasks split the
+  // instantiations, they can both count fewer boxes and reject the second assignment.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+interface Box<T> { value: T }
+type Row<T> = { a: Box<{ b: Box<{ c: Box<{ d: Box<T> }> }> }> };
+declare const data: Row<string>;
+const first: Row<unknown> = data;
+)"},
+      {"/.src/b.ts", "const second: Row<number> = data;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"},
+                        {"target", "esnext"},
+                        {"moduleDetection", "legacy"},
+                        {"skipLibCheck", "true"},
+                        {"noEmit", "true"}};
+  for (bool threaded : {false, true}) {
+    StoreTaskProgram store(files, cfg, 2, threaded);
+    EXPECT_TRUE(store.semanticDiagnostics().empty());
+    EXPECT_FALSE(store.program->recheckedWithOneTask());
+  }
+}
+
+TEST(CheckerStore, VarianceMarkersKeepTheirCreationOrder) {
+  // The first assignment measures Branch. Counting the older marker again when recursion
+  // reverses a comparison changes Header's variance and adds an error on the second assignment.
+  std::vector<testutil::harnessutil::TestFile> files = {{"/.src/a.ts", R"(
+interface Header<K, T> { visit: (x: Branch<K, T>) => void }
+interface Cell<K, T> { header: Header<K, T> }
+interface Branch<K, T> {
+  visit: (x: Branch<K, T>) => void
+  accept: (t: T) => void
+  children: Branch<K, T[]>
+  cell: (x: Cell<K, T[]>) => void
+}
+declare const branch: Branch<{}, number>;
+const bad: Branch<{}, string> = branch;
+declare const header: Header<{}, string>;
+const ok: Header<{}, unknown> = header;
+)"},
+                                                        {"/.src/b.ts", "export const other = 0;\n"}};
+  TestConfiguration cfg{{"strict", "true"}, {"target", "esnext"}, {"skipLibCheck", "true"}, {"noEmit", "true"}};
+  StoreTaskProgram store(files, cfg, 2);
+  auto diagnostics = store.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(diagnostics.size(), 1U);
+  EXPECT_EQ(diagnostics[0]->code(), 2322);
+  EXPECT_NE(diagnostics[0]->toString().find("Branch<{}, number>"), std::string::npos);
+}
+
+TEST(CheckerStore, ThreadedTasksKeepTheNestedPropertyInAnError) {
+  // The store can stop the relation at cell.accept. In creation order the comparison
+  // follows cell.visit one more time before it reaches the incompatible types.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/types.ts", R"(
+interface Branch<T> { cell: Cell<T>; next: (x: Branch<T[]>) => void }
+interface Header<T> { branch: (x: Branch<T>) => void; cell: Cell<T> }
+interface Cell<T> { visit: (x: Header<T>) => void; accept: (t: T) => void }
+)"},
+      {"/.src/a.ts", "declare const c: Cell<string>; const bad: Cell<unknown> = c;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"},       {"target", "esnext"}, {"moduleDetection", "legacy"},
+                        {"skipLibCheck", "true"}, {"noEmit", "true"},   {"noErrorTruncation", "true"}};
+  StoreTaskProgram threaded(files, cfg, 2, true);
+  auto diagnostics = threaded.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(diagnostics.size(), 1U);
+  EXPECT_EQ(diagnostics[0]->code(), 2322);
+  EXPECT_NE(formatChain(*diagnostics[0]).find("Type 'Branch<string[]>' is not assignable to type 'Branch<unknown[]>'"),
+            std::string::npos);
+}
+
+TEST(CheckerStore, RecursiveComparisonKeepsTheReasonAnAssignmentFailed) {
+  // The tasks agree on Factory's variance. The earlier Header assignment still changes
+  // how a single checker compares Context, so the error names its factory property.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/types.ts", R"(
+interface Cell<K, T> { header: Header<K, T> }
+interface Context<K, T> { factory: Factory<K, T> }
+interface Factory<K, T> { key: K; visit: (x: Cell<K, T>) => void; accept: (t: T) => void }
+interface Header<K, T> { build: (x: Factory<K, T>) => void; key: K }
+)"},
+      {"/.src/a.ts", "declare const h: Header<{}, string>; const header: Header<{}, unknown> = h;\n"},
+      {"/.src/b.ts", "declare const c: Context<{}, number>; const bad: Context<{}, string> = c;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"},
+                        {"target", "esnext"},
+                        {"moduleDetection", "legacy"},
+                        {"skipLibCheck", "true"},
+                        {"noEmit", "true"}};
+  StoreTaskProgram threaded(files, cfg, 3, true);
+  auto diagnostics = threaded.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(diagnostics.size(), 1U);
+  EXPECT_EQ(diagnostics[0]->file(), threaded.file("b.ts"));
+  EXPECT_EQ(diagnostics[0]->code(), 2322);
+  EXPECT_NE(formatChain(*diagnostics[0]).find("Types of property 'factory' are incompatible"), std::string::npos);
+}
+
+TEST(CheckerStore, OverlappingVarianceCyclesFollowFileOrder) {
+  // Measuring Cell first makes Header independent of T. Measuring Header first makes it contravariant.
+  // Both answers occur in tsgo, depending on which assignment it checks first.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/types.ts", R"(
+interface CellContext<K, T> { cell: Cell<K, T> }
+interface Cell<K, T> { x: CellContext<K, T>; value: T; column: Def<K, T> }
+interface Header<K, T> { column: Def<K, T> }
+interface Def<K, T> { footer: (a: Header<K, T>) => void; cell: (a: CellContext<K, T>) => void }
+)"},
+      {"/.src/cell.ts", "declare const c: Cell<{}, any>; const cc: Cell<{}, unknown> = c;\n"},
+      {"/.src/check.ts", "declare const s: Header<{}, string>; const t: Header<{}, unknown> = s;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"},
+                        {"target", "esnext"},
+                        {"moduleDetection", "legacy"},
+                        {"skipLibCheck", "true"},
+                        {"noEmit", "true"}};
+  StoreTaskProgram cellFirst(files, cfg, 3, true);
+  EXPECT_TRUE(cellFirst.semanticDiagnostics().empty());
+  std::swap(files[1], files[2]);
+  StoreTaskProgram headerFirst(files, cfg, 3, true);
+  auto diagnostics = headerFirst.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(diagnostics.size(), 1U);
+  EXPECT_EQ(diagnostics[0]->file(), headerFirst.file("check.ts"));
+  EXPECT_EQ(diagnostics[0]->code(), 2322);
+}
+
+TEST(CheckerStore, RecheckIncludesFilesTheFirstPassDidNotStart) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "export const a: number = 'a';\n"},
+      {"/.src/b.ts", "export const b: number = 'b';\n"},
+      {"/.src/cycle.ts", "export type Circular<T extends T> = T;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "esnext"}, {"skipLibCheck", "true"}, {"noEmit", "true"}};
+  StoreTaskProgram threaded(files, cfg, 2, true);
+  // A file query checks cycle.ts before any other file can start.
+  auto cycle = threaded.program->getSemanticDiagnostics(threaded.file("cycle.ts"));
+  ASSERT_EQ(cycle.size(), 1U);
+  EXPECT_EQ(cycle[0]->code(), 2313);
+  ASSERT_TRUE(threaded.program->recheckedWithOneTask());
+  auto all = threaded.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(all.size(), 3U);
+  EXPECT_EQ(all[0]->file(), threaded.file("a.ts"));
+  EXPECT_EQ(all[0]->code(), 2322);
+  EXPECT_EQ(all[1]->file(), threaded.file("b.ts"));
+  EXPECT_EQ(all[1]->code(), 2322);
 }
 
 TEST(CheckerStore, ThreadedTasksRecheckOrderDependentProgramsWithOneTask) {
@@ -5454,6 +5765,18 @@ export type Recur<N extends number, S> = N extends 0 ? S : Recur<Dec<N>, [S]>;
          "import { Machine } from \"./a\";\ndeclare const m: Machine;\n"
          "export const r = m.transition();\nexport const x: number = \"\";\n"}},
        true},
+      // The base constraint of Get<T>["geta"] leads directly back to that indexed access.
+      {"indexed access with itself as base constraint",
+       {{"/.src/a.ts", R"(
+export type Get<T> = { [K in keyof T as `get${K & string}`]: T[K] };
+export function read<T extends { a: string }>(value: Get<T>["geta"]) { const y: number = value; return y; }
+)"},
+        {"/.src/b.ts", R"(
+import { Get } from "./a";
+declare const x: Get<{ a: string }>;
+export const y: number = x.geta;
+)"}},
+       false},
       {"no order dependence",
        {{"/.src/a.ts", "export const a: number = \"a\";\n"},
         {"/.src/b.ts", "import { a } from \"./a\";\nexport const b: string = a;\n"}},
@@ -5528,6 +5851,33 @@ use(create({ decode: x => Number(x), encode: v => String(v) }));
   auto* use = file->statements->nodes.back()->expression()->asCallExpression();
   auto* signature = other.getResolvedSignature(use->arguments->nodes[0], nullptr, CheckMode::Normal);
   EXPECT_EQ(other.typeToString(other.getReturnTypeOfSignature(signature)), "Codec<number, string | number>");
+}
+
+TEST(CheckerStore, LargeLiteralUnionsKeepEachMemberOnceInOrder) {
+  std::string prefix = "export type Prefix = 0";
+  for (int i = 1; i <= 64; ++i) {
+    prefix += " | " + std::to_string(i);
+  }
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", prefix + ";\n"},
+      {"/.src/b.ts",
+       "import type { Prefix } from './a';\n"
+       "export type Ordered = Prefix | 64 | 65 | 66;\n"
+       "export type Unordered = Prefix | 66 | 65 | 64;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"noEmit", "true"}};
+  StoreTaskProgram p(files, cfg, 2);
+  ASSERT_TRUE(p.semanticDiagnostics().empty());
+  auto* file = p.file("b.ts");
+  Checker& checker = p.program->getTypeCheckerForFile(file);
+  for (const char* name : {"Ordered", "Unordered"}) {
+    Type* t = checker.getDeclaredTypeOfSymbol(file->symbol->exports()->get(name));
+    ASSERT_EQ(t->flags, TypeFlags::Union);
+    ASSERT_EQ(t->types().size(), 67U);
+    for (size_t i = 0; i < t->types().size(); ++i) {
+      EXPECT_EQ(getNumberLiteralValue(t->types()[i]).value, static_cast<double>(i));
+    }
+  }
 }
 
 TEST(CheckerStore, TasksRankUnionsFromDifferentTypeIdBlocks) {
@@ -5725,6 +6075,193 @@ class C {
   std::vector<std::string> oneTask = storeTaskDiagnostics(files, cfg, 0);
   ASSERT_EQ(oneTask, std::vector<std::string>{});
   EXPECT_EQ(storeTaskDiagnostics(files, cfg, 2), oneTask);
+}
+
+TEST(CheckerStore, CyclesAcrossFilesKeepDiagnosticsInProgramOrder) {
+  // Both files can enter the same cycle. Even on a pass the store discards, a task must not read a
+  // partial result from the task it would deadlock waiting for. Locations are from tsgo --singleThreaded.
+  TestConfiguration cfg{{"strict", "true"},
+                        {"target", "esnext"},
+                        {"moduleDetection", "legacy"},
+                        {"skipLibCheck", "true"},
+                        {"noEmit", "true"}};
+  struct Expected {
+    std::string_view file;
+    int column;
+    int code;
+  };
+  auto check = [&](const std::string& a, const std::string& b, std::initializer_list<Expected> expected) {
+    SCOPED_TRACE(a);
+    StoreTaskProgram threaded({{"/.src/a.ts", a}, {"/.src/b.ts", b}}, cfg, 2, true);
+    auto errors = threaded.program->getSemanticDiagnostics(nullptr);
+    ASSERT_EQ(errors.size(), expected.size());
+    size_t i = 0;
+    for (const auto& [file, column, code] : expected) {
+      EXPECT_EQ(errors[i]->file(), threaded.file(file));
+      EXPECT_EQ(errors[i]->pos(), column - 1);
+      EXPECT_EQ(errors[i]->code(), code);
+      ++i;
+    }
+  };
+  // Only b.ts reports the missing property. By the time the checker sees it, a.ts is done.
+  check("interface A extends B { a: number } declare const m: A; const p: A = n;",
+        "interface B extends A { b: number } declare const n: B; const q: B = m;",
+        {{"a.ts", 11, 2310}, {"b.ts", 11, 2310}, {"b.ts", 63, 2741}});
+  check("const a = () => b(); const x: number = b();", "const b = () => a(); const y: number = a();",
+        {{"a.ts", 7, 7023}, {"b.ts", 7, 7023}});
+  check("const a: typeof b = 0; const x: never = a;", "const b: typeof a = 0; const y: never = b;",
+        {{"a.ts", 7, 2502}, {"a.ts", 30, 2322}, {"b.ts", 7, 2502}, {"b.ts", 30, 2322}});
+  check("enum A { X = B.Y, Y = B.X } const x: never = A.Y;", "enum B { X = A.Y, Y = A.X } const y: never = B.Y;",
+        {{"a.ts", 35, 2322}, {"b.ts", 35, 2322}});
+  check("type A = ReturnType<typeof b>; declare function a(): A; const x: never = b();",
+        "type B = ReturnType<typeof a>; declare function b(): B; const y: never = a();",
+        {{"a.ts", 6, 2456},
+         {"a.ts", 54, 2577},
+         {"a.ts", 63, 2322},
+         {"b.ts", 6, 2456},
+         {"b.ts", 54, 2577},
+         {"b.ts", 63, 2322}});
+  check("const a = (() => { let x = b(); return () => x; })(); const i: never = a();",
+        "const b = (() => { let y = a(); return () => y; })(); const j: never = b();",
+        {{"a.ts", 24, 7022},
+         {"a.ts", 40, 7024},
+         {"a.ts", 61, 2322},
+         {"b.ts", 24, 7022},
+         {"b.ts", 40, 7024},
+         {"b.ts", 61, 2322}});
+  check("type A<T> = B<T> | T; declare const a: A<number>; const i: never = b;",
+        "type B<T> = A<T> | T; declare const b: B<number>; const j: never = a;",
+        {{"a.ts", 6, 2456},
+         {"a.ts", 13, 2315},
+         {"a.ts", 40, 2315},
+         {"a.ts", 57, 2322},
+         {"b.ts", 6, 2456},
+         {"b.ts", 13, 2315},
+         {"b.ts", 40, 2315},
+         {"b.ts", 57, 2322}});
+  check("function make() { let x: string | number = 0; x = \"s\"; return () => x.toUpperCase(); }",
+        "const upper: string = make()(); const wrong: number = make()();", {{"b.ts", 39, 2322}});
+}
+
+TEST(CheckerStore, MembersOfAMergedEnumKeepTheirLiteralTypes) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "enum Value { One = 1, Two }\n"},
+      {"/.src/b.ts", "enum Value { Three = Value.Two + 1, Six = Three * 2 }\n"},
+      {"/.src/c.ts", "const ok: 6 = Value.Six; const bad: 4 = Value.Three;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "esnext"}, {"moduleDetection", "legacy"}, {"noEmit", "true"}};
+  StoreTaskProgram threaded(files, cfg, 3, true);
+  auto errors = threaded.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(errors.size(), 1U);
+  EXPECT_EQ(errors[0]->file(), threaded.file("c.ts"));
+  EXPECT_EQ(errors[0]->code(), 2322);
+  EXPECT_EQ(errors[0]->toString(), "Type 'Value.Three' is not assignable to type '4'.");
+}
+
+TEST(CheckerStore, ImportAndExportShareTheDeferredAssertion) {
+  // Reading the default export can check its assertion at the same time as a.ts.
+  // The deferred comparison in a.ts still needs the original expression type.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "export default { a: 1 } as { b: string };\n"},
+      {"/.src/b.ts", "import v from './a'; const n: number = v.b;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "esnext"}, {"module", "esnext"}, {"noEmit", "true"}};
+  StoreTaskProgram threaded(files, cfg, 2, true);
+  auto errors = threaded.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(errors.size(), 2U);
+  EXPECT_EQ(errors[0]->file(), threaded.file("a.ts"));
+  EXPECT_EQ(errors[0]->code(), 2352);
+  EXPECT_NE(formatChain(*errors[0]).find("Property 'b' is missing in type '{ a: number; }'"), std::string::npos);
+  EXPECT_EQ(errors[1]->file(), threaded.file("b.ts"));
+  EXPECT_EQ(errors[1]->code(), 2322);
+}
+
+TEST(CheckerStore, AnImporterCanInferTheReturnWhileTheBodyIsChecked) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", R"(
+export const key: unique symbol = Symbol();
+export function make() {
+  return { [key]: [1, ...["two"], 3] as const, get value() { return 42 as const; } };
+}
+)"},
+      {"/.src/b.ts", R"(
+import { key, make } from "./a";
+const result = make();
+const bad: number = result[key][1];
+const good: 42 = result.value;
+)"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "esnext"}, {"module", "esnext"}, {"noEmit", "true"}};
+  StoreTaskProgram threaded(files, cfg, 2, true);
+  auto errors = threaded.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(errors.size(), 1U);
+  EXPECT_EQ(errors[0]->file(), threaded.file("b.ts"));
+  EXPECT_EQ(errors[0]->code(), 2322);
+  EXPECT_EQ(errors[0]->toString(), "Type 'string' is not assignable to type 'number'.");
+}
+
+TEST(CheckerStore, MutuallyImportedDefaultExportsKeepBothCycleErrors) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "import value from './b'; export default { next: value };\n"},
+      {"/.src/b.ts", "import value from './a'; export default { next: value };\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"}, {"target", "esnext"}, {"module", "esnext"}, {"noEmit", "true"}};
+  StoreTaskProgram threaded(files, cfg, 2, true);
+  auto errors = threaded.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(errors.size(), 2U);
+  EXPECT_EQ(errors[0]->file(), threaded.file("a.ts"));
+  EXPECT_EQ(errors[0]->code(), 7022);
+  EXPECT_EQ(errors[1]->file(), threaded.file("b.ts"));
+  EXPECT_EQ(errors[1]->code(), 7022);
+}
+
+TEST(CheckerStore, DifferentJsxTagsShareOneIndexSymbol) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/tags.d.ts",
+       "declare namespace JSX { interface Element {} interface IntrinsicElements { [k: string]: {} } }\n"},
+      {"/.src/a.tsx", "<first />;\n"},
+      {"/.src/b.tsx", "<second />;\n"},
+  };
+  TestConfiguration cfg{
+      {"strict", "true"}, {"jsx", "preserve"}, {"target", "esnext"}, {"skipLibCheck", "true"}, {"noEmit", "true"}};
+  StoreTaskProgram threaded(files, cfg, 2, true);
+  ASSERT_TRUE(threaded.semanticDiagnostics().empty());
+  auto tagSymbol = [&](ast::SourceFile* file) {
+    ast::Node* tag = file->statements->nodes[0]->expression()->tagName();
+    return threaded.program->getTypeCheckerForFile(file).getSymbolAtLocation(tag);
+  };
+  ast::Symbol* first = tagSymbol(threaded.file("a.tsx"));
+  ASSERT_NE(first, nullptr);
+  EXPECT_TRUE(core::hasFlag(first->checkFlags(), ast::CheckFlags::IndexSymbol));
+  EXPECT_EQ(tagSymbol(threaded.file("b.tsx")), first);
+}
+
+TEST(CheckerStore, ImportsUseTheJsxPragmasOfTheFileTheyCheck) {
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/globals.d.ts", R"(
+declare namespace UI {
+  function h(...args: any[]): JSX.Element;
+  const Fragment: any;
+  namespace JSX { interface Element { ok: true } interface IntrinsicElements { [k: string]: { label: string } } }
+}
+)"},
+      {"/.src/render.tsx", R"(
+/** @jsx UI.h */
+/** @jsxFrag UI.Fragment */
+export function first() { return <><one label="first" /></>; }
+export function second() { return <two label={1} />; }
+)"},
+      {"/.src/a.ts", "import { first } from './render'; const x: true = first().ok;\n"},
+      {"/.src/b.ts", "import { second } from './render'; const y: true = second().ok;\n"},
+  };
+  TestConfiguration cfg{{"strict", "true"},   {"jsx", "react"},         {"module", "esnext"},
+                        {"target", "esnext"}, {"skipLibCheck", "true"}, {"noEmit", "true"}};
+  StoreTaskProgram threaded(files, cfg, 3, true);
+  auto errors = threaded.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(errors.size(), 1U);
+  EXPECT_EQ(errors[0]->file(), threaded.file("render.tsx"));
+  EXPECT_EQ(errors[0]->code(), 2322);
+  EXPECT_EQ(errors[0]->toString(), "Type 'number' is not assignable to type 'string'.");
 }
 
 TEST(CheckerStore, TasksAgreeOnLateBoundPrivateMembers) {
@@ -6037,8 +6574,11 @@ export const combined: never = (null as unknown as (typeof spreadA | typeof spre
     }
     tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
         opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
-    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
-        .config = cmd, .singleThreaded = core::Tristate::True, .useStore = true, .host = base->host.get()});
+    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{.config = cmd,
+                                                                       .singleThreaded = core::Tristate::True,
+                                                                       .useStore = true,
+                                                                       .storeTasks = 2,
+                                                                       .host = base->host.get()});
     ast::SourceFile* fileA =
         prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/a.ts")));
     ast::SourceFile* fileB =
@@ -6447,8 +6987,11 @@ export type SpreadBoxRet = ReturnType<typeof spreadBox>;
     }
     tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
         opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
-    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
-        .config = cmd, .singleThreaded = core::Tristate::True, .useStore = true, .host = base->host.get()});
+    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{.config = cmd,
+                                                                       .singleThreaded = core::Tristate::True,
+                                                                       .useStore = true,
+                                                                       .storeTasks = 2,
+                                                                       .host = base->host.get()});
     ast::SourceFile* fileA =
         prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/a.ts")));
     ast::SourceFile* fileB =
@@ -6589,8 +7132,11 @@ export class CB {
     }
     tsoptions::ParsedCommandLinePtr cmd = tsoptions::newParsedCommandLine(
         opts, std::move(rootNames), {}, tspath::rootedDirectoryPathFromNormalized("/.src"), tspath::caseSensitive);
-    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{
-        .config = cmd, .singleThreaded = core::Tristate::True, .useStore = true, .host = base->host.get()});
+    auto prog = compiler::Program::newProgram(compiler::ProgramOptions{.config = cmd,
+                                                                       .singleThreaded = core::Tristate::True,
+                                                                       .useStore = true,
+                                                                       .storeTasks = 2,
+                                                                       .host = base->host.get()});
     ast::SourceFile* fileA =
         prog->getSourceFileByPath(prog->pathKeyForFileName(tspath::rootedFilePathFromNormalized("/.src/a.ts")));
     ast::SourceFile* fileB =
