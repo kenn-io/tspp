@@ -335,20 +335,20 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
 void Checker::inferFromAliasTypeArguments(InferenceState& n, Type* source, Type* target) {
   // Source and target are types originating in the same generic type alias declaration.
   // Simply infer from source type arguments to target type arguments, with defaults applied.
-  const TypeAliasLinks* aliasLinks = typeAliasLinks_.tryGet(source->alias->symbol);
-  std::span<Type* const> params = aliasLinks != nullptr ? aliasLinks->typeParameters : std::span<Type* const>{};
+  std::span<Type* const> params = cachedTypeAliasParameters(source->alias->symbol);
   int32_t minParams = getMinTypeArgumentCount(params);
   bool nodeIsInJsFile = ast::isInJSFile(source->alias->symbol->valueDeclaration());
   std::vector<Type*> sourceTypes =
       fillMissingTypeArguments(source->alias->typeArguments, params, minParams, nodeIsInJsFile);
   std::vector<Type*> targetTypes =
       fillMissingTypeArguments(target->alias->typeArguments, params, minParams, nodeIsInJsFile);
-  inferFromTypeArguments(n, sourceTypes, targetTypes, getAliasVariances(source->alias->symbol));
+  inferFromTypeArguments(n, sourceTypes, targetTypes,
+                         getAliasVariances(source->alias->symbol, true /*forInference*/).variances);
 }
 
 void Checker::inferFromReferenceTypeArguments(InferenceState& n, Type* source, Type* target) {
   inferFromTypeArguments(n, getTypeArguments(source), getTypeArguments(target),
-                         getVariances(source->asTypeReference()->target));
+                         getVariances(source->asTypeReference()->target, true /*forInference*/).variances);
 }
 
 void Checker::inferFromTypeArguments(InferenceState& n, std::span<Type* const> sourceTypes,
@@ -406,7 +406,8 @@ void Checker::invokeOnce(InferenceState& n, Type* source, Type* target,
   // At the root there is no nesting cutoff. A plain object reaches invokeOnce on
   // the one generic member with this same priority. Replay that hit and keep the
   // outer pair too, since a recursive visit can depend on its recorded priority.
-  if (action == &Checker::inferToConditionalType && n.sourceStack.empty() && !n.contravariant && store_ == nullptr &&
+  // The branches can be shared, but visited belongs to this inference call.
+  if (action == &Checker::inferToConditionalType && n.sourceStack.empty() && !n.contravariant &&
       source->flags == TypeFlags::Object && source->alias == nullptr &&
       !core::hasFlag(source->objectFlags, ObjectFlags::Reference | ObjectFlags::Mapped)) {
     if (Type* part = singleConditionalInferenceTarget(*this, target->asConditionalType())) {
@@ -427,11 +428,27 @@ void Checker::invokeOnce(InferenceState& n, Type* source, Type* target,
   ExpandingFlags saveExpandingFlags = n.expandingFlags;
   n.sourceStack.push_back(source);
   n.targetStack.push_back(target);
-  if (isDeeplyNestedType(source, n.sourceStack, 2)) {
+  Type* previousSource = nullptr;
+  Type* previousTarget = nullptr;
+  if (isDeeplyNestedType(source, n.sourceStack, 2, &previousSource)) {
     n.expandingFlags |= ExpandingFlags::Source;
   }
-  if (isDeeplyNestedType(target, n.targetStack, 2)) {
+  if (isDeeplyNestedType(target, n.targetStack, 2, &previousTarget)) {
     n.expandingFlags |= ExpandingFlags::Target;
+  }
+  // When both sides repeat a generic, instantiation order can decide whether we infer its
+  // argument or stop at unknown. A reference descending into an older type keeps inference
+  // going unless it already expanded higher up the stack. An alias can also be instantiated
+  // by an earlier file reading a property before we reach the declaration, reversing that
+  // order. This applies even when two different aliases are being matched structurally.
+  if (previousSource != nullptr && previousTarget != nullptr && source != target &&
+      n.expandingFlags != ExpandingFlags::None) {
+    if (source->alias != nullptr || target->alias != nullptr ||
+        (action == &Checker::inferFromReferenceTypeArguments &&
+         (core::hasFlag(n.expandingFlags, ExpandingFlags::Source) || !knownBefore(source, previousSource)) &&
+         (core::hasFlag(n.expandingFlags, ExpandingFlags::Target) || !knownBefore(target, previousTarget)))) {
+      noteOrderDependence();
+    }
   }
   if (n.expandingFlags != ExpandingFlags::Both) {
     (this->*action)(n, source, target);
@@ -458,9 +475,9 @@ std::pair<std::vector<Type*>, std::vector<Type*>> Checker::inferFromMatchingType
   for (Type* t : targets) {
     // Identity compares normalized flags. A non-reference object normalizes to itself, so it
     // cannot match a conditional that stayed conditional when normalized for writing. Consult
-    // only the private checker's existing result to keep first-time resolution in source order.
+    // only an existing result to keep first-time resolution in source order.
     const bool staysConditional =
-        t->flags == TypeFlags::Conditional && matches == &Checker::isTypeOrBaseIdenticalTo && store_ == nullptr &&
+        t->flags == TypeFlags::Conditional && matches == &Checker::isTypeOrBaseIdenticalTo &&
         interns_->cachedTypes_.find({CachedTypeKind::SimplifiedConditionalTypeForWriting, t->id}) == t;
     for (Type* s : sources) {
       if (staysConditional && s->flags == TypeFlags::Object && !core::hasFlag(s->objectFlags, ObjectFlags::Reference)) {
@@ -1284,11 +1301,12 @@ void Checker::resolveReverseMappedTypeMembers(Type* t) {
   ast::SymbolFlags optionalMask = core::hasFlag(modifiers, MappedTypeModifiers::IncludeOptional)
                                       ? ast::SymbolFlags::None
                                       : ast::SymbolFlags::Optional;
-  std::vector<IndexInfo*> indexInfos;
+  std::span<IndexInfo*> indexInfos;
   if (indexInfo != nullptr) {
     Type* valueType = inferReverseMappedType(indexInfo->valueType, r->mappedType, r->constraintType);
-    indexInfos.push_back(newIndexInfo(stringType_, valueType != nullptr ? valueType : unknownType_,
-                                      readonlyMask && indexInfo->isReadonly, nullptr, {}));
+    indexInfos = arena_.makeArray<IndexInfo*>(1);
+    indexInfos[0] = newIndexInfo(stringType_, valueType != nullptr ? valueType : unknownType_,
+                                 readonlyMask && indexInfo->isReadonly, nullptr, {});
   }
   ast::SymbolTable* members = ast::newSymbolTable(arena_);
   Type* limitedConstraint = getLimitedConstraint(t);
@@ -1336,7 +1354,7 @@ void Checker::resolveReverseMappedTypeMembers(Type* t) {
     }
     members->set(arena_, prop->name(), inferredProp);
   }
-  setStructuredTypeMembers(t, members, {}, {}, arena_.copyArray<IndexInfo*>(indexInfos));
+  setStructuredTypeMembers(t, members, {}, {}, indexInfos);
 }
 
 Type* Checker::getTypeOfReverseMappedSymbol(ast::Symbol* symbol) {

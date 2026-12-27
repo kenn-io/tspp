@@ -1033,8 +1033,7 @@ Type* Checker::getTypeFromTypeAliasReference(ast::Node* node, ast::Symbol* symbo
     return interns_->errorTypes_.insert(key, errorType);
   }
   Type* t = getDeclaredTypeOfSymbol(symbol);
-  const TypeAliasLinks* aliasLinks = typeAliasLinks_.tryGet(symbol);
-  std::span<Type* const> typeParameters = aliasLinks != nullptr ? aliasLinks->typeParameters : std::span<Type* const>{};
+  std::span<Type* const> typeParameters = cachedTypeAliasParameters(symbol);
   if (!typeParameters.empty()) {
     size_t numTypeArguments = typeArguments.size();
     int32_t minTypeArgumentCount = getMinTypeArgumentCount(typeParameters);
@@ -1097,9 +1096,14 @@ Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* co
     }
   }
   TypeAliasLinks* links = typeAliasLinks_.get(symbol);
+  InstantiationMap* instantiations = loadField(links->instantiations);
+  if (instantiations == nullptr) {
+    // The alias is still being declared on the other side of a wait cycle.
+    return errorType_;
+  }
   std::span<Type* const> typeParameters = links->typeParameters;
   CacheHashKey key = getTypeInstantiationKey(typeArguments, alias, false);
-  if (Type* found = links->instantiations->find(key); found != nullptr) {
+  if (Type* found = instantiations->find(key); found != nullptr) {
     return found;
   }
   TSPP_CENSUS_TYPE_MISS(TypeAliasInstantiation);
@@ -1108,7 +1112,7 @@ Type* Checker::getTypeAliasInstantiation(ast::Symbol* symbol, std::span<Type* co
                                ast::isInJSFile(symbol->valueDeclaration()));
   TypeMapper* mapper = newTypeMapper(arena_, typeParameters, filled);
   Type* instantiation = instantiateTypeWithAlias(t, mapper, alias);
-  return links->instantiations->insert(key, instantiation);
+  return instantiations->insert(key, instantiation);
 }
 
 bool isLocalTypeAlias(ast::Symbol* symbol) {
@@ -1350,7 +1354,7 @@ Type* Checker::getDeclaredTypeOfEnum(ast::Symbol* symbol) {
           if (StoreKey msk = store_->symbolKey(memberSymbol); msk.valid()) {
             activeTask_->writeProvisional(store_->declaredTypes(), msk.file, msk.key, freshType->id);
           } else {
-            declaredTypeLinks_.get(memberSymbol)->declaredType = freshType;
+            storeField(declaredTypeLinks_.get(memberSymbol)->declaredType, freshType);
           }
         }
         activeTask_->writeProvisional(store_->declaredTypes(), sk.file, sk.key, enumType->id);
@@ -1363,10 +1367,10 @@ Type* Checker::getDeclaredTypeOfEnum(ast::Symbol* symbol) {
           activeTask_->writeWithPayloads(store_->declaredTypes(), msk.file, msk.key, freshType->id, {});
         } else {
           DeclaredTypeLinks* memberLinks = declaredTypeLinks_.get(memberSymbol);
-          if (memberLinks->declaredType == nullptr) {
+          if (loadField(memberLinks->declaredType) == nullptr) {
             TSPP_CENSUS_SYMBOL_MISS(DeclaredType, memberSymbol);
           }
-          memberLinks->declaredType = freshType;
+          storeField(memberLinks->declaredType, freshType);
         }
       }
       if (shareInstantiationMaps_) {
@@ -1391,7 +1395,7 @@ Type* Checker::getDeclaredTypeOfEnum(ast::Symbol* symbol) {
     }
   }
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
-  if (links->declaredType == nullptr) {
+  if (loadField(links->declaredType) == nullptr) {
     TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
     std::vector<Type*> memberTypeList;
     for (ast::Node* declaration : symbol->declarations()) {
@@ -1407,10 +1411,12 @@ Type* Checker::getDeclaredTypeOfEnum(ast::Symbol* symbol) {
               memberType = createComputedEnumType(memberSymbol);
             }
             DeclaredTypeLinks* memberLinks = declaredTypeLinks_.get(memberSymbol);
-            if (memberLinks->declaredType == nullptr) {
+            // A merged enum can lack a store key even when its members have
+            // keys. Readers of those members look here before claiming the enum.
+            if (loadField(memberLinks->declaredType) == nullptr) {
               TSPP_CENSUS_SYMBOL_MISS(DeclaredType, memberSymbol);
             }
-            memberLinks->declaredType = getFreshTypeOfLiteralType(memberType);
+            storeField(memberLinks->declaredType, getFreshTypeOfLiteralType(memberType));
             memberTypeList.push_back(memberType);
           }
         }
@@ -1428,13 +1434,15 @@ Type* Checker::getDeclaredTypeOfEnum(ast::Symbol* symbol) {
       enumType->flags |= TypeFlags::EnumLiteral;
       enumType->symbol = symbol;
     }
-    links->declaredType = enumType;
+    storeField(links->declaredType, enumType);
   }
-  return links->declaredType;
+  return loadField(links->declaredType);
 }
 
 evaluator::Result Checker::getEnumMemberValue(ast::Node* node) {
-  computeEnumMemberValues(node->parent);
+  if (!computeEnumMemberValues(node->parent)) {
+    return {};
+  }
   const EnumMemberLinks* links = enumMemberLinks_.tryGet(node);
   return links != nullptr ? links->value : evaluator::Result{};
 }
@@ -1487,29 +1495,29 @@ Type* Checker::getDeclaredTypeOfEnumMember(ast::Symbol* symbol) {
     }
   }
   DeclaredTypeLinks* links = declaredTypeLinks_.get(symbol);
-  if (links->declaredType == nullptr) {
-    Type* enumType = getDeclaredTypeOfEnum(getParentOfSymbol(symbol));
-    if (links->declaredType == nullptr) {
+  if (loadField(links->declaredType) == nullptr) {
+    Type* enumType = sharesClaims() ? getDeclaredTypeOfSymbol(getParentOfSymbol(symbol))
+                                    : getDeclaredTypeOfEnum(getParentOfSymbol(symbol));
+    if (loadField(links->declaredType) == nullptr) {
       TSPP_CENSUS_SYMBOL_MISS(DeclaredType, symbol);
-      links->declaredType = enumType;
+      storeField(links->declaredType, enumType);
     }
   }
-  return links->declaredType;
+  return loadField(links->declaredType);
 }
 
-void Checker::computeEnumMemberValues(ast::Node* node) {
+bool Checker::computeEnumMemberValues(ast::Node* node) {
   if (shareInstantiationMaps_) {
-    // The EnumValuesComputed flag is set before the values are, to stop recursion. Another task would read it as
-    // "done", so the values are computed under the enum's declared-type claim (getDeclaredTypeOfEnum computes every
-    // member's value), and other tasks wait for it. If that wait would never end, the declared type is computed
-    // unclaimed and reaches here again; this task then computes the values itself.
+    // EnumValuesComputed stops recursion before the values are filled in. Only the task holding the
+    // declared-type claim can read those partial results. A wait cycle forces a recheck, so the caller
+    // can use an unknown value for this pass without reading the other task's links.
     ast::Symbol* symbol = getSymbolOfDeclaration(node);
     std::atomic<uint8_t>& state = declaredTypeLinks_.get(symbol)->declaredState;
-    if (state.load(std::memory_order_acquire) != 2 && !holdsClaim(&state) &&
-        std::ranges::find(enumValuesAwaited_, symbol) == enumValuesAwaited_.end()) {
-      enumValuesAwaited_.push_back(symbol);
+    if (state.load(std::memory_order_acquire) != 2 && !holdsClaim(&state)) {
       getDeclaredTypeOfSymbol(symbol);
-      enumValuesAwaited_.pop_back();
+      if (state.load(std::memory_order_acquire) != 2) {
+        return false;
+      }
     }
   }
   NodeLinks* nodeLinks = nodeLinks_.get(node);
@@ -1528,6 +1536,7 @@ void Checker::computeEnumMemberValues(ast::Node* node) {
       previous = member;
     }
   }
+  return true;
 }
 
 evaluator::Result Checker::computeEnumMemberValue(ast::Node* member, std::optional<jsnum::Number> autoValue,
@@ -1869,6 +1878,11 @@ Type* Checker::newType(TypeFlags flags, ObjectFlags objectFlags, Type* t, TypeKi
     if (storeTypeIds_.next == storeTypeIds_.end) {
       storeTypeIds_.next = store_->types().reserve(kStoreIdBlock);
       storeTypeIds_.end = storeTypeIds_.next + kStoreIdBlock;
+      if (shareInstantiationMaps_) {
+        size_t block = typeBlock(storeTypeIds_.next);
+        ownTypeBlocks_.resize(block + 1);
+        ownTypeBlocks_[block] = 1;
+      }
     }
     t->id = storeTypeIds_.next++;
     store_->types().set(t->id, t);
@@ -2513,9 +2527,12 @@ std::pair<std::vector<Type*>, TypeFlags> Checker::addTypesToUnion(std::span<Type
     }
   }
   if (types.size() >= 2) {
-    // compareTypes ends with the type ids, so only a type compares equal to itself and an unstable sort gives the
-    // same order without std::stable_sort's temporary buffer.
-    std::sort(types.begin(), types.end(), [this](Type* a, Type* b) { return compareTypes(a, b) < 0; });
+    // Large unions of literals often arrive in order. A linear scan avoids sorting them again.
+    // Only a type compares equal to itself, so an unstable sort preserves the order of distinct types.
+    auto less = [this](Type* a, Type* b) { return compareTypes(a, b) < 0; };
+    if (types.size() < 64 || !std::is_sorted(types.begin(), types.end(), less)) {
+      std::sort(types.begin(), types.end(), less);
+    }
     size_t unique = 1;
     for (size_t i = 1; i < types.size(); ++i) {
       if (types[i] != types[unique - 1]) {

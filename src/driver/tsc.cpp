@@ -59,7 +59,7 @@ ExitStatus performCompilation(System& sys, const tsoptions::ParsedCommandLinePtr
                                         [&sys](const diagnostics::Message& message, std::span<const std::string> args) {
                                           sys.write(diagnostics::format(message.text, args) + "\n");
                                         });
-  // --store checks files on as many threads as there would be checkers without it.
+  // --store uses the checker count as the upper bound on the number of tasks.
   int storeTasks = core::isTrue(options.singleThreaded)
                        ? 1
                        : static_cast<int>(std::clamp<int64_t>(options.checkers.value_or(compiler::defaultCheckerCount),

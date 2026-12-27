@@ -2,7 +2,7 @@
 type: Explanation
 title: Shared-store parallel checker design
 description: Design and implementation status of the shared-store parallel checker.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T13:34:29Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-27T19:29:54Z" }
 ---
 
 # Shared-store parallel checker design
@@ -11,20 +11,26 @@ generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T13:34:29Z" }
 
 Today, tspp checks in parallel through `compiler::CheckerPool` (`--checkers N`), which runs `N` independent checkers
 just like `tsgo`. The experimental `--store` option uses the shared-store architecture described here. It checks with
-`--checkers N` tasks, each on its own thread. The default is 4, as in the pool, and `--singleThreaded` gives one task.
+up to `--checkers N` tasks, at most one per file that needs checking. The default is 4, as in the pool, and
+`--singleThreaded` gives one task.
 
 - **The store.** The storage layer (`src/store/`) has per-table flat visited-file arrays, dense 64-slot pages,
   `KeepVisitedFileLocal`, lock-free read-side interners (`RecordStore`, `TypedInterner`, `LocalInterner`),
   `QueryFrameStack` + `DiagnosticPayload` ownership, and `holdBack` / `EarlyPublish::Allow` on `RecordTable`. It has
   ThreadSanitizer-gated unit and controlled-interleaving tests (`tests/store/`) and a synthetic workload driver
   (`bench/store/`).
+  In `CheckerStoreLayout`, each file's symbol keys end before its node keys begin. So a symbol table and a node
+  table with the same publication policy can share the array a task allocates for that file, and the pages that
+  hold committed entries. For instance, the same cell array holds types of value symbols and types of type nodes.
 - **The checker.** `CheckerStore` connects the store to `src/checker/`. It builds on immutable per-file dense keys
   (`DenseLinkStore` in `src/checker/links.hpp` and `Program::denseLayout()`), the shared `CheckerPrelude`, and
-  deterministic structural ordering (`TypeRank`, `compareTypesByContent`, height-based `isDeeplyNestedType`, dense-key
-  `compareSymbols`, and `tools/conformance/store-order-allowlist.txt`). `TSPP_CENSUS` (`src/checker/census.hpp`) counts
-  results that depend on order.
+  structural ordering across tasks (`TypeRank`, `compareTypesByContent`, dense-key `compareSymbols`). A lone store
+  checker keeps its links and intern tables private and uses creation order for types. `TSPP_CENSUS`
+  (`src/checker/census.hpp`) counts results that depend on order.
 - **Several tasks.** Tasks share types, symbols, intern tables and links (Steps 4b and 4c below). A program whose
-  results depend on the order of its files is checked again by one task.
+  results may depend on the order of its files can require a second pass with one ordinary checker. The reference
+  for every store task count is `tsgo --singleThreaded`. With `traceResolution` enabled, the store also loads
+  files in that order so the same import gets credit for filling the package cache. The check can still run in parallel.
 
 The full mutable-state inventory of `src/checker/` (about 286 `Checker` data members, ~50 lazy object fields, and 30
 link stores) lives in [m4-checker-state-inventory.md](../research/m4-checker-state-inventory.md).
@@ -174,7 +180,7 @@ projects and all 14,077 conformance configurations:
 - **Conformance corpus:** **14,067 of 14,077** configurations match `tsgo` identically (3 differences from content
   order, 7 from nesting order, 5 of which are `tsgo`'s own `*CheckOrder` and `*UnionOrder` tests, zero hangs).
 
-Store mode uses these structural rules with four exceptions, each of which recovers the order `tsgo` creates types in:
+Several store tasks use these structural rules with the following exceptions.
 
 - **Startup types.** The checker creates the `undefined`, missing-property and optional-chain intrinsics in that order.
   The union reducer removes the missing-property marker when it immediately follows `undefined`, so the store keeps
@@ -184,18 +190,16 @@ Store mode uses these structural rules with four exceptions, each of which recov
   symbol. Checking a literal numbers them as it makes them (`SpreadOrder`), and unions list them in that order. Their
   widened, regular and instantiated copies have the same numbers. One task runs the whole check, so the numbers do not
   depend on threads.
-- **Method types in `isDeeplyNestedType`.** Height stands in for age because a type is made after its parts. A method's
-  type is instantiated only when a relation reaches it, so it counts as newer whatever its height.
+- **Nesting.** `isDeeplyNestedType` counts repetitions that get newer. A task knows which blocks of type ids it
+  allocated and where each file began. Within that file, it uses creation order and treats types from elsewhere as
+  older. Between two types from elsewhere it compares height, counting instantiated methods as newer. Block numbers
+  across tasks depend on scheduling. Comparing them directly can change which errors appear between runs.
 
-The store matches `tsgo` on 465 of 465 configurations from VS Code, t3code and the TypeScript compiler, on 2,240 of
-2,246 from 24 other public projects, and on **14,069 of 14,077** conformance configurations. The last eight are in
-[`store-order-allowlist.txt`](../../tools/conformance/store-order-allowlist.txt). In seven, `tsgo`'s own
-errors change with the order it checks things in, so no rule that ignores order can always match it, though for
-`inferenceThroughGenericAliasCallSignature` that was shown for only one of the two errors that differ. In the eighth,
-`nestedGenericArrayAssignabilityAfterErrors`, the `tsgo` command prints what the store does and only its test baseline
-differs. See
-[the measurements](../research/rust-ports-and-cpp.md#matching-tsgos-order-in-the-store-2026-12-26).
-The default checker pool still uses `tsgo`'s creation order.
+`tools/conformance/run.sh --store` requires all **14,077** configurations in the pool's passing list.
+By itself the command runs one task. Use
+`TS_TEST_STORE_TASKS=4 TS_TEST_STORE_THREADS=1 tools/conformance/run.sh --store` for the threaded check.
+Run `tools/oracle/run-check.sh --build build/release --store` to compare VS Code and t3code at 1, 4, 16
+and 64 tasks with the same single-checker reference. The default pool keeps its own oracle at matching counts.
 
 ## Integration plan and key architectural decisions
 
@@ -222,8 +226,8 @@ and `CheckerPool` parity green throughout:
      publish early without redesigning the store.
 4. **Multi-task store mode with conservative fallback (4a to 4c done).**
    - **4a (done):** deterministic structural content/nesting order in store mode (`TypeRank`, `compareTypesByContent`,
-     height-based `isDeeplyNestedType`, dense-key `compareSymbols`, deterministic unique ES symbol names, and
-     `tools/conformance/run.sh --store` gated against `tools/conformance/store-order-allowlist.txt`).
+     file-local creation order in `isDeeplyNestedType`, dense-key `compareSymbols` and deterministic unique ES symbol
+     names).
    - **4b: one set of types for every task.** Bun keeps a task's records local and hash-conses them into the store
      at commit, rewriting local ids. tspp's types are pointer graphs, so replacing a duplicate at commit would mean
      rewriting every pointer to it. tspp shares at creation instead:
@@ -237,25 +241,30 @@ and `CheckerPool` parity green throughout:
        (AST, prelude, source files); link stores forward other owners' keys. Pool mode keeps per-checker interns and
        prelude overlays, so `--checkers N` still matches tsgo.
      - **Harness:** `ProgramOptions::storeTasks` without `storeTaskThreads` (`TS_TEST_STORE_TASKS` in the conformance
-       runner) checks the files on one thread with several store-mode tasks taking them in turn. It reproduces single-task output on VS Code and
-       t3code with 2 and 4 tasks, and on the corpus except three check-order tests whose cycles make the result depend
-       on order.
+       runner) checks the files on one thread with several store-mode tasks taking them in turn. The same rules for
+       rechecking apply to both schedules.
    - **4c: parallel execution.** Running the harness's tasks on threads under ThreadSanitizer showed that 4b's link
      rule is a one-thread rule: a task that is not an object's owner writes the object's links into the owner's link
      stores and arena, and tasks insert into the shared intern tables at once. Threads need each task to write only
      its own state, with sharing through publication:
-     - **4c.1 (done):** the intern tables are `InternMap`s (`src/checker/intern_map.hpp`): reads probe without
-       locks, and an insert takes its shard's lock and keeps the first object published for a key, which every
+     - **4c.1 (done).** The intern tables use `InternMap` (`src/core/intern_map.hpp`). Reads probe without
+       locks. An insert takes its shard's lock and keeps the first object published for a key, which every
        later insert returns. True intern tables (literals, unions, intersections, tuples, instantiations, layouts)
        use that rule. Memo caches (`cachedTypes_`, `propertiesTypes_`, the reverse-mapped caches,
        `cachedSignatures_`) are `MemoMap`s, whose entries record the task that wrote them: a task overwrites its own
        entry, as tsgo's map assignment does when a nested computation cached the key first, and keeps another task's.
        A placeholder stored while computing (`getSimplifiedIndexedAccessType`) stays on the task's own stack.
-     - **Links stay shared.** Keeping some link stores per task was tried and dropped: a task that recomputes a
-       link can create a second symbol or type for something shared types already reference (late-bound members,
-       a namespace's type-only export map, a file's deferred checks and the assertion types they read), and state
-       keyed by the object then splits between the twins. Every link store is shared, as in 4b, and made safe for
-       several threads instead.
+     - **Which links need sharing.** A task that recomputes a link can create a second symbol or type for
+       something shared types already reference. This happens with late-bound members, a namespace's type-only
+       export map and the assertion types a file's deferred checks read. State keyed by the object then splits
+       between the two copies. Variance measurements and assignment positions define no object identities.
+       Each task marks its own assignment walks and records the last assignments it found. Otherwise a task
+       checking a closure could use a position before another task had finished the walk.
+     - **Variances.** Overlapping cycles can give different flags depending on which symbol a task reaches first.
+       Each task measures with its own marker types so another task cannot precompute the nested instantiations
+       that decide where to stop. After the tasks join, compare their measurements by symbol. Inference alone
+       cares only whether a parameter is contravariant. A relation can also use reliability and fallback flags,
+       so if any task used the symbol in a comparison, all flags must agree.
      - **4c.3 (done):** link records, pages and page tables are installed once with a compare-and-swap and read with
        acquire loads; whatever a task installs comes from its own arena, so no thread allocates in another's.
        Keyed link stores and instantiation maps are `InternMap`s.
@@ -264,8 +273,8 @@ and `CheckerPool` parity green throughout:
        it; a task that finds it claimed waits, and the claimer itself, reaching the group again further down its
        stack, runs the computation as one checker does (and finds the same cycles). Claimed groups: a type's
        resolved members, an interface's declared members, a symbol's type and declared type, a signature's return
-       type, a call's resolved signature, a type node's type, a deferred reference's type arguments, a class or
-       interface's base types, a symbol's variances and member tables, a module's exports, a computed property name,
+       type, a call's resolved signature, a cached expression, a type node's type, a deferred reference's type
+       arguments, a class or interface's base types, a symbol's member tables, a module's exports, a computed property name,
        and a union's key property. Lazily set object flags live in an atomic word apart from the creation-time
        flags, and single-word lazy fields are read with acquire and written with release. Results that a store task
        keeps in its own table until it commits (declared types, type parameters, aliases, enum members, declaration
@@ -276,7 +285,17 @@ and `CheckerPool` parity green throughout:
        task holding the claim can treat an in-progress call as recursion when looking up an argument's
        contextual type. Temporary results from flow loops stay uncached. A task that detects a wait cycle
        (`claimWouldDeadlock`) resolves the group into a task-local overlay instead (`privatizeType`, one byte on the
-       type says an overlay may be involved), and its result depends on which task got there first.
+       type says an overlay may be involved) or returns a temporary result. Either requires a recheck.
+       The overlay checks for publication before copying each group. Even a completed member layout can have
+       a partially filled property array, so the task fills its own slots. Only the task that claimed the enum
+       can read its unfinished member values. A generic alias publishes its instantiation map after its
+       parameter list, so seeing the map means the reader can use the parameters.
+     - **Cached expressions.** An importer can reach an export assignment or a return statement while the
+       declaring file checks it. Publishing just the result leaves both tasks free to check the same children
+       and queue the same deferred checks. A task claims the expression on a cache miss and looks for a result
+       again after it gets the claim. If waiting would close a cycle, it returns the error type for the pass
+       that will be discarded. Tasks can still reach different expressions in the same file, so they publish
+       the parsed JSX factory in one pointer and read its name from that node.
      - **Lazy properties.** The immutable layout gives the number of properties before any task allocates
        the array. Until a task finishes enumeration, lookups use the type's lock to read or install a slot.
        They instantiate the symbol outside the lock because that can recurse. Enumeration publishes
@@ -288,32 +307,34 @@ and `CheckerPool` parity green throughout:
        types. The task holds the type node's claim through the check so another task can distinguish a
        finished check from recursion. If waiting would close a cycle, the other task uses the function's type.
      - **File assignment.** With `--store`, or `TS_TEST_STORE_THREADS=1` in the conformance runner, a whole-program check
-       starts each task with one eligible file. A task that finishes takes the next available file in program
+       runs on the same TBB workers with large stacks as the checker pool. The workers can run several tasks
+       in succession. Each task starts with one eligible file, then takes the next available file in program
        order. If the first request names a particular file, that file runs before the queue starts. Otherwise,
        another file can cache a cycle's result and change which file reports the error. Only the task that
-       checks a file writes its owner entry. After all threads join, the program uses the entries to collect
-       diagnostics and answer later queries. On one thread the harness still assigns files to tasks in turn.
-     - **Rechecking.** Some results depend on which file reaches them first: a resolution, awaited-type or default-type
-       cycle, a size or depth limit, an error dropped while printing a type, and a wait cycle between tasks (except for
-       variances, which come out the same from any starting point). A task that meets one calls
-       `CheckerStore::noteOrderDependence`. Once the threads join, `recheckWithOneStoreTask` drops the store and one
-       task checks the files in program order, so the output is the single-task store's. It takes each file's
-       diagnostics before it checks the next file, because a later file can report a cycle in an earlier one and tsgo
-       drops those errors. A recheck costs a full one-thread check. On 2,246 configurations from 24 public projects,
-       72 were rechecked, most of them because a base constraint led back to itself, so making those cycles
-       independent of order is the next step. The first design kept such results in their task
-       and carried a taint to the files that used them. Rechecking the whole program needs no tracking of what used
-       what.
+       checks a file writes its owner entry. After the work group finishes, the program uses the entries to collect
+       diagnostics and answer later queries. The harness can also assign files to tasks in turn on one thread.
+     - **Rechecking.** A task calls `CheckerStore::noteOrderDependence` for cycles, limits, errors dropped while
+       printing a type, and certain recursive comparisons and inferences. For example, inferring the argument of
+       a repeated generic can give `unknown` if both sides look newer. An earlier explicit annotation can establish
+       that the inner type already existed. An indexed access that leads directly back to its own base constraint
+       always caches the circular constraint, so that cycle alone needs no recheck.
+       Tasks finish active files to release claims, then stop taking work. After the group finishes, an order warning
+       or conflicting variance measurements cause `Program::checkWithStoreTasks` to drop the store and its prelude.
+       The pool's one unused checker then checks the requested files in query order, or all files in program order.
+       It collects each file's diagnostics as it goes, because a later file can report an error in an earlier file
+       after tsgo has already collected its diagnostics.
      - **What rechecking does not catch.** The note comes from the order that ran. If one task would hit a depth limit
-       or drop an error but the threaded order happens not to, nothing is noted and the outputs can differ. No
-       conformance configuration did this in eight threaded runs. Variance restarts, kept inner signatures and
-       relations cut short happen in most large projects without changing their output, so they do not cause a recheck.
+       or drop an error but the threaded order happens not to, nothing is noted and the outputs can differ. Passing
+       the corpus at several thread counts cannot rule out such an order.
      - **What a published result needs.** A result that other tasks can see before its task commits must bring
        everything a reader asks for next. A type reference's symbol is published before its type, or the reader skips
        the check of its type arguments. A late-bound member's symbol is read only once its parent's member table is
        complete.
-     - **Status.** Threaded checking remains experimental. See the
-       [shared-store measurements](../research/rust-ports-and-cpp.md#tspp-measurements) for how it was tested.
+     - **Status.** Threaded checking remains experimental. The
+       [shared-store measurements](../research/rust-ports-and-cpp.md#checking-the-store-in-program-order-2026-12-27)
+       cover one caller running a check with several workers. Concurrent requests on the same program need
+       separate treatment. For example, `getTypeCheckerForFileExclusive` returns a store task without taking
+       a lock after the check.
      - Gate: identical output across 1, 4, 16 and 64 threads and forced commit orders, and TSan.
 
      Checking with private checkers that pull files dynamically was measured as a shortcut: output varied between

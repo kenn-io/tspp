@@ -96,10 +96,10 @@ class Relater {
                                         IntersectionState intersectionState);
   bool isSourceIntersectionNeedingExtraCheck(Type* source, Type* target);
   std::pair<Ternary, bool> relateVariances(std::span<Type* const> sourceTypeArguments,
-                                           std::span<Type* const> targetTypeArguments,
-                                           std::span<VarianceFlags const> variances, bool reportErrors,
-                                           IntersectionState intersectionState, RelaterErrorState saveErrorState,
-                                           bool& varianceCheckFailed, ErrorChain*& originalErrorChain);
+                                           std::span<Type* const> targetTypeArguments, const VarianceLinks& links,
+                                           bool reportErrors, IntersectionState intersectionState,
+                                           RelaterErrorState saveErrorState, bool& varianceCheckFailed,
+                                           ErrorChain*& originalErrorChain);
   Ternary typeArgumentsRelatedTo(std::span<Type* const> sources, std::span<Type* const> targets,
                                  std::span<VarianceFlags const> variances, bool reportErrors,
                                  IntersectionState intersectionState);
@@ -894,6 +894,7 @@ bool Checker::checkTypeRelatedToEx(Type* source, Type* target, Relation* relatio
   Relater* r = getRelater();
   r->relation_ = relation;
   r->errorNode_ = errorNode;
+  uint64_t before = orderSensitiveComparisons_;
   r->relationCount_ = (16'000'000 - static_cast<int64_t>(relation->size())) / 8;
   Ternary result = r->isRelatedToEx(source, target, RecursionFlags::Both, errorNode != nullptr /*reportErrors*/,
                                     headMessage, IntersectionState::None);
@@ -908,6 +909,11 @@ bool Checker::checkTypeRelatedToEx(Type* source, Type* target, Relation* relatio
                                           {typeToString(source), typeToString(target)}),
                      diagnosticOutput);
   } else if (r->errorChain_ != nullptr) {
+    // Count nested comparisons too. Stopping at a different depth can change the explanation
+    // even when both checks fail.
+    if (orderSensitiveComparisons_ != before) {
+      noteOrderDependence();
+    }
     if (headMessage != nullptr && errorNode != nullptr && result == Ternary::False && source->symbol != nullptr) {
       if (const ExportTypeLinks* links = exportTypeLinks_.tryGet(source->symbol);
           links != nullptr && links->originatingImport != nullptr && !ast::isImportCall(links->originatingImport)) {
@@ -1329,7 +1335,33 @@ bool isInstantiatedMethodType(Type* t) {
 
 }  // namespace
 
-bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth) {
+// tsgo counts a repeated type only if it is at least as new as the previous one. A task
+// knows the creation order within this file. Treat types it picked up from elsewhere as
+// already available. Comparing ids across tasks would depend on who reserved a block first.
+bool Checker::isNewerInStore(Type* t, Type* last, bool inferring) {
+  if (last == nullptr || t == last) {
+    return true;
+  }
+  bool here = madeInCurrentFile(t);
+  bool previousHere = madeInCurrentFile(last);
+  if (here || previousHere) {
+    return here && (!previousHere || t->id >= last->id);
+  }
+  // A type is made after its parts, so a taller type is usually newer. Methods are usually
+  // instantiated when reached, but an earlier loop may already have resolved [Symbol.iterator].
+  if (typeRank(t).height >= typeRank(last).height) {
+    return true;
+  }
+  if (!isInstantiatedMethodType(t)) {
+    return false;
+  }
+  if (inferring && isLateBoundName(t->symbol->name()) && varianceStack_.empty()) {
+    noteOrderDependence();
+  }
+  return true;
+}
+
+bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth, Type** previous) {
   if (stack.size() >= maxDepth) {
     Type* target = getRecursionIdentityTarget(t);
     if (core::hasFlag(target->flags, TypeFlags::Intersection)) {
@@ -1341,24 +1373,23 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
     } else {
       RecursionId identity = getRecursionIdentityFromTarget(target);
       size_t count = 0;
-      if (orderLayout_ != nullptr) {
-        uint32_t lastHeight = 0;
-        bool hasLast = false;
+      if (shareInstantiationMaps_) {
+        size_t matches = 0;
+        Type* last = nullptr;
         for (Type* s : stack) {
-          if (hasMatchingRecursionIdentity(s, identity)) {
-            uint32_t h = typeRank(s).height;
-            // Height stands in for tsgo's id test: a type is made after its parts, so a taller type is usually newer.
-            // tsgo instantiates a method's type only when a relation or inference gets to it, so however short it is,
-            // it is newer than the one before it.
-            if (!hasLast || h >= lastHeight || isInstantiatedMethodType(s)) {
-              ++count;
-              if (count >= maxDepth) {
-                return true;
-              }
-            }
-            lastHeight = h;
-            hasLast = true;
+          if (!hasMatchingRecursionIdentity(s, identity)) {
+            continue;
           }
+          if (++matches == maxDepth && varianceStack_.empty()) {
+            ++orderSensitiveComparisons_;
+            if (previous != nullptr && s == t && s != last) {
+              *previous = last;
+            }
+          }
+          if (isNewerInStore(s, last, maxDepth == 2 /*inference*/) && ++count >= maxDepth) {
+            return true;
+          }
+          last = s;
         }
       } else {
         TypeId lastTypeId = 0;
@@ -1962,18 +1993,22 @@ bool Checker::symbolValueDeclarationIsContextSensitive(ast::Symbol* symbol) {
          !isContextSensitive(symbol->valueDeclaration());
 }
 
-std::span<VarianceFlags const> Checker::getVariances(Type* t) {
+const VarianceLinks& Checker::getVariances(Type* t, bool forInference) {
   // Arrays and tuples are known to be covariant, no need to spend time computing this.
   static constexpr std::array<VarianceFlags, 1> arrayVariances = {VarianceFlags::Covariant};
+  static constexpr VarianceLinks arrays{arrayVariances, true};
   if (t == globalArrayType_ || t == globalReadonlyArrayType_ || core::hasFlag(t->objectFlags, ObjectFlags::Tuple)) {
-    return arrayVariances;
+    return arrays;
   }
-  return getVariancesWorker(t->symbol, t->asInterfaceType()->typeParameters());
+  VarianceLinks& links = getVariancesWorker(t->symbol, t->asInterfaceType()->typeParameters());
+  links.compared |= !forInference;
+  return links;
 }
 
-std::span<VarianceFlags const> Checker::getAliasVariances(ast::Symbol* symbol) {
-  const TypeAliasLinks* links = typeAliasLinks_.tryGet(symbol);
-  return getVariancesWorker(symbol, links != nullptr ? links->typeParameters : std::span<Type* const>{});
+const VarianceLinks& Checker::getAliasVariances(ast::Symbol* symbol, bool forInference) {
+  VarianceLinks& result = getVariancesWorker(symbol, cachedTypeAliasParameters(symbol));
+  result.compared |= !forInference;
+  return result;
 }
 
 // Return an array containing the variance of each type parameter. The variance is effectively
@@ -1981,54 +2016,10 @@ std::span<VarianceFlags const> Checker::getAliasVariances(ast::Symbol* symbol) {
 // generic type are structurally compared. We infer the variance information by comparing
 // instantiations of the generic type for type arguments with known relations. The function
 // returns an empty slice when invoked recursively for the given generic type.
-std::span<VarianceFlags const> Checker::getVariancesWorker(ast::Symbol* symbol, std::span<Type* const> typeParameters) {
+VarianceLinks& Checker::getVariancesWorker(ast::Symbol* symbol, std::span<Type* const> typeParameters) {
+  // Overlapping cycles can give different answers depending on the first symbol measured. Each task
+  // follows its own variance stack so that another task's cached answer cannot hide a disagreement.
   VarianceLinks* links = varianceLinks_.get(symbol);
-  if (!shareInstantiationMaps_) {
-    return computeVariances(symbol, typeParameters, links);
-  }
-  // One task computes a symbol's variances and publishes them; others wait. The computing task that reaches the
-  // symbol again computes as one checker does (finding the circularity on its variance stack). If waiting would never
-  // end, this task computes them into links of its own and does not publish them.
-  std::atomic<uint8_t>& state = links->state;
-  if (state.load(std::memory_order_acquire) == VarianceLinks::kComplete) [[likely]] {
-    return links->variances;
-  }
-  if (holdsClaim(&state)) {
-    return computeVariances(symbol, typeParameters, links);
-  }
-  if (auto it = privateVarianceLinks_.find(symbol); it != privateVarianceLinks_.end()) {
-    return computeVariances(symbol, typeParameters, it->second.get());
-  }
-  for (;;) {
-    uint8_t st = state.load(std::memory_order_acquire);
-    if (st == VarianceLinks::kComplete) {
-      return links->variances;
-    }
-    if (st == VarianceLinks::kClaimed) {
-      // Circular generic types send tasks into this wait cycle. computeVariances restarts a circular measurement at the
-      // smallest symbol so that the result does not depend on where it was entered, here or in another task.
-      if (waitForClaim(
-              &state, [&] { return state.load(std::memory_order_acquire) != VarianceLinks::kClaimed; },
-              false /*cycleAffectsResult*/)) {
-        continue;
-      }
-      VarianceLinks* own = privateVarianceLinks_.emplace(symbol, std::make_unique<VarianceLinks>()).first->second.get();
-      return computeVariances(symbol, typeParameters, own);
-    }
-    if (state.compare_exchange_weak(st, VarianceLinks::kClaimed, std::memory_order_acq_rel,
-                                    std::memory_order_acquire)) {
-      break;
-    }
-  }
-  pushClaim(&state);
-  std::span<VarianceFlags const> result = computeVariances(symbol, typeParameters, links);
-  popClaim(&state);
-  state.store(VarianceLinks::kComplete, std::memory_order_release);
-  return result;
-}
-
-std::span<VarianceFlags const> Checker::computeVariances(ast::Symbol* symbol, std::span<Type* const> typeParameters,
-                                                         VarianceLinks* links) {
   if (!links->computed) {
     int stackIndex = getVarianceStackIndex(symbol);
     if (stackIndex < 0) {
@@ -2056,10 +2047,14 @@ std::span<VarianceFlags const> Checker::computeVariances(ast::Symbol* symbol, st
           // invariance, covariance, contravariance or bivariance.
           Type* typeWithSuper = createMarkerType(symbol, tp, markerSuperType_);
           Type* typeWithSub = createMarkerType(symbol, tp, markerSubType_);
-          variance =
-              (isTypeAssignableTo(typeWithSub, typeWithSuper) ? VarianceFlags::Covariant : VarianceFlags::Invariant) |
-              (isTypeAssignableTo(typeWithSuper, typeWithSub) ? VarianceFlags::Contravariant
-                                                              : VarianceFlags::Invariant);
+          // The first comparison can cache a recursive measurement needed by the second.
+          // Go evaluates the calls left to right. C++ leaves the operands of | unordered.
+          if (isTypeAssignableTo(typeWithSub, typeWithSuper)) {
+            variance |= VarianceFlags::Covariant;
+          }
+          if (isTypeAssignableTo(typeWithSuper, typeWithSub)) {
+            variance |= VarianceFlags::Contravariant;
+          }
           // If the instantiations appear to be related bivariantly it may be because the
           // type parameter is independent (i.e. it isn't witnessed anywhere in the generic
           // type). To determine this we compare instantiations where the type parameter is
@@ -2087,6 +2082,7 @@ std::span<VarianceFlags const> Checker::computeVariances(ast::Symbol* symbol, st
       if (!links->computed || links->variances.empty()) {
         links->variances = variances;
         links->computed = true;
+        links->recursive = varianceStack_.back().recursive;
       }
       varianceStack_.pop_back();
       if (varianceStack_.empty()) {
@@ -2096,8 +2092,7 @@ std::span<VarianceFlags const> Checker::computeVariances(ast::Symbol* symbol, st
       TSPP_CENSUS_RECORD(VarianceRestart);
       // We've detected a circularity. Since we may compute different variances depending on where
       // we enter a circularity, we find the generic type with the "smallest" symbol in the circular
-      // region of the variance stack and restart the computation from there if necessary. This
-      // ensures stable results for circular generic types.
+      // region of the variance stack and restart the computation from there if necessary.
       size_t minIndex = static_cast<size_t>(stackIndex);
       for (size_t i = minIndex + 1; i < varianceStack_.size(); ++i) {
         if (compareSymbols(varianceStack_[i].symbol, varianceStack_[minIndex].symbol) < 0) {
@@ -2118,7 +2113,10 @@ std::span<VarianceFlags const> Checker::computeVariances(ast::Symbol* symbol, st
       }
     }
   }
-  return links->variances;
+  if (!varianceStack_.empty() && (links->variances.empty() || links->recursive)) {
+    varianceStack_.back().recursive = true;
+  }
+  return *links;
 }
 
 int Checker::getVarianceStackIndex(ast::Symbol* symbol) {
@@ -2138,8 +2136,7 @@ Type* Checker::createMarkerType(ast::Symbol* symbol, Type* source, Type* target)
   }
   Type* result = nullptr;
   if (core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias)) {
-    const TypeAliasLinks* aliasLinks = typeAliasLinks_.tryGet(symbol);
-    std::span<Type* const> params = aliasLinks != nullptr ? aliasLinks->typeParameters : std::span<Type* const>{};
+    std::span<Type* const> params = cachedTypeAliasParameters(symbol);
     result = getTypeAliasInstantiation(symbol, instantiateTypes(params, mapper), nullptr);
   } else {
     result = createTypeReference(t, instantiateTypes(t->asInterfaceType()->typeParameters(), mapper));
@@ -3919,19 +3916,18 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
   if (core::hasFlag(source->flags, TypeFlags::Object | TypeFlags::Conditional) && source->alias != nullptr &&
       !source->alias->typeArguments.empty() && target->alias != nullptr &&
       source->alias->symbol == target->alias->symbol && !(c_->isMarkerType(source) || c_->isMarkerType(target))) {
-    std::span<VarianceFlags const> variances = c_->getAliasVariances(source->alias->symbol);
-    if (variances.empty()) {
+    const VarianceLinks& measured = c_->getAliasVariances(source->alias->symbol);
+    if (measured.variances.empty()) {
       return Ternary::Unknown;
     }
-    const TypeAliasLinks* aliasLinks = c_->typeAliasLinks_.tryGet(source->alias->symbol);
-    std::span<Type* const> params = aliasLinks != nullptr ? aliasLinks->typeParameters : std::span<Type* const>{};
+    std::span<Type* const> params = c_->cachedTypeAliasParameters(source->alias->symbol);
     int32_t minParams = c_->getMinTypeArgumentCount(params);
     bool nodeIsInJsFile = ast::isInJSFile(source->alias->symbol->valueDeclaration());
     std::vector<Type*> sourceTypes =
         c_->fillMissingTypeArguments(source->alias->typeArguments, params, minParams, nodeIsInJsFile);
     std::vector<Type*> targetTypes =
         c_->fillMissingTypeArguments(target->alias->typeArguments, params, minParams, nodeIsInJsFile);
-    auto [varianceResult, ok] = relateVariances(sourceTypes, targetTypes, variances, reportErrors, intersectionState,
+    auto [varianceResult, ok] = relateVariances(sourceTypes, targetTypes, measured, reportErrors, intersectionState,
                                                 saveErrorState, varianceCheckFailed, originalErrorChain);
     if (ok) {
       return varianceResult;
@@ -4406,15 +4402,15 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
       // We have type references to the same generic type, and the type references are not marker
       // type references (which are intended by be compared structurally). Obtain the variance
       // information for the type parameters and relate the type arguments accordingly.
-      std::span<VarianceFlags const> variances = c_->getVariances(source->target());
+      const VarianceLinks& measured = c_->getVariances(source->target());
       // We return Ternary.Maybe for a recursive invocation of getVariances (signaled by emptyArray). This
       // effectively means we measure variance only from type parameter occurrences that aren't nested in
       // recursive instantiations of the generic type.
-      if (variances.empty()) {
+      if (measured.variances.empty()) {
         return Ternary::Unknown;
       }
       auto [varianceResult, ok] =
-          relateVariances(c_->getTypeArguments(source), c_->getTypeArguments(target), variances, reportErrors,
+          relateVariances(c_->getTypeArguments(source), c_->getTypeArguments(target), measured, reportErrors,
                           intersectionState, saveErrorState, varianceCheckFailed, originalErrorChain);
       if (ok) {
         return varianceResult;
@@ -4502,13 +4498,19 @@ bool Relater::isSourceIntersectionNeedingExtraCheck(Type* source, Type* target) 
 
 std::pair<Ternary, bool> Relater::relateVariances(std::span<Type* const> sourceTypeArguments,
                                                   std::span<Type* const> targetTypeArguments,
-                                                  std::span<VarianceFlags const> variances, bool reportErrors,
+                                                  const VarianceLinks& links, bool reportErrors,
                                                   IntersectionState intersectionState, RelaterErrorState saveErrorState,
                                                   bool& varianceCheckFailed, ErrorChain*& originalErrorChain) {
+  std::span<VarianceFlags const> variances = links.variances;
   if (Ternary result =
           typeArgumentsRelatedTo(sourceTypeArguments, targetTypeArguments, variances, reportErrors, intersectionState);
       result != Ternary::False) {
     return {result, true};
+  }
+  // Even when tasks agree on the recursive symbol, earlier comparisons of its markers can
+  // change the variance of an enclosing type and which property the diagnostic names.
+  if (reportErrors && links.recursive) {
+    ++c_->orderSensitiveComparisons_;
   }
   if (std::ranges::any_of(variances,
                           [](VarianceFlags v) { return core::hasFlag(v, VarianceFlags::AllowsStructuralFallback); })) {

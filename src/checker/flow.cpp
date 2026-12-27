@@ -2745,22 +2745,14 @@ void Checker::ensureAssignmentsMarked(ast::Symbol* symbol) {
   if (parent == nullptr) {
     return;
   }
-  NodeLinks* links = nodeLinks_.get(parent);
-  if (!core::hasFlag(links->flags, NodeCheckFlags::AssignmentsMarked)) {
-    links->flags |= NodeCheckFlags::AssignmentsMarked;
-    if (!hasParentWithAssignmentsMarked(parent)) {
-      markNodeAssignmentsWorker(parent);
-    }
+  if (assignmentsMarked_.insert(parent).second && !hasParentWithAssignmentsMarked(parent)) {
+    markNodeAssignmentsWorker(parent);
   }
 }
 
 bool Checker::hasParentWithAssignmentsMarked(ast::Node* node) {
   return ast::findAncestor(node->parent, [this](ast::Node* n) {
-           if (!ast::isFunctionOrSourceFile(n)) {
-             return false;
-           }
-           const NodeLinks* links = nodeLinks_.tryGet(n);
-           return links != nullptr && core::hasFlag(links->flags, NodeCheckFlags::AssignmentsMarked);
+           return ast::isFunctionOrSourceFile(n) && assignmentsMarked_.contains(n);
          }) != nullptr;
 }
 

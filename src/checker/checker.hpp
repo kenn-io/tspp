@@ -810,9 +810,10 @@ enum class ReferenceHint : uint8_t {
 
 class Checker {
  public:
-  // A checker whose results are thrown away (--store-recheck) shares nothing with the other tasks: the objects it
-  // makes, and its check state (files and nodes marked checked, deferred nodes), never reach them.
-  explicit Checker(CheckerHost& program, bool discardsResults = false);
+  // A lone store task publishes its results but can keep its links and intern tables private.
+  // A discarded task (--store-recheck) never publishes anything.
+  enum class StoreRole { Single, Shared, Discard };
+  explicit Checker(CheckerHost& program, StoreRole role = StoreRole::Single);
   ~Checker();
   Checker(const Checker&) = delete;
   Checker& operator=(const Checker&) = delete;
@@ -844,6 +845,8 @@ class Checker {
   }
 
   void wireStoreLinkOwners();
+  // Call only after all tasks have finished.
+  static bool storeVariancesAgree(const CheckerStore& store);
   // Store mode: takes in the diagnostics other tasks committed since this checker last looked.
   void syncStoreDiagnostics() { drainCommittedStoreDiagnostics(); }
   // Checks sourceFile on a fresh store::Task and discards it without committing (M4 step 3b verification).
@@ -1668,8 +1671,7 @@ class Checker {
     TSPP_ASSERT(core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias),
                 "Attempted to fetch type alias parameters for non-type-alias symbol");
     getDeclaredTypeOfSymbol(symbol);
-    const TypeAliasLinks* links = typeAliasLinks_.tryGet(symbol);
-    return links != nullptr ? links->typeParameters : std::span<Type* const>{};
+    return cachedTypeAliasParameters(symbol);
   }
   Type* getTypeOfSymbolAtLocation(ast::Symbol* symbol, ast::Node* location);
   // Go checker.go ResolveAlias: the alias's target, and whether it resolved to a known symbol.
@@ -1756,6 +1758,7 @@ class Checker {
                                                 std::vector<Signature*>& signaturesOut);
   Checker(CheckerHost& program, PreludeBuildTag, std::vector<Type*>& typesOut, std::vector<Signature*>& signaturesOut);
   void initCommonOptions();
+  void initVarianceMarkers();
   void initStandalone();
   void initFromPrelude(const CheckerPrelude& prelude);
   void registerCensusDupStats();
@@ -2093,6 +2096,13 @@ class Checker {
     const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
     return links != nullptr ? loadField(links->resolvedType) : nullptr;
   }
+  // The task declaring a generic alias publishes its instantiation map after the parameter list.
+  // Recursive aliases can reach this lookup before that task has finished.
+  std::span<Type* const> cachedTypeAliasParameters(ast::Symbol* symbol) const {
+    const TypeAliasLinks* links = typeAliasLinks_.tryGet(symbol);
+    return links != nullptr && loadField(links->instantiations) != nullptr ? links->typeParameters
+                                                                           : std::span<Type* const>{};
+  }
   Type* tryGetCachedTypeAliasType(ast::Symbol* symbol) {
     if (activeTask_ != nullptr || hasCommittedToStore_) {
       if (StoreKey sk = store_->symbolKey(symbol); sk.valid()) {
@@ -2200,10 +2210,11 @@ class Checker {
         if (uint32_t id = activeTask_->read(store_->typeNodes(), sk.file, sk.key); id != 0) {
           return storeTypeById(id);
         }
-        if (const TypeNodeLinks* links = typeNodeLinks_.tryGet(node);
-            links != nullptr && links->resolvedType != nullptr) {
-          recordLinkedResult(store_->typeNodes(), sk.file, sk.key, links->resolvedType->id);
-          return links->resolvedType;
+        if (const TypeNodeLinks* links = typeNodeLinks_.tryGet(node); links != nullptr) {
+          if (Type* published = loadField(links->resolvedType); published != nullptr) {
+            recordLinkedResult(store_->typeNodes(), sk.file, sk.key, published->id);
+            return published;
+          }
         }
         TSPP_CENSUS_NODE_MISS(TypeNode, node);
         store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
@@ -2241,10 +2252,11 @@ class Checker {
           if (uint32_t id = activeTask_->read(store_->valueSymbolTypes(), sk.file, sk.key); id != 0) {
             return storeTypeById(id);
           }
-          if (const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol);
-              links != nullptr && links->resolvedType != nullptr) {
-            recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, links->resolvedType->id);
-            return links->resolvedType;
+          if (const ValueSymbolLinks* links = valueSymbolLinks_.tryGet(symbol); links != nullptr) {
+            if (Type* published = loadField(links->resolvedType); published != nullptr) {
+              recordLinkedResult(store_->valueSymbolTypes(), sk.file, sk.key, published->id);
+              return published;
+            }
           }
           store::Task::QueryFrameScope<store::DiagnosticPayload> frame(*activeTask_, diagnosticFrames_);
           Type* t = compute();
@@ -3124,7 +3136,6 @@ class Checker {
   Type* tryGetDeclaredTypeOfSymbolWorker(ast::Symbol* symbol);
   PreludeTypeOverlay* privatizeType(Type* t);
   void snapshotOverlay(PreludeTypeOverlay* ov, Type* t);
-  void resetUnfinishedGroups(PreludeTypeOverlay* ov, Type* t);
   void resolveMembersOrExportsTable(ast::Symbol* symbol, MembersAndExportsLinks* links,
                                     MembersOrExportsResolutionKind resolutionKind);
   // Claims on lazily computed groups shared by store-mode tasks (a type's members, a symbol's resolved tables),
@@ -3186,10 +3197,8 @@ class Checker {
   }
   // Waits until released() says another task has completed or given up its claim on key. Returns false if waiting
   // would never end.
-  // A task that gives up computes the group itself, so its result usually depends on which task came first; pass false
-  // for cycleAffectsResult when it does not.
   template <class Released>
-  bool waitForClaim(const void* key, Released&& released, bool cycleAffectsResult = true) {
+  bool waitForClaim(const void* key, Released&& released) {
     // The wait edge goes up before the cycle check, which runs again while waiting: two tasks that start waiting on
     // each other at once each see the other's edge (the edges are written and read sequentially consistently), so at
     // least one of them gives up instead of both spinning.
@@ -3199,9 +3208,7 @@ class Checker {
     uint32_t yields = 0;
     while (!released()) {
       if (yields % cycleCheckInterval == 0 && claimWouldDeadlock(key)) {
-        if (cycleAffectsResult) {
-          noteOrderDependence();
-        }
+        noteOrderDependence();
         waitingFor_.store(nullptr, std::memory_order_seq_cst);
         return false;
       }
@@ -3338,7 +3345,7 @@ class Checker {
   evaluator::Result getEnumMemberValue(ast::Node* node);
   Type* createComputedEnumType(ast::Symbol* symbol);
   Type* getDeclaredTypeOfEnumMember(ast::Symbol* symbol);
-  void computeEnumMemberValues(ast::Node* node);
+  bool computeEnumMemberValues(ast::Node* node);
   evaluator::Result computeEnumMemberValue(ast::Node* member, std::optional<jsnum::Number> autoValue,
                                            ast::Node* previous);
   evaluator::Result computeConstantEnumMemberValue(ast::Node* member);
@@ -4177,7 +4184,8 @@ class Checker {
   bool isWeakType(Type* t);
   bool hasCommonProperties(Type* source, Type* target, bool isComparingJsxAttributes);
   bool isKnownProperty(Type* targetType, std::string_view name, bool isComparingJsxAttributes);
-  bool isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth);
+  bool isNewerInStore(Type* t, Type* last, bool inferring);
+  bool isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth, Type** previous = nullptr);
   bool hasMatchingRecursionIdentity(Type* t, RecursionId identity);
   RecursionId getRecursionIdentity(Type* t);
   Type* getRecursionIdentityTarget(Type* t);
@@ -4201,11 +4209,9 @@ class Checker {
   ast::Symbol* getUnmatchedPropertiesWorker(Type* source, Type* target, bool requireOptionalProperties,
                                             bool matchDiscriminantProperties, std::vector<ast::Symbol*>* propsOut);
   bool isObjectTypeWithInferableIndex(Type* t);
-  std::span<VarianceFlags const> getVariances(Type* t);
-  std::span<VarianceFlags const> getAliasVariances(ast::Symbol* symbol);
-  std::span<VarianceFlags const> getVariancesWorker(ast::Symbol* symbol, std::span<Type* const> typeParameters);
-  std::span<VarianceFlags const> computeVariances(ast::Symbol* symbol, std::span<Type* const> typeParameters,
-                                                  VarianceLinks* links);
+  const VarianceLinks& getVariances(Type* t, bool forInference = false);
+  const VarianceLinks& getAliasVariances(ast::Symbol* symbol, bool forInference = false);
+  VarianceLinks& getVariancesWorker(ast::Symbol* symbol, std::span<Type* const> typeParameters);
   int getVarianceStackIndex(ast::Symbol* symbol);
   Type* createMarkerType(ast::Symbol* symbol, Type* source, Type* target);
   bool isMarkerType(Type* t);
@@ -4587,6 +4593,29 @@ class Checker {
   static constexpr uint32_t kStoreIdBlock = 4096;
   IdBlock storeTypeIds_;
   IdBlock storeSignatureIds_;
+  // A task's blocks increase in creation order. Other tasks can take blocks in between.
+  std::vector<uint8_t> ownTypeBlocks_;
+  TypeId firstTypeIdInFile_ = 0;
+  // The next local id when this file first checked an annotation naming a shared type.
+  ankerl::unordered_dense::map<Type*, TypeId> checkedReferences_;
+  size_t typeBlock(TypeId id) const { return (id - preludeTypeCount_ - 1) / kStoreIdBlock; }
+  bool madeInCurrentFile(Type* t) const {
+    if (activeTask_ == nullptr || t->id <= preludeTypeCount_ || t->id < firstTypeIdInFile_) {
+      return false;
+    }
+    size_t block = typeBlock(t->id);
+    return block < ownTypeBlocks_.size() && ownTypeBlocks_[block] != 0;
+  }
+  bool knownBefore(Type* t, Type* later) const {
+    if (!madeInCurrentFile(later)) {
+      return false;
+    }
+    if (madeInCurrentFile(t)) {
+      return t->id < later->id;
+    }
+    auto it = checkedReferences_.find(t);
+    return it != checkedReferences_.end() && it->second <= later->id;
+  }
   ankerl::unordered_dense::map<ast::Symbol*, uint32_t> extraSymbolIds_;  // cache of CheckerStore::extraSymbolIndex
   struct StructuralCompareContext {
     static constexpr int kMaxDepth = 16;
@@ -4671,6 +4700,8 @@ class Checker {
   core::LinkStore<ast::Node*, ComputedNameNodeLinks> computedNameLinks_;
   core::LinkStore<ast::SourceFile*, SourceFileLinks> sourceFileLinks_;
   core::LinkStore<ast::Symbol*, VarianceLinks> varianceLinks_;
+  // The marker goes up before the walk. Keep it and the assignment positions it protects in this checker.
+  ankerl::unordered_dense::set<ast::Node*> assignmentsMarked_;
   core::LinkStore<ast::Symbol*, MarkedAssignmentSymbolLinks> markedAssignmentSymbolLinks_;
   core::LinkStore<ast::Node*, SwitchStatementLinks> switchStatementLinks_;
   core::LinkStore<ast::Node*, JsxElementLinks> jsxElementLinks_;
@@ -4744,17 +4775,14 @@ class Checker {
   std::vector<Signature*> inferringTypePredicates_;
   // Union properties whose discriminant status this store-mode task is computing, for isDiscriminantProperty.
   std::vector<ast::Symbol*> computingDiscriminants_;
-  // Enums whose values computeEnumMemberValues is waiting for through the enum's claim, so that a fallback computing
-  // them unclaimed does not wait again.
-  std::vector<ast::Symbol*> enumValuesAwaited_;
-  // Variances this store-mode task computed for itself because waiting for another task's would never end.
-  ankerl::unordered_dense::map<ast::Symbol*, std::unique_ptr<VarianceLinks>> privateVarianceLinks_;
   std::vector<Type*> reverseMappedSourceStack_;
   std::vector<Type*> reverseMappedTargetStack_;
   ExpandingFlags reverseExpandingFlags_ = ExpandingFlags::None;
   ankerl::unordered_dense::map<IterationTypesKey, IterationTypes, IterationTypesKeyHash> iterationTypesCache_;
   ankerl::unordered_dense::map<ast::Node*, Type*> flowTypeCache_;
   std::vector<VarianceStackEntry> varianceStack_;
+  // A comparison can call the relater again before it produces a diagnostic.
+  uint64_t orderSensitiveComparisons_ = 0;
   TypeMapper* reportUnreliableMapper_ = nullptr;
   TypeMapper* reportUnmeasurableMapper_ = nullptr;
   ankerl::unordered_dense::map<ast::FlowNode*, bool> flowNodeReachable_;
@@ -4779,6 +4807,11 @@ class Checker {
   std::atomic<size_t> claimCount_{0};
   void noteOrderDependence() const {
     if (store_ != nullptr) {
+#ifdef TSPP_CENSUS
+      if (sharesClaims()) {
+        TSPP_CENSUS_RECORD(StoreOrderWarning);
+      }
+#endif
       store_->noteOrderDependence();
     }
   }

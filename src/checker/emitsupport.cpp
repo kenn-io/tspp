@@ -40,11 +40,17 @@ bool Checker::isDeclarationVisible(ast::Node* node) {
   if (node == nullptr || core::hasFlag(node->flags, ast::NodeFlags::Synthesized)) {
     return false;
   }
-  DeclarationLinks* links = declarationLinks_.get(node);
-  if (links->isVisible == core::Tristate::Unknown) {
-    links->isVisible = determineIfDeclarationIsVisible(node) ? core::Tristate::True : core::Tristate::False;
+  // Printing a type in two files can ask about the same declaration. An
+  // explicit request to make an alias visible takes precedence over a cache fill.
+  std::atomic_ref visible(declarationLinks_.get(node)->isVisible);
+  core::Tristate value = visible.load(std::memory_order_acquire);
+  if (value == core::Tristate::Unknown) {
+    bool result = determineIfDeclarationIsVisible(node);
+    if (visible.compare_exchange_strong(value, result ? core::Tristate::True : core::Tristate::False)) {
+      return result;
+    }
   }
-  return links->isVisible == core::Tristate::True;
+  return value == core::Tristate::True;
 }
 
 bool Checker::determineIfDeclarationIsVisible(ast::Node* node) {
@@ -199,7 +205,7 @@ std::optional<printer::SymbolAccessibilityResult> Checker::hasVisibleDeclaration
     if (!shouldComputeAliasToMakeVisible) {
       return;
     }
-    declarationLinks_.get(declaration)->isVisible = core::Tristate::True;
+    storeField(declarationLinks_.get(declaration)->isVisible, core::Tristate::True);
     for (auto& entry : aliasesToMakeVisible) {
       if (entry.first == declaration) {
         entry.second = aliasingStatement;

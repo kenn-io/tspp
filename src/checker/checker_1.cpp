@@ -205,7 +205,7 @@ Checker::Checker(CheckerHost& program, PreludeBuildTag, std::vector<Type*>& type
   recordPreludeSignatures_ = nullptr;
 }
 
-Checker::Checker(CheckerHost& program, bool discardsResults)
+Checker::Checker(CheckerHost& program, StoreRole role)
     : id_(nextCheckerId.fetch_add(1) + 1),
       program_(program),
       compilerOptions_(program.options()),
@@ -251,13 +251,13 @@ Checker::Checker(CheckerHost& program, bool discardsResults)
       store_->adoptPrelude(*prelude_);
     }
     ownedTask_ = std::make_unique<store::Task>(store_->program());
-    // A checker whose results are thrown away shares nothing but the store's tables, which its uncommitted task
-    // never writes: objects it made must not reach the tasks whose results are kept.
-    if (!discardsResults) {
-      shareInstantiationMaps_ = true;
-      interns_ = &store_->interns();
+    if (role != StoreRole::Discard) {
       store_->registerTask(localUid_, this);
-      wireStoreLinkOwners();
+      if (role == StoreRole::Shared) {
+        shareInstantiationMaps_ = true;
+        interns_ = &store_->interns();
+        wireStoreLinkOwners();
+      }
     }
   }
   factory_->setDenseFileUid(localUid_);
@@ -270,11 +270,9 @@ Checker::Checker(CheckerHost& program, bool discardsResults)
   } else {
     initStandalone();
   }
-  // getMergedSymbol's shortcut reads only the prelude's merges, until this task records one. Once a store has a second
-  // task, another task's merge may be the one that counts, so every task reads the shared links instead. A lone task
-  // keeps the shortcut.
-  if (store_ != nullptr && interns_ == &store_->interns() && store_->taskCount() > 1) {
-    store_->forEachTask([](Checker& task) { task.activeMergedSymbols_ = nullptr; });
+  // Another task may already have merged a symbol. Only a lone checker can use the prelude shortcut.
+  if (shareInstantiationMaps_) {
+    activeMergedSymbols_ = nullptr;
   }
   registerCensusDupStats();
 }
@@ -298,6 +296,13 @@ void Checker::initCommonOptions() {
       core::getStrictOptionValue(compilerOptions_, compilerOptions_.useUnknownInCatchVariables);
   exactOptionalPropertyTypes_ = core::isTrue(compilerOptions_.exactOptionalPropertyTypes);
   canCollectSymbolAliasAccessibilityData_ = !core::isTrue(compilerOptions_.verbatimModuleSyntax);
+}
+
+void Checker::initVarianceMarkers() {
+  markerSuperType_ = newTypeParameter(nullptr);
+  markerSubType_ = newTypeParameter(nullptr);
+  markerSubType_->asTypeParameter()->constraint = markerSuperType_;
+  markerOtherType_ = newTypeParameter(nullptr);
 }
 
 void Checker::initStandalone() {
@@ -407,10 +412,7 @@ void Checker::initStandalone() {
   reportUnmeasurableMapper_ = newFunctionTypeMapper(arena_, &Checker::reportUnmeasurableWorker);
   restrictiveMapper_ = newFunctionTypeMapper(arena_, &Checker::restrictiveMapperWorker);
   permissiveMapper_ = newFunctionTypeMapper(arena_, &Checker::permissiveMapperWorker);
-  markerSuperType_ = newTypeParameter(nullptr);
-  markerSubType_ = newTypeParameter(nullptr);
-  markerSubType_->asTypeParameter()->constraint = markerSuperType_;
-  markerOtherType_ = newTypeParameter(nullptr);
+  initVarianceMarkers();
   markerSuperTypeForCheck_ = newTypeParameter(nullptr);
   markerSubTypeForCheck_ = newTypeParameter(nullptr);
   markerSubTypeForCheck_->asTypeParameter()->constraint = markerSuperTypeForCheck_;
@@ -450,8 +452,8 @@ void Checker::initStandalone() {
   initializeChecker();
 }
 
-// Store mode: objects a task creates keep their links in that task's stores, so every link store forwards keys that
-// another task owns to it.
+// Store mode: objects a task creates keep their shared links in that task's stores. Variance links
+// stay with the task that measured them. They describe a comparison and create no new object identities.
 void Checker::wireStoreLinkOwners() {
   mergedSymbols_.setOwnerLookup(&ownerDenseLinks<&Checker::mergedSymbols_>, store_);
   mergedSymbols_.setShared();
@@ -497,10 +499,6 @@ void Checker::wireStoreLinkOwners() {
   arrayLiteralLinks_.setShared();
   computedNameLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::computedNameLinks_>, store_);
   computedNameLinks_.setShared();
-  varianceLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::varianceLinks_>, store_);
-  varianceLinks_.setShared();
-  markedAssignmentSymbolLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::markedAssignmentSymbolLinks_>, store_);
-  markedAssignmentSymbolLinks_.setShared();
   switchStatementLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::switchStatementLinks_>, store_);
   switchStatementLinks_.setShared();
   jsxElementLinks_.setOwnerLookup(&ownerKeyedLinks<&Checker::jsxElementLinks_>, store_);
@@ -525,6 +523,45 @@ void Checker::wireStoreLinkOwners() {
     mappedSymbolLinks_.setProgramOwner(&owner->mappedSymbolLinks_);
     reverseMappedSymbolLinks_.setProgramOwner(&owner->reverseMappedSymbolLinks_);
   }
+}
+
+// Overlapping cycles can give a symbol different variances depending on which file a task
+// checked first. Compare the finished measurements after joining so no task sees another's
+// provisional result. Inference only distinguishes contravariant parameters (inferFromTypeArguments).
+bool Checker::storeVariancesAgree(const CheckerStore& store) {
+  struct Measurement {
+    std::span<VarianceFlags const> first;
+    bool compared = false;
+    bool differs = false;
+  };
+  ankerl::unordered_dense::map<ast::Symbol*, Measurement> measurements;
+  auto contravariant = [](VarianceFlags v) {
+    return (v & VarianceFlags::VarianceMask) == VarianceFlags::Contravariant;
+  };
+  for (const auto& [uid, task] : store.tasks()) {
+    bool agree = true;
+    task->varianceLinks_.forEach([&](ast::Symbol* symbol, const VarianceLinks& links) {
+      if (!agree || links.variances.empty()) {
+        return;
+      }
+      auto [it, inserted] = measurements.try_emplace(symbol, Measurement{links.variances, links.compared});
+      if (!inserted) {
+        Measurement& m = it->second;
+        m.compared |= links.compared;
+        if (!std::ranges::equal(m.first, links.variances)) {
+          m.differs = true;
+          agree = std::ranges::equal(m.first, links.variances, {}, contravariant, contravariant);
+        }
+        if (m.compared && m.differs) {
+          agree = false;
+        }
+      }
+    });
+    if (!agree) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void Checker::initFromPrelude(const CheckerPrelude& prelude) {
@@ -619,9 +656,15 @@ void Checker::initFromPrelude(const CheckerPrelude& prelude) {
   noConstraintType_ = src.noConstraintType_;
   circularConstraintType_ = src.circularConstraintType_;
   resolvingDefaultType_ = src.resolvingDefaultType_;
-  markerSuperType_ = src.markerSuperType_;
-  markerSubType_ = src.markerSubType_;
-  markerOtherType_ = src.markerOtherType_;
+  if (shareInstantiationMaps_) {
+    // A marker is a type argument. Giving each task its own markers keeps the instantiations
+    // used to measure variance in creation order, even when tasks measure the same symbol.
+    initVarianceMarkers();
+  } else {
+    markerSuperType_ = src.markerSuperType_;
+    markerSubType_ = src.markerSubType_;
+    markerOtherType_ = src.markerOtherType_;
+  }
   markerSuperTypeForCheck_ = src.markerSuperTypeForCheck_;
   varianceTypeParameter_ = src.varianceTypeParameter_;
   markerSubTypeForCheck_ = src.markerSubTypeForCheck_;
@@ -768,6 +811,7 @@ void Checker::initFromPrelude(const CheckerPrelude& prelude) {
   computedNameLinks_.copyFrom(src.computedNameLinks_);
   sourceFileLinks_.copyFrom(src.sourceFileLinks_);
   varianceLinks_.copyFrom(src.varianceLinks_);
+  assignmentsMarked_ = src.assignmentsMarked_;
   markedAssignmentSymbolLinks_.copyFrom(src.markedAssignmentSymbolLinks_);
   switchStatementLinks_.copyFrom(src.switchStatementLinks_);
   jsxElementLinks_.copyFrom(src.jsxElementLinks_);
@@ -852,12 +896,10 @@ const StructuredTypeExtra* Checker::preludeStructuredExtraSlow(const StructuredT
 
 StructuredTypeExtra* Checker::ensurePreludeStructuredExtraSlow(StructuredType* t) {
   PreludeTypeOverlay* ov = ensurePreludeOverlay(t);
-  if (ov->extra == nullptr || ov->extra == t->extra) {
-    StructuredTypeExtra* copy = arena_.make<StructuredTypeExtra>();
-    if (t->extra != nullptr) {
-      *copy = *t->extra;
-    }
-    ov->extra = copy;
+  if (ov->extra == nullptr) {
+    ov->extra = arena_.make<StructuredTypeExtra>();
+  } else if (t->isPrelude() && ov->extra == t->extra) {
+    ov->extra = arena_.make<StructuredTypeExtra>(*ov->extra);
   }
   return ov->extra;
 }
@@ -878,7 +920,7 @@ std::span<ast::Symbol*> Checker::preludeStructuredPropertiesSlow(const Structure
 
 std::span<ast::Symbol*> Checker::ensureMutablePreludeStructuredPropertiesSlow(StructuredType* t) {
   PreludeTypeOverlay* ov = ensurePreludeOverlay(t);
-  if (!ov->properties.empty() && ov->properties.data() == t->properties.data()) {
+  if (t->isPrelude() && !ov->properties.empty() && ov->properties.data() == t->properties.data()) {
     ov->properties = arena_.copyArray<ast::Symbol*>(ov->properties);
   }
   return ov->properties;
@@ -900,7 +942,7 @@ LazyState* Checker::preludeTypeRefLazySlow(const TypeReference* t) const {
 
 LazyState* Checker::ensureMutablePreludeTypeRefLazySlow(TypeReference* t) {
   PreludeTypeOverlay* ov = ensurePreludeOverlay(t);
-  if (ov->lazy != nullptr && ov->lazy == t->lazy) {
+  if (t->isPrelude() && ov->lazy != nullptr && ov->lazy == t->lazy) {
     ov->lazy = arena_.make<LazyState>(*t->lazy);
   }
   return ov->lazy;
@@ -910,14 +952,15 @@ const InstantiationMap* Checker::preludeInstantiationsSlow(const ObjectType* t) 
   if (const PreludeTypeOverlay* ov = preludeOverlaySlow(t); ov != nullptr && ov->instantiations != nullptr) {
     return ov->instantiations;
   }
-  return t->instantiations;
+  return loadField(t->instantiations);
 }
 
 InstantiationMap& Checker::ensurePreludeInstantiationsSlow(ObjectType* t) {
   PreludeTypeOverlay* ov = ensurePreludeOverlay(t);
   if (ov->instantiations == nullptr) {
     ov->instantiations = newInstantiationMap();
-    if (t->instantiations != nullptr) {
+    // Only a frozen map can be enumerated while other tasks are running.
+    if (t->isPrelude() && t->instantiations != nullptr) {
       ov->instantiations->insertAll(*t->instantiations);
     }
   }
@@ -926,12 +969,12 @@ InstantiationMap& Checker::ensurePreludeInstantiationsSlow(ObjectType* t) {
 
 ast::SymbolTable* Checker::ensurePreludeUnionPropertyCacheSlow(UnionOrIntersectionType* t, bool withoutAugment) {
   PreludeTypeOverlay* ov = ensurePreludeOverlay(t);
-  ast::SymbolTable* orig = withoutAugment ? t->propertyCacheWithoutFunctionPropertyAugment : t->propertyCache;
   ast::SymbolTable*& slot = withoutAugment ? ov->propertyCacheWithoutFunctionPropertyAugment : ov->propertyCache;
   if (slot == nullptr) {
     slot = ast::newSymbolTable(arena_);
-  } else if (slot == orig) {
-    slot = orig->clone(arena_);
+  } else if (t->isPrelude() &&
+             slot == (withoutAugment ? t->propertyCacheWithoutFunctionPropertyAugment : t->propertyCache)) {
+    slot = slot->clone(arena_);
   }
   return slot;
 }
@@ -989,74 +1032,114 @@ PreludeTypeOverlay* Checker::ensurePreludeOverlay(Type* t) {
   return ov;
 }
 
-// Copies t's lazy fields into an overlay that starts from them.
+// The prelude is frozen. When a wait cycle forces a task to resolve a live type privately, take
+// only groups that were already published. Copying an unfinished span and then clearing it would
+// race the task filling it. Individual lazy fields have their own atomic publication.
 void Checker::snapshotOverlay(PreludeTypeOverlay* ov, Type* t) {
+  bool frozen = t->isPrelude();
+  uint16_t lazy = t->lazyObjectFlags.load(std::memory_order_acquire);
+  bool membersReady = frozen || (lazy & lazyObjectFlagBits(ObjectFlags::MembersComplete)) != 0;
+  if (!frozen) {
+    ov->privateFlags = t->allObjectFlags() & ~(ObjectFlags::MembersClaimed | ObjectFlags::MembersComplete);
+    if (!membersReady) {
+      ov->privateFlags &= ~ObjectFlags::MembersResolved;
+    }
+  }
   if (t->kind == TypeKind::Literal) {
-    ov->freshType = t->asLiteralType()->freshType;
+    ov->freshType = loadField(t->asLiteralType()->freshType);
   }
   if (ConstrainedType* c = t->asConstrainedType(); c != nullptr) {
-    ov->resolvedBaseConstraint = c->resolvedBaseConstraint;
-  }
-  if (StructuredType* s = t->asStructuredType(); s != nullptr) {
-    ov->members = s->members;
-    ov->properties = s->properties;
-    ov->extra = s->extra;
+    ov->resolvedBaseConstraint = loadField(c->resolvedBaseConstraint);
   }
   if (TypeReference* r = t->asTypeReference(); r != nullptr) {
-    ov->resolvedTypeArguments = r->resolvedTypeArguments;
-    ov->lazy = r->lazy;
+    if (frozen || r->node == nullptr || (lazy & Type::kTypeArgumentsCompleteBit) != 0) {
+      ov->resolvedTypeArguments = r->resolvedTypeArguments;
+    }
+    if (membersReady) {
+      ov->lazy = r->lazy;
+    }
+  }
+  if (StructuredType* s = t->asStructuredType(); s != nullptr && membersReady) {
+    ov->members = loadField(s->members);
+    ov->extra = s->extra;
+    if (frozen) {
+      ov->properties = s->properties;
+    } else {
+      if (ov->extra != nullptr) {
+        ov->extra = arena_.make<StructuredTypeExtra>(*ov->extra);
+      }
+      if (LazyState* state = ov->lazy; state != nullptr) {
+        // Even a completed layout can still be populating its property array. Resolve the slots locally.
+        ov->lazy = arena_.make<LazyState>();
+        ov->lazy->layout = state->layout;
+        ov->lazy->mapper = state->mapper;
+        ov->lazy->baseTypes = state->baseTypes;
+      } else {
+        ov->properties = arena_.copyArray<ast::Symbol*>(s->properties);
+      }
+    }
   }
   if (InterfaceType* iface = t->asInterfaceType(); iface != nullptr) {
-    ov->thisType = iface->thisType;
-    ov->baseTypesResolved = iface->baseTypesResolved;
-    ov->declaredMembersResolved = iface->declaredMembersResolved;
-    ov->resolvedBaseConstructorType = iface->resolvedBaseConstructorType;
-    ov->resolvedBaseTypes = iface->resolvedBaseTypes;
-    ov->declaredMembers = iface->declaredMembers;
-    ov->declaredCallSignatures = iface->declaredCallSignatures;
-    ov->declaredConstructSignatures = iface->declaredConstructSignatures;
-    ov->declaredIndexInfos = iface->declaredIndexInfos;
+    ov->thisType = loadField(iface->thisType);
+    ov->resolvedBaseConstructorType = loadField(iface->resolvedBaseConstructorType);
+    if (frozen || (lazy & Type::kBaseTypesCompleteBit) != 0) {
+      ov->baseTypesResolved = iface->baseTypesResolved;
+      ov->resolvedBaseTypes = iface->resolvedBaseTypes;
+    }
+    if (frozen || iface->declaredMembersState.load(std::memory_order_acquire) == 2) {
+      ov->declaredMembersResolved = iface->declaredMembersResolved;
+      ov->declaredMembers = iface->declaredMembers;
+      ov->declaredCallSignatures = iface->declaredCallSignatures;
+      ov->declaredConstructSignatures = iface->declaredConstructSignatures;
+      ov->declaredIndexInfos = iface->declaredIndexInfos;
+    }
   }
   if (UnionOrIntersectionType* uo = t->asUnionOrIntersectionType(); uo != nullptr) {
-    ov->propertyCache = uo->propertyCache;
-    ov->propertyCacheWithoutFunctionPropertyAugment = uo->propertyCacheWithoutFunctionPropertyAugment;
-    ov->resolvedProperties = uo->resolvedProperties;
+    if (frozen) {
+      ov->propertyCache = uo->propertyCache;
+      ov->propertyCacheWithoutFunctionPropertyAugment = uo->propertyCacheWithoutFunctionPropertyAugment;
+    }
+    if (frozen || (lazy & Type::kUnionPropertiesCompleteBit) != 0) {
+      ov->resolvedProperties = uo->resolvedProperties;
+    }
   }
   if (t->kind == TypeKind::Union) {
     UnionType* u = t->asUnionType();
-    ov->resolvedReducedType = u->resolvedReducedType;
-    ov->unionRegularType = u->regularType;
-    ov->keyPropertyName = u->keyPropertyName;
+    ov->resolvedReducedType = loadField(u->resolvedReducedType);
+    ov->unionRegularType = loadField(u->regularType);
+    if (frozen || (lazy & Type::kKeyPropertyCompleteBit) != 0) {
+      ov->keyPropertyName = u->keyPropertyName;
+    }
   } else if (t->kind == TypeKind::Intersection) {
     IntersectionType* inter = t->asIntersectionType();
-    ov->resolvedApparentType = inter->resolvedApparentType;
-    ov->uniqueLiteralFilledInstantiation = inter->uniqueLiteralFilledInstantiation;
+    ov->resolvedApparentType = loadField(inter->resolvedApparentType);
+    ov->uniqueLiteralFilledInstantiation = loadField(inter->uniqueLiteralFilledInstantiation);
   } else if (t->kind == TypeKind::TypeParameter) {
     TypeParameter* tp = t->asTypeParameter();
-    ov->tpConstraint = tp->constraint;
-    ov->resolvedDefaultType = tp->resolvedDefaultType;
-    ov->distributedType = tp->distributedType;
+    ov->tpConstraint = loadField(tp->constraint);
+    ov->resolvedDefaultType = loadField(tp->resolvedDefaultType);
+    ov->distributedType = loadField(tp->distributedType);
   } else if (t->kind == TypeKind::Mapped) {
     MappedType* m = t->asMappedType();
-    ov->mappedTypeParameter = m->typeParameter;
-    ov->mappedConstraintType = m->constraintType;
-    ov->mappedNameType = m->nameType;
-    ov->mappedTemplateType = m->templateType;
-    ov->mappedModifiersType = m->modifiersType;
-    ov->resolvedApparentType = m->resolvedApparentType;
-    ov->containsError = m->containsError;
+    ov->mappedTypeParameter = loadField(m->typeParameter);
+    ov->mappedConstraintType = loadField(m->constraintType);
+    ov->mappedNameType = loadField(m->nameType);
+    ov->mappedTemplateType = loadField(m->templateType);
+    ov->mappedModifiersType = loadField(m->modifiersType);
+    ov->resolvedApparentType = loadField(m->resolvedApparentType);
+    ov->containsError = loadField(m->containsError);
   } else if (t->kind == TypeKind::EvolvingArray) {
-    ov->finalArrayType = t->asEvolvingArrayType()->finalArrayType;
+    ov->finalArrayType = loadField(t->asEvolvingArrayType()->finalArrayType);
   } else if (t->kind == TypeKind::IndexedAccess) {
-    ov->resolvedConstraint = t->asIndexedAccessType()->resolvedConstraint;
+    ov->resolvedConstraint = loadField(t->asIndexedAccessType()->resolvedConstraint);
   } else if (t->kind == TypeKind::Conditional) {
     ConditionalType* cond = t->asConditionalType();
-    ov->resolvedTrueType = cond->resolvedTrueType;
-    ov->resolvedFalseType = cond->resolvedFalseType;
-    ov->resolvedInferredTrueType = cond->resolvedInferredTrueType;
-    ov->resolvedDefaultConstraint = cond->resolvedDefaultConstraint;
-    ov->resolvedConstraintOfDistributive = cond->resolvedConstraintOfDistributive;
-    ov->combinedMapper = cond->combinedMapper;
+    ov->resolvedTrueType = loadField(cond->resolvedTrueType);
+    ov->resolvedFalseType = loadField(cond->resolvedFalseType);
+    ov->resolvedInferredTrueType = loadField(cond->resolvedInferredTrueType);
+    ov->resolvedDefaultConstraint = loadField(cond->resolvedDefaultConstraint);
+    ov->resolvedConstraintOfDistributive = loadField(cond->resolvedConstraintOfDistributive);
+    ov->combinedMapper = loadField(cond->combinedMapper);
   }
 }
 
@@ -1064,64 +1147,18 @@ void Checker::snapshotOverlay(PreludeTypeOverlay* ov, Type* t) {
 // waits, directly or not, for a group this task holds). As one checker would when it re-enters a cycle, this task
 // resolves t's members itself, but into an overlay of its own: it never writes the shared type, and the other task's
 // result, when it completes, does not change what this task already saw. The result depends on which task got there
-// first.
-// An overlay of this task's own for t, starting from t's fields; the caller resets the group it resolves privately.
+// first, so the program checks again after all tasks finish.
 PreludeTypeOverlay* Checker::privatizeType(Type* t) {
   if (auto it = privateOverlays_.find(t); it != privateOverlays_.end()) {
     return it->second;
   }
   PreludeTypeOverlay* ov = arena_.make<PreludeTypeOverlay>();
   snapshotOverlay(ov, t);
-  ov->privateFlags = t->allObjectFlags() & ~(ObjectFlags::MembersClaimed | ObjectFlags::MembersComplete);
-  resetUnfinishedGroups(ov, t);
   privateOverlays_[t] = ov;
   hasPrivateOverlays_ = true;
   std::atomic_ref(t->overlayBits).fetch_or(Type::kPrivateOverlay, std::memory_order_relaxed);
   ++privatizedTypes_;
   return ov;
-}
-
-// t is live: other tasks may be filling any group of its lazy fields while this task copies them. Keep only the groups
-// that are complete, whose publication makes the copy safe, and start the others empty, as if never resolved, so this
-// task resolves them in its overlay. A union's property caches are tables other tasks add to under a lock; the
-// overlay starts its own.
-void Checker::resetUnfinishedGroups(PreludeTypeOverlay* ov, Type* t) {
-  uint16_t lazy = t->lazyObjectFlags.load(std::memory_order_acquire);
-  if (t->asStructuredType() != nullptr && (lazy & lazyObjectFlagBits(ObjectFlags::MembersComplete)) == 0) {
-    ov->members = nullptr;
-    ov->properties = {};
-    ov->extra = nullptr;
-    ov->lazy = nullptr;
-    ov->privateFlags &= ~ObjectFlags::MembersResolved;
-  }
-  if (TypeReference* r = t->asTypeReference();
-      r != nullptr && r->node != nullptr && (lazy & Type::kTypeArgumentsCompleteBit) == 0) {
-    ov->resolvedTypeArguments = {};
-  }
-  if (InterfaceType* iface = t->asInterfaceType(); iface != nullptr) {
-    if ((lazy & Type::kBaseTypesCompleteBit) == 0) {
-      ov->baseTypesResolved = false;
-      ov->resolvedBaseTypes = {};
-    }
-    if (iface->declaredMembersState.load(std::memory_order_acquire) != 2) {
-      ov->declaredMembersResolved = false;
-      ov->declaredMembers = nullptr;
-      ov->declaredCallSignatures = {};
-      ov->declaredConstructSignatures = {};
-      ov->declaredIndexInfos = {};
-    }
-  }
-  if (t->asUnionOrIntersectionType() != nullptr) {
-    ov->propertyCache = nullptr;
-    ov->propertyCacheWithoutFunctionPropertyAugment = nullptr;
-    if ((lazy & Type::kUnionPropertiesCompleteBit) == 0) {
-      ov->resolvedProperties = {};
-    }
-  }
-  if (t->kind == TypeKind::Union && (lazy & Type::kKeyPropertyCompleteBit) == 0) {
-    ov->keyPropertyName = {};
-    ov->constituentMap = nullptr;
-  }
 }
 
 void Checker::privatizeTypeMembers(Type* t) {
@@ -1281,8 +1318,7 @@ ast::Symbol* Checker::getGlobalTypeAliasSymbol(std::string_view name, size_t ari
   // Resolve the declared type of the symbol. This resolves type parameters for the type alias so that we can check
   // arity.
   getDeclaredTypeOfSymbol(symbol);
-  const TypeAliasLinks* aliasLinks = typeAliasLinks_.tryGet(symbol);
-  if (aliasLinks == nullptr || aliasLinks->typeParameters.size() != arity) {
+  if (cachedTypeAliasParameters(symbol).size() != arity) {
     if (reportErrors) {
       auto decls = symbol->declarations();
       auto decl = std::ranges::find_if(decls, [](ast::Node* d) { return ast::isTypeAliasDeclaration(d); });
@@ -2331,6 +2367,8 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
   if (store_ != nullptr && activeTask_ == nullptr) {
     if (store::FileId fileId = store_->fileIdOf(sourceFile); fileId != kInvalidStoreFile) {
       TSPP_ASSERT(ownedTask_ != nullptr, "checker store: missing task");
+      firstTypeIdInFile_ = storeTypeIds_.next;
+      checkedReferences_.clear();
       ownedTask_->beginFile(fileId);
       activeTask_ = ownedTask_.get();
       checkSourceFileBody(sourceFile, links, checkUnused);
@@ -3318,7 +3356,10 @@ void Checker::checkAccessorDeclaration(ast::Node* node) {
       }
     }
   }
-  Type* returnType = getTypeOfAccessors(getSymbolOfDeclaration(node));
+  // An importer may already be inferring the getter's return type while its
+  // own file runs this deferred check. Use the same claim on the symbol.
+  ast::Symbol* symbol = getSymbolOfDeclaration(node);
+  Type* returnType = sharesClaims() ? getTypeOfSymbol(symbol) : getTypeOfAccessors(symbol);
   if (node->kind == ast::Kind::GetAccessor) {
     checkAllCodePathsInNonVoidFunctionReturnOrThrow(node, returnType);
   }
@@ -7284,7 +7325,9 @@ void Checker::checkExternalModuleExports(ast::Node* node) {
     return;
   }
   ModuleSymbolLinks* links = moduleSymbolLinks_.get(moduleSymbol);
-  if (!links->exportsChecked) {
+  // A module and an export assignment in another declaration can reach this
+  // check together. Only the first task needs to report the diagnostics.
+  if (!std::atomic_ref(links->exportsChecked).exchange(true, std::memory_order_acq_rel)) {
 #ifdef TSPP_CENSUS
     censusCheckOnceSymbol(moduleSymbol);
 #endif
@@ -7330,7 +7373,6 @@ void Checker::checkExternalModuleExports(ast::Node* node) {
         }
       }
     }
-    links->exportsChecked = true;
   }
 }
 
@@ -7589,6 +7631,12 @@ void Checker::checkTypeReferenceNode(ast::Node* node) {
 
 void Checker::checkTypeReferenceOrImport(ast::Node* node) {
   Type* t = getTypeFromTypeNode(node);
+  // Even if another task made the type, an explicit reference here establishes that
+  // it predates types we make later in this file. Inference uses this in invokeOnce.
+  if (sharesClaims() && activeTask_ != nullptr && core::hasFlag(t->objectFlags, ObjectFlags::Reference) &&
+      !madeInCurrentFile(t)) {
+    checkedReferences_.try_emplace(t, storeTypeIds_.next);
+  }
   if (!isErrorType(t)) {
     if (!node->typeArguments().empty()) {
       std::span<Type* const> typeParameters = getTypeParametersForTypeReferenceOrImport(node);

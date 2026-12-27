@@ -408,12 +408,13 @@ std::vector<ast::DiagnosticPtr> Checker::getGlobalDiagnostics() {
 void Checker::produceDeferredDiagnostics() {
   // Match Go's `for _, cb := range c.deferredDiagnosticCallbacks { cb() }; c.deferredDiagnosticCallbacks = nil`:
   // iterate over the callbacks queued before this pass, then discard any callbacks appended while running them.
-  // Store tasks run those too. They come from code that printing a type checked for the first time, and the result is
-  // cached, so whether tsgo reports their errors depends on which file it checks first.
   size_t queued = deferredDiagnosticCallbacks_.size();
-  for (size_t i = 0; i < (shareInstantiationMaps_ ? deferredDiagnosticCallbacks_.size() : queued); ++i) {
+  for (size_t i = 0; i < queued; ++i) {
     auto cb = deferredDiagnosticCallbacks_[i];
     cb();
+  }
+  if (deferredDiagnosticCallbacks_.size() != queued) {
+    noteOrderDependence();
   }
   deferredDiagnosticCallbacks_.clear();
 }
@@ -3236,7 +3237,10 @@ Type* Checker::getWriteTypeOfAccessors(ast::Symbol* symbol) {
     }
     // Absent an explicit setter type annotation we use the read type of the accessor.
     if (links->getWriteType() == nullptr) {
-      setValueSymbolWriteType(arena_, links, writeType != nullptr ? writeType : getTypeOfAccessors(symbol));
+      if (writeType == nullptr) {
+        writeType = sharesClaims() ? getTypeOfSymbol(symbol) : getTypeOfAccessors(symbol);
+      }
+      setValueSymbolWriteType(arena_, links, writeType);
     }
   }
   return links->getWriteType();
@@ -4569,12 +4573,12 @@ Type* Checker::getDeclaredTypeOfClassOrInterface(ast::Symbol* symbol) {
           core::hasFlag(symbol->flags(), ast::SymbolFlags::Class) ? ObjectFlags::Class : ObjectFlags::Interface;
       Type* t = newObjectType(kind, symbol);
       activeTask_->writeProvisional(store_->declaredTypes(), sk.file, sk.key, t->id);
-      if (shareInstantiationMaps_) {
-        // Other tasks reach the declared type through the shared links before this task commits; it goes there now,
-        // before it is filled in, as the task's own provisional entry does, so no task makes a second one.
-        std::atomic_ref(declaredTypeLinks_.get(symbol)->declaredType).store(t, std::memory_order_release);
-      }
       finishType(kind, t);
+      if (shareInstantiationMaps_) {
+        // The provisional entry is only for this task's recursion. Other tasks need the type parameters,
+        // the Reference flag and thisType before they can use the type.
+        storeField(declaredTypeLinks_.get(symbol)->declaredType, t);
+      }
       activeTask_->writeWithPayloads(store_->declaredTypes(), sk.file, sk.key, t->id, frame.peek());
       frame.commitAndDrop();
       return t;
@@ -4674,16 +4678,17 @@ Type* Checker::tryGetDeclaredTypeOfSymbol(ast::Symbol* symbol) {
       if (waitForClaim(&state, [&] { return state.load(std::memory_order_acquire) != 1; })) {
         continue;
       }
-      // Waiting would never end. A class or interface's declared type is on the shared links from the moment it is
-      // made, so this task takes it as is, as one checker's recursion would.
-      // TODO(M4 4c): the fields finishType fills in (thisType, type parameters, the Reference flag) are still
-      // written while this task may read them.
-      if (Type* early = std::atomic_ref(declaredTypeLinks_.get(symbol)->declaredType).load(std::memory_order_acquire);
-          early != nullptr) {
-        return early;
+      // The program will recheck this cycle. A recursive base can see the initial class or interface
+      // shape, but must not read the object another task is still filling in.
+      if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Class | ast::SymbolFlags::Interface)) {
+        ObjectFlags kind =
+            core::hasFlag(symbol->flags(), ast::SymbolFlags::Class) ? ObjectFlags::Class : ObjectFlags::Interface;
+        return newObjectType(kind, symbol);
       }
-      // Any other declared type (a type alias's, say) has no early object: this task computes it without the claim
-      // and does not publish it, as for a symbol's type. The result depends on which task got there first.
+      if (core::hasFlag(symbol->flags(), ast::SymbolFlags::Enum | ast::SymbolFlags::TypeAlias)) {
+        // Only the owner may fill an enum's member values or a generic alias's parameter list.
+        return errorType_;
+      }
       return tryGetDeclaredTypeOfSymbolWorker(symbol);
     }
     if (state.compare_exchange_weak(st, 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
@@ -5660,8 +5665,9 @@ Type* Checker::getDeclaredTypeOfTypeAlias(ast::Symbol* symbol) {
         // an instantiation of the type alias with the type parameters supplied as type arguments.
         TypeAliasLinks* links = typeAliasLinks_.get(symbol);
         links->typeParameters = arena_.copyArray<Type*>(typeParameters);
-        links->instantiations = newInstantiationMap();
-        links->instantiations->insert(getTypeListKey(links->typeParameters), t);
+        InstantiationMap* instantiations = newInstantiationMap();
+        instantiations->insert(getTypeListKey(links->typeParameters), t);
+        storeField(links->instantiations, instantiations);
       }
       if (t == intrinsicMarkerType_ && symbol->name() == "BuiltinIteratorReturn") {
         t = strictBuiltinIteratorReturn_ ? undefinedType_ : anyType_;
@@ -6956,7 +6962,7 @@ ast::Symbol* Checker::getApplicableIndexSymbol(Type* t, Type* keyType) {
     return nullptr;
   }
   bool isPreludeInfo = prelude_ != nullptr && prelude_->ownsIndexInfo(info);
-  ast::Symbol* cached = info->indexSymbol;
+  ast::Symbol* cached = loadPublished(info->indexSymbol);
   if (cached == nullptr && isPreludeInfo) {
     if (auto it = preludeIndexInfoSymbols_.find(info); it != preludeIndexInfoSymbols_.end()) {
       cached = it->second;
@@ -6982,10 +6988,11 @@ ast::Symbol* Checker::getApplicableIndexSymbol(Type* t, Type* keyType) {
       valueSymbolLinks_.get(symbol)->resolvedType = info->valueType;
       if (isPreludeInfo) {
         preludeIndexInfoSymbols_[info] = symbol;
-      } else {
-        info->indexSymbol = symbol;
+        return symbol;
       }
-      cached = symbol;
+      // Different JSX tags in different files can reach the same string index
+      // signature. All tasks must use the same fully initialized symbol.
+      return publishOnce(info->indexSymbol, symbol);
     }
   }
   return cached;
@@ -8600,14 +8607,14 @@ Type* Checker::getReturnTypeOfSignature(Signature* sig) {
   if (!shareInstantiationMaps_ || isPreludeSignature(sig)) {
     return getReturnTypeOfSignatureWorker(sig);
   }
-  // As getTypeOfSymbol: one task resolves a signature's return type under the claim and publishes it; others read it
-  // once complete, or compute it themselves without publishing if waiting would close a cycle of tasks.
+  // One task resolves a signature's return type. A cycle between tasks gets the same provisional error
+  // as a cycle on this task's resolution stack. The program will recheck it.
   std::atomic<uint8_t>& state = sig->returnTypeState;
   constexpr uint8_t kFree = 0;
   constexpr uint8_t kClaimed = 1;
   constexpr uint8_t kComplete = 2;
   if (state.load(std::memory_order_acquire) == kComplete) [[likely]] {
-    return sig->resolvedReturnType;
+    return signatureResolvedReturnType(sig);
   }
   if (holdsClaim(&state)) {
     return getReturnTypeOfSignatureWorker(sig);
@@ -8615,11 +8622,11 @@ Type* Checker::getReturnTypeOfSignature(Signature* sig) {
   for (;;) {
     uint8_t st = state.load(std::memory_order_acquire);
     if (st == kComplete) {
-      return sig->resolvedReturnType;
+      return signatureResolvedReturnType(sig);
     }
     if (st == kClaimed) {
       if (!waitForClaim(&state, [&] { return state.load(std::memory_order_acquire) != kClaimed; })) {
-        return getReturnTypeOfSignatureWorker(sig);
+        return errorType_;
       }
       continue;
     }
@@ -8630,7 +8637,7 @@ Type* Checker::getReturnTypeOfSignature(Signature* sig) {
   pushClaim(&state);
   Type* t = getReturnTypeOfSignatureWorker(sig);
   popClaim(&state);
-  state.store(sig->resolvedReturnType != nullptr ? kComplete : kFree, std::memory_order_release);
+  state.store(signatureResolvedReturnType(sig) != nullptr ? kComplete : kFree, std::memory_order_release);
   return t;
 }
 
@@ -9309,14 +9316,15 @@ void Checker::resolveMappedTypeMembers(Type* t) {
     forEachMappedTypePropertyKeyTypeAndIndexSignatureKeyType(modifiersType, include, false /*stringsOnly*/,
                                                              addMemberForKeyType);
   } else {
+    // Go's forEachType visits a non-union once, even never. A key remapping
+    // like [K in T as string] can still produce a string index in that case.
     Type* lowerBound = getLowerBoundOfKeyType(constraintType);
-    Type* slot = nullptr;
-    std::vector<Type*> keyTypes;
-    for (Type* m : lowerBound->distributed(slot)) {
-      keyTypes.push_back(m);
-    }
-    for (Type* m : keyTypes) {
-      addMemberForKeyType(m);
+    if (lowerBound->isUnion()) {
+      for (Type* key : lowerBound->types()) {
+        addMemberForKeyType(key);
+      }
+    } else {
+      addMemberForKeyType(lowerBound);
     }
   }
   setStructuredTypeMembers(t, members, {}, {}, arena_.copyArray<IndexInfo*>(indexInfos));
@@ -10782,7 +10790,15 @@ bool Checker::containsUndefinedType(Type* t) {
 bool Checker::pushTypeResolution(TypeSystemEntity target, TypeSystemPropertyName propertyName) {
   int cycleStart = findResolutionCycleStartIndex(target, propertyName);
   if (cycleStart >= 0) {
-    noteOrderDependence();
+    // If an indexed access is its own base constraint, the cycle has only one entry point and
+    // getResolvedBaseConstraint always stores the circular constraint. Type parameters can also
+    // point to themselves, but their diagnostic includes the location that started the walk.
+    bool selfConstraint = propertyName == TypeSystemPropertyName::ResolvedBaseConstraint &&
+                          static_cast<size_t>(cycleStart) + 1 == typeResolutions_.size() &&
+                          std::get<Type*>(target)->kind == TypeKind::IndexedAccess;
+    if (!selfConstraint) {
+      noteOrderDependence();
+    }
     for (size_t i = static_cast<size_t>(cycleStart); i < typeResolutions_.size(); ++i) {
       typeResolutions_[i].result = false;
     }

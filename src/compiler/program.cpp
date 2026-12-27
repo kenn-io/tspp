@@ -3,17 +3,16 @@
 #include <algorithm>
 #include <atomic>
 #include <ranges>
-#include <thread>
 
 #include <tbb/task_arena.h>
 
 #include "binder/binder.hpp"
+#include "checker/census.hpp"
 #include "checker/emitresolver.hpp"
 #include "compiler/checkerpool.hpp"
 #include "compiler/loader.hpp"
 #include "core/assert.hpp"
 #include "core/compileroptions.hpp"
-#include "core/stack.hpp"
 #include "core/tristate.hpp"
 #include "core/workgroup.hpp"
 #include "declarations/transform.hpp"
@@ -36,7 +35,12 @@ std::unique_ptr<Program> Program::newProgram(const ProgramOptions& opts) {
   std::unique_ptr<Program> p(new Program());
   p->opts_ = opts;
   p->caseSensitivity_ = opts.host->fs().caseSensitivity();
-  p->processed_ = processAllProgramFiles(p->opts_, p->singleThreaded(), p->resolutionData_, p->cleanup_);
+  // Resolution traces report which import filled a package.json cache entry.
+  // Preserve the single-checker order in the trace. The store can still check
+  // the loaded files in parallel.
+  bool traceInOrder = p->useStore() && core::isTrue(p->options().traceResolution);
+  p->processed_ =
+      processAllProgramFiles(p->opts_, p->singleThreaded() || traceInOrder, p->resolutionData_, p->cleanup_);
   // Go creates the checker pool here; tspp's checker is not ported yet. Content mapper option diagnostics never
   // arise, since tspp runs no content mappers.
   p->verifyCompilerOptions();
@@ -183,7 +187,6 @@ std::vector<ast::DiagnosticPtr> Program::collectCheckerDiagnostics(
   }
   // Go collectCheckerDiagnosticsFromFiles: one task per checker, each checking its files in program order.
   std::span<ast::SourceFile* const> files = processed_.files;
-  std::vector<std::vector<ast::DiagnosticPtr>> diagnostics(files.size());
   if (!storeTaskOwners_.empty()) {
     // storeTasks(): each file's diagnostics come from the task that checked it.
     std::vector<ast::DiagnosticPtr> result;
@@ -194,6 +197,7 @@ std::vector<ast::DiagnosticPtr> Program::collectCheckerDiagnostics(
     }
     return sortAndDeduplicateDiagnostics(std::move(result));
   }
+  std::vector<std::vector<ast::DiagnosticPtr>> diagnostics(files.size());
   checkerPool().forEachCheckerGroupDo(
       files, singleThreaded(),
       [&](checker::Checker& c, size_t fileIndex, ast::SourceFile* file) { diagnostics[fileIndex] = collect(c, file); });
@@ -311,12 +315,7 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile*
     storeTasksDeclined_ = true;
   }
   if (storeTasks() > 1 && !storeTasksDeclined_ && createStoreTaskCheckers(storeTasks())) {
-    if (sourceFile == nullptr) {
-      return getSemanticDiagnosticsWithStoreTasks(nullptr);
-    }
-    // The tasks check every file once; a file's diagnostics come from the task that checked it
-    // (getTypeCheckerForFileExclusive).
-    getSemanticDiagnosticsWithStoreTasks(sourceFile);
+    checkWithStoreTasks(sourceFile);
   }
   if (useStore() && storeDiscardAndRecheck()) {
     checker::CheckerStore* store = checkerStore();
@@ -327,10 +326,9 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnostics(ast::SourceFile*
       (void)poolChecker;
       if (store->program().lastStored() == 0) {
         bool checkUnused = core::isTrue(options().noUnusedLocals) || core::isTrue(options().noUnusedParameters);
-        // The discarded checker's types may sit in the store's shared intern tables, so it lives as long as the
-        // program.
+        // The store's id registries still point at objects the discarded checker made.
         checker::Checker& discardedChecker = *discardedCheckers_.emplace_back(
-            std::make_unique<checker::Checker>(*checkerHost_, /*discardsResults=*/true));
+            std::make_unique<checker::Checker>(*checkerHost_, checker::Checker::StoreRole::Discard));
         if (sourceFile != nullptr) {
           if (!skipTypeChecking(sourceFile, false)) {
             discardedChecker.checkSourceFileDiscarded(sourceFile, checkUnused);
@@ -540,9 +538,8 @@ const checker::DenseLayout& Program::denseLayout() {
 const checker::CheckerPrelude* Program::checkerPrelude() {
   denseLayout();
   checkerPool();
-  SharedCheckerState& state = *sharedCheckerState_;
-  std::call_once(state.preludeOnce, [&] { state.prelude = checker::CheckerPrelude::build(*checkerHost_); });
-  return state.prelude.get();
+  std::call_once(preludeOnce_, [&] { prelude_ = checker::CheckerPrelude::build(*checkerHost_); });
+  return prelude_.get();
 }
 
 checker::CheckerStore* Program::checkerStore() {
@@ -550,9 +547,8 @@ checker::CheckerStore* Program::checkerStore() {
     return nullptr;
   }
   bindSourceFiles();
-  SharedCheckerState& state = *sharedCheckerState_;
-  std::call_once(state.storeOnce, [&] { state.store = checker::CheckerStore::build(processed_.files); });
-  return state.store.get();
+  std::call_once(storeOnce_, [&] { store_ = checker::CheckerStore::build(processed_.files); });
+  return store_.get();
 }
 
 CheckerPool& Program::checkerPool() {
@@ -1402,15 +1398,26 @@ bool Program::createStoreTaskCheckers(int tasks) {
     storeTasksDeclined_ = true;
     return false;
   }
-  // As in CheckerPool, more checkers than files would be idle.
-  const size_t count = std::min(static_cast<size_t>(tasks), processed_.files.size());
+  // Skipped files (often the entire standard library) need no worker. With at most one
+  // eligible file, use the pool's single store task, just as with --store --checkers 1.
+  size_t count = 0;
+  for (ast::SourceFile* file : processed_.files) {
+    if (!skipTypeChecking(file, false) && ++count == static_cast<size_t>(tasks)) {
+      break;
+    }
+  }
+  if (count < 2) {
+    storeTasksDeclined_ = true;
+    return false;
+  }
   for (size_t t = 0; t < count; t++) {
-    storeTaskCheckers_.push_back(std::make_unique<checker::Checker>(*checkerHost_));
+    storeTaskCheckers_.push_back(
+        std::make_unique<checker::Checker>(*checkerHost_, checker::Checker::StoreRole::Shared));
   }
   return true;
 }
 
-std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks(ast::SourceFile* firstFile) {
+void Program::checkWithStoreTasks(ast::SourceFile* firstFile) {
   std::span<ast::SourceFile* const> files = processed_.files;
   if (storeTaskOwners_.empty()) {
     std::vector<checker::Checker*> owners(files.size());
@@ -1425,7 +1432,7 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks(as
       if (skipTypeChecking(files[i], false)) {
         continue;
       }
-      if (opts_.storeTaskThreads && files[i] == firstFile) {
+      if (files[i] == firstFile) {
         // A file-specific query sets the check order. Finish it before another file can cache the result
         // of a cycle and move its diagnostic. The first tasks can then start the other files.
         check(tasks - 1, i);
@@ -1433,75 +1440,48 @@ std::vector<ast::DiagnosticPtr> Program::getSemanticDiagnosticsWithStoreTasks(as
         work.push_back(i);
       }
     }
+    checker::CheckerStore* store = checkerStore();
     if (opts_.storeTaskThreads) {
+      // Don't start more files once we know we'll throw away this pass. Finish each active file so that
+      // tasks waiting on its claims can also finish.
       // Start each task with a distinct file. After that, take the next file in program order as soon as
-      // a checker is free. The cursor only assigns indices. Joining publishes each file's unique owner.
+      // a checker is free. The cursor only assigns indices. Waiting for the group publishes each file's owner.
       std::atomic<size_t> next{tasks};
-      std::vector<std::thread> threads;
-      for (size_t task = 0; task < std::min(tasks, work.size()); task++) {
-        threads.emplace_back([&, task] {
-          core::callWithStack(core::goMaxStackSize, [&] {
-            for (size_t index = task; index < work.size(); index = next.fetch_add(1, std::memory_order_relaxed)) {
+      tbb::this_task_arena::isolate([&] {
+        core::WorkGroup group(false);
+        for (size_t task = 0; task < std::min(tasks, work.size()) && !store->orderDependent(); task++) {
+          group.queue([&, task] {
+            for (size_t index = task; index < work.size() && !store->orderDependent();
+                 index = next.fetch_add(1, std::memory_order_relaxed)) {
               check(task, work[index]);
             }
           });
-        });
-      }
-      for (std::thread& t : threads) {
-        t.join();
-      }
+        }
+        group.runAndWait();
+      });
     } else {
-      for (size_t index = 0; index < work.size(); index++) {
+      for (size_t index = 0; index < work.size() && !store->orderDependent(); index++) {
         check(index % tasks, work[index]);
       }
     }
-    storeTaskOwners_ = std::move(owners);
-    if (opts_.storeTaskThreads && checkerStore()->orderDependent()) {
-      return recheckWithOneStoreTask(firstFile);
+    if (store->orderDependent() || !checker::Checker::storeVariancesAgree(*store)) {
+#ifdef TSPP_CENSUS
+      checker::census::record(checker::census::Event::StoreRecheck, 0, nullptr);
+#endif
+      // Store mode reserved a single checker in the pool, still unused. Let collectCheckerDiagnostics
+      // check the files with it in program order (or as queried), without sharing or ranking types.
+      // It collects each file's diagnostics before a later file can add an error to an earlier one.
+      storeTaskCheckers_.clear();
+      store_.reset();
+      prelude_.reset();
+      recheckedWithOneTask_ = true;
+      return;
     }
+    storeTaskOwners_ = std::move(owners);
   }
   for (const std::unique_ptr<checker::Checker>& c : storeTaskCheckers_) {
     c->syncStoreDiagnostics();
   }
-  if (firstFile != nullptr) {
-    // The caller asks the file's owner for its diagnostics. After a recheck, asking for the others here would check
-    // them before their turn.
-    return {};
-  }
-  std::vector<ast::DiagnosticPtr> result;
-  for (size_t i = 0; i < files.size(); i++) {
-    if (checker::Checker* owner = storeTaskOwners_[i]; owner != nullptr) {
-      std::vector<ast::DiagnosticPtr> d = getSemanticDiagnosticsWithChecker(*owner, files[i]);
-      result.insert(result.end(), std::make_move_iterator(d.begin()), std::make_move_iterator(d.end()));
-    }
-  }
-  return sortAndDeduplicateDiagnostics(std::move(result));
-}
-
-// Tasks on several threads reach files in no fixed order. If one of them met a result that depends on that order, drops
-// everything they computed and checks the files with one task, as a single checker does: in program order, or, once a
-// query has named firstFile, in the order queries ask for them. Returns every file's diagnostics, or none with
-// firstFile.
-std::vector<ast::DiagnosticPtr> Program::recheckWithOneStoreTask(ast::SourceFile* firstFile) {
-  storeTaskCheckers_.clear();
-  sharedCheckerState_ = std::make_unique<SharedCheckerState>();
-  TSPP_ASSERT(createStoreTaskCheckers(1), "checker store: the prelude was built before");
-  checker::Checker* c = storeTaskCheckers_.front().get();
-  std::span<ast::SourceFile* const> files = processed_.files;
-  std::vector<ast::DiagnosticPtr> result;
-  for (size_t i = 0; i < files.size(); i++) {
-    if (storeTaskOwners_[i] != nullptr) {
-      storeTaskOwners_[i] = c;
-      if (firstFile == nullptr) {
-        // Take a file's diagnostics before checking the next one. Checking a later file can report a cycle in this
-        // one, and tsgo drops an error in a file whose diagnostics it already has.
-        std::vector<ast::DiagnosticPtr> d = getSemanticDiagnosticsWithChecker(*c, files[i]);
-        result.insert(result.end(), std::make_move_iterator(d.begin()), std::make_move_iterator(d.end()));
-      }
-    }
-  }
-  recheckedWithOneTask_ = true;
-  return sortAndDeduplicateDiagnostics(std::move(result));
 }
 
 // getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file, including bind diagnostics,

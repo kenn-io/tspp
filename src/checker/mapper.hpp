@@ -25,6 +25,7 @@ struct SimpleTypeMapper : TypeMapperBase {
 };
 
 struct ArrayTypeMapper : TypeMapperBase {
+  uint32_t consecutiveSources = 0;
   std::span<Type* const> sources;
   std::span<Type* const> targets;
 
