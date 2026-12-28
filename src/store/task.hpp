@@ -30,6 +30,8 @@ class Task {
   // change during the visit. Must be called with no uncommitted writes, diagnostics, or unresolved provisional
   // placeholders pending from a previous file.
   void beginFile(FileId file);
+  FileId visitedFile() const { return visited_; }
+  bool earlierFilesFinalAtStart() const { return prefixAtStart_ >= visited_; }
   // Called at a statement boundary with nothing in progress: other files' entries committed since their snapshots
   // become visible.
   void endStatement();

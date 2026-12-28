@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <ranges>
 #include <thread>
 #include <utility>
 
@@ -394,9 +395,7 @@ std::vector<ast::DiagnosticPtr> Checker::getSuggestionDiagnostics(ast::SourceFil
 
 std::vector<ast::DiagnosticPtr> Checker::getDiagnosticsImpl(ast::SourceFile* sourceFile,
                                                             ast::DiagnosticsCollection& collection) {
-  bool checkUnused = core::isTrue(compilerOptions_.noUnusedLocals) ||
-                     core::isTrue(compilerOptions_.noUnusedParameters) || &collection == &suggestionDiagnostics_;
-  checkSourceFile(sourceFile, checkUnused);
+  checkSourceFile(sourceFile, &collection == &suggestionDiagnostics_, nullptr);
   return collection.getDiagnosticsForFile(sourceFile);
 }
 
@@ -10787,20 +10786,83 @@ bool Checker::containsUndefinedType(Type* t) {
   return core::hasFlag(t->flags, TypeFlags::Undefined);
 }
 
+// Every entry in a closed walk caches the circular constraint, regardless of
+// which one we reach first. Only follow edges computeBaseConstraint must take.
+// Resolving another constraint here could itself change the resolution stack.
+bool Checker::isClosedBaseConstraintCycle(std::span<const TypeResolution> cycle) {
+  Type* next = std::get<Type*>(cycle.front().target);
+  if (cycle.size() == 1) {
+    if (next->kind == TypeKind::IndexedAccess) {
+      return true;
+    }
+    if (next->kind == TypeKind::TypeParameter) {
+      if (next->symbol == nullptr || next->symbol->declarations().size() != 1 ||
+          getConstraintDeclaration(next) != nullptr) {
+        return false;
+      }
+      auto* infer = next->symbol->declarations().front()->parent;
+      if (infer == nullptr || !ast::isInferTypeNode(infer)) {
+        return false;
+      }
+      // Even a bare 'infer U' can inherit a constraint in F<infer U>.
+      // While forming F<U>, one task can encounter a cycle before another
+      // instantiates the constraint. Check the corresponding alias parameter.
+      auto* ref = ast::walkUpParenthesizedTypes(infer->parent);
+      if (ref == nullptr || !ast::isTypeReferenceNode(ref)) {
+        return false;
+      }
+      auto* symbol = getResolvedSymbolOrNil(ref);
+      if (symbol == nullptr || !core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias)) {
+        return false;
+      }
+      auto parameters = cachedTypeAliasParameters(symbol);
+      auto arguments = ref->typeArguments();
+      for (size_t i = 0; i < std::min(parameters.size(), arguments.size()); ++i) {
+        if (ast::skipTypeParentheses(arguments[i]) == infer) {
+          return getConstraintDeclaration(parameters[i]) == nullptr;
+        }
+      }
+      return false;
+    }
+  }
+  for (const auto& step : std::views::reverse(cycle)) {
+    if (step.propertyName != TypeSystemPropertyName::ResolvedBaseConstraint) {
+      return false;
+    }
+    Type* t = std::get<Type*>(step.target);
+    if (t->flags == TypeFlags::Union) {
+      if (std::ranges::find(t->types(), next) == t->types().end()) {
+        return false;
+      }
+    } else if (t->kind == TypeKind::Conditional &&
+               interns_->cachedTypes_.find(CachedTypeKey{CachedTypeKind::SimplifiedConditionalTypeForReading, t->id}) ==
+                   t) {
+      auto* conditional = t->asConditionalType();
+      Type* constraint = conditionalResolvedConstraintOfDistributive(conditional);
+      if (constraint == noConstraintType_) {
+        constraint = conditionalResolvedDefaultConstraint(conditional);
+      }
+      if (constraint != next) {
+        return false;
+      }
+    } else {
+      return false;
+    }
+    next = t;
+  }
+  return true;
+}
+
 bool Checker::pushTypeResolution(TypeSystemEntity target, TypeSystemPropertyName propertyName) {
   int cycleStart = findResolutionCycleStartIndex(target, propertyName);
   if (cycleStart >= 0) {
-    // If an indexed access is its own base constraint, the cycle has only one entry point and
-    // getResolvedBaseConstraint always stores the circular constraint. Type parameters can also
-    // point to themselves, but their diagnostic includes the location that started the walk.
-    bool selfConstraint = propertyName == TypeSystemPropertyName::ResolvedBaseConstraint &&
-                          static_cast<size_t>(cycleStart) + 1 == typeResolutions_.size() &&
-                          std::get<Type*>(target)->kind == TypeKind::IndexedAccess;
-    if (!selfConstraint) {
+    auto cycle = std::span(typeResolutions_).subspan(static_cast<size_t>(cycleStart));
+    if (store_ != nullptr &&
+        (propertyName != TypeSystemPropertyName::ResolvedBaseConstraint || !isClosedBaseConstraintCycle(cycle))) {
       noteOrderDependence();
     }
-    for (size_t i = static_cast<size_t>(cycleStart); i < typeResolutions_.size(); ++i) {
-      typeResolutions_[i].result = false;
+    for (auto& step : cycle) {
+      step.result = false;
     }
     return false;
   }

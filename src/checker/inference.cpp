@@ -21,11 +21,36 @@ struct InferenceState {
   InferencePriority inferencePriority = InferencePriorityNone;
   bool contravariant = false;
   bool bivariant = false;
-  ExpandingFlags expandingFlags = ExpandingFlags::None;
   Type* propagationType = nullptr;
-  ankerl::unordered_dense::map<CacheHashKey, InferencePriority, CacheHashKeyHash> visited;
+  struct Visit {
+    InferencePriority priority = InferencePriorityCircularity;
+    bool partial = false;
+    bool uncertain = false;
+  };
+  ankerl::unordered_dense::map<CacheHashKey, Visit, CacheHashKeyHash> visited;
   std::vector<Type*> sourceStack;
   std::vector<Type*> targetStack;
+
+  // The checker stops when both sides expand. In the store the second
+  // occurrence on either side can depend on which file made a type first.
+  struct Nesting {
+    ExpandingFlags actual = ExpandingFlags::None;
+    ExpandingFlags possible = ExpandingFlags::None;
+    ExpandingFlags certain = ExpandingFlags::None;
+  } nesting;
+  // A union with one bare type parameter needs to know whether one of its
+  // own matches used a priority that could change in another file order.
+  size_t uncertainPriorities = 0;
+  bool checkingCandidates = false;
+  bool nestedCutoff = false;
+  struct Candidate {
+    const std::vector<Type*>* list;
+    Type* source;
+    Type* target;
+    InferencePriority priority;
+    bool operator==(const Candidate&) const = default;
+  };
+  std::optional<Candidate> pendingCandidate;
 
   CacheHashKey key(Type* source, Type* target) const {
     return {(static_cast<uint64_t>(source->id) << 32) | static_cast<uint64_t>(target->id),
@@ -112,6 +137,9 @@ void Checker::inferTypes(std::span<InferenceInfo* const> inferences, Type* origi
   n.inferencePriority = InferencePriorityMaxValue;
   n.contravariant = contravariant;
   inferFromTypes(n, originalSource, originalTarget);
+  if (n.pendingCandidate) {
+    noteOrderDependence();
+  }
 }
 
 void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
@@ -119,6 +147,10 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
     return;
   }
   if (source == wildcardType_ || source == blockedStringType_) {
+    // The visited key doesn't include the propagation type.
+    if (n.checkingCandidates) {
+      noteOrderDependence();
+    }
     // We are inferring from an 'any' type. We want to infer this type for every type parameter
     // referenced in the target type, so we record it as the propagation type and infer from the
     // target to itself. Then, as we find candidates we substitute the propagation type.
@@ -222,27 +254,37 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
         if (candidate == blockedStringType_) {
           return;
         }
-        if (n.priority < inference->priority) {
-          inference->candidates.clear();
-          inference->contraCandidates.clear();
-          inference->topLevel = true;
-          inference->priority = n.priority;
-        }
-        if (n.priority == inference->priority) {
-          // We make contravariant inferences only if we are in a pure contravariant position,
-          // i.e. only if we have not descended into a bivariant position.
-          if (n.contravariant && !n.bivariant) {
-            if (std::ranges::find(inference->contraCandidates, candidate) == inference->contraCandidates.end()) {
-              inference->contraCandidates.push_back(candidate);
-              clearCachedInferences(n.inferences);
-            }
-          } else if (std::ranges::find(inference->candidates, candidate) == inference->candidates.end()) {
-            inference->candidates.push_back(candidate);
-            clearCachedInferences(n.inferences);
+        // We make contravariant inferences only in a purely contravariant position.
+        auto& list = n.contravariant && !n.bivariant ? inference->contraCandidates : inference->candidates;
+        bool better = n.priority < inference->priority;
+        if (better || (n.priority == inference->priority && std::ranges::find(list, candidate) == list.end())) {
+          // A recursive method can supply the same candidate as a later member.
+          // Leave the lists, priority and top-level flag alone until an unaffected
+          // path supplies it in exactly the same position.
+          InferenceState::Candidate addition{&list, candidate, target, n.priority};
+          if (n.pendingCandidate && *n.pendingCandidate != addition) {
+            noteOrderDependence();
           }
+          if (n.checkingCandidates) {
+            n.pendingCandidate = addition;
+            n.inferencePriority = std::min(n.inferencePriority, n.priority);
+            return;
+          }
+          n.pendingCandidate.reset();
+          if (better) {
+            inference->candidates.clear();
+            inference->contraCandidates.clear();
+            inference->topLevel = true;
+            inference->priority = n.priority;
+          }
+          list.push_back(candidate);
+          clearCachedInferences(n.inferences);
         }
         if ((n.priority & InferencePriorityReturnType) == 0 && core::hasFlag(target->flags, TypeFlags::TypeParameter) &&
             inference->topLevel && !isTypeParameterAtTopLevel(n.originalTarget, target, 0)) {
+          if (n.checkingCandidates || n.pendingCandidate) {
+            noteOrderDependence();
+          }
           inference->topLevel = false;
           clearCachedInferences(n.inferences);
         }
@@ -392,15 +434,383 @@ void Checker::inferFromContravariantTypesWithPriority(InferenceState& n, Type* s
   n.priority = savePriority;
 }
 
+namespace {
+
+bool eagerReference(Type* t) {
+  return t->kind == TypeKind::TypeReference && t->asTypeReference()->node == nullptr && t->alias == nullptr;
+}
+
+// A reference must already exist to be used as a type argument. Three
+// steps also cover an intersection whose members carry the original
+// intersection as their final (this) argument. Don't resolve any types.
+bool madeFromType(const Checker& c, Type* outer, Type* inner, int depth = 3) {
+  if (outer == inner) {
+    return true;
+  }
+  if (depth == 0) {
+    return false;
+  }
+  auto contains = [&](std::span<Type* const> parts) {
+    return parts.size() <= 32 &&
+           std::ranges::any_of(parts, [&](Type* p) { return madeFromType(c, p, inner, depth - 1); });
+  };
+  return (outer->alias != nullptr && contains(outer->alias->typeArguments)) ||
+         (eagerReference(outer) && contains(c.resolvedTypeArguments(outer->asTypeReference()))) ||
+         (core::hasFlag(outer->flags, TypeFlags::UnionOrIntersection) && contains(outer->types()));
+}
+
+// Can X be identical to F<T>? If so, matching X | F<X> to T | F<T> could
+// remove X and F<T> first, leaving the whole F<X> as a candidate for T.
+// Use only facts available without asking the relater to resolve more types.
+bool distinctFromReference(const Checker& c, Type* x, Type* generic) {
+  if (!core::hasFlag(x->flags, TypeFlags::StructuredOrInstantiable)) {
+    return true;
+  }
+  if (generic->kind != TypeKind::Interface) {
+    return false;
+  }
+  InterfaceType* d = generic->asInterfaceType();
+  if (!c.interfaceBaseTypesResolved(d) || !c.interfaceResolvedBaseTypes(d).empty()) {
+    return false;
+  }
+  // Without instantiable parts, normalization can only keep the intersection or reduce it to never.
+  if (x->flags == TypeFlags::Intersection) {
+    return std::ranges::none_of(x->types(), [](Type* t) { return core::hasFlag(t->flags, TypeFlags::Instantiable); });
+  }
+  // An interface with its own members won't normalize to a base. F has no
+  // bases, so its declarations bound the number of properties on F<T>.
+  if (x->kind != TypeKind::Interface || x->symbol == nullptr || ast::symbolTableSize(x->symbol->members()) == 0 ||
+      !c.membersResolvedForReader(x) || d->declaredMembersState.load(std::memory_order_acquire) != 2) {
+    return false;
+  }
+  StructuredType* obj = x->asStructuredType();
+  LazyState* lazy = c.structuredLazyState(obj);
+  size_t count = lazy != nullptr ? lazy->layout->properties().size() : c.structuredProperties(obj).size();
+  return count > ast::symbolTableSize(c.interfaceDeclaredMembers(d));
+}
+
+}  // namespace
+
+bool Checker::knownBefore(Type* t, Type* later) const {
+  if (madeFromType(*this, later, t)) {
+    return true;
+  }
+  if (t->alias != nullptr || !madeInCurrentFile(later)) {
+    return false;
+  }
+  if (madeInCurrentFile(t)) {
+    if (t->id >= later->id) {
+      return false;
+    }
+  } else {
+    auto it = checkedReferences_.find(t);
+    if (it == checkedReferences_.end() || it->second > later->id) {
+      return false;
+    }
+  }
+  // This file saw t first. An unfinished earlier file could have read a
+  // property that creates later before either use here. It cannot create a
+  // reference whose argument is a literal or function local to an unreachable module.
+  if (activeTask_->earlierFilesFinalAtStart()) {
+    return true;
+  }
+  if (eagerReference(later)) {
+    for (Type* arg : resolvedTypeArguments(later->asTypeReference())) {
+      if (!madeInCurrentFile(arg) || arg->symbol == nullptr || arg->symbol->declarations().size() != 1) {
+        continue;
+      }
+      ast::Node* decl = arg->symbol->declarations().front();
+      if (ast::isFunctionTypeNode(decl) || ast::isObjectLiteralExpression(decl)) {
+        ast::SourceFile* file = ast::getSourceFileOfNode(decl);
+        if (store_->fileIdOf(file) == activeTask_->visitedFile()) {
+          return program_.onlyImportedByLaterFiles(file);
+        }
+      }
+    }
+  }
+  return false;
+}
+
+// An array of an inline type literal gets its own element type. It can't
+// have been implicitly instantiated before the annotation was resolved.
+bool Checker::arrayOfInlineType(Type* t) {
+  if (t->target() != globalArrayType_ || !core::hasFlag(t->objectFlags, ObjectFlags::FromTypeNode)) {
+    return false;
+  }
+  auto args = resolvedTypeArguments(t->asTypeReference());
+  if (args.size() != 1) {
+    return false;
+  }
+  Type* element = args.front();
+  if (element->kind != TypeKind::Object || element->alias != nullptr || element->symbol == nullptr ||
+      core::hasFlag(element->objectFlags, ObjectFlags::Instantiated) || element->symbol->declarations().size() != 1) {
+    return false;
+  }
+  ast::Node* decl = element->symbol->declarations().front();
+  if (!ast::isTypeLiteralNode(decl) || decl->parent == nullptr || !ast::isArrayTypeNode(decl->parent)) {
+    return false;
+  }
+  // Only inspect a published result. Don't wait on a claim to justify a shortcut.
+  const TypeNodeLinks* links = typeNodeLinks_.tryGet(decl->parent);
+  return links != nullptr && loadField(links->resolvedType) == t;
+}
+
+// Follow the same wrappers as isDeeplyNestedType without resolving another member.
+bool Checker::anyRecursionReference(Type* t, core::FunctionRef<bool(Type*)> matches) {
+  Type* ref = getRecursionIdentityTarget(t, true /*cachedOnly*/);
+  if (ref->flags == TypeFlags::Intersection) {
+    return std::ranges::any_of(ref->types(), [&](Type* member) { return anyRecursionReference(member, matches); });
+  }
+  return eagerReference(ref) && matches(ref);
+}
+
+// An explicit annotation and an instantiation share a cache key. When
+// the annotation wins, the reference has its own recursion identity.
+// If an instantiation won instead, it would repeat the generic's identity.
+bool Checker::hiddenReferenceRepeat(Type* t, std::span<Type* const> stack) {
+  return anyRecursionReference(t, [&](Type* ref) {
+    auto sameGeneric = [&](Type* earlier) {
+      return earlier != ref && earlier->target() == ref->target() &&
+             core::hasFlag(earlier->objectFlags | ref->objectFlags, ObjectFlags::FromTypeNode) &&
+             !arrayOfInlineType(earlier) && !arrayOfInlineType(ref);
+    };
+    return std::ranges::any_of(
+        stack, [&](Type* p) { return p != t && anyRecursionReference(p, sameGeneric) && !knownBefore(t, p); });
+  });
+}
+
+// Array's Symbol.unscopables maps the keys of any[] or readonly any[] to
+// boolean. Neither the keys nor a keyword value type can infer a parameter.
+bool Checker::isClosedArrayMapping(Type* t) {
+  if (t->kind != TypeKind::Mapped || !isMappedTypeWithKeyofConstraintDeclaration(t)) {
+    return false;
+  }
+  auto* m = t->asMappedType();
+  Type* base = mappedModifiersType(m);
+  return (base == anyReadonlyArrayType_ || base == anyArrayType_) &&
+         m->declaration->asMappedTypeNode()->nameType == nullptr && m->declaration->type() != nullptr &&
+         ast::isKeywordTypeNode(m->declaration->type());
+}
+
+// For { new(): X } & typeof C against typeof C, the extra constructor
+// adds no properties, calls or index signatures. A class with only the
+// implicit new(): C matches the last constructor, so X cannot contribute.
+static bool onlyExtraConstructor(Type* source, Type* target) {
+  if (source->flags != TypeFlags::Intersection || source->types().size() != 2 || source->types().back() != target ||
+      target->kind != TypeKind::Object || !core::hasFlag(target->objectFlags, ObjectFlags::Anonymous) ||
+      core::hasFlag(target->objectFlags, ObjectFlags::Instantiated) || target->alias != nullptr ||
+      target->symbol == nullptr || target->symbol->declarations().size() != 1) {
+    return false;
+  }
+  auto* cls = target->symbol->declarations().front();
+  if (!ast::isClassDeclaration(cls) || cls->parent == nullptr || !ast::isSourceFile(cls->parent) ||
+      ast::isInJSFile(cls) || !cls->typeParameters().empty() || cls->asClassDeclaration()->heritageClauses != nullptr ||
+      std::ranges::any_of(cls->members(), [](ast::Node* m) { return ast::isConstructorDeclaration(m); })) {
+    return false;
+  }
+  Type* extra = source->types().front();
+  if (extra->kind != TypeKind::Object || extra->symbol == nullptr || extra->symbol->declarations().size() != 1) {
+    return false;
+  }
+  auto* literal = extra->symbol->declarations().front();
+  if (!ast::isTypeLiteralNode(literal) || literal->members().size() != 1) {
+    return false;
+  }
+  auto* ctor = literal->members().front();
+  return ast::isConstructSignatureDeclaration(ctor) && ctor->parameters().empty() && ctor->typeParameters().empty();
+}
+
+// With every argument present and a bare parameter as the target, one
+// more alias step can only offer the source argument. Use the variance
+// already measured by this task. The candidate still needs confirmation.
+bool Checker::checkAliasCandidates(InferenceState& n, Type* source, Type* target) {
+  if (n.priority != InferencePriorityReturnType || n.propagationType != nullptr ||
+      source->alias->typeArguments.size() != 1 || target->alias->typeArguments.size() != 1 ||
+      cachedTypeAliasParameters(source->alias->symbol).size() != 1) {
+    return false;
+  }
+  Type* s = source->alias->typeArguments.front();
+  Type* t = target->alias->typeArguments.front();
+  const auto* variance = varianceLinks_.tryGet(source->alias->symbol);
+  if (s == wildcardType_ || s == blockedStringType_ || t->kind != TypeKind::TypeParameter || t->alias != nullptr ||
+      getInferenceInfoForType(n, t) == nullptr || variance == nullptr || !variance->computed ||
+      variance->variances.size() != 1) {
+    return false;
+  }
+  bool checking = n.checkingCandidates;
+  n.checkingCandidates = true;
+  inferFromTypeArguments(n, source->alias->typeArguments, target->alias->typeArguments, variance->variances);
+  n.checkingCandidates = checking;
+  return true;
+}
+
+// Stopping at a repeated reference or following it can give the same candidates.
+// Inspect its arguments and at most one more layer, as in Array<ConcatArray<T>>.
+// Don't resolve a deferred argument or measure variance just to decide whether to retry.
+bool Checker::repeatsReferenceInference(InferenceState& n, Type* source, Type* target, bool nested) {
+  if (source == target || !eagerReference(source) || !eagerReference(target) ||
+      (source->target() != target->target() && !(isArrayType(source) && isArrayType(target)))) {
+    return false;
+  }
+  Type* generic = source->target();
+  const VarianceLinks* variance = nullptr;
+  if (generic != globalArrayType_ && generic != globalReadonlyArrayType_ &&
+      !core::hasFlag(generic->objectFlags, ObjectFlags::Tuple)) {
+    variance = varianceLinks_.tryGet(generic->symbol);
+    if (variance == nullptr || !variance->computed) {
+      return false;
+    }
+  }
+  auto sources = resolvedTypeArguments(source->asTypeReference());
+  auto targets = resolvedTypeArguments(target->asTypeReference());
+  for (size_t i = 0; i < std::min(sources.size(), targets.size()); ++i) {
+    Type* s = sources[i];
+    Type* t = targets[i];
+    if (t->kind == TypeKind::Substitution && t->asSubstitutionType()->baseType->kind == TypeKind::TypeParameter) {
+      if (isNoInferType(t)) {
+        continue;
+      }
+      t = t->asSubstitutionType()->baseType;
+    }
+    if (!core::hasFlag(t->flags, TypeFlags::StructuredOrInstantiable)) {
+      continue;
+    }
+    bool reverse = variance != nullptr && i < variance->variances.size() &&
+                   (variance->variances[i] & VarianceFlags::VarianceMask) == VarianceFlags::Contravariant;
+    if (!nested && s->flags == TypeFlags::Union && t->flags == TypeFlags::Union && s->alias == nullptr &&
+        t->alias == nullptr && s->types().size() == 2 && t->types().size() == 2 && n.bivariant) {
+      // inferFromMatchingTypes pairs references to the same generic, then
+      // inferFromTypes has just one source and one bare parameter left.
+      Type* f = s->types()[1];
+      Type* g = t->types()[1];
+      s = s->types()[0];
+      t = t->types()[0];
+      if (t->kind != TypeKind::TypeParameter) {
+        std::swap(t, g);
+      }
+      if (t->kind != TypeKind::TypeParameter || !eagerReference(g) || g->symbol == nullptr) {
+        return false;
+      }
+      if (s->symbol == g->symbol) {
+        std::swap(s, f);
+      }
+      if (s->symbol == g->symbol || f->symbol != g->symbol || !distinctFromReference(*this, s, g->target()) ||
+          !repeatsReferenceInference(n, f, g, true)) {
+        return false;
+      }
+    }
+    if (s == wildcardType_ || s == blockedStringType_) {
+      return false;
+    }
+    if (t->kind != TypeKind::TypeParameter) {
+      if (nested || !repeatsReferenceInference(n, s, t, true)) {
+        return false;
+      }
+      continue;
+    }
+    InferenceInfo* info = getInferenceInfoForType(n, t);
+    if (info == nullptr) {
+      if (s == anyType_ || s == unknownType_ ||
+          (s == t && typeParameterConstraint(t->asTypeParameter()) == noConstraintType_)) {
+        continue;
+      }
+      return false;
+    }
+    if (info->isFixed) {
+      continue;
+    }
+    // A duplicate can still reset the priority or change a top-level inference.
+    if (n.priority != info->priority || (n.priority != InferencePriorityReturnType && info->topLevel) ||
+        (!n.bivariant && nested)) {
+      return false;
+    }
+    const auto& list = !n.bivariant && n.contravariant != reverse ? info->contraCandidates : info->candidates;
+    if (std::ranges::find(list, s) == list.end()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Track both sides along the path. A source can repeat at one depth and
+// the target at another. A repetition of the very same type is certain,
+// but the order of two instantiations can change at a different task count.
+bool Checker::trackInferenceNesting(InferenceState& n, bool reference) {
+  Type* source = n.sourceStack.back();
+  Type* target = n.targetStack.back();
+  Type* previousSource = nullptr;
+  Type* previousTarget = nullptr;
+  bool sourceExpanded = isDeeplyNestedType(source, n.sourceStack, 2, &previousSource);
+  bool targetExpanded = isDeeplyNestedType(target, n.targetStack, 2, &previousTarget);
+  auto& depth = n.nesting;
+  auto prior = depth.actual;
+  if (sourceExpanded) {
+    depth.actual |= ExpandingFlags::Source;
+  }
+  if (targetExpanded) {
+    depth.actual |= ExpandingFlags::Target;
+  }
+  if (!shareInstantiationMaps_ || !varianceStack_.empty() || n.sourceStack.size() < 2) {
+    return false;
+  }
+
+  bool bothPossible = depth.possible == ExpandingFlags::Both;
+  bool repeatedPair = previousSource != nullptr && previousTarget != nullptr &&
+                      (source->alias != nullptr || target->alias != nullptr || reference);
+  auto track = [&](ExpandingFlags side, Type* t, Type* previous, std::span<Type* const> stack, bool expanded) {
+    bool variable = previous != nullptr &&
+                    (repeatedPair || eagerReference(t) || t->kind == TypeKind::Mapped ||
+                     (t->kind == TypeKind::Object && t->symbol != nullptr &&
+                      core::hasFlag(t->symbol->flags(), ast::SymbolFlags::TypeLiteral | ast::SymbolFlags::Method)) ||
+                     t->flags == TypeFlags::Intersection || (t->alias != nullptr && t->kind != TypeKind::Conditional));
+    if (expanded && !core::hasFlag(prior, side)) {
+      // An intersection necessarily follows each of its own constituents.
+      if (!variable ||
+          (t->flags == TypeFlags::Intersection && std::ranges::find(t->types(), previous) != t->types().end())) {
+        depth.certain |= side;
+      }
+    }
+    if (!core::hasFlag(depth.possible, side) &&
+        (core::hasFlag(depth.actual, side) || (variable && !knownBefore(t, previous)) ||
+         (previous == nullptr && hiddenReferenceRepeat(t, stack)))) {
+      depth.possible |= side;
+    }
+  };
+  track(ExpandingFlags::Source, source, previousSource, n.sourceStack, sourceExpanded);
+  track(ExpandingFlags::Target, target, previousTarget, n.targetStack, targetExpanded);
+
+  // On a continuing path check the outermost uncertain action once. A
+  // nested stop still needs its own check if another order could continue.
+  if ((source == target && n.propagationType == nullptr) || depth.possible != ExpandingFlags::Both) {
+    return false;
+  }
+  if (depth.actual == ExpandingFlags::Both ? depth.certain == ExpandingFlags::Both : bothPossible) {
+    return false;
+  }
+  // Return-type inference cannot replace stronger inferences or change
+  // whether they came from the top level.
+  return std::ranges::any_of(n.inferences, [&](const InferenceInfo* info) {
+    return !info->isFixed &&
+           ((n.priority & InferencePriorityReturnType) == 0 || info->priority >= InferencePriorityReturnType);
+  });
+}
+
 // Ensure an inference action is performed only once for the given source and target types.
 // This includes two things:
 // Avoiding inferring between the same pair of source and target types,
 // and avoiding circularly inferring between source and target types.
 void Checker::invokeOnce(InferenceState& n, Type* source, Type* target,
                          void (Checker::*action)(InferenceState&, Type*, Type*)) {
-  auto [it, inserted] = n.visited.try_emplace(n.key(source, target), InferencePriorityCircularity);
+  auto [it, inserted] = n.visited.try_emplace(n.key(source, target));
+  auto reuse = [&] {
+    n.uncertainPriorities += it->second.uncertain;
+    if (it->second.partial || (n.uncertainPriorities && n.propagationType != nullptr)) {
+      noteOrderDependence();
+    }
+    n.inferencePriority = std::min(n.inferencePriority, it->second.priority);
+  };
   if (!inserted) {
-    n.inferencePriority = std::min(n.inferencePriority, it->second);
+    reuse();
     return;
   }
   // At the root there is no nesting cutoff. A plain object reaches invokeOnce on
@@ -413,7 +823,7 @@ void Checker::invokeOnce(InferenceState& n, Type* source, Type* target,
     if (Type* part = singleConditionalInferenceTarget(*this, target->asConditionalType())) {
       if (auto hit = n.visited.find(n.key(source, part)); hit != n.visited.end()) {
         it->second = hit->second;
-        n.inferencePriority = std::min(n.inferencePriority, it->second);
+        reuse();
         return;
       }
     }
@@ -425,40 +835,56 @@ void Checker::invokeOnce(InferenceState& n, Type* source, Type* target,
   n.inferencePriority = InferencePriorityMaxValue;
   // We stop inferring and report a circularity if we encounter duplicate recursion identities on both
   // the source side and the target side.
-  ExpandingFlags saveExpandingFlags = n.expandingFlags;
+  size_t before = n.uncertainPriorities;
+  auto saved = n.nesting;
   n.sourceStack.push_back(source);
   n.targetStack.push_back(target);
-  Type* previousSource = nullptr;
-  Type* previousTarget = nullptr;
-  if (isDeeplyNestedType(source, n.sourceStack, 2, &previousSource)) {
-    n.expandingFlags |= ExpandingFlags::Source;
-  }
-  if (isDeeplyNestedType(target, n.targetStack, 2, &previousTarget)) {
-    n.expandingFlags |= ExpandingFlags::Target;
-  }
-  // When both sides repeat a generic, instantiation order can decide whether we infer its
-  // argument or stop at unknown. A reference descending into an older type keeps inference
-  // going unless it already expanded higher up the stack. An alias can also be instantiated
-  // by an earlier file reading a property before we reach the declaration, reversing that
-  // order. This applies even when two different aliases are being matched structurally.
-  if (previousSource != nullptr && previousTarget != nullptr && source != target &&
-      n.expandingFlags != ExpandingFlags::None) {
-    if (source->alias != nullptr || target->alias != nullptr ||
-        (action == &Checker::inferFromReferenceTypeArguments &&
-         (core::hasFlag(n.expandingFlags, ExpandingFlags::Source) || !knownBefore(source, previousSource)) &&
-         (core::hasFlag(n.expandingFlags, ExpandingFlags::Target) || !knownBefore(target, previousTarget)))) {
+  bool reference = action == &Checker::inferFromReferenceTypeArguments;
+  bool uncertain = trackInferenceNesting(n, reference);
+  if (uncertain) {
+    ++n.uncertainPriorities;
+    if (n.propagationType != nullptr) {
       noteOrderDependence();
     }
   }
-  if (n.expandingFlags != ExpandingFlags::Both) {
-    (this->*action)(n, source, target);
-  } else {
+  if (n.nesting.actual == ExpandingFlags::Both) {
+    if (uncertain) {
+      bool safe = false;
+      if (action == &Checker::inferFromObjectTypes) {
+        safe = isClosedArrayMapping(target) ||
+               (n.bivariant && n.priority == InferencePriorityNone && onlyExtraConstructor(source, target));
+      } else if (action == &Checker::inferFromAliasTypeArguments) {
+        safe = checkAliasCandidates(n, source, target);
+      } else if (reference && (n.priority == InferencePriorityNone || n.priority == InferencePriorityReturnType)) {
+        safe = repeatsReferenceInference(n, source, target);
+      }
+      if (!safe) {
+        noteOrderDependence();
+      }
+    }
+    n.nestedCutoff |= n.checkingCandidates;
     n.inferencePriority = InferencePriorityCircularity;
+  } else {
+    n.checkingCandidates |= uncertain;
+    (this->*action)(n, source, target);
+    if (uncertain) {
+      n.checkingCandidates = false;
+      // The pair itself is visited either way. Its descendants might be
+      // reached for the first time on a different path. Only a real cutoff
+      // can hide more candidates there, not a hit on a pair in progress.
+      if (n.nestedCutoff) {
+        for (auto entry = n.visited.begin() + slot + 1; entry != n.visited.end(); ++entry) {
+          entry->second.partial = entry->second.priority == InferencePriorityCircularity;
+        }
+        n.nestedCutoff = false;
+      }
+    }
   }
   n.targetStack.pop_back();
   n.sourceStack.pop_back();
-  n.expandingFlags = saveExpandingFlags;
-  n.visited.begin()[slot].second = n.inferencePriority;
+  n.nesting = saved;
+  n.visited.begin()[slot].second.priority = n.inferencePriority;
+  n.visited.begin()[slot].second.uncertain = before != n.uncertainPriorities;
   n.inferencePriority = std::min(n.inferencePriority, saveInferencePriority);
 }
 
@@ -571,6 +997,7 @@ void Checker::inferToMultipleTypes(InferenceState& n, Type* source, std::span<Ty
       sources.push_back(source);
     }
     std::vector<bool> matched(sources.size(), false);
+    size_t before = n.uncertainPriorities;
     bool inferenceCircularity = false;
     // First infer to types that are not naked type variables. For each source type we
     // track whether inferences were made from that particular type to some target with
@@ -607,6 +1034,11 @@ void Checker::inferToMultipleTypes(InferenceState& n, Type* source, std::span<Ty
     // encountered above (meaning we explored the types fully), create a union of the source
     // types from which no inferences have been made so far and infer from that union to the
     // naked type variable.
+    // A skipped duplicate can still change the priority saved in visited.
+    // A union with one naked variable uses that priority to select sources.
+    if (typeVariableCount == 1 && before != n.uncertainPriorities) {
+      noteOrderDependence();
+    }
     if (typeVariableCount == 1 && !inferenceCircularity) {
       std::vector<Type*> unmatched;
       for (size_t i = 0; i < sources.size(); ++i) {

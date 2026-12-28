@@ -2,7 +2,7 @@
 type: Explanation
 title: Shared-store parallel checker design
 description: Design and implementation status of the shared-store parallel checker.
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-27T19:29:54Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-28T05:12:00Z" }
 ---
 
 # Shared-store parallel checker design
@@ -314,12 +314,38 @@ and `CheckerPool` parity green throughout:
        checks a file writes its owner entry. After the work group finishes, the program uses the entries to collect
        diagnostics and answer later queries. The harness can also assign files to tasks in turn on one thread.
      - **Rechecking.** A task calls `CheckerStore::noteOrderDependence` for cycles, limits, errors dropped while
-       printing a type, and certain recursive comparisons and inferences. For example, inferring the argument of
-       a repeated generic can give `unknown` if both sides look newer. An earlier explicit annotation can establish
-       that the inner type already existed. An indexed access that leads directly back to its own base constraint
-       always caches the circular constraint, so that cycle alone needs no recheck.
-       Tasks finish active files to release claims, then stop taking work. After the group finishes, an order warning
-       or conflicting variance measurements cause `Program::checkWithStoreTasks` to drop the store and its prelude.
+       printing a type, and certain recursive comparisons and inferences. A comparison stops for nesting only
+       when both sides expand on the same path. A repeat on just one side cannot change that decision.
+     - **Recursive comparisons.** A cutoff assumes success. An earlier annotation can give a reference its own
+       recursion identity, letting the comparison reach a property that would otherwise go unchecked. Track
+       possible repetitions alongside the actual ones, including references inside intersections and mapped
+       types. When the order of generic applications could change, retry both a cutoff and a failure that an
+       earlier cutoff could hide. This also covers overloads and conditional types that use the comparison
+       without asking for an error. Two distinct types cannot each have been created before the other.
+     - **Base constraints.** An indexed access that leads directly back to itself always caches the circular
+       constraint. The same holds when each step goes to a member of a union or to a conditional type's already
+       resolved constraint. For `F<infer U>`, a cycle on `U` is safe only when both `U` and the corresponding
+       parameter of the alias `F` have no constraint. Otherwise one task can encounter the cycle before another
+       instantiates the constraint, hiding a type argument error. Retry if the parameter is unknown.
+     - **Nested inference.** Inference can stop at `unknown` when the source and target each repeat a generic,
+       even at different depths. An explicit annotation can hide a repetition if it creates the reference
+       before a property read does. The checker tracks where each side expanded and where another file order
+       could change that decision. It follows intersections and mapped types to the references inside them.
+       A module-local argument can be used earlier through a re-export or another copy of a package. Follow
+       importers of all paths that resolve to the same file. With `noResolve` the list can be incomplete.
+       When the stopping point could change, the checker looks for changes to the candidates, their order and
+       their priority. A repeated candidate can be harmless. A union with a single bare type parameter still
+       needs care because stopping early can change which members of the union remain unmatched.
+     - **Method order.** Reading `Holder<Item>["get"]` before comparing two nested holders can reverse the
+       order of their methods. A cached alias, conditional type or call can hide the first read entirely.
+       When a method or callback repeats, inference looks one level further to see what the cutoff could
+       hide. It holds a new candidate aside until an unaffected path supplies the same candidate in the
+       same position and at the same priority. A one-argument alias can use an existing variance measurement
+       to tell which candidate list its argument would join. A different or missing candidate requires a retry.
+       A file requested on its own runs before the other tasks start, so it knows the creation order.
+     - **Retry.** Once a retry is certain, workers finish the current top-level statement or deferred node
+       to release their claims. They leave unfinished files uncommitted. After the group finishes, an order warning
+       or conflicting observations cause `Program::checkWithStoreTasks` to drop the store and its prelude.
        The pool's one unused checker then checks the requested files in query order, or all files in program order.
        It collects each file's diagnostics as it goes, because a later file can report an error in an earlier file
        after tsgo has already collected its diagnostics.

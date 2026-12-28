@@ -102,6 +102,7 @@ class CheckerHost {
   virtual const DenseLayout& denseLayout() = 0;
   virtual const CheckerPrelude* checkerPrelude() { return nullptr; }
   virtual CheckerStore* checkerStore() { return nullptr; }
+  virtual bool onlyImportedByLaterFiles(const ast::SourceFile* file) const = 0;
   // Store mode: whether tasks write the prelude's lazy fields in place. Under --store-recheck a discarded checker
   // must stay isolated, so the prelude keeps per-checker overlays there.
   virtual bool storeSharesPrelude() { return checkerStore() != nullptr; }
@@ -845,6 +846,9 @@ class Checker {
   }
 
   void wireStoreLinkOwners();
+  // Only the first parallel pass may stop before a file is complete. On a retry the
+  // program discards all its workers, their pending writes and their diagnostics.
+  void checkStoreFile(ast::SourceFile* sourceFile);
   // Call only after all tasks have finished.
   static bool storeVariancesAgree(const CheckerStore& store);
   // Store mode: takes in the diagnostics other tasks committed since this checker last looked.
@@ -2032,8 +2036,9 @@ class Checker {
   ast::Symbol* getImmediateAliasedSymbol(ast::Symbol* symbol);
   ast::DiagnosticPtr addTypeOnlyDeclarationRelatedInfo(ast::DiagnosticPtr diagnostic, ast::Node* typeOnlyDeclaration,
                                                        std::string_view name);
-  void checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused);
-  void checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* links, bool checkUnused);
+  void checkSourceFile(ast::SourceFile* sourceFile, bool suggestions, const CheckerStore* firstPass);
+  void checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* links, bool checkUnused,
+                           const CheckerStore* firstPass);
   void drainCommittedStoreDiagnostics();
 
   // Store-mode helpers (M4 step 3b).
@@ -2375,7 +2380,7 @@ class Checker {
   void checkSourceElementWorker(ast::Node* node);
   bool checkSourceElementUnreachable(ast::Node* node);
   bool isSourceElementUnreachable(ast::Node* node);
-  void checkDeferredNodes(ast::SourceFile* sourceFile);
+  void checkDeferredNodes(ast::SourceFile* sourceFile, const CheckerStore* firstPass);
   void checkJSDocComments(ast::Node* node);
   void checkJSDocComment(ast::Node* node);
   ast::Symbol* resolveJSDocMemberName(ast::Node* name);
@@ -3332,6 +3337,7 @@ class Checker {
   Type* addOptionalityEx(Type* t, bool isProperty, bool isOptional);
   Type* getNullableType(Type* t, TypeFlags flags);
   bool containsUndefinedType(Type* t);
+  bool isClosedBaseConstraintCycle(std::span<const TypeResolution> cycle);
   bool pushTypeResolution(TypeSystemEntity target, TypeSystemPropertyName propertyName);
   bool popTypeResolution();
   int findResolutionCycleStartIndex(TypeSystemEntity target, TypeSystemPropertyName propertyName);
@@ -4185,10 +4191,12 @@ class Checker {
   bool hasCommonProperties(Type* source, Type* target, bool isComparingJsxAttributes);
   bool isKnownProperty(Type* targetType, std::string_view name, bool isComparingJsxAttributes);
   bool isNewerInStore(Type* t, Type* last, bool inferring);
-  bool isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth, Type** previous = nullptr);
+  struct ComparisonNesting;
+  bool isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth, Type** previous = nullptr,
+                          ComparisonNesting* comparison = nullptr);
   bool hasMatchingRecursionIdentity(Type* t, RecursionId identity);
   RecursionId getRecursionIdentity(Type* t);
-  Type* getRecursionIdentityTarget(Type* t);
+  Type* getRecursionIdentityTarget(Type* t, bool cachedOnly = false);
   RecursionId getRecursionIdentityFromTarget(Type* t);
   Type* getTypeOfPropertyInTypes(std::span<Type* const> types, std::string_view name);
   Type* getTypeOfPropertyInType(Type* t, std::string_view name);
@@ -4344,6 +4352,13 @@ class Checker {
   void inferWithPriority(InferenceState& n, Type* source, Type* target, InferencePriority newPriority);
   void inferFromContravariantTypes(InferenceState& n, Type* source, Type* target);
   void inferFromContravariantTypesIfStrictFunctionTypes(InferenceState& n, Type* source, Type* target);
+  bool arrayOfInlineType(Type* t);
+  bool anyRecursionReference(Type* t, core::FunctionRef<bool(Type*)> matches);
+  bool isClosedArrayMapping(Type* t);
+  bool hiddenReferenceRepeat(Type* t, std::span<Type* const> stack);
+  bool trackInferenceNesting(InferenceState& n, bool reference);
+  bool checkAliasCandidates(InferenceState& n, Type* source, Type* target);
+  bool repeatsReferenceInference(InferenceState& n, Type* source, Type* target, bool nested = false);
   void invokeOnce(InferenceState& n, Type* source, Type* target,
                   void (Checker::*action)(InferenceState&, Type*, Type*));
   std::pair<std::vector<Type*>, std::vector<Type*>> inferFromMatchingTypes(InferenceState& n,
@@ -4606,16 +4621,7 @@ class Checker {
     size_t block = typeBlock(t->id);
     return block < ownTypeBlocks_.size() && ownTypeBlocks_[block] != 0;
   }
-  bool knownBefore(Type* t, Type* later) const {
-    if (!madeInCurrentFile(later)) {
-      return false;
-    }
-    if (madeInCurrentFile(t)) {
-      return t->id < later->id;
-    }
-    auto it = checkedReferences_.find(t);
-    return it != checkedReferences_.end() && it->second <= later->id;
-  }
+  bool knownBefore(Type* t, Type* later) const;
   ankerl::unordered_dense::map<ast::Symbol*, uint32_t> extraSymbolIds_;  // cache of CheckerStore::extraSymbolIndex
   struct StructuralCompareContext {
     static constexpr int kMaxDepth = 16;

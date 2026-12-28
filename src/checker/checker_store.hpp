@@ -191,6 +191,9 @@ class CheckerStore {
   const store::Program& program() const { return program_; }
 
   store::FileId fileIdOf(const ast::SourceFile* file) const { return layout_.fileIdOf(file); }
+  // A query for one file checks it before the other files, even if it comes last in the program.
+  void setFirstFile(const ast::SourceFile* file) { firstFile_ = fileIdOf(file); }
+  bool isFirstFile(store::FileId file) const { return file == firstFile_; }
   StoreKey symbolKey(const ast::Symbol* sym) const { return layout_.symbolKey(sym); }
   StoreKey nodeKey(const ast::Node* node) const { return layout_.nodeKey(node); }
   StoreKey nodeKeyOfClass(const ast::Node* node, ast::DenseNodeClass cls) const {
@@ -305,6 +308,7 @@ class CheckerStore {
   std::array<std::mutex, 256> stripes_;
   Checker* programOwner_ = nullptr;
   Stats stats_;
+  store::FileId firstFile_ = kInvalidStoreFile;
   std::atomic<bool> orderDependent_{false};
 };
 

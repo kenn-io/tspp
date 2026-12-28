@@ -495,6 +495,60 @@ class ProgramCheckerHost final : public checker::CheckerHost {
     return program_.checkerPool().checkerCount() > 1 || program_.useStore() ? program_.checkerPrelude() : nullptr;
   }
   checker::CheckerStore* checkerStore() override { return program_.checkerStore(); }
+  // A declaration local to a module can first be used in an earlier file through
+  // an import cycle. Follow importers, including re-exports. Scripts and module
+  // augmentations can expose declarations without an import.
+  bool onlyImportedByLaterFiles(const ast::SourceFile* file) const override {
+    // With noResolve an import can resolve to an explicit root without
+    // adding an entry to that file's inclusion reasons.
+    if (core::isTrue(options().noResolve)) {
+      return false;
+    }
+    auto* store = program_.checkerStore();
+    const store::FileId first = store->fileIdOf(file);
+    const auto& reasons = program_.processedFiles().fileIncludeData.fileIncludeReasons;
+    std::vector<const ast::SourceFile*> pending{file};
+    auto addImporters = [&](const tspath::PathKey& path) {
+      auto it = reasons.find(path);
+      if (it == reasons.end()) {
+        return false;
+      }
+      for (const auto& reason : it->second) {
+        if (reason->kind == FileIncludeKind::RootFile) {
+          continue;
+        }
+        auto* importer = reason->referencedFile ? program_.getSourceFileByPath(reason->referencedFile->file) : nullptr;
+        if (importer == nullptr) {
+          return false;
+        }
+        pending.push_back(importer);
+      }
+      return true;
+    };
+    ankerl::unordered_dense::set<const ast::SourceFile*> seen;
+    while (!pending.empty()) {
+      const ast::SourceFile* f = pending.back();
+      pending.pop_back();
+      if (!seen.insert(f).second) {
+        continue;
+      }
+      if (!ast::isExternalModule(f) || f->globalExports != nullptr || !f->moduleAugmentations.empty() ||
+          !f->ambientModuleNames.empty() || store->fileIdOf(f) < first) {
+        return false;
+      }
+      if (!addImporters(f->parseOptions.pathKey)) {
+        return false;
+      }
+      // Copies of the same package share one source file, but the loader
+      // records each import against the path that resolved it.
+      for (const auto& redirect : program_.getRedirectTargets(f->parseOptions.pathKey)) {
+        if (!addImporters(program_.pathKeyForFileName(redirect))) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
   bool storeSharesPrelude() override { return program_.useStore() && !program_.storeDiscardAndRecheck(); }
 
  private:
@@ -1424,12 +1478,16 @@ void Program::checkWithStoreTasks(ast::SourceFile* firstFile) {
     const size_t tasks = storeTaskCheckers_.size();
     auto check = [&](size_t task, size_t i) {
       checker::Checker* c = storeTaskCheckers_[task].get();
-      c->getDiagnostics(files[i]);
+      c->checkStoreFile(files[i]);
       owners[i] = c;
     };
     std::vector<size_t> work;
+    checker::CheckerStore* store = checkerStore();
+    store->setFirstFile(firstFile);
     for (size_t i = 0; i < files.size(); i++) {
       if (skipTypeChecking(files[i], false)) {
+        // Skipped files cannot race a later file to instantiate a type.
+        store->program().markFinal(store->fileIdOf(files[i]));
         continue;
       }
       if (files[i] == firstFile) {
@@ -1440,10 +1498,9 @@ void Program::checkWithStoreTasks(ast::SourceFile* firstFile) {
         work.push_back(i);
       }
     }
-    checker::CheckerStore* store = checkerStore();
     if (opts_.storeTaskThreads) {
-      // Don't start more files once we know we'll throw away this pass. Finish each active file so that
-      // tasks waiting on its claims can also finish.
+      // A worker that sees a retry finishes its current statement or deferred
+      // node to release its claims. Don't start another file on that worker.
       // Start each task with a distinct file. After that, take the next file in program order as soon as
       // a checker is free. The cursor only assigns indices. Waiting for the group publishes each file's owner.
       std::atomic<size_t> next{tasks};
