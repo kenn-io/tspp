@@ -322,10 +322,11 @@ and `CheckerPool` parity green throughout:
        types. When the order of generic applications could change, retry both a cutoff and a failure that an
        earlier cutoff could hide. This also covers overloads and conditional types that use the comparison
        without asking for an error. Two distinct types cannot each have been created before the other.
-     - **Base constraints.** An indexed access or an unconstrained `infer` parameter that leads directly back
-       to itself always caches the circular constraint. The same holds when each step goes to a member of a union
-       or to a conditional type's already resolved constraint. Check every edge before keeping the parallel result.
-       An explicit constraint can report where the cycle started, so it still requires a retry.
+     - **Base constraints.** An indexed access that leads directly back to itself always caches the circular
+       constraint. The same holds when each step goes to a member of a union or to a conditional type's already
+       resolved constraint. For `F<infer U>`, a cycle on `U` is safe only when both `U` and the corresponding
+       parameter of the alias `F` have no constraint. Otherwise one task can encounter the cycle before another
+       instantiates the constraint, hiding a type argument error. Retry if the parameter is unknown.
      - **Nested inference.** Inference can stop at `unknown` when the source and target each repeat a generic,
        even at different depths. An explicit annotation can hide a repetition if it creates the reference
        before a property read does. The checker tracks where each side expanded and where another file order

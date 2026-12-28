@@ -10796,12 +10796,33 @@ bool Checker::isClosedBaseConstraintCycle(std::span<const TypeResolution> cycle)
       return true;
     }
     if (next->kind == TypeKind::TypeParameter) {
-      // An explicit constraint reports the location that started the walk.
-      if (next->symbol == nullptr || next->symbol->declarations().size() != 1) {
+      if (next->symbol == nullptr || next->symbol->declarations().size() != 1 ||
+          getConstraintDeclaration(next) != nullptr) {
         return false;
       }
-      auto* parent = next->symbol->declarations().front()->parent;
-      return parent != nullptr && ast::isInferTypeNode(parent) && getConstraintDeclaration(next) == nullptr;
+      auto* infer = next->symbol->declarations().front()->parent;
+      if (infer == nullptr || !ast::isInferTypeNode(infer)) {
+        return false;
+      }
+      // Even a bare 'infer U' can inherit a constraint in F<infer U>.
+      // While forming F<U>, one task can encounter a cycle before another
+      // instantiates the constraint. Check the corresponding alias parameter.
+      auto* ref = ast::walkUpParenthesizedTypes(infer->parent);
+      if (ref == nullptr || !ast::isTypeReferenceNode(ref)) {
+        return false;
+      }
+      auto* symbol = getResolvedSymbolOrNil(ref);
+      if (symbol == nullptr || !core::hasFlag(symbol->flags(), ast::SymbolFlags::TypeAlias)) {
+        return false;
+      }
+      auto parameters = cachedTypeAliasParameters(symbol);
+      auto arguments = ref->typeArguments();
+      for (size_t i = 0; i < std::min(parameters.size(), arguments.size()); ++i) {
+        if (ast::skipTypeParentheses(arguments[i]) == infer) {
+          return getConstraintDeclaration(parameters[i]) == nullptr;
+        }
+      }
+      return false;
     }
   }
   for (const auto& step : std::views::reverse(cycle)) {

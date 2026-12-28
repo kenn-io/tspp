@@ -5939,12 +5939,28 @@ type B<T> = {} extends T ? A<T> : never;
 
 TEST(CheckerStore, InferredConstraintCanReferDirectlyToItself) {
   // Finding the constraint of U asks for the base constraint of U again
-  // while forming U & string. There is no constraint declaration to report.
+  // while forming U & string. Only the first parameter has a constraint.
   expectParallelAssignmentError(R"(
-type Optional<T> = [T] | (T & string);
-type Match<T> = T extends Optional<infer U> ? U : never;
+type Optional<Tag extends number, T> = [T] | (T & string);
+type Match<T> = T extends Optional<0, (infer U)> ? U : never;
 )",
                                 "function f<T>(x: Match<T>) { const y: never = x; }\n");
+}
+
+TEST(CheckerStore, AnInferredParameterCanInheritARecursiveConstraint) {
+  // Another file can instantiate the alias while the checker is still
+  // resolving the constraint of U. The circular result alone can lose TS2344.
+  StoreTaskProgram store({{"/.src/a.ts", R"(
+type Optional<Tag, T extends [T]> = [T] | (T & string);
+type Match<T> = T extends Optional<0, (infer U)> ? U : never;
+)"},
+                          {"/.src/b.ts", "declare const x: Match<1>;\n"}},
+                         storeInferenceOptions(), 2);
+  auto errors = store.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(errors.size(), 1U);
+  EXPECT_EQ(errors[0]->file(), store.file("a.ts"));
+  EXPECT_EQ(errors[0]->code(), 2344);
+  EXPECT_TRUE(store.program->recheckedWithOneTask());
 }
 
 TEST(CheckerStore, StaticFactoryMethodsKeepTheSubclass) {
