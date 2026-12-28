@@ -5706,6 +5706,43 @@ const label = first(data).label;
   }
 }
 
+TEST(CheckerStore, AnInferredExportDependsOnAnEarlierPropertyRead) {
+  // b.ts infers the type, but only c.ts reports an error. Rechecking just
+  // those two files would miss the property read in a.ts that makes the
+  // inner Box newer than the outer one and stops inference at unknown.
+  const std::string declarations = R"(
+export interface Box<T> { value: T }
+export interface Item { label: string }
+type Rows<T> = { rows: Box<T> };
+type Cells<T> = { cells: Box<T> };
+export declare const data: Rows<Cells<Item>>;
+)";
+  auto cfg = storeInferenceOptions();
+  for (bool read : {false, true}) {
+    std::vector<testutil::harnessutil::TestFile> files = {
+        {"/.src/a.ts", declarations + (read ? "const seen = data.rows.value.cells.value;\n" : "")},
+        {"/.src/b.ts", R"(
+import { Box, Item, data } from "./a";
+declare const other: Box<Item>;
+type Row<T> = { rows: Box<{ cells: Box<T> }> };
+declare function first<T>(x: Row<T>): T;
+export const inferred = first(data);
+)"},
+        {"/.src/c.ts", "import { inferred } from './b';\nconst label = inferred.label;\n"}};
+    for (bool threaded : {false, true}) {
+      StoreTaskProgram store(files, cfg, 2, threaded);
+      auto errors = store.program->getSemanticDiagnostics(nullptr);
+      if (read) {
+        ASSERT_EQ(errors.size(), 1U);
+        EXPECT_EQ(errors[0]->file(), store.file("c.ts"));
+        EXPECT_EQ(errors[0]->code(), 18046);
+      } else {
+        EXPECT_TRUE(errors.empty());
+      }
+    }
+  }
+}
+
 TEST(CheckerStore, AnEarlierImporterCanInstantiateTheOuterReferenceFirst) {
   const std::string check = R"(
 interface Box<T> { value: T }
