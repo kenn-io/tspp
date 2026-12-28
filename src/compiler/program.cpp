@@ -1460,7 +1460,7 @@ void Program::checkWithStoreTasks(ast::SourceFile* firstFile) {
     const size_t tasks = storeTaskCheckers_.size();
     auto check = [&](size_t task, size_t i) {
       checker::Checker* c = storeTaskCheckers_[task].get();
-      c->getDiagnostics(files[i]);
+      c->checkStoreFile(files[i]);
       owners[i] = c;
     };
     std::vector<size_t> work;
@@ -1481,8 +1481,8 @@ void Program::checkWithStoreTasks(ast::SourceFile* firstFile) {
       }
     }
     if (opts_.storeTaskThreads) {
-      // Don't start more files once we know we'll throw away this pass. Finish each active file so that
-      // tasks waiting on its claims can also finish.
+      // A worker that sees a retry finishes its current statement or deferred
+      // node to release its claims. Don't start another file on that worker.
       // Start each task with a distinct file. After that, take the next file in program order as soon as
       // a checker is free. The cursor only assigns indices. Waiting for the group publishes each file's owner.
       std::atomic<size_t> next{tasks};

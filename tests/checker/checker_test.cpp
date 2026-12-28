@@ -5984,21 +5984,29 @@ interface Def<K, T> { footer: (a: Header<K, T>) => void; cell: (a: CellContext<K
   EXPECT_EQ(diagnostics[0]->code(), 2322);
 }
 
-TEST(CheckerStore, RecheckIncludesFilesTheFirstPassDidNotStart) {
+TEST(CheckerStore, RecheckIncludesDeferredWorkAndUnvisitedStatementsAndFiles) {
   std::vector<testutil::harnessutil::TestFile> files = {
       {"/.src/a.ts", "export const a: number = 'a';\n"},
       {"/.src/b.ts", "export const b: number = 'b';\n"},
-      {"/.src/cycle.ts", "export type Circular<T extends T> = T;\n"},
+      {"/.src/cycle.ts", R"(
+export const fn = () => { const n: number = "wrong"; return n; };
+export type Circular<T extends T> = T;
+export const late: number = "wrong";
+)"},
   };
   TestConfiguration cfg{{"strict", "true"}, {"target", "esnext"}, {"skipLibCheck", "true"}, {"noEmit", "true"}};
   StoreTaskProgram threaded(files, cfg, 2, true);
   // A file query checks cycle.ts before any other file can start.
   auto cycle = threaded.program->getSemanticDiagnostics(threaded.file("cycle.ts"));
-  ASSERT_EQ(cycle.size(), 1U);
-  EXPECT_EQ(cycle[0]->code(), 2313);
+  // The circular constraint stops the first pass before the last statement
+  // and the deferred function body. The retry reports all three errors once.
+  ASSERT_EQ(cycle.size(), 3U);
+  EXPECT_EQ(cycle[0]->code(), 2322);
+  EXPECT_EQ(cycle[1]->code(), 2313);
+  EXPECT_EQ(cycle[2]->code(), 2322);
   ASSERT_TRUE(threaded.program->recheckedWithOneTask());
   auto all = threaded.program->getSemanticDiagnostics(nullptr);
-  ASSERT_EQ(all.size(), 3U);
+  ASSERT_EQ(all.size(), 5U);
   EXPECT_EQ(all[0]->file(), threaded.file("a.ts"));
   EXPECT_EQ(all[0]->code(), 2322);
   EXPECT_EQ(all[1]->file(), threaded.file("b.ts"));

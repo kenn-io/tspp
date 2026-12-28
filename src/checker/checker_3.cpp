@@ -394,9 +394,7 @@ std::vector<ast::DiagnosticPtr> Checker::getSuggestionDiagnostics(ast::SourceFil
 
 std::vector<ast::DiagnosticPtr> Checker::getDiagnosticsImpl(ast::SourceFile* sourceFile,
                                                             ast::DiagnosticsCollection& collection) {
-  bool checkUnused = core::isTrue(compilerOptions_.noUnusedLocals) ||
-                     core::isTrue(compilerOptions_.noUnusedParameters) || &collection == &suggestionDiagnostics_;
-  checkSourceFile(sourceFile, checkUnused);
+  checkSourceFile(sourceFile, &collection == &suggestionDiagnostics_, nullptr);
   return collection.getDiagnosticsForFile(sourceFile);
 }
 

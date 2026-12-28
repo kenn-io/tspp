@@ -2,7 +2,7 @@
 type: Explanation
 title: Shared-store parallel checker design
 description: Design and implementation status of the shared-store parallel checker.
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-28T03:14:28Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-28T04:51:00Z" }
 ---
 
 # Shared-store parallel checker design
@@ -327,8 +327,8 @@ and `CheckerPool` parity green throughout:
        order of their methods. Tasks record the earliest read of an instantiated method or callback in file
        order, with the requested file first for a file query. A task keeps the comparisons it made using
        those reads. After joining, an earlier read matters only if it reversed a comparison.
-     - **Retry.**
-       Tasks finish active files to release claims, then stop taking work. After the group finishes, an order warning
+     - **Retry.** Once a retry is certain, workers finish the current top-level statement or deferred node
+       to release their claims. They leave unfinished files uncommitted. After the group finishes, an order warning
        or conflicting observations cause `Program::checkWithStoreTasks` to drop the store and its prelude.
        The pool's one unused checker then checks the requested files in query order, or all files in program order.
        It collects each file's diagnostics as it goes, because a later file can report an error in an earlier file

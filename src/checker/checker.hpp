@@ -849,6 +849,9 @@ class Checker {
   }
 
   void wireStoreLinkOwners();
+  // Only the first parallel pass may stop before a file is complete. On a retry the
+  // program discards all its workers, their pending writes and their diagnostics.
+  void checkStoreFile(ast::SourceFile* sourceFile);
   // Call only after all tasks have finished.
   static bool storeObservationsAgree(const CheckerStore& store);
   // Store mode: takes in the diagnostics other tasks committed since this checker last looked.
@@ -2038,8 +2041,9 @@ class Checker {
   ast::Symbol* getImmediateAliasedSymbol(ast::Symbol* symbol);
   ast::DiagnosticPtr addTypeOnlyDeclarationRelatedInfo(ast::DiagnosticPtr diagnostic, ast::Node* typeOnlyDeclaration,
                                                        std::string_view name);
-  void checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused);
-  void checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* links, bool checkUnused);
+  void checkSourceFile(ast::SourceFile* sourceFile, bool suggestions, const CheckerStore* firstPass);
+  void checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* links, bool checkUnused,
+                           const CheckerStore* firstPass);
   void drainCommittedStoreDiagnostics();
 
   // Store-mode helpers (M4 step 3b).
@@ -2381,7 +2385,7 @@ class Checker {
   void checkSourceElementWorker(ast::Node* node);
   bool checkSourceElementUnreachable(ast::Node* node);
   bool isSourceElementUnreachable(ast::Node* node);
-  void checkDeferredNodes(ast::SourceFile* sourceFile);
+  void checkDeferredNodes(ast::SourceFile* sourceFile, const CheckerStore* firstPass);
   void checkJSDocComments(ast::Node* node);
   void checkJSDocComment(ast::Node* node);
   ast::Symbol* resolveJSDocMemberName(ast::Node* name);

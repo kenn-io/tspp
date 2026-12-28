@@ -2348,7 +2348,12 @@ ast::DiagnosticPtr Checker::addTypeOnlyDeclarationRelatedInfo(ast::DiagnosticPtr
   return diagnostic;
 }
 
-void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
+void Checker::checkStoreFile(ast::SourceFile* sourceFile) {
+  TSPP_ASSERT(sharesClaims() && activeTask_ == nullptr, "checker store: expected an idle worker");
+  checkSourceFile(sourceFile, false /*suggestions*/, store_);
+}
+
+void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool suggestions, const CheckerStore* firstPass) {
 #ifdef TSPP_CENSUS
   if (censusStartupTypeCount_ == 0) {
     censusStartupTypeCount_ = typeCount_;
@@ -2369,6 +2374,8 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
     }
   } censusScope{this, censusSaved, sourceFile, censusStart};
 #endif
+  bool checkUnused =
+      suggestions || core::isTrue(compilerOptions_.noUnusedLocals) || core::isTrue(compilerOptions_.noUnusedParameters);
   SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
   if (links->typeChecked && (!checkUnused || links->unusedChecked)) {
     return;
@@ -2381,9 +2388,15 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
       checkedReferences_.clear();
       ownedTask_->beginFile(fileId);
       activeTask_ = ownedTask_.get();
-      checkSourceFileBody(sourceFile, links, checkUnused);
+      checkSourceFileBody(sourceFile, links, checkUnused, firstPass);
       activeTask_ = nullptr;
       TSPP_ASSERT(diagnosticFrames_.empty(), "checker store: unbalanced diagnostic frames");
+      if (firstPass != nullptr && firstPass->orderDependent()) {
+        // Other workers can still be using our published types. Leave them alive
+        // until the join, but don't commit the unfinished file or mark it final.
+        TSPP_ASSERT(claimCount_.load(std::memory_order_relaxed) == 0, "checker store: stopped with a live claim");
+        return;
+      }
       std::vector<store::DiagnosticPayload> topPayloads = diagnosticFrames_.drainTopLevel();
       if (!topPayloads.empty()) {
         ownedTask_->reportInFilePayloads(topPayloads);
@@ -2397,7 +2410,7 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool checkUnused) {
       return;
     }
   }
-  checkSourceFileBody(sourceFile, links, checkUnused);
+  checkSourceFileBody(sourceFile, links, checkUnused, nullptr);
 }
 
 void Checker::checkSourceFileDiscarded(ast::SourceFile* sourceFile, bool checkUnused) {
@@ -2412,20 +2425,24 @@ void Checker::checkSourceFileDiscarded(ast::SourceFile* sourceFile, bool checkUn
   store::Task discardedTask(store_->program());
   discardedTask.beginFile(fileId);
   activeTask_ = &discardedTask;
-  checkSourceFileBody(sourceFile, links, checkUnused);
+  checkSourceFileBody(sourceFile, links, checkUnused, nullptr);
   activeTask_ = nullptr;
   TSPP_ASSERT(diagnosticFrames_.empty(), "checker store: unbalanced diagnostic frames in discarded pass");
   (void)diagnosticFrames_.drainTopLevel();
   store_->stats().discardedAttempts.fetch_add(1, std::memory_order_relaxed);
 }
 
-void Checker::checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* links, bool checkUnused) {
+void Checker::checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* links, bool checkUnused,
+                                  const CheckerStore* firstPass) {
   if (!links->typeChecked) {
     checkGrammarSourceFile(sourceFile);
     renamedBindingElementsInTypes_.clear();
     if (sourceFile->statements != nullptr) {
       if (activeTask_ != nullptr) {
         for (ast::Node* stmt : sourceFile->statements->nodes) {
+          if (firstPass != nullptr && firstPass->orderDependent()) {
+            return;
+          }
           checkSourceElement(stmt);
           if (diagnosticFrames_.empty()) {
             activeTask_->endStatement();
@@ -2435,7 +2452,10 @@ void Checker::checkSourceFileBody(ast::SourceFile* sourceFile, SourceFileLinks* 
         checkSourceElements(sourceFile->statements->nodes);
       }
     }
-    checkDeferredNodes(sourceFile);
+    checkDeferredNodes(sourceFile, firstPass);
+    if (firstPass != nullptr && firstPass->orderDependent()) {
+      return;
+    }
     if (ast::isExternalOrCommonJSModule(sourceFile)) {
       checkExternalModuleExports(sourceFile);
       registerForUnusedIdentifiersCheck(sourceFile);
@@ -2763,9 +2783,12 @@ bool Checker::isSourceElementUnreachable(ast::Node* node) {
   return false;
 }
 
-void Checker::checkDeferredNodes(ast::SourceFile* sourceFile) {
+void Checker::checkDeferredNodes(ast::SourceFile* sourceFile, const CheckerStore* firstPass) {
   SourceFileLinks* links = sourceFileLinks_.get(sourceFile);
   for (size_t i = 0;; ++i) {
+    if (firstPass != nullptr && firstPass->orderDependent()) {
+      return;
+    }
     ast::Node* node = nullptr;
     {
       std::lock_guard lock(links->queueMu);
