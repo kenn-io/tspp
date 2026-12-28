@@ -3323,40 +3323,6 @@ Type* Checker::getTypeOfSymbol(ast::Symbol* symbol) {
   if (!shareInstantiationMaps_) {
     return getTypeOfSymbolWorker(symbol);
   }
-  Type* t = getTypeOfSymbolInStore(symbol);
-  recordFunctionRead(t, false /*indirect*/);
-  return t;
-}
-
-// Reading Holder<T>["get"] in an earlier file can instantiate the method before another
-// file walks the properties of Holder<U>. Count hits as well as the first resolution.
-void Checker::recordFunctionRead(Type* t, bool indirect) {
-  if (activeTask_ == nullptr || t == nullptr || t->kind != TypeKind::Object || t->alias != nullptr ||
-      t->asObjectType()->mapper == nullptr || t->symbol == nullptr) {
-    return;
-  }
-  if (!core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Method) &&
-      !(core::hasFlag(t->symbol->flags(), ast::SymbolFlags::TypeLiteral) && t->symbol->declarations().size() == 1 &&
-        ast::isFunctionTypeNode(t->symbol->declarations().front()))) {
-    return;
-  }
-  // Zero sorts before every direct read. It only forces a retry if a
-  // worker actually used this function's order to decide when to stop.
-  uint64_t order = indirect ? 0 : nextFunctionRead_;
-  auto& reads = interns_->functionReads_;
-  auto* first = reads.find(t);
-  if (first == nullptr) {
-    first = reads.insert(t, arena_.make<std::atomic<uint64_t>>(order));
-  }
-  uint64_t seen = first->load(std::memory_order_relaxed);
-  while (order < seen && !first->compare_exchange_weak(seen, order, std::memory_order_relaxed)) {
-  }
-  if (!indirect && static_cast<uint32_t>(++nextFunctionRead_) == 0) {
-    noteOrderDependence();
-  }
-}
-
-Type* Checker::getTypeOfSymbolInStore(ast::Symbol* symbol) {
   // Store tasks share every symbol's type: one computes it under the claim on its links and publishes it there;
   // the others read it once complete. If waiting would close a cycle of tasks, this task computes the type itself,
   // without the claim, and does not publish it.

@@ -324,11 +324,11 @@ and `CheckerPool` parity green throughout:
        their priority. A repeated candidate can be harmless. A union with a single bare type parameter still
        needs care because stopping early can change which members of the union remain unmatched.
      - **Method order.** Reading `Holder<Item>["get"]` before comparing two nested holders can reverse the
-       order of their methods. Tasks record the earliest read of an instantiated method or callback in file
-       order, with the requested file first for a file query. A task keeps the comparisons it made using
-       those reads. After joining, an earlier direct read matters only if it reversed a comparison.
-       A conditional type can instantiate the method again and cache a result that hides the read.
-       In that case the checker retries if any task compared the method's order.
+       order of their methods. A cached alias, conditional type or call can hide the first read entirely.
+       When a method or callback repeats, inference looks one level further to see what the cutoff could
+       hide. It holds a new candidate aside until an unaffected path supplies the same candidate in the
+       same position and at the same priority. A different or missing candidate requires a retry.
+       A file requested on its own runs before the other tasks start, so it knows the creation order.
      - **Retry.** Once a retry is certain, workers finish the current top-level statement or deferred node
        to release their claims. They leave unfinished files uncommitted. After the group finishes, an order warning
        or conflicting observations cause `Program::checkWithStoreTasks` to drop the store and its prelude.

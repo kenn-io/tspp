@@ -525,22 +525,10 @@ void Checker::wireStoreLinkOwners() {
   }
 }
 
-// Another task can still read a method in an earlier file after inference compared two methods.
-// Check their relative order after joining. Both reads can move earlier without changing the result.
-bool Checker::storeObservationsAgree(const CheckerStore& store) {
-  for (const auto& [uid, task] : store.tasks()) {
-    for (auto [older, newer] : task->functionOrder_) {
-      uint64_t first = older->load(std::memory_order_relaxed);
-      // An indirect instantiation can hide a still earlier read. A zero
-      // on either side invalidates a comparison, even if it didn't flip.
-      if (first == 0 || first >= newer->load(std::memory_order_relaxed)) {
-        return false;
-      }
-    }
-  }
-  // Overlapping cycles can give a symbol different variances depending on which file a task
-  // checked first. Compare the finished measurements so no task sees another's provisional
-  // result. Inference only distinguishes contravariant parameters (inferFromTypeArguments).
+// Overlapping cycles can give a symbol different variances depending on which file a task
+// checked first. Compare the finished measurements after joining so no task sees another's
+// provisional result. Inference only distinguishes contravariant parameters (inferFromTypeArguments).
+bool Checker::storeVariancesAgree(const CheckerStore& store) {
   struct Measurement {
     std::span<VarianceFlags const> first;
     bool compared = false;
@@ -2387,7 +2375,6 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool suggestions, con
     if (store::FileId fileId = store_->fileIdOf(sourceFile); fileId != kInvalidStoreFile) {
       TSPP_ASSERT(ownedTask_ != nullptr, "checker store: missing task");
       firstTypeIdInFile_ = storeTypeIds_.next;
-      nextFunctionRead_ = (uint64_t{store_->checkOrder(fileId)} << 32) | 1;
       checkedReferences_.clear();
       ownedTask_->beginFile(fileId);
       activeTask_ = ownedTask_.get();

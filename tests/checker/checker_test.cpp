@@ -5213,6 +5213,15 @@ struct StoreTaskProgram {
         program->pathKeyForFileName(tspath::rootedFilePathFromNormalized(std::string("/.src/") + std::string(name))));
   }
 
+  // Run the second worker before the first without changing program order. A
+  // file-specific diagnostics query would also change the order of the retry.
+  void finishSecondFileFirst() const {
+    ASSERT_TRUE(program->getGlobalDiagnostics().empty());
+    auto tasks = program->checkerStore()->tasks();
+    ASSERT_EQ(tasks.size(), 2U);
+    tasks[1].second->checkStoreFile(file("b.ts"));
+  }
+
   std::vector<std::string> semanticDiagnostics() const {
     std::vector<std::string> out;
     for (const ast::DiagnosticPtr& d : program->getSemanticDiagnostics(nullptr)) {
@@ -5605,6 +5614,54 @@ declare const peek: Holder<Item>["get"];
   }
 }
 
+TEST(CheckerStore, ACachedAliasCanHideTheFirstReadOfAMethod) {
+  auto cfg = storeInferenceOptions();
+  for (const std::string member : {"get(): T", "get: () => T"}) {
+    for (const std::string alias : {R"(type Peek = Holder<Item>["get"];)",
+                                    "type Result<T> = T extends { get(): infer V } ? V : never;\n"
+                                    "type Peek = Result<Holder<Item>>;"}) {
+      SCOPED_TRACE(member + " " + alias);
+      // In program order Peek creates the inner method first. If b.ts
+      // finishes first, the call sees the outer method first, then the
+      // declaration of y fills the alias cache before a.ts reads it.
+      std::vector<testutil::harnessutil::TestFile> files = {
+          {"/.src/a.ts", "interface Holder<T> { " + member + " }\ninterface Other<T> { " + member + R"( }
+interface Item { label: string }
+declare const data: Holder<Holder<Item>>;
+declare function first<T>(x: Other<Other<T>>): T;
+)" + alias},
+          {"/.src/b.ts", "const label = first(data).label;\ndeclare const y: Peek;\n"}};
+      auto expected = storeTaskDiagnostics(files, cfg, 1);
+      ASSERT_TRUE(expected.empty());
+      StoreTaskProgram store(files, cfg, 2);
+      store.finishSecondFileFirst();
+      EXPECT_EQ(store.semanticDiagnostics(), expected);
+    }
+  }
+}
+
+TEST(CheckerStore, ACachedCallCanHideTheFirstReadOfAMethod) {
+  // Reading lookup first checks take(inner). In the opposite order first()
+  // has already compared the methods by the time a.ts sees the cached Item.
+  std::vector<testutil::harnessutil::TestFile> files = {{"/.src/a.ts", "const x = lookup;\n"}, {"/.src/b.ts", R"(
+interface Holder<T> { get(): T }
+interface Other<T> { get(): T }
+interface Item { label: string }
+declare const data: Holder<Holder<Item>>;
+declare const inner: Holder<Item>;
+declare function first<T>(x: Other<Other<T>>): T;
+declare function take<T>(x: Other<T>): T;
+const label = first(data).label;
+const lookup = take(inner);
+)"}};
+  auto cfg = storeInferenceOptions();
+  auto expected = storeTaskDiagnostics(files, cfg, 1);
+  ASSERT_TRUE(expected.empty());
+  StoreTaskProgram store(files, cfg, 2);
+  store.finishSecondFileFirst();
+  EXPECT_EQ(store.semanticDiagnostics(), expected);
+}
+
 TEST(CheckerStore, AConditionalCanReadAMethodWithoutReturningIt) {
   // Lookup<Item> creates the inner get before first() reaches the outer get.
   // A hit on the alias cache returns Item, with no record of that method.
@@ -5772,6 +5829,19 @@ select<never>()(outer).toUpperCase();
   EXPECT_TRUE(global.program->getSemanticDiagnostics(global.file("b.ts")).empty());
   EXPECT_TRUE(global.program->recheckedWithOneTask());
 
+  // With noResolve both files are roots. The import still resolves to b.ts
+  // but doesn't appear among the reasons b.ts was included.
+  auto explicitRoots = cfg;
+  explicitRoots["noResolve"] = "true";
+  std::vector<testutil::harnessutil::TestFile> roots = {
+      {"/.src/a.ts", "import { outer } from './b'; export const foo = outer.value;\n"}, {"/.src/b.ts", check}};
+  auto expected = storeTaskDiagnostics(roots, explicitRoots, 1);
+  ASSERT_EQ(expected.size(), 1U);
+  EXPECT_NE(expected[0].find(":2571:"), std::string::npos);
+  StoreTaskProgram listed(roots, explicitRoots, 2);
+  listed.finishSecondFileFirst();
+  EXPECT_EQ(listed.semanticDiagnostics(), expected);
+
   // Now the re-export completes an import cycle. The use in b.ts comes before
   // the body of a.ts, so checking a.ts first would lose the unknown error.
   std::vector<testutil::harnessutil::TestFile> files = {
@@ -5810,6 +5880,21 @@ declare const items: Item[];
 items.concat(items);
 const copy = items.map(x => x) as Item[] & { note: string };
 const y: number = copy[0].a;
+)");
+}
+
+TEST(CheckerStore, AnotherMethodCanConfirmTheFirstCandidate) {
+  // Even when inference stops at a second get, the inner read supplies
+  // the same Item at the same priority. No retry is needed.
+  expectParallelAssignmentError(R"(
+interface Holder<T> { get(): T; read(): T }
+interface Other<T> { get(): T; read(): T }
+interface Item { label: string }
+declare const data: Holder<Holder<Item>>;
+)",
+                                R"(
+declare function first<T>(x: Other<Other<T>>): T;
+const label: number = first(data).label;
 )");
 }
 

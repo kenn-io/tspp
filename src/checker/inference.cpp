@@ -43,7 +43,14 @@ struct InferenceState {
   size_t uncertainPriorities = 0;
   bool checkingCandidates = false;
   bool nestedCutoff = false;
-  std::vector<Type*>* pendingCandidate = nullptr;
+  struct Candidate {
+    const std::vector<Type*>* list;
+    Type* source;
+    Type* target;
+    InferencePriority priority;
+    bool operator==(const Candidate&) const = default;
+  };
+  std::optional<Candidate> pendingCandidate;
 
   CacheHashKey key(Type* source, Type* target) const {
     return {(static_cast<uint64_t>(source->id) << 32) | static_cast<uint64_t>(target->id),
@@ -130,7 +137,7 @@ void Checker::inferTypes(std::span<InferenceInfo* const> inferences, Type* origi
   n.inferencePriority = InferencePriorityMaxValue;
   n.contravariant = contravariant;
   inferFromTypes(n, originalSource, originalTarget);
-  if (n.pendingCandidate != nullptr) {
+  if (n.pendingCandidate) {
     noteOrderDependence();
   }
 }
@@ -247,39 +254,35 @@ void Checker::inferFromTypes(InferenceState& n, Type* source, Type* target) {
         if (candidate == blockedStringType_) {
           return;
         }
-        if (n.priority < inference->priority) {
-          if (n.checkingCandidates || n.pendingCandidate != nullptr) {
+        // We make contravariant inferences only in a purely contravariant position.
+        auto& list = n.contravariant && !n.bivariant ? inference->contraCandidates : inference->candidates;
+        bool better = n.priority < inference->priority;
+        if (better || (n.priority == inference->priority && std::ranges::find(list, candidate) == list.end())) {
+          // A recursive method can supply the same candidate as a later member.
+          // Leave the lists, priority and top-level flag alone until an unaffected
+          // path supplies it in exactly the same position.
+          InferenceState::Candidate addition{&list, candidate, target, n.priority};
+          if (n.pendingCandidate && *n.pendingCandidate != addition) {
             noteOrderDependence();
           }
-          inference->candidates.clear();
-          inference->contraCandidates.clear();
-          inference->topLevel = true;
-          inference->priority = n.priority;
-        }
-        if (n.priority == inference->priority) {
-          // We make contravariant inferences only if we are in a pure contravariant position,
-          // i.e. only if we have not descended into a bivariant position.
-          auto& list = n.contravariant && !n.bivariant ? inference->contraCandidates : inference->candidates;
-          // A recursive member can introduce a candidate that the next
-          // member supplies anyway. Require the same list, priority and
-          // candidate before any other change, so the order stays the same.
-          if (!n.checkingCandidates && n.pendingCandidate == &list && !list.empty() && list.back() == candidate) {
-            n.pendingCandidate = nullptr;
+          if (n.checkingCandidates) {
+            n.pendingCandidate = addition;
+            n.inferencePriority = std::min(n.inferencePriority, n.priority);
+            return;
           }
-          if (std::ranges::find(list, candidate) == list.end()) {
-            if (n.pendingCandidate != nullptr) {
-              noteOrderDependence();
-            }
-            if (n.checkingCandidates) {
-              n.pendingCandidate = &list;
-            }
-            list.push_back(candidate);
-            clearCachedInferences(n.inferences);
+          n.pendingCandidate.reset();
+          if (better) {
+            inference->candidates.clear();
+            inference->contraCandidates.clear();
+            inference->topLevel = true;
+            inference->priority = n.priority;
           }
+          list.push_back(candidate);
+          clearCachedInferences(n.inferences);
         }
         if ((n.priority & InferencePriorityReturnType) == 0 && core::hasFlag(target->flags, TypeFlags::TypeParameter) &&
             inference->topLevel && !isTypeParameterAtTopLevel(n.originalTarget, target, 0)) {
-          if (n.checkingCandidates || n.pendingCandidate != nullptr) {
+          if (n.checkingCandidates || n.pendingCandidate) {
             noteOrderDependence();
           }
           inference->topLevel = false;

@@ -604,12 +604,6 @@ Type* Checker::getObjectTypeInstantiation(Type* t, TypeMapper* m, TypeAlias* ali
       }
     }
   }
-  if (shareInstantiationMaps_ && t->mapper() != nullptr) {
-    // Instantiating Holder<V>["get"] again can read the method without
-    // looking up its symbol. A conditional type can cache the answer
-    // without the method, so an earlier file can miss that read entirely.
-    recordFunctionRead(result, true /*indirect*/);
-  }
   return result;
 }
 

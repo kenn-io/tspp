@@ -732,8 +732,6 @@ struct InternTables {
   InternMap<Type*, Type*> markerTypes_;
   // Store mode: the place of an object type among those that spreading unions made for one literal (SpreadOrder).
   InternMap<const Type*, const uint32_t*> spreadOrders_;
-  // First read of an instantiated method or callback, in file order and then in expression order.
-  InternMap<Type*, std::atomic<uint64_t>*> functionReads_;
   // The next MemberLayout id. Layout ids are part of memberLayoutCache_'s keys, so they come from whoever owns the
   // cache: two tasks sharing it must never give one id to different layouts.
   std::atomic<uint32_t> memberLayoutCount_{0};
@@ -768,7 +766,6 @@ struct InternTables {
     patternForType_.setShared();
     markerTypes_.setShared();
     spreadOrders_.setShared();
-    functionReads_.setShared();
   }
 };
 
@@ -853,7 +850,7 @@ class Checker {
   // program discards all its workers, their pending writes and their diagnostics.
   void checkStoreFile(ast::SourceFile* sourceFile);
   // Call only after all tasks have finished.
-  static bool storeObservationsAgree(const CheckerStore& store);
+  static bool storeVariancesAgree(const CheckerStore& store);
   // Store mode: takes in the diagnostics other tasks committed since this checker last looked.
   void syncStoreDiagnostics() { drainCommittedStoreDiagnostics(); }
   // Checks sourceFile on a fresh store::Task and discards it without committing (M4 step 3b verification).
@@ -1660,8 +1657,6 @@ class Checker {
   Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Type* getTypeOfVariableOrParameterOrPropertyInStore(ast::Symbol* symbol);
   Type* getTypeOfSymbolWorker(ast::Symbol* symbol);
-  Type* getTypeOfSymbolInStore(ast::Symbol* symbol);
-  void recordFunctionRead(Type* t, bool indirect);
   Type* getReturnTypeOfSignatureWorker(Signature* sig);
   ast::Symbol* structuredGetPropertyAtShared(StructuredType* t, size_t index, LazyState* lazy);
   Signature* getResolvedSignatureWorker(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
@@ -4194,7 +4189,7 @@ class Checker {
   bool isWeakType(Type* t);
   bool hasCommonProperties(Type* source, Type* target, bool isComparingJsxAttributes);
   bool isKnownProperty(Type* targetType, std::string_view name, bool isComparingJsxAttributes);
-  bool isNewerInStore(Type* t, Type* last, bool inferring, Type** previous);
+  bool isNewerInStore(Type* t, Type* last, bool inferring);
   bool isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth, Type** previous = nullptr);
   bool hasMatchingRecursionIdentity(Type* t, RecursionId identity);
   RecursionId getRecursionIdentity(Type* t);
@@ -4614,8 +4609,6 @@ class Checker {
   TypeId firstTypeIdInFile_ = 0;
   // The next local id when this file first checked an annotation naming a shared type.
   ankerl::unordered_dense::map<Type*, TypeId> checkedReferences_;
-  uint64_t nextFunctionRead_ = 0;
-  std::vector<std::pair<const std::atomic<uint64_t>*, const std::atomic<uint64_t>*>> functionOrder_;
   size_t typeBlock(TypeId id) const { return (id - preludeTypeCount_ - 1) / kStoreIdBlock; }
   bool madeInCurrentFile(Type* t) const {
     if (activeTask_ == nullptr || t->id <= preludeTypeCount_ || t->id < firstTypeIdInFile_) {

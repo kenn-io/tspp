@@ -1333,30 +1333,23 @@ bool isInstantiatedMethodType(Type* t) {
          core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Method);
 }
 
+bool isInstantiatedFunctionType(Type* t) {
+  if (t->kind != TypeKind::Object || t->asObjectType()->mapper == nullptr || t->symbol == nullptr) {
+    return false;
+  }
+  return core::hasFlag(t->symbol->flags(), ast::SymbolFlags::Method) ||
+         (core::hasFlag(t->symbol->flags(), ast::SymbolFlags::TypeLiteral) && t->symbol->declarations().size() == 1 &&
+          ast::isFunctionTypeNode(t->symbol->declarations().front()));
+}
+
 }  // namespace
 
 // tsgo counts a repeated type only if it is at least as new as the previous one. A task
 // knows the creation order within this file. Treat types it picked up from elsewhere as
 // already available. Comparing ids across tasks would depend on who reserved a block first.
-bool Checker::isNewerInStore(Type* t, Type* last, bool inferring, Type** previous) {
+bool Checker::isNewerInStore(Type* t, Type* last, bool inferring) {
   if (last == nullptr || t == last) {
     return true;
-  }
-  if (inferring && varianceStack_.empty()) {
-    // The ids of methods and callbacks reflect the order in which the workers first
-    // resolved them. Use the earliest reads in program order and validate after joining.
-    if (t->kind == TypeKind::Object && last->kind == TypeKind::Object) {
-      const auto* a = interns_->functionReads_.find(last);
-      const auto* b = interns_->functionReads_.find(t);
-      if (a != nullptr && b != nullptr) {
-        bool newer = a->load(std::memory_order_relaxed) < b->load(std::memory_order_relaxed);
-        functionOrder_.emplace_back(newer ? a : b, newer ? b : a);
-        return newer;
-      }
-    }
-    if (previous != nullptr) {
-      *previous = last;
-    }
   }
   bool here = madeInCurrentFile(t);
   bool previousHere = madeInCurrentFile(last);
@@ -1399,10 +1392,29 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
           if (++matches == maxDepth && varianceStack_.empty()) {
             ++orderSensitiveComparisons_;
           }
-          // Compare the whole intersection even if only one member repeats. The
-          // first two matches can descend and the third can still be newer.
-          if (isNewerInStore(s, last, maxDepth == 2 /*inference*/, s == stack.back() ? previous : nullptr) &&
-              ++count >= maxDepth) {
+          bool track = previous != nullptr && last != nullptr && s != last && varianceStack_.empty();
+          bool newer;
+          if (track && isInstantiatedFunctionType(s) && isInstantiatedFunctionType(last)) {
+            // A file-specific query runs alone before the workers start. Otherwise
+            // an earlier file can instantiate a method through an alias or a
+            // cached comparison without ever looking up the method's symbol.
+            if (activeTask_ != nullptr && store_->isFirstFile(activeTask_->visitedFile())) {
+              newer = s->id >= last->id;
+            } else {
+              // Inspect one more level for candidates that depend on this
+              // cutoff. A further repeat is itself an uncertain stop.
+              *previous = last;
+              newer = matches > maxDepth;
+            }
+          } else {
+            // Compare the whole intersection even if only one member repeats. The
+            // first two matches can descend and the third can still be newer.
+            if (track && s == stack.back()) {
+              *previous = last;
+            }
+            newer = isNewerInStore(s, last, maxDepth == 2 /*inference*/);
+          }
+          if (newer && ++count >= maxDepth) {
             return true;
           }
           last = s;

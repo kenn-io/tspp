@@ -499,6 +499,11 @@ class ProgramCheckerHost final : public checker::CheckerHost {
   // an import cycle. Follow importers, including re-exports. Scripts and module
   // augmentations can expose declarations without an import.
   bool onlyImportedByLaterFiles(const ast::SourceFile* file) const override {
+    // With noResolve an import can resolve to an explicit root without
+    // adding an entry to that file's inclusion reasons.
+    if (core::isTrue(options().noResolve)) {
+      return false;
+    }
     auto* store = program_.checkerStore();
     const store::FileId first = store->fileIdOf(file);
     const auto& reasons = program_.processedFiles().fileIncludeData.fileIncludeReasons;
@@ -1503,7 +1508,7 @@ void Program::checkWithStoreTasks(ast::SourceFile* firstFile) {
         check(index % tasks, work[index]);
       }
     }
-    if (store->orderDependent() || !checker::Checker::storeObservationsAgree(*store)) {
+    if (store->orderDependent() || !checker::Checker::storeVariancesAgree(*store)) {
 #ifdef TSPP_CENSUS
       checker::census::record(checker::census::Event::StoreRecheck, 0, nullptr);
 #endif
