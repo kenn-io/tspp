@@ -5191,8 +5191,8 @@ struct StoreTaskProgram {
   std::unique_ptr<compiler::Program> program;
 
   StoreTaskProgram(const std::vector<testutil::harnessutil::TestFile>& files, const TestConfiguration& cfg, int tasks,
-                   bool threaded = false) {
-    base = compileFiles(files, {}, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
+                   bool threaded = false, const std::vector<testutil::harnessutil::TestFile>& otherFiles = {}) {
+    base = compileFiles(files, otherFiles, &cfg, nullptr, tspath::rootedDirectoryPathFromNormalized("/.src"), {});
     std::vector<tspath::RootedFilePath> rootNames;
     for (const auto& f : files) {
       rootNames.push_back(tspath::rootedFilePathFromNormalized(f.unitName));
@@ -5841,6 +5841,28 @@ select<never>()(outer).toUpperCase();
   StoreTaskProgram listed(roots, explicitRoots, 2);
   listed.finishSecondFileFirst();
   EXPECT_EQ(listed.semanticDiagnostics(), expected);
+
+  // The earlier file imports a second copy of the same package. Its import
+  // reason is on the redirected path, but it reads the first copy's outer.
+  const std::string package = R"({"name":"pkg","version":"1.0.0","types":"index.ts"})";
+  const std::string index = "import '../../nested/b';\n" + check;
+  StoreTaskProgram redirected({{"/.src/a.ts", "import 'pkg';\n"}}, cfg, 2, false,
+                              {{"/.src/node_modules/pkg/package.json", package},
+                               {"/.src/node_modules/pkg/index.ts", index},
+                               {"/.src/nested/b.ts", "import { outer } from 'pkg'; export const foo = outer.value;\n"},
+                               {"/.src/nested/node_modules/pkg/package.json", package},
+                               {"/.src/nested/node_modules/pkg/index.ts", index}});
+  auto* canonical = redirected.file("node_modules/pkg/index.ts");
+  ASSERT_NE(canonical, nullptr);
+  ASSERT_EQ(redirected.file("nested/node_modules/pkg/index.ts"), canonical);
+  ASSERT_TRUE(redirected.program->getGlobalDiagnostics().empty());
+  auto tasks = redirected.program->checkerStore()->tasks();
+  ASSERT_EQ(tasks.size(), 2U);
+  tasks[1].second->checkStoreFile(canonical);
+  auto packageErrors = redirected.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(packageErrors.size(), 1U);
+  EXPECT_EQ(packageErrors[0]->file(), canonical);
+  EXPECT_EQ(packageErrors[0]->code(), 2571);
 
   // Now the re-export completes an import cycle. The use in b.ts comes before
   // the body of a.ts, so checking a.ts first would lose the unknown error.

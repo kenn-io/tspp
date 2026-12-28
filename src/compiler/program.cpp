@@ -508,18 +508,8 @@ class ProgramCheckerHost final : public checker::CheckerHost {
     const store::FileId first = store->fileIdOf(file);
     const auto& reasons = program_.processedFiles().fileIncludeData.fileIncludeReasons;
     std::vector<const ast::SourceFile*> pending{file};
-    ankerl::unordered_dense::set<const ast::SourceFile*> seen;
-    while (!pending.empty()) {
-      const ast::SourceFile* f = pending.back();
-      pending.pop_back();
-      if (!seen.insert(f).second) {
-        continue;
-      }
-      if (!ast::isExternalModule(f) || f->globalExports != nullptr || !f->moduleAugmentations.empty() ||
-          !f->ambientModuleNames.empty() || store->fileIdOf(f) < first) {
-        return false;
-      }
-      auto it = reasons.find(f->parseOptions.pathKey);
+    auto addImporters = [&](const tspath::PathKey& path) {
+      auto it = reasons.find(path);
       if (it == reasons.end()) {
         return false;
       }
@@ -532,6 +522,29 @@ class ProgramCheckerHost final : public checker::CheckerHost {
           return false;
         }
         pending.push_back(importer);
+      }
+      return true;
+    };
+    ankerl::unordered_dense::set<const ast::SourceFile*> seen;
+    while (!pending.empty()) {
+      const ast::SourceFile* f = pending.back();
+      pending.pop_back();
+      if (!seen.insert(f).second) {
+        continue;
+      }
+      if (!ast::isExternalModule(f) || f->globalExports != nullptr || !f->moduleAugmentations.empty() ||
+          !f->ambientModuleNames.empty() || store->fileIdOf(f) < first) {
+        return false;
+      }
+      if (!addImporters(f->parseOptions.pathKey)) {
+        return false;
+      }
+      // Copies of the same package share one source file, but the loader
+      // records each import against the path that resolved it.
+      for (const auto& redirect : program_.getRedirectTargets(f->parseOptions.pathKey)) {
+        if (!addImporters(program_.pathKeyForFileName(redirect))) {
+          return false;
+        }
       }
     }
     return true;
