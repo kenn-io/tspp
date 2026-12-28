@@ -155,6 +155,7 @@ class Relater {
   struct Expansion {
     ExpandingFlags actual = ExpandingFlags::None;
     ExpandingFlags possible = ExpandingFlags::None;
+    bool variable = false;
   } expansion_;
   bool overflow_ = false;
   int64_t relationCount_ = 0;
@@ -1373,13 +1374,19 @@ bool Checker::isNewerInStore(Type* t, Type* last, bool inferring) {
   return true;
 }
 
+struct Checker::ComparisonNesting {
+  bool possible = false;
+  bool variable = false;
+  Type* mustFollow = nullptr;
+};
+
 bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth, Type** previous,
-                                 bool* repeated) {
+                                 ComparisonNesting* comparison) {
   if (stack.size() >= maxDepth) {
     Type* target = getRecursionIdentityTarget(t);
     if (core::hasFlag(target->flags, TypeFlags::Intersection)) {
       for (Type* member : target->types()) {
-        if (isDeeplyNestedType(member, stack, maxDepth, previous, repeated)) {
+        if (isDeeplyNestedType(member, stack, maxDepth, previous, comparison)) {
           return true;
         }
       }
@@ -1389,16 +1396,53 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
       if (shareInstantiationMaps_) {
         size_t matches = 0;
         Type* last = nullptr;
+        bool compare = comparison != nullptr && varianceStack_.empty();
+        bool reference =
+            compare && target->kind == TypeKind::TypeReference && target->asTypeReference()->node == nullptr;
+        bool generic =
+            compare && !isArrayOrTupleType(target) &&
+            (reference ||
+             (target->symbol != nullptr && core::hasFlag(target->symbol->flags(), ast::SymbolFlags::TypeLiteral)) ||
+             (target->alias != nullptr && !target->alias->typeArguments.empty()));
+        size_t occurrences = 0;
+        size_t possible = 0;
+        Type* prior = nullptr;
+        bool variable = false;
+        bool otherReference = false;
+        auto sameGeneric = [&](Type* r) { return r->target() == target->target(); };
         for (Type* s : stack) {
-          if (!hasMatchingRecursionIdentity(s, identity)) {
+          bool match = hasMatchingRecursionIdentity(s, identity);
+          // An annotation and an implicit instantiation share a cache key.
+          // If the annotation got there first, its reference has a private
+          // recursion identity. Count it too when considering another order.
+          bool instance = reference && anyRecursionReference(s, sameGeneric);
+          if (compare && (match || instance)) {
+            ++occurrences;
+            // A class's this type shares its symbol. Seeing that symbol
+            // again need not mean we compared two generic applications.
+            otherReference |= instance && s != stack.back();
+            if (prior == nullptr || prior == s || !generic) {
+              ++possible;
+            } else if (!knownBefore(s, prior)) {
+              // The step can count. Only an unknown order can reverse it.
+              ++possible;
+              variable |= !knownBefore(prior, s);
+            }
+            if (possible >= maxDepth) {
+              comparison->possible = true;
+              comparison->variable |= variable && (!reference || otherReference);
+              // With exactly enough matches the last step must count.
+              if (reference && target == stack.back() && s == target) {
+                comparison->mustFollow = occurrences == maxDepth ? prior : nullptr;
+              }
+            }
+            prior = s;
+          }
+          if (!match) {
             continue;
           }
-          if (++matches == maxDepth && varianceStack_.empty()) {
-            if (repeated != nullptr) {
-              *repeated = true;
-            } else {
-              ++orderSensitiveComparisons_;
-            }
+          if (++matches == maxDepth && comparison == nullptr && varianceStack_.empty()) {
+            ++orderSensitiveComparisons_;
           }
           bool track = previous != nullptr && last != nullptr && s != last && varianceStack_.empty();
           bool newer;
@@ -3725,23 +3769,28 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
   // A different creation order can change the cutoff only if both sides
   // repeat on the same path. They can reach that depth at different steps.
   Expansion saved = expansion_;
-  auto descend = [&](Type* t, std::vector<Type*>& stack, ExpandingFlags side) {
+  auto descend = [&](Type* t, std::vector<Type*>& stack, ExpandingFlags side) -> Type* {
     stack.push_back(t);
-    if (!core::hasFlag(expansion_.actual, side)) {
-      bool repeated = false;
-      if (c_->isDeeplyNestedType(t, stack, 3, nullptr, &repeated)) {
-        expansion_.actual |= side;
-      }
-      if (repeated) {
-        expansion_.possible |= side;
-      }
+    if (core::hasFlag(expansion_.actual, side)) {
+      return nullptr;
     }
+    Checker::ComparisonNesting nesting;
+    if (c_->isDeeplyNestedType(t, stack, 3, nullptr, &nesting)) {
+      expansion_.actual |= side;
+    }
+    if (nesting.possible) {
+      expansion_.possible |= side;
+    }
+    expansion_.variable |= nesting.variable;
+    return nesting.mustFollow;
   };
+  Type* sourcePrevious = nullptr;
+  Type* targetPrevious = nullptr;
   if (core::hasFlag(recursionFlags, RecursionFlags::Source)) {
-    descend(source, sourceStack_, ExpandingFlags::Source);
+    sourcePrevious = descend(source, sourceStack_, ExpandingFlags::Source);
   }
   if (core::hasFlag(recursionFlags, RecursionFlags::Target)) {
-    descend(target, targetStack_, ExpandingFlags::Target);
+    targetPrevious = descend(target, targetStack_, ExpandingFlags::Target);
   }
   if (expansion_.possible == ExpandingFlags::Both && saved.possible != ExpandingFlags::Both) {
     ++c_->orderSensitiveComparisons_;
@@ -3757,6 +3806,18 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
     result = Ternary::Maybe;
   } else {
     result = structuredTypeRelatedTo(source, target, reportErrors, intersectionState);
+  }
+  // Stopping here assumes success. Another order could expose an error
+  // below the cutoff, or stop before a failure we just found. Overloads
+  // and conditional types use the result without requesting an error.
+  if (expansion_.variable && expansion_.possible == ExpandingFlags::Both) {
+    bool couldHideFailure = result == Ternary::False && (saved.possible != ExpandingFlags::Both || !saved.variable);
+    // Two distinct types cannot both have been created before each other.
+    bool oppositeOrders = source != target && sourcePrevious == target && targetPrevious == source &&
+                          saved.possible == ExpandingFlags::None && expansion_.actual == ExpandingFlags::None;
+    if (expansion_.actual == ExpandingFlags::Both || (couldHideFailure && !oppositeOrders)) {
+      c_->noteOrderDependence();
+    }
   }
   RelationComparisonResult propagatingVarianceFlags = c_->reliabilityFlags_;
   c_->reliabilityFlags_ |= saveReliabilityFlags;

@@ -4191,8 +4191,9 @@ class Checker {
   bool hasCommonProperties(Type* source, Type* target, bool isComparingJsxAttributes);
   bool isKnownProperty(Type* targetType, std::string_view name, bool isComparingJsxAttributes);
   bool isNewerInStore(Type* t, Type* last, bool inferring);
+  struct ComparisonNesting;
   bool isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth, Type** previous = nullptr,
-                          bool* repeated = nullptr);
+                          ComparisonNesting* comparison = nullptr);
   bool hasMatchingRecursionIdentity(Type* t, RecursionId identity);
   RecursionId getRecursionIdentity(Type* t);
   Type* getRecursionIdentityTarget(Type* t, bool cachedOnly = false);

@@ -6178,6 +6178,80 @@ interface Cell<T> { visit: (x: Header<T>) => void; accept: (t: T) => void }
             std::string::npos);
 }
 
+TEST(CheckerStore, EarlierReferencesCanChangeWhetherARecursiveAssignmentFails) {
+  const std::string declarations = R"(
+interface Left<T> { next: Left<[T]>; value: T extends [[[unknown]]] ? 1 : 0 }
+interface Right<T> { next: Right<[T]>; value: 0 }
+)";
+  const std::string read = "declare const warm: Left<[[0]]>; warm.next;\n";
+  const std::string assign = "declare const source: Left<0>; const bad: Right<0> = source;\n";
+  auto cfg = storeInferenceOptions();
+  // The annotation gives Left<[[0]]> its own recursion identity. Checking
+  // the assignment first can stop before comparing the incompatible values.
+  StoreTaskProgram assignment({{"/.src/a.ts", declarations + read}, {"/.src/b.ts", assign}}, cfg, 2);
+  assignment.finishSecondFileFirst();
+  auto errors = assignment.semanticDiagnostics();
+  ASSERT_EQ(errors.size(), 1U);
+  EXPECT_NE(errors[0].find(":2322:"), std::string::npos);
+  EXPECT_NE(errors[0].find("next.next.next.next.value"), std::string::npos);
+}
+
+TEST(CheckerStore, LaterAnnotationsCanHideBothSidesOfAConditionalComparison) {
+  // Compare the values before recursing any further. With the annotations
+  // already resolved, neither side stops at the third repetition.
+  StoreTaskProgram conditional({{"/.src/a.ts", R"(
+interface Left<T> { value: T extends [[[unknown]]] ? 1 : 0; next: Left<[T]> }
+interface Right<T> { value: 0; next: Right<[T]> }
+const bad: never = null! as (Left<0> extends Right<0> ? 1 : 2);
+)"},
+                                {"/.src/b.ts", R"(
+declare const first: Left<[[[0]]]>, second: Right<[[[0]]]>;
+first.next; second.next;
+)"}},
+                               storeInferenceOptions(), 2);
+  conditional.finishSecondFileFirst();
+  auto errors = conditional.semanticDiagnostics();
+  ASSERT_EQ(errors.size(), 1U);
+  EXPECT_NE(errors[0].find("Type '1' is not assignable to type 'never'"), std::string::npos);
+}
+
+TEST(CheckerStore, EarlierAliasInstantiationsCanChangeARecursiveComparison) {
+  StoreTaskProgram store({{"/.src/a.ts", R"(
+type Left<T> = Readonly<{ next: Left<T[]>; value: T extends unknown[][] ? 1 : 0 }>;
+type Right<T> = Readonly<{ next: Right<T>; value: 0 }>;
+declare const warm: Left<0[]>; warm.next;
+)"},
+                          {"/.src/b.ts", "declare const source: Left<0>; const bad: Right<0> = source;\n"}},
+                         storeInferenceOptions(), 2);
+  store.finishSecondFileFirst();
+  auto errors = store.semanticDiagnostics();
+  ASSERT_EQ(errors.size(), 1U);
+  EXPECT_NE(errors[0].find(":2322:"), std::string::npos);
+  EXPECT_NE(errors[0].find("next.next.value"), std::string::npos);
+}
+
+TEST(CheckerStore, AnIntersectionCanRepeatOneOfItsMembersDuringOverloadSelection) {
+  StoreTaskProgram store({{"/.src/a.ts", R"(
+type Step<T> = [T] | null;
+type Left<T> = (T extends unknown ? { next: Left<Step<T>> } : never)
+  & { value: [T] extends [Step<Step<Step<0>>>] ? 1 : 0 };
+type Right<T> = (T extends unknown ? { next: Right<Step<T>> } : never) & { value: 0 };
+declare const warm: Left<Step<Step<Step<0>>>>;
+warm.next;
+)"},
+                          {"/.src/b.ts", R"(
+declare const src: Left<0>;
+declare function f(x: Right<0>): 1;
+declare function f(x: unknown): 2;
+const v: never = f(src);
+)"}},
+                         storeInferenceOptions(), 2);
+  store.finishSecondFileFirst();
+  auto errors = store.semanticDiagnostics();
+  ASSERT_EQ(errors.size(), 1U);
+  EXPECT_NE(errors[0].find("Type '2' is not assignable to type 'never'"), std::string::npos);
+}
+
 TEST(CheckerStore, RecursiveComparisonKeepsTheReasonAnAssignmentFailed) {
   // The tasks agree on Factory's variance. The earlier Header assignment still changes
   // how a single checker compares Context, so the error names its factory property.

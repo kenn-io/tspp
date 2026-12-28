@@ -316,6 +316,12 @@ and `CheckerPool` parity green throughout:
      - **Rechecking.** A task calls `CheckerStore::noteOrderDependence` for cycles, limits, errors dropped while
        printing a type, and certain recursive comparisons and inferences. A comparison stops for nesting only
        when both sides expand on the same path. A repeat on just one side cannot change that decision.
+     - **Recursive comparisons.** A cutoff assumes success. An earlier annotation can give a reference its own
+       recursion identity, letting the comparison reach a property that would otherwise go unchecked. Track
+       possible repetitions alongside the actual ones, including references inside intersections and mapped
+       types. When the order of generic applications could change, retry both a cutoff and a failure that an
+       earlier cutoff could hide. This also covers overloads and conditional types that use the comparison
+       without asking for an error. Two distinct types cannot each have been created before the other.
      - **Base constraints.** An indexed access or an unconstrained `infer` parameter that leads directly back
        to itself always caches the circular constraint. The same holds when each step goes to a member of a union
        or to a conditional type's already resolved constraint. Check every edge before keeping the parallel result.
@@ -324,6 +330,8 @@ and `CheckerPool` parity green throughout:
        even at different depths. An explicit annotation can hide a repetition if it creates the reference
        before a property read does. The checker tracks where each side expanded and where another file order
        could change that decision. It follows intersections and mapped types to the references inside them.
+       A module-local argument can be used earlier through a re-export or another copy of a package. Follow
+       importers of all paths that resolve to the same file. With `noResolve` the list can be incomplete.
        When the stopping point could change, the checker looks for changes to the candidates, their order and
        their priority. A repeated candidate can be harmless. A union with a single bare type parameter still
        needs care because stopping early can change which members of the union remain unmatched.
