@@ -1057,7 +1057,14 @@ Type* Checker::getConditionalTypeInstantiation(Type* t, TypeMapper* mapper, bool
         }
         result = filter.has_value() ? filterByTag(*filter, distributionType, evaluate) : evaluate(distributionType);
       }
-      result = ensureConditionalInstantiations(root).insert(key, result);
+      // A recursive instantiation can fill this slot before the outer call
+      // finishes. Like tsgo's map assignment, keep the outer result. Shared
+      // workers keep one identity per key and retry depth limits in file order.
+      if (shareInstantiationMaps_) {
+        result = inst.insert(key, result);
+      } else {
+        inst.assign(key, result);
+      }
     }
     return result;
   }

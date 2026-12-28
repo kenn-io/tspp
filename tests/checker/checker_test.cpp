@@ -5237,6 +5237,31 @@ std::vector<std::string> storeTaskDiagnostics(const std::vector<testutil::harnes
   return StoreTaskProgram(files, cfg, tasks).semanticDiagnostics();
 }
 
+TEST(CheckerStore, RecursiveConditionalKeepsTheOuterResultAfterRechecking) {
+  // The innermost Loop<unknown> returns never at the depth limit. The outer
+  // call adds string. Both the first use and the next cache hit must see it.
+  std::vector<testutil::harnessutil::TestFile> files = {{"/.src/a.ts", R"(
+type Loop<T> = [T] extends [string] ? never : Loop<T> | string;
+declare const first: Loop<unknown>;
+declare const second: Loop<unknown>;
+const a: never = first;
+const b: number = second;
+)"},
+                                                        {"/.src/b.ts", "export const other = 1;\n"}};
+  TestConfiguration cfg{{"strict", "true"}, {"noEmit", "true"}, {"skipLibCheck", "true"}};
+  StoreTaskProgram store(files, cfg, 2, true);
+  const std::vector<std::string> expected{"/.src/a.ts:5114:Instantiations of type 'Loop' appear infinitely circular.",
+                                          "/.src/a.ts:2322:Type 'string' is not assignable to type 'never'.",
+                                          "/.src/a.ts:2322:Type 'string' is not assignable to type 'number'."};
+  EXPECT_EQ(formatDiagnosticsWithChains(*store.base), expected);
+  std::vector<std::string> rechecked;
+  for (const auto& d : store.program->getSemanticDiagnostics(nullptr)) {
+    rechecked.push_back(d->file()->fileName().asString() + ":" + std::to_string(d->code()) + ":" + formatChain(*d));
+  }
+  EXPECT_TRUE(store.program->recheckedWithOneTask());
+  EXPECT_EQ(rechecked, expected);
+}
+
 // Checks that the one error of a.ts names parts in this order, with one store task and with two.
 void expectStoreErrorOrder(const std::string& text, std::initializer_list<std::string_view> parts) {
   std::vector<testutil::harnessutil::TestFile> files = {
