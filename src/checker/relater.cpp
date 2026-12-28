@@ -50,7 +50,7 @@ class Relater {
     maybeKeysSet_.clear();
     sourceStack_.clear();
     targetStack_.clear();
-    expandingFlags_ = ExpandingFlags::None;
+    expansion_ = {};
     overflow_ = false;
     relationCount_ = 0;
   }
@@ -152,7 +152,10 @@ class Relater {
   ankerl::unordered_dense::set<CacheHashKey, CacheHashKeyHash> maybeKeysSet_;
   std::vector<Type*> sourceStack_;
   std::vector<Type*> targetStack_;
-  ExpandingFlags expandingFlags_ = ExpandingFlags::None;
+  struct Expansion {
+    ExpandingFlags actual = ExpandingFlags::None;
+    ExpandingFlags possible = ExpandingFlags::None;
+  } expansion_;
   bool overflow_ = false;
   int64_t relationCount_ = 0;
   Relater* next_ = nullptr;
@@ -1370,12 +1373,13 @@ bool Checker::isNewerInStore(Type* t, Type* last, bool inferring) {
   return true;
 }
 
-bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth, Type** previous) {
+bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth, Type** previous,
+                                 bool* repeated) {
   if (stack.size() >= maxDepth) {
     Type* target = getRecursionIdentityTarget(t);
     if (core::hasFlag(target->flags, TypeFlags::Intersection)) {
       for (Type* member : target->types()) {
-        if (isDeeplyNestedType(member, stack, maxDepth, previous)) {
+        if (isDeeplyNestedType(member, stack, maxDepth, previous, repeated)) {
           return true;
         }
       }
@@ -1390,7 +1394,11 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
             continue;
           }
           if (++matches == maxDepth && varianceStack_.empty()) {
-            ++orderSensitiveComparisons_;
+            if (repeated != nullptr) {
+              *repeated = true;
+            } else {
+              ++orderSensitiveComparisons_;
+            }
           }
           bool track = previous != nullptr && last != nullptr && s != last && varianceStack_.empty();
           bool newer;
@@ -3714,23 +3722,34 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
   size_t maybeStart = maybeKeys_.size();
   maybeKeys_.push_back(id);
   maybeKeysSet_.insert(id);
-  ExpandingFlags saveExpandingFlags = expandingFlags_;
-  if (core::hasFlag(recursionFlags, RecursionFlags::Source)) {
-    sourceStack_.push_back(source);
-    if (!core::hasFlag(expandingFlags_, ExpandingFlags::Source) && c_->isDeeplyNestedType(source, sourceStack_, 3)) {
-      expandingFlags_ |= ExpandingFlags::Source;
+  // A different creation order can change the cutoff only if both sides
+  // repeat on the same path. They can reach that depth at different steps.
+  Expansion saved = expansion_;
+  auto descend = [&](Type* t, std::vector<Type*>& stack, ExpandingFlags side) {
+    stack.push_back(t);
+    if (!core::hasFlag(expansion_.actual, side)) {
+      bool repeated = false;
+      if (c_->isDeeplyNestedType(t, stack, 3, nullptr, &repeated)) {
+        expansion_.actual |= side;
+      }
+      if (repeated) {
+        expansion_.possible |= side;
+      }
     }
+  };
+  if (core::hasFlag(recursionFlags, RecursionFlags::Source)) {
+    descend(source, sourceStack_, ExpandingFlags::Source);
   }
   if (core::hasFlag(recursionFlags, RecursionFlags::Target)) {
-    targetStack_.push_back(target);
-    if (!core::hasFlag(expandingFlags_, ExpandingFlags::Target) && c_->isDeeplyNestedType(target, targetStack_, 3)) {
-      expandingFlags_ |= ExpandingFlags::Target;
-    }
+    descend(target, targetStack_, ExpandingFlags::Target);
+  }
+  if (expansion_.possible == ExpandingFlags::Both && saved.possible != ExpandingFlags::Both) {
+    ++c_->orderSensitiveComparisons_;
   }
   RelationComparisonResult saveReliabilityFlags = c_->reliabilityFlags_;
   c_->reliabilityFlags_ = RelationComparisonResult::None;
   Ternary result = Ternary::False;
-  if (expandingFlags_ == ExpandingFlags::Both) {
+  if (expansion_.actual == ExpandingFlags::Both) {
 #ifdef TSPP_CENSUS
     ::tspp::checker::census::record(::tspp::checker::census::Event::RelationCutShort, c_->censusProgramId(),
                                     c_->censusFile_);
@@ -3747,7 +3766,7 @@ Ternary Relater::recursiveTypeRelatedTo(Type* source, Type* target, bool reportE
   if (core::hasFlag(recursionFlags, RecursionFlags::Target)) {
     targetStack_.pop_back();
   }
-  expandingFlags_ = saveExpandingFlags;
+  expansion_ = saved;
 
   auto resetMaybeStack = [&](bool markAllAsSucceeded) {
     for (size_t i = maybeStart; i < maybeKeys_.size(); ++i) {

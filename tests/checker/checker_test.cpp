@@ -5869,6 +5869,84 @@ void expectParallelAssignmentError(const std::string& declarations, const std::s
   EXPECT_FALSE(store.program->recheckedWithOneTask());
 }
 
+TEST(CheckerStore, OneRepeatingSideCannotCutAComparisonShort) {
+  // The target repeats three times, but the source reaches a number.
+  expectParallelAssignmentError(R"(
+interface Link { child: Link }
+interface First { child: Second }
+interface Second { child: Third }
+interface Third { child: number }
+declare const input: First;
+)",
+                                "const output: Link = input;\n");
+}
+
+TEST(CheckerStore, RecursiveConditionalConstraintsKeepTheParallelResult) {
+  // The two conditional types and the union always lead back to each other.
+  expectParallelAssignmentError(R"(
+type A<T> = {} extends T ? B<T> : number;
+type B<T> = {} extends T ? A<T> : never;
+)",
+                                "function f<T>(x: A<T>) { const y: never = x; }\n");
+}
+
+TEST(CheckerStore, InferredConstraintCanReferDirectlyToItself) {
+  // Finding the constraint of U asks for the base constraint of U again
+  // while forming U & string. There is no constraint declaration to report.
+  expectParallelAssignmentError(R"(
+type Optional<T> = [T] | (T & string);
+type Match<T> = T extends Optional<infer U> ? U : never;
+)",
+                                "function f<T>(x: Match<T>) { const y: never = x; }\n");
+}
+
+TEST(CheckerStore, StaticFactoryMethodsKeepTheSubclass) {
+  // Each method adds a constructor in front of the same class. Comparing
+  // the methods to themselves cannot change which subclass T denotes.
+  expectParallelAssignmentError(R"(
+declare class Base {
+    static first<T extends Base>(this: { new(): T } & typeof Base): T;
+    static second<T extends Base>(this: { new(): T } & typeof Base): T;
+}
+declare class Child extends Base { field: string }
+)",
+                                "const y: number = Child.first().field;\n");
+}
+
+TEST(CheckerStore, AliasCandidateNeedsConfirmationInTheSameDirection) {
+  // Calling use measures how Leaf uses its parameter. With just write,
+  // the recursive alias and the write member both infer from a parameter.
+  // Adding a readable value puts the alias candidate on the other list.
+  for (bool readable : {false, true}) {
+    std::string declarations = R"(
+type Parent<T> = { leaves: Leaf<T>[]; write: (v: T) => void };
+type Leaf<T> = Parent<T> & { kind: 1; )";
+    if (readable) {
+      declarations += "value: T";
+    }
+    declarations += R"( };
+type Branch<T> = Parent<T> & { kind: 2 };
+declare function make<T>(): Branch<T>;
+declare const leaf: Leaf<1>;
+declare function use<T>(v: Leaf<T>): T;
+)";
+    std::vector<testutil::harnessutil::TestFile> files = {{"/.src/a.ts", declarations}, {"/.src/b.ts", R"(
+use(leaf);
+function f<X>() {
+    let t: Branch<X> | undefined;
+    t = make();
+    const fail: never = t;
+}
+)"}};
+    StoreTaskProgram store(files, storeInferenceOptions(), 2);
+    auto errors = store.program->getSemanticDiagnostics(nullptr);
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors[0]->code(), 2322);
+    EXPECT_EQ(errors[0]->file(), store.file("b.ts"));
+    EXPECT_EQ(store.program->recheckedWithOneTask(), readable);
+  }
+}
+
 TEST(CheckerStore, RepeatedArrayCandidatesKeepTheParallelResult) {
   // Comparing the array methods visits concat's nested ConcatArray<Item> and
   // Item | ConcatArray<Item>. Both lead back to the same map result.

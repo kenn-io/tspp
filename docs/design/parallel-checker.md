@@ -314,8 +314,12 @@ and `CheckerPool` parity green throughout:
        checks a file writes its owner entry. After the work group finishes, the program uses the entries to collect
        diagnostics and answer later queries. The harness can also assign files to tasks in turn on one thread.
      - **Rechecking.** A task calls `CheckerStore::noteOrderDependence` for cycles, limits, errors dropped while
-       printing a type, and certain recursive comparisons and inferences. An indexed access that leads directly
-       back to its own base constraint always caches the circular constraint, so that cycle alone needs no recheck.
+       printing a type, and certain recursive comparisons and inferences. A comparison stops for nesting only
+       when both sides expand on the same path. A repeat on just one side cannot change that decision.
+     - **Base constraints.** An indexed access or an unconstrained `infer` parameter that leads directly back
+       to itself always caches the circular constraint. The same holds when each step goes to a member of a union
+       or to a conditional type's already resolved constraint. Check every edge before keeping the parallel result.
+       An explicit constraint can report where the cycle started, so it still requires a retry.
      - **Nested inference.** Inference can stop at `unknown` when the source and target each repeat a generic,
        even at different depths. An explicit annotation can hide a repetition if it creates the reference
        before a property read does. The checker tracks where each side expanded and where another file order
@@ -327,7 +331,8 @@ and `CheckerPool` parity green throughout:
        order of their methods. A cached alias, conditional type or call can hide the first read entirely.
        When a method or callback repeats, inference looks one level further to see what the cutoff could
        hide. It holds a new candidate aside until an unaffected path supplies the same candidate in the
-       same position and at the same priority. A different or missing candidate requires a retry.
+       same position and at the same priority. A one-argument alias can use an existing variance measurement
+       to tell which candidate list its argument would join. A different or missing candidate requires a retry.
        A file requested on its own runs before the other tasks start, so it knows the creation order.
      - **Retry.** Once a retry is certain, workers finish the current top-level statement or deferred node
        to release their claims. They leave unfinished files uncommitted. After the group finishes, an order warning

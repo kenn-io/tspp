@@ -592,6 +592,58 @@ bool Checker::isClosedArrayMapping(Type* t) {
          ast::isKeywordTypeNode(m->declaration->type());
 }
 
+// For { new(): X } & typeof C against typeof C, the extra constructor
+// adds no properties, calls or index signatures. A class with only the
+// implicit new(): C matches the last constructor, so X cannot contribute.
+static bool onlyExtraConstructor(Type* source, Type* target) {
+  if (source->flags != TypeFlags::Intersection || source->types().size() != 2 || source->types().back() != target ||
+      target->kind != TypeKind::Object || !core::hasFlag(target->objectFlags, ObjectFlags::Anonymous) ||
+      core::hasFlag(target->objectFlags, ObjectFlags::Instantiated) || target->alias != nullptr ||
+      target->symbol == nullptr || target->symbol->declarations().size() != 1) {
+    return false;
+  }
+  auto* cls = target->symbol->declarations().front();
+  if (!ast::isClassDeclaration(cls) || cls->parent == nullptr || !ast::isSourceFile(cls->parent) ||
+      ast::isInJSFile(cls) || !cls->typeParameters().empty() || cls->asClassDeclaration()->heritageClauses != nullptr ||
+      std::ranges::any_of(cls->members(), [](ast::Node* m) { return ast::isConstructorDeclaration(m); })) {
+    return false;
+  }
+  Type* extra = source->types().front();
+  if (extra->kind != TypeKind::Object || extra->symbol == nullptr || extra->symbol->declarations().size() != 1) {
+    return false;
+  }
+  auto* literal = extra->symbol->declarations().front();
+  if (!ast::isTypeLiteralNode(literal) || literal->members().size() != 1) {
+    return false;
+  }
+  auto* ctor = literal->members().front();
+  return ast::isConstructSignatureDeclaration(ctor) && ctor->parameters().empty() && ctor->typeParameters().empty();
+}
+
+// With every argument present and a bare parameter as the target, one
+// more alias step can only offer the source argument. Use the variance
+// already measured by this task. The candidate still needs confirmation.
+bool Checker::checkAliasCandidates(InferenceState& n, Type* source, Type* target) {
+  if (n.priority != InferencePriorityReturnType || n.propagationType != nullptr ||
+      source->alias->typeArguments.size() != 1 || target->alias->typeArguments.size() != 1 ||
+      cachedTypeAliasParameters(source->alias->symbol).size() != 1) {
+    return false;
+  }
+  Type* s = source->alias->typeArguments.front();
+  Type* t = target->alias->typeArguments.front();
+  const auto* variance = varianceLinks_.tryGet(source->alias->symbol);
+  if (s == wildcardType_ || s == blockedStringType_ || t->kind != TypeKind::TypeParameter || t->alias != nullptr ||
+      getInferenceInfoForType(n, t) == nullptr || variance == nullptr || !variance->computed ||
+      variance->variances.size() != 1) {
+    return false;
+  }
+  bool checking = n.checkingCandidates;
+  n.checkingCandidates = true;
+  inferFromTypeArguments(n, source->alias->typeArguments, target->alias->typeArguments, variance->variances);
+  n.checkingCandidates = checking;
+  return true;
+}
+
 // Stopping at a repeated reference or following it can give the same candidates.
 // Inspect its arguments and at most one more layer, as in Array<ConcatArray<T>>.
 // Don't resolve a deferred argument or measure variance just to decide whether to retry.
@@ -796,10 +848,19 @@ void Checker::invokeOnce(InferenceState& n, Type* source, Type* target,
     }
   }
   if (n.nesting.actual == ExpandingFlags::Both) {
-    if (uncertain && !(action == &Checker::inferFromObjectTypes && isClosedArrayMapping(target)) &&
-        (!reference || (n.priority != InferencePriorityNone && n.priority != InferencePriorityReturnType) ||
-         !repeatsReferenceInference(n, source, target))) {
-      noteOrderDependence();
+    if (uncertain) {
+      bool safe = false;
+      if (action == &Checker::inferFromObjectTypes) {
+        safe = isClosedArrayMapping(target) ||
+               (n.bivariant && n.priority == InferencePriorityNone && onlyExtraConstructor(source, target));
+      } else if (action == &Checker::inferFromAliasTypeArguments) {
+        safe = checkAliasCandidates(n, source, target);
+      } else if (reference && (n.priority == InferencePriorityNone || n.priority == InferencePriorityReturnType)) {
+        safe = repeatsReferenceInference(n, source, target);
+      }
+      if (!safe) {
+        noteOrderDependence();
+      }
     }
     n.nestedCutoff |= n.checkingCandidates;
     n.inferencePriority = InferencePriorityCircularity;

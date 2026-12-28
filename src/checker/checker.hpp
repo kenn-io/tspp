@@ -3337,6 +3337,7 @@ class Checker {
   Type* addOptionalityEx(Type* t, bool isProperty, bool isOptional);
   Type* getNullableType(Type* t, TypeFlags flags);
   bool containsUndefinedType(Type* t);
+  bool isClosedBaseConstraintCycle(std::span<const TypeResolution> cycle);
   bool pushTypeResolution(TypeSystemEntity target, TypeSystemPropertyName propertyName);
   bool popTypeResolution();
   int findResolutionCycleStartIndex(TypeSystemEntity target, TypeSystemPropertyName propertyName);
@@ -4190,7 +4191,8 @@ class Checker {
   bool hasCommonProperties(Type* source, Type* target, bool isComparingJsxAttributes);
   bool isKnownProperty(Type* targetType, std::string_view name, bool isComparingJsxAttributes);
   bool isNewerInStore(Type* t, Type* last, bool inferring);
-  bool isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth, Type** previous = nullptr);
+  bool isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth, Type** previous = nullptr,
+                          bool* repeated = nullptr);
   bool hasMatchingRecursionIdentity(Type* t, RecursionId identity);
   RecursionId getRecursionIdentity(Type* t);
   Type* getRecursionIdentityTarget(Type* t, bool cachedOnly = false);
@@ -4354,6 +4356,7 @@ class Checker {
   bool isClosedArrayMapping(Type* t);
   bool hiddenReferenceRepeat(Type* t, std::span<Type* const> stack);
   bool trackInferenceNesting(InferenceState& n, bool reference);
+  bool checkAliasCandidates(InferenceState& n, Type* source, Type* target);
   bool repeatsReferenceInference(InferenceState& n, Type* source, Type* target, bool nested = false);
   void invokeOnce(InferenceState& n, Type* source, Type* target,
                   void (Checker::*action)(InferenceState&, Type*, Type*));
