@@ -1338,9 +1338,25 @@ bool isInstantiatedMethodType(Type* t) {
 // tsgo counts a repeated type only if it is at least as new as the previous one. A task
 // knows the creation order within this file. Treat types it picked up from elsewhere as
 // already available. Comparing ids across tasks would depend on who reserved a block first.
-bool Checker::isNewerInStore(Type* t, Type* last, bool inferring) {
+bool Checker::isNewerInStore(Type* t, Type* last, bool inferring, Type** previous) {
   if (last == nullptr || t == last) {
     return true;
+  }
+  if (inferring && varianceStack_.empty()) {
+    // The ids of methods and callbacks reflect the order in which the workers first
+    // resolved them. Use the earliest reads in program order and validate after joining.
+    if (t->kind == TypeKind::Object && last->kind == TypeKind::Object) {
+      const auto* a = interns_->functionReads_.find(last);
+      const auto* b = interns_->functionReads_.find(t);
+      if (a != nullptr && b != nullptr) {
+        bool newer = a->load(std::memory_order_relaxed) < b->load(std::memory_order_relaxed);
+        functionOrder_.emplace_back(newer ? a : b, newer ? b : a);
+        return newer;
+      }
+    }
+    if (previous != nullptr) {
+      *previous = last;
+    }
   }
   bool here = madeInCurrentFile(t);
   bool previousHere = madeInCurrentFile(last);
@@ -1366,7 +1382,7 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
     Type* target = getRecursionIdentityTarget(t);
     if (core::hasFlag(target->flags, TypeFlags::Intersection)) {
       for (Type* member : target->types()) {
-        if (isDeeplyNestedType(member, stack, maxDepth)) {
+        if (isDeeplyNestedType(member, stack, maxDepth, previous)) {
           return true;
         }
       }
@@ -1382,11 +1398,11 @@ bool Checker::isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t m
           }
           if (++matches == maxDepth && varianceStack_.empty()) {
             ++orderSensitiveComparisons_;
-            if (previous != nullptr && s == t && s != last) {
-              *previous = last;
-            }
           }
-          if (isNewerInStore(s, last, maxDepth == 2 /*inference*/) && ++count >= maxDepth) {
+          // Compare the whole intersection even if only one member repeats. The
+          // first two matches can descend and the third can still be newer.
+          if (isNewerInStore(s, last, maxDepth == 2 /*inference*/, s == stack.back() ? previous : nullptr) &&
+              ++count >= maxDepth) {
             return true;
           }
           last = s;
@@ -1446,16 +1462,16 @@ RecursionId Checker::getRecursionIdentity(Type* t) {
 // to explicitly written object literals. For example in `Mapped<{ x: Mapped<{ x: Mapped<{ x: string }>}>}>`,
 // each of the mapped type applications will have a unique recursion identity (that of their target object type
 // literal) and thus avoid appearing deeply nested.
-Type* Checker::getRecursionIdentityTarget(Type* t) {
+Type* Checker::getRecursionIdentityTarget(Type* t, bool cachedOnly) {
   if (core::hasFlag(t->flags, TypeFlags::IndexedAccess)) {
-    return getRecursionIdentityTarget(t->asIndexedAccessType()->objectType);
+    return getRecursionIdentityTarget(t->asIndexedAccessType()->objectType, cachedOnly);
   }
   if ((t->objectFlags & ObjectFlags::InstantiatedMapped) == ObjectFlags::InstantiatedMapped) {
-    Type* target = getModifiersTypeFromMappedType(t);
+    Type* target = cachedOnly ? mappedModifiersType(t->asMappedType()) : getModifiersTypeFromMappedType(t);
     if (target != nullptr && (target->symbol != nullptr ||
                               (core::hasFlag(target->flags, TypeFlags::Intersection) &&
                                std::ranges::any_of(target->types(), [](Type* m) { return m->symbol != nullptr; })))) {
-      return getRecursionIdentityTarget(target);
+      return getRecursionIdentityTarget(target, cachedOnly);
     }
   }
   return t;

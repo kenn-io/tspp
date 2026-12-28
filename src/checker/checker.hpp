@@ -102,6 +102,7 @@ class CheckerHost {
   virtual const DenseLayout& denseLayout() = 0;
   virtual const CheckerPrelude* checkerPrelude() { return nullptr; }
   virtual CheckerStore* checkerStore() { return nullptr; }
+  virtual bool onlyImportedByLaterFiles(const ast::SourceFile* file) const = 0;
   // Store mode: whether tasks write the prelude's lazy fields in place. Under --store-recheck a discarded checker
   // must stay isolated, so the prelude keeps per-checker overlays there.
   virtual bool storeSharesPrelude() { return checkerStore() != nullptr; }
@@ -731,6 +732,8 @@ struct InternTables {
   InternMap<Type*, Type*> markerTypes_;
   // Store mode: the place of an object type among those that spreading unions made for one literal (SpreadOrder).
   InternMap<const Type*, const uint32_t*> spreadOrders_;
+  // First read of an instantiated method or callback, in file order and then in expression order.
+  InternMap<Type*, std::atomic<uint64_t>*> functionReads_;
   // The next MemberLayout id. Layout ids are part of memberLayoutCache_'s keys, so they come from whoever owns the
   // cache: two tasks sharing it must never give one id to different layouts.
   std::atomic<uint32_t> memberLayoutCount_{0};
@@ -765,6 +768,7 @@ struct InternTables {
     patternForType_.setShared();
     markerTypes_.setShared();
     spreadOrders_.setShared();
+    functionReads_.setShared();
   }
 };
 
@@ -846,7 +850,7 @@ class Checker {
 
   void wireStoreLinkOwners();
   // Call only after all tasks have finished.
-  static bool storeVariancesAgree(const CheckerStore& store);
+  static bool storeObservationsAgree(const CheckerStore& store);
   // Store mode: takes in the diagnostics other tasks committed since this checker last looked.
   void syncStoreDiagnostics() { drainCommittedStoreDiagnostics(); }
   // Checks sourceFile on a fresh store::Task and discards it without committing (M4 step 3b verification).
@@ -1653,6 +1657,8 @@ class Checker {
   Signature* getResolvedSignature(ast::Node* node, std::vector<Signature*>* candidatesOutArray, CheckMode checkMode);
   Type* getTypeOfVariableOrParameterOrPropertyInStore(ast::Symbol* symbol);
   Type* getTypeOfSymbolWorker(ast::Symbol* symbol);
+  Type* getTypeOfSymbolInStore(ast::Symbol* symbol);
+  void recordFunctionRead(Type* t);
   Type* getReturnTypeOfSignatureWorker(Signature* sig);
   ast::Symbol* structuredGetPropertyAtShared(StructuredType* t, size_t index, LazyState* lazy);
   Signature* getResolvedSignatureWorker(ast::Node* node, std::vector<Signature*>* candidatesOutArray,
@@ -4184,11 +4190,11 @@ class Checker {
   bool isWeakType(Type* t);
   bool hasCommonProperties(Type* source, Type* target, bool isComparingJsxAttributes);
   bool isKnownProperty(Type* targetType, std::string_view name, bool isComparingJsxAttributes);
-  bool isNewerInStore(Type* t, Type* last, bool inferring);
+  bool isNewerInStore(Type* t, Type* last, bool inferring, Type** previous);
   bool isDeeplyNestedType(Type* t, std::span<Type* const> stack, size_t maxDepth, Type** previous = nullptr);
   bool hasMatchingRecursionIdentity(Type* t, RecursionId identity);
   RecursionId getRecursionIdentity(Type* t);
-  Type* getRecursionIdentityTarget(Type* t);
+  Type* getRecursionIdentityTarget(Type* t, bool cachedOnly = false);
   RecursionId getRecursionIdentityFromTarget(Type* t);
   Type* getTypeOfPropertyInTypes(std::span<Type* const> types, std::string_view name);
   Type* getTypeOfPropertyInType(Type* t, std::string_view name);
@@ -4344,6 +4350,12 @@ class Checker {
   void inferWithPriority(InferenceState& n, Type* source, Type* target, InferencePriority newPriority);
   void inferFromContravariantTypes(InferenceState& n, Type* source, Type* target);
   void inferFromContravariantTypesIfStrictFunctionTypes(InferenceState& n, Type* source, Type* target);
+  bool arrayOfInlineType(Type* t);
+  bool anyRecursionReference(Type* t, core::FunctionRef<bool(Type*)> matches);
+  bool isClosedArrayMapping(Type* t);
+  bool hiddenReferenceRepeat(Type* t, std::span<Type* const> stack);
+  bool trackInferenceNesting(InferenceState& n, bool reference);
+  bool repeatsReferenceInference(InferenceState& n, Type* source, Type* target, bool nested = false);
   void invokeOnce(InferenceState& n, Type* source, Type* target,
                   void (Checker::*action)(InferenceState&, Type*, Type*));
   std::pair<std::vector<Type*>, std::vector<Type*>> inferFromMatchingTypes(InferenceState& n,
@@ -4598,6 +4610,8 @@ class Checker {
   TypeId firstTypeIdInFile_ = 0;
   // The next local id when this file first checked an annotation naming a shared type.
   ankerl::unordered_dense::map<Type*, TypeId> checkedReferences_;
+  uint64_t nextFunctionRead_ = 0;
+  std::vector<std::pair<const std::atomic<uint64_t>*, const std::atomic<uint64_t>*>> functionOrder_;
   size_t typeBlock(TypeId id) const { return (id - preludeTypeCount_ - 1) / kStoreIdBlock; }
   bool madeInCurrentFile(Type* t) const {
     if (activeTask_ == nullptr || t->id <= preludeTypeCount_ || t->id < firstTypeIdInFile_) {
@@ -4606,16 +4620,7 @@ class Checker {
     size_t block = typeBlock(t->id);
     return block < ownTypeBlocks_.size() && ownTypeBlocks_[block] != 0;
   }
-  bool knownBefore(Type* t, Type* later) const {
-    if (!madeInCurrentFile(later)) {
-      return false;
-    }
-    if (madeInCurrentFile(t)) {
-      return t->id < later->id;
-    }
-    auto it = checkedReferences_.find(t);
-    return it != checkedReferences_.end() && it->second <= later->id;
-  }
+  bool knownBefore(Type* t, Type* later) const;
   ankerl::unordered_dense::map<ast::Symbol*, uint32_t> extraSymbolIds_;  // cache of CheckerStore::extraSymbolIndex
   struct StructuralCompareContext {
     static constexpr int kMaxDepth = 16;

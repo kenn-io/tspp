@@ -5496,34 +5496,310 @@ const y: Data<boolean> = x;
   EXPECT_FALSE(store.program->recheckedWithOneTask());
 }
 
-TEST(CheckerStore, NestedReferencesKeepTheInferenceCutoffAcrossFiles) {
-  // Reading the properties first materializes both boxes in a different task. The inner one
-  // is newer even though its type is shorter. Inferring past it would incorrectly find label.
-  std::vector<testutil::harnessutil::TestFile> files = {
-      {"/.src/a.ts", R"(
-interface Box<T> { value: T }
-type Rows<T> = { rows: Box<T> };
-type Cells<T> = { cells: Box<T> };
-declare const data: Rows<Cells<{ label: string }>>;
-const seen = data.rows.value.cells.value;
-)"},
-      {"/.src/b.ts", R"(
-type Row<T> = { rows: Box<{ cells: Box<T> }> };
-declare function first<T>(x: Row<T>): T;
-const p = first(data).label;
-)"},
-  };
-  TestConfiguration cfg{{"strict", "true"},
-                        {"target", "esnext"},
-                        {"moduleDetection", "legacy"},
-                        {"skipLibCheck", "true"},
-                        {"noEmit", "true"}};
+TestConfiguration storeInferenceOptions() {
+  return {{"strict", "true"},
+          {"target", "esnext"},
+          {"moduleDetection", "legacy"},
+          {"skipLibCheck", "true"},
+          {"noEmit", "true"}};
+}
+
+void expectUnknownStoreResult(const std::string& declarations, const std::string& call) {
+  std::vector<testutil::harnessutil::TestFile> files = {{"/.src/a.ts", declarations}, {"/.src/b.ts", call}};
+  auto cfg = storeInferenceOptions();
   for (bool threaded : {false, true}) {
     StoreTaskProgram store(files, cfg, 2, threaded);
     auto errors = store.program->getSemanticDiagnostics(nullptr);
     ASSERT_EQ(errors.size(), 1U);
     EXPECT_EQ(errors[0]->file(), store.file("b.ts"));
     EXPECT_EQ(errors[0]->code(), 2571);
+  }
+}
+
+TEST(CheckerStore, NestedReferencesKeepTheInferenceCutoffAcrossFiles) {
+  // Reading the properties first materializes both boxes in a different task. The inner one
+  // is newer even though its type is shorter. Inferring past it would incorrectly find label.
+  const std::string data = R"(
+interface Box<T> { value: T }
+type Rows<T> = { rows: Box<T> };
+type Cells<T> = { cells: Box<T> };
+declare const data: Rows<Cells<{ label: string }>>;
+const seen = data.rows.value.cells.value;
+)";
+  const std::string row = "type Row<T> = { rows: Box<{ cells: Box<T> }> };\n";
+  const std::string call = "const p = first(data).label;\n";
+  expectUnknownStoreResult(data, row + "declare function first<T>(x: Row<T>): T;\n" + call);
+  // If a.ts reads both sides, neither side looks newer to b.ts.
+  expectUnknownStoreResult(data + row + "function first<T>(x: Row<T>): T { return x.rows.value.cells.value; }\n", call);
+}
+
+TEST(CheckerStore, GenericReferencesCanRepeatAtDifferentDepths) {
+  // On the source side Box repeats at cells. On the target side Cell first
+  // repeats at entry. Together they stop inference before it reaches T.
+  expectUnknownStoreResult(R"(
+interface Box<T> { value: T }
+interface Cell<T> { value: T }
+type Rows<T> = { rows: Box<T> };
+type Cells<T> = { cells: Box<T> };
+type End<T> = { entry: Box<T> };
+declare const data: Rows<Cells<End<{ label: string }>>>;
+const seen = data.rows.value.cells.value.entry.value;
+)",
+                           R"(
+type View<T> = { rows: Box<T> };
+type Inner<T> = { cells: Cell<T> };
+type Entry<T> = { entry: Cell<T> };
+declare function first<T>(x: View<Inner<Entry<T>>>): T;
+const result = first(data).label;
+)");
+}
+
+TEST(CheckerStore, OneRepeatedReferenceCanDecideTheCutoff) {
+  // Same is its own value. Only the order of the two boxes can change.
+  expectUnknownStoreResult(R"(
+interface Same { rows: Same; cells: Same; value: Same; label: string }
+interface Box<T> { value: T }
+type Rows<T> = { rows: Box<T> };
+type Cells<T> = { cells: Box<T> };
+declare const data: Same;
+function first<T>(x: Rows<Cells<T>>): T { return x.rows.value.cells.value; }
+)",
+                           "const result = first(data).label;\n");
+}
+
+TEST(CheckerStore, AMappedTypeCanRepeatAnEarlierReference) {
+  expectUnknownStoreResult(R"(
+interface Data { rows: Data; cells: Data; value: Data; label: string }
+interface Box<T> { value: T }
+type Rows<T> = { rows: Readonly<Box<T>> };
+type Cells<T> = { cells: { [K in keyof Box<T>]: Box<T>[K] } };
+declare const data: Data;
+function first<T>(x: Rows<Cells<T>>): T { return x.rows.value.cells.value; }
+)",
+                           "const result = first(data).label;\n");
+}
+
+TEST(CheckerStore, TheFirstReadOfAMethodCanDecideTheCutoff) {
+  // Reading the inner get first lets inference reach Item. Reading the
+  // outer get first stops at unknown. Both declarations can be methods or
+  // properties whose type is a function.
+  auto cfg = storeInferenceOptions();
+  for (const std::string member : {"get(): T", "get: () => T"}) {
+    std::vector<testutil::harnessutil::TestFile> files = {
+        {"/.src/a.ts", "interface Holder<T> { " + member + " }\ninterface Other<T> { " + member + R"( }
+interface Item { label: string }
+declare const data: Holder<Holder<Item>>;
+declare function first<T>(x: Other<Other<T>>): T;
+declare const peek: Holder<Item>["get"];
+)"},
+        {"/.src/b.ts", "const label = first(data).label;\n"}};
+    for (bool threaded : {false, true}) {
+      StoreTaskProgram store(files, cfg, 2, threaded);
+      EXPECT_TRUE(store.semanticDiagnostics().empty());
+    }
+    StoreTaskProgram queried(files, cfg, 2);
+    auto errors = queried.program->getSemanticDiagnostics(queried.file("b.ts"));
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors[0]->code(), 2571);
+    EXPECT_FALSE(queried.program->recheckedWithOneTask());
+  }
+}
+
+TEST(CheckerStore, AnIntersectionCanRepeatAReference) {
+  // View repeats unchanged. On the other side the repeated Box is part of
+  // the intersection, even when only the first property has an extra field.
+  for (std::string extra : {" & { note?: string }", ""}) {
+    expectUnknownStoreResult(R"(
+interface Item { label: string }
+interface Box<T> { value: T }
+type Rows<T> = { rows: Box<T> & { note?: string } };
+type Cells<T> = { cells: Box<T>)" +
+                                 extra + R"( };
+declare const data: Rows<Cells<Item>>;
+const seen = data.rows.value.cells.value;
+)",
+                             R"(
+declare const other: Box<Item>;
+interface View<T> { rows?: View<T>; cells?: View<T>; value?: View<T>; label?: T }
+declare function first<T>(x: View<T>): T;
+const x = first(data).toLowerCase();
+)");
+  }
+}
+
+TEST(CheckerStore, AThirdReferenceCanBeTheFirstToExpand) {
+  // The first wrap creates the inner box before the outer one. The
+  // property read then creates Box<Item>, so only the third box is newer.
+  expectUnknownStoreResult(R"(
+interface Item { label: string }
+interface Box<T> { value: T }
+declare function wrap<T>(x: T): Box<T>;
+type Cells<T> = { cell: Box<T> };
+declare const data: Cells<Item>;
+const root = wrap(wrap(data));
+const seen = root.value.value.cell.value;
+)",
+                           R"(
+interface View<T> { value?: View<T>; cell?: View<T>; label?: T }
+declare function first<T>(x: View<T>): T;
+const result = first(root).toLowerCase();
+)");
+}
+
+TEST(CheckerStore, AnAnnotationCanHideARepeatedReference) {
+  // In file order the property read makes both boxes by instantiating Rows and
+  // Cells. If b.ts wins, one box instead gets the annotation's recursion identity.
+  const std::string data = R"(
+interface Box<T> { value: T }
+interface Item { label: string }
+declare const data: Rows<Cells<Item>>;
+const seen = data.rows.value.cells.value;
+)";
+  const std::string use = R"(
+type Row<T> = { rows: Box<{ cells: Box<T> }> };
+declare function first<T>(x: Row<T>): T;
+const label = first(data).label;
+)";
+  auto cfg = storeInferenceOptions();
+  for (const auto& [box, type] : std::vector<std::pair<std::string, std::string>>{
+           {"Box<T>", "Box<Item>"}, {"Box<T>", "Box<Cells<Item>>"}, {"Readonly<Box<T>>", "Box<Item>"}}) {
+    const std::string declarations =
+        "type Rows<T> = { rows: " + box + " };\ntype Cells<T> = { cells: " + box + " };\n" + data;
+    std::vector<testutil::harnessutil::TestFile> files = {{"/.src/a.ts", declarations},
+                                                          {"/.src/b.ts", "declare const other: " + type + ";\n" + use}};
+    // A file query forces the other order without depending on thread scheduling.
+    StoreTaskProgram queried(files, cfg, 2);
+    EXPECT_TRUE(queried.program->getSemanticDiagnostics(queried.file("b.ts")).empty());
+    EXPECT_TRUE(queried.program->recheckedWithOneTask());
+
+    StoreTaskProgram store(files, cfg, 2, true);
+    auto errors = store.program->getSemanticDiagnostics(nullptr);
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors[0]->file(), store.file("b.ts"));
+    EXPECT_EQ(errors[0]->code(), 2571);
+  }
+}
+
+TEST(CheckerStore, AnEarlierImporterCanInstantiateTheOuterReferenceFirst) {
+  const std::string check = R"(
+interface Box<T> { value: T }
+declare function wrap<T>(x: T): Box<T>;
+const first = wrap(String(1));
+type Fn = () => Box<string>;
+declare const fn: Fn;
+export const outer = wrap(fn);
+declare function select<U>(): <T>(x: Box<() => Box<T>>) => T | U;
+select<never>()(outer).toUpperCase();
+)";
+  auto cfg = storeInferenceOptions();
+  // An unrelated earlier file cannot name the local function type. A later
+  // re-export alone doesn't change that.
+  StoreTaskProgram independent({{"/.src/a.ts", "export const a = 1;\n"},
+                                {"/.src/b.ts", check},
+                                {"/.src/c.ts", "export { outer } from './b';\n"}},
+                               cfg, 3);
+  EXPECT_TRUE(independent.program->getSemanticDiagnostics(independent.file("b.ts")).empty());
+  EXPECT_FALSE(independent.program->recheckedWithOneTask());
+
+  // A UMD export can expose the same value without an import edge.
+  StoreTaskProgram global({{"/.src/a.ts", "const read = Api.outer.value;\n"},
+                           {"/.src/b.ts", check},
+                           {"/.src/c.d.ts", "export as namespace Api;\nexport { outer } from './b';\n"}},
+                          cfg, 3);
+  EXPECT_TRUE(global.program->getSemanticDiagnostics(global.file("b.ts")).empty());
+  EXPECT_TRUE(global.program->recheckedWithOneTask());
+
+  // Now the re-export completes an import cycle. The use in b.ts comes before
+  // the body of a.ts, so checking a.ts first would lose the unknown error.
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "import './b';\n" + check},
+      {"/.src/b.ts", "import { outer } from './c'; export const foo = outer.value;\n"},
+      {"/.src/c.ts", "export { outer } from './a';\n"}};
+  StoreTaskProgram queried(files, cfg, 3);
+  EXPECT_TRUE(queried.program->getSemanticDiagnostics(queried.file("a.ts")).empty());
+  EXPECT_TRUE(queried.program->recheckedWithOneTask());
+  StoreTaskProgram store(files, cfg, 3, true);
+  auto errors = store.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(errors.size(), 1U);
+  EXPECT_EQ(errors[0]->file(), store.file("a.ts"));
+  EXPECT_EQ(errors[0]->code(), 2571);
+}
+
+void expectParallelAssignmentError(const std::string& declarations, const std::string& call) {
+  std::vector<testutil::harnessutil::TestFile> files = {{"/.src/a.ts", declarations}, {"/.src/b.ts", call}};
+  auto cfg = storeInferenceOptions();
+  StoreTaskProgram store(files, cfg, 2);
+  auto errors = store.program->getSemanticDiagnostics(nullptr);
+  ASSERT_EQ(errors.size(), 1U);
+  EXPECT_EQ(errors[0]->file(), store.file("b.ts"));
+  EXPECT_EQ(errors[0]->code(), 2322);
+  EXPECT_FALSE(store.program->recheckedWithOneTask());
+}
+
+TEST(CheckerStore, RepeatedArrayCandidatesKeepTheParallelResult) {
+  // Comparing the array methods visits concat's nested ConcatArray<Item> and
+  // Item | ConcatArray<Item>. Both lead back to the same map result.
+  expectParallelAssignmentError(R"(
+interface Item { a: string; b: string; c: string; d: number; e: string; f: string }
+declare const items: Item[];
+)",
+                                R"(
+items.concat(items);
+const copy = items.map(x => x) as Item[] & { note: string };
+const y: number = copy[0].a;
+)");
+}
+
+TEST(CheckerStore, AnotherMemberCanConfirmARecursiveCandidate) {
+  // Inside forEach the get method contributes the union without its alias.
+  // Comparing get on the table itself supplies the same candidate in the same position.
+  expectParallelAssignmentError(R"(
+type Item = { a: number } | { a: 0 };
+interface Entries<T> {
+    forEach(callback: (v: T, m: Entries<T>) => void): void;
+    get(): T | undefined;
+}
+interface Table<T> {
+    forEach(callback: (v: T, m: Table<T>) => void): void;
+    get(): T | undefined;
+}
+type Tagged = Table<Item> & { tag: string };
+declare const data: Tagged;
+const compare = data as {};
+)",
+                                R"(
+declare function first<T>(m: Entries<T>): T;
+const x: string = first(data).a;
+)");
+}
+
+TEST(CheckerStore, ARepeatedCandidateCanChangeTheUnmatchedUnionMembers) {
+  // The seed already contributed Item for T. Skipping another inference of
+  // Item still matters here. Circularity leaves Cells<Item> in U.
+  std::vector<testutil::harnessutil::TestFile> files = {{"/.src/a.ts", R"(
+interface Box<T> { value: T }
+type Rows<T> = { rows: Box<T> };
+type Cells<T> = { cells: Box<T> };
+interface Item { label: string }
+declare const data: Rows<Cells<Item> | string>;
+const row = data.rows.value;
+const seen = typeof row === "string" ? undefined : row.cells.value;
+)"},
+                                                        {"/.src/b.ts", R"(
+declare const strings: Box<string>;
+const things: Box<unknown> = strings;
+type Row<T, U> = { rows: Box<{ cells: Box<T> } | U> };
+declare function first<T, U>(y: { seed: T }, x: Row<T, U>): U;
+first({ seed: seen! }, data).toUpperCase();
+)"}};
+  auto cfg = storeInferenceOptions();
+  for (bool threaded : {false, true}) {
+    StoreTaskProgram store(files, cfg, 2, threaded);
+    auto errors = store.program->getSemanticDiagnostics(nullptr);
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors[0]->file(), store.file("b.ts"));
+    EXPECT_EQ(errors[0]->code(), 2339);
+    EXPECT_NE(formatChain(*errors[0]).find("Cells<Item>"), std::string::npos);
   }
 }
 

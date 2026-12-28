@@ -2,7 +2,7 @@
 type: Explanation
 title: Shared-store parallel checker design
 description: Design and implementation status of the shared-store parallel checker.
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-27T19:29:54Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-28T03:14:28Z" }
 ---
 
 # Shared-store parallel checker design
@@ -314,12 +314,22 @@ and `CheckerPool` parity green throughout:
        checks a file writes its owner entry. After the work group finishes, the program uses the entries to collect
        diagnostics and answer later queries. The harness can also assign files to tasks in turn on one thread.
      - **Rechecking.** A task calls `CheckerStore::noteOrderDependence` for cycles, limits, errors dropped while
-       printing a type, and certain recursive comparisons and inferences. For example, inferring the argument of
-       a repeated generic can give `unknown` if both sides look newer. An earlier explicit annotation can establish
-       that the inner type already existed. An indexed access that leads directly back to its own base constraint
-       always caches the circular constraint, so that cycle alone needs no recheck.
+       printing a type, and certain recursive comparisons and inferences. An indexed access that leads directly
+       back to its own base constraint always caches the circular constraint, so that cycle alone needs no recheck.
+     - **Nested inference.** Inference can stop at `unknown` when the source and target each repeat a generic,
+       even at different depths. An explicit annotation can hide a repetition if it creates the reference
+       before a property read does. The checker tracks where each side expanded and where another file order
+       could change that decision. It follows intersections and mapped types to the references inside them.
+       When the stopping point could change, the checker looks for changes to the candidates, their order and
+       their priority. A repeated candidate can be harmless. A union with a single bare type parameter still
+       needs care because stopping early can change which members of the union remain unmatched.
+     - **Method order.** Reading `Holder<Item>["get"]` before comparing two nested holders can reverse the
+       order of their methods. Tasks record the earliest read of an instantiated method or callback in file
+       order, with the requested file first for a file query. A task keeps the comparisons it made using
+       those reads. After joining, an earlier read matters only if it reversed a comparison.
+     - **Retry.**
        Tasks finish active files to release claims, then stop taking work. After the group finishes, an order warning
-       or conflicting variance measurements cause `Program::checkWithStoreTasks` to drop the store and its prelude.
+       or conflicting observations cause `Program::checkWithStoreTasks` to drop the store and its prelude.
        The pool's one unused checker then checks the requested files in query order, or all files in program order.
        It collects each file's diagnostics as it goes, because a later file can report an error in an earlier file
        after tsgo has already collected its diagnostics.
