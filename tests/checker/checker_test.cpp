@@ -5605,6 +5605,32 @@ declare const peek: Holder<Item>["get"];
   }
 }
 
+TEST(CheckerStore, AConditionalCanReadAMethodWithoutReturningIt) {
+  // Lookup<Item> creates the inner get before first() reaches the outer get.
+  // A hit on the alias cache returns Item, with no record of that method.
+  auto cfg = storeInferenceOptions();
+  for (const std::string member : {"get(): T", "get: () => T"}) {
+    std::vector<testutil::harnessutil::TestFile> files = {
+        {"/.src/a.ts", "interface Holder<T> { " + member + " }\ninterface Other<T> { " + member + R"( }
+interface Item { label: string }
+declare const data: Holder<Holder<Item>>;
+declare function first<T>(x: Other<Other<T>>): T;
+type Read<V> = V extends unknown ? Holder<V>["get"] : never;
+type Lookup<V> = V extends unknown ? Read<V> extends () => unknown ? V : never : never;
+type Peek = Lookup<Item>;
+)"},
+        {"/.src/b.ts", "const label = first(data).label;\n"}};
+    for (bool threaded : {false, true}) {
+      StoreTaskProgram store(files, cfg, 2, threaded);
+      EXPECT_TRUE(store.semanticDiagnostics().empty());
+    }
+    StoreTaskProgram queried(files, cfg, 2);
+    auto errors = queried.program->getSemanticDiagnostics(queried.file("b.ts"));
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors[0]->code(), 2571);
+  }
+}
+
 TEST(CheckerStore, AnIntersectionCanRepeatAReference) {
   // View repeats unchanged. On the other side the repeated Box is part of
   // the intersection, even when only the first property has an extra field.

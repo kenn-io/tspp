@@ -530,7 +530,10 @@ void Checker::wireStoreLinkOwners() {
 bool Checker::storeObservationsAgree(const CheckerStore& store) {
   for (const auto& [uid, task] : store.tasks()) {
     for (auto [older, newer] : task->functionOrder_) {
-      if (older->load(std::memory_order_relaxed) >= newer->load(std::memory_order_relaxed)) {
+      uint64_t first = older->load(std::memory_order_relaxed);
+      // An indirect instantiation can hide a still earlier read. A zero
+      // on either side invalidates a comparison, even if it didn't flip.
+      if (first == 0 || first >= newer->load(std::memory_order_relaxed)) {
         return false;
       }
     }
@@ -2384,7 +2387,7 @@ void Checker::checkSourceFile(ast::SourceFile* sourceFile, bool suggestions, con
     if (store::FileId fileId = store_->fileIdOf(sourceFile); fileId != kInvalidStoreFile) {
       TSPP_ASSERT(ownedTask_ != nullptr, "checker store: missing task");
       firstTypeIdInFile_ = storeTypeIds_.next;
-      nextFunctionRead_ = uint64_t{store_->checkOrder(fileId)} << 32;
+      nextFunctionRead_ = (uint64_t{store_->checkOrder(fileId)} << 32) | 1;
       checkedReferences_.clear();
       ownedTask_->beginFile(fileId);
       activeTask_ = ownedTask_.get();

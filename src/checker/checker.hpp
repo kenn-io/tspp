@@ -1661,7 +1661,7 @@ class Checker {
   Type* getTypeOfVariableOrParameterOrPropertyInStore(ast::Symbol* symbol);
   Type* getTypeOfSymbolWorker(ast::Symbol* symbol);
   Type* getTypeOfSymbolInStore(ast::Symbol* symbol);
-  void recordFunctionRead(Type* t);
+  void recordFunctionRead(Type* t, bool indirect);
   Type* getReturnTypeOfSignatureWorker(Signature* sig);
   ast::Symbol* structuredGetPropertyAtShared(StructuredType* t, size_t index, LazyState* lazy);
   Signature* getResolvedSignatureWorker(ast::Node* node, std::vector<Signature*>* candidatesOutArray,

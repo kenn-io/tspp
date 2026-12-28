@@ -2,7 +2,7 @@
 type: Explanation
 title: Shared-store parallel checker design
 description: Design and implementation status of the shared-store parallel checker.
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-28T04:51:00Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-28T05:12:00Z" }
 ---
 
 # Shared-store parallel checker design
@@ -326,7 +326,9 @@ and `CheckerPool` parity green throughout:
      - **Method order.** Reading `Holder<Item>["get"]` before comparing two nested holders can reverse the
        order of their methods. Tasks record the earliest read of an instantiated method or callback in file
        order, with the requested file first for a file query. A task keeps the comparisons it made using
-       those reads. After joining, an earlier read matters only if it reversed a comparison.
+       those reads. After joining, an earlier direct read matters only if it reversed a comparison.
+       A conditional type can instantiate the method again and cache a result that hides the read.
+       In that case the checker retries if any task compared the method's order.
      - **Retry.** Once a retry is certain, workers finish the current top-level statement or deferred node
        to release their claims. They leave unfinished files uncommitted. After the group finishes, an order warning
        or conflicting observations cause `Program::checkWithStoreTasks` to drop the store and its prelude.
