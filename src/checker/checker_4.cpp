@@ -2645,6 +2645,12 @@ void Checker::removeConstrainedTypeVariables(std::vector<Type*>& types) {
     // If every constituent in the type variable's constraint is covered by an intersection of the type
     // variable and that constituent, remove those intersections and substitute the type variable.
     Type* constraint = getBaseConstraintOfType(typeVariable);
+    if (constraint == nullptr) {
+      // Another task can resolve a circular constraint after we marked the intersection
+      // as constraining. Keep its members and let one task recheck in program order.
+      noteOrderDependence();
+      continue;
+    }
     if (everyType(constraint, [&](Type* t) { return containsType(primitives, t); })) {
       size_t i = types.size();
       while (i > 0) {
