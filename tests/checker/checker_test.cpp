@@ -6500,6 +6500,40 @@ use(create({ decode: x => Number(x), encode: v => String(v) }));
   EXPECT_EQ(other.typeToString(other.getReturnTypeOfSignature(signature)), "Codec<number, string | number>");
 }
 
+TEST(CheckerStore, CircularConstraintWhileReducingAUnion) {
+  TestConfiguration cfg{{"strict", "true"}, {"noEmit", "true"}};
+  std::vector<testutil::harnessutil::TestFile> files = {
+      {"/.src/a.ts", "type Choice<U extends U & {}> = U & string | [U];"},
+      {"/.src/b.ts", "type Use = Choice<string>;"}};
+  StoreTaskProgram p(files, cfg, 2);
+  ASSERT_TRUE(p.program->getGlobalDiagnostics().empty());
+  auto* store = p.program->checkerStore();
+  ASSERT_EQ(store->tasks().size(), 2U);
+  Checker& first = *store->tasks()[0].second;
+  Checker& second = *store->tasks()[1].second;
+  auto* decl = p.file("a.ts")->statements->nodes.front();
+  auto* constraint = decl->typeParameters()[0]->asTypeParameterDeclaration()->constraint;
+  auto* part = decl->type()->asUnionTypeNode()->types->nodes.front();
+  auto* u = first.getTypeAtLocation(part->asIntersectionTypeNode()->types->nodes.front());
+  ASSERT_EQ(u->flags, TypeFlags::TypeParameter);
+
+  // One task sees the {} part of the constraint while resolving U & string.
+  // Let the other resolve the cycle before the first finishes the union.
+  auto* provisional = first.getTypeAtLocation(constraint->asIntersectionTypeNode()->types->nodes.back());
+  first.setResolvedBaseConstraint(u->asConstrainedType(), provisional);
+  auto* intersection = first.getTypeAtLocation(part);
+  ASSERT_TRUE(core::hasFlag(intersection->objectFlags, ObjectFlags::IsConstrainedTypeVariable));
+  second.setResolvedBaseConstraint(u->asConstrainedType(), nullptr);
+  second.getTypeAtLocation(constraint);
+  EXPECT_EQ(first.getTypeAtLocation(decl->type())->flags, TypeFlags::Union);
+
+  auto diagnostics = p.program->getSemanticDiagnostics(nullptr);
+  EXPECT_TRUE(p.program->recheckedWithOneTask());
+  ASSERT_EQ(diagnostics.size(), 1U);
+  EXPECT_EQ(diagnostics[0]->code(), 2313);
+  EXPECT_EQ(diagnostics[0]->pos(), static_cast<int32_t>(files[0].content.find("U & {}")));
+}
+
 TEST(CheckerStore, LargeLiteralUnionsKeepEachMemberOnceInOrder) {
   std::string prefix = "export type Prefix = 0";
   for (int i = 1; i <= 64; ++i) {
