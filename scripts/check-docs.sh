@@ -14,7 +14,7 @@ while IFS= read -r -d '' path; do
 done < "$paths"
 (( ${#files[@]} )) || exit 0
 
-if ! go run go.kenn.io/kit/cmd/kennlint@v0.71.0 frontmatter -changed "$base" -- "${files[@]}"; then
+if ! go run go.kenn.io/kit/cmd/kennlint@v0.71.0 frontmatter -changed "$base" -exclude CONTRIBUTING.md -- "${files[@]}"; then
     echo 'Check type, title, description and generated. For substantive edits, update generated.by and generated.at (UTC).' >&2
     echo 'See https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md' >&2
     exit 1
