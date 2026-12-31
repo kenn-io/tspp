@@ -1,14 +1,13 @@
 min_version = "2026.11.16"
 
-[tool_config]
-locked = true
-
 [settings]
+locked = true
 lockfile = true
 lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
 
-# mise needs both before it can install the locked clang-format, and does not find them in the tools of a task.
+# mise needs these to install clang-format and kennlint, and does not find them in the tools of a task.
 [tools]
+go = "latest"
 python = "latest"
 uv = "latest"
 
@@ -20,5 +19,5 @@ run = "scripts/check.sh"
 
 [tasks.check-docs]
 description = "Check the frontmatter of changed Markdown; takes a base commit"
-tools = { go = "latest", "go:go.kenn.io/kit/cmd/kennlint" = "0.71.0" }
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.71.0" }
 run = "scripts/check-docs.sh"

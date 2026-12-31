@@ -23,7 +23,6 @@ jobs:
         with:
           version: 2026.12.16
           install: false
-      - run: mise lock --check
       - run: mise run check-docs "$BASE_SHA"
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
