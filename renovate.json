@@ -1,0 +1,30 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "addLabels": ["dependencies"],
+  "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
+  "timezone": "America/New_York",
+  "osvVulnerabilityAlerts": true,
+  "prCreation": "not-pending",
+  "constraints": {
+    "ghActionsLock": "v0.5.1"
+  },
+  "packageRules": [
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions",
+      "groupSlug": "github-actions"
+    },
+    {
+      "description": ["The published benchmarks name these compiler versions. Update them by hand, together with a new benchmark run."],
+      "matchManagers": ["npm"],
+      "matchFileNames": ["bench/package.json"],
+      "enabled": false
+    },
+    {
+      "description": ["Group kenn-io releases. The shared release-age preset lets them skip the wait and the weekly window."],
+      "matchPackageNames": ["kenn-io/**", "github.com/kenn-io/**", "go.kenn.io/**", "@kenn-io/**"],
+      "groupName": "kenn-io dependencies",
+      "groupSlug": "kenn-io-dependencies"
+    }
+  ]
+}
