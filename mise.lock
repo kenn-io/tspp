@@ -5,7 +5,7 @@ lockfile_version = 5
 [[tools.go]]
 version = "1.27.5"
 backend = "core:go"
-specifiers = ["latest"]
+specifiers = ["1.27.5"]
 
 [tools.go."platforms.linux-arm64"]
 checksum = "sha256:6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"
@@ -39,13 +39,13 @@ specifiers = ["0.71.0"]
 [[tools."pypi:clang-format"]]
 version = "21.1.8"
 backend = "pypi:clang-format"
-specifiers = ["21"]
+specifiers = ["21.1.8"]
 uv = { path = ".mise/locks/pypi-clang-format/21.1.8", digest = "sha256:a985a190a273b41a7d7d184903afaf20934a063c1b847782059423d7ebf6bb1c" }
 
 [[tools.python]]
 version = "3.15.3"
 backend = "core:python"
-specifiers = ["latest"]
+specifiers = ["3.15.3"]
 
 [tools.python."platforms.linux-arm64"]
 checksum = "sha256:f3cc37a6c2bc9e6e7b1dbae6c4b831a9c40721e06030b8421d0dc1669057e46d"
@@ -80,7 +80,7 @@ provenance = "github-attestations"
 [[tools.uv]]
 version = "0.14.0"
 backend = "aqua:astral-sh/uv"
-specifiers = ["latest"]
+specifiers = ["0.14.0"]
 
 [tools.uv."platforms.linux-arm64"]
 checksum = "sha256:8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef"
