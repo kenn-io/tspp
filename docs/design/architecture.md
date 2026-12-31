@@ -2,7 +2,7 @@
 type: Explanation
 title: tspp architecture
 description: Architecture, goals, and implementation of the tspp TypeScript checker.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T21:04:51Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-31T14:41:45Z" }
 ---
 
 # tspp architecture
@@ -37,9 +37,9 @@ target; platform-specific code stays isolated so macOS and Windows ports remain 
   `cmake/Pin.cmake`. Pin updates happen in dedicated pull requests.
 - **Compilers and build.** C++20 built with Clang 21 (primary) and GCC 15 (secondary, also tested in the local gate),
   CMake 3.28+, and Ninja.
-- **Dependencies.** Pinned via CMake `FetchContent` with SHA-256 hashes (`cmake/Dependencies.cmake`): oneTBB `v2023.2.0`,
-  mimalloc `v3.6.1` (default global allocator on non-ASan builds), `ankerl::unordered_dense` `v5.3.2`, GoogleTest
-  `v1.18.0`, and Google Benchmark `v1.10.0`.
+- **Dependencies.** `cmake/Dependencies.cmake` pins the version and SHA-256 hash of each library that CMake fetches with
+  `FetchContent`: oneTBB, mimalloc (default global allocator on non-ASan builds), `ankerl::unordered_dense`, GoogleTest,
+  and Google Benchmark.
 - **License.** MIT License, Copyright (c) 2026 Kenn Software, Inc. (`LICENSE`). Because tspp is a derivative
   port of TypeScript 7 and bundles `lib.*.d.ts`, Microsoft's Apache License 2.0 text and third-party notices are
   preserved in `LICENSE-TYPESCRIPT` and `NOTICE`.
@@ -100,8 +100,8 @@ Directories under `src/` mirror Go's `tsc/internal/<pkg>` packages, with namespa
   pointers into arena memory. Top-level containers (`Program`, `SourceFile`, `Checker`) hold owning `std::unique_ptr`s.
   The few link structs that own dynamic containers allocate from a pointer-stable `std::deque` instead of an arena so
   their destructors run on teardown.
-- **Global allocator and transparent huge pages.** Non-ASan builds link static `mimalloc-obj` (`v3.6.1`,
-  `MI_OVERRIDE=ON`), overriding global allocation for arenas and STL containers alike. On Linux, mimalloc's default
+- **Global allocator and transparent huge pages.** Non-ASan builds link static `mimalloc-obj`
+  (`MI_OVERRIDE=ON`), overriding global allocation for arenas and STL containers alike. On Linux, mimalloc's default
   transparent huge pages cut single-threaded VS Code wall time by ~17% at the cost of ~1.2 to 1.5 GB of extra resident
   memory from 2 MiB page padding (measured in [rust-ports-and-cpp.md](../research/rust-ports-and-cpp.md)).
   `MI_ENABLE_LARGE_PAGES=0` gives each block above 64 KiB its own allocation. By default every thread keeps a 4 MiB

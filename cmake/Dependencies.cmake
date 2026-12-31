@@ -34,8 +34,8 @@ set_property(CACHE TSPP_ALLOCATOR PROPERTY STRINGS "mimalloc" "system")
 set(_tspp_fetch_deps tbb unordered_dense googletest benchmark)
 if(TSPP_ALLOCATOR STREQUAL "mimalloc" AND NOT TSPP_HAS_ASAN)
   FetchContent_Declare(mimalloc
-    URL https://github.com/microsoft/mimalloc/archive/refs/tags/v3.6.1.tar.gz
-    URL_HASH SHA256=2672e6a99d4579fb4bb32d9de0d63aa424ce600d31fbfaf06eb74d940d2e07a6
+    URL https://github.com/microsoft/mimalloc/releases/download/v3.6.1/mimalloc-v3.6.1-source.tar.gz
+    URL_HASH SHA256=7321fbe8e3d2bb447cba127603c44450db0d8ef35e8240bb4a56a7455eba0a68
     SYSTEM)
   set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
   set(MI_BUILD_STATIC ON CACHE BOOL "" FORCE)
@@ -54,7 +54,7 @@ FetchContent_Declare(unordered_dense
   SYSTEM)
 
 FetchContent_Declare(googletest
-  URL https://github.com/google/googletest/archive/refs/tags/v1.18.0.tar.gz
+  URL https://github.com/google/googletest/releases/download/v1.18.0/googletest-1.18.0.tar.gz
   URL_HASH SHA256=6e3191c1455468b3fc35a417fb565c1c5071aee1b7e7f85e30cf48a98d37d8b5
   SYSTEM)
 set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)

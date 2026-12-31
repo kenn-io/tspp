@@ -1,0 +1,120 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Not tracked: Clang, GCC, LLVM, BOLT, CMake and clang-format. Developers install the compilers themselves, and scripts/check.sh already runs the newest clang-format 21. Moving to a new Clang release can reformat the code and change the benchmark results, so do it by hand.",
+    "Not tracked: the commits in bench/projects.json. The published benchmarks measure those commits. Update them by hand, together with a new benchmark run.",
+    "Not tracked: tinyexec, the Go version that builds tsgo, and the versions in NOTICE. They come from the TypeScript release in cmake/Pin.cmake."
+  ],
+  "addLabels": ["dependencies"],
+  "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
+  "timezone": "America/New_York",
+  "osvVulnerabilityAlerts": true,
+  "prCreation": "not-pending",
+  "constraints": {
+    "ghActionsLock": "v0.5.1"
+  },
+  "customManagers": [
+    {
+      "description": ["C++ libraries whose URL is GitHub's own archive of a tag. Renovate updates the version but cannot compute the SHA-256."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^cmake/Dependencies\\.cmake$/"],
+      "matchStrings": ["https://github\\.com/(?<depName>[^/\\s]+/[^/\\s]+)/archive/refs/tags/(?<currentValue>v\\S+)\\.tar\\.gz"],
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "description": ["mimalloc attaches its source to each release, so Renovate updates the SHA-256 too."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^cmake/Dependencies\\.cmake$/"],
+      "matchStrings": ["https://github\\.com/(?<depName>microsoft/mimalloc)/releases/download/(?<currentValue>v[^/\\s]+)/\\S+\\s+URL_HASH SHA256=(?<currentDigest>[0-9a-f]{64})"],
+      "datasourceTemplate": "github-release-attachments"
+    },
+    {
+      "description": ["GoogleTest attaches its source too. Its file name has the version without the v, so the replacement needs a template."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^cmake/Dependencies\\.cmake$/"],
+      "matchStrings": ["https://github\\.com/(?<depName>google/googletest)/releases/download/(?<currentValue>v[^/\\s]+)/\\S+\\s+URL_HASH SHA256=(?<currentDigest>[0-9a-f]{64})"],
+      "datasourceTemplate": "github-release-attachments",
+      "autoReplaceStringTemplate": "https://github.com/{{{depName}}}/releases/download/{{{newValue}}}/googletest-{{{replace '^v' '' newValue}}}.tar.gz\n  URL_HASH SHA256={{{newDigest}}}"
+    },
+    {
+      "description": ["The TypeScript release that tspp ports, and its commit. The architecture guide repeats both. TypeScript has no tag named 7.1.1-rc, so every Renovate pull request warns about a failed lookup until the pin moves to a release."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^cmake/Pin\\.cmake$/", "/^docs/design/architecture\\.md$/"],
+      "matchStrings": [
+        "set\\(TSPP_TS_VERSION \"(?<currentValue>[^\"]+)\"\\)\\s+set\\(TSPP_TS_COMMIT \"(?<currentDigest>[0-9a-f]{40})\"\\)",
+        "`microsoft/TypeScript` commit `(?<currentDigest>[0-9a-f]{40})` \\(`(?<currentValue>[^`]+)`\\)"
+      ],
+      "depNameTemplate": "microsoft/TypeScript",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$"
+    },
+    {
+      "description": ["The Markdown checker that CI runs."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^scripts/check-docs\\.sh$/"],
+      "matchStrings": ["go run (?<depName>go\\.kenn\\.io/kit)/\\S+@(?<currentValue>v\\S+)"],
+      "datasourceTemplate": "go"
+    },
+    {
+      "description": ["The README names the Go version that the documentation workflow installs."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^README\\.md$/"],
+      "matchStrings": ["with Go (?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "go",
+      "packageNameTemplate": "actions/go-versions",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^(?<version>\\d+\\.\\d+\\.\\d+)(-\\d+)?$"
+    },
+    {
+      "description": ["The gh-actions-lock release that Renovate uses to write .github/workflows/actions.lock. Renovate reads constraints but does not update them, so this manager does."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^renovate\\.json$/"],
+      "matchStrings": ["\"ghActionsLock\":\\s*\"(?<currentValue>v[^\"]+)\""],
+      "depNameTemplate": "github/gh-actions-lock",
+      "datasourceTemplate": "github-releases"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions",
+      "groupSlug": "github-actions"
+    },
+    {
+      "matchPackageNames": ["actions/go-versions", "github/gh-actions-lock"],
+      "groupName": "GitHub Actions",
+      "groupSlug": "github-actions"
+    },
+    {
+      "description": [
+        "CI checks only Markdown, so nothing there builds or tests these. Run scripts/check.sh --full --asan on the branch before merging.",
+        "For oneTBB, unordered_dense and Google Benchmark, first replace URL_HASH with the SHA-256 of the new archive. CMake refuses to configure until it matches."
+      ],
+      "matchFileNames": ["cmake/Dependencies.cmake"],
+      "groupName": "C++ libraries",
+      "groupSlug": "cpp-libraries"
+    },
+    {
+      "description": [
+        "A new TypeScript release means porting its changes. The pull request is a draft that says a release is out and gives the port a branch to start from.",
+        "On the branch, delete ts-ref and run scripts/ts-ref.sh setup, regenerate the files from tools/gen, port what changed, and pass scripts/check.sh --full --asan. Set generated.at in docs/design/architecture.md, or CI fails."
+      ],
+      "matchPackageNames": ["microsoft/TypeScript"],
+      "groupName": "TypeScript port",
+      "groupSlug": "typescript-port",
+      "draftPR": true
+    },
+    {
+      "description": ["The published benchmarks name these compiler versions. Update them by hand, together with a new benchmark run."],
+      "matchManagers": ["npm"],
+      "matchFileNames": ["bench/package.json"],
+      "enabled": false
+    },
+    {
+      "description": ["Group kenn-io releases. The shared release-age preset lets them skip the wait and the weekly window."],
+      "matchPackageNames": ["kenn-io/**", "github.com/kenn-io/**", "go.kenn.io/**", "@kenn-io/**"],
+      "groupName": "kenn-io dependencies",
+      "groupSlug": "kenn-io-dependencies"
+    }
+  ]
+}
