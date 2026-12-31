@@ -824,7 +824,7 @@ def build_architecture_page():
     </div>
     <div>
       <dt>mimalloc and huge pages</dt>
-      <dd>Non-ASan builds statically link <code>mimalloc v3.6.1</code> as the global allocator. On Linux, transparent
+      <dd>Non-ASan builds statically link <code>mimalloc</code> as the global allocator. On Linux, transparent
       huge pages speed up 1-thread VS Code checks by ~17% at the cost of ~1.2 to 1.5 GB of 2 MiB page padding.</dd>
     </div>
     <div>
