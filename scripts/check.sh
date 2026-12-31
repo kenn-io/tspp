@@ -2,7 +2,7 @@
 # Local gate: builds and tests every preset that must stay green, checks formatting,
 # and (with --full) runs the corpus oracles and the conformance ratchet.
 #
-# Usage: scripts/check.sh [--full] [--asan] [--no-cache]
+# Usage: mise run check [--full] [--asan] [--no-cache]
 #   --full      also run the corpus oracles, the conformance ratchet and the real-world oracles
 #   --asan      with --full, also run the conformance tests under the gcc preset's AddressSanitizer and UBSan build,
 #               failing on any sanitizer report
@@ -25,9 +25,14 @@ for arg in "$@"; do
     --full) full=1 ;;
     --asan) asan=1 ;;
     --no-cache) cache=0 ;;
-    *) echo "usage: scripts/check.sh [--full] [--asan] [--no-cache]" >&2; exit 2 ;;
+    *) echo "usage: mise run check [--full] [--asan] [--no-cache]" >&2; exit 2 ;;
   esac
 done
+
+if ! command -v clang-format >/dev/null; then
+  echo "check: clang-format not found; run this script with 'mise run check'" >&2
+  exit 1
+fi
 
 if [[ -d ts-ref && -x scripts/ts-ref.sh ]]; then
   scripts/ts-ref.sh verify
@@ -87,7 +92,7 @@ grep -h 'tests passed' build/gate/preset-*.log || true
 
 mapfile -t sources < <(git ls-files 'src/*.cpp' 'src/*.hpp' 'tests/*.cpp' 'tests/*.hpp' 'tools/*.cpp' 'bench/*.cpp' | grep -v '\.gen\.')
 if ((${#sources[@]})); then
-  uvx --from 'clang-format==21.*' clang-format --dry-run --Werror "${sources[@]}"
+  clang-format --dry-run --Werror "${sources[@]}"
 fi
 
 if [[ -x tools/gen/check.sh ]]; then

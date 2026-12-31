@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
-    "Not tracked: Clang, GCC, LLVM, BOLT, CMake and clang-format. Developers install the compilers themselves, and scripts/check.sh already runs the newest clang-format 21. Moving to a new Clang release can reformat the code and change the benchmark results, so do it by hand.",
+    "Not tracked: Clang, GCC, LLVM, BOLT and CMake. Developers install the compilers themselves. clang-format stays on the major version in mise.toml. Moving to a new Clang release can reformat the code and change the benchmark results, so do it by hand.",
     "Not tracked: the commits in bench/projects.json. The published benchmarks measure those commits. Update them by hand, together with a new benchmark run.",
     "Not tracked: tinyexec, the Go version that builds tsgo, and the versions in NOTICE. They come from the TypeScript release in cmake/Pin.cmake."
   ],
@@ -49,23 +49,6 @@
       "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$"
     },
     {
-      "description": ["The Markdown checker that CI runs."],
-      "customType": "regex",
-      "managerFilePatterns": ["/^scripts/check-docs\\.sh$/"],
-      "matchStrings": ["go run (?<depName>go\\.kenn\\.io/kit)/\\S+@(?<currentValue>v\\S+)"],
-      "datasourceTemplate": "go"
-    },
-    {
-      "description": ["The README names the Go version that the documentation workflow installs."],
-      "customType": "regex",
-      "managerFilePatterns": ["/^README\\.md$/"],
-      "matchStrings": ["with Go (?<currentValue>\\d+\\.\\d+\\.\\d+)"],
-      "depNameTemplate": "go",
-      "packageNameTemplate": "actions/go-versions",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^(?<version>\\d+\\.\\d+\\.\\d+)(-\\d+)?$"
-    },
-    {
       "description": ["The gh-actions-lock release that Renovate uses to write .github/workflows/actions.lock. Renovate reads constraints but does not update them, so this manager does."],
       "customType": "regex",
       "managerFilePatterns": ["/^renovate\\.json$/"],
@@ -81,13 +64,13 @@
       "groupSlug": "github-actions"
     },
     {
-      "matchPackageNames": ["actions/go-versions", "github/gh-actions-lock"],
+      "matchPackageNames": ["github/gh-actions-lock"],
       "groupName": "GitHub Actions",
       "groupSlug": "github-actions"
     },
     {
       "description": [
-        "CI checks only Markdown, so nothing there builds or tests these. Run scripts/check.sh --full --asan on the branch before merging.",
+        "CI checks only Markdown, so nothing there builds or tests these. Run mise run check --full --asan on the branch before merging.",
         "For oneTBB, unordered_dense and Google Benchmark, first replace URL_HASH with the SHA-256 of the new archive. CMake refuses to configure until it matches."
       ],
       "matchFileNames": ["cmake/Dependencies.cmake"],
@@ -97,12 +80,19 @@
     {
       "description": [
         "A new TypeScript release means porting its changes. The pull request is a draft that says a release is out and gives the port a branch to start from.",
-        "On the branch, delete ts-ref and run scripts/ts-ref.sh setup, regenerate the files from tools/gen, port what changed, and pass scripts/check.sh --full --asan. Set generated.at in docs/design/architecture.md, or CI fails."
+        "On the branch, delete ts-ref and run scripts/ts-ref.sh setup, regenerate the files from tools/gen, port what changed, and pass mise run check --full --asan. Set generated.at in docs/design/architecture.md, or CI fails."
       ],
       "matchPackageNames": ["microsoft/TypeScript"],
       "groupName": "TypeScript port",
       "groupSlug": "typescript-port",
       "draftPR": true
+    },
+    {
+      "description": ["A new clang-format can reformat the code, so its major version changes by hand."],
+      "matchManagers": ["mise"],
+      "matchPackageNames": ["clang-format"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
     },
     {
       "description": ["The published benchmarks name these compiler versions. Update them by hand, together with a new benchmark run."],

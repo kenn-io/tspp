@@ -1,0 +1,19 @@
+min_version = "2026.11.16"
+
+[tool_config]
+locked = true
+
+[settings]
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
+
+[tasks.check]
+description = "Run the local gate; takes the options of scripts/check.sh"
+# A new Clang release can reformat the code, so the major version changes by hand.
+tools = { "pypi:clang-format" = "21" }
+run = "scripts/check.sh"
+
+[tasks.check-docs]
+description = "Check the frontmatter of changed Markdown; takes a base commit"
+tools = { go = "latest", "go:go.kenn.io/kit/cmd/kennlint" = "0.71.0" }
+run = "scripts/check-docs.sh"
