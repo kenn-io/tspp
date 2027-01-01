@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@v5.6.2
         with:
-          version: 2026.12.16
+          version: 2026.12.23
           install: false
       - run: mise run check-docs "$BASE_SHA"
         env:
