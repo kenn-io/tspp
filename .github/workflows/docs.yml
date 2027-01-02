@@ -4,6 +4,8 @@ on:
     paths:
       - '**/*.md'
       - 'scripts/check-docs.sh'
+      - 'mise.toml'
+      - 'mise.lock'
       - '.github/workflows/docs.yml'
 
 permissions:
@@ -17,10 +19,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@v7.1.0
+      - uses: jdx/mise-action@v5.6.2
         with:
-          go-version: '1.27.5'
-          cache: false
-      - run: scripts/check-docs.sh "$BASE_SHA"
+          version: 2026.12.23
+          install: false
+      - run: mise run check-docs "$BASE_SHA"
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

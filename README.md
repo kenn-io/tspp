@@ -54,7 +54,7 @@ GoogleTest, Google Benchmark) are fetched at configure time at pinned SHA-256 ve
 scripts/ts-ref.sh setup   # once: fetch pinned TypeScript libs and reference sources
 cmake --preset release    # Clang -O3 ThinLTO; also: dev (Clang debug), gcc (GCC + ASan/UBSan)
 cmake --build build/release --target tspp
-scripts/check.sh          # local gate: dev, gcc, tsan, and census builds, unit tests, formatting
+mise run check            # local gate: dev, gcc, tsan, and census builds, unit tests, formatting
 ```
 
 The built checker is `build/release/src/driver/tspp`.
@@ -65,14 +65,14 @@ Clang sanitizer builds and PGO/BOLT builds (`scripts/pgo.sh`) need Clang's runti
 ## Contributing documentation
 
 Follow [Kit's OKF profile](https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md). Stage new files, then
-run `scripts/check-docs.sh` with Go 1.27.5. It checks changed Markdown in the working tree against `HEAD`, including
-unstaged edits. Pass a base commit to check an entire branch. No C++ build is needed.
+run `mise run check-docs` with [mise](https://mise.jdx.dev). It checks changed Markdown in the working tree against
+`HEAD`, including unstaged edits. Pass a base commit to check an entire branch. No C++ build is needed.
 
 For an optional local check, add this to an executable `.git/hooks/pre-commit` in a standard checkout:
 
 ```sh
 #!/bin/sh
-scripts/check-docs.sh || exit 1
+mise run check-docs || exit 1
 ```
 
 ## Reproduce benchmarks

@@ -10,16 +10,16 @@ machines. Read [the architecture guide](docs/design/architecture.md) and
 scripts/ts-ref.sh setup        # once: sparse checkout of microsoft/TypeScript at the pin in cmake/Pin.cmake
 cmake --preset dev             # Clang debug; gcc = GCC + ASan/UBSan; release = Clang -O3 ThinLTO
 cmake --build build/dev
-scripts/check.sh               # gate: dev and gcc builds and tests, clang-format, generator freshness
-scripts/check.sh --full        # also the corpus oracles (tools/oracle/run-*.sh) and the conformance ratchet
-scripts/check.sh --full --asan # also the conformance tests under the gcc preset's ASan/UBSan build
+mise run check                 # gate: dev and gcc builds and tests, clang-format, generator freshness
+mise run check --full          # also the corpus oracles (tools/oracle/run-*.sh) and the conformance ratchet
+mise run check --full --asan   # also the conformance tests under the gcc preset's ASan/UBSan build
 scripts/pgo.sh [tsconfig...]   # Clang PGO (conformance suite + configs) and BOLT (configs) build: build/pgo/tspp
 ```
 
 CI checks Markdown only. Follow [Kit's OKF profile](https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md),
-stage new files and run `scripts/check-docs.sh` after editing documentation.
+stage new files and run `mise run check-docs` after editing documentation.
 
-Run `scripts/check.sh --full --asan` on your machine before asking for a merge and say what you ran.
+Run `mise run check --full --asan` on your machine before asking for a merge and say what you ran.
 The `--full` stages run concurrently, one per 16 CPUs, and log to `build/gate/`. The corpus scan, parse, bind and JSDoc
 oracles are skipped when the front end and the corpus match an earlier passing run in any worktree of the checkout;
 `--no-cache` runs them all.

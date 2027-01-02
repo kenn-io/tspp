@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check working-tree Markdown against HEAD locally or the PR base in CI.
+# Check working-tree Markdown against HEAD locally or the PR base in CI. Run it with `mise run check-docs [base]`.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 base=$(git rev-parse --verify --end-of-options "${1-HEAD}^{commit}")
@@ -14,7 +14,7 @@ while IFS= read -r -d '' path; do
 done < "$paths"
 (( ${#files[@]} )) || exit 0
 
-if ! go run go.kenn.io/kit/cmd/kennlint@v0.71.0 frontmatter -changed "$base" -exclude CONTRIBUTING.md -- "${files[@]}"; then
+if ! kennlint frontmatter -changed "$base" -exclude CONTRIBUTING.md -- "${files[@]}"; then
     echo 'Check type, title, description and generated. For substantive edits, update generated.by and generated.at (UTC).' >&2
     echo 'See https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md' >&2
     exit 1

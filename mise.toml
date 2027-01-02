@@ -1,0 +1,25 @@
+min_version = "2026.11.16"
+
+[settings]
+locked = true
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "windows-x64", "windows-arm64"]
+
+# mise needs these to install clang-format and kennlint, and does not find them in the tools of a task.
+[tools]
+go = "1.27.5"
+python = "3.15.3"
+uv = "0.14.0"
+
+[tasks.check]
+description = "Run the local gate; takes the options of scripts/check.sh"
+# A new Clang release can reformat the code, so the major version changes by hand.
+tools = { "pypi:clang-format" = "21.1.8" }
+shell = "bash -c"
+run = "scripts/check.sh"
+
+[tasks.check-docs]
+description = "Check the frontmatter of changed Markdown; takes a base commit"
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.71.0" }
+shell = "bash -c"
+run = "scripts/check-docs.sh"
